@@ -1070,13 +1070,50 @@ fn march_piece(
         },
         _ => pair,
     };
+    // row PF11737: past an open end the spine may cross the seam as well. From there on it is the
+    // curve the face rolled onto meets the kept one in, and no section starts on the face rolled off
+    // Its sections are measured from there: that it stands on both walls is read at every span
+    let mut followed_past = [false; 2];
+    let (pair, spine) = match (at.to, edge_t.get(at.end), pick(&pair, swap).leads().last()) {
+        (Toward::End, Some(&t_v), Some(lead))
+            if held_from_spine
+                && at.beyond.is_none()
+                && seam_edge.is_some()
+                && !splits_one(body, *pick(&run.faces(), swap), at.onto) =>
+        {
+            let supports = [pick(&pair, swap), pick(&pair, keep)];
+            let feet = [*pick(&seeds, swap), *pick(&seeds, keep)];
+            let past = (at.end, t_v, limit);
+            let nets = [&*lead.surface, pick(&pair, keep).surface()]
+                .iter()
+                .any(|w| matches!(w, scx_surface::Surface::Nurbs(_)));
+            match super::past_seam::over(
+                body, &e, &spine, past, lead, supports, feet, tol, budget, stop,
+            ) {
+                Ok(Some((spine, cross))) => {
+                    followed_past = [at.end == 0, at.end == 1];
+                    (led_until(pair, swap, at.end, cross), spine)
+                }
+                Ok(None) => (pair, spine),
+                // a net ends with its face, at the open end: the spine is its tangent line from there,
+                // off both walls, and where it passes the seam no curve of theirs starts. The piece
+                // keeps the run's spine
+                Err(TraceError::SpineOffWall { .. }) if nets => (pair, spine),
+                Err(cause) => return Err(cause),
+            }
+        }
+        _ => (pair, spine),
+    };
     let blend = Blend::new(pair, spine, size.clone(), own.section())
         .map_err(|cause| TraceError::Blend { cause })?
         .narrowing_as(own);
     let ring = e.is_closed(body)?;
     let tracer = Tracer {
         held: Arc::default(),
-        sides: super::Sides::default(),
+        sides: super::Sides {
+            followed: followed_past,
+            ..super::Sides::default()
+        },
         inward: [scx_num::vector2d::Vec2::default(); 2],
         body,
         edge: e,
@@ -2129,6 +2166,35 @@ pub(super) fn at_seam_vertex(
         .map(|lead| scx_surface::blend::RolledOff {
             vertex: if is_lead(&lead) { met } else { lead.vertex },
             ..lead
+        })
+        .collect();
+    let [s0, s1] = pair;
+    if swap == 0 {
+        [s0.led_only_by(leads), s1]
+    } else {
+        [s0, s1.led_only_by(leads)]
+    }
+}
+
+/// Whether faces `f` and `g` are two parts of one surface: at the edge between them the wall goes on
+/// unchanged, and the spine keeps the edge's own exact curve (row PF11737).
+fn splits_one(body: &Brep, f: FaceId, g: FaceId) -> bool {
+    let of = |f| body.face(f).map(scx_brep::Face::surface);
+    of(f) == of(g) || crate::past_opening::one_surface(body, f, g)
+}
+
+/// `pair` with the leads of support `swap` ended at the spine parameter `cross` toward the run's
+/// `end`: past it the spine's point lies on that support itself (row PF11737).
+fn led_until(pair: [Support; 2], swap: usize, end: usize, cross: f64) -> [Support; 2] {
+    let leads = (pick(&pair, swap).leads().iter().cloned())
+        .map(|lead| {
+            let [lo, hi] = lead.on;
+            let on = if end == 1 {
+                [lo, Some(hi.map_or(cross, |hi| hi.min(cross)))]
+            } else {
+                [Some(lo.map_or(cross, |lo| lo.max(cross))), hi]
+            };
+            scx_surface::blend::RolledOff { on, ..lead }
         })
         .collect();
     let [s0, s1] = pair;

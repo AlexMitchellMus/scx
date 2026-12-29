@@ -1501,6 +1501,26 @@ pub enum InsertError {
         /// Where the boundary touches itself.
         at: Point3,
     },
+    /// Past the open end of asked edge `edge` the chamfer's foot passes the line of `seam`, a smooth
+    /// edge of its wall, beyond the seam's own end and outside the part. There the foot changes to the
+    /// face across the seam, which one piece does not (row `PF11877`): built on the first wall alone
+    /// the chamfer would stand off by `off` mm inside the part.
+    PastSeamEnd {
+        /// The asked edge.
+        edge: EdgeId,
+        /// The smooth edge.
+        seam: EdgeId,
+        /// The farthest a point of the chamfer in the part would stand off, in mm.
+        off: f64,
+    },
+    /// As [`InsertError::PastSeamEnd`], where the foot on the face across the seam is not found, so
+    /// whether the chamfer stands off is not decided.
+    PastSeamEndUndecided {
+        /// The asked edge.
+        edge: EdgeId,
+        /// The smooth edge.
+        seam: EdgeId,
+    },
     /// A face beside an asked edge closes to a point at `vertex`, where a corner is refused:
     /// the edge and another edge of that face leave it along one tangent, the other not
     /// blended and of the other convexity, or blended and of the same, so no blend of any size
@@ -2262,6 +2282,8 @@ impl InsertError {
             | Self::NoHeight { .. }
             | Self::TouchLine { .. }
             | Self::CliffTouch { .. }
+            | Self::PastSeamEnd { .. }
+            | Self::PastSeamEndUndecided { .. }
             | Self::RailsCross { .. }
             | Self::MixedRounds { .. }
             | Self::MixedOfFourEdges { .. }
@@ -2431,6 +2453,8 @@ impl InsertError {
             Self::CliffTouch { .. } => "blend_cliff_touch",
             Self::RailsCross { .. } => "blend_rails_cross",
             Self::RimPinch { .. } => "blend_rim_pinch",
+            Self::PastSeamEnd { .. } => "blend_past_seam_end",
+            Self::PastSeamEndUndecided { .. } => "blend_past_seam_end_undecided",
             Self::FaceClosesToPoint { .. } => "blend_face_closes_to_point",
             Self::NoHeight { .. } => "blend_no_height",
             Self::TouchLine { .. } => "blend_touch_line",
@@ -2634,6 +2658,17 @@ impl fmt::Display for InsertError {
                 f,
                 "a rail of the closed round at the tangent cliff lies within rounding of the \
                  tolerance from the cliff's plane, so neither its cut nor its region is taken"
+            ),
+            Self::PastSeamEnd { off, .. } => write!(
+                f,
+                "past the edge's open end the chamfer runs beyond the end of a smooth edge of its \
+                 wall, onto the next face, which is not built there: it would stand {off:.1e} mm \
+                 off (row PF11877)"
+            ),
+            Self::PastSeamEndUndecided { .. } => write!(
+                f,
+                "past the edge's open end the chamfer runs beyond the end of a smooth edge of its \
+                 wall, and where it would meet the next face is not found (row PF11877)"
             ),
             Self::RimPinch { .. } => write!(
                 f,
@@ -3435,7 +3470,9 @@ fn blend_said(
     let resolved = opts.ends_resolved(body, asks)?;
     let opts = resolved.as_ref().unwrap_or(opts);
     let before = cx.scratch.charged();
-    let mut made = step_within(body, asks, opts, cx)?;
+    let made = step_within(body, asks, opts, cx)?;
+    let spent = cx.scratch.charged().saturating_sub(before);
+    let mut made = crate::past_seam_end::checked(body, made, spent, cx)?;
     // a foot passed and not kept (row PF7858) is said, whatever route built the blend; the
     // read is the operation's own, so a budget that ends in it does not drop what it would say
     let mut budget = cx.budget();
@@ -3482,11 +3519,24 @@ pub fn blend_step(
     let opts = resolved.as_ref().unwrap_or(opts);
     let (read, spent) = by_distance(body, asks, cx)?;
     let Some(read) = read else {
-        return after_spending(spent, cx, |cx| step_within(body, asks, opts, cx));
+        return after_spending(spent, cx, |cx| step_checked(body, asks, opts, cx));
     };
-    after_spending(spent, cx, |cx| step_within(body, &read.asks, opts, cx))
+    after_spending(spent, cx, |cx| step_checked(body, &read.asks, opts, cx))
         .map(|made| read.made(made, cx))
         .map_err(|e| read.refused(e))
+}
+
+/// [`step_within`], its feet past a seam's end read.
+fn step_checked(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let before = cx.scratch.charged();
+    let made = step_within(body, asks, opts, cx)?;
+    let spent = cx.scratch.charged().saturating_sub(before);
+    crate::past_seam_end::checked(body, made, spent, cx)
 }
 
 /// The request as given, checked before any route is chosen and whatever style its ends have: each corner
@@ -43725,6 +43775,9 @@ impl scx_brep::Located for InsertError {
             | Self::CornerPick { vertex, .. } => vertex.loci(),
             Self::WrapKnot { arc, at } => [arc.loci(), at.loci()].concat(),
             Self::RimPinch { edge, at } => [edge.loci(), at.loci()].concat(),
+            Self::PastSeamEnd { edge, seam, .. } | Self::PastSeamEndUndecided { edge, seam } => {
+                [edge.loci(), seam.loci()].concat()
+            }
             Self::NoHeight { vertex, at }
             | Self::RailEnd { vertex, at }
             | Self::TouchLine { vertex, at } => [vertex.loci(), at.loci()].concat(),
@@ -43865,6 +43918,8 @@ impl InsertError {
             Self::NoRoom { edge, .. }
             | Self::InTheWay { edge }
             | Self::ClosedTurn { edge, .. }
+            | Self::PastSeamEnd { edge, .. }
+            | Self::PastSeamEndUndecided { edge, .. }
             | Self::RimPinch { edge, .. }
             | Self::RimCone { edge, .. }
             | Self::Swallowed { edge, .. }

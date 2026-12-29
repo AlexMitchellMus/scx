@@ -58,6 +58,7 @@ mod joined_run;
 mod neighbour;
 mod other_way;
 mod past_end;
+mod past_seam;
 mod radial;
 mod rest;
 pub(crate) mod rim;

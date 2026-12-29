@@ -1227,7 +1227,7 @@ pub(crate) fn runs_on_across(
 /// Whether faces `f` and `g` of `body` lie on one exact surface, to the body's resolution. Two
 /// cutters nearer each other than the search tolerance ([`FIND`]) but not one within the
 /// resolution are two surfaces.
-fn one_surface(body: &Brep, f: FaceId, g: FaceId) -> bool {
+pub(crate) fn one_surface(body: &Brep, f: FaceId, g: FaceId) -> bool {
     let Some(size) = body.bounding_box().map(|b| b.min().distance(b.max())) else {
         return f == g;
     };
