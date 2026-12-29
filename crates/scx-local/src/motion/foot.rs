@@ -1,12 +1,12 @@
 // Written for solidcorex. Apache-2.0.
 //! The rounds that go with a flat face moved straight (row PF11620): a rib's wall or the floor
 //! beside it takes the round at the rib's foot along, both ways, as the pin's `transform_face`
-//! does (`moved_with_fillets`, #37981 and #42585) and as an offset of the same face does.
+//! does (`moved_with_fillets`, #37981 and #42585) and as `scx_offset::direct` does for the same face.
 //!
 //! The pin takes the round off, moves the face and rolls the round again. A round between the moved
 //! flat face and a wall that stays is the same round slid along that wall, so here it is moved,
 //! not made again: one translation puts the face on its new plane and leaves every such wall on
-//! its own surface ([`Slid::by`]). The replacement then carries the round with both its tangent
+//! its own surface ([`Slid::by`], [`leaves`]). The replacement then carries the round with both its tangent
 //! edges ([`Carry::still`](crate::replace::Carry)).
 //!
 //! A round goes along where all of this holds:
@@ -19,6 +19,9 @@
 //!
 //! What a round runs into goes along too where it is tangent to it and the map would move it off
 //! its own surface: the ball in a corner, the round of the next edge.
+//!
+//! A wall such a round rests on stays, all of them where there are more: none is ever taken along as
+//! what the round runs into.
 //!
 //! Tangent is always shown, never taken for granted ([`Joint`]): where it can't be told whether a face
 //! belongs to the round, the move is refused by name, for one answer tears the round and the other
@@ -34,13 +37,15 @@ use std::rc::Rc;
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along, tangent_as_stored};
 use scx_boolean::{BooleanError, with_analytics};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId};
-use scx_curve::{Circle, Curve, CurveError};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, UseGeom};
+use scx_curve::{Circle, Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::math::{Affine, EFF_ZERO_RAD};
+use scx_num::expansion::{Expansion, cross3, dot3, vec3};
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::tol::rounding_of_copies;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Surface, same_surface};
+use scx_surface::Surface;
 
 use super::TANGENT_ANGLE;
 use super::unread::pay;
@@ -141,6 +146,7 @@ pub(super) fn foot(
 
     let mut asks = Asks::default();
     let mut rounds = BTreeSet::new();
+    let mut resting = BTreeSet::new();
     let mut slides = true;
     for (&(m, r), rails) in &beside {
         pay(at.budget, cx.stop)?;
@@ -155,21 +161,18 @@ pub(super) fn foot(
             continue;
         };
         let n = p.frame().z().as_vec() * out;
-        if n.dot(t).abs() <= zone || !at.above(r, p.frame().origin(), n)? {
+        if goes(n, t).mag() <= zone || !at.above(r, p.frame().origin(), n)? {
             continue;
         }
         let Some(rail) = at.rail(r, rails)? else {
             continue;
         };
-        let Some((wall, across)) = at.wall(r, m, n)? else {
+        let Some(across) = at.walls(r, m, n, moved)? else {
             continue;
         };
-        slides = slides && rail && across;
-        match wall {
-            Wall::Rolled => slides = false,
-            Wall::Plane(s) => asks.walls.push((s, 0.0)),
-            Wall::Along(x, y) => asks.walls.extend([(x, 0.0), (y, 0.0)]),
-        }
+        slides = slides && rail && across.shown && !across.rolled;
+        asks.walls.extend(across.slid);
+        resting.extend(across.stay);
         rounds.insert(r);
     }
     if rounds.is_empty() {
@@ -179,15 +182,14 @@ pub(super) fn foot(
         pay(at.budget, cx.stop)?;
         match at.surface(m)? {
             Surface::Plane(p) => {
-                let n = p.frame().z().as_vec();
-                asks.moved.push((n, n.dot(t)));
+                asks.moved.push(p.frame().z().as_vec());
             }
             _ => asks.whole = true,
         }
     }
     let by = asks.translation(t, zone).filter(|_| slides);
     let still = match by {
-        Some(by) => at.taken(moved, &mut rounds, by)?,
+        Some(by) => at.taken(moved, &mut rounds, &resting, by)?,
         None => None,
     };
     Ok(Some(Foot {
@@ -239,37 +241,76 @@ fn fins(e: &Edge<'_>, budget: &mut Budget, stop: &Stop) -> Result<Vec<FaceId>, L
     Ok(across)
 }
 
-/// What the translation is held to: how far it goes along each direction.
+/// How far `v` goes along the unit vector `n`: of the stored numbers, multiplied out exactly and
+/// rounded once. Far along a wall the products are large and cancel, and what a plain sum of them
+/// loses is as much as the zone.
+fn goes(n: Vec3, v: Vec3) -> Ivl {
+    Expansion::height(Point3::ORIGIN, n, Point3::ORIGIN + v)
+}
+
+/// The most a translation by `v` takes `s` off itself, mm: the one measure of whether a wall stays,
+/// for the translation sought and for what it runs into. A cylinder's is how far its axis moves
+/// aside, whatever frame it is written on ([`scx_surface::same_surface`] reads the same). A net and
+/// a procedural surface are only themselves as recorded, so any move takes them off, and none is
+/// moved to see it.
+fn leaves(s: &Surface, v: Vec3) -> f64 {
+    match s {
+        Surface::Plane(p) => goes(p.frame().z().as_vec(), v).mag(),
+        Surface::Cylinder(c) => {
+            let z = vec3(c.frame().z().as_vec());
+            let aside = cross3(&vec3(v), &z);
+            let square = dot3(&aside, &aside).enclosure() / dot3(&z, &z).enclosure();
+            square.sqrt().mag()
+        }
+        Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_) => norm3_upper([v.x, v.y, v.z]),
+        // A net, a procedural surface.
+        _ => f64::INFINITY,
+    }
+}
+
+/// What the translation is held to.
 #[derive(Default)]
-struct Asks {
-    /// The walls' normals: it goes along none of them.
-    walls: Vec<(Vec3, f64)>,
-    /// The moved planes' normals, and how far each was asked to go.
-    moved: Vec<(Vec3, f64)>,
+struct Asks<'a> {
+    /// The walls that stay on their own surfaces: planes and cylinders.
+    walls: Vec<&'a Surface>,
+    /// The moved planes' normals: it goes as far along each as the move asked for.
+    moved: Vec<Vec3>,
     /// A moved face is no plane: it is the translation asked for, or none.
     whole: bool,
 }
 
-impl Asks {
+impl Asks<'_> {
     /// The translation asked for, `t`, where it does all this; else the shortest one that does,
-    /// each within `zone`.
+    /// each within `zone` ([`leaves`]).
     fn translation(&self, t: Vec3, zone: f64) -> Option<Vec3> {
-        let all = || self.walls.iter().chain(&self.moved);
-        let holds = |v: Vec3| all().all(|&(n, d)| (n.dot(v) - d).abs() <= zone);
+        let to = Point3::ORIGIN + t;
+        let holds = |v: Vec3, off: f64| {
+            let short = |&n: &Vec3| Expansion::height(to, n, Point3::ORIGIN + v).mag() <= off;
+            self.walls.iter().all(|s| leaves(s, v) <= off) && self.moved.iter().all(short)
+        };
         // The rounding of a wall's normal, over the move: a wall `t` leans off by more is slid along.
         // However long the move, no wall is left by more than the zone.
-        let exact = |v: Vec3| {
-            let off = (1.0e-12 * v.length()).min(zone);
-            all().all(|&(n, d)| (n.dot(v) - d).abs() <= off)
-        };
-        if exact(t) {
+        if holds(t, (1.0e-12 * t.length()).min(zone)) {
             return Some(t);
         }
         if self.whole {
             return None;
         }
+        let mut asked: Vec<(Vec3, f64)> = Vec::new();
+        for s in &self.walls {
+            match s {
+                Surface::Plane(p) => asked.push((p.frame().z().as_vec(), 0.0)),
+                // Two directions to solve for; the one distance of its axis is what it is held to.
+                Surface::Cylinder(c) => {
+                    let f = c.frame();
+                    asked.extend([(f.x().as_vec(), 0.0), (f.y().as_vec(), 0.0)]);
+                }
+                _ => return None,
+            }
+        }
+        asked.extend(self.moved.iter().map(|&n| (n, goes(n, t).mid())));
         let mut basis: Vec<(Vec3, f64)> = Vec::new();
-        for &(n, d) in all() {
+        for (n, d) in asked {
             let mut rest = n;
             for &(b, _) in &basis {
                 rest = rest - b * b.dot(rest);
@@ -281,18 +322,21 @@ impl Asks {
             }
         }
         let v = basis.iter().fold(Vec3::ZERO, |v, &(b, c)| v + b * c);
-        (v.is_finite() && holds(v)).then_some(v)
+        (v.is_finite() && holds(v, zone)).then_some(v)
     }
 }
 
-/// The face a round rests on beside the moved one.
-enum Wall {
-    /// A plane with this normal.
-    Plane(Vec3),
-    /// A cylinder about a direction square to these two.
-    Along(Vec3, Vec3),
-    /// One the round cannot slide along.
-    Rolled,
+/// What a round rests on across from a moved face.
+#[derive(Default)]
+struct Across<'a> {
+    /// The planes and cylinders it slides along.
+    slid: Vec<&'a Surface>,
+    /// The faces it is tangent to along it that are not moved: they stay where they are.
+    stay: Vec<FaceId>,
+    /// One of them is no plane and no cylinder: the round can't slide along it.
+    rolled: bool,
+    /// A wall is shown to be tangent, not only not told.
+    shown: bool,
 }
 
 /// How two faces meet across an edge.
@@ -404,7 +448,7 @@ impl<'a, 'b, 'c> Reading<'a, 'b, 'c> {
         let told = match read {
             Ok(Tangency::NotTangent { .. }) | Err(BodyqError::Refused(_)) => Joint::Sharp,
             Ok(Tangency::Tangent { .. }) if !nets => Joint::Smooth,
-            Ok(Tangency::Undecided { .. }) if self.rolled(&edge, &across)? => Joint::Smooth,
+            Ok(Tangency::Undecided { .. }) if self.at_a_pole(&edge, &across)? => Joint::Smooth,
             Ok(_) | Err(BodyqError::Unsupported(_)) => Joint::Open,
             Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
             Err(BodyqError::Exhausted { limit }) => {
@@ -416,10 +460,15 @@ impl<'a, 'b, 'c> Reading<'a, 'b, 'c> {
         Ok(told)
     }
 
-    /// Whether `e` is the circle of one ball that both faces across it are rolled by: the normal of each along
-    /// it is then the direction from the circle's centre, at a horn torus's pole too, where the
-    /// surface alone has none and its normal along this circle goes to that direction.
-    fn rolled(&self, e: &Edge<'_>, across: &[FaceId]) -> Result<bool, LocalError> {
+    /// Whether `e` ends at the pole of a horn torus and is shown to be tangent all the same. There the surface
+    /// alone has no normal, but the face has one along this edge: its limit on the meridian the edge
+    /// runs down, which the face's own use of it names. Nothing else is told here: an edge that ends at no
+    /// pole is as open as it was read.
+    ///
+    /// Each face's normal along the edge is compared with the direction from the circle's centre
+    /// ([`off_ball`]), and the two together are held to [`TANGENT_ANGLE`]. The rounding of the stored
+    /// places is allowed on top, both faces' together, up to as much again.
+    fn at_a_pole(&mut self, e: &Edge<'_>, across: &[FaceId]) -> Result<bool, LocalError> {
         let (
             &[a, b],
             EdgeShape::Curve {
@@ -430,11 +479,56 @@ impl<'a, 'b, 'c> Reading<'a, 'b, 'c> {
         else {
             return Ok(false);
         };
-        let from = |f: FaceId| -> Result<Option<f64>, LocalError> {
-            let side = out_side(self.body, f)?;
-            Ok(side.zip(ball_of(self.surface(f)?, c)).map(|(o, s)| o * s))
+        let zone = self.body.resolution().zone().mm();
+        let ends = [e.start().point(), e.end().point()];
+        let pole = |s: &Surface| match s {
+            Surface::Torus(t) => {
+                (t.pole()).is_some_and(|p| ends.iter().any(|&end| (end - p.point).length() <= zone))
+            }
+            _ => false,
         };
-        Ok(matches!((from(a)?, from(b)?), (Some(x), Some(y)) if x == y))
+        if !(pole(self.surface(a)?) || pole(self.surface(b)?)) {
+            return Ok(false);
+        }
+        let mut read = Vec::with_capacity(2);
+        for f in [a, b] {
+            let s = self.surface(f)?;
+            let along = if matches!(s, Surface::Torus(_)) {
+                self.meridian(f, e.id())?
+            } else {
+                None
+            };
+            let Some(out) = out_side(self.body, f)? else {
+                return Ok(false);
+            };
+            read.extend(off_ball(s, c, along).map(|off| (out, off)));
+        }
+        let [(x, p), (y, q)] = &read[..] else {
+            return Ok(false);
+        };
+        Ok(x * p.sign == y * q.sign && one_normal(p, q))
+    }
+
+    /// Where face `f`'s use of `e` begins and ends across the meridians, by its image: `None` where that is
+    /// no line down one of them.
+    fn meridian(&mut self, f: FaceId, e: EdgeId) -> Result<Option<[f64; 2]>, LocalError> {
+        for u in self.body.face(f).ok_or_else(|| absent(f.into()))?.uses() {
+            pay(self.budget, self.cx.stop)?;
+            if u.edge().id() != e {
+                continue;
+            }
+            return Ok(match u.geom() {
+                UseGeom::Pcurve {
+                    curve: curve @ (Curve2::Line(_) | Curve2::AngleLine(_)),
+                    interval,
+                } => {
+                    let [from, to] = [interval.min(), interval.max()].map(|t| curve.point(t).x);
+                    ((to - from).abs() < 0.25).then_some([from, to])
+                }
+                _ => None,
+            });
+        }
+        Ok(None)
     }
 
     /// Whether one of `rails`, the edges between round `r` and a moved plane, runs along the round and is
@@ -458,13 +552,21 @@ impl<'a, 'b, 'c> Reading<'a, 'b, 'c> {
         Ok(open)
     }
 
-    /// The wall of round `r` across from its rail on the moved plane `m`, normal `n`, and whether
-    /// it is shown to be tangent there. `None` where there is none, or one that makes no corner with `m`.
-    fn wall(&mut self, r: FaceId, m: FaceId, n: Vec3) -> Result<Option<(Wall, bool)>, LocalError> {
+    /// What round `r` rests on across from its rail on the moved plane `m`, normal `n`: every face
+    /// that is shown to be tangent along it, or where none is, whether one is not told. `None` where
+    /// there is none, or none that makes a corner with `m`.
+    fn walls(
+        &mut self,
+        r: FaceId,
+        m: FaceId,
+        n: Vec3,
+        moved: &BTreeSet<FaceId>,
+    ) -> Result<Option<Across<'a>>, LocalError> {
         let zone = self.body.resolution().zone().mm();
         let on = self.surface(r)?;
         let outline = self.outline(r)?;
-        let mut open = None;
+        let mut across = Across::default();
+        let mut open = false;
         for side in &outline.sides {
             pay(self.budget, self.cx.stop)?;
             let [a, b] = side.fins[..] else { continue };
@@ -472,48 +574,57 @@ impl<'a, 'b, 'c> Reading<'a, 'b, 'c> {
             if s == r || s == m || !along(on, &side.edge, zone) {
                 continue;
             }
-            let wall = match self.surface(s)? {
-                _ if matches!(on, Surface::Nurbs(_)) => Wall::Rolled,
-                Surface::Plane(p) => {
-                    let w = p.frame().z().as_vec();
-                    if w.cross(n).length() <= APART {
-                        continue;
-                    }
-                    Wall::Plane(w)
-                }
-                Surface::Cylinder(c) => {
-                    let f = c.frame();
-                    if f.z().as_vec().dot(n).abs() <= APART {
-                        continue;
-                    }
-                    Wall::Along(f.x().as_vec(), f.y().as_vec())
-                }
-                _ => Wall::Rolled,
+            let wall = self.surface(s)?;
+            // One that runs on from the moved face makes no corner with it.
+            let corner = match wall {
+                _ if matches!(on, Surface::Nurbs(_)) => true,
+                Surface::Plane(p) => p.frame().z().as_vec().cross(n).length() > APART,
+                Surface::Cylinder(c) => c.frame().z().as_vec().dot(n).abs() > APART,
+                _ => true,
             };
             match self.joint(side.edge.id())? {
-                Joint::Smooth => return Ok(Some((wall, true))),
-                Joint::Open => open = Some((wall, false)),
-                Joint::Sharp => {}
+                Joint::Sharp => continue,
+                Joint::Open => {
+                    open = open || corner;
+                    continue;
+                }
+                Joint::Smooth => {}
+            }
+            across.shown = across.shown || corner;
+            if moved.contains(&s) {
+                continue;
+            }
+            across.stay.push(s);
+            match wall {
+                Surface::Plane(_) | Surface::Cylinder(_) if corner => across.slid.push(wall),
+                _ => across.rolled = across.rolled || corner,
             }
         }
-        Ok(open)
+        Ok((across.shown || open).then_some(across))
     }
 
     /// Adds to `rounds`, moved by `by`, what they run into. Gives the faces beside them, across an edge or
     /// at a corner, that it leaves in place; `None` where a round runs into one that can't go along,
-    /// or that is not shown to belong to it or not.
+    /// or that is not shown to belong to it or not, or where one of `resting`, the walls the rounds
+    /// first found rest on, would not stay.
     fn taken(
         &mut self,
         moved: &BTreeSet<FaceId>,
         rounds: &mut BTreeSet<FaceId>,
+        resting: &BTreeSet<FaceId>,
         by: Vec3,
     ) -> Result<Option<BTreeSet<FaceId>>, LocalError> {
-        let (map, cx) = (Affine::translation(by), self.cx);
-        let over = self.body.bounding_box();
-        let stays = |s: &Surface| -> Result<bool, LocalError> {
-            let to = s.transformed(&map)?.0;
-            Ok(over.is_some_and(|o| same_surface(s, &to, &o, cx.doc.resolution())))
-        };
+        let zone = self.body.resolution().zone().mm();
+        // perf: read off the stored numbers, whatever the surface: a face met only at a corner costs the
+        // same as any, however large its net.
+        let stays = |s: &Surface| leaves(s, by) <= zone;
+        // A wall that is a round of the same faces too would have to stay and go.
+        for &g in resting.intersection(rounds) {
+            pay(self.budget, self.cx.stop)?;
+            if !stays(self.surface(g)?) {
+                return Ok(None);
+            }
+        }
         let mut still = BTreeSet::new();
         // The faces the translation would take off their own surfaces.
         let mut off = BTreeSet::new();
@@ -528,9 +639,12 @@ impl<'a, 'b, 'c> Reading<'a, 'b, 'c> {
                     }
                     let s = self.surface(g)?;
                     if !off.contains(&g) {
-                        if stays(s)? {
+                        if stays(s) {
                             still.insert(g);
                             continue;
+                        }
+                        if resting.contains(&g) {
+                            return Ok(None);
                         }
                         off.insert(g);
                     }
@@ -564,7 +678,7 @@ impl<'a, 'b, 'c> Reading<'a, 'b, 'c> {
                         {
                             continue;
                         }
-                        if stays(self.surface(g)?)? {
+                        if stays(self.surface(g)?) {
                             still.insert(g);
                         } else {
                             off.insert(g);
@@ -587,47 +701,62 @@ fn along(on: &Surface, e: &Edge<'_>, zone: f64) -> bool {
     }
 }
 
-/// The sign of `s`'s own normal against the direction from the centre of `c`, where `c` is the circle of a
-/// ball that `s` is rolled by: a great circle of a ball, a cross-section of a cylinder, the tube's circle of a
-/// torus whose tube does not cross its axis. `None` where it is not that to half of [`TANGENT_ANGLE`]
-/// and the rounding of the stored places, or where that rounding alone could hide a crease.
-fn ball_of(s: &Surface, c: &Circle) -> Option<f64> {
+/// How a surface's own normal along a circle stands to the direction from the circle's centre.
+struct OffBall {
+    /// The same way, or the other.
+    sign: f64,
+    /// The most the two are apart, radians.
+    angle: f64,
+    /// What of that the rounding of the stored places can be.
+    rounding: f64,
+}
+
+/// Whether two faces that are `a` and `b` off the ball of one circle have one normal along it: their
+/// angles together within [`TANGENT_ANGLE`] and what the rounding of the two can be. Where that rounding is
+/// more than [`TANGENT_ANGLE`] itself, a crease could hide in it, and it is not told.
+fn one_normal(a: &OffBall, b: &OffBall) -> bool {
+    let rounding = a.rounding + b.rounding;
+    rounding <= TANGENT_ANGLE && a.angle + b.angle <= TANGENT_ANGLE + rounding
+}
+
+/// [`OffBall`] of `s` along `c`, a circle of the ball that `s` is rolled by: a great circle of a ball,
+/// a cross-section of a cylinder, the tube's circle of a torus on the meridians `on` (where the face's image
+/// of it begins and ends). `None` for any other surface.
+///
+/// The normal is the direction from the ball's centre there. So a centre `d` off turns it by `d` over the
+/// radius, and a circle's plane that leans off the cross-section by as much as it leans. A radius that differs
+/// turns nothing but is counted too: the circle is then not on the surface.
+fn off_ball(s: &Surface, c: &Circle, on: Option<[f64; 2]>) -> Option<OffBall> {
     let (at, z) = (c.frame().origin(), c.frame().z().as_vec());
     let r = c.radius().mm();
-    let size = [at.x, at.y, at.z]
-        .into_iter()
-        .fold(r, |m, x| m.max(x.abs()));
-    let rounding = rounding_of_copies(size).mm() / r;
-    if rounding.is_nan() || rounding > EFF_ZERO_RAD {
-        return None;
-    }
-    let turn = TANGENT_ANGLE / 2.0 + rounding;
-    // How far the circle's centre and radius are from the ball's, and how far its plane is turned.
-    let (off, more, tilt, sense) = match s {
-        Surface::Sphere(b) => (
-            (at - b.frame().origin()).length(),
-            b.radius().mm() - r,
-            0.0,
-            b.sense(),
-        ),
-        Surface::Cylinder(b) => {
-            let (d, w) = (b.frame().z().as_vec(), at - b.frame().origin());
-            let off = (w - d * w.dot(d)).length();
-            (off, b.radius().mm() - r, d.cross(z).length(), b.sense())
+    let size = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+    let (centre, radius, off, lean, sense) = match s {
+        Surface::Sphere(b) => {
+            let o = b.frame().origin();
+            (o, b.radius().mm(), (at - o).length(), 0.0, b.sense())
         }
-        Surface::Torus(b) if b.major() >= b.minor() => {
-            let (d, w) = (b.frame().z().as_vec(), at - b.frame().origin());
-            let up = w.dot(d);
-            let flat = w - d * up;
-            let out = flat.length();
-            let off = up.abs() + (out - b.major().mm()).abs();
-            let tilt = z.dot(d).abs() + (z.dot(flat) / out).abs();
-            (off, b.minor().mm() - r, tilt, b.sense())
+        Surface::Cylinder(b) => {
+            let (o, d) = (b.frame().origin(), b.frame().z().as_vec());
+            let off = (at - o).cross(d).length();
+            (o, b.radius().mm(), off, d.cross(z).length(), b.sense())
+        }
+        Surface::Torus(b) => {
+            let (o, axis, major) = (b.frame().origin(), b.frame().z().as_vec(), b.major().mm());
+            // The way out from the axis at each end of the use, its normal on the outer equator.
+            let ways = on?.map(|u| b.normal(Point2::new(u, 0.0)).as_vec() * b.sense().sign());
+            let [way, end] = ways;
+            let apart = (way - end).length();
+            let off = (at - (o + way * major)).length() + apart * major;
+            let lean = z.cross(way.cross(axis)).length() + apart;
+            (o, b.minor().mm(), off, lean, b.sense())
         }
         _ => return None,
     };
-    let within = off + more.abs() <= turn * r && tilt <= turn;
-    within.then_some(sense.sign())
+    Some(OffBall {
+        sign: sense.sign(),
+        angle: (off + (radius - r).abs()) / r + lean,
+        rounding: rounding_of_copies(size(at).max(size(centre)).max(r)).mm() / r,
+    })
 }
 
 #[cfg(test)]

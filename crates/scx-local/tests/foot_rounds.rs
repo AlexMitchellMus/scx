@@ -9,6 +9,7 @@ use crate::common;
 
 use common::{class, doc, mm, plain, with_cx, with_nurbs_image};
 use core::f64::consts::PI;
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Done, PlainCx};
 use scx_brep::{Brep, FaceId};
 use scx_check::Class;
@@ -22,6 +23,7 @@ use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 
 const LONG: f64 = 24.0;
 
@@ -353,6 +355,95 @@ fn a_round_with_a_ridge_at_either_rail_is_not_carried() {
                 }
             }
         }
+    }
+}
+
+/// The rib of [`drawn`] over the first half of its length. Over the other half its wall curves away from where the
+/// round ends, about an axis along the round. With it the floor, the round and the flat half of the wall.
+fn half_curved() -> (Brep, [FaceId; 3]) {
+    let p = Point2::new;
+    let round = || off_by(0.0, Ridge::Wall);
+    let (flat, _) = drawn(round());
+    let corners = [
+        p(0.0, 20.0),
+        p(0.0, 0.0),
+        p(70.0, 0.0),
+        p(70.0, 20.0),
+        p(38.0, 20.0),
+        p(38.0, 32.0),
+        p(36.0, 32.0),
+        p(36.0, 28.0),
+    ];
+    let mut segments = vec![Segment::line(round().end(), corners[0])];
+    segments.extend(corners.windows(2).map(|w| Segment::line(w[0], w[1])));
+    let (centre, up) = (p(36.0, 22.0), round().start());
+    segments.push(Segment::arc(centre, corners[7], up, Sense::Forward));
+    segments.push(round());
+    let region = Region::new(segments, vec![], doc().resolution()).unwrap();
+    let span = Span::new(mm(LONG), mm(2.0 * LONG));
+    let curved =
+        scx_make::extrude(&region, &plain(), span, &mut PlainCx::new().cx(&doc())).unwrap();
+    let b = with_cx(|cx| boolean(&flat, &curved.body, BooleanOp::Union, cx));
+    let b = b.unwrap().body;
+    let find = |x: f64, y: f64, curved: bool| {
+        let mut on = b.faces().filter(|f| {
+            let flat = !matches!(f.surface(), Surface::Cylinder(_));
+            flat != curved
+                && f.uses().any(|u| {
+                    let m = u.edge().middle().unwrap();
+                    (m.x - x).abs() < 1e-6 && (m.y - y).abs() < 1e-6 && m.z < LONG + 1.0
+                })
+        });
+        let found = on.next().unwrap().id();
+        assert!(on.next().is_none());
+        found
+    };
+    // The two edges the round runs along: the floor beside the one, the flat half of the wall beside the other.
+    let named = [
+        find(28.0, 20.0, false),
+        find(28.0, 20.0, true),
+        find(30.0, 22.0, false),
+    ];
+    (b, named)
+}
+
+/// A round may rest on more than one wall along its length, and each of them stays. Here the second curves
+/// away from the first, and no one translation leaves both and the round between: the move is refused, and the
+/// curved wall is not taken along with the round.
+#[test]
+fn a_second_wall_along_the_round_is_not_taken_along() {
+    let (b, [floor, round, wall]) = half_curved();
+    for (f, t) in [
+        (floor, Vec2::new(0.0, 1.0)),
+        (floor, Vec2::new(0.0, -1.0)),
+        (wall, Vec2::new(-1.0, 0.0)),
+        (wall, Vec2::new(1.0, 0.0)),
+    ] {
+        match mv(&b, f, t) {
+            Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::TouchesBlend { faces }))) => {
+                assert_eq!(faces, [round]);
+            }
+            other => panic!("{f:?} by {t:?}: {:?}", other.map(|d| vol(&d.body))),
+        }
+    }
+}
+
+/// The floor and the wall moved together, askew: the round between them goes with both, and the one is not
+/// held in place for the other.
+#[test]
+fn a_round_between_two_faces_moved_goes_with_both() {
+    let was = rib((8.0, 12.0), 0.0, [2.0, 0.0]);
+    let (b, sides) = was.solid();
+    for (x, y) in [(-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+        let by = Motion::Translate(Vec3::new(x, y, 0.0));
+        let done = with_cx(|cx| move_faces(&b, &[sides[5], sides[6]], by, cx)).unwrap();
+        let to = was.moved(5, Vec2::new(x, 0.0)).moved(6, Vec2::new(0.0, y));
+        let want = to.volume();
+        assert!(
+            right(&done.body, want),
+            "{x} {y}: {} not {want}",
+            vol(&done.body)
+        );
     }
 }
 
