@@ -7,11 +7,23 @@ use scx_num::math::Affine;
 use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
 use scx_step::ProductTree;
 use scx_step::pmi::{Compartment, Datum, DatumRef, Item, On, Pmi, ToleranceKind, Zone, on_bodies};
+use scx_step::write::OccurrenceStyle;
 use scx_surface::Surface;
 use scx_testkit::bodies::made::{Hole, plate};
 
 fn save(parts: &[Part<'_>], root: usize, edition: Ap242Edition) -> String {
-    let options = WriteOptions::default().in_edition(edition);
+    save_with_styles(parts, root, edition, [])
+}
+
+fn save_with_styles(
+    parts: &[Part<'_>],
+    root: usize,
+    edition: Ap242Edition,
+    styles: impl IntoIterator<Item = OccurrenceStyle>,
+) -> String {
+    let options = WriteOptions::default()
+        .in_edition(edition)
+        .with_occurrence_styles(styles);
     let file = run(|cx| write(parts, root, &options, cx)).unwrap();
     assert_eq!(file.edition, edition);
     assert_eq!(file.omitted, []);
@@ -322,8 +334,11 @@ fn written_order(ex: &Exchange, position: u64) -> Vec<&str> {
         .collect()
 }
 
-fn read_position(text: &str, x: f64, expected: [&str; 3]) -> (ProductTree, Brep, Pmi<On>) {
-    let (ex, imp) = read_back(text);
+fn check_position(
+    (ex, imp): (Exchange, Import),
+    x: f64,
+    expected: [&str; 3],
+) -> (ProductTree, Brep, Pmi<On>) {
     let mut mapped = on_bodies(&scx_step::pmi::read(&ex), &imp.built);
     assert_eq!(mapped.skipped, []);
     assert_eq!(mapped.partial, []);
@@ -368,12 +383,12 @@ fn read_position(text: &str, x: f64, expected: [&str; 3]) -> (ProductTree, Brep,
 
 /// Only the imported tree, body and PMI go into the edit. Read the result from new text.
 fn after_move(text: &str, expected: [&str; 3]) -> (Brep, Vec<Compartment>) {
-    let (tree, body, marks) = read_position(text, 80.0, expected);
+    let (tree, body, marks) = check_position(read_back(text), 80.0, expected);
     let (mut pair, root) = parts(&tree, &body);
     pair.iter_mut().find(|p| p.name == "Plate").unwrap().pmi = marks;
     move_second(&mut pair[root]);
     let written = save(&pair, root, Ap242Edition::Third);
-    let (_, plate, mut reread) = read_position(&written, 85.0, expected);
+    let (_, plate, mut reread) = check_position(read_back(&written), 85.0, expected);
     (plate, reread.tolerances.remove(0).datums)
 }
 
@@ -424,4 +439,113 @@ fn the_bores_datum_precedence_is_independent_of_record_order_and_numbers_in_e3()
     let (_, control) = after_move(&original, order);
     assert_eq!(after_move(&shuffled, order).1, control);
     assert_eq!(after_move(&renumbered(&shuffled), order).1, control);
+}
+
+const RED: [f64; 3] = [1.0, 0.0, 0.0];
+
+/// Print just the file that led to the first failed comparison.
+struct StepInput(String);
+
+impl Drop for StepInput {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("{}", self.0);
+        }
+    }
+}
+
+/// Find the bore again by geometry and the two uses by name, all in this import.
+fn bore_colour(imp: &Import) -> Colour {
+    let [built] = imp.built.as_slice() else {
+        panic!("expected one shared plate")
+    };
+    let tree = &imp.read.products;
+    let look = &imp.presentation;
+    assert!(look.unresolved.is_empty(), "{:?}", look.unresolved);
+    assert!(look.styles.is_empty(), "definition: {:?}", look.styles);
+    assert_eq!(built.faces.len(), built.body.faces().count(), "face map");
+    assert_eq!(look.occurrences.len(), 1, "{:?}", look.occurrences);
+    let mut paint = None;
+    for placed in &tree.placed {
+        let usage = tree.instances[placed.instance].by.as_ref().unwrap();
+        let path = [usage.entity];
+        let name = &usage.name;
+        assert_eq!(look.style_at(&path, built.entity), None, "Pair/{name} body");
+        for &(item, face) in &built.faces {
+            let bore = matches!(
+                built.body.face(face).unwrap().surface(),
+                Surface::Cylinder(_)
+            );
+            let style = look.style_at(&path, item);
+            if name == "B" && bore {
+                let style = style.unwrap_or_else(|| panic!("Pair/B bore #{item} has no colour"));
+                assert_eq!(look.occurrences[&path[..]].len(), 1, "Pair/B overrides");
+                assert_eq!(style.colour, RED, "Pair/B bore #{item}");
+                assert_eq!(style.opacity.unwrap_or(1.0), 1.0, "Pair/B bore #{item}");
+                paint = Some(Colour::opaque(style.colour).unwrap());
+            } else {
+                assert_eq!(style, None, "Pair/{name} face #{item}");
+            }
+        }
+    }
+    paint.expect("no face mapped to the bore of Pair/B")
+}
+
+/// Paint at 80 mm, then move the painted use. Carry the colour through the file.
+fn move_painted_b(order: [&str; 3]) -> String {
+    #[derive(Debug)]
+    enum Edit {
+        Paint,
+        Move,
+    }
+    let mut text = with_position(order);
+    for edit in [Edit::Paint, Edit::Move] {
+        eprintln!("E3 {order:?}, B at 80 mm, {edit:?}");
+        let input = StepInput(text);
+        let file = read_back(&input.0);
+        let colour = match edit {
+            Edit::Paint => Colour::opaque(RED).unwrap(),
+            Edit::Move => bore_colour(&file.1),
+        };
+        let (tree, body, marks) = check_position(file, 80.0, order);
+        let (mut pair, root) = parts(&tree, &body);
+        pair.iter_mut().find(|p| p.name == "Plate").unwrap().pmi = marks;
+        if matches!(edit, Edit::Move) {
+            move_second(&mut pair[root]);
+        }
+        let b = pair[root]
+            .children
+            .iter()
+            .position(|c| c.name == "B")
+            .unwrap();
+        let paint = OccurrenceStyle {
+            path: vec![b],
+            body: 0,
+            face: Some(pmi::cylinders(&body)[0].1),
+            colour: Some(colour),
+            hidden: false,
+        };
+        text = save_with_styles(&pair, root, Ap242Edition::Third, [paint]);
+    }
+    text
+}
+
+#[test]
+fn moving_b_keeps_only_its_bore_red_and_preserves_datum_order_in_e3() {
+    for order in [["A", "B", "C"], ["A", "C", "B"]] {
+        let check = |case: &str, text: String| {
+            eprintln!("E3 {order:?}, A at 20 mm, B at 85 mm, {case}");
+            let input = StepInput(text);
+            let file = read_back(&input.0);
+            bore_colour(&file.1);
+            check_position(file, 85.0, order);
+        };
+        let written = move_painted_b(order);
+        check("as written", written.clone());
+        let shuffled = reversed(&written);
+        assert_ne!(written, shuffled);
+        let changed = renumbered(&shuffled);
+        assert_ne!(shuffled, changed);
+        check("reordered and renumbered", changed);
+    }
 }

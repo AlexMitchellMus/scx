@@ -166,6 +166,11 @@ They carry the imported PMI onto the plate with `pmi::on_bodies`, move the secon
 requirement under A | B | C and A | C | B. Reversing the records or renumbering their
 references leaves the requirement unchanged.
 
+To check face color as well, give only the bore of the second use a color. Read the
+export into a fresh model, first as written and then with the records reordered and
+renumbered. The position requirement must still refer to the bore in the same datum
+order. The first use and the other faces of the second use must remain uncolored.
+
 ## Carrying exact links on an AP242 mesh
 
 Use `write::Mesh::of_import_for_edition` with the original exchange and the intended
