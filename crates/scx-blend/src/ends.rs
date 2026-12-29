@@ -1218,6 +1218,14 @@ fn not_read(e: EdgeId, cause: crate::TraceError) -> PlanError {
     }
 }
 
+/// The style `own` has for an end of its own, its edge and its vertex: `own` in their order, as the options a
+/// blend is built by have it, so that many such ends are not each looked for among all.
+pub(crate) fn own_style(own: &[EndAt], at: (EdgeId, VertexId)) -> Option<EndStyle> {
+    debug_assert!(own.is_sorted_by_key(|x| (x.edge, x.vertex)));
+    let i = own.binary_search_by_key(&at, |x| (x.edge, x.vertex)).ok()?;
+    own.get(i).map(|x| x.style)
+}
+
 /// The style asked at each end of the blend of `asks`, or the refusal of a style that can't be
 /// asked there, before anything is built.
 pub(crate) fn asked(

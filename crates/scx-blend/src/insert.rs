@@ -3571,7 +3571,7 @@ fn step_read(
         }
         _ => Vec::new(),
     };
-    let own = BlendOptions {
+    let mut own = BlendOptions {
         ends: if as_before {
             crate::EndStyle::AsBefore
         } else {
@@ -3586,6 +3586,7 @@ fn step_read(
             .collect(),
         ..opts.clone()
     };
+    own.end_at.sort_unstable_by_key(|x| (x.edge, x.vertex));
     if own.ends.stops() && !cx.promotes() {
         counted((since, &mut *read), cx, |b, cx| {
             crate::ends::refuse_wide_on_nets(body, asks, opts, b, cx.stop)

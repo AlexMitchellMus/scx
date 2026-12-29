@@ -725,10 +725,10 @@ pub struct BlendOptions {
 
 impl BlendOptions {
     /// The style asked for the end of `edge` at `vertex`: its own ([`Self::end_at`]), else the one
-    /// for every end ([`Self::ends`]).
+    /// for every end ([`Self::ends`]). Asked of the options a blend is built by, whose ends are in order
+    /// ([`crate::ends::own_style`]).
     pub(crate) fn style_at(&self, edge: EdgeId, vertex: VertexId) -> crate::EndStyle {
-        let own = |x: &&crate::EndAt| (x.edge, x.vertex) == (edge, vertex);
-        self.end_at.iter().find(own).map_or(self.ends, |x| x.style)
+        crate::ends::own_style(&self.end_at, (edge, vertex)).unwrap_or(self.ends)
     }
 }
 

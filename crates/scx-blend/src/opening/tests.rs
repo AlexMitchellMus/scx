@@ -13,13 +13,16 @@ use scx_make::Span;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{Region, Segment};
 
-use super::{Bound, Loops, Seen, bound, comes_past, other_foot};
+use super::{
+    Bound, Loops, Seen, Stretch, bound, comes_past, first_below, most, other_foot, over as off,
+};
 use crate::flat::Halt;
 
 /// The plane of the body's face.
@@ -835,4 +838,74 @@ fn a_loop_is_walked_once_and_a_stop_is_heard_on_the_way() {
     let mut fresh = Budget::unlimited();
     let none = Loops::default().of(&body, face, &mut fresh, &stop).is_err();
     assert!(none && fresh.used() == 0);
+}
+
+/// A long curved foot of `n` spans: `(3 t, 0.4 sin(pi t))` drawn by its control points.
+fn long_foot(n: u32) -> Curve {
+    let (p, n) = (3, n as usize);
+    let count = n + p;
+    let inner = (1..n).map(|i| i as f64 / n as f64);
+    let mut knots = vec![0.0; p + 1];
+    knots.extend(inner);
+    knots.extend(vec![1.0; p + 1]);
+    let points = (0..count).map(|i| {
+        let t = i as f64 / (count - 1) as f64;
+        [3.0 * t, 1.6 * t * (1.0 - t), 0.0]
+    });
+    let knots = KnotVector::new(p, knots).unwrap();
+    Curve::Nurbs(
+        NurbsCurve::new(knots, points.collect(), None)
+            .unwrap()
+            .into(),
+    )
+}
+
+/// A long curved foot is paid for by its spans, whole and halved, before it is enclosed: a grant one short of the
+/// first reading pays for none of it. A foot of one span and a line cost a unit a piece, as they did.
+#[test]
+fn a_foot_of_many_spans_is_paid_for_by_the_span() {
+    let (o, x, y) = (Point3::ORIGIN, Vec3::X, Vec3::Y);
+    let whole = Extent1d::new(0.0, 1.0).unwrap();
+    let read = |c: &Curve, away: Vec3, limit: u64| {
+        let mut budget = Budget::new(limit);
+        let stop = Stop::new();
+        let read = comes_past(c, whole, (o, away), (o, x), 5.0, 1e-5, &mut budget, &stop);
+        (read, budget.used())
+    };
+    // nowhere past the plane it is seen from the other side of: one reading of all of it
+    for (n, want) in [(1, 1), (64, 64), (1000, 1000)] {
+        let foot = long_foot(n);
+        assert_eq!(foot.spans_over(0.0, 1.0) as u64, want);
+        assert_eq!(foot.spans_over(0.5, 0.5), 1);
+        let (told, used) = read(&foot, y * -1.0, u64::MAX);
+        assert_eq!((told.unwrap(), used), (Some(false), want));
+        let (short, used) = read(&foot, y * -1.0, want - 1);
+        assert!(matches!(short, Err(Halt::Exhausted(_))));
+        // the charge refused, and none after it
+        assert_eq!(used, want);
+    }
+    let line = Curve::Line(Line::through(o, Point3::new(3.0, 0.0, 0.0)).unwrap());
+    let (told, used) = read(&line, y, u64::MAX);
+    assert_eq!((told.unwrap(), used), (Some(false), 1));
+    // and in the searches of a run: as deep as 1.5 at the middle, found by halving
+    let foot = long_foot(1000);
+    let depth = |c: &Curve, p: [f64; 2]| Ivl::from(1.5) - off(c, p, o, x);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let at = first_below(&foot, [0.0, 1.0], depth, 1e-5, &mut budget, &stop);
+    assert!((at.unwrap().unwrap().unwrap() - 0.5).abs() < 1e-3);
+    let used = budget.used();
+    assert!(used >= 1000, "{used}");
+    let mut budget = Budget::unlimited();
+    let stretch: [Stretch<'_>; 1] = [(&foot, [0.0, 1.0])];
+    let all = |_: &Curve, _: [f64; 2]| Ivl::new(1.0, 1.0);
+    let past = |c: &Curve, p: [f64; 2]| off(c, p, o, y);
+    let most_past = most(&stretch, past, all, 1e-5, &mut budget, &stop);
+    assert!((most_past.unwrap().unwrap().lo - 0.4).abs() < 1e-3);
+    assert!(budget.used() >= 1000, "{}", budget.used());
+    // a stop asked before it is answered before the reading
+    stop.set();
+    let mut budget = Budget::unlimited();
+    let made = first_below(&foot, [0.0, 1.0], depth, 1e-5, &mut budget, &stop);
+    assert!(matches!(made, Err(Halt::Stopped)));
+    assert_eq!(budget.used(), 0);
 }

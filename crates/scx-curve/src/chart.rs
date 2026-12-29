@@ -521,12 +521,8 @@ impl OnChart {
     /// number on this pcurve's parameter.
     #[must_use]
     pub fn spans_over(&self, a: f64, b: f64) -> usize {
-        let Curve::Nurbs(n) = &self.curve else {
-            return 1;
-        };
-        let (ts, knots) = (self.curve_span(a, b), n.knots());
-        let past = knots.partition_point(|&k| k <= ts.lo);
-        1 + knots.partition_point(|&k| k < ts.hi).saturating_sub(past)
+        let ts = self.curve_span(a, b);
+        self.curve.spans_over(ts.lo, ts.hi)
     }
 
     /// An enclosure of the uv over `[a, b]`, `a < b`: the chart's inverse of the 3-D curve's

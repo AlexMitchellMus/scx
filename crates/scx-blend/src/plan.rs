@@ -3104,8 +3104,8 @@ impl Plan {
     /// Whether the blend of `e` stops at `v` on the plane of the wall there, however the opening goes on
     /// behind it ([`crate::EndStyle::Square`], [`crate::behind_front`]).
     pub(crate) fn stops_at(&self, e: EdgeId, v: VertexId) -> bool {
-        let own = self.end_at.iter().find(|x| (x.edge, x.vertex) == (e, v));
-        self.stops && own.is_none_or(|x| x.style == crate::EndStyle::Square)
+        let own = crate::ends::own_style(&self.end_at, (e, v));
+        self.stops && own.is_none_or(|x| x == crate::EndStyle::Square)
     }
 
     /// This plan with the pairs `opened` ([`Reads::opened`]).
@@ -3940,8 +3940,7 @@ fn plan_body(
     };
     // whether the blend of an edge ends on the end wall's plane where the opening widens behind it
     let stops_at = |e: EdgeId, v: VertexId| {
-        let own = own_styles.iter().find(|x| (x.edge, x.vertex) == (e, v));
-        own.map_or(style, |x| x.style) == crate::EndStyle::Square
+        crate::ends::own_style(own_styles, (e, v)).unwrap_or(style) == crate::EndStyle::Square
     };
     // The asked edges in first-appearance order, each with its ask and convexity.
     let mut order = Vec::new();

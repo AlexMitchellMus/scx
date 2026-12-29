@@ -120,10 +120,18 @@ pub(crate) fn ring_of(body: &Brep, face: FaceId, pick: EdgeId) -> Option<(Vec<Us
     })
 }
 
-/// One piece of a curve or one use of a loop, asked for the stop and paid for before it is read.
-fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+/// One use of a loop, or one step as small, asked for the stop and paid for before it is read.
+pub(crate) fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
     stop.check().map_err(|_| Halt::Stopped)?;
     budget.charge(1).map_err(Halt::Exhausted)
+}
+
+/// The piece `[a, b]` of `curve`, asked for the stop and paid for before it is enclosed: a unit for each span the
+/// enclosure goes over ([`Curve::spans_over`]), so that a long spline read whole is no one step.
+fn pay_over(curve: &Curve, [a, b]: [f64; 2], budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+    stop.check().map_err(|_| Halt::Stopped)?;
+    let spans = curve.spans_over(a.min(b), a.max(b)) as u64;
+    budget.charge(spans).map_err(Halt::Exhausted)
 }
 
 /// The loops of one face, and where each of its edges is first used in them.
@@ -464,7 +472,7 @@ impl Seen {
         for (i, &(c, [a, b])) in run.iter().enumerate() {
             let mut left = vec![[a, b]];
             while let Some([s, e]) = left.pop() {
-                pay(budget, stop)?;
+                pay_over(c, [s, e], budget, stop)?;
                 let v = short(c, [s, e]);
                 if v.lo > 0.0 && may.is_none() {
                     continue;
@@ -622,7 +630,7 @@ fn most(
     }
     let mut made = 0;
     while let Some((c, [a, b])) = left.pop() {
-        pay(budget, stop)?;
+        pay_over(c, [a, b], budget, stop)?;
         let v = value(c, [a, b]);
         let h = held(c, [a, b]);
         if h.hi < 0.0 || v.hi <= found {
@@ -662,7 +670,7 @@ fn first_below(
     let mut left = vec![[a, b]];
     let mut made = 0;
     while let Some([a, b]) = left.pop() {
-        pay(budget, stop)?;
+        pay_over(curve, [a, b], budget, stop)?;
         let v = value(curve, [a, b]);
         if v.lo > tol {
             continue;
@@ -782,7 +790,7 @@ pub(crate) fn comes_past(
     let mut left = vec![[interval.min(), interval.max()]];
     let mut made = 1;
     while let Some([a, b]) = left.pop() {
-        pay(budget, stop)?;
+        pay_over(curve, [a, b], budget, stop)?;
         let past = over(curve, [a, b], from, away);
         let depth = over(curve, [a, b], start, into);
         if past.hi <= tol || depth.hi <= tol || depth.lo >= back - tol {

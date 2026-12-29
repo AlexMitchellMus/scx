@@ -6006,6 +6006,8 @@ fn ends_on_wall(
     // the trace starts at the edge's middle, so a rail not on its face all along is off it there or
     // is found to leave it between the edge's ends
     for o in plan.overflows() {
+        cx.stop.check()?;
+        budget.charge(1)?;
         let Overflow::Leaves {
             chain,
             run: k,
