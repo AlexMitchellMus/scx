@@ -32,6 +32,7 @@ use scx_ssi::analytic::{Contact, IntersectionCurve};
 use scx_surface::{Cone, Cylinder, Plane, RecognizeKinds, Sphere, Surface, Torus};
 
 use super::Held;
+use super::eaten::{Bounds, judged};
 use super::flat::Flat;
 use super::{
     Band, Distances, Plan, RING_PIECES, Stretch, Tube, anchored, arc_between, beside_plane,
@@ -1216,7 +1217,7 @@ fn the_region_a_flat_bounds_is_read_on_the_grant() {
         (out, budget.used())
     };
     let (out, full) = run(u64::MAX, false);
-    assert!(matches!(out, Ok(Some(true))), "{out:?}");
+    assert!(matches!(out, Ok(Bounds::Region)), "{out:?}");
     assert_eq!(full, 1 + 4 + 4);
     for limit in 0..full {
         let (out, _) = run(limit, false);
@@ -1225,6 +1226,47 @@ fn the_region_a_flat_bounds_is_read_on_the_grant() {
     let (out, used) = run(full, true);
     assert!(matches!(out, Err(LocalError::Stopped)), "{out:?}");
     assert_eq!(used, 0);
+}
+
+/// A stop set while the region is made ends the deletion, whether its loops hold or not.
+#[test]
+fn a_stop_set_while_a_region_is_made_is_told_before_its_answer() {
+    let doc = Document::default();
+    let mut cx = PlainCx::new();
+    let body = scx_make::block(&Frame::WORLD, [Length::from_mm(4.0); 3], &mut cx.cx(&doc))
+        .unwrap()
+        .body;
+    let res = doc.resolution();
+    let square = |far: f64| {
+        let at = [[0.0, 0.0], [far, 0.0], [far, 4.0], [0.0, 4.0]].map(|[x, y]| Point2::new(x, y));
+        let side = |i: usize| scx_planar::Segment::line(at[i], at[(i + 1) % 4]);
+        (0..4).map(side).collect::<Vec<_>>()
+    };
+    for (hole, says) in [(2.0, Bounds::Crossed), (0.0, Bounds::Region)] {
+        for set in [false, true] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let at = (res, res.xsect().mm());
+            let work = planning(&body, at, &mut budget, &stop, Distances::Automatic);
+            let holes = if hole > 0.0 {
+                vec![square(hole)]
+            } else {
+                vec![]
+            };
+            let out = judged(&work, || {
+                let made = scx_planar::Region::drawn(square(4.0), holes, res);
+                assert_eq!(made.is_ok(), says == Bounds::Region);
+                if set {
+                    stop.set();
+                }
+                made
+            });
+            if set {
+                assert!(matches!(out, Err(LocalError::Stopped)), "{out:?}");
+            } else {
+                assert!(matches!(out, Ok(b) if b == says), "{out:?}");
+            }
+        }
+    }
 }
 
 /// Whether `out` says that `limit` units of work ran out.

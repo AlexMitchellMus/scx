@@ -20,7 +20,8 @@ use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
 use scx_local::{
-    DeleteRefusal, DeleteUnsupported, LocalCause, LocalError, LocalRefusal, NoClosure, delete_faces,
+    DeleteRefusal, DeleteUnsupported, LocalCause, LocalDefect, LocalError, LocalRefusal, NoClosure,
+    delete_faces,
 };
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -342,18 +343,18 @@ fn a_boss_runs_on_to_the_plate_or_is_refused() {
 
 /// A plate with a boss of radius `r` on it, 10 high and chamfered 1.
 fn bossed(r: f64) -> Brep {
-    let outline = [
+    let boss = turned(&bossed_outline(r), HERE);
+    both(&plate(20.0, HERE), &boss, BooleanOp::Union)
+}
+
+fn bossed_outline(r: f64) -> [[f64; 2]; 5] {
+    [
         [0.0, 10.0],
         [r, 10.0],
         [r, 29.0],
         [r - 1.0, 30.0],
         [0.0, 30.0],
-    ];
-    both(
-        &plate(20.0, HERE),
-        &turned(&outline, HERE),
-        BooleanOp::Union,
-    )
+    ]
 }
 
 /// What of that boss's chamfer stands on the plate once it has run down to it.
@@ -420,8 +421,8 @@ fn a_boss_on_a_circle_in_arcs_is_the_boss_on_a_whole_one() {
     }
 }
 
-/// `b` with the edge from the plate's top at its long side `y = -15` a straight spline of `n` spans.
-fn spline_side(b: &Brep, n: usize) -> Brep {
+/// `b` with the edge from the plate's top at its long side `y = -15` on `curve` of its ends.
+fn side_on(b: &Brep, curve: impl FnOnce(Point3, Point3) -> NurbsCurve<3>) -> Brep {
     let on = |e: &scx_brep::Edge<'_>| {
         e.ends().iter().all(|&v| {
             let p = b.vertex(v).unwrap().point();
@@ -430,17 +431,7 @@ fn spline_side(b: &Brep, n: usize) -> Brep {
     };
     let e = b.edges().find(on).unwrap();
     let [p, q] = e.ends().map(|v| b.vertex(v).unwrap().point());
-    let inner = (1..n).map(|i| i as f64 / n as f64);
-    let knots: Vec<f64> = [0.0; 4].into_iter().chain(inner).chain([1.0; 4]).collect();
-    // Each point where its three knots average, so the curve runs evenly.
-    let points: Vec<[f64; 3]> = knots
-        .windows(5)
-        .map(|k| {
-            let t = (k[1] + k[2] + k[3]) / 3.0;
-            [p.x + (q.x - p.x) * t, p.y, p.z]
-        })
-        .collect();
-    let curve = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+    let curve = curve(p, q);
     let mut d = b.edit();
     let interval = curve.domain();
     d.edge_mut(e.id()).unwrap().shape = EdgeShape::Curve {
@@ -451,6 +442,445 @@ fn spline_side(b: &Brep, n: usize) -> Brep {
         d.write_pcurves(f.face, &doc()).unwrap();
     }
     d.finish(&doc()).unwrap().0
+}
+
+/// `b` with that edge ([`side_on`]) a straight spline of `n` spans.
+fn spline_side(b: &Brep, n: usize) -> Brep {
+    let inner = (1..n).map(|i| i as f64 / n as f64);
+    let knots: Vec<f64> = [0.0; 4].into_iter().chain(inner).chain([1.0; 4]).collect();
+    side_on(b, |p, q| {
+        // Each point where its three knots average, so the curve runs evenly.
+        let points = knots.windows(5).map(|k| {
+            let t = (k[1] + k[2] + k[3]) / 3.0;
+            [p.x + (q.x - p.x) * t, p.y, p.z]
+        });
+        let points = points.collect();
+        NurbsCurve::new(KnotVector::new(3, knots.clone()).unwrap(), points, None).unwrap()
+    })
+}
+
+/// `b` with the edge from the plate's top at its long side `y = -15` on one straight Bezier curve of
+/// `poles` along it, each at its share of the way, with `weights`.
+fn bezier_side(b: &Brep, poles: &[f64], weights: Option<Vec<f64>>) -> Brep {
+    let p = poles.len() - 1;
+    let knots = [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+    side_on(b, |from, to| {
+        let at = |&t: &f64| [from.x + (to.x - from.x) * t, from.y, from.z];
+        let points = poles.iter().map(at).collect();
+        NurbsCurve::new(KnotVector::new(p, knots).unwrap(), points, weights).unwrap()
+    })
+}
+
+fn even(p: usize) -> Vec<f64> {
+    (0..=p).map(|i| i as f64 / p as f64).collect()
+}
+
+/// The plate's side written as one straight curve of any degree, weighted or not, is the side it
+/// was: the chamfer runs down where it has room, and is refused where the plate ends first.
+#[test]
+fn a_straight_side_of_any_degree_is_the_side() {
+    for r in [4.0, 10.0] {
+        for b in [bossed(r), rims_cut(&bossed(r), 20.0, 2)] {
+            for p in [1, 2, 3, 4, 5, 9, 10, 14] {
+                for weighted in [false, true] {
+                    let w = |i: usize| 1.0 + (i % 2) as f64;
+                    let weights = weighted.then(|| (0..=p).map(w).collect());
+                    let b = bezier_side(&b, &even(p), weights);
+                    let name = format!("r {r} degree {p} weighted {weighted}");
+                    match del(&b, &walls(&b, r)) {
+                        // (the Full check takes minutes over a weighted edge of degree 9)
+                        Ok(made) if r < 5.0 && weighted && p > 5 => {
+                            assert!((vol(&made) - 24000.0 - skirt(r)).abs() < 1e-5, "{name}");
+                        }
+                        Ok(made) if r < 5.0 => holds(&made, 24000.0 + skirt(r), 1e-9, &name),
+                        Ok(made) => panic!("{name}: a body of {}", vol(&made)),
+                        Err(e) => {
+                            assert_eq!(
+                                (r, why(&e)),
+                                (10.0, Some(NoClosure::NotEnclosed)),
+                                "{name}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A side no reading takes (degree 10, its poles once back on their way) is told from one crossed.
+#[test]
+fn a_side_that_cannot_be_read_is_refused_by_that_name() {
+    let mut poles = even(10);
+    poles.swap(5, 6);
+    for r in [4.0, 10.0] {
+        let b = bezier_side(&bossed(r), &poles, None);
+        let e = del(&b, &walls(&b, r)).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                LocalError::Unsupported(LocalCause::Delete(
+                    DeleteUnsupported::UnreadOutline { .. }
+                ))
+            ),
+            "{r}: {e:?}"
+        );
+    }
+}
+
+/// [`bossed`]'s boss leaning by `tilt` about the x direction through the middle of the plate's top.
+fn leaning(r: f64, tilt: f64, at: At) -> Brep {
+    let (s, c) = tilt.sin_cos();
+    let up = Vec3::new(0.0, -s, c);
+    let a = at.seam.to_radians();
+    let away = Vec3::X * a.cos() + up.cross(Vec3::X) * a.sin();
+    let o = Point3::new(at.out, at.out, at.out + 20.0 * at.scale);
+    let frame = Frame::new(o, away.cross(up), away).unwrap();
+    let outline = [
+        [0.0, -10.0],
+        [r, -10.0],
+        [r, 9.0],
+        [r - 1.0, 10.0],
+        [0.0, 10.0],
+    ]
+    .map(|[x, y]| Point2::new(x * at.scale, y * at.scale));
+    let sides = (0..5)
+        .map(|i| Segment::line(outline[i], outline[(i + 1) % 5]))
+        .collect();
+    let region = Region::new(sides, vec![], doc().resolution()).unwrap();
+    let boss = scx_make::revolve(
+        &region,
+        &frame,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    both(&plate(20.0, at), &boss, BooleanOp::Union)
+}
+
+/// What stands on the plate once that boss's chamfer has run down to it: the cone of slope one with
+/// its point `r + 9` along the axis, cut by the leaning plane in an ellipse, less the point's end.
+fn leaning_skirt(r: f64, tilt: f64) -> f64 {
+    let (s, c) = tilt.sin_cos();
+    let d = c * c - s * s;
+    PI * ((r + 9.0).powi(3) * (c * c / d).powf(1.5) - (r - 1.0).powi(3)) / 3.0
+}
+
+/// How far down the lean that cone reaches on the plate, whose side is 15 off.
+fn leaning_reach(r: f64, tilt: f64) -> f64 {
+    (r + 9.0) / (tilt.cos() - tilt.sin())
+}
+
+/// `b` with its ellipses cut in `n` arcs.
+fn ellipses_cut(b: &Brep, n: usize) -> Brep {
+    let mut d = b.edit();
+    for e in b.edges() {
+        if let EdgeShape::Curve {
+            curve: Curve::Ellipse(_),
+            interval,
+        } = e.shape()
+        {
+            let at: Vec<f64> = (1..n)
+                .map(|i| interval.min() + interval.length() * i as f64 / n as f64)
+                .collect();
+            d.split_edge_at(e.id(), &at).unwrap();
+        }
+    }
+    d.finish(&doc()).unwrap().0
+}
+
+/// A boss that leans runs down to an ellipse, whole or in arcs: right where the plate has room for it,
+/// refused where the ellipse runs out over a side, or where the chamfer never closes on the plate
+/// (it leans past the cone's own slope). Never a body whose loops cross.
+#[test]
+fn a_leaning_boss_runs_on_to_the_plate_or_is_refused() {
+    for r in [2.0, 4.0, 6.5, 10.0] {
+        for tilt in [
+            0.02, 0.1, 0.12, -0.12, 0.13, 0.17, 0.25, -0.25, 0.4, 0.7, 0.8, 1.0,
+        ] {
+            for seam in [0.0, 35.128, 90.0, 180.0] {
+                for n in [1, 2, 3] {
+                    let b = ellipses_cut(&leaning(r, tilt, At { seam, ..HERE }), n);
+                    let name = format!("r {r} tilt {tilt} seam {seam} arcs {n}");
+                    let fits = tilt.abs() < 0.7 && leaning_reach(r, tilt.abs()) < 15.0;
+                    match del(&b, &walls(&b, r)) {
+                        Ok(made) if fits => {
+                            holds(&made, 24000.0 + leaning_skirt(r, tilt), 1e-9, &name);
+                        }
+                        Ok(made) => panic!("{name}: a body of {}", vol(&made)),
+                        // The thin boss whose seam is on its uphill side is refused, as it was.
+                        Err(e) if fits => assert_eq!(
+                            (r, seam, tilt > 0.0, why(&e)),
+                            (2.0, 90.0, true, Some(NoClosure::NoMeet)),
+                            "{name}: {e:?}"
+                        ),
+                        Err(e) if r == 4.0 && tilt.abs() == 0.25 && seam != 90.0 => {
+                            assert_eq!(why(&e), Some(NoClosure::NotEnclosed), "{name}: {e:?}");
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The leaning boss a hundredth and a thousand times the size, and far out.
+#[test]
+fn a_leaning_boss_is_the_same_at_every_size_and_place() {
+    for (scale, out) in [(0.01, 0.0), (1000.0, 0.0), (1.0, 1e5), (1.0, -1e5)] {
+        for seam in SEAMS {
+            let at = At { scale, out, seam };
+            let b = leaning(4.0, 0.1, at);
+            let made = del(&b, &walls(&b, 4.0 * scale)).unwrap_or_else(|e| panic!("{at:?}: {e:?}"));
+            let near = if out == 0.0 { 1e-9 } else { 1e-7 };
+            let want = (24000.0 + leaning_skirt(4.0, 0.1)) * scale.powi(3);
+            holds(&made, want, near, &format!("{at:?}"));
+            let b = leaning(4.0, -0.25, at);
+            let e = del(&b, &walls(&b, 4.0 * scale)).unwrap_err();
+            // (at a thousand times the size a pcurve may miss its edge before the flat is read)
+            let missed =
+                scale == 1000.0 && matches!(e, LocalError::Defect(LocalDefect::Pcurves(_)));
+            let named = why(&e) == Some(NoClosure::NotEnclosed);
+            assert!(named || missed, "{at:?}: {e:?}");
+        }
+    }
+}
+
+/// With exact NURBS images of its wall or of the plate's flats the boss, upright or leaning, heals to
+/// the same body or is refused as it is; the cone's image is refused either way.
+#[test]
+fn a_boss_of_nurbs_twins_is_the_boss_or_refused() {
+    for (r, tilt) in [(4.0, 0.0), (4.0, 0.1), (4.0, 0.25), (10.0, 0.0)] {
+        let b = leaning(r, tilt, HERE);
+        let gone = walls(&b, r);
+        let of = |keep: fn(&Surface) -> bool| -> Vec<FaceId> {
+            b.faces()
+                .filter(|f| keep(f.surface()))
+                .map(scx_brep::Face::id)
+                .collect()
+        };
+        for (what, nets, cone) in [
+            ("wall", of(|s| matches!(s, Surface::Cylinder(_))), false),
+            ("planes", of(|s| matches!(s, Surface::Plane(_))), false),
+            ("cone", of(|s| matches!(s, Surface::Cone(_))), true),
+            ("all", of(|_| true), true),
+        ] {
+            let name = format!("{what} r {r} tilt {tilt}");
+            let twin = nurbs_twin_of(&b, &nets).unwrap().body;
+            let fits = leaning_reach(r, tilt) < 15.0;
+            match del(&twin, &gone) {
+                Ok(made) if fits && !cone => {
+                    holds(&made, 24000.0 + leaning_skirt(r, tilt), 1e-9, &name);
+                }
+                Ok(made) => panic!("{name}: a body of {}", vol(&made)),
+                Err(e) => {
+                    let named = if cone {
+                        NoClosure::NoMeet
+                    } else {
+                        NoClosure::NotEnclosed
+                    };
+                    assert!(cone || !fits, "{name}: {e:?}");
+                    assert_eq!(why(&e), Some(named), "{name}: {e:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A plate 20 high over the outline 40 by 30 whose side `x = 20` is one curve that leaves both its
+/// ends square to it, `d` out (or in), as a cubic or of degree 5.
+fn bulged(d: f64, high: bool) -> Brep {
+    let p = Point2::new;
+    let far = if high {
+        let at = [
+            [0.0, -15.0],
+            [d, -15.0],
+            [d, -15.0],
+            [d, 15.0],
+            [d, 15.0],
+            [0.0, 15.0],
+        ];
+        Segment::bezier(&at.map(|[x, y]| p(20.0 + x, y))).unwrap()
+    } else {
+        Segment::cubic(
+            p(20.0, -15.0),
+            p(20.0 + d, -15.0),
+            p(20.0 + d, 15.0),
+            p(20.0, 15.0),
+        )
+    };
+    let outline = vec![
+        Segment::line(p(-20.0, -15.0), p(20.0, -15.0)),
+        far,
+        Segment::line(p(20.0, 15.0), p(-20.0, 15.0)),
+        Segment::line(p(-20.0, 15.0), p(-20.0, -15.0)),
+    ];
+    let region = Region::drawn(outline, vec![], doc().resolution()).unwrap();
+    scx_make::extrude(
+        region.region(),
+        &Frame::WORLD,
+        scx_make::Span::new(mm(0.0), mm(20.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+/// `b` with `gone` deleted holds `want` where the plate has room, and is refused where it has not.
+fn runs_down(name: &str, b: &Brep, gone: &[FaceId], fits: Option<f64>) {
+    match (del(b, gone), fits) {
+        (Ok(made), Some(want)) => holds(&made, want, 1e-9, name),
+        (Ok(made), None) => panic!("{name}: a body of {}", vol(&made)),
+        (Err(e), Some(_)) => panic!("{name}: {e:?}"),
+        (Err(_), None) => {}
+    }
+}
+
+/// A plate with a side that bows out or in, a curve of degree 3 or 5: the chamfer is held to the
+/// curve, not to its ends.
+#[test]
+fn a_boss_beside_a_curved_side_is_held_to_the_curve() {
+    let bowed = |d: f64, high: bool| {
+        let plate = bulged(d, high);
+        // The side leaves its ends square to it: 3/5 of the box beside it, 5/6 at degree 5.
+        let share = if high { 5.0 / 6.0 } else { 0.6 };
+        let bare = 20.0 * (1200.0 + share * 30.0 * d);
+        (plate, bare)
+    };
+    for (d, high, r, fits) in [
+        (20.0, false, 3.0, true),
+        (20.0, false, 4.0, true),
+        (20.0, false, 8.0, false),
+        (-8.0, false, 4.0, true),
+        (-14.0, false, 3.0, false),
+        (-14.0, false, 4.0, false),
+        (20.0, true, 4.0, true),
+        (20.0, true, 8.0, false),
+        (-8.0, true, 3.0, true),
+        (-8.0, true, 4.0, false),
+        (-14.0, true, 4.0, false),
+    ] {
+        let (plate, bare) = bowed(d, high);
+        let boss = turned(&bossed_outline(r), HERE);
+        let b = both(&plate, &boss, BooleanOp::Union);
+        let name = format!("{d} {high} {r}");
+        runs_down(&name, &b, &walls(&b, r), fits.then(|| bare + skirt(r)));
+    }
+}
+
+/// A cylinder through the plate, chamfered at both its ends: both chamfers run down to the plate.
+#[test]
+fn a_boss_through_the_plate_runs_down_at_both_ends() {
+    for r in [4.0, 5.9, 6.1, 10.0] {
+        let outline = [
+            [0.0, -10.0],
+            [r - 1.0, -10.0],
+            [r, -9.0],
+            [r, 29.0],
+            [r - 1.0, 30.0],
+            [0.0, 30.0],
+        ];
+        let b = both(
+            &plate(20.0, HERE),
+            &turned(&outline, HERE),
+            BooleanOp::Union,
+        );
+        let fits = (r < 6.0).then(|| 24000.0 + 2.0 * skirt(r));
+        runs_down(&format!("{r}"), &b, &walls(&b, r), fits);
+    }
+}
+
+/// A block of the size `size` standing on `on`, the middle of its foot, along `n`.
+fn slab(n: Vec3, on: Point3, size: [f64; 3]) -> Brep {
+    let x = if n.x == 0.0 { Vec3::X } else { Vec3::Y };
+    let f = Frame::new(on, n, x).unwrap();
+    let o = on - f.x().as_vec() * (size[0] / 2.0) - f.y().as_vec() * (size[1] / 2.0);
+    let f = Frame::new(o, n, x).unwrap();
+    scx_make::block(&f, size.map(mm), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// A square boss, its top chamfered all round: the four chamfers run down to a square on the plate.
+#[test]
+fn a_square_boss_runs_on_to_the_plate_or_is_refused() {
+    for w in [4.0, 5.9, 6.1, 8.0, 12.0] {
+        let mut boss = slab(UP, Point3::new(0.0, 0.0, 10.0), [2.0 * w, 2.0 * w, 20.0]);
+        let mut gone_at = Vec::new();
+        for d in [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y] {
+            let edge = Point3::ORIGIN + d * w + UP * 29.0;
+            let over = slab(d + UP, edge, [60.0; 3]);
+            boss = both(&boss, &over, BooleanOp::Subtract);
+            gone_at.push(Point3::ORIGIN + d * w);
+        }
+        let b = both(&plate(20.0, HERE), &boss, BooleanOp::Union);
+        let wall = |s: &Surface| {
+            let Surface::Plane(p) = s else { return false };
+            let (o, n) = (p.frame().origin(), p.frame().z().as_vec());
+            let level = n.z.abs() < 1e-9;
+            level
+                && gone_at.iter().any(|&q| {
+                    n.cross(q - Point3::ORIGIN).length() < 1e-9 && (q - o).dot(n).abs() < 1e-9
+                })
+        };
+        let gone: Vec<FaceId> = b
+            .faces()
+            .filter(|f| wall(f.surface()))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(gone.len(), 4, "{w}");
+        let side = |x: f64| (2.0 * x).powi(3) / 6.0;
+        let fits = (w < 6.0).then(|| 24000.0 + side(w + 9.0) - side(w - 1.0));
+        runs_down(&format!("{w}"), &b, &gone, fits);
+    }
+}
+
+/// Half a boss, flush with the plate's side: the half circle runs down along that side.
+#[test]
+fn half_a_boss_at_the_plate_s_side_runs_on_or_is_refused() {
+    for r in [4.0, 10.5, 11.5, 14.0] {
+        let whole = turned(&bossed_outline(r), HERE);
+        let half = both(
+            &whole,
+            &slab(-Vec3::Y, Point3::ORIGIN, [80.0; 3]),
+            BooleanOp::Subtract,
+        );
+        let side = Frame::new(Point3::new(-20.0, 0.0, 0.0), UP, Vec3::X).unwrap();
+        let size = [40.0, 30.0, 20.0].map(mm);
+        let plate = scx_make::block(&side, size, &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body;
+        let b = both(&plate, &half, BooleanOp::Union);
+        let fits = (r < 11.0).then(|| 24000.0 + skirt(r) / 2.0);
+        runs_down(&format!("{r}"), &b, &walls(&b, r), fits);
+    }
+}
+
+/// The leaning boss's ellipse and a side of a high degree are read on the grant too: any grant short
+/// of the whole runs out.
+#[test]
+fn an_ellipse_and_a_side_of_a_high_degree_are_read_on_the_grant() {
+    for (r, b) in [
+        (4.0, leaning(4.0, 0.1, HERE)),
+        (4.0, leaning(4.0, -0.25, HERE)),
+        (4.0, bezier_side(&bossed(4.0), &even(14), None)),
+        (10.0, bezier_side(&bossed(10.0), &even(9), None)),
+    ] {
+        let gone = walls(&b, r);
+        let run = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let out = with_cx(|cx| cx.metered(&mut budget, |cx| delete_faces(&b, &gone, cx)));
+            (out.map(|_| ()), budget.used())
+        };
+        let (_, full) = run(u64::MAX);
+        let near = full.saturating_sub(80);
+        for limit in (0..near).step_by(7).chain(near..full) {
+            let e = run(limit).0.unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {full}: {e}");
+        }
+    }
 }
 
 /// The plate's top is read, span by span, on the deletion's own grant: a side twice the spans costs
