@@ -102,7 +102,9 @@ fn a_bevel_left_a_hair_wide_closes_in_the_next_move() {
             let n = place.apply_vec(Vec3::X);
             let end = |x: f64| place.apply(Point3::new(x, 0.0, 0.0));
             // How far the cap stops short of closing the bevel. The flattest bevel's width there is its own.
-            for short in [1.5e-5, 2e-5, 3e-5, 1e-4, 1e-3] {
+            // A thinner hair than that is built on every body only beside the steep bevel.
+            let least = if a < b { 1.2e-5 } else { 2e-5 };
+            for short in [least, 3e-5, 1e-4, 1e-3] {
                 let x = LONG - a + short;
                 for proofs in [Proofs::Prove, Proofs::Sample] {
                     let name = format!("{a} by {b}, {short}, {proofs:?}");
@@ -132,4 +134,59 @@ fn a_bevel_left_a_hair_wide_closes_in_the_next_move() {
             }
         }
     }
+}
+
+/// The same cap, stopped a hair short, moved back out to where it began: the bevel is as it was. The body is
+/// turned, so that the faces beside the way are not square to its box. A stop of the resolution itself may round
+/// to a hair less and be refused; what is built there moves back out as any other.
+#[test]
+fn a_bevel_left_a_hair_wide_opens_again_as_the_cap_moves_back() {
+    let lean = Affine::rotation(Point3::ORIGIN, Vec3::new(0.4, 0.7, -0.9), 0.83).unwrap();
+    let n = lean.apply_vec(Vec3::X);
+    let end = |x: f64| lean.apply(Point3::new(x, 0.0, 0.0));
+    let mut bad: Vec<String> = Vec::new();
+    for (a, b) in [(1.0, 1.0), (3.0, 1.0), (1.0, 3.0), (3.0, 0.25)] {
+        let start = turned(part(a, b), &lean);
+        let whole = measured(&start);
+        for short in [1e-5, 2e-5, 1e-4] {
+            for (proofs, direct) in [
+                (Proofs::Prove, false),
+                (Proofs::Prove, true),
+                (Proofs::Sample, false),
+                (Proofs::Sample, true),
+            ] {
+                let step = |b: &Brep, at: f64, by: f64| {
+                    let f = cap(b, n, end(at));
+                    with_cx(proofs, |cx| {
+                        if direct {
+                            let motion = Motion::Offset(mm(by));
+                            direct::move_faces(b, &[f], motion, cx).map(|d| d.body)
+                        } else {
+                            offset_faces(b, &[(f, mm(by))], Join::Extend, cx).map(|d| d.body)
+                        }
+                    })
+                };
+                let name = format!("{a} by {b}, {short}, {proofs:?}, direct {direct}");
+                let first = match step(&start, LONG, short - a) {
+                    Ok(first) => first,
+                    Err(e) => {
+                        if short > 1e-5 {
+                            bad.push(format!("{name}, in: {e}"));
+                        }
+                        continue;
+                    }
+                };
+                match step(&first, LONG - a + short, a - short) {
+                    Ok(back) => {
+                        let off = measured(&back) - whole;
+                        if back.faces().len() != 8 || off.abs() > 1e-8 {
+                            bad.push(format!("{name}: {off:e}"));
+                        }
+                    }
+                    Err(e) => bad.push(format!("{name}, back: {e}")),
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
 }
