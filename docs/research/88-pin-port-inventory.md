@@ -172717,8 +172717,15 @@ Not a port: scx's own, by maxwxyz. The pin's reader knows no point cloud. It rea
   that is not told too. A round cap moves in both.
 - **Beside an opening** (PF10834) the guard asks about every cap that moved as soon as one piece is taken, and only about the faces that move without them where none is.
 - **What is said:** what let a piece stay left unproven is the cavity's, also where no other piece is taken.
-- **Still taken:** the far part of a piece that comes nearer than the wall somewhere. No wall is thinner for it.
-- Tests: `a_mitre_past_a_moved_cap_takes_no_cavity`, by hand, with short grants; `a_piece_taken_over_a_cap_is_asked_about_the_openings`; `what_lets_a_piece_stay_is_said_also_where_none_is_taken`.
+- **Still taken:** a piece is taken whole, so also the part of it that is clear of the wall, where another part comes nearer than the wall. The shell is then heavier than the wall
+  asks, and no warning says so; the text of `shell` does. A Boolean read to the resolution proves no distance, so none is stated of what stays or of what goes.
+- **The look past a cap is paid for** (`stands_past`, `reach`): on a net, what tells the part of it the face is on reads the whole trim, which may hold far more points than the net (four
+  poles, 10,000 spans). `Face::net_cover_past_within` charges and polls that read, the test of the box's sides with it, the same on a box that is read already. The sides of a face are
+  counted loop by loop. The other readings by `reach` pay for it too.
+- **Cost**, op alone, in millions of instructions under Sample, before the change and with it. A block with a leaning pocket and no boss: 9.0, 8.9. One piece that stays: 60.8, 118.7. One
+  that is taken: 74.6, 132.3. One of each: 95.0, 178.3. Two that stay: 80.6, 152.2. Two that stay and one taken: 115.3, 212.1. So the first piece costs 58 with the two growths, a further
+  one some 14 where it stays and 25 where it is taken. Ordinary shells of 12 to 492 faces (box, pockets, bosses): 0.1 to 0.3 % less.
+- Tests: `a_long_trim_is_paid_for_where_a_cavity_is_looked_at`; `a_face_is_paid_for_loop_by_loop`; `a_mitre_past_a_moved_cap_takes_no_cavity`, by hand, with short grants; `a_piece_taken_over_a_cap_is_asked_about_the_openings`; `what_lets_a_piece_stay_is_said_also_where_none_is_taken`.
 
 ### PF9120 (12-26): a leg's wedge, cured by PF8764
 

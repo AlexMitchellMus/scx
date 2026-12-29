@@ -1839,7 +1839,7 @@ fn stands_unnamed(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
     use core::f64::consts::TAU;
@@ -2153,18 +2153,18 @@ mod tests {
 
     /// What reading the plane of a face on a net takes, each part counted by itself.
     #[derive(Debug, Clone, Copy)]
-    struct Told {
+    pub(crate) struct Told {
         /// Its sides and the stored points of their pcurves.
-        outline: u64,
+        pub(crate) outline: u64,
         /// The enclosures that find the box of its trim.
-        parts: u64,
+        pub(crate) parts: u64,
         /// What tells whether it runs on past the net.
-        reach: u64,
+        pub(crate) reach: u64,
         poles: u64,
     }
 
     impl Told {
-        fn of(f: Face<'_>) -> Self {
+        pub(crate) fn of(f: Face<'_>) -> Self {
             let Surface::Nurbs(net) = f.surface() else {
                 panic!("no net")
             };
@@ -2191,14 +2191,14 @@ mod tests {
         }
 
         /// By [`outward_flat`].
-        fn hair(&self) -> u64 {
+        pub(crate) fn hair(&self) -> u64 {
             self.walk() + self.reach
         }
     }
 
     /// `b`, every face on a net, with the pcurve of the first of the four sides of its wall `id` a spline of `n` points
     /// on the same line; the net is 2 by 2. No plane is left, whose check would read the boxes.
-    fn long_trim(b: &Brep, id: FaceId, n: u32) -> Brep {
+    pub(crate) fn long_trim(b: &Brep, id: FaceId, n: u32) -> Brep {
         let wall = b.face(id).unwrap();
         let Surface::Nurbs(net) = wall.surface() else {
             panic!("no net")
