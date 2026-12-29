@@ -26,7 +26,9 @@
 //!
 //! - A plane has `h` constant, so its term is `h / 3` times the area of the loops in uv, and
 //!   a line pcurve's share is exact: planar bodies cost one pass over their uses.
-//! - Any other face is integrated by a Gauss rule, panelled at the surface's breaks (arc
+//! - On a turned face a meridian has a closed integral. For a cone or cylinder the error
+//!   includes rounding at both heights, before the two primitives are subtracted.
+//! - Any remaining integral is evaluated by a Gauss rule, panelled at the surface's breaks (arc
 //!   joins, knots) and at most a quarter turn, once with 4 points and once with 6. The two
 //!   agree to the rule's accuracy where the face is smooth; their difference, summed over
 //!   the shell, is the error the sign has to clear (four times over).
@@ -38,7 +40,9 @@ use std::collections::BTreeMap;
 
 use scx_curve::arcs::Arcs;
 use scx_curve::{Curve, Curve2};
-use scx_num::frame::Sense;
+use scx_num::extent3d::Hull3d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -175,7 +179,7 @@ struct Measured {
     verdict: Verdict,
 }
 
-/// A value and the difference of the two rules that made it.
+/// A value and its estimated integration and rounding error.
 #[derive(Debug, Clone, Copy)]
 struct Estimate {
     value: f64,
@@ -640,16 +644,183 @@ fn undecided((shell, m): &(ShellId, Measured)) -> OrientationCause {
     }
 }
 
+/// A surface whose radius is linear in height: frame, sense, radius at zero and slope.
+fn wall(surface: &Surface) -> Option<(&Frame, Sense, f64, f64)> {
+    match surface {
+        Surface::Cylinder(s) => Some((s.frame(), s.sense(), s.radius().mm(), 0.0)),
+        Surface::Cone(s) => Some((s.frame(), s.sense(), s.radius().mm(), s.slope())),
+        _ => None,
+    }
+}
+
+/// A second try at support for a thin shell with a planar cap and straight generators.
+/// Project the wall axes *before* enclosing a turn. Projecting a world box instead can
+/// put a tilted ring thousands of units either side of its own base. Only a vertex,
+/// never the far end of an enclosure, witnesses that the shell actually leaves the cap.
+fn cap_support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], reach: f64) -> Option<bool> {
+    let (cap, side, plane) = parts.iter().find_map(|&(id, side)| {
+        let Surface::Plane(p) = &t.faces.get(id)?.surface else {
+            return None;
+        };
+        Some((id, side, p))
+    })?;
+    let (o, x, y) = plane_axes(plane);
+    let n = x.cross(y);
+    let project = |v: Vec3| v.map(Ivl::from).dot(n.map(Ivl::from));
+    let offset = |p: Vec3| (p.map(Ivl::from) - o.map(Ivl::from)).dot(n.map(Ivl::from));
+    let mut heights = Ivl::from(0.0);
+    let mut far = 0.0_f64;
+    let mut scale = reach.max(o.max_dimension());
+    for &(id, _) in parts {
+        if id == cap {
+            continue;
+        }
+        let rec = t.faces.get(id)?;
+        let uv = rec.uv_enclosure()?;
+        let v = Ivl::new(uv.min().y, uv.max().y);
+        let h = if let Surface::Plane(other) = &rec.surface {
+            // Include every other cap. Its height is affine in the two trim
+            // coordinates, so a cap crossing this plane rules out support.
+            let (p, du, dv) = plane_axes(other);
+            let u = Ivl::new(uv.min().x, uv.max().x);
+            scale = scale.max(p.max_dimension()).max(u.mag()).max(v.mag());
+            offset(p) + project(du) * u + project(dv) * v
+        } else {
+            let (f, sense, r, k) = wall(&rec.surface)?;
+            // The radial direction is X cos(theta) + Y sin(theta), for every seam.
+            let radial = project(*f.x()).mag() + project(*f.y()).mag();
+            let radius = Ivl::from(r) + Ivl::from(k) * v;
+            let axis = project(*f.z()) * Ivl::from(sense.sign());
+            scale = scale
+                .max(f.origin().max_dimension())
+                .max(v.mag())
+                .max(radius.mag());
+            offset(f.origin().to_vec()) + axis * v + Ivl::new(-radial, radial) * radius
+        };
+        if !h.is_finite() {
+            return None;
+        }
+        heights = heights.hull(h);
+        for u in rec.loops.iter().flat_map(|lp| &lp.uses) {
+            let p = t.vertices.get(t.edges.get(u.edge)?.ends[0])?.point;
+            let d = (p.to_vec() - o).dot(n);
+            heights = heights.hull(Ivl::from(d));
+            if d.abs() > far.abs() {
+                far = d;
+            }
+        }
+    }
+    // Allow rounding of the frames and trims.
+    let eps = 64.0 * f64::EPSILON * scale;
+    beyond(heights, far, eps).map(|front| front == (side == FaceSide::Front))
+}
+
+/// Whether a shell that spans `span` of the way along a face's normal, its farthest vertex at
+/// `far`, lies wholly in front of the face (behind it: `false`), its places known to `eps`. The
+/// vertex stands clear of what `eps` could hide: `eps` holds the rounding of both many times
+/// over, so a few of it are enough for a wall 1e-5 thick a kilometre out.
+fn beyond(span: Ivl, far: f64, eps: f64) -> Option<bool> {
+    if span.lo >= -eps && far > CLEAR * eps {
+        Some(true)
+    } else if span.hi <= eps && far < -CLEAR * eps {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// How many times the rounding a vertex stands off a support ([`beyond`]).
+const CLEAR: f64 = 8.0;
+
+/// [`cap_support`] for a shell of cylinders and cones without a flat face: a ring as wide as the
+/// resolution, whose floor is gone. A cylinder with the whole shell outside it (or inside it) is a
+/// support too: the space along its axis (or around it) reaches from that face to infinity and
+/// meets no other. No axis is taken to be another's: a wall across the cylinder reaches in to its
+/// axis ([`spread_about`]).
+///
+/// Only the narrowest cylinder can have all others outside it and only the widest all inside, so
+/// two are tried however many there are.
+fn bore_support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], reach: f64) -> Option<bool> {
+    let mut walls = Vec::with_capacity(parts.len());
+    for &(id, side) in parts {
+        let rec = t.faces.get(id)?;
+        walls.push((rec, side, wall(&rec.surface)?));
+    }
+    let straight = || walls.iter().filter(|w| w.2.3 == 0.0);
+    let narrowest = straight().min_by(|a, b| a.2.2.total_cmp(&b.2.2));
+    let widest = straight().max_by(|a, b| a.2.2.total_cmp(&b.2.2));
+    let mut tried = narrowest.into_iter().chain(widest);
+    tried.find_map(|&(own, side, (frame, sense, r, _))| {
+        let (o, z) = (frame.origin(), *frame.z());
+        let mut scale = reach.max(o.to_vec().max_dimension()).max(r);
+        let mut span = Ivl::from(0.0);
+        let mut far = 0.0_f64;
+        for &(rec, _, (f, along, r1, k1)) in &walls {
+            if core::ptr::eq(rec, own) {
+                continue;
+            }
+            let uv = rec.uv_enclosure()?;
+            let v = Ivl::new(uv.min().y, uv.max().y);
+            let radius = Ivl::from(r1) + Ivl::from(k1) * v;
+            scale = scale
+                .max(f.origin().to_vec().max_dimension())
+                .max(v.mag())
+                .max(radius.mag());
+            let away = spread_about((o, z), (f, along), v, radius) - Ivl::from(r);
+            if !away.is_finite() {
+                return None;
+            }
+            span = span.hull(away);
+            for u in rec.loops.iter().flat_map(|lp| &lp.uses) {
+                let p = t.vertices.get(t.edges.get(u.edge)?.ends[0])?.point;
+                let d = z.cross(p - o).length() - r;
+                span = span.hull(Ivl::from(d));
+                if d.abs() > far.abs() {
+                    far = d;
+                }
+            }
+        }
+        let eps = 64.0 * f64::EPSILON * scale;
+        // The natural normal points off the axis, or to it where the sense is reversed.
+        let front = beyond(span, far, eps)? == (sense == Sense::Forward);
+        Some(front == (side == FaceSide::Front))
+    })
+}
+
+/// How far from the line through `o` along `z` a wall about the axis of `f` can stand, over the
+/// heights `v` (along the axis, or against it as `along` says) and the radii `radius` it has there.
+/// Seen along `z`, a circle square to the wall's axis is an ellipse with the half axes `R` and
+/// `R |cos|` of the angle between the two, moved aside with the axis' own point; of those points
+/// the farthest is at an end.
+fn spread_about((o, z): (Point3, Vec3), (f, along): (&Frame, Sense), v: Ivl, radius: Ivl) -> Ivl {
+    let at = |v: f64| {
+        z.cross(f.origin() + *f.z() * (along.sign() * v) - o)
+            .length()
+    };
+    let aside = at(v.lo).max(at(v.hi));
+    let least = radius.lo.max(-radius.hi).max(0.0);
+    let seen = z.dot(*f.z()).abs().min(1.0);
+    Ivl::new((least * seen - aside).max(0.0), radius.mag() + aside)
+}
+
 /// The volume `parts` (a shell's face sides) enclose, its error and verdict; `None` when the
 /// shell is not one this check judges (a face on both sides).
 fn measure(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], level: Level) -> Option<Measured> {
     let mut sum = [0.0_f64; 3];
     let mut count = 0.0;
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    let mut vertices = Hull3d::EMPTY;
+    let mut walls = Hull3d::EMPTY;
     for &(face, _) in parts {
         let rec = t.faces.get(face)?;
         if rec.sides[0] == rec.sides[1] {
             return None;
+        }
+        // A whole rim can have just one vertex. Keep the vertex average as the
+        // integration origin but include the trimmed walls in the shell's size.
+        if wall(&rec.surface).is_some()
+            && let Some(b) = SurfaceBox::of(rec).get()
+        {
+            walls.add_extent(b);
         }
         for u in rec.loops.iter().flat_map(|l| &l.uses) {
             let edge = t.edges.get(u.edge)?;
@@ -658,23 +829,16 @@ fn measure(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], level: Level) ->
             sum[1] += p.y;
             sum[2] += p.z;
             count += 1.0;
-            for (k, x) in [p.x, p.y, p.z].into_iter().enumerate() {
-                if let (Some(l), Some(h)) = (lo.get_mut(k), hi.get_mut(k)) {
-                    *l = l.min(x);
-                    *h = h.max(x);
-                }
-            }
+            vertices.add(p);
         }
     }
     if count == 0.0 {
         return None;
     }
     let c = Vec3::new(sum[0] / count, sum[1] / count, sum[2] / count);
-    let reach = lo
-        .iter()
-        .zip(&hi)
-        .map(|(l, h)| h - l)
-        .fold(0.0_f64, f64::max);
+    let vertices = vertices.finish()?;
+    let walls = walls.finish();
+    let reach = walls.map_or(vertices, |b| vertices.union(b)).max_length();
     let (mut volume, mut error, mut scale) = (0.0, 0.0, 0.0);
     for &(face, side) in parts {
         let rec = t.faces.get(face)?;
@@ -696,8 +860,20 @@ fn measure(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], level: Level) ->
         error += flux.error;
         scale += flux.value.abs();
     }
-    let flat = FLAT * reach * reach * reach;
-    let verdict = decide(volume, error, scale, flat);
+    let mut verdict = decide(volume, error, scale, FLAT * reach * reach * reach);
+    if walls.is_some() && matches!(verdict, Verdict::Flat | Verdict::Unknown) {
+        let support = cap_support(t, parts, reach).or_else(|| bore_support(t, parts, reach));
+        verdict = match support {
+            Some(true) => Verdict::Positive,
+            Some(false) => Verdict::Negative,
+            None => {
+                // A loose outer box alone cannot excuse an inversion. Without
+                // support, only call the shell flat at the span it provably has.
+                let span = vertices.max_length();
+                decide(volume, error, scale, FLAT * span * span * span)
+            }
+        };
+    }
     Some(Measured {
         volume,
         error,
@@ -1096,6 +1272,26 @@ fn knots_on(curve: &Curve2, lo: f64, hi: f64) -> Vec<f64> {
     at
 }
 
+/// Rounding of a straight generator's two primitives in [`Turned::meridian`].
+/// The first is multiplied by a dot product with a difference of radial
+/// vectors. Only the transverse offset multiplies the endpoint errors.
+/// The dot product itself can round at the full offset, but multiplies the
+/// *difference* of the primitives, at most max |radius| times the span.
+/// The second primitive includes the axial offset only through the slope.
+fn meridian_rounding(surface: &Surface, c: Point3, angle: f64, a: f64, b: f64) -> f64 {
+    let Some((frame, _, r, k)) = wall(surface) else {
+        return 0.0;
+    };
+    let local = frame.to_local(c);
+    let transverse = local.x.abs() + local.y.abs();
+    let distance = (frame.origin() - c).length();
+    let v = a.abs().max(b.abs());
+    let radius = r + k.abs() * v;
+    let span = (b - a).abs() + f64::EPSILON * v;
+    let endpoints = v * (2.0 * transverse + angle * (r + k.abs() * distance));
+    32.0 * f64::EPSILON * radius * (endpoints + 2.0 * distance * span)
+}
+
 /// The integral of `h` over a cylinder, cone, sphere or torus face's uv domain, in closed
 /// form ([`Turned`]): the closed integral over its loops of `P dphi`, exact on a
 /// meridian line and zero on a parallel; any other pcurve by the level's two rules (its
@@ -1150,6 +1346,8 @@ fn revolved_flux(face: &FaceRecord, rev: Turned, c: Vec3, level: Level) -> Optio
                     let theta = rev.theta(p.x);
                     let (pa, pb) = (rev.phi(p.y).0, rev.phi(q.y).0);
                     value += sign * rev.meridian(c, theta0, theta, pa, pb);
+                    error +=
+                        meridian_rounding(&face.surface, c, theta0.abs() + theta.abs(), pa, pb);
                     continue;
                 }
             }
@@ -1234,6 +1432,367 @@ fn curved_flux(face: &FaceRecord, c: Vec3, rule: Rule, level: Level) -> Option<f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The three faces left by the cut in #2463, built directly so the checker
+    /// can be tested independently of booleans. Split the common rim only where
+    /// the two seams actually meet it.
+    fn cone_ring(apex: bool, a: f64, b: f64) -> (crate::Brep, ShellId) {
+        use crate::{Document, Draft, EdgeGeom, EdgeUse, LoopRecord, ShellRecord, VertexRecord};
+        use Sense::{Forward, Reversed};
+        use core::f64::consts::TAU;
+        use scx_curve::{AngleAxis, AngleLine2, Circle, Line, Line2};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::fmath;
+        use scx_num::units::Length;
+        use scx_num::vector2d::Vec2;
+        use scx_surface::{Cone, Cylinder, Plane, pcurve_of};
+
+        let doc = Document::default();
+        let mut d = Draft::new();
+        let solid = d.add_region(true).unwrap();
+        let inner = d.add_shell(ShellRecord::new(solid)).unwrap();
+        let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let (r, gap, height) = (30_000.0, 2e-5, 40_000.0);
+        let (bore, h) = (r - gap, gap / 0.75);
+        let mm = Length::from_mm;
+        let frame = |angle, z, up| {
+            let (s, c) = fmath::sin_cos(angle);
+            Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z * up, Vec3::new(c, s, 0.0)).unwrap()
+        };
+        let circle = |angle, z, radius| {
+            Curve::Circle(Circle::new(frame(angle, z, 1.0), mm(radius), Forward).unwrap())
+        };
+        let edge = |d: &mut Draft, curve, interval, ends| {
+            d.add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends))
+                .unwrap()
+        };
+        let span = |end| Extent1d::new(0.0, end).unwrap();
+        let top = |s| circle(s, h, bore).point(0.0);
+        let va = d.add_vertex(VertexRecord::new(top(a))).unwrap();
+        let (cone_rim, bore_rim) = if a == b {
+            let e = edge(&mut d, circle(a, h, bore), span(TAU), [va, va]);
+            let one = (va, vec![(e, span(TAU), 0.0)]);
+            (one.clone(), one)
+        } else {
+            let vb = d.add_vertex(VertexRecord::new(top(b))).unwrap();
+            let turn = if a < b { b - a } else { TAU + b - a };
+            let first = edge(&mut d, circle(a, h, bore), span(turn), [va, vb]);
+            let last = edge(&mut d, circle(b, h, bore), span(TAU - turn), [vb, va]);
+            (
+                (
+                    va,
+                    vec![(first, span(turn), 0.0), (last, span(TAU - turn), turn)],
+                ),
+                (
+                    vb,
+                    vec![
+                        (last, span(TAU - turn), 0.0),
+                        (first, span(turn), TAU - turn),
+                    ],
+                ),
+            )
+        };
+
+        let cap = Surface::Plane(Plane::new(Frame::WORLD));
+        let mut loops = Vec::new();
+        for (is_cone, angle, radius, (tip, rim)) in
+            [(true, a, r, cone_rim), (false, b, bore, bore_rim)]
+        {
+            let base = circle(angle, 0.0, radius);
+            let start = base.point(0.0);
+            let v = d.add_vertex(VertexRecord::new(start)).unwrap();
+            let bottom = edge(&mut d, base.clone(), span(TAU), [v, v]);
+            let on_cap = UseGeom::Pcurve {
+                curve: pcurve_of(&base, &cap, span(TAU), doc.resolution()).unwrap(),
+                interval: span(TAU),
+            };
+            let sense = if is_cone { Forward } else { Reversed };
+            loops.push(LoopRecord::new(vec![EdgeUse::new(bottom, sense, on_cap)]));
+
+            let (wall, arcs, direction, z0) = if is_cone {
+                let (z, up, r0, dir) = if apex {
+                    (height, -1.0, 0.0, Reversed)
+                } else {
+                    (0.0, 1.0, r, Forward)
+                };
+                let c =
+                    Cone::new(frame(a, z, up), mm(r0), fmath::atan(-up * 0.75), Forward).unwrap();
+                (Surface::Cone(c), Cone::arcs(), dir, z)
+            } else {
+                let c = Cylinder::new(frame(b, -0.25 * height, 1.0), mm(bore), Forward).unwrap();
+                (Surface::Cylinder(c), c.arcs(), Forward, 0.25 * height)
+            };
+            let row = |offset, z, interval| UseGeom::Pcurve {
+                curve: Curve2::AngleLine(
+                    AngleLine2::new(
+                        arcs,
+                        AngleAxis::U,
+                        direction.sign() * offset,
+                        direction,
+                        z,
+                        0.0,
+                    )
+                    .unwrap(),
+                ),
+                interval,
+            };
+            let line = Curve::Line(Line::new(start, top(angle) - start).unwrap());
+            let seam = edge(&mut d, line, span(1.0), [v, tip]);
+            let at = |turn| UseGeom::Pcurve {
+                curve: Curve2::Line(
+                    Line2::new(
+                        Point2::new(arcs.parameter(direction.sign() * turn), z0),
+                        Vec2::new(0.0, direction.sign() * h),
+                    )
+                    .unwrap(),
+                ),
+                interval: span(1.0),
+            };
+            let mut uses = vec![
+                EdgeUse::new(bottom, Forward, row(0.0, z0, span(TAU))),
+                EdgeUse::new(seam, Forward, at(TAU)),
+            ];
+            for &(e, interval, offset) in rim.iter().rev() {
+                uses.push(EdgeUse::new(
+                    e,
+                    Reversed,
+                    row(offset, z0 + direction.sign() * h, interval),
+                ));
+            }
+            uses.push(EdgeUse::new(seam, Reversed, at(0.0)));
+            let sides = if is_cone {
+                [outer, inner]
+            } else {
+                [inner, outer]
+            };
+            d.add_face(FaceRecord::new(wall, sides, vec![LoopRecord::new(uses)]))
+                .unwrap();
+        }
+        d.add_face(FaceRecord::new(cap, [inner, outer], loops))
+            .unwrap();
+        (d.finish(&doc).unwrap().0, inner)
+    }
+
+    #[test]
+    fn a_thin_ring_keeps_its_side_across_frames_seams_and_moves() {
+        use crate::{Document, FinishCause};
+        use scx_num::math::Affine;
+
+        let doc = Document::default();
+        let x = Vec3::new(0.6, 0.8, 0.0);
+        let y = Vec3::new(-0.224, 0.168, 0.96);
+        let z = Vec3::new(0.768, -0.576, 0.28);
+        let far = Point3::new(1e5, -2e5, 5e4);
+        // Integrate the annulus of width gap - 0.75 z over its height.
+        let (r, gap) = (30_000.0, 2e-5);
+        let exact = core::f64::consts::PI * gap * gap * (r - 2.0 * gap / 3.0) / 0.75;
+        for apex in [false, true] {
+            for (a, b) in [(0.0, 0.0), (0.6131, 0.6131), (0.0, 0.6131), (0.6131, 0.0)] {
+                let (ring, inner) = cone_ring(apex, a, b);
+                for motion in [
+                    None,
+                    Some(Affine::from_axes(x, y, z, Point3::ORIGIN)),
+                    Some(Affine::translation(far.to_vec())),
+                    Some(Affine::from_axes(x, y, z, far)),
+                ] {
+                    let mut moved = ring.edit();
+                    if let Some(map) = motion {
+                        moved.transform(&map, &doc).unwrap();
+                    }
+                    let body = moved.finish(&doc).unwrap().0;
+                    let t = body.tables();
+                    let faces = shell_faces(t);
+                    let m = measure(t, faces.get(inner).unwrap(), LEVELS[0]).unwrap();
+                    assert!(m.error > 0.0 && m.error.is_finite(), "{m:?}");
+                    assert!((m.volume - exact).abs() <= m.error, "{m:?}");
+                    assert!(matches!(m.verdict, Verdict::Positive), "{m:?}");
+                    let mut inverted = body.edit();
+                    for f in body.faces() {
+                        inverted.face_mut(f.id()).unwrap().sides.swap(0, 1);
+                    }
+                    let err = inverted.finish_checking_all(&doc).unwrap_err();
+                    assert!(
+                        matches!(
+                            err.cause,
+                            FinishCause::Orientation(OrientationCause::Inward { .. })
+                        ),
+                        "{err}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Moving just the origin of the wall along its axis must not turn a
+    /// short cylinder into an undecided one, even with two planar caps.
+    #[test]
+    fn a_cylinder_keeps_its_side_with_a_distant_wall_frame() {
+        use crate::{Document, Draft, EdgeGeom, FinishCause, ShellRecord, VertexRecord};
+        use Sense::{Forward, Reversed};
+        use core::f64::consts::{PI, TAU};
+        use scx_curve::{Circle, Line};
+        use scx_num::budget::{Budget, Stop};
+        use scx_num::cert::Proofs;
+        use scx_num::extent1d::Extent1d;
+        use scx_num::units::Length;
+        use scx_surface::{Cylinder, Plane};
+
+        let doc = Document::default();
+        for (r, h, by) in [(1.0, 0.001, 1e6), (2.0, 10.0, 1e9)] {
+            let mut d = Draft::new();
+            let solid = d.add_region(true).unwrap();
+            let inner = d.add_shell(ShellRecord::new(solid)).unwrap();
+            let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+            let frame =
+                |z, up| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z * up, Vec3::X).unwrap();
+            let point = |z| Point3::new(r, 0.0, z);
+            let bottom = d.add_vertex(VertexRecord::new(point(0.0))).unwrap();
+            let top = d.add_vertex(VertexRecord::new(point(h))).unwrap();
+            let mut edge = |curve, end, ends| {
+                let interval = Extent1d::new(0.0, end).unwrap();
+                d.add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends))
+                    .unwrap()
+            };
+            let radius = Length::from_mm(r);
+            let rim = |z| Curve::Circle(Circle::new(frame(z, 1.0), radius, Forward).unwrap());
+            let low = edge(rim(0.0), TAU, [bottom, bottom]);
+            let high = edge(rim(h), TAU, [top, top]);
+            let line = Curve::Line(Line::new(point(0.0), Vec3::Z * h).unwrap());
+            let seam = edge(line, 1.0, [bottom, top]);
+            let wall = Surface::Cylinder(Cylinder::new(frame(by, 1.0), radius, Forward).unwrap());
+            let around = vec![
+                (low, Forward),
+                (seam, Forward),
+                (high, Reversed),
+                (seam, Reversed),
+            ];
+            for (surface, uses) in [
+                (wall, around),
+                (
+                    Surface::Plane(Plane::new(frame(0.0, -1.0))),
+                    vec![(low, Reversed)],
+                ),
+                (
+                    Surface::Plane(Plane::new(frame(h, 1.0))),
+                    vec![(high, Forward)],
+                ),
+            ] {
+                let (loops, _) = d
+                    .fitted_loops(
+                        &surface,
+                        &[uses],
+                        &[],
+                        &doc,
+                        Proofs::Prove,
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap();
+                d.add_face(FaceRecord::new(surface, [outer, inner], loops))
+                    .unwrap();
+            }
+            let body = d.finish(&doc).unwrap().0;
+            let t = body.tables();
+            let faces = shell_faces(t);
+            let parts = faces.get(inner).unwrap();
+            let m = measure(t, parts, LEVELS[0]).unwrap();
+            let exact = PI * r * r * h;
+            assert!(m.error > 0.0 && SAFETY * m.error < exact, "{m:?}");
+            assert!((m.volume - exact).abs() <= m.error, "{m:?}");
+            assert!(matches!(m.verdict, Verdict::Positive), "{m:?}");
+            // Check the geometric fallback independently of the integral.
+            assert_eq!(cap_support(t, parts, h.max(2.0 * r)), Some(true));
+            let mut inverted = body.edit();
+            for f in body.faces() {
+                inverted.face_mut(f.id()).unwrap().sides.swap(0, 1);
+            }
+            let err = inverted.finish_checking_all(&doc).unwrap_err();
+            assert!(
+                matches!(
+                    err.cause,
+                    FinishCause::Orientation(OrientationCause::Inward { .. })
+                ),
+                "{err}"
+            );
+        }
+    }
+
+    /// A plane between the rims must not become a support from just one
+    /// vertex. Ask the support predicate alone on that deliberately bad cap.
+    #[test]
+    fn a_wall_crossing_the_cap_has_no_support_there() {
+        let (body, inner) = cone_ring(true, 0.0, 0.0);
+        let cap = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(_)))
+            .unwrap()
+            .id();
+        let mut draft = body.edit();
+        let shifted = Frame::new(Point3::new(0.0, 0.0, 1e-5), Vec3::Z, Vec3::X).unwrap();
+        draft.face_mut(cap).unwrap().surface = Surface::Plane(scx_surface::Plane::new(shifted));
+        let t = draft.tables();
+        let faces = shell_faces(t);
+        assert!(cap_support(t, faces.get(inner).unwrap(), 60_000.0).is_none());
+    }
+
+    /// The bore of a thin ring whose cap is a wall that crosses the bore: a cylinder or a cone
+    /// about an axis square to the bore's, all its rim outside the bore. It is material inside the
+    /// bore, which is then no support, whatever the order of the faces; a wall about the bore's
+    /// own axis leaves it one.
+    #[test]
+    fn a_bore_closed_by_a_wall_across_it_is_no_support() {
+        use scx_num::units::Length;
+        use scx_surface::{Cone, Cylinder};
+
+        let (body, inner) = cone_ring(true, 0.0, 0.0);
+        let cap = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(_)))
+            .unwrap()
+            .id();
+        let across = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+        let mm = Length::from_mm;
+        // The plane's trims, a disc of 30,000 about the origin, are the wall's chart here: its
+        // heights are within 30,000 of the origin, its radius over twice that.
+        let drum = |at, sense| Surface::Cylinder(Cylinder::new(at, mm(70_000.0), sense).unwrap());
+        let lean = |at, sense| Surface::Cone(Cone::new(at, mm(70_000.0), 1e-3, sense).unwrap());
+        let asked = |surface: Surface, swap: bool| {
+            let mut draft = body.edit();
+            draft.face_mut(cap).unwrap().surface = surface.clone();
+            if swap {
+                for f in body.faces() {
+                    draft.face_mut(f.id()).unwrap().sides.swap(0, 1);
+                }
+            }
+            let t = draft.tables();
+            let faces = shell_faces(t);
+            let parts = faces.get(inner).unwrap().to_vec();
+            assert_eq!(parts.len(), 3);
+            let said = [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ]
+            .map(|o| bore_support(t, &o.map(|i| *parts.get(i).unwrap()), 60_000.0));
+            assert!(said.iter().all(|x| *x == said[0]), "{surface:?}: {said:?}");
+            said[0]
+        };
+        for (sense, swap) in [Sense::Forward, Sense::Reversed]
+            .into_iter()
+            .flat_map(|s| [(s, false), (s, true)])
+        {
+            let forward = sense == Sense::Forward;
+            // No cylinder but the bore: nothing is left to stand on.
+            assert_eq!(asked(lean(across, sense), swap), None);
+            // The drum has the whole shell inside it and says the side, not the bore.
+            assert_eq!(asked(drum(across, sense), swap), Some(forward == swap));
+            // About the bore's own axis the bore has the shell outside it, whatever the cap.
+            assert_eq!(asked(lean(Frame::WORLD, sense), swap), Some(!swap));
+        }
+    }
 
     #[test]
     fn a_volume_within_its_error_is_undecided_by_name() {

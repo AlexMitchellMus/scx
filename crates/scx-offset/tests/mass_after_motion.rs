@@ -11,6 +11,8 @@ use scx_check::{Scope, check};
 use scx_make::{block, cone, cylinder, sphere};
 use scx_mass::{Mass, MassError, MassSpec, Placement, RelAccuracy, mass, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Basis;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -157,6 +159,154 @@ fn the_ring_left_at_the_base_of_a_cone() {
             assert!((transverse - (xx + zz)).abs() <= 1e-9 * transverse);
         }
     }
+}
+
+/// The same cone made from either end. The cut is made before the motion, as in #2463.
+fn cone_ring(
+    doc: Document,
+    proofs: Proofs,
+    [r, h, bore]: [f64; 3],
+    [s, t]: [f64; 2],
+    apex_first: bool,
+) -> Brep {
+    let settings = Settings::new().with_budget(1 << 32).with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let frame = |z, axis, seam| {
+        let (sin, cos) = fmath::sin_cos(seam);
+        Frame::new(Point3::new(0.0, 0.0, z), axis, Vec3::new(cos, sin, 0.0)).unwrap()
+    };
+    let (place, radii) = if apex_first {
+        (frame(h, -Vec3::Z, s), [mm(0.0), mm(r)])
+    } else {
+        (frame(0.0, Vec3::Z, s), [mm(r), mm(0.0)])
+    };
+    let outer = cone(&place, radii, mm(h), &mut cx).unwrap();
+    let tool = cylinder(
+        &frame(-0.25 * h, Vec3::Z, t),
+        mm(bore),
+        mm(1.5 * h),
+        &mut cx,
+    )
+    .unwrap();
+    boolean(&outer.body, &tool.body, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body
+}
+
+/// Check the two integrals separately. The rounding allowance scales with the
+/// area of the annulus and the coordinates stored, never with the empty disc.
+///
+/// `gap` is the only gap a use may record, and only as one nobody proved.
+fn ring_reading(b: &Brep, [r, h, bore]: [f64; 3], far: f64, gap: f64, case: &str) -> (f64, f64) {
+    let acc = RelAccuracy::new(1e-9).unwrap();
+    let g = r - bore;
+    let exact = PI * h * g * g * (1.0 - 2.0 * g / (3.0 * r));
+    let area = PI * g * (r + bore);
+    for u in b.faces().flat_map(scx_brep::Face::uses) {
+        let Some(r) = u.bound() else { continue };
+        let (at, basis) = (r.acc.length().mm(), &r.basis);
+        assert!(
+            at <= gap && matches!(basis, Basis::Deferred { .. }),
+            "{case}: {at:e} {basis:?}"
+        );
+    }
+    assert!(b.edges().all(|e| e.accuracy().is_none()), "{case}");
+    // Such a gap can carry no more than the strips along the six rims, as high as the ring; with
+    // none recorded nothing is allowed for.
+    let strips = 6.01 * 2.0 * PI * r * gap * h * g / r;
+    let limit = 16.0 * f64::EPSILON * (r + h + far) * area + strips;
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let budget = || Budget::new(1 << 32);
+    let m = mass(b, &MassSpec::new(acc), &mut scratch, &mut budget(), &stop).unwrap();
+    let v = volume(b, acc, &mut scratch, &mut budget(), &stop).unwrap();
+    for (got, error) in [(m.volume, m.error.volume), (v.value, v.error)] {
+        assert!(
+            got > 0.0 && (got - exact).abs() <= error && error <= limit,
+            "{case}: {got} ± {error}, expected {exact}, error limit {limit}"
+        );
+    }
+    (m.volume, v.value)
+}
+
+#[test]
+fn a_thin_ring_measures_the_same_from_the_apex_or_the_base() {
+    let doc = Document::default();
+    let sizes = [30000.0, 40000.0, 30000.0 - 2e-5];
+    let angle = 0.6131;
+    // what a sampled Boolean records on a use it did not prove; a proved one records nothing
+    for (proofs, gap) in [(Proofs::Sample, 9.765_625e-9), (Proofs::Prove, 0.0)] {
+        for seams in [[0.0, angle], [angle, 0.0], [0.0, 0.0], [angle, angle]] {
+            for apex in [false, true] {
+                let b = cone_ring(doc, proofs, sizes, seams, apex);
+                let case = format!("{proofs:?}, seams {seams:?}, apex first {apex}");
+                let (m, v) = ring_reading(&b, sizes, 0.0, gap, &case);
+                // With coincident seams some moves fail the independent shell
+                // orientation check before measurement (#2473). Exercise all
+                // three moves for both orders of the distinct seams.
+                let [far, turn, both] = motions();
+                let moves: &[Affine] = if seams == [angle, angle] {
+                    &[]
+                } else if apex && seams == [0.0, 0.0] {
+                    &[far, both]
+                } else {
+                    &[far, turn, both]
+                };
+                for a in moves {
+                    let copy = moved(&b, a, doc);
+                    let (x, y) =
+                        ring_reading(&copy, sizes, a.translation_part().length(), gap, &case);
+                    assert!((x - m).abs() <= 1e-9 * m, "{case} {a:?}: {m} to {x}");
+                    assert!((y - v).abs() <= 1e-9 * v, "{case} {a:?}: {v} to {y}");
+                }
+            }
+        }
+    }
+}
+
+/// An ordinary band gives independent checks on the restored reference,
+/// including the centroid and the polar moment about the moved axis.
+#[test]
+fn an_offset_floor_keeps_the_first_and_second_moments() {
+    let doc = Document::default();
+    let (r, h, bore) = (30.0, 40.0, 20.0);
+    let b = cone_ring(doc, Proofs::Prove, [r, h, bore], [0.0, 0.6131], true);
+    let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
+    let g = r - bore;
+    let w = h * g / r;
+    let z = w * (bore / 3.0 + g / 12.0) / (bore + g / 3.0);
+    let polar = 0.5 * PI * w * g * (2.0 * bore * bore * r + g * g * (bore + g / 5.0));
+    for a in motions() {
+        let m = measure(&moved(&b, &a, doc), &spec).0;
+        let centre = a.apply(Point3::new(0.0, 0.0, z));
+        assert!(m.centroid().unwrap().distance(centre) <= 1e-9 * w, "{m:?}");
+        let i = m.inertia().unwrap();
+        let u = a.z_axis();
+        let got = u.dot(Vec3::new(
+            i.xx * u.x + i.xy * u.y + i.zx * u.z,
+            i.xy * u.x + i.yy * u.y + i.yz * u.z,
+            i.zx * u.x + i.yz * u.y + i.zz * u.z,
+        ));
+        assert!((got - polar).abs() <= 1e-9 * polar, "{got} vs {polar}");
+    }
+}
+
+/// Two distinct cap heights cannot both be the zero of the field. Check
+/// against the frustum volume less a cylindrical through bore.
+#[test]
+fn a_bored_frustum_counts_both_caps() {
+    let doc = Document::default();
+    let mut kit = PlainCx::new();
+    let mut cx = kit.cx(&doc);
+    let outer = cone(&Frame::WORLD, [mm(5.0), mm(3.0)], mm(4.0), &mut cx).unwrap();
+    let tool = cylinder(&up(0.0, 0.0, -1.0), mm(2.0), mm(6.0), &mut cx).unwrap();
+    let b = cut(&outer.body, &tool.body, doc);
+    let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
+    let m = measure(&b, &spec).0;
+    let exact = 4.0 * PI * (49.0 / 3.0 - 4.0);
+    assert!((m.volume - exact).abs() <= m.error.volume, "{m:?}");
+    assert!((m.centroid().unwrap().z - 58.0 / 37.0).abs() < 1e-9);
 }
 
 #[test]

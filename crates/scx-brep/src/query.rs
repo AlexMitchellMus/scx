@@ -101,11 +101,24 @@ impl FaceRecord {
     /// lifts. Use the same boxes as the ray test, before clipping to the domain.
     #[must_use]
     pub fn containment_box(&self) -> Option<Extent2d> {
+        let hull = self.winding_box()?;
+        self.is_bounded_region()?.then_some(hull)
+    }
+
+    /// The unclipped enclosure of the boundary used by the winding test, for
+    /// either loop direction. A finite point in the surface domain strictly
+    /// outside this box has zero winding. For a clockwise loop that point is
+    /// in the surrounding region, possibly on the domain edge.
+    ///
+    /// Returns `None` on periodic surfaces or when the winding test has no
+    /// certified box. For a box of the region itself use [`Self::containment_box`].
+    #[must_use]
+    pub fn winding_box(&self) -> Option<Extent2d> {
         let d = self.surface.domain();
         if d.u.period().is_some() || d.v.period().is_some() {
             return None;
         }
-        Boundary::of(self).outer_hull()
+        Boundary::of(self).winding_hull()
     }
 
     /// The extent the face's region actually reaches in uv, where its loops bound it from

@@ -1042,7 +1042,7 @@ impl Placement {
         };
         let axial = match (read(source), read(copy)) {
             (None, None) => None,
-            (Some(p), Some(q)) if p.id == q.id => {
+            (Some(p), Some(q)) if p.id == q.id && p.level == q.level => {
                 let (shift, turn) = off_frame(map, &p.frame, &q.frame);
                 let lever = (p.frame.origin() - Point3::ORIGIN).length();
                 out.motion = out.motion.covering(turn * UP, shift * UP, lever);

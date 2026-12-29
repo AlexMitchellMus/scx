@@ -624,13 +624,9 @@ impl Boundary {
         self.decided && self.tree.as_ref().is_some_and(|t| t.w_in == 1)
     }
 
-    /// For an outer region, the unclipped box the winding test uses. A point
-    /// strictly outside gives zero crossings on the first or second ray.
-    pub(crate) fn outer_hull(&self) -> Option<Extent2d> {
-        self.tree
-            .as_ref()
-            .filter(|t| self.decided && t.w_in == 1)?
-            .hull
+    /// The hull of all pieces used by `winding_of_lifts`, before domain clipping.
+    pub(crate) fn winding_hull(&self) -> Option<Extent2d> {
+        self.tree.as_ref().filter(|_| self.decided)?.hull
     }
 
     /// How many pieces the uses are cut into.

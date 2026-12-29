@@ -10,7 +10,7 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use crate::axial::Axial;
 use crate::error::{MassError, MassRefusal, MassUnsupported};
-use crate::face::{debt, fail, meets, reference, rim};
+use crate::face::{FaceIntegral, debt, fail, meets, reference, rim};
 use crate::guard::Shells;
 use crate::integrand::{FIRST_MONOMIAL, Set, monomial, shift};
 use crate::kronrod::{MAX_COMPONENTS, Meter};
@@ -67,6 +67,27 @@ fn axial(body: &Brep, meter: &mut Meter<'_>) -> Result<Option<Axial>, MassError>
     Axial::of(body, || meter.charge_aside(1)).map_err(|f| fail(Entity::from(first.id()), f))
 }
 
+/// [`Axial::restore`] of `f`'s integral `r` in a body with the axial patch `a`. Where the body's
+/// uses record gaps, the patch's edges are read where they stand, in the world: its area, how far
+/// the edges are off its surface, and what the strips between can carry of the volume.
+fn on_axis(
+    a: &Axial,
+    f: Face<'_>,
+    (set, accuracy): (Set, f64),
+    about: Point3,
+    r: &mut FaceIntegral,
+    scratch: &mut Scratch,
+    meter: &mut Meter<'_>,
+) -> Result<Vec3, MassError> {
+    if !a.open(f) {
+        return Ok(a.restore(f, set, about, r.strips, r));
+    }
+    let world = memo::integrate_on(f, Set::Area, accuracy, scratch, meter, None)?;
+    let to = a.restore(f, set, about, world.strips, r);
+    Axial::close(set, &world, r);
+    Ok(to)
+}
+
 /// The distance from `about` to the farthest corner of the body's box, rounded up.
 fn reach(body: &Brep, about: Point3) -> f64 {
     body.bounding_box().map_or(f64::INFINITY, |b| {
@@ -118,7 +139,7 @@ pub fn volume(
         let acc = accuracy.get();
         let mut r = memo::integrate_on(f, Set::Volume, acc, scratch, &mut meter, native)?;
         let to = match &axial {
-            Some(a) => a.restore(f, Set::Volume, about, &mut r),
+            Some(a) => on_axis(a, f, (Set::Volume, acc), about, &mut r, scratch, &mut meter)?,
             None => r.reference - about,
         };
         shift(Set::Volume, to, &mut r.value, &mut r.error);
@@ -346,7 +367,7 @@ pub fn mass(
         let acc = spec.accuracy.get();
         let mut r = memo::integrate_on(f, Set::Full, acc, scratch, &mut meter, native)?;
         let to = match &axial {
-            Some(a) => a.restore(f, Set::Full, about, &mut r),
+            Some(a) => on_axis(a, f, (Set::Full, acc), about, &mut r, scratch, &mut meter)?,
             None => r.reference - about,
         };
         shift(Set::Full, to, &mut r.value, &mut r.error);

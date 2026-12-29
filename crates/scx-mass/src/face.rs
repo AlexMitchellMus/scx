@@ -67,7 +67,7 @@ use crate::breaks::{
 use crate::closure::{self, EdgeRail, FaceRail, Strip};
 use crate::enclose::{BLOCK, Toll, numbers, span_area, walked};
 use crate::error::{MassDefect, MassError, MassUnsupported};
-use crate::integrand::Set;
+use crate::integrand::{Set, monomial};
 use crate::kronrod::{
     self, Fail, G3, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Nodes, Rule, Tol, Travel,
 };
@@ -90,6 +90,9 @@ pub(crate) struct FaceIntegral {
     pub(crate) edges: f64,
     /// Whether every gap the closure rests on is proved ([`crate::Mass::gaps_proved`]).
     pub(crate) gaps_proved: bool,
+    /// The area of the strips between the trims and the edges, each as wide as its gap is recorded
+    /// or was seen ([`crate::axial::strip_area`]).
+    pub(crate) strips: f64,
     /// [`Owed::StripArea`] where a strip's area error is no bound ([`crate::Mass::area_owed`]).
     pub(crate) area_owed: Option<Owed>,
     /// [`Owed::ScxRetry`] where [`integrate`]'s second attempt made the integral:
@@ -3624,6 +3627,22 @@ fn local_scale(surface: &Surface, most: f64, [u, v]: [(f64, f64); 2]) -> (f64, P
     (size, Point3::new(mid.x, mid.y, 0.0), hi - lo)
 }
 
+/// Scale of the axial volume integral over a cone band, and the rounding of
+/// the radius at its trim. In the native frame the field vanishes at z = 0.
+/// The projection of a full turn is an annulus. Form its width directly,
+/// since subtracting the two radii can lose the entire width (#2463).
+fn cone_band(c: &scx_surface::Cone, lo: f64, hi: f64) -> (f64, f64) {
+    let (r, k) = (c.radius().mm(), c.slope());
+    let radius = |v: f64| (r + k * v).abs();
+    let height = |v: f64| (c.frame().origin().z + c.sense().sign() * v).abs();
+    let width = k.abs() * (hi - lo);
+    let area = std::f64::consts::PI * (radius(lo) + radius(hi)) * width;
+    // At a shared rim the wall can differ from r + k v by the product's
+    // and sum's rounding even when the frame stands at the world origin.
+    let radial = gamma(2) * (r + k.abs() * lo.abs().max(hi.abs()));
+    (area * height(lo).max(height(hi)), radial)
+}
+
 /// One attempt of [`integrate`]: each piece held to `held`, `reported` times the scale added
 /// to the error, the surface evaluated about `near`'s net where there is one and the closure as
 /// it says, the inner integrals' error read by the outer rule as `inner_error` says.
@@ -3653,7 +3672,20 @@ fn attempt(
     let periods = (domain.u.period(), domain.v.period());
     let Boundary {
         pieces, corners, ..
-    } = pieces_over(face, periods, &near.trims, strip, |_| Ok(()))?;
+    } = pieces_over(
+        face,
+        periods,
+        &near.trims,
+        // In its own frame a patch is read to its trims alone: what its recorded gaps can carry
+        // there is in its error ([`crate::axial`]), and the edges stand in the world.
+        |u| native.is_none().then(|| strip(u)).flatten(),
+        |_| Ok(()),
+    )?;
+    let corners = if native.is_none() {
+        corners
+    } else {
+        Vec::new()
+    };
 
     // Each piece's samples: the extents, the base, the lengths and the crossings.
     let mut sampled = Vec::with_capacity(pieces.len());
@@ -3686,6 +3718,7 @@ fn attempt(
     let mut error = [0.0; MAX_COMPONENTS];
     let mut edges = 0.0;
     let mut gaps_proved = true;
+    let mut strips = 0.0;
     let mut area_owed = None;
     if pieces.is_empty() || !(u_lo <= u_hi && v_lo <= v_hi) {
         return Ok(FaceIntegral {
@@ -3697,6 +3730,7 @@ fn attempt(
             error,
             edges: 0.0,
             gaps_proved: true,
+            strips: 0.0,
             area_owed: None,
             owed: None,
         });
@@ -3716,12 +3750,6 @@ fn attempt(
         Some(_) => Terms::of(face.surface()).stored().length(),
         None => 0.0,
     };
-    if place > 0.0 {
-        let read = sampled.iter().map(|(pts, _)| pts.len() as u64).sum();
-        meter.charge(read).map_err(|f| fail(at, f))?;
-        let trims = sampled.iter().map(|(pts, _)| pts.iter().map(|(_, q)| *q));
-        walls_off(surface, trims, set, (place, size), &mut error);
-    }
     let area = area_estimate(sides);
     let powers = set.powers();
     let mut scale = [0.0; MAX_COMPONENTS];
@@ -3734,6 +3762,30 @@ fn attempt(
     let mut density = [0.0; MAX_COMPONENTS];
     for (d, s) in density.iter_mut().zip(&scale) {
         *d = s / uv_area;
+    }
+    // The box of a thin ring includes the empty bore. Using its volume as
+    // the outer rule's floor can accept a whole arc with a large rule
+    // difference. Tighten only the z flux, keeping the inner density and
+    // the checks on travel along a trim independent of this estimate.
+    let mut trim_scale = scale;
+    let mut wall_place = place;
+    if let Some((Surface::Cone(c), _)) = native {
+        let (flux, radial) = cone_band(c, v_lo.min(base), v_hi.max(base));
+        wall_place += radial;
+        let volume = match set {
+            Set::Volume => Some(1),
+            Set::Full => Some(monomial([0, 0, 1])),
+            Set::Area => None,
+        };
+        if let Some(s) = volume.and_then(|i| trim_scale.get_mut(i)) {
+            *s = s.min(flux);
+        }
+    }
+    if wall_place > 0.0 {
+        let read = sampled.iter().map(|(pts, _)| pts.len() as u64).sum();
+        meter.charge(read).map_err(|f| fail(at, f))?;
+        let trims = sampled.iter().map(|(pts, _)| pts.iter().map(|(_, q)| *q));
+        walls_off(surface, trims, set, (wall_place, size), &mut error);
     }
     // About `c`, the reference is `reference - c`, exact ([`Local::of`] checks it); what the net's
     // own move rounds is in its terms ([`NetRead`]).
@@ -3919,7 +3971,7 @@ fn attempt(
             let base = bands.floor(band);
             let share = read.floor(len / total * (b - a) / width, part);
             let mut floor = [0.0; MAX_COMPONENTS];
-            for (f, s) in floor.iter_mut().zip(&scale) {
+            for (f, s) in floor.iter_mut().zip(&trim_scale) {
                 *f = s * share;
             }
             let tol = Tol {
@@ -4223,6 +4275,7 @@ fn attempt(
             } = strip_error(surface, (p, &ends), &strip, found, asked, meter)
                 .map_err(|f| fail(at, f))?;
             gaps_proved &= proved;
+            strips += crate::axial::strip_area(wide, length);
             if !covered {
                 area_owed = Some(Owed::StripArea);
             }
@@ -4350,6 +4403,7 @@ fn attempt(
         error,
         edges,
         gaps_proved,
+        strips,
         area_owed,
         owed: missed.then_some(Owed::MissedRun),
     })
@@ -5638,6 +5692,7 @@ mod tests {
             error: [0.0; MAX_COMPONENTS],
             edges: 0.0,
             gaps_proved: true,
+            strips: 0.0,
             area_owed: Some(Owed::StripArea),
             owed: None,
         };
