@@ -317,6 +317,119 @@ fn a_round_goes_with_what_a_second_pick_takes_of_its_wall() {
     refused("far side", &half, &asks, "TopologyChanges");
 }
 
+/// #1394: the riser meets the wall x = 40 halfway along the round, at y = 20.
+fn step(k: f64, ledge: f64) -> Brep {
+    let high = block([0.; 3], [40., 40., 24.]);
+    let plane = Frame::new(
+        Point3::new(-60., 20. - 100. * k, 20.),
+        Vec3::Z,
+        Vec3::new(1., k, 0.),
+    )
+    .unwrap();
+    let cut = run(|cx| scx_make::block(&plane, [200., 100., 50.].map(mm), cx)).unwrap();
+    let stepped = op(&high, &cut.body, BooleanOp::Subtract);
+    let boss = block([40., 15., ledge - 10.], [48., 25., ledge]);
+    rounded(&joined(&[stepped, boss]), 40., ledge, 2.)
+}
+
+/// Check both ends of the surviving round as well as its contribution to the volume.
+fn backed(b: &Brep, asks: &[(FaceId, Length)], plain: f64, (lo, hi): (f64, f64)) {
+    let want = plain + fill((hi - lo).max(0.));
+    for proofs in MODES {
+        let how = format!("{proofs:?} {asks:?}, want {want}");
+        let made = under(proofs, |cx| offset_faces(b, asks, Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{how}: {e:?}"));
+        let out = &made.body;
+        let full = under(proofs, |cx| {
+            scx_check::check(out, cx, scx_check::Scope::Full)
+        })
+        .unwrap();
+        assert!(
+            full.is_clean() && full.class == scx_check::Class::Solid,
+            "{how}: {full:?}"
+        );
+        let v = volume(out);
+        assert!((v - want).abs() < 1e-6, "{how}: got {v}");
+        if hi <= lo {
+            assert!(
+                out.faces()
+                    .all(|f| matches!(f.surface(), Surface::Plane(_))),
+                "{how}"
+            );
+            assert!(
+                made.warnings().iter().any(|w| {
+                    matches!(w.kind, WarningKind::FaceUsedUp { .. })
+                        && w.entity == scx_brep::Entity::Face(round(b))
+                }),
+                "{how}"
+            );
+        } else {
+            let face = out.face(round(out)).unwrap();
+            let ys = face.uses().map(|u| u.start().point().y);
+            let (a, z) = ys.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, z), y| {
+                (a.min(y), z.max(y))
+            });
+            assert!(
+                (a - lo).abs() < 1e-6 && (z - hi).abs() < 1e-6,
+                "{how}: {a}..{z}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_slanted_riser_takes_the_round_up_to_its_new_edge() {
+    for k in [-0.1, 0.1, 0.01, 0.] {
+        for (ledge, down, retreats) in [(17.5, 3., &[3.][..]), (15., 7., &[1., 6.][..])] {
+            let b = step(k, ledge);
+            let low = (top(&b), mm(-down));
+            let riser = b
+                .faces()
+                .find(|f| {
+                    f.uses().all(|u| {
+                        let p = u.start().point();
+                        (p.y - 20. - k * (p.x - 40.)).abs() < 1e-9 && p.z >= 20. - 1e-9
+                    })
+                })
+                .unwrap()
+                .id();
+            // A normal offset d moves the intersection along the wall by d sqrt(1 + k²).
+            let plain = |shift| {
+                let area = 800. * (1. - k) - 40. * shift;
+                1600. * (20. - down) + (4. + down) * area + 800.
+            };
+            backed(&b, &[low], plain(0.), (15., 20.));
+            for &d in retreats {
+                let shift = d * (1. + k * k).sqrt();
+                let side = (riser, mm(-d));
+                for asks in [[low, side], [side, low]] {
+                    backed(&b, &asks, plain(shift), (15., 20. - shift));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_side_pulled_along_the_round_takes_only_what_loses_its_wall() {
+    for k in [-0.1, 0.1, 0.01, 0.] {
+        let b = step(k, if k == 0. { 15. } else { 17.5 });
+        let front = flat(&b, 1, 0., |_| true);
+        for d in [14., 17.] {
+            // Integrate the remaining high strip. At k = 0.1 and d = 17 it is a triangle.
+            let right = 20. - d;
+            let left = right - 40. * k;
+            let area = if left < 0. {
+                right * right / (2. * k)
+            } else {
+                20. * (left + right)
+            };
+            let plain = 800. * (40. - d) + 4. * area + 800.;
+            backed(&b, &[(front, mm(-d))], plain, (d.max(15.), 25.));
+        }
+    }
+}
+
 /// A lip modelled on its own, with the shape a round without its wall would have, and a round
 /// that a slab of its own backs: neither is touched.
 #[test]

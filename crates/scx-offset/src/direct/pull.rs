@@ -31,7 +31,9 @@
 //! the corner made sharp. A round there that the pull leaves backed by its
 //! wall along a part of its run keeps that part, and loses the rest
 //! (Brett's D163, row PF8955; solidcore keeps the whole round, a lip with
-//! nothing behind it). A post whose plane walls lean is left to the
+//! nothing behind it). A slanting riser that moves with the lower end
+//! sets that end's footprint first. A side that pulls back along the round
+//! takes the stretch it passes. A post whose plane walls lean is left to the
 //! winding route, which runs the walls on ([`leans`]). Anything else is
 //! left to the local edit and the winding route. The direct move and the
 //! face offset both come here, so they agree on all but the parting.
@@ -47,7 +49,7 @@ use super::shoulder::{
 };
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
 use crate::thin::outward_plane;
-use scx_brep::{EdgeShape, Face};
+use scx_brep::{EdgeShape, Face, Use};
 use scx_curve::{Curve, Line};
 use scx_local::Meter;
 use scx_local::blend::Recognised;
@@ -241,24 +243,7 @@ fn unbacked(
             })
     };
     let (lo, hi) = run(&mut face.uses().map(|u| u.start().point()));
-    // the arc at the low end, from the wall to the other plane
-    let arc = face.uses().find(|u| {
-        let ends = [u.start().point(), u.end().point()];
-        ends.into_iter().all(|p| at(p) - lo <= zone)
-            && matches!(
-                u.edge().shape(),
-                EdgeShape::Curve {
-                    curve: Curve::Circle(_),
-                    ..
-                }
-            )
-    });
-    let square = face.uses().all(|u| {
-        [lo, hi]
-            .iter()
-            .any(|x| (at(u.start().point()) - x).abs() <= zone)
-    });
-    let (Some(arc), true) = (arc, square && face.uses().count() == 4) else {
+    let Some(arc) = first_arc(face, at, (lo, hi), zone) else {
         return whole().ok_or_else(unread);
     };
     // where the wall goes, in order along the run
@@ -292,9 +277,49 @@ fn unbacked(
     if own.next().is_some() {
         return Err(unread());
     }
-    // The fill's section: the arc and the corner of the two planes, the wall square to the end.
+    let part = wedge(arc, wall.id(), out, along, (lo, hi), (from, to)).ok_or_else(unread)?;
+    Ok(Unbacked::Part(part))
+}
+
+/// The first arc along a cylindrical round cut off square at both ends.
+fn first_arc(
+    face: Face<'_>,
+    at: impl Fn(Point3) -> f64,
+    (lo, hi): (f64, f64),
+    zone: f64,
+) -> Option<Use<'_>> {
+    let square = face.uses().all(|u| {
+        [lo, hi]
+            .iter()
+            .any(|x| (at(u.start().point()) - x).abs() <= zone)
+    });
+    if !square || face.uses().count() != 4 {
+        return None;
+    }
+    face.uses().find(|u| {
+        let ends = [u.start().point(), u.end().point()];
+        ends.into_iter().all(|p| at(p) - lo <= zone)
+            && matches!(
+                u.edge().shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            )
+    })
+}
+
+/// Sweep the section between a round and the sharp corner of its two planes.
+fn wedge(
+    arc: Use<'_>,
+    wall: FaceId,
+    out: Vec3,
+    along: Vec3,
+    run: (f64, f64),
+    (from, to): (f64, f64),
+) -> Option<Wedge> {
     let EdgeShape::Curve { curve, interval } = arc.edge().shape() else {
-        return Err(unread());
+        return None;
     };
     let ends = [arc.start().point(), arc.end().point()];
     let depth = |p: Point3| p.to_vec().dot(out);
@@ -308,25 +333,113 @@ fn unbacked(
         let unit = Extent1d::new(0., 1.)?;
         Some((Curve::Line(Line::new(p, q - p).ok()?), unit))
     };
-    let (Some(a), Some(z)) = (line(foot, corner), line(corner, tread)) else {
-        return Err(unread());
-    };
-    let slide = along * (from - lo);
+    let a = line(foot, corner)?;
+    let z = line(corner, tread)?;
+    let slide = along * (from - run.0);
     let section = [(curve.clone(), *interval), a, z]
         .into_iter()
         .map(|(c, on)| Some((c.transformed(&Affine::translation(slide)).ok()?.0, on)))
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(unread)?;
-    Ok(Unbacked::Part(Wedge {
-        round: round.face,
-        wall: wall.id(),
+        .collect::<Option<Vec<_>>>()?;
+    Some(Wedge {
+        round: arc.face().id(),
+        wall,
         section,
         at: foot + slide,
         along,
         long: to - from,
         cut: (from, to),
-        run: (lo, hi),
-    }))
+        run,
+    })
+}
+
+/// A side pulled in along a round on a ledge (#1394). Its footprint takes the wall right
+/// up to the rail, but the fill is outside it. Cut only the stretch the side sweeps past,
+/// and only where the edge on the wall spans the height of the fill.
+fn beside_ledge(
+    b: &Brep,
+    end: Face<'_>,
+    travel: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Wedge>, OffsetError> {
+    let mut parts = Vec::new();
+    let Some((p, out)) = outward_plane(end) else {
+        return Ok(parts);
+    };
+    let zone = b.resolution().zone().mm();
+    let eps = 64. * f64::EPSILON;
+    let at = |q: Point3| (p - q).dot(out);
+    let beside = neighbours(end);
+    for wall in beside.iter().filter_map(|&f| b.face(f)) {
+        let Some((q, n)) = outward_plane(wall) else {
+            continue;
+        };
+        for id in neighbours(wall).difference(&beside) {
+            let Some(face) = b.face(*id) else { continue };
+            let Surface::Cylinder(c) = face.surface() else {
+                continue;
+            };
+            // A concave round puts its centre one radius outside both supports.
+            let centre = c.frame().origin();
+            let tangent = |at: Point3, normal: Vec3| {
+                ((centre - at).dot(normal) - c.radius().mm()).abs() <= zone
+            };
+            if c.frame().z().as_vec().cross(out).length() > eps || !tangent(q, n) {
+                continue;
+            }
+            let (lo, hi) = face
+                .uses()
+                .map(|u| at(u.start().point()))
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, z), x| {
+                    (a.min(x), z.max(x))
+                });
+            if lo <= zone || travel <= lo + zone {
+                continue;
+            }
+            let Some(arc) = first_arc(face, at, (lo, hi), zone) else {
+                continue;
+            };
+            let Recognised::Found(chain) = crate::blends::identified(b, *id, cx)? else {
+                continue;
+            };
+            let [supports] = chain.supports() else {
+                continue;
+            };
+            if supports.len() != 2 || !supports.contains(&wall.id()) {
+                continue;
+            }
+            let Some(&tread) = supports.iter().find(|&&f| f != wall.id()) else {
+                continue;
+            };
+            let Some((base, up)) = b.face(tread).and_then(outward_plane) else {
+                continue;
+            };
+            if beside.contains(&tread) || up.dot(n).abs() > eps || !tangent(base, up) {
+                continue;
+            }
+            let height = |r: Point3| (r - base).dot(up);
+            let spans = end.uses().any(|u| {
+                let a = height(u.start().point());
+                let z = height(u.end().point());
+                a.min(z) <= zone
+                    && a.max(z) >= c.radius().mm() - zone
+                    && matches!(
+                        u.edge().shape(),
+                        EdgeShape::Curve {
+                            curve: Curve::Line(_),
+                            ..
+                        }
+                    )
+                    && u.edge().fins().any(|f| f.face == wall.id())
+            });
+            if spans {
+                let to = if travel + zone >= hi { hi } else { travel };
+                let part = wedge(arc, wall.id(), up, -out, (lo, hi), (lo, to))
+                    .ok_or_else(|| super::topology(&[end.id(), *id]))?;
+                parts.push(part);
+            }
+        }
+    }
+    Ok(parts)
 }
 
 /// The order to pull the ends of `asks` in, as places in it, where some leave a round without a
@@ -467,6 +580,81 @@ pub(crate) fn offset_past_flush(
     Ok(made.map(|made| healed.then(made)))
 }
 
+/// A riser square to the low end but slanted across the wall (#1394). Sweeping its
+/// footprint along its normal would leave a sliver at the wall. Move the riser by
+/// the ordinary plane offset first. The edge of the low end then gives the exact
+/// stretch of round to take, even where the riser has passed the whole run.
+///
+/// Both steps have one pick, so neither can come back here with a pair.
+fn slanted_riser(
+    b: &Brep,
+    asks: &[(FaceId, Length)],
+    riser: Face<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let &[a, z] = asks else { return Ok(None) };
+    let (side, (low, down)) = if a.0 == riser.id() { (a, z) } else { (z, a) };
+    let Some(end) = b.face(low) else {
+        return Ok(None);
+    };
+    let (Some((p, up)), Some((q, n))) = (outward_plane(end), outward_plane(riser)) else {
+        return Ok(None);
+    };
+    let zone = b.resolution().zone().mm();
+    let eps = 64. * f64::EPSILON;
+    if up.dot(n).abs() > eps
+        || !neighbours(end).contains(&side.0)
+        || riser
+            .uses()
+            .any(|u| (u.start().point() - p).dot(up) < -zone)
+        || level(end, b, -1.).is_none()
+    {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    let Some(foot) = cx.metered(&mut budget, |cx| foot(b, low, -down.mm(), cx))? else {
+        return Ok(None);
+    };
+    let (None, [round]) = (&foot.outline, &foot.rounds[..]) else {
+        return Ok(None);
+    };
+    let picks = BTreeSet::from([low, side.0]);
+    let Unbacked::Part(w) = unbacked(b, low, round, &picks)? else {
+        return Ok(None);
+    };
+    // The riser must actually bound the unsupported stretch, on the same wall.
+    let way = n.dot(w.along);
+    let edge = if way > 0. {
+        w.at
+    } else {
+        w.at + w.along * w.long
+    };
+    if way.abs() <= eps
+        || n.cross(w.along).length() <= eps
+        || (edge - q).dot(n).abs() > zone
+        || !neighbours(riser).contains(&w.wall)
+    {
+        return Ok(None);
+    }
+    let first: Done<Moved> = super::stage(
+        cx,
+        &mut budget,
+        |cx| crate::join::offset_faces_by(b, &[side], crate::Join::Extend, cx),
+        |d| Some(&d.report),
+    )?
+    .kind();
+    let lost = || super::topology(&[low, side.0]);
+    let [at] = first.changes.faces.kept(low)[..] else {
+        return Err(lost());
+    };
+    let after = cx
+        .metered(&mut budget, |cx| past_flush(&first.body, &[(at, down)], cx))?
+        .ok_or_else(lost)?;
+    let mut made = first.then(after);
+    made.report.closed = passed(b, &[(low, down.mm()), (side.0, side.1.mm())], &made);
+    Ok(Some(made))
+}
+
 /// `body` with each end of `asks` moved by its distance, all into the
 /// stock, by the module's rule; `None` where it does not hold.
 ///
@@ -496,7 +684,7 @@ pub(crate) fn past_flush(
             return Ok(None);
         };
         let Some(Levels { next, .. }) = level(end, b, -1.) else {
-            return Ok(None);
+            return cx.metered(&mut budget, |cx| slanted_riser(b, asks, end, cx));
         };
         // An end whose walls lead to another end ahead of it moves with
         // it. Two that part, a slot's, each cut their own way, and so do
@@ -535,6 +723,14 @@ pub(crate) fn past_flush(
     }
     let mut open: BTreeSet<FaceId> = BTreeSet::new();
     let mut wedges: Vec<(FaceId, Wedge)> = Vec::new();
+    if let &[(id, d)] = asks
+        && matches!(feet.as_slice(), [None])
+        && let Some(end) = b.face(id)
+    {
+        let travel = landed(b, id, -d.mm(), None);
+        let parts = cx.metered(&mut budget, |cx| beside_ledge(b, end, travel, cx))?;
+        wedges.extend(parts.into_iter().map(|w| (id, w)));
+    }
     for (&(id, _), foot) in asks.iter().zip(&feet) {
         let Some(foot) = foot.as_ref().filter(|f| f.outline.is_none()) else {
             continue;
