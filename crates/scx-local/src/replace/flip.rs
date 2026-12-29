@@ -50,6 +50,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::expansion::{Expansion, difference3, dot3, vec3};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
@@ -1606,7 +1607,8 @@ fn corner_near(
 ) -> Option<Point3> {
     let p = meet(line, plane, tol)?;
     let (along, across) = (line.1, plane.1);
-    let runs_along = along.dot(across).abs() * reach <= tol * along.length() * across.length();
+    let leaves = dot3(&vec3(along), &vec3(across)).quotient(&Expansion::of(1.0));
+    let runs_along = leaves.abs() * reach <= tol * along.length() * across.length();
     (!runs_along || at_ends.iter().any(|at| p.distance(*at) <= reach)).then_some(p)
 }
 
@@ -1673,14 +1675,14 @@ fn beside_a_rim(
 
 /// Whether `p` is less than the resolution off the line on which the planes of the normals `n` and `m` meet, from
 /// `from` toward `end`, and `end` lies further on. The nearer the two planes are to parallel, the less their
-/// normals' roundings tell of the line's direction: what it may turn by is taken off both answers.
+/// normals' roundings tell of the line's direction: what it may turn by ([`TURNS`]) is taken off both answers.
 fn thin_beside([from, p, end]: [Point3; 3], [n, m]: [Vec3; 2], res: Resolution) -> bool {
     let across = n.cross(m);
     let Some(rim) = across.normalized() else {
         return false;
     };
     let rim = rim.as_vec();
-    let turns = 8.0 * f64::EPSILON * n.length() * m.length() / across.length();
+    let turns = TURNS * n.length() * m.length() / across.length();
     let (to, run) = (p - from, end - from);
     let size = [
         p.x.abs().max(from.x.abs()),
@@ -1700,16 +1702,61 @@ fn thin_beside([from, p, end]: [Point3; 3], [n, m]: [Vec3; 2], res: Resolution) 
         && past - turns * (run.length() + to.length()) > res.zone().mm()
 }
 
-/// Where the line `(point, unit direction)` meets the plane, `None` where it runs along it or
-/// the point found is not on the plane within `tol`.
+/// What the roundings of two stored unit directions may turn the one by against the other.
+const TURNS: f64 = 8.0 * f64::EPSILON;
+
+/// Where the line `(point, unit direction)` meets the plane, `None` where it runs along it, by no
+/// more than the two directions' roundings tell ([`TURNS`]), or the point found is not on the plane
+/// within `tol`.
+///
+/// Read from the stored doubles exactly and rounded once, to the point's own coordinates: the same
+/// plane given by another of its points, however far off, or by the opposite normal has the same
+/// point to the last bit (row PF11477).
 pub(super) fn meet(line: (Point3, Vec3), plane: (Point3, Vec3), tol: f64) -> Option<Point3> {
     let ((o, d), (q, n)) = (line, plane);
-    let across = d.dot(n);
-    if across == 0.0 {
+    if !(o.is_finite() && d.is_finite() && q.is_finite() && n.is_finite()) {
         return None;
     }
-    let p = o + d * ((q - o).dot(n) / across);
-    (p.is_finite() && (p - q).dot(n).abs() <= tol * n.length()).then_some(p)
+    let (along, normal) = (vec3(d), vec3(n));
+    let across = dot3(&along, &normal);
+    let leaves = across.quotient(&Expansion::of(1.0)).abs();
+    if across.sign() == 0 || leaves <= TURNS * d.length() * n.length() {
+        return None;
+    }
+    let run = dot3(&difference3(q, o), &normal);
+    let at = |o: f64, d: &Expansion| {
+        nearest_ratio(&Expansion::of(o).mul(&across).add(&d.mul(&run)), &across)
+    };
+    let [x, y, z] = &along;
+    let p = Point3::new(at(o.x, x)?, at(o.y, y)?, at(o.z, z)?);
+    let off = dot3(&difference3(p, q), &normal);
+    let most = Expansion::of(tol * n.length());
+    (off.sub(&most).sign() <= 0 && off.add(&most).sign() >= 0).then_some(p)
+}
+
+/// The double nearest `a / b`, the even one of two as near, `None` beyond the doubles' range.
+/// [`Expansion::quotient`] reads the terms of its two values, and one value has several sums; held
+/// against the doubles beside it exactly, the answer is told by the values alone.
+fn nearest_ratio(a: &Expansion, b: &Expansion) -> Option<f64> {
+    let near = a.quotient(b);
+    // `|a - x b|`, as a sum whose sign is known.
+    let off = |x: f64| {
+        let r = a.sub(&b.mul(&Expansion::of(x)));
+        if r.sign() < 0 { r.neg() } else { r }
+    };
+    let mut best = near.is_finite().then(|| (near, off(near)))?;
+    for x in [near.next_down(), near.next_up()] {
+        if !x.is_finite() {
+            continue;
+        }
+        let by = off(x);
+        let nearer = by.sub(&best.1).sign();
+        if nearer < 0 || nearer == 0 && x.to_bits() % 2 == 0 {
+            best = (x, by);
+        }
+    }
+    // One zero, whichever side it was read from.
+    Some(best.0 + 0.0)
 }
 
 /// Writes the reshape into `draft`: each squeezed edge's vertices merged, and each flip's
@@ -1866,6 +1913,136 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Review 1392E. `(k, 1, 1)`'s two equal parts keep the plane the same to the last bit where its point goes by
+    /// `(0, h, -h)`, and the line along x meets it at `x`. The verdict and the corner are the same for each `h`,
+    /// either normal and either order of the ends.
+    #[test]
+    fn a_plane_moved_within_itself_has_the_same_corner() {
+        let ends = [Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)];
+        for (k, x, want) in [
+            (1e-9, 2.999, true),
+            (1e-9, 3.001, false),
+            (1e-9, 0.25, true),
+            (scx_num::fmath::powi(2.0, -48), 100.0, false),
+            (scx_num::fmath::powi(2.0, -48), 0.25, true),
+            (1e-3, 0.25, true),
+            // Leaning by less than two stored directions tell, it has none.
+            (scx_num::fmath::powi(2.0, -50), 0.25, false),
+        ] {
+            let n = Vec3::new(k, 1.0, 1.0).normalized().unwrap().as_vec();
+            for h in [0.0, 1e5, -1e5, 1e6, 0.1] {
+                let q = Point3::new(x, h, -h);
+                for n in [n, -n] {
+                    for d in [Vec3::X, -Vec3::X] {
+                        for ends in [ends, [ends[1], ends[0]]] {
+                            let line = (Point3::ORIGIN, d);
+                            let got = corner_near(line, (q, n), (ends, 2.0), 2e-5);
+                            let want = want.then_some(Point3::new(x, 0.0, 0.0));
+                            assert_eq!(got, want, "{k:e} {x} {h}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Planes at random, each moved within itself by up to 1e6 (proved exactly: the step is square to the stored
+    /// normal), its normal turned round, the line run either way and the ends exchanged: the same bits, or no
+    /// corner in any of them. A corner there is lies on the line and on the plane.
+    #[test]
+    fn planes_moved_within_themselves_have_the_same_corners() {
+        let mut rng = scx_base::Rng::new(1392);
+        let mut whole = |most: f64| (rng.next_signed_unit() * most).round();
+        let bits = |p: Option<Point3>| p.map(|p| [p.x, p.y, p.z].map(f64::to_bits));
+        let (mut some, mut none, mut far) = (0, 0, 0.0_f64);
+        for case in 0..4000 {
+            let turn = |v: [f64; 3]| {
+                let at = |i: usize| v[(i + case) % 3];
+                Vec3::new(at(0), at(1), at(2))
+            };
+            // Each part a whole number of its own power of two: the steps below are exact.
+            let lean = scx_num::fmath::powi(2.0, -[0, 6, 14, 22, 30][case % 5]);
+            let (k, a, b) = (whole(9.0) * lean, whole(9.0), whole(9.0));
+            let n = turn([k, a, b]);
+            let d = [
+                turn([1.0, 0.0, 0.0]),
+                turn([whole(99.0), whole(99.0) * lean, whole(99.0) * lean]),
+                turn([whole(99.0), b * whole(9.0), -a * whole(9.0)]),
+            ][case / 5 % 3];
+            let Some(d) = d.normalized() else {
+                continue;
+            };
+            let d = d.as_vec();
+            let small = scx_num::fmath::powi(2.0, -10);
+            let o = Point3::ORIGIN + turn([whole(4e4), whole(4e4), whole(4e4)]) * small;
+            let (x, y) = (whole(4e3), whole(4e3));
+            let q = o + turn([x, b * y, -a * y]) * small;
+            let reach = 1.0 + whole(20.0).abs();
+            let ends = [o, o + d * (reach / 2.0)];
+            let first = corner_near((o, d), (q, n), (ends, reach), 2e-5);
+            for _ in 0..8 {
+                let (s, t) = (whole(1.1e5), whole(1.1e5));
+                let step = turn([0.0, b, -a]) * s + turn([a, -k, 0.0]) * t;
+                let to = q + step;
+                if dot3(&difference3(to, q), &vec3(n)).sign() != 0 {
+                    continue;
+                }
+                far = far.max(to.distance(q));
+                for (n, d, ends) in [
+                    (n, d, ends),
+                    (-n, d, ends),
+                    (n, -d, ends),
+                    (-n, -d, [ends[1], ends[0]]),
+                ] {
+                    let got = corner_near((o, d), (to, n), (ends, reach), 2e-5);
+                    assert_eq!(bits(got), bits(first), "case {case}: {got:?} for {first:?}");
+                }
+                if first.is_some() {
+                    some += 1;
+                } else {
+                    none += 1;
+                }
+            }
+            if let Some(p) = first {
+                assert!(
+                    (p - o).cross(d).length() < 1e-8,
+                    "case {case}: {p:?} off the line"
+                );
+                assert!(
+                    Expansion::height(q, n, p).mag() < 2e-5,
+                    "case {case}: {p:?} off the plane"
+                );
+            }
+        }
+        assert!(
+            some > 1000 && none > 1000 && far > 9e5,
+            "{some} {none} {far}"
+        );
+    }
+
+    /// The double nearest an exact ratio, whatever sum its terms are: a tie goes to the even one.
+    #[test]
+    fn a_ratio_is_told_by_its_values() {
+        let of = Expansion::of;
+        let half = f64::EPSILON / 2.0;
+        let up = 1.0 + f64::EPSILON;
+        for (a, want) in [
+            (of(1.0).add(&of(half)), 1.0),
+            (of(up).add(&of(half)), up + f64::EPSILON),
+            (of(1.0).add(&of(half)).add(&of(1e-300)), up),
+            (of(1.0).add(&of(half)).sub(&of(1e-300)), 1.0),
+        ] {
+            for den in [1.0, 3.0, 0.1, -7.0] {
+                let den = of(den);
+                let got = nearest_ratio(&a.mul(&den), &den);
+                assert_eq!(got.map(f64::to_bits), Some(want.to_bits()));
+                let got = nearest_ratio(&a.neg().mul(&den), &den);
+                assert_eq!(got.map(f64::to_bits), Some((-want).to_bits()));
+            }
+        }
+        assert_eq!(nearest_ratio(&of(f64::MAX), &of(0.5)), None);
     }
 
     /// Two planes a rounding from parallel do not tell which way their line runs, and beside it is nothing. From
