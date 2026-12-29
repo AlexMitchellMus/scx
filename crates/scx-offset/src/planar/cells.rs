@@ -13,7 +13,9 @@
 //! the plane outside all of them has none. That tells every cell without a sample: no place in one is nearer to
 //! the truth than another.
 //!
-//! Where the joining left pieces that cross they are cut there first ([`super::Arranged::cells`]). Where some still
+//! Where the joining left pieces that cross, they are cut there first ([`super::Arranged::cells`]): all of them
+//! are looked at, for the count of corners, sides and ways round is one of how they hang together and holds
+//! for some drawings that cross, and for two parts that cross each other always (t2 1396M). Where some still
 //! do, or the segments do not close, there are no such cells, and the arrangement is declined.
 
 use std::cmp::Ordering;
@@ -30,7 +32,7 @@ pub(super) struct Cells {
     /// The cell to the left of each piece, and that to its right.
     beside: Vec<[usize; 2]>,
     /// Twice the area of each cell over the length of its outline: how wide a strip is, and the radius of
-    /// a disc.
+    /// a disc. A mean: a cell may be wider in one place and narrower in another.
     pub(super) width: Vec<f64>,
 }
 
@@ -63,8 +65,8 @@ fn fan(v: Point2, mut leaving: Vec<(usize, Point2)>) -> Option<Vec<usize>> {
 }
 
 impl Cells {
-    /// The cells of `pieces`, whose ends are the corners `ends` names, one place each. `None` where two of them
-    /// cross or lie on each other. Each piece is charged its two sides, and each part that hangs together the
+    /// The cells of `pieces`, whose ends are the corners `ends` names, one place each and no two of which may
+    /// meet elsewhere: that is not found out here, though `None` where it shows. Each piece is charged its two sides, and each part that hangs together the
     /// cells it may lie in.
     ///
     /// # Errors
@@ -319,32 +321,75 @@ mod tests {
     use super::super::{Arranged, arrange};
     use super::*;
 
-    /// Regular loops of `(x, y, radius, sides)` in one arrangement: whether it is told, and the winding numbers and
-    /// width of each cell, by width.
-    fn told(loops: &[(f64, f64, f64, usize)]) -> Option<Vec<(f64, Vec<i32>)>> {
-        let (mut all, stop) = (Budget::unlimited(), Stop::new());
-        let mut segs = Vec::new();
-        let mut of = Vec::new();
-        for (i, &(x, y, r, n)) in loops.iter().enumerate() {
-            let at = |j: usize| {
-                let t = std::f64::consts::TAU * (j % n) as f64 / n as f64;
-                let (s, c) = scx_num::fmath::sin_cos(t);
-                Point2::new(x + r * c, y + r * s)
+    /// Whether no two pieces meet but at an end of both, by each pair.
+    fn embedded(made: &Arranged) -> bool {
+        let all: Vec<_> = made
+            .pieces
+            .iter()
+            .copied()
+            .zip(made.ends.iter().copied())
+            .collect();
+        let mut pairs = (0..all.len()).flat_map(|i| (0..i).map(move |j| (i, j)));
+        pairs.all(|(i, j)| {
+            let ((p, v), (q, w)) = (all[i], all[j]);
+            let on = |p: [Point2; 2], x: Point2| {
+                let [lo, hi] = [f64::min, f64::max].map(|f| (f(p[0].x, p[1].x), f(p[0].y, p[1].y)));
+                orient2d(p[0], p[1], x).is_eq()
+                    && (lo.0..=hi.0).contains(&x.x)
+                    && (lo.1..=hi.1).contains(&x.y)
             };
-            segs.extend((0..n).map(|j| [at(j), at(j + 1)]));
-            of.resize(segs.len(), i);
-        }
+            let end = |p: [Point2; 2], v: [usize; 2], q: [Point2; 2], w: [usize; 2]| {
+                (0..2).any(|k| !v.contains(&w[k]) && on(p, q[k]))
+            };
+            let parted = |p: [Point2; 2], q: [Point2; 2]| {
+                let [a, b] = q.map(|x| orient2d(p[0], p[1], x));
+                a.is_ne() && a == b.reverse()
+            };
+            let shared = v.iter().any(|v| w.contains(v));
+            let crosses = !shared && parted(p, q) && parted(q, p);
+            !(crosses || end(p, v, q, w) || end(q, w, p, v))
+        })
+    }
+
+    /// The segments between the corners of each of `loops`, and which loop each is of.
+    fn sides(loops: &[Vec<Point2>]) -> (Vec<[Point2; 2]>, Vec<usize>) {
+        let of = |(i, l): (usize, &Vec<Point2>)| {
+            let l = l.clone();
+            (0..l.len()).map(move |j| ([l[j], l[(j + 1) % l.len()]], i))
+        };
+        loops.iter().enumerate().flat_map(of).unzip()
+    }
+
+    /// `loops` in one arrangement: whether it is told, and the winding numbers and width of each cell, by width. No
+    /// pieces that are told cross.
+    fn read_on(loops: &[Vec<Point2>]) -> Option<Vec<(f64, Vec<i32>)>> {
+        let (mut all, stop) = (Budget::unlimited(), Stop::new());
+        let (segs, of) = sides(loops);
         let mut made = arrange(&segs, 1e-5, &mut all, &stop).unwrap();
         let cells = made.cells(1e-5, &mut all, &stop).unwrap()?;
-        let Arranged { pieces, runs, .. } = made;
-        let mut steps = vec![Vec::new(); pieces.len()];
-        for r in runs {
+        assert!(embedded(&made), "{loops:?}");
+        let finite = |p: &Point2| p.x.is_finite() && p.y.is_finite();
+        assert!(made.verts.iter().all(finite), "{loops:?}");
+        let mut steps = vec![Vec::new(); made.pieces.len()];
+        for r in made.runs {
             steps[r.piece].push((of[r.seg], if r.back { -1 } else { 1 }));
         }
         let round = cells.wound(&steps, loops.len(), &mut all, &stop).unwrap()?;
         let mut made: Vec<_> = cells.width.iter().copied().zip(round).collect();
         made.sort_by(|a, b| b.0.total_cmp(&a.0));
         Some(made)
+    }
+
+    /// Regular loops of `(x, y, radius, sides)`, as [`read_on`] reads them.
+    fn told(loops: &[(f64, f64, f64, usize)]) -> Option<Vec<(f64, Vec<i32>)>> {
+        let round = |&(x, y, r, n): &(f64, f64, f64, usize)| {
+            let at = |j: usize| {
+                let (s, c) = scx_num::fmath::sin_cos(std::f64::consts::TAU * j as f64 / n as f64);
+                Point2::new(x + r * c, y + r * s)
+            };
+            (0..n).map(at).collect()
+        };
+        read_on(&loops.iter().map(round).collect::<Vec<_>>())
     }
 
     fn windings(loops: &[(f64, f64, f64, usize)]) -> Vec<Vec<i32>> {
@@ -371,6 +416,134 @@ mod tests {
         assert!((last.0 / 9e-4 - 1.0).abs() < 0.02, "{}", last.0);
         let made = windings(&[square, (0.1, 0.0, 4e-6, 50)]);
         assert_eq!(made, [[0, 0], [1, 0]]);
+    }
+
+    /// A loop through these corners, in tenths of the zone.
+    fn small(corners: &[[i32; 2]]) -> Vec<Point2> {
+        let at = |c: &[i32; 2]| Point2::new(f64::from(c[0]) * 1e-6, f64::from(c[1]) * 1e-6);
+        corners.iter().map(at).collect()
+    }
+
+    /// Two triangles some zones across. Joined in this order a piece of the first crosses two of the second, and the
+    /// count of corners, pieces and ways round holds all the same (t2 1396M). In the other order none
+    /// does, nor with the second one well to the right.
+    #[test]
+    fn pieces_that_cross_unseen_by_the_count_are_cut() {
+        let one = small(&[[-44, -39], [23, -17], [-56, 59]]);
+        let two = small(&[[-53, -34], [73, -13], [-46, 59]]);
+        let right = small(&[[127, -34], [253, -13], [134, 59]]);
+        let stop = Stop::new();
+        let across = [[0, 0], [0, 1], [0, 1], [1, 0], [1, 1]];
+        for (loops, crosses, want) in [
+            ([&one, &two], true, &across[..]),
+            ([&two, &one], false, &across[..]),
+            ([&one, &right], false, &[[0, 0], [0, 1], [1, 0]]),
+        ] {
+            let loops = loops.map(Clone::clone);
+            let mut all = Budget::unlimited();
+            let mut made = arrange(&sides(&loops).0, 1e-5, &mut all, &stop).unwrap();
+            assert_eq!(embedded(&made), !crosses);
+            let counted = Cells::of(&made.pieces, &made.ends, 1e-5, &mut all, &stop);
+            assert!(counted.unwrap().is_some());
+            assert_eq!(made.uncross(1e-5, &mut all, &stop), Ok(crosses));
+            let mut round: Vec<Vec<i32>> =
+                read_on(&loops).unwrap().into_iter().map(|c| c.1).collect();
+            round.sort();
+            assert_eq!(round, want);
+        }
+    }
+
+    /// The joining may leave two pieces that cross and are parallel to rounding, whose determinant is none: a side
+    /// joined to a line it nearly runs along. They are cut at a place where both are, and the cells are told.
+    #[test]
+    fn pieces_that_cross_all_but_parallel_are_cut_where_both_are() {
+        let sets: [&[&[[i32; 2]]]; 2] = [
+            &[
+                &[[21, 1], [35, -38], [-56, 60]],
+                &[[22, -13], [-7, 4], [8, -19], [-53, 45]],
+            ],
+            &[
+                &[[-12, 43], [9, -24], [-29, 55], [20, -14]],
+                &[[-17, 29], [10, -43], [-53, 58]],
+            ],
+        ];
+        for set in sets {
+            let loops: Vec<_> = set.iter().map(|l| small(l)).collect();
+            let (mut all, stop) = (Budget::unlimited(), Stop::new());
+            let mut made = arrange(&sides(&loops).0, 1e-5, &mut all, &stop).unwrap();
+            assert_eq!(made.uncross(1e-5, &mut all, &stop), Ok(true));
+            let finite = |p: &Point2| p.x.abs() < 1e-4 && p.y.abs() < 1e-4;
+            assert!(made.verts.iter().all(finite), "{:?}", made.verts);
+            assert!(read_on(&loops).is_some());
+        }
+    }
+
+    /// Two to four loops of three to five corners drawn some zones across, or some of them wide, in any order: no
+    /// pieces cross where cells are told, and all of these are.
+    #[test]
+    fn no_cells_are_told_of_pieces_that_cross() {
+        let mut draw = scx_base::hash::Rng::new(1396);
+        let mut some = move |n: usize| ((draw.next_f64() * n as f64) as usize).min(n - 1);
+        let (mut told, mut crossed, mut unseen) = (0_u32, 0, 0);
+        for _ in 0..LOOPS {
+            let wide = [60, 60, 200, 3000][some(4)];
+            let loops: Vec<Vec<Point2>> = (0..2 + some(3))
+                .map(|_| {
+                    let round: Vec<[i32; 2]> = (0..3 + some(3))
+                        .map(|_| [0; 2].map(|_| some(2 * wide + 1) as i32 - wide as i32))
+                        .collect();
+                    small(&round)
+                })
+                .collect();
+            let (mut all, stop) = (Budget::unlimited(), Stop::new());
+            let made = arrange(&sides(&loops).0, 1e-5, &mut all, &stop).unwrap();
+            if !embedded(&made) {
+                crossed += 1;
+                let counted = Cells::of(&made.pieces, &made.ends, 1e-5, &mut all, &stop);
+                unseen += usize::from(counted.unwrap().is_some());
+            }
+            told += u32::from(read_on(&loops).is_some());
+        }
+        assert!(crossed > 50 && unseen > 5, "{crossed} {unseen}");
+        assert_eq!(told, LOOPS);
+    }
+
+    /// How many sets of loops are drawn.
+    const LOOPS: u32 = 5_000;
+
+    /// Parts that have no corner in common: two squares that cross, one with a corner within a side of the other,
+    /// and two along one line. Each part by itself is counted right, and the pieces are cut.
+    #[test]
+    fn parts_that_meet_are_cut_as_one() {
+        let square = |x: f64, y: f64, r: f64| {
+            [(-r, -r), (r, -r), (r, r), (-r, r)].map(|(p, q)| Point2::new(x + p, y + q))
+        };
+        let tip = [(1.0, 0.0), (3.0, -1.0), (3.0, 1.0), (2.5, 1.5)].map(|(x, y)| Point2::new(x, y));
+        // Where they meet, and the pieces with those cut.
+        for (other, pieces) in [
+            (square(1.0, 1.0, 1.0), 12),
+            (tip, 9),
+            (square(1.5, 0.0, 0.5), 9),
+            (square(5.0, 0.0, 1.0), 8),
+        ] {
+            let verts: Vec<Point2> = square(0.0, 0.0, 1.0).into_iter().chain(other).collect();
+            let laid = (0..8).map(|i| (i, i, i / 4 * 4 + (i + 1) % 4)).collect();
+            let mut made = Arranged::of(verts, laid, 0.0);
+            let (mut all, stop) = (Budget::unlimited(), Stop::new());
+            let counted = Cells::of(&made.pieces, &made.ends, 1e-5, &mut all, &stop);
+            assert!(counted.unwrap().is_some());
+            assert_eq!(embedded(&made), pieces == 8);
+            for limit in [0, 15, 16, 20] {
+                let mut again = Arranged::of(made.verts.clone(), Vec::new(), 0.0);
+                again.pieces.clone_from(&made.pieces);
+                again.ends.clone_from(&made.ends);
+                let short = again.uncross(1e-5, &mut Budget::new(limit), &stop);
+                assert_eq!(short, Err(OffsetError::Exhausted), "{limit}");
+            }
+            assert!(made.cells(1e-5, &mut all, &stop).unwrap().is_some());
+            assert!(embedded(&made));
+            assert_eq!(made.pieces.len(), pieces);
+        }
     }
 
     /// Pieces that cross without a place there are no cells, nor is a loop that does not close wound.

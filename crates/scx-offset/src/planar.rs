@@ -77,6 +77,7 @@ mod stages;
 use cells::Cells;
 pub(crate) use stages::BETWEEN;
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Removal, Removed, Warning, WarningKind};
@@ -1647,8 +1648,9 @@ impl Soup {
             .wound(&steps, KINDS * place.len(), budget, stop)?
             .ok_or_else(|| topology(asks))?;
         // The cells that an edge of the raw offset bounds, and those that one of the body as given does.
-        // Between the two a cell narrower than [`APART`] zones is too narrow to tell one from the other; one
-        // that only one of them bounds is as wide as it is.
+        // Between the two a cell narrower than [`APART`] zones, by its mean width, is taken as too narrow to tell
+        // one from the other: one rule for all of a cell, not a bound on how near its points are to either.
+        // One that only one of them bounds is as wide as it is.
         let mut bounds = vec![[false; 2]; round.len()];
         for (k, on) in steps.iter().enumerate() {
             for &(kind, n) in on {
@@ -2425,6 +2427,91 @@ fn vertex(verts: &mut Vec<Point2>, p: Point2, tol: f64) -> (usize, f64) {
     (verts.len() - 1, 0.0)
 }
 
+/// [`vertex`], charged the places it looks among before it does.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+fn place(
+    verts: &mut Vec<Point2>,
+    p: Point2,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(usize, f64), OffsetError> {
+    spend(budget, stop, verts.len())?;
+    Ok(vertex(verts, p, tol))
+}
+
+/// The places of an arrangement, by the squares [`SQUARES`] zones wide they lie in: [`vertex`] of the few in reach alone, and
+/// the same one.
+struct Places {
+    verts: Vec<Point2>,
+    by: BTreeMap<[i64; 2], Vec<usize>>,
+    tol: f64,
+}
+
+/// How many zones wide the squares are that [`Places`] are sorted into.
+// perf: wide enough that one is mostly all there is in reach, and no wider, as places a zone apart may fill it.
+const SQUARES: f64 = 16.0;
+
+impl Places {
+    const fn new(tol: f64) -> Self {
+        Self {
+            verts: Vec::new(),
+            by: BTreeMap::new(),
+            tol,
+        }
+    }
+
+    /// The square of `p`. Round sizes are well inside theirs and not where four meet. Far out, where these are too many to number, they are as wide as rounding.
+    fn square(&self, p: Point2) -> [i64; 2] {
+        [p.x, p.y].map(|v| (v / (SQUARES * self.tol) + 0.37).floor() as i64)
+    }
+
+    /// The first place within the zone of `p`, or a new one, and how far the point moved. It is charged each
+    /// square in reach, mostly one and four at most but for rounding, and the places in it, before those are read.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+    fn place(
+        &mut self,
+        p: Point2,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(usize, f64), OffsetError> {
+        // A hair more than the zone, as the distance is rounded.
+        let far = Vec2::new(1.01 * self.tol, 1.01 * self.tol);
+        let ([x, y], [x2, y2]) = (self.square(p - far), self.square(p + far));
+        let mut first: Option<(usize, f64)> = None;
+        for x in x..=x2 {
+            for y in y..=y2 {
+                let there = self.by.get(&[x, y]).map_or(&[][..], |t| t);
+                spend(budget, stop, there.len() + 1)?;
+                for &i in there {
+                    let d = get(&self.verts, i, p) - p;
+                    if d.x.abs() <= self.tol
+                        && d.y.abs() <= self.tol
+                        && first.is_none_or(|f| i < f.0)
+                    {
+                        let by = d.length();
+                        if by <= self.tol {
+                            first = Some((i, by));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(first.unwrap_or_else(|| {
+            let new = self.verts.len();
+            self.verts.push(p);
+            self.by.entry(self.square(p)).or_default().push(new);
+            (new, 0.0)
+        }))
+    }
+}
+
 /// The pieces of an arrangement and the farthest a point of it moved in the joining.
 struct Arranged {
     pieces: Vec<[Point2; 2]>,
@@ -2500,7 +2587,8 @@ fn cuts<'a>(line: &Cutter, lines: impl Iterator<Item = &'a Cutter>, tol: f64) ->
 /// The segments cut where they cross or overlap, joined at ends within `tol`, each piece
 /// once. Those of `tol` or less come last, and are laid between the places their ends and cuts are at by then:
 /// a loop of them alone stays one (row `PF11837`). Each segment charges `budget` the segments it is cut
-/// against, before the cuts, and polls `stop` (PF1443).
+/// against, before the cuts, and polls `stop` (PF1443); each place looked up is charged those near it, and
+/// each cut by a short one the cuts it is set against.
 ///
 /// # Errors
 ///
@@ -2522,7 +2610,7 @@ fn arrange(
     // a short segment moves its ends together by its length
     let mut moved = short.iter().map(|l| l.len).fold(0.0_f64, f64::max);
     let short: Vec<Cutter> = short.into_iter().filter(|l| l.len > 0.0).collect();
-    let mut verts: Vec<Point2> = Vec::new();
+    let mut places = Places::new(tol);
     // The places each segment runs between, one after the other.
     let mut laid: Vec<(usize, usize, usize)> = Vec::new();
     // What is left of a long segment where a piece of it is too short to be cut.
@@ -2534,6 +2622,7 @@ fn arrange(
         ts.extend(cuts(l, long.iter(), tol));
         // A short one cuts it where nothing else does.
         for t in cuts(l, short.iter(), tol) {
+            spend(budget, stop, ts.len())?;
             if ts.iter().all(|&o: &f64| (o - t).abs() * rl > tol) {
                 ts.push(t);
             }
@@ -2544,8 +2633,8 @@ fn arrange(
             if (t - last) * rl > tol || t == 1.0 {
                 let (p, q) = (a + r * last, a + r * t);
                 if (q - p).length() > tol {
-                    let ((vp, bp), (vq, bq)) =
-                        (vertex(&mut verts, p, tol), vertex(&mut verts, q, tol));
+                    let (vp, bp) = places.place(p, budget, stop)?;
+                    let (vq, bq) = places.place(q, budget, stop)?;
                     moved = moved.max(bp).max(bq);
                     laid.push((l.seg, vp, vq));
                 } else {
@@ -2581,7 +2670,7 @@ fn arrange(
         spend(budget, stop, pts.len())?;
         let mut last = None;
         for p in pts {
-            let (v, by) = vertex(&mut verts, p, tol);
+            let (v, by) = places.place(p, budget, stop)?;
             moved = moved.max(by);
             if let Some(last) = last {
                 laid.push((seg, last, v));
@@ -2589,7 +2678,8 @@ fn arrange(
             last = Some(v);
         }
     }
-    Ok(Arranged::of(verts, laid, moved))
+    spend(budget, stop, laid.len())?;
+    Ok(Arranged::of(places.verts, laid, moved))
 }
 
 impl Arranged {
@@ -2623,7 +2713,8 @@ impl Arranged {
 
     /// The cells of the pieces. Two lines a hair within the zone of each other may be joined at one end and
     /// not at the other, and then their pieces cross: those are cut there, at a place of their own or one within
-    /// the zone, until none does. `None` where that does not end in [`UNCROSSED`] turns, or the segments do not close.
+    /// the zone, until none does. The cells are read only once no two cross, as they tell nothing of pieces that
+    /// do ([`Cells::of`]). `None` where that does not end in [`UNCROSSED`] turns, or the segments do not close.
     ///
     /// # Errors
     ///
@@ -2635,62 +2726,73 @@ impl Arranged {
         stop: &Stop,
     ) -> Result<Option<Cells>, OffsetError> {
         for _ in 0..UNCROSSED {
-            let made = Cells::of(&self.pieces, &self.ends, tol, budget, stop)?;
-            if made.is_some() || !self.uncross(tol, budget, stop)? {
-                return Ok(made);
+            if !self.uncross(tol, budget, stop)? {
+                return Cells::of(&self.pieces, &self.ends, tol, budget, stop);
             }
         }
         Ok(None)
     }
 
-    /// The pieces cut where two of them cross, or one runs over the end of another; whether any did. Each is
-    /// charged those it is set against.
+    /// The pieces cut where two of them meet but at an end of both, by the exact signs: where they cross, and
+    /// where one runs over the end of another, so along it too. Whether any did. They are swept in x: each is charged
+    /// those that reach it there, before they are read.
     ///
     /// # Errors
     ///
     /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
     fn uncross(&mut self, tol: f64, budget: &mut Budget, stop: &Stop) -> Result<bool, OffsetError> {
+        read(budget, 2 * self.pieces.len(), stop)?;
+        let boxed = |&[a, b]: &[Point2; 2]| {
+            [
+                Point2::new(a.x.min(b.x), a.y.min(b.y)),
+                Point2::new(a.x.max(b.x), a.y.max(b.y)),
+            ]
+        };
+        let mut swept: Vec<(usize, [Point2; 2])> =
+            self.pieces.iter().map(boxed).enumerate().collect();
+        swept.sort_by(|a, b| a.1[0].x.total_cmp(&b.1[0].x));
         let mut through: Vec<Vec<(f64, usize)>> = vec![Vec::new(); self.pieces.len()];
         let mut most = 0.0_f64;
-        for (i, (&[a, b], &[va, vb])) in self.pieces.iter().zip(&self.ends).enumerate() {
-            read(budget, self.pieces.len(), stop)?;
-            let r = b - a;
-            for (j, (&[c, d], &[vc, vd])) in self.pieces.iter().zip(&self.ends).enumerate() {
-                let (sc, sd) = (orient2d(a, b, c), orient2d(a, b, d));
-                let mut cut = |t: f64, v: usize| {
-                    if v != va
-                        && v != vb
-                        && let Some(on) = through.get_mut(i)
-                    {
+        let mut open: Vec<(usize, [Point2; 2])> = Vec::new();
+        let mut any = false;
+        for (i, [lo, hi]) in swept {
+            read(budget, open.len() + 1, stop)?;
+            open.retain(|o| o.1[1].x >= lo.x);
+            for &(j, [low, high]) in &open {
+                if low.y > hi.y || high.y < lo.y {
+                    continue;
+                }
+                let two = [i, j].map(|k| {
+                    let ends = get(&self.ends, k, [0; 2]);
+                    (get(&self.pieces, k, [Point2::new(0.0, 0.0); 2]), ends)
+                });
+                let mut cut = |k: usize, t: f64, v: usize| {
+                    if let Some(on) = through.get_mut(k) {
                         on.push((t, v));
                     }
                 };
-                for (p, v, s) in [(c, vc, sc), (d, vd, sd)] {
-                    let t = (p - a).dot(r) / r.dot(r);
-                    if s.is_eq() && t > 0.0 && t < 1.0 {
-                        cut(t, v);
+                match meet(two) {
+                    Meet::Apart => continue,
+                    Meet::Ends(ends) => {
+                        for (first, t, v) in ends.into_iter().flatten() {
+                            cut(if first { i } else { j }, t, v);
+                        }
+                    }
+                    Meet::Crossing(p, ts) => {
+                        let (v, by) = place(&mut self.verts, p, tol, budget, stop)?;
+                        most = most.max(by);
+                        for ((k, t), (_, ends)) in [i, j].into_iter().zip(ts).zip(two) {
+                            if !ends.contains(&v) {
+                                cut(k, t, v);
+                            }
+                        }
                     }
                 }
-                let (sa, sb) = (orient2d(c, d, a), orient2d(c, d, b));
-                let crosses =
-                    !sc.is_eq() && sc == sd.reverse() && !sa.is_eq() && sa == sb.reverse();
-                if i < j && crosses {
-                    let t = cross2(c - a, d - c) / cross2(r, d - c);
-                    let p = a + r * t.clamp(0.0, 1.0);
-                    let (v, by) = vertex(&mut self.verts, p, tol);
-                    most = most.max(by);
-                    cut(t, v);
-                    let u = (p - c).dot(d - c) / (d - c).dot(d - c);
-                    if v != vc
-                        && v != vd
-                        && let Some(on) = through.get_mut(j)
-                    {
-                        on.push((u, v));
-                    }
-                }
+                any = true;
             }
+            open.push((i, [lo, hi]));
         }
-        if through.iter().all(Vec::is_empty) {
+        if !any {
             return Ok(false);
         }
         for on in &mut through {
@@ -2713,6 +2815,70 @@ impl Arranged {
         }
         *self = Self::of(std::mem::take(&mut self.verts), laid, self.moved + most);
         Ok(true)
+    }
+}
+
+/// How two pieces lie to each other.
+#[derive(Debug, PartialEq)]
+enum Meet {
+    /// Not at all, or at an end of both alone.
+    Apart,
+    /// Ends of one within the other: whether it is the first that is cut, how far along it, and at which place.
+    Ends([Option<(bool, f64, usize)>; 4]),
+    /// Within both, here, and how far along each.
+    Crossing(Point2, [f64; 2]),
+}
+
+/// How two pieces lie to each other, each with the numbers of its ends, by exact signs. The places alone are
+/// rounded.
+fn meet([first, second]: [([Point2; 2], [usize; 2]); 2]) -> Meet {
+    let ([a, b], at) = first;
+    let ([c, d], to) = second;
+    // An end of both is on both lines, and needs no sign.
+    let side = |[p, q]: [Point2; 2], ends: [usize; 2], v: usize, x: Point2| {
+        if ends.contains(&v) {
+            Ordering::Equal
+        } else {
+            orient2d(p, q, x)
+        }
+    };
+    let (sc, sd) = (side([a, b], at, to[0], c), side([a, b], at, to[1], d));
+    if sc == sd && sc.is_ne() {
+        return Meet::Apart;
+    }
+    let (sa, sb) = (side([c, d], to, at[0], a), side([c, d], to, at[1], b));
+    if sa == sb && sa.is_ne() {
+        return Meet::Apart;
+    }
+    if sc.is_ne() && sd.is_ne() && sa.is_ne() && sb.is_ne() {
+        let (r, s) = (b - a, d - c);
+        // They cross where both are: of two that are parallel to rounding the quotient may be any number,
+        // or none.
+        let [tc, td] = [c, d].map(|p| (p - a).dot(r) / r.dot(r));
+        let from = tc.min(td).clamp(0.0, 1.0);
+        let to = tc.max(td).clamp(from, 1.0);
+        let t = cross2(c - a, s) / cross2(r, s);
+        let p = a + r * if t.is_nan() { from } else { t.clamp(from, to) };
+        let t = (p - a).dot(r) / r.dot(r);
+        return Meet::Crossing(p, [t, (p - c).dot(s) / s.dot(s)]);
+    }
+    // Of points on one line, one is between two others if it is so by their coordinates.
+    let before = |p: Point2, q: Point2| p.x < q.x || (p.x <= q.x && p.y < q.y);
+    let within = |first: bool, [p, q]: [Point2; 2], on: Ordering, x: Point2, v: usize| {
+        let there = (before(p, x) && before(x, q)) || (before(q, x) && before(x, p));
+        let way = q - p;
+        (on.is_eq() && there).then(|| (first, (x - p).dot(way) / way.dot(way), v))
+    };
+    let ends = [
+        within(true, [a, b], sc, c, to[0]),
+        within(true, [a, b], sd, d, to[1]),
+        within(false, [c, d], sa, a, at[0]),
+        within(false, [c, d], sb, b, at[1]),
+    ];
+    if ends.iter().all(Option::is_none) {
+        Meet::Apart
+    } else {
+        Meet::Ends(ends)
     }
 }
 
@@ -3923,6 +4089,32 @@ mod tests {
         assert_eq!(verts.len(), 3);
     }
 
+    /// By squares the same place is found as by looking at all of them, on the circle and across the squares' sides
+    /// too, near and so far out that a zone is a few roundings.
+    #[test]
+    fn places_by_squares_are_those_of_a_plain_search() {
+        let mut draw = scx_base::hash::Rng::new(1396);
+        let mut some = move || draw.next_f64();
+        for far in [0.0, 1e3, 1e7, 1e10, 1e20] {
+            let (tol, mut plain) = (1e-5, Vec::new());
+            let mut places = Places::new(tol);
+            let mut joined = 0;
+            for i in 0..2_000 {
+                let mut at = || {
+                    let v = 80.0 * some() - 40.0;
+                    far + tol * if i % 2 == 0 { v } else { v.round() }
+                };
+                let p = Point2::new(at(), at());
+                let made = places.place(p, &mut Budget::unlimited(), &Stop::new());
+                let want = vertex(&mut plain, p, tol);
+                assert_eq!(made, Ok(want), "{far} {i}");
+                joined += usize::from(want.1 > 0.0);
+            }
+            assert_eq!(places.verts, plain);
+            assert!(joined > 100 || far > 1e9, "{far} {joined}");
+        }
+    }
+
     /// The arrangement reports the farthest it moved a point joining ends within `tol`: ends
     /// `0.4 tol` apart move `0.4 tol`; ends that are one point move nothing (PF3879).
     #[test]
@@ -3971,18 +4163,21 @@ mod tests {
     }
 
     /// The arrangement charges each segment the segments it is cut against, before the
-    /// cuts, and polls the stop (PF1443): a grid of 2n segments costs (2n)^2 units, one unit
-    /// less ends it `Exhausted`, a set stop `Stopped`.
+    /// cuts, and polls the stop (PF1443): a grid of 2n segments costs (2n)^2 units, and for each end of a piece the
+    /// square it is in and the place there, and the pieces. One unit less ends it `Exhausted`, a set stop `Stopped`.
     #[test]
     fn the_arrangement_charges_before_its_work_and_stops() {
         let segs = grid(8);
         let stop = Stop::new();
         let mut all = Budget::unlimited();
-        let pieces = arrange(&segs, 1e-9, &mut all, &stop).unwrap().pieces;
+        let made = arrange(&segs, 1e-9, &mut all, &stop).unwrap();
         // each line is cut at the 8 crossing lines into 9 pieces
-        assert_eq!(pieces.len(), 16 * 9);
-        assert_eq!(all.used(), 16 * 16);
-        let mut short = Budget::new(16 * 16 - 1);
+        assert_eq!(made.pieces.len(), 16 * 9);
+        // An end is looked for in one square, and set against the place there unless it is the first at it.
+        let paid = all.used() - 16 * 16 - 16 * 9;
+        let there = made.verts.len() as u64;
+        assert_eq!(paid, 2 * (2 * 16 * 9) - there);
+        let mut short = Budget::new(all.used() - 1);
         assert!(matches!(
             arrange(&segs, 1e-9, &mut short, &stop),
             Err(OffsetError::Exhausted)
