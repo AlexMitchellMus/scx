@@ -1829,7 +1829,7 @@ pub(crate) mod tests {
     /// the same uv, within its bound and the rounding of the two evaluations.
     #[test]
     fn a_fitted_surfaces_net_holds_its_points_within_its_bound() {
-        let line = scx_curve::Curve::Line(
+        let line = Curve::Line(
             scx_curve::Line::through(Point3::new(2.0, 0.0, 0.0), Point3::new(1.0, 0.0, 3.0))
                 .unwrap(),
         );
