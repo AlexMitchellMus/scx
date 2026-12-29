@@ -773,8 +773,12 @@ fn pairs_since_by_pays_before_each_look() {
         let run = |limit: usize, keep: &dyn Fn(FaceId, FaceId) -> bool| {
             let (mut paid, mut seen) = (0, 0);
             let pay = |n: usize| {
+                // nothing is looked at for the payment that is refused
+                if paid + n > limit {
+                    return Err(());
+                }
                 paid += n;
-                if paid > limit { Err(paid) } else { Ok(()) }
+                Ok(())
             };
             let found = scx_check::pairs_since_by(&b, from, pay, |x, y| {
                 seen += 1;
@@ -790,13 +794,14 @@ fn pairs_since_by_pays_before_each_look() {
         assert_eq!((found, paid), (Ok(of_wall.collect()), whole));
         // none kept, the same paid and seen
         assert_eq!(run(usize::MAX, &|_, _| false), (Ok(vec![]), whole, seen));
-        let of = |b: &Brep| b.faces().len() + b.edges().len() + b.vertices().len();
-        let records = of(&b) + of(from);
-        assert_eq!(run(0, &|_, _| false), (Err(records), records, 0));
-        for limit in records..whole {
-            let (found, paid, seen) = run(limit, &|_, _| false);
-            assert_eq!((found, paid), (Err(limit + 1), limit + 1));
-            assert!(seen <= limit - records, "{seen} on {limit}");
+        // a body against itself shares every table: nothing is read and nothing paid
+        assert_eq!(whole == 0, core::ptr::eq(from, &b));
+        for limit in 0..whole {
+            let (found, paid, by_then) = run(limit, &|_, _| false);
+            assert_eq!(found, Err(()));
+            assert!(paid <= limit && by_then <= paid.min(seen), "{limit}");
+            // the pairs left are paid for one by one, none of them seen yet
+            assert!(by_then + (whole - paid) >= seen, "{by_then} on {limit}");
         }
     }
 }

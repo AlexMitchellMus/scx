@@ -340,9 +340,7 @@ fn prism(ring: &[Point2], over: [f64; 2]) -> Brep {
 /// before it is taken, so the search ends one unit past any limit, and a stop is heard before the first.
 #[test]
 fn pairs_that_all_fall_away_are_paid_for_one_by_one() {
-    let (n, all) = (40, |b: &Brep| {
-        b.faces().len() + b.edges().len() + b.vertices().len()
-    });
+    let n = 40;
     let (body, made) = (slanted_comb(n, 0.), slanted_comb(n, 0.25));
     let run = |limit: u64, stop: &Stop| {
         let mut budget = Budget::new(limit);
@@ -352,9 +350,7 @@ fn pairs_that_all_fall_away_are_paid_for_one_by_one() {
     assert_eq!(pairs, Ok(Vec::new()));
     let walls = u64::from(2 * n);
     assert!(whole >= walls * (walls - 1), "{whole}");
-    let records = (all(&body) + all(&made)) as u64;
-    assert_eq!(run(0, &Stop::new()), (Err(OffsetError::Exhausted), records));
-    for limit in [records, records + 100, whole / 2, whole - 1] {
+    for limit in [0, 1, 100, whole / 10, whole / 2, whole - 1] {
         let short = run(limit, &Stop::new());
         assert_eq!(short, (Err(OffsetError::Exhausted), limit + 1), "{whole}");
     }

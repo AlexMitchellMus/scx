@@ -130,6 +130,7 @@ mod tube;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+use core::convert::Infallible;
 use core::f64::consts::TAU;
 use scx_brep::op::{Cx, Done, Outcome, Report, Scratch};
 use scx_brep::{
@@ -497,23 +498,45 @@ impl Reach {
 /// uses and the records round it bit for bit. What [`contract_since`]'s test 4 reads and
 /// what [`check_since`] asks the face pairs of.
 pub(crate) fn touched_faces(body: &Brep, since: &Since) -> Vec<FaceId> {
+    let Ok(faces) = touched_faces_by(body, since, |_| Ok::<_, Infallible>(()));
+    faces
+}
+
+/// [`touched_faces`] for a caller that pays: a unit for each edge and each face come to, before it is
+/// listed, and the edges at the vertices where any differs ([`Brep::read_stars_by`]).
+pub(crate) fn touched_faces_by<E>(
+    body: &Brep,
+    since: &Since,
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Vec<FaceId>, E> {
     let mut near: Vec<EdgeId> = since.edges.clone();
+    if !since.vertices.is_empty() {
+        body.read_stars_by(&mut pay)?;
+    }
     for &v in &since.vertices {
+        pay(1)?;
         if let Some(v) = body.vertex(v) {
-            near.extend(v.edges().map(Edge::id));
+            for e in v.edges() {
+                pay(1)?;
+                near.push(e.id());
+            }
         }
     }
     near.sort_unstable();
     near.dedup();
     let mut faces: Vec<FaceId> = since.faces.clone();
     for &e in &near {
+        pay(1)?;
         if let Some(e) = body.edge(e) {
-            faces.extend(e.fins().map(|fin| fin.face));
+            for fin in e.fins() {
+                pay(1)?;
+                faces.push(fin.face);
+            }
         }
     }
     faces.sort_unstable();
     faces.dedup();
-    faces
+    Ok(faces)
 }
 
 /// Test 4 on `faces` (every face when `None`).

@@ -215,11 +215,15 @@ fn plainly_clear(
     Ok(false)
 }
 
-/// `n` units more of `budget`, and a look at `stop`.
+/// `n` units more of `budget`, and a look at `stop`. A limit within the `n` is passed by one unit, however
+/// many are asked for at once.
 fn step(budget: &mut Budget, stop: &Stop, n: usize) -> Result<(), OffsetError> {
     stop.check().map_err(|_| OffsetError::Stopped)?;
     let n = u64::try_from(n).map_err(|_| OffsetError::Exhausted)?;
-    budget.charge(n).map_err(|_| OffsetError::Exhausted)
+    let past = budget.remaining().saturating_add(1);
+    budget
+        .charge(n.min(past))
+        .map_err(|_| OffsetError::Exhausted)
 }
 
 /// The number of uses of `face`.
@@ -487,9 +491,10 @@ fn was_there(
 /// The pairs of near faces of `made`, a move of faces of `body`, that bound no shell in common and that
 /// their edges do not show clear.
 ///
-/// Every look is paid for before it is taken, and polls the stop: the two bodies' records, each face the move could
-/// have changed, each box its search comes to, whether or not the pair is one of two shells
-/// ([`scx_check::pairs_since_by`]), and each rim, once for its reach and at every scan of it.
+/// Every look is paid for before it is taken, and polls the stop: the slots and the numbers of the two bodies' records,
+/// the first building of the boxes, each face the move could have changed, each box its search comes to, whether or
+/// not the pair is one of two shells ([`scx_check::pairs_since_by`]), and each rim, once for its reach and at every
+/// scan of it.
 fn near_pairs(
     body: &Brep,
     made: &Brep,

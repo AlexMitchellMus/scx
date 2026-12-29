@@ -1223,9 +1223,10 @@ pub fn pairs_since(body: &Brep, base: &Brep) -> Vec<(FaceId, FaceId)> {
 /// the others is made. `keep` is asked in either order of the two faces, and twice of two faces the edit
 /// both moved.
 ///
-/// `pay` is told how many things are looked at next, before they are: first the records of the two bodies,
-/// as one block (what differs is found, and the faces' boxes are read, in one go), then each face that
-/// could have moved, each box its search comes to, and so each pair, before `keep` is asked of it.
+/// `pay` is told how many units are read next, before they are: what the compare of the two bodies' records
+/// reads ([`Brep::changed_since_by`]), then, where a face could have moved, the boxes of the body
+/// ([`Brep::read_boxes_by`]), each such face with its uses, each box its search comes to, and so each pair,
+/// before `keep` is asked of it. The sum is the same whether or not earlier reads have filled any of it.
 ///
 /// # Errors
 ///
@@ -1236,12 +1237,17 @@ pub fn pairs_since_by<E>(
     mut pay: impl FnMut(usize) -> Result<(), E>,
     keep: impl FnMut(scx_brep::Face<'_>, scx_brep::Face<'_>) -> bool,
 ) -> Result<Vec<(FaceId, FaceId)>, E> {
-    let records = |b: &Brep| b.faces().len() + b.edges().len() + b.vertices().len();
-    pay(records(body).saturating_add(records(base)))?;
-    match body.changed_since(base) {
-        None => cross::pairs_at_by(body, body.faces(), pay, keep),
+    match body.changed_since_by(base, &mut pay)? {
+        None => {
+            body.read_boxes_by(&mut pay)?;
+            cross::pairs_at_by(body, body.faces(), pay, keep)
+        }
         Some(since) => {
-            let moved = crate::touched_faces(body, &since);
+            let moved = crate::touched_faces_by(body, &since, &mut pay)?;
+            if moved.is_empty() {
+                return Ok(Vec::new());
+            }
+            body.read_boxes_by(&mut pay)?;
             let faces = moved.into_iter().filter_map(|id| body.face(id));
             cross::pairs_at_by(body, faces, pay, keep)
         }

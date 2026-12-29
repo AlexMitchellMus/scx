@@ -1504,9 +1504,10 @@ pub(crate) fn pairs_at<'b>(
 }
 
 /// [`pairs_at`] for a caller that pays, of the pairs `keep` answers for alone. `pay` is told how many
-/// faces or boxes are looked at next, before they are: each face of `faces`, each box its search comes
-/// to, and so each pair, kept or not, before it is asked of `keep` and before it is listed. A pair of two
-/// faces of `faces` is come to from both.
+/// faces or boxes are looked at next, before they are: each face of `faces` and its uses, each box its search
+/// comes to, and so each pair, kept or not, before it is asked of `keep` and before it is listed. A pair of
+/// two faces of `faces` is come to from both. A first building of the body's boxes is not told
+/// ([`Brep::read_boxes_by`]).
 ///
 /// # Errors
 ///
@@ -1518,8 +1519,12 @@ pub(crate) fn pairs_at_by<'b, E>(
     mut keep: impl FnMut(Face<'_>, Face<'_>) -> bool,
 ) -> Result<Vec<(FaceId, FaceId)>, E> {
     let mut set = BTreeSet::new();
+    let mut live: Option<Vec<Face<'b>>> = None;
     for a in faces {
         pay(1)?;
+        for l in a.loops() {
+            pay(1 + l.uses().len())?;
+        }
         let x = a.id();
         let mut add = |b: Face<'_>| {
             let y = b.id();
@@ -1530,9 +1535,10 @@ pub(crate) fn pairs_at_by<'b, E>(
         if let Some(bx) = a.bounding_box() {
             body.walk_faces_meeting(bx, &mut pay, add)?;
         } else {
-            for b in body.faces() {
+            // listed once: a walk of the table steps over the freed slots too
+            for b in live.get_or_insert_with(|| body.faces().collect()) {
                 pay(1)?;
-                add(b);
+                add(*b);
             }
         }
     }

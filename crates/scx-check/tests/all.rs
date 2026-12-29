@@ -43,6 +43,7 @@ mod loops_cross;
 mod nest;
 mod nest_loops;
 mod never_writes;
+mod pairs_paid;
 mod pin_validation;
 mod radial_order;
 mod radial_order_kinked;
