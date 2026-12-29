@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use scx_num::math::Affine;
+use scx_num::predicates::orient3d;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::error::{EntityCause, Limit};
 use scx_p21::part42::geom::Placement;
@@ -2693,15 +2694,17 @@ pub(crate) fn mapped(world: &World, target: &Frame, origin: &Frame, entity: u64)
 
 /// `outer` after `inner`, placed by `entity` (an occurrence, a mapped item or a
 /// representation): [`Unplaced::Degenerate`] naming it where the product leaves the finite
-/// range or loses an axis (scales whose product overflows, or underflows to nothing), so
+/// range, loses an axis or rounds the three axes into one plane, so
 /// that one placement is not placed and the rest of the file still is (PF3203). Each map
 /// alone is regular; only their product is not.
 pub(crate) fn composed(outer: &Affine, inner: &Affine, entity: u64) -> World {
     let map = *outer * *inner;
+    let (x, y, z) = (map.x_axis(), map.y_axis(), map.z_axis());
+    // Nonzero axes can round into one plane. Test their independence exactly, since a
+    // nested placement can still undo a very uneven scale.
     let regular = map.is_finite()
-        && [map.x_axis(), map.y_axis(), map.z_axis()]
-            .iter()
-            .all(|a| a.length() > 0.0);
+        && [x, y, z].iter().all(|a| a.length() > 0.0)
+        && !orient3d(x.to_point(), y.to_point(), z.to_point(), Point3::ORIGIN).is_eq();
     if regular {
         World::Placed(map)
     } else {
@@ -2777,6 +2780,39 @@ mod tests {
     use std::fmt::Write;
 
     use super::*;
+
+    #[test]
+    fn two_placements_can_flatten_a_part_while_all_three_axes_keep_nonzero_length() {
+        // Scale along the local axes, then turn 45 degrees about Z.
+        let c = core::f64::consts::FRAC_1_SQRT_2;
+        let turned = |x: f64, y: f64, z: f64| {
+            Affine::from_axes(
+                Vec3::new(c, c, 0.0) * x,
+                Vec3::new(-c, c, 0.0) * y,
+                Vec3::Z * z,
+                Point3::ORIGIN,
+            )
+        };
+        let outer = turned(1e160, 1e-80, 1e-80);
+        let inner = turned(1e-80, 1e-80, 1e80);
+        for map in [outer, inner] {
+            assert_eq!(composed(&Affine::IDENTITY, &map, 1), World::Placed(map));
+        }
+        // The contribution of the outer Y axis rounds away in both columns.
+        let flat = outer * inner;
+        assert_ne!(flat.x_axis(), Vec3::ZERO);
+        assert_eq!(flat.x_axis(), -flat.y_axis());
+        assert_eq!(
+            composed(&outer, &inner, 2),
+            World::Unplaced(Unplaced::Degenerate { entity: 2 })
+        );
+
+        let uneven = turned(1000.0, 0.001, 1.0);
+        assert_eq!(
+            composed(&uneven, &uneven, 3),
+            World::Placed(uneven * uneven)
+        );
+    }
 
     /// Where the count of the old places ends at the limit of items looked at, it is not known,
     /// and the bodies the count did not come to have none of its numbers.
