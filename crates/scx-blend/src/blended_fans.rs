@@ -39,10 +39,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, VertexId};
-use scx_local::TouchSide;
-use scx_num::budget::Exhausted;
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, Origin, VertexId};
+use scx_curve::Curve;
+use scx_local::{LocalError, TouchSide};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Recorded;
+use scx_num::error::ErrorKind;
 use scx_num::vector3d::Point3;
 
 use crate::error::PlanError;
@@ -89,35 +91,70 @@ impl Split {
     }
 }
 
+/// Runs `f` on a budget of its own, whose work is noted however `f` ends.
+fn paid<T>(
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Budget, &Stop) -> Result<T, InsertError>,
+) -> Result<T, InsertError> {
+    let mut budget = cx.budget();
+    let made = f(&mut budget, cx.stop);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// Pays for `items` before they are read, and polls the stop.
+fn pay(budget: &mut Budget, stop: &Stop, items: usize) -> Result<(), InsertError> {
+    stop.check()?;
+    Ok(budget.charge(items as u64)?)
+}
+
+/// `cause` of a split or a join at `vertex`: a stop and a spent budget as themselves, which no retry
+/// of the blend may take for a refusal.
+fn fans(vertex: VertexId, cause: LocalError, cx: &Cx<'_>) -> InsertError {
+    match cause.kind() {
+        ErrorKind::Cancelled => InsertError::Stopped,
+        ErrorKind::Exhausted => InsertError::Exhausted(Exhausted {
+            limit: cx.budget().limit(),
+        }),
+        _ => InsertError::Fans { vertex, cause },
+    }
+}
+
 /// The edges of more than two faces at the ends of the asked edges, none of them asked, each with
 /// the end and the side of the touch that stays whole (module docs). An asked edge's bend is read
 /// as the plan reads it; one not read gives no side, and the plan refuses it by name.
 fn touching(
     body: &Brep,
     asks: &[BlendAsk],
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<BTreeMap<EdgeId, (VertexId, TouchSide)>, InsertError> {
     let mut out: BTreeMap<EdgeId, Option<(VertexId, TouchSide)>> = BTreeMap::new();
-    let asked = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
-    let mut budget = cx.budget();
+    let mut asked: BTreeSet<EdgeId> = BTreeSet::new();
+    for a in asks {
+        pay(budget, stop, a.edges.len())?;
+        asked.extend(&a.edges);
+    }
     for (e, size) in (asks.iter()).flat_map(|a| a.edges.iter().map(|&e| (e, a.size.scale().mm()))) {
         let Some(edge) = body.edge(e) else { continue };
         let ends: BTreeSet<VertexId> = edge.ends().into_iter().collect();
-        let near: Vec<(EdgeId, VertexId)> = ends
-            .into_iter()
-            .flat_map(|v| {
-                let at = body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges);
-                at.filter(|g| g.fins().len() >= 4).map(move |g| (g.id(), v))
-            })
-            .filter(|&(g, _)| !asked(g))
-            .collect();
+        let mut near: Vec<(EdgeId, VertexId)> = Vec::new();
+        for v in ends {
+            for g in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
+                pay(budget, stop, 1)?;
+                if g.fins().len() >= 4 && !asked.contains(&g.id()) {
+                    near.push((g.id(), v));
+                }
+            }
+        }
         if near.is_empty() {
             continue;
         }
-        let side = match crate::plan::character(body, e, size, &mut budget, cx.stop) {
+        let side = match crate::plan::character(body, e, size, budget, stop) {
             Ok(Character::Sharp(Bend::Convex)) => Some(TouchSide::Material),
             Ok(Character::Sharp(Bend::Concave)) => Some(TouchSide::Void),
-            Err(PlanError::Stopped) => return Err(InsertError::Plan(PlanError::Stopped)),
+            Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+            Err(PlanError::Exhausted(x)) => return Err(x.into()),
             Ok(Character::Smooth) | Err(_) => None,
         };
         for (g, v) in near {
@@ -126,19 +163,17 @@ fn touching(
                 .or_insert_with(|| side.map(|s| (v, s)));
         }
     }
-    // perf: a read edge's faces and their bend, at a touch alone
-    cx.scratch.note_charged(budget.used());
     Ok((out.into_iter())
         .filter_map(|(e, at)| Some((e, at?)))
         .collect())
 }
 
 /// [`Split`] of `body` for `asks`: `None` where no end vertex has more than one fan, nor an edge
-/// of a touch (module docs).
+/// of a touch (module docs). Its steps share one budget, and their work is noted in the scratch.
 ///
 /// # Errors
 ///
-/// [`InsertError::Fans`] where a split is refused or unsupported.
+/// [`InsertError::Fans`] where a split is refused or unsupported; a stop and a spent budget.
 pub(crate) fn split(
     body: &Brep,
     asks: &[BlendAsk],
@@ -152,11 +187,17 @@ pub(crate) fn split(
     // reads and one tangent test per end of each asked edge)
     let ran = crate::insert::runs_on_across_seams(body, asks)?;
     let asks = ran.as_deref().unwrap_or(asks);
+    let mut left = cx.budget();
     // perf: the edges at each asked edge's ends counted for their faces; a split only at a touch
-    for (edge, (vertex, side)) in touching(body, asks, cx)? {
+    let touching = cx.metered(&mut left, |cx| {
+        paid(cx, |budget, stop| touching(body, asks, budget, stop))
+    })?;
+    for (edge, (vertex, side)) in touching {
         let on = out.as_ref().map_or(body, |s| &s.body);
-        let Some(split) = scx_local::split_touching_edge(on, edge, side, cx)
-            .map_err(|cause| InsertError::Fans { vertex, cause })?
+        let Some(split) = cx.metered(&mut left, |cx| {
+            scx_local::split_touching_edge(on, edge, side, cx)
+                .map_err(|cause| fans(vertex, cause, cx))
+        })?
         else {
             continue;
         };
@@ -245,76 +286,170 @@ fn may_split(body: &Brep, v: VertexId) -> bool {
     }
 }
 
-/// The edges `e` is after the edits `changes` that made `body`.
-fn now(e: EdgeId, changes: &Changes, body: &Brep) -> Vec<EdgeId> {
-    let into = (changes.edges.merged.iter()).find(|m| m.absorbed.contains(&e));
-    let e = into.map_or(e, |m| m.survivor);
-    let mut out = crate::insert::pieces_of(e, changes);
-    if out.is_empty() {
-        out.push(e);
+/// The edges each side of each of `touches` is after the edits `changes` that made `body`. The
+/// changes are read once, whatever the touches: what joined a side's edge, then what it was cut in.
+fn now(
+    touches: &[Touch],
+    changes: &Changes,
+    body: &Brep,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Vec<Vec<EdgeId>>>, InsertError> {
+    // what each edge of a side is as one edge, itself where nothing took it
+    let mut one: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+    for e in touches.iter().flat_map(|t| &t.edges) {
+        pay(budget, stop, 1)?;
+        one.insert(*e, *e);
     }
-    out.retain(|&e| body.edge(e).is_some());
-    out
+    for m in &changes.edges.merged {
+        pay(budget, stop, 1 + m.absorbed.len())?;
+        for e in &m.absorbed {
+            if let Some(into) = one.get_mut(e) {
+                *into = m.survivor;
+            }
+        }
+    }
+    let mut pieces: BTreeMap<EdgeId, Vec<EdgeId>> =
+        one.values().map(|&e| (e, Vec::new())).collect();
+    for s in &changes.edges.split {
+        pay(budget, stop, 1)?;
+        if let Some(pieces) = pieces.get_mut(&s.from) {
+            pay(budget, stop, s.pieces.len())?;
+            pieces.clone_from(&s.pieces);
+        }
+    }
+    // one taken away and made again, not said to be a cut ([`crate::insert::pieces_of`])
+    let mut again: BTreeMap<EdgeId, Vec<EdgeId>> = BTreeMap::new();
+    for e in &changes.edges.removed {
+        pay(budget, stop, 1)?;
+        if pieces.get(e).is_some_and(Vec::is_empty) {
+            again.insert(*e, Vec::new());
+        }
+    }
+    if !again.is_empty() {
+        for (made, from) in &changes.edges.created {
+            pay(budget, stop, 1)?;
+            if let [Origin::Edge(from)] = from.as_slice()
+                && let Some(pieces) = again.get_mut(from)
+            {
+                pieces.push(*made);
+            }
+        }
+    }
+    pieces.extend(again);
+    let mut out = Vec::with_capacity(touches.len());
+    for t in touches {
+        let mut sides = Vec::with_capacity(t.edges.len());
+        for e in &t.edges {
+            let e = one.get(e).copied().unwrap_or(*e);
+            let mut side = pieces.get(&e).cloned().unwrap_or_default();
+            if side.is_empty() {
+                side.push(e);
+            }
+            pay(budget, stop, side.len())?;
+            side.retain(|&e| body.edge(e).is_some());
+            sides.push(side);
+        }
+        out.push(sides);
+    }
+    Ok(out)
+}
+
+/// How far along a touch from its end [`grazes`] reads, in zones: at most, and at least.
+const BESIDE: [f64; 2] = [10.0, 2.0];
+
+/// The halvings [`near_end`] makes at most.
+const HALVINGS: usize = 128;
+
+/// A point of `curve` close to its place `end` at the parameter `from`, on the way to `to`: from halfway
+/// on, halved until it is within [`BESIDE`] zones of it. Measured on the curve itself, whatever its speed.
+/// `None` where that falls short of the lesser distance: the stretch is too short to read, or not read.
+fn near_end(
+    curve: &Curve,
+    [from, to]: [f64; 2],
+    end: Point3,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, InsertError> {
+    let mut step = 0.5 * (to - from);
+    for _ in 0..HALVINGS {
+        pay(budget, stop, 1)?;
+        let at = curve.point(from + step);
+        let far = at.distance(end);
+        if far <= BESIDE[0] * zone {
+            return Ok((far >= BESIDE[1] * zone).then_some(at));
+        }
+        step *= 0.5;
+    }
+    Ok(None)
 }
 
 /// Whether another part of the body still runs along one of `edges`, what one side of a touch has
 /// left where the blend took another side's edge whole: a round as large as the touch is long
 /// comes level with it at its end, and the parts stay within the resolution of one another over a
-/// stretch neither has an edge for. Read about ten resolutions along from each end, on the faces at the
-/// vertices that stand there apart from the edge's own: a flat face leaves the line faster.
-fn grazes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<bool, InsertError> {
+/// stretch neither has an edge for. Read at one point near each end ([`near_end`]), on the faces at
+/// the vertices that stand there apart from the edge's own: a flat face leaves the line faster.
+///
+/// It says nothing of the rest of the edge: a part that leaves the line at its end and comes back
+/// to it further on is not seen. An end not read, or too short to read, is taken to graze.
+fn grazes(
+    body: &Brep,
+    edges: &[EdgeId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
     let zone = body.resolution().zone();
-    let mut budget = cx.budget();
-    let mut found = false;
-    'all: for e in edges.iter().filter_map(|&e| body.edge(e)) {
+    for e in edges.iter().filter_map(|&e| body.edge(e)) {
+        pay(budget, stop, 1 + e.fins().len())?;
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             continue;
         };
-        let along = |i: u32| curve.point(interval.min() + interval.length() * f64::from(i) / 8.0);
-        let long: f64 = (0..8).map(|i| along(i).distance(along(i + 1))).sum();
         let own: BTreeSet<FaceId> = e.fins().map(|f| f.face).collect();
-        for (v, from, to) in [
-            (e.start(), interval.min(), interval.max()),
-            (e.end(), interval.max(), interval.min()),
+        for (v, ways) in [
+            (e.start(), [interval.min(), interval.max()]),
+            (e.end(), [interval.max(), interval.min()]),
         ] {
-            let step = 10.0 * zone.mm() * interval.length() / long;
-            if step.is_nan() || step >= 0.5 * interval.length() {
+            pay(budget, stop, body.vertices().len())?;
+            let mut beside: BTreeSet<FaceId> = BTreeSet::new();
+            for w in (body.vertices())
+                .filter(|w| w.id() != v.id() && w.point().distance(v.point()) <= zone.mm())
+            {
+                for x in w.edges() {
+                    pay(budget, stop, 1 + x.fins().len())?;
+                    beside.extend(x.fins().map(|f| f.face).filter(|f| !own.contains(f)));
+                }
+            }
+            if beside.is_empty() {
                 continue;
             }
-            let at = curve.point(from + step.copysign(to - from));
-            let beside: BTreeSet<FaceId> = (body.vertices())
-                .filter(|w| w.id() != v.id() && w.point().distance(v.point()) <= zone.mm())
-                .flat_map(|w| w.edges().flat_map(|x| x.fins().map(|f| f.face)))
-                .filter(|f| !own.contains(f))
-                .collect();
+            let Some(at) = near_end(curve, ways, v.point(), zone.mm(), budget, stop)? else {
+                return Ok(true);
+            };
             for f in beside {
-                match scx_bodyq::point_on_face(body, f, at, zone, &mut budget, cx.stop) {
+                match scx_bodyq::point_on_face(body, f, at, zone, budget, stop) {
                     Ok(None) => {}
                     Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
                         return Err(Exhausted { limit }.into());
                     }
                     Err(scx_bodyq::BodyqError::Cancelled) => return Err(InsertError::Stopped),
                     // what is not read is not taken for a body that is right
-                    Ok(Some(_)) | Err(_) => {
-                        found = true;
-                        break 'all;
-                    }
+                    Ok(Some(_)) | Err(_) => return Ok(true),
                 }
             }
         }
     }
-    // perf: only at a touch one side of which the blend took whole
-    cx.scratch.note_charged(budget.used());
-    Ok(found)
+    Ok(false)
 }
 
 /// `blended`, the blend of `split`'s body, with the edges of each touch joined, and then its
 /// vertices still at one of the points split into the first of them there (module docs), its
-/// changes composed after `split`'s.
+/// changes composed after `split`'s. The steps share one budget; what the blend said of what is still
+/// in the body is kept, and the report counts their work after the blend's.
 ///
 /// # Errors
 ///
-/// [`InsertError::Fans`] where a join is refused.
+/// [`InsertError::Fans`] where a join is refused; a stop and a spent budget.
 pub(crate) fn join(
     (before, points, touches): (Changes, Vec<Point3>, Vec<Touch>),
     blended: Blended,
@@ -327,28 +462,41 @@ pub(crate) fn join(
         ends: _,
     } = blended;
     let corners = crate::made_corner::traced(corners, &before);
+    let began = cx.scratch.charged();
+    let mut left = cx.budget();
     let mut body = done.body;
-    let mut left: Vec<(VertexId, Vec<EdgeId>)> = Vec::with_capacity(touches.len());
-    for t in &touches {
-        let sides: Vec<Vec<EdgeId>> = (t.edges.iter())
-            .map(|&e| now(e, &done.changes, &body))
-            .collect();
-        let spent = sides.iter().any(Vec::is_empty);
-        let edges = sides.concat();
-        if spent && grazes(&body, &edges, cx)? {
-            return Err(InsertError::Fans {
-                vertex: t.vertex,
-                cause: scx_local::FanRefusal::Grazes.into(),
-            });
-        }
-        left.push((t.vertex, edges));
-    }
+    // perf: the blend's changes read once, and a touch the blend took one side of read at its ends
+    let sides = if touches.is_empty() {
+        Vec::new()
+    } else {
+        cx.metered(&mut left, |cx| {
+            paid(cx, |budget, stop| {
+                let sides = now(&touches, &done.changes, &body, budget, stop)?;
+                for (t, sides) in touches.iter().zip(&sides) {
+                    if sides.iter().any(Vec::is_empty)
+                        && grazes(&body, &sides.concat(), budget, stop)?
+                    {
+                        return Err(InsertError::Fans {
+                            vertex: t.vertex,
+                            cause: scx_local::FanRefusal::Grazes.into(),
+                        });
+                    }
+                }
+                Ok(sides)
+            })
+        })?
+    };
     let mut changes = before.then(done.changes, &body, |o| o);
+    // the joins' own changes, by which the blend's warnings are carried
+    let mut since = Changes::default();
     // no touch has an edge of another's, so joining one leaves the others' edges as they are
-    for (vertex, edges) in left {
-        let joined = scx_local::join_touching_edges(&body, &edges, cx)
-            .map_err(|cause| InsertError::Fans { vertex, cause })?;
+    for (t, sides) in touches.iter().zip(sides) {
+        let joined = cx.metered(&mut left, |cx| {
+            scx_local::join_touching_edges(&body, &sides.concat(), cx)
+                .map_err(|cause| fans(t.vertex, cause, cx))
+        })?;
         if let Some(joined) = joined {
+            since = since.then(joined.changes.clone(), &joined.body, |o| o);
             changes = changes.then(joined.changes, &joined.body, |o| o);
             body = joined.body;
         }
@@ -365,21 +513,128 @@ pub(crate) fn join(
             continue;
         };
         for &other in rest {
-            let joined =
-                scx_local::join_vertex_fans(&body, survivor, other, cx).map_err(|cause| {
-                    InsertError::Fans {
-                        vertex: other,
-                        cause,
-                    }
-                })?;
+            let joined = cx.metered(&mut left, |cx| {
+                scx_local::join_vertex_fans(&body, survivor, other, cx)
+                    .map_err(|cause| fans(other, cause, cx))
+            })?;
+            since = since.then(joined.changes.clone(), &joined.body, |o| o);
             changes = changes.then(joined.changes, &joined.body, |o| o);
             body = joined.body;
         }
     }
-    let report = crate::insert::reported(&body, done.report.work);
+    let mut report = done.report;
+    report.warnings = scx_brep::op::carried(&report.warnings, None, &since, &body);
+    let work = cx.scratch.charged().saturating_sub(began);
+    let report = report.then(crate::insert::reported(&body, work));
     Ok(Blended::new(
         scx_brep::op::Done::new(body, changes, report),
         made,
         corners,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+    use std::sync::Arc;
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_curve::Line;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::blend::Section;
+
+    use super::*;
+
+    const ZONE: f64 = 1e-5;
+
+    /// How far from its start [`near_end`] reads `curve` over `[0, 1]`, in zones.
+    fn read(curve: &Curve) -> Option<f64> {
+        let end = curve.point(0.0);
+        let budget = &mut Budget::unlimited();
+        near_end(curve, [0.0, 1.0], end, ZONE, budget, &Stop::new())
+            .unwrap()
+            .map(|p| p.distance(end) / ZONE)
+    }
+
+    #[test]
+    fn an_end_is_read_near_it_whatever_the_parameter() {
+        let line = |unit: f64| Curve::Line(Line::new(Point3::ORIGIN, Vec3::X * unit).unwrap());
+        // the same ten zones, whether a unit of the parameter is a micron or a kilometre
+        for unit in [1e-3, 1.0, 1e3, 1e6] {
+            let far = read(&line(unit)).unwrap();
+            assert!((2.0..=10.0).contains(&far), "{unit}: {far}");
+        }
+        // a line eight zones long is read halfway, one of three is too short to read
+        assert!((read(&line(8.0 * ZONE)).unwrap() - 4.0).abs() < 1e-9);
+        assert_eq!(read(&line(3.0 * ZONE)), None);
+        // a spline that starts a million times slower than it goes on
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = [0.0, 1e-6, 2e-6, 10.0].map(|x| [x, 0.0, 0.0]).to_vec();
+        let slow = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        let far = read(&slow).unwrap();
+        assert!((1.25..=10.0).contains(&far), "{far}");
+    }
+
+    /// Two blocks of 10 that share a line, and the asks: an edge that ends on it, and one away from it.
+    fn blocks() -> (Brep, [Vec<BlendAsk>; 2]) {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mut block = |x: f64| {
+            let at = Frame::new(Point3::new(x, x, 0.0), Vec3::Z, Vec3::X).unwrap();
+            let made = scx_make::block(&at, [Length::from_mm(10.0); 3], &mut *cx);
+            made.unwrap().body
+        };
+        let (a, b) = (block(0.0), block(10.0));
+        let body = boolean(&a, &b, BooleanOp::Union, cx).unwrap().body;
+        let ask = |mid: Point3| {
+            let e = body.edges().find(|e| {
+                let at = [e.start().point(), e.end().point()];
+                (at[0] + (at[1] - at[0]) * 0.5).distance(mid) < 1e-9
+            });
+            vec![BlendAsk {
+                edges: vec![e.unwrap().id()],
+                size: crate::Size::Radius(Length::from_mm(1.0)),
+                section: Section::Circle,
+            }]
+        };
+        let asks = [
+            ask(Point3::new(5.0, 10.0, 10.0)),
+            ask(Point3::new(5.0, 0.0, 10.0)),
+        ];
+        (body, asks)
+    }
+
+    /// The search for touches is paid for whether it finds one or not, and a grant that ends within
+    /// the reading of the asked edge's bend is no edge without one.
+    #[test]
+    fn the_search_for_a_touch_ends_where_its_grant_does() {
+        let (body, asks) = blocks();
+        for (asks, found) in asks.iter().zip([1, 0]) {
+            let stop = Stop::new();
+            let mut budget = Budget::unlimited();
+            let got = touching(&body, asks, &mut budget, &stop).unwrap();
+            assert_eq!(got.len(), found);
+            let work = budget.used();
+            assert!(work > 0);
+            let got = touching(&body, asks, &mut Budget::new(work), &stop).unwrap();
+            assert_eq!(got.len(), found);
+            for grant in 0..work {
+                let got = touching(&body, asks, &mut Budget::new(grant), &stop);
+                assert!(
+                    matches!(got, Err(InsertError::Exhausted(_))),
+                    "{grant} of {work}: {got:?}"
+                );
+            }
+            stop.set();
+            let got = touching(&body, asks, &mut Budget::unlimited(), &stop);
+            assert!(matches!(got, Err(InsertError::Stopped)));
+        }
+    }
 }

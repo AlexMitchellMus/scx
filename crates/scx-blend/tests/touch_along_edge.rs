@@ -213,3 +213,30 @@ fn a_round_as_high_as_the_shared_edge_is_refused_by_name() {
         );
     }
 }
+
+/// The split, the blend and the join share one grant: the work reported is what was charged, and on
+/// less of it the blend runs out, wherever that falls, rather than refuse. (More than the work is
+/// granted for the whole: some steps of a blend may spend only a share of what is left.)
+#[test]
+fn a_blend_at_a_touch_is_paid_for_as_one() {
+    let body = union(&near(), &far(0.0, 10.0));
+    let asks = [round_ask(edges_at(&body, &TOP[..1]), 1.0)];
+    let doc = scx_brep::Document::default();
+    let on = |grant: u64| {
+        let mut plain = scx_brep::op::PlainCx::with_budget(grant);
+        let opts = scx_blend::BlendOptions::default();
+        let got = scx_blend::blend_with(&body, &asks, &opts, &mut plain.cx(&doc));
+        (got, plain.charged())
+    };
+    let (got, charged) = on(u64::MAX);
+    let work = got.unwrap().done.report.work;
+    assert_eq!(charged, work);
+    let got = on(2 * work).0.unwrap().done;
+    holds(&got.body, 2000.0 - 10.0 * ROUND, 9.0, "granted");
+    assert_eq!(got.report.work, work);
+    for grant in (0..work).step_by(7) {
+        let e = on(grant).0.unwrap_err();
+        let kind = scx_num::error::ErrorKind::Exhausted;
+        assert_eq!(e.kind(), kind, "{grant} of {work}: {e}");
+    }
+}
