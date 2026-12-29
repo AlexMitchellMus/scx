@@ -33,21 +33,21 @@ use super::{
     Recorded, START, SheetFace, StitchError, Surface, Tool, Want, place, section_plane,
     split_faces, trimmed_in, written,
 };
+use crate::balance::on_balance;
 use crate::{Trace, TraceError};
 use std::sync::Arc;
 
-/// An arc of a rim, and whether the rim runs it from its start to its end.
+/// An arc of a rim, its ask, and whether the rim runs it from its start to its end.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Arc1 {
     pub(crate) edge: EdgeId,
+    pub(crate) ask: usize,
     pub(crate) forward: bool,
 }
 
-/// A whole rim to round.
+/// A whole rim to round, its arcs asked for one radius in one ask or in several.
 #[derive(Debug, Clone)]
 pub(crate) struct Rim {
-    /// Its ask.
-    pub(crate) ask: usize,
     /// Its arcs in turn, round to the first again.
     pub(crate) arcs: Vec<Arc1>,
 }
@@ -73,7 +73,8 @@ struct Ring {
 }
 
 /// `body` with every one of `rims` rounded, those that touch meeting in a sharp line (module
-/// docs).
+/// docs). The splits of the rings and the stitch of the lamina are on `budget` with the rest and
+/// noted in the scratch ([`on_balance`]).
 ///
 /// # Errors
 ///
@@ -93,9 +94,10 @@ pub(crate) fn rims_trim(
             return Ok(Err(Uncut(None)));
         };
         for f in &mut sheet.faces {
-            (f.chain, f.ask) = (k, rim.ask);
+            let arc = rim.arcs.iter().find(|a| a.edge == f.edge);
+            (f.chain, f.ask) = (k, arc.map_or(f.ask, |a| a.ask));
         }
-        let Some(ring) = cut_back(sheet, k, touches, cx)? else {
+        let Some(ring) = cut_back(sheet, k, touches, budget, cx)? else {
             return Ok(Err(Uncut(None)));
         };
         rings.push(ring);
@@ -107,7 +109,7 @@ pub(crate) fn rims_trim(
         };
         seams.extend(found);
     }
-    let Some(sheet) = joined(rings, &seams, cx)? else {
+    let Some(sheet) = joined(rings, &seams, budget, cx)? else {
         return Ok(Err(Uncut(None)));
     };
     Ok(trimmed_in(body, &sheet, cx)?.ok_or(Uncut(None)))
@@ -126,12 +128,9 @@ fn ring(
 ) -> Result<Option<CreaseSheet>, InsertError> {
     let tolerance = cx.doc.resolution().approx();
     let tol = tolerance.mm();
-    let Some(ask) = asks.get(rim.ask) else {
-        return Ok(None);
-    };
     let mut placed: Vec<Placed> = Vec::with_capacity(rim.arcs.len());
     for arc in &rim.arcs {
-        let Some(edge) = body.edge(arc.edge) else {
+        let (Some(edge), Some(ask)) = (body.edge(arc.edge), asks.get(arc.ask)) else {
             return Ok(None);
         };
         let mut fins = edge.fins();
@@ -202,6 +201,7 @@ fn cut_back(
     sheet: CreaseSheet,
     rim: usize,
     touches: &[Touch],
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Ring>, InsertError> {
     let mut cuts: Vec<(usize, Cut)> = Vec::new();
@@ -226,7 +226,13 @@ fn cut_back(
     };
     let tools: Vec<Tool<'_>> = planes.iter().map(Tool::Surface).collect();
     let asked: Vec<FaceId> = sheet.faces.iter().map(SheetFace::face).collect();
-    let done = match split_faces(&sheet.body, &asked, &tools, cx) {
+    let split = on_balance(
+        budget,
+        cx,
+        |cx| split_faces(&sheet.body, &asked, &tools, cx),
+        |r| r.as_ref().map_or(0, |d| d.report.work),
+    )?;
+    let done = match split {
         Ok(done) => done,
         Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
         Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
@@ -437,11 +443,18 @@ fn redrawn(
 fn joined(
     rings: Vec<Ring>,
     seams: &[Seam],
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<CreaseSheet>, InsertError> {
     let parts: Vec<&Brep> = rings.iter().map(|r| &r.sheet.body).collect();
     let gap = cx.doc.resolution().approx();
-    let sewn = match stitch_along(&parts, seams, gap, Want::Sheets, cx) {
+    let sewn = on_balance(
+        budget,
+        cx,
+        |cx| stitch_along(&parts, seams, gap, Want::Sheets, cx),
+        |r| r.as_ref().map_or(0, |s| s.done.report.work),
+    )?;
+    let sewn = match sewn {
         Ok(s) => s,
         Err(StitchError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
         Err(StitchError::Cancelled) => return Err(InsertError::Stopped),
@@ -487,3 +500,6 @@ fn joined(
         ..first.sheet
     }))
 }
+
+#[cfg(test)]
+mod tests;

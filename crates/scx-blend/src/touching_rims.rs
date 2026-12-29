@@ -24,8 +24,9 @@
 //! so, asked whole. All their rounds are one sheet, sewn into the body at once.
 //!
 //! **Refused**, at the vertex of the touch ([`RollWhy::TouchUncut`]): circles of two radii, a rim
-//! asked in part, other edges asked with the rims, and rounds the sheet is not made of or that do
-//! not fit the body. The ball is never rolled over the touch in their place.
+//! asked in part, other edges asked with the rims, a corner the caller asks to be set back or
+//! rolled ([`CornerChoice`]) where the rounds meet in the line alone, and rounds the sheet is not
+//! made of or that do not fit the body. The ball is never rolled over the touch in their place.
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
@@ -37,9 +38,9 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::chain;
-use crate::corner::BlendOptions;
+use crate::corner::{BlendOptions, CornerChoice};
 use crate::crease_sheet::{Arc1, Rim, Touch, Uncut, rims_trim};
-use crate::crease_trim::Cut;
+use crate::crease_trim::{Creased, Cut};
 use crate::insert::reported;
 use crate::plan::Overflow;
 use crate::touching_faces::{End, TANGENT, angle, ends_at};
@@ -225,27 +226,27 @@ fn own_face(
 }
 
 /// The rim of `side`'s face through `v`, whole: each edge of that loop an asked arc of the one
-/// circle, all of one ask. `None` for any other loop.
+/// circle, all of one radius, in one ask or in several. `None` for any other loop.
 fn rim_of(body: &Brep, side: &Side, v: VertexId, asked: &[(EdgeId, usize, f64)]) -> Option<Rim> {
     let tol = body.resolution().approx().mm();
     let face = body.face(side.face)?;
     let found = face
         .loops()
         .find(|l| l.uses().any(|u| u.edge().ends().contains(&v)))?;
-    let mut ask = None;
+    let mut size = None;
     let mut arcs = Vec::new();
     for u in found.uses() {
         let edge = u.edge().id();
         let (centre, radius) = circle_of(body, edge)?;
-        let &(_, k, _) = asked.iter().find(|a| a.0 == edge)?;
+        let &(_, ask, r) = asked.iter().find(|a| a.0 == edge)?;
         let same = centre.distance(side.centre) <= tol && (radius - side.radius).abs() <= tol;
-        if !same || *ask.get_or_insert(k) != k {
+        if !same || *size.get_or_insert(r) != r {
             return None;
         }
         let forward = u.record().sense == Sense::Forward;
-        arcs.push(Arc1 { edge, forward });
+        arcs.push(Arc1 { edge, ask, forward });
     }
-    Some(Rim { ask: ask?, arcs })
+    Some(Rim { arcs })
 }
 
 /// The rims to build, and where they touch.
@@ -313,8 +314,8 @@ fn planned(
 ///
 /// # Errors
 ///
-/// [`RollWhy::TouchUncut`] at a touch whose rounds are not made to meet; the refusal of an arc's
-/// own round; a spent budget or a stop.
+/// [`RollWhy::TouchUncut`] at a touch whose rounds are not made to meet, or are asked to meet
+/// another way; the refusal of an arc's own round; a spent budget or a stop.
 pub(crate) fn first(
     body: &Brep,
     asks: &[BlendAsk],
@@ -328,9 +329,32 @@ pub(crate) fn first(
         return Ok(None);
     };
     let mut budget = cx.budget();
-    let found = touches(body, &asked, &mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
-    let found = found.map_err(InsertError::Plan)?;
+    let before = cx.scratch.charged();
+    let made = built(body, asks, opts, &asked, &mut budget, cx);
+    // the splits and the stitch are noted as they are done; the rest here, built or not
+    let noted = cx.scratch.charged().saturating_sub(before);
+    cx.scratch.note_charged(budget.used().saturating_sub(noted));
+    let Some((body, changes, made, corners)) = made? else {
+        return Ok(None);
+    };
+    let report = reported(&body, budget.used());
+    Ok(Some(Blended::new(
+        Done::new(body, changes, report),
+        made,
+        corners,
+    )))
+}
+
+/// [`first`] on `budget`, for the edges `asked`.
+fn built(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    asked: &[(EdgeId, usize, f64)],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Creased>, InsertError> {
+    let found = touches(body, asked, budget, cx.stop).map_err(InsertError::Plan)?;
     let Some(any) = found.first().map(|t| t.vertex) else {
         return Ok(None);
     };
@@ -338,19 +362,18 @@ pub(crate) fn first(
         overflow: Box::new(Overflow::Touches { chain: 0, vertex }),
         why: RollWhy::TouchUncut { vertex },
     };
-    let Planned { rims, touches } = planned(body, &found, &asked).map_err(uncut)?;
+    // the line is what [`CornerChoice::Auto`] makes of a touch: no other corner is made there
+    let styled = |t: &&Touching| opts.corner_style(t.vertex) != CornerChoice::Auto;
+    if let Some(t) = found.iter().find(styled) {
+        return Err(uncut(t.vertex));
+    }
+    let Planned { rims, touches } = planned(body, &found, asked).map_err(uncut)?;
     let reads = opts.reads(cx.settings.proofs);
-    let made = rims_trim(body, asks, (&rims, &touches), reads, &mut budget, cx)?;
-    let (body, changes, made, corners) = made.map_err(|Uncut(at)| {
+    let made = rims_trim(body, asks, (&rims, &touches), reads, budget, cx)?;
+    made.map(Some).map_err(|Uncut(at)| {
         let at = at.and_then(|k| found.get(k));
         uncut(at.map_or(any, |t| t.vertex))
-    })?;
-    let report = reported(&body, budget.used());
-    Ok(Some(Blended::new(
-        Done::new(body, changes, report),
-        made,
-        corners,
-    )))
+    })
 }
 
 /// Every touch at an end of an `asked` edge, in the order they are reached.
@@ -373,3 +396,6 @@ fn touches(
     }
     Ok(found)
 }
+
+#[cfg(test)]
+mod tests;

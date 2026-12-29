@@ -14,7 +14,10 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use scx_blend::{BlendAsk, Blended, InsertError, RollWhy, Size, blend};
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, CornerAt, CornerChoice, InsertError, RollWhy, Size, blend,
+    blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -33,6 +36,10 @@ const BOTH: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
 
 /// The cube of half side 10.
 const CUBE: [[f64; 3]; 2] = [[-10.0; 3], [10.0; 3]];
+
+/// The block a ball of radius `10 sqrt 2` is cut by to two rims, which touch at `(0, 10, 10)`
+/// alone.
+const TWO_RIMS: [[f64; 3]; 2] = [[-20.0; 3], [20.0, 10.0, 10.0]];
 
 /// The ball's poles along z and its seam towards x.
 const UPRIGHT: [Vec3; 2] = [Vec3::Z, Vec3::X];
@@ -192,8 +199,7 @@ fn the_balls_seam_and_poles_may_lie_anywhere() {
 fn two_rims_that_touch_once_meet_in_one_line() {
     for proofs in BOTH {
         let what = format!("{proofs:?}");
-        let corner = [[-20.0; 3], [20.0, 10.0, 10.0]];
-        let p = part(proofs, corner, 200.0_f64.sqrt(), UPRIGHT);
+        let p = part(proofs, TWO_RIMS, 200.0_f64.sqrt(), UPRIGHT);
         let mut arcs: Vec<usize> = p.rims.iter().map(Vec::len).collect();
         arcs.sort_unstable();
         assert_eq!(arcs, [1, 2], "{what}");
@@ -238,4 +244,90 @@ fn a_touch_that_is_not_built_is_named() {
         UPRIGHT,
     );
     at_a_touch(&p.body, p.rims.concat(), "circles of 8 and 6");
+}
+
+/// A round by 1 on `edges`.
+fn round_on(edges: Vec<EdgeId>) -> BlendAsk {
+    BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }
+}
+
+/// The arcs of a rim may be asked in two asks of one radius, however they are dealt out: the solid
+/// is the one of a single ask, and every round is its own ask's.
+#[test]
+fn a_rim_asked_in_two_asks_is_one_rim() {
+    let mut cases = Vec::new();
+    let two = part(Proofs::Sample, TWO_RIMS, 200.0_f64.sqrt(), UPRIGHT);
+    let edges = two.rims.concat();
+    assert_eq!(edges.len(), 3);
+    for one in edges {
+        cases.push((&two, vec![one], 10_469.137_91));
+    }
+    let six = part(Proofs::Sample, CUBE, 200.0_f64.sqrt(), UPRIGHT);
+    let turns = six.rims.concat().into_iter().step_by(2).collect();
+    cases.push((&six, turns, 7_712.815_612));
+    for (p, first, volume) in cases {
+        let edges = p.rims.concat();
+        let what = format!("{first:?} of {edges:?}");
+        let rest = edges.iter().filter(|e| !first.contains(e)).copied();
+        let asks = [round_on(first.clone()), round_on(rest.collect())];
+        let got = under(Proofs::Sample, |cx| blend(&p.body, &asks, cx));
+        let got = got.unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(got.made.len(), edges.len(), "{what}");
+        for m in &got.made {
+            assert!(asks[m.ask()].edges.contains(&m.edge()), "{what}: {m:?}");
+        }
+        is_right(&got, volume, &what);
+    }
+}
+
+/// A corner asked to be set back or rolled is not made where two rims touch: it is refused there,
+/// asked of the whole blend or of the one vertex, never built as the default's sharp line. The
+/// default asked by name is the default.
+#[test]
+fn another_corner_asked_at_a_touch_is_refused_there() {
+    let by = |p: &Part, opts: &BlendOptions| {
+        let ask = [round_on(p.rims.concat())];
+        under(Proofs::Sample, |cx| blend_with(&p.body, &ask, opts, cx))
+    };
+    let six = part(Proofs::Sample, CUBE, 200.0_f64.sqrt(), UPRIGHT);
+    let twelve: Vec<_> = (six.body.vertices())
+        .filter(|v| v.edges().count() == 4)
+        .map(scx_brep::Vertex::id)
+        .collect();
+    assert_eq!(twelve.len(), 12);
+    let refused_at = |opts: &BlendOptions, what: &str| match by(&six, opts) {
+        Err(InsertError::Unrolled {
+            why: RollWhy::TouchUncut { vertex },
+            ..
+        }) => vertex,
+        other => panic!("{what}: {:?}", other.map(|b| b.made.len())),
+    };
+    let two = part(Proofs::Sample, TWO_RIMS, 200.0_f64.sqrt(), UPRIGHT);
+    let touch = (two.body.vertices())
+        .find(|v| v.point().distance(Point3::new(0.0, 10.0, 10.0)) < 1e-9)
+        .map(scx_brep::Vertex::id)
+        .unwrap();
+    for corner in [CornerChoice::Setback, CornerChoice::RollingBall] {
+        let styled = |corner, corner_at| BlendOptions {
+            corner,
+            corner_at,
+            ..BlendOptions::default()
+        };
+        let all = refused_at(&styled(corner, Vec::new()), "all");
+        assert!(twelve.contains(&all), "{corner:?}: {all:?}");
+        for vertex in [twelve[0], twelve[7]] {
+            let one = styled(CornerChoice::Auto, vec![CornerAt { vertex, corner }]);
+            assert_eq!(refused_at(&one, "one"), vertex, "{corner:?}");
+        }
+        let auto = CornerAt {
+            vertex: touch,
+            corner: CornerChoice::Auto,
+        };
+        let got = by(&two, &styled(corner, vec![auto])).unwrap_or_else(|e| panic!("{e}"));
+        is_right(&got, 10_469.137_91, "the default by name");
+    }
 }
