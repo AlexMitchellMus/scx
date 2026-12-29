@@ -41,13 +41,16 @@
 //!
 //! The places are enclosed from the numbers stored ([`About`]). A cone's origin may lie far down its
 //! axis, where its radius, or the ball's height over it, is large and rounds by more than the bands are
-//! apart: what is not known of a place counts against the proof, which then does not hold. And the
+//! apart: what is not known of a place counts against the proof, which then does not hold. So does
+//! the rounding of the witness itself: a pair far off to the side has no coordinates fine enough to
+//! put a point between its bands, and the point stored is read back in the section ([`laid`]). And the
 //! seam may be split in two by the touch point where the ball's own seam circle meets the
 //! cone at the band's middle.
 
 use scx_brep::{EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
@@ -106,8 +109,8 @@ impl About {
     }
 
     /// The cone's radius at `height` over the centre.
-    fn wall(&self, height: f64) -> Ivl {
-        self.radius + self.slope * Ivl::from(height)
+    fn wall(&self, height: impl Into<Ivl>) -> Ivl {
+        self.radius + self.slope * height.into()
     }
 
     /// From the axis to `p`, square to the axis, and its height over the centre.
@@ -169,9 +172,9 @@ struct Turned {
 
 impl Turned {
     /// The height of a place at `radius` from the axis and `height` over the centre, out of the circle.
-    fn over(&self, radius: f64, height: f64) -> Ivl {
-        let across = Ivl::from(radius) - Ivl::from(self.moved);
-        (across.square() + Ivl::from(height).square()).sqrt() - Ivl::from(self.radius)
+    fn over(&self, radius: impl Into<Ivl>, height: impl Into<Ivl>) -> Ivl {
+        let across = radius.into() - Ivl::from(self.moved);
+        (across.square() + height.into().square()).sqrt() - Ivl::from(self.radius)
     }
 
     /// The farthest a place of it stands from the ball, whose centre is `off` the axis; or the other
@@ -261,6 +264,31 @@ fn bands(
         out,
         apart,
     })
+}
+
+/// The witness of the bands `found` as it is stored, in the half plane of the axis towards `out`: the
+/// middle of the ball's band (`ball`), out of the cone's on the surface the proof is of, or of the
+/// cone's. `None` where its coordinates are too coarse for its place.
+///
+/// The point stored is read back in the section. It has to be within half the sagitta of its place there
+/// and still on its side of the other band, by more than the coordinates of a point beside it, such as
+/// its foot, round.
+fn laid(about: &About, found: &Bands, out: Vec3, ball: bool) -> Option<Point3> {
+    let on = if ball { found.arc() } else { found.chord };
+    let p = about.at(out, on);
+    let (aside, height) = about.place(p);
+    let radius = aside.norm();
+    let [r, h] = [radius - Ivl::from(on[0]), height - Ivl::from(on[1])];
+    let moved = (r.square() + h.square()).sqrt().hi;
+    let grain = gamma(4) * (p.x.abs() + p.y.abs() + p.z.abs());
+    let beyond = if ball {
+        radius - about.wall(height)
+    } else {
+        -found.on.over(radius, height)
+    };
+    // a step of `grain` takes at most this much off either distance
+    let step = grain * (1.0 + about.slope.mag());
+    (moved + grain <= 0.5 * found.apart && beyond.lo > step).then_some(p)
 }
 
 /// Where the draft face `f` of `side` and a piece of the other operand are the two bands (the
@@ -378,15 +406,12 @@ fn beside(ops: Operands<'_>, m: &Imprint, side: Side, f: FaceId) -> Option<Besid
         let Some(out) = about.towards(low.point) else {
             continue;
         };
-        // the ball's band is out of the cone's, on the surface the proof is of
-        let on = if towards > 0.0 {
-            found.arc()
-        } else {
-            found.chord
+        let Some(middle) = laid(&about, &found, out, towards > 0.0) else {
+            continue;
         };
         return Some(Beside {
             faces: [mine, g],
-            middle: about.at(out, on),
+            middle,
             away: (out * found.out[0] + about.axis * found.out[1]) * towards,
         });
     }
@@ -650,5 +675,60 @@ mod tests {
         let p = about.at(out, [7.0, -7.0]);
         assert!(p.distance(Point3::new(7.0, 0.0, -7.0)) < 1e-14, "{p:?}");
         assert!(about.towards(Point3::new(0.0, 0.0, 5.0)).is_none());
+    }
+
+    /// The review's control (1378C): the bands of a cone and a ball near its reference circle, both moved
+    /// sideways. At 2^39 the coordinates step by 6e-5 or more: the circles fit all the same, but the
+    /// ball's witness, 3.6e-6 out of the cone, would be stored 3.8e-5 inside it. It is not laid there, for
+    /// either band and whichever way the pair is moved. Where the coordinates can hold it, it is, on its
+    /// side; from an origin far down the axis nothing is told before.
+    #[test]
+    fn a_witness_is_laid_only_where_its_coordinates_can_hold_it() {
+        let (r, d) = (7.000_04, 82.0 / 16384.0);
+        let radius = fmath::hypot(r + d, r - d);
+        let rings = [[r - d, -r - d], [r + d, -r + d]].map(|x| ring(x, 0.0));
+        let read = |by: Vec3, up: f64| {
+            let centre = Point3::ORIGIN + by;
+            let frame = Frame::new(centre + Vec3::Z * up, Vec3::Z, Vec3::X).unwrap();
+            let k = core::f64::consts::FRAC_PI_4;
+            let size = Length::from_mm(2.0 * r + up * fmath::tan(k));
+            let c = Cone::new(frame, size, k, Sense::Forward).unwrap();
+            let about = About::of(&c, centre).unwrap();
+            let [low, high] = &rings;
+            let found = bands([low, high], radius, about.off(), |h| about.wall(h), ZONE);
+            (about, found)
+        };
+        let far = 549_755_813_888.0;
+        // what a plain sum keeps of the ball's witness: 7 of its 7.00004, inside the cone
+        let (about, found) = read(Vec3::X * far, 0.0);
+        let [a, h] = found.unwrap().arc();
+        let outside = a - about.wall(h).mid();
+        assert!((outside - 3.578_39e-6).abs() < 1e-10, "{outside:e}");
+        let p = about.at(Vec3::X, [a, h]);
+        let inside = about.wall(p.z).mid() - (p.x - far);
+        assert!((inside - 3.821_08e-5).abs() < 1e-9, "{inside:e}");
+
+        let ways = [Vec3::X, Vec3::new(0.6, -0.8, 0.0)];
+        for ball in [true, false] {
+            for by in [Vec3::X, Vec3::Y, Vec3::new(1.0, -1.0, 0.0)] {
+                for out in ways.into_iter().chain(ways.map(|v| v * -1.0)) {
+                    let (about, found) = read(by * far, 0.0);
+                    assert!(laid(&about, &found.unwrap(), out, ball).is_none());
+                    for near in [0.0, 1.0, 1e3, 1.3e5, 1e7] {
+                        let (about, found) = read(by * near, 0.0);
+                        let p = laid(&about, &found.unwrap(), out, ball).unwrap();
+                        let v = p - (Point3::ORIGIN + by * near);
+                        let at = fmath::hypot(v.x, v.y);
+                        let over = at - (2.0 * r + v.z);
+                        let past = fmath::hypot(at, v.z) - radius;
+                        let sided = if ball { over > 3.5e-6 } else { past < -2.5e-6 };
+                        assert!(sided, "{near} {ball} {over:e} {past:e}");
+                    }
+                }
+            }
+        }
+        assert!(read(Vec3::ZERO, far).1.is_none());
+        let (about, found) = read(Vec3::ZERO, 1024.0);
+        assert!(laid(&about, &found.unwrap(), Vec3::X, true).is_some());
     }
 }
