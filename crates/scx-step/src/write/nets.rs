@@ -568,8 +568,8 @@ impl<'a> Held<'a> {
         };
         let mut filters = BTreeMap::new();
         for (&part, held) in records {
-            for (record, entity, filtration) in held.records.filtrations() {
-                filters.insert((part, record, entity), filtration);
+            for (record, entity, t) in held.records.filtrations() {
+                filters.insert((part, record, entity), &t.filtration);
             }
         }
         for (at, kept, nets) in &given.sets {

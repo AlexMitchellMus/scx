@@ -85,7 +85,7 @@ pub enum Element {
         /// The record in its PMI.
         record: Record,
     },
-    /// The GPS filters of a tolerance. Edition 1 can still hold the tolerance alone.
+    /// The GPS filters of a tolerance. Those before 4 can still hold the tolerance alone.
     Filter {
         /// The part.
         part: usize,

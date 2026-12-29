@@ -136,7 +136,7 @@ fn gps_filters_follow_the_edited_frame_in_either_order() {
         let opts = keeping(kept);
         let parts = std::slice::from_ref(&next);
         let planned = run(|cx| plan(parts, 0, &opts, cx)).unwrap();
-        assert_eq!(planned.edition, Ap242Edition::Second);
+        assert_eq!(planned.edition, Ap242Edition::Fourth);
         assert!(planned.omitted.is_empty());
         let output = text(&next, &opts);
         let ex = parse(&output).unwrap().exchange;
@@ -260,18 +260,70 @@ fn gps_filters_removed_or_unread_are_not_replayed() {
 
 #[test]
 fn gps_filters_are_an_edition_need_of_their_own() {
-    use Ap242Edition::{Fourth, Second, Third};
+    use Ap242Edition::{First, Fourth, Second, Third};
     let b = block([0.0; 3], SIZE);
     let part = typed(&b);
     let both = [0, 1].map(|k| loses(k, FilterLoss::Edition));
-    let ex = loss(&part, &options().in_edition(Ap242Edition::First), &both);
-    check(&ex, [None; 3]);
-    assert!(all_of(&ex, "GPS_FILTER").is_empty());
-    no_stale_length(&ex);
-    for edition in [Second, Third, Fourth] {
-        let output = text(&part, &options().in_edition(edition));
-        let ex = parse(&output).unwrap().exchange;
+    // Editions 2 and 3 have GPS_FILTER, but gps_filtration_type is there
+    // SELECT (geometric_tolerance_modifier): GAUSSIAN is no word of theirs.
+    for edition in [First, Second, Third] {
+        let ex = loss(&part, &options().in_edition(edition), &both);
+        check(&ex, [None; 3]);
+        assert!(all_of(&ex, "GPS_FILTER").is_empty());
+        no_stale_length(&ex);
+    }
+    for opts in [options(), options().in_edition(Fourth)] {
+        let w = run(|cx| write(std::slice::from_ref(&part), 0, &opts, cx)).unwrap();
+        assert_eq!((w.edition, &w.omitted[..]), (Fourth, &[][..]));
+        let ex = parse(&w.into_parts().0.text).unwrap().exchange;
         check(&ex, [Some(0.8), Some(2.5), None]);
+    }
+}
+
+/// `gps_filter` WR1. The tolerance and its filter are written, and the rule is listed; a strict
+/// export refuses. An edition without the filter has nothing to keep the rule.
+#[test]
+fn a_filter_beside_modifiers_needs_one_that_names_its_reference() {
+    use scx_step::pmi::ToleranceModifier::{FreeState, Other, PeakHeight, ReferenceLeastSquares};
+    let b = block([0.0; 3], SIZE);
+    for (modifiers, keeps) in [
+        (vec![FreeState], false),
+        (vec![FreeState, PeakHeight], true),
+        (vec![ReferenceLeastSquares], true),
+        (vec![Other("MY_WORD".into())], true),
+    ] {
+        let mut part = typed(&b);
+        part.pmi.tolerances[0].modifiers = modifiers.clone();
+        let parts = std::slice::from_ref(&part);
+        let rule = |o: &(usize, Omitted)| match o {
+            (0, Omitted::Rule { record, cause }) => {
+                assert_eq!(*record, Record::Tolerance(0));
+                let frame = PmiEntity::Own;
+                assert_eq!(*cause, PmiCause::FilterRule { frame });
+                true
+            }
+            _ => false,
+        };
+        let w = run(|cx| write(parts, 0, &options(), cx)).unwrap();
+        let count = usize::from(!keeps);
+        assert_eq!(w.omitted.iter().filter(|o| rule(o)).count(), count);
+        let planned = run(|cx| plan(parts, 0, &options(), cx)).unwrap();
+        assert_eq!(planned.omitted, w.omitted, "{modifiers:?}");
+        let ex = parse(&w.into_parts().0.text).unwrap().exchange;
+        check(&ex, [Some(0.8), Some(2.5), None]);
+        let strict = options().refusing_unwritable();
+        let refused = run(|cx| write(parts, 0, &strict, cx)).err();
+        let by_rule = matches!(
+            refused,
+            Some(WriteError::Pmi {
+                cause: PmiCause::FilterRule { .. },
+                ..
+            })
+        );
+        assert_eq!(by_rule, !keeps, "{modifiers:?}: {refused:?}");
+        let third = options().in_edition(Ap242Edition::Third);
+        let w = run(|cx| write(parts, 0, &third, cx)).unwrap();
+        assert!(!w.omitted.iter().any(rule));
     }
 }
 
@@ -286,7 +338,7 @@ fn gps_filter_in_a_kept_net_is_supplied_even_when_edition_one_rejects_it() {
     let first = options().in_edition(Ap242Edition::First);
     loss(&next, &first, &[loses(0, FilterLoss::Missing)]);
     let cause = NetCause::Edition {
-        first: Ap242Edition::Second,
+        first: Ap242Edition::Fourth,
         last: Ap242Edition::Fourth,
     };
     let net_loss = (0, Omitted::Net { at: net(0), cause });
@@ -441,8 +493,10 @@ fn gps_filters_on_a_lower_frame_have_their_own_owner_and_loss() {
     assert!(all_of(&ex, "GPS_FILTRATION_SPECIFICATION").is_empty());
 }
 
-/// Every filter by the name of its tolerance: the numbers its lengths have, in which unit.
-fn stated(ex: &Exchange) -> Vec<(String, f64, Vec<(f64, f64)>)> {
+/// A tolerance's name, its value, and the numbers its filters' lengths have, in which unit.
+type Stated = (String, f64, Vec<(f64, f64)>);
+
+fn stated(ex: &Exchange) -> Vec<Stated> {
     let read = read_pmi(ex);
     assert!(read.skipped.is_empty());
     let [part] = read.parts.as_slice() else {
@@ -481,7 +535,7 @@ fn an_edited_filter_changes_one_record_of_a_placed_part_in_inches() {
     let b = block([0.0; 3], SIZE);
     let parts = twice(typed(&b));
     let w = run(|cx| write(&parts, 0, &options(), cx)).unwrap();
-    let source = crate::ball_rims::in_inches(&w.into_parts().0.text);
+    let source = ball_rims::in_inches(&w.into_parts().0.text);
     let was = Was::new(parse(&source).unwrap().exchange);
     let mm = 0.020 * INCH;
     let want = |a: (f64, f64), b_mm: f64| {
@@ -527,8 +581,8 @@ fn an_edited_filter_changes_one_record_of_a_placed_part_in_inches() {
         assert!(plate.written.omitted.is_empty());
         plate.written.into_parts().0.text
     };
-    let ways: [&dyn Fn(&[Part<'_>]) -> String; 2] = [&whole, &split];
-    for text in ways {
+    for in_one in [true, false] {
+        let text = |parts: &[Part<'_>]| if in_one { whole(parts) } else { split(parts) };
         // As it was read, all from the file's own records.
         let ex = parse(&text(&of(None, mm))).unwrap().exchange;
         assert_eq!(stated(&ex), want((0.8, INCH), mm));

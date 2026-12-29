@@ -83,7 +83,7 @@ pub enum FilterLoss {
     Unread,
     /// A reader limit left the list incomplete.
     Truncated,
-    /// Edition 1 has no filtration specification.
+    /// No edition before the fourth has the words for a type of filter.
     Edition,
 }
 
@@ -147,6 +147,13 @@ pub enum PmiCause {
         frame: crate::nets::PmiEntity,
         /// Why the specification cannot be written.
         reason: FilterLoss,
+    },
+    /// A filter on a tolerance whose modifiers do not say what is measured from or which height
+    /// is (`gps_filter` WR1). It is written all the same
+    /// ([`Omitted::Rule`](super::Omitted::Rule)).
+    FilterRule {
+        /// The top frame or which of its lower frames.
+        frame: crate::nets::PmiEntity,
     },
     /// More definitions of a tolerance's zone (projections, runouts and that it is not uniform,
     /// together), or more planes it lies by, than the reader takes of one zone: 64 of each.
@@ -325,6 +332,7 @@ impl PmiCause {
             Self::ModifierRule { .. } => "step_pmi_modifier_rule",
             Self::UnknownModifier { .. } => "step_pmi_unknown_modifier",
             Self::Filter { .. } => "step_pmi_filter",
+            Self::FilterRule { .. } => "step_pmi_filter_rule",
             Self::TooManyZoneDefinitions { .. } => "step_pmi_too_many_zone_definitions",
             Self::TooManyDatums => "step_pmi_too_many_datums",
             Self::NeedsDatum => "step_pmi_needs_datum",
@@ -424,8 +432,16 @@ impl fmt::Display for PmiCause {
                     FilterLoss::Missing => "its filter was not supplied",
                     FilterLoss::Unread => "its filter has an unread type or measure",
                     FilterLoss::Truncated => "its filter list was truncated",
-                    FilterLoss::Edition => "its filter needs edition 2 of AP242",
+                    FilterLoss::Edition => "its filter needs edition 4 of AP242",
                 })
+            }
+            Self::FilterRule { frame } => {
+                if let crate::nets::PmiEntity::Lower(n) = frame {
+                    write!(f, "lower frame {n}: ")?;
+                }
+                f.write_str(
+                    "a filter beside modifiers needs one for its reference feature or its height",
+                )
             }
             Self::TooManyZoneDefinitions { count } => write!(
                 f,
@@ -1563,6 +1579,7 @@ impl scx_brep::Located for PmiCause {
             | Self::ModifierRule { .. }
             | Self::UnknownModifier { .. }
             | Self::Filter { .. }
+            | Self::FilterRule { .. }
             | Self::NoItems
             | Self::Letters { .. }
             | Self::UnknownDatum { .. }

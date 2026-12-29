@@ -12,9 +12,13 @@ use super::super::nets::Frame;
 use super::super::{FilterLoss, r, refs};
 use super::{Held, Out, PmiCause, R, Records};
 use crate::nets::PmiEntity;
-use crate::pmi::{FilterKind, FilterParameter, Filtration, GpsFilter, Record};
+use crate::pmi::{
+    FilterKind, FilterParameter, Filtration, GpsFilter, On, Record, Tolerance, ToleranceModifier,
+};
 
-const FIRST: Ap242Edition = Ap242Edition::Second;
+/// The first edition with `GPS_FILTRATION_ENUMERATION`. Editions 2 and 3 have the two entities,
+/// but there `gps_filtration_type` selects a `geometric_tolerance_modifier` alone.
+pub(crate) const FIRST: Ap242Edition = Ap242Edition::Fourth;
 
 fn word(kind: FilterKind) -> Option<&'static str> {
     match kind {
@@ -40,13 +44,38 @@ fn check(filters: &[GpsFilter]) -> Result<(), FilterLoss> {
     Ok(())
 }
 
+/// `gps_filter` WR1: on a `GEOMETRIC_TOLERANCE_WITH_MODIFIERS` one of the modifiers has to say
+/// what is measured from, or which height is.
+fn keeps_rule(t: &Tolerance<On>) -> bool {
+    use ToleranceModifier as M;
+    let mut written = t.modifiers.iter().filter(|m| m.in_an_edition()).peekable();
+    let asked = |m: &M| {
+        matches!(
+            m,
+            M::ReferenceMinimax
+                | M::ReferenceMinimaxExternal
+                | M::ReferenceMinimaxInternal
+                | M::ReferenceLeastSquares
+                | M::ReferenceLeastSquaresExternal
+                | M::ReferenceLeastSquaresInternal
+                | M::ReferenceMinimumCircumscribed
+                | M::ReferenceMaximumInscribed
+                | M::TotalRange
+                | M::PeakHeight
+                | M::ValleyDepth
+                | M::StandardDeviation
+        )
+    };
+    written.peek().is_none() || written.any(asked)
+}
+
 impl<'p> Records<'p> {
     /// In the order of the writer and of the anchors of preserved records.
     pub(crate) fn filtrations(
         &self,
-    ) -> impl Iterator<Item = (Record, PmiEntity, &'p Filtration)> + '_ {
+    ) -> impl Iterator<Item = (Record, PmiEntity, &'p Tolerance<On>)> + '_ {
         self.every_tolerance().flat_map(|(record, top)| {
-            let own = (record, PmiEntity::Own, &top.filtration);
+            let own = (record, PmiEntity::Own, top);
             let mut frames = Vec::new();
             let mut open = Vec::new();
             if !top.lower.is_empty() {
@@ -55,7 +84,7 @@ impl<'p> Records<'p> {
             while let Some(t) = open.pop() {
                 for lower in &t.lower {
                     let entity = PmiEntity::Lower(frames.len());
-                    frames.push((record, entity, &lower.filtration));
+                    frames.push((record, entity, lower));
                     open.push(lower);
                 }
             }
@@ -65,9 +94,9 @@ impl<'p> Records<'p> {
 
     pub(super) fn filter_needs(&self, part: usize, needs: &mut Needs) {
         let mut last = None;
-        for (record, _, filtration) in self.filtrations() {
+        for (record, _, t) in self.filtrations() {
             if Some(record) != last
-                && let Filtration::Filters(filters) = filtration
+                && let Filtration::Filters(filters) = &t.filtration
                 && check(filters).is_ok()
             {
                 needs.add(Element::Filter { part, record }, FIRST);
@@ -87,9 +116,9 @@ impl Held<'_> {
         taken: &Taken,
     ) {
         self.records.filters = taken.holds(FIRST);
-        for (record, frame, filtration) in self.records.filtrations() {
+        for (record, frame, t) in self.records.filtrations() {
             let key = (part, record, frame);
-            let reason = match filtration {
+            let reason = match &t.filtration {
                 Filtration::None if !offered.contains(&key) => continue,
                 Filtration::FromFile { specifications, .. }
                     if !specifications.is_empty()
@@ -105,13 +134,24 @@ impl Held<'_> {
                 Filtration::None | Filtration::FromFile { .. } => FilterLoss::Missing,
                 Filtration::Filters(filters) => match check(filters) {
                     Err(reason) => reason,
-                    Ok(()) if self.records.filters => continue,
+                    Ok(()) if self.records.filters => {
+                        if !keeps_rule(t) {
+                            let cause = PmiCause::FilterRule { frame };
+                            self.filter_rules.push((record, cause));
+                        }
+                        continue;
+                    }
                     Ok(()) => FilterLoss::Edition,
                 },
             };
             self.filter_losses
                 .push((record, PmiCause::Filter { frame, reason }));
         }
+    }
+
+    /// The first filter that is lost, else the first whose record does not keep its rule.
+    pub(crate) fn filter_fault(&self) -> Option<&(Record, PmiCause)> {
+        self.filter_losses.iter().chain(&self.filter_rules).next()
     }
 }
 

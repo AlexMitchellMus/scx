@@ -209,6 +209,8 @@ pub(crate) struct Held<'p> {
     /// own account, not because of another.
     pub left: Vec<(Record, PmiCause)>,
     pub filter_losses: Vec<(Record, PmiCause)>,
+    /// The filters that are written and do not keep the schema's rule for them.
+    pub filter_rules: Vec<(Record, PmiCause)>,
 }
 
 /// The datums the records left out take with them.
@@ -265,6 +267,7 @@ impl<'p> Held<'p> {
     pub fn all(pmi: &'p Pmi<On>) -> Self {
         Self {
             filter_losses: Vec::new(),
+            filter_rules: Vec::new(),
             records: Records {
                 filters: false,
                 standard: pmi.standard.as_ref(),
@@ -438,6 +441,7 @@ impl<'p> Held<'p> {
         );
         out.extend(
             self.unruly()
+                .chain(self.filter_rules.iter().cloned())
                 .map(|(record, cause)| Omitted::Rule { record, cause }),
         );
         for (record, datum, word) in self.modifiers_left_out() {

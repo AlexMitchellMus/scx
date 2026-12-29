@@ -859,12 +859,12 @@ pub enum Omitted {
         error: Option<MassError>,
     },
     /// A rule of AP242's schema that a PMI record in the file does not keep: the CAx-IF practice
-    /// has the record so, and what the rule asks for besides is not made up. A receiver that holds
+    /// has the record so, or the caller asked for it, and what the rule asks for besides is not made up. A receiver that holds
     /// a file against the schema may turn it down; [`OnUnwritable::Refuse`] does not write it.
     Rule {
         /// The record.
         record: crate::pmi::Record,
-        /// What it lacks ([`PmiCause::GeneralPlaces`]).
+        /// What it lacks ([`PmiCause::GeneralPlaces`], [`PmiCause::FilterRule`]).
         cause: PmiCause,
     },
     /// The part has the part number and the revision (`PRODUCT_DEFINITION_FORMATION.id`) of
@@ -1598,7 +1598,7 @@ fn instances(
     let preserved = nets.filters();
     for (&part, held) in &mut held {
         held.check_filters(part, &preserved, &nets.offered_filters, &taken);
-        if refuse && let Some((record, cause)) = held.filter_losses.first() {
+        if refuse && let Some((record, cause)) = held.filter_fault() {
             return Err(WriteError::Pmi {
                 part,
                 record: *record,
