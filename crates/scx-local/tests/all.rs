@@ -26,6 +26,7 @@ mod dome;
 mod draft;
 mod draft_roof;
 mod edge_edit;
+mod edge_in_line;
 mod end_on_another_wall;
 mod extend;
 mod extend_each_other;

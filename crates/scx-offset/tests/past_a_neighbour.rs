@@ -665,3 +665,69 @@ fn a_cap_that_would_leave_the_tip_of_a_notchs_roof_is_refused_by_name() {
         }
     }
 }
+
+/// A pocket's side wall moved outwards, where the next wall opens and the roof folds on the way: past the corner,
+/// or at the corner and once more. The side of the cut would stand off the fold there. The plain and the
+/// direct move refuse it by name, and Offset Face is right or refuses it; short of a fold past the corner every
+/// entry moves the wall.
+#[test]
+fn a_wall_out_past_a_fold_of_the_roof_is_refused_by_name() {
+    // The pocket is x -10 to 20, y 0 to 6 and to 6 + x / 4 from x = 0 on, z 0 to the roof.
+    let plan = [[-10., 0.], [20., 0.], [20., 11.], [0., 6.], [-10., 6.]];
+    let plan = prism_on(&plan, &Frame::WORLD, [-5., 25.]);
+    let side = Frame::new(Point3::new(0., 0., 0.), -Vec3::Y, Vec3::X).unwrap();
+    let stock = block([-20., -10., -10.], [30., 30., 30.]);
+    // Right is this much more air: over the roof's height the wall goes out by d less what the next wall opens.
+    let more = |roof: &dyn Fn(f64) -> f64, d: f64| {
+        let n = 1200;
+        let step = 4. * d / f64::from(n);
+        let over = (0..n).map(|i| {
+            let x = (f64::from(i) + 0.5) * step;
+            (d - x / 4.) * roof(x) * step
+        });
+        10. * d * 8. + over.sum::<f64>()
+    };
+    let past = |x: f64| 8. - 0.25 * (x - 2.).max(0.);
+    let twice = |x: f64| 8. - 0.25 * x + 0.5 * (x - 2.).max(0.);
+    let folds: [(&str, &dyn Fn(f64) -> f64, &[f64]); 2] = [
+        ("past the corner", &past, &[2.]),
+        ("at the corner and past it", &twice, &[0., 2.]),
+    ];
+    for (what, roof, at) in folds {
+        let mut outline = vec![[-15., 0.], [25., 0.], [25., roof(25.)]];
+        outline.extend(at.iter().rev().map(|&x| [x, roof(x)]));
+        outline.push([-15., 8.]);
+        let air = prism_on(&outline, &side, [-30., 10.]);
+        let run_on =
+            |a: &Brep, b: &Brep, op| run(Proofs::Prove, |cx| boolean(a, b, op, cx)).unwrap().body;
+        let air = run_on(&plan, &air, BooleanOp::Intersect);
+        let b = run_on(&stock, &air, BooleanOp::Subtract);
+        let wall = facing(&b, -Vec3::Y, -6.);
+        for d in [0.4, 0.8, 1.7] {
+            let want = volume(&b) - more(roof, d);
+            // Offset Face has its own way past a fold (row PF11636).
+            for (how, made) in each(&b, wall, -d) {
+                if how.starts_with("offset") {
+                    continue;
+                }
+                let of = format!("{what} {how} {d}");
+                match made {
+                    Ok(made) => {
+                        let got = volume(&made);
+                        assert!(d < 0.5, "{of}: {got} for {want}");
+                        assert!((got - want).abs() < 1e-3, "{of}: {got} for {want}");
+                    }
+                    Err(e) => {
+                        let named = matches!(
+                            &e,
+                            OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                                MoveRefusal::PassesEnd { faces }
+                            ))) if *faces == [wall]
+                        );
+                        assert!(named && (d > 0.5 || at.len() == 2), "{of}: {e:?}");
+                    }
+                }
+            }
+        }
+    }
+}
