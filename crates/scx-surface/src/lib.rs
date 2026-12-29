@@ -222,7 +222,7 @@ pub use fit_pcurve::{
 };
 pub use gap::{
     Aim, Bracket, CellPlace, CurveGapSamples, EDGE_FACE_SAMPLES, GapError, GapRoute, GapThen, NEAR,
-    Region, SheetGap, Short, TOL_GAP_GAIN, WholeCell, circles_clear, conic_off_wall,
+    Region, SheetGap, Short, TOL_GAP_GAIN, WholeCell, circle_beyond, circles_clear, conic_off_wall,
     curve_curve_gap, curve_point_past, curve_surface_end_gaps, curve_surface_gap,
     curve_surface_gap_then, edge_face_sample_params, knot_span_sample_params, pcurve_edge_gap,
     pcurve_edge_gap_then, pcurve_gap_route, pcurve_gap_under, pcurve_net_proof, pcurve_seen_gap,

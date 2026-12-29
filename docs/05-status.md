@@ -1377,6 +1377,13 @@ place leaves that table in the change that does.
 - Sites: 1: `scx-surfacing/src/ruled.rs (built)`
 - Cases: none
 
+### `RimsApart`
+
+- Proof owed: a bound of how far one loop reaches past another for rails that are no circle, a straight rail stored as a net among them.
+- Pin method: none (no pin twin)
+- Sites: 1: `scx-blend/src/room.rs (room)`
+- Cases: none
+
 ## Deferred proofs and sample sites (research 99, 105)
 
 Bound and decision sites: proofs a caller under `Proofs::Defer` skips, and decisions `Proofs::Sample` takes by the pin's samples; not parity debt, and not counted above. The kinds above (class `pending`) are where Prove is still softened.

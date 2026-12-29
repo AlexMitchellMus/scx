@@ -10052,7 +10052,7 @@ pub(crate) fn ends_past_side_before_trace(
 }
 
 mod chained;
-mod clear;
+pub(crate) mod clear;
 pub(crate) mod end_panel;
 mod net_floor;
 mod old_ends;
