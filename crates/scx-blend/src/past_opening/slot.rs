@@ -104,7 +104,8 @@ const OVERLAP: f64 = 10.0;
 /// What of a cosine is square, and of a sine is parallel.
 const TRUE: f64 = 1e-12;
 
-/// The pieces a border is halved into in search of a dip under the rail.
+/// The splits in search of a dip of a border under the rail: up to 513 pieces visited, the first and
+/// two of each split.
 const DIPS: u32 = 256;
 
 /// A border of a face's surface: the edge, the end it leads to, and the face across it.
@@ -1470,7 +1471,7 @@ impl Reader<'_> {
     /// Whether the piece `[a, b]` of a border (in parts of its interval), over the rail at both ends,
     /// dips under it between them. Its hull shows that it does not, all of it over the rail by more than
     /// its own rounding and the height's, or it is halved until a point under the rail is met; what
-    /// neither shows in [`DIPS`] pieces is unsure.
+    /// neither shows in [`DIPS`] splits is unsure.
     fn dip(
         &mut self,
         end: &End<'_>,

@@ -1575,13 +1575,13 @@ fn a_ceiling_a_hair_under_a_round_s_top_is_none() {
         let truth = vol(body) + 34.0 * taken(true, r, r)[0];
         for done in built(case, body, &foot, true, r) {
             let v = vol(&done.done.body);
-            assert!((v - truth).abs() < 1e-4, "{case} {r}: {v} vs {truth}");
+            assert!((v - truth).abs() < 1e-5, "{case} {r}: {v} vs {truth}");
         }
     };
     for r in [0.5, 3.0, 10.0] {
         // to the wall's end, and with a last jamb as thin as the resolution
         for y in [6.0, 5.99999] {
-            for d in [1.1e-5, 5e-5, 9.5e-5, 1e-4] {
+            for d in [1.1e-5, 5e-5, 9.5e-5, 9.9e-5, 1e-4] {
                 right(
                     &format!("{d} {y}"),
                     &cut(&wall_on_plate(), &window(r, d, y)),
@@ -1593,7 +1593,7 @@ fn a_ceiling_a_hair_under_a_round_s_top_is_none() {
                 refused(&format!("{d} {y}"), &body, true, r);
             }
         }
-        for d in [1.1e-5, 1e-4] {
+        for d in [1.1e-5, 5e-5, 9.9e-5, 1e-4] {
             let body = cut(&wall_on_plate(), &window(r, d, 6.0));
             refused("chamfer", &body, false, r);
         }
