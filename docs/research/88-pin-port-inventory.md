@@ -178816,3 +178816,12 @@ the general intersector cannot trace.
 - **At a pinch** (`Region::with_pinches`) `walks_along` follows the region's own walks, a line belongs to the part of the region it runs into, and loops that touch are one walk, so a line between them cuts the region.
 - **Left:** a line drawn on a region is straight, and one that cuts the region in two is refused by name (`LinesFault::Cut`).
 - Tests: `flush_rib.rs` in `scx-offset`, `drawn_lines.rs` in `scx-planar`, `sheet_lines.rs` in `scx-make`. sampled: none new. retries: none.
+
+## `PF12235` as built (12-29): what counts as a closed notch, and the walks by index
+
+- **The pin** takes such a slit out of the outline (`mid_joint.rs`, `without_slits`, #38185, the second half of `PF9511`): the sheet is then the plate alone and says that it runs on under the wall. `outline_region` gives the same region, with the corner where the slit opened left on the side, and the line besides. `sheet_with_lines` keeps it as an edge the rib can share. Differs on purpose.
+- **Thinner than the resolution, all along** (D190). A notch exactly 1e-5 wide was taken out; now only one that is thinner by more than its rounding is. The end of each stretch is held against the side across from it as that was given, not against a side put together from what is left, so a slit that widens step by step is taken only as far as it is thin. What is not taken out is refused as it was given, or kept with its area where `Region::new` takes it.
+- **A hole of one place** beside another loop with a line was dropped without a word. It is refused as `Region::new` refuses and names it.
+- **Work.** The outline is read in one pass over its corners, linked to their neighbours: a slit of 20,000 corners was a search of all of them for each. The walks are by index: each joint, place and way out is looked up, where each step searched every side and line. Holding the lines to the region is still every line against every side and every other line (`Region::holds_lines`), so `walks_along` refuses more than 2^20 such pairs by name (`LinesFault::TooMany`).
+- `LinesFault` is `non_exhaustive`. `Refusal`, which has the new `Lines`, was already, so nothing here breaks a caller.
+- Tests: in `drawn_lines.rs` 13 widths of a notch from every corner and both ways round, a slit that widens, four arms that meet inside with the lines in any order, 20,000 corners, a comb of 600 lines, holes of one place. sampled: none. retries: none.

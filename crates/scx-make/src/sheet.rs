@@ -64,7 +64,8 @@ pub fn sheet(
 ///
 /// Such an edge is there for another sheet to be joined along it: sewn to a rib that stands on the
 /// plate, the three sides that meet there share it. Left alone it divides nothing, and
-/// `scx_check`'s full check names it (`Finding::Slit`).
+/// `scx_check`'s full check names it (`Finding::Slit`): that is the one finding on a sheet with
+/// lines, and it is gone once each line has its rib. With no lines it is [`sheet`]'s body.
 ///
 /// # Errors
 ///
@@ -102,12 +103,17 @@ pub fn sheet_with_lines(
     for &p in &drawn.places {
         inside.push(asm.vertex(place.at(p, 0.0))?);
     }
+    // the outer loop is the first and the holes follow in order
+    let of = |id: LoopId| {
+        let k = match id {
+            LoopId::Outer => 0,
+            LoopId::Hole(h) => 1 + h,
+        };
+        loops.get(k).filter(|l| l.0 == id)
+    };
     let vertex = |end: LineEnd| match end {
         LineEnd::Inside(k) => inside.get(k).copied(),
-        LineEnd::Joint(at) => {
-            let of = loops.iter().find(|(id, ..)| *id == at.in_loop)?;
-            of.3.get(at.segment).copied()
-        }
+        LineEnd::Joint(at) => of(at.in_loop)?.3.get(at.segment).copied(),
     };
     let mut edges = Vec::with_capacity(lines.len());
     for &[a, b] in &drawn.ends {
@@ -125,8 +131,7 @@ pub fn sheet_with_lines(
                     (edge, if back { sense.reversed() } else { sense })
                 }
                 LinedStep::Segment(at) => {
-                    let of = loops.iter().find(|(id, ..)| *id == at.in_loop);
-                    let (id, turned, segments, vertices) = of.ok_or_else(lost)?;
+                    let (id, turned, segments, vertices) = of(at.in_loop).ok_or_else(lost)?;
                     let (n, i) = (segments.len(), at.segment);
                     let s = segments.get(i).ok_or_else(lost)?;
                     let ends = [i, (i + 1) % n].map(|k| vertices.get(k).copied());

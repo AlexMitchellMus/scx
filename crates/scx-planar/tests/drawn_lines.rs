@@ -13,8 +13,8 @@
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_planar::{
-    Degenerate, InnerLine, LineEnd, LinedStep, LinedWalks, LinesFault, LoopId, PlanarError, Region,
-    Segment, SegmentRef, outline_region,
+    Degenerate, InnerLine, LineEnd, LinedStep, LinedWalks, LinesFault, LoopId, MAX_LINE_PAIRS,
+    PlanarError, Region, Segment, SegmentRef, outline_region,
 };
 
 fn p(x: f64, y: f64) -> Point2 {
@@ -330,6 +330,199 @@ fn the_walk_keeps_the_region_on_its_left() {
     let spoke = line((seam.x, seam.y), (0., 0.), [0, 1], [true, false]);
     let found = disc.walks_along(&[spoke]).unwrap();
     assert_eq!(found.walks.iter().map(Vec::len).collect::<Vec<_>>(), [3]);
+}
+
+/// The outline from every corner and both ways round.
+fn every_way(outline: &[(f64, f64)]) -> Vec<Vec<(f64, f64)>> {
+    let mut all = Vec::new();
+    for turn in 0..outline.len() {
+        let mut one = outline.to_vec();
+        one.rotate_left(turn);
+        all.push(one.clone());
+        one.reverse();
+        all.push(one);
+    }
+    all
+}
+
+/// The resolution is 1e-5. A notch narrower than that all along is a line. One as wide as that at
+/// its mouth, at its end or all along, or wider, is not taken out: it is refused as given or, where
+/// [`Region::new`] takes it, kept with its area.
+#[test]
+fn only_what_is_thinner_than_the_resolution_is_taken_out() {
+    let notch = |mouth: f64, end: f64| {
+        [
+            (0., 0.),
+            (100., 0.),
+            (100., 60.),
+            (0., 60.),
+            (0., 30. + mouth),
+            (50., 30. + end),
+            (50., 30.),
+            (0., 30.),
+        ]
+    };
+    for (mouth, end, thin) in [
+        (0., 0., true),
+        (9.9e-6, 9.9e-6, true),
+        (9.9e-6, 0., true),
+        (0., 9.9e-6, true),
+        (1e-5, 1e-5, false),
+        (1e-5, 0., false),
+        (0., 1e-5, false),
+        (1.01e-5, 0., false),
+        (0., 1.01e-5, false),
+        (1.9e-5, 0., false),
+        (5e-5, 0., false),
+        (1.01e-5, 1.01e-5, false),
+        (3e-5, 3e-5, false),
+    ] {
+        for outline in every_way(&notch(mouth, end)) {
+            let what = format!("{mouth:e} {end:e} {outline:?}");
+            let got = read(&outline, &[]);
+            if thin {
+                let (region, lines) = got.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert_eq!(lines.len(), 1, "{what}");
+                assert!((region.area() - 6000.).abs() < 1e-5 * 60., "{what}");
+                region.walks_along(&lines).unwrap();
+            } else if let Ok((region, lines)) = got {
+                assert!(lines.is_empty(), "{what}");
+                let open = 6000. - 25. * (mouth + end);
+                assert!((region.area() - open).abs() < 1e-9, "{what}");
+            }
+        }
+    }
+}
+
+/// A slit that widens from nothing, or from 0.9 of the resolution, to 1.9 of it, with a corner on one
+/// of its sides alone: that corner lies nearer to the straight line from the tip to the far end than
+/// to the side across from it. Its narrow part may be a line. Its mouth stays open, both corners of
+/// it, or the whole is refused.
+#[test]
+fn a_slit_that_widens_past_the_resolution_is_not_taken_out() {
+    let widening = [
+        (0., 0.),
+        (100., 0.),
+        (100., 60.),
+        (0., 60.),
+        (0., 30. + 1.9e-5),
+        (50., 30. + 9e-6),
+        (50., 30.),
+        (25., 30.),
+        (0., 30.),
+    ];
+    let wedge = [
+        (0., 0.),
+        (100., 0.),
+        (100., 60.),
+        (0., 60.),
+        (0., 30. + 1.9e-5),
+        (50., 30.),
+        (25., 30.),
+        (0., 30.),
+    ];
+    for outline in every_way(&widening).into_iter().chain(every_way(&wedge)) {
+        if let Ok((region, _)) = read(&outline, &[]) {
+            let corners = region.outer().segments().iter().map(Segment::start);
+            let mouth = corners.filter(|c| c.x == 0. && (c.y - 30.).abs() < 1e-4);
+            assert_eq!(mouth.count(), 2, "{outline:?}");
+        }
+    }
+}
+
+/// Notches that meet: three arms from one place inside, reached from the side by a fourth. The
+/// same lines whichever corner is first and whichever way round.
+#[test]
+fn arms_that_meet_inside_are_each_a_line() {
+    let arms = [
+        (0., 0.),
+        (100., 0.),
+        (100., 60.),
+        (0., 60.),
+        (0., 30.),
+        (50., 30.),
+        (50., 50.),
+        (50., 30.),
+        (80., 30.),
+        (50., 30.),
+        (50., 10.),
+        (50., 30.),
+        (0., 30.),
+    ];
+    for outline in every_way(&arms) {
+        let (region, lines) = read(&outline, &[]).unwrap();
+        assert_eq!((region.area(), lines.len()), (6000., 4), "{outline:?}");
+        let mut tips: Vec<(i32, i32)> = lines
+            .iter()
+            .flat_map(|l| l.ends)
+            .map(|e| (e.x as i32, e.y as i32))
+            .filter(|e| *e != (50, 30))
+            .collect();
+        tips.sort_unstable();
+        assert_eq!(tips, [(0, 30), (50, 10), (50, 50), (80, 30)]);
+        for turn in 0..lines.len() {
+            let mut lines = lines.clone();
+            lines.rotate_left(turn);
+            let found = region.walks_along(&lines).unwrap();
+            assert_eq!((found.walks.len(), found.walks[0].len()), (1, 5 + 8));
+            walked(&region, &lines, &found);
+        }
+    }
+}
+
+/// A long bent slit is read in one pass, and so are many beside each other; more lines than are held
+/// against one another are refused by name.
+#[test]
+fn many_corners_and_many_lines() {
+    let n = 20_000;
+    let up = |i: usize| (50. + (i % 2) as f64, 1. + i as f64 * 1e-2);
+    let mut outline = vec![
+        (50., 0.),
+        (100., 0.),
+        (100., 300.),
+        (0., 300.),
+        (0., 0.),
+        (50., 0.),
+    ];
+    outline.extend((0..n).map(up));
+    outline.extend((0..n - 1).rev().map(up));
+    let (region, lines) = read(&outline, &[]).unwrap();
+    assert_eq!((region.area(), lines.len()), (30_000., n));
+    let pairs = n * (region.outer().segments().len() + n);
+    assert!(pairs > MAX_LINE_PAIRS);
+    assert_eq!(
+        region.walks_along(&lines),
+        Err(LinesFault::TooMany { pairs })
+    );
+
+    let mut comb = vec![(0., 10.), (0., 0.)];
+    for i in 1..=600 {
+        let x = f64::from(i);
+        comb.extend([(x, 0.), (x, 5.), (x, 0.)]);
+    }
+    comb.extend([(601., 0.), (601., 10.)]);
+    let (region, lines) = read(&comb, &[]).unwrap();
+    assert_eq!((region.area(), lines.len()), (6010., 600));
+    let found = region.walks_along(&lines).unwrap();
+    assert_eq!((found.walks.len(), found.walks[0].len()), (1, 604 + 1200));
+}
+
+/// A hole of one place, or no longer than the resolution, is refused as [`Region::new`] refuses it,
+/// also where another loop has a line: nothing would be left to show it.
+#[test]
+fn a_hole_of_one_place_is_refused() {
+    let plate = [(0., 0.), (100., 0.), (100., 60.), (0., 60.)];
+    let shut: &[(f64, f64)] = &[(20., 30.), (50., 30.), (50., 30.), (20., 30.)];
+    for hole in [
+        &[(70., 30.)][..],
+        &[(70., 30.), (70., 30.)],
+        &[(70., 30.), (70., 30.), (70., 30.)],
+        &[(70., 30.), (70. + 5e-6, 30.), (70., 30. + 5e-6)],
+        &[],
+    ] {
+        assert!(read(&plate, &[hole]).is_err());
+        assert!(read(&plate, &[shut, hole]).is_err(), "{hole:?}");
+    }
 }
 
 /// Where the boundary touches itself: a hole with a corner on the plate's side, and one that

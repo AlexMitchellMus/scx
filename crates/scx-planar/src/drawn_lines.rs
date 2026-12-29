@@ -10,13 +10,15 @@
 //! that line, can share (issue #1378).
 
 use core::f64::consts::TAU;
+use std::collections::BTreeMap;
 
+use scx_base::union_find::{join, root};
 use scx_num::fmath::atan2;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::error::{PlanarError, SegmentRef};
-use crate::region::{InnerLine, Region, held_ends};
+use crate::region::{End, InnerLine, Region, held_ends};
 use crate::segment::Segment;
 
 /// A step of a walk round a region with lines drawn on it, the region on its left.
@@ -53,13 +55,24 @@ pub struct LinedWalks {
     pub places: Vec<Point2>,
 }
 
+/// The most pairs of a line with a side of the region, or with another line, that
+/// [`Region::walks_along`] holds against each other.
+pub const MAX_LINE_PAIRS: usize = 1 << 20;
+
 /// Why a face of a region cannot have the lines given drawn on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LinesFault {
     /// The region does not hold them ([`Region::holds_lines`]): one lies outside it, or comes
     /// within the resolution of a loop or of another line away from a shared end, or that is not
     /// decided.
     NotHeld,
+    /// Each line is held against every side and every other line, and that is more pairs than
+    /// [`MAX_LINE_PAIRS`].
+    TooMany {
+        /// The pairs.
+        pairs: usize,
+    },
     /// With this line they cut the region in two, or close a ring in it: more faces than one.
     Cut {
         /// The line.
@@ -73,6 +86,10 @@ impl core::fmt::Display for LinesFault {
             Self::NotHeld => write!(
                 f,
                 "a line drawn on the region leaves it, or touches its boundary or another line"
+            ),
+            Self::TooMany { pairs } => write!(
+                f,
+                "{pairs} pairs of a line with a side or another line: at most {MAX_LINE_PAIRS} are held"
             ),
             Self::Cut { line } => write!(f, "line {line} cuts the region in two"),
         }
@@ -100,33 +117,6 @@ fn ways(s: &Segment) -> [Vec2; 2] {
     ]
 }
 
-/// The root of `i` in the forest `up`.
-fn root(up: &[usize], mut i: usize) -> usize {
-    while let Some(&j) = up.get(i).filter(|&&j| j != i) {
-        i = j;
-    }
-    i
-}
-
-/// A segment as the region's own walks ([`Region::walks`]) run it.
-struct Run {
-    at: SegmentRef,
-    segment: Segment,
-    /// Its walk, and the segments before and after it there, by their places among all.
-    walk: usize,
-    before: usize,
-    after: usize,
-}
-
-/// The region's part at the joint where `run` starts: the way back along the segment before it, and
-/// how far clockwise from there the region goes on, to the way `run` leaves by.
-fn part_at(runs: &[Run], run: &Run) -> Option<(Vec2, f64)> {
-    let [_, arrive] = ways(&runs.get(run.before)?.segment);
-    let [leave, _] = ways(&run.segment);
-    let inside = clockwise(arrive, leave);
-    Some((arrive, if inside == 0.0 { TAU } else { inside }))
-}
-
 impl Region {
     /// The walks that bound a face of the region with `lines` drawn on it: each of
     /// [`Region::walks`], the region on its left, going out along every line that starts at one of
@@ -139,244 +129,340 @@ impl Region {
     ///
     /// [`LinesFault`].
     pub fn walks_along(&self, lines: &[InnerLine]) -> Result<LinedWalks, LinesFault> {
+        // Each side: which it is, its walk, itself, and the sides after and before it there.
+        let mut sides: Vec<Side> = Vec::new();
         let own = self.walks();
-        let mut runs: Vec<Run> = Vec::new();
-        for (walk, steps) in own.iter().enumerate() {
-            let (first, n) = (runs.len(), steps.len());
-            for (k, &at) in steps.iter().enumerate() {
-                let of = self.in_loop(at.in_loop);
-                let segment = of.and_then(|l| l.segments().get(at.segment)).copied();
-                runs.push(Run {
+        let trees = own.len();
+        for (of, walk) in own.into_iter().enumerate() {
+            let (first, n) = (sides.len(), walk.len());
+            for (i, at) in walk.into_iter().enumerate() {
+                let segment = self
+                    .in_loop(at.in_loop)
+                    .and_then(|l| l.segments().get(at.segment));
+                sides.push(Side {
                     at,
-                    segment: segment.ok_or(LinesFault::NotHeld)?,
-                    walk,
-                    before: first + (k + n - 1) % n,
-                    after: first + (k + 1) % n,
+                    of,
+                    segment: *segment.ok_or(LinesFault::NotHeld)?,
+                    next: first + (i + 1) % n,
+                    before: first + (i + n - 1) % n,
                 });
             }
         }
-        let run = |at: SegmentRef| runs.iter().find(|r| r.at == at);
-        let only: Vec<Segment> = runs.iter().map(|r| r.segment).collect();
+        let pairs = lines.len().saturating_mul(sides.len() + lines.len());
+        if pairs > MAX_LINE_PAIRS {
+            return Err(LinesFault::TooMany { pairs });
+        }
+        let only: Vec<Segment> = sides.iter().map(|s| s.segment).collect();
         let res = self.resolution().zone().mm();
         let held = held_ends(&only, lines, res).filter(|_| self.holds_lines(lines));
         let held = held.ok_or(LinesFault::NotHeld)?;
 
-        let mut places: Vec<(Point2, u32)> = Vec::new();
-        let mut ends = Vec::with_capacity(lines.len());
-        for two in &held {
-            let mut end = |e: usize| -> Option<LineEnd> {
-                let (e, far) = (two.get(e)?, two.get(1 - e)?);
-                if e.joint {
-                    // how far beside the region's part there the line runs, which is not at all
-                    // for one of them but for rounding
-                    let beside = |r: &Run| {
-                        let (arrive, inside) = part_at(&runs, r)?;
-                        let to = clockwise(arrive, far.at - e.at);
-                        Some(if to <= inside {
-                            0.0
-                        } else {
-                            (to - inside).min(TAU - to)
-                        })
-                    };
-                    let here = runs.iter().filter(|r| r.segment.start() == e.at);
-                    let here = here.filter_map(|r| Some((beside(r)?, r.at)));
-                    let at = here.min_by(|a, b| a.0.total_cmp(&b.0))?;
-                    return Some(LineEnd::Joint(at.1));
-                }
-                let one = (e.at, e.name);
-                let known = places.iter().position(|p| *p == one);
-                Some(LineEnd::Inside(known.unwrap_or_else(|| {
-                    places.push(one);
-                    places.len() - 1
-                })))
+        // Every joint is a node, by the side that starts there, and then every place inside. At a
+        // pinch several start: a line is at the one whose part of the region it runs into.
+        // (adding 0.0 makes the two zeros one)
+        let bits = |p: Point2| ((p.x + 0.0).to_bits(), (p.y + 0.0).to_bits());
+        let mut joints: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+        for (i, s) in sides.iter().enumerate() {
+            joints.entry(bits(s.segment.start())).or_default().push(i);
+        }
+        let joint = |at: Point2, way: Vec2| {
+            let [one] = joints.get(&bits(at))?[..] else {
+                let beside = |&i: &usize| Some((beside(&sides, i, way)?, i));
+                let all = joints.get(&bits(at))?.iter().filter_map(beside);
+                return all.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, i)| i);
             };
-            ends.push([
-                end(0).ok_or(LinesFault::NotHeld)?,
-                end(1).ok_or(LinesFault::NotHeld)?,
-            ]);
+            Some(one)
+        };
+        let mut inside = BTreeMap::new();
+        let mut places = Vec::new();
+        let mut nodes = Vec::with_capacity(lines.len());
+        for two in &held {
+            let mut node = |e: End, far: End| {
+                if e.joint {
+                    return joint(e.at, far.at - e.at);
+                }
+                let k = *inside.entry((bits(e.at), e.name)).or_insert(places.len());
+                if k == places.len() {
+                    places.push(e.at);
+                }
+                Some(sides.len() + k)
+            };
+            let [a, b] = *two;
+            let [a, b] = [node(a, b), node(b, a)];
+            nodes.push([a.ok_or(LinesFault::NotHeld)?, b.ok_or(LinesFault::NotHeld)?]);
         }
 
-        // Each walk is one node, loops that touch being one, and each place another: a line within
+        // Each walk is one tree, loops that touch being one, and each place another: a line within
         // one tree closes a ring.
-        let node = |e: LineEnd| match e {
-            LineEnd::Inside(k) => Some(own.len() + k),
-            LineEnd::Joint(at) => run(at).map(|r| r.walk),
+        let tree = |n: usize| {
+            sides
+                .get(n)
+                .map_or_else(|| trees + (n - sides.len()), |s| s.of)
         };
-        let mut up: Vec<usize> = (0..own.len() + places.len()).collect();
-        for (line, &[a, b]) in ends.iter().enumerate() {
-            let (Some(a), Some(b)) = (node(a), node(b)) else {
-                return Err(LinesFault::NotHeld);
-            };
-            let [a, b] = [a, b].map(|e| root(&up, e));
+        let mut up: Vec<usize> = (0..trees + places.len()).collect();
+        for (line, two) in nodes.iter().enumerate() {
+            let [a, b] = two.map(|n| root(&mut up, tree(n)));
             if a == b {
                 return Err(LinesFault::Cut { line });
             }
-            if let Some(u) = up.get_mut(a) {
-                *u = b;
-            }
+            join(&mut up, a, b);
         }
 
-        // The ways out of each end along the lines there, clockwise from outside the region.
-        let out = |at: LineEnd| -> Vec<LinedStep> {
-            let from = match at {
-                LineEnd::Inside(_) => Vec2::new(1.0, 0.0),
-                LineEnd::Joint(r) => {
-                    let Some((arrive, inside)) = run(r).and_then(|r| part_at(&runs, r)) else {
-                        return Vec::new();
-                    };
-                    let half = 0.5 * (TAU - inside);
-                    let (sin, cos) = (scx_num::fmath::sin(half), scx_num::fmath::cos(half));
-                    Vec2::new(
-                        arrive.x * cos - arrive.y * sin,
-                        arrive.x * sin + arrive.y * cos,
-                    )
-                }
-            };
-            let mut ways: Vec<(f64, LinedStep)> = Vec::new();
-            for (line, (two, [a, b])) in ends.iter().zip(&held).enumerate() {
-                for back in [false, true] {
-                    let (end, way) = if back {
-                        (two[1], a.at - b.at)
-                    } else {
-                        (two[0], b.at - a.at)
-                    };
-                    if end == at {
-                        ways.push((clockwise(from, way), LinedStep::Line { line, back }));
-                    }
+        // At each node the ways out along the lines there, clockwise from outside the region.
+        let mut out: Vec<Vec<(f64, usize)>> = vec![Vec::new(); sides.len() + places.len()];
+        for (line, (two, [a, b])) in nodes.iter().zip(&held).enumerate() {
+            for (back, (&n, way)) in two.iter().zip([b.at - a.at, a.at - b.at]).enumerate() {
+                let from = match sides.get(n) {
+                    Some(s) => outside(&s.segment, sides.get(s.before).map(|b| &b.segment)),
+                    None => Vec2::new(1.0, 0.0),
+                };
+                if let Some(ways) = out.get_mut(n) {
+                    ways.push((clockwise(from, way), sides.len() + 2 * line + back));
                 }
             }
-            ways.sort_by(|a, b| a.0.total_cmp(&b.0));
-            ways.into_iter().map(|(_, s)| s).collect()
-        };
-        let next = |step: LinedStep| -> Option<LinedStep> {
-            match step {
-                LinedStep::Segment(r) => {
-                    let at = runs.get(run(r)?.after)?.at;
-                    let first = out(LineEnd::Joint(at)).first().copied();
-                    Some(first.unwrap_or(LinedStep::Segment(at)))
-                }
-                LinedStep::Line { line, back } => {
-                    let two = ends.get(line)?;
-                    let at = if back { two[0] } else { two[1] };
-                    let ways = out(at);
-                    let came = LinedStep::Line { line, back: !back };
-                    let i = ways.iter().position(|w| *w == came)?;
-                    match (ways.get(i + 1), at) {
-                        (Some(&w), _) => Some(w),
-                        (None, LineEnd::Joint(r)) => Some(LinedStep::Segment(r)),
-                        (None, LineEnd::Inside(_)) => ways.first().copied(),
-                    }
-                }
-            }
-        };
-        let along = |line| [false, true].map(|back| LinedStep::Line { line, back });
-        let steps: Vec<LinedStep> = runs
-            .iter()
-            .map(|r| LinedStep::Segment(r.at))
-            .chain((0..lines.len()).flat_map(along))
-            .collect();
-        let mut walks: Vec<Vec<LinedStep>> = Vec::new();
-        for &start in &steps {
-            if walks.iter().flatten().any(|s| *s == start) {
-                continue;
-            }
-            let mut walk = vec![start];
-            let mut at = start;
-            loop {
-                at = next(at).ok_or(LinesFault::NotHeld)?;
-                if at == start {
-                    break;
-                }
-                if walk.len() >= steps.len() {
-                    return Err(LinesFault::NotHeld);
-                }
-                walk.push(at);
-            }
-            walks.push(walk);
         }
+        // Steps are numbered: the sides, then each line out and back. After each side comes the
+        // first way out of the joint it ends at, after a way back into a node the next one there.
+        let steps = sides.len() + 2 * lines.len();
+        let mut after: Vec<usize> = sides.iter().map(|s| s.next).collect();
+        after.resize(steps, 0);
+        let back = |step: usize| sides.len() + ((step - sides.len()) ^ 1);
+        for (n, ways) in out.iter_mut().enumerate() {
+            ways.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let Some(&(_, first)) = ways.first() else {
+                continue;
+            };
+            // past the last way: the side that starts at the joint, or round again
+            let onward = ways.iter().skip(1).map(|w| w.1);
+            let end = if n < sides.len() { n } else { first };
+            for (&(_, way), next) in ways.iter().zip(onward.chain([end])) {
+                if let Some(a) = after.get_mut(back(way)) {
+                    *a = next;
+                }
+            }
+            if let Some(a) = sides.get(n).and_then(|s| after.get_mut(s.before)) {
+                *a = first;
+            }
+        }
+        let step = |i: usize| match sides.get(i) {
+            Some(s) => LinedStep::Segment(s.at),
+            None => LinedStep::Line {
+                line: (i - sides.len()) / 2,
+                back: !(i - sides.len()).is_multiple_of(2),
+            },
+        };
+        let mut walked = vec![false; steps];
+        let mut walks: Vec<Vec<LinedStep>> = Vec::new();
+        for start in 0..steps {
+            let mut walk = Vec::new();
+            let mut at = start;
+            // `after` is one to one, so a walk ends where it began
+            while let Some(w) = walked.get_mut(at).filter(|w| !**w) {
+                *w = true;
+                walk.push(step(at));
+                at = after.get(at).copied().unwrap_or(start);
+            }
+            if !walk.is_empty() {
+                walks.push(walk);
+            }
+        }
+        let end = |n: usize| match sides.get(n) {
+            Some(s) => LineEnd::Joint(s.at),
+            None => LineEnd::Inside(n - sides.len()),
+        };
         Ok(LinedWalks {
             walks,
-            ends,
-            places: places.into_iter().map(|(p, _)| p).collect(),
+            ends: nodes.iter().map(|two| two.map(end)).collect(),
+            places,
         })
     }
 }
 
-/// A corner of an outline being read: where it is, and its index among the corners given.
-#[derive(Clone, Copy)]
-struct Corner {
-    at: Point2,
-    given: u32,
+/// A side of a region's walks, in the order they run.
+struct Side {
+    at: SegmentRef,
+    /// The walk, by its number.
+    of: usize,
+    segment: Segment,
+    next: usize,
+    before: usize,
+}
+
+/// How far beside the region's part at the joint that side `i` starts at the way `to` leaves: not at
+/// all for the part it runs into, but for rounding.
+fn beside(sides: &[Side], i: usize, to: Vec2) -> Option<f64> {
+    let s = sides.get(i)?;
+    let [_, arrive] = ways(&sides.get(s.before)?.segment);
+    let [leave, _] = ways(&s.segment);
+    let inside = clockwise(arrive, leave);
+    let inside = if inside == 0.0 { TAU } else { inside };
+    let to = clockwise(arrive, to);
+    Some(if to <= inside {
+        0.0
+    } else {
+        (to - inside).min(TAU - to)
+    })
+}
+
+/// A way outside the region from the joint that `leaves` starts at and `arrives` ends at: halfway
+/// clockwise from the side that leaves to the one that arrives, the region on the left of both.
+fn outside(leaves: &Segment, arrives: Option<&Segment>) -> Vec2 {
+    let [leave, _] = ways(leaves);
+    let [_, arrive] = arrives.map_or([leave; 2], ways);
+    let inside = clockwise(arrive, leave);
+    let half = if inside == 0.0 {
+        0.0
+    } else {
+        0.5 * (TAU - inside)
+    };
+    let (sin, cos) = (scx_num::fmath::sin(half), scx_num::fmath::cos(half));
+    Vec2::new(
+        arrive.x * cos - arrive.y * sin,
+        arrive.x * sin + arrive.y * cos,
+    )
 }
 
 /// How far `p` lies from the straight stretch from `a` to `b`.
-fn off(p: Point2, a: Point2, b: Point2) -> f64 {
+fn off(p: Point2, [a, b]: [Point2; 2]) -> f64 {
     let d = b - a;
-    let t = (p - a).dot(d) / d.dot(d);
-    p.distance(a + d * t.clamp(0.0, 1.0))
+    let long = d.dot(d);
+    if long == 0.0 {
+        return p.distance(a);
+    }
+    p.distance(a + d * ((p - a).dot(d) / long).clamp(0.0, 1.0))
 }
 
-/// Takes the places where the closed outline `corners` runs out and straight back over itself out
-/// of it, and gives the lines it ran over there, by the corners at their ends.
-///
-/// At such a tip, a corner or a side no longer than the resolution `res`, the two sides beside it
-/// lie on one another as far as the shorter goes. That stretch is the line, and the outline goes on
-/// from its foot; there may be the next tip, of a slit with a bend in it. A slit left alone, with no
-/// area beside it, is lines only. Corners that run over no line are left as they are, too few for an
-/// outline or all at one place though they be.
-fn take_spurs(corners: &mut Vec<Corner>, res: f64) -> Vec<[Corner; 2]> {
-    let mut lines: Vec<[Corner; 2]> = Vec::new();
-    // `gone` is within the resolution of `kept`, or is the same place
-    let merge = |lines: &mut Vec<[Corner; 2]>, kept: Corner, gone: Corner| {
-        for end in lines.iter_mut().flatten() {
-            if end.given == gone.given {
-                *end = kept;
-            }
+/// The corners of a closed outline that are left, each with its neighbours, while the places where
+/// it runs out and straight back over itself are taken out of it.
+struct Outline {
+    at: Vec<Point2>,
+    /// The corners before and after each.
+    beside: Vec<[usize; 2]>,
+    /// The side as given that the one from each corner to the next lies on.
+    side: Vec<[Point2; 2]>,
+    left: Vec<bool>,
+    count: usize,
+    /// The corner each stands for now: itself, or the one it was taken to be the same place as.
+    same: Vec<usize>,
+    /// The lines it ran over, by the corners at their ends.
+    lines: Vec<[usize; 2]>,
+    /// The resolution.
+    res: f64,
+}
+
+impl Outline {
+    fn new(at: &[Point2], res: f64) -> Self {
+        let n = at.len();
+        let next = at.iter().copied().cycle().skip(1);
+        Self {
+            at: at.to_vec(),
+            beside: (0..n).map(|i| [(i + n - 1) % n, (i + 1) % n]).collect(),
+            side: at.iter().zip(next).map(|(&a, b)| [a, b]).collect(),
+            left: vec![true; n],
+            count: n,
+            same: (0..n).collect(),
+            lines: Vec::new(),
+            res,
         }
-    };
-    // round the outline until no corner is a tip
-    let (mut i, mut plain) = (0, 0);
-    while plain < corners.len() && corners.len() > 2 {
-        let n = corners.len();
-        let at = |k: usize| corners.get(k % n).copied();
-        // The tip is corner `i`, or the short side from it to the next.
-        let tip = [1, 2].into_iter().find_map(|wide| {
-            let (c, last) = (at(i)?, at(i + wide - 1)?);
-            let (a, b) = (at(i + n - 1)?, at(i + wide)?);
-            if wide == 2 && (n < 4 || c.at.distance(last.at) > res) {
+    }
+
+    /// Whether `far`, a distance of `p` from something as near the origin, is less than the
+    /// resolution by more than it rounds.
+    fn thin(&self, far: f64, p: Point2) -> bool {
+        far + 16.0 * f64::EPSILON * (p.x.abs() + p.y.abs() + self.res) < self.res
+    }
+
+    /// Takes corner `gone` out. The side to the next corner then starts at the one before it, and
+    /// lies on `side`.
+    fn drop(&mut self, gone: usize, side: Option<[Point2; 2]>) -> Option<()> {
+        let [a, b] = *self.beside.get(gone)?;
+        *self.beside.get_mut(a)?.get_mut(1)? = b;
+        *self.beside.get_mut(b)?.get_mut(0)? = a;
+        *self.side.get_mut(a)? = side?;
+        *self.left.get_mut(gone)? = false;
+        self.count -= 1;
+        Some(())
+    }
+
+    /// Where the outline runs out to corner `c` and straight back, takes the stretch the two sides
+    /// share out of it, and gives the corner it goes on from.
+    fn take(&mut self, c: usize) -> Option<usize> {
+        if self.count < 3 || !*self.left.get(c)? {
+            return None;
+        }
+        let at = |k: usize| self.at.get(k).copied();
+        // The tip is the corner, or the side from it to the next.
+        let tip = [false, true].into_iter().find_map(|wide| {
+            let [a, next] = *self.beside.get(c)?;
+            let last = if wide { next } else { c };
+            let [_, b] = *self.beside.get(last)?;
+            if wide && (self.count < 4 || !self.thin(at(c)?.distance(at(last)?), at(c)?)) {
                 return None;
             }
-            let (to_a, to_b) = (c.at.distance(a.at), c.at.distance(b.at));
-            let (near, far) = if to_a <= to_b { (a, b) } else { (b, a) };
-            let back = to_a.min(to_b) > res && off(near.at, c.at, far.at) <= res;
-            back.then_some((near, c, last, a, b))
+            let (to_a, to_b) = (at(c)?.distance(at(a)?), at(last)?.distance(at(b)?));
+            // The nearer end is held against the side as given across from it.
+            let (near, across) = if to_a <= to_b {
+                (a, *self.side.get(last)?)
+            } else {
+                (b, *self.side.get(a)?)
+            };
+            let back = to_a.min(to_b) > self.res && self.thin(off(at(near)?, across), at(near)?);
+            back.then_some((near, last, a, b, across))
         });
-        let Some((near, c, last, a, b)) = tip else {
-            (i, plain) = ((i + 1) % n, plain + 1);
-            continue;
-        };
-        merge(&mut lines, c, last);
-        lines.push([near, c]);
-        let mut gone = vec![c.given, last.given];
-        if a.at.distance(b.at) <= res {
-            merge(&mut lines, a, b);
-            gone.push(b.given);
+        let (near, last, a, b, across) = tip?;
+        self.lines.push([near, c]);
+        if last != c {
+            *self.same.get_mut(last)? = c;
+            self.drop(last, self.side.get(last).copied())?;
         }
-        corners.retain(|k| !gone.contains(&k.given));
-        // the corners beside it may be the next tip
-        i = corners.iter().position(|k| k.given == a.given).unwrap_or(0);
-        plain = 0;
-    }
-    match corners[..] {
-        // out and back again, with nothing between
-        [a, b] if a.at.distance(b.at) > res => {
-            lines.push([a, b]);
-            corners.clear();
+        self.drop(c, Some(across))?;
+        if self.thin(self.at.get(a)?.distance(*self.at.get(b)?), *self.at.get(a)?) {
+            *self.same.get_mut(b)? = a;
+            self.drop(b, self.side.get(b).copied())?;
         }
-        [_] | [_, _] if !lines.is_empty() => corners.clear(),
-        _ => {}
+        Some(a)
     }
-    lines
+
+    /// Takes every such place out: the corners left, and the lines the outline ran over, by the
+    /// corners at their ends. `None` for an outline that is no longer than the resolution.
+    ///
+    /// At a tip, a corner or a side shorter than the resolution, the two sides beside it lie on one
+    /// another as far as the shorter goes. That stretch is the line, and the outline goes on from
+    /// its foot; there may be the next tip, of a slit with a bend in it. The corner at each foot is
+    /// held against the side across from it as it was given, so what is taken is thinner than the
+    /// resolution all along: between two feet each side is straight. A slit left alone, with no area
+    /// beside it, is lines only.
+    fn read(mut self) -> Option<(Vec<usize>, Vec<[usize; 2]>)> {
+        let mut look: Vec<usize> = (0..self.at.len()).rev().collect();
+        while let Some(c) = look.pop() {
+            if let Some(a) = self.take(c) {
+                // the corners about the foot may be the next tip
+                let before = self.beside.get(a).map(|b| b[0]);
+                look.extend(before);
+                look.push(a);
+            }
+        }
+        let mut left: Vec<usize> = (0..self.at.len())
+            .filter(|&i| self.left.get(i) == Some(&true))
+            .collect();
+        if let [a, b] = left[..] {
+            // out and back again, with nothing between
+            if self.at.get(a)?.distance(*self.at.get(b)?) <= self.res {
+                return None;
+            }
+            self.lines.push([a, b]);
+        }
+        if left.len() < 3 {
+            left.clear();
+        }
+        if left.is_empty() && self.lines.is_empty() {
+            return None;
+        }
+        let same = &mut self.same;
+        let lines = self.lines.iter().map(|l| l.map(|k| root(same, k)));
+        let lines = lines.collect();
+        Some((left, lines))
+    }
 }
 
 /// The region of an outline and its holes, each given by its corners in order, and the lines to
@@ -391,7 +477,9 @@ fn take_spurs(corners: &mut Vec<Corner>, res: f64) -> Vec<[Corner; 2]> {
 /// # Errors
 ///
 /// [`Region::new`]'s, of the outline as given where it has no such line, and else of what is left
-/// of it; a side is named by the corner given that it starts at.
+/// of it; a side is named by the corner given that it starts at. What is taken out is thinner than
+/// the resolution all along: a notch as wide as the resolution at one place, or wider, is refused as
+/// it was given.
 pub fn outline_region(
     outer: &[Point2],
     holes: &[Vec<Point2>],
@@ -417,37 +505,49 @@ pub fn outline_region(
     {
         return Err(refused);
     }
-    let zone = res.zone().mm();
-    let mut count = 0_u32;
-    let mut read = |c: &[Point2]| -> (Vec<Corner>, Vec<[Corner; 2]>, u32) {
-        let first = count;
-        let mut corners = Vec::with_capacity(c.len());
-        for &at in c {
-            corners.push(Corner { at, given: count });
-            count = count.saturating_add(1);
-        }
-        let lines = take_spurs(&mut corners, zone);
-        (corners, lines, first)
-    };
-    let mut found = Vec::new();
-    let mut left = Vec::new();
+    // Of each loop that is left: which it is and its corners. The lines are named by the corners,
+    // counted through all the loops.
+    let mut left: Vec<(usize, &[Point2], Vec<usize>)> = Vec::new();
+    let mut lines = Vec::new();
+    let mut first = 0;
     for (l, c) in core::iter::once(outer)
         .chain(holes.iter().map(Vec::as_slice))
         .enumerate()
     {
-        let (corners, lines, first) = read(c);
-        // a hole of no line and no corner is still given, and named as [`Region::new`] names it
-        if l == 0 || !corners.is_empty() || lines.is_empty() {
-            left.push((l, corners, first));
+        // One no longer than the resolution stays as it was given: [`Region::new`] refuses and
+        // names it.
+        let read = Outline::new(c, res.zone().mm()).read();
+        let (corners, over) = read.unwrap_or_else(|| ((0..c.len()).collect(), Vec::new()));
+        let mut stays = vec![false; c.len()];
+        for &k in &corners {
+            if let Some(s) = stays.get_mut(k) {
+                *s = true;
+            }
         }
-        found.extend(lines);
+        for two in over {
+            let end = |k: usize| c.get(k).copied();
+            let [Some(a), Some(b)] = two.map(end) else {
+                return Err(refused);
+            };
+            lines.push(InnerLine {
+                ends: [a, b],
+                names: two.map(|k| u32::try_from(first + k).unwrap_or(u32::MAX)),
+                on_loop: two.map(|k| stays.get(k) == Some(&true)),
+                spread: 0.0,
+            });
+        }
+        first += c.len();
+        if l == 0 || !corners.is_empty() || c.is_empty() {
+            left.push((l, c, corners));
+        }
     }
-    if found.is_empty() {
+    if lines.is_empty() {
         return Err(refused);
     }
-    let mut loops = left
-        .iter()
-        .map(|(_, c, _)| sides(&c.iter().map(|k| k.at).collect::<Vec<_>>()));
+    let mut loops = left.iter().map(|(_, c, corners)| {
+        let at: Vec<Point2> = corners.iter().filter_map(|&k| c.get(k).copied()).collect();
+        sides(&at)
+    });
     let region = Region::new(loops.next().unwrap_or_default(), loops.collect(), res);
     // a hole closed whole is no hole of what is left
     let hole = |k: usize| left.get(1 + k).map_or(k, |(l, ..)| l - 1);
@@ -470,10 +570,10 @@ pub fn outline_region(
                 crate::LoopId::Outer => 0,
                 crate::LoopId::Hole(h) => 1 + h,
             };
-            let Some((l, corners, first)) = left.get(k) else {
+            let Some((l, _, corners)) = left.get(k) else {
                 return at;
             };
-            let given = corners.get(at.segment).map(|c| (c.given - first) as usize);
+            let given = corners.get(at.segment).copied();
             SegmentRef {
                 in_loop: l
                     .checked_sub(1)
@@ -482,18 +582,5 @@ pub fn outline_region(
             }
         })
     })?;
-    let on_loop = |k: &Corner| {
-        let mut corners = left.iter().flat_map(|(_, c, _)| c);
-        corners.any(|c| c.given == k.given)
-    };
-    let lines = found
-        .iter()
-        .map(|two| InnerLine {
-            ends: two.map(|k| k.at),
-            names: two.map(|k| k.given),
-            on_loop: [on_loop(&two[0]), on_loop(&two[1])],
-            spread: 0.0,
-        })
-        .collect();
     Ok((region, lines))
 }
