@@ -5,7 +5,9 @@
 //! The edge crosses the ball at `(0, g, +-sqrt(r^2 - g^2))`, which is `sqrt(2 r (r - sqrt(r^2 - g^2)))`,
 //! about `g + g^3 / 8 r^2`, from the pole. The pole stands `g` from the edge and from the wall `y = g`. With
 //! the one distance over the resolution and the other not, one step took the pole as on the wall and
-//! the next as apart from it. Exactly the resolution beside the poles the edge is a real one.
+//! the next as apart from it. Where the merge keeps pole and crossing apart the edge is a real one; where
+//! it takes them for one place, from a radius of 0.3 on at exactly the resolution among others, the body
+//! has the two within it, recorded (PF10945).
 //!
 //! What stays is half the ball and what of the other half lies under `y = g`:
 //! `pi r^3 + pi g (r^2 / 2 - g^2 / 6)`.

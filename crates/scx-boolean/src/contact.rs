@@ -4948,15 +4948,17 @@ fn on_face(
     };
     // PF11783: a seam whose whole stretch on a plane is as far from it as the reach, nearly, stands
     // farther from the circle the ball and the plane cross in, by a second order in the reach. Its ends
-    // at the poles are asked by that circle ([`pole_apart`]), and so is the stretch between them.
-    // perf: the seam's surface for a circle that lies on a plane, and for a ball's five points against
-    // one closed form.
+    // at the poles are asked by that circle ([`pole_apart`]), and so is the stretch between them. `surface`
+    // may be read off a net it stands up to `gap` from, by which it was found the farther. A stretch not
+    // proved clear stays.
+    // perf: the seam's surface for a circle that lies on a plane, and for a ball's a few exact sums.
     if let (Curve::Circle(c), Surface::Plane(p)) = (curve, &*surface)
         && let Some(Surface::Sphere(k)) = seam_surface(ops.of(side), ed)
         && let Some(ring) = Ring::on_plane(k, p, reach, zone)
     {
         hits.retain(|h| {
-            !matches!(h, CurveSurfaceHit::Overlap { t } if ring.clear_of_stretch(c, p, *t, reach))
+            !matches!(h, CurveSurfaceHit::Overlap { t }
+                if ring.clear_of_stretch(k, (c, *t), p, reach + gap))
         });
     }
     if let Some((c, met)) = met {

@@ -27,6 +27,7 @@ use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::tol::rounding_of_copies;
+use scx_num::trig::Trig;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{BallAtPlane, ball_at_plane};
@@ -158,29 +159,61 @@ impl Ring {
         self.away(p).lo > reach
     }
 
-    /// Whether the arc of `c` over `t`, a circle of the ball, stands farther than `reach` from the circle, all
-    /// to one side of its plane `p`. A place of the ball is the farther from the circle the farther it
-    /// stands from that plane, so the arc is asked ([`Self::clear_of`]) where it comes nearest the plane:
-    /// at an end, which is a pole's own place, or where it runs along it, to the rounding of that place.
-    pub(crate) fn clear_of_stretch(&self, c: &Circle, p: &Plane, t: Extent1d, reach: f64) -> bool {
+    /// Whether the arc of `c` over `t`, a circle of the ball `k`, is proved to stand farther than `reach`
+    /// from the circle `k` and the plane `p` cross in ([`Ring::on_plane`]), all of it on one side of `p`.
+    ///
+    /// Every length is read from the ball's centre off the numbers as stored, and no place of the arc is
+    /// made: far from the origin a place rounds by more than what the two distances differ by. A place `h`
+    /// over the plane has its square distance from the ball's axis square to it off the circle's by
+    /// `e - h (2 a + h)`, `a` how high the circle is over the centre and `e` by how much the place's square
+    /// distance from the centre passes the ball's radius squared.
+    pub(crate) fn clear_of_stretch(
+        &self,
+        k: &Sphere,
+        (c, t): (&Circle, Extent1d),
+        p: &Plane,
+        reach: f64,
+    ) -> bool {
+        if t.length() > 2.0 * TAU {
+            return false;
+        }
         let course = Course::of(c, p);
-        let turn = fmath::atan2(course.y.enclosure().mid(), course.x.enclosure().mid());
-        let first = ((t.min() - turn) / PI).ceil();
-        let level = [0.0, 1.0, 2.0].map(|k| turn + (first + k) * PI);
-        let places = [t.min(), t.max()].into_iter();
-        let places = places.chain(level.into_iter().filter(|x| t.contains_value(*x, 0.0)));
-        let mut up = None;
-        for at in places.map(|x| c.point(x)) {
-            let over = height(p, at);
-            let above = over.is_positive();
-            if !(above || over.hi < 0.0)
-                || *up.get_or_insert(above) != above
-                || !self.clear_of(at, reach)
-            {
+        let long = course.square.enclosure().sqrt();
+        let [a, x, y] = [&course.a, &course.x, &course.y].map(|v| v.enclosure() / long);
+        let most = (x.square() + y.square()).sqrt();
+        let past = past_the_ball(k, c);
+        let (two, whole) = (Ivl::from(2.0), Ivl::from(k.radius().mm()).square());
+        // Four parts, each under half a turn, so that its two ends tell what turns in it.
+        let ends = [0.0, 0.25, 0.5, 0.75, 1.0].map(|part| {
+            let at = if part == 1.0 {
+                t.max()
+            } else {
+                t.min() + t.length() * part
+            };
+            let (sin, cos) = Trig::sin_cos(Ivl::from(at));
+            (cos, sin)
+        });
+        ends.windows(2).all(|w| {
+            let [(c0, s0), (c1, s1)] = *w else {
+                return false;
+            };
+            // the arc's highest place over the plane is at the angle of `(x, y)`, the lowest across from it
+            let (after, before) = (c0 * y - s0 * x, x * s1 - y * c1);
+            let mut over = (a + x * c0 + y * s0).hull(a + x * c1 + y * s1);
+            if after.hi >= 0.0 && before.hi >= 0.0 {
+                over = over.hull(a + most);
+            }
+            if after.lo <= 0.0 && before.lo <= 0.0 {
+                over = over.hull(a - most);
+            }
+            if !(over.is_positive() || over.hi < 0.0) {
                 return false;
             }
-        }
-        true
+            let out = (whole + past - (self.along + over).square()).sqrt();
+            let square = past - over * (self.along * two + over);
+            let wide = square / (out + self.radius);
+            (over.square() + wide.square()).sqrt().lo > reach
+        })
     }
 
     /// Whether `p` is proved within `reach` of the circle: not the opposite of
@@ -657,6 +690,29 @@ pub(crate) fn seam_past_rim(
 ) -> Option<SeamAtPlane> {
     (matches!(k, Surface::Sphere(_)) && Course::of(c, p).near(reach))
         .then(|| seam_at_plane((k, 0.0), c, (p, gap), interval.mid(), (reach, zone)))?
+}
+
+/// By how much the square of a place's distance from the centre of `k`, anywhere on the circle `c`,
+/// passes the square of the radius: 0 for a circle of the ball stored without a rounding.
+fn past_the_ball(k: &Sphere, c: &Circle) -> Ivl {
+    let f = c.frame();
+    let from = difference3(f.origin(), k.frame().origin());
+    let [x, y] = [f.x(), f.y()].map(|v| vec3(v.as_vec()));
+    let (r, own) = (Exact::of(c.radius().mm()), Exact::of(k.radius().mm()));
+    let square = r.mul(&r);
+    let base = dot3(&from, &from).sub(&own.mul(&own));
+    let along = |v| base.add(&square.mul(&dot3(v, v))).enclosure();
+    // what the angle turns: the centre off the ball's, and axes not quite square to each other
+    let two = r.add(&r);
+    let turns = [
+        two.mul(&dot3(&from, &x)),
+        two.mul(&dot3(&from, &y)),
+        square.mul(&dot3(&x, &y)),
+    ];
+    let turns = (turns.iter()).fold(Ivl::from(0.0), |sum, v| {
+        sum + Ivl::from(v.enclosure().mag())
+    });
+    along(&x).hull(along(&y)) + (-turns).hull(turns)
 }
 
 /// How a circle runs over a plane: `a + x cos t + y sin t` at its parameter `t`, the height there times
