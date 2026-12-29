@@ -46,6 +46,10 @@
 //!   each hole through it alone, and a rail broken by the wall's arcs where a hole lies across
 //!   that rail. The side and the top close to the sharp rim as a ring's neighbours do, and
 //!   each hole wall runs on to the one of them it comes out through ([`mouths`]).
+//! - **Ring round an island** (PF11925). A recess all round leaves a flat with a hole and an
+//!   island in it. Where the two lie in one plane, nearer than the resolution, and each rim is one
+//!   circle, the island's inside the hole's, the hole takes the island's rim and the two fuse, the
+//!   island's own holes and pockets kept ([`interrupted::nested`]).
 //! - **Fuse** (LO12). Where a four-run collapse has no meeting pair, or a ring's neighbours'
 //!   section is the whole surface, because the two neighbours are one surface (decided
 //!   exactly on their stored numbers: one plane, one cylinder or one cone, however their
@@ -2685,6 +2689,9 @@ fn patch_meets(
 ///   the bar is turned: PF9445, [`in_tube`]).
 /// - a plane `f`, when every face of `gone` lies strictly to one side of it (a hole near a wall that
 ///   leans to the axes: PF9445, [`beside_plane`]).
+/// - a plane `f` square to a deleted cylinder's axis, when no point of its rim comes within the
+///   deleted faces' reach of the axis and the axis misses the face (a ledge beside a ring, or all
+///   round it: PF11925, [`beyond_fill`]).
 /// - a cone `f`, when `gone` is such a hole whose tube lies strictly inside one nappe of the
 ///   cone (a hole drilled in a frustum's top, near its wall: the pin's #24675), [`in_cone`].
 /// - a NURBS `f` proved to be a cylinder ([`read_as`]), as that cylinder when every face of `gone` lies
@@ -3418,6 +3425,7 @@ fn beyond_fill(
         d.is_finite()
     };
     for (f, _) in faces {
+        pay(work, f.uses().count())?;
         let (mut vertex, mut rim) = (radius, radius);
         if !ruled_within(
             *f,
@@ -3438,6 +3446,7 @@ fn beyond_fill(
     }
     let clear =
         (Ivl::from(clearance(axis, faces, radius, tol)) + rim_slack(face, work.res.zone().mm())).hi;
+    pay(work, face.uses().count())?;
     for u in face.uses() {
         let e = u.edge();
         let outside = match e.shape() {

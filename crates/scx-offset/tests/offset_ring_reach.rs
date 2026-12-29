@@ -223,6 +223,48 @@ fn a_ring_groove_grows_beside_a_wall_and_opens_it_at_breakthrough() {
     assert!(rel(vol(&got), want) < 1e-9, "{} against {want}", vol(&got));
 }
 
+/// A square ring (radii 6 and 10, 5 deep) with its outer wall 0.3 from a side of the block, all its
+/// faces moved 0.5 into the material: radii 5.5 and 10.5, 5.5 deep, less the segment of the outer
+/// disc past the side, whose area is `r² acos(h/r) - h sqrt(r² - h²)`. Also with a bore up the island, 0.5 clear of the grown ring.
+#[test]
+fn a_square_ring_grown_through_a_side_opens_it() {
+    for bore in [0.0, 5.0] {
+        let ring = op(
+            &cylinder([0.0, 0.0, 17.0], 10.0, 6.0),
+            &cylinder([0.0, 0.0, 16.0], 6.0, 8.0),
+            BooleanOp::Subtract,
+        );
+        let mut b = op(
+            &block([-30.0, -10.3, 0.0], [60.0, 40.0, 22.0]),
+            &ring,
+            BooleanOp::Subtract,
+        );
+        if bore > 0.0 {
+            b = op(
+                &b,
+                &cylinder([0.0, 0.0, -1.0], bore, 30.0),
+                BooleanOp::Subtract,
+            );
+        }
+        let faces: Vec<FaceId> = b
+            .faces()
+            .filter(|f| match f.surface() {
+                Surface::Cylinder(c) => [6.0, 10.0].contains(&c.radius().mm()),
+                _ => (f.bounding_box().unwrap().max().z - 17.0).abs() < 0.1,
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(faces.len(), 3);
+        let got = offset(&b, &faces, -0.5).unwrap();
+        assert_eq!(class(&got), Class::Solid);
+        let (r, h) = (10.5_f64, 10.3_f64);
+        let past = r * r * scx_num::fmath::acos(h / r) - h * (r * r - h * h).sqrt();
+        let ring = PI * (r * r - 5.5 * 5.5) - past;
+        let want = 60.0 * 40.0 * 22.0 - 5.5 * ring - PI * bore * bore * 22.0;
+        assert!(rel(vol(&got), want) < 1e-9, "{} against {want}", vol(&got));
+    }
+}
+
 /// #32501: a half ball on a block's top, with and without a ring groove elsewhere on the
 /// block, moved 0.5 out: the half ball of radius 6.5, `2/3 π (6.5³ - 6³)` more.
 #[test]
