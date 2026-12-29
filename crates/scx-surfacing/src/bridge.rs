@@ -17,7 +17,7 @@
 //! | `bridge::Frame` | [`scx_make::SectionFrame`] |
 //! | `bridge::frames`, `frames_across`, `frames_on`, `Support`, `shape` | [`scx_make::section_frames`] (`Leave::Along`), [`scx_make::section_frames_across`] (`Leave::Across`), both read along a chain with corners by [`scx_make::ChainLine`], and [`scx_make::section_frames_outward`] (duplicate: the frame reading exists in `MK12b`) |
 //! | `bridge::chain`, `ChainLine` stations | the caller's `EdgeId` chain, [`scx_make::section_frames`] stations (the pin picked edges by points: app level) |
-//! | `bridge::pair_with` | `cuts` and `least_start` (private): the pin's rule for the way round and the start, moved between the stations; corners pair in order, which the pin does not see |
+//! | `bridge::pair_with` | [`scx_make::rings_run_against`] and [`scx_make::ChainLine::nearest_start`]: the pin's rule for the way round and the start, moved between the stations; corners pair in order (`cuts`, private), which the pin does not see |
 //! | `bridge::support_faces` (a face per edge) | [`scx_make::ChainLine::new`]: one face bounding every chain edge where it holds enough of the direction, else a face per edge |
 //! | `bridge::blend_between` | [`blend_between`] (a face a run between corners, where the pin's one face strays from the edges beside them) and [`stitch_blend`] |
 //! | `bridge::bridge_round` (closed) | [`scx_make::section_blend_closed`]: the periodic cubic along closed chains (#3458) |
@@ -43,9 +43,9 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_curve::plane_of::plane_of;
 use scx_make::{
-    AcrossFace, BlendError, Blended, ChainLine, ChainPoint, CornerLeave, EndOrder, Leave, Made,
-    MakeError, PatchError, PatchSide, SectionFrame, SheetBlendError, nurbs_sheet, section_blend,
-    section_blend_closed,
+    AcrossFace, BlendError, Blended, ChainLine, ChainPoint, ChainWay as Way, CornerLeave, EndOrder,
+    Leave, Made, MakeError, PatchError, PatchSide, SectionFrame, SheetBlendError, nurbs_sheet,
+    rings_run_against, section_blend, section_blend_closed,
 };
 
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -73,12 +73,6 @@ pub const CORNER_TURN: f64 = 0.0175;
 /// The share of the direction towards the other boundary a support face must hold at a
 /// chain's edge (the pin's `support_faces` threshold).
 pub const MIN_IN_PLANE: f64 = 0.2;
-
-/// The most steps a ring's start is moved in between its stations.
-const START_STEPS: usize = 40;
-/// How closely that start is found, as a share of the stations' spacing: where a cost smooth
-/// near its least stops telling nearby starts apart (the pin's `f64::EPSILON.sqrt()`).
-const START_SHARE: f64 = 1.5e-8;
 
 /// What a bridge or boundary construction refuses, as data.
 #[derive(Debug, Clone, PartialEq)]
@@ -765,32 +759,10 @@ fn middle(points: &[Point3], closed: bool) -> Option<Point3> {
     Some(Point3::new(sum[0] / k, sum[1] / k, sum[2] / k))
 }
 
-/// The vector area of a closed ring of points (half the sum of the cross products of
-/// neighbours about the first point).
-fn loop_area(ring: &[Point3]) -> Vec3 {
-    let Some(&o) = ring.first() else {
-        return Vec3::new(0.0, 0.0, 0.0);
-    };
-    let mut sum = Vec3::new(0.0, 0.0, 0.0);
-    for w in ring.windows(2) {
-        if let [a, b] = w {
-            sum += (*a - o).cross(*b - o);
-        }
-    }
-    sum * 0.5
-}
-
 /// The one of a pair, a value for each chain, that is chain `i`'s: 0 the first's.
 const fn of<T>(pair: &[T; 2], i: usize) -> &T {
     let [first, second] = pair;
     if i == 0 { first } else { second }
-}
-
-/// Where a blend starts on a chain and which way it runs along it.
-#[derive(Debug, Clone, Copy)]
-struct Way {
-    from: ChainPoint,
-    backwards: bool,
 }
 
 /// A place where one face of the blend ends and the next starts: a point of each chain, and
@@ -822,116 +794,12 @@ fn foot(
     Ok(line.on_edge(edge, t)?)
 }
 
-/// `count` points of even arc length over the whole chain, the way it runs, each with the
-/// chain's unit tangent that way. Round a closed chain the last is the first again.
-fn along(line: &ChainLine<'_>, way: Way, count: usize) -> Result<Vec<(Point3, Vec3)>, BridgeError> {
-    let sign = if way.backwards { -1.0 } else { 1.0 };
-    (0..count)
-        .map(|i| {
-            #[allow(clippy::cast_precision_loss)] // a count of stations
-            let f = if line.closed() && i + 1 == count {
-                0.0
-            } else {
-                i as f64 / (count - 1) as f64
-            };
-            let (p, t) = line.moving(way.from.along() + sign * line.length() * f)?;
-            Ok((p, t * sign))
-        })
-        .collect()
-}
-
 /// The point `share` of the chain's whole length on from where it starts, the way it runs, as it
 /// stands ([`settle`] puts it on a vertex beside it).
 fn shared(line: &ChainLine<'_>, way: Way, share: f64) -> Result<ChainPoint, BridgeError> {
     let d = line.length() * share;
     let s = way.from.along() + if way.backwards { -d } else { d };
     Ok(line.exactly(s)?)
-}
-
-/// Whether the second ring runs against the first: by their area vectors, or `None` where they
-/// stand almost at right angles and those cannot say (the pin's `pair_with`).
-fn against(a: &[(Point3, Vec3)], b: &[(Point3, Vec3)]) -> Option<bool> {
-    let ring = |s: &[(Point3, Vec3)]| {
-        let points: Vec<Point3> = s.iter().rev().skip(1).rev().map(|(p, _)| *p).collect();
-        loop_area(&points)
-    };
-    let (area_a, area_b) = (ring(a), ring(b));
-    let agree = area_a.dot(area_b);
-    (agree.abs() > 0.2 * area_a.length() * area_b.length()).then_some(agree < 0.0)
-}
-
-/// The start on the second ring that puts its stations closest to the first's `a`, over the
-/// `ways` round it (the pin's `pair_with`): the best of the starts at its own stations, then
-/// moved between them to where the summed distance is least, by its derivative along the ring.
-fn least_start(
-    a: &[(Point3, Vec3)],
-    line: &ChainLine<'_>,
-    ways: &[bool],
-) -> Result<Way, BridgeError> {
-    let from = line.start()?;
-    let n = a.len() - 1;
-    let mut best = (f64::INFINITY, 0usize, false);
-    for &backwards in ways {
-        let ring = along(line, Way { from, backwards }, a.len())?;
-        for s in 0..n {
-            let c: f64 = (0..n)
-                .filter_map(|k| Some(a.get(k)?.0.distance(ring.get((s + k) % n)?.0)))
-                .sum();
-            if c < best.0 {
-                best = (c, s, backwards);
-            }
-        }
-    }
-    let (_, s, backwards) = best;
-    #[allow(clippy::cast_precision_loss)] // a count of stations
-    let step = line.length() / n as f64;
-    #[allow(clippy::cast_precision_loss)]
-    let at = {
-        let d = step * s as f64;
-        from.along() + if backwards { -d } else { d }
-    };
-    // the summed distance's derivative with the start moved `d` the way the ring runs
-    let slope = |d: f64| -> Result<f64, BridgeError> {
-        let from = at + if backwards { -d } else { d };
-        let sign = if backwards { -1.0 } else { 1.0 };
-        let mut sum = 0.0;
-        for (k, (p, _)) in a.iter().take(n).enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let (q, t) = line.moving(from + sign * step * k as f64)?;
-            sum += (q - *p).normalized().map_or(0.0, |u| u.dot(t)) * sign;
-        }
-        Ok(sum)
-    };
-    // perf: the start is moved between the stations, up to `START_STEPS` reads of the ring (the
-    // pin's own narrowing takes about 40)
-    let (mut lo, mut hi) = (-step, step);
-    let (mut below, mut above) = (slope(lo)?, slope(hi)?);
-    let mut d = 0.0;
-    for _ in 0..START_STEPS {
-        let g = slope(d)?;
-        if g > 0.0 {
-            (hi, above) = (d, g);
-        } else if g < 0.0 {
-            (lo, below) = (d, g);
-        } else {
-            break;
-        }
-        if hi - lo <= START_SHARE * step {
-            break;
-        }
-        // the secant's zero where it falls inside, held off the ends so both close in
-        let secant = lo - below * (hi - lo) / (above - below);
-        let room = 0.01 * (hi - lo);
-        d = if secant.is_finite() && below < 0.0 && above > 0.0 {
-            secant.clamp(lo + room, hi - room)
-        } else {
-            0.5 * (lo + hi)
-        };
-    }
-    Ok(Way {
-        from: line.at(at + if backwards { -d } else { d })?,
-        backwards,
-    })
 }
 
 /// The corners of a chain in the order a way runs over them, from where it starts.
@@ -1146,11 +1014,11 @@ fn cuts(
         let wb = if let Some(s) = seams[1] {
             way(b, from_end(b, s))?
         } else {
-            let stations = along(a, wa, samples)?;
+            let stations = a.even(wa, samples)?;
             let cost = |w: Way| -> Result<f64, BridgeError> {
                 Ok(stations
                     .iter()
-                    .zip(along(b, w, samples)?)
+                    .zip(b.even(w, samples)?)
                     .map(|(p, q)| p.0.distance(q.0))
                     .sum())
             };
@@ -1209,19 +1077,13 @@ fn cuts(
         from: seams[0].unwrap_or(start),
         backwards: false,
     };
-    let stations = along(a, wa, samples)?;
+    let stations = a.even(wa, samples)?;
     let from = b.start()?;
-    let sure = against(
-        &stations,
-        &along(
-            b,
-            Way {
-                from,
-                backwards: false,
-            },
-            samples,
-        )?,
-    );
+    let on = Way {
+        from,
+        backwards: false,
+    };
+    let sure = rings_run_against(&stations, &b.even(on, samples)?);
     let ways: &[bool] = match sure {
         Some(false) => &[false],
         Some(true) => &[true],
@@ -1232,7 +1094,7 @@ fn cuts(
         let wb = match (seams[1], sure) {
             (Some(from), Some(backwards)) => Way { from, backwards },
             (seam, _) => {
-                let w = least_start(&stations, b, ways)?;
+                let w = b.nearest_start(&stations, ways)?;
                 Way {
                     from: seam.unwrap_or(w.from),
                     ..w

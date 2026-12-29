@@ -4014,7 +4014,7 @@ API:
 - `fillet_crossing(a, b, [SheetSide::{Front, Back}; 2], section, &mut Cx) -> Result<FilletCrossing { parts: [Brep; 2], fillet: FilletSheets }, _>`.
 - Errors: `SheetBlendError::{Refused(SheetBlendRefusal), Unsupported(SheetBlendUnsupported), Blend, Make, Boolean, Surface, Motion, Defect}`, with `kind()` and `name()`.
   - `SheetBlendRefusal` has 16 cases, among them `NoSharedEdge`, `SharedEdges`, `Angle`, `NoCrossing`, `Setback` and `OtherDocument`.
-  - `SheetBlendUnsupported` names what is missing: `NurbsSheet` (SM9), `RollingBall`, `Curvature`, `SpindleTorus`, `CurvedImprint` and `ClosedSection`.
+  - `SheetBlendUnsupported` names what is missing: `NurbsSheet` (SM9), `RollingBall`, `Curvature`, `SpindleTorus`, `CurvedImprint`, `ClosedSection` and `ClosedCorner`.
 
 Decisions.
 - **The definition keeps motions as affine maps on the rebuilt surface.** Motions are not pushed into the frames.
@@ -4028,6 +4028,8 @@ Decisions.
   - Ellipses and the other conics have no exact form here and are `SeamGap::Unproved`. That is a typed answer, not a sampled distance.
   - The tangent-plane angle across a seam is only *measured at the stations* (`angle_at_stations`), not proved. A bound needs the Bernstein form of the cross derivative, which MK12 also did not certify (13.38).
   - For: an honest certificate for the position and an honest label on the tangent. Against: a G1 caller gets no proved angle.
+  - Between two closed edges the sheet is one band all the way round, with two closed rims and one seam (issue 911). The second rim's way round and start come from `rings_run_against` and `ChainLine::nearest_start`, the pairing `scx-surfacing`'s bridge had and now shares. A closed edge with an open one stays `ClosedSection`; a closed edge with a corner at its vertex is `ClosedCorner`, because the periodic cubic through the stations would round the corner off. Fewer than four stations round a closed edge are `RingStations`: three, the last the first again, lie on one line.
+  - A band's gap is proved from station to station: one bound over a whole closed curve starts from a chord of no length and says nothing.
 - **Fillets are exact rounds and never a sampled rolling ball.**
   - Two planes along a line give a cylinder.
   - Two surfaces of revolution about a circle edge's axis give a torus, or a sphere when the centre is on the axis. Each face along the edge may be a plane square to the axis, or a cylinder, cone, torus or sphere about it, all within the resolution.

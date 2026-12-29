@@ -229,6 +229,64 @@ impl<'b> ChainLine<'b> {
         })
     }
 
+    /// The closed edge `edge` of `body`, left out of its face across it ([`ChainLine::left_by`]
+    /// says which face; the first of those beside it until then), for a blend that holds `order`.
+    pub(super) fn ring(
+        body: &'b Brep,
+        edge: EdgeId,
+        order: EndOrder,
+        res: Resolution,
+    ) -> Result<Self, SheetBlendError> {
+        let walk = Walk::new(body, &[edge])?.holding(order);
+        let total = walk.length();
+        if !(total.is_finite() && total > 0.0) {
+            return Err(refused(SheetBlendRefusal::NotFinite));
+        }
+        let face = *walk
+            .faces
+            .first()
+            .ok_or(refused(SheetBlendRefusal::NoFace))?;
+        Ok(Self {
+            body,
+            walk,
+            starts: vec![0.0, total],
+            closed: true,
+            zone: res.zone().mm(),
+            smooth: smooth_within(total, res),
+            res,
+            faces: vec![face],
+            toward: Vec3::ZERO,
+            out: true,
+            leave: Leave::Across,
+        })
+    }
+
+    /// The same chain leaving `face` along every edge.
+    pub(super) fn left_by(mut self, face: FaceId) -> Self {
+        self.faces.fill(face);
+        self
+    }
+
+    /// The faces beside every edge of the chain, in id order.
+    pub(super) fn beside(&self) -> &[FaceId] {
+        &self.walk.faces
+    }
+
+    /// Each edge's support face.
+    pub(super) fn supports(&self) -> &[FaceId] {
+        &self.faces
+    }
+
+    /// The support face's normal at a point of the chain.
+    pub(super) fn normal(&self, at: &ChainPoint) -> Result<Vec3, SheetBlendError> {
+        Ok(self.seat(&at.station())?.normal)
+    }
+
+    /// The edge's own leave direction at a point of the chain, a unit vector.
+    pub(super) fn out_of(&self, at: &ChainPoint) -> Result<Vec3, SheetBlendError> {
+        Ok(self.seat(&at.station())?.own)
+    }
+
     /// Whether the chain closes.
     #[must_use]
     pub const fn closed(&self) -> bool {
