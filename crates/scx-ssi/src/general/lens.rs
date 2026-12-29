@@ -67,10 +67,6 @@ const LEVELS: u32 = 6;
 /// Newton steps towards the lens's deepest point.
 const NEWTON: usize = 8;
 
-/// The share of the coincidence a touch's lens is within: the callers' coincidence holds the rounding
-/// of places too, and a lens of exactly the resolution stays (D190).
-const SHY: f64 = 1.0 - 1e-6;
-
 /// Squares per loop past which the proof leaves the loop traced.
 const SQUARES: usize = 4096;
 
@@ -487,29 +483,41 @@ fn one(
         if parts.is_empty() {
             continue;
         }
-        let built = || -> Option<(Bounded, Bounded, f64)> {
+        // A unit for the piece's field, before it is made, and one for each net over a part.
+        budget.charge(1)?;
+        stop.check()?;
+        let made = || -> Option<(Net, Bounded, Bounded, f64)> {
             let net = Net::of(around.ns, uv)?;
             let g = around.form.field(&net)?;
             let wk = net.weight_power(around.form.degree())?;
             let whole = bounds(around.form, bbox, &net, around.tol)?.coincident;
-            // perf: PF11532: one more net over what `G` holds of the piece, per loop: over a
-            // quarter of a rod the least gradient is far below the one at the loop.
-            let near = parts
-                .iter()
-                .map(|&(_, part, t)| {
-                    let part = moved(&part, Vec2::ZERO - t)?.intersect(*uv)?;
-                    let mut held = Net::of(around.ns, &part)?;
-                    held.delta = held.delta.max(net.delta);
-                    let bbox = around.ns.box_over(part)?;
-                    Some(bounds(around.form, &bbox, &held, around.tol)?.coincident)
-                })
-                .try_fold(f64::INFINITY, |c, x| Some(c.min(x?)));
-            let c = near.map_or(whole, |x| whole.max(x)) * SHY;
-            (c > 0.0).then_some((g, wk, c))
+            Some((net, g, wk, whole))
         };
-        let Some((g, wk, c)) = built() else {
+        let Some((net, g, wk, whole)) = made() else {
             return Ok(None);
         };
+        // perf: PF11532: one more net over what `G` holds of the piece, per loop: over a
+        // quarter of a rod the least gradient is far below the one at the loop.
+        let mut near = Some(f64::INFINITY);
+        for &(_, part, t) in &parts {
+            budget.charge(1)?;
+            stop.check()?;
+            let held = || -> Option<f64> {
+                let part = moved(&part, Vec2::ZERO - t)?.intersect(*uv)?;
+                let mut held = Net::of(around.ns, &part)?;
+                held.delta = held.delta.max(net.delta);
+                let bbox = around.ns.box_over(part)?;
+                Some(bounds(around.form, &bbox, &held, around.tol)?.coincident)
+            };
+            near = near.zip(held()).map(|(c, x)| c.min(x));
+            if near.is_none() {
+                break;
+            }
+        }
+        let c = near.map_or(whole, |x| whole.max(x));
+        if c.is_nan() || c <= 0.0 {
+            return Ok(None);
+        }
         for (at, part, shift) in parts {
             area = area + Ivl::from(part.x_length()) * Ivl::from(part.y_length());
             fields.push(Field {
@@ -737,12 +745,128 @@ mod tests {
 
     use std::sync::Arc;
 
+    use scx_num::budget::{Budget, Stop};
     use scx_num::extent2d::Extent2d;
+    use scx_num::extent3d::Extent3d;
+    use scx_num::frame::Frame;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
-    use scx_surface::Surface;
+    use scx_surface::{Plane, Surface};
 
-    use super::seams;
+    use super::super::implicit::Implicit;
+    use super::{Around, Tiling, one, seams};
+    use crate::error::SsiError;
+
+    const TOL: f64 = 1e-5;
+
+    fn square(half: f64) -> Extent2d {
+        Extent2d::from_bounds(-half, -half, half, half).unwrap()
+    }
+
+    /// The bowl `x = u, y = v, z = 0.001 (u^2 + v^2) - d` over `[-1, 1]^2`, one patch: `d` deep under
+    /// the plane `z = 0`, at its middle.
+    fn bowl(d: f64) -> Surface {
+        let (at, sq) = ([-1.0, 0.0, 1.0], [1.0, -1.0, 1.0]);
+        let pts = (0..3)
+            .flat_map(|i| (0..3).map(move |j| [at[i], at[j], 0.001 * (sq[i] + sq[j]) - d]))
+            .collect();
+        let knots = || KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(3, 3, pts).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(knots(), knots(), net, None).unwrap(),
+        ))
+    }
+
+    /// The proof for the bowl's loop, over `pieces`.
+    fn read(
+        d: f64,
+        pieces: &[Extent2d],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Point2>, SsiError> {
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let z = Frame::new(Point3::ORIGIN, up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let form = Implicit::of(&Surface::Plane(Plane::new(z))).unwrap();
+        let (ns, ne) = (bowl(d), square(1.0));
+        let pieces: Vec<(Extent2d, Extent3d)> = (pieces.iter())
+            .map(|uv| (*uv, ns.box_over(uv.intersect(ne).unwrap()).unwrap()))
+            .collect();
+        let around = Around {
+            ns: &ns,
+            ne: &ne,
+            form: &form,
+            pieces: &pieces,
+            near: &[],
+            overlaps: false,
+            tol: TOL,
+            seams: [None, None],
+            crossings: &[],
+        };
+        let b = square((d / 0.001).sqrt());
+        let plain = Tiling::plain(&ne);
+        let own = [Some(b)];
+        one(&[0], b, Point2::ORIGIN, &own, &around, &plain, budget, stop)
+    }
+
+    /// PF11532: against a plane placed exactly the loop is a touch as soon as it is less deep than the
+    /// tolerance, by the proof's own rounding (`1e-14` here), and at the tolerance it stays.
+    #[test]
+    fn a_loop_is_a_touch_up_to_the_tolerance() {
+        for (d, touch) in [
+            (5e-6, true),
+            (9.99e-6, true),
+            (9.999_995e-6, true),
+            (1e-5, false),
+            (1.001e-5, false),
+        ] {
+            let mut budget = Budget::unlimited();
+            let got = read(d, &[square(1.0)], &mut budget, &Stop::new()).unwrap();
+            assert_eq!(got.is_some(), touch, "{d:e}");
+            assert!(got.is_none_or(|p| p.distance(Point2::ORIGIN) < 1e-12));
+            assert!(budget.used() >= 2, "{d:e}: {}", budget.used());
+        }
+    }
+
+    /// PF11532: the fields and nets are charged, and the stop is read, before each is made: also those of
+    /// a piece that gives none, and of pieces found not to cover the loop.
+    #[test]
+    fn the_fields_are_charged_before_they_are_made() {
+        let quarters: Vec<Extent2d> = [[-1.0, -1.0], [0.0, -1.0], [-1.0, 0.0], [0.0, 0.0]]
+            .map(|[x, y]| Extent2d::from_bounds(x, y, x + 1.0, y + 1.0).unwrap())
+            .to_vec();
+        let stop = Stop::new();
+        let mut all = Budget::unlimited();
+        assert!(read(5e-6, &quarters, &mut all, &stop).unwrap().is_some());
+        // Two for each of the four, all before the first square.
+        for grant in 0..8 {
+            let mut short = Budget::new(grant);
+            let got = read(5e-6, &quarters, &mut short, &stop);
+            assert!(matches!(got, Err(SsiError::Budget(_))), "{grant}: {got:?}");
+            assert_eq!(short.used(), grant + 1);
+        }
+        // What the caller has spent already stays spent.
+        let mut spent = Budget::unlimited();
+        spent.charge(100).unwrap();
+        read(5e-6, &quarters, &mut spent, &stop).unwrap();
+        assert_eq!(spent.used(), 100 + all.used());
+        // The last quarter missing: known only when the others are made.
+        let mut miss = Budget::unlimited();
+        assert_eq!(read(5e-6, &quarters[..3], &mut miss, &stop).unwrap(), None);
+        assert_eq!(miss.used(), 6);
+        // A piece past the patch has no net.
+        let past = Extent2d::from_bounds(-1.0, -1.0, 1.5, 1.0).unwrap();
+        let mut failed = Budget::unlimited();
+        assert_eq!(read(5e-6, &[past], &mut failed, &stop).unwrap(), None);
+        assert_eq!(failed.used(), 1);
+        let set = Stop::new();
+        set.set();
+        let mut stopped = Budget::unlimited();
+        let got = read(5e-6, &quarters, &mut stopped, &set);
+        assert!(matches!(got, Err(SsiError::Stopped)), "{got:?}");
+        assert_eq!(stopped.used(), 1);
+    }
 
     /// A square tube of side `sqrt 2` about the z axis, one unit tall: degree 1 round its four
     /// sides along u over `[0, 4]` (its first and last rows one), straight along v over `[0, 1]`.

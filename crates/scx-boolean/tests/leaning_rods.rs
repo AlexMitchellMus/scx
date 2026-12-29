@@ -110,3 +110,21 @@ fn a_long_lens_under_the_resolution_is_one_touch() {
         assert!(said.iter().any(gone), "{said:?}");
     }
 }
+
+/// The same rods as deep as the resolution to the bit: the lens stays, and they are one solid. 1e-8 mm less deep
+/// they are two that touch.
+#[test]
+fn a_lens_as_deep_as_the_resolution_stays() {
+    let whole: f64 = [POST, ROD].map(|[r, h]| PI * r * r * h).iter().sum();
+    for tilt in [1.0, 30.0] {
+        for (deep, is) in [(1e-5, 1), (9.99e-6, 2)] {
+            let [post, rod] = &bodies(tilt, deep, 0.5 * ROD[1], [1.6, 1.6]);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let tag = format!("{tilt} deg, {deep:e} deep, {proofs:?}");
+                let (v, solids, _, found) = made([post, rod], BooleanOp::Union, proofs, &tag);
+                assert!((v - whole).abs() < 2e-6, "{tag}: {v}");
+                assert_eq!((solids, found.len()), (is, 0), "{tag}: {found:?}");
+            }
+        }
+    }
+}
