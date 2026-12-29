@@ -4248,7 +4248,7 @@ fn heal_reach(
                 let Some(stored) = f.bounding_box() else {
                     return Ok(None);
                 };
-                let Some(turned) = held.hull(box_corners(&stored)) else {
+                let Some(turned) = held.hull(stored.corners()) else {
                     return Ok(None);
                 };
                 over = over.union(turned);
