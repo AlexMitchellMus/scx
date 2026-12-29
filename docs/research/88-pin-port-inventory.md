@@ -178102,3 +178102,11 @@ A shaft of 15 between flats at x = 6 and x = -3, the edge at x = 6 chamfered 1.8
 - **A half-space cut skewed by rounding.** The plane cut of a region took its direction in the wall from the edge crossed with the wall's normal. For a wall square to the edge that is nothing but rounding on a body turned in space. It is taken across the foot there. No wall came that way before this row.
 - **Left:** upright walls past the edge (the swept corner is not cut by the plate); a NURBS floor (PF9922, PF10854); a floor that turns in within the band's reach.
 - Tests: `sharp_foot_past_sides.rs`; `overflow.rs` holds the single band to its volume; the lab's `named.rs` the chamfer past a ledge; `foot_over_drawn_lines.rs` now builds the user's triangle at 2.5 with its drawn lines. Lab: foot_over_split_lines has the triangle's volume past the edges. sampled: none new. retries: none new.
+
+## PF11214 as built (12-29, PR #2502 by maxwxyz, part of #2064): an arc of a drum's rim rounded over a dimple or a hole
+
+- **The fault.** A round along a whole rim keeps a dimple or a hole that lies wholly under it (PF1076). Along part of a rim, a quarter drum's, the same round was refused.
+- **Built.** `Along::Arc` and `Band::rim_arc` (`keep_features.rs`): the mouth must lie between the edge's height and the contact's, and on the arc's side of the plane through its two end rulings, clear of both ends by the resolution. Convex rounds of one size on a cylinder only.
+- **Table** (reference: the plain part rounded, then cut; 1e-3 mm3; quarter, half and three quarters; upright, leaning and far; Prove and Sample): of 840 calls 256 that main refuses are right and all 404 that main builds right are as before. 180 are refused on both.
+- **Left, refused as on main:** a contact that crosses the mouth (12 to 14.76 on the reported drum), so #2064 stays open; a mouth over an end of the arc; two dimples side by side; a boss; and a dimple that the drum's seam runs through, at 15, on a whole rim as well.
+- Tests: scx-blend `keep_features.rs` and its corpus. sampled: none new. retries: none. slow-downs: none.
