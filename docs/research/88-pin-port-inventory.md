@@ -178102,3 +178102,25 @@ A shaft of 15 between flats at x = 6 and x = -3, the edge at x = 6 chamfered 1.8
 - **A half-space cut skewed by rounding.** The plane cut of a region took its direction in the wall from the edge crossed with the wall's normal. For a wall square to the edge that is nothing but rounding on a body turned in space. It is taken across the foot there. No wall came that way before this row.
 - **Left:** upright walls past the edge (the swept corner is not cut by the plate); a NURBS floor (PF9922, PF10854); a floor that turns in within the band's reach.
 - Tests: `sharp_foot_past_sides.rs`; `overflow.rs` holds the single band to its volume; the lab's `named.rs` the chamfer past a ledge; `foot_over_drawn_lines.rs` now builds the user's triangle at 2.5 with its drawn lines. Lab: foot_over_split_lines has the triangle's volume past the edges. sampled: none new. retries: none new.
+
+## PF11658 as built (2026-12-29): a weld's rounded bead in passes
+
+A bead's shaped end is a net whose rim edges are recorded to 0.01. It stands up to 4e-4 over the bead's crown in the last
+0.2 mm before that rim. Two faults of the Boolean showed on straight passes laid flush with the crown.
+
+- **An edge kept for two, off a net.** The pass's straight edge and the end's toe are one edge within 0.01, and the pass's
+  line is kept. The pcurve writer finds it 4e-4 off the net. Off a plane or a cylinder that gap was recorded on the edge and
+  the loop written again (PF606); off a net the same finding (`FitCause::OffSurface`) was a refusal. `imprint::found_off`
+  reads both, and the gap still has to be within the pair's coincidence. The pin's merged edge takes the larger tolerance of
+  the two (`merge_edge`); scx records what it measures.
+- **A net crossed past its rim.** `tangent_wall` (PF8516) proves that a round and its wall are one place from the rim to
+  wherever they meet within the coincidence. On a concave bead in a corner of 120 degrees the crown's middle line crosses the
+  end 0.09 past the rim, which stage 2 had found, and the pair was passed over: a missing section, and "the imprint's walk
+  lost its way". The proof is not asked where stage 2 has an edge of that wall crossing
+  the net off the net's edges (`Point::inside`, read from the contacts themselves: the merged point alone does not say which wall).
+
+`flush_with_a_bowed_wall.rs` (scx-make) has the first without a weld. `passes.rs` (scx-weld) lays seven beads in three passes, each
+against its own volume from the section and the ends' laws, the three together against the bead.
+
+Left: passes under an arc in the same wide corner, and passes that end a hair past the bead's tip, are refused by name
+("edge on surface"): the curve-net search ends at a box as wide as the pair's 0.01.
