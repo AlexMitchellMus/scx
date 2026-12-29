@@ -57,8 +57,11 @@
 //! The joins and the ends are read as [`crate::full_trace::trace`] reads them, and the
 //! width determines the radius. Where a straight split ends a panel at or above the
 //! contact, name the continuation in the same side. Only panels joined across their
-//! shared edges count. The whole outer edge must leave room for the contact, as on
-//! the unsplit wall. A ledge under just part of the run still cuts the round short.
+//! shared edges count: every split the ball reaches is taken out for the round, however
+//! the wall is cut up, and what of it lies below the contact is put back. A panel that
+//! begins below the contact may be named too. The whole outer edge must leave room for the
+//! contact, as on the unsplit wall. A ledge under just part of the run still cuts the
+//! round short.
 //!
 //! Other wedges and rings ([`FullError::Wedge`], [`FullError::Ring`]), other curved faces
 //! ([`FullError::NotFlat`]) and several faces outside that case
