@@ -260,7 +260,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-nurbs-surface`](api/scx-nurbs-surface.md) | 2 | solidcorex layer 2: NURBS surfaces as plain data over `scx-nurbs`. | 631 |
 | [`scx-planar`](api/scx-planar.md) | 3 | solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`). | 629 |
 | [`scx-surface`](api/scx-surface.md) | 3 | solidcorex layer 3: the analytic surface kinds, in closed form (research 63 §4). | 1784 |
-| [`scx-brep`](api/scx-brep.md) | 4 | The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both. | 790 |
+| [`scx-brep`](api/scx-brep.md) | 4 | The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both. | 792 |
 | [`scx-drawing`](api/scx-drawing.md) | 4 | Drawing features (research 89): the 2-D geometry under a drawing's hatches, breaks and centre marks, on `scx-planar`'s validated regions. | 138 |
 | [`scx-dxf`](api/scx-dxf.md) | 4 | solidcorex layer 4: reading DXF to planar geometry (research 79 §4, DX1 and DX2). | 113 |
 | [`scx-forms`](api/scx-forms.md) | 4 | solidcorex core: the Forms geometry of solidcore (pin 08ddd4cd09), ported for parity (research 92). It is plain geometry over numbers, NURBS and surfaces, with no Brep: | 215 |
@@ -292,7 +292,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-sheetmetal`](api/scx-sheetmetal.md) | 11 | solidcorex layer 4: flat pattern and fold of sheet metal parts, from a stated `Sheet` (research 78 §4, tasks SH1-SH7). | 374 |
 | [`scx-taper`](api/scx-taper.md) | 11 | solidcorex layer 9: tapered extrusion (research 78 §5, tasks TA1-TA5). | 17 |
 | [`scx-weld`](api/scx-weld.md) | 11 | solidcorex layer 9: weld beads and weld symbol marks (research 86 §5, tasks WE1 to WE3). | 99 |
-| [`scx-blend`](api/scx-blend.md) | 12 | solidcorex layer 10: fillet and chamfer (research 80, tasks BL1-BL27). | 602 |
+| [`scx-blend`](api/scx-blend.md) | 12 | solidcorex layer 10: fillet and chamfer (research 80, tasks BL1-BL27). | 604 |
 | [`scx-hybrid`](api/scx-hybrid.md) | 12 | Revisioned solid adapters for external field nodes. | 106 |
 | [`scx-paths`](api/scx-paths.md) | 12 | Path features: space paths, sweeps along points or a helix, lofts to a point and projection onto a face (research 88 PT41; research 89). | 122 |
 | [`scx-step`](api/scx-step.md) | 12 | STEP import and export of solids and sheets, on `scx_p21`. | 850 |
