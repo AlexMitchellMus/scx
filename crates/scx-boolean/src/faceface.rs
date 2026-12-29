@@ -4169,7 +4169,27 @@ fn across(
         match face_foot(of.face, of.side, middle, budget, stop)?.side {
             Some(UvSide::Inside) => {}
             Some(UvSide::Outside) => return Ok(Verdict::Drop),
+            // A plane runs on past its face's edge, and a point past it reads `Outside`. A net ends
+            // there, and the nearest place it has is on its own side, `Near` however far off the
+            // point is. So its distance decides: the section passes within the piece's own accuracy
+            // of the middle, and a net with no place that near does not hold the section there
+            // (PF7581: two turned cubes on nets, a piece past the face's edge by 5e-6). What is no
+            // further off than that accuracy stays undecided.
+            // perf: one more search of the net, only for a middle read `Near` on it.
             Some(UvSide::Near) | None => {
+                let off = acc.map_or(0.0, |a| a.length().mm());
+                let near = net_within(middle, off, of.face.surface(), rounding, budget, stop)
+                    .map_err(|e| {
+                        BooleanError::of_surface(
+                            e,
+                            of.side.operand(),
+                            of.face.id(),
+                            crate::error::NurbsSite::SurfaceFoot,
+                        )
+                    })?;
+                if near == Some(false) {
+                    return Ok(Verdict::Drop);
+                }
                 on.get_or_insert(*of);
             }
         }
