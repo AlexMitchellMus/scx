@@ -5195,3 +5195,51 @@ fn a_floor_back_past_a_shelfs_tip_leaves_no_hollow() {
         assert!(off.abs() < 1e-6, "{past}: {off:e}");
     }
 }
+
+/// Two ways back by a few times the resolution that are still refused, each by name and never built
+/// wrong. The first is a Boolean that parts at a corner of the tool (row `PF11806`), as a move; the
+/// second an offset far out whose walls would run along each other (row `PF11958`), whichever of the
+/// two faces was picked first. Rounding decides both: a step a little longer or shorter is built.
+#[test]
+fn two_small_ways_back_beside_a_shelfs_tip_are_refused_by_name() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, [floor, _], ..) = turned_shelf(1., 0.8, Vec3::new(3., -7., 2.), cx);
+    let (mut body, mut face) = (b, floor);
+    let by = 2.1e-5;
+    for step in [-11.042990272593318, -by] {
+        let r = direct::move_faces(&body, &[face], Motion::Offset(mm(step)), cx).unwrap();
+        face = r.changes.faces.kept(face)[0];
+        body = r.body;
+    }
+    let e = direct::move_faces(&body, &[face], Motion::Offset(mm(by)), cx).unwrap_err();
+    assert!(format!("{e:?}").contains("Boolean(Defect(Build"), "{e:?}");
+
+    let far = Vec3::new(1e5, -3.5e4, 1.1e5);
+    let (b, [floor, right], ..) = turned_shelf(10., 0.39479111969976155, far, cx);
+    let by = 1.98e-5;
+    for picks in [[floor, right], [right, floor]] {
+        let mut offset = |b: &Brep, asks: &[(FaceId, Length)]| {
+            scx_offset::offset_faces(b, asks, scx_offset::Join::Extend, cx)
+                .map(|r| (r.body.clone(), r.changes.faces.kept(asks[0].0)))
+        };
+        let (first, _) = offset(&b, &picks.map(|f| (f, mm(-10.00001)))).unwrap();
+        let down = b.face(floor).unwrap().surface().clone();
+        let floor = first
+            .faces()
+            .find(|f| looks_as(f.surface(), &down))
+            .unwrap()
+            .id();
+        let (on, kept) = offset(&first, &[(floor, mm(-by))]).unwrap();
+        let e = offset(&on, &[(kept[0], mm(by))]).unwrap_err();
+        let e = format!("{e:?}");
+        assert!(e.contains("WallsTouch") && e.contains("RunAlong"), "{e}");
+    }
+}
+
+/// Whether two planes look the same way.
+fn looks_as(a: &Surface, b: &Surface) -> bool {
+    matches!((a, b), (Surface::Plane(a), Surface::Plane(b))
+        if a.frame().z().as_vec().dot(b.frame().z().as_vec()) > 0.99999999)
+}

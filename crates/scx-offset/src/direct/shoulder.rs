@@ -18,6 +18,7 @@ use scx_bodyq::Convexity;
 use scx_brep::op::{Closure, Mm, UsedUp};
 use scx_brep::{EdgeShape, Entity, Face, FaceSide, Loop, Merge, Origin, RegionId, Use};
 use scx_curve::Curve;
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -95,7 +96,7 @@ fn reached(
     let reaches = |&(id, d): &(FaceId, Length)| -> Option<Reached> {
         let end = b.face(id)?;
         let (_, out) = outward_plane(end)?;
-        if end.loops().count() != 1 {
+        if end.loops().nth(1).is_some() {
             return None;
         }
         let other = |u: Use<'_>| {
@@ -234,18 +235,49 @@ pub(super) struct Levels {
 }
 
 pub(super) fn level(end: Face<'_>, b: &Brep, direction: f64) -> Option<Levels> {
+    level_counted(end, b, direction, &mut || Some(()))
+}
+
+/// The other faces at the edges of `face`, each edge and each face at it paid for before it is read.
+fn neighbours_counted(
+    face: Face<'_>,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<BTreeSet<FaceId>> {
+    let mut near = BTreeSet::new();
+    for u in face.uses() {
+        tick()?;
+        for f in u.edge().fins() {
+            tick()?;
+            if f.face != face.id() {
+                near.insert(f.face);
+            }
+        }
+    }
+    Some(near)
+}
+
+/// [`level`], paid for as it goes. `None` too where `tick` halts it, which its caller tells apart
+/// ([`super::end::scan`]).
+fn level_counted(
+    end: Face<'_>,
+    b: &Brep,
+    direction: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Levels> {
     let (p, out) = outward_plane(end)?;
     let eps = 64. * f64::EPSILON;
     let mut next = f64::INFINITY;
     let mut treads = Vec::new();
-    for w in neighbours(end) {
+    for w in neighbours_counted(end, tick)? {
+        tick()?;
         let wall = b.face(w)?;
         match wall.surface() {
             Surface::Plane(t) if t.frame().z().as_vec().dot(out).abs() <= eps => {}
             Surface::Cylinder(c) if c.frame().z().as_vec().cross(out).length() <= eps => {}
             _ => return None,
         }
-        for g in neighbours(wall) {
+        for g in neighbours_counted(wall, tick)? {
+            tick()?;
             if g == end.id() {
                 continue;
             }
@@ -495,11 +527,24 @@ pub(crate) fn lumps(b: &Brep, own: &BTreeSet<FaceId>) -> BTreeSet<RegionId> {
 /// The faces of the lump `end` bounds. A pull cuts that lump alone: what
 /// else the footprint would sweep is stock nobody picked.
 pub(super) fn own_faces(b: &Brep, end: Face<'_>) -> BTreeSet<FaceId> {
+    own_faces_counted(b, end, &mut || Some(())).unwrap_or_default()
+}
+
+/// [`own_faces`], each face of the body paid for before it is read. `None` only where `tick` halts it.
+fn own_faces_counted(
+    b: &Brep,
+    end: Face<'_>,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<BTreeSet<FaceId>> {
     let own = lump(end);
-    b.faces()
-        .filter(|&f| own.is_some() && lump(f) == own)
-        .map(Face::id)
-        .collect()
+    let mut faces = BTreeSet::new();
+    for f in b.faces() {
+        tick()?;
+        if own.is_some() && lump(f) == own {
+            faces.insert(f.id());
+        }
+    }
+    Some(faces)
 }
 
 /// `b` less the part of `tool` in the lumps `own` bound, faces of what
@@ -1353,7 +1398,7 @@ pub(super) fn too_thin_to_sweep(
     let Some(at) = end.uses().next().map(|u| u.start().point()) else {
         return Ok(false);
     };
-    if d == Length::ZERO || end.loops().count() != 1 || !thin(b, d, 2., at) {
+    if d == Length::ZERO || end.loops().nth(1).is_some() || !thin(b, d, 2., at) {
         return Ok(false);
     }
     let rim = super::end::scan(cx, budget, |tick| split_shelf(b, end, out, 0., false, tick))?;
@@ -1404,7 +1449,7 @@ pub(crate) fn across_shelf(
     let Some(at) = end.uses().next().map(|u| u.start().point()) else {
         return Ok(None);
     };
-    if !distance.is_finite() || end.loops().count() != 1 || thin(b, d, 1., at) {
+    if !distance.is_finite() || end.loops().nth(1).is_some() || thin(b, d, 1., at) {
         return Ok(None);
     }
     let mut budget = cx.budget();
@@ -1433,10 +1478,13 @@ pub(crate) fn across_shelf(
     let planar = super::end::scan(cx, &mut budget, |tick| {
         crate::planar::takes_counted(b, asks, tick).then_some(())
     })?;
-    if planar.is_none()
-        || level(end, b, distance.signum())
-            .is_some_and(|levels| levels.next <= distance.abs() + zone)
-    {
+    if planar.is_none() {
+        return Ok(None);
+    }
+    let levels = super::end::scan(cx, &mut budget, |tick| {
+        level_counted(end, b, distance.signum(), tick)
+    })?;
+    if levels.is_some_and(|levels| levels.next <= distance.abs() + zone) {
         return Ok(None);
     }
     let Some(outline) =
@@ -1444,9 +1492,13 @@ pub(crate) fn across_shelf(
     else {
         return Ok(None);
     };
+    let Some(own) = super::end::scan(cx, &mut budget, |tick| own_faces_counted(b, end, tick))?
+    else {
+        return Ok(None);
+    };
     let mut made = advance_in(
         b,
-        (id, &own_faces(b, end)),
+        (id, &own),
         (&outline.pieces, &[]),
         Some((&outline.drawn, &outline.placed)),
         distance,
@@ -1458,6 +1510,39 @@ pub(crate) fn across_shelf(
         crate::join::gate_moved(&mut made.body, cx)
     })?;
     Ok(Some(made))
+}
+
+/// Whether the side from `p` to `q`, square to `out`, keeps the `joints` of the rim it stands for,
+/// between its corners `from` and `to` there: each within `zone` of the side as it ends, `placed`
+/// being what rounding adds where the side is put, and all in order along it. `None` if not.
+fn keeps_joints(
+    [p, q]: [Point3; 2],
+    (from, joints, to): (Vec3, &[Vec3], Vec3),
+    out: Vec3,
+    (zone, placed): (f64, f64),
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<()> {
+    let run = q - p;
+    let (length, way) = (run.length(), run.normalized()?.as_vec());
+    let mut last = (from.to_point() - p).dot(way);
+    for joint in joints.iter().chain([&to]) {
+        tick()?;
+        let off = joint.to_point() - p;
+        let along = off.dot(way);
+        if along <= last {
+            return None;
+        }
+        last = along;
+        // How far it stands beside the side, and past its nearer end. How far off the end's plane
+        // is the cap's to say, not the side's.
+        let beside = off.cross(run).dot(out).abs() / length;
+        let past = (-along).max(along - length).max(0.);
+        let rounding = gamma(8) * off.length().max(joint.length()) + placed;
+        if scx_num::fmath::hypot(beside, past) + rounding > zone {
+            return None;
+        }
+    }
+    Some(())
 }
 
 /// The same axes near zero for drawing and on the end for sweeping.
@@ -1473,6 +1558,9 @@ struct Shelf {
 /// seams at the old location of the joint. Intersect each wall normal
 /// with the end plane to read the direction even on very short spans.
 /// Only the tool is drawn anew. The stock retains its complete history.
+///
+/// Each joint left out has to lie on the side drawn in its place, within the resolution and in its
+/// order: many turns too small to see one by one can add up to a rim that leaves the side.
 fn straight_spans(
     b: &Brep,
     end: Face<'_>,
@@ -1495,19 +1583,29 @@ fn straight_spans(
     // Two distant rounded vertices give a poor direction for a
     // short side. Meet the supporting lines in local coordinates so
     // the next edit still sees a straight run at a change of wall.
-    let mut sides = Vec::new();
+    // Each side by the corner it starts from, its direction and the joints left out along it.
+    let mut sides: Vec<(Vec3, Vec3, Vec<Vec3>)> = Vec::new();
+    let mut lead = Vec::new();
     for rim in end.uses() {
         tick()?;
         let next = line(rim.next())?;
+        let at = rim.end().point() - here;
         if line(rim)?.cross(next).length() > 64. * f64::EPSILON {
-            sides.push((rim.end().point() - here, next));
+            sides.push((at, next, Vec::new()));
+        } else {
+            sides
+                .last_mut()
+                .map_or(&mut lead, |side| &mut side.2)
+                .push(at);
         }
     }
     if sides.len() < 3 {
         return None;
     }
+    // The walk began inside the last side.
+    sides.last_mut()?.2.append(&mut lead);
     let mut corners = Vec::with_capacity(sides.len());
-    for (&(p, u), &(q, v)) in sides.iter().zip(sides.iter().cycle().skip(1)) {
+    for (&(p, u, _), &(q, v, _)) in sides.iter().zip(sides.iter().cycle().skip(1)) {
         tick()?;
         let det = u.cross(v).dot(out);
         if det.abs() <= 64. * f64::EPSILON {
@@ -1519,6 +1617,16 @@ fn straight_spans(
             return None;
         }
         corners.push(corner.to_point());
+    }
+    let placed = gamma(4) * (here - Point3::new(0., 0., 0.)).length();
+    let zone = b.resolution().zone().mm();
+    // The first corner found ends the first side, so the last one starts it.
+    let starts = corners.iter().cycle().skip(corners.len() - 1);
+    let rims = sides.iter().zip(sides.iter().cycle().skip(1));
+    for (((from, _, joints), (to, ..)), (&p, &q)) in rims.zip(starts.zip(&corners)) {
+        if !joints.is_empty() {
+            keeps_joints([p, q], (*from, joints, *to), out, (zone, placed), tick)?;
+        }
     }
     let unit = Extent1d::new(0., 1.)?;
     let pairs = corners.iter().zip(corners.iter().cycle().skip(1));
@@ -1628,4 +1736,188 @@ fn a_declined_shelf_probe_counts_its_walk_and_obeys_a_stop() {
         at_shelf(&body, &asks, cx, &mut budget),
         Err(OffsetError::Stopped)
     ));
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+fn polygon(corners: &[[f64; 2]]) -> Region {
+    use scx_num::vector2d::Point2;
+    let next = corners.iter().cycle().skip(1);
+    let at = |&[x, y]: &[f64; 2]| Point2::new(x, y);
+    let sides = corners.iter().zip(next);
+    let sides = sides.map(|(a, b)| scx_planar::Segment::line(at(a), at(b)));
+    let res = scx_num::units::Resolution::DEFAULT;
+    Region::new(sides.collect(), Vec::new(), res).unwrap()
+}
+
+/// The outline of a stock drawn as `corners` and extruded by 10, with its joints redrawn, and how
+/// many sides it has.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+fn sides_redrawn(corners: &[[f64; 2]]) -> Option<usize> {
+    use scx_brep::{Document, op::PlainCx};
+    let doc = Document::default();
+    let region = polygon(corners);
+    let span = scx_make::Span::new(Length::ZERO, Length::from_mm(10.));
+    let made = scx_make::extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc));
+    let made = made.unwrap();
+    let end = made.body.face(made.faces.end).unwrap();
+    assert_eq!(end.uses().count(), corners.len());
+    let (_, out) = outward_plane(end).unwrap();
+    straight_spans(&made.body, end, out, &mut || Some(())).map(|shelf| shelf.pieces.len())
+}
+
+/// Runs in a row, each turned from the last by less than two directions can be told apart, leave
+/// the straight side between their ends by more than the resolution in the middle. The first and
+/// the last run lie on that side, so its corners say nothing of it. The side is not drawn for
+/// them, on either hand. Where they leave it by less, or lie on it, it is drawn.
+#[test]
+fn a_side_is_not_drawn_past_joints_that_left_it() {
+    let run = f64::from(1_u32 << 26);
+    let turn = f64::from(1_u32 << 21).recip() / run;
+    assert!(turn < 64. * f64::EPSILON);
+    // How many turns the runs make to their steepest, how far the middle is off, the sides drawn.
+    for (steep, off, sides) in [(5, 1.19e-5, None), (4, 7.6e-6, Some(4))] {
+        for hand in [0., 1., -1.] {
+            let climb = (0..=steep).chain((0..steep).rev());
+            let runs: Vec<i32> = climb.clone().chain(climb.map(|k| -k).skip(1)).collect();
+            let mut at = [-f64::from(2 * steep) * run, 0.];
+            let (mut corners, mut far) = (vec![at], 0_f64);
+            for k in runs {
+                at = [at[0] + run, at[1] + hand * f64::from(k) * turn * run];
+                far = far.max(at[1].abs());
+                corners.push(at);
+            }
+            assert!(at[1] == 0. && (hand == 0. || far > off));
+            corners.extend([[at[0], 1e3], [-f64::from(2 * steep) * run, 1e3]]);
+            let want = if hand == 0. { Some(4) } else { sides };
+            assert_eq!(sides_redrawn(&corners), want, "{steep} {hand}");
+        }
+    }
+}
+
+/// A joint left out stays within the resolution of the side as it ends, and in order along it.
+#[test]
+fn joints_left_out_are_held_to_the_side_as_it_ends() {
+    let zone = 1e-5;
+    let keeps = |joints: &[[f64; 2]], out: Vec3| {
+        let joints: Vec<Vec3> = joints.iter().map(|&[x, y]| Vec3::new(x, y, 0.)).collect();
+        let side = [Point3::new(0., 0., 0.), Point3::new(8., 0., 0.)];
+        let rim = (Vec3::ZERO, &joints[..], Vec3::new(8., 0., 0.));
+        keeps_joints(side, rim, out, (zone, 0.), &mut || Some(())).is_some()
+    };
+    for out in [Vec3::Z, -Vec3::Z] {
+        for sign in [1., -1.] {
+            assert!(keeps(&[[4., sign * 0.99 * zone]], out));
+            // At the resolution itself rounding decides, so the side is not drawn.
+            assert!(!keeps(&[[4., sign * zone]], out));
+            assert!(!keeps(&[[4., sign * 1.01 * zone]], out));
+        }
+        assert!(keeps(&[[2., 0.], [4., 0.]], out));
+        assert!(!keeps(&[[4., 0.], [2., 0.]], out));
+        assert!(!keeps(&[[-1., 0.]], out));
+        assert!(!keeps(&[[9., 0.]], out));
+    }
+}
+
+/// A block of side 10 with `teeth` teeth along the top of its walls at `y = 0` and `y = 10`, a bar
+/// through the wall at `y = 10`, and its floor in past the lower tip of the bar's sloping underside.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+fn toothed_shelf(teeth: u32, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    let mut corners = vec![[0., 0.], [10., 0.]];
+    let step = 10. / f64::from(2 * teeth);
+    for i in (0..teeth).rev().map(f64::from) {
+        let (from, mid, to) = ((2. * i + 2.) * step, (2. * i + 1.) * step, 2. * i * step);
+        corners.extend([[from, 10.], [mid, 10.], [mid, 9.], [to, 9.]]);
+    }
+    let region = polygon(&corners);
+    let upright = Frame::new(Point3::new(0., 0., 0.), -Vec3::Y, Vec3::X).unwrap();
+    let span = scx_make::Span::new(Length::from_mm(-10.), Length::ZERO);
+    let block = scx_make::extrude(&region, &upright, span, cx).unwrap().body;
+    let (s, c) = (5. / 13., 12. / 13.);
+    let lean = Frame::new(
+        Point3::new(4.5, 4.5, 0.5),
+        Vec3::new(-s, 0., c),
+        Vec3::new(c, 0., s),
+    )
+    .unwrap();
+    let bar = scx_make::block(&lean, [3.5, 7.5, 1.5].map(Length::from_mm), cx).unwrap();
+    let both = scx_boolean::boolean(&block, &bar.body, scx_boolean::BooleanOp::Union, cx).unwrap();
+    let body = both.body.compact().0;
+    let down = |f: &Face<'_>| outward_plane(*f).is_some_and(|(_, n)| n.z < -0.99999999);
+    let floor = body.faces().find(down).unwrap().id();
+    let asks = [(floor, Length::from_mm(-1.))];
+    let made = crate::offset_faces(&body, &asks, crate::Join::Extend, cx).unwrap();
+    let kept = made.changes.faces.kept(floor)[0];
+    (made.body.clone(), kept)
+}
+
+/// The search for the next level reads every edge of every wall of the end, also of a wall no
+/// slope comes near and where there is no level to find. It is paid for before it is read, as is
+/// the walk of the lump after it, and a spent budget or a stop there ends the edit.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn the_search_for_a_level_is_paid_for_and_obeys_a_stop() {
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::budget::Stop;
+    type Tick<'a> = dyn FnMut() -> Option<()> + 'a;
+    let doc = Document::default();
+    let mut searched = Vec::new();
+    for teeth in [8, 16] {
+        let (body, floor) = toothed_shelf(teeth, &mut PlainCx::new().cx(&doc));
+        let end = body.face(floor).unwrap();
+        let (_, out) = outward_plane(end).unwrap();
+        let by = -0.3;
+        let asks = [(floor, Length::from_mm(by))];
+        let count = |plan: &dyn Fn(&mut Tick<'_>)| {
+            let mut n = 0;
+            plan(&mut || {
+                n += 1;
+                Some(())
+            });
+            n
+        };
+        let before = count(&|tick| {
+            assert!(split_shelf(&body, end, out, by, false, tick).is_some());
+        }) + count(&|tick| assert!(crate::planar::takes_counted(&body, &asks, tick)));
+        let level = count(&|tick| {
+            let levels = level_counted(end, &body, -1., tick).unwrap();
+            assert!(levels.next > 5., "no level near: {}", levels.next);
+        });
+        let outline = count(&|tick| {
+            assert!(straight_spans(&body, end, out, tick).is_some());
+        });
+        let lump = count(&|tick| {
+            assert!(own_faces_counted(&body, end, tick).is_some());
+        });
+        assert_eq!(lump, body.faces().count() as u64);
+        searched.push(level);
+        // From the first edge of the search to its last, and the same of the lump's faces.
+        let past = before + level + outline;
+        for grant in [before, before + level - 1, past, past + lump - 1] {
+            let mut limited = PlainCx::with_budget(grant);
+            let made = across_shelf(&body, &asks, false, &mut limited.cx(&doc));
+            assert!(matches!(made, Err(OffsetError::Exhausted)), "{grant}");
+            assert_eq!(limited.charged(), grant + 1);
+        }
+        let stop = Stop::new();
+        let (mut pc, mut budget, mut read) = (PlainCx::new(), Budget::unlimited(), 0);
+        let halted = super::end::scan(&mut pc.cx_stopping(&doc, &stop), &mut budget, |tick| {
+            level_counted(end, &body, -1., &mut || {
+                read += 1;
+                if read == level / 2 {
+                    stop.set();
+                }
+                tick()
+            })
+        });
+        assert!(matches!(halted, Err(OffsetError::Stopped)));
+        assert_eq!(read, level / 2);
+        let made = across_shelf(&body, &asks, false, &mut PlainCx::new().cx(&doc));
+        assert!(made.unwrap().is_some());
+    }
+    // Each tooth gives the two walls four edges more, each read with its two faces and the face
+    // across.
+    assert_eq!(searched[1] - searched[0], 8 * 2 * 4 * 4);
 }
