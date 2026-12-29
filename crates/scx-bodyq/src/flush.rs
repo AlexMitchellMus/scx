@@ -24,6 +24,9 @@
 //!    takes to straight lines. The second face is repeated a turn either way where its
 //!    angles could meet the first's (round the tube too on a torus), and the regions are
 //!    intersected by `scx_planar::boolean` at the coarser of the bodies' resolutions.
+//!    Parts of a sphere about two axes have no chart in common. Where one of them goes the
+//!    whole way round its axis between two latitudes and the other is proved to lie inside it
+//!    (a whole sphere holds any), the overlap is that other face, in its own chart.
 //! 4. **Area.** A plane's and a cylinder's charts keep area; on the others the area is
 //!    Green's integral of `P dx` round the overlap's loops, `P` an antiderivative of the
 //!    area element in `y` (§48b, §48c).
@@ -33,7 +36,7 @@
 //! guessed, unless the two faces are proved farther apart than the coincidence
 //! ([`faces_contact`]): boxes that meet say nothing of the faces in them.
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_brep::{Brep, EdgeShape, Face, FaceId, UseGeom};
 use scx_curve::{Curve, Curve2};
@@ -67,8 +70,8 @@ pub struct Flush {
     pub a: FaceId,
     /// The face of the second body.
     pub b: FaceId,
-    /// The chart the overlap is drawn in: of `a`'s surface (about `b`'s axis where `a` is a whole
-    /// sphere and `b` a part of it about another).
+    /// The chart the overlap is drawn in: of `a`'s surface (about `b`'s axis where both are parts
+    /// of a sphere, about two axes, and `b` lies inside `a`).
     pub chart: Chart,
     /// The overlap's regions in the chart, at the coarser of the bodies' resolutions.
     pub overlap: Vec<Region>,
@@ -206,7 +209,7 @@ pub enum FlushDoubt {
     /// A face's boundary has an edge the chart does not take to a line or an arc: on a
     /// plane, an edge that is neither a line nor a circle; on a round face, a pcurve that
     /// does not run along one uv direction, or on parts of one sphere about two axes, whose
-    /// edges no one chart takes to lines.
+    /// edges no one chart takes to lines and neither of which is proved to lie inside the other.
     Edge,
     /// A face's loops are no region in the chart (a round face bounded by two whole
     /// circles with no seam between them, say).
@@ -236,8 +239,8 @@ impl core::fmt::Display for FlushDoubt {
 /// the faces overlap).
 ///
 /// The coincidence and the overlay's resolution are the coarser of the two bodies'. Work is [`faces_within`]'s walk, a
-/// unit per pair of atoms the overlays cross, nothing for a pair the closed forms reject, and
-/// [`faces_contact`]'s search for a pair they do not settle, up to a set number of units each.
+/// unit per pair of atoms the overlays cross, a unit or two per edge use of two parts of a sphere
+/// about two axes, nothing for a pair the closed forms reject, and [`faces_contact`]'s search for a pair they do not settle, up to a set number of units each.
 ///
 /// # Errors
 ///
@@ -264,7 +267,7 @@ pub fn flush_contact(
             continue;
         };
         let doubt = |why| Unsettled { a: ia, b: ib, why };
-        let chart = match one_surface(a, fa, b, fb, within)? {
+        let (chart, held) = match one_surface(a, fa, b, fb, within, budget, stop)? {
             Same::No => continue,
             Same::Doubt(why) => {
                 if !apart(a, ia, b, ib, within, budget, stop)? {
@@ -272,9 +275,16 @@ pub fn flush_contact(
                 }
                 continue;
             }
-            Same::Yes(chart) => chart,
+            Same::Yes(chart) => (chart, None),
+            Same::Held(chart, loops) => (chart, Some(loops)),
         };
-        match overlap(&chart, fa, fb, within, res, budget, stop)? {
+        let shared = match held {
+            Some(loops) => region(loops, (0.0, 0.0), res)
+                .map(|r| vec![r])
+                .ok_or(FlushDoubt::Loops),
+            None => overlap(&chart, fa, fb, within, res, budget, stop)?,
+        };
+        match shared {
             Ok(overlap) if overlap.is_empty() => {}
             Ok(overlap) => {
                 let area = overlap.iter().map(|r| area(&chart, r)).sum();
@@ -340,6 +350,8 @@ enum Same {
     No,
     Doubt(FlushDoubt),
     Yes(Chart),
+    /// Two parts of a sphere about two axes, one inside the other: its chart and its loops there.
+    Held(Chart, Vec<Vec<Segment>>),
 }
 
 /// A point of `face`'s surface (at its uv box's middle) and the outward normal there.
@@ -368,6 +380,8 @@ fn one_surface(
     b: &Brep,
     fb: Face<'_>,
     within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Same, BodyqError> {
     let (sa, sb) = (fa.surface(), fb.surface());
     if sa.is_analytic()
@@ -433,13 +447,16 @@ fn one_surface(
                 frame: *frame,
                 radius,
             };
-            // Only about one axis do both faces' edges run along the chart's lines. A whole
-            // sphere has no edge but its seam, and its rectangle is the same about any axis.
+            // Only about one axis do both faces' edges run along the chart's lines. The larger
+            // radius, so that the order of the bodies does not decide: the tilt alone moves no
+            // point of either face by more than `within` (`gap` above is held to it on its own).
             let sin = fra.z().as_vec().cross(frb.z().as_vec()).length();
-            if (sin <= CREASE && sin * ra <= within) || whole(&own(frb, rb), fb, within) {
+            if sin <= CREASE && sin * ra.max(rb) <= within {
                 Same::Yes(own(fra, ra))
-            } else if whole(&own(fra, ra), fa, within) {
-                Same::Yes(own(frb, ra))
+            } else if let Some(held) = held(&own(fra, ra), fa, frb, fb, within, budget, stop)? {
+                held
+            } else if let Some(held) = held(&own(frb, ra), fb, fra, fa, within, budget, stop)? {
+                held
             } else {
                 Same::Doubt(FlushDoubt::Edge)
             }
@@ -514,24 +531,157 @@ fn one_surface(
     })
 }
 
-/// Whether `face` covers the whole of its sphere, `chart` its own: one loop round the chart's
-/// whole rectangle, a turn by half a turn.
-fn whole(chart: &Chart, face: Face<'_>, within: f64) -> bool {
-    let Chart::Sphere { radius, .. } = *chart else {
-        return false;
+/// `face`, a part of a sphere with `chart` its own, where it is proved to lie inside `holder`, a
+/// part of the same sphere about the axis of `about`; `None` where it is not.
+///
+/// `holder` must be a [`zone`]. `face` lies between two latitudes about its own axis, and all
+/// that lies between those lies, about the other axis, between the least and the greatest angle
+/// from its pole that the tilt allows: exact for a face that goes the whole way round, wider
+/// than need be for one that does not.
+// perf: a walk over the edge uses of both faces, twice for a pair neither of which holds the
+// other, for two parts of a sphere about two axes alone.
+fn held(
+    chart: &Chart,
+    face: Face<'_>,
+    about: &Frame,
+    holder: Face<'_>,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Same>, BodyqError> {
+    let Chart::Sphere { frame, radius } = *chart else {
+        return Ok(None);
     };
-    let Ok(loops) = round_loops(chart, face, within) else {
-        return false;
+    let Some([south, north]) = zone(holder, within, budget, stop)? else {
+        return Ok(None);
     };
-    let [ring] = loops.as_slice() else {
-        return false;
+    stop.check()?;
+    budget.charge(uses(face))?;
+    let whole = south <= -FRAC_PI_2 && north >= FRAC_PI_2;
+    let loops = match round_loops(chart, face, within) {
+        Ok(loops) => loops,
+        Err(why) => return Ok(whole.then_some(Same::Doubt(why))),
     };
-    let twice: f64 = ring
-        .iter()
-        .map(|s| s.start().x * s.end().y - s.end().x * s.start().y)
-        .sum();
-    let (wide, high) = (TAU * radius, PI * radius);
-    0.5 * twice.abs() >= wide * high - within * (wide + high)
+    if !whole {
+        let (lo, hi) = loops
+            .iter()
+            .flatten()
+            .map(|s| s.start().y / radius)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), y| {
+                (lo.min(y), hi.max(y))
+            });
+        let (z, axis) = (frame.z().as_vec(), about.z().as_vec());
+        let tilt = fmath::atan2(z.cross(axis).length(), z.dot(axis));
+        // The least angle from the direction at `at` from `z` to a point between the latitudes.
+        let clear = |at: f64| (FRAC_PI_2 - hi - at).max(at - (FRAC_PI_2 - lo)).max(0.0);
+        // The surfaces lie `within` apart, `face`'s points were merged and snapped by as much
+        // each, and `holder`'s edges lie half of it off their latitudes.
+        let slack = 4.0 * within / radius;
+        if (north < FRAC_PI_2 && clear(tilt) <= FRAC_PI_2 - north + slack)
+            || (south > -FRAC_PI_2 && clear(PI - tilt) <= FRAC_PI_2 + south + slack)
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some(Same::Held(*chart, loops)))
+}
+
+/// How many edge uses `face` has.
+fn uses(face: Face<'_>) -> u64 {
+    face.loops().map(|lp| lp.len() as u64).sum()
+}
+
+/// The latitudes about its sphere's axis, in radians and the southern first, between which
+/// `face` covers the sphere the whole way round: `-pi/2` and `pi/2` for a whole sphere. `None`
+/// for a face of any other shape, or one that cannot be told.
+///
+/// Read off the face's own angles, before any point is merged or snapped: its one loop must run
+/// along the four sides of a rectangle a whole turn wide, each step along one side, however the
+/// sides are divided and wherever the seam lies. So a step inward from the seam or a pole is no
+/// zone, however little area it cuts off. A point may lie less than half of `within` off its
+/// side, so that nothing `within` wide is missing at the seam or a pole.
+fn zone(
+    face: Face<'_>,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[f64; 2]>, BodyqError> {
+    let surface = face.surface();
+    let Surface::Sphere(sphere) = surface else {
+        return Ok(None);
+    };
+    let mut loops = face.loops();
+    let (Some(lp), None) = (loops.next(), loops.next()) else {
+        return Ok(None);
+    };
+    let radius = sphere.radius().mm();
+    let chart = Chart::Sphere {
+        frame: *sphere.frame(),
+        radius,
+    };
+    // (a reversed sphere's own latitudes run against its axis)
+    let Some(map) = step_map(&chart, surface) else {
+        return Ok(None);
+    };
+    budget.charge(lp.len() as u64)?;
+    let mut pts = Vec::with_capacity(2 * lp.len());
+    for u in lp.uses() {
+        stop.check()?;
+        let Ok(ends) = straight_ends(u.geom(), u.sense()) else {
+            return Ok(None);
+        };
+        for e in ends {
+            let Some(p) = step_of(surface, e).map(&map) else {
+                return Ok(None);
+            };
+            pts.push(p);
+        }
+    }
+    Ok(full_turn(&pts, radius, within))
+}
+
+/// The latitudes of [`zone`] for a sphere of `radius` whose face's one loop runs straight from
+/// each of `pts` to the next in the sphere's own chart, and from the last to the first.
+fn full_turn(pts: &[Point2], radius: f64, within: f64) -> Option<[f64; 2]> {
+    let span = |at: fn(&Point2) -> f64| {
+        pts.iter()
+            .map(at)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            })
+    };
+    let ((west, east), (south, north)) = (span(|p| p.x), span(|p| p.y));
+    let (turn, pole, off) = (TAU * radius, FRAC_PI_2 * radius, 0.5 * within);
+    // The sides: a whole turn apart about the loop's middle, and at a pole where one is near.
+    let middle = 0.5 * (west + east);
+    let (west, east) = (middle - 0.5 * turn, middle + 0.5 * turn);
+    let south = if south < off - pole { -pole } else { south };
+    let north = if north > pole - off { pole } else { north };
+    if north - south <= within {
+        return None;
+    }
+    let along = |p: f64, q: f64, side: f64| (p - side).abs() < off && (q - side).abs() < off;
+    let mut twice = 0.0;
+    for (p, q) in pts.iter().zip(pts.iter().cycle().skip(1)) {
+        if !(along(p.x, q.x, west)
+            || along(p.x, q.x, east)
+            || along(p.y, q.y, south)
+            || along(p.y, q.y, north))
+        {
+            return None;
+        }
+        twice += p.x * q.y - q.x * p.y;
+    }
+    // A closed walk along the sides goes round them a whole number of times, and one that goes
+    // round no time (up a side and down again) has no area.
+    let latitude = |y: f64| {
+        if y.abs() >= pole {
+            FRAC_PI_2.copysign(y)
+        } else {
+            y / radius
+        }
+    };
+    (twice.abs() > turn * (north - south)).then(|| [latitude(south), latitude(north)])
 }
 
 /// A cone's apex frame (its z along the axis into the nappe, its x the cone's) and its
@@ -831,6 +981,24 @@ fn step_map(chart: &Chart, surface: &Surface) -> Option<impl Fn(Point2) -> Point
     Some(move |s: Point2| Point2::new(sx * (delta + sigma * s.x), eps + ys * (tau * (s.y - h0))))
 }
 
+/// The uv ends of a use along its loop, whose pcurve must be a line or a point.
+fn straight_ends(geom: &UseGeom, sense: Sense) -> Result<[Point2; 2], FlushDoubt> {
+    Ok(match geom {
+        UseGeom::Pcurve { curve, interval } => {
+            if !matches!(curve, Curve2::Line(_) | Curve2::AngleLine(_)) {
+                return Err(FlushDoubt::Edge);
+            }
+            let (p, q) = (curve.point(interval.min()), curve.point(interval.max()));
+            if sense == Sense::Reversed {
+                [q, p]
+            } else {
+                [p, q]
+            }
+        }
+        UseGeom::Point(p) => [*p, *p],
+    })
+}
+
 /// A round face's loops in `chart`: each use's pcurve must be a uv line along one
 /// direction, which the chart takes to a horizontal or vertical line.
 fn round_loops(
@@ -845,21 +1013,7 @@ fn round_loops(
     for lp in face.loops() {
         let mut pts: Vec<Point2> = Vec::new();
         for u in lp.uses() {
-            let ends = match u.geom() {
-                UseGeom::Pcurve { curve, interval } => {
-                    if !matches!(curve, Curve2::Line(_) | Curve2::AngleLine(_)) {
-                        return Err(FlushDoubt::Edge);
-                    }
-                    let (p, q) = (curve.point(interval.min()), curve.point(interval.max()));
-                    if u.sense() == Sense::Reversed {
-                        [q, p]
-                    } else {
-                        [p, q]
-                    }
-                }
-                UseGeom::Point(p) => [*p, *p],
-            };
-            for e in ends {
+            for e in straight_ends(u.geom(), u.sense())? {
                 let c = to_chart(e)?;
                 if pts.last().is_none_or(|l| far(*l, c, within)) {
                     pts.push(c);
@@ -1018,5 +1172,82 @@ mod on_axes_tests {
         ];
         assert_eq!(on_axes(&mut along, 1e-5), Ok(()));
         assert_eq!(along[4], Point2::new(1.0, 0.0));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod full_turn_tests {
+    use super::*;
+
+    const R: f64 = 5.0;
+    const WITHIN: f64 = 1e-5;
+
+    fn read(pts: &[(f64, f64)]) -> Option<[f64; 2]> {
+        let there: Vec<Point2> = pts.iter().map(|&(x, y)| Point2::new(x, y)).collect();
+        let back: Vec<Point2> = there.iter().rev().copied().collect();
+        let got = full_turn(&there, R, WITHIN);
+        assert_eq!(got, full_turn(&back, R, WITHIN), "the other way round");
+        got
+    }
+
+    #[test]
+    fn a_whole_sphere_is_read_with_its_seam_anywhere_and_its_sides_divided() {
+        let (w, h) = (TAU * R, FRAC_PI_2 * R);
+        for x in [0.0, -PI * R, 1.7, 40.0] {
+            let plain = [(x, -h), (x + w, -h), (x + w, h), (x, h)];
+            assert_eq!(read(&plain), Some([-FRAC_PI_2, FRAC_PI_2]), "{x}");
+            let divided = [
+                (x, -h),
+                (x + 9.0, -h),
+                (x + w, -h),
+                (x + w, -1.0),
+                (x + w, 2.0),
+                (x + w, h),
+                (x, h),
+                (x, 2.0),
+                (x, -1.0),
+            ];
+            assert_eq!(read(&divided), Some([-FRAC_PI_2, FRAC_PI_2]), "{x}");
+        }
+        assert_eq!(
+            read(&[(0.0, -1.0), (w, -1.0), (w, 2.0), (0.0, 2.0)]),
+            Some([-0.2, 0.4])
+        );
+    }
+
+    #[test]
+    fn a_step_inward_or_a_missing_strip_is_no_whole_sphere() {
+        let (w, h) = (TAU * R, FRAC_PI_2 * R);
+        // An opening 0.02 by 0.01 across the seam: 1e-4 of the sphere's 493 are gone.
+        let (d, e) = (0.01, 0.005);
+        let open = |d: f64, e: f64| {
+            read(&[
+                (0.0, -h),
+                (w, -h),
+                (w, -e),
+                (w - d, -e),
+                (w - d, e),
+                (w, e),
+                (w, h),
+                (0.0, h),
+                (0.0, e),
+                (d, e),
+                (d, -e),
+                (0.0, -e),
+            ])
+        };
+        assert_eq!(open(d, e), None);
+        // One wider than the coincidence by a hair, each half of it narrower.
+        assert_eq!(open(5.1e-6, 3.0), None);
+        // A cap of 1.4 times the coincidence is a face to one side of a latitude, not the whole.
+        let top = h - 1.4e-5;
+        let got = read(&[(0.0, -h), (w, -h), (w, top), (0.0, top)]).unwrap();
+        assert!(got[0] <= -FRAC_PI_2 && got[1] < FRAC_PI_2, "{got:?}");
+        // Less than a turn, more than one, and a seam gone up and down again.
+        for x in [w - 1.4e-5, w + 1.4e-5] {
+            assert_eq!(read(&[(0.0, -h), (x, -h), (x, h), (0.0, h)]), None);
+        }
+        assert_eq!(read(&[(0.0, -h), (w, -h), (w, h), (w, -h)]), None);
     }
 }

@@ -726,3 +726,26 @@ fn parts_of_a_sphere_about_two_axes_are_unsettled() {
         }
     }
 }
+
+/// Which of two bodies is asked first does not decide whether their tilt is small enough for one
+/// chart: at the tilt that moves a point of the radius 5 by the coincidence, two halves of radii
+/// a hair to either side of it are unsettled in both orders, and a hair below it flush in both.
+#[test]
+fn the_order_of_two_radii_does_not_decide_the_tilt() {
+    let (o, r, hair) = (Point3::new(0.0, 0.0, 0.0), 5.0, 2e-6);
+    let within = doc().resolution().zone().mm();
+    for (part, flush) in [(1.0, false), (1.0 - 1e-6, true)] {
+        let s = part * within / r;
+        let tilted = Frame::new(o, Vec3::new(0.0, s, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        for (inner, outer) in [(r - hair, r + hair), (r + hair, r - hair)] {
+            let seat = bowl(&Frame::WORLD, mm(outer), mm(8.0), &doc()).unwrap();
+            let cup = bowl(&tilted, mm(4.0), mm(inner), &doc()).unwrap();
+            for (a, b) in [(&seat.body, &cup.body), (&cup.body, &seat.body)] {
+                let got = flush_contact(a, b, &mut budget(), &Stop::new()).unwrap();
+                let n = [got.flush.len(), got.unsettled.len()];
+                let want = if flush { [1, 0] } else { [0, 1] };
+                assert_eq!(n, want, "{part}, {inner} in {outer}: {got:?}");
+            }
+        }
+    }
+}
