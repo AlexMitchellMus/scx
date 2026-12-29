@@ -98,13 +98,15 @@ Choose the operation the user called, not the crate where the fix will land.
 ## Claim an issue
 
 1. Check that it is `state: ready`, has no assignee and is not labelled `needs a maintainer`.
-2. Ask for it in a comment, such as "I'd like to take this".
-3. Wait for a maintainer to confirm. We then assign you, or say so in a comment if GitHub doesn't let us assign you, and the issue moves to `state: in work`. It can turn out that work on it has already begun; then we tell you.
+2. To request the whole issue for yourself, put `/claim` alone on the first line. You can add a plan below. Anything below that line leaves the request unchanged. For just one task, leave out `/claim` and name the task. Wait for confirmation before starting.
+3. We assign you, or say so in a comment if GitHub doesn't let us assign you, and the issue moves to `state: in work`. If the tool can't tell who should have the issue, a maintainer will sort it out.
 4. Open a draft pull request early. Write `Closes #123` in its description if it does all of the issue, or `Part of #123` if it does some of it.
+
+**If the issue has the label `needs recheck`,** run its shape on today's `main` before you change any code. If it already works, say so on the issue, with the commit you tested, and we close it. If it still fails, go on.
 
 A comment or a pull request alone doesn't reserve an issue, and it never takes one away from somebody who has it.
 
-**To do one task of a package,** name the task in your comment: "I'd like to take this, only the second shape". The whole package is still held for you, so that nobody does the same work twice. When your pull request has been merged or closed, a maintainer makes the rest free again. That can take a day or more.
+**To do one task of a package,** name the task in your own words instead: "I'd like to take this, only the second shape". A maintainer answers. The whole package is still held for you, so that nobody does the same work twice. When your pull request has been merged or closed, a maintainer makes the rest free again. That can take a day or more.
 
 While an issue is yours, our own agents are to leave it to you.
 
@@ -144,6 +146,8 @@ If you still see the problem afterwards, say so on the issue, with the shape and
 
 ## For maintainers
 
-We also keep a private task list, with notes that don't belong in public. Tools help to keep the two in step, but a person confirms claims, takes over changes made here and closes issues.
+We also keep a private task list, with notes that don't belong in public. Tools help to keep the two in step, but a person takes over changes made here, ends claims and closes issues.
+
+A tool can confirm a plain claim of a free issue. Any other claim waits for a maintainer. The tool makes up to 10 attempts per run and starts up to 40 claims in any 24 hours. Requests beyond the run limit can wait for the next run. Once the daily limit is reached, a maintainer handles further requests. To keep an issue out of it, assign somebody or change its state.
 
 If you change a label, the title or the text of a package, please say why on the issue, so that the task list can follow.
