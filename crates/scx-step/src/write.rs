@@ -1824,7 +1824,6 @@ fn instances(
             Some((p, b?))
         })?;
     }
-    let edge_meshes = mesh::with_edges(&opts.meshes);
     let mut w = Writer::new();
     let (pctx, pdctx) = application(&mut w, taken.edition)?;
     let unit_ids = units(&mut w)?;
@@ -1952,9 +1951,6 @@ fn instances(
                 drawn.name(&mut named, bi);
             }
             nets.name_items(pi, bi, &mut named);
-            if let Some(meshes) = edge_meshes.get(&(pi, bi)) {
-                mesh::name_edges(meshes, &mut named, &|| cx.stop.is_set())?;
-            }
             let needs_boundary = || {
                 by_item
                     || !given.is_empty()

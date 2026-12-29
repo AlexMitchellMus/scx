@@ -30,7 +30,6 @@ use scx_p21::{P21Error, Writer};
 
 use super::scan::{BLOCK, go_on};
 use super::style::{Colour, style};
-use super::topology::Named;
 use super::{Body, OnUnwritable, Part, WriteError, r, refs, s};
 use crate::presentation::Style;
 use crate::tessellated::{
@@ -373,7 +372,8 @@ pub(super) struct Checked {
 }
 
 impl Checked {
-    /// A mesh may be the only reference keeping a sphere's seam in the file.
+    /// A mesh may be the only reference keeping a sphere's seam in the file. A link takes one
+    /// entity, or the line of it, so the cuts of a face leave the edge whole.
     pub(super) fn name_edges(
         &self,
         part: usize,
@@ -384,6 +384,7 @@ impl Checked {
         let targets = self.edges.get(&(part, body)).into_iter().flatten();
         each(targets, stopped, |&edge| {
             named.edges.insert(edge);
+            named.single_edges.insert(edge);
             Ok(())
         })
     }
@@ -684,36 +685,6 @@ pub(super) fn write<'a>(
     ))?;
     out.rep = Some(rep);
     Ok(out)
-}
-
-/// The meshes that have edges, by the part and body they are of.
-pub(super) fn with_edges(meshes: &[Mesh]) -> BTreeMap<(usize, usize), Vec<&Mesh>> {
-    let mut by_body: BTreeMap<_, Vec<_>> = BTreeMap::new();
-    for m in meshes.iter().filter(|m| !m.edges.is_empty()) {
-        if let Some(body) = m.body {
-            by_body.entry((m.part, body)).or_default().push(m);
-        }
-    }
-    by_body
-}
-
-/// Adds the edges that the edges of `meshes`, all of one body, are linked to, or to whose line, to
-/// `named`: such a link takes one entity, so the cuts of a face leave these edges whole.
-pub(super) fn name_edges(
-    meshes: &[&Mesh],
-    named: &mut Named,
-    stopped: &dyn Fn() -> bool,
-) -> Result<(), WriteError> {
-    for m in meshes {
-        each(&m.edges, stopped, |e| {
-            if let Some(id) = e.edge.or(e.line) {
-                named.edges.insert(id);
-                named.single_edges.insert(id);
-            }
-            Ok(())
-        })?;
-    }
-    Ok(())
 }
 
 /// What one body of the part has in the file, for all meshes of it: each list is gone through once,
@@ -1170,6 +1141,7 @@ mod tests {
                 bodies: &[],
                 items: &self.items,
                 faces: &self.faces,
+                surfaces: &BTreeMap::new(),
                 edges: &self.edges,
                 stopped: &stopped,
             };
