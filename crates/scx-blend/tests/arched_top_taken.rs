@@ -964,18 +964,24 @@ fn a_round_that_takes_the_other_rims_round_at_the_narrow_place() {
     }
 }
 
+fn leaning_place() -> Frame {
+    let at = Point3::new(120.0, -45.0, 33.0);
+    Frame::new(at, Vec3::new(0.3, -0.5, 0.8), Vec3::new(1.0, 0.2, 0.1)).unwrap()
+}
+
+fn leaning_post(c: [f64; 2], r: f64, [low, high]: [f64; 2], seam: f64) -> Brep {
+    let place = leaning_place();
+    let foot = place.origin() + Vec3::from(place.z()) * low;
+    let f = Frame::new(foot, Vec3::from(place.z()), Vec3::from(place.x())).unwrap();
+    part(&f, &[Side::Post(c, r)], high - low, seam)
+}
+
 /// Such a pair of rounds beside what they don't reach: a floor or a step under the rounds, another
 /// hole in the top, a cavity, on a disc that leans and stands far off. They take off what they do
 /// of the plain disc, wherever the seams are. With a floor above the round's foot they don't.
 #[test]
 fn the_two_rounds_on_an_eccentric_bore_beside_other_features() {
-    let at = Point3::new(120.0, -45.0, 33.0);
-    let place = Frame::new(at, Vec3::new(0.3, -0.5, 0.8), Vec3::new(1.0, 0.2, 0.1)).unwrap();
-    let post = |c: [f64; 2], r: f64, [low, high]: [f64; 2], seam: f64| {
-        let foot = place.origin() + Vec3::from(place.z()) * low;
-        let f = Frame::new(foot, Vec3::from(place.z()), Vec3::from(place.x())).unwrap();
-        part(&f, &[Side::Post(c, r)], high - low, seam)
-    };
+    let (place, post) = (leaning_place(), leaning_post);
     let (d, size) = (9.9, 0.5);
     let left = |w: f64| {
         let a = 15.0 - w;
@@ -983,7 +989,7 @@ fn the_two_rounds_on_an_eccentric_bore_beside_other_features() {
     };
     let ask = Blend { size, round: true };
     let taken = HIGH * left(0.0) - volume_of(left, HIGH, ask);
-    let top = at + Vec3::from(place.z()) * HIGH;
+    let top = place.origin() + Vec3::from(place.z()) * HIGH;
     for (outer, inner) in [(0.0, 0.0), (180.0, 0.0), (0.0, 180.0), (180.0, 180.0)] {
         let disc = post([0.0; 2], 15.0, [0.0, HIGH], outer);
         let bore = |low: f64| cut(&disc, &post([d, 0.0], 5.0, [low, 7.0], inner));
@@ -1040,6 +1046,97 @@ fn the_two_rounds_on_an_eccentric_bore_beside_other_features() {
             };
             let (got, want) = (vol(&out), vol(&b) - taken);
             assert!((got - want).abs() < 1e-5, "{case}: {got} {want}");
+        }
+    }
+}
+
+/// #649. Ask for the small hole's rim too. Its section is the same quarter circle
+/// as when asked alone, and it takes a full disc out of each horizontal section.
+#[test]
+fn three_rounds_on_a_disc_with_an_eccentric_bore() {
+    use crate::sc::{Where, classify};
+
+    let (place, post) = (leaning_place(), leaning_post);
+    let (x, z) = (Vec3::from(place.x()), Vec3::from(place.z()));
+    let top = place.origin() + z * HIGH;
+    let small = post([-8.0, 0.0], 2.0, [-1.0, 7.0], 20.0);
+    let ask = Blend {
+        size: 0.5,
+        round: true,
+    };
+    let left = |w: f64| {
+        let (a, b) = (15.0 - w, 2.0 + w);
+        0.5 * TAU * (a * a - b * b) - lens_of([a, 5.0 + w], 9.9)
+    };
+    let want = volume_of(left, HIGH, ask);
+    assert!((want - 3_071.543_393_408).abs() < 1e-6, "{want}");
+    // The two insets meet halfway across the 0.1 mm wall.
+    let ridge = top + x * 14.95 - z * (0.5 - (0.5_f64 * 0.5 - 0.45 * 0.45).sqrt());
+    // At three heights across the fillet, check the boundary and both sides of it.
+    let section = |body: &Brep| {
+        [30.0_f64, 45.0, 60.0].map(|angle| {
+            let (s, c) = fmath::sin_cos(angle.to_radians());
+            let p = top + x * (-8.0 + 2.5 - 0.5 * c) - z * (0.5 - 0.5 * s);
+            [-0.001, 0.0, 0.001].map(|step| classify(body, (p + x * step).to_array()))
+        })
+    };
+    for (outer, inner) in RIM_SEAMS {
+        let disc = post([0.0; 2], 15.0, [0.0, HIGH], outer);
+        let bore = post([9.9, 0.0], 5.0, [-1.0, 7.0], inner);
+        let b = cut(&cut(&disc, &bore), &small);
+        let edges = rim(&b, top, z);
+        assert_eq!(edges.len(), 3);
+        let edge = |radius: f64| {
+            let at_radius = |&&e: &&EdgeId| match b.edge(e).unwrap().shape() {
+                EdgeShape::Curve {
+                    curve: scx_curve::Curve::Circle(c),
+                    ..
+                } => (c.radius().mm() - radius).abs() < 1e-9,
+                _ => false,
+            };
+            *edges.iter().find(at_radius).unwrap()
+        };
+        let [a, h, k] = [15.0, 5.0, 2.0].map(edge);
+        for proofs in BOTH {
+            let case = format!("seams {outer}/{inner}, {proofs:?}");
+            let alone = made_by(proofs, &b, &[k], ask).unwrap();
+            sound(&case, &alone);
+            let reference = section(&alone);
+            assert_eq!(
+                reference,
+                [[Where::Outside, Where::On, Where::Inside]; 3],
+                "{case}"
+            );
+            let check = |out: Result<Brep, InsertError>, what: &str| {
+                let name = format!("{case}, {what}");
+                let out = out.unwrap_or_else(|e| panic!("{name}: {e}"));
+                sound(&name, &out);
+                assert_eq!(section(&out), reference, "{name}");
+                let sides = [-0.001, 0.001].map(|dz| classify(&out, (ridge + z * dz).to_array()));
+                assert_eq!(sides, [Where::Inside, Where::Outside], "{name}");
+                let got = vol(&out);
+                assert!((got - want).abs() < 1e-5, "{name}: {got} {want}");
+            };
+            for order in [
+                [a, h, k],
+                [a, k, h],
+                [k, a, h],
+                [k, h, a],
+                [h, k, a],
+                [h, a, k],
+            ] {
+                check(made_by(proofs, &b, &order, ask), &format!("{order:?}"));
+            }
+            if (outer, inner) == (180.0, 0.0) {
+                // Only one foot starts off the flat. Putting each pick in its own ask
+                // must still keep the two crossing rounds together.
+                let asks = [h, k, a].map(|e| scx_blend::BlendAsk {
+                    edges: vec![e],
+                    size: Size::Radius(mm(ask.size)),
+                    section: Section::Circle,
+                });
+                check(asked(proofs, &b, &asks), "three asks");
+            }
         }
     }
 }

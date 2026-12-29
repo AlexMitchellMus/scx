@@ -2593,29 +2593,31 @@ fn off_its_plane(
     Ok(None)
 }
 
-/// Before the asks are parted, whether two unequal rounds must go to the crease trim
-/// together (#649). Only the ask whose first foot is off the flat would go first.
-/// Read the same two sections as [`cut_rounds`] without building either blend.
+/// Before the asks are parted, whether two rounds must go to the crease trim together
+/// (#649), possibly beside a third. Only the ask whose first foot is off the flat
+/// would go first. Read the same sections as [`cut_rounds`] without building the blends.
 ///
 /// # Errors
 ///
 /// A failed section read, a spent budget or a stop.
-pub(crate) fn unequal_rims_meet(
+pub(crate) fn rims_meet(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
-    let [a, b] = asks else { return Ok(false) };
-    if plan.chains().len() != 2
-        || a.section != Section::Circle
-        || b.section != Section::Circle
-        || !matches!((&a.size, &b.size), (Size::Radius(r), Size::Radius(s)) if r != s)
+    let count = plan.chains().len();
+    if !(2..=3).contains(&count)
+        || !(2..=count).contains(&asks.len())
+        || !asks
+            .iter()
+            .all(|a| a.section == Section::Circle && matches!(a.size, Size::Radius(_)))
+        || (count == 2 && matches!(asks, [a, b] if a.size == b.size))
     {
         return Ok(false);
     }
-    // the two picks' own edges first, each a whole circle: a plan of anything else is not walked
+    // the picks' own edges first, each a whole circle: a plan of anything else is not walked
     let single = |c: &crate::plan::Planned| {
         let [link] = c.chain().links() else {
             return None;
@@ -2632,19 +2634,17 @@ pub(crate) fn unequal_rims_meet(
             );
         whole.then_some((c.ask(), e, body.edge_face_pair(e)?))
     };
-    let [first, second] = plan.chains() else {
+    let Some(rims) = plan.chains().iter().map(single).collect::<Option<Vec<_>>>() else {
         return Ok(false);
     };
-    let (Some(first), Some(second)) = (single(first), single(second)) else {
+    let Some(first) = rims.first() else {
         return Ok(false);
     };
     let surface = |f| body.face(f).map(scx_brep::Face::surface);
-    let flat = first
-        .2
-        .into_iter()
-        .find(|f| second.2.contains(f) && matches!(surface(*f), Some(Surface::Plane(_))));
+    let flat = first.2.into_iter().find(|f| {
+        rims.iter().all(|r| r.2.contains(f)) && matches!(surface(*f), Some(Surface::Plane(_)))
+    });
     let Some(face) = flat else { return Ok(false) };
-    let rims = [first, second];
     let on_walls = rims.iter().all(|(_, _, pair)| {
         let mut walls = pair.iter().filter(|&&f| f != face);
         matches!(
@@ -2655,7 +2655,7 @@ pub(crate) fn unequal_rims_meet(
     if !on_walls {
         return Ok(false);
     }
-    // one foot off the flat, of one of the two; a run may name many leaves
+    // With both feet off, the two already go first together. A run may name many leaves.
     let mut off = None;
     for o in plan.overflows() {
         cx.stop.check()?;
@@ -2673,7 +2673,7 @@ pub(crate) fn unequal_rims_meet(
         }
     }
     let Some(off) = off else { return Ok(false) };
-    let mut rounds = Vec::with_capacity(2);
+    let mut rounds = Vec::with_capacity(count);
     let mut flats = Flats::default();
     for (i, (a, edge, _)) in rims.into_iter().enumerate() {
         let Some(ask) = asks.get(a) else {
@@ -2681,7 +2681,7 @@ pub(crate) fn unequal_rims_meet(
         };
         cx.stop.check()?;
         budget.charge(1)?;
-        let Ok(mut r) = section(
+        let mut r = match section(
             body,
             i,
             a,
@@ -2692,9 +2692,16 @@ pub(crate) fn unequal_rims_meet(
             &mut flats,
             budget,
             cx,
-        )?
-        else {
-            return Ok(false);
+        ) {
+            Ok(Ok(r)) => r,
+            Ok(Err(_)) => return Ok(false),
+            // Reading either face can spend the last unit. The precheck reports
+            // that halt just as it does when walking the walls below.
+            Err(InsertError::Plan(PlanError::Exhausted(x))) => {
+                return Err(InsertError::Exhausted(x));
+            }
+            Err(InsertError::Plan(PlanError::Stopped)) => return Err(InsertError::Stopped),
+            Err(e) => return Err(e),
         };
         // the plan names the flat itself, and a whole circle has no join to run on across
         let named = r.faces.map(|f| i == off && f == face);
@@ -2706,7 +2713,18 @@ pub(crate) fn unequal_rims_meet(
         && walls_past(body, &rounds, face, zone, budget, cx.stop)?)
 }
 
-/// Whether `rounds` are the two whole rims of a disc and of a hole off its centre in the plane
+/// Whether two rims return to the flat, with at most one more hole whose round stays
+/// clear of both. The picks can name the separate hole anywhere in the list (#649).
+fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> bool {
+    let pair = |a, b, other| returning_pair(body, [a, b], other, face, zone);
+    match rounds {
+        [a, b] => pair(a, b, None),
+        [a, b, c] => pair(a, b, Some(c)) || pair(a, c, Some(b)) || pair(b, c, Some(a)),
+        _ => false,
+    }
+}
+
+/// Whether the pair are the two whole rims of a disc and of a hole off its centre in the plane
 /// `face`, crossing at the thin end and leaving flat between them at the wide end
 /// (#649, row `PF9841`). A closed rail that starts off the flat there comes back to it, and the two
 /// regions are the ones taken away where the first stations lie on the flat and the trace records
@@ -2714,11 +2732,14 @@ pub(crate) fn unequal_rims_meet(
 ///
 /// On the line of centres the widths are `R - H - d` and `R - H + d`: at the thin end up to the radius
 /// and the resolution, where a rail that is off the flat only touches the other rim. Both walls are
-/// cylinders square to the face; [`walls_past`] says that they reach down past the rounds.
-fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> bool {
-    let [first, second] = rounds else {
-        return false;
-    };
+/// cylinders square to the face. [`walls_past`] checks the depth of every wall, the third included.
+fn returning_pair(
+    body: &Brep,
+    [first, second]: [&Round; 2],
+    other: Option<&Round>,
+    face: FaceId,
+    zone: f64,
+) -> bool {
     let Some(flat) = body.face(face) else {
         return false;
     };
@@ -2750,10 +2771,10 @@ fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> boo
     let (Some((a, r, da)), Some((b, s, db))) = (rim(first), rim(second)) else {
         return false;
     };
-    let (outer, hole, outer_size) = if da.hi < 0. && db.lo > 0. {
-        (a, b, r)
+    let (outer, hole, outer_size, hole_size) = if da.hi < 0. && db.lo > 0. {
+        (a, b, r, s)
     } else if db.hi < 0. && da.lo > 0. {
-        (b, a, s)
+        (b, a, s, r)
     } else {
         return false;
     };
@@ -2779,6 +2800,20 @@ fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> boo
         && wide.lo > (Ivl::from(r) + Ivl::from(s) + margin).hi
         && rail.lo > zone
         && (r == s || (rail + Ivl::from(hole.radius) - distance).lo > zone)
+        && other.is_none_or(|third| {
+            // The widest section of each hole and the narrowest of the disc are
+            // at the flat. A gap there separates their cuts at every depth.
+            let Some((c, size, radial)) = rim(third) else {
+                return false;
+            };
+            let reach = Ivl::from(c.radius) + Ivl::from(size);
+            let from_disc = between(c.centre, outer.centre).norm_squared().sqrt();
+            let from_hole = between(c.centre, hole.centre).norm_squared().sqrt();
+            radial.lo > 0.
+                && !third.off.contains(&true)
+                && (rail - from_disc - reach).lo > zone
+                && (from_hole - Ivl::from(hole.radius) - Ivl::from(hole_size) - reach).lo > zone
+        })
 }
 
 /// Whether the wall of each of `rounds` at the plane `face` reaches down past the round's foot all
@@ -3157,7 +3192,7 @@ fn cut_rounds(
     // over the face (a narrow flat both swallow), which their two cut regions do not build,
     // so the regions are proved apart below
     let mut near = None;
-    // the flat last asked whether its two rims return to it, and the answer: the same for both
+    // the flat last asked whether its crossing rims return to it, and the answer
     let mut returning: Option<(FaceId, bool)> = None;
     for o in plan.overflows() {
         let Overflow::Off { chain, edge, face } = o else {
@@ -14435,13 +14470,16 @@ mod tests {
         let (doc, settings) = (Document::default(), Settings::new());
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let mut read = |hole: Vec3, notched: bool, more: u32| {
+        let mut read = |hole: Vec3, notched: bool, more: u32, third: Option<f64>, meets: bool| {
             let mut post = |[x, y, z]: [f64; 3], r: f64, high: f64, seam: Vec3| {
                 let f = Frame::new(Point3::new(x, y, z), Vec3::Z, seam).unwrap();
                 let made = scx_make::cylinder(&f, mm(r), mm(high), &mut cx);
                 made.unwrap().body
             };
             let mut tools = vec![post([9.9, 0.0, -1.0], 5.0, 7.0, hole)];
+            if let Some(x) = third {
+                tools.push(post([x, 0.0, -1.0], 2.0, 7.0, Vec3::Y));
+            }
             if notched {
                 // up to 0.3 below the top, less than the disc's round reaches down
                 tools.push(post([-15.0, 0.0, -1.0], 1.0, 5.7, Vec3::X));
@@ -14455,7 +14493,7 @@ mod tests {
                 let cut = boolean(&b, tool, BooleanOp::Subtract, &mut cx);
                 cut.unwrap().body
             });
-            let asks = [(15.0, 0.5), (5.0, 0.3)].map(|(r, size)| {
+            let ask = |(r, size)| {
                 let rim = |e: &scx_brep::Edge<'_>| match e.shape() {
                     EdgeShape::Curve {
                         curve: Curve::Circle(c),
@@ -14468,25 +14506,32 @@ mod tests {
                     size: Size::Radius(mm(size)),
                     section: Section::Circle,
                 }
-            });
-            let meets = hole == Vec3::X && !notched;
+            };
+            let mut asks = [(15.0, 0.5), (5.0, 0.3)].map(ask).to_vec();
+            if third.is_some() {
+                asks.push(ask((2.0, 0.2)));
+            }
             let tol = doc.resolution().approx();
             let mut free = Budget::unlimited();
             let plan = crate::plan::plan(&body, &asks, tol, &mut free, &stop).unwrap();
             let meet = |budget: &mut Budget, stop: &Stop| {
                 let mut scratch = Scratch::new();
                 let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
-                unequal_rims_meet(&body, &plan, &asks, budget, &cx)
+                rims_meet(&body, &plan, &asks, budget, &cx)
             };
             let mut free = Budget::unlimited();
             assert_eq!(meet(&mut free, &stop), Ok(meets));
             let paid = free.used();
+            assert!(paid > 0);
             assert_eq!(meet(&mut Budget::new(paid), &stop), Ok(meets));
-            for grant in [0, paid - 1] {
+            // When the third round reaches another, the last charge is inside
+            // the section read. On a clear run it is in the walk down the walls.
+            for grant in 0..paid {
                 let short = meet(&mut Budget::new(grant), &stop);
-                assert!(
-                    matches!(short, Err(InsertError::Exhausted(_))),
-                    "{grant} of {paid}: {short:?}"
+                assert_eq!(
+                    short,
+                    Err(InsertError::Exhausted(Exhausted { limit: grant })),
+                    "{grant} of {paid}, third at {third:?}, seam {hole:?}, notched {notched}, {more} extra holes"
                 );
             }
             let set = Stop::new();
@@ -14498,7 +14543,17 @@ mod tests {
         };
         for (hole, notched) in [(Vec3::X, false), (Vec3::X, true), (-Vec3::X, false)] {
             let case = format!("hole's seam {hole:?}, notched {notched}");
-            assert_eq!(read(hole, notched, 0), read(hole, notched, 24), "{case}");
+            let meets = hole == Vec3::X && !notched;
+            assert_eq!(
+                read(hole, notched, 0, None, meets),
+                read(hole, notched, 24, None, meets),
+                "{case}"
+            );
+        }
+        // A third round clear of both, then reaching the disc's round or the bore's.
+        // In the latter two the rims themselves are still apart by 0.6 and 0.4.
+        for (x, clear) in [(-8.0, true), (-12.4, false), (2.5, false)] {
+            read(Vec3::X, false, 0, Some(x), clear);
         }
     }
 
