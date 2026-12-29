@@ -52,11 +52,20 @@ pub(crate) struct Written {
     /// the curve: what is lost where trims are counted from one another, and of one a last digit past
     /// the end. Not told of a line, whose trims are found by their points.
     pub off: f64,
-    /// How far (mm, along each axis) each point that the curve is made of may be from the others for
-    /// their rounding: by the unit of the file, by the place of a replica, or where they are computed
-    /// from the file's. Zero where every one is just what the file's numbers make. What moves or turns
-    /// them all alike is no part of it. Not told of an edge.
-    pub rounded: Vec3,
+    /// How far the points that the curve is made of are off. Not told of an edge.
+    pub rounded: Rounded,
+}
+
+/// How far the points that a curve is made of are off, told once where they are gone through.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Rounded {
+    /// How far (mm, along each axis) each of them may be from the others for their rounding: by the
+    /// unit of the file, by the place of a replica, or where they are computed from the file's. Zero
+    /// where every one is just what the file's numbers make. What moves or turns them all alike is no
+    /// part of it.
+    pub by: Vec3,
+    /// How many times their least weight the greatest is: `None` where they have none.
+    pub uneven: Option<f64>,
 }
 
 impl CurvePiece {
@@ -225,7 +234,7 @@ fn at_own_parameter(c: &geom::Curve) -> Result<Curve, NotMade> {
 }
 
 /// The curve of `c`, and how far the points that it is made of are off ([`Written::rounded`]).
-fn placed(c: &geom::Curve, scaled: bool) -> Result<(Curve, Vec3), NotMade> {
+fn placed(c: &geom::Curve, scaled: bool) -> Result<(Curve, Rounded), NotMade> {
     match c {
         geom::Curve::SurfaceCurve { curve_3d, .. } => placed(curve_3d, scaled),
         geom::Curve::Trimmed { basis, .. } => placed(basis, scaled),
@@ -243,7 +252,7 @@ fn placed(c: &geom::Curve, scaled: bool) -> Result<(Curve, Vec3), NotMade> {
             let made = curve(c)?;
             let off = match &made {
                 Curve::Nurbs(n) => rounded(c, n, scaled),
-                _ => Vec3::ZERO,
+                _ => Rounded::default(),
             };
             Ok((made, off))
         }
@@ -252,12 +261,13 @@ fn placed(c: &geom::Curve, scaled: bool) -> Result<(Curve, Vec3), NotMade> {
 
 /// How far the points of `made`, the spline or the polyline `c` of the file, are off
 /// ([`Written::rounded`]).
-fn rounded(c: &geom::Curve, made: &NurbsCurve<3>, scaled: bool) -> Vec3 {
+fn rounded(c: &geom::Curve, made: &NurbsCurve<3>, scaled: bool) -> Rounded {
     let given = match c {
         geom::Curve::BSpline(b) => &b.points,
         geom::Curve::Polyline(points) => points,
-        _ => return Vec3::ZERO,
+        _ => return Rounded::default(),
     };
+    let uneven = uneven(made);
     // Some may be left out, or where the knots do not end the curve be others, between those given.
     let mut rest = given.iter();
     let own = made.points().iter().all(|p| rest.any(|g| g == p));
@@ -266,24 +276,34 @@ fn rounded(c: &geom::Curve, made: &NurbsCurve<3>, scaled: bool) -> Vec3 {
         0.0
     } else {
         let degree = u32::try_from(made.degree()).map_or(f64::INFINITY, f64::from);
-        8.0 * (degree + 1.0) * uneven(made)
+        8.0 * (degree + 1.0) * uneven.unwrap_or(1.0)
     };
     if unit + steps == 0.0 {
-        return Vec3::ZERO;
+        return Rounded {
+            by: Vec3::ZERO,
+            uneven,
+        };
     }
     let most = given
         .iter()
         .fold(Vec3::ZERO, |most, p| largest(most, vec(*p)));
-    most.map(|most| most * (unit + steps) * f64::EPSILON)
+    Rounded {
+        by: most.map(|most| most * (unit + steps) * f64::EPSILON),
+        uneven,
+    }
 }
 
-/// How many times its least weight the greatest of `n` is.
-pub(crate) fn uneven(n: &NurbsCurve<3>) -> f64 {
-    let Some(w) = n.weights() else { return 1.0 };
-    let (lo, hi) = w.iter().fold((f64::INFINITY, 0.0_f64), |(lo, hi), w| {
-        (lo.min(w.abs()), hi.max(w.abs()))
-    });
-    hi / lo
+/// How many times its least weight the greatest of `n` is ([`Rounded::uneven`]).
+fn uneven(n: &NurbsCurve<3>) -> Option<f64> {
+    let (lo, hi) = n
+        .weights()?
+        .iter()
+        .fold((f64::INFINITY, 0.0_f64), |(lo, hi), w| {
+            #[cfg(test)]
+            tests::LOOKED_AT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            (lo.min(w.abs()), hi.max(w.abs()))
+        });
+    Some(hi / lo)
 }
 
 /// The size of each coordinate, of whichever of the two it is larger.
@@ -296,15 +316,17 @@ fn largest(a: Vec3, b: Vec3) -> Vec3 {
 /// ([`Written::rounded`]): that is moved with them, and each is rounded where it comes to. How far is
 /// told by what is left of the same sum in twice the digits, so that a point that is a double is off by
 /// nothing. A line and a conic are moved as such, and their way is not that between two points.
-fn carried(map: &Affine, off: Vec3, from: &Curve, to: &Curve) -> Vec3 {
+fn carried(map: &Affine, off: Rounded, from: &Curve, to: &Curve) -> Rounded {
+    let Rounded { by: off, uneven } = off;
     let [x, y, z] = [map.x_axis(), map.y_axis(), map.z_axis()];
     let size = |v: Vec3| v.map(f64::abs);
     let moved = size(x) * off.x + size(y) * off.y + size(z) * off.z;
     let (Curve::Nurbs(from), Curve::Nurbs(to)) = (from, to) else {
-        return moved;
+        return Rounded { by: moved, uneven };
     };
     if from.points().len() != to.points().len() {
-        return Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let by = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        return Rounded { by, uneven };
     }
     let shift = map.translation_part();
     let most = from.points().iter().zip(to.points());
@@ -327,7 +349,10 @@ fn carried(map: &Affine, off: Vec3, from: &Curve, to: &Curve) -> Vec3 {
         );
         largest(most, left)
     });
-    moved + most
+    Rounded {
+        by: moved + most,
+        uneven,
+    }
 }
 
 /// `pieces` moved by the operator of a replica, each run as it was.
@@ -615,7 +640,7 @@ pub(crate) fn edge(c: &geom::Curve, ends: [Point3; 2], up: bool, feet: &mut Feet
         ends: ends.map(Some),
         curve: is_own(c),
         off: 0.0,
-        rounded: Vec3::ZERO,
+        rounded: Rounded::default(),
     };
     let ends = [feet.at(&g, ends[0])?, feet.at(&g, ends[1])?];
     between(g, ends, written, up == runs_as_made(c), feet.near)
@@ -646,4 +671,13 @@ pub(crate) fn made_of(p: &CurvePiece) -> usize {
 /// Whether the search for a foot ended by the caller's stop.
 pub(crate) fn stopped(e: &NotMade) -> bool {
     matches!(e, NotMade::Bad(GeomCause::Curve(CurveError::Stopped)))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    /// How many weights were looked at for [`Rounded::uneven`](super::Rounded::uneven), by a test that
+    /// has the process to itself.
+    pub(crate) static LOOKED_AT: AtomicUsize = AtomicUsize::new(0);
 }

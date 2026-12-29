@@ -31,7 +31,7 @@ use scx_planar::{Region, Segment};
 
 use crate::curves::directrix::{self, Stretch};
 use crate::curves::{self, allowed};
-use crate::geom::bounded::{CurvePiece, uneven};
+use crate::geom::bounded::{CurvePiece, Rounded};
 use crate::import::{BuildError, DirectrixFault, Note};
 use crate::units::Resolved;
 
@@ -155,10 +155,10 @@ impl Disc {
             // The slowest it runs in its own parameter.
             let speed = path.speed.lo / s.piece.range.length();
             let lean = match &s.piece.curve {
-                Curve::Nurbs(n) => sway(n, s.piece.range.mid(), speed, s.rounded) * radius,
+                Curve::Nurbs(n) => sway(n, s.piece.range.min(), speed, s.rounded) * radius,
                 _ => 0.0,
             };
-            let ends = ends + lean + s.rounded.length();
+            let ends = ends + lean + s.rounded.by.length();
             if ends.is_nan() || ends > near {
                 return Err(fault(s.entity, DirectrixFault::Unsure));
             }
@@ -182,9 +182,12 @@ impl Disc {
         let (mut pieces, mut moved) = (Vec::with_capacity(stretches.len()), ends);
         // Each spline leans from its own arc alone.
         let mut lean = 0.0_f64;
+        // Every knot that is gone by.
+        let mut spend = |n| charge(n, cx.stop, work);
         for s in &stretches {
             let kind = || fault(s.entity, DirectrixFault::Kind);
-            let (piece, by, off) = piece(&s.piece, radius, zone, near - moved).ok_or_else(kind)?;
+            let made = piece(&s.piece, radius, zone, near - moved, &mut spend)?;
+            let (piece, by, off) = made.ok_or_else(kind)?;
             pieces.push(piece);
             moved += by;
             lean = lean.max(off);
@@ -192,7 +195,8 @@ impl Disc {
                 return Err(kind());
             }
             // So does one from the way of the file's own points, where those it is made of are rounded.
-            lean = lean.max(off + tilt(&s.piece, s.rounded) * radius + s.rounded.length());
+            let tilt = tilt(&s.piece, s.rounded, &mut spend)?;
+            lean = lean.max(off + tilt * radius + s.rounded.by.length());
             if lean.is_nan() || lean > near - moved {
                 return Err(fault(s.entity, DirectrixFault::Unsure));
             }
@@ -315,7 +319,17 @@ fn chord(piece: &CurvePiece) -> f64 {
 /// One is all of the circle where no point of a disc of `radius` goes farther than `near` from one of
 /// its ends to the other round it. And how far (mm) one goes, where it is made so; and how far one is
 /// from its place for the arc that a spline is taken for ([`leaning`]).
-fn piece(piece: &CurvePiece, radius: f64, zone: f64, near: f64) -> Option<(Piece, f64, f64)> {
+///
+/// # Errors
+///
+/// That of `spend`, which pays for each knot before it is gone by.
+fn piece(
+    piece: &CurvePiece,
+    radius: f64,
+    zone: f64,
+    near: f64,
+    spend: &mut Spend<'_>,
+) -> Result<Option<(Piece, f64, f64)>, BuildError> {
     let arc = |c: &Circle, over: Extent1d| {
         let turn = over.length();
         let open = (turn - TAU).abs() * (c.radius().mm() + radius);
@@ -332,31 +346,45 @@ fn piece(piece: &CurvePiece, radius: f64, zone: f64, near: f64) -> Option<(Piece
         };
         (arc, if whole { open } else { 0.0 })
     };
-    match &piece.curve {
+    Ok(match &piece.curve {
         Curve::Circle(c) => {
             let (arc, open) = arc(c, piece.range);
             Some((arc, open, 0.0))
         }
         Curve::Nurbs(n) if n.degree() != 1 => {
-            let (circle, over) = piece.curve.as_arc(piece.range, zone)?;
+            let Some((circle, over)) = piece.curve.as_arc(piece.range, zone) else {
+                return Ok(None);
+            };
             let (arc, open) = arc(&circle, over);
-            Some((arc, open, leaning(piece, &circle)? * radius))
+            leaning(piece, &circle, spend)?.map(|lean| (arc, open, lean * radius))
         }
         Curve::Line(_) | Curve::Nurbs(_) => {
             let [from, to] = piece.ends();
             Some((Piece::Line { from, to }, 0.0, 0.0))
         }
         _ => None,
-    }
+    })
 }
+
+/// What pays for so many things before they are gone through, and ends that with its error.
+type Spend<'a> = dyn FnMut(usize) -> Result<(), BuildError> + 'a;
 
 /// The greatest angle between the spline `piece` and `circle`, which goes along it, where a disc swept
 /// along it has an end or a corner: at the ends of the piece and at its knots. Between those the discs
 /// before and after are where it is off. A short spline is within the zone of a circle that its ends
 /// lean from by more than that, at the rim.
-fn leaning(piece: &CurvePiece, circle: &Circle) -> Option<f64> {
+///
+/// # Errors
+///
+/// That of `spend`, for each range between knots.
+fn leaning(
+    piece: &CurvePiece,
+    circle: &Circle,
+    spend: &mut Spend<'_>,
+) -> Result<Option<f64>, BuildError> {
     let mut most = 0.0_f64;
     for range in curves::between_knots(piece) {
+        spend(1)?;
         for (t, side) in [
             (range.min(), Approach::Above),
             (range.max(), Approach::Below),
@@ -365,16 +393,23 @@ fn leaning(piece: &CurvePiece, circle: &Circle) -> Option<f64> {
             let [along] = at.d;
             let out = at.point - circle.frame().origin();
             let round = circle.frame().z().as_vec().cross(out);
-            most = most.max(angle(along.normalized()?, round.normalized()?));
+            let Some((along, round)) = along.normalized().zip(round.normalized()) else {
+                return Ok(None);
+            };
+            most = most.max(angle(along, round));
         }
     }
-    Some(most)
+    Ok(Some(most))
 }
 
 /// The greatest angle that `piece` may lean by, at an end or a knot of it, for what the points that it is
 /// made of are `rounded` by, and where it is straight for what its own ends are: the shorter it is, the
 /// more. Any angle where they do not tell its way at all.
-fn tilt(piece: &CurvePiece, rounded: Vec3) -> f64 {
+///
+/// # Errors
+///
+/// That of `spend`, for each range between knots.
+fn tilt(piece: &CurvePiece, rounded: Rounded, spend: &mut Spend<'_>) -> Result<f64, BuildError> {
     let [from, to] = piece.ends();
     let long = from.distance(to);
     let range = piece.range;
@@ -389,9 +424,10 @@ fn tilt(piece: &CurvePiece, rounded: Vec3) -> f64 {
         Curve::Nurbs(n) if n.degree() == 1 => {
             let knots = n.knots();
             let after = |t: f64| knots.partition_point(|k| *k <= t);
-            let end = after(range.mid()).min(n.points().len()).max(2);
+            // The leg that sets out from its first end: a middle may be rounded onto the next.
+            let end = after(range.min()).min(n.points().len()).max(2);
             let Some([p, q]) = n.points().get(end - 2..end) else {
-                return f64::INFINITY;
+                return Ok(f64::INFINITY);
             };
             let [p, q] = [p, q].map(|p| Point3::from_array(*p));
             let made_of = |t: f64| {
@@ -408,17 +444,18 @@ fn tilt(piece: &CurvePiece, rounded: Vec3) -> f64 {
         Curve::Nurbs(n) => {
             let mut most = 0.0_f64;
             for part in curves::between_knots(piece) {
+                spend(1)?;
                 for (t, side) in [(part.min(), Approach::Above), (part.max(), Approach::Below)] {
                     let [along] = piece.curve.jet::<1>(t, side).d;
-                    most = most.max(sway(n, part.mid(), along.length(), rounded));
+                    most = most.max(sway(n, part.min(), along.length(), rounded));
                 }
             }
-            return most;
+            return Ok(most);
         }
-        _ => return 0.0,
+        _ => return Ok(0.0),
     };
     let own = across(ends, from, to) * 4.0 * f64::EPSILON / long;
-    sine(own + across(rounded, from, to) * 2.0 / leg)
+    Ok(sine(own + across(rounded.by, from, to) * 2.0 / leg))
 }
 
 /// The size of each coordinate of `v`.
@@ -453,12 +490,15 @@ fn across(off: Vec3, from: Point3, to: Point3) -> f64 {
     .sum()
 }
 
-/// The greatest angle that the way of `n` is off by on the span of `t`, where it runs no slower than
-/// `speed` and its points are `rounded`. Its velocity is a sum of the points whose factors, all their
-/// signs left out, come to no more than twice the degree over the span; with weights, to as many times
-/// that as twice the greatest of them has the least.
-fn sway(n: &NurbsCurve<3>, t: f64, speed: f64, rounded: Vec3) -> f64 {
-    let off = rounded.length();
+/// The greatest angle that the way of `n` is off by on the span that `t` starts or is in, where it runs
+/// no slower than `speed` and its points are `rounded`. Its velocity is a sum of the points whose
+/// factors, all their signs left out, come to no more than twice the degree over the span; with
+/// weights, to as many times that as twice the greatest of them has the least.
+///
+/// `t` is no middle of a span: two knots may have no number between them, and it is then rounded onto
+/// the next.
+fn sway(n: &NurbsCurve<3>, t: f64, speed: f64, rounded: Rounded) -> f64 {
+    let off = rounded.by.length();
     if off == 0.0 {
         return 0.0;
     }
@@ -469,10 +509,10 @@ fn sway(n: &NurbsCurve<3>, t: f64, speed: f64, rounded: Vec3) -> f64 {
         return f64::INFINITY;
     };
     let degree = u32::try_from(n.degree()).map_or(f64::INFINITY, f64::from);
-    let weights = if n.weights().is_some() {
-        2.0 * uneven(n)
-    } else {
-        1.0
+    let weights = match (n.weights(), rounded.uneven) {
+        (None, _) => 1.0,
+        (Some(_), Some(times)) => 2.0 * times,
+        (Some(_), None) => f64::INFINITY,
     };
     sine(off * weights * 2.0 * degree / (to - from) / speed)
 }
@@ -604,10 +644,136 @@ fn aligned(pieces: &[Piece], radius: f64, near: f64) -> Option<(Vec<Piece>, f64)
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::Ordering::Relaxed;
 
     use scx_nurbs::KnotVector;
 
     use super::*;
+    use crate::geom::bounded::tests::LOOKED_AT;
+
+    /// What `tilt` says, with nothing that ends it.
+    fn free(piece: &CurvePiece, rounded: Rounded) -> f64 {
+        tilt(piece, rounded, &mut |_| Ok(())).unwrap()
+    }
+
+    /// An arc of a quarter in `count` pieces, each a rational quadratic between double knots, moved so
+    /// that its points are rounded; and how many weights were looked at to make it.
+    fn long_arc(count: usize) -> (CurvePiece, Rounded, usize) {
+        use scx_p21::part42::geom::{
+            BSplineCurve, Curve as FileCurve, CurveForm, KnotSpec, Logical,
+        };
+        use scx_p21::product::Operator;
+
+        use crate::geom::bounded::{Feet, pieces};
+
+        let step = std::f64::consts::FRAC_PI_4 / count as f64;
+        let of = |i: usize| {
+            let (cos, sin) = (fmath::cos(step * i as f64), fmath::sin(step * i as f64));
+            let far = if i % 2 == 1 {
+                10.0 / fmath::cos(step)
+            } else {
+                10.0
+            };
+            let weight = if i % 2 == 1 { fmath::cos(step) } else { 1.0 };
+            ([far * cos, far * sin, 0.0], weight)
+        };
+        let (points, weights) = (0..=2 * count).map(of).unzip();
+        let mut multiplicities = vec![2; count + 1];
+        multiplicities[0] = 3;
+        multiplicities[count] = 3;
+        let spline = FileCurve::BSpline(Box::new(BSplineCurve {
+            degree: 2,
+            points,
+            weights: Some(weights),
+            knots: (0..=count).map(|k| k as f64).collect(),
+            multiplicities,
+            form: CurveForm::Unspecified,
+            closed: Logical::False,
+            self_intersect: Logical::False,
+            knot_spec: KnotSpec::Unspecified,
+        }));
+        let moved = FileCurve::Replica {
+            parent: spline.into(),
+            transformation: Operator {
+                axis1: None,
+                axis2: None,
+                axis3: None,
+                origin: [0.1, 0.3, 0.0],
+                scale: None,
+                scale2: None,
+                scale3: None,
+            },
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut feet = Feet {
+            near: 1e-3,
+            scaled: false,
+            budget: &mut budget,
+            stop: &stop,
+        };
+        LOOKED_AT.store(0, Relaxed);
+        let made = pieces(&moved, &mut feet).unwrap();
+        let [drawn] = &made[..] else {
+            panic!("{made:?}")
+        };
+        (
+            drawn.piece.clone(),
+            drawn.written.rounded,
+            LOOKED_AT.load(Relaxed),
+        )
+    }
+
+    /// The weights are looked at once, where the curve is made, and each range between knots is paid
+    /// for each time it is gone by: twice as many take twice as much and no more.
+    #[test]
+    fn a_long_arc_is_gone_through_as_often_as_it_is_long() {
+        for count in [64, 128] {
+            let (long, rounded, looked) = long_arc(count);
+            assert_eq!(looked, 2 * count + 1);
+            assert!(rounded.by.length() > 0.0);
+            let mut spent = 0;
+            let mut spend = |n| {
+                spent += n;
+                Ok(())
+            };
+            let made = piece(&long, 1.0, 1e-5, 1e-3, &mut spend).unwrap();
+            assert!(matches!(made, Some((Piece::Arc { .. }, _, _))));
+            let lean = tilt(&long, rounded, &mut spend).unwrap();
+            assert!(lean > 0.0 && lean < 1e-6, "{lean}");
+            assert_eq!(spent, 2 * count);
+            assert_eq!(LOOKED_AT.load(Relaxed), looked, "again");
+        }
+    }
+
+    /// A stop that is set late on the way along the knots ends it there, and so does a budget.
+    #[test]
+    fn a_long_arc_is_left_where_it_is_told_to() {
+        let count = 64;
+        let (long, rounded, _) = long_arc(count);
+        let (circle, _) = long.curve.as_arc(long.range, 1e-5).unwrap();
+        for leans in [false, true] {
+            let go = |spend: &mut Spend<'_>| {
+                if leans {
+                    leaning(&long, &circle, spend).map(drop)
+                } else {
+                    tilt(&long, rounded, spend).map(drop)
+                }
+            };
+            let (stop, mut budget, mut calls) = (Stop::new(), Budget::unlimited(), 0);
+            let ended = go(&mut |n| {
+                calls += 1;
+                if calls == count - 1 {
+                    stop.set();
+                }
+                charge(n, &stop, &mut budget)
+            });
+            assert!(matches!(ended, Err(BuildError::Cancelled)), "{ended:?}");
+            assert_eq!(calls, count - 1);
+            let (stop, mut budget) = (Stop::new(), Budget::new(63));
+            let ended = go(&mut |n| charge(n, &stop, &mut budget));
+            assert!(matches!(ended, Err(BuildError::Exhausted(_))), "{ended:?}");
+        }
+    }
 
     /// A degree, the knots, and the weights where there are any.
     type Case<'a> = (usize, &'a [f64], Option<&'a [f64]>);
@@ -669,7 +835,17 @@ mod tests {
             let mut least = f64::INFINITY;
             for signs in 0..all / 2 {
                 let [one, other] = [made(signs), made(all - 1 - signs)];
-                least = least.min(tilt(&one, off)).min(tilt(&other, off));
+                let [one_leans, other_leans] = [&one, &other].map(|piece| {
+                    let Curve::Nurbs(n) = &piece.curve else {
+                        panic!("{piece:?}")
+                    };
+                    let uneven = n.weights().map(|w| {
+                        let most = w.iter().copied().fold(0.0, f64::max);
+                        most / w.iter().copied().fold(f64::INFINITY, f64::min)
+                    });
+                    free(piece, Rounded { by: off, uneven })
+                });
+                least = least.min(one_leans).min(other_leans);
                 let apart = ways(&one).into_iter().zip(ways(&other));
                 most = apart.fold(most, |most, (a, b)| most.max(angle(a, b)));
             }

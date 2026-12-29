@@ -21,7 +21,7 @@ use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::Point3;
 use scx_p21::error::{EntityCause, InvalidValue};
 use scx_p21::part42::geom::{Curve as FileCurve, Trim, TrimPreference};
 use scx_p21::part42::read::MAX_GEOM_DEPTH;
@@ -32,7 +32,7 @@ use super::{
     parent_of, weight,
 };
 use crate::BuildError;
-use crate::geom::bounded::{self, CurvePiece, Drawn, Feet, Written};
+use crate::geom::bounded::{self, CurvePiece, Drawn, Feet, Rounded, Written};
 use crate::geom::{self, NotMade};
 use crate::import::{DirectrixFault, GeomCause};
 use crate::skeleton::{fail, get, wrong};
@@ -45,8 +45,8 @@ pub(crate) struct Stretch {
     pub entity: u64,
     /// The piece, run as the whole curve is.
     pub piece: CurvePiece,
-    /// How far the points that its curve is made of are off ([`Written::rounded`]).
-    pub rounded: Vec3,
+    /// How far the points that its curve is made of are off.
+    pub rounded: Rounded,
     /// The parameters of the whole that it is between.
     over: [At; 2],
     /// Whether it runs evenly along that.
@@ -364,7 +364,7 @@ impl Directrix<'_> {
             over: [piece.range.min(), piece.range.max()].map(At::of),
             piece,
             // A curve with no ends is made of no points.
-            rounded: Vec3::ZERO,
+            rounded: Rounded::default(),
             even: true,
             strays: [0.0; 2],
             stated: false,

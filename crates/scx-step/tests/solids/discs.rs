@@ -2649,6 +2649,53 @@ fn a_replica_far_out_is_rounded_at_its_knots_too() {
     assert_eq!(why.name(), "step_directrix_unsure", "{why:?}");
 }
 
+/// Two knots may be next to one another among the doubles, with none between them: how long the leg is
+/// that is swept is still told from that leg, and not from the long one after it. As the path runs or
+/// the other way, and with one double between them.
+#[test]
+fn a_leg_between_two_knots_with_no_number_between() {
+    let read = |short: [f64; 3], far: f64, [lo, k]: [f64; 2], how: usize| {
+        let mut d = Drawing::new(PLAIN);
+        let end = [1.0, 0.0, 1.0];
+        let (points, [a, b, c]) = if how == 1 {
+            ([end, short, [0.0; 3]], [-k - 2.0, -k, -lo])
+        } else {
+            ([[0.0; 3], short, end], [lo, k, k + 2.0])
+        };
+        let points = d.list(&points);
+        let of = d.add(&format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',1,({points}),.UNSPECIFIED.,.F.,.F.,(2,1,2),\
+             ({a:?},{b:?},{c:?}),.UNSPECIFIED.)"
+        ));
+        let path = replica(&mut d, of, [far, 0.0, 0.0], 1.0, false);
+        let (path, span) = match how {
+            0 => (path, [a, b]),
+            1 => (path, [b, c]),
+            _ => (d.trimmed(path, k, lo), [0.0, k - lo]),
+        };
+        let disc = d.disc(40, path, (100.0, None), span);
+        let way = Vec3::new(short[0], short[1], short[2]);
+        let way = if how == 0 { way } else { -way };
+        (part(Unit::Mm, "#40", &disc), [way; 2])
+    };
+    for k in [1.0_f64, 1024.0, 536_870_912.0] {
+        for lo in [k.next_down(), k.next_down().next_down()] {
+            for how in 0..3 {
+                let (text, ways) = read(SHORT, 0.0, [lo, k], how);
+                let (off, by) = lean(&text, ways, 100.0).unwrap();
+                assert!(off < 1e-9 && by == 0.0, "{k} {lo} {how}: {off} {by}");
+                let (text, _) = read(SHORT, 1e6, [lo, k], how);
+                let why = why_not(&text);
+                assert_eq!(why.name(), "step_directrix_unsure", "{k} {lo} {how}");
+                let (text, ways) = read(LONGER, 3e8, [lo, k], how);
+                let (off, by) = lean(&within(&text, None), ways, 100.0).unwrap();
+                let told = off > 3e-4 && by >= off && by < 1e-3;
+                assert!(told, "{k} {lo} {how}: {off} {by}");
+            }
+        }
+    }
+}
+
 /// What the points of a curve lose where they are moved, turned, scaled, moved there and back or read
 /// in inches is never kept quiet, through trims and composite curves, before a knot and after it, and
 /// for a short arc: a cap leans by no more than is said, or than the zone where nothing is.
