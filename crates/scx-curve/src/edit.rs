@@ -175,6 +175,16 @@ fn transform_nurbs(c: &NurbsCurve<3>, a: &Affine) -> crate::Result<(NurbsCurve<3
 }
 
 impl Curve {
+    /// The one piece a spline is on `[a, b]`, its parameter counted from `a`
+    /// ([`NurbsCurve::piece_from`]); `None` for any other kind.
+    #[must_use]
+    pub fn piece_from(&self, a: f64, b: f64) -> Option<Self> {
+        match self {
+            Self::Nurbs(n) => Some(Self::Nurbs(Arc::new(n.piece_from(a, b)?))),
+            _ => None,
+        }
+    }
+
     /// The curve over `e`, on the same parameter.
     ///
     /// A line and a conic carry no extent (an edge holds its interval, 63 §3.2), so they
@@ -292,6 +302,17 @@ impl Curve2 {
             Self::Parabola(c) => Self::Parabola(c.reversed()),
             Self::Hyperbola(c) => Self::Hyperbola(c.reversed()),
             Self::Nurbs(n) => Self::Nurbs(Arc::new(n.reversed())),
+        }
+    }
+
+    /// The one piece a spline is on `[a, b]`, its parameter counted from `a`
+    /// ([`NurbsCurve::piece_from`], [`OnChart::piece_from`](crate::OnChart::piece_from)); `None` for any other kind.
+    #[must_use]
+    pub fn piece_from(&self, a: f64, b: f64) -> Option<Self> {
+        match self {
+            Self::Nurbs(n) => Some(Self::Nurbs(Arc::new(n.piece_from(a, b)?))),
+            Self::OnChart(o) => o.piece_from(a, b).map(Self::from),
+            _ => None,
         }
     }
 

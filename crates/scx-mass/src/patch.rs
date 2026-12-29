@@ -394,10 +394,11 @@ fn knot_inside(knots: &[f64], lo: f64, hi: f64) -> bool {
     knots.get(i).is_some_and(|&k| k < hi)
 }
 
-/// The middle `m` of `[lo, hi]`, or `lo` where `m` rounds onto `hi` (a range one float wide). A
-/// curve is read from above, so at a knot on `hi` it would give the span after the range.
+/// The place `m` of `[lo, hi]`, or the last float before `hi` where `m` rounds onto it (a range a
+/// few floats wide). A curve is read from above, so at a knot on `hi` it would give the span after
+/// the range.
 pub(crate) fn short_of(m: f64, lo: f64, hi: f64) -> f64 {
-    if m < hi { m } else { lo }
+    if m < hi { m } else { hi.next_down().max(lo) }
 }
 
 /// A NURBS curve's Taylor coefficients up to degree `n` over a box `t` lying on one knot

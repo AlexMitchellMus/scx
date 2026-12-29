@@ -905,6 +905,23 @@ impl<'a> EdgeRail<'a> {
         }
     }
 
+    /// The edge itself, for what reads its spans ([`narrow`](crate::narrow)).
+    pub(crate) fn curve(&self) -> &Curve {
+        &self.edge
+    }
+
+    /// The same rail along `edge`, a piece of its curve.
+    pub(crate) fn along(&self, edge: Curve) -> EdgeRail<'static> {
+        EdgeRail {
+            edge: Cow::Owned(edge),
+            reference: self.reference,
+            terms: self.terms,
+            off: self.off,
+            world: self.world,
+            whole: self.whole,
+        }
+    }
+
     /// The point at `t` about the face's reference, and per axis how far it is from the exact
     /// one.
     pub(crate) fn point(&self, t: f64) -> (Vec3, Vec3) {
