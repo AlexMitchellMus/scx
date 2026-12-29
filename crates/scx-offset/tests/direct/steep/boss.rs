@@ -2,7 +2,9 @@
 //! #741: the top runs out on the deck of a plate, not on the bottom of the solid.
 
 use super::*;
+use scx_brep::op::{Event, Trace};
 use scx_local::{AtPlate, draft_faces_with, move_faces_with};
+use scx_num::error::ErrorKind;
 
 const PLATE: f64 = 30. * 24. * 4.;
 
@@ -453,12 +455,7 @@ fn a_corner_below_the_plate_is_cut_only_where_that_is_asked() {
     both(|cube, _, cx| {
         let (b, lid, deck) = on_plate(cube, cx);
         // The plane is 10 - (0.8 x + 0.4 y) over the face: 2, 6 and -2 at the other corners.
-        let slope = Vec3::new(0.8, 0.4, 0.);
-        let by = Motion::Rotate {
-            point: Point3::new(0., 0., 10.),
-            axis: Vec3::new(-0.4, 0.8, 0.).normalized().unwrap(),
-            angle: fmath::atan(slope.length()),
-        };
+        let by = askew();
         // Its mean over the foot is 4. The corner under the face is 2.5 by 5, and 2 deep.
         let cut = PLATE + 400.;
         let stop = cut + 0.5 * 2.5 * 5. * 2. / 3.;
@@ -508,5 +505,82 @@ fn the_boss_read_obeys_the_callers_limits() {
             &mut plain.cx_stopping(cx.doc, &stop),
         );
         assert_eq!(cancelled.err(), Some(LocalError::Stopped));
+    });
+}
+
+/// The turn of the lid that puts the plane 10 - (0.8 x + 0.4 y) in its place.
+fn askew() -> Motion {
+    Motion::Rotate {
+        point: Point3::new(0., 0., 10.),
+        axis: Vec3::new(-0.4, 0.8, 0.).normalized().unwrap(),
+        angle: fmath::atan(fmath::hypot(0.8, 0.4)),
+    }
+}
+
+/// Sets the stop where a cut has raised the top and goes on to the space it takes.
+struct StopAtTheCut<'a>(&'a Stop);
+
+impl Trace for StopAtTheCut<'_> {
+    fn event(&self, event: Event) {
+        if event == Event::Phase("at_plate.cut") {
+            self.0.set();
+        }
+    }
+}
+
+/// A move by a choice is on one budget: what its report states is what the scratch was charged and the
+/// least grant that makes it. One unit less is not enough, wherever the grant ends, and what was done
+/// by then is told once. Where the choice leaves the turn to the plain move (the hinge beside the block,
+/// a corner stopped), that notes in the scratch what was read alone: there the report and the grant are held.
+#[test]
+fn the_work_reported_is_the_grant_that_is_enough() {
+    both(|cube, _, cx| {
+        let (b, lid, _) = on_plate(cube, cx);
+        let steep = turn(0., 60_f64.to_radians());
+        for (by, mode, here) in [
+            (steep, AtPlate::CutIn, true),
+            (askew(), AtPlate::CutIn, true),
+            (turn(-3., 45_f64.to_radians()), AtPlate::CutIn, false),
+            (steep, AtPlate::AsBefore, true),
+            (steep, AtPlate::Stop, true),
+            (askew(), AtPlate::Stop, false),
+            (turn(-11., 45_f64.to_radians()), AtPlate::Stop, true),
+        ] {
+            let run = |grant: u64, stop: &Stop, sink: &dyn Trace| {
+                let settings = Settings::new()
+                    .with_proofs(cx.settings.proofs)
+                    .with_budget(grant);
+                let mut scratch = Scratch::new();
+                let mut cx = Cx::new(cx.doc, &settings, &mut scratch, stop, sink);
+                let made = move_faces_with(&b, &[lid], by, mode, &mut cx);
+                let work = made.map(|done| done.report.work);
+                (work, scratch.charged(), scratch.unreported())
+            };
+            let clear = Stop::new();
+            let plain = |grant: u64| run(grant, &clear, &NoTrace);
+            let (all, charged, lost) = plain(1 << 32);
+            let all = all.unwrap();
+            assert_eq!(lost, 0, "{mode:?}");
+            assert_eq!(charged == all, here, "{mode:?} {charged} of {all}");
+            assert_eq!(plain(all), (Ok(all), charged, 0), "{mode:?}");
+            for grant in (0..all).step_by(1 + all as usize / 60).chain([all - 1]) {
+                let (made, charged, lost) = plain(grant);
+                let kind = made.map_err(|e| e.kind());
+                assert_eq!(kind, Err(ErrorKind::Exhausted), "{mode:?} {grant} of {all}");
+                if here {
+                    assert_eq!(charged, lost, "{mode:?} {grant} of {all}");
+                    assert!(charged >= grant, "{mode:?} {charged} on {grant}");
+                }
+            }
+            if mode == AtPlate::CutIn && here {
+                // The last search, for the space the raised top takes, asks the stop too.
+                let stop = Stop::new();
+                let (made, charged, lost) = run(1 << 32, &stop, &StopAtTheCut(&stop));
+                assert!(stop.is_set());
+                assert_eq!(made, Err(LocalError::Stopped));
+                assert_eq!(charged, lost);
+                assert!(0 < charged && charged < all, "{charged} of {all}");
+            }
+        }
     });
 }

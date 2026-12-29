@@ -17,19 +17,24 @@
 //! top, the top is raised first, clear of the new plane and as high again as the block stands, and
 //! sweeps from there: the same body, as the walls run on to the new plane either way. So the
 //! hinge's place decides nothing. The raise is made only where it passes nothing.
+//!
+//! **Work.** All of it is on the caller's one budget: the reads here, and each search, replacement
+//! and Boolean on what those before it left. So the work reported is the grant that is enough.
 
 use super::cap::{Near, clipped, past, used_up};
+use super::unread::step;
 use super::{
     Affine, BTreeSet, Brep, Cx, Done, FaceId, LocalDefect, LocalError, LocalRefusal, Motion,
-    MoveUnsupported, Moved, Point3, Report, Surface, Sweep, Swept, Vec3, met_around, swept,
+    MoveUnsupported, Moved, Point3, Report, Surface, Sweep, Swept, Vec3, met_around, swept, told,
 };
-use crate::loops::{flat_face, flat_net};
+use crate::loops::{flat_face_by, flat_net};
 use crate::swept::Search;
-use scx_brep::op::{Removal, Removed, Warning, WarningKind};
+use scx_brep::op::{Event, Removal, Removed, Warning, WarningKind};
 use scx_brep::{EdgeId, EdgeShape, Entity, Face};
-use scx_curve::Curve;
+use scx_curve::{Curve, enclosure_units};
 use scx_num::{budget::Budget, extent3d::Extent3d, fmath, frame::Frame};
 use scx_surface::Plane;
+use std::collections::BTreeMap;
 
 /// What the flat top of a block on a plate does where it is turned
 /// ([`move_faces_with`](crate::move_faces_with)) or drafted
@@ -148,26 +153,55 @@ fn ends_of(e: scx_brep::Edge<'_>) -> [Point3; 2] {
     [e.start().point(), e.end().point()]
 }
 
-/// Whether the flat face `d` looks the way `out` goes.
-fn looks(body: &Brep, d: FaceId, out: Vec3, zone: f64) -> bool {
-    let on = body.face(d).and_then(|f| flat_face(f, zone));
-    on.is_some_and(|(_, m)| (m - out).length() <= 1e-9)
+/// What reading `e` against a plane or for its box comes to: 1, and for a curve with poles all of them.
+fn price(e: scx_brep::Edge<'_>) -> u64 {
+    match e.shape() {
+        EdgeShape::Curve { curve, .. } => match curve {
+            Curve::Nurbs(n) => 1 + enclosure_units(curve) * n.points().len() as u64,
+            _ => 1,
+        },
+        EdgeShape::Collapsed => 1,
+    }
+}
+
+/// Whether the face `d` is flat and looks the way `out` goes, read once for all that ask (`seen`).
+fn looks(
+    body: &Brep,
+    d: FaceId,
+    (out, zone): (Vec3, f64),
+    seen: &mut BTreeMap<FaceId, bool>,
+    pay: &mut impl FnMut(u64) -> Result<(), LocalError>,
+) -> Result<bool, LocalError> {
+    if let Some(&told) = seen.get(&d) {
+        return Ok(told);
+    }
+    pay(1)?;
+    let on = match body.face(d) {
+        Some(f) => flat_face_by(f, zone, &mut *pay)?,
+        None => None,
+    };
+    let told = on.is_some_and(|(_, m)| (m - out).length() <= 1e-9);
+    seen.insert(d, told);
+    Ok(told)
 }
 
 /// [`span`] of the part of the straight edge `e` that lies under one of the straight edges `over`,
 /// by the ends of each; of all of it where `over` is empty or `e` is no line. `None` where no more
-/// than the resolution of it does.
+/// than the resolution of it does. One unit for each of `over`, or the edge's [`price`].
 fn part_under(
     e: scx_brep::Edge<'_>,
     over: &[[Point3; 2]],
     (o, n): (Point3, Vec3),
     zone: f64,
-) -> Option<[f64; 3]> {
+    pay: &mut impl FnMut(u64) -> Result<(), LocalError>,
+) -> Result<Option<[f64; 3]>, LocalError> {
     let [a, b] = ends_of(e);
     let long = (b - a).length();
     if over.is_empty() || !is_line(e) || long <= zone {
-        return Some(span(e, o, n));
+        pay(price(e))?;
+        return Ok(Some(span(e, o, n)));
     }
+    pay(over.len() as u64)?;
     let way = (b - a) * (1. / long);
     let mut out: Option<[f64; 3]> = None;
     for ends in over {
@@ -181,62 +215,73 @@ fn part_under(
             [q[0].min(part[0]), q[1].max(part[1]), q[2].max(part[2])]
         }));
     }
-    out
+    Ok(out)
 }
 
 /// The face `cap` read as a block's top on a plate, against the plane through `o` whose unit
 /// normal `n` looks out of the block. `None` where no wall beside it ends on a face that looks the
 /// way it does.
+///
+/// Every use, fin and loop is paid for before it is looked at, on whichever way out.
 fn read(
     body: &Brep,
     cap: Face<'_>,
     (at, out): (Point3, Vec3),
     (o, n): (Point3, Vec3),
-    tick: &mut impl FnMut() -> Result<(), LocalError>,
+    pay: &mut impl FnMut(u64) -> Result<(), LocalError>,
 ) -> Result<Option<Read>, LocalError> {
     let zone = body.resolution().zone().mm();
     let Some(outline) = cap.loops().next() else {
         return Ok(None);
     };
-    let mut walls = BTreeSet::new();
+    // The walls, each with the edges of the top it ends on.
+    let mut walls = BTreeMap::<FaceId, Vec<[Point3; 2]>>::new();
     for u in outline.uses() {
-        tick()?;
-        walls.extend(u.edge().fins().map(|x| x.face).filter(|&f| f != cap.id()));
+        let e = u.edge();
+        pay(e.fins().len() as u64)?;
+        for w in e.fins().map(|x| x.face).filter(|&f| f != cap.id()) {
+            walls.entry(w).or_default().push(ends_of(e));
+        }
     }
+    let mut seen = BTreeMap::new();
     let mut feet = BTreeSet::<EdgeId>::new();
     let mut decks = BTreeSet::new();
     let mut others = false;
     let (mut sure, mut most) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     let mut stands = f64::INFINITY;
     let mut sides_keep = true;
-    for wall in walls.iter().filter_map(|&w| body.face(w)) {
+    for (wall, tops) in walls.iter().filter_map(|(&w, t)| Some((body.face(w)?, t))) {
         // A wall the plate runs on in is the block's only under the top's own edge.
-        let shared = wall.uses().any(|u| {
-            let mut beside = u.edge().fins().map(|x| x.face);
-            beside.any(|d| {
-                d != cap.id() && d != wall.id() && !walls.contains(&d) && !looks(body, d, out, zone)
-            })
-        });
-        let over: Vec<_> = outline
-            .uses()
-            .map(scx_brep::Use::edge)
-            .filter(|e| shared && e.fins().any(|x| x.face == wall.id()))
-            .map(ends_of)
-            .collect();
-        for u in wall.uses() {
-            tick()?;
+        let mut shared = false;
+        'wall: for u in wall.uses() {
             let e = u.edge();
+            pay(e.fins().len() as u64)?;
             for d in e.fins().map(|x| x.face) {
-                if d == cap.id() || walls.contains(&d) {
+                if d != cap.id()
+                    && !walls.contains_key(&d)
+                    && !looks(body, d, (out, zone), &mut seen, pay)?
+                {
+                    shared = true;
+                    break 'wall;
+                }
+            }
+        }
+        let over: &[_] = if shared { tops } else { &[] };
+        for u in wall.uses() {
+            let e = u.edge();
+            pay(e.fins().len() as u64)?;
+            for d in e.fins().map(|x| x.face) {
+                if d == cap.id() || walls.contains_key(&d) {
                     continue;
                 }
+                pay(price(e))?;
                 let [_, _, high] = span(e, at, out);
-                if !looks(body, d, out, zone) || high >= -zone {
+                if high >= -zone || !looks(body, d, (out, zone), &mut seen, pay)? {
                     others = true;
                     continue;
                 }
                 stands = stands.min(-high);
-                let Some([low, s, m]) = part_under(e, &over, (o, n), zone) else {
+                let Some([low, s, m]) = part_under(e, over, (o, n), zone, pay)? else {
                     continue;
                 };
                 sides_keep &= low < -zone;
@@ -260,15 +305,33 @@ fn read(
     if reach != Reach::Clear && !others && decks.len() == 1 && cap.loops().len() == 1 {
         let plate = body.face(deck).ok_or(LocalDefect::Boundary)?;
         for lp in plate.loops() {
-            tick()?;
-            let own: BTreeSet<EdgeId> = lp.uses().map(|u| u.edge().id()).collect();
-            if own != feet || lp.record().is_outer(plate.surface()) != Some(false) {
+            pay(1)?;
+            let mut own = BTreeSet::new();
+            let mut only = true;
+            for u in lp.uses() {
+                pay(1)?;
+                only = feet.contains(&u.edge().id());
+                if !only {
+                    break;
+                }
+                own.insert(u.edge().id());
+            }
+            if !only || own.len() != feet.len() {
+                continue;
+            }
+            for u in lp.uses() {
+                pay(1 + u.geom().stored_points())?;
+            }
+            let outer = lp
+                .record()
+                .is_outer_paid(plate.surface(), |n| pay(n as u64))?;
+            if outer != Some(false) {
                 continue;
             }
             let mut left = 0_f64;
             let mut room = None;
             for u in lp.uses() {
-                tick()?;
+                pay(2 * price(u.edge()))?;
                 left = left.max(-span(u.edge(), o, n)[0]);
                 let b = u.edge().bounding_box().ok_or(LocalDefect::Boundary)?;
                 room = Some(room.map_or(b, |a: Extent3d| a.union(b)));
@@ -278,7 +341,7 @@ fn read(
             whole = Some(Whole {
                 deck,
                 foot: lp.index(),
-                walls: walls.clone(),
+                walls: walls.keys().copied().collect(),
                 left,
                 area: 0.25 * core::f64::consts::PI * across * across,
             });
@@ -333,8 +396,9 @@ pub(crate) fn stop_named<T>(
 /// does not reach one, and where the caller's own way makes it: a turned top that sinks as a whole
 /// and cuts in.
 ///
-/// The work is charged to `budget`, the caller's own, and to the scratch. A body made here carries
-/// all that `budget` holds.
+/// All the work is on `budget`, the caller's own, and noted once: as charged in the scratch, and in
+/// the report of a body made here, which carries all that `budget` holds, or as unreported where
+/// this fails. Where nothing is made the caller carries it on.
 ///
 /// # Errors
 ///
@@ -350,130 +414,170 @@ pub(crate) fn tilted(
     let [(cap, target)] = with else {
         return Ok(Tilted::Plain);
     };
+    let before = budget.used();
+    let (charged, since) = (cx.scratch.charged(), cx.scratch.unreported());
+    let mut made = on_budget(body, (*cap, target), (tilt, mode), cx, budget);
+    // Each step's work is on the budget, whatever it noted itself.
+    let spent = budget.used().saturating_sub(before);
+    let noted = cx.scratch.charged().saturating_sub(charged);
+    cx.scratch.note_charged(spent.saturating_sub(noted));
+    cx.scratch.take_unreported(since);
+    match &mut made {
+        Ok(Tilted::Made(done)) => done.report.work = budget.used(),
+        Ok(Tilted::Plain | Tilted::Stopping(_)) => {}
+        Err(_) => cx.scratch.note_unreported(spent),
+    }
+    made
+}
+
+/// [`tilted`] of the face `cap`, its work charged to `budget` alone.
+fn on_budget(
+    body: &Brep,
+    (cap, target): (FaceId, &Surface),
+    (tilt, mode): (Tilt, AtPlate),
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Tilted, LocalError> {
     let zone = body.resolution().zone().mm();
-    let Some(top) = body.face(*cap) else {
+    let Some(top) = body.face(cap) else {
         return Ok(Tilted::Plain);
     };
-    let Some((at, out)) = flat_face(top, zone) else {
+    let stop = cx.stop;
+    let mut pay = |units: u64| {
+        stop.check().map_err(|_| LocalError::Stopped)?;
+        budget
+            .charge(units)
+            .map_err(|_| LocalError::from(MoveUnsupported::ClipBudget { face: cap }))
+    };
+    let Some((at, out)) = flat_face_by(top, zone, &mut pay)? else {
         return Ok(Tilted::Plain);
     };
-    let Some((o, n)) = plane_of(target, zone) else {
+    let Some((o, n)) = plane_by(target, zone, &mut pay)? else {
         return Ok(Tilted::Plain);
     };
     let n = if n.dot(out) < 0. { -n } else { n };
     if n.dot(out) <= crate::replace::SQUARE || n.cross(out).length() <= 1e-12 {
         return Ok(Tilted::Plain);
     }
-    let before = budget.used();
-    let stop = cx.stop;
-    let found = read(body, top, (at, out), (o, n), &mut || {
-        stop.check().map_err(|_| LocalError::Stopped)?;
-        budget
-            .charge(1)
-            .map_err(|_| LocalError::from(MoveUnsupported::ClipBudget { face: *cap }))
-    });
-    let spent = budget.used() - before;
-    cx.scratch.note_charged(spent);
+    let found = read(body, top, (at, out), (o, n), &mut pay)?;
+    let Some(found) = found.filter(|r| r.reach != Reach::Clear) else {
+        return Ok(Tilted::Plain);
+    };
     let mode = match (tilt, mode) {
         (Tilt::Draft, AtPlate::AsBefore) => AtPlate::Stop,
         (_, mode) => mode,
     };
-    let mut stopping = false;
-    let made = found.and_then(|found| {
-        let Some(found) = found.filter(|r| r.reach != Reach::Clear) else {
-            return Ok(None);
-        };
-        // How far the top goes up, over all of it. One that sinks as a whole has its space.
-        let rise = heights(top, (at, out), (o, n));
-        let sinks = rise.is_none_or(|[_, most]| most < -zone);
-        if tilt == Tilt::Turn && mode != AtPlate::Stop && sinks {
-            return Ok(None);
-        }
-        // What was always built stopped at the plate, a corner of the foot gone.
-        if mode == AtPlate::AsBefore && found.sides_keep {
-            return Ok(None);
-        }
-        if let Some(whole) = found.whole.as_ref().filter(|w| w.left < zone)
-            && (mode == AtPlate::Stop || found.reach == Reach::Open)
-        {
-            return consumed(body, top, whole, cx, budget).map(Some);
-        }
-        // At the plate's face itself the two choices are one.
-        if mode == AtPlate::Stop || found.reach == Reach::Open {
-            let before = budget.used();
-            let made = clipped(body, *cap, target, Near::Boss, cx, budget);
-            cx.scratch.note_charged(budget.used() - before);
-            let made = made?;
-            stopping = made.is_none() && mode == AtPlate::Stop;
-            return Ok(made);
-        }
-        let Some([_, most]) = rise else {
-            return Ok(None);
-        };
-        let lift = if sinks {
-            0.
-        } else {
-            most.max(0.) + found.stands
-        };
-        let mut made = cx.metered(budget, |cx| {
-            cut_in(body, *cap, lift, (at, out), (target, o, n), cx)
-        })?;
-        if let Some(done) = &mut made
-            && mode == AtPlate::AsBefore
-        {
-            done.report.warnings.push(Warning {
-                entity: Entity::Face(*cap),
-                kind: WarningKind::CutIntoPlate { plate: found.deck },
-            });
-            done.report.warnings.sort();
-        }
-        Ok(made)
-    });
-    if made.is_err() {
-        cx.scratch.note_unreported(budget.used() - before);
+    // How far the top goes up, over all of it. One that sinks as a whole has its space.
+    let rise = heights(top, (at, out), (o, n), &mut pay)?;
+    let sinks = rise.is_none_or(|[_, most]| most < -zone);
+    if tilt == Tilt::Turn && mode != AtPlate::Stop && sinks {
+        return Ok(Tilted::Plain);
     }
-    let Some(mut done) = made? else {
-        return Ok(if stopping {
-            Tilted::Stopping(*cap)
-        } else {
-            Tilted::Plain
+    // What was always built stopped at the plate, a corner of the foot gone.
+    if mode == AtPlate::AsBefore && found.sides_keep {
+        return Ok(Tilted::Plain);
+    }
+    let made = |done: Done<Moved>| Tilted::Made(Box::new(done));
+    if let Some(whole) = found.whole.as_ref().filter(|w| w.left < zone)
+        && (mode == AtPlate::Stop || found.reach == Reach::Open)
+    {
+        return consumed(body, top, whole, cx, budget).map(made);
+    }
+    // At the plate's face itself the two choices are one.
+    if mode == AtPlate::Stop || found.reach == Reach::Open {
+        let done = clipped(body, cap, target, Near::Boss, cx, budget)?;
+        return Ok(match done {
+            Some(done) => made(done),
+            None if mode == AtPlate::Stop => Tilted::Stopping(cap),
+            None => Tilted::Plain,
         });
+    }
+    let Some([_, most]) = rise else {
+        return Ok(Tilted::Plain);
     };
-    done.report.work = budget.used();
-    Ok(Tilted::Made(Box::new(done)))
+    let lift = if sinks {
+        0.
+    } else {
+        most.max(0.) + found.stands
+    };
+    let done = cut_in(body, cap, lift, (at, out), (target, o, n), cx, budget)?;
+    let Some(mut done) = done else {
+        return Ok(Tilted::Plain);
+    };
+    if mode == AtPlate::AsBefore {
+        done.report.warnings.push(Warning {
+            entity: Entity::Face(cap),
+            kind: WarningKind::CutIntoPlate { plate: found.deck },
+        });
+        done.report.warnings.sort();
+    }
+    Ok(made(done))
 }
 
-/// The plane a new surface is, or that its net lies within `tol` of.
-pub(super) fn plane_of(s: &Surface, tol: f64) -> Option<(Point3, Vec3)> {
+/// The plane a new surface is, or that its net lies within `tol` of, the net's points paid for.
+pub(super) fn plane_by(
+    s: &Surface,
+    tol: f64,
+    pay: &mut impl FnMut(u64) -> Result<(), LocalError>,
+) -> Result<Option<(Point3, Vec3)>, LocalError> {
     let on = match s {
-        Surface::Plane(p) => *p.frame(),
-        s => flat_net(s, tol)?,
+        Surface::Plane(p) => Some(*p.frame()),
+        s => {
+            pay(points_of(s))?;
+            flat_net(s, tol)
+        }
     };
-    Some((on.origin(), on.z().as_vec()))
+    Ok(on.map(|on| (on.origin(), on.z().as_vec())))
+}
+
+/// How many points the net `s` holds; 0 for any other surface.
+fn points_of(s: &Surface) -> u64 {
+    match s {
+        Surface::Nurbs(net) => net.points().points().len() as u64,
+        _ => 0,
+    }
 }
 
 /// How far the top through `at` rises along `out` to the plane through `o`: at least and at most.
 /// Read as [`crate::swept`] reads it where the top is a plane, so that the two agree on what sinks.
-fn heights(top: Face<'_>, (at, out): (Point3, Vec3), (o, n): (Point3, Vec3)) -> Option<[f64; 2]> {
+/// The uses and the net are paid for.
+fn heights(
+    top: Face<'_>,
+    (at, out): (Point3, Vec3),
+    (o, n): (Point3, Vec3),
+    pay: &mut impl FnMut(u64) -> Result<(), LocalError>,
+) -> Result<Option<[f64; 2]>, LocalError> {
+    pay(points_of(top.surface()))?;
+    for u in top.uses() {
+        pay(1 + u.geom().stored_points())?;
+    }
+    // Both ways start with this.
+    top.uv_box_by(&mut *pay)?;
     if let Surface::Plane(p) = top.surface()
         && let Some(q) = Frame::toward_first(o, n, &[Vec3::X, Vec3::Y])
     {
-        let [a, b] = crate::swept::rises(top, p, &Plane::new(q))?;
+        let Some([a, b]) = crate::swept::rises(top, p, &Plane::new(q)) else {
+            return Ok(None);
+        };
         let sign = p.frame().z().as_vec().dot(out).signum();
-        return Some([(a * sign).min(b * sign), (a * sign).max(b * sign)]);
+        return Ok(Some([(a * sign).min(b * sign), (a * sign).max(b * sign)]));
     }
     let up = out.dot(n);
+    let Some(room) = top.bounding_box() else {
+        return Ok(None);
+    };
     let mut span = [f64::INFINITY, f64::NEG_INFINITY];
-    for c in top.bounding_box()?.corners() {
+    for c in room.corners() {
         let on = c - out * (c - at).dot(out);
         let h = (o - on).dot(n) / up;
         span = [span[0].min(h), span[1].max(h)];
     }
-    Some(span)
+    Ok(Some(span))
 }
 
 /// The space the top `cap` sweeps onto `target` taken from the body, the top raised by `lift`
-/// before. `None` where the raise passes something or the space is not made.
+/// before. `None` where the raise passes something or the space is not made. The search for the
+/// raise, the raise itself and the sweep are each made on what `budget` has left, and charged to it.
 fn cut_in(
     body: &Brep,
     cap: FaceId,
@@ -481,32 +585,45 @@ fn cut_in(
     (at, out): (Point3, Vec3),
     (target, o, n): (&Surface, Point3, Vec3),
     cx: &mut Cx<'_>,
+    budget: &mut Budget,
 ) -> Result<Option<Done<Moved>>, LocalError> {
+    let sweep = |on: &Brep,
+                 with: &[(FaceId, Surface)],
+                 (by, map): (Motion, &Affine),
+                 cx: &mut Cx<'_>,
+                 budget: &mut Budget| {
+        let search = |cx: &mut Cx<'_>| {
+            let mut search = Search::new(cx.budget());
+            swept(on, with, by, Some(map), &mut search, cx)
+        };
+        step(budget, cx, search, |swept| match swept {
+            Swept::Made(done) => done.report.work,
+            Swept::Clear | Swept::Unread => 0,
+        })
+    };
     let up = out * lift;
     let raised = if lift > 0. {
         let map = Affine::translation(up);
         let by = Motion::Translate(up);
         let face = body.face(cap).ok_or(LocalDefect::Boundary)?;
         let with = vec![(cap, face.surface().transformed(&map)?.0)];
-        let mut search = Search::new(cx.budget());
-        if !matches!(
-            swept(body, &with, by, Some(&map), &mut search, cx)?,
-            Swept::Clear
-        ) {
+        if !matches!(sweep(body, &with, (by, &map), cx, budget)?, Swept::Clear) {
             return Ok(None);
         }
         let given = (&[cap][..], with, BTreeSet::from([cap]));
-        met_around(
-            body,
-            given,
-            (by, Some(map)),
-            (Sweep::Alone, &BTreeSet::new(), AtPlate::CutIn),
+        let still = BTreeSet::new();
+        let how = (Sweep::Alone, &still, AtPlate::CutIn);
+        step(
+            budget,
             cx,
+            |cx| met_around(body, given, (by, Some(map)), how, cx),
+            |done| told(done.as_ref()),
         )?
     } else {
         None
     };
     let on = raised.as_ref().map_or(body, |d| &d.body);
+    cx.trace.event(Event::Phase("at_plate.cut"));
     // The turn that takes the raised plane to the new one, about the line the two share.
     let from = at + up;
     let Some(axis) = out.cross(n).normalized() else {
@@ -520,8 +637,7 @@ fn cut_in(
         return Ok(None);
     };
     let with = [(cap, target.clone())];
-    let mut search = Search::new(cx.budget());
-    let Swept::Made(made) = swept(on, &with, by, Some(&map), &mut search, cx)? else {
+    let Swept::Made(made) = sweep(on, &with, (by, &map), cx, budget)? else {
         return Ok(None);
     };
     Ok(Some(match raised {
@@ -539,7 +655,6 @@ fn consumed(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Done<Moved>, LocalError> {
-    let spent = budget.used();
     let stop = cx.stop;
     let mut tick = || {
         stop.check().map_err(|_| LocalError::Stopped)?;
@@ -595,6 +710,8 @@ fn consumed(
             },
         });
     }
-    cx.scratch.note_charged(budget.used() - spent);
     Ok(done)
 }
+
+#[cfg(test)]
+mod tests;

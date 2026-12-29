@@ -346,8 +346,9 @@ pub enum MoveUnsupported {
 /// [`WarningKind::FaceUsedUp`](scx_brep::op::WarningKind::FaceUsedUp) warning.
 ///
 /// The top of a block that stands on a plate, turned below the plate's face, cuts on into the plate, but
-/// for one that takes no more than a corner off the foot ([`AtPlate::AsBefore`]). [`move_faces_with`]
-/// takes the choice.
+/// for one that takes no more than a corner off the foot ([`AtPlate::AsBefore`]). That is for moves saved
+/// before there was a choice. A new feature asks for one of [`AtPlate::OFFERED`] and passes it to
+/// [`move_faces_with`]: its [`AtPlate::CutIn`] cuts in at the corner too.
 ///
 /// The work in the report is [`replace_faces`](crate::replace_faces)' and the reading of the
 /// faces left standing ([`say_left_standing`]) and of a second stop passed (row PF11267). The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
@@ -1047,10 +1048,19 @@ fn moved_as_given(
     }
     // So is a block's top that reaches the plate, whether or not the caller reads crossings.
     if turns && matches!(sweep, Sweep::Asked | Sweep::Unread) {
-        match tilted(body, &rest.1, (Tilt::Turn, at), cx, &mut budget)? {
-            Tilted::Made(done) => return Ok(Some(*done)),
-            Tilted::Stopping(face) => stopping = Some(face),
-            Tilted::Plain => {}
+        let carried = budget.used();
+        match tilted(body, &rest.1, (Tilt::Turn, at), cx, &mut budget) {
+            Ok(Tilted::Made(done)) => {
+                cx.scratch.note_charged(before);
+                return Ok(Some(*done));
+            }
+            Ok(Tilted::Stopping(face)) => stopping = Some(face),
+            Ok(Tilted::Plain) => {}
+            Err(e) => {
+                cx.scratch.note_charged(before);
+                cx.scratch.note_unreported(carried);
+                return Err(e);
+            }
         }
     }
     let how = (sweep, still, at);
@@ -1102,7 +1112,17 @@ fn met_around(
         || rigid && with.len() == body.faces().len()
         || match swept(body, &sweeps, by, map.as_ref(), &mut search, cx)? {
             // A turn asked to stop at the plate takes nothing out of a face it passes.
-            Swept::Made(_) if at == AtPlate::Stop && tilts(body, &sweeps) => {
+            Swept::Made(done) if at == AtPlate::Stop => {
+                let before = search.budget.used();
+                let mut meter = Meter::new(&mut search.budget, cx.stop);
+                let tilts = tilts(body, &sweeps, &mut meter);
+                (cx.scratch).note_unreported(search.budget.used().saturating_sub(before));
+                if matches!(tilts, Ok(false)) {
+                    return Ok(Some(*done));
+                }
+                // No report carries the space that is not taken.
+                cx.scratch.note_unreported(done.report.work);
+                tilts?;
                 let face = sweeps.first().map(|w| w.0).ok_or(LocalDefect::Boundary)?;
                 return Err(MoveUnsupported::StopAtPlate { face }.into());
             }
@@ -1154,16 +1174,30 @@ fn met_around(
     settled(body, &faces, done, sweep, clear, cx).map(Some)
 }
 
-/// Whether one of the planes `with` leans against the face it is given to: no push does.
-fn tilts(body: &Brep, with: &[(FaceId, Surface)]) -> bool {
+/// Whether one of the planes `with` leans against the face it is given to: no push does. One unit
+/// for each, and the points of a net.
+fn tilts(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
     let zone = body.resolution().zone().mm();
-    with.iter().any(|(f, to)| {
-        let from = body.face(*f).and_then(|f| crate::loops::flat_face(f, zone));
-        match (from, at_plate::plane_of(to, zone)) {
+    let mut pay = |n: u64| meter.spend(usize::try_from(n).unwrap_or(usize::MAX));
+    for (f, to) in with {
+        pay(1)?;
+        let from = match body.face(*f) {
+            Some(f) => crate::loops::flat_face_by(f, zone, &mut pay)?,
+            None => None,
+        };
+        let leans = match (from, at_plate::plane_by(to, zone, &mut pay)?) {
             (Some((_, a)), Some((_, b))) => a.cross(b).length() > 1e-12,
             _ => true,
+        };
+        if leans {
+            return Ok(true);
         }
-    })
+    }
+    Ok(false)
 }
 
 /// `body` with the procedural faces beside the faces of `with`, none of them moved itself, put on

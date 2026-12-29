@@ -205,12 +205,27 @@ fn a_side_turns_about_its_line_on_the_neutral_plane() {
     // check computes nothing beyond the replacement's own sections. A cube is a prism, so whether
     // the side reaches its other end is read first: a unit for the loop, each of its 4 sides, the
     // 6 faces and the 4 corners of the other end. Whether it is a block's top on a plate is read
-    // next: a unit for each of its 4 sides and the 4 of each wall across them.
+    // next, each edge of a face for its two: the 4 of the side and the 4 of each wall beside it, those
+    // walls first only as far as their edge on the far face, which looks another way. That face is
+    // read once for its plane, and its edge on each wall held against the side's.
     let replaced =
         with_cx(|cx| scx_local::replace_faces(&b.body, &[(side, Surface::Plane(p))], cx)).unwrap();
+    let beside = |e: scx_brep::Edge<'_>| e.fins().any(|f| f.face == side);
+    let walls: Vec<_> = b.body.faces().filter(|f| f.id() != side).collect();
+    let far = walls.iter().find(|f| !f.uses().any(|u| beside(u.edge())));
+    let far = far.unwrap().id();
+    let to_far: usize = walls
+        .iter()
+        .filter(|f| f.id() != far)
+        .map(|f| {
+            let on_far = |u: scx_brep::Use<'_>| u.edge().fins().any(|x| x.face == far);
+            1 + f.uses().position(on_far).unwrap()
+        })
+        .sum();
+    let read = 2 * (4 + 4 * 4 + to_far as u64) + 1 + 4;
     assert_eq!(
         done.report.work,
-        replaced.report.work + (1 + 4 + 6 + 4) + (4 + 4 * 4)
+        replaced.report.work + (1 + 4 + 6 + 4) + read
     );
 }
 

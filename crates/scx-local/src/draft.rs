@@ -644,7 +644,9 @@ fn draft_made(
     } else if let Some(done) = closing_end(body, &made.0, cx, &mut budget)? {
         Some(done)
     } else {
-        match tilted(body, &made.0, (Tilt::Draft, at), cx, &mut budget)? {
+        let carried = budget.used();
+        let ended = tilted(body, &made.0, (Tilt::Draft, at), cx, &mut budget);
+        match ended.inspect_err(|_| cx.scratch.note_unreported(carried))? {
             Tilted::Made(done) => Some(*done),
             Tilted::Stopping(face) => {
                 stopping = Some(face);

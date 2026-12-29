@@ -29,6 +29,13 @@ Turn or draft the flat top of a boss far enough and it reaches the plate the bos
 `move_faces_with` and `draft_faces_with` take the choice. Save it with the feature. A top
 pushed straight down is no tilt, and the choice has no say in it.
 
+The old entry `move_faces` and a new Move Face are not the same. A new feature offers `CutIn`
+and `Stop` (`AtPlate::OFFERED`), starts with `CutIn`, and passes the choice to
+`move_faces_with`. `move_faces` passes `AsBefore`, which is never offered. The two differ
+where the hinge is on or over the top, askew to the block's sides, and only a corner of the
+foot goes below the plate: `move_faces` stops at the plate there, a new Move Face cuts in. A
+new Draft starts with `Stop`, which is what `draft_faces` does.
+
 For example, take a 10 mm cube on a plate 30 x 24 x 4 mm and turn its top by 60° about one
 edge. With `Stop` the boss adds 500/√3 mm³ to the plate and covers 100/√3 mm² of it. With
 `CutIn` the slope goes through the plate and takes another 122.872 mm³ out of it. A wall
