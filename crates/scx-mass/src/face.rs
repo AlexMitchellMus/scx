@@ -54,7 +54,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
-    Aim, Definition, GapError, IsoU, NetProof, Surface, SurfaceJets, pcurve_edge_gap,
+    Aim, Definition, GapError, IsoU, NetProof, Short, Surface, SurfaceJets, pcurve_edge_gap,
 };
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -694,6 +694,24 @@ const GAP_POINTS_SPARED: u64 = 3584;
 /// lab bodies 4 prove none more, 8 prove 32, 16 one more than that and 64 no other.
 const RECORD_POINTS: u64 = 8;
 
+/// The poles of a spline read whole for one point of a search's budget ([`spline_reading`]). Reading
+/// this many takes about 4,600 instructions and bounding a cubic span 77,000 to 200,000, so the
+/// charge is on the high side, and still under a hundredth of the 8 points a knot that such a
+/// search is given ([`gap_work`]). A spline of fewer poles is read for nothing.
+const POLES_A_POINT: u64 = 128;
+
+/// The points a gap's search is charged for reading the edge's spline before it bounds a span: on an
+/// analytic surface it compares a charted trim's spline with the edge's and gathers its points
+/// whole, however short the trim is and whether or not the two agree.
+fn spline_reading(surface: &Surface, curve: &Curve2, edge: &Curve) -> u64 {
+    match (curve, edge) {
+        (Curve2::OnChart(_), Curve::Nurbs(c)) if surface.chart().is_some() => {
+            c.points().len() as u64 / POLES_A_POINT
+        }
+        _ => 0,
+    }
+}
+
 /// Whether `surface` is read through a fitted net whose distance from its definition is a sampled
 /// estimate ([`NetProof::Deferred`]), which [`pcurve_edge_gap`] takes for a bound.
 fn on_an_estimate(surface: &Surface) -> bool {
@@ -727,7 +745,13 @@ fn spared_work(p: &Piece<'_>, edge: &Curve) -> u64 {
 }
 
 /// Proved bounds of the gap between `p`'s pcurve and `edge`, to `aim` where the search gets so far
-/// on `points` points; `None` where it bounds nothing, or would rest on an estimate.
+/// on `points` points; `None` where it bounds nothing, or would rest on an estimate. What reading
+/// the splines takes is charged before they are read ([`spline_reading`]), and the search gets no
+/// more points than `meter` has left.
+///
+/// # Errors
+///
+/// [`Fail::Exhausted`] where `meter` ends before `points` do and the search needed more.
 fn proved_gap(
     surface: &Surface,
     p: &Piece<'_>,
@@ -742,9 +766,16 @@ fn proved_gap(
     if on_an_estimate(surface) {
         return Ok(None);
     }
-    let mut budget = Budget::new(points);
+    meter.charge_aside(spline_reading(surface, curve, edge))?;
+    let given = points.min(meter.remaining());
+    let mut budget = Budget::new(given);
     let gap = pcurve_edge_gap(surface, curve, edge, &over, aim, &mut budget, meter.stop());
     meter.charge_aside(budget.used())?;
+    let ran_out = |why: &Short| matches!(why, Short::Exhausted(_));
+    if given < points && matches!(&gap, Err(GapError::Undecided { why, .. }) if ran_out(why)) {
+        // it was the meter that ended, whether or not the search charged the point it lacked
+        meter.charge_aside(meter.remaining().saturating_add(1))?;
+    }
     let (gap, ended) = match gap {
         Ok(gap) => (gap, true),
         Err(GapError::Undecided { reached, .. }) => (reached, false),
@@ -5188,6 +5219,90 @@ mod tests {
         );
         stop.set();
         assert!(matches!(narrow(&mut meter), Err(Fail::Cancelled)));
+    }
+
+    /// Review 1384P. A trim of one span on a spline of 100,000: the search reads the whole spline
+    /// before it bounds the span, so that reading is charged first, on what the caller has left,
+    /// also where the edge turns out to be another spline at its last pole.
+    #[test]
+    fn a_short_trim_on_a_long_spline_is_charged_for_reading_it() {
+        const SPANS: usize = 100_000;
+        let mm = Length::from_mm;
+        let frame = Frame::new(Point3::new(5.0, 0.0, 8.0), Vec3::Z, Vec3::X).unwrap();
+        let torus = Surface::Torus(
+            scx_surface::Torus::new(frame, mm(12.0), mm(2.0), Sense::Forward).unwrap(),
+        );
+        let chart = torus.chart().unwrap();
+        // the tangent of the test above, run on past the first of its spans
+        let tangent = |last: f64| {
+            let mut knots = vec![0.0];
+            knots.extend((0..=SPANS).map(|i| i as f64));
+            knots.push(SPANS as f64);
+            let mut points: Vec<[f64; 3]> =
+                (0..=SPANS).map(|i| [19.0, 0.001 * i as f64, 8.0]).collect();
+            points[SPANS][0] += last;
+            let knots = KnotVector::new(1, knots).unwrap();
+            Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into())
+        };
+        let (edge, late) = (tangent(0.0), tangent(1.0));
+        let interval = Extent1d::new(0.0, 1.0).unwrap();
+        let ends = [0.0, 1.0].map(|t| chart.inverse(edge.point(t)));
+        let on = OnChart::new(edge.clone(), chart, interval, ends).unwrap();
+        let curve = Curve2::OnChart(on.into());
+        let local = local_trim(&curve).unwrap();
+        let original = UseGeom::Pcurve { curve, interval };
+        let piece = Piece {
+            path: Path::Curve {
+                curve: &local,
+                sign: 1.0,
+                original: Some(&original),
+            },
+            lo: 0.0,
+            hi: 1.0,
+            strip: None,
+        };
+        // the area the strip may be off by, on a budget of `grant` points, and the points charged
+        let read = |edge: &Curve, asked: f64, grant: u64, stop: &scx_num::budget::Stop| {
+            let strip = Strip {
+                edge,
+                tol: 6.4e-5,
+                proved: true,
+                start: edge.point(0.0),
+                end: edge.point(1.0),
+                terms: closure::EdgeTerms::of(edge),
+            };
+            let mut budget = Budget::new(grant);
+            let mut meter = Meter::new(&mut budget, stop);
+            let over = (&piece, &[0.0, 1.0][..]);
+            let found = strip_error(&torus, over, &strip, 4e-8, Some(asked), &mut meter);
+            (found.map(|e| e.off), meter.used())
+        };
+        let narrow =
+            |edge: &Curve, grant: u64, stop: &scx_num::budget::Stop| read(edge, 1e-17, grant, stop);
+        let on = scx_num::budget::Stop::new();
+        let reading = (SPANS as u64 + 1) / POLES_A_POINT;
+        assert_eq!(reading, 781);
+        // the recorded width does where little is asked; else the gap is searched for, and what
+        // is stated goes with the square of a width sixty times less
+        let (recorded, used) = read(&edge, 1.0, 0, &on);
+        assert_eq!(used, 0);
+        let (found, used) = narrow(&edge, reading + 1, &on);
+        assert_eq!(used, reading + 1);
+        assert!(found.unwrap() < 1e-2 * recorded.unwrap());
+        for edge in [&edge, &late] {
+            for grant in [0, 1, reading - 1] {
+                let short = narrow(edge, grant, &on);
+                assert_eq!(short, (Err(Fail::Exhausted(grant)), reading));
+            }
+            // the reading fits, and nothing is left to bound the span with
+            assert_eq!(narrow(edge, reading, &on).0, Err(Fail::Exhausted(reading)));
+        }
+        let stopped = scx_num::budget::Stop::new();
+        stopped.set();
+        for edge in [&edge, &late] {
+            let grant = 2 * reading;
+            assert_eq!(narrow(edge, grant, &stopped), (Err(Fail::Cancelled), 0));
+        }
     }
 
     /// Trimming either end, even by one representable step, keeps the integration curve.

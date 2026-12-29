@@ -231,6 +231,11 @@ impl<'a> Meter<'a> {
         self.budget.used()
     }
 
+    /// The budget's units left: what a search with a budget of its own may take at most.
+    pub(crate) const fn remaining(&self) -> u64 {
+        self.budget.remaining()
+    }
+
     /// Whether an integral since the last call stated a missed run by its estimate alone
     /// ([`Owed::MissedRun`](scx_num::cert::Owed::MissedRun)).
     pub(crate) fn take_missed(&mut self) -> bool {
