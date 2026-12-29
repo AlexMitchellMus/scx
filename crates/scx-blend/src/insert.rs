@@ -2385,7 +2385,7 @@ impl InsertError {
     }
 
     /// Whether this is a stop or a spent budget, whatever wraps it: no other route is tried after
-    /// it.
+    /// it. A defect is none: after one the routes older than [`crate::opposite`] still try the next.
     const fn halts(&self) -> bool {
         matches!(self.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted)
     }
@@ -7278,8 +7278,9 @@ fn blend_uncut(
     earlier: Earlier<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    // what this call's judgement charged before a route chosen after its refusal (PF6211)
-    let charged = cx.scratch.charged();
+    // what this call's judgement charged before a route chosen after its refusal (PF6211), and
+    // what the routes that decline before the blend spent
+    let (charged, unreported) = (cx.scratch.charged(), cx.scratch.unreported());
     if let Some(made) = turned_over_in_turns(body, asks, opts, earlier, cx)? {
         return Ok(made);
     }
@@ -7336,9 +7337,9 @@ fn blend_uncut(
     }
     // two edges opposite each other at a corner, with no wall in common, that the corner's closed
     // form does not take: one after the other ([`crate::opposite`], row `PF11575`), read from the
-    // corner before the build. The reading, the turns and, where they refuse, the blend after them
-    // are on one allowance, and the report counts all of it
-    let mut left = cx.budget();
+    // corner before the build. What the routes above spent and declined, the reading, the turns and,
+    // where they refuse, the blend after them are on one allowance, and the report counts all of it
+    let mut left = rest_since(charged, unreported, cx)?;
     if let Some(made) = opposite_in_turns(body, asks, opts, earlier, &mut left, cx)? {
         return Ok(made);
     }
@@ -7346,13 +7347,31 @@ fn blend_uncut(
     if read == 0 {
         return blend_beside_openings(body, asks, opts, earlier, charged, cx);
     }
-    let after =
-        |cx: &mut Cx<'_>| blend_beside_openings(body, asks, opts, earlier, charged + read, cx);
+    let now = cx.scratch.charged();
+    let after = |cx: &mut Cx<'_>| blend_beside_openings(body, asks, opts, earlier, now, cx);
     let mut made = on_balance(&mut left, cx, after, |m| m.done.report.work)
         .map_err(|e| of_the_whole(e, read))?;
     left.charge(0)?;
-    made.done.report.work += read;
+    made.done.report.work = left.used();
     Ok(made)
+}
+
+/// The operation's allowance less what was spent since the scratch had `charged` and `unreported`
+/// units, that which no report carries noted as charged from here on.
+///
+/// # Errors
+///
+/// A spent budget.
+fn rest_since(
+    charged: u64,
+    unreported: u64,
+    cx: &mut Cx<'_>,
+) -> Result<scx_brep::op::StepBudget, InsertError> {
+    let lost = cx.scratch.take_unreported(unreported);
+    cx.scratch.note_charged(lost);
+    let mut left = cx.budget();
+    left.charge(cx.scratch.charged().saturating_sub(charged))?;
+    Ok(left)
 }
 
 /// [`blend_uncut`] past the routes chosen before the blend whose turns are blends of their own.
@@ -9039,8 +9058,8 @@ fn first_built<T>(
 }
 
 /// `f` on what `left` has, then `left` charged all it spent, whether or not it built: the work noted
-/// in the scratch, that which no report carries among it, and what the blend's report (its work
-/// `stated`) has over that. All of it is noted from here on as charged, so that every allowance about
+/// in the scratch or the blend's report (its work `stated`), whichever is more, and beside it the work
+/// that no report carries. All of it is noted from here on as charged, so that every allowance about
 /// this one counts it once.
 fn on_balance<T>(
     left: &mut Budget,
@@ -9051,11 +9070,10 @@ fn on_balance<T>(
     let (charged, unreported) = (cx.scratch.charged(), cx.scratch.unreported());
     cx.metered(left, |cx| {
         let made = f(cx);
-        let lost = cx.scratch.take_unreported(unreported);
-        cx.scratch.note_charged(lost);
         let noted = cx.scratch.charged().saturating_sub(charged);
         let told = made.as_ref().map_or(0, stated);
-        cx.scratch.note_charged(told.saturating_sub(noted));
+        let lost = cx.scratch.take_unreported(unreported);
+        (cx.scratch).note_charged(told.saturating_sub(noted).saturating_add(lost));
         made
     })
 }
@@ -9273,31 +9291,32 @@ fn in_turns(
     body: &Brep,
     asks: &[BlendAsk],
     turns: &[Vec<BlendAsk>],
-    mut work: u64,
+    work: u64,
     later: Later<'_>,
     opts: &BlendOptions,
     earlier: Earlier<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
-    // each turn's asks' places in `asks`
-    let mut places_of: BTreeMap<EdgeId, usize> = BTreeMap::new();
-    for (i, x) in asks.iter().enumerate() {
-        for &e in &x.edges {
-            places_of.entry(e).or_insert(i);
-        }
-    }
-    let place = |a: &BlendAsk| a.edges.first().and_then(|e| places_of.get(e)).copied();
-    if !styles_kept(body, turns, opts) {
+    // the steps share one allowance, and the report is what they took of it
+    let mut left = cx.budget();
+    // perf: PF11575: a walk over the picks and the corner styles picked, and where there are any over
+    // each turn's edges, once per order tried
+    let places_of = crate::balance::noted(&mut left, cx, |left, cx| {
+        places_in_turns(body, asks, turns, opts, left, cx.stop)
+    })?;
+    let Some(places_of) = places_of else {
         return Ok(None);
-    }
+    };
+    let place = |a: &BlendAsk| a.edges.first().and_then(|e| places_of.get(e)).copied();
     let mut at = body.clone();
     let mut changes: Option<Changes> = None;
     let (mut made, mut corners) = (Vec::new(), Vec::new());
     let mut chains = 0;
-    let mut left = cx.budget();
     for (k, turn) in turns.iter().enumerate() {
         cx.stop.check()?;
         left.charge(0)?;
+        #[cfg(test)]
+        turn_orders::began(left.remaining(), cx);
         cx.trace.event(scx_brep::op::Event::Progress {
             done: k as u64,
             total: turns.len() as u64,
@@ -9436,7 +9455,6 @@ fn in_turns(
             made.push(x);
         }
         chains = next;
-        work += done.report.work;
         changes = Some(match changes {
             None => done.changes,
             Some(first) => first.then(done.changes, &done.body, |o| o),
@@ -9444,7 +9462,7 @@ fn in_turns(
         at = done.body;
     }
     left.charge(0)?;
-    let report = reported(&at, work);
+    let report = reported(&at, work.saturating_add(left.used()));
     Ok(Some(Blended::new(
         Done::new(at, changes.unwrap_or_default(), report),
         made,
@@ -9458,29 +9476,53 @@ fn joins_any(before: &Changes, asks: &[BlendAsk]) -> bool {
         .any(|m| !m.absorbed.is_empty() && asks.iter().any(|a| a.edges.contains(&m.survivor)))
 }
 
-/// Whether no turn parts the edges that meet at a vertex a corner style is picked at
-/// ([`BlendOptions::corner_at`]): between two turns there is no corner there to build in it, and it
-/// would be lost.
-fn styles_kept(body: &Brep, turns: &[Vec<BlendAsk>], opts: &BlendOptions) -> bool {
-    let auto = crate::CornerChoice::Auto;
-    let picks = opts.corner_at.iter().filter(|c| c.corner != auto);
-    let picked: BTreeSet<VertexId> = picks.map(|c| c.vertex).collect();
+/// The place in `asks` of the ask of each asked edge. `None` where a turn parts the edges that meet at
+/// a vertex a corner style is picked at ([`BlendOptions::corner_at`]): between two turns there is no
+/// corner there to build in it, and it would be lost.
+///
+/// # Errors
+///
+/// A spent budget or a stop: every pick, style and turn's edge read is charged to `left`.
+fn places_in_turns(
+    body: &Brep,
+    asks: &[BlendAsk],
+    turns: &[Vec<BlendAsk>],
+    opts: &BlendOptions,
+    left: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<BTreeMap<EdgeId, usize>>, InsertError> {
+    use crate::opposite::pay;
+    let mut places: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    for (i, x) in asks.iter().enumerate() {
+        for &e in &x.edges {
+            pay(left, stop, 1)?;
+            places.entry(e).or_insert(i);
+        }
+    }
+    let mut picked: BTreeSet<VertexId> = BTreeSet::new();
+    for c in &opts.corner_at {
+        pay(left, stop, 1)?;
+        if c.corner != crate::CornerChoice::Auto {
+            picked.insert(c.vertex);
+        }
+    }
     if picked.is_empty() {
-        return true;
+        return Ok(Some(places));
     }
     // the turn of the edges seen so far at each
     let mut at: BTreeMap<VertexId, usize> = BTreeMap::new();
     for (k, turn) in turns.iter().enumerate() {
         for e in turn.iter().flat_map(|a| &a.edges) {
+            pay(left, stop, 1)?;
             let ends = body.edge(*e).into_iter().flat_map(scx_brep::Edge::ends);
             for v in ends.filter(|v| picked.contains(v)) {
                 if *at.entry(v).or_insert(k) != k {
-                    return false;
+                    return Ok(None);
                 }
             }
         }
     }
-    true
+    Ok(Some(places))
 }
 
 /// Names what a turn's warning says of the body it was given by the entities of `body` they are
@@ -50791,7 +50833,191 @@ mod beside_tests {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod turn_orders {
     use super::*;
-    use scx_brep::op::PlainCx;
+    use scx_brep::op::{PlainCx, Scratch, Settings};
+
+    /// A turn as it began: the address of the stop its operation polls, which tells one test's
+    /// turns from another's, the units left to it and those charged before it.
+    type Began = (usize, u64, u64);
+
+    static BEGAN: Mutex<Vec<Began>> = Mutex::new(Vec::new());
+
+    fn of(stop: &Stop) -> usize {
+        core::ptr::from_ref(stop).addr()
+    }
+
+    /// Notes a turn as it begins ([`in_turns`]).
+    pub(super) fn began(left: u64, cx: &Cx<'_>) {
+        let turn = (of(cx.stop), left, cx.scratch.charged());
+        BEGAN.lock().unwrap().push(turn);
+    }
+
+    /// The turns begun under `stop` so far, taken off the list.
+    fn turns_begun(stop: &Stop) -> Vec<(u64, u64)> {
+        let mut all = BEGAN.lock().unwrap();
+        let (mine, others) = all.drain(..).partition(|t| t.0 == of(stop));
+        *all = others;
+        drop(all);
+        let mine: Vec<Began> = mine;
+        mine.into_iter()
+            .map(|(_, left, charged)| (left, charged))
+            .collect()
+    }
+
+    /// `f` on `grant` units, with the work charged.
+    fn on<T>(grant: u64, stop: &Stop, f: impl FnOnce(&mut Cx<'_>) -> T) -> (T, u64) {
+        let doc = scx_brep::Document::default();
+        let settings = Settings::new()
+            .with_proofs(Proofs::Sample)
+            .with_budget(grant);
+        let mut scratch = Scratch::new();
+        let trace = scx_brep::op::NoTrace;
+        let got = f(&mut Cx::new(&doc, &settings, &mut scratch, stop, &trace));
+        (got, scratch.charged())
+    }
+
+    /// A box under a loft whose top is turned, and the two edges opposite each other at a corner
+    /// between them: the box's upright and the loft's leaning edge.
+    fn turned() -> (Brep, [EdgeId; 2]) {
+        let (s, c) = (scx_num::fmath::sin(0.26), scx_num::fmath::cos(0.26));
+        let base = [[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
+        let top = base.map(|[x, y]: [f64; 2]| [0.7 * (x * c - y * s), 0.7 * (x * s + y * c)]);
+        let doc = scx_brep::Document::default();
+        let mut own = PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let (up, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        let at = |p: Point3| scx_num::frame::Frame::new(p, up, x).unwrap();
+        let section = |z: f64, p: [[f64; 2]; 4]| {
+            let p = p.map(|[x, y]| Point2::new(x, y));
+            let sides = (0..4).map(|k| scx_planar::Segment::line(p[k], p[(k + 1) % 4]));
+            scx_make::loft::Section::new(at(Point3::new(0.0, 0.0, z)), sides.collect())
+        };
+        let sections = [section(0.0, base), section(12.0, top)];
+        let above = scx_make::loft::loft(&sections, &scx_make::loft::Loft::new(), &mut cx);
+        let size = [20.0, 20.0, 10.0].map(Length::from_mm);
+        let below = scx_make::block(&at(Point3::new(-10.0, -10.0, -10.0)), size, &mut cx);
+        let (below, above) = (below.unwrap().body, above.unwrap().body);
+        let body = boolean(&below, &above, BooleanOp::Union, &mut cx);
+        let body = body.unwrap().body;
+        let far = |z: f64, [x, y]: [f64; 2]| {
+            let near = |p: Point3, q: [f64; 3]| {
+                (p.x - q[0]).abs() + (p.y - q[1]).abs() + (p.z - q[2]).abs() < 1e-6
+            };
+            let ends = [[10.0, 10.0, 0.0], [x, y, z]];
+            let mut edges = body.edges().filter(|e| {
+                let [a, b] = [e.start().point(), e.end().point()];
+                near(a, ends[0]) && near(b, ends[1]) || near(b, ends[0]) && near(a, ends[1])
+            });
+            edges.next().unwrap().id()
+        };
+        let picks = [far(-10.0, base[2]), far(12.0, top[2])];
+        (body, picks)
+    }
+
+    fn chamfers(edges: [EdgeId; 2]) -> Vec<BlendAsk> {
+        let of = |e| BlendAsk {
+            edges: vec![e],
+            size: crate::Size::Chamfer(crate::Chamfer::Equal(Length::from_mm(1.0))),
+            section: scx_surface::blend::Section::Chord,
+        };
+        edges.map(of).to_vec()
+    }
+
+    /// Each turn begins on the grant less all that was charged before it, what the routes read and
+    /// declined before the turns were chosen among it, and the report counts that once.
+    #[test]
+    fn each_turn_begins_on_what_everything_before_it_left() {
+        let (body, edges) = turned();
+        let (asks, opts, stop) = (chamfers(edges), BlendOptions::default(), Stop::new());
+        let run = |grant: u64| {
+            drop(turns_begun(&stop));
+            let (got, used) = on(grant, &stop, |cx| blend_with(&body, &asks, &opts, cx));
+            (got, used, turns_begun(&stop))
+        };
+        let (made, all, began) = run(u64::MAX);
+        assert_eq!(made.unwrap().done.report.work, all);
+        assert_eq!(began.len(), 2);
+        for grant in [2 * all, all, all - 1] {
+            let (_, _, began) = run(grant);
+            assert_eq!(began.len(), 2, "{grant}");
+            for (left, charged) in began {
+                assert!(left <= grant - charged, "{grant}: {left} after {charged}");
+            }
+        }
+    }
+
+    /// Work left out of a report is beside the work the report states, not part of it.
+    #[test]
+    fn work_in_no_report_is_charged_beside_the_report() {
+        let (body, _) = part();
+        for (grant, builds) in [(105, true), (104, false), (100, false)] {
+            let mut left = Budget::new(grant);
+            let (got, charged) = on(grant, &Stop::new(), |cx| {
+                let got = first_built(&[()], &mut left, cx, |(), _, cx| {
+                    cx.scratch.note_charged(60);
+                    cx.scratch.note_unreported(5);
+                    Ok(Some(unchanged(&body, 100)))
+                });
+                assert_eq!(cx.scratch.unreported(), 0);
+                got
+            });
+            assert_eq!((left.used(), charged), (105, 105), "{grant}");
+            match got {
+                Ok(Some(_)) => assert!(builds, "{grant}"),
+                Err(e) => assert!(!builds && e.kind() == ErrorKind::Exhausted, "{grant}"),
+                Ok(None) => panic!("{grant}"),
+            }
+        }
+    }
+
+    /// The walk over the picks and the corner styles before the first turn is paid for, noted as
+    /// charged, and ends at a stop.
+    #[test]
+    fn reading_the_picks_of_the_turns_is_paid_and_stopped() {
+        let (body, edges) = turned();
+        let asks = chamfers(edges);
+        let turns: Vec<Vec<BlendAsk>> = asks.iter().map(|a| vec![a.clone()]).collect();
+        let corner = body.edge(edges[0]).unwrap().ends();
+        let corner = corner.into_iter().find(|v| {
+            let other = body.edge(edges[1]).unwrap().ends();
+            other.into_iter().any(|x| x == *v)
+        });
+        let styled = |corner| BlendOptions {
+            corner_at: vec![crate::CornerAt {
+                vertex: body.edge(edges[0]).unwrap().start().id(),
+                corner,
+            }],
+            ..BlendOptions::default()
+        };
+        // two picks, a style, and where one is picked the two turns' edges
+        let mut ball = styled(crate::CornerChoice::RollingBall);
+        ball.corner_at[0].vertex = corner.unwrap();
+        for (opts, all) in [(styled(crate::CornerChoice::Auto), 3), (ball, 5)] {
+            let read = |grant: u64, stop: &Stop| {
+                let mut left = Budget::new(grant);
+                let got = places_in_turns(&body, &asks, &turns, &opts, &mut left, stop);
+                (got, left.used())
+            };
+            let stop = Stop::new();
+            let (got, used) = read(u64::MAX, &stop);
+            assert_eq!(got.unwrap().map(|p| p.len()), (all == 3).then_some(2));
+            assert_eq!(used, all);
+            for grant in 0..all {
+                let (got, used) = read(grant, &stop);
+                assert_eq!(got.unwrap_err().kind(), ErrorKind::Exhausted);
+                assert_eq!(used, grant + 1);
+                let (got, charged) = on(grant, &stop, |cx| {
+                    let (later, earlier) = (Later::Carried, Earlier::of(&opts, &[], &[]));
+                    in_turns(&body, &asks, &turns, 0, later, &opts, earlier, cx)
+                });
+                assert_eq!(got.unwrap_err().kind(), ErrorKind::Exhausted);
+                assert_eq!(charged, grant + 1);
+            }
+            stop.set();
+            let (got, used) = read(u64::MAX, &stop);
+            assert_eq!(got.unwrap_err().kind(), ErrorKind::Cancelled);
+            assert_eq!(used, 0);
+        }
+    }
 
     fn part() -> (Brep, EdgeId) {
         let doc = scx_brep::Document::default();

@@ -49,7 +49,7 @@ pub(crate) struct Turns {
 }
 
 /// One unit of a walk over the picks, or `n` of them, paid and the stop polled.
-fn pay(budget: &mut Budget, stop: &Stop, n: usize) -> Result<(), InsertError> {
+pub(crate) fn pay(budget: &mut Budget, stop: &Stop, n: usize) -> Result<(), InsertError> {
     stop.check()?;
     Ok(budget.charge(n as u64)?)
 }
@@ -184,17 +184,29 @@ pub(crate) fn turns(
     let chamfer = |a: &BlendAsk| {
         matches!(a.size, Size::Chamfer(Chamfer::Equal(_))) && a.section == Section::Chord
     };
-    let chamfers = asks.iter().all(chamfer);
-    if !opts.setbacks.is_empty()
-        || opts.any_swept()
-        || !(chamfers || asks.iter().all(round))
-        || asks.iter().map(|a| a.edges.len()).sum::<usize>() < 2
-    {
+    // a request of one edge, or one a setback is asked of, costs nothing
+    let one = asks.len() < 2 && asks.first().is_none_or(|a| a.edges.len() < 2);
+    if one || !opts.setbacks.is_empty() {
         return Ok(None);
     }
+    // (as `any_swept`)
+    if opts.edge_turns.is_empty() && opts.turn == TurnChoice::Swept {
+        return Ok(None);
+    }
+    for t in &opts.edge_turns {
+        pay(budget, cx.stop, 1)?;
+        if t.turn == TurnChoice::Swept {
+            return Ok(None);
+        }
+    }
+    let chamfers = asks.first().is_some_and(chamfer);
     // the asked edges in the body's order, each with its size
     let mut sized: BTreeMap<EdgeId, f64> = BTreeMap::new();
     for a in asks {
+        pay(budget, cx.stop, 1)?;
+        if !(if chamfers { chamfer(a) } else { round(a) }) {
+            return Ok(None);
+        }
         for &e in &a.edges {
             pay(budget, cx.stop, 1)?;
             sized.insert(e, a.size.scale().mm());
@@ -334,6 +346,7 @@ pub(crate) fn turns(
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+    use crate::EdgeTurn;
     use scx_brep::op::PlainCx;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
@@ -382,11 +395,21 @@ mod tests {
         grant: u64,
         stop: &Stop,
     ) -> (Result<bool, InsertError>, u64) {
+        read_as(body, asks, &BlendOptions::default(), grant, stop)
+    }
+
+    fn read_as(
+        body: &Brep,
+        asks: &[BlendAsk],
+        opts: &BlendOptions,
+        grant: u64,
+        stop: &Stop,
+    ) -> (Result<bool, InsertError>, u64) {
         let doc = scx_brep::Document::default();
         let mut own = PlainCx::new();
         let mut budget = Budget::new(grant);
         let cx = own.cx_stopping(&doc, stop);
-        let got = turns(body, asks, &BlendOptions::default(), &mut budget, &cx);
+        let got = turns(body, asks, opts, &mut budget, &cx);
         (got.map(|t| t.is_some()), budget.used())
     }
 
@@ -417,6 +440,44 @@ mod tests {
             assert!(!read(&body, &asks, all, &stop).0.unwrap());
             stop.set();
             let (got, used) = read(&body, &asks, u64::MAX, &stop);
+            assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
+            assert_eq!(used, 0);
+        }
+    }
+
+    /// An ask unlike the others, or a swept turn, that comes last in a long list is found by a walk
+    /// that is paid for and ends at a short grant and at a stop.
+    #[test]
+    fn what_rules_the_turns_out_is_looked_for_on_the_allowance() {
+        for swept in [false, true] {
+            let last = |n: u32| {
+                let (body, mut asks) = uprights(n, false);
+                let mut opts = BlendOptions::default();
+                for a in &mut asks {
+                    a.size = Size::Chamfer(Chamfer::Equal(Length::from_mm(0.01)));
+                    a.section = Section::Chord;
+                }
+                if swept {
+                    let rule = |a: &BlendAsk| EdgeTurn::new(a.edges[0], TurnChoice::Auto, 0);
+                    opts.edge_turns = asks.iter().map(rule).collect();
+                    opts.edge_turns.last_mut().unwrap().turn = TurnChoice::Swept;
+                } else {
+                    asks.last_mut().unwrap().section = Section::Circle;
+                }
+                (body, asks, opts)
+            };
+            let stop = Stop::new();
+            let (body, asks, opts) = last(40);
+            let (got, all) = read_as(&body, &asks, &opts, u64::MAX, &stop);
+            assert!(!got.unwrap());
+            assert!((40..=80).contains(&all), "{all}");
+            for grant in 0..all {
+                let (got, used) = read_as(&body, &asks, &opts, grant, &stop);
+                assert!(matches!(got, Err(InsertError::Exhausted(_))), "{grant}");
+                assert_eq!(used, grant + 1);
+            }
+            stop.set();
+            let (got, used) = read_as(&body, &asks, &opts, u64::MAX, &stop);
             assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
             assert_eq!(used, 0);
         }

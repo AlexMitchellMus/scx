@@ -281,8 +281,7 @@ fn turns_are_built_on_one_allowance_and_stopped_in_either_order() {
         let (made, began, all) = granted(b, &asks, u64::MAX, None);
         let made = made.unwrap();
         assert_eq!(began, steps, "{case}");
-        // (what a chamfer reads for the routes before this one is charged, and in no report)
-        assert!(made.done.report.work <= all, "{case}");
+        assert_eq!(made.done.report.work, all, "{case}");
         // the grants that end in each step: a march takes a share of what is left, so near the whole
         // work one grant may build where a larger one is spent, but none builds past itself
         let mut ended = vec![0; 5];
@@ -296,7 +295,7 @@ fn turns_are_built_on_one_allowance_and_stopped_in_either_order() {
             match got {
                 Ok(m) => {
                     assert!(used <= grant && began == steps, "{case}: {used} of {grant}");
-                    assert!(m.done.report.work <= used, "{case}: {grant}");
+                    assert_eq!(m.done.report.work, used, "{case}: {grant}");
                     let off = vol(&m.done.body) - vol(&made.done.body);
                     assert!(off.abs() < 1e-4, "{case}: {grant}, {off}");
                 }
