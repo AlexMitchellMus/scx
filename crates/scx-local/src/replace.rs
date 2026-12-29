@@ -3075,6 +3075,11 @@ fn nearer_ellipse(
     })
 }
 
+/// How much of the section tolerance a fitted curve may be off by past its own run and still go
+/// on as its edge: with all of it the edge stood up to that far off each of its walls, and where
+/// they cross at a small angle the faces ran through each other.
+const PAST_RUN: f64 = 0.1;
+
 /// Whether parameter `t` of curve `c` lies on `run` itself, no slack granted (row PF6282: a
 /// crossing past an unchanged edge's end is not on its recorded run, though [`Work::on_run`]
 /// reads it there). A `t` in the run is on it as it stands; another `t` of a periodic curve is
@@ -6281,6 +6286,8 @@ impl Work<'_, '_> {
         // the square root of the zone along the curve.
         let mut found: Option<Point3> = None;
         let mut touch: Option<Point3> = None;
+        // A crossing on a fitted trim past its run, within the tolerance of the walls only.
+        let mut past: Option<Point3> = None;
         let mut undecided = false;
         // A crossing on an unchanged edge's recorded run: the faces it is read against at that
         // edge's accuracy, the edge and the face crossed.
@@ -6361,13 +6368,18 @@ impl Work<'_, '_> {
                         // when it crosses the moved wall exactly. Let a fresh
                         // section of the walls place the corner if this point
                         // misses one of its three supports. A trim that records
-                        // nothing says no more of where it runs on.
+                        // nothing says no more of where it runs on. One that is
+                        // off by most of the tolerance there already leaves its
+                        // walls: it stands only where no section places the corner.
                         if faces.len() == 3
                             && *rank == 0
                             && matches!(c, Curve::Nurbs(_))
                             && at.is_some_and(|(hand, t)| hand.rides(t).is_none())
-                            && !self.on_all(&faces, p)?
+                            && !self.on_all_within(&faces, p, PAST_RUN * self.tol)?
                         {
+                            if past.is_none() && self.on_all(&faces, p)? {
+                                past = Some(p);
+                            }
                             continue;
                         }
                         found = Some(p);
@@ -6400,7 +6412,7 @@ impl Work<'_, '_> {
         }
         let all: Vec<FaceId> = faces.iter().copied().collect();
         // a touch places the vertex only where no candidate may cross: one undecided may
-        let p = match found.or_else(|| touch.filter(|_| !undecided)) {
+        let p = match found.or(past).or_else(|| touch.filter(|_| !undecided)) {
             Some(p) => p,
             None if undecided => return Err(ReplaceUnsupported::Undecided { vertex: v }.into()),
             // A vertex partway along one section, with no curve to cross it: its nearest
@@ -6500,9 +6512,19 @@ impl Work<'_, '_> {
 
     /// Whether `p` lies on the new surface of each of `faces`, within the tolerance.
     fn on_all(&mut self, faces: &BTreeSet<FaceId>, p: Point3) -> Result<bool, LocalError> {
+        self.on_all_within(faces, p, self.tol)
+    }
+
+    /// Whether `p` lies within `reach` of each of `faces`' surfaces.
+    fn on_all_within(
+        &mut self,
+        faces: &BTreeSet<FaceId>,
+        p: Point3,
+        reach: f64,
+    ) -> Result<bool, LocalError> {
         for &f in faces {
             let s = self.surface_of(f)?.clone();
-            if self.foot(&s, p)?.1 > self.tol {
+            if self.foot(&s, p)?.1 > reach {
                 return Ok(false);
             }
         }
@@ -7546,7 +7568,8 @@ impl Work<'_, '_> {
     /// Whether edge `e`'s curve, a NURBS curve over a bounded domain (a traced section),
     /// lies farther than the section tolerance from one of its ends' new places in `vertices`:
     /// the edge runs past where its curve stops. The curve is the edge's own, or its `image`
-    /// where the carry moved both its faces. A line runs on as its line and an analytic curve
+    /// where the carry moved both its faces; its own, past its run, may miss only by
+    /// [`PAST_RUN`] of it. A line runs on as its line and an analytic curve
     /// on its closed form ([`Self::edge`]). An end not moved stays on it, and so does one
     /// carried by the same map as its edge.
     fn falls_short(
@@ -7557,7 +7580,7 @@ impl Work<'_, '_> {
     ) -> Result<bool, LocalError> {
         let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
         let geom = edge.geometry();
-        let EdgeShape::Curve { curve, .. } = &geom.shape else {
+        let EdgeShape::Curve { curve, interval } = &geom.shape else {
             return Ok(false);
         };
         let curve = image.unwrap_or(curve);
@@ -7572,7 +7595,11 @@ impl Work<'_, '_> {
                 continue;
             }
             let found = self.feet.invert(curve, p, None, self.budget, self.stop)?;
-            if found.foot().distance > self.tol {
+            let foot = found.foot();
+            // An edge's own curve is fitted along its run alone ([`Self::vertex`]).
+            let past = image.is_none() && !within_run(curve, interval, foot.at);
+            let reach = if past { PAST_RUN * self.tol } else { self.tol };
+            if foot.distance > reach {
                 return Ok(true);
             }
         }

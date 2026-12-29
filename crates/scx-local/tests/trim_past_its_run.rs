@@ -137,3 +137,34 @@ fn so_does_one_whose_trim_records_nothing() {
         moves(turned, Vec3::new(0.3, 0.2, 0.0), None);
     }
 }
+
+/// Uprights that drift off by less than the resolution above the post: the new corners are where the
+/// walls and the top meet, not on the drifting curves, and the uprights run on along the walls.
+#[test]
+fn a_trim_that_drifts_past_its_run_is_not_followed() {
+    let (body, top) = post(4, Vec3::new(6e-6, 5e-6, 0.0), None);
+    let doc = Document::default();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = move_faces(&body, &[top], Motion::Translate(Vec3::Z * 8.0), &mut cx)
+            .unwrap()
+            .body;
+        let off = |p: Point3| (p.x.min(6.0 - p.x).abs()).max(p.y.min(4.0 - p.y).abs());
+        for e in made.edges() {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                panic!("an edge has a curve");
+            };
+            let (p, q) = (curve.point(interval.min()), curve.point(interval.max()));
+            if (p.z - q.z).abs() < 1.0 {
+                continue;
+            }
+            for i in 0..=20 {
+                let t = f64::from(i) / 20.0;
+                let at = curve.point(interval.min() + t * (interval.max() - interval.min()));
+                assert!(off(at) <= 1e-6, "{proofs:?}: {at:?}");
+            }
+        }
+    }
+}
