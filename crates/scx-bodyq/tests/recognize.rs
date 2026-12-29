@@ -1304,6 +1304,82 @@ fn two_holes_stack_or_not_in_either_order() {
     assert!((1000..3000).contains(&stacked), "{stacked} of 4000 stack");
 }
 
+/// Two holes that share a line and an end are a stack however far along the line they lie, in
+/// either order and with either's axis turned round; beside the line by more than the tolerance
+/// they are none.
+#[test]
+fn two_holes_far_along_a_slanted_line_stack() {
+    for along in [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0]] {
+        let axis = Vec3::new(along[0], along[1], along[2])
+            .normalized()
+            .unwrap();
+        // square to each of the three
+        let beside = Vec3::new(1.0, -1.0, 0.0).normalized().unwrap();
+        let beside = if along[1] == 0.0 { UnitVec3::Y } else { beside };
+        for h in [
+            0.0,
+            f64::from(1_u32 << 24),
+            fmath::powi(2.0, 48),
+            fmath::powi(2.0, 49),
+        ] {
+            for (off, one) in [(0.0, 1), (0.09, 1), (0.11, 0), (-3.0, 0)] {
+                let at = |by: f64, t: [f64; 2]| Bore {
+                    point: (*beside * by).to_point(),
+                    axis,
+                    ..hole([0.0; 3], t, 4.0)
+                };
+                let turned = |b: Bore| Bore {
+                    axis: -b.axis,
+                    t: [-b.t[1], -b.t[0]],
+                    ..b
+                };
+                let (a, b) = (at(0.0, [h, h + 5.0]), at(off, [h + 5.0, h + 10.0]));
+                let elsewhere = hole([700.0, -300.0, 20.0], [0.0, 5.0], 4.0);
+                for (a, b) in [(a, b), (b, a), (a, turned(b)), (turned(b), a)] {
+                    let what = format!("{off} beside, {h} along {along:?}");
+                    let s = stacks(&[&[a], &[b]], &opts());
+                    assert_eq!(s.stacks.len(), one, "{what}");
+                    let s = stacks(&[&[a], &[elsewhere], &[b]], &opts());
+                    assert_eq!(s.stacks.len(), one, "{what}, a third hole elsewhere");
+                }
+            }
+        }
+    }
+}
+
+/// A hole whose point lies far off along its line and one whose point is at hand are looked for
+/// by the same foot: they are one line where their walls meet.
+#[test]
+fn a_far_point_on_the_line_loses_no_stack() {
+    let axis = Vec3::new(1.0, 1.0, 1.0).normalized().unwrap();
+    for far in [
+        fmath::powi(2.0, 20),
+        -fmath::powi(2.0, 40),
+        fmath::powi(2.0, 49),
+    ] {
+        // equal coordinates, on the line to the last digit
+        let at = |x: f64, t: [f64; 2]| Bore {
+            axis,
+            ..hole([x; 3], t, 4.0)
+        };
+        let near = at(0.0, [0.0, 5.0]);
+        let long = far.abs() * 2.0;
+        // from the far point past the near hole, whichever way round
+        let through = at(far, [-long, long]);
+        for others in [0, 5] {
+            let others: Vec<Bore> = (0..others)
+                .map(|i| hole([100.0 * f64::from(i), 50.0, 3.0], [0.0, 5.0], 4.0))
+                .collect();
+            for pair in [[near, through], [through, near]] {
+                let [a, b] = pair;
+                let s = stacks(&[&[a], &others, &[b]], &opts());
+                let what = format!("{far}, {} others", others.len());
+                assert_eq!(s.stacks.len(), 1, "{what}: {s:?}");
+            }
+        }
+    }
+}
+
 /// A search that is stopped, or has nothing to spend, before it starts finds nothing, however few
 /// the holes; one whose grant ends while the holes' middle is taken ends there.
 #[test]

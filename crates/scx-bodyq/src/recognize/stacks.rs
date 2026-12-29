@@ -25,6 +25,7 @@
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -214,6 +215,12 @@ struct Meter<'a> {
     n: u64,
 }
 
+/// How many bores or places a pass reads for one unit.
+const BLOCK: usize = 64;
+
+/// How many places a median is taken of, at most, evenly through all.
+const SAMPLE: usize = 1024;
+
 impl Meter<'_> {
     /// Pays for one unit before it is done, and polls at the first and at every 64th: a unit is
     /// at most the 27 buckets of one width.
@@ -223,6 +230,55 @@ impl Meter<'_> {
             self.stop.check()?;
         }
         self.n += 1;
+        Ok(())
+    }
+
+    /// Pays for the `n`th item of a pass before it is read, a unit at the first of every `block`,
+    /// and polls there.
+    fn read(&mut self, n: &mut usize, block: usize) -> Result<(), BodyqError> {
+        if n.is_multiple_of(block) {
+            self.budget.charge(1)?;
+            self.stop.check()?;
+        }
+        *n += 1;
+        Ok(())
+    }
+}
+
+/// The bores of all bodies, one after another, and which of them are round.
+#[derive(Default)]
+struct Gathered {
+    refs: Vec<Ref>,
+    /// Each bore a set of its own.
+    parent: Vec<usize>,
+    rounds: Vec<usize>,
+    slots: Vec<usize>,
+    /// The round bores' points that are numbers.
+    points: Vec<Vec3>,
+}
+
+impl Gathered {
+    /// A body is read as a bore is: many may have none.
+    fn read(&mut self, bodies: &[&[Bore]], meter: &mut Meter<'_>) -> Result<(), BodyqError> {
+        let mut n = 0;
+        for (body, bores) in bodies.iter().enumerate() {
+            meter.read(&mut n, BLOCK)?;
+            for (index, b) in bores.iter().enumerate() {
+                meter.read(&mut n, BLOCK)?;
+                let r = self.refs.len();
+                self.refs.push((body, index));
+                self.parent.push(r);
+                if b.slot.is_some() {
+                    self.slots.push(r);
+                    continue;
+                }
+                self.rounds.push(r);
+                let point = b.point.to_vec();
+                if point.is_finite() {
+                    self.points.push(point);
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -241,36 +297,24 @@ pub fn stack_bores(
     stop: &Stop,
 ) -> Result<Stacks, BodyqError> {
     stop.check()?;
-    let refs: Vec<Ref> = bodies
-        .iter()
-        .enumerate()
-        .flat_map(|(b, bs)| (0..bs.len()).map(move |i| (b, i)))
-        .collect();
+    let mut meter = Meter { budget, stop, n: 0 };
+    let mut gathered = Gathered::default();
+    gathered.read(bodies, &mut meter)?;
+    let Gathered {
+        refs,
+        mut parent,
+        rounds,
+        slots,
+        points,
+    } = gathered;
     let bore = |r: usize| -> Option<&Bore> {
         refs.get(r)
             .and_then(|&(b, i)| bodies.get(b).and_then(|bs| bs.get(i)))
     };
-    let mut meter = Meter { budget, stop, n: 0 };
-    let mut parent: Vec<usize> = (0..refs.len()).collect();
-    let (mut rounds, mut slots) = (Vec::new(), Vec::new());
-    let mut points = Vec::new();
-    for i in 0..refs.len() {
-        // reading 64 bores is no more work than looking in the buckets of one width
-        if i.is_multiple_of(64) {
-            meter.tick()?;
-        }
-        match bore(i) {
-            Some(b) if b.slot.is_none() => {
-                points.extend(Some(b.point.to_vec()).filter(|p| p.is_finite()));
-                rounds.push(i);
-            }
-            _ => slots.push(i),
-        }
-    }
     // Round holes join through their lines' feet ([`Lines`]), one direction with another, and only
     // those that may be on one line are compared, exactly. A line too far out for a foot is
     // compared with every other.
-    let centre = middle(&points);
+    let centre = middle(&points, &mut meter)?;
     let mut near: Vec<(usize, &Bore)> = Vec::new();
     let mut footless: Vec<usize> = Vec::new();
     for &r in &rounds {
@@ -278,7 +322,7 @@ pub fn stack_bores(
         let Some(b) = bore(r).filter(|b| finite(b)) else {
             continue;
         };
-        if has_foot(b, centre) {
+        if has_foot(b, centre, o.axis_tolerance) {
             near.push((r, b));
         } else {
             footless.push(r);
@@ -292,10 +336,10 @@ pub fn stack_bores(
     let mut lines = Lines::of(&near, centre, o.axis_tolerance, &mut meter)?;
     for (few, many) in std::mem::take(&mut lines.pairs) {
         for at in 0..lines.ways.get(few).map_or(0, |w| w.members.len()) {
-            let Some((i, met)) = lines.met(few, at, many, &mut meter)? else {
+            let Some((i, mut met)) = lines.met(few, at, many, &mut meter)? else {
                 continue;
             };
-            for j in met {
+            while let Some(j) = met.next(&mut meter)? {
                 // each pair of one direction once
                 if few == many && j <= i {
                     continue;
@@ -597,16 +641,8 @@ impl<'a> Lines<'a> {
         tol: f64,
         meter: &mut Meter<'_>,
     ) -> Result<Self, BodyqError> {
-        let mut far: Vec<f64> = bores
-            .iter()
-            .map(|(_, b)| norm(b.point.to_vec() - centre))
-            .collect();
-        let half = far.len() / 2;
-        let usual = if half < far.len() {
-            *far.select_nth_unstable_by(half, f64::total_cmp).1
-        } else {
-            0.0
-        };
+        let from = |&(_, b): &(usize, &Bore)| norm(b.point.to_vec() - centre);
+        let usual = median(bores, from, meter)?.unwrap_or(0.0);
         let mut grain = 0.0625;
         while grain * usual > tol && grain > 1e-12 {
             grain *= 0.5;
@@ -636,32 +672,35 @@ impl<'a> Lines<'a> {
         grain: f64,
         meter: &mut Meter<'_>,
     ) -> Result<Vec<Way<'a>>, BodyqError> {
-        let mut by: BTreeMap<[i64; 3], Vec<(usize, &'a Bore)>> = BTreeMap::new();
-        for (n, &(i, b)) in bores.iter().enumerate() {
-            if n.is_multiple_of(16) {
-                meter.tick()?;
-            }
+        let mut ways: Vec<Way<'a>> = Vec::new();
+        let mut by: BTreeMap<[i64; 3], usize> = BTreeMap::new();
+        let mut n = 0;
+        for &(i, b) in bores {
+            meter.read(&mut n, 16)?;
+            let own = canonical(*b.axis);
             // An axis of the frame is in the middle of a cell, so noise in it parts nothing.
-            let Vec3 { x, y, z } = canonical(*b.axis) * (1.0 / grain);
+            let Vec3 { x, y, z } = own * (1.0 / grain);
             let cell = [x, y, z].map(|x| x.round() as i64);
-            by.entry(cell).or_default().push((i, b));
-        }
-        let way = |members: Vec<(usize, &'a Bore)>| {
-            let axis = canonical(*members.first()?.1.axis);
-            // past a right angle there is no more to part by
-            let sine = |b: &Bore| {
-                let long = reach(b);
-                if long > tol { tol / long } else { 1.0 }
+            let at = *by.entry(cell).or_insert_with(|| {
+                ways.push(Way {
+                    axis: own,
+                    sine: 0.0,
+                    members: Vec::new(),
+                    feet: Near::new(Vec::new(), tol),
+                });
+                ways.len() - 1
+            });
+            let Some(way) = ways.get_mut(at) else {
+                continue;
             };
-            let foot = |b: &Bore| across(b.point.to_vec() - centre, *b.axis);
-            Some(Way {
-                axis,
-                sine: members.iter().map(|(_, b)| sine(b)).fold(0.0, f64::max),
-                feet: Near::new(members.iter().map(|&(i, b)| (i, foot(b))).collect(), tol),
-                members,
-            })
-        };
-        Ok(by.into_values().filter_map(way).collect())
+            // past a right angle there is no more to part by
+            let long = reach(b);
+            way.sine = way.sine.max(if long > tol { tol / long } else { 1.0 });
+            let foot = across(b.point.to_vec() - centre, *b.axis);
+            way.feet.places.push((i, foot));
+            way.members.push((i, b));
+        }
+        Ok(ways)
     }
 
     /// The pairs of `ways` that may share a line, or `None` where there are more than `most` to
@@ -673,27 +712,42 @@ impl<'a> Lines<'a> {
         most: Option<usize>,
         meter: &mut Meter<'_>,
     ) -> Result<Option<Vec<(usize, usize)>>, BodyqError> {
-        let mut axes = Near::new(ways.iter().map(|w| w.axis).enumerate().collect(), grain);
+        let mut axes = Near::new(Vec::new(), grain);
+        // The way each was last met by: both ways round may meet the same.
+        let mut met_by = Vec::new();
+        let mut n = 0;
+        for (i, w) in ways.iter().enumerate() {
+            meter.read(&mut n, BLOCK)?;
+            axes.places.push((i, w.axis));
+            met_by.push(None);
+        }
         let (mut pairs, mut seen) = (Vec::new(), 0);
         for (i, a) in ways.iter().enumerate() {
             pairs.push((i, i));
             // Two unit vectors differ by no more than 1.42 times the sine between their lines.
             let apart = |sine: f64| 1.5 * sine + 2.0 * slack;
-            let mut met = BTreeSet::new();
             for axis in [a.axis, -a.axis] {
-                met.extend(axes.around(axis, apart(a.sine), meter)?);
-            }
-            for j in met.into_iter().filter(|&j| j > i) {
-                meter.tick()?;
-                seen += 1;
-                if most.is_some_and(|most| seen > most) {
-                    return Ok(None);
-                }
-                let Some(b) = ways.get(j) else { continue };
-                let off = norm(a.axis - b.axis).min(norm(a.axis + b.axis));
-                if off <= apart(a.sine.min(b.sine)) {
-                    let fewer = a.members.len() <= b.members.len();
-                    pairs.push(if fewer { (i, j) } else { (j, i) });
+                let mut met = axes.around(axis, apart(a.sine), meter)?;
+                while let Some(j) = met.next(meter)? {
+                    if j <= i {
+                        continue;
+                    }
+                    let (Some(b), Some(by)) = (ways.get(j), met_by.get_mut(j)) else {
+                        continue;
+                    };
+                    if by.replace(i) == Some(i) {
+                        continue;
+                    }
+                    meter.tick()?;
+                    seen += 1;
+                    if most.is_some_and(|most| seen > most) {
+                        return Ok(None);
+                    }
+                    let off = norm(a.axis - b.axis).min(norm(a.axis + b.axis));
+                    if off <= apart(a.sine.min(b.sine)) {
+                        let fewer = a.members.len() <= b.members.len();
+                        pairs.push(if fewer { (i, j) } else { (j, i) });
+                    }
                 }
             }
         }
@@ -707,20 +761,25 @@ impl<'a> Lines<'a> {
         at: usize,
         to: usize,
         meter: &mut Meter<'_>,
-    ) -> Result<Option<(usize, Vec<usize>)>, BodyqError> {
+    ) -> Result<Option<(usize, Met<'_>)>, BodyqError> {
         let Some(&(i, b)) = self.ways.get(of).and_then(|w| w.members.get(at)) else {
             return Ok(None);
         };
         let Some(way) = self.ways.get_mut(to) else {
             return Ok(None);
         };
-        let end = end_of(b, self.centre);
-        // the last term is for rounding
-        let within = self.tol
-            + self.slack * (norm(end) + self.tol)
-            + norm(end * 1e-12)
-            + norm(self.centre * 1e-12);
-        let met = way.feet.around(across(end, way.axis), within, meter)?;
+        // The end's nearest point: the bore's own and how far its axis drifts from the way's by
+        // there, apart, so that an end far along the way's axis has none of its length in it.
+        let from = b.point.to_vec() - self.centre;
+        let end = across(from, way.axis) + across(*b.axis, way.axis) * b.t[0];
+        let far = norm(end_of(b, self.centre));
+        // the quarter is for the rounding of the feet ([`has_foot`]), the last term for the end's
+        let within = 1.25 * self.tol
+            + self.slack * (far + self.tol)
+            + 1e-12 * norm(from)
+            + 1e-12 * b.t[0].abs()
+            + 1e-12 * norm(self.centre);
+        let met = way.feet.around(end, within, meter)?;
         Ok(Some((i, met)))
     }
 }
@@ -741,14 +800,14 @@ impl Near {
         }
     }
 
-    /// Those in the buckets around `at` that hold every place within `reach` of it. A width is
-    /// paid for when it is first asked for, a unit for every 16 places.
+    /// Those in the buckets around `at` that hold every place within `reach` of it, to be read one
+    /// by one. A width is paid for when it is first asked for, a unit for every 16 places.
     fn around(
         &mut self,
         at: Vec3,
         reach: f64,
         meter: &mut Meter<'_>,
-    ) -> Result<Vec<usize>, BodyqError> {
+    ) -> Result<Met<'_>, BodyqError> {
         let (mut width, mut level) = (self.unit, 0);
         while width < reach {
             width *= 2.0;
@@ -759,24 +818,57 @@ impl Near {
             Entry::Occupied(e) => e.into_mut(),
             Entry::Vacant(e) => {
                 let mut buckets: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
-                for (n, &(i, v)) in self.places.iter().enumerate() {
-                    if n.is_multiple_of(16) {
-                        meter.tick()?;
-                    }
+                let mut n = 0;
+                for &(i, v) in &self.places {
+                    meter.read(&mut n, 16)?;
                     buckets.entry(cell(v)).or_default().push(i);
                 }
                 e.insert(buckets)
             }
         };
         meter.tick()?;
-        let met = around(cell(at)).filter_map(|c| buckets.get(&c));
-        Ok(met.flatten().copied().collect())
+        Ok(Met {
+            at: cell(at),
+            buckets,
+            neighbours: 0..27,
+            members: [].iter(),
+            read: 1,
+        })
     }
 }
 
-/// What of `v` is square to the unit `axis`.
+/// The members of a bucket and its neighbours, read and paid for as they are asked for, whatever
+/// the caller does with them.
+struct Met<'n> {
+    at: [i64; 3],
+    buckets: &'n BTreeMap<[i64; 3], Vec<usize>>,
+    neighbours: Range<i64>,
+    members: std::slice::Iter<'n, usize>,
+    /// The members read, and one for the look at the buckets: its unit pays for the first block.
+    read: usize,
+}
+
+impl Met<'_> {
+    fn next(&mut self, meter: &mut Meter<'_>) -> Result<Option<usize>, BodyqError> {
+        loop {
+            if !self.members.as_slice().is_empty() {
+                meter.read(&mut self.read, BLOCK)?;
+                return Ok(self.members.next().copied());
+            }
+            let Some(k) = self.neighbours.next() else {
+                return Ok(None);
+            };
+            if let Some(bucket) = neighbour(self.at, k).and_then(|c| self.buckets.get(&c)) {
+                self.members = bucket.iter();
+            }
+        }
+    }
+}
+
+/// What of `v` is square to the unit `axis`. The part along it cancels within each product, so a
+/// `v` along the axis has none, however long it is.
 fn across(v: Vec3, axis: Vec3) -> Vec3 {
-    v - axis * v.dot(axis)
+    axis.cross(v.cross(axis))
 }
 
 /// The end of a bore its extent starts at, from `centre`.
@@ -784,11 +876,11 @@ fn end_of(b: &Bore, centre: Vec3) -> Vec3 {
     b.point.to_vec() - centre + *b.axis * b.t[0]
 }
 
-/// Whether a bore's line is near enough to `centre` to work out its foot, and its end's along
-/// any axis, in numbers.
-fn has_foot(b: &Bore, centre: Vec3) -> bool {
-    let near = |v: Vec3| norm(v) <= 0.25 * f64::MAX;
-    near(b.point.to_vec() - centre) && near(end_of(b, centre))
+/// Whether a bore's line is near enough to `centre` to work out its foot to a quarter of `tol`
+/// ([`across`] rounds by less than 4e-15 of the distance), and its end is a number.
+fn has_foot(b: &Bore, centre: Vec3, tol: f64) -> bool {
+    norm(b.point.to_vec() - centre) * 4e-15 <= 0.25 * tol
+        && norm(end_of(b, centre)) <= 0.25 * f64::MAX
 }
 
 /// The length of `v`, also where its square is past the largest number.
@@ -799,16 +891,29 @@ fn norm(v: Vec3) -> f64 {
 /// The middle of the bores' `points`, the median of each coordinate; the origin where there
 /// is none. A few bores far from the rest leave it among the rest, whose drifts then stay small
 /// (the middle of their box would be drawn half way to the farthest).
-fn middle(points: &[Vec3]) -> Vec3 {
-    let median = |along: fn(&Vec3) -> f64| {
-        let mut at: Vec<f64> = points.iter().map(along).collect();
-        let half = at.len() / 2;
-        (half < at.len()).then(|| *at.select_nth_unstable_by(half, f64::total_cmp).1)
-    };
-    match (median(|p| p.x), median(|p| p.y), median(|p| p.z)) {
-        (Some(x), Some(y), Some(z)) => Vec3::new(x, y, z),
-        _ => Vec3::new(0.0, 0.0, 0.0),
+fn middle(points: &[Vec3], meter: &mut Meter<'_>) -> Result<Vec3, BodyqError> {
+    Ok(Vec3::new(
+        median(points, |p| p.x, meter)?.unwrap_or(0.0),
+        median(points, |p| p.y, meter)?.unwrap_or(0.0),
+        median(points, |p| p.z, meter)?.unwrap_or(0.0),
+    ))
+}
+
+/// The median of `of` over `all`, or over [`SAMPLE`] of them at most: it only says where most lie
+/// and how far apart, and decides the work and no answer.
+fn median<T>(
+    all: &[T],
+    of: impl Fn(&T) -> f64,
+    meter: &mut Meter<'_>,
+) -> Result<Option<f64>, BodyqError> {
+    let step = all.len().div_ceil(SAMPLE).max(1);
+    let (mut some, mut n) = (Vec::new(), 0);
+    for x in all.iter().step_by(step) {
+        meter.read(&mut n, BLOCK)?;
+        some.push(of(x));
     }
+    let half = some.len() / 2;
+    Ok((half < some.len()).then(|| *some.select_nth_unstable_by(half, f64::total_cmp).1))
 }
 
 /// Whether a bore's place and extent are numbers: one that has none is on no line.
@@ -816,11 +921,14 @@ fn finite(b: &Bore) -> bool {
     b.point.to_vec().is_finite() && b.t.iter().all(|t| t.is_finite())
 }
 
-/// A bucket and its neighbours. One far enough out to saturate has no representable neighbour
-/// past the edge, and none is named.
-fn around([x, y, z]: [i64; 3]) -> impl Iterator<Item = [i64; 3]> {
-    let near = |c: i64| (-1..=1).filter_map(move |d| c.checked_add(d));
-    near(x).flat_map(move |x| near(y).flat_map(move |y| near(z).map(move |z| [x, y, z])))
+/// The `k`th of the 27 that are a bucket and its neighbours. One far enough out to saturate has no
+/// representable neighbour past the edge, and none is named.
+fn neighbour([x, y, z]: [i64; 3], k: i64) -> Option<[i64; 3]> {
+    Some([
+        x.checked_add(k / 9 - 1)?,
+        y.checked_add(k / 3 % 3 - 1)?,
+        z.checked_add(k % 3 - 1)?,
+    ])
 }
 
 /// The bucket a coordinate falls in. The cast saturates, so a coordinate beyond any bucket
@@ -872,12 +980,15 @@ fn extent(h: &Bore, p: Vec3, axis: Vec3) -> (f64, f64) {
 /// Whether each of two round bores' ends is within `tol` of the other's line. Skewed lines drift
 /// apart along the axis, so one measurement at a frame origin can read tight while the bores sit
 /// apart. Both bores' own ends are measured, so the answer is the same whichever comes first.
+///
+/// The offset of the origins and the drift of the axes are measured square to the line each by
+/// itself, before the drift is taken `t` times: projecting the end itself would leave the rounding
+/// of its whole length along the line, a tenth of a millimetre at 2^49 mm.
 fn within(a: &Bore, b: &Bore, tol: f64) -> bool {
     let near = |of: &Bore, line: &Bore| {
-        of.t.iter().all(|&t| {
-            let w = (of.point - line.point) + *of.axis * t;
-            norm(w - *line.axis * w.dot(*line.axis)) <= tol
-        })
+        let offset = (of.point - line.point).cross(*line.axis);
+        let drift = of.axis.cross(*line.axis);
+        of.t.iter().all(|&t| norm(offset + drift * t) <= tol)
     };
     near(a, b) && near(b, a)
 }
@@ -913,4 +1024,96 @@ fn canonical(a: Vec3) -> Vec3 {
         a.z
     };
     if big > 0.0 { -a } else { a }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn upright() -> Bore {
+        Bore {
+            point: Point3::new(0.0, 0.0, 0.0),
+            axis: UnitVec3::Z,
+            d: 4.0,
+            t: [0.0, 5.0],
+            slot: None,
+        }
+    }
+
+    /// The bores are gathered as they are paid for: as many for a grant from many as from few.
+    #[test]
+    fn a_short_grant_gathers_no_more_of_more_bores() {
+        for count in [1000, 2000] {
+            let bores = vec![upright(); count];
+            for (grant, read) in [(0, 0), (1, 63), (3, 191)] {
+                let (mut budget, stop) = (Budget::new(grant), Stop::new());
+                let mut meter = Meter {
+                    budget: &mut budget,
+                    stop: &stop,
+                    n: 0,
+                };
+                let mut all = Gathered::default();
+                let got = all.read(&[&bores], &mut meter);
+                assert_eq!(got, Err(BodyqError::Exhausted { limit: grant }));
+                // the body itself is one of the first 64
+                assert_eq!((all.refs.len(), all.parent.len()), (read, read), "{count}");
+            }
+        }
+    }
+
+    /// The members of one crowded bucket that are read before `meter` ends it.
+    fn read_until_it_ends(
+        crowd: &mut Near,
+        budget: &mut Budget,
+        stop: &Stop,
+        stop_at: usize,
+    ) -> (usize, Option<BodyqError>) {
+        let mut meter = Meter { budget, stop, n: 1 };
+        let mut met = crowd
+            .around(Vec3::new(0.0, 0.0, 0.0), 1.0, &mut meter)
+            .unwrap();
+        let mut read = 0;
+        loop {
+            if read == stop_at {
+                stop.set();
+            }
+            match met.next(&mut meter) {
+                Ok(Some(_)) => read += 1,
+                Ok(None) => return (read, None),
+                Err(e) => return (read, Some(e)),
+            }
+        }
+    }
+
+    /// One look at a crowded bucket reads no more of it than is paid for, and ends within a block
+    /// of the stop, however many it holds; all of it costs a unit for every 64.
+    #[test]
+    fn a_crowded_bucket_is_read_as_it_is_paid_for() {
+        for count in [1000, 2000] {
+            let places = (0..count).map(|i| (i, Vec3::new(0.0, 0.0, 0.0))).collect();
+            let mut crowd = Near::new(places, 1.0);
+            let mut budget = Budget::unlimited();
+            let all = read_until_it_ends(&mut crowd, &mut budget, &Stop::new(), usize::MAX);
+            assert_eq!(all, (count, None));
+            let warm = budget.used();
+
+            let mut budget = Budget::unlimited();
+            read_until_it_ends(&mut crowd, &mut budget, &Stop::new(), usize::MAX);
+            let looked = 1 + count as u64 / 64;
+            assert_eq!(budget.used(), looked, "{count} members");
+            assert_eq!(warm, looked + count.div_ceil(16) as u64, "the width, once");
+
+            for (grant, read) in [(1, 63), (4, 255)] {
+                let mut budget = Budget::new(grant);
+                let got = read_until_it_ends(&mut crowd, &mut budget, &Stop::new(), usize::MAX);
+                let out = BodyqError::Exhausted { limit: grant };
+                assert_eq!(got, (read, Some(out)), "{count} members");
+            }
+            let mut budget = Budget::unlimited();
+            let got = read_until_it_ends(&mut crowd, &mut budget, &Stop::new(), 100);
+            assert_eq!(got, (127, Some(BodyqError::Cancelled)), "{count} members");
+        }
+    }
 }
