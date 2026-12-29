@@ -463,6 +463,28 @@ impl Level {
     }
 }
 
+/// What a height over a way `long` is rounded by: its difference, its products with the floor's normal, that
+/// normal's own rounding and the sum.
+fn height_off(long: f64) -> f64 {
+    8.0 * f64::EPSILON * long
+}
+
+/// Where the straight edge from `a` to `b` meets the floor, or its upper end where that lies under it. The
+/// place moves along the edge by its slope times what the heights are off by: `None` for one so near to level
+/// that this may be an eighth of the resolution or more.
+fn crossing([a, b]: [Point3; 2], (on, up): (Point3, Vec3), tol: f64) -> Option<Point3> {
+    let (from, to, way) = (a - on, b - on, b - a);
+    let (ha, hb) = (from.dot(up), to.dot(up));
+    let level = (way - up * way.dot(up)).length();
+    let off = height_off(from.length().max(to.length()));
+    (off * level < 0.125 * tol * (hb - ha).abs())
+        .then(|| a + way * ((ha.max(hb).min(0.0) - ha) / (hb - ha)))
+}
+
+/// The least sine of the angle between a plane and the floor at which the line the two meet in is read: its
+/// direction is what is left of the plane's normal beside the floor's, and as much less sure as that is short.
+const LEAN: f64 = 1e-5;
+
 /// How a face is read where the section cuts it.
 #[derive(Clone, Copy)]
 enum Wall {
@@ -485,6 +507,10 @@ impl Wall {
             if !along(z, up) || is_rough(from.length(), tol) {
                 return Self::Ruled;
             }
+            // nor is the radius of a cone so flat that the height's rounding shows in it
+            if slope.abs() * height_off(from.length()) >= 0.125 * tol {
+                return Self::Ruled;
+            }
             let h = from.dot(up);
             let radius = radius - slope * h * z.dot(up);
             // the side the natural normal is on, seen along the frame's x
@@ -498,7 +524,7 @@ impl Wall {
         match f.surface() {
             Surface::Plane(p) => outward(body, f.id(), p.frame().z().into())
                 .map(|n| n - up * n.dot(up))
-                .filter(|n| n.length() > SQUARE)
+                .filter(|n| n.length() > LEAN)
                 .and_then(crate::crease::unit)
                 .map_or(Self::Ruled, Self::Flat),
             Surface::Cylinder(c) => bent(c.frame(), c.radius().mm(), 0.0, c.sense().sign()),
@@ -840,6 +866,8 @@ impl Section {
         // every edge cut is straight; every edge is a line or a circle round `up`
         let (mut straight, mut plain) = (true, true);
         let mut at: Vec<Point3> = Vec::new();
+        // each of those edges says where it is cut
+        let mut located = true;
         let mut arcs: Vec<Bent> = Vec::new();
         // the edges cut that the face lies on one side of
         let mut once: BTreeSet<EdgeId> = BTreeSet::new();
@@ -860,9 +888,10 @@ impl Section {
                 Some((Curve::Line(_), _)) if cuts(own) => {
                     // where it meets the floor's plane, or ends within the resolution under it
                     let (a, b) = (e.start().point(), e.end().point());
-                    let (ha, hb) = ((a - on).dot(up), (b - on).dot(up));
-                    let t = (ha.max(hb).min(0.0) - ha) / (hb - ha);
-                    at.push(a + (b - a) * t);
+                    match crossing([a, b], floor, tol) {
+                        Some(p) => at.push(p),
+                        None => located = false,
+                    }
                     if !once.remove(&e.id()) {
                         once.insert(e.id());
                     }
@@ -884,7 +913,7 @@ impl Section {
             return Ok(());
         }
         match wall {
-            Wall::Flat(out) if straight && at.len().is_multiple_of(2) => {
+            Wall::Flat(out) if straight && located && at.len().is_multiple_of(2) => {
                 let way = up.cross(out);
                 paced.pay::<E>(at.len(), budget, stop)?;
                 at.sort_unstable_by(|a, b| (*a - on).dot(way).total_cmp(&(*b - on).dot(way)));
@@ -1073,6 +1102,8 @@ mod tests {
     use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
     use scx_num::frame::Frame;
     use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
     use scx_testkit::bodies::{made, spline_block};
 
     use super::*;
@@ -1677,6 +1708,106 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A wall that ends where an edge of it crosses the floor at a very small slope is not passed over for the
+    /// rounding of that place: `lift` how far the ends of an edge 10 m long are off the floor, the crossing just
+    /// inside the ring or just outside it, on either side of the ring.
+    #[test]
+    fn a_wall_that_ends_on_a_nearly_level_edge_is_not_misplaced() {
+        const FINE: f64 = 5e-6;
+        let up = Vec3::new(0.6, 0.8, 0.0);
+        let on = Point3::new(0.0, 0.0, 0.0);
+        let doc = Document::default();
+        let plain = |a: [f64; 2], b: [f64; 2], side: f64| {
+            let p = |[x, y]: [f64; 2]| Point2::new(x, y);
+            let deep = |[x, y]: [f64; 2]| p([x - 60.0, y - 80.0]);
+            let ring = [p(a), deep(a), deep(b), p(b)];
+            let outer = (0..4).map(|k| Segment::line(ring[k], ring[(k + 1) % 4]));
+            let region = Region::new(outer.collect(), Vec::new(), doc.resolution()).unwrap();
+            // the wall lies 12 off the ring's centre, the material beyond it
+            let span = if side > 0.0 {
+                [12.0, 40.0]
+            } else {
+                [-40.0, -12.0]
+            };
+            let span = made::Span::new(mm(span[0]), mm(span[1]));
+            let body = made::extrude(&region, &Frame::WORLD, span, &doc)
+                .unwrap()
+                .body;
+            let (mut paced, mut budget) = (Paced::default(), Budget::unlimited());
+            let (stop, floor) = (Stop::new(), (on, up));
+            let got =
+                Section::under::<TraceError>(&body, floor, FINE, &mut paced, &mut budget, &stop)
+                    .unwrap();
+            assert!(!got.unread && got.bent.is_empty());
+            let swath = Swath::new(
+                on,
+                up,
+                (on + Vec3::Z * 5.0, on + Vec3::Z * 20.0),
+                None,
+                FINE,
+            )
+            .unwrap();
+            let clear = got
+                .held
+                .iter()
+                .all(|b| b.is_some_and(|b| swath.misses(&b.corners())));
+            let told = flat_told::<TraceError>(
+                &got.flat,
+                &[],
+                (&swath, up),
+                &mut paced,
+                &mut budget,
+                &stop,
+            );
+            told.unwrap() && clear
+        };
+        // an edge that rises by `2 * lift` and crosses the floor `at` along
+        let edge = |at: f64, lift: f64| {
+            let end = |t: f64, h: f64| [0.8 * t + 0.6 * h, -0.6 * t + 0.8 * h];
+            (end(at - 5000.0, -lift), end(at + 5000.0, lift))
+        };
+        for side in [1.0, -1.0] {
+            // its exact crossing is 15.99998435 along, and doubles read it at 16.0000966
+            let shallow = (
+                [-3_987.200_018_86, 2_990.400_001_52],
+                [4_012.799_993_26, -3_009.599_982_32],
+            );
+            // 15.999984, and read there
+            let steep = (
+                [-3_987.206_012_8, 2_990.392_009_6],
+                [4_012.805_987_2, -3_009.591_990_4],
+            );
+            for (a, b) in [shallow, steep, edge(15.999_984, 1.0)] {
+                assert!(!plain(a, b, side), "{side} {a:?}");
+            }
+            let (a, b) = edge(16.000_03, 1.0);
+            assert!(plain(a, b, side), "{side}");
+        }
+    }
+
+    /// An edge's crossing is given only where it is settled, from either end, and at the upper end of one that
+    /// ends under the floor.
+    #[test]
+    fn an_edge_near_to_level_has_no_place_on_the_floor() {
+        let up = Vec3::new(0.6, 0.8, 0.0);
+        let on = Point3::new(0.0, 0.0, 0.0);
+        let place = |t: f64, h: f64| Point3::new(0.8 * t + 0.6 * h, -0.6 * t + 0.8 * h, 12.0);
+        for (rise, given) in [(1e-5, false), (1e-2, false), (1.0, true), (100.0, true)] {
+            let ends = [place(16.0 - 5000.0, -rise), place(16.0 + 5000.0, rise)];
+            for ends in [ends, [ends[1], ends[0]]] {
+                let got = crossing(ends, (on, up), 5e-6);
+                assert_eq!(got.is_some(), given, "{rise}");
+                assert!(
+                    got.is_none_or(|p| p.distance(place(16.0, 0.0)) < 1e-6),
+                    "{rise}"
+                );
+            }
+        }
+        let under = [place(3.0, -10.0), place(3.0, -4e-6)];
+        let got = crossing(under, (on, up), 5e-6).unwrap();
+        assert!(got.distance(under[1]) < 1e-12);
     }
 
     /// A body that runs too far from the floor's place for its heights to be told there has no section.

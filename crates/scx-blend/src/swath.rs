@@ -339,10 +339,22 @@ impl Swath {
                 Trace::Circle {
                     centre: q,
                     radius: r,
+                    from,
+                    turn,
                     ..
                 } => {
-                    let q2 = q.x * q.x + q.y * q.y;
-                    out.extend(trace.angles(q.x, q.y, (rho * rho - q2 - r * r) / (2.0 * r)));
+                    // the half angle between the two about the way to the swath's centre, by its sine: the
+                    // squares of a wide circle's radius and centre would leave nothing of `rho`
+                    let m = fmath::hypot(q.x, q.y);
+                    let past = m - r;
+                    let sine = (rho - past) * (rho + past) / (4.0 * m * r);
+                    if (0.0..=1.0).contains(&sine) {
+                        let mid = fmath::atan2(-q.y, -q.x);
+                        let half = 2.0 * fmath::asin(sine.sqrt());
+                        out.extend(
+                            [mid - half, mid + half].map(|t| ((t - from) * turn).rem_euclid(TAU)),
+                        );
+                    }
                 }
             }
         }
@@ -567,6 +579,43 @@ mod tests {
             TOL,
         )
         .unwrap()
+    }
+
+    /// Where a circle comes into the ring is as good on a wide one: by the ring's edge, just inside and just
+    /// outside it, from either end and from either side.
+    #[test]
+    fn a_wide_circle_comes_into_the_ring_where_a_narrow_one_does() {
+        let place = |x: f64| at(x, 0.0);
+        let ring = Swath::new(place(0.0), Vec3::X, (place(5.0), place(20.0)), None, 5e-6).unwrap();
+        for radius in [1e2, 1e4, 1e6, 1e7, 8e7_f64] {
+            for side in [1.0, -1.0] {
+                // through 12 off the centre, its own centre beyond the ring's
+                let on = |z: f64| {
+                    let sag = z * z / (radius + (radius * radius - z * z).sqrt());
+                    at(side * (12.0 - sag), z)
+                };
+                let centre = at(side * (12.0 - radius), 0.0);
+                // how far along it leaves the circle of 20: once more from the sag it has there
+                let mut leaves = 16.0_f64;
+                for _ in 0..60 {
+                    let y = on(leaves).y;
+                    leaves = (400.0 - y * y).sqrt();
+                }
+                for up in [1.0, -1.0] {
+                    for (by, enters) in [(-1.5e-5, true), (2.5e-5, false)] {
+                        let ends = [leaves + by, 25.0, 30.0].map(|z| on(up * z));
+                        for ends in [ends, [ends[2], ends[1], ends[0]]] {
+                            let trace = ring.circle((centre, radius), ends, false);
+                            assert_eq!(
+                                ring.enters(&trace, 5e-6),
+                                enters,
+                                "{radius} {side} {up} {by}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn straight(s: &Swath, a: Point3, b: Point3) -> Rim {
