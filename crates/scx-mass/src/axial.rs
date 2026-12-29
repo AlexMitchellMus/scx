@@ -3,7 +3,8 @@
 //! moment is x^a y^b z^(c+1) / (c+1) along z. A wall parallel to z and a floor
 //! at z = 0 contribute exactly zero. In world coordinates a tilted floor and a
 //! narrow band can each contribute more than the entire volume by many orders
-//! of magnitude. Turn the moments only after integrating the local field.
+//! of magnitude. Put zero height on the floor, even when the cone was built
+//! from its apex. Turn the moments only after integrating the local field.
 
 use scx_brep::{Brep, Face, FaceId, FaceSide, UseGeom};
 use scx_curve::Curve2;
@@ -24,6 +25,10 @@ use crate::spec::Sym3;
 pub(crate) struct Axial {
     pub(crate) id: FaceId,
     pub(crate) frame: Frame,
+    /// Height in the original frame at which the field vanishes.
+    pub(crate) level: f64,
+    /// How far the stored floor can stand from the zero of the field.
+    floor_error: f64,
     surface: Surface,
     size: f64,
     /// The farthest two points of the body can be apart, by the ball or by its box.
@@ -40,17 +45,19 @@ impl Axial {
         let mut found = None;
         for f in body.faces() {
             step()?;
-            if matches!(f.surface(), Surface::Cone(_) | Surface::Sphere(_)) {
-                found = Some(f);
-                break;
-            }
+            let frame = match f.surface() {
+                Surface::Cone(c) => *c.frame(),
+                Surface::Sphere(s) => *s.frame(),
+                _ => continue,
+            };
+            found = Some((f, frame));
+            break;
         }
-        let Some((f, own)) = found.and_then(|f| Some((f, Self::patch(body, f)?))) else {
+        let Some((f, frame)) = found else {
             return Ok(None);
         };
-        let axis = *own.frame.z();
-        let frame = own.frame;
-        let sphere = matches!(own.surface, Surface::Sphere(_));
+        let axis = *frame.z();
+        let sphere = matches!(f.surface(), Surface::Sphere(_));
 
         let shells = |g: Face<'_>| {
             let a = g.shell(FaceSide::Front).id();
@@ -59,6 +66,7 @@ impl Axial {
         };
         let pair = shells(f);
         let mut wall = false;
+        let mut floor = None;
         for g in body.faces() {
             step()?;
             if volume_sign(g) == 0.0 || shells(g) != pair {
@@ -72,8 +80,18 @@ impl Axial {
                     let n = *p.frame().z();
                     if sphere && n.dot(axis).abs() <= AXIS_TOLERANCE {
                         wall = true;
-                    } else if p.frame().origin() != frame.origin() || (n != axis && n != -axis) {
+                    } else if n != axis && n != -axis {
                         return Ok(None);
+                    } else {
+                        let at = p.frame().origin();
+                        // Only one level can have zero flux. Keep the sphere's
+                        // equator and leave distinct caps to the general integral.
+                        if (sphere && at != frame.origin())
+                            || floor.is_some_and(|(_, prev)| prev != at)
+                        {
+                            return Ok(None);
+                        }
+                        floor = Some((g.id(), at));
                     }
                 }
                 Surface::Cylinder(c) if !sphere => {
@@ -92,11 +110,22 @@ impl Axial {
         // Preserve the usual strip and corner closure wherever any use
         // or edge records a gap. Inspect each use once, including its edge.
         let mut charted = false;
+        let offset = floor.filter(|&(_, at)| at != frame.origin());
+        let mut rim = None;
         for g in body.faces() {
             for u in g.uses() {
                 step()?;
                 if u.bound().is_some() || u.edge().accuracy().is_some() {
                     return Ok(None);
+                }
+                if let Some((cap, _)) = offset
+                    && g.id() == f.id()
+                    && rim.is_none()
+                {
+                    let mut fins = u.edge().fins();
+                    if fins.len() == 2 && fins.any(|fin| fin.face == cap) {
+                        rim = Some(u.start_uv().y);
+                    }
                 }
                 charted |= g.id() == f.id()
                     && matches!(
@@ -108,29 +137,64 @@ impl Axial {
                     );
             }
         }
-        Ok((charted || !sphere).then_some(own))
+        if sphere && !charted {
+            return Ok(None);
+        }
+        let floor = match (offset, rim) {
+            (Some((_, at)), Some(v)) => Some((at, v)),
+            (Some(_), None) => return Ok(None),
+            (None, _) => None,
+        };
+        Ok(Self::patch(body, f, frame, floor))
     }
 
-    /// The face `f` in its own frame.
-    fn patch(body: &Brep, f: Face<'_>) -> Option<Self> {
-        let (frame, surface, size) = match f.surface() {
+    /// The shared rim gives the floor's height h in the cone chart. Moving the
+    /// local cone back by h keeps the trims unchanged. Since the cylinder walls
+    /// project to zero, the cap and cone have opposite signed projected areas.
+    /// The cone's integral of (z - h) therefore includes the cap's share of
+    /// the volume without subtracting two large integrals. Higher moments use
+    /// the same zero height and move back with the reference.
+    fn patch(body: &Brep, f: Face<'_>, frame: Frame, floor: Option<(Point3, f64)>) -> Option<Self> {
+        let sides = body.bounding_box()?;
+        let mut reach = (sides.max() - sides.min()).length();
+        let (surface, size, level) = match f.surface() {
             Surface::Cone(c) => {
-                let local = Cone::new(Frame::WORLD, c.radius(), c.half_angle(), c.sense()).ok()?;
-                (*c.frame(), Surface::Cone(local), 2.0 * c.radius().mm())
+                let h = floor.map_or(0.0, |(_, v)| v * c.sense().sign());
+                let at = Frame::WORLD.offset(-h)?;
+                let local = Cone::new(at, c.radius(), c.half_angle(), c.sense()).ok()?;
+                // The radius at the frame origin can be zero or arbitrarily
+                // far from the radii of the band we actually integrate.
+                (Surface::Cone(local), f.bounding_box()?.max_length(), h)
             }
             Surface::Sphere(c) => {
                 let local = Sphere::new(Frame::WORLD, c.radius(), c.sense()).ok()?;
-                (*c.frame(), Surface::Sphere(local), 2.0 * c.radius().mm())
+                let diameter = 2.0 * c.radius().mm();
+                reach = reach.min(diameter);
+                (Surface::Sphere(local), diameter, 0.0)
             }
             _ => return None,
         };
-        let sides = body.bounding_box()?;
-        (size > 0.0 && size.is_finite()).then(|| Self {
+        let zero = if level == 0.0 {
+            frame
+        } else {
+            frame.offset(level)?
+        };
+        let floor_error = floor.map_or(0.0, |(at, _)| {
+            // Residual height, including the subtraction and dot product,
+            // and the product and sum that located zero in world coordinates.
+            let gap = at - zero.origin();
+            gap.dot(*frame.z()).abs()
+                + gamma(6) * gap.length()
+                + gamma(2) * (frame.origin().to_vec().length() + level.abs())
+        });
+        (size > 0.0 && size.is_finite() && floor_error.is_finite()).then(|| Self {
             id: f.id(),
-            frame,
+            frame: zero,
+            level,
+            floor_error,
             surface,
             size,
-            reach: size.min((sides.max() - sides.min()).length()),
+            reach,
         })
     }
 
@@ -150,6 +214,23 @@ impl Axial {
     ) -> Vec3 {
         let active = face.id() == self.id;
         let start = set.volume_start();
+        if active && self.floor_error > 0.0 {
+            // Before discarding the constant flux, use it for the cap's
+            // projected area. The cylinder walls project to zero. Charging
+            // the entire disc would include the empty bore.
+            let area = match set {
+                Set::Volume => r.value[0].abs() + r.error[0],
+                Set::Full => r.value[4].abs() + r.error[4],
+                Set::Area => 0.0,
+            };
+            let d = self.floor_error;
+            let reach = self.reach + d;
+            for (e, k) in r.error.iter_mut().zip(set.powers()).skip(start) {
+                if k > 0 {
+                    *e += (1..k).fold(d * area, |a, _| a * reach);
+                }
+            }
+        }
         for (i, (v, e)) in r.value.iter_mut().zip(&mut r.error).enumerate().skip(start) {
             // The terms with z exponent zero sum to zero over the closed
             // boundary. Shifting a single open patch would reintroduce them.
@@ -211,8 +292,8 @@ impl Axial {
         turn(rows, &mut r.value);
         turn(rows.map(|v| v.map(f64::abs)), &mut r.error);
         // The two ways may cancel: what their sum rounds is a move of the reference.
-        let d = gamma(8) * (from.length() + at.length());
-        if at != Vec3::new(0.0, 0.0, 0.0) {
+        let d = gamma(8) * (from.length() + at.length()) + self.floor_error;
+        if self.floor_error > 0.0 || at != Vec3::new(0.0, 0.0, 0.0) {
             lever(d, r);
         }
         to
@@ -310,6 +391,32 @@ mod tests {
             }));
         }
         d.finish_unoriented(&doc).map_err(|u| u.cause).unwrap().0
+    }
+
+    /// Read the very same face once about each rim. Its flux changes by the
+    /// difference in height times the projected area, even on a warm memo.
+    #[test]
+    fn the_flux_zero_is_part_of_the_face_key() {
+        let b = body(0, false);
+        let f = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cone(_)))
+            .unwrap();
+        let read = |scratch: &mut Scratch, h| {
+            let floor = Some((Point3::new(0.0, 0.0, h), h));
+            let axial = Axial::patch(&b, f, Frame::WORLD, floor).unwrap();
+            let mut budget = Budget::unlimited();
+            let stop = Stop::new();
+            let mut meter = crate::kronrod::Meter::new(&mut budget, &stop);
+            crate::memo::integrate_on(f, Set::Volume, 1e-9, scratch, &mut meter, axial.native(f))
+                .unwrap()
+        };
+        let mut warm = Scratch::new();
+        let base = read(&mut warm, 0.0);
+        let top = read(&mut warm, 4.0);
+        assert_eq!(top.value, read(&mut Scratch::new(), 4.0).value);
+        let change = 4.0 * core::f64::consts::PI * (25.0 - 4.0);
+        assert!((base.value[1] - top.value[1] - change).abs() <= base.error[1] + top.error[1]);
     }
 
     /// Every record read is a step, on a body turned down at its last edge as on one taken, and the

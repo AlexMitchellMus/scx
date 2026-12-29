@@ -67,7 +67,7 @@ use crate::breaks::{
 use crate::closure::{self, EdgeRail, FaceRail, Strip};
 use crate::enclose::{BLOCK, Toll, numbers, span_area, walked};
 use crate::error::{MassDefect, MassError, MassUnsupported};
-use crate::integrand::Set;
+use crate::integrand::{Set, monomial};
 use crate::kronrod::{
     self, Fail, G3, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Nodes, Rule, Tol, Travel,
 };
@@ -3473,6 +3473,22 @@ fn local_scale(surface: &Surface, most: f64, [u, v]: [(f64, f64); 2]) -> (f64, P
     (size, Point3::new(mid.x, mid.y, 0.0), hi - lo)
 }
 
+/// Scale of the axial volume integral over a cone band, and the rounding of
+/// the radius at its trim. In the native frame the field vanishes at z = 0.
+/// The projection of a full turn is an annulus. Form its width directly,
+/// since subtracting the two radii can lose the entire width (#2463).
+fn cone_band(c: &scx_surface::Cone, lo: f64, hi: f64) -> (f64, f64) {
+    let (r, k) = (c.radius().mm(), c.slope());
+    let radius = |v: f64| (r + k * v).abs();
+    let height = |v: f64| (c.frame().origin().z + c.sense().sign() * v).abs();
+    let width = k.abs() * (hi - lo);
+    let area = std::f64::consts::PI * (radius(lo) + radius(hi)) * width;
+    // At a shared rim the wall can differ from r + k v by the product's
+    // and sum's rounding even when the frame stands at the world origin.
+    let radial = gamma(2) * (r + k.abs() * lo.abs().max(hi.abs()));
+    (area * height(lo).max(height(hi)), radial)
+}
+
 /// One attempt of [`integrate`]: each piece held to `held`, `reported` times the scale added
 /// to the error, the surface evaluated about `near`'s net where there is one and the closure as
 /// it says, the inner integrals' error read by the outer rule as `inner_error` says.
@@ -3565,12 +3581,6 @@ fn attempt(
         Some(_) => Terms::of(face.surface()).stored().length(),
         None => 0.0,
     };
-    if place > 0.0 {
-        let read = sampled.iter().map(|(pts, _)| pts.len() as u64).sum();
-        meter.charge(read).map_err(|f| fail(at, f))?;
-        let trims = sampled.iter().map(|(pts, _)| pts.iter().map(|(_, q)| *q));
-        walls_off(surface, trims, set, (place, size), &mut error);
-    }
     let area = area_estimate(sides);
     let powers = set.powers();
     let mut scale = [0.0; MAX_COMPONENTS];
@@ -3582,6 +3592,30 @@ fn attempt(
     let mut density = [0.0; MAX_COMPONENTS];
     for (d, s) in density.iter_mut().zip(&scale) {
         *d = s / uv_area;
+    }
+    // The box of a thin ring includes the empty bore. Using its volume as
+    // the outer rule's floor can accept a whole arc with a large rule
+    // difference. Tighten only the z flux, keeping the inner density and
+    // the checks on travel along a trim independent of this estimate.
+    let mut trim_scale = scale;
+    let mut wall_place = place;
+    if let Some((Surface::Cone(c), _)) = native {
+        let (flux, radial) = cone_band(c, v_lo.min(base), v_hi.max(base));
+        wall_place += radial;
+        let volume = match set {
+            Set::Volume => Some(1),
+            Set::Full => Some(monomial([0, 0, 1])),
+            Set::Area => None,
+        };
+        if let Some(s) = volume.and_then(|i| trim_scale.get_mut(i)) {
+            *s = s.min(flux);
+        }
+    }
+    if wall_place > 0.0 {
+        let read = sampled.iter().map(|(pts, _)| pts.len() as u64).sum();
+        meter.charge(read).map_err(|f| fail(at, f))?;
+        let trims = sampled.iter().map(|(pts, _)| pts.iter().map(|(_, q)| *q));
+        walls_off(surface, trims, set, (wall_place, size), &mut error);
     }
     // About `c`, the reference is `reference - c`, exact ([`Local::of`] checks it); what the net's
     // own move rounds is in its terms ([`NetRead`]).
@@ -3742,7 +3776,7 @@ fn attempt(
             let base = bands.floor(band);
             let share = len / total * (b - a) / width;
             let mut floor = [0.0; MAX_COMPONENTS];
-            for (f, s) in floor.iter_mut().zip(&scale) {
+            for (f, s) in floor.iter_mut().zip(&trim_scale) {
                 *f = s * share;
             }
             let tol = Tol {
