@@ -19,10 +19,10 @@
 
 use core::f64::consts::{FRAC_PI_2, SQRT_2};
 
-use scx_brep::Document;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings, WarningKind};
+use scx_brep::{Document, Entity};
 use scx_check::{Class, Scope};
-use scx_make::{Path, PathFrame, Piece, Shape, sweep};
+use scx_make::{Made, Path, PathFrame, Piece, Shape, SweepFaces, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{atan2, cos, sin};
@@ -156,7 +156,7 @@ struct Pipe {
 /// first bend.
 const WITNESSES: [[f64; 3]; 2] = [[90.0, 26.0, 27.0], [110.0, 26.0, 27.0]];
 
-fn pipe(d: f64, pieces: &[Piece], seam: Seam, scope: Scope) -> Result<Pipe, String> {
+fn swept(d: f64, pieces: &[Piece], seam: Seam) -> Result<Made<SweepFaces>, String> {
     let doc = Document::default();
     let path = Path::new(pieces, doc.resolution()).unwrap();
     let (at, t) = match pieces.first() {
@@ -192,6 +192,11 @@ fn pipe(d: f64, pieces: &[Piece], seam: Seam, scope: Scope) -> Result<Pipe, Stri
     let made = run(|cx| sweep(&disc, &plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx))
         .map_err(|e| format!("{e:?}"))?;
     crate::sweep_corner_beside_arc::assert_cut_flat(&path, &made.faces.warnings);
+    Ok(made)
+}
+
+fn pipe(d: f64, pieces: &[Piece], seam: Seam, scope: Scope) -> Result<Pipe, String> {
+    let made = swept(d, pieces, seam)?;
     let b = &made.body;
     let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
     let volume = mass(
@@ -523,6 +528,52 @@ fn a_pipe_with_its_seam_in_the_bends_plane_is_mitred_the_same() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// PF11426: a drawn pipe says once, of its solid, that a sliver thinner than the resolution is gone
+/// (PF3679). It is where the line meets the first bend, a kink of 2.3e-5 rad: the first two pieces
+/// alone say it, the last two alone do not. It is no face of the drawing: at the last bend's corner,
+/// 80 along y and cut on the curve where the two runs meet, no flat face is left, where a cut on the
+/// plane left one. The flat faces are the pipe's two ends and those of the square corner at y = 0,
+/// whose bend leaves the corner's plane, so that it is cut flat.
+#[test]
+fn a_drawn_pipe_s_sliver_is_at_its_first_bend_and_no_flat_face_is_left_at_its_last() {
+    let all = pieces(Bend::Drawn, false);
+    let gone = |d: f64, part: &[Piece]| {
+        let made = swept(d, part, Seam::Side).unwrap();
+        let said: Vec<bool> = (made.faces.warnings.iter())
+            .filter(|w| {
+                let how = Removal::Collapsed;
+                w.kind == WarningKind::FeatureRemoved { how }
+            })
+            .map(|w| match w.entity {
+                Entity::Region(r) => made.body.region(r).is_some_and(|r| !r.is_outside()),
+                _ => false,
+            })
+            .collect();
+        (made, said)
+    };
+    for d in [33.8, 40.0] {
+        let (made, said) = gone(d, &all);
+        assert_eq!(said, [true], "{d}");
+        assert_eq!(gone(d, &all[..2]).1, [true], "{d}");
+        assert_eq!(gone(d, &all[2..]).1, [], "{d}");
+        // by flat face, how far along y its rim reaches
+        let flat = (made.body.faces())
+            .filter(|f| matches!(f.surface(), scx_surface::Surface::Plane(_)))
+            .map(|f| {
+                let rim = f.loops().flat_map(scx_brep::Loop::uses);
+                rim.map(|u| u.edge().start().point().y)
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), y| {
+                        (lo.min(y), hi.max(y))
+                    })
+            });
+        // the ends, at x = 0 and y = 130, and the square corner's
+        let (last, first): (Vec<_>, Vec<_>) = flat.partition(|&(_, hi)| hi > 0.5 * d + 1e-3);
+        assert!(!first.is_empty(), "{d}");
+        assert_eq!(last.len(), 1, "{d}: {last:?}");
+        assert!(last.iter().all(|&(lo, _)| lo > 100.0), "{d}: {last:?}");
+    }
 }
 
 /// By diameter, the mitred volume with exact bends, integrated without the kernel.

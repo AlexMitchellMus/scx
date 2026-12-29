@@ -62,8 +62,9 @@
 use std::collections::BTreeMap;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, SplitError, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, SplitError, VertexId};
 use scx_curve::{Curve, CurveError};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Recorded;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -1138,72 +1139,113 @@ pub(super) fn filled(
 /// nearest point, else fitted, each use's bound certified (proved as the settings ask). The
 /// edge keeps its accuracy and vertices. `None` where no edge is written.
 fn shared(cut: &Cut<'_>, curves: &[Curve], cx: &mut Cx<'_>) -> Result<Option<Brep>, MakeError> {
-    let edges: Vec<EdgeId> = cut.path.iter().map(|&(e, _)| e).collect();
-    written_on(cut.body, &edges, cut.tol, curves, cx)
-}
-
-/// `body` with each of `edges` that lies on one of `curves` within `tol` written on it, as
-/// [`shared`] says.
-pub(super) fn written_on(
-    body: &Brep,
-    edges: &[EdgeId],
-    tol: f64,
-    curves: &[Curve],
-    cx: &mut Cx<'_>,
-) -> Result<Option<Brep>, MakeError> {
-    let defect = || MakeError::Defect(Defect::Interval);
     let mut budget = cx.budget();
-    // (edge, curve, interval, whether the edge runs against it)
     let mut found = Vec::new();
-    for &e in edges {
-        let edge = body.edge(e).ok_or_else(defect)?;
-        let EdgeShape::Curve {
-            curve: old,
-            interval,
-        } = edge.shape()
-        else {
-            continue;
-        };
-        let (s, t) = (edge.start().point(), edge.end().point());
-        let (lo, hi) = (interval.min(), interval.max());
-        let inner = [0.25, 0.5, 0.75].map(|f| old.point(lo + f * (hi - lo)));
-        for curve in curves {
-            // the curve's parameter of `x`, where `x` lies on it within the tolerance
-            let mut foot = |x: Point3| -> Result<Option<f64>, MakeError> {
-                Ok(match curve.invert_within(x, None, &mut budget, cx.stop)? {
-                    Inversion::Inside(f) => (f.distance <= tol).then_some(f.at),
-                    Inversion::Outside(_) => None,
-                })
-            };
-            let mut feet = [0.0; 5];
-            let mut on = true;
-            for (at, x) in feet.iter_mut().zip([s, inner[0], inner[1], inner[2], t]) {
-                let Some(f) = foot(x)? else {
-                    on = false;
-                    break;
-                };
-                *at = f;
-            }
-            let Some([a, b]) = (if on { run_over(curve, feet, tol) } else { None }) else {
-                continue;
-            };
-            let iv = Extent1d::new(a.min(b), a.max(b)).ok_or_else(defect)?;
-            found.push((e, curve.clone(), iv, a > b));
-            break;
-        }
+    for &(e, _) in &cut.path {
+        found.extend(lies_on(cut.body, e, cut.tol, curves, &mut budget, cx.stop)?);
     }
     if found.is_empty() {
         return Ok(None);
     }
+    written_on(cut.body, found, &mut budget, cx).map(Some)
+}
+
+/// An edge that lies on a curve of another ([`lies_on`]), to be written on it ([`written_on`]).
+pub(super) struct LiesOn {
+    edge: EdgeId,
+    curve: Curve,
+    interval: Extent1d,
+    /// Whether the edge runs against the curve.
+    against: bool,
+    /// How near it lies (mm).
+    tol: f64,
+}
+
+/// Where the edge `e` of `body` lies on the first of `curves` that holds it within `tol`, as
+/// [`shared`] says: a screen by five of its points, no proof that the two agree between them. That is
+/// the bound of each pcurve written after it. Each curve asked and each foot is paid for from
+/// `budget` before it is looked for, whether one is found or not.
+pub(super) fn lies_on(
+    body: &Brep,
+    e: EdgeId,
+    tol: f64,
+    curves: &[Curve],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<LiesOn>, MakeError> {
+    let defect = || MakeError::Defect(Defect::Interval);
+    let edge = body.edge(e).ok_or_else(defect)?;
+    let EdgeShape::Curve {
+        curve: old,
+        interval,
+    } = edge.shape()
+    else {
+        return Ok(None);
+    };
+    let (s, t) = (edge.start().point(), edge.end().point());
+    let (lo, hi) = (interval.min(), interval.max());
+    let inner = [0.25, 0.5, 0.75].map(|f| old.point(lo + f * (hi - lo)));
+    for curve in curves {
+        let mut feet = [0.0; 5];
+        let mut on = true;
+        for (at, x) in feet.iter_mut().zip([s, inner[0], inner[1], inner[2], t]) {
+            stop.check()?;
+            budget.charge(1).map_err(spent)?;
+            // the curve's parameter of `x`, where `x` lies on it within the tolerance
+            match curve.invert_within(x, None, budget, stop)? {
+                Inversion::Inside(f) if f.distance <= tol => *at = f.at,
+                _ => {
+                    on = false;
+                    break;
+                }
+            }
+        }
+        let Some([a, b]) = (if on { run_over(curve, feet, tol) } else { None }) else {
+            continue;
+        };
+        return Ok(Some(LiesOn {
+            edge: e,
+            curve: curve.clone(),
+            interval: Extent1d::new(a.min(b), a.max(b)).ok_or_else(defect)?,
+            against: a > b,
+            tol,
+        }));
+    }
+    Ok(None)
+}
+
+/// The balance of a sweep's own questions run out.
+fn spent(e: Exhausted) -> MakeError {
+    MakeError::Unsupported(Unsupported::CrossingWork(e))
+}
+
+/// `body` with each edge `found` to lie on another curve written on it, as [`shared`] says: one
+/// rebuild for all of them, paid for from `budget` before it is made.
+pub(super) fn written_on(
+    body: &Brep,
+    found: Vec<LiesOn>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, MakeError> {
+    let defect = || MakeError::Defect(Defect::Interval);
+    cx.stop.check()?;
+    let size = body.faces().count() + body.edges().count();
+    budget.charge(size as u64).map_err(spent)?;
     let mut draft = body.edit();
-    let mut faces = Vec::new();
-    for (e, curve, interval, against) in found {
-        faces.extend(
-            body.edge(e)
-                .ok_or_else(defect)?
-                .uses()
-                .map(|u| u.face().id()),
-        );
+    // by face, how near the edges written on it lie
+    let mut faces: BTreeMap<FaceId, f64> = BTreeMap::new();
+    for LiesOn {
+        edge: e,
+        curve,
+        interval,
+        against,
+        tol,
+    } in found
+    {
+        for u in body.edge(e).ok_or_else(defect)?.uses() {
+            let near = faces.entry(u.face().id()).or_insert(tol);
+            *near = near.max(tol);
+        }
         let geom = draft.edge_mut(e).ok_or_else(defect)?;
         geom.shape = EdgeShape::Curve { curve, interval };
         if against {
@@ -1224,16 +1266,14 @@ pub(super) fn written_on(
             }
         }
     }
-    faces.sort_unstable();
-    faces.dedup();
-    for f in faces {
+    for (f, tol) in faces {
         let within = Length::from_mm(tol);
-        match draft.write_pcurves_projecting(f, cx.doc, within, &mut budget, cx.stop) {
+        match draft.write_pcurves_projecting(f, cx.doc, within, budget, cx.stop) {
             Ok(_) => {}
             // a wall with no nearest point in closed form (a NURBS net): fitted, each bound
             // proved as the settings ask
             Err(scx_brep::PcurveWriteError::NeedsFit { .. }) => {
-                draft.write_pcurves_fitting(f, cx.doc, cx.settings.proofs, &mut budget, cx.stop)?;
+                draft.write_pcurves_fitting(f, cx.doc, cx.settings.proofs, budget, cx.stop)?;
             }
             Err(e) => return Err(e.into()),
         }
@@ -1241,7 +1281,7 @@ pub(super) fn written_on(
     let (written, _) = draft
         .finish(cx.doc)
         .map_err(|u| MakeError::Defect(Defect::Finish(u.cause)))?;
-    Ok(Some(written))
+    Ok(written)
 }
 
 /// Where along `curve` an edge runs, from its start to its end, from the parameters of five of its
