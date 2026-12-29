@@ -10529,10 +10529,10 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 **The rounds of an upright edge and of a leaning one across from it are refused as soon as they use up the top edge between them.**
 
-- Input (case lab `leaning_side_rounds`, #1309, pin 97225bb2a3, Sample): a block 20 deep and 10 high, `w` wide at its foot, its side at `x = w` leaning in 45 degrees; the upright edge across from that side and the leaning edge beside it rounded 5, in either order or in one blend. The rounds meet at the top where `w` is under 10 + 5 + 5 √2 = 22.071.
+- Input (case lab `leaning_side_rounds`, #1309, Sample): a block 20 deep and 10 high, `w` wide at its foot, its side at `x = w` leaning in 45 degrees; the upright edge across from that side and the leaning edge beside it rounded 5, in either order or in one blend. The rounds meet at the top where `w` is under 10 + 5 + 5 √2 = 22.071.
 - Truth: the rounds trim each other, as two rounds of one wall do. By integration without a kernel: 2870.502717 at `w` 20 (point `twice_r`), 3270.476334 at 22.
-- solidcore (run): `TooLarge` at `w` 20 in all three orders, on NURBS faces too, and at 22 with the upright edge first. At 22.1 and 26, where a piece of the top edge stays, all three orders are right.
-- scx (PF11635): right at 20 and 22 with the upright edge first, and at 20 in one blend. Open: the leaning edge first is refused at 20 (PF11671), and so is the NURBS twin (PF11674).
+- solidcore (pin 6589c047a1, run): `TooLarge` at `w` 20 in all three orders, and at 22 with either edge first; `NoRoomBecause` at 22 in one blend. At 22.1, where a piece of the top edge stays, all three orders are right. Run at pin 97225bb2a3 only: `TooLarge` at 20 on NURBS faces too, and 26 right.
+- scx (PF11635): right at 20 and 22 with the upright edge first and in one blend. Open: the leaning edge first is refused at both (PF11671), and so is the NURBS twin at 20 (PF11674).
 - Row: none (scx right). Evidence: scx-blend `tests/leaning_round_past_upright.rs`.
 
 ### `wall-beside-a-round-on-an-edge`
