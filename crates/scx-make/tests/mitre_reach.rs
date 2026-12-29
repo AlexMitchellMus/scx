@@ -10,7 +10,9 @@
 //! path starts from, or on the line being drawn in two.
 //!
 //! The volumes are integrals made without the kernel. Mitred: over the disc, the length of each
-//! point's own path up to the mitre planes, in closed form, by Gauss's rule. Unmitred: the union
+//! point's own path up to the mitre planes, in closed form, by Gauss's rule, and on
+//! [`Bend::Drawn`] 0.1299 more: at its last bend's corner the runs meet on the curve equally far
+//! from both, not on the plane, over up to 0.107 (PF11426). Unmitred: the union
 //! of the swept tubes on a grid of columns, each column's intervals in closed form.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -20,7 +22,7 @@ use core::f64::consts::{FRAC_PI_2, SQRT_2};
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_check::{Class, Scope};
-use scx_make::{MakeError, Path, PathFrame, Piece, Shape, Unsupported, sweep};
+use scx_make::{Path, PathFrame, Piece, Shape, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{atan2, cos, sin};
@@ -440,7 +442,7 @@ fn volume_at(bend: Bend, d: f64) -> (f64, f64) {
     match (bend, d < 71.0) {
         (Bend::Exact, true) => (1_016_939.271_8, 1e-8),
         (Bend::Rounded, true) => (1_016_937.823_2, 1e-8),
-        (Bend::Drawn, true) => (993_330.791_6, 1e-8),
+        (Bend::Drawn, true) => (993_330.921_5, 1e-8),
         (Bend::Exact, false) => (1_693_818.6, 5e-6),
         (Bend::Rounded, false) => (1_693_816.2, 5e-6),
         (Bend::Drawn, false) => (1_654_498.0, 5e-6),
@@ -551,14 +553,14 @@ fn an_exact_pipe_with_its_seam_in_the_bends_plane_is_built_at_every_size() {
 
 /// A run past a cut corner is framed square to its path though the profile leans (the review's
 /// 1233B): the disc of 40, leaning 8e-9 at the start, comes round past the corner at the origin
-/// to a free end whose rim stands 5.7e-8 past the corner's mitre plane, inside the cutter's
-/// padding. The corner keeps every swept point and says so, whichever way the profile leans;
-/// with the end 2e-7 the other side of the plane the corner is mitred. One and the other are the
-/// cutter's decision whole: its hulls, the section and what the sweep makes of them. A mitred
-/// corner is refused here: on its plane the body is 210 short of the one whose runs meet on the
-/// parabola inside the corner, of 147,224 for the first two pieces alone (PF10913).
+/// to a free end whose rim stands 5.7e-8 past the corner's mitre plane, or 2e-7 short of it. The
+/// corner is cut where its own two runs meet, out to where they are swept and no farther, so the
+/// later run's rim is no matter of it: both ends give one body but for their 2.8e-7 of disc,
+/// whichever way the profile leans. (Cut on the plane, the corner kept every swept point with the
+/// rim past it, and with the rim short of it was 210 short of where the runs meet, of 147,224 for
+/// the first two pieces alone, PF11426.)
 #[test]
-fn a_corner_is_not_mitred_through_the_rim_a_later_run_ends_on() {
+fn a_corner_is_mitred_whatever_rim_a_later_run_ends_on() {
     let half = 21.0 * core::f64::consts::FRAC_1_SQRT_2;
     let (a, b) = (p3(half, 21.0 - half, 0.0), p3(1.0 + half, 22.0 - half, 0.0));
     let arc = |centre, start, eighths: f64| Piece::Arc {
@@ -570,7 +572,8 @@ fn a_corner_is_not_mitred_through_the_rim_a_later_run_ends_on() {
     let start = p3(0.0, -100.0, 0.0);
     let mut wrong = Vec::new();
     for lean in [8e-9, -8e-9] {
-        for (end, unmitred) in [(-23.000_000_08, true), (-22.999_999_8, false)] {
+        let mut volumes = Vec::new();
+        for end in [-23.000_000_08, -22.999_999_8] {
             let path = [
                 line(start, Point3::ORIGIN),
                 arc(p3(0.0, 21.0, 0.0), Point3::ORIGIN, 1.0),
@@ -594,20 +597,29 @@ fn a_corner_is_not_mitred_through_the_rim_a_later_run_ends_on() {
                     WarningKind::CornerNotMitred { corner } => Some(corner),
                     _ => None,
                 };
+                let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap());
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mass = mass(
+                    &m.body,
+                    &spec,
+                    &mut scratch,
+                    &mut Budget::unlimited(),
+                    &stop,
+                );
+                volumes.push(mass.unwrap().volume);
                 m.faces
                     .warnings
                     .iter()
                     .filter_map(|w| named(w.kind))
                     .collect::<Vec<_>>()
             });
-            let held = match &got {
-                Ok(v) => unmitred && *v == [0],
-                Err(MakeError::Unsupported(Unsupported::CornerCurved { corner: 0 })) => !unmitred,
-                Err(_) => false,
-            };
-            if !held {
+            if !matches!(&got, Ok(v) if v.is_empty()) {
                 wrong.push(format!("{lean} {end}: {got:?}"));
             }
+        }
+        let disc = core::f64::consts::PI * 400.0 * 2.8e-7;
+        if !matches!(volumes[..], [a, b] if (a - b - disc).abs() < 1e-4) {
+            wrong.push(format!("{lean}: {volumes:?}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

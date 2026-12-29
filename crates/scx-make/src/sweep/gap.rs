@@ -65,6 +65,7 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, SplitError, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::cert::Recorded;
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -1137,12 +1138,25 @@ pub(super) fn filled(
 /// nearest point, else fitted, each use's bound certified (proved as the settings ask). The
 /// edge keeps its accuracy and vertices. `None` where no edge is written.
 fn shared(cut: &Cut<'_>, curves: &[Curve], cx: &mut Cx<'_>) -> Result<Option<Brep>, MakeError> {
+    let edges: Vec<EdgeId> = cut.path.iter().map(|&(e, _)| e).collect();
+    written_on(cut.body, &edges, cut.tol, curves, cx)
+}
+
+/// `body` with each of `edges` that lies on one of `curves` within `tol` written on it, as
+/// [`shared`] says.
+pub(super) fn written_on(
+    body: &Brep,
+    edges: &[EdgeId],
+    tol: f64,
+    curves: &[Curve],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, MakeError> {
     let defect = || MakeError::Defect(Defect::Interval);
     let mut budget = cx.budget();
     // (edge, curve, interval, whether the edge runs against it)
-    let mut written = Vec::new();
-    for &(e, _) in &cut.path {
-        let edge = cut.body.edge(e).ok_or_else(defect)?;
+    let mut found = Vec::new();
+    for &e in edges {
+        let edge = body.edge(e).ok_or_else(defect)?;
         let EdgeShape::Curve {
             curve: old,
             interval,
@@ -1157,34 +1171,35 @@ fn shared(cut: &Cut<'_>, curves: &[Curve], cx: &mut Cx<'_>) -> Result<Option<Bre
             // the curve's parameter of `x`, where `x` lies on it within the tolerance
             let mut foot = |x: Point3| -> Result<Option<f64>, MakeError> {
                 Ok(match curve.invert_within(x, None, &mut budget, cx.stop)? {
-                    Inversion::Inside(f) => (f.distance <= cut.tol).then_some(f.at),
+                    Inversion::Inside(f) => (f.distance <= tol).then_some(f.at),
                     Inversion::Outside(_) => None,
                 })
             };
-            let (Some(a), Some(b)) = (foot(s)?, foot(t)?) else {
+            let mut feet = [0.0; 5];
+            let mut on = true;
+            for (at, x) in feet.iter_mut().zip([s, inner[0], inner[1], inner[2], t]) {
+                let Some(f) = foot(x)? else {
+                    on = false;
+                    break;
+                };
+                *at = f;
+            }
+            let Some([a, b]) = (if on { run_over(curve, feet, tol) } else { None }) else {
                 continue;
             };
-            let mut on = true;
-            for x in inner {
-                on &= foot(x)?.is_some();
-            }
-            if !on || a == b {
-                continue;
-            }
             let iv = Extent1d::new(a.min(b), a.max(b)).ok_or_else(defect)?;
-            written.push((e, curve.clone(), iv, a > b));
+            found.push((e, curve.clone(), iv, a > b));
             break;
         }
     }
-    if written.is_empty() {
+    if found.is_empty() {
         return Ok(None);
     }
-    let mut draft = cut.body.edit();
+    let mut draft = body.edit();
     let mut faces = Vec::new();
-    for (e, curve, interval, against) in written {
+    for (e, curve, interval, against) in found {
         faces.extend(
-            cut.body
-                .edge(e)
+            body.edge(e)
                 .ok_or_else(defect)?
                 .uses()
                 .map(|u| u.face().id()),
@@ -1193,7 +1208,7 @@ fn shared(cut: &Cut<'_>, curves: &[Curve], cx: &mut Cx<'_>) -> Result<Option<Bre
         geom.shape = EdgeShape::Curve { curve, interval };
         if against {
             geom.ends.reverse();
-            for u in cut.body.edge(e).ok_or_else(defect)?.uses() {
+            for u in body.edge(e).ok_or_else(defect)?.uses() {
                 let f = u.face().id();
                 draft
                     .edit_face(f, |rec| {
@@ -1212,7 +1227,7 @@ fn shared(cut: &Cut<'_>, curves: &[Curve], cx: &mut Cx<'_>) -> Result<Option<Bre
     faces.sort_unstable();
     faces.dedup();
     for f in faces {
-        let within = Length::from_mm(cut.tol);
+        let within = Length::from_mm(tol);
         match draft.write_pcurves_projecting(f, cx.doc, within, &mut budget, cx.stop) {
             Ok(_) => {}
             // a wall with no nearest point in closed form (a NURBS net): fitted, each bound
@@ -1223,10 +1238,59 @@ fn shared(cut: &Cut<'_>, curves: &[Curve], cx: &mut Cx<'_>) -> Result<Option<Bre
             Err(e) => return Err(e.into()),
         }
     }
-    let (body, _) = draft
+    let (written, _) = draft
         .finish(cx.doc)
         .map_err(|u| MakeError::Defect(Defect::Finish(u.cause)))?;
-    Ok(Some(body))
+    Ok(Some(written))
+}
+
+/// Where along `curve` an edge runs, from its start to its end, from the parameters of five of its
+/// points in order: a foot on a closed curve's own joint may be given at either end of it, so
+/// each is taken the whole turn nearest the one before. `None` where they do not go one way, or
+/// pass the joint of a closed curve that has no more than its one turn.
+fn run_over(curve: &Curve, mut feet: [f64; 5], tol: f64) -> Option<[f64; 2]> {
+    let (turn, range) = match curve.domain() {
+        ParamDomain::Periodic { period, .. } => (Some(period), None),
+        ParamDomain::Bounded(over) => {
+            let (lo, hi) = (over.min(), over.max());
+            let closed = curve.point(lo).distance(curve.point(hi)) <= tol;
+            (closed.then_some(hi - lo), Some((lo, hi)))
+        }
+        _ => (None, None),
+    };
+    if let Some(turn) = turn {
+        let mut last = feet[0];
+        for t in &mut feet {
+            *t += turn * ((last - *t) / turn).round();
+            last = *t;
+        }
+        // (from the joint back, the first may have been given at the other end)
+        if let Some((lo, hi)) = range {
+            let slack = 1e-9 * turn;
+            let (least, most) = (feet[0].min(feet[4]), feet[0].max(feet[4]));
+            let by = if least < lo - slack {
+                turn
+            } else if most > hi + slack {
+                -turn
+            } else {
+                0.0
+            };
+            for t in &mut feet {
+                *t += by;
+            }
+            if feet.iter().any(|t| *t < lo - slack || *t > hi + slack) {
+                return None;
+            }
+            for t in &mut feet {
+                *t = t.clamp(lo, hi);
+            }
+        }
+    }
+    let one_way = |up: f64| {
+        let mut steps = feet.iter().zip(feet.iter().skip(1));
+        steps.all(|(a, b)| (b - a) * up > 0.0)
+    };
+    (one_way(1.0) || one_way(-1.0)).then_some([feet[0], feet[4]])
 }
 
 /// `cut`'s body with each cut edge split where one of `points` falls inside it ([`Foot`]),

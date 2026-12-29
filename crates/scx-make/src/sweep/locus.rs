@@ -18,14 +18,18 @@
 //! the mitre at that end), if it leaves the profile within [`GOES_ON`] of its reach; else only
 //! as far as the run is swept on there.
 //!
-//! The runs are cut on the plane (module `cornered`), so a sweep whose profile reaches to where
-//! the two part by more than shows in its volume is refused: module `flat_loss` says by how much.
+//! Beside an arc each run is cut on the locus itself ([`Corner::mitre`]): in the corner's plane it
+//! is made of lines and conics, so nothing is fitted. A corner cut on the plane all the same
+//! (module `cornered`) whose profile reaches to where the two part by more than shows in its
+//! volume is refused: module `flat_loss` says by how much.
 
-use core::f64::consts::TAU;
+use core::f64::consts::{PI, TAU};
 
 use scx_num::fmath;
-use scx_num::vector2d::{UnitVec2, Vec2};
+use scx_num::frame::Sense;
+use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_planar::Segment;
 use scx_planar::loop_corner::circles_cross;
 use scx_planar::sketch_geom::Circle;
 
@@ -39,6 +43,18 @@ const GOES_ON: f64 = 4.0;
 /// are opposite but for this (radians, the pin's `OPPOSED`): the joints of a smooth side may
 /// be out of tangent by as much.
 const OPPOSED: f64 = 1e-3;
+
+/// Two places of an outline nearer than this are one (mm, the pin's `NO_LENGTH`).
+const JOINED: f64 = 1e-9;
+
+/// The side of a corner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Side {
+    /// The path into the corner.
+    Before,
+    /// The path out of it.
+    After,
+}
 
 /// An arc of a [`Step`]: its angle at the end nearer the corner, the angle it turns by going
 /// away from the corner, and 1 where its centre lies to the inside of the corner, else -1.
@@ -186,6 +202,25 @@ impl Step {
         }
     }
 
+    /// The piece moved in to `level`, from the foot `along` it back to its end nearer the
+    /// corner.
+    fn moved_back(&self, level: f64, along: f64) -> Segment {
+        let near = self.from + self.normals()[0] * level;
+        match self.round {
+            None => Segment::line((near + self.ways[0] * along).to_point(), near.to_point()),
+            Some(r) => {
+                let turned = r.turn * (along / self.length);
+                let far = r.centre + (near - r.centre).rotate(turned);
+                let sense = if r.turn > 0.0 {
+                    Sense::Reversed
+                } else {
+                    Sense::Forward
+                };
+                Segment::arc(r.centre.to_point(), far.to_point(), near.to_point(), sense)
+            }
+        }
+    }
+
     /// How far in from the far end of `self`, square to it, a point lies as far from `other`.
     fn level_over_end(&self, other: &Self) -> f64 {
         let n = self.normals()[1];
@@ -267,11 +302,64 @@ fn opposite(a: &Step, b: &Step) -> Vec<(Vec2, f64)> {
     }
 }
 
+/// The locus between `a` and `b` from `p` to `q`, both equally far from the two: a line, or
+/// the conic as a rational quadratic through both with its tangents there.
+fn locus_piece(a: &Step, b: &Step, p: Vec2, q: Vec2, zone: f64) -> Option<Segment> {
+    let straight = Some(Segment::line(p.to_point(), q.to_point()));
+    let chord = (q - p).normalized()?.as_vec();
+    if a.round.is_none() && b.round.is_none() {
+        return straight;
+    }
+    // square to the difference of the two directions the distances grow in
+    let tangent = |x: Vec2| Some((a.inward(x)? - b.inward(x)?).normalized()?.as_vec().perp());
+    let (t, s) = (tangent(p)?, tangent(q)?);
+    let det = t.cross(s);
+    // the conic lies in the triangle of its ends and the apex: flatter than a hundredth of the
+    // resolution it is its chord, on both runs alike
+    if t.cross(chord).abs().max(s.cross(chord).abs()) * (q - p).length() < 0.01 * zone {
+        return straight;
+    }
+    if det == 0.0 {
+        return None;
+    }
+    let apex = p + t * ((q - p).cross(s) / det);
+    let weight = if a.round.is_some() && b.round.is_some() {
+        // the conic crosses the line from the chord's middle to the apex a share w / (1 + w)
+        // of the way
+        let middle = (p + q) * 0.5;
+        let nearer = |f: f64| {
+            let x = middle + (apex - middle) * f;
+            a.level(x) - b.level(x)
+        };
+        let (mut lo, mut hi) = (0.0, 1.0);
+        let at_middle = nearer(lo);
+        if at_middle * nearer(hi) >= 0.0 {
+            return None;
+        }
+        // halved to the last bit
+        for _ in 0..f64::MANTISSA_DIGITS {
+            let mid = 0.5 * (lo + hi);
+            if nearer(mid) * at_middle > 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let f = 0.5 * (lo + hi);
+        f / (1.0 - f)
+    } else {
+        1.0 // a parabola
+    };
+    Segment::conic(p.to_point(), apex.to_point(), q.to_point(), weight)
+}
+
 /// A stretch of the locus: the steps its feet stand on, and the level it ends at.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Stretch {
     feet: [usize; 2],
     to: f64,
+    /// Where it ends.
+    end: Vec2,
 }
 
 /// The locus on the inside of a corner ([`Corner::locus`]).
@@ -283,9 +371,51 @@ pub(super) struct Locus {
     /// In order; none ends at a lower level than one before it.
     stretches: Vec<Stretch>,
     level: f64,
+    /// How far in it was followed.
+    reach: f64,
 }
 
 impl Locus {
+    /// Where it ends, the corner itself for one of no length.
+    fn end(&self) -> Vec2 {
+        self.stretches.last().map_or(Vec2::new(0.0, 0.0), |s| s.end)
+    }
+
+    /// The place on it `level` in from both sides, and the steps its feet stand on; past its end
+    /// its end. `None` where no point there is that far from both.
+    fn at(&self, level: f64) -> Option<([usize; 2], Vec2)> {
+        let s = self
+            .stretches
+            .iter()
+            .find(|s| level <= s.to)
+            .or_else(|| self.stretches.last())?;
+        let [a, b] = &self.sides;
+        let [i, j] = s.feet;
+        let (p, q) = (a.get(i)?, b.get(j)?);
+        // past the locus' end the two feet stand opposite there
+        let at = if level >= self.level {
+            self.end()
+        } else {
+            // two arcs, or an arc and a line, meet once more behind the corner
+            let slack = 1e-9 * (1.0 + p.length.min(q.length) + level);
+            let gone = |z: &Vec2| p.along(*z) + q.along(*z);
+            both_at(p, q, level)
+                .into_iter()
+                .filter(|z| p.along(*z) >= -slack && q.along(*z) >= -slack)
+                .min_by(|x, y| gone(x).total_cmp(&gone(y)))?
+        };
+        Some((s.feet, at))
+    }
+
+    /// The steps on `side`, and which of them the foot on that side stands on.
+    fn beside(&self, side: Side, [i, j]: [usize; 2]) -> (&[Step], usize) {
+        let [before, after] = &self.sides;
+        match side {
+            Side::Before => (before, i),
+            Side::After => (after, j),
+        }
+    }
+
     /// How far along the two sides, `first` their first pieces, the feet of its point `level` in
     /// stand. `None` where no point there is that far from both, past its end, and where a foot
     /// is on a later piece than the first, but for a straight one the first goes on along.
@@ -312,6 +442,148 @@ impl Locus {
             .min_by(|x, y| gone(x).total_cmp(&gone(y)))?;
         Some([p.along(at), q.along(at)])
     }
+}
+
+/// The cut of a corner on its locus ([`Corner::mitre`]).
+pub(super) struct Mitre {
+    locus: Locus,
+    pieces: Vec<Segment>,
+    /// Whether it leaves the plane halving the corner by more than the zone.
+    pub(super) curved: bool,
+    /// No less than how far what it takes from a run comes over that plane, along the run.
+    pub(super) off: f64,
+    /// Whether the foot on a side passes the path's own pieces there, onto the straight run on.
+    pub(super) past_end: bool,
+    /// Where it ends short of the profile's reach, the two sides leaving nothing farther in
+    /// there or one of them ending: that place, in the corner's plane.
+    pub(super) ends_inside: Option<Point3>,
+}
+
+impl Mitre {
+    /// How far along the path from the corner the cut takes the run on `side` where it runs
+    /// `level` inside the path.
+    pub(super) fn taken(&self, side: Side, level: f64) -> Option<f64> {
+        if level <= 0.0 {
+            return Some(0.0);
+        }
+        let (feet, at) = self.locus.at(level)?;
+        let (steps, foot) = self.locus.beside(side, feet);
+        let before: f64 = steps.iter().take(foot).map(|s| s.length).sum();
+        Some(before + steps.get(foot)?.along(at))
+    }
+
+    /// Whether the pieces next to the corner, under a profile reaching `outer` to its outside and
+    /// `inner` to its inside, are known to meet nowhere but on the cut. All of a run beyond the
+    /// plane halving the corner is taken, and within [`Self::off`] of it the cut parts the two; so
+    /// it is enough that neither piece comes back there. A line does not. An arc of no more than
+    /// half a turn goes away from the plane, then towards it at most once: it does not where the
+    /// two ends of its last spoke are clear.
+    pub(super) fn apart(&self, outer: f64, inner: f64, zone: f64) -> bool {
+        let [before, after] = &self.locus.sides;
+        let (Some(a), Some(b)) = (before.first(), after.first()) else {
+            return false;
+        };
+        let Some(halving) = (a.normals()[0] + b.normals()[0]).normalized() else {
+            return false;
+        };
+        let clear = |s: &Step| {
+            let own = halving.as_vec().cross(s.ways[0]).signum();
+            s.round.is_none_or(|r| {
+                r.turn.abs() <= PI
+                    && [-outer, inner].iter().all(|&level| {
+                        let q = s.to + s.normals()[1] * level;
+                        own * halving.as_vec().cross(q) > self.off + 2.0 * zone
+                    })
+            })
+        };
+        self.ends_inside.is_none() && clear(a) && clear(b)
+    }
+
+    /// The outline of what the corner takes from the run along `side`, in the corner's frame
+    /// ([`Corner::axes`]), counter-clockwise: everything nearer the other side, out to `outer`
+    /// on the outside of the corner, where the run is swept on straight past it by `lead`. `None`
+    /// where the run ends square there: behind the corner it then takes next to nothing, for the
+    /// run's own other end may come round to it (a sector of 302 degrees).
+    pub(super) fn outline(
+        &self,
+        side: Side,
+        outer: f64,
+        lead: Option<f64>,
+    ) -> Option<Vec<Segment>> {
+        let feet = self.locus.stretches.last()?.feet;
+        let (steps, foot) = self.locus.beside(side, feet);
+        let first = steps.first()?;
+        let normal = first.normals()[0];
+        let (end, level, reach) = (self.locus.end(), self.locus.level, self.locus.reach);
+        let [before, after] = &self.locus.sides;
+        let halving = (before.first()?.normals()[0] + after.first()?.normals()[0])
+            .normalized()?
+            .as_vec();
+        let (cos, sin) = (halving.dot(normal), halving.cross(normal).abs());
+        let spare = 0.05 * (reach + outer) + 1e-3;
+        // behind the corner no farther than the run is carried on: its other end may stand
+        // close behind a short side
+        let behind = lead.map_or(0.0, |lead| 1.05 * lead.max(outer * sin / cos)) + 1e-3;
+        let outer = (outer + spare).min(behind * cos / sin);
+        let start = halving * (-outer / cos);
+        let origin = Vec2::new(0.0, 0.0);
+        // from outside the corner in along the plane and the locus ...
+        let line = |a: Vec2, b: Vec2| Segment::line(a.to_point(), b.to_point());
+        let mut out = vec![line(start, origin)];
+        out.extend(self.pieces.iter().copied());
+        // ... square to this side past what the profile reaches ...
+        let last = steps.get(foot)?;
+        let far = end + last.inward(end)? * (reach - level);
+        out.push(line(end, far));
+        // ... back beside the path to the corner ...
+        for (i, step) in steps.iter().enumerate().take(foot + 1).rev() {
+            let along = if i == foot {
+                step.along(end).min(step.length)
+            } else {
+                step.length
+            };
+            out.push(step.moved_back(reach, along));
+        }
+        // ... and round the end of the run carried on past it
+        let on = first.ways[0] * -behind;
+        let (inside, outside) = (normal * reach, normal * -outer);
+        out.extend([
+            line(inside, inside + on),
+            line(inside + on, outside + on),
+            line(outside + on, start),
+        ]);
+        Some(match side {
+            Side::After => joined(out),
+            // the inside is on the right going back along the way in
+            Side::Before => joined(out.iter().rev().map(Segment::reversed).collect()),
+        })
+    }
+}
+
+/// `segs` without those of no length, each starting where the one before it ends.
+fn joined(segs: Vec<Segment>) -> Vec<Segment> {
+    let mut out: Vec<Segment> = Vec::with_capacity(segs.len());
+    for s in segs {
+        if s.start().distance(s.end()) > JOINED {
+            out.push(s);
+        }
+    }
+    let ends: Vec<Point2> = out.iter().map(Segment::end).collect();
+    for (k, s) in out.iter_mut().enumerate() {
+        // the lines take up the last bits between two feet found on their own
+        if let (Segment::Line { start, .. }, Some(&at)) =
+            (s, ends.get((k + ends.len() - 1) % ends.len()))
+        {
+            *start = at;
+        }
+    }
+    let starts: Vec<Point2> = out.iter().map(Segment::start).collect();
+    for (k, s) in out.iter_mut().enumerate() {
+        if let (Segment::Line { end, .. }, Some(&at)) = (s, starts.get((k + 1) % starts.len())) {
+            *end = at;
+        }
+    }
+    out
 }
 
 /// A sharp corner between two smooth sides of a path, as far as each is made of lines and arcs
@@ -364,6 +636,17 @@ impl Corner {
     fn local(&self, p: Point3) -> Vec2 {
         let d = p - self.at;
         Vec2::new(d.dot(self.x), d.dot(self.y))
+    }
+
+    /// The corner's place and the way into it.
+    pub(super) const fn place(&self) -> (Point3, Vec3) {
+        (self.at, self.x)
+    }
+
+    /// Whether each side is all in the corner's plane, so that its steps are all of it.
+    pub(super) const fn in_plane(&self) -> bool {
+        let [before, after] = self.whole;
+        before && after
     }
 
     /// The unit axis the path turns about there.
@@ -469,6 +752,78 @@ impl Corner {
         Vec2::new(n.dot(self.x), n.dot(self.y))
     }
 
+    /// The cut on the locus for a profile reaching `inner` to the inside, its run swept straight
+    /// on past the far end of each side by `past`, `None` where the path ends. `None` where the
+    /// locus is not known, or the profile does not reach inside.
+    ///
+    /// It holds for as long as the locus is beside both sides, whatever it takes from a run past
+    /// the other side's free end: what is on that side of it would stay as a tongue out past the
+    /// end (PF11426; solidcore cuts it too).
+    pub(super) fn mitre(&self, inner: f64, past: [Option<f64>; 2], zone: f64) -> Option<Mitre> {
+        if !inner.is_finite() || inner <= zone {
+            return None;
+        }
+        let locus = self.locus_to(inner, past, zone)?;
+        let halving = self.halving()?;
+        let off = |p: Vec2| halving.cross(p).abs();
+        let (mut pieces, mut curved, mut p) = (Vec::new(), false, Vec2::new(0.0, 0.0));
+        let mut most = 0.0_f64;
+        let [a, b] = &locus.sides;
+        for s in &locus.stretches {
+            let [i, j] = s.feet;
+            if (s.end - p).length() > JOINED {
+                let piece = locus_piece(a.get(i)?, b.get(j)?, p, s.end, zone)?;
+                curved |= off(s.end).max(off(piece.point_at(0.5).to_vec())) > zone;
+                // (a conic lies in the triangle of its ends and the apex)
+                let apex = match piece {
+                    Segment::Conic { apex, .. } => off(apex.to_vec()),
+                    _ => 0.0,
+                };
+                most = most.max(off(s.end)).max(apex);
+                pieces.push(piece);
+            }
+            p = s.end;
+        }
+        let [i, j] = locus.stretches.last()?.feet;
+        let past_end = i >= self.sides[0].len() || j >= self.sides[1].len();
+        let [before, after] = &locus.sides;
+        let ends_inside =
+            (locus.level < inner - zone).then(|| self.at + self.x * p.x + self.y * p.y);
+        // farther in than an end inside the profile a run is cut square at the foot there
+        // ([`Mitre::outline`]): how far that comes over the plane, onto the run's own side
+        if ends_inside.is_some() {
+            for (steps, foot) in [(before, i), (after, j)] {
+                let own = halving.cross(steps.first()?.ways[0]).signum();
+                for (k, s) in steps.iter().enumerate().take(foot + 1) {
+                    let along = if k == foot {
+                        s.along(p).min(s.length)
+                    } else {
+                        s.length
+                    };
+                    let back = s.moved_back(locus.reach, along);
+                    // (an arc stands off its chord by no more than its sagitta)
+                    let bulge = s.round.map_or(0.0, |r| {
+                        let half = 0.5 * along / r.radius;
+                        (r.radius - r.toward * locus.reach).abs() * (1.0 - fmath::cos(half))
+                    });
+                    for q in [back.start().to_vec(), back.end().to_vec(), p] {
+                        most = most.max(own * halving.cross(q) + bulge);
+                    }
+                }
+            }
+        }
+        // a run meets the plane at the cosine of half the turn
+        let off = most / a.first()?.normals()[0].dot(halving).abs();
+        Some(Mitre {
+            locus,
+            pieces,
+            curved,
+            off,
+            past_end,
+            ends_inside,
+        })
+    }
+
     /// The locus for a profile reaching `inner` to the inside, the runs swept straight on past
     /// the far end of each side by `past`, `None` where the path ends. `None` where it is not
     /// known that far in.
@@ -567,6 +922,7 @@ impl Corner {
             stretches.push(Stretch {
                 feet: [i, j],
                 to: level.max(before_it),
+                end: p,
             });
             if a.along(q) >= a.length - slack {
                 i += 1;
@@ -585,10 +941,74 @@ impl Corner {
                     straight,
                     stretches,
                     level,
+                    reach: reach.max(level),
                 };
                 return Some((locus, !out));
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use core::f64::consts::PI;
+
+    use scx_num::fmath;
+    use scx_num::units::Resolution;
+    use scx_num::vector3d::{Point3, UnitVec3};
+
+    use super::Corner;
+    use crate::frames::Piece;
+
+    /// A line along `+x` into a right angle to the left, then an arc of radius 3 on by `degrees`,
+    /// to the left or to the right, under a profile reaching 1 out and `inner` in: whether the
+    /// two are known to meet nowhere but on the cut, either way round.
+    fn apart(left: bool, degrees: f64, inner: f64) -> [bool; 2] {
+        let zone = Resolution::DEFAULT.zone().mm();
+        let line = |from: Point3, to: Point3| Piece::Line { from, to };
+        let (side, axis) = if left {
+            (-1.0, UnitVec3::Z)
+        } else {
+            (1.0, -UnitVec3::Z)
+        };
+        let angle = degrees * PI / 180.0;
+        let (sin, cos) = fmath::sin_cos(angle);
+        let (far, end) = (
+            Point3::new(-20.0, 0.0, 0.0),
+            Point3::new(side * 3.0 * (1.0 - cos), 3.0 * sin, 0.0),
+        );
+        let arc = |axis: UnitVec3, start: Point3| Piece::Arc {
+            centre: Point3::new(side * 3.0, 0.0, 0.0),
+            axis,
+            start,
+            angle,
+        };
+        let corner = |ways: (UnitVec3, UnitVec3), before: Piece, after: Piece| {
+            Corner::new(Point3::ORIGIN, ways, [before].iter(), [after].iter(), zone)
+        };
+        let o = Point3::ORIGIN;
+        let there = corner((UnitVec3::X, UnitVec3::Y), line(far, o), arc(axis, o));
+        // the same path run back
+        let other = corner((-UnitVec3::Y, -UnitVec3::X), arc(-axis, end), line(o, far));
+        [there, other].map(|c| {
+            let mitre = c.unwrap().mitre(inner, [None, None], zone).unwrap();
+            mitre.apart(1.0, inner, zone)
+        })
+    }
+
+    /// The plane halving the corner runs from it to `(-3, 3)`. An arc to the right leaves it for
+    /// good within half a turn. One to the left meets it after a quarter turn on the path, and
+    /// before that where the profile reaches in: at 60 degrees its last spoke ends 0.29 short of
+    /// the plane from 0.5 inside, and past it from 1 inside.
+    #[test]
+    fn a_corners_pieces_are_apart_where_the_arc_does_not_come_back_over_the_plane() {
+        assert_eq!(apart(false, 60.0, 0.5), [true; 2]);
+        assert_eq!(apart(false, 170.0, 0.5), [true; 2]);
+        assert_eq!(apart(false, 190.0, 0.5), [false; 2]);
+        assert_eq!(apart(true, 60.0, 0.5), [true; 2]);
+        assert_eq!(apart(true, 60.0, 1.0), [false; 2]);
+        assert_eq!(apart(true, 120.0, 0.5), [false; 2]);
     }
 }

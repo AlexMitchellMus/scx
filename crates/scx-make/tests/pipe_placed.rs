@@ -162,11 +162,14 @@ const BEND_AND_LINE: [(f64, f64); 4] = [
     (47.6, 281_961.820_0),
     (62.0, 477_913.523_3),
 ];
+/// The whole path's: its last corner, 43 degrees between a line and an arc of radius 1046, is cut
+/// where the runs are equally far from both sides. In closed form that is 0.0061, 0.0143, 0.0343
+/// and 0.1299 more than on the plane halving it (PF11426).
 const WHOLE: [(f64, f64); 4] = [
-    (33.8, 295_410.711_1),
-    (40.0, 413_698.562_8),
-    (47.6, 585_765.707_8),
-    (62.0, 993_330.791_5),
+    (33.8, 295_410.717_2),
+    (40.0, 413_698.577_0),
+    (47.6, 585_765.742_1),
+    (62.0, 993_330.921_4),
 ];
 
 #[test]

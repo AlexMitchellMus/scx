@@ -114,7 +114,8 @@ fn halves(
         let axes = (plane.x().as_vec(), plane.y().as_vec());
         let mut budget = cx.budget();
         let mut asks = Asks::new(&mut budget);
-        let right = super::cornered::flat_cuts_right(path, profile, axes, &[], &mut asks, cx);
+        let right =
+            super::cornered::flat_cuts_right(path, profile, axes, (&[], &[]), &mut asks, cx);
         cx.scratch.note_charged(budget.used().min(budget.limit()));
         let flat = right?;
         // the parts are built of what that left; what they charge is noted as they do
@@ -629,7 +630,8 @@ mod tests {
         let mut own = PlainCx::new();
         let mut cx = own.cx(&doc);
         let mut asks = Asks::new(&mut budget);
-        crate::sweep::cornered::flat_cuts_right(&path, &bar, axes, &[], &mut asks, &cx).unwrap();
+        crate::sweep::cornered::flat_cuts_right(&path, &bar, axes, (&[], &[]), &mut asks, &cx)
+            .unwrap();
         let reading = budget.used();
         crate::sweep::bent::plain(&bar, &joins, &plane, &path, false, &mut cx).unwrap();
         let parts = cx.scratch.charged();
@@ -640,7 +642,10 @@ mod tests {
             let mut cx = own.cx(&doc);
             crate::sweep::bent::plain(&bar, &joins, &plane, &path, false, &mut cx).is_ok()
         };
-        let (mut short, mut least) = (0, all);
+        let (mut short, mut least) = (0, all.max(1));
+        while !enough(least) {
+            (short, least) = (least, 2 * least);
+        }
         while least - short > 1 {
             let mid = short + (least - short) / 2;
             if enough(mid) {
@@ -649,7 +654,11 @@ mod tests {
                 short = mid;
             }
         }
-        assert!(swept(reading + least).0.is_ok());
+        let (made, used) = swept(reading + least);
+        assert!(
+            made.is_ok(),
+            "{made:?}: {used}, {reading} and {least} of {parts}"
+        );
         // enough for either, not for both
         let (made, used) = swept(reading + least - 1);
         assert!(made.is_err());

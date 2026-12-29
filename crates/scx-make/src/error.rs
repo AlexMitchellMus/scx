@@ -487,9 +487,9 @@ pub enum Unsupported {
         /// The corner.
         corner: usize,
     },
-    /// The cut runs of an open sweep through a corner next to an arc piece were not
-    /// stitched into one sheet (module `sweep::cornered`, "Sheets"): the stitch's cause,
-    /// whose kind it keeps, by its name.
+    /// The cut runs of a sweep through a corner next to an arc piece were not stitched into one
+    /// sheet (module `sweep::cornered`, "Sheets") or, along the wall that cut both, into one
+    /// solid: the stitch's cause, whose kind it keeps, by its name.
     CornerSew {
         /// The stitch's kind.
         kind: ErrorKind,

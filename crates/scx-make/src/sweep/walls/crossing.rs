@@ -919,6 +919,51 @@ impl<'s> Back<'s> {
         Ok(met.or(doubt).map_or(Asked::Clear, Asked::Meet))
     }
 
+    /// Whether the faces of the pieces `a` and `b`, neighbours at a corner, cross in `body` past
+    /// the joint they share: the path comes back near itself behind a sharp corner, which
+    /// [`Self::crossed`] does not ask of neighbours.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::crossed`].
+    pub(in crate::sweep) fn neighbours(
+        body: &Brep,
+        (a, b): (usize, usize),
+        faces: impl Fn(usize) -> Vec<FaceId>,
+        asks: &mut Asks<'_>,
+        stop: &Stop,
+    ) -> Result<Asked, MakeError> {
+        let (of_a, of_b) = (faces(a), faces(b));
+        let pairs: Vec<(FaceId, FaceId)> = of_a
+            .iter()
+            .flat_map(|&f| of_b.iter().map(move |&g| (f.min(g), f.max(g))))
+            .filter(|(f, g)| f != g)
+            .collect();
+        let mut doubt = false;
+        for asked in pairs.chunks(ASKED_AT_ONCE) {
+            let (found, decided) = asked_of(body, asked, asks, stop)?;
+            doubt |= !decided;
+            if let Some(at) = found.into_iter().find_map(|f| match f {
+                Finding::FacesCross { witness, .. } => Some(witness),
+                _ => None,
+            }) {
+                let pieces = (a, b);
+                return Ok(Asked::Meet(Met {
+                    pieces,
+                    at: Some(at),
+                }));
+            }
+        }
+        Ok(if doubt {
+            Asked::Meet(Met {
+                pieces: (a, b),
+                at: None,
+            })
+        } else {
+            Asked::Clear
+        })
+    }
+
     /// [`Refusal::PiecesMeet`] for the first two parallel lines `between` takes whose walls touch
     /// along a line, the section's outer loop one whole circle: their hulls apart by no more than
     /// the resolution along the direction that parts them most, and overlapping by no more. Its

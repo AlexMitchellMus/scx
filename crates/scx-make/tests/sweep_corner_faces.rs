@@ -102,14 +102,15 @@ fn every_face_named(body: &Brep, f: &SweepFaces) -> usize {
 
 /// The gist's square of half-width 2 round a corner into an arc out of the corner's plane:
 /// 12 faces, two of them on the mitre plane (the runs' sections there differ); and in the
-/// corner's plane, the arc run's lead keeps a face too. In the plane the body is the mitred
+/// corner's plane, where the runs' walls meet on one curve (PF11426), the arc run's lead alone
+/// keeps a face. In the plane the body is the mitred
 /// one (PF3469), 4 high: the band to the mitre line `x + y = 20` (`4 * 20`, its lead's wedge
 /// past the joint included), the annulus sector (`4 * 20`) less its part short of the mitre next
 /// to the corner (between the mitre line and the inner circle, up to `y` where they meet) and the
 /// arc run's lead's wedge past the mitre (`2 * 2 / 2`).
 #[test]
 fn a_square_round_a_corner_into_an_arc_names_its_corner_faces() {
-    for (out, corners) in [(true, 2), (false, 2)] {
+    for (out, corners) in [(true, 2), (false, 1)] {
         let r = Region::new(square(2.0), Vec::new(), doc().resolution()).unwrap();
         let m = sweep(
             &r,

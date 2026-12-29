@@ -12,8 +12,8 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_brep::Document;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
+use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings, Warning, WarningKind};
+use scx_brep::{Document, Entity};
 use scx_check::Scope;
 use scx_make::{MakeError, Path, PathFrame, Piece, sweep};
 use scx_num::budget::Stop;
@@ -426,6 +426,12 @@ struct Built {
     volume: f64,
     /// What the full check says, empty where it is clean.
     found: String,
+    /// The places the body is said to touch itself at, each with its warning's vertex.
+    pinched: Vec<(Point3, Option<Point3>)>,
+    /// Its vertices.
+    corners: Vec<Point3>,
+    /// How many of its warnings only repeat another.
+    repeats: usize,
 }
 
 fn built(path: &[Go], closed: bool, shape: Shape, proofs: Proofs) -> Result<Built, MakeError> {
@@ -482,8 +488,25 @@ fn built(path: &[Go], closed: bool, shape: Shape, proofs: Proofs) -> Result<Buil
         &Stop::new(),
     )
     .unwrap();
+    let said = made.warnings();
+    let mut once = said.to_vec();
+    once.sort_unstable();
+    once.dedup();
+    let pinched = said.iter().filter_map(|w| match (w.kind, w.entity) {
+        (WarningKind::Pinched { at: [x, y, z] }, e) => {
+            let vertex = match e {
+                Entity::Vertex(v) => made.body.vertex(v).map(scx_brep::Vertex::point),
+                _ => None,
+            };
+            Some((Point3::new(x.mm(), y.mm(), z.mm()), vertex))
+        }
+        _ => None,
+    });
     Ok(Built {
         volume: mass.volume,
+        pinched: pinched.collect(),
+        corners: made.body.vertices().map(scx_brep::Vertex::point).collect(),
+        repeats: said.len() - once.len(),
         found: if found.is_clean() {
             String::new()
         } else {
@@ -524,70 +547,336 @@ const HOLLOW: Shape = Shape::Poly(
     &[&[[-6.0, 0.5], [-6.0, 2.5], [-1.0, 2.5], [-1.0, 0.5]]],
 );
 
-/// The profile reaches inside a corner beside an arc: a sweep cut on the plane there was short
-/// (a half disc of radius 30 under a bar 14 wide by 2 % of its volume) without a word. It is
-/// refused by the corner's name, whatever the profile and the way the arc bends.
-#[test]
-fn a_corner_whose_walls_meet_on_a_curve_is_refused_by_name() {
-    let c = Go::Corner(FRAC_PI_2);
-    let bar = Shape::Bar(0.0, 14.0, 3.0);
+/// `path` under `shape` in both modes: the full check finds nothing and the volume is the truth's.
+#[track_caller]
+fn right(path: &[Go], closed: bool, shape: Shape) {
+    let want = truth(path, closed, shape);
     for proofs in MODES {
-        for (path, closed, shape, at) in [
-            (half_disc(30.0), true, bar, None),
-            (half_disc(30.0), true, Shape::Bar(-4.0, 14.0, 3.0), None),
-            (
-                vec![Go::Line(24.0), c, Go::Arc(33.0, -1.4)],
-                false,
-                Shape::Bar(0.0, 9.0, 4.0),
-                Some(0),
-            ),
-            (
-                vec![Go::Arc(33.0, 1.1), c, Go::Arc(47.0, 0.9)],
-                false,
-                Shape::Tube(0.0, 6.0, 5.0),
-                Some(0),
-            ),
-            // the little there is of the profile at the level that loses the most: 7.3e-5 of 2.1
-            (
-                vec![Go::Line(2000.0), c, Go::Arc(2.0, FRAC_PI_2)],
-                false,
-                TONGUE,
-                Some(0),
-            ),
-            (
-                vec![Go::Arc(2.0, FRAC_PI_2), c, Go::Line(2000.0)],
-                false,
-                TONGUE,
-                Some(0),
-            ),
-            // a side shorter than its mitre, then the other way
-            (
-                vec![
-                    Go::Arc(90.0, 0.4),
-                    c,
-                    Go::Line(4.0),
-                    Go::Corner(-FRAC_PI_2),
-                    Go::Line(25.0),
-                ],
-                false,
-                Shape::Bar(5.0, 9.0, 3.0),
-                Some(0),
-            ),
-        ] {
-            match built(&path, closed, shape, proofs) {
-                Err(MakeError::Unsupported(scx_make::Unsupported::CornerCurved { corner })) => {
-                    assert!(
-                        at.is_none_or(|at| at == corner),
-                        "{proofs:?} {path:?}: {corner}"
-                    );
-                }
-                other => panic!(
-                    "{proofs:?} {path:?} {shape:?}: {:?}, truth {}",
-                    other.map(|b| b.volume),
-                    truth(&path, closed, shape)
-                ),
+        let b = built(path, closed, shape, proofs)
+            .unwrap_or_else(|e| panic!("{proofs:?} {path:?} {shape:?}: {e}, truth {want}"));
+        assert_eq!(b.found, "", "{proofs:?} {path:?} {shape:?}");
+        assert_eq!(b.repeats, 0, "{proofs:?} {path:?} {shape:?}");
+        assert!(
+            (b.volume - want).abs() < 1e-8 * want,
+            "{proofs:?} {path:?} {shape:?}: {} for {want}",
+            b.volume
+        );
+    }
+}
+
+/// The profile reaches inside a corner beside an arc: a sweep cut on the plane there was short
+/// (a half disc of radius 30 under a bar 14 wide by 2 % of its volume) without a word. The runs
+/// meet on the parabola where they are equally far from both sides (PF11426).
+#[test]
+fn a_bar_round_a_half_disc_keeps_what_lies_inside_its_corners() {
+    right(&half_disc(30.0), true, Shape::Bar(0.0, 14.0, 3.0));
+    right(&half_disc(30.0), true, Shape::Bar(-4.0, 14.0, 3.0));
+}
+
+/// A round profile outside the path that only touches it: the plane is exact there, and the
+/// rounding of its reach, some 1e-15 inside, is no ground to refuse the corner.
+#[test]
+fn a_round_profile_that_touches_the_path_from_outside_is_cut_on_the_plane() {
+    let (arc, c) = (Go::Arc(40.0, -1.2), Go::Corner(FRAC_PI_2));
+    let rod = Shape::Tube(-2.0, 2.0, 0.0);
+    for path in [[arc, c, Go::Line(20.0)], [Go::Line(20.0), c, arc]] {
+        let want = truth(&path, false, rod);
+        for proofs in MODES {
+            let b = built(&path, false, rod, proofs).unwrap();
+            assert_eq!(b.found, "", "{proofs:?} {path:?}");
+            let off = (b.volume - want).abs();
+            assert!(off < 1e-8 * want, "{proofs:?} {path:?}: {}", b.volume);
+        }
+    }
+}
+
+/// A leaning profile round an arc, a line of length 1 and a line back: the plane at the first
+/// corner would cut what is swept on past the second one, where nothing else is (0.0403 of
+/// 83.1943, silently). Refused by name.
+#[test]
+fn a_leaning_profile_cut_past_the_next_corner_is_refused_by_name() {
+    let path = [
+        Go::Arc(2.1, 1.2),
+        Go::Corner(FRAC_PI_2),
+        Go::Line(1.0),
+        Go::Corner(-FRAC_PI_2),
+        Go::Line(15.0),
+    ];
+    let leaning = Shape::Poly(&[[-2.0, 0.0], [1.0, 0.0], [2.0, 1.5], [-1.0, 1.5]], &[]);
+    for proofs in MODES {
+        let made = built(&path, false, leaning, proofs);
+        let named = matches!(
+            made,
+            Err(MakeError::Unsupported(
+                scx_make::Unsupported::CornerCurved { corner: 0 }
+            ))
+        );
+        assert!(named, "{proofs:?}: {:?}", made.map(|b| b.volume));
+    }
+}
+
+/// The same where the arc bends away from the line: the parabola opens the other way.
+#[test]
+fn a_bar_past_an_arc_that_bends_away_keeps_what_lies_inside_the_corner() {
+    let path = [Go::Line(24.0), Go::Corner(FRAC_PI_2), Go::Arc(33.0, -1.4)];
+    right(&path, false, Shape::Bar(0.0, 9.0, 4.0));
+}
+
+/// The little there is of a profile at the level the flat cut loses the most at: a tongue 0.001
+/// wide beside a tight arc, 7.3e-5 of 2.1.
+#[test]
+fn a_thin_tongue_past_a_tight_arc_keeps_what_lies_inside_the_corner() {
+    let c = Go::Corner(FRAC_PI_2);
+    right(
+        &[Go::Line(2000.0), c, Go::Arc(2.0, FRAC_PI_2)],
+        false,
+        TONGUE,
+    );
+    right(
+        &[Go::Arc(2.0, FRAC_PI_2), c, Go::Line(2000.0)],
+        false,
+        TONGUE,
+    );
+}
+
+/// Two arcs of unlike radii meet on an ellipse; the profile is a ring, its hole's walls cut there
+/// too.
+#[test]
+fn a_tube_past_a_corner_between_two_arcs_keeps_what_lies_inside_it() {
+    let path = [
+        Go::Arc(33.0, 1.1),
+        Go::Corner(FRAC_PI_2),
+        Go::Arc(47.0, 0.9),
+    ];
+    right(&path, false, Shape::Tube(0.0, 6.0, 5.0));
+}
+
+/// The pin's `a_sweep_round_a_half_disc_keeps_the_corners_between_the_line_and_the_arc` (its
+/// #40620): a half disc of radius 41.52 under bars from the path in, on both sides of it and away
+/// from it, a rod, and a bar wider than half the radius, which fills it. One solid, its faces the
+/// walls and two caps: nothing is left of the corners' cuts.
+#[test]
+fn the_half_disc_of_the_pin_s_issue_is_whole_under_every_profile() {
+    let r = 41.52;
+    right(&half_disc(r), true, Shape::Bar(0.0, 18.668, 4.093));
+    right(&half_disc(r), true, Shape::Bar(-3.0, 18.668, 4.093));
+    right(&half_disc(r), true, Shape::Bar(5.0, 12.0, 4.093));
+    right(&half_disc(r), true, Shape::Tube(9.0, 4.0, 0.0));
+    right(&half_disc(r), true, Shape::Bar(0.0, 0.7 * r, 4.093));
+}
+
+/// The pin's `a_sweep_meets_beside_an_arc_that_bends_away_and_between_two_arcs`.
+#[test]
+fn a_bar_is_whole_beside_an_arc_that_bends_away_and_between_two_arcs() {
+    let bar = Shape::Bar(0.0, 8.0, 5.0);
+    let c = Go::Corner(FRAC_PI_2);
+    right(&[Go::Line(20.0), c, Go::Arc(30.0, -FRAC_PI_2)], false, bar);
+    // up at (30, 30), then round (30, -20) back to the left: a quarter turn at the corner
+    right(
+        &[Go::Arc(30.0, FRAC_PI_2), c, Go::Arc(50.0, 1.0)],
+        false,
+        bar,
+    );
+}
+
+/// The pin's `a_sweep_joins_where_its_mitre_is_a_hair_off_the_plane`: a line and two arcs, the
+/// second corner's curve 6e-5 off the plane halving it. The pin cuts that one on the plane; one
+/// law holds here. Its volume is the pin's, 759.1232960058.
+#[test]
+fn a_corner_whose_curve_is_a_hair_off_the_plane_is_cut_on_the_curve() {
+    let path = [
+        Go::Line(43.112_072_006_282_77),
+        Go::Corner(-1.005_872_103_990_828_7),
+        Go::Arc(118.412_374_807_527_5, 0.042_011_210_042_177_86),
+        Go::Corner(1.137_348_983_262_101_5),
+        Go::Arc(113.915_570_409_646_73, 0.250_984_348_303_625),
+    ];
+    let bar = Shape::Bar(
+        -1.563_640_601_702_376_3,
+        0.856_084_613_184_390_4,
+        4.082_567_013_570_767,
+    );
+    assert!((truth(&path, false, bar) - 759.123_296_005_8).abs() < 1e-6);
+    right(&path, false, bar);
+}
+
+/// The pin's `a_sweep_with_a_mitre_near_the_plane_is_checked_where_it_is_made`: an arc of radius
+/// 20,000, nearly straight, and one of 100.
+#[test]
+fn a_bar_past_a_nearly_straight_arc_is_cut_on_the_curve() {
+    for r in [2e4, 100.0] {
+        let path = [Go::Line(40.0), Go::Corner(FRAC_PI_2), Go::Arc(r, 40.0 / r)];
+        right(&path, false, Shape::Bar(0.0, 8.0, 3.0));
+    }
+}
+
+/// The pin's `a_sweep_round_a_circle_closed_by_a_short_chord_keeps_both_its_ends`: a circle of
+/// radius 20 closed by a chord 1 long.
+#[test]
+fn a_bar_round_a_circle_closed_by_a_short_chord_is_whole() {
+    let half = fmath::asin(0.025);
+    let c = Go::Corner(half);
+    let path = [Go::Line(1.0), c, Go::Arc(20.0, 2.0 * PI - 2.0 * half), c];
+    right(&path, true, Shape::Bar(0.0, 15.0, 4.0));
+}
+
+/// The pin's `a_sweep_fills_an_outline_whose_sides_end_facing_each_other`: a quarter disc and a
+/// tombstone under a bar wider than half their height.
+#[test]
+fn a_bar_fills_an_outline_whose_sides_end_facing_each_other() {
+    let c = Go::Corner(FRAC_PI_2);
+    let quarter = |r: f64| vec![Go::Line(r), c, Go::Arc(r, FRAC_PI_2), c, Go::Line(r), c];
+    for r in [8.0, 6.0] {
+        right(&quarter(r), true, Shape::Bar(0.0, 0.6 * r, 3.0));
+    }
+    let arch = [
+        Go::Line(30.0),
+        c,
+        Go::Arc(10.0, FRAC_PI_2),
+        Go::Line(20.0),
+        c,
+        Go::Line(10.0),
+        c,
+    ];
+    // two of its sides face each other all along: refused by name, as before the curve (the volume
+    // is 835.619449)
+    for proofs in MODES {
+        let made = built(&arch, true, Shape::Bar(0.0, 6.0, 3.0), proofs);
+        let named = matches!(
+            made,
+            Err(MakeError::Unsupported(
+                scx_make::Unsupported::CornerWallLost { piece: 1 }
+            ))
+        );
+        assert!(named, "{proofs:?}: {:?}", made.map(|b| b.volume));
+    }
+}
+
+/// A corner of 5 degrees between a line and an arc of radius 3, under a bar 2 wide: the volume up to
+/// the plane halving the corner is within 1e-6 of the right one, 66.937933077, so the place where
+/// the runs meet is asked as well. The bar's inner side runs on `y = 2` beside the line and on the
+/// circle of radius 1 about the arc's centre; the two cross 0.1108 back along the line, 0.0235
+/// farther than the plane.
+#[test]
+fn a_small_corner_s_runs_meet_where_their_walls_cross() {
+    let (r, d) = (3.0, 2.0);
+    let corner = 5.0_f64.to_radians();
+    let (sin, cos) = fmath::sin_cos(corner);
+    let back = r * sin - ((r - d) * (r - d) - (d - r * cos) * (d - r * cos)).sqrt();
+    assert!(
+        (back - d * fmath::tan(0.5 * corner) - 0.023_5).abs() < 1e-4,
+        "{back}"
+    );
+    let (line, arc, turn) = (Go::Line(20.0), Go::Arc(r, 1.2), Go::Corner(corner));
+    // the corner, and the unit direction from it back along the line and that to the inside
+    let (sin, cos) = fmath::sin_cos(1.2);
+    let (out_sin, out_cos) = fmath::sin_cos(1.2 + corner);
+    for (path, at, along, inside) in [
+        ([line, turn, arc], [20.0, 0.0], [-1.0, 0.0], [0.0, 1.0]),
+        (
+            [arc, turn, line],
+            [r * sin, r * (1.0 - cos)],
+            [out_cos, out_sin],
+            [-out_sin, out_cos],
+        ),
+    ] {
+        right(&path, false, Shape::Bar(0.0, d, 1.5));
+        for proofs in MODES {
+            let b = built(&path, false, Shape::Bar(0.0, d, 1.5), proofs).unwrap();
+            for z in [0.0, 1.5] {
+                let on = |k: usize| at[k] + along[k] * back + inside[k] * d;
+                let want = Point3::new(on(0), on(1), z);
+                let off = b.corners.iter().map(|c| c.distance(want));
+                let off = off.fold(f64::INFINITY, f64::min);
+                assert!(off < 1e-6, "{proofs:?} {path:?}: {off:e} from {want:?}");
             }
         }
+    }
+}
+
+/// A bar as wide as the arc's radius, which bends away and ends soon: near the corner a part of the
+/// straight run lies past the arc's free end, beside no point of it. It is cut on the curve there
+/// too, or a tongue of it would stay out past that end. solidcore builds the same, 86.238223434.
+///
+/// The reference: the line `y = d` keeps what is left of its crossing with the circle of radius
+/// `r + d` about the arc's centre, and the arc what it turns on past the crossing.
+#[test]
+fn a_run_is_cut_on_the_curve_past_the_other_side_s_free_end_too() {
+    let (r, turn, corner) = (3.0, 1.2, 150.0_f64.to_radians());
+    let (sin, cos) = fmath::sin_cos(corner);
+    let (x, y) = (20.0 + r * sin, -r * cos);
+    let length = |d: f64| {
+        let out = r + d;
+        let back = (out * out - (d - y) * (d - y)).sqrt();
+        let turned = corner + FRAC_PI_2 - (PI - fmath::asin((d - y) / out));
+        x - back + out * (turn - turned)
+    };
+    let want = 1.5 * integral(&length, 0.0, 3.0);
+    assert!((want - 86.238_223_434).abs() < 1e-8, "{want}");
+    let path = [Go::Line(20.0), Go::Corner(corner), Go::Arc(r, -turn)];
+    for proofs in MODES {
+        let b = built(&path, false, Shape::Bar(0.0, 3.0, 1.5), proofs).unwrap();
+        assert_eq!(b.found, "", "{proofs:?}");
+        assert!((b.volume - want).abs() < 1e-8 * want, "{}", b.volume);
+    }
+}
+
+/// A tube round a half disc whose sizes meet: its bore reaches half the disc's radius in, so the
+/// bore's wall touches itself in one point, halfway up the disc. That is the part asked for: it is
+/// built, and says so once, naming the vertex there (PF8581). solidcore builds it too.
+#[test]
+fn a_tube_that_touches_itself_in_one_point_is_built_and_says_so_once() {
+    let b = built(
+        &half_disc(3.0),
+        true,
+        Shape::Tube(0.0, 2.0, 1.5),
+        Proofs::Sample,
+    )
+    .unwrap();
+    assert!((b.volume - 80.292_950_556).abs() < 1e-7, "{}", b.volume);
+    let [(at, vertex)] = b.pinched[..] else {
+        panic!("{:?}", b.pinched);
+    };
+    let place = Point3::new(3.0, 1.5, 0.0);
+    assert!(at.distance(place) < 1e-6, "{at:?}");
+    assert!(vertex.is_some_and(|v| v.distance(at) < 1e-6), "{vertex:?}");
+}
+
+/// The arc may come after a short line: the walls meet on the plane as far as the line reaches and
+/// on the curve from there. The cut on the plane was refused there (PF10913's guard).
+#[test]
+fn a_corner_a_short_line_before_an_arc_is_cut_on_the_curve() {
+    for (short, r) in [(0.5, 8.0), (1.0, 40.0)] {
+        let path = [
+            Go::Line(15.0),
+            Go::Corner(FRAC_PI_2),
+            Go::Line(short),
+            Go::Arc(r, 1.2),
+        ];
+        right(&path, false, Shape::Bar(-1.0, 2.0, 1.5));
+    }
+}
+
+/// A side shorter than its mitre, then the other way: the runs' meeting curve leaves the side by
+/// its far end, where it is another curve. No cut there is known to be right: refused by name.
+#[test]
+fn a_corner_whose_curve_passes_a_short_side_s_end_is_refused_by_name() {
+    let path = [
+        Go::Arc(90.0, 0.4),
+        Go::Corner(FRAC_PI_2),
+        Go::Line(4.0),
+        Go::Corner(-FRAC_PI_2),
+        Go::Line(25.0),
+    ];
+    for proofs in MODES {
+        let made = built(&path, false, Shape::Bar(5.0, 9.0, 3.0), proofs);
+        let named = matches!(
+            made,
+            Err(MakeError::Unsupported(
+                scx_make::Unsupported::CornerCurved { corner: 0 }
+            ))
+        );
+        assert!(named, "{proofs:?}: {:?}", made.map(|b| b.volume));
     }
 }
 
