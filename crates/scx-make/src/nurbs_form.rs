@@ -3,14 +3,15 @@
 //! NURBS surfaces from given curves (`ruled`, `coons`, `n_sided`), and the skin's form of a
 //! circle's arc for the loft ([`skin_form`]).
 
-use core::f64::consts::FRAC_PI_2;
+use core::f64::consts::{FRAC_PI_2, TAU};
 
 use scx_curve::{Circle, Curve, CurveError, Ellipse, INNER_POLE_ZONE};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
-use scx_num::vector3d::Point3;
-use scx_nurbs::conic::DEFAULT_ANGLE_TOL;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::conic::{DEFAULT_ANGLE_TOL, MAX_TURNS};
 use scx_nurbs::{CircularArc, ConicDegree, KnotVector, NurbsCurve, NurbsError};
 
 /// Why a curve has no exact NURBS form here.
@@ -288,25 +289,99 @@ pub(crate) fn held_piece(
     NurbsCurve::new(knots, cut.points().to_vec(), weights).map_err(FormFault::Nurbs)
 }
 
-/// The rational quadratic form of circle `c` over `interval` with its knots over `[0, 1]`
-/// (its spans' joints at exact fractions there, whatever the interval).
+/// What writing a turn as `start + TAU` may lose of its length, radians: a last place of the
+/// numbers up to about fifty turns, 4.5e-14.
+pub(crate) fn turn_slack() -> f64 {
+    TAU * gamma(64)
+}
+
+/// The turns nearest to `interval`, at least one and at most [`MAX_TURNS`]: past that the length does
+/// not tell where the arc ends.
+fn nearest_turns(interval: Extent1d) -> Option<f64> {
+    let turns = (interval.length() / TAU).round();
+    (1.0..=MAX_TURNS as f64).contains(&turns).then_some(turns)
+}
+
+/// The whole turns `interval` is ([`nearest_turns`]): to [`turn_slack`] and what storing its ends
+/// rounds off. Far from 0 that says little, and where the ends lie must agree too.
+pub(crate) fn whole_turns(interval: Extent1d) -> Option<f64> {
+    let turns = nearest_turns(interval)?;
+    let stored = gamma(2) * interval.min().abs().max(interval.max().abs());
+    let whole = (interval.length() - turns * TAU).abs() <= turn_slack() + stored;
+    whole.then_some(turns)
+}
+
+/// How far apart the ends of a turn of radius `radius` may lie where nothing counts the distance:
+/// its rounding, and a ten-thousandth of the resolution.
+fn uncounted(radius: f64) -> f64 {
+    1e-9 + turn_slack() * radius
+}
+
+/// The axes `x`, `y` turned to where `interval` begins, and the degrees it sweeps from there. The
+/// form is built from its own start: an angle taken to degrees keeps its size, and what that rounds,
+/// a last place of the angle, would turn the whole arc.
+///
+/// An arc longer than a turn is one turn where its own `ends` lie at most `most` apart, whatever
+/// angle that is on its radius, and it is of no more than [`MAX_TURNS`]. Any other has no form: it
+/// runs on past its start, and only what it has over a turn would be built.
+///
+/// The distance is between the ends as evaluated, not the chord of the overrun: far from the origin
+/// it is rounded as the coordinates are, and an arc near the limit may close there and not at home
+/// (at 2^33 mm, where they are 1.9e-6 mm apart, a chord of 2.525e-6 mm is measured as 1.9e-6).
+fn from_start(
+    x: Vec3,
+    y: Vec3,
+    interval: Extent1d,
+    ends: [Point3; 2],
+    most: f64,
+) -> Result<(Vec3, Vec3, f64), FormFault> {
+    let [start, end] = ends;
+    let sweep = if interval.length() <= TAU {
+        interval.length().to_degrees()
+    } else if nearest_turns(interval).is_some() && start.distance(end) <= most {
+        360.0
+    } else {
+        return Err(FormFault::Interval);
+    };
+    let (sin, cos) = fmath::sin_cos(interval.min());
+    Ok((x * cos + y * sin, y * cos - x * sin, sweep))
+}
+
+/// [`circle_form_within`] for a caller that counts no distance between a turn's ends.
 ///
 /// # Errors
 ///
-/// [`FormFault::Interval`] when the arc has no form.
+/// As [`circle_form_within`].
 pub(crate) fn circle_form(c: &Circle, interval: Extent1d) -> Result<NurbsCurve<3>, FormFault> {
+    circle_form_within(c, interval, uncounted(c.radius().mm()))
+}
+
+/// The rational quadratic form of circle `c` over `interval` with its knots over `[0, 1]`
+/// (its spans' joints at exact fractions there, whatever the interval). An arc longer than a turn
+/// whose ends lie at most `most` apart is one turn from its start.
+///
+/// # Errors
+///
+/// [`FormFault::Interval`] when the arc has no form, one that overruns its own start among them.
+pub(crate) fn circle_form_within(
+    c: &Circle,
+    interval: Extent1d,
+    most: f64,
+) -> Result<NurbsCurve<3>, FormFault> {
     let frame = c.frame();
     let y = match c.sense() {
         Sense::Forward => frame.y().as_vec(),
         Sense::Reversed => -frame.y().as_vec(),
     };
+    let ends = [interval.min(), interval.max()].map(|t| c.point(t));
+    let (x, y, sweep) = from_start(frame.x().as_vec(), y, interval, ends, most)?;
     let arc = CircularArc {
         center: frame.origin().to_array(),
-        x: frame.x().as_vec().to_array(),
+        x: x.to_array(),
         y: y.to_array(),
         radius: c.radius().mm(),
-        start: interval.min().to_degrees(),
-        end: interval.max().to_degrees(),
+        start: 0.0,
+        end: sweep,
     };
     NurbsCurve::circular_arc(&arc, DEFAULT_ANGLE_TOL, ConicDegree::Quadratic)
         .map_err(|_| FormFault::Interval)
@@ -319,7 +394,7 @@ pub(crate) fn circle_form(c: &Circle, interval: Extent1d) -> Result<NurbsCurve<3
 ///
 /// # Errors
 ///
-/// [`FormFault::Interval`] when the arc has no form.
+/// [`FormFault::Interval`] when the arc has no form, one that overruns its own start among them.
 pub(crate) fn ellipse_form(e: &Ellipse, interval: Extent1d) -> Result<NurbsCurve<3>, FormFault> {
     let frame = e.frame();
     let (x, y) = (frame.x().as_vec(), frame.y().as_vec());
@@ -327,13 +402,16 @@ pub(crate) fn ellipse_form(e: &Ellipse, interval: Extent1d) -> Result<NurbsCurve
         Sense::Forward => y,
         Sense::Reversed => -y,
     };
+    let ends = [interval.min(), interval.max()].map(|t| e.point(t));
+    let most = uncounted(e.semi_x().mm().max(e.semi_y().mm()));
+    let (from, across, sweep) = from_start(Vec3::X, Vec3::Y, interval, ends, most)?;
     let arc = CircularArc {
         center: [0.0; 3],
-        x: [1.0, 0.0, 0.0],
-        y: [0.0, 1.0, 0.0],
+        x: from.to_array(),
+        y: across.to_array(),
         radius: 1.0,
-        start: interval.min().to_degrees(),
-        end: interval.max().to_degrees(),
+        start: 0.0,
+        end: sweep,
     };
     let unit = NurbsCurve::circular_arc(&arc, DEFAULT_ANGLE_TOL, ConicDegree::Quadratic)
         .map_err(|_| FormFault::Interval)?;
@@ -374,6 +452,104 @@ mod tests {
     use scx_nurbs::Approach;
 
     use super::*;
+
+    /// A form begins and ends where its curve does, however large the angle is written: through
+    /// degrees a start of 1e11 turned the arc by up to 1.5e-5.
+    #[test]
+    fn a_form_begins_at_its_own_angle() {
+        let mm = Length::from_mm;
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let c = Circle::new(Frame::WORLD, mm(20.0), sense).unwrap();
+            let e = Ellipse::new(Frame::WORLD, mm(20.0), mm(8.0), sense).unwrap();
+            for from in [0.0, 0.9, 1e4, 1e11 + 0.9, 1e14] {
+                for sweep in [1.0, 3.0, 6.0] {
+                    let on = Extent1d::new(from, from + sweep).unwrap();
+                    for (form, curve) in [
+                        (circle_form(&c, on).unwrap(), Curve::Circle(c)),
+                        (ellipse_form(&e, on).unwrap(), Curve::Ellipse(e)),
+                    ] {
+                        let ends = [form.points().first(), form.points().last()];
+                        for (p, t) in ends.into_iter().zip([on.min(), on.max()]) {
+                            let miss = Point3::from_array(*p.unwrap()).distance(curve.point(t));
+                            assert!(miss <= 1e-12, "{from} {sweep}: {miss}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A turn, or a whole number of them, is one turn from its start. One whose ends lie apart has no
+    /// form, nor one of so many turns that its length no longer tells.
+    #[test]
+    fn a_form_past_its_start_is_a_whole_turn_or_none() {
+        let c = Circle::new(Frame::WORLD, Length::from_mm(20.0), Sense::Forward).unwrap();
+        let (a, b) = (Length::from_mm(20.0), Length::from_mm(8.0));
+        let e = Ellipse::new(Frame::WORLD, a, b, Sense::Forward).unwrap();
+        let forms = |[a, b]: [f64; 2]| {
+            let on = Extent1d::new(a, b).unwrap();
+            [circle_form(&c, on), ellipse_form(&e, on)]
+        };
+        for [a, b] in [
+            [0.0, TAU],
+            [0.0, TAU.next_up()],
+            [0.9, 0.9 + TAU],
+            [101.3, 101.3 + TAU],
+            [0.0, 2.0 * TAU],
+            // 2e-11 mm apart.
+            [0.0, TAU + 1e-12],
+        ] {
+            for form in forms([a, b]) {
+                let form = form.unwrap();
+                let (first, last) = (form.points().first(), form.points().last());
+                assert_eq!(first, last, "{a} {b}");
+                assert_eq!(form.points().len(), 9, "{a} {b}");
+            }
+        }
+        let most = MAX_TURNS as f64;
+        for on in [
+            // 2e-8 mm apart on the circle, 8e-9 mm on the ellipse, and nothing here counts it.
+            [0.0, TAU + 1e-9],
+            [0.0, 360.0099_f64.to_radians()],
+            [0.0, 360.0101_f64.to_radians()],
+            [0.0, 720.0099_f64.to_radians()],
+            [0.0, 1.5 * TAU],
+            [0.0, (most + 1.0) * TAU],
+            [1e14, 1e14 + 2.0 * TAU],
+            [0.0, 1e16],
+            [0.0, 1e17],
+            [-f64::MAX, f64::MAX],
+        ] {
+            for form in forms(on) {
+                assert_eq!(form, Err(FormFault::Interval), "{on:?}");
+            }
+        }
+        // Short of a turn the arc form's own tolerance closes it, as before (PF12018).
+        for form in forms([0.0, 359.9901_f64.to_radians()]) {
+            let form = form.unwrap();
+            assert_eq!(form.points().first(), form.points().last());
+        }
+        for form in forms([0.0, 359.9899_f64.to_radians()]) {
+            let form = form.unwrap();
+            assert_ne!(form.points().first(), form.points().last());
+        }
+    }
+
+    /// What an overrun may be is asked of the distance it leaves, not of its angle.
+    #[test]
+    fn an_overrun_closes_by_the_distance_of_its_ends() {
+        let most = 2.5e-6;
+        for radius in [0.01, 20.0, 1e6] {
+            let c = Circle::new(Frame::WORLD, Length::from_mm(radius), Sense::Forward).unwrap();
+            for turns in [1.0, 2.0] {
+                let over = |mm: f64| Extent1d::new(0.0, turns * TAU + mm / radius).unwrap();
+                let form = circle_form_within(&c, over(0.99 * most), most).unwrap();
+                assert_eq!(form.points().first(), form.points().last());
+                let past = circle_form_within(&c, over(1.01 * most), most);
+                assert_eq!(past, Err(FormFault::Interval), "{radius} {turns}");
+            }
+        }
+    }
 
     /// A hyperbola's form over a span cut into arcs lies on the branch: every station of the
     /// form is within rounding of `(x / a)^2 - (y / b)^2 = 1` with `x > 0`, and its ends are
@@ -490,8 +666,8 @@ mod tests {
                         "off the circle at {u} over [{t0}, {t1}]"
                     );
                     let raw = fmath::atan2(y, x) * sense.sign();
-                    let turns = ((last - raw) / core::f64::consts::TAU).round();
-                    let t = raw + turns * core::f64::consts::TAU;
+                    let turns = ((last - raw) / TAU).round();
+                    let t = raw + turns * TAU;
                     assert!(
                         t >= last - 1e-9 && t <= t1 + 1e-9,
                         "backwards at {u} over [{t0}, {t1}]"
