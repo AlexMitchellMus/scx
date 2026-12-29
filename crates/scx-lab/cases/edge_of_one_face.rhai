@@ -18,7 +18,8 @@
 // (8.75, 8.75), with 0.785674. A round bigger than a bend cannot keep the ball that rolls along its rim
 // there: the two rounds beside the bend meet in a crease, and a ball of the bend's own radius rolls on
 // down it (PF11513), as at a corner rounded smaller. How far that goes:
-//   up to 0.7759    the ball goes round all three bends;
+//   up to 0.7759    the ball goes round all three bends (from about 0.773 on the check still
+//                   finds the edge on the cap creased there, as before PF11513);
 //   to 0.7857       it takes those beside the notch by their own ball, the far one still whole;
 //   about a bend's own radius (0.7759 to 0.7775 and 0.7825 to 0.7873): refused by name, for the
 //                   edge on the cap would turn there in a few microns;
