@@ -7,14 +7,15 @@
 //! Trace each run on its own support, sharing the section at each change. The
 //! untouched parts of the cone are the lunes between its rail and the rim.
 
+use std::collections::BTreeSet;
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use scx_boolean::{BooleanError, Cut, imprint_curves};
-use scx_brep::op::{Cx, Done, Report, settle};
+use scx_brep::op::{Cx, Done, Report, carried, settle};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin};
 use scx_curve::{Circle, Curve, Curve2, Line2};
-use scx_num::budget::{Budget, Exhausted};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -45,14 +46,14 @@ struct Pin {
     circle: Circle,
 }
 
-/// Only a whole junction of two outward walls with the other ends clear. A
-/// pick can name the pieces into which the two faces' seams cut the junction.
-fn pin(body: &Brep, ask: &BlendAsk) -> Option<Pin> {
+/// The edge, the cone, the post and the size of an ask that may be such a pin's, read off
+/// the first pick alone.
+fn walls(body: &Brep, ask: &BlendAsk) -> Option<(EdgeId, [FaceId; 2], f64)> {
     let crate::Size::Radius(radius) = ask.size else {
         return None;
     };
     let r = radius.mm();
-    if ask.section != Section::Circle || !(r > 0.0 && r.is_finite()) || body.faces().len() != 6 {
+    if ask.section != Section::Circle || !(r > 0.0 && r.is_finite()) {
         return None;
     }
     let edge = *ask.edges.first()?;
@@ -65,65 +66,110 @@ fn pin(body: &Brep, ask: &BlendAsk) -> Option<Pin> {
     } else {
         (g, f)
     };
+    (matches!(body.face(cone)?.surface(), Surface::Cone(_))
+        && matches!(body.face(post)?.surface(), Surface::Cylinder(_)))
+    .then_some((edge, [cone, post], r))
+}
+
+/// Only a whole junction of two outward walls and a whole rim. A pick can name the pieces
+/// into which the two faces' seams cut the junction. What else the body holds is not asked
+/// here: a rail that leaves the post's face or meets another loop on it closes no sheet, and
+/// [`crate::room`] asks the round against every other face.
+///
+/// # Errors
+///
+/// A spent budget or a stop: every edge of the cone is charged before it is read.
+fn pin(
+    body: &Brep,
+    ask: &BlendAsk,
+    (edge, [cone, post], r): (EdgeId, [FaceId; 2], f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Pin>, InsertError> {
+    let Some(edges) = rims(body, ask, [cone, post], budget, stop)? else {
+        return Ok(None);
+    };
+    Ok(measured(body, (edge, [cone, post], r), edges))
+}
+
+/// The junction's pieces and the cone's rim, with the face beyond it.
+type Rims = (Vec<EdgeId>, EdgeId, FaceId);
+
+/// [`Rims`], where the picks are of the junction and lead all round it.
+fn rims(
+    body: &Brep,
+    ask: &BlendAsk,
+    [cone, post]: [FaceId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Rims>, InsertError> {
+    let Some(face) = body.face(cone) else {
+        return Ok(None);
+    };
+    let mut ring = BTreeSet::new();
+    let mut rim = None;
+    for e in face.uses().map(scx_brep::Use::edge) {
+        stop.check()?;
+        budget.charge(1)?;
+        let beyond = e.fins().map(|fin| fin.face).find(|f| *f != cone);
+        match beyond {
+            None => {}
+            Some(f) if f == post => {
+                ring.insert(e.id());
+            }
+            Some(f) if rim.is_none() => rim = Some((e.id(), f)),
+            Some(_) => return Ok(None),
+        }
+    }
+    let Some((rim, shaft)) = rim else {
+        return Ok(None);
+    };
+    let mut picked = BTreeSet::new();
+    for e in &ask.edges {
+        budget.charge(1)?;
+        if !ring.contains(e) || !picked.insert(*e) {
+            return Ok(None);
+        }
+    }
+    let mut open = ask.edges.clone();
+    while let Some(e) = open.pop() {
+        for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
+            stop.check()?;
+            budget.charge(1)?;
+            if let Some(next) = crate::seam_continuation(body, e, v).ok().flatten()
+                && ring.contains(&next)
+                && picked.insert(next)
+            {
+                open.push(next);
+            }
+        }
+    }
+    Ok((picked == ring).then(|| (ring.into_iter().collect(), rim, shaft)))
+}
+
+/// The pin's sizes, where the three walls are one post and one pin square to it on its axis.
+fn measured(
+    body: &Brep,
+    (edge, [cone, post], r): (EdgeId, [FaceId; 2], f64),
+    (ring, rim, shaft): Rims,
+) -> Option<Pin> {
     let Surface::Cone(tip) = body.face(cone)?.surface() else {
         return None;
     };
     let Surface::Cylinder(wall) = body.face(post)?.surface() else {
         return None;
     };
-    let shaft = body
-        .faces()
-        .find(|f| f.id() != post && matches!(f.surface(), Surface::Cylinder(_)))?;
-    let Surface::Cylinder(pin) = shaft.surface() else {
+    let Surface::Cylinder(pin) = body.face(shaft)?.surface() else {
         return None;
     };
     let outside = |f, sense| {
         crate::chain::solid_on(body, f, Side::Back) == (sense == Sense::Forward)
             && crate::chain::solid_on(body, f, Side::Front) != (sense == Sense::Forward)
     };
-    if !outside(cone, tip.sense())
-        || !outside(post, wall.sense())
-        || !outside(shaft.id(), pin.sense())
-    {
+    if !outside(cone, tip.sense()) || !outside(post, wall.sense()) || !outside(shaft, pin.sense()) {
         return None;
     }
 
-    let mut ring = Vec::new();
-    let mut rims = Vec::new();
-    for e in body.face(cone)?.uses().map(scx_brep::Use::edge) {
-        if e.fins().any(|fin| fin.face == post) {
-            ring.push(e.id());
-        } else if e.fins().any(|fin| fin.face == shaft.id()) {
-            rims.push(e.id());
-        } else if !e.fins().all(|fin| fin.face == cone) {
-            return None;
-        }
-    }
-    if ask
-        .edges
-        .iter()
-        .enumerate()
-        .any(|(i, e)| !ring.contains(e) || ask.edges.iter().take(i).any(|x| x == e))
-    {
-        return None;
-    }
-    let mut picked = ask.edges.clone();
-    let mut i = 0;
-    while let Some(&e) = picked.get(i) {
-        for v in body.edge(e)?.ends() {
-            if let Some(next) = crate::seam_continuation(body, e, v).ok().flatten()
-                && ring.contains(&next)
-                && !picked.contains(&next)
-            {
-                picked.push(next);
-            }
-        }
-        i += 1;
-    }
-    if picked.len() != ring.len() {
-        return None;
-    }
-    let &[rim] = rims.as_slice() else { return None };
     let EdgeShape::Curve {
         curve: Curve::Circle(c),
         interval,
@@ -174,31 +220,6 @@ fn pin(body: &Brep, ask: &BlendAsk) -> Option<Pin> {
     }
     let s = (p - xc) * (p + xc) / (qc * qc);
     let change = fmath::asin(s.min(1.0).sqrt());
-    let mut caps = [false; 3];
-    for face in body
-        .faces()
-        .filter(|f| f.id() != post && f.id() != cone && f.id() != shaft.id())
-    {
-        let Surface::Plane(plane) = face.surface() else {
-            return None;
-        };
-        let n = Vec3::from(plane.frame().z());
-        let delta = plane.frame().origin() - origin;
-        if n.cross(z).length() * post_r <= tol && delta.dot(z).abs() > a + r + zone {
-            if delta.dot(z) > 0.0 {
-                caps[1] = true;
-            } else {
-                caps[0] = true;
-            }
-        } else if n.cross(x).length() * a <= tol && delta.dot(x) > h + zone {
-            caps[2] = true;
-        } else {
-            return None;
-        }
-    }
-    if !caps.into_iter().all(|c| c) {
-        return None;
-    }
     let circle = Circle::new(Frame::new(end, -x, z)?, c.radius(), Sense::Forward).ok()?;
     let track = Track {
         axes: [x, y, z],
@@ -525,10 +546,15 @@ impl Pin {
             &imprint.body,
             &out,
         );
+        // what the imprint said of the post's faces stands, on the faces they are now
+        let told = carried(&imprint.report.warnings, None, &stitched, &out);
         let changes = imprint.changes.then(stitched, &out, |o| o);
         crate::room::room(&out, &changes, &made, &[], budget, cx)?;
         let mut warnings = settle(&mut out, cx.scratch, mark);
+        warnings.extend(told);
         warnings.extend(done.report.warnings);
+        warnings.sort();
+        warnings.dedup();
         let report = Report::new(warnings, Vec::new(), done.report.raised, budget.used());
         Ok(Blended::new(
             Done::new(out, changes, report),
@@ -559,12 +585,20 @@ pub(crate) fn round(
     {
         return Ok(None);
     }
-    let Some(pin) = pin(body, ask) else {
+    let Some(found) = walls(body, ask) else {
         return Ok(None);
     };
     let start = cx.scratch.charged();
     let mut budget = cx.budget();
-    let built = pin.build(body, &mut budget, cx);
+    let pin = pin(body, ask, found, &mut budget, cx.stop);
+    let built = match pin {
+        Ok(Some(pin)) => pin.build(body, &mut budget, cx),
+        Ok(None) => {
+            cx.scratch.note_unreported(budget.used());
+            return Ok(None);
+        }
+        Err(e) => Err(e),
+    };
     let noted = cx.scratch.charged().saturating_sub(start);
     let own = budget.used().saturating_sub(noted);
     if built.is_ok() {

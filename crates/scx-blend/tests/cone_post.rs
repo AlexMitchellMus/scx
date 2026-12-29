@@ -8,17 +8,19 @@
 use std::f64::consts::TAU;
 
 use scx_blend::{MadeBlend, blend};
-use scx_brep::op::Settings;
-use scx_brep::{Brep, EdgeShape};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
+use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
 
 use crate::sc::b5::{
-    block, chain, chamfer_ask, close_abs, edge_at, frame, mm, p3, round_ask, union, vol, with_cx,
-    with_settings,
+    block, chain, chamfer_ask, close_abs, cut, edge_at, frame, mm, p3, round_ask, union, vol,
+    with_cx, with_settings,
 };
 
 fn pin(seam: Vec3) -> Brep {
@@ -121,4 +123,73 @@ fn the_flat_wall_keeps_its_circular_round() {
     for proofs in [Proofs::Prove, Proofs::Sample] {
         check(&body, proofs, 3.99, 41618.718305, 1.0);
     }
+}
+
+/// What else the body holds is no part of the question: a bore down the post, a hole
+/// through it well below the pin and one across the pin's shaft leave the round as it is.
+#[test]
+fn a_bored_and_drilled_post_takes_the_same_round() {
+    let drill = |b: &Brep, at: [f64; 3], along: Vec3, r: f64, long: f64| {
+        let side = if along == Vec3::Z { Vec3::X } else { Vec3::Z };
+        let f = frame(p3(at[0], at[1], at[2]), along, side);
+        let tool = with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(long), cx))
+            .unwrap()
+            .body;
+        cut(b, &tool)
+    };
+    let mut body = joined(Vec3::X, Vec3::Y);
+    let whole = vol(&body);
+    body = drill(&body, [0.0, 0.0, -1.0], Vec3::Z, 4.0, 52.0);
+    body = drill(&body, [-11.0, 0.0, 6.0], Vec3::X, 2.0, 22.0);
+    body = drill(&body, [25.0, 0.0, 15.0], Vec3::Z, 1.0, 20.0);
+    let gone = whole - vol(&body);
+    for (r, volume, share) in [
+        (2.35, 17103.739, 0.05),
+        (3.0, 17161.300, 0.53),
+        (3.9, 17229.455, 1.0),
+    ] {
+        check(&body, Proofs::Prove, r, volume - gone, share);
+    }
+}
+
+/// A small hole in the post inside the round's band is refused, not filled or forgotten.
+#[test]
+fn a_hole_under_the_round_is_not_lost() {
+    let f = frame(p3(5.0, 0.0, 27.2), Vec3::X, Vec3::Z);
+    let tool = with_cx(|cx| scx_make::cylinder(&f, mm(0.2), mm(6.0), cx))
+        .unwrap()
+        .body;
+    let body = cut(&joined(Vec3::X, Vec3::Y), &tool);
+    let ask = round_ask(chain(&body, &[p3(10.0, 0.0, 26.0)]), 3.0);
+    let got = with_cx(|cx| blend(&body, &[ask], cx));
+    assert!(got.is_err(), "{:?}", got.map(|m| vol(&m.done.body)));
+}
+
+/// A budget that runs out on the way says so, at whatever step it does, and a stop ends it.
+#[test]
+fn a_spent_budget_or_a_stop_ends_the_round_of_a_post() {
+    let body = joined(Vec3::X, Vec3::Y);
+    let ask = [round_ask(chain(&body, &[p3(10.0, 0.0, 26.0)]), 3.0)];
+    let within = |settings: Settings, stopped: bool| {
+        let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        blend(
+            &body,
+            &ask,
+            &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace),
+        )
+    };
+    let whole = within(Settings::new(), false).unwrap().done.report.work;
+    let mut short = 0;
+    for eighth in 0..8 {
+        if let Err(e) = within(Settings::new().with_budget(whole * eighth / 8), false) {
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{eighth}: {e}");
+            short += 1;
+        }
+    }
+    assert!(short > 1, "{short}");
+    let e = within(Settings::new(), true).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e}");
 }
