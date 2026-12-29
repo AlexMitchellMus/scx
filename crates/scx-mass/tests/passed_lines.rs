@@ -29,6 +29,7 @@ use scx_curve::{Curve, Curve2};
 use scx_mass::{RelAccuracy, face_area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{KnotVector, NurbsCurve};
@@ -167,7 +168,7 @@ fn a_line_passed_between_two_samples_is_cut_at() {
             let b = face(spans, swapped);
             for digits in 4..=12 {
                 let what = format!("{spans} spans, swapped {swapped}, 1e-{digits}");
-                let accuracy = 10.0_f64.powi(-digits);
+                let accuracy = fmath::powi(10.0, -digits);
                 let mut budget = Budget::new(100_000);
                 let a = face_area(
                     b.faces().next().unwrap(),
