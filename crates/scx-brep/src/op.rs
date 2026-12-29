@@ -1423,6 +1423,13 @@ pub enum WarningKind {
         /// Why the fold is still there.
         why: MarginFold,
     },
+    /// The entity, an edge between two faces of one patch, is creased (row `PF11841`), where a
+    /// patch is otherwise smooth inside. Its rim asks for it, turning out of the patch at a corner
+    /// the edge starts from, or a crown does. The patch keeps to its rim and points as asked.
+    PatchCreased {
+        /// The largest angle read between the two faces' normals along the edge: at least so much.
+        angle: Rad,
+    },
     /// The entity's accuracy was raised (see the matching [`Raise`]).
     AccuracyRaised,
     /// The entity was identified with one of the other operand within coincidence.

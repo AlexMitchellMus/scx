@@ -178696,6 +178696,13 @@ Offset Face on the wall of a pocket or bar whose roof folds, the next wall leani
 - slow-downs: a freed foot needs 8 spans where a glued one took 1 to 4 (`// perf:` at `crease_reaches_the_seam`): 867 M instructions a fill for 332 M (a rise of 5) and 161 to 180 M (tilted lenses), and for 1,151 M at a rise of 1. Rims with no freed foot: 75 to 77 M, 185 to 188 M, G1 1,103 to 1,102 M. The refusal of a G1 rim with a corner comes before the solve; main took 1.3e11 to refuse it.
 - **Found beside it:** G2 fills of a level rim in unequal pieces hang on rounding (a ratio moved by 4e-16 moves them by 1e-3 and turns a refusal into a fill).
 
+## PF11841, its rest, as built (12-29): a patch says where its own joints are creased
+
+- **What was missing.** A foot freed at a corner of the rim leaves its joint creased beside it. Over a round rim of two tilted halves, filled at G0 through a point, the parts meet at up to 24 degrees at a rise of 3 on a radius of 10, on a clean solid and without a word: `IsoAchieved::normal_deviation_all` and `Hole::inner` had it, no warning did. 0.3.0 refused such a rim from a rise of 0.02 on, so the silence was new.
+- **The crease is the rim's.** Each half's normal at the corner is square to its own arc, which climbs by `k = rise / r`, and to the joint, which climbs by `s`: they part by `2 atan(k / sqrt(1 + s^2))`. A fill smooth there would have to stand in the plane of the two arcs' tangents, upright.
+- **What is said.** `WarningKind::PatchCreased { angle }` on the edge, for each joint inside a patch read apart by more than `G1_ANGLE` (half a degree, what a joint counts as tangent within), with the largest angle read at the joint's nine stations, its ends among them: at least so much. It is read by `tangency::across`, which the operation ran already, so it costs nothing. A joint proved within, or read within and not proved, stays `Hole::inner`'s to tell. The joints to the faces beside the hole are not in it (`Hole::joins`): at G0 nothing is asked there.
+- Tests: `a_fill_creased_at_its_rim_s_corners_says_so` in crates/scx-repair/tests/creased_rim.rs holds each angle to the formula within 1e-6, two and four arcs, rises 0 to 0.3 of the radius.
+
 ## PF11658 as built (2026-12-29): a weld's rounded bead in passes
 
 A bead's shaped end is a net whose rim edges are recorded to 0.01. It stands up to 4e-4 over the bead's crown in the last
