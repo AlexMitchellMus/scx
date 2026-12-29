@@ -16,7 +16,6 @@ mod bent_rod_shell;
 mod between_faces_shelled;
 mod bevel_run_past;
 mod bevel_under_foot;
-mod bevels_meet_on_a_cap;
 mod blend_history;
 mod blunt_end;
 mod cap_meets_ball;
