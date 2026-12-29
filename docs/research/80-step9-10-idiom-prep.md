@@ -18844,3 +18844,23 @@ The pin moves from SolidCraft 97225bb2a3 to 6589c047a1, whose `solidcore/` is th
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 418 pin bodies changed, 34 of their rows go from ported to partial, 469 rows are added, unmapped, 80 marked stale, 1 key moved. The PR's row stands on 722 of them. 54 bodies are back as they were at a892a8b7ea, and 4 of their rows are ported again. repin-c36 had set 24 rows to partial that only speed changes had touched, because its script did not find the changes' classes: 19 are ported again and 5 name a later change. These are corrected attributions, not five newly verified ports.
 
 **Tests.** 411 `#[test]` functions under `solidcore/` (254 added, 79 changed, 78 removed) and 756 in SolidCraft outside it (604 added, 139 changed, 13 removed). With the move come, as geometry with their own sizes, scx-step `tests/scaled_ball_parts.rs` (#42891, #42892) and a sheet swept back beside a corner in scx-paths `tests/path_sweep.rs` (#37569). `repin_c39.rs` (#37776) keeps its expected values though the pin took the change out: scx is right there.
+
+## repin-c41 as built (pin 42939542c5, 12-29)
+
+The pin moves from SolidCraft 6589c047a1 to 42939542c5, whose `solidcore/` is the public mirror at b1dace62cb (tree 9286803544). 42 first-parent merges touch `solidcore/` in the range. #43600 takes #42611 out again, which this kernel never took over. No kernel code changes here: recordings, counts, ledger, references, tests and notes.
+
+**Rows.** Wrong in scx without a message, by plain values: PF11822 (#43162, a round or chamfer that ends in a countersink under a plate cuts into the plate, 32 of 56) and PF11841 (#41607, the fill of a round opening of two tilted curves is a tall dome). Refused: PF11848 (#40283, a shell of two pieces), PF11849 (#43423, a tank opened at the top), PF11850 to PF11856 by operation (#42701, #34935, #41563, #42241 with #41700, #40427, #43165, #42033). Tests are on PF11857.
+
+**Re-record.** All 45 suites at the new pin. No built answer is lost and no case is new. One refusal turns into a body: a round of 8.0001 at the foot of a wall 8 high (#43347). The body is an L, 20 long, floor 20 x 2 and wall 2 x 8. Its 1120 and the 20 x 13.7348609026479 under the arc make 1394.697218053, which the pin gives; scx built it before. Two volumes and one area move by rounding.
+
+**Run besides, on both kernels, by plain values.**
+- An outward shell of a block with a closed hollow, two of them or a hollow ball (#33688): the pin meets the closed form in 30 of 30, scx refuses all by name (`ShellWhy::Shells`, PF5341).
+- A split by a cubic skin made on a pocket's curved edge (#42033): three pocket curves; with the skin up to 1e-5 off the edge both kernels give the two parts at their closed forms. At 1e-4 and 1e-3 scx refuses two of six and has no answer for four after 4 minutes (one was stopped after 39); the pin puts the skin on the edge first and builds all six (PF11856).
+- A flat sheet's edge grown up to a plane that also crosses another part of the sheet (#43430): scx refuses an edge at an inside corner or between rounds (`NeverMeets`). From a sharp end it keeps the pieces that hold a point given, and says nothing of the others: which points to give is the caller's.
+- A drafted wall with a square or a tapered hole, cut by the plane midway (#43300): the section has the holes at their size there, 4 of 4. scx has no function for the outline of a mid-sheet (PF11836).
+
+**Cured.** docs/12 moves the hollow filled by an outward shell (#33688) to the fixed ones and gains four that this range cured: a blend over a hole that reaches out past it (#38522), a tank's wall thicker than its straight side (#43423), a shell of two pieces with a hollow (#40283), and the chamfer under a plate (#43162). Two older entries say now that the pin refuses the case (`BandFeatureLost`, since #34293).
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 154 pin bodies changed, 15 of their rows go from ported to partial, 267 rows are added, unmapped, 2 marked stale, 1 key moved. The PR's row stands on 357 of them.
+
+**Tests.** 174 `#[test]` functions under `solidcore/` (159 added, 11 changed, 4 removed) and 555 in SolidCraft outside it (475 added, 72 changed, 8 removed). With the move come, as geometry with their own sizes and closed forms: scx-boolean `tests/sc_repin_c41_booleans.rs` (#40304, #41159, #40617) and a U cut across one leg in `tests/trim.rs` (#42669), scx-blend `tests/sc_repin_c41_blends.rs` (#38522, #43347, #42851), scx-offset `tests/repin_c41.rs` (#36701). scx had all of them right before.

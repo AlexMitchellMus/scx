@@ -223,9 +223,9 @@ fn a_closed_shell_has_a_void_region() {
 /// PF1051, PF4579: a body already hollow (a 20 block shelled closed 7 in: a cube void of 6 at
 /// its centre), shelled again inward, open at its top, keeps its void: 2140 at 1 in (the
 /// outer wall, 20^3 - 18^2 x 19 = 1844, and the void's wall, 8^3 - 6^3 = 296), 23 faces (the
-/// open block's 11, the skin's 6 and the void's 6). The pin filled the void in before #32578
-/// (`bug:shell-of-hollow-body-fills-its-void`); scx refused by name. Outward the body's shells
-/// are still refused by name ([`ShellWhy::Shells`](scx_offset::ShellWhy::Shells)).
+/// open block's 11, the skin's 6 and the void's 6). The pin filled the void in before #32578,
+/// and outward before #33688; scx refused by name. Outward the body's shells are still refused by
+/// name ([`ShellWhy::Shells`](scx_offset::ShellWhy::Shells)).
 #[test]
 fn a_hollow_body_shelled_again_keeps_its_cavity() {
     let m = block(20.0, 20.0, 20.0);
