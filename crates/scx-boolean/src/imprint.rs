@@ -1059,7 +1059,7 @@ fn sampled_shift(
 /// `|m x n|^2 = |m|^2 |n|^2 - (m.n)^2` are exact before they are read, since at a shallow
 /// crossing the floating cross product loses more than any factor near 1 gives back. `None` where
 /// the planes are parallel or the figure is past the doubles.
-fn planes_shift([m, n]: [Vec3; 2], [a, b]: [f64; 2]) -> Option<f64> {
+pub(crate) fn planes_shift([m, n]: [Vec3; 2], [a, b]: [f64; 2]) -> Option<f64> {
     let dot = |u: Vec3, v: Vec3| {
         [(u.x, v.x), (u.y, v.y), (u.z, v.z)]
             .into_iter()

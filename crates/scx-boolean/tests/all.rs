@@ -117,6 +117,7 @@ mod narrow_kerf;
 mod near_axes;
 mod near_records;
 mod near_touch_tilt;
+mod net_cubes_near_miss;
 mod net_lenses;
 mod net_on_its_ball;
 mod nodal_mass;
