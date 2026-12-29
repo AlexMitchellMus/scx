@@ -56,8 +56,8 @@
 //! middle, or two rails meeting); three or more
 //! rails along one line, or too close for the field's solve; and [`loft`](super::loft)'s own.
 
-use scx_brep::Brep;
-use scx_brep::op::{Cx, note_owed};
+use scx_brep::op::{Cx, Warning, WarningKind, note_owed};
+use scx_brep::{Brep, Entity, RegionId};
 use std::sync::{Arc, OnceLock};
 
 use scx_curve::Curve;
@@ -79,8 +79,8 @@ use super::build::{Loft, LoftEnd, LoftFaces, Plan, RailHeld};
 use super::error::{LoftError, LoftRefusal};
 use super::free::{Free, GAUSS_8};
 use super::guide::{
-    Guides, MAX_WIRES, RailNode, Wire, WireAt, check_tolerance, guided, pay, rail_corners,
-    turned_sections, turned_skin,
+    Guides, MAX_WIRES, RailNode, Wire, WireAt, any_lean, check_tolerance, guided, paid, pay,
+    rail_corners, smooth_corners, turned_sections, turned_skin, wide_step,
 };
 use super::held::{HeldSections, LAID};
 use super::rolled::{Corner, Rolled};
@@ -276,6 +276,24 @@ fn ready(
         let met = |rail: usize, k: usize| Some(plan.crossings.get(rail)?.get(k)?.t);
         let tol = tolerance.length().mm();
         shares = turned_sections(rails, plan.v.len(), met, tol, budget, stop)?;
+        if let ([rail], [met]) = (rails, plan.crossings.as_slice()) {
+            let met: Vec<f64> = met.iter().map(|c| c.t).collect();
+            let normals: Vec<Vec3> = plan.placed.iter().map(|p| p.n).collect();
+            if any_lean(&normals) {
+                let mut middles = Vec::with_capacity(plan.placed.len());
+                for p in &plan.placed {
+                    middles.push(paid(p.pieces.len(), budget, stop, || p.centre())?);
+                }
+                let step = wide_step(rail, &met, &normals, &middles, tol, budget, stop)?;
+                if let Some(refusal) = step {
+                    return Err(LoftError::Refused(refusal));
+                }
+                let turned: Vec<usize> = shares.iter().map(|&(k, _)| k).collect();
+                let smooth =
+                    smooth_corners(rail, &met, &normals, &middles, &turned, tol, budget, stop)?;
+                plan.warnings.extend(smooth.into_iter().map(may_straddle));
+            }
+        }
         plan.corners = shares.iter().map(|&(k, _)| k).collect();
     }
     if rails.len() >= 3 {
@@ -293,6 +311,15 @@ fn ready(
         plan.plain = plan.skin(&plan.curves, &plan.v, &[])?;
     }
     Ok(())
+}
+
+/// The warning of a section the loft runs through smooth where its rail may turn a corner
+/// ([`smooth_corners`]).
+pub(super) fn may_straddle(section: usize) -> Warning {
+    Warning {
+        entity: Entity::Region(RegionId::OUTSIDE),
+        kind: WarningKind::SectionMayStraddleCorner { section },
+    }
 }
 
 /// The rails as their crossings are found.
@@ -2086,12 +2113,22 @@ fn arc_u(turn: f64, phi: f64) -> f64 {
 /// The centroid of `c` by length, each knot span by eight-point Gauss-Legendre (the pin's
 /// `centroid`); a station of no length, on `span`, is refused as shrinking.
 pub(super) fn centroid(c: &NurbsCurve<3>, span: usize) -> Result<Point3, LoftError> {
+    centroid_by(c, span, || Ok(()))
+}
+
+/// [`centroid`], `each` asked before the eight points of each knot span are read.
+pub(super) fn centroid_by(
+    c: &NurbsCurve<3>,
+    span: usize,
+    mut each: impl FnMut() -> Result<(), LoftError>,
+) -> Result<Point3, LoftError> {
     let (mut sum, mut length) = (Vec3::ZERO, 0.0);
     for w in c.knots().windows(2) {
         let [a, b] = *w else { continue };
         if b <= a {
             continue;
         }
+        each()?;
         let (mid, half) = (0.5 * (a + b), 0.5 * (b - a));
         for (x, wt) in GAUSS_8 {
             let [p, dp] = c.derivs::<2>(mid + half * x, Approach::Above)?;

@@ -789,6 +789,18 @@ pub enum LoftRefusal {
         /// The wires skinned.
         wires: usize,
     },
+    /// The one rail cuts a corner of the loft by a step the tolerance shows, or is not proved to hide
+    /// (`shown`), and the section there is on the step: neither of the step's two corners has a section
+    /// across it.
+    StepAtCorner {
+        /// The section on the step.
+        section: usize,
+        /// The step's length (mm).
+        long: f64,
+        /// Whether the step is proved to show: the corner is farther from the rail than the tolerance.
+        /// Else refused on doubt: it was not proved within the tolerance, nor past it.
+        shown: bool,
+    },
     /// A loft that bends with its sections (PF11321) round so far a turn that
     /// [`MAX_WIRES`](super::MAX_WIRES) wires are too few to follow it, though every rail is held
     /// within the tolerance.
@@ -989,6 +1001,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::HolesAmbiguous { .. }) => "loft_holes_ambiguous",
             Self::Refused(LoftRefusal::RailPastStationCap { .. }) => "loft_rail_past_station_cap",
             Self::Refused(LoftRefusal::BendPastStationCap { .. }) => "loft_bend_past_station_cap",
+            Self::Refused(LoftRefusal::StepAtCorner { .. }) => "loft_step_at_corner",
             Self::Pair { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "loft_unbounded",
             Self::Segment { .. } => "loft_segment_kind",
@@ -1511,6 +1524,16 @@ impl fmt::Display for LoftError {
             }) => write!(
                 f,
                 "rail {rail} is not held within {asked} mm by {wires} wires: the bound reached is {reached} mm"
+            ),
+            Self::Refused(LoftRefusal::StepAtCorner {
+                section,
+                long,
+                shown,
+            }) => write!(
+                f,
+                "the rail {} the corner at section {section} by a step {long} mm long{}: it needs a section across each end of the step, or a rail that turns there at one point"
+                , if *shown { "cuts" } else { "may cut" },
+                if *shown { "" } else { ", not proved to be within the tolerance" }
             ),
             Self::Refused(LoftRefusal::BendPastStationCap { span, asked, wires }) => write!(
                 f,
