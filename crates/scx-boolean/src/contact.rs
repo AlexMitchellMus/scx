@@ -690,6 +690,9 @@ pub(crate) struct Sampling {
     pub(crate) promotes: bool,
     /// Whether the selection is a union's or a common part's ([`OwnCrossings::of`]).
     pub(crate) common: bool,
+    /// Whether the selection is a union's, which keeps a lens under the resolution between two
+    /// leaning cylinders as their crossing (PF11532).
+    pub(crate) unites: bool,
     taken: Vec<Taken>,
     refused: Vec<Site>,
 }
@@ -705,6 +708,7 @@ impl Sampling {
             proofs,
             promotes: false,
             common: false,
+            unites: false,
             taken: Vec::new(),
             refused: Vec::new(),
         }
@@ -5477,6 +5481,36 @@ fn on_face(
                     rim_crossings.extend(ts.map(|ts| (t, ts)));
                 }
             }
+        }
+    }
+    // PF11532: a rod's own seam over a lens under the resolution that a rim cuts open, in a union:
+    // the walls' section goes from rim to rim and crosses the seam once. The intersector reads the
+    // dip as one touch at its middle, or as nothing where the middle is past the rim.
+    if sampling.unites
+        && let (Curve::Line(l), Surface::Cylinder(k)) = (curve, &*surface)
+        && let Some((x, dip)) =
+            crate::rim_crossings::past_a_rim((ops.of(side), ed), (l, *interval), (k, &over), reach)
+    {
+        let read = |h: &CurveSurfaceHit| match h {
+            CurveSurfaceHit::Point { t, contact, .. } => {
+                *contact == HitContact::Crossing && (t - x).abs() * l.direction().length() <= reach
+            }
+            CurveSurfaceHit::Overlap { t } => t.min() <= x && x <= t.max(),
+        };
+        if !hits.iter().any(read) {
+            // the touch at an end of the edge is its vertex's, and stays
+            hits.retain(|h| {
+                !matches!(h, CurveSurfaceHit::Point { t, contact: HitContact::Tangent, .. }
+                    if dip.min() < *t && *t < dip.max()
+                        && interval.min() < *t && *t < interval.max())
+            });
+            let point = curve.point(x);
+            hits.push(CurveSurfaceHit::Point {
+                t: x,
+                uv: k.invert(point, Some(&over)).foot().at,
+                point,
+                contact: HitContact::Crossing,
+            });
         }
     }
     // PF3410: a circle edge of a cone or cylinder touching the other across the crescent the
