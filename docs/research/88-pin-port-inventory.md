@@ -178400,3 +178400,34 @@ Offset Face on the wall of a pocket or bar whose roof folds, the next wall leani
 - **Measured** on 14,370 moves at the origin, against 0.2.0: no right one is lost and none is newly wrong. Of the 37 that 0.1.0 refused and 0.2.0 gave wrong, 36 are refused; the other is a bar 8 wide made thinner by 7.9, the edge of the kind left alone, and it carries the warning. 1,278 moves wrong in both versions stay wrong. The 84 of PF11885 stay refused.
 - **Right moves it refuses:** past two folds another face ends the edge, and the piece the test reads is not the one in the raw offset. SolidCraft's tables hold 155 right moves that 0.2.0 built and this refuses by name: 73 of 1,540 shapes with two and three folds, 82 of 3,600 with folds 0.003 to 1 mm apart. The tables above have none of that kind. Accepted for 0.3.0; PF11636 and PF11885 stay open.
 - Tests: `wall_shows_past_a_fold.rs`, the unit tests in `shown.rs`. sampled: none new. retries: none. slow-downs: only where such an edge turns round, up to five winding numbers of the raw offset and of the body for each.
+
+## PF12208 as built (12-30, loft-shell-1): a patch trimmed round is thickened
+
+- **Row.** PF12208 (tier B): a crowned boundary surface over a circle, one net trimmed by four
+  quarter circles, refused by `thicken` (`Sheet(Wall)`) at any crown, however small.
+- **Cause.** `Read::wall` had no wall for a circle on a face whose offset is a net: where the surface
+  is not a revolution its normals along the circle sweep neither a plane nor a cone, and
+  `spline_rim::rules` took lines, splines and ellipses only.
+- **Rule** (`crates/scx-offset/src/spline_rim.rs`, `rules`, `side`, `ruled`; `spline_rim/image.rs`,
+  `own`). A circle has the wall an ellipse has, ruled between the rim and its image: the pin rules
+  any edge use against its offset (`build_side_wall_of_edgeuse_with`). The rim's exact rational form
+  runs on its quarter-arc parameter and the image, a fit on the offset net, on the rim's angle, so
+  their like points are not at one parameter (an ellipse was refused there too), and the form of an arc
+  that is no whole number of quarters has uneven end weights. There the rim's side is fitted on its own angle within
+  the approximation tolerance, certified, its bound on the wall's use of the rim edge; the edge stays
+  the circle. Two sides on one parameter are ruled as before. A circle on a revolution keeps its
+  cylinder or cone, which is asked first.
+- **Results** (radius 40; the crown `h (1 - r^2 / R^2)^2`, level at the rim): h 12, 2 thick up
+  10640.044 and down 10626.893, for 10640.046 and 10626.889 by the integral of
+  `t - M t^2 + K t^3 / 3` over the patch.
+- **Open.** A boundary surface as it is fitted, 53 x 53 poles of degree 5 over a rim of radius 50
+  crowned 17.31, builds 0.5 thick to 4224.602 under Prove (its own integral 4224.60). At 0.5 under
+  Sample, and at 2 to either side under both, it is refused one step later, `Sheet(Net)`: no net of
+  its offset is found within the tolerance. The same dome as one polynomial patch builds 0.5 thick
+  under both. So the wall is no longer what refuses it; the offset net is.
+- **Tests** (`crates/scx-offset/tests/thicken_round_patch.rs`):
+  `a_crowned_disc_thickens_to_its_integrated_volume`,
+  `a_crowned_disc_thickens_wherever_its_rim_is_cut`, `a_disc_that_slopes_at_its_rim_thickens`,
+  `a_crowned_oval_thickens`.
+- sampled: none new. retries: none. slow-downs: one certified fit an edge, only where such a sheet
+  was refused.
