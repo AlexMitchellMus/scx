@@ -37,7 +37,7 @@ use std::collections::{BinaryHeap, VecDeque};
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
-use scx_num::eft::fma;
+use scx_num::eft::{fma, two_sum};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::{atan2, hypot};
@@ -158,8 +158,9 @@ pub enum NoTouch {
     /// Whether a place is within the reach is not settled. Either the nearest found on a stretch is
     /// not, by about the rounding of the curve's points, and places not read might be: a larger
     /// reach, by some roundings of the largest coordinate, has an answer. Or none found is, and the
-    /// curve is or may be where it may stop and its way is not proved: that is no longer than a
-    /// quarter of the length tolerance. No more is said of it than that.
+    /// curve is or may be where its way is not proved: about a place where it may stop, no longer than
+    /// a quarter of the length tolerance, or on a piece so small that the rounding of its points hides
+    /// which way it runs. No more is said of it than that.
     Unsettled {
         /// The nearest found.
         nearest: Touch,
@@ -412,7 +413,13 @@ struct Search<'a> {
     /// The size of [`Partner::rate`] up to which the curve runs the partner's way: over the whole
     /// curve the gap then drifts by no more than the length tolerance. At most [`MOST_LEVEL`].
     level: f64,
+    /// The share of it the search on the curve less a point near it leaves for what the rounding of
+    /// that curve's points may turn it by: a quarter at the least tolerance, and less above it.
+    reserve: f64,
 }
+
+/// The least of [`Search::reserve`]: what counts as level is then hardly less than the level.
+const LEAST_RESERVE: f64 = 1.0 / 64.0;
 
 /// The most a curve may lean on its partner's way, in radians, and still run that way, however short
 /// it is.
@@ -440,6 +447,10 @@ impl Run {
         self.touch.over[0] < self.touch.over[1]
     }
 }
+
+/// How many parts of a piece are looked at for the way the curve itself runs there
+/// ([`Search::sure`]): next to a stop two for each halving.
+const SURE_PARTS: usize = 256;
 
 /// `over` as [`Search::parted`] cuts it.
 #[derive(Default)]
@@ -904,7 +915,7 @@ impl Search<'_> {
         let Parts {
             ranges,
             mut found,
-            doubts,
+            mut doubts,
         } = self.parted(over, budget, stop)?;
         let mut arms = Vec::new();
         for range in ranges {
@@ -912,16 +923,20 @@ impl Search<'_> {
         }
         for (range, level) in arms {
             self.pay_breaks(range, budget, stop)?;
-            // its stretches are within twice the tolerance
-            let zeros = self
-                .up
-                .property_level(range, prop, 0.5 * level, budget, stop)?;
+            // its stretches are within twice the tolerance, and then asked of the curve itself
+            let zeros = self.up.property_level(
+                range,
+                prop,
+                0.5 * (1.0 - self.reserve) * level,
+                budget,
+                stop,
+            )?;
             for z in zeros {
                 let [a, b] = [z.start(), z.end()];
                 match z {
                     Zero::At(t) => found.push(self.touch(t, [t, t], true)),
                     Zero::Along(_) => {
-                        for [a, b] in self.but_steps([a, b], budget, stop)? {
+                        for [a, b] in self.sure([a, b], &mut doubts, budget, stop)? {
                             found.push(self.touch(0.5 * a + 0.5 * b, [a, b], false));
                         }
                     }
@@ -1013,23 +1028,181 @@ impl Search<'_> {
         Ok((runs.into_iter().map(|r| r.touch).collect(), doubts))
     }
 
-    /// A stretch found on the curve less a point near it, without the pieces that are exactly straight
-    /// across the partner: that curve's points are rounded, and a step smaller than their rounding
-    /// may run another way there.
-    fn but_steps(&self, ends: [f64; 2], budget: &mut Budget, stop: &Stop) -> Result<Vec<[f64; 2]>> {
+    /// The parts of a stretch found on the curve less a point near it over which the curve itself is
+    /// proved to run the partner's way: that curve's points are rounded, and a piece smaller than their
+    /// rounding may run another way there. What is not settled goes to `doubts`.
+    fn sure(
+        &self,
+        ends: [f64; 2],
+        doubts: &mut Vec<[f64; 2]>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<[f64; 2]>> {
         let units = enclosure_units(&self.up);
         let mut parts: Vec<[f64; 2]> = Vec::new();
-        for [a, b] in self.at_breaks(ends) {
+        for piece in self.at_breaks(ends) {
             charge_units(budget, stop, units)?;
-            if matches!(self.straight(a), Way::Across) {
-                continue;
+            match self.straight(piece[0]) {
+                Way::Level => {
+                    parts.push(piece);
+                    continue;
+                }
+                Way::Across => continue,
+                Way::Open => {}
             }
-            match parts.last_mut() {
+            let slip = self.slip(piece[0]);
+            let mut open = VecDeque::from([piece]);
+            for _ in 0..SURE_PARTS {
+                let Some([a, b]) = open.pop_front() else {
+                    break;
+                };
+                charge_units(budget, stop, 2 * units)?;
+                match self.runs([a, b], slip, true) {
+                    Way::Level => parts.push([a, b]),
+                    Way::Across => {}
+                    Way::Open => {
+                        let mid = 0.5 * a + 0.5 * b;
+                        if a < mid && mid < b {
+                            open.extend([[a, mid], [mid, b]]);
+                        } else {
+                            doubts.push([a, b]);
+                        }
+                    }
+                }
+            }
+            doubts.extend(open);
+        }
+        parts.sort_by(|p, q| p[0].total_cmp(&q[0]));
+        let mut whole: Vec<[f64; 2]> = Vec::new();
+        for [a, b] in parts {
+            match whole.last_mut() {
                 Some(last) if last[1] == a => last[1] = b,
-                _ => parts.push([a, b]),
+                _ => whole.push([a, b]),
             }
         }
-        Ok(parts)
+        Ok(whole)
+    }
+
+    /// How far a point of the piece from `t` to the next break, and its derivative, may be from those
+    /// of the curve less a point near it, by the rounding of that one's control points.
+    fn slip(&self, t: f64) -> [f64; 2] {
+        let Curve2::Nurbs(n) = self.curve else {
+            return [0.0; 2];
+        };
+        let none = [f64::INFINITY; 2];
+        let p = n.degree();
+        let Ok(span) = n.knot_vector().span(t, Approach::Above) else {
+            return none;
+        };
+        let Some(from) = span.checked_sub(p) else {
+            return none;
+        };
+        // each point's error, exact without weights; and its weight
+        let of = |i: usize| -> Option<(f64, f64)> {
+            let base = [self.base.x, self.base.y];
+            let mut off = [0.0; 2];
+            let w = if let (Some(points), Some(weights)) = (n.weighted_points(), n.weights()) {
+                let (q, &w) = (points.get(i)?, weights.get(i)?);
+                for ((off, q), o) in off.iter_mut().zip(q).zip(base) {
+                    *off = f64::EPSILON * fma(-w, o, *q).abs();
+                }
+                w
+            } else {
+                for ((off, q), o) in off.iter_mut().zip(n.points().get(i)?).zip(base) {
+                    *off = two_sum(*q, -o).1;
+                }
+                1.0
+            };
+            Some((hypot(off[0], off[1]), w))
+        };
+        let (mut most, mut least) = (0.0_f64, f64::INFINITY);
+        let (mut rate, mut turn) = (0.0_f64, 0.0_f64);
+        let mut last: Option<(f64, f64)> = None;
+        for i in from..=span {
+            let Some((off, w)) = of(i) else {
+                return none;
+            };
+            (most, least) = (most.max(off), least.min(w));
+            if let Some((before, v)) = last {
+                let knots = n.knots();
+                let (Some(a), Some(b)) = (knots.get(i), knots.get(i + p)) else {
+                    return none;
+                };
+                let pace = p as f64 / (b - a);
+                rate = rate.max(pace * (off + before));
+                turn = turn.max(pace * (w - v).abs());
+            }
+            last = Some((off, w));
+        }
+        if least <= 0.0 {
+            return none;
+        }
+        // and the few roundings of these sums
+        let up = 1.0 + 64.0 * f64::EPSILON;
+        [most / least * up, (rate + most / least * turn) / least * up]
+    }
+
+    /// Which way the curve itself runs all over `[a, b]`, with no break inside: by its own points, or
+    /// by those less a point near it and how far they may be off ([`Self::slip`]). That one is `level`
+    /// there where the search has found it so, but for [`Search::reserve`]; else it is asked here.
+    fn runs(&self, [a, b]: [f64; 2], [off, slip]: [f64; 2], level: bool) -> Way {
+        let over = Ivl::new(a, b);
+        let own = self.curve.enclose_derivs_over::<1>(over);
+        let [d] = own.d;
+        let (rate, size) = self.lean(own.point, Point2::new(0.0, 0.0), d);
+        if size.lo > 0.0 && rate.mag() <= self.level * size.lo {
+            return Way::Level;
+        }
+        if rate.mig() > self.level * size.hi {
+            return Way::Across;
+        }
+        let near = self.up.enclose_derivs_over::<1>(over);
+        let [d] = near.d;
+        let d = Vec2::new(d.x, d.y);
+        let p = Point2::new(near.point.x, near.point.y);
+        let (rate, size) = self.lean(p, self.base, d);
+        if !(level || size.lo > 0.0 && rate.mag() <= (1.0 - self.reserve) * self.level * size.lo) {
+            return Way::Open;
+        }
+        // Two ways are apart by no more than twice what one is off over its length: the tangent, and
+        // the way from the circle's centre, whose place less the same point is rounded too.
+        let mut turned = if slip > 0.0 {
+            let speed = (d.x.square() + d.y.square()).sqrt().lo;
+            2.0 * slip / speed.max(0.0)
+        } else {
+            0.0
+        };
+        if let Partner::Circle { centre, .. } = self.partner {
+            let centre = centre - self.base;
+            let off = off + f64::EPSILON * centre.max_dimension();
+            if off > 0.0 {
+                let (x, y) = (p.x - Ivl::from(centre.x), p.y - Ivl::from(centre.y));
+                turned += 2.0 * off / (x.square() + y.square()).sqrt().lo.max(0.0);
+            }
+        }
+        if turned <= self.reserve * self.level {
+            Way::Level
+        } else {
+            Way::Open
+        }
+    }
+
+    /// The gap's rate times a size, and that size, for a curve less `base` at `p` with derivative `d`:
+    /// the speed, and for a circle times the distance from its centre.
+    fn lean(&self, p: Point2<Ivl>, base: Point2, d: Vec2<Ivl>) -> (Ivl, Ivl) {
+        let speed = (d.x.square() + d.y.square()).sqrt();
+        match self.partner {
+            Partner::Line { along, .. } => {
+                let (x, y) = (Ivl::from(along.x), Ivl::from(along.y));
+                (x * d.y - y * d.x, speed)
+            }
+            Partner::Circle { centre, .. } => {
+                let centre = centre - base;
+                let (x, y) = (p.x - Ivl::from(centre.x), p.y - Ivl::from(centre.y));
+                let away = (x.square() + y.square()).sqrt();
+                (x * d.x + y * d.y, speed * away)
+            }
+        }
     }
 
     /// Whether `t`, the next along the curve, is one with `o`, and then `o` with it taken in.
@@ -1066,35 +1239,18 @@ impl Search<'_> {
         Ok(true)
     }
 
-    /// Whether the curve is proved to run the partner's way all along `[a, b]`, by an enclosure of its
-    /// direction over each piece between breaks; also where there is nothing between the two. A turn
-    /// may be found a few roundings past the break a stretch ends at.
+    /// Whether the curve is proved to run the partner's way all along `[a, b]` ([`Self::sure`]); also
+    /// where there is nothing between the two. A turn may be found a few roundings past the break a
+    /// stretch ends at.
     fn runs_level(&self, ends: [f64; 2], budget: &mut Budget, stop: &Stop) -> Result<bool> {
         let units = enclosure_units(&self.up);
         for [a, b] in self.at_breaks(ends) {
-            charge_units(budget, stop, units)?;
-            if matches!(self.straight(a), Way::Across) {
-                return Ok(false);
-            }
-            let over = Ivl::new(a, b);
-            let [d] = self.up.enclose_derivs_over::<1>(over).d;
-            let speed = (d.x.square() + d.y.square()).sqrt().lo;
-            // the rate times the speed, and for a circle times the distance from its centre
-            let (rate, size) = match self.partner {
-                Partner::Line { along, .. } => {
-                    let (x, y) = (Ivl::from(along.x), Ivl::from(along.y));
-                    (x * d.y - y * d.x, speed)
-                }
-                Partner::Circle { centre, .. } => {
-                    let centre = centre - self.base;
-                    let p = self.up.enclose_over(a, b);
-                    let (x, y) = (p.x - Ivl::from(centre.x), p.y - Ivl::from(centre.y));
-                    let away = (x.square() + y.square()).sqrt().lo;
-                    (x * d.x + y * d.y, speed * away)
-                }
+            charge_units(budget, stop, 2 * units)?;
+            let way = match self.straight(a) {
+                Way::Open => self.runs([a, b], self.slip(a), false),
+                way => way,
             };
-            // no number is no proof
-            if !(size > 0.0 && rate.mag() <= self.level * size) {
+            if !matches!(way, Way::Level) {
                 return Ok(false);
             }
         }
@@ -1738,6 +1894,8 @@ impl Curve2 {
             partner,
             tol,
             level,
+            reserve: (0.25 * MIN_TOLERANCE_ROUNDINGS * f64::EPSILON * size / tol.length)
+                .clamp(LEAST_RESERVE, 0.25),
         })
     }
 }

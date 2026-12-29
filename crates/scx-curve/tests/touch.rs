@@ -1624,3 +1624,68 @@ fn a_stretch_does_not_take_in_the_way_between_turns_before_it() {
         }
     }
 }
+
+/// Two runs with a bent piece of 1e-13 between them, on a curve that starts a thousand away: the
+/// piece leans by a tenth all along, which is less than the rounding of its points there.
+#[test]
+fn a_bent_piece_lost_in_the_rounding_of_the_search_is_no_part_of_a_stretch() {
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+    let over = ext(0.0, 4.0);
+    let axis = line(0.0, 0.0, 0.0);
+    for (r, b) in [
+        (1e-14, 1e-15),
+        (-1e-14, 1e-15),
+        (-1e-14, -1e-15),
+        (0.0, 0.0),
+    ] {
+        let points = [
+            [-1000.0, -1000.0],
+            [-1.0, -500.0],
+            [-1.0, 0.0],
+            [-0.5, 0.0],
+            [0.0, 0.0],
+            [5e-14, 0.5 * r + b],
+            [1e-13, r],
+            [0.5, r],
+            [1.0, r],
+        ];
+        let c = spline(2, &knots, &points, None);
+        let found = all(&c, over, axis);
+        let runs: Vec<_> = found.iter().map(|t| t.over).collect();
+        let guess = c.point(2.5);
+        let near = pick_over(&c, over, axis, TouchPick::Near { guess, reach: 0.0 });
+        let least = pick_over(&c, over, axis, TouchPick::LeastGap).unwrap();
+        if r == 0.0 {
+            assert_eq!(runs, [[1.0, 4.0]], "{found:?}");
+            assert_eq!(near.unwrap().touch.at, 2.5);
+            assert_eq!(least.touch.at, 2.5);
+            continue;
+        }
+        assert_eq!(runs, [[1.0, 2.0], [3.0, 4.0]], "{r} {b}: {found:?}");
+        assert!(near.is_err(), "{near:?}");
+        assert_eq!((least.touch, least.tied), (found[0], vec![found[1]]));
+    }
+}
+
+/// Cubics that lean by less than half of what is level come as one stretch wherever they lie.
+#[test]
+fn a_nearly_level_cubic_is_one_stretch_wherever_it_lies() {
+    for out in [0.0, 1e3, 1e6] {
+        for (up, down) in [(0.5e-7, -0.5e-7), (0.7e-7, 0.7e-7), (-0.7e-7, 0.2e-7)] {
+            let turn = 0.3_f64;
+            let u = Vec2::new(turn.cos(), turn.sin());
+            let o = pt(out, -0.7 * out);
+            let points = [(0.0, 0.0), (3.0, up), (7.0, down), (10.0, 0.0)].map(|(x, y)| {
+                let p = o + u * x + u.perp() * y;
+                [p.x, p.y]
+            });
+            let partner = Partner::Line {
+                at: o,
+                along: u.normalized().unwrap(),
+            };
+            let found = all(&bezier(&points), ext(0.0, 1.0), partner);
+            assert_eq!(found.len(), 1, "{out} {up} {down}: {found:?}");
+            assert_eq!(found[0].over, [0.0, 1.0]);
+        }
+    }
+}
