@@ -1,5 +1,5 @@
 points 1
-pin 1551075095
+pin 97225bb2a3
 
 point along
   note The design's swept edges rounded, its end left sharp: 572.511276 is h times the area of one level slice, the integral in the script, no kernel in it. Solidcore is 0.935 over.
@@ -82,5 +82,5 @@ point end_small_nurbs
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_join_uncrossed","node":2,"outcome":"trace_join_uncrossed","rank":0,"volume":null}
   twin scx PF11066 verdict right=analytic
-  twin pin twisted-sweep-along-rounds-volume readback,undecided-patches,undecided-shape right=undecided
+  twin pin trim-beside-a-round-runs-at-its-own-pace readback,undecided-patches,undecided-shape right=nurbs
   equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both

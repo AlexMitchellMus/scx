@@ -303,6 +303,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Curves and surfaces**
 
+- [`trim-beside-a-round-runs-at-its-own-pace`](#trim-beside-a-round-runs-at-its-own-pace): where an end's round meets the round of a swept edge, the trim in the face runs along the edge at another pace than the edge itself, 6.8e-4 mm apart at one parameter.
 - [`geodesic-offset-over-tangent-joint`](#geodesic-offset-over-tangent-joint): a geodesic started on, or run across, a joint where a surface is tangent but its speed changes comes out a wrong length (3.54 or 7.07 for 5).
 - [`blend-extended-growth-over-interior-knots`](#blend-extended-growth-over-interior-knots): a blend continued past a foot claims a bound that the continued net breaks when the net has a knot inside its section.
 - [`spline-tangent-backwards-at-cusp`](#spline-tangent-backwards-at-cusp): a spline's tangent at a cusp points backwards or is zero.
@@ -2993,6 +2994,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Seen: spade 2.15.1 as the current pin uses it.
 
 ## Curves and surfaces
+
+### `trim-beside-a-round-runs-at-its-own-pace`
+
+**Where an end's round meets the round of a swept edge, the trim in the face runs along the edge at another pace than the edge, up to 6.8e-4 mm apart at one parameter.**
+
+- Input (lab case `twisted_bar`, point `end_small`, analytic inputs): a square of 8 swept 10 straight up through a whole turn, its four swept edges rounded 1, then the end's outline rounded 0.25. The four edges where the end's round changes from a corner to a wall, each used by a corner's face and a wall's.
+- Truth: solidcore's own record format (`docs/native-brep.md`, Pcurves): a pcurve is the edge in its face's (u, v) on the edge's own interval, and `check_geometry` holds the lifted pcurve to the edge's curve at the interval's ends and middle, within the edge's tolerance. Both curves are in the record, so the distance is evaluated, no kernel needed.
+- solidcore (pin 97225bb2a3, every fix on): the edge is one rational quadratic arc, the corner's face has two such arcs in that direction (a knot at 0.5), and the trim is a straight line across both. They agree within 1.6e-7 mm at the ends and middle. At a quarter and at three quarters they are 6.77e-4 mm apart, against a stated tolerance of 8e-5. On the trim measured, edge 1 in the first corner's face, the lifted trim is within 5e-7 mm of the edge's line at the seven places tried, so there it is the pace that is wrong and not the place. Its own check, at the ends and the middle, can't see it, and calls the body valid. Two of the corners have a second such edge, 2.7e-5 mm apart, within its tolerance.
+- scx: doesn't open the body as it stands (`scx_open_pcurve`, `PcurveWriteError::PastReach`): its bodies hold a pcurve to its edge at one parameter, as volumes and checks read both faces there. The body on NURBS inputs opens.
+- Row: none for the fault. Evidence: the `twin pin` line of the point `end_small_nurbs`.
+- Seen: pin 97225bb2a3, 1551075095.
 
 ### `profile-fraction-names-the-next-segment`
 
@@ -8118,8 +8130,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481): 1198.805513 (+6.9e-4) and 1117.606482 (+6.55e-2).
 - scx: 1198.804815 (-5e-6) and 1117.540908 (-6.2e-5), 34 faces, warned (sampled steps owed) under Sample.
 - Row: none (scx right). A family with `twisted-notch-bottom-round-volume`. Evidence: `tests/swept.rs` `rounds_along_a_twisted_path_meet_the_screw_derivation`.
-- Lab case `twisted_bar`: a square of 8 swept 10 with a full turn, its four swept edges rounded 1. Truth 572.511276, h times the slice's area (the integral in the case's script). solidcore 573.446481 (+0.935), scx 572.511217. The end's outline then rounded 0.25: truth 571.997249 by level slices, solidcore 572.729282 (+0.732; 572.729276 on NURBS inputs), scx 571.997190. That body on analytic inputs isn't read into scx: a pcurve is 6.8e-4 mm off its curve. Rounded 1 instead, the user's design: truth 564.597233 by the same slices, solidcore 565.064836 (+0.468), scx refuses (row PF11065).
-- Seen: pin 784a872481, 1551075095.
+- Lab case `twisted_bar`: a square of 8 swept 10 with a full turn, its four swept edges rounded 1. Truth 572.511276, h times the slice's area (the integral in the case's script). solidcore 573.446481 (+0.935), scx 572.511217. The end's outline then rounded 0.25: truth 571.997249 by level slices, solidcore 572.729282 (+0.732; 572.729276 on NURBS inputs), scx 571.997190. That body on analytic inputs isn't read into scx (`trim-beside-a-round-runs-at-its-own-pace`). Rounded 1 instead, the user's design: truth 564.597233 by the same slices, solidcore 565.064836 (+0.468), scx refuses (row PF11065).
+- Seen: pin 784a872481, 1551075095, 97225bb2a3.
 
 ### `closed-mesh-negative-zero-reads-open`
 
