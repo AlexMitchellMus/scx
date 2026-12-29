@@ -95,6 +95,12 @@ are all supplied values. Nonzero direction ratios give unit normals on read. A s
 or long list, a non-finite direction ratio or a non-finite intensity refuses the write
 with the scan index and the affected channel.
 
+To check a scan export, give two acquisitions the same local points and different
+devices, axes and intensities. Move the part and follow each device reference back
+to its own dataset. The device axes stay local. With a quarter turn about Z and a
+translation of 30 mm along X, the point (3, 0, 0) reaches (30, 3, 0) mm. Removing
+one device must leave both sets of samples and the other device intact.
+
 `WriteOptions::with_scans` takes the scans and a total limit. Three points with all
 three channels cost twelve entries, even if the part occurs twice. All files of a
 split export share the limit. The reader's separate ceiling on points still applies.
