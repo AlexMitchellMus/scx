@@ -91,9 +91,9 @@ impl Order {
                     .collect();
                 edges.extend(
                     (plan.bridges().iter())
-                        .filter(|b| ask.edges.contains(&b.edge))
                         .filter(|b| self.pass_of(plan, b.flanks[0]) == Some(pass))
-                        .map(|b| b.edge),
+                        .flat_map(|b| b.edges.iter().copied())
+                        .filter(|e| ask.edges.contains(e)),
                 );
                 (!edges.is_empty()).then(|| BlendAsk {
                     edges,
@@ -291,7 +291,7 @@ pub(crate) fn order(
             .map(|e| chain_of(plan, e).and_then(|c| pass.get(c)));
         beside[0].is_some()
             && beside[0] == beside[1]
-            && asks.iter().any(|a| a.edges.contains(&b.edge))
+            && (b.edges.iter()).all(|e| asks.iter().any(|a| a.edges.contains(e)))
     };
     if let Some(b) = plan.bridges().iter().find(|b| !kept(b)) {
         return Err(b.vertices[0]);

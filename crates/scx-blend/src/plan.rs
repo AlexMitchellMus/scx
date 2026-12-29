@@ -4091,7 +4091,18 @@ fn plan_body(
     let mut past_firsts = BTreeMap::new();
     let mut touch_owed = false;
     let analytic = stood.value;
-    let bridges = bridges_in(body, &order, &ask_of, asks, &links, &analytic, tolerance);
+    let mut bridges = bridges_in(body, &order, &ask_of, asks, &links, &analytic, tolerance);
+    // Row PF11513: so is a rim's bend tighter than its round, cut at the round's contacts beside
+    // it ([`crate::bend_corner`], sampled)
+    let found = crate::bend_corner::bends(body, asks, reads.proofs, budget, stop)
+        .map_err(PlanError::Exhausted)?;
+    let short = found.short;
+    for b in (found.bends.into_iter()).filter_map(|b| b.bridge(body, tolerance.mm())) {
+        for (v, _) in &b.inner {
+            links.remove(v);
+        }
+        bridges.push(b.into());
+    }
     for b in &bridges {
         for v in b.vertices {
             links.remove(&v);
@@ -4109,7 +4120,9 @@ fn plan_body(
     };
 
     // The chains, walked back from the first asked edge not yet in one, then on.
-    let mut placed: BTreeSet<EdgeId> = bridges.iter().map(|b| b.edge).collect();
+    let mut placed: BTreeSet<EdgeId> = (bridges.iter())
+        .flat_map(|b| b.edges.iter().copied())
+        .collect();
     let mut chains = Vec::new();
     let mut overflows = Vec::new();
     let mut beyond = Vec::new();
@@ -4250,6 +4263,12 @@ fn plan_body(
         .rolling_to(to_ends)
         .meeting(earlier.ends)
         .settling_stalls()
+        .held_at(
+            bridges
+                .iter()
+                .flat_map(crate::tight::Bridge::held)
+                .collect(),
+        )
         .whole_round(matches!(past, TracePast::Whole(_)))
         .under(proofs)
         .stopping(earlier.stops)
@@ -4348,6 +4367,33 @@ fn plan_body(
             }
             t => t,
         };
+        // row PF11513: a rim refused at its tightest bend takes the bend's corner up to a larger size
+        let traced = traced.map_err(|e| match e {
+            TraceError::TooTight {
+                edge,
+                face,
+                offset,
+                sampled,
+                ..
+            } if let Some((below, limit)) = (short.iter())
+                .find(|s| s.of(edge))
+                .and_then(|s| s.below(body)) =>
+            {
+                let margin = body
+                    .edge(edge)
+                    .map_or(0.0, |e| FIT_MARGIN * crate::chain::accuracy(body, e));
+                TraceError::TooTight {
+                    edge,
+                    face,
+                    offset,
+                    fits: (below - margin).max(0.0),
+                    below: Some(below),
+                    sampled,
+                    bend: Some(limit),
+                }
+            }
+            e => e,
+        });
         // row PF830: a trace stops at the first link whose foot starts off its face, so an open
         // chain walked from one end stops at that end's link where that is off; the other
         // end's link may be off a face of every link, which the plan past the face continues.

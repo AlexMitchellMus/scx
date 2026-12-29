@@ -212,6 +212,9 @@ pub(crate) struct Rims<'a> {
     /// The ends of asked edges that meet a chamfer of another pass of the same blend, each
     /// edge with the vertex ([`crate::plan::Earlier::ends`], row `PF7768`).
     meets: Vec<(EdgeId, VertexId)>,
+    /// The ends of asked edges cut beside a bend tighter than the round, each edge with the vertex
+    /// ([`Rims::held_at`]).
+    held: Vec<(EdgeId, VertexId)>,
     /// Whether the plan reads every run's stall ([`crate::trace::Run::stall`]) and settles
     /// it by a roll-on past the rail's crossing, else refuses it (row `PF1602`,
     /// [`Rims::settling_stalls`]).
@@ -295,6 +298,7 @@ impl<'a> Rims<'a> {
             rolled: Vec::new(),
             to_ends: Vec::new(),
             meets: Vec::new(),
+            held: Vec::new(),
             settles: false,
             analytic: BTreeMap::new(),
             still: body.edges().map(|e| (e.id(), OnceLock::new())).collect(),
@@ -363,6 +367,18 @@ impl<'a> Rims<'a> {
     /// The proofs the plan's traces run under ([`Rims::under`]).
     pub(crate) const fn proofs(&self) -> Proofs {
         self.proofs
+    }
+
+    /// These rims with the ends of asked edges a round is traced to and no further (row
+    /// `PF11513`): beside a bend tighter than it the round turns over just past them.
+    pub(crate) fn held_at(mut self, held: Vec<(EdgeId, VertexId)>) -> Self {
+        self.held = held;
+        self
+    }
+
+    /// Whether the round of `e` is traced to its end `v` and no further ([`Rims::held_at`]).
+    pub(crate) fn holds(&self, e: &LinkEdge<'_>, v: VertexId) -> bool {
+        (self.held.iter()).any(|(x, at)| *at == v && e.edges().contains(x))
     }
 
     /// These rims for a blend that stops at the ends of the edges picked, or not

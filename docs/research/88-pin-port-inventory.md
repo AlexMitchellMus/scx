@@ -177876,3 +177876,24 @@ A sheet of several faces round one axis could be extended past the room its othe
 - **Measured**, union, common and difference in both orders and both modes, volumes against closed forms and a Full check: spindle grooves in sectors 576 of 576, a leaning ball mill's cuts 216 of 216.
 - **Left, refused by name:** the halves of a domed rod whose seam lies inside one of them (the second part). And row PF11683: a sector of 350 degrees joined with the 10 left, the seam opposite the side between them, under Prove; some overlapping sectors in one mode or the other; a piece cut out over the seam of a turned rod and put back, under Sample; some halves of a rod turned in one with its dome, under Prove. There the net's certified search ends without an answer.
 - Tests: `seam_walls.rs` in `scx-local`, `eval_tp.rs` in `scx-surface`. sampled: none new. retries: none.
+
+## PF11513 as built (2026-12-29): a rim rounded larger than its tightest bend
+
+- **The user's case.** A cap whose outline bends smoothly tighter than the round (lab `edge_of_one_face`, outline `lobe`, r above 0.7759). scx
+  refused it `TooTight`; the pin refuses it too (`TooLarge`, `CornerUnsupported`). Here it is built, under Sample.
+- **The law** (`scx-blend/src/bend_corner.rs`). The ball of the bend's own least radius `rho` rolls down the crease of the two rounds beside the
+  bend: PF7558's law, where the smaller corner is no arc but a curve with one tightest place. At the angle `a` from the wall the ball touches
+  both rounds where the circle of radius `m = R - (R - rho) cos a` touches the outline at two places from inside. So `a = 0` is the bend, `a = pi/2`
+  the cap's point `R` from both sides, and nothing jumps at `R = rho` or as `rho` goes to 0 (a sharp corner's mitre).
+- **The faces.** The rim is cut at the two contacts of `m = R`; each round ends on its section there. The corner has what is left of each round, and
+  a pipe of radius `rho` between the ball's two contact lines. They are degree 5 fits within a hundredth of the approximation tolerance,
+  graded by the bend's radius; tested down to a bend of 0.0005 under a round of 1.5.
+- **The contacts near the bend.** There two places lie on one circle but for the third power of their distance, so points and normals do not tell the
+  radius. They are solved from the curvature's polynomial about the bend; further out by Newton's steps on the two places.
+- **The flanks.** Beside such a bend a round is traced to its section and no further (`Rims::held_at`): just past it the round turns over.
+- **Refused by name**, with a size below it that was built: `bend: Room` (the corner reaches the rim's end, a jump in its curvature, another
+  bend's corner or the cap's far side; on the lobe at 1.3833, PF11558), `RoundedCorner` (it reaches the round of a picked upright edge at the rim's end; 1.055 there) and
+  `BendRadius` (the size is a bend's radius to within a ten-thousandth of the rim's length: the cap's edge would turn within a few microns).
+- **Truths.** Integrals over the outline outside the kernel, the ball's part by two separately written methods that agree within 3e-6 mm3.
+- **Not here.** Chamfers and other sections, walls that are not square to the cap, sloping or curved caps, bends of constant radius (PF7558's or
+  refused as before), Prove (`Owed::BendRolled`: the size is refused as before).
