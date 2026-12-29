@@ -402,14 +402,12 @@ fn an_unavailable_plan_leaves_the_reported_data_intact() {
 
 #[test]
 fn an_external_plan_does_not_select_the_local_one_with_the_same_number() {
-    let xml = planned(&[THREE, FIVE], r#"<StudyId xId="131">81</StudyId>"#).replace(
-        "</QPId>",
-        &format!(
-            r#"</QPId><ExternalQIFReferences n="1"><ExternalQIFDocument id="81">
-            <QPId>{}</QPId></ExternalQIFDocument></ExternalQIFReferences>"#,
-            super::PLAN
-        ),
+    let unlisted = planned(&[THREE, FIVE], r#"<StudyId xId="131">81</StudyId>"#);
+    check_report(
+        &results(unlisted.as_bytes()).unwrap(),
+        StudyPlanReference::UnlistedDocument(81),
     );
+    let xml = listed(&unlisted);
     let r = read("study-plan-external", xml);
     check_report(
         &r,
@@ -454,6 +452,11 @@ fn a_plan_number_also_used_in_the_model_is_ambiguous() {
         &results(clean.as_bytes()).unwrap(),
         StudyPlanReference::Simple(131),
     );
+    // The part's number does not make good the plan's own, which has the no-break space here.
+    let other = xml.replace(r#"Plan id="131""#, r#"Plan id="&#160;131""#);
+    let r = results(other.as_bytes()).unwrap();
+    check_report(&r, StudyPlanReference::WrongKind(131));
+    assert!(r.study_plans.is_empty());
 }
 
 #[test]
@@ -473,6 +476,63 @@ fn an_unreadable_plan_count_is_never_filled_from_the_report() {
             if name == "SimpleStudyPlan/NumberOfSamples" && of == &[131])
         );
     }
+}
+
+#[test]
+fn a_fault_in_the_plans_takes_no_reading_and_no_study() {
+    use StudyPlanReference::{Ambiguous, Missing, Simple, WrongKind};
+    let other = FIVE.replace("SimpleStudyPlan", "CapabilityStudyPlan");
+    let other = other.replace("</Cap", "<SubgroupSize>5</SubgroupSize></Cap");
+    let numbered = |new: &str| FIVE.replace(r#" id="131""#, new);
+    // The plans, how many are read, what the study's link to 131 finds and what is named.
+    for (plans, count, link, named) in [
+        (
+            [THREE, &other],
+            1,
+            WrongKind(131),
+            Some(("Capability", 131)),
+        ),
+        ([FIVE, &other], 1, Ambiguous(131), Some(("Capability", 131))),
+        ([FIVE, FIVE], 2, Ambiguous(131), None),
+        ([&numbered(r#" id="90""#), FIVE], 2, Simple(131), None),
+        ([THREE, &numbered("")], 1, Missing(131), Some(("Simple", 0))),
+        (
+            [THREE, &numbered(r#" id="x""#)],
+            1,
+            Missing(131),
+            Some(("Simple", 0)),
+        ),
+        (
+            [THREE, &numbered(r#" id="&#160;131""#)],
+            1,
+            Missing(131),
+            Some(("Simple", 0)),
+        ),
+    ] {
+        let xml = planned(&plans, PLAN_131);
+        let r = results(xml.as_bytes()).unwrap_or_else(|e| panic!("{plans:?}: {e}"));
+        assert_eq!(r.study_plans.len(), count, "{plans:?}");
+        assert_eq!(r.studies[0].plan, link, "{plans:?}");
+        assert_eq!(r.studies[0].number_of_samples, Some(3));
+        assert_eq!(r.sets[0].measurements[0].value, Some(0.060));
+        let of = |n: u32| if n == 0 { vec![] } else { vec![n] };
+        let named = named.map(|(kind, n)| Skipped::Part {
+            set: None,
+            name: format!("StatisticalStudyPlans/{kind}StudyPlan"),
+            of: of(n),
+        });
+        assert_eq!(r.skipped, Vec::from_iter(named), "{plans:?}");
+    }
+}
+
+#[test]
+fn two_statistics_give_the_plans_and_studies_of_both() {
+    let xml = planned(&[FIVE], PLAN_131);
+    let from = xml.find("<StatisticalStudiesResults").unwrap();
+    let apart = format!("{}</Statistics><Statistics>{}", &xml[..from], &xml[from..]);
+    let r = results(apart.as_bytes()).unwrap();
+    check_report(&r, StudyPlanReference::Simple(131));
+    assert_eq!(r.study_plans.len(), 1);
 }
 
 /// The report's own number has to be the one a link asks for. With a no-break space beside it

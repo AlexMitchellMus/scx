@@ -121,8 +121,9 @@ reporting three samples with `StudyId` 131 has `plan` equal to
 names only one report. The reader makes no judgement about the difference.
 
 An omitted `StudyId`, a missing target and a target of the wrong kind give
-distinct answers. An external link keeps both the document number and the
-plan number. None of these changes the reported count, status or inputs.
+distinct answers. A study plan of another kind, which the schema allows here, is not
+read and counts as a wrong kind. An external link keeps both the document number and
+the plan number. None of these changes the reported count, status or inputs.
 
 `study.inputs.is_complete()` checks only that a nonempty list names its declared
 number of distinct local reports. Repeated entries keep their places. The study's
@@ -133,18 +134,21 @@ devices.
 
 An `Id` with `xId`, a list of persistent identifiers or a file reference stays
 unresolved. An `Id` into a document that `ExternalQIFReferences` does not list is
-`StudyInput::UnlistedDocument`. No other document is opened. The reader performs no
+`StudyInput::UnlistedDocument`, and for a `StudyId` it is
+`StudyPlanReference::UnlistedDocument`. No other document is opened. The reader performs no
 statistical evaluation.
 
-A fault in a field or a link of a study never costs the readings. A study without a
+A fault in a field or a link of a plan or study never costs the readings. One without a
 valid number is named in `Results::skipped`, and so is a count or status that is
 unreadable or stands twice, and a second list of reports. Only XML's white space may
 stand round a number or a status word. The free text of `OtherStatsEvalStatus` is given
 as written. A report whose own `id` has a no-break space beside it is read, but no link
 names it.
 
-Several `Statistics` elements and lists of studies are read as one, in file order. Two
-studies with the same number are both given, and the repetition is not reported.
+Several `Statistics` elements and lists of plans or studies are read as one, in file
+order. Two plans or two studies with the same number are both given. A study that names
+such a plan gets `StudyPlanReference::Ambiguous`; the repetition is not reported
+otherwise.
 Malformed XML, text beside elements inside the statistics lists and the reader's limits
 still end the read, readings included.
 

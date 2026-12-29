@@ -7,7 +7,8 @@ use super::{At, BTreeSet, Reader, ResourceError, Results, Skipped, Status, Unrea
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SimpleStudyPlan {
-    /// The plan's local number.
+    /// The plan's local number. A link to one that a second element has too is
+    /// [`StudyPlanReference::Ambiguous`].
     pub id: u32,
     /// The intended sample count. A missing or unreadable count is named in
     /// [`Results::skipped`]. No result supplies a default.
@@ -24,9 +25,11 @@ pub enum StudyPlanReference {
     Simple(u32),
     /// No QIF element has this number.
     Missing(u32),
-    /// The number belongs to something other than a simple plan in the study plan list.
+    /// The number belongs to something other than a simple plan in the study plan list. The
+    /// schema lets a simple study name a study plan of another kind too. None of those is read.
     WrongKind(u32),
-    /// A section passed over by the reader also uses this number.
+    /// A simple plan has this number, and a second QIF element of this document, of any kind
+    /// and anywhere, has it too.
     Ambiguous(u32),
     /// A reference into another document, left unresolved.
     External {
@@ -35,6 +38,8 @@ pub enum StudyPlanReference {
         /// Number of the plan in that document (`xId`).
         id: u32,
     },
+    /// A reference into another document by a number that `ExternalQIFReferences` does not list.
+    UnlistedDocument(u32),
     /// An unreadable or repeated `StudyId`.
     Invalid,
 }
@@ -241,6 +246,9 @@ impl Reader<'_, '_> {
             Err(ResourceError::Ambiguous(number)) => StudyPlanReference::Ambiguous(number),
             Err(ResourceError::External { document, id }) => {
                 StudyPlanReference::External { document, id }
+            }
+            Err(ResourceError::UnlistedDocument(document)) => {
+                StudyPlanReference::UnlistedDocument(document)
             }
             Err(_) => StudyPlanReference::Invalid,
         }
