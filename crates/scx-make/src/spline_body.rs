@@ -51,6 +51,7 @@ use scx_curve::{Curve, Curve2};
 use scx_num::budget::Budget;
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::NurbsSurface;
@@ -332,10 +333,11 @@ fn nest_cavities(
     cx: &Cx<'_>,
 ) -> Result<(), MakeError> {
     // perf: a solid of several pieces measures each piece's orientation once more here
-    // (`finish` measures it again); one with a cavity also finishes each of its solid pieces
-    // alone, each from a copy of the draft, and classifies every corner of a cavity against
-    // each: work by the solid pieces times all the faces, on the budget before each copy. A
-    // solid piece that shares a cavity with another is copied once more. One copy is held at a
+    // (`finish` measures it again). One with a cavity also finishes all its solid pieces as one
+    // body, for their boxes ([`solid_boxes`]), and each solid piece alone whose box a corner of a
+    // cavity lies in, each time from a copy of the draft, and classifies the corners in the box
+    // against it: work by the pieces copied times all the faces, on the budget before each copy.
+    // A solid piece that shares a cavity with another is copied once more. One copy is held at a
     // time. Which solid is innermost is asked of the nearest of each lining only, so a valid
     // body's solids are paired once for each lining they hold, on the budget too. A solid of one
     // piece does none of this.
@@ -391,13 +393,25 @@ fn nest_cavities(
     };
     // Each solid piece by itself: one standing in another's cavity lies over it until the
     // cavity is cut, and a point asked of both would be told by whichever a ray meets first.
+    let boxes = solid_boxes(draft, laid, &runs, &cavity, first, budget, cx)?;
     for (o, side) in laid.sides.iter().enumerate() {
         if in_cavity(o) {
             continue;
         }
-        let alone = piece_alone(draft, laid, &runs, o, first, budget, cx)?;
+        let within = boxes.get(o).copied().flatten();
+        let mut near = Vec::new();
         for l in &mut linings {
-            match held(&alone, side.region, &l.corners, l.face, budget, cx)? {
+            pay(l.corners.len(), l.face, budget, cx)?;
+            if some_in(within, &l.corners) {
+                near.push(l);
+            }
+        }
+        if near.is_empty() {
+            continue;
+        }
+        let alone = piece_alone(draft, laid, &runs, |p| p == o, first, budget, cx)?;
+        for l in near {
+            match held(&alone, side.region, within, &l.corners, l.face, budget, cx)? {
                 Held::All => l.around.push(o),
                 // A lining partly in a piece bounds no cavity.
                 Held::Some => weigh(&mut l.fault, CavityCause::Outside),
@@ -415,7 +429,7 @@ fn nest_cavities(
         return Err(misplaced(face, cause));
     }
     nearest(&mut linings, laid.sides.len(), budget, cx)?;
-    let within = nested(draft, body, laid, &runs, &linings, budget, cx)?;
+    let within = nested(draft, body, laid, &runs, &boxes, &linings, budget, cx)?;
     for l in &linings {
         let region = innermost(l, &within, budget, cx)?
             .and_then(|o| laid.sides.get(o))
@@ -512,6 +526,7 @@ fn nested(
     body: &SplineBody,
     laid: &Laid,
     runs: &[Runs],
+    boxes: &[Option<Extent3d>],
     linings: &[Lining],
     budget: &mut Budget,
     cx: &Cx<'_>,
@@ -523,11 +538,21 @@ fn nested(
         let (Some(side), Some(&face)) = (laid.sides.get(a), others.values().next()) else {
             continue;
         };
-        let alone = piece_alone(draft, laid, runs, a, face, budget, cx)?;
+        let within_a = boxes.get(a).copied().flatten();
+        let mut near = Vec::new();
         for (&o, &face) in others {
             let Some(own) = runs.get(o) else { continue };
             let points = corners(body, own, face, budget, cx)?;
-            match held(&alone, side.region, &points, face, budget, cx)? {
+            if some_in(within_a, &points) {
+                near.push((o, face, points));
+            }
+        }
+        if near.is_empty() {
+            continue;
+        }
+        let alone = piece_alone(draft, laid, runs, |p| p == a, face, budget, cx)?;
+        for (o, face, points) in near {
+            match held(&alone, side.region, within_a, &points, face, budget, cx)? {
                 Held::All => {
                     within.insert((o, a));
                 }
@@ -581,11 +606,59 @@ fn corners(
     Ok(at)
 }
 
+/// The box around each solid piece, by piece, from one body of them all: `None` where there is
+/// no box to go by, as for the only solid, whose own copy tells as much.
+fn solid_boxes(
+    draft: &Draft,
+    laid: &Laid,
+    runs: &[Runs],
+    cavity: &[bool],
+    face: usize,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<Option<Extent3d>>, MakeError> {
+    let solid = |p: usize| cavity.get(p).copied() != Some(true);
+    if cavity.iter().filter(|c| !**c).count() < 2 {
+        return Ok(vec![None; cavity.len()]);
+    }
+    let all = match piece_alone(draft, laid, runs, solid, face, budget, cx) {
+        Ok(all) => all,
+        // Not a body together: each solid is asked by itself.
+        Err(MakeError::SplineBody(SplineBodyFault::Unfinished(_))) => {
+            return Ok(vec![None; cavity.len()]);
+        }
+        Err(e) => return Err(e),
+    };
+    let mut boxes: Vec<Option<Option<Extent3d>>> = vec![None; cavity.len()];
+    for (&p, &id) in laid.piece.iter().zip(&laid.faces) {
+        cx.stop.check()?;
+        if let Some(slot) = boxes.get_mut(p).filter(|_| solid(p)) {
+            let one = all.face(id).and_then(scx_brep::Face::box_with_rim);
+            // a face without a box leaves its piece without one
+            *slot = Some(match *slot {
+                None => one,
+                Some(so_far) => so_far.zip(one).map(|(a, b)| a.union(b)),
+            });
+        }
+    }
+    Ok(boxes.into_iter().map(Option::flatten).collect())
+}
+
+/// Whether `at` may be in what `within` bounds: anywhere, where there is no box.
+fn may_hold(within: Option<Extent3d>, at: Point3) -> bool {
+    within.is_none_or(|b| b.contains_point(at, 0.0))
+}
+
+fn some_in(within: Option<Extent3d>, points: &[Point3]) -> bool {
+    points.iter().any(|&at| may_hold(within, at))
+}
+
 /// How many of `points` lie in region `region` of `alone`, for the lining of face `face`; not told
-/// where one lies on its boundary.
+/// where one lies on its boundary. One outside `within`, the box around `alone`, is outside it.
 fn held(
     alone: &Brep,
     region: RegionId,
+    within: Option<Extent3d>,
     points: &[Point3],
     face: usize,
     budget: &mut Budget,
@@ -595,6 +668,9 @@ fn held(
     let mut untold = None;
     for &at in points {
         cx.stop.check()?;
+        if !may_hold(within, at) {
+            continue;
+        }
         match scx_bodyq::classify_point(alone, at, budget, cx.stop) {
             Ok(PointClass::In(r)) => inside += usize::from(r == region),
             // On the boundary (or any later answer): no region to put it in.
@@ -621,15 +697,15 @@ fn held(
     })
 }
 
-/// Piece `o` of `draft` finished by itself: every face, edge and point of the others taken away.
-/// The copy, the walks over it and its finish are on `budget` before the copy is made, one unit
-/// for each piece, face, edge and point laid out; `face` is the lining's it is asked for, to name
-/// where that runs out.
+/// The pieces of `draft` that `keep` names, finished as one body: every face, edge and point of the
+/// others taken away. The copy, the walks over it and its finish are on `budget` before the copy is
+/// made, one unit for each piece, face, edge and point laid out; `face` is the lining's it is asked
+/// for, to name where that runs out.
 fn piece_alone(
     draft: &Draft,
     laid: &Laid,
     runs: &[Runs],
-    o: usize,
+    keep: impl Fn(usize) -> bool,
     face: usize,
     budget: &mut Budget,
     cx: &Cx<'_>,
@@ -639,15 +715,18 @@ fn piece_alone(
     let mut alone = draft.clone();
     for (&p, &id) in laid.piece.iter().zip(&laid.faces) {
         cx.stop.check()?;
-        if p != o {
+        if !keep(p) {
             alone.remove_face(id);
         }
     }
     // Pieces share no edge; a point may be one of several pieces'.
-    let own = runs.get(o).map(|r| &r.points);
+    let own: BTreeSet<usize> = (runs.iter().enumerate())
+        .filter(|&(p, _)| keep(p))
+        .flat_map(|(_, r)| r.points.iter().copied())
+        .collect();
     let mut gone = BTreeSet::new();
     for (p, (side, others)) in laid.sides.iter().zip(runs).enumerate() {
-        if p == o {
+        if keep(p) {
             continue;
         }
         for &e in &others.edges {
@@ -658,7 +737,7 @@ fn piece_alone(
         }
         for &v in &others.points {
             cx.stop.check()?;
-            if own.is_none_or(|own| !own.contains(&v))
+            if !own.contains(&v)
                 && gone.insert(v)
                 && let Some(&id) = laid.vertices.get(v)
             {

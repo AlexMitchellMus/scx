@@ -144,17 +144,20 @@ fn cause(e: MakeError) -> CavityCause {
     }
 }
 
-/// Every solid is copied whole, so twice the solids is about four times the work, and all of it
-/// is on the budget.
+/// Solids beside the one with the cavity are not copied each: one copy of them all has their
+/// boxes, and one more is of the solid that a corner lies in. All of it is on the budget.
 #[test]
-fn each_copy_is_paid_for_as_the_solids_grow_in_number() {
+fn only_a_solid_whose_box_holds_a_corner_is_copied() {
     let mut last = 0;
     for more in [1, 2, 4, 8, 16] {
         let body = beside(more);
         let mut budget = Budget::unlimited();
         nest(&body, &mut budget, &Stop::new()).unwrap();
-        let least = copies(&body, more + 1);
-        assert!(budget.used() > least, "{more}: {} units", budget.used());
+        let used = budget.used();
+        assert!(
+            copies(&body, 2) < used && used < copies(&body, 2) + 1000,
+            "{more}: {used} units"
+        );
         assert!(budget.used() > last, "{more}");
         last = budget.used();
         // One unit short of it is not enough, and is told as work that ran out.
@@ -204,7 +207,7 @@ fn a_stop_set_late_ends_the_search() {
     let runs = vec![Runs::default(); laid.sides.len()];
     late.set();
     let before = budget.used();
-    let e = piece_alone(&draft, &laid, &runs, 0, 0, &mut budget, &cx).unwrap_err();
+    let e = piece_alone(&draft, &laid, &runs, |p| p == 0, 0, &mut budget, &cx).unwrap_err();
     assert!(matches!(e, MakeError::Stopped(_)), "{e:?}");
     assert_eq!(budget.used(), before);
 }
