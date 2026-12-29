@@ -178400,3 +178400,19 @@ Offset Face on the wall of a pocket or bar whose roof folds, the next wall leani
 - **Measured** on 14,370 moves at the origin, against 0.2.0: no right one is lost and none is newly wrong. Of the 37 that 0.1.0 refused and 0.2.0 gave wrong, 36 are refused; the other is a bar 8 wide made thinner by 7.9, the edge of the kind left alone, and it carries the warning. 1,278 moves wrong in both versions stay wrong. The 84 of PF11885 stay refused.
 - **Right moves it refuses:** past two folds another face ends the edge, and the piece the test reads is not the one in the raw offset. SolidCraft's tables hold 155 right moves that 0.2.0 built and this refuses by name: 73 of 1,540 shapes with two and three folds, 82 of 3,600 with folds 0.003 to 1 mm apart. The tables above have none of that kind. Accepted for 0.3.0; PF11636 and PF11885 stay open.
 - Tests: `wall_shows_past_a_fold.rs`, the unit tests in `shown.rs`. sampled: none new. retries: none. slow-downs: only where such an edge turns round, up to five winding numbers of the raw offset and of the body for each.
+
+## PF12188 as built (2026-12-29), PR #2580 (donmahallem): what a failed wire solve puts back
+
+`solve_wires` places a sketch's points and then judges the curves through them. What moved a curve that can't be built goes back, and the rest stays (`wire/rollback.rs`).
+
+- **What goes back.** Each class of joined points keeps the constraints held against its place, a group or one constraint between fixed points. When the class goes back they fail with it, whichever is listed first. The joins and fixes that moved it are named, unless they were met before within `ACCEPT`.
+- **Judged by themselves:** a join or fix between fixed places, a constraint with the wrong number of points, a fixed place at or past `MAX_COORD`. The first two were read by nothing.
+- **Two curves broken by one point.** A curve with one cause (a group, or a point no group solved) puts that back first. One with several causes waits, and may stand then. Only where no curve has a single cause does all that is blamed go back.
+- **A point fixed where it stands** has nowhere to go back to, so what is measured from it still solves when another constraint on it fails. solidcore fails it: `bug:wire-point-that-never-moved-fails-what-is-measured-from-it`. Read exactly: a fix a rounding beside its point is a move.
+- **`failing` is not all that is unmet.** A join or fix undone because a group failed is not always named. `ok` is false in each such case, and at least one constraint is named unless a group was too large (`oversized`), the work ran out (`out_of_time`), or a curve is drawn through a point that is no number.
+- **Something `main` still held may go back** in a sketch that is not `ok`: a fix whose point is read by a constraint that fails now, which `main` left unmet without a word. No sketch that is `ok` before changes.
+- **`dof`** counts what is returned: a group that is not solved, because its anchor went back, takes no freedoms. `main` took them off when the anchor was rejected later.
+- **Order.** The rules above give one answer in every order of points, curves and constraints. The solve itself does not always: a group with several solutions may end in another, joined points start at the first one listed, and of two fixes that agree within `ACCEPT` the first gives the place.
+- **Work.** The points read to judge the curves are charged to the budget, which never ends the judging; the stop does. A long curve is not read whole each round.
+- solidcore is `main`'s code here: `bug:wire-one-flat-arc-puts-every-fix-back`, `bug:wire-constraints-answer-by-their-order`.
+- Tests: `wire/tests.rs`, `wire/fillet_tests.rs`. sampled: none. retries: none. slow-downs: 10 to 20 percent of the time to place and judge where nothing breaks (0.2 ms at 2,000 lines, beside which any group to solve weighs more), two to three times `main` where every curve breaks.
