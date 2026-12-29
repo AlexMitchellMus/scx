@@ -1244,6 +1244,86 @@ fn holes_past_the_square_root_of_the_largest_number_stack() {
     }
 }
 
+/// One hole at the far end of the numbers takes no stack from the holes elsewhere, and a pair out
+/// there is a stack too, also where the pair's lines have no foot that is a number.
+#[test]
+fn a_hole_at_the_far_end_of_the_numbers_changes_no_stack() {
+    let (a, b) = (
+        hole([0.0; 3], [0.0, 1.0], 5.0),
+        hole([0.0, 0.0, 1.0], [0.0, 2.0], 5.0),
+    );
+    for x in [1e300, 1.4e308, 1.79e308] {
+        let c = hole([x, x, 0.0], [0.0, 2.0], 5.0);
+        let s = stacks(&[&[a], &[b], &[c]], &opts());
+        assert_eq!((s.stacks.len(), s.lone.len()), (1, 1), "third at {x}");
+        for axis in [up(), Vec3::new(1.0, 1.0, 1.0).normalized().unwrap()] {
+            let at = |x: f64, t: [f64; 2]| Bore {
+                axis,
+                ..hole([x, x, x], t, 5.0)
+            };
+            let (c, d) = (at(x, [0.0, 5.0]), at(x, [5.0, 10.0]));
+            let s = stacks(&[&[c], &[d]], &opts());
+            assert_eq!((s.stacks.len(), s.lone.len()), (1, 0), "pair at {x}");
+            let s = stacks(&[&[c], &[a], &[d], &[b]], &opts());
+            assert_eq!((s.stacks.len(), s.lone.len()), (2, 0), "pairs at {x} and 0");
+            let s = stacks(&[&[c], &[at(-x, [0.0, 5.0])], &[d]], &opts());
+            assert_eq!(
+                (s.stacks.len(), s.lone.len()),
+                (1, 1),
+                "pair at {x}, one at -x"
+            );
+        }
+    }
+}
+
+/// Which of two holes comes first does not decide whether they stack: each one's own ends are held
+/// to the other's line. The first pair's far end is 0.10004 off, by its own lean over 0.1.
+#[test]
+fn two_holes_stack_or_not_in_either_order() {
+    let one = |a: Bore, b: Bore| stacks(&[&[a], &[b]], &opts()).stacks.len();
+    let a = hole([0.0; 3], [0.0, 1.0], 5.0);
+    let b = tilted(
+        [0.020_103_923_302_256_854, 0.0, 1.0],
+        [0.0, 2.0],
+        [0.04, 0.0],
+    );
+    assert_eq!((one(a, b), one(b, a)), (0, 0));
+    let mut rng = scx_base::hash::Rng::new(7);
+    let mut some = |to: f64| to * rng.next_signed_unit();
+    let mut stacked = 0;
+    for round in 0..4000 {
+        let lean = 0.04 + some(0.01);
+        let far = 0.1 + some(1e-4);
+        let cos = 1.0 / fmath::hypot(lean, 1.0);
+        let b = tilted([far - 2.0 * lean * cos, 0.0, 1.0], [0.0, 2.0], [lean, 0.0]);
+        let both = (one(a, b), one(b, a));
+        assert_eq!(both.0, both.1, "round {round}, {b:?}");
+        assert_eq!(both.0, usize::from(far <= 0.1), "round {round}, {far} off");
+        stacked += both.0;
+    }
+    assert!((1000..3000).contains(&stacked), "{stacked} of 4000 stack");
+}
+
+/// A search that is stopped, or has nothing to spend, before it starts finds nothing, however few
+/// the holes; one whose grant ends while the holes' middle is taken ends there.
+#[test]
+fn a_small_search_for_stacks_polls_and_pays_from_the_start() {
+    let (a, b) = (
+        hole([0.0; 3], [0.0, 5.0], 5.0),
+        hole([0.0; 3], [0.0, 5.0], 5.0),
+    );
+    let stop = Stop::new();
+    stop.set();
+    let got = stack_bores(&[&[a], &[b]], &opts(), &mut Budget::unlimited(), &stop);
+    assert_eq!(got, Err(BodyqError::Cancelled));
+    for grant in [0, 1] {
+        let mut budget = Budget::new(grant);
+        let got = stack_bores(&[&[a], &[b]], &opts(), &mut budget, &Stop::new());
+        assert_eq!(got, Err(BodyqError::Exhausted { limit: grant }));
+        assert_eq!(budget.used(), grant + 1);
+    }
+}
+
 /// A plate of many holes over another takes about as many comparisons as it has holes, far from
 /// the origin as well.
 #[test]
