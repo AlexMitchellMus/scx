@@ -2494,6 +2494,8 @@ mod mended {
 
 #[cfg(test)]
 mod tests {
+    use scx_num::fmath;
+
     use super::*;
 
     /// What a kept certificate reads of the map holds at every size: a map that stretches x by 1.5
@@ -2535,5 +2537,59 @@ mod tests {
                 r.lin
             );
         }
+    }
+
+    /// Whether a map turns a body inside out is told at every size (#1460): diag(-k, k, k) does,
+    /// diag(k, k, k) doesn't, nor with both turned off the axes.
+    #[test]
+    fn a_mirror_is_one_at_any_size() {
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(0.3, -0.5, 0.8), 0.74)
+            .unwrap_or(Affine::IDENTITY);
+        assert_ne!(turn, Affine::IDENTITY);
+        let map = |x: f64, k: f64| {
+            Affine::from_axes(
+                Vec3::new(x, 0.0, 0.0),
+                Vec3::new(0.0, k, 0.0),
+                Vec3::new(0.0, 0.0, k),
+                Point3::ORIGIN,
+            )
+        };
+        let mut wrong = Vec::new();
+        for e in -150..=150 {
+            let k = fmath::powi(10.0, e);
+            for (what, x) in [("mirror", -k), ("scale", k)] {
+                let a = map(x, k);
+                for (how, a) in [("", a), (" turned", turn * a)] {
+                    if mirrors(&a) != (x < 0.0) {
+                        wrong.push(format!("{what}{how} 1e{e}"));
+                    }
+                }
+            }
+        }
+        // each axis at a size of its own, the axes' images square to each other
+        let sizes = [1e-150, 1e-75, 1.0, 1e75, 1e150];
+        for x in sizes {
+            for y in sizes {
+                for z in sizes {
+                    for sign in [-1.0, 1.0] {
+                        let [p, q, r] = [turn.x_axis(), turn.y_axis(), turn.z_axis()];
+                        let even = Affine::from_axes(
+                            Vec3::X * (sign * x),
+                            Vec3::Y * y,
+                            Vec3::Z * z,
+                            Point3::ORIGIN,
+                        );
+                        let turned =
+                            Affine::from_axes(p * (sign * x), q * y, r * z, Point3::ORIGIN);
+                        for (how, a) in [("", even), (" turned", turned)] {
+                            if mirrors(&a) != (sign < 0.0) {
+                                wrong.push(format!("{sign} {x:e} {y:e} {z:e}{how}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
     }
 }

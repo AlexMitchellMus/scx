@@ -1764,3 +1764,47 @@ fn a_box_turned_and_then_stretched_keeps_its_lifts_on_its_edges() {
         }
     }
 }
+
+/// #1460: a mirror that also makes a body very small or very large swaps each face's sides and
+/// turns each edge's fins round as the mirror alone does, and a scale by the same size leaves
+/// both. (At 1e-150 a unit block's edges are too short to have a direction, and the map is
+/// refused.)
+#[test]
+fn a_mirror_swaps_the_sides_at_any_size() {
+    let mut wrong = Vec::new();
+    for kind in [
+        Kind::Block,
+        Kind::Cylinder,
+        Kind::Cone,
+        Kind::Sphere,
+        Kind::Torus,
+    ] {
+        let b = body(kind, 0, 2);
+        for k in [1e-145, 1e-120, 1e-109, 1e-100, 1.0, 1e100, 1e145] {
+            for x in [-k, k] {
+                let what = format!("{} by {x:e}, {k:e}, {k:e}", kind.name());
+                let a = Affine::from_axes(Vec3::X * x, Vec3::Y * k, Vec3::Z * k, Point3::ORIGIN);
+                let mut d = b.edit();
+                if let Err(e) = d.transform(&a, &doc()) {
+                    wrong.push(format!("{what}: {e:?}"));
+                    continue;
+                }
+                let turned = |now: bool| now != (x < 0.0);
+                let faces = b.faces().filter(|f| {
+                    let [front, back] = f.record().sides;
+                    turned(d.face(f.id()).unwrap().record().sides == [back, front])
+                });
+                let edges = b.edges().filter(|e| {
+                    let fins: Vec<_> = e.fins().rev().collect();
+                    let now: Vec<_> = d.edge(e.id()).unwrap().fins().collect();
+                    fins.len() > 1 && turned(now == fins)
+                });
+                let (faces, edges) = (faces.count(), edges.count());
+                if faces + edges > 0 {
+                    wrong.push(format!("{what}: {faces} faces, {edges} edges"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
