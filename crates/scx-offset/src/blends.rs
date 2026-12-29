@@ -2601,6 +2601,11 @@ pub(crate) const PIN_TANGENCY_DEG: f64 = 2.0;
 /// The normal of the round `f` at the middle of an edge it shares with `support` (one of its
 /// rails), as the pin reads it at a rail's middle ([`rail_middle`]).
 ///
+/// It is the normal at the stored pcurve's place, not at the foot of the edge's own point: off by
+/// up to the use's bound over the round's radius. A record wide for its radius (a thirtieth of it)
+/// can move an angle asked to two degrees. `thicken`, which holds normals alike to 1e-8, asks the
+/// foot.
+///
 /// # Errors
 ///
 /// Those of [`rail_middle`]; [`BlendWhy::NoSection`] where the surface has no normal there.

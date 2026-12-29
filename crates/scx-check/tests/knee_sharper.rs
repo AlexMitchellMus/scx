@@ -22,9 +22,9 @@ use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceRecord, LoopRecord, RegionId,
     ShellRecord, UseGeom, VertexRecord,
 };
-use scx_check::Finding;
+use scx_check::{Finding, Scope};
 use scx_curve::{Curve, Curve2, Line, Line2};
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -82,7 +82,13 @@ fn graph(spans: &Graph) -> (KnotVector, Vec<[f64; 2]>) {
 /// `edge` over `|x| <= half`, its trims on the crossing, recorded as certified within `acc`;
 /// each face closed by the curve at `y = half^2 / (2 s)` on its surface.
 fn sheet(s: f64, half: f64, edge: &Graph, acc: f64) -> (Brep, EdgeId) {
-    let doc = Document::default();
+    let (d, shared) = drafted(s, half, edge, acc);
+    let body = d.finish(&Document::default()).map_err(|u| u.cause);
+    (body.unwrap().0, shared)
+}
+
+/// [`sheet`] before it is finished.
+fn drafted(s: f64, half: f64, edge: &Graph, acc: f64) -> (Draft, EdgeId) {
     let ext = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
     let top = half * half / (2.0 * s);
     let record = Arc::new(Recorded {
@@ -175,8 +181,7 @@ fn sheet(s: f64, half: f64, edge: &Graph, acc: f64) -> (Brep, EdgeId) {
         ))
         .unwrap();
     }
-    let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
-    (body, shared)
+    (d, shared)
 }
 
 /// The radius [`scx_check::true_knee`] passes a reading of `r` at the origin for, if it does.
@@ -210,19 +215,9 @@ fn an_edge_too_short_to_show_its_sharper_turn_is_no_true_knee() {
     assert_eq!(knee(&on(0.9), s / 1.8), None);
 }
 
-/// Row `PF6383`, t2's bump: `0.4 x^2 (1 - (x / d)^2)^3` on `|x| <= d` added to a long parabola
-/// `y = x^2 / 2` (lengths over `s = 1e-3` mm). It meets the parabola to second order at `±d`, is
-/// 1.8 times as sharp at the origin and stands 0.043 `d^2` off it at most. The check's radius
-/// tolerance, a ten-thousandth of the edge's box, lies between the two radii: the parabola
-/// passes the test itself and the bumped edge must not be passed as a true knee.
-#[test]
-fn a_short_bump_on_a_long_crossing_is_no_true_knee() {
-    let (s, half, d) = (1e-3, 0.122, 0.04e-3);
+/// The parabola `y = x^2 / (2 s)` over `|x| <= half` with the next test's bump on `|x| <= d`.
+fn bumped(s: f64, half: f64, d: f64) -> [(Vec<f64>, [f64; 2]); 3] {
     let parent = vec![0.0, 0.0, 0.5 / s];
-    let own = sheet(s, half, &[(parent.clone(), [-half, half])], 1e-7);
-    assert!(knee(&own, s).is_some());
-    assert!(!too_sharp(&own), "the parabola's own turn");
-
     // 0.4 x^2 (1 - 3 u^2 + 3 u^4 - u^6) / s, u = x / d
     let (p, q) = (0.4 / s, d * d);
     let bump = vec![
@@ -236,16 +231,56 @@ fn a_short_bump_on_a_long_crossing_is_no_true_knee() {
         0.0,
         -p / (q * q * q),
     ];
-    let bumped = sheet(
-        s,
-        half,
-        &[
-            (parent.clone(), [-half, -d]),
-            (bump, [-d, d]),
-            (parent, [d, half]),
-        ],
-        1e-7,
-    );
+    [
+        (parent.clone(), [-half, -d]),
+        (bump, [-d, d]),
+        (parent, [d, half]),
+    ]
+}
+
+/// Row `PF6383`, t2's bump: `0.4 x^2 (1 - (x / d)^2)^3` on `|x| <= d` added to a long parabola
+/// `y = x^2 / 2` (lengths over `s = 1e-3` mm). It meets the parabola to second order at `±d`, is
+/// 1.8 times as sharp at the origin and stands 0.043 `d^2` off it at most. The check's radius
+/// tolerance, a ten-thousandth of the edge's box, lies between the two radii: the parabola
+/// passes the test itself and the bumped edge must not be passed as a true knee.
+#[test]
+fn a_short_bump_on_a_long_crossing_is_no_true_knee() {
+    let (s, half, d) = (1e-3, 0.122, 0.04e-3);
+    let parent = vec![0.0, 0.0, 0.5 / s];
+    let own = sheet(s, half, &[(parent, [-half, half])], 1e-7);
+    assert!(knee(&own, s).is_some());
+    assert!(!too_sharp(&own), "the parabola's own turn");
+
+    let bumped = sheet(s, half, &bumped(s, half, d), 1e-7);
     assert_eq!(knee(&bumped, s / 1.8), None);
     assert!(too_sharp(&bumped), "the bump");
+}
+
+/// Row PF10355: `knees_pass` of the edge in the draft answers as the finished body's check does: for
+/// a true knee under the tolerance, for that knee known to no better than an eighth of its radius,
+/// and for a bend the crossing does not make.
+#[test]
+fn a_draft_s_knees_pass_where_the_check_passes_them() {
+    let s = 1e-3;
+    let own = |half: f64| vec![(vec![0.0, 0.0, 0.5 / s], [-half, half])];
+    let bump = bumped(s, 0.122, 0.04e-3).to_vec();
+    for (half, edge, acc, want) in [
+        (0.4, own(0.4), 1e-7, true),
+        (0.4, own(0.4), 1.3e-4, false),
+        (0.122, bump, 1e-7, false),
+    ] {
+        let body = sheet(s, half, &edge, acc);
+        let (d, id) = drafted(s, half, &edge, acc);
+        let (res, mut budget) = (body.0.resolution(), Budget::unlimited());
+        let got = scx_check::knees_pass(d.edge(id).unwrap(), res, &mut budget, &Stop::new());
+        assert_eq!(got, Ok(want), "{half} {acc}");
+        let doc = Document::with_resolution(res);
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let f = scx_check::check(&body.0, &mut cx, Scope::Full).unwrap();
+        let sharp = f.list.iter().any(|x| {
+            matches!(x, Finding::CurveShape { edge, .. } | Finding::TrimShape { edge, .. } if *edge == id)
+        });
+        assert_eq!(sharp, !want, "{half} {acc}: {:?}", f.list);
+    }
 }

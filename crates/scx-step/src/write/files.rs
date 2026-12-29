@@ -662,6 +662,7 @@ impl Held<'_> {
                 Omitted::Id { at, .. } => *at = self.id(*at),
                 Omitted::Scan { scan, .. } => *scan = self.scan(*scan),
                 Omitted::Mesh { mesh, .. }
+                | Omitted::MeshLink { mesh }
                 | Omitted::MeshValue {
                     mesh: Some(mesh), ..
                 } => *mesh = self.mesh(*mesh),

@@ -349,7 +349,7 @@ fn on_sphere(body: &Brep, mut fins: impl Iterator<Item = Fin>) -> bool {
 }
 
 /// A frame at `origin` with the unit `z`.
-fn frame_along(origin: Point3, z: Vec3) -> Option<Frame> {
+pub(crate) fn frame_along(origin: Point3, z: Vec3) -> Option<Frame> {
     let hint = if z.x.abs() < 0.9 {
         Vec3::new(1.0, 0.0, 0.0)
     } else {
