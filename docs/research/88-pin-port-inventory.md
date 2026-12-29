@@ -178003,7 +178003,7 @@ A sheet of several faces round one axis could be extended past the room its othe
 - **Reading a box across the seam.** `scx_surface::read_as` reads a procedural wall through its certified net. A box that runs past the net's knots by more than the zone was left as it is, and the edge or wall on the other side then had no reader (`EdgeSurface`). Where the net repeats, the wall there is the net's own copy a period on: `read::on_its_copies` asks `NurbsSurface::own_parts` in both directions, and the net is handed out with the box as it stands and the same bound. No seam is turned and no frame rebuilt. Boxes that were read before are read as before.
 - **Two readers that cut such a box to the knots** now keep it whole: `tangent_along::NetRead::of` in `scx-boolean`, and the recognition of quadrics in `scx-hlr`'s silhouettes.
 - **Measured**, union, common and difference in both orders and both modes, volumes against closed forms and a Full check: spindle grooves in sectors 576 of 576, a leaning ball mill's cuts 216 of 216.
-- **Left, refused by name:** the halves of a domed rod whose seam lies inside one of them (the second part). And row PF11683: a sector of 350 degrees joined with the 10 left, the seam opposite the side between them, under Prove; some overlapping sectors in one mode or the other; a piece cut out over the seam of a turned rod and put back, under Sample; some halves of a rod turned in one with its dome, under Prove. There the net's certified search ends without an answer.
+- **Left, refused by name:** the halves of a domed rod whose seam lies inside one of them (the second part). And a piece cut out over the seam of a turned rod and put back, under Sample: row PF11683, below, which cured the rest.
 - Tests: `seam_walls.rs` in `scx-local`, `eval_tp.rs` in `scx-surface`. sampled: none new. retries: none.
 
 ## PF11523, first part, as built (12-29): two spindles that touch only at the end of an extent
@@ -178069,7 +178069,7 @@ A shaft of 15 between flats at x = 6 and x = -3, the edge at x = 6 chamfered 1.8
 - **The proved gap.** The row that turns is held against the circle by the quotients of Bernstein coefficients, span by span, and the other rows and weights against that row, in intervals. The gap of `net_revolution` is what its reading allows each point, and a net whose spans end almost opposite each other passes it with 3e-9 while it stands 1.9e-5 off (1381G; pinned along both parameters). Its other callers still take that gap: row PF11725.
 - A net and a NURBS edge are paid for before they are walked, and one of more than 4,096 points is left to the search.
 - **Measured:** flat, spherical and elliptical tops (1 to 15 high) at ten seam angles, union, common and difference in both orders and both modes: 840 of 840.
-- **Left, row PF11683:** 12 of 120 halves of a rod turned in one with its dome, refused by name under Prove.
+- **Left:** 12 of 120 halves of a rod turned in one with its dome, refused by name under Prove; cured by row PF11683, below.
 - Tests: `turning_edge_tests` in `faceface.rs`, the domed rods in `seam_walls.rs`. sampled: none new. retries: none.
 
 ## PF11386 as built (12-28): two rims' rounds that have passed each other
@@ -178374,3 +178374,12 @@ Written from the maths; solidcore's own source was read for the question alone.
 
 - **Scanner (#932).** `SCAN_3D_MODEL`'s `scanner_info` gives each `SCANNER_BASIC_PROPERTIES` on `ListedMesh::scanners` and `ImportedMesh::scanners`: device, frame and uncertainty, in the scan's own frame and in millimetres. The placement of the part is not in it. One that two scans name, or that does not read, stays in the unused report by its own number, and costs the scan no point. Nothing writes it yet, so it is not in a file that is written.
 - Tests: scx-step `tessellated/clouds.rs`. sampled: none. retries: none. slow-downs: none by default.
+
+## PF11683, first two parts as built (12-29): what a face's parts on both sides of a seam tell of one edge (issue #1769)
+
+A face across the seam of its wall is searched in parts, one on each side, and `across_parts` (`nurbs_hits.rs`) joins what they tell. In three places it could not say whether two answers are one contact, and ended the call as undecided. No budget ran out in any of them, and no limit was raised. Two of the three are cured.
+
+- **A run that ends a rounding past the seam.** The part beyond holds only the run's last point, and tells a touch. The run goes on to that touch where it lies within the resolution of the run's end, on a side of the face and not on the cut, and the curve is proved off the face four resolutions on, or ends there.
+- **A curve that goes on along the wall beside its face.** At a nearly whole turn the edge leaves the face at one side and comes back at the other, and lies on the wall all the way. The proof that two contacts are apart asked that the curve leave the wall. Now the place halfway between them, proved off every part of the face, is enough. Not for a closed curve.
+- **Left, row PF11683:** an edge that is the seam itself, each part telling one end of it as a touch: a piece cut out over the seam of a turned rod and put back, 6 of 144 calls, under Sample, refused by name.
+- Tests: `seam_walls.rs` in `scx-local`, `over_seam_runs.rs` in `scx-surface`. sampled: none new. retries: none. slow-downs: only in calls that were undecided before, a place past each end; and one place halfway for a touch apart from the run beside it.
