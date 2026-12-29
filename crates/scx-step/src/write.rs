@@ -39,6 +39,8 @@
 //!   alone or beside the exact bodies they are of and tied to them. None is written unless
 //!   asked for. With validation properties the file states how many triangles a part's have,
 //!   their area with its centroid and their box ([`MeshValidation`]).
+//! - **Cubic triangles.** [`write_cubic_face`] writes a standalone curved face in editions
+//!   2 to 4. Each patch keeps all ten control points in the caller's slot order.
 //! - **Scans.** [Point clouds](WriteOptions::with_scans) follow their part's
 //!   placements. Coordinates and normal directions stay local. Normals, colours and
 //!   intensities can travel together or separately in AP242 edition 2 or later.
@@ -70,6 +72,7 @@
 mod attributes;
 pub mod composite;
 mod construction;
+mod cubic;
 mod curves;
 pub mod drawn;
 mod edition;
@@ -109,6 +112,7 @@ pub use attributes::{Attribute, AttributeCounts, AttributePlace};
 
 pub use composite::Composite;
 pub use construction::Construction;
+pub use cubic::{CubicCause, write_cubic_face};
 pub use curves::{CurveCause, CurveSet, CurveUse};
 pub use drawn::Drawn;
 pub use edition::{EditionChoice, Element, Need};
@@ -958,6 +962,68 @@ fn refs(ids: &[u64]) -> Param {
     Param::List(ids.iter().map(|i| r(*i)).collect())
 }
 
+/// The product and definition contexts of the file.
+fn application(w: &mut Writer, edition: Ap242Edition) -> Result<(u64, u64), P21Error> {
+    let app = w.add_distinct(Instance::simple(
+        "APPLICATION_CONTEXT",
+        vec![s("managed model based 3d engineering")],
+    ))?;
+    w.add_distinct(Instance::simple(
+        "APPLICATION_PROTOCOL_DEFINITION",
+        vec![
+            s("international standard"),
+            s("ap242_managed_model_based_3d_engineering"),
+            Param::Int(edition::year(edition)),
+            r(app),
+        ],
+    ))?;
+    let pctx = w.add_distinct(Instance::simple(
+        "PRODUCT_CONTEXT",
+        vec![s(""), r(app), s("mechanical")],
+    ))?;
+    let pdctx = w.add_distinct(Instance::simple(
+        "PRODUCT_DEFINITION_CONTEXT",
+        vec![s("part definition"), r(app), s("design")],
+    ))?;
+    Ok((pctx, pdctx))
+}
+
+/// The product, formation, definition and definition shape of one part.
+fn product(
+    w: &mut Writer,
+    p: &Part<'_>,
+    name: &str,
+    pctx: u64,
+    pdctx: u64,
+) -> Result<[u64; 4], P21Error> {
+    let prod = w.add_distinct(Instance::simple(
+        "PRODUCT",
+        vec![s(p.part_number), s(name), s(p.description), refs(&[pctx])],
+    ))?;
+    let pdf = w.add_distinct(Instance::simple(
+        "PRODUCT_DEFINITION_FORMATION",
+        vec![
+            s(p.revision),
+            s(p.formation_description.unwrap_or("")),
+            r(prod),
+        ],
+    ))?;
+    let d = w.add_distinct(Instance::simple(
+        "PRODUCT_DEFINITION",
+        vec![
+            s(p.definition_id.unwrap_or("design")),
+            s(p.definition_description.unwrap_or("")),
+            r(pdf),
+            r(pdctx),
+        ],
+    ))?;
+    let pds = w.add_distinct(Instance::simple(
+        "PRODUCT_DEFINITION_SHAPE",
+        vec![s(""), s(""), r(d)],
+    ))?;
+    Ok([prod, pdf, d, pds])
+}
+
 /// The `part_number` property of definition `d`: a part number the writer was given, so a
 /// reader can tell one that reads like a name (`Body-1`) from a name older writers wrote as the
 /// id too (the pin's `solidcore_step::write::product`).
@@ -1312,15 +1378,25 @@ fn write_with(
         lines.push(PRACTICE.to_owned());
     }
     lines.extend(out.provenance.lines());
+    out.file = finish(w, out.edition, &opts.file_name, lines)?;
+    Ok(out)
+}
+
+/// Give the instances their AP242 header and write the exchange as Part 21 text.
+fn finish(
+    w: Writer,
+    edition: Ap242Edition,
+    name: &FileName,
+    lines: Vec<String>,
+) -> Result<File, P21Error> {
     let description = FileDescription {
         description: lines,
         implementation_level: "2;1".to_owned(),
     };
-    let schema = edition::schema(out.edition);
-    let header = Header::new(&description, &opts.file_name, &[schema]);
-    out.file.exchange = Exchange::new(header, w.finish(None));
-    out.file.text = scx_p21::write(&out.file.exchange)?;
-    Ok(out)
+    let header = Header::new(&description, name, &[edition::schema(edition)]);
+    let exchange = Exchange::new(header, w.finish(None));
+    let text = scx_p21::write(&exchange)?;
+    Ok(File { exchange, text })
 }
 
 /// What [`write`] with the same input and options takes and leaves out, and no file: for a
@@ -1693,27 +1769,7 @@ fn instances(
         })?;
     }
     let mut w = Writer::new();
-    let app = w.add_distinct(Instance::simple(
-        "APPLICATION_CONTEXT",
-        vec![s("managed model based 3d engineering")],
-    ))?;
-    w.add_distinct(Instance::simple(
-        "APPLICATION_PROTOCOL_DEFINITION",
-        vec![
-            s("international standard"),
-            s("ap242_managed_model_based_3d_engineering"),
-            Param::Int(edition::year(taken.edition)),
-            r(app),
-        ],
-    ))?;
-    let pctx = w.add_distinct(Instance::simple(
-        "PRODUCT_CONTEXT",
-        vec![s(""), r(app), s("mechanical")],
-    ))?;
-    let pdctx = w.add_distinct(Instance::simple(
-        "PRODUCT_DEFINITION_CONTEXT",
-        vec![s("part definition"), r(app), s("design")],
-    ))?;
+    let (pctx, pdctx) = application(&mut w, taken.edition)?;
     let unit_ids = units(&mut w)?;
     let ctx = context(&mut w, unit_ids, uncertainty)?;
     let origin = p42::placement(
@@ -1776,32 +1832,8 @@ fn instances(
         let records = &held.records;
         let pmi_drawn = held_drawn.get(&pi);
         let name = product_name(p);
-        let prod = w.add_distinct(Instance::simple(
-            "PRODUCT",
-            vec![s(p.part_number), s(&name), s(p.description), refs(&[pctx])],
-        ))?;
+        let [prod, pdf, d, pds] = product(&mut w, p, &name, pctx, pdctx)?;
         products.push(prod);
-        let pdf = w.add_distinct(Instance::simple(
-            "PRODUCT_DEFINITION_FORMATION",
-            vec![
-                s(p.revision),
-                s(p.formation_description.unwrap_or("")),
-                r(prod),
-            ],
-        ))?;
-        let d = w.add_distinct(Instance::simple(
-            "PRODUCT_DEFINITION",
-            vec![
-                s(p.definition_id.unwrap_or("design")),
-                s(p.definition_description.unwrap_or("")),
-                r(pdf),
-                r(pdctx),
-            ],
-        ))?;
-        let pds = w.add_distinct(Instance::simple(
-            "PRODUCT_DEFINITION_SHAPE",
-            vec![s(""), s(""), r(d)],
-        ))?;
         if !p.part_number.is_empty() {
             part_number_property(&mut w, d, p.part_number, ctx)?;
         }
