@@ -93,7 +93,7 @@ use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupport
 use crate::geom::{
     EdgeFoot, Operands, Side, accuracy_near, edge_foot, face_foot, recorded, surface_foot,
 };
-use crate::imprint::unbounded;
+use crate::imprint::{planes_shift, unbounded};
 use crate::one_sphere::{one_sphere, sphere_region};
 use crate::own_crossing::{OwnCrossings, SeamPast};
 use crate::points::{Point, SharedWall, VertexTouch};
@@ -1241,7 +1241,8 @@ fn fractions() -> impl Iterator<Item = f64> {
 /// The verdict on the piece of `curve` over `t` against `faces`; `ends` are the points cut at
 /// its two ends, `None` at an open one. `read` is the distance a stage-2 span was read at
 /// ([`Span::read`]), by which its open ends are judged ([`left_at_rim`]); `None` for a section.
-/// `from` is what `curve` is a stretch of where it is a screw wall's row ([`Source`]).
+/// `from` is what `curve` is a stretch of where it is a screw wall's row ([`Source`]), and `flats`
+/// the planes the two faces were read as where `curve` is their crossing ([`Flats`]).
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn judge(
     ops: Operands<'_>,
@@ -1251,7 +1252,7 @@ fn judge(
     t: Extent1d,
     ends: [Option<&Point>; 2],
     read: Option<f64>,
-    from: Option<Source<'_>>,
+    (from, flats): (Option<Source<'_>>, Option<&Flats>),
     (acc, by_place): (Option<Accuracy>, Option<&ByPlace>),
     budget: &mut Budget,
     stop: &Stop,
@@ -1282,7 +1283,7 @@ fn judge(
                 t,
                 ends,
                 read,
-                from,
+                (from, flats),
                 (acc, by_place),
                 budget,
                 stop,
@@ -1442,7 +1443,17 @@ fn judge(
             // run along it (the pin's `curve_piece_runs_along_edge`, `PF1109`), whatever another
             // edge holds; `across` decides it.
             let (side, nearest) = if off {
-                match across(ops, ix, faces, curve, t, ends, (acc, from), budget, stop)? {
+                match across(
+                    ops,
+                    ix,
+                    faces,
+                    curve,
+                    t,
+                    ends,
+                    (acc, from, flats),
+                    budget,
+                    stop,
+                )? {
                     Verdict::Along(s, e) => (s, e),
                     v => return Ok(v),
                 }
@@ -4058,7 +4069,7 @@ fn across(
     curve: &Curve,
     t: Extent1d,
     ends: [Option<&Point>; 2],
-    (acc, from): (Option<Accuracy>, Option<Source<'_>>),
+    (acc, from, flats): (Option<Accuracy>, Option<Source<'_>>, Option<&Flats>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Verdict, BooleanError> {
@@ -4169,25 +4180,8 @@ fn across(
         match face_foot(of.face, of.side, middle, budget, stop)?.side {
             Some(UvSide::Inside) => {}
             Some(UvSide::Outside) => return Ok(Verdict::Drop),
-            // A plane runs on past its face's edge, and a point past it reads `Outside`. A net ends
-            // there, and the nearest place it has is on its own side, `Near` however far off the
-            // point is. So its distance decides: the section passes within the piece's own accuracy
-            // of the middle, and a net with no place that near does not hold the section there
-            // (PF7581: two turned cubes on nets, a piece past the face's edge by 5e-6). What is no
-            // further off than that accuracy stays undecided.
-            // perf: one more search of the net, only for a middle read `Near` on it.
-            Some(UvSide::Near) | None => {
-                let off = acc.map_or(0.0, |a| a.length().mm());
-                let near = net_within(middle, off, of.face.surface(), rounding, budget, stop)
-                    .map_err(|e| {
-                        BooleanError::of_surface(
-                            e,
-                            of.side.operand(),
-                            of.face.id(),
-                            crate::error::NurbsSite::SurfaceFoot,
-                        )
-                    })?;
-                if near == Some(false) {
+            side => {
+                if past_net_end(side, *of, middle, flats, rounding, budget, stop)? {
                     return Ok(Verdict::Drop);
                 }
                 on.get_or_insert(*of);
@@ -4195,6 +4189,83 @@ fn across(
         }
     }
     on.map_or(Ok(Verdict::Keep), |of| Err(undecided(of)))
+}
+
+/// Whether the net of `of` is proved to end short of the section of two nets read as planes
+/// (`flats`) at `middle`, whose foot on the face reads `side`: it has no place as near `middle` as
+/// that section passes ([`Flats::off`]), by more than `rounding`.
+///
+/// A plane runs on past its face's edge, and a point past it reads `Outside`. A net ends there, and
+/// the nearest place it has is on its own side, `Near` however far off the point is; so its distance
+/// decides (PF7581: two turned cubes on nets, a piece past the face's edge by 5e-6).
+///
+/// `false`, and the piece undecided, wherever that is not proved: at the bound or within it, for any
+/// curve whose distance from the faces' section is not known here (a traced or fitted one, a closed
+/// form of other walls, a stage-2 span, which may stand its whole reach off the face), and for a foot
+/// whose side the face's boundary did not tell (`None`).
+// perf: one more search of the net, only for a middle read `Near` on two faces read as planes.
+fn past_net_end(
+    side: Option<UvSide>,
+    of: Of<'_>,
+    middle: Point3,
+    flats: Option<&Flats>,
+    rounding: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Some(UvSide::Near), Some(off)) = (side, flats.and_then(|f| f.off(middle))) else {
+        return Ok(false);
+    };
+    let near = net_within(middle, off, of.face.surface(), rounding, budget, stop).map_err(|e| {
+        BooleanError::of_surface(
+            e,
+            of.side.operand(),
+            of.face.id(),
+            crate::error::NurbsSite::SurfaceFoot,
+        )
+    })?;
+    Ok(near == Some(false))
+}
+
+/// The planes a pair's two faces were read as, at least one of them a net, and how far in mm each
+/// face may stand from its plane: the reading's bound and the face's own accuracy.
+#[derive(Debug, Clone, Copy)]
+struct Flats {
+    planes: [scx_surface::Plane; 2],
+    gaps: [f64; 2],
+}
+
+impl Flats {
+    /// The walls of a pair's reading, where both are planes.
+    fn of(walls: &[Surface; 2], acc: [Option<Accuracy>; 2]) -> Option<Self> {
+        let [Surface::Plane(a), Surface::Plane(b)] = walls else {
+            return None;
+        };
+        Some(Self {
+            planes: [*a, *b],
+            gaps: acc.map(|a| a.map_or(0.0, |a| a.length().mm())),
+        })
+    }
+
+    /// How far from `p` the faces' section may pass, at most, in the plane through `p` square to the
+    /// planes' line: a place of both faces there is within its gap of each plane, so within the gap
+    /// and `p`'s own distance from it of the plane through `p` ([`planes_shift`]). It is of the point
+    /// asked and not of the curve it was read from, so what the curve was rounded or moved by is in it.
+    /// `None` where the planes are parallel or the bound is past the doubles.
+    fn off(&self, p: Point3) -> Option<f64> {
+        let far = |q: &scx_surface::Plane, gap: f64| {
+            let (o, n) = (q.frame().origin(), Vec3::from(q.frame().z()));
+            let d = (Ivl::from(p.x) - Ivl::from(o.x)) * Ivl::from(n.x)
+                + (Ivl::from(p.y) - Ivl::from(o.y)) * Ivl::from(n.y)
+                + (Ivl::from(p.z) - Ivl::from(o.z)) * Ivl::from(n.z);
+            (Ivl::from(gap) + Ivl::from(d.mag())).hi
+        };
+        let ([a, b], [ga, gb]) = (&self.planes, self.gaps);
+        planes_shift(
+            [a, b].map(|q| q.frame().z().into()),
+            [far(a, ga), far(b, gb)],
+        )
+    }
 }
 
 /// Whether the edge `e` of `side` and the other body's edges end together at both `ends` of the piece
@@ -9640,6 +9711,10 @@ fn pairs<'o>(
             }
         };
         let worst = if acc_a >= acc_b { acc_a } else { acc_b };
+        let flats = out
+            .readings
+            .get(&[fa, fb])
+            .and_then(|(walls, _)| Flats::of(walls, [acc_a, acc_b]));
         // Two cylinders answered partly coincident: the closed form's bands (PF670), whose
         // rulings' ends [`edge_end`] takes from the band.
         // Two planes likewise (PF3261, PF3262): the band about their shallow crossing.
@@ -9922,7 +9997,7 @@ fn pairs<'o>(
                 (*stated, defs.as_ref()),
                 *closed,
                 reach,
-                worst,
+                (worst, flats.as_ref()),
                 budget,
                 stop,
                 (&mut out.sections, &mut off),
@@ -11398,7 +11473,7 @@ fn sections(
     (stated, defs): (Option<Stated>, Option<&Definitions>),
     closed: bool,
     reach: f64,
-    acc: Option<Accuracy>,
+    (acc, flats): (Option<Accuracy>, Option<&Flats>),
     budget: &mut Budget,
     stop: &Stop,
     (out, off): (&mut Vec<Section>, &mut Vec<OffEdge>),
@@ -12048,7 +12123,7 @@ fn sections(
                 t,
                 at,
                 None,
-                rows,
+                (rows, flats),
                 (acc, None),
                 budget,
                 stop,
@@ -17844,7 +17919,8 @@ fn lying(
             t,
             at,
             Some(span.read),
-            Some(Source::Edge(span.side, span.edge)),
+            // not a crossing of the two faces: it may stand `read` off this one
+            (Some(Source::Edge(span.side, span.edge)), None),
             (worst, leaves_ball.then_some(&by_place)),
             budget,
             stop,
@@ -19237,7 +19313,18 @@ mod place_tests {
     use scx_surface::Surface;
     use scx_testkit::bodies::made::block;
 
-    use super::{EdgeArcs, Index, Of, Place, Want, left_at_rim, on_face, place};
+    use scx_algo::box_tree::BoxTree;
+    use scx_brep::UvSide;
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::Plane;
+
+    use super::{
+        EdgeArcs, Flats, Index, Of, Place, Rim, Verdict, Want, judge, left_at_rim, on_face,
+        past_net_end, place,
+    };
+    use crate::error::{BooleanDefect, BooleanError};
     use crate::geom::{Operands, Side};
     use crate::own_crossing::OwnCrossings;
 
@@ -19313,9 +19400,6 @@ mod place_tests {
     /// stands a rounding to either side of the reach is row `PF9087`.
     #[test]
     fn a_piece_that_leaves_the_edge_onto_the_face_has_no_open_end_there() {
-        use scx_curve::{Curve, Line};
-        use scx_num::extent1d::Extent1d;
-
         for (from, wide) in [(0.0, 1.45e-5), (0.0, 0.0), (1_073_741_614.0, 0.0)] {
             let doc = Document::default();
             let at = Frame::new(Point3::new(from, 0.0, -10.0), Vec3::Z, Vec3::X).unwrap();
@@ -19443,6 +19527,163 @@ mod place_tests {
             assert_eq!(*p, Place::Outside, "sample {}", k + 1);
         }
     }
+
+    /// `curve` over `[0, 1]`, no end held, judged against the net top of the unit block with the top's
+    /// four edges about it: as a stage-2 span where `lying`, else as a section with `flats`.
+    fn judged(curve: &Curve, lying: bool, flats: Option<&Flats>) -> Result<Verdict, BooleanError> {
+        let (body, top) = netted_top(None, Document::default());
+        let ops = Operands { a: &body, b: &body };
+        let face = body.face(top).unwrap();
+        let of = Of {
+            side: Side::A,
+            face,
+        };
+        let rims: Vec<_> = face.uses().map(scx_brep::Use::edge).collect();
+        let boxes: Vec<_> = rims.iter().map(|e| e.bounding_box().unwrap()).collect();
+        let mut ix = bare_index();
+        ix.rims[0].insert(
+            top,
+            Rim {
+                edges: rims.iter().map(|e| (e.id(), None)).collect(),
+                tree: BoxTree::new(&boxes),
+                worst: None,
+            },
+        );
+        judge(
+            ops,
+            &ix,
+            &[of],
+            curve,
+            Extent1d::new(0.0, 1.0).unwrap(),
+            [None, None],
+            lying.then(|| ops.coincidence(None, None)),
+            (None, flats),
+            (None, None),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    }
+
+    fn is_undecided(v: &Result<Verdict, BooleanError>) -> bool {
+        matches!(
+            v,
+            Err(BooleanError::Defect(BooleanDefect::UndecidedSpan { .. }))
+        )
+    }
+
+    /// The quadratic Bezier curve on `p`.
+    fn bezier(p: [[f64; 3]; 3]) -> Curve {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, p.to_vec(), None).unwrap()))
+    }
+
+    /// The vertical plane across the top's corner at `(0, 0)`, past it by `past`.
+    fn corner_wall(past: f64) -> Plane {
+        let half = 0.5_f64.sqrt() * past;
+        let at = Point3::new(-half, -half, 1.0);
+        Plane::new(Frame::new(at, Vec3::new(1.0, 1.0, 0.0), Vec3::Z).unwrap())
+    }
+
+    /// PF7581, review 1386Y: a stage-2 span stands up to the distance it was read at off its face, so
+    /// how far the net is from its middle says nothing. The span runs from one side of the net's top to
+    /// the other along the side between, `h` over or under it: undecided at each `h`, and along that
+    /// side in the face. As a section whose distance from the faces' own is not known it is
+    /// undecided too, at an `h` a fit may be off by.
+    #[test]
+    fn a_lying_span_beside_the_end_of_a_net_is_not_dropped() {
+        let y = 13e-6;
+        let span = |h: f64| bezier([[0.0, y, 1.0 + h], [0.5, -y, 1.0 + h], [1.0, y, 1.0 + h]]);
+        for h in [5e-6, -5e-6, 2e-8] {
+            let got = judged(&span(h), true, None);
+            assert!(is_undecided(&got), "{h:e}: {got:?}");
+            let got = judged(&span(h), false, None);
+            assert!(is_undecided(&got), "section, {h:e}: {got:?}");
+        }
+        let got = judged(&span(0.0), true, None);
+        assert!(matches!(got, Ok(Verdict::Along(Side::A, _))), "{got:?}");
+    }
+
+    /// PF7581: a piece of a section round a corner of the net's top, from beside one side to beside
+    /// the next, its middle `PAST` off the second: the net's foot of it is on that side, and reads
+    /// `Near`. As the crossing of two faces read as planes it is dropped where the readings' bounds
+    /// leave the faces' own crossing short of the side, and undecided at the bound and past it,
+    /// whichever face the bound is of. A curve with no such bound (a fitted section) is undecided,
+    /// whether its band would reach the side or not; so is one between planes that do not cross.
+    #[test]
+    fn a_section_past_the_end_of_a_net_is_dropped_only_by_its_own_bound() {
+        const PAST: f64 = 8e-7;
+        let (p, q) = (
+            Point3::new(-7e-6, 8.8e-6 - PAST, 1.0),
+            Point3::new(1.2e-5, -8.8e-6 - PAST, 1.0),
+        );
+        let line = Curve::Line(Line::new(p, q - p).unwrap());
+        let lid = Plane::new(Frame::new(Point3::new(0.0, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap());
+        let middle = Point3::new(2.5e-6, -PAST, 1.0);
+        let wall = Plane::new(Frame::new(middle, (q - p).cross(Vec3::Z), Vec3::Z).unwrap());
+        let read = |gaps: [f64; 2]| Flats {
+            planes: [lid, wall],
+            gaps,
+        };
+        let both = 0.5_f64.sqrt();
+        for (gap, dropped) in [
+            (0.0, true),
+            (0.5 * PAST, true),
+            (PAST - 1e-10, true),
+            (PAST, false),
+            (PAST + 1e-10, false),
+            (3.0 * PAST, false),
+        ] {
+            for gaps in [[gap, 0.0], [0.0, gap], [both * gap, both * gap]] {
+                let got = judged(&line, false, Some(&read(gaps)));
+                if dropped {
+                    assert!(matches!(got, Ok(Verdict::Drop)), "{gaps:?}: {got:?}");
+                } else {
+                    assert!(is_undecided(&got), "{gaps:?}: {got:?}");
+                }
+            }
+        }
+        let [a, b] = [p, q].map(|p| [p.x, p.y, p.z]);
+        for (what, x) in [("beyond", PAST), ("reaching", 0.01 * PAST)] {
+            let fit = bezier([a, [2.5e-6, PAST - 2.0 * x, 1.0], b]);
+            let got = judged(&fit, false, None);
+            assert!(is_undecided(&got), "{what}: {got:?}");
+        }
+        let level = Flats {
+            planes: [lid, lid],
+            gaps: [0.0; 2],
+        };
+        assert!(is_undecided(&judged(&line, false, Some(&level))));
+    }
+
+    /// The bound is of the point asked: a curve moved off the planes' line by `d` may pass the
+    /// faces' crossing by `d` more. And a foot whose side the boundary did not tell decides nothing,
+    /// however far the net is.
+    #[test]
+    fn a_moved_section_and_an_unread_uv_are_not_past_the_end_of_a_net() {
+        let (body, top) = netted_top(None, Document::default());
+        let of = Of {
+            side: Side::A,
+            face: body.face(top).unwrap(),
+        };
+        let lid = Plane::new(Frame::new(Point3::new(0.0, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap());
+        let past = |side: Option<UvSide>, middle: Point3, wall: f64| {
+            let flats = Flats {
+                planes: [lid, corner_wall(wall)],
+                gaps: [0.0; 2],
+            };
+            let (mut b, stop) = (Budget::unlimited(), Stop::new());
+            past_net_end(side, of, middle, Some(&flats), 1e-13, &mut b, &stop).unwrap()
+        };
+        let half = 0.5_f64.sqrt() * 2e-6;
+        let middle = Point3::new(-half, -half, 1.0);
+        let near = Some(UvSide::Near);
+        assert!(past(near, middle, 2e-6));
+        // the planes' line 0.9e-6, then 2.1e-6, nearer the corner than the point asked of
+        assert!(past(near, middle, 1.1e-6));
+        assert!(!past(near, middle, -0.1e-6));
+        assert!(!past(None, middle, 2e-6));
+    }
+
     /// PF2239 (ruled 12-09 (a)): a stage-2 span's sample (`read` given: proved to lie on the
     /// face) is placed at its foot on an analytic face, so the face's rim edges are measured on
     /// the face; a section's sample (no `read`) stays where it is. On the unit block's top, a
