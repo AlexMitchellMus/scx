@@ -178022,3 +178022,12 @@ A sheet of several faces round one axis could be extended past the room its othe
 - **Built** (scx-boolean `imprint.rs`): each loop is turned to start at a pinch where it has one. The order round the loop and the sense of each use stay; a loop with no pinch keeps its start. No seam is moved.
 - **Compared** with the main before (2acce51f4b): 144 plugs (eight places of the wide seam, three each of the narrow one's and the plug's, both orders), Sample: the 18 it refused build, the other 126 as before, each with the volume by hand.
 - Tests: scx-boolean `bore_tangent_inside.rs` (the wide seam on the touch line is no longer left out) and `seam_on_touch_line.rs`, two shapes of #1269 that were right already: a third bore 5e-6 low, and a rod dipping into a face, with the seam on the touch line, beside it and away from it, in both proof modes. sampled: none. retries: none. slow-downs: none (one look at each use of a loop that is traced anew).
+
+## PF11173 as built (12-29, PR #1644, N3MI-DG): the case twisted_bar
+
+A square bar swept up through a whole turn, the four edges its corners sweep rounded, then the outline of its end face. No other case rounds the end of a twisted sweep after its swept edges: `twisted_star_sweeps` has one blend, on a thin star.
+
+- Volumes: the script's slice area and the author's level slices for the end's round agree with an integral of our own (the union of the balls that fit, by rays): 572.511276, 571.997249 and 564.597224 (its last step 2e-5 from the author's 564.597233).
+- Ours: the script claimed a volume also where the corner's solve hadn't met, or the ball doesn't fit between the bar's turns: wrong at 228 of 1,375 settings of width, depth, height, twist and radius. It claims one now only where the ball touches the two walls at the solved feet and passes none of the four. That is asked at the one place where the ball's disc reaches furthest along each normal, not at samples. Any doubt leaves a clean check: 32 of the 1,375 have a volume and don't get it. The slice is summed in even steps of angle. Against an integral of our own no volume claimed was wrong there, nor at 36,000 random settings over the sliders' ranges, two thirds of them steep; the furthest was 3.3e-6 mm³ off. Test: scx-lab `tests/twisted_bar.rs`.
+- Under Sample scx builds three points right. `design` (PF11065) and `end_small_nurbs` (PF11066) are still refused.
+- solidcore's body of `end_small` doesn't open in scx because of its own trims: `trim-beside-a-round-runs-at-its-own-pace` in docs/12.
