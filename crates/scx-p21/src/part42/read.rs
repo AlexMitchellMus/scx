@@ -751,6 +751,10 @@ impl<'a> Reader<'a> {
     /// if it is lost there still. What only that reading comes to and loses is here too. One on a
     /// locally refined spline surface is not here: this module has no form for it, and nothing is
     /// known to be wrong with it.
+    ///
+    /// The list is of the depths the items were met at. It does not replay a curve's whole
+    /// request, in which a result kept for that request alone can let an item through or come to
+    /// another: a new request of the curve says what it loses now.
     pub fn unread_associated(&mut self) -> BTreeSet<u64> {
         // Each reading gets past what stopped the one before it, and may free others or lose more.
         while let Some((id, depth)) = self.ready.pop_first() {
