@@ -11,6 +11,7 @@ use super::super::Outline;
 use super::super::shape::is_curve;
 use super::{PlyKind, Reading, UnreadKind, representation};
 use crate::skeleton;
+use crate::unused::PLY_RULES;
 
 /// A `NO_SPLICE_AREA`. Its product definition shape names a target representation.
 /// We can identify the ply when that very representation is given to one ply alone.
@@ -55,25 +56,31 @@ fn shape(e: &Instance) -> bool {
     })
 }
 
+/// Whether `e` is an instruction for a region of a ply, of any kind.
+fn instruction(e: &Instance) -> bool {
+    PLY_RULES.iter().any(|n| e.has(n))
+}
+
 impl Reading<'_> {
     pub(super) fn no_splice_areas(&mut self) {
         let graph = self.graph;
-        if graph.no_splice.is_empty() {
+        // The import gives no areas, so its own walk leaves their records to be named as unread.
+        if graph.no_splice.is_empty() || self.geometry.dry {
             return;
         }
 
         // Index even dangling definitions. Filtering these out before checking uniqueness
-        // could move an instruction to another ply that happens to share its shape.
+        // could move an instruction to another ply that happens to share its shape. Another
+        // instruction for the same ply gives that shape too, and is no ply.
         let mut owners = BTreeMap::<u64, BTreeSet<u64>>::new();
         for &d in graph.shapes.keys() {
-            if graph.no_splice.binary_search(&d).is_err() {
+            if !self.ex.get(d).is_some_and(instruction) {
                 for (_, property) in graph.shapes_of(d).filter(|(_, p)| p.shape_definition) {
                     owners.entry(property.representation).or_default().insert(d);
                 }
             }
         }
         for &entity in &graph.no_splice {
-            self.unread.takes(entity);
             let mut area = NoSpliceArea {
                 entity,
                 targets: Vec::new(),
@@ -200,23 +207,16 @@ impl Reading<'_> {
         let context = representation(e)
             .and_then(|p| p.get(2))
             .and_then(Param::as_ref_id);
-        self.unread.takes(rep);
         if let Some(&id) = curves.first().filter(|_| curves.len() == 1) {
-            self.unread.takes(id);
-            if !self.geometry.dry {
-                match self.geometry.outline(context, id) {
-                    Ok(outline) => area.outline = Some(outline),
-                    Err(why) => self.unread.say(id, UnreadKind::of(why)),
-                }
+            match self.geometry.outline(context, id) {
+                Ok(outline) => area.outline = Some(outline),
+                Err(why) => self.unread.say(id, UnreadKind::of(why)),
             }
         }
         if let Some(&id) = frames.first().filter(|_| frames.len() == 1) {
-            self.unread.takes(id);
-            if !self.geometry.dry {
-                match self.geometry.placement(context, id) {
-                    Ok(frame) => area.frame = Some((id, frame)),
-                    Err(why) => self.unread.say(id, UnreadKind::of(why)),
-                }
+            match self.geometry.placement(context, id) {
+                Ok(frame) => area.frame = Some((id, frame)),
+                Err(why) => self.unread.say(id, UnreadKind::of(why)),
             }
         }
     }

@@ -4,6 +4,7 @@
 use scx_p21::P21Error;
 use scx_p21::error::EntityCause;
 use scx_p21::part42::geom::Curve;
+use scx_step::ImportWarning;
 use scx_step::composite::{Composites, UnreadKind};
 
 use super::file::File;
@@ -408,4 +409,62 @@ fn an_orphan_area_keeps_its_broken_target_and_has_no_spatial_frame_from_the_cont
     assert!(missing(&c, id, UnreadKind::NoSplicePly));
     assert!(missing(&c, id, UnreadKind::NoSpliceOutline));
     assert!(missing(&c, id, UnreadKind::NoSpliceFrame));
+}
+
+/// Another instruction for the same ply gives the ply's shape as its own, as the area does.
+#[test]
+fn another_instruction_for_the_ply_is_no_second_ply() {
+    for complex in [false, true] {
+        let mut f = sample(complex);
+        let (formation, _) = f.file.product("rules", "");
+        let overlap = f.file.definition("OVERLAP_SPLICE_AREA", "b", "", formation);
+        let point = f.file.add(format!(
+            "(LIMITED_LENGTH_AREA_INDICATOR()POINT_BASED_LLAI()PRODUCT_DEFINITION('c',$,#{formation},#7)STRATEGY_POINT())"
+        ));
+        let second = f.file.definition("NO_SPLICE_AREA", "d", "", formation);
+        for id in [overlap, point, second] {
+            f.file.shape(id, f.target);
+        }
+        let c = f.file.composites();
+        assert_eq!(c.no_splice_areas.len(), 2);
+        for a in &c.no_splice_areas {
+            assert_eq!(a.definitions, [f.q]);
+            assert_eq!(c.plies[a.ply.unwrap()].definition, f.q);
+        }
+        // A definition of any other kind may be a ply, so it stays in the way.
+        let other = f.file.definition("PRODUCT_DEFINITION", "e", "", formation);
+        f.file.shape(other, f.target);
+        let c = f.file.composites();
+        assert_eq!(c.no_splice_areas[0].definitions, [f.q, other]);
+        assert!(c.no_splice_areas.iter().all(|a| a.ply.is_none()));
+    }
+}
+
+/// An import has no areas to give. It names them, whether it follows the laminate's table or not.
+#[test]
+fn an_import_names_the_area_as_unread() {
+    for complex in [false, true] {
+        for table in [true, false] {
+            let mut f = sample(complex);
+            if !table {
+                f.file.text = f
+                    .file
+                    .text
+                    .replace("PLY_LAMINATE_TABLE", "PLY_LAMINATE_DEFINITION");
+            }
+            let warnings = f.file.imported().report.warnings;
+            let layers = |w: &ImportWarning| matches!(w, ImportWarning::PliesNotParts { .. });
+            assert_eq!(warnings.iter().any(layers), table);
+            let areas: Vec<_> = warnings
+                .iter()
+                .filter_map(|w| match w {
+                    ImportWarning::Unused { what, count, first } if what.contains("ply areas") => {
+                        Some((*count, *first))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(areas, [(1, f.area)], "{warnings:?}");
+        }
+    }
 }
