@@ -582,8 +582,11 @@ fn each_alone<P>(
 /// `step_in/parallel.rs`), ported with it.
 const MAX_LEFT_OUT_ROUNDS: usize = 8;
 
-/// The most bounds a face may list: the pin's `MAX_BOUNDS` (`solidcore_step::topology`).
-pub const MAX_BOUNDS: usize = 10_000;
+/// The most bounds a face may list: the pin's `MAX_BOUNDS` (`solidcore_step::topology`), as many
+/// as a loop may have edges there since SolidCraft #41387 (10,000 before), so that a plate or a
+/// sieve of some ten thousand holes comes in. How often one loop may be listed is a limit of its
+/// own ([`uses`]).
+pub const MAX_BOUNDS: usize = 100_000;
 
 /// The pin's left-out rounds of `surface_part` (its step 1, kernel `step_in/parallel.rs`):
 /// `together` builds the body's faces not in `left_out`; where it is refused naming one of

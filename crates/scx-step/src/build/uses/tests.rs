@@ -751,9 +751,19 @@ fn a_face_of_too_many_bounds_does_not_count_for_the_others() {
         .collect();
     let p = text.add("CARTESIAN_POINT('',(0.,0.,0.))");
     let v = text.add(&format!("VERTEX_POINT('',#{p})"));
-    let l = text.add(&format!("VERTEX_LOOP('',#{v})"));
-    let point = text.add(&format!("FACE_BOUND('',#{l},.T.)"));
-    let bounds = vec![point; MAX_BOUNDS + 1];
+    // As few loops as may be listed that often.
+    let points: Vec<u64> = (0..(MAX_BOUNDS + 1 - ANY_BODY).div_ceil(TIMES_LISTED))
+        .map(|_| {
+            let l = text.add(&format!("VERTEX_LOOP('',#{v})"));
+            text.add(&format!("FACE_BOUND('',#{l},.T.)"))
+        })
+        .collect();
+    let bounds: Vec<u64> = points
+        .iter()
+        .copied()
+        .cycle()
+        .take(MAX_BOUNDS + 1)
+        .collect();
     let bad = text.add(&format!(
         "ADVANCED_FACE('',({}),#{plane},.T.)",
         ids(&bounds)
