@@ -36,22 +36,23 @@ use super::{
     mid, recorded, sheet, started, triangle, triangle_by,
 };
 use crate::balance::{Share, on_balance};
-use crate::crease::{Owned, oriented, own_tools, solids};
+use crate::crease::{Owned, oriented, own_tools};
+use crate::flat::{Halt, pay, pay_boundary, plane_bound_over, reach_paid};
 use crate::plan::{Character, character};
 use crate::{
     Bend, BlendAsk, CornerKind, InsertError, MadeBlend, MadeFace, Plan, PlanError, Planned, Reads,
     Size,
 };
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, Origin, VertexId};
+use scx_brep::{
+    Brep, Changes, EdgeId, EdgeShape, EntityChanges, FaceId, Origin, Origins, Tracked, VertexId,
+};
 use scx_make::polyhedron;
 use scx_num::budget::{Budget, Stop};
-use scx_num::domain::{ParamDomain, UvDomain};
-use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::interval::Ivl;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{Blend, Section};
 use scx_surface::{Plane, Surface};
 
@@ -85,8 +86,7 @@ pub(crate) fn meet(
     }
     let mut ends_off: BTreeSet<VertexId> = BTreeSet::new();
     for (i, c) in plan.chains().iter().enumerate() {
-        stop.check()?;
-        budget.charge(c.chain().links().len() as u64)?;
+        pay(c.chain().links().len() as u64, budget, stop)?;
         let chamfer = c.bend() == Bend::Convex
             && !c.chain().is_closed()
             && c.chain().one_edge_each().is_ok()
@@ -99,11 +99,11 @@ pub(crate) fn meet(
             ends_off.extend(edges.flat_map(scx_brep::Edge::ends));
         }
     }
+    pay(asks.len() as u64, budget, stop)?;
     let size = asks.iter().map(|a| a.size.scale().mm()).fold(0.0, f64::max);
     let (mut turns, mut at_off) = (false, false);
     for c in plan.corners() {
-        stop.check()?;
-        budget.charge(1)?;
+        pay(1 + c.others().len() as u64, budget, stop)?;
         match c.kind() {
             CornerKind::End(_) | CornerKind::Join(_) => {}
             CornerKind::Turn => {
@@ -200,11 +200,14 @@ pub(crate) fn corners_trim(
         };
         regions.push(region);
     }
-    let picked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
-    budget.charge(picked.len() as u64)?;
+    let picked = picks_of(asks, budget, cx.stop)?;
     let Some((at, changes)) = taken_away(body, &regions, &picked, budget, cx)? else {
         return Ok(None);
     };
+    // the regions by their edges, and the lists walked once for the rounds, once to name their origins
+    pay(2 * regions.len() as u64, budget, cx.stop)?;
+    pay_changes(&changes, budget, cx.stop)?;
+    pay_changes(&changes, budget, cx.stop)?;
     let table: Vec<Owned> = regions
         .iter()
         .map(|r| Owned::one(r.round, r.edge))
@@ -213,12 +216,11 @@ pub(crate) fn corners_trim(
     let by_edge: BTreeMap<EdgeId, &Region> = regions.iter().map(|r| (r.edge, r)).collect();
     let (mut made, mut offs) = (Vec::new(), Vec::new());
     for (f, os) in &changes.faces.created {
-        cx.stop.check()?;
-        budget.charge(1)?;
+        pay(1, budget, cx.stop)?;
         if !rounds.contains(f) || at.face(*f).is_none() {
             continue;
         }
-        let Some(r) = os.iter().find_map(|o| match o {
+        let Some(r) = read(os, budget, cx.stop)?.iter().find_map(|o| match o {
             Origin::Edge(e) => by_edge.get(e),
             _ => None,
         }) else {
@@ -238,15 +240,123 @@ pub(crate) fn corners_trim(
     }
     made.sort_by_key(|m| m.chain);
     // every sheet's accuracy written in one edit: its faces' uses, and the edges finished with it
-    cx.stop.check()?;
-    let uses = offs.iter().filter_map(|(f, _)| at.face(*f));
-    let uses: usize = uses.map(|f| f.uses().count()).sum();
-    budget.charge((uses + at.edges().len()) as u64)?;
+    for _ in (offs.iter().filter_map(|(f, _)| at.face(*f))).flat_map(scx_brep::Face::uses) {
+        pay(1, budget, cx.stop)?;
+    }
+    pay(at.edges().len() as u64, budget, cx.stop)?;
     let Some(at) = recorded(&at, &offs, cx) else {
         return Ok(None);
     };
     crate::room::room(&at, &changes, &made, &[], budget, cx)?;
     Ok(Some((at, changes, made, Vec::new())))
+}
+
+/// The edges `asks` name, every ask and every name of one paid for before the set is made.
+fn picks_of(asks: &[BlendAsk], budget: &mut Budget, stop: &Stop) -> Result<BTreeSet<EdgeId>, Halt> {
+    let mut picked = BTreeSet::new();
+    for a in asks {
+        pay(1 + a.edges.len() as u64, budget, stop)?;
+        picked.extend(a.edges.iter().copied());
+    }
+    Ok(picked)
+}
+
+/// The origins `os`, one unit each, paid for before any is read.
+fn read<'a>(os: &'a Origins, budget: &mut Budget, stop: &Stop) -> Result<&'a [Origin], Halt> {
+    let all = os.as_slice();
+    pay(all.len() as u64, budget, stop)?;
+    Ok(all)
+}
+
+/// Pays for one walk over all that `c` holds of faces, edges and vertices: a kind's entries before the
+/// first is looked at, then each entry's own origins, entities or pieces.
+fn pay_changes(c: &Changes, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+    fn kind<I: Tracked>(
+        k: &EntityChanges<I>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), Halt> {
+        let entries = k.replaced.len() + k.created.len() + k.merged.len();
+        let entries = entries + k.coincident.len() + k.removed.len() + k.split.len();
+        pay(entries as u64, budget, stop)?;
+        for (_, os) in &k.created {
+            read(os, budget, stop)?;
+        }
+        for m in &k.merged {
+            pay((m.absorbed.len() + m.taken.len()) as u64, budget, stop)?;
+        }
+        for s in &k.split {
+            pay(s.pieces.len() as u64, budget, stop)?;
+        }
+        Ok(())
+    }
+    kind(&c.faces, budget, stop)?;
+    kind(&c.edges, budget, stop)?;
+    kind(&c.vertices, budget, stop)
+}
+
+/// What the origin `o` of the edit after `c` stands for in `c`'s own terms, counted
+/// ([`Changes::then`] writes each out): what an entity `c` made came from, one it kept and all that
+/// took in.
+fn stands_for(c: &Changes, o: Origin) -> usize {
+    fn of<I: Tracked>(k: &EntityChanges<I>, id: I) -> usize {
+        if let Some(os) = k.origins(id) {
+            return os.as_slice().len();
+        }
+        let at = k.merged.binary_search_by(|m| m.survivor.cmp(&id)).ok();
+        let held = at.and_then(|i| k.merged.get(i));
+        1 + held.map_or(0, |m| m.absorbed.len() + m.taken.len())
+    }
+    let named = match o {
+        Origin::Offset(e) => Some(e),
+        o => o.part_of(),
+    };
+    match named {
+        Some(Entity::Face(f)) => of(&c.faces, f),
+        Some(Entity::Edge(e)) => of(&c.edges, e),
+        Some(Entity::Vertex(v)) => of(&c.vertices, v),
+        _ => 1,
+    }
+}
+
+/// Pays for `next`, whose result is `body`, composed after the edits `before` ([`Changes::then`]): the whole
+/// of both histories walked, every origin of `next` written out in the first body's terms, and the outline of
+/// each new face read for every origin it may be a piece of.
+fn pay_composed(
+    before: &Changes,
+    next: &Changes,
+    body: &Brep,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), Halt> {
+    fn written<I: Tracked>(
+        before: &Changes,
+        k: &EntityChanges<I>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), Halt> {
+        let made = k.created.iter().map(|(_, os)| os.as_slice());
+        for &o in made
+            .chain(k.merged.iter().map(|m| m.taken.as_slice()))
+            .flatten()
+        {
+            pay(stands_for(before, o) as u64, budget, stop)?;
+        }
+        Ok(())
+    }
+    pay_changes(before, budget, stop)?;
+    pay_changes(next, budget, stop)?;
+    written(before, &next.faces, budget, stop)?;
+    written(before, &next.edges, budget, stop)?;
+    written(before, &next.vertices, budget, stop)?;
+    let new = before.faces.created.iter().chain(&next.faces.created);
+    for (f, os) in new.filter_map(|(f, os)| Some((body.face(*f)?, os))) {
+        let from: usize = os.iter().map(|&o| stands_for(before, o)).sum();
+        for _ in f.uses() {
+            pay(from as u64, budget, stop)?;
+        }
+    }
+    Ok(())
 }
 
 /// `regions` taken away from `body` one after the other, the faces of the `k`th the composed
@@ -286,11 +396,12 @@ fn taken_away(
                 o
             }
         };
-        // the two edits' lists walked once to be one
-        budget.charge(done.changes.faces.created.len() as u64)?;
         changes = Some(match changes {
             None => done.changes,
-            Some(c) => c.then(done.changes, &done.body, renumber),
+            Some(c) => {
+                pay_composed(&c, &done.changes, &done.body, budget, cx.stop)?;
+                c.then(done.changes, &done.body, renumber)
+            }
         });
         at = done.body;
         #[cfg(test)]
@@ -300,8 +411,12 @@ fn taken_away(
     let changes = changes.unwrap_or_default();
     // the part taken whole, or come apart: read once all are taken, since what one leaves standing
     // alone the next may take
-    budget.charge((body.regions().count() + at.regions().count()) as u64)?;
-    if solids(&at) != solids(body) {
+    pay(
+        (body.regions().len() + at.regions().len()) as u64,
+        budget,
+        cx.stop,
+    )?;
+    if crate::crease::solids(&at) != crate::crease::solids(body) {
         return Ok(None);
     }
     // a piece of such a face comes from it in the composed edit
@@ -314,9 +429,8 @@ fn taken_away(
         _ => false,
     };
     for (f, os) in &changes.faces.created {
-        cx.stop.check()?;
-        budget.charge(1)?;
-        if at.face(*f).is_some() && os.iter().any(stray) {
+        pay(1, budget, cx.stop)?;
+        if at.face(*f).is_some() && read(os, budget, cx.stop)?.iter().any(stray) {
             return Ok(None);
         }
     }
@@ -558,7 +672,10 @@ fn within(st: &[(f64, Chord)], cuts: [Option<Cut>; 2], held: Option<Extent3d>) -
 }
 
 /// `whole`, whose points are `all` and whose end sections are `ends`, cut at the planes `cuts`; an
-/// end without one stands as it is.
+/// end without one stands as it is. Two planes that face one way (a rim that starts and ends on one
+/// flat) are one cut where one of them is proved to do for both ([`one_for_both`]). Where neither is and
+/// they are too near to parallel for the slab between them to have a direction, they are cut one after
+/// the other.
 fn cut_off(
     whole: &Brep,
     all: &[Point3],
@@ -570,26 +687,30 @@ fn cut_off(
     if cuts.iter().all(Option::is_none) {
         return Ok(Some(whole.clone()));
     }
-    budget.charge(all.len() as u64)?;
+    pay(all.len() as u64, budget, cx.stop)?;
+    let cuts = match cuts {
+        [Some(a), Some(b)] if a.normal.dot(b.normal) > 0.0 => {
+            // the body's box, filled with every other box of it on the first read
+            let boxes = whole.faces().len() + whole.edges().len() + whole.vertices().len();
+            pay(boxes as u64, budget, cx.stop)?;
+            let over = whole.bounding_box();
+            if let Some(one) = over.and_then(|over| one_for_both(&over, [a, b])) {
+                [Some(one), None]
+            } else if a.normal.cross(b.normal).length() <= 1e-9 {
+                // perf: PF11521: a Boolean more, only on such a pair
+                let Some(first) = cut_off(whole, all, ends, [Some(a), None], budget, cx)? else {
+                    return Ok(None);
+                };
+                return cut_off(&first, all, ends, [None, Some(b)], budget, cx);
+            } else {
+                cuts
+            }
+        }
+        cuts => cuts,
+    };
     // the other end's plane turned round and moved clear of every point
     let clear = |cut: Option<Cut>, other: Option<Cut>, end: &Chord| {
         cut.or_else(|| clear_of(all, mid(end), other?))
-    };
-    // both ends on one plane (a rim that starts and ends on one flat) are cut by it once
-    let once = |[a, b]: [Cut; 2]| {
-        a.normal.cross(b.normal).length() <= 1e-9 && a.normal.dot(b.normal) > 0.0
-    };
-    let cuts = match cuts {
-        [Some(a), Some(b)] if once([a, b]) => {
-            // the farther in of the two, no more than a rounding apart where the faces are one
-            let first = if (a.at - b.at).dot(a.normal) > 0.0 {
-                a
-            } else {
-                b
-            };
-            [Some(first), None]
-        }
-        cuts => cuts,
     };
     let [Some(a), Some(b)] = [
         clear(cuts[0], cuts[1], ends[0]),
@@ -600,13 +721,64 @@ fn cut_off(
     between_ends(whole, all, [a, b], Share::One, budget, cx)
 }
 
+/// The one of the two planes that cuts all within the box `over` as both do: nowhere in it does a point
+/// stand higher over that plane than over the other, so what it keeps the other keeps too. Proved over the
+/// whole box, on enclosures. `None` where the stricter plane is one here and the other there.
+///
+/// Two readings of one flat differ in their last digits, so a plane may stand higher by the rounding of a
+/// height read in this box: some 1e-13 of its size, all that one cut can leave of what the other takes.
+fn one_for_both(over: &Extent3d, [a, b]: [Cut; 2]) -> Option<Cut> {
+    let (lo, hi) = (over.min(), over.max());
+    let far = [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, a.at.x, a.at.y, a.at.z];
+    let far = far.into_iter().chain([b.at.x, b.at.y, b.at.z]);
+    let rounding = 64.0 * f64::EPSILON * far.map(f64::abs).fold(0.0, f64::max);
+    // `(p - other.at) . other.normal - (p - one.at) . one.normal`, as `(p - other.at)` along the
+    // difference of the normals and the way between the two points along `one`'s
+    let does = |one: &Cut, other: &Cut| {
+        let axis = |lo: f64, hi: f64, at: [f64; 2], n: [f64; 2]| {
+            let ([at, to], [n, m]) = (at.map(Ivl::from), n.map(Ivl::from));
+            (Ivl::new(lo, hi) - to) * (m - n) + (at - to) * n
+        };
+        let x = axis(
+            lo.x,
+            hi.x,
+            [one.at.x, other.at.x],
+            [one.normal.x, other.normal.x],
+        );
+        let y = axis(
+            lo.y,
+            hi.y,
+            [one.at.y, other.at.y],
+            [one.normal.y, other.normal.y],
+        );
+        let z = axis(
+            lo.z,
+            hi.z,
+            [one.at.z, other.at.z],
+            [one.normal.z, other.normal.z],
+        );
+        (x + y + z).lo >= -rounding
+    };
+    if does(&a, &b) {
+        Some(a)
+    } else {
+        does(&b, &a).then_some(b)
+    }
+}
+
 /// The plane of `face`: its own, or that of a net proved flat within the approximation over all of
-/// the face ([`crate::flat::proved_plane`]); `None` for another surface, and for a net whose face
-/// runs past the net's own end ([`on_net`]), where nothing tells how it goes on.
+/// the face, the part past the net's own end too; `None` for another surface, and for a net where that is
+/// not proved.
+///
+/// Past an end a net's last span runs on. How far it goes there from the net's end is bounded by a share
+/// of the poles' spread that the weights take part in ([`scx_brep::Face::net_cover_past`]): off the plane, by
+/// that share of the poles' heights over it. A trim that stays on the net has the share 0. A trim a
+/// rounding past an end where the weights are far apart has no such bound.
 ///
 /// # Errors
 ///
-/// A spent budget or a stop.
+/// A spent budget or a stop. The face's outline is paid for before its first read, the refinement of it
+/// part by part, and nothing is kept of one cut short.
 fn plane_of(
     body: &Brep,
     face: FaceId,
@@ -616,47 +788,44 @@ fn plane_of(
     let Some(f) = body.face(face) else {
         return Ok(None);
     };
-    if let Surface::Nurbs(net) = f.surface() {
-        cx.stop.check()?;
-        budget.charge(f.uses().count() as u64)?;
-        let over = f.uv_uncut();
-        if !over.is_some_and(|o| on_net(&f.surface().domain(), net, &o)) {
-            return Ok(None);
-        }
-    }
+    let net = match f.surface() {
+        Surface::Plane(p) => return Ok(Some(*p)),
+        Surface::Nurbs(net) => net,
+        _ => return Ok(None),
+    };
     let Some(acc) = Accuracy::new(cx.doc.resolution().approx()) else {
         return Ok(None);
     };
-    crate::flat::proved_plane(body, face, acc, budget, cx.stop)
-        .map_err(|h| InsertError::Plan(h.into()))
-}
-
-/// How far past a net's end a face's box may run by the rounding of its loops, as a share of the
-/// net's last span there: a polynomial of the degrees nets have grows by a millionth over it.
-const PAST_NET: f64 = 1e-9;
-
-/// Whether the box `over` of a face's loops stays on `net`, whose domain is `domain`, but for that
-/// rounding. Past an end it is bounded at, the net's last span would run on as a polynomial: one
-/// that rises by `e` over its width `h` has risen by 101 `e` at 100 `h` past it.
-fn on_net(domain: &UvDomain, net: &NurbsSurface<3>, over: &Extent2d) -> bool {
-    let ends = [
-        (ParamAxis::U, domain.u, over.x_min(), over.x_max()),
-        (ParamAxis::V, domain.v, over.y_min(), over.y_max()),
-    ];
-    ends.into_iter().all(|(axis, d, lo, hi)| {
-        let ParamDomain::Bounded(d) = d else {
-            return true;
-        };
-        let knots = net.knot_vector(axis).knots();
-        let first = knots.iter().find(|&&k| k > d.min()).map(|k| k - d.min());
-        let last = knots
-            .iter()
-            .rev()
-            .find(|&&k| k < d.max())
-            .map(|k| d.max() - k);
-        first.is_some_and(|h| lo >= d.min() - PAST_NET * h)
-            && last.is_some_and(|h| hi <= d.max() + PAST_NET * h)
-    })
+    pay_boundary(f, budget, cx.stop)?;
+    let mut again = 0_u64;
+    let reach = reach_paid(f, |n| {
+        again = again.saturating_add(n);
+        pay(n, budget, cx.stop)
+    })?;
+    if reach.is_none() {
+        return Ok(None);
+    }
+    // perf: PF11521: the outline's stored numbers read once more, and the weights, for the share
+    let poles = net.points().points();
+    pay(again, budget, cx.stop)?;
+    pay(poles.len() as u64, budget, cx.stop)?;
+    let Some((over, past)) = f.net_cover_past() else {
+        return Ok(None);
+    };
+    let read = plane_bound_over(f.surface(), &over, acc, budget, cx.stop)?;
+    let Some((plane, off)) = read else {
+        return Ok(None);
+    };
+    if past == 0.0 {
+        return Ok(Some(plane));
+    }
+    pay(poles.len() as u64, budget, cx.stop)?;
+    let (at, n) = (plane.frame().origin(), Vec3::from(plane.frame().z()));
+    let high = |&[x, y, z]: &[f64; 3]| (Point3::new(x, y, z) - at).dot(n).abs();
+    let high = poles.iter().map(high).fold(0.0, f64::max);
+    // twice the highest pole is as far apart as two of them stand
+    let most = (off.mm() + past * 2.0 * high) * (1.0 + 1e-9);
+    Ok((most <= acc.length().mm()).then_some(plane))
 }
 
 /// The plane of the one face at `v` that is not among `chain_faces`, a flat net's too, its normal
@@ -673,9 +842,10 @@ fn end_cut(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Cut>, InsertError> {
-    let beside = body.vertex(v).map_or(0, |v| v.edges().count());
-    cx.stop.check()?;
-    budget.charge(beside.saturating_mul(chain_faces.len().max(1)) as u64)?;
+    // each face at the end looked for among the chain's and those found before it
+    for (k, _) in (body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges)).enumerate() {
+        pay((1 + chain_faces.len() + k) as u64, budget, cx.stop)?;
+    }
     let Some(end) = end_face(body, v, chain_faces) else {
         return Ok(None);
     };
@@ -859,12 +1029,14 @@ mod tests {
     use scx_brep::Document;
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_mass::{RelAccuracy, volume};
+    use scx_num::cert::{Basis, Owed, Recorded};
     use scx_num::error::ErrorKind;
     use scx_num::fmath;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
     use scx_nurbs::KnotVector;
-    use scx_nurbs_surface::Net;
+    use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_surface::blend::{LawRound, Measure};
 
     use super::*;
@@ -1035,7 +1207,8 @@ mod tests {
             );
             assert!(spent > grant, "{spent} of {grant}");
         }
-        // one unit short, a step inside may do without a second look: the budget's answer, or the body
+        // one unit short, a step of the crossing check may do without a second look; a pair it leaves open for
+        // want of the grant has its class in `room`'s own tests. The budget's answer, or the body
         let (got, spent) = trim(whole - 1, 0);
         match got {
             Err(e) => assert!(e.kind() == ErrorKind::Exhausted && spent >= whole, "{e:?}"),
@@ -1200,33 +1373,269 @@ mod tests {
         }
     }
 
-    /// Review 1381V: a net is read as a plane over its own spans alone. A last span of width 0.1
-    /// that rises by 1e-6 has risen by 101e-6 at 100 widths past it, so a face past the net's end is
-    /// not read, on a net flat all over neither; a rounding past it is.
+    /// What `f` answers on `whole - 1` units and fewer is the budget's end, on `whole` it is as with no limit;
+    /// a set stop ends it before anything is spent.
+    fn paid<T>(what: &str, f: impl Fn(&mut Budget, &Stop) -> Result<T, InsertError>) -> (T, u64) {
+        let go = Stop::new();
+        let mut free = Budget::unlimited();
+        let made = f(&mut free, &go).unwrap();
+        let whole = free.used();
+        assert!(f(&mut Budget::new(whole), &go).is_ok(), "{what}");
+        for grant in [0, 1, whole / 3, whole / 2, whole - 1] {
+            let got = f(&mut Budget::new(grant), &go);
+            let spent = matches!(&got, Err(e) if e.kind() == ErrorKind::Exhausted);
+            assert!(spent || grant >= whole, "{what}: {grant} of {whole}");
+        }
+        let late = Stop::new();
+        late.set();
+        let mut unspent = Budget::unlimited();
+        let got = f(&mut unspent, &late);
+        assert!(
+            matches!(&got, Err(e) if e.kind() == ErrorKind::Cancelled),
+            "{what}"
+        );
+        assert_eq!(unspent.used(), 0, "{what}");
+        (made, whole)
+    }
+
+    /// Review 1384V: one plane stands for two only where it is the stricter over the whole tool. The
+    /// half-spaces `z >= 0` and `z >= 9e-10 x` swap at `x = 0`, and a cut by either alone leaves 9e-5 of
+    /// the other's at `x = 100000`. Exchanged ends are the same; so is one flat read at two points.
     #[test]
-    fn a_net_is_read_no_farther_than_it_goes() {
-        for rise in [0.0, 1e-6] {
-            let along = KnotVector::new(1, vec![0.0, 0.0, 0.9, 1.0, 1.0]).unwrap();
-            let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-            let points = [(0.0, 0.0), (0.9, 0.0), (1.0, rise)]
-                .into_iter()
-                .flat_map(|(u, z)| [[u, 0.0, z], [u, 1.0, z]])
-                .collect();
-            let net = Net::new(3, 2, points).unwrap();
-            let net = NurbsSurface::new(along, across, net, None).unwrap();
-            let domain = Surface::Nurbs(std::sync::Arc::new(net.clone())).domain();
-            let on = |lo: f64, hi: f64| {
-                on_net(
-                    &domain,
-                    &net,
-                    &Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap(),
-                )
+    fn a_plane_cuts_for_two_only_where_it_is_stricter_all_over() {
+        let cut = |at: [f64; 3], n: [f64; 3]| Cut {
+            at: Point3::new(at[0], at[1], at[2]),
+            normal: crate::crease::unit(Vec3::new(n[0], n[1], n[2])).unwrap(),
+        };
+        let level = |z: f64| cut([0.0, 0.0, z], [0.0, 0.0, 1.0]);
+        let leaning = |z: f64| cut([0.0, 0.0, z], [-9e-10, 0.0, 1.0]);
+        let held =
+            |x: f64| Extent3d::from_corners(Point3::new(-x, 0.0, -1.0), Point3::new(x, 1.0, 1.0));
+        let height = |p: Point3, c: &Cut| (p - c.at).dot(c.normal);
+        let probe = Point3::new(0.0, 0.0, 0.0);
+        let one = |x: f64, a: Cut, b: Cut| {
+            let [k, l] = [[a, b], [b, a]]
+                .map(|c| one_for_both(&held(x).unwrap(), c).map(|c| height(probe, &c)));
+            assert_eq!(k.is_some(), l.is_some(), "{x}: {k:?} {l:?}");
+            if let (Some(k), Some(l)) = (k, l) {
+                assert!((k - l).abs() < 1e-9 * x, "{x}: {k} {l}");
+            }
+            k
+        };
+        for x in [1.0, 100.0, 1e5] {
+            assert_eq!(one(x, level(0.0), leaning(0.0)), None, "{x}");
+            // 0.5 further in, either is the stricter all over, and so of two level ones
+            for (a, b) in [
+                (level(0.5), leaning(0.0)),
+                (leaning(0.5), level(0.0)),
+                (level(0.5), level(0.0)),
+            ] {
+                let at = one(x, a, b).unwrap();
+                assert!((at + 0.5).abs() < 1e-9, "{x}: {at}");
+            }
+            let flat = [[3.0, 0.5, 4.0], [-6.0, 0.25, -8.0]].map(|at| cut(at, [-0.8, 0.0, 0.6]));
+            assert!(one(x, flat[0], flat[1]).is_some(), "{x}");
+        }
+
+        // the cut itself, over a bar 200000 long and 1 square about the planes
+        with_cx(|cx, _| {
+            let bar = block([-1e5, 0.0, -0.5], [2e5, 1.0, 1.0], cx);
+            let all: Vec<Point3> = bar.vertices().map(scx_brep::Vertex::point).collect();
+            let end = |x: f64| Chord {
+                centre: Point3::new(x, 0.5, 0.0),
+                feet: [Point3::new(x, 0.0, 0.0), Point3::new(x, 1.0, 0.0)],
+                on_edge: false,
             };
-            assert!(on(0.0, 1.0) && on(-1e-15, 1.0 + 1e-15), "{rise}");
-            for (lo, hi) in [(0.0, 1.001), (0.0, 11.0), (-0.01, 1.0)] {
-                assert!(!on(lo, hi), "{rise}: {lo} {hi}");
+            let ends = [&end(-1e5), &end(1e5)];
+            let mut of = |a: Cut, b: Cut| {
+                let mut free = Budget::unlimited();
+                cut_off(&bar, &all, ends, [Some(a), Some(b)], &mut free, cx).unwrap()
+            };
+            let once = of(level(0.0), level(0.0)).unwrap();
+            assert!((vol(&once) - 1e5).abs() < 1e-3, "{}", vol(&once));
+            let (a, b) = (level(0.0), leaning(0.0));
+            for [a, b] in [[a, b], [b, a]] {
+                let both = of(a, b).unwrap();
+                for v in both.vertices() {
+                    let low = height(v.point(), &a).min(height(v.point(), &b));
+                    assert!(low > -1e-5, "{low} at {:?}", v.point());
+                }
+                // a wedge 9e-5 high and 1e5 long less than by the level cut alone
+                assert!((vol(&both) - (1e5 - 4.5)).abs() < 1e-2, "{}", vol(&both));
+            }
+        });
+    }
+
+    /// The top of a cube of 10 as a net of degree 1 whose last span is `width` wide and ends `past` of that
+    /// short of the face's side; `rise` is how far the pole before it stands off the top, `heavy` the weight
+    /// of every pole but the last ones. Its uses record 1e-3, without which no body runs on so far off its net's end.
+    fn short_topped(width: f64, past: f64, rise: f64, heavy: f64) -> (Brep, FaceId) {
+        let doc = Document::default();
+        let cube = scx_testkit::bodies::made::block(&Frame::WORLD, [mm(10.0); 3], &doc)
+            .unwrap()
+            .body;
+        let body = scx_bodyq::nurbs_twin(&cube, &[]).unwrap().body;
+        let top =
+            |f: &scx_brep::Face<'_>| f.uses().all(|u| (u.start().point().z - 10.0).abs() < 1e-9);
+        let f = body.faces().find(top).unwrap();
+        let (id, s, over) = (f.id(), f.surface().clone(), f.uv_box().unwrap());
+        let (a, z) = (over.x_min(), over.x_max() - past * width);
+        let us = [a, 0.5 * (a + z), z - width, z];
+        let vs = [over.y_min(), over.y_max()];
+        let u = KnotVector::new(1, vec![a, a, us[1], us[2], z, z]).unwrap();
+        let v = KnotVector::new(1, vec![vs[0], vs[0], vs[1], vs[1]]).unwrap();
+        let (mut poles, mut weights) = (Vec::new(), Vec::new());
+        for (i, &u) in us.iter().enumerate() {
+            for &v in &vs {
+                let up = if i == 2 { rise } else { 0.0 };
+                poles.push((s.point(Point2::new(u, v)) + Vec3::Z * up).to_array());
+                weights.push(if i == 3 { 1.0 } else { heavy });
             }
         }
+        let weights = (heavy > 1.0).then(|| Net::new(4, 2, weights).unwrap());
+        let net = NurbsSurface::new(u, v, Net::new(4, 2, poles).unwrap(), weights).unwrap();
+        let mut d = body.into_draft();
+        let top = d.face_mut(id).unwrap();
+        top.surface = Surface::Nurbs(std::sync::Arc::new(net));
+        for u in top.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            u.bound = Some(
+                Recorded {
+                    acc: Accuracy::new(mm(1e-3)).unwrap(),
+                    basis: Basis::Sampled {
+                        owed: Owed::CreaseTrim,
+                    },
+                }
+                .into(),
+            );
+        }
+        (d.finish(&doc).map_err(|u| u.cause).unwrap().0, id)
+    }
+
+    /// Reviews 1381V and 1384V: a net is a plane where the whole trim is proved on it. At `1 + 0.95e-6` of a
+    /// last span with weights 1e6 and 1 the pole of the first counts 19 times (at 1e9 a billionth past does
+    /// it), so one 1e-6 off the flat patches before it takes the net 1.9e-5 off them; with equal weights it
+    /// stays, and 100 spans past a last one it is 1e-4 off. The span is short: the net's end moves
+    /// 19 spans along the plane as well, and the face with it. The flatness proof itself takes no net of
+    /// weights 1e3 apart; of weights 100 apart it does, and there the bound past the end decides: a hundredth
+    /// of the last span is too far, a millionth is not.
+    #[test]
+    fn a_net_is_a_plane_where_the_whole_trim_is_proved_on_it() {
+        let near = 0.95e-6;
+        for (width, past, rise, heavy, flat) in [
+            (1.0, 0.0, 1e-6, 1.0, true),
+            (1e-8, 0.0, 1e-6, 1e2, true),
+            (1e-8, 1e-6, 1e-6, 1e2, true),
+            (1e-8, 9.5e-3, 1e-6, 1e2, false),
+            (1e-8, 9.5e-3, 1e-6, 1.0, true),
+            (1e-6, near, 1e-6, 1.0, true),
+            (1e-6, near, 1e-6, 1e6, false),
+            (1e-8, 100.0, 0.0, 1.0, true),
+            (1e-8, 100.0, 1e-6, 1.0, false),
+        ] {
+            let what = format!("{width} {past} {rise} {heavy}");
+            let (b, id) = short_topped(width, past, rise, heavy);
+            let f = b.face(id).unwrap();
+            let over = f.uv_uncut().unwrap();
+            let end = Point2::new(over.x_max(), over.y_interval().mid());
+            let off = (f.surface().point(end).z - 10.0).abs();
+            assert_eq!(off < 5e-6, flat, "{what}: {off}");
+            with_cx(|cx, _| {
+                let read = plane_of(&b, id, &mut Budget::unlimited(), cx).unwrap();
+                assert_eq!(read.is_some(), flat, "{what}: {read:?}");
+            });
+        }
+    }
+
+    /// Review 1384V: the outline of an end's net is paid for before its first read: on the price of its
+    /// stored numbers, one unit more or a grant that ends in its refinement nothing of it is kept, nor
+    /// after a stop.
+    #[test]
+    fn a_thin_ends_outline_is_paid_for_before_it_is_read() {
+        let read = |grant: u64, stopped: bool| {
+            let (b, id) = crate::flat::tests::thin_wall();
+            with_cx(|cx, stop| {
+                if stopped {
+                    stop.set();
+                }
+                let mut budget = Budget::new(grant);
+                let got = plane_of(&b, id, &mut budget, cx);
+                let kept = b.face(id).unwrap().uv_box_is_read();
+                (got, budget.used(), kept)
+            })
+        };
+        let (b, id) = crate::flat::tests::thin_wall();
+        let mut stored = Budget::unlimited();
+        pay_boundary(b.face(id).unwrap(), &mut stored, &Stop::new()).unwrap();
+        let stored = stored.used();
+        let (got, whole, _) = read(u64::MAX, false);
+        assert!(got.unwrap().is_some());
+        assert!(whole > 10 * stored, "{whole} over {stored}");
+        for grant in [0, stored - 1, stored, stored + 1, 2 * stored] {
+            let (got, _, kept) = read(grant, false);
+            let spent = matches!(&got, Err(e) if e.kind() == ErrorKind::Exhausted);
+            assert!(spent && !kept, "{grant}: {got:?}");
+        }
+        let (got, _, _) = read(whole - 1, false);
+        assert!(matches!(&got, Err(e) if e.kind() == ErrorKind::Exhausted));
+        assert!(read(whole, false).0.unwrap().is_some());
+        let (got, spent, kept) = read(u64::MAX, true);
+        assert!(matches!(&got, Err(e) if e.kind() == ErrorKind::Cancelled));
+        assert_eq!((spent, kept), (0, false));
+    }
+
+    /// Review 1384V: every name of a pick is paid for, a repeated one too, before the set of them is made.
+    #[test]
+    fn repeated_picks_are_paid_for() {
+        let b = post();
+        let [arc, line] = rim(&b, 20.0);
+        let mut asks = [chamfer(arc, equal(1.0)), chamfer(line, equal(1.0))];
+        asks[1].edges = vec![line; 1000];
+        let (picked, whole) = paid("picks", |budget, stop| Ok(picks_of(&asks, budget, stop)?));
+        assert_eq!(picked, BTreeSet::from([arc, line]));
+        assert_eq!(whole, 1 + 1 + 1 + 1000);
+    }
+
+    /// Review 1384V: a history is paid for whole before it is composed with the next edit: what one face of
+    /// it came from, its edges and vertices, and what of it the next edit's origins stand for.
+    #[test]
+    fn a_history_is_paid_for_whole() {
+        const MANY: usize = 5000;
+        let b = post();
+        let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+        let edges: Vec<EdgeId> = b.edges().map(scx_brep::Edge::id).collect();
+        let corner = b.vertices().next().unwrap().id();
+        let many: Vec<Origin> = (1..=MANY)
+            .map(|k| Origin::Operand(Operand::from_raw(k as u32), Entity::Face(faces[0])))
+            .collect();
+        let whole = |c: &Changes| {
+            paid("a history", |budget, stop| {
+                Ok(pay_changes(c, budget, stop)?)
+            })
+            .1
+        };
+        let mut before = Changes::default();
+        before.faces.created = vec![(faces[0], Origins::new(many.clone()))];
+        assert_eq!(whole(&before), 1 + MANY as u64);
+        before.edges.merged = vec![scx_brep::Merge {
+            survivor: edges[0],
+            absorbed: vec![edges[1]],
+            taken: many.clone(),
+        }];
+        before.vertices.removed = vec![corner; MANY];
+        assert_eq!(whole(&before), (1 + MANY + 1 + 1 + MANY + MANY) as u64);
+
+        let mut next = Changes::default();
+        next.faces.created = vec![(faces[1], Origins::new(vec![Origin::Face(faces[0])]))];
+        next.edges.created = vec![(edges[2], Origins::new(vec![Origin::Edge(edges[0])]))];
+        let (own, late) = (whole(&before), whole(&next));
+        let uses = |f: FaceId| b.face(f).unwrap().uses().count();
+        // the new face's one origin and the new edge's stand for all of the first edit's; the outlines
+        // of both new faces are read for each
+        let written = MANY + (1 + 1 + MANY) + uses(faces[0]) * MANY + uses(faces[1]) * MANY;
+        let ((), all) = paid("two edits", |budget, stop| {
+            Ok(pay_composed(&before, &next, &b, budget, stop)?)
+        });
+        assert_eq!(all, own + late + written as u64);
     }
 
     /// The block of the case `angled_corner_block`, its corner cut back by two leaning planes and the
@@ -1357,6 +1766,28 @@ mod tests {
                 })
             );
             assert!(kept, "{got:?}");
+        }
+    }
+
+    /// Review 1384V: the plan's overflows are paid for one by one, and the links of the chain one of them names,
+    /// where that chain is found and where the last of them is no such one.
+    #[test]
+    fn the_search_for_a_chain_off_its_face_is_paid_for() {
+        let (b, [one, two, three, cap]) = angled();
+        let (rim, on_cap) = (
+            [one, two, three].map(|e| chamfer(e, equal(4.5))),
+            chamfer(cap, equal(1.5)),
+        );
+        let e = blended(&b, &rim).0.unwrap_err();
+        let with_cap = [&rim[..], core::slice::from_ref(&on_cap)].concat();
+        for (asks, found) in [(&with_cap[..], true), (&rim[..], false)] {
+            let plan = planned(&b, asks);
+            let (got, whole) = paid("the search", |budget, stop| {
+                crate::insert::off_among(&b, &plan, asks, &e, budget, stop)
+            });
+            assert_eq!(got.is_some(), found, "{got:?}");
+            let links = got.map_or(0, |i| plan.chains()[i].chain().links().len());
+            assert_eq!(whole, (plan.overflows().len() + links) as u64);
         }
     }
 }

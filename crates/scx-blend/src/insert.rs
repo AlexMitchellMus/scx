@@ -13160,7 +13160,18 @@ pub(crate) fn along_every_link(body: &Brep, chain: &crate::Chain, face: FaceId) 
 /// Row `BL63d`: the chain of a plan of several chains that [`off_not_line`] would take
 /// alone: `e` is the crease's `NotLine` refusal, the plan's one `Off` overflow is that chain's,
 /// the chain is convex and the face it runs off is a face of every link of it.
-fn off_among(body: &Brep, plan: &Plan, asks: &[BlendAsk], e: &InsertError) -> Option<usize> {
+///
+/// # Errors
+///
+/// A spent budget or a stop: each overflow, and each edge of that chain, is paid for before it is read.
+pub(crate) fn off_among(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    e: &InsertError,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<usize>, InsertError> {
     if plan.chains().len() < 2
         || !matches!(
             e,
@@ -13170,21 +13181,31 @@ fn off_among(body: &Brep, plan: &Plan, asks: &[BlendAsk], e: &InsertError) -> Op
             }
         )
     {
-        return None;
+        return Ok(None);
     }
-    let mut offs = plan.overflows().iter().filter_map(|o| match o {
-        Overflow::Off { chain, face, .. } => Some((*chain, *face)),
-        _ => None,
-    });
-    let (chain, face) = offs.next()?;
-    if offs.next().is_some() {
-        return None;
+    let mut off = None;
+    for o in plan.overflows() {
+        crate::flat::pay(1, budget, stop)?;
+        let Overflow::Off { chain, face, .. } = o else {
+            continue;
+        };
+        if off.replace((*chain, *face)).is_some() {
+            return Ok(None);
+        }
     }
-    let one = plan.chains().get(chain)?;
-    (one.bend() == Bend::Convex
-        && chord_ask(asks, one.ask())
-        && along_every_link(body, one.chain(), face))
-    .then_some(chain)
+    let Some((chain, face)) = off else {
+        return Ok(None);
+    };
+    let Some(one) = plan.chains().get(chain) else {
+        return Ok(None);
+    };
+    if one.bend() != Bend::Convex || !chord_ask(asks, one.ask()) {
+        return Ok(None);
+    }
+    for _ in one.chain().links().iter().flat_map(|l| l.pieces().iter()) {
+        crate::flat::pay(1, budget, stop)?;
+    }
+    Ok(along_every_link(body, one.chain(), face).then_some(chain))
 }
 
 /// Whether ask `ask` of `asks` is a chamfer (a [`scx_surface::blend::Section::Chord`]), the one section the
@@ -17576,7 +17597,7 @@ fn passes(
                 body,
                 plan,
                 asks,
-                off_among(body, plan, asks, &e),
+                off_among(body, plan, asks, &e, budget, cx.stop)?,
                 budget,
                 cx.stop,
             )
@@ -17647,7 +17668,7 @@ fn passes(
                 }
                 // row BL63d: the same round with other chains apart from it: they are blended
                 // first, then the round is trimmed on that body
-                if let Some(off) = off_among(body, plan, asks, &e) {
+                if let Some(off) = off_among(body, plan, asks, &e, budget, cx.stop)? {
                     return match others_then_trimmed(body, plan, asks, off, opts, cx, budget)? {
                         Some(b) => Ok(settled(b, cx, mark)),
                         None => Err(e),
