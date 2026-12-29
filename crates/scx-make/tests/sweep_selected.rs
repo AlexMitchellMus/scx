@@ -2718,3 +2718,206 @@ fn a_straight_edge_turned_about_its_own_end_sweeps_a_sector() {
         close(face_areas(&out), 600.0 + 50.0 * angle.abs());
     }
 }
+
+/// A block whose top edge starts at `(f, f, 10)` and runs `len` along `(3, 4) / 5`, or against
+/// it (`back`), the body on its left; that edge.
+fn edge_far_out(f: f64, len: f64, back: bool) -> (Brep, EdgeId) {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let along = if back { -1.0 } else { 1.0 };
+    let x = Vec3::new(3.0 * along, 4.0 * along, 0.0);
+    let frame = Frame::new(Point3::new(f, f, 0.0), Vec3::Z, x).unwrap();
+    let mm = Length::from_mm;
+    let b = block(&frame, [mm(len), mm(10.0), mm(10.0)], &mut cx)
+        .unwrap()
+        .body;
+    let ends = [
+        Point3::new(f, f, 10.0),
+        Point3::new(f, f, 10.0) + x * (0.2 * len),
+    ];
+    let near = |p: Point3| ends.iter().any(|q| q.distance(p) < 1e-6);
+    let e = b
+        .edges()
+        .find(|e| near(e.start().point()) && near(e.end().point()))
+        .unwrap()
+        .id();
+    (b, e)
+}
+
+/// The point nearest the axis is read off the edge's stored line about a local origin. Far out
+/// the ends of a short edge are rounded to 2.4e-7 (at 2^30), so their chord leans, and 5 away
+/// it would put the nearest point 1.2e-5 inside. The edge that starts (or ends) at its nearest
+/// point sweeps its thin ring there as it does at the origin, whichever way it runs; one that
+/// has it inside is refused in both places.
+#[test]
+fn a_short_edge_far_out_turns_as_it_does_at_the_origin() {
+    for f in [0.0, 1_073_741_824.0] {
+        for back in [false, true] {
+            for len in [0.01, 0.012, 0.02] {
+                let (b, e) = edge_far_out(f, len, back);
+                let along = if back { -1.0 } else { 1.0 };
+                // `at` along the edge, 5 off it on the side away from the body
+                let about = |at: f64| {
+                    let (x, y) = (0.6 * along, 0.8 * along);
+                    [f + at * x + 5.0 * y, f + at * y - 5.0 * x]
+                };
+                for (at, angle) in [(0.0, -0.3), (len, 0.3)] {
+                    let what = format!("{f} {len} {back} {at}");
+                    let out = turned_flat(&b, e, 10.0, about(at), angle)
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert_eq!(out.faces().len(), b.faces().len() + 1, "{what}");
+                    assert_checked_clean(&out);
+                }
+                for angle in [0.3, -0.3] {
+                    let got = unsupported(turned_flat(&b, e, 10.0, about(0.5 * len), angle));
+                    assert_eq!(got, SweepSolidUnsupported::TurnedEdge { edge: e }, "{f}");
+                }
+            }
+        }
+    }
+}
+
+/// The nearest point counts as an edge's end within the resolution, 1e-5 along the edge: of a
+/// line and of an arc, whose nearest and farthest points are read off its own circle, near its
+/// centre and far from it.
+#[test]
+fn a_nearest_point_within_the_resolution_of_an_end_is_the_end() {
+    let b = cube(10.0);
+    let e = edge_at(&b, Point3::new(5.0, 0.0, 10.0));
+    let out = turned_flat(&b, e, 10.0, [9e-6, -3.0], -0.3).unwrap();
+    close(face_areas(&out), 600.0 + 15.0 - 3.0 * 9e-6);
+    let got = unsupported(turned_flat(&b, e, 10.0, [11e-6, -3.0], -0.3));
+    assert_eq!(got, SweepSolidUnsupported::TurnedEdge { edge: e });
+
+    // the arc of radius 2 from the angle `lo` up; its end there is its nearest point to an
+    // axis at that angle
+    let b = disc_cap_prism(0.5);
+    let e = top_circle(&b);
+    let lo = scx_num::fmath::asin(0.25);
+    for d in [3.0, 10.0] {
+        let about = |along: f64| {
+            let (s, c) = scx_num::fmath::sin_cos(lo + along / 2.0);
+            [d * c, d * s]
+        };
+        let out = turned_flat(&b, e, 4.0, about(9e-6), -0.3).unwrap();
+        // the squares of the ends' distances are apart by 4 d (cos 0 - cos of the arc)
+        let ring = 0.15 * 4.0 * d * (1.0 + scx_num::fmath::cos(2.0 * lo));
+        assert!(
+            (face_areas(&out) - face_areas(&b) - ring).abs() < 1e-4,
+            "{d}"
+        );
+        let got = unsupported(turned_flat(&b, e, 4.0, about(11e-6), -0.3));
+        assert_eq!(got, SweepSolidUnsupported::TurnedEdge { edge: e }, "{d}");
+    }
+}
+
+/// An arc whose circle is about the axis but for `d` sweeps a wall that widens to `2 d`. It is
+/// one where that is the resolution or more, exactly 1e-5 with it; below, it is refused.
+#[test]
+fn an_arc_nearly_about_the_axis_sweeps_a_wall_wider_than_the_resolution() {
+    // from the angle 0 to a half turn, its nearest and farthest points its ends
+    let b = disc_cap_prism(0.0);
+    let e = top_circle(&b);
+    for d in [9e-6, 5e-6_f64.next_up(), 5e-6] {
+        let out = turned_flat(&b, e, 4.0, [d, 0.0], -0.3).unwrap();
+        // the squares of the ends' distances are apart by 4 * 2 * d
+        let ring = face_areas(&out) - face_areas(&b);
+        assert!((ring - 0.15 * 8.0 * d).abs() < 1e-8, "{d}: {ring}");
+    }
+    for d in [5e-6_f64.next_down(), 4e-6] {
+        let got = unsupported(turned_flat(&b, e, 4.0, [d, 0.0], -0.3));
+        assert_eq!(got, SweepSolidUnsupported::TurnedEdge { edge: e }, "{d}");
+    }
+}
+
+/// [`turned_flat`] with `limit` units of work: the outcome.
+fn turned_flat_within(
+    limit: u64,
+    b: &Brep,
+    e: EdgeId,
+    at: [f64; 2],
+) -> Result<Brep, SweepSolidError> {
+    let doc = doc();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let settings = Settings::new().with_budget(limit);
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let turn = Motion::Turn {
+        origin: Point3::new(at[0], at[1], 4.0),
+        axis: Vec3::Z,
+        angle: 0.3,
+    };
+    sweep_selected(b, &edges(&[e]), &turn, &mut cx).map(|d| d.body)
+}
+
+/// A circle about the axis, or nearly, is told from its radius and centre: no work, however
+/// long it is. (Halved down to the resolution it took a million steps.) A curve that is not a
+/// circle is halved, on the caller's budget: with none left it says so.
+#[test]
+fn a_circle_near_the_axis_costs_no_search_and_a_spline_is_charged() {
+    let b = rod();
+    let e = top_circle(&b);
+    for d in [0.0, 1e-6, 1e-5, 1e-3] {
+        let got = unsupported(turned_flat_within(0, &b, e, [d, 0.0]));
+        assert_eq!(got, SweepSolidUnsupported::TurnedEdge { edge: e }, "{d}");
+    }
+    let b = quarter_ellipse_prism();
+    let e = top_arc(&b);
+    // nearest and farthest inside it: refused by name with work to spare
+    let at = [0.7, 0.4];
+    let got = unsupported(turned_flat_within(1000, &b, e, at));
+    assert_eq!(got, SweepSolidUnsupported::TurnedEdge { edge: e });
+    let err = turned_flat_within(0, &b, e, at).unwrap_err();
+    assert_eq!(err.kind(), scx_num::error::ErrorKind::Exhausted, "{err:?}");
+}
+
+/// The walls of one call share one budget, and what their proofs spent is counted whether the
+/// edge is swept or refused: two edges need twice what one does, and a grant between the two
+/// runs out on the second.
+#[test]
+fn the_walls_of_a_sweep_share_one_budget() {
+    let b = quarter_ellipse_prism();
+    let bottom = b
+        .edges()
+        .find(|e| {
+            e.start().point().z < 1.0
+                && matches!(e.shape(), EdgeShape::Curve { curve, .. } if !matches!(curve, Curve::Line(_)))
+        })
+        .unwrap()
+        .id();
+    let top = top_arc(&b);
+    let sweep = |which: &[EdgeId], at: [f64; 2], limit: u64| {
+        let doc = doc();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let settings = Settings::new().with_budget(limit);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let turn = Motion::Turn {
+            origin: Point3::new(at[0], at[1], 0.0),
+            axis: Vec3::Z,
+            angle: 0.3,
+        };
+        let made = sweep_selected(&b, &edges(which), &turn, &mut cx);
+        (made.map(|d| d.report.work), scratch.charged())
+    };
+    // both ends' distances run one way about the origin
+    let (one, charged) = sweep(&[top], [0.0, 0.0], u64::MAX);
+    let one = one.unwrap();
+    assert!(one > 0 && one == charged, "{one} {charged}");
+    let (both, _) = sweep(&[top, bottom], [0.0, 0.0], u64::MAX);
+    assert_eq!(both.unwrap(), 2 * one);
+    let (short, spent) = sweep(&[top, bottom], [0.0, 0.0], one + one / 2);
+    assert_eq!(
+        short.unwrap_err().kind(),
+        scx_num::error::ErrorKind::Exhausted
+    );
+    assert!(spent > one, "{spent}");
+    // refused: the work is counted all the same
+    let (refused, spent) = sweep(&[top], [0.7, 0.4], 100_000);
+    assert_eq!(
+        refused,
+        Err(SweepSolidError::Unsupported(
+            SweepSolidUnsupported::TurnedEdge { edge: top }
+        ))
+    );
+    assert!(spent > 0);
+}
