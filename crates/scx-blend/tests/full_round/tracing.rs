@@ -578,14 +578,22 @@ fn a_bent_wall_that_ends_between_two_stations_is_too_short() {
         let ends = [foot(-2.), foot(2.)];
         let arc = Segment::arc(at, ends[0], ends[1], scx_planar::Sense::Reversed);
         let b = plate(vec![arc], ends);
-        let ids = rims(&b);
-        match taken(&b, ids) {
-            Ok(got) if builds => assert!((got - whole).abs() < 1e-5, "{got} for {whole}"),
-            Err(FullError::TooShort { face, reaches, .. }) if !builds => {
-                assert_eq!(face, ids[0]);
-                assert!((reaches.mm() - (2. - up)).abs() < 1e-8, "{reaches:?}");
+        // each edge written the other way is the same edge
+        let mut turned = b.edit();
+        for e in b.edges() {
+            turned.turn_edge(e.id());
+        }
+        let turned = turned.finish(&Document::default());
+        for b in [b, turned.map_err(|u| u.cause).unwrap().0] {
+            let ids = rims(&b);
+            match taken(&b, ids) {
+                Ok(got) if builds => assert!((got - whole).abs() < 1e-5, "{got} for {whole}"),
+                Err(FullError::TooShort { face, reaches, .. }) if !builds => {
+                    assert_eq!(face, ids[0]);
+                    assert!((reaches.mm() - (2. - up)).abs() < 1e-8, "{reaches:?}");
+                }
+                other => panic!("{up}: {other:?}"),
             }
-            other => panic!("{up}: {other:?}"),
         }
     }
 }

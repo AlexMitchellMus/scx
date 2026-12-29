@@ -6,10 +6,14 @@
 //! Only accept the result after checking *its* centres against all three
 //! original supports, independently of the stations used to plan it.
 
+use std::collections::BTreeSet;
+use std::f64::consts::{PI, TAU};
+
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId};
-use scx_curve::Curve;
+use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -17,8 +21,8 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use super::{
-    BlendedFull, Contacts, Full, FullAsk, FullError, NEAR, Named, Under, build, outlines, pay,
-    shared,
+    BlendedFull, Contacts, Full, FullAsk, FullError, MadeFull, NEAR, Named, Under, build, outlines,
+    pay, shared,
 };
 use crate::full_exact::Plan;
 use crate::full_trace::{self, Failure};
@@ -163,15 +167,15 @@ pub(super) fn curved(
     let mut bounds = traced.contact_bounds;
     // The usual middle check looks for a remaining plane. Here the
     // middle itself may have been cylindrical.
-    let leftover = result
-        .done
-        .changes
-        .faces
-        .kept(middle)
-        .into_iter()
-        .any(|id| {
-            result.done.body.face(id).is_some() && !result.made.iter().any(|m| m.face() == id)
-        });
+    pay(result.made.len(), budget, cx.stop)?;
+    let made: BTreeSet<FaceId> = result.made.iter().map(MadeFull::face).collect();
+    let kept = &result.done.changes.faces;
+    let kept = kept.kept_index(|n| pay(n, budget, cx.stop))?;
+    let mut leftover = false;
+    for id in kept.of(middle) {
+        pay(1, budget, cx.stop)?;
+        leftover |= result.done.body.face(id).is_some() && !made.contains(&id);
+    }
     if result.made.is_empty() || leftover {
         return Err(FullError::MiddleStays { face: middle });
     }
@@ -181,7 +185,9 @@ pub(super) fn curved(
             .body
             .face(made.face())
             .ok_or(FullError::NotPlaced)?;
-        pay(1 + face.uses().count(), budget, cx.stop)?;
+        for l in face.loops() {
+            pay(1 + l.uses().len(), budget, cx.stop)?;
+        }
         let actual = full_trace::envelope(body, start, face).map_err(failure)?;
         for (m, e) in bounds.iter_mut().zip(actual) {
             if e.mm() > m.mm() {
@@ -189,9 +195,7 @@ pub(super) fn curved(
             }
         }
     }
-    let checked = budget.used() - before;
-    cx.scratch.note_charged(checked);
-    result.done.report.work += checked;
+    result.book(budget.used() - before, cx);
     result.contact_bounds = Some(bounds);
     Ok(result)
 }
@@ -273,23 +277,187 @@ fn distances(edge: &Edge<'_>, from: Point3) -> Option<[f64; 2]> {
             }
         }
         Curve::Circle(c) => {
-            let (frame, radius) = (c.frame(), c.radius().mm());
-            let off = frame.origin() - from;
-            let gap = off.length();
-            // nearest and farthest on the line through both centres, where the arc has them
-            let far = fmath::atan2(off.dot(*frame.y()), off.dot(*frame.x()));
-            let turn = 2.0 * core::f64::consts::PI;
-            let on = |angle: f64| {
-                gap == 0.0 || (angle - interval.min()).rem_euclid(turn) <= interval.length()
-            };
-            if on(far) {
-                away = away.max(gap + radius);
-            }
-            if on(far + 0.5 * turn) {
-                near = near.min((gap - radius).abs());
-            }
+            let [least, most] = arc_distances(c, *interval, from);
+            near = near.min(least);
+            away = away.max(most);
         }
         _ => return None,
     }
     Some([near, away])
+}
+
+/// The least and the greatest distance of the points of an arc from a point of its plane, where
+/// it passes the line through both centres. Neither, so infinite, where it does not: its ends
+/// are then the nearest and the farthest.
+fn arc_distances(circle: &Circle, interval: Extent1d, from: Point3) -> [f64; 2] {
+    let (frame, radius) = (circle.frame(), circle.radius().mm());
+    let off = frame.origin() - from;
+    let gap = off.length();
+    // the curve's own parameter runs with its sense, which the frame's angle does not
+    let up = circle.sense().sign() * off.dot(*frame.y());
+    let far = fmath::atan2(up, off.dot(*frame.x()));
+    let on = |t: f64| {
+        let past = (t - interval.min() + AT_A_CUT).rem_euclid(TAU);
+        gap == 0.0 || past <= interval.length() + 2.0 * AT_A_CUT
+    };
+    let near = if on(far + PI) {
+        (gap - radius).abs()
+    } else {
+        f64::INFINITY
+    };
+    [near, if on(far) { gap + radius } else { 0.0 }]
+}
+
+/// How far past an arc's end, rad, its nearest or farthest point is still taken to be on it: what
+/// rounding can make of the angle, and more. The distance is off by half the square of it.
+const AT_A_CUT: f64 = 1e-9;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment, Sense as Turn};
+    use scx_testkit::bodies::made;
+
+    fn p3(x: f64, y: f64, z: f64) -> Point3 {
+        Point3::new(x, y, z)
+    }
+
+    /// The least and the greatest distance as sampled, ends included.
+    fn sampled(c: &Circle, [lo, hi]: [f64; 2], from: Point3) -> [f64; 2] {
+        let n = 20_000;
+        (0..=n)
+            .map(|i| c.point(lo + (hi - lo) * f64::from(i) / f64::from(n)) - from)
+            .map(Vec3::length)
+            .fold([f64::INFINITY, 0.0], |[a, b], d| [a.min(d), b.max(d)])
+    }
+
+    /// An arc read from its own sense: on frames turned any way about either normal, run either
+    /// way, over intervals that hold the nearest point, the farthest, both or neither, or end on
+    /// one. The two ways to write one arc answer the same.
+    #[test]
+    fn an_arc_is_as_far_as_it_is_whichever_way_it_is_written() {
+        let r = 2.7;
+        for (gap, k) in [(97.3, 0_u32), (1.0, 3), (2.5, 5), (1e-3, 11)] {
+            for (turned, z) in (0..12).flat_map(|i| [(i, 1.0), (i, -1.0)]) {
+                let a = f64::from(turned) * PI / 6.0;
+                let x = Vec3::new(fmath::cos(a), fmath::sin(a), 0.0);
+                let b = f64::from(k) * 0.7;
+                let centre = p3(gap * fmath::cos(b), gap * fmath::sin(b), 0.0);
+                let up = Vec3::new(0.0, 0.0, z);
+                let frame = Frame::new(centre, up, x).unwrap();
+                for (from, long) in (0..12).flat_map(|i| [0.4, 1.8, 3.3, 5.9].map(|l| (i, l))) {
+                    let lo = f64::from(from) * PI / 6.0 - PI;
+                    let c = Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+                    let over = Extent1d::new(lo, lo + long).unwrap();
+                    let ends = [lo, lo + long].map(|t| (c.point(t) - Point3::ORIGIN).length());
+                    let read = |c: &Circle, over: Extent1d| {
+                        let [near, away] = arc_distances(c, over, Point3::ORIGIN);
+                        [
+                            near.min(ends[0].min(ends[1])),
+                            away.max(ends[0].max(ends[1])),
+                        ]
+                    };
+                    let [near, away] = read(&c, over);
+                    let [least, most] = sampled(&c, [lo, lo + long], Point3::ORIGIN);
+                    assert!((near - least).abs() < 1e-6 && (away - most).abs() < 1e-6);
+                    let [back_near, back_away] = read(&c.reversed(), over.negated());
+                    assert!((near - back_near).abs() < 1e-12 * gap.max(1.0));
+                    assert!((away - back_away).abs() < 1e-12 * gap.max(1.0));
+                }
+            }
+        }
+    }
+
+    /// The foot of a bent plate whose crest passes the contact, stored in the world's directions
+    /// and run the other way: its farthest point is inside it.
+    #[test]
+    fn the_crest_of_an_arc_run_the_other_way_is_seen() {
+        let at = p3(-0.562_515_740_625, 97.298_393_964_350_45, 0.0);
+        let frame = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+        let c = Circle::new(frame, Length::from_mm(2.7), Sense::Reversed).unwrap();
+        let over = Extent1d::new(4.150_953_843_497_108, 5.962_691_299_406_408).unwrap();
+        let [near, away] = arc_distances(&c, over, Point3::ORIGIN);
+        assert!(near.is_infinite());
+        assert!((away - 100.000_02).abs() < 1e-9, "{away}");
+    }
+
+    /// A flat wall beside a bent rim, 2 up to the contact on a circle of `contact`, its other end
+    /// an arc of 2.7 whose crest passes that circle by `up`: `outside` with the wall and the crest
+    /// on the far side of the rim.
+    fn wall(contact: f64, up: f64, outside: bool) -> Brep {
+        let (r, x) = (2.7, -0.578_125);
+        let sign = if outside { 1.0 } else { -1.0 };
+        let rim = contact - sign * 2.0;
+        let q = (contact + sign * (r - up)) / contact;
+        let at = Point2::new(x * q, (contact * contact - x * x).sqrt() * q);
+        let top = |x: f64| Point2::new(x, (rim * rim - x * x).sqrt());
+        let foot = |x: f64| {
+            let rise = (r * r - (x - at.x) * (x - at.x)).sqrt();
+            Point2::new(x, at.y - sign * rise)
+        };
+        let origin = Point2::new(0.0, 0.0);
+        let mut sides = vec![
+            Segment::arc(at, foot(-2.0), foot(2.0), Turn::Reversed),
+            Segment::line(foot(2.0), top(2.0)),
+            Segment::arc(origin, top(2.0), top(-2.0), Turn::Forward),
+            Segment::line(top(-2.0), foot(-2.0)),
+        ];
+        if outside {
+            sides = vec![
+                Segment::arc(origin, top(-2.0), top(2.0), Turn::Reversed),
+                Segment::line(top(2.0), foot(2.0)),
+                Segment::arc(at, foot(2.0), foot(-2.0), Turn::Reversed),
+                Segment::line(foot(-2.0), top(-2.0)),
+            ];
+        }
+        let doc = Document::default();
+        let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+        let span = made::Span::new(Length::from_mm(0.0), Length::from_mm(4.0));
+        let made = made::extrude(&region, &Frame::WORLD, span, &doc);
+        made.unwrap().body
+    }
+
+    /// What is left of the wall above such a crest, at a contact radius of 100 and of 1,000, on
+    /// either side of the rim and with the crest on either side of the limit, from the edges as
+    /// built and from each written the other way.
+    #[test]
+    fn a_wall_beside_a_bent_rim_is_measured_to_its_crest() {
+        let doc = Document::default();
+        for (contact, outside) in [(100.0, false), (100.0, true), (1e3, false), (1e3, true)] {
+            for up in [-1e-3, 0.0, 2e-5, 0.4] {
+                let b = wall(contact, up, outside);
+                let mut turned = b.edit();
+                for e in b.edges() {
+                    turned.turn_edge(e.id());
+                }
+                let turned = turned.finish(&doc).map_err(|u| u.cause).unwrap().0;
+                for b in [b, turned] {
+                    let flat = |f: &scx_brep::Face<'_>| {
+                        f.uses().all(|u| u.edge().start().point().z == 0.0)
+                    };
+                    let wall = b.faces().find(flat).unwrap();
+                    let rim = contact + if outside { -2.0 } else { 2.0 };
+                    let round = |e: &Edge<'_>| match e.shape() {
+                        EdgeShape::Curve {
+                            curve: Curve::Circle(c),
+                            ..
+                        } => (c.radius().mm() - rim).abs() < 1e-6,
+                        _ => false,
+                    };
+                    let edge = wall.uses().map(scx_brep::Use::edge).find(round).unwrap();
+                    let foot = p3(0.0, contact, 0.0);
+                    let mut budget = Budget::unlimited();
+                    let got = room(&b, wall.id(), edge.id(), foot, &mut budget, &Stop::new());
+                    let [reaches, needed] = got.unwrap().unwrap();
+                    assert!((needed - 2.0).abs() < 1e-9, "{needed}");
+                    let off = (reaches - (2.0 - up)).abs();
+                    assert!(off < 1e-9, "{contact} {outside} {up}: {reaches}");
+                }
+            }
+        }
+    }
 }
