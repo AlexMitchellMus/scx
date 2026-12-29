@@ -18380,6 +18380,26 @@ fn passes(
             Some((plan, routes)) => once(body, plan, asks, routes, opts, budget, cx),
             None => once(body, plan, asks, routes, opts, budget, cx),
         };
+        // a round that takes the whole wall beside an earlier round its ball does not fit in names the
+        // size up to which the two trim each other, not the one its rail alone stays on the wall to
+        // (row PF12262)
+        let tried = match tried {
+            Err(
+                e @ InsertError::Unrolled {
+                    why: RollWhy::Folds { .. },
+                    ..
+                },
+            ) => {
+                let on = ran_out.as_ref().map_or(plan, |(plan, _)| plan);
+                Err(
+                    match crate::crease::wall_gone(body, on, asks, budget, cx)? {
+                        Some((edge, fits)) => InsertError::too_large(edge, fits),
+                        None => e,
+                    },
+                )
+            }
+            tried => tried,
+        };
         // row PF9048: an open convex chain whose rails leave a face of every link partway is that
         // trim's too, its ends cut by their end faces' surfaces run on; one it does not take
         // keeps its refusal, and what is tried after it
@@ -21481,6 +21501,18 @@ fn once(
     // a lone convex round wider than a face beside it keeps that face's outer far edge (row
     // PF3892): the ball touches the edge, built whole
     if let Some(made) = crate::outline::keep(body, plan, asks, opts, false, budget, cx)? {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
+    // a round that passes onto an earlier round its ball does not fit in (row PF12262): its region cut on
+    // the end faces' planes and taken away, the two trimmed at the crease where they cross, as asked
+    // together. Decided from the supports, before the rail's crossing is read as a roll or a refusal
+    if routes
+        .iter()
+        .all(|(_, r)| matches!(r, CornerRoute::Built(_)))
+        && let Some(overflow) = crate::crease::over_round(body, plan, asks, budget, cx)?
+    {
+        let made = crate::crease::crease_routed(body, plan, asks, overflow, routes, budget, cx)?;
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }

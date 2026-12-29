@@ -219,11 +219,13 @@ use crate::{
 };
 
 mod nets;
+mod over_round;
 mod own_seam;
 mod passed;
 mod past_rims;
 pub(crate) use lone::{Lone, Under};
 pub(crate) use nets::Nets;
+pub(crate) use over_round::{over_round, wall_gone};
 mod past_touch;
 mod rings;
 mod sides;
@@ -411,6 +413,8 @@ struct Round {
     /// arcs and the walls between them. A foot's round: the blends its floor runs on up into, and the
     /// faces beside those (row `PF10873`, [`fill_walls`]).
     across: Vec<FaceId>,
+    /// The smooth edges of its supports the trim has an answer for ([`over_round`], row `PF12262`).
+    beside: Vec<over_round::Beside>,
 }
 
 /// The round of a linear radius law between two planes along a straight edge (row
@@ -3164,6 +3168,9 @@ fn cut_rounds(
                 }
             }
             walls_of.push(walls);
+            if !fill {
+                r.beside = over_round::read(body, &r, &mut flats, budget, cx)?.0;
+            }
             rounds.push(r);
         }
     }
@@ -3256,14 +3263,35 @@ fn cut_rounds(
         if taken {
             continue;
         }
-        near = links.near(
-            plan,
-            (*chain, *edge, *face),
-            (fill, tol),
-            &mut paced,
-            budget,
-            cx.stop,
-        )?;
+        // two that leave some of the face are trimmed where they cross (row PF12262)
+        let mut trimmed: Vec<usize> = Vec::new();
+        near = loop {
+            let found = links.near(
+                plan,
+                (*chain, *edge, *face),
+                (fill, tol, &trimmed),
+                &mut paced,
+                budget,
+                cx.stop,
+            )?;
+            match found {
+                Some(c)
+                    if !fill
+                        && over_round::part_left(
+                            body,
+                            &rounds,
+                            [*chain, c],
+                            *face,
+                            tol,
+                            budget,
+                            cx.stop,
+                        )? =>
+                {
+                    trimmed.push(c);
+                }
+                found => break found,
+            }
+        };
         if near.is_some() {
             break;
         }
@@ -5768,6 +5796,7 @@ fn section(
         note,
         arcs: Vec::new(),
         across: Vec::new(),
+        beside: Vec::new(),
     }))
 }
 
@@ -7631,6 +7660,9 @@ fn line_cap(
         let q = o + rd * (n.dot(at - o) / n.dot(rd));
         if (on_end(body, r, es, q, tol) && !across(q))
             || left(plan, r, k, o, at, d, tol)
+            // over an earlier round the ball does not fit in, short of which the side edge ends
+            // (row PF12262): the round ends on the end face, as beside the whole edge
+            || r.beside.iter().any(|b| b.holds(k, q, tol))
             || (into && runs_into(body, r, k, es, at, (g, n), tol))
         {
             continue;
@@ -13178,12 +13210,12 @@ impl<'a> Links<'a> {
 
     /// The first chain that rounds another edge of `face`, which the round of `edge` in `chain` is off, by a
     /// link that does not hold `edge`; not one of two feet known to meet, or to lie apart on their
-    /// floor, where the regions are added (`fill`, row `PF10873`).
+    /// floor, where the regions are added (`fill`, row `PF10873`), nor one of the chains `trimmed`.
     pub(crate) fn near(
         &mut self,
         plan: &Plan,
         (chain, edge, face): (usize, EdgeId, FaceId),
-        (fill, tol): (bool, f64),
+        (fill, tol, trimmed): (bool, f64, &[usize]),
         paced: &mut Paced,
         budget: &mut Budget,
         stop: &Stop,
@@ -13201,7 +13233,7 @@ impl<'a> Links<'a> {
         let own = self.of.get(&edge);
         for (c, links) in self.on.get(&face).into_iter().flatten() {
             paced.pay::<InsertError>(1, budget, stop)?;
-            if *c == chain {
+            if *c == chain || trimmed.contains(c) {
                 continue;
             }
             if fill
@@ -15332,6 +15364,7 @@ mod tests {
             note: None,
             arcs: Vec::new(),
             across: Vec::new(),
+            beside: Vec::new(),
         };
         (r, [cut(x0, 1.0), cut(x0 + 10.0, -1.0)])
     }
@@ -16281,6 +16314,7 @@ mod tests {
             note: None,
             arcs: Vec::new(),
             across: Vec::new(),
+            beside: Vec::new(),
         };
         let asks = [BlendAsk {
             edges: vec![edge.id()],

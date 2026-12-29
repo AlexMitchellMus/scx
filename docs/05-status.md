@@ -1790,7 +1790,7 @@ entity):
 - Proof owed: the face beyond's turn sign certified, e.g. a certified normal or curvature enclosure at the foot.
 - Pin method: `solidcore::blend::fillet_executive::p3::refuse_rollover_past_its_fit` (`solidcore-blend/src/blend/fillet_executive/p3.rs:3764`), after the pin's rollover fails.
 - Sites: 1: `scx-blend/src/leave.rs (turns_in)`
-- Cases: the PF1143 prism at r 3 and r 4 (`run_out.rs` `a_rail_leaving_partway_onto_a_round_is_too_large`), refused.
+- Cases: the PF1143 prism at r 3 and r 4 (`run_out.rs`), refused; built since PF12262 (`a_rail_leaving_partway_onto_a_smaller_round_is_trimmed_by_it`).
 
 ## 2026-12-25 · Hybrid field prototype (PF8752)
 
