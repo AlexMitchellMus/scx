@@ -1385,12 +1385,16 @@ impl Vec3 {
     /// [`NumError::InvalidInput`] for a vector that is not finite, whatever the other two are.
     pub fn ccw_angle_between(self, start: Self, end: Self) -> Result<f64> {
         const SHORT: f64 = 100.0 * EFF_ZERO_SQ;
+        // A product that rounds to nothing below the range counts for no more than 2^-175 in a
+        // part, after an axis up to this one.
+        const LONG_AXIS: f64 = f64::from_bits((1023 + 900) << 52);
         let across = |v: Self| self.cross(v).cross(self);
-        let (mut start_proj, mut end_proj) = (across(start), across(end));
+        let (start_proj, end_proj) = (across(start), across(end));
         let squares = (start_proj.length_squared(), end_proj.length_squared());
         let plain = |square: f64| square >= SHORT && crate::dense::in_plain_range(square);
         // perf: a component that is not finite makes the square so, so the inputs are not looked at
-        let mut proj_ang = if plain(squares.0) && plain(squares.1) {
+        let long_axis = self.max_dimension() >= LONG_AXIS;
+        let mut proj_ang = if plain(squares.0) && plain(squares.1) && !long_axis {
             start_proj.angle_of_products(end_proj, squares)
         } else {
             if !(self.is_finite() && start.is_finite() && end.is_finite()) {
@@ -1399,10 +1403,12 @@ impl Vec3 {
                     reason: Invalid::NotFinite,
                 });
             }
-            let (Some(s), Some(e)) = (self.part_across(start), self.part_across(end)) else {
+            if long_axis || !start_proj.is_finite() || !end_proj.is_finite() {
+                return Ok(self.exact_turn(start, end));
+            }
+            if squares.0 < SHORT || squares.1 < SHORT {
                 return Ok(0.0);
-            };
-            (start_proj, end_proj) = (s, e);
+            }
             start_proj.angle_between(end_proj)?
         };
 
@@ -1426,43 +1432,39 @@ impl Vec3 {
         Ok(proj_ang)
     }
 
-    /// The part of the finite `v` across the finite `self`, times the square of `self`'s length, or
-    /// a multiple of it where that leaves the range. `None` where it is too short to tell a
-    /// direction: below `10 * EFF_ZERO` as it stands.
+    /// [`Self::ccw_angle_between`] for finite vectors, read once from exact products: no factor
+    /// brings three vectors of any sizes into the range without losing a component that decides
+    /// the turn, where larger products cancel.
     #[cold]
-    fn part_across(self, v: Self) -> Option<Self> {
-        let part = self.cross(v).cross(self);
-        if part.is_finite() {
-            return (part.length_squared() >= 100.0 * EFF_ZERO_SQ).then_some(part);
+    #[inline(never)]
+    fn exact_turn(self, start: Self, end: Self) -> f64 {
+        use crate::expansion::{cross3, dot3, vec3};
+        let (n, s, e) = (vec3(self), vec3(start), vec3(end));
+        let (ns, ne) = (cross3(&n, &s), cross3(&n, &e));
+        let square = dot3(&n, &n).approx();
+        // the squared length of the part across the axis, in the vectors' own units
+        let short = |c| dot3(c, c).approx().mul(square).round() < 100.0 * EFF_ZERO_SQ;
+        if short(&ns) || short(&ne) {
+            return 0.0;
         }
-        // The two sizes together are past the range, so all but a zero is long as it stands.
-        let n = self.in_mid_range();
-        let part = n.cross(v.in_mid_range()).in_mid_range().cross(n);
-        (part != Self::ZERO).then_some(part)
+        // (n x s) x (n x e) = n (n . (s x e)), so both have the factor |n x s| |n x e|
+        let sine = dot3(&n, &cross3(&s, &e)).approx().mul(square.sqrt());
+        let (sine, cosine) = sine.together(dot3(&ns, &ne).approx());
+        crate::fmath::atan2(sine, cosine)
     }
 
-    /// `self`, finite, by a power of two that brings its largest component near `2^500`: the products
-    /// of two such stay in the range, and components far smaller than the largest are kept.
-    fn in_mid_range(self) -> Self {
-        const MID: f64 = f64::from_bits((1023 + 500) << 52);
-        let largest = self.max_dimension();
-        let scale = crate::dense::unit_scale(largest);
-        // One factor for a large vector, so that nothing is lost on the way down; for a small one
-        // it could leave the range.
-        if largest > 1.0 {
-            self * (scale * MID)
-        } else {
-            self * scale * MID
-        }
-    }
-
-    /// The cross product of two finite vectors, or a multiple of it where it leaves the range.
+    /// The cross product of two finite vectors, or the multiple of it by a power of two that
+    /// brings its largest component near `2^1000` where it is longer than that and a product or a
+    /// difference leaves the range. Exact but for the last rounding there.
     fn cross_direction(self, o: Self) -> Self {
         let c = self.cross(o);
         if c.is_finite() {
             c
         } else {
-            self.in_mid_range().cross(o.in_mid_range()).in_mid_range()
+            crate::expansion::rounded3(&crate::expansion::cross3(
+                &crate::expansion::vec3(self),
+                &crate::expansion::vec3(o),
+            ))
         }
     }
 
@@ -1487,10 +1489,25 @@ impl Vec3 {
             let m = v.x.abs().max(v.y.abs()).max(v.z.abs());
             if m > 0.0 { v / m } else { v }
         };
-        let (normal, line) = (scaled(normal), scaled(line));
+        // Where that takes a component below the range, the vector as it is, or longer.
+        let whole = |v: Self, scaled: Self| {
+            let lost = |v: f64, s: f64| v != 0.0 && s.abs() < f64::MIN_POSITIVE;
+            if lost(v.x, scaled.x) || lost(v.y, scaled.y) || lost(v.z, scaled.z) {
+                // its largest component is at least 2^-52
+                if v.max_dimension() < 1.0 {
+                    v * (1_u64 << 52) as f64
+                } else {
+                    v
+                }
+            } else {
+                scaled
+            }
+        };
+        let (short_normal, short_line) = (scaled(normal), scaled(line));
+        let (normal, line) = (whole(normal, short_normal), whole(line, short_line));
         let target = self.cross_direction(line);
-        if self.cross(normal).length_squared() < 100.0 * EFF_ZERO_SQ
-            || target.length_squared() < 100.0 * EFF_ZERO_SQ
+        if self.cross(short_normal).length_squared() < 100.0 * EFF_ZERO_SQ
+            || self.cross(short_line).length_squared() < 100.0 * EFF_ZERO_SQ
         {
             return Err(NumError::InvalidInput {
                 operation: "geom::vector3d::Vec3::square_turn",
@@ -1703,6 +1720,23 @@ mod tests {
         assert_eq!(Vec3::Z.ccw_angle_between(Vec3::Z, Vec3::X).unwrap(), 0.0);
     }
 
+    /// `2^k`, a normal double.
+    fn p2(k: i32) -> f64 {
+        f64::from_bits(((1023 + k) as u64) << 52)
+    }
+
+    /// Components that a factor of 2^-500 leaves, from 2^-575 on rounds away, and the smallest.
+    fn tiny_components() -> [f64; 6] {
+        [
+            1.0,
+            p2(-574),
+            p2(-575),
+            p2(-600),
+            f64::MIN_POSITIVE,
+            f64::from_bits(1),
+        ]
+    }
+
     /// A turn is told by the directions, whatever the sizes: the projections across the axis left
     /// the range from an axis of about 1e154 on, and at a unit axis beside vectors near the largest.
     #[test]
@@ -1749,7 +1783,22 @@ mod tests {
             Vec3::new(1e300, 1.0, 1.0),
         );
         assert!((quarter + half).abs() < 1e-11, "{quarter}");
-        // too short across the axis in the vectors' own units
+        // The only component across the axis is far smaller than the others, whose products are
+        // past the range and cancel. No one factor for a vector keeps both.
+        let h = p2(1000);
+        let n = Vec3::new(h, h, 0.0);
+        for s in tiny_components() {
+            let a = Vec3::new(h, h, s);
+            assert_eq!(turn(n, a, Vec3::Y), -half, "{s:e}");
+            assert_eq!(turn(n, Vec3::Y, a), half, "{s:e}");
+            assert_eq!(turn(-n, a, Vec3::Y), half, "{s:e}");
+            assert_eq!(turn(n, Vec3::new(h, h, -s), Vec3::Y), half, "{s:e}");
+        }
+        // too short across the axis in the vectors' own units, also after a product that overflows
+        let n = Vec3::new(2.0, 2.0, 0.0);
+        let far = p2(1023);
+        assert_eq!(turn(n, Vec3::new(far, far, 1e-300), Vec3::Y), 0.0);
+        assert_eq!(turn(n, Vec3::new(far, far, 1e-11), Vec3::Y), -half);
         assert_eq!(turn(Vec3::Z, Vec3::X * 0.9e-11, Vec3::Y), 0.0);
         assert_eq!(turn(Vec3::Z, Vec3::X * 1.1e-11, Vec3::Y), half);
         assert_eq!(turn(Vec3::Z * 1e-200, Vec3::X * 1e300, Vec3::Y), 0.0);
@@ -1813,6 +1862,19 @@ mod tests {
             );
             assert!((end - Vec3::Y).is_inside_sector(from, to, end), "{off}");
             assert!(!(end + Vec3::Y).is_inside_sector(from, to, end), "{off}");
+        }
+        // the normal is told by a component far smaller than those whose products cancel
+        let h = p2(1000);
+        let from = Vec3::new(h, h, 0.0);
+        for s in tiny_components() {
+            let to = Vec3::new(h, h, s);
+            let up = Vec3::new(1.0, 1.0, 1.0);
+            let down = Vec3::new(1.0, 1.0, -1.0);
+            assert!(up.is_inside_sector(from, to, Vec3::Z), "{s:e}");
+            // with the least double the normal is 2^-74 long, which is none: it is Z then
+            let none = s == f64::from_bits(1);
+            assert_eq!(down.is_inside_sector(from, to, Vec3::Z), none, "{s:e}");
+            assert!(down.is_inside_sector(from, -to, -Vec3::Z) || none, "{s:e}");
         }
     }
 
