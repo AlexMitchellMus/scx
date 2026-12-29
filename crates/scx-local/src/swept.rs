@@ -646,7 +646,7 @@ fn outward(body: &Brep, f: FaceId) -> Result<Option<Vec3>, LocalError> {
 /// the move may pass: what stands past it keeps its own faces (module docs, "A wall passed whole").
 /// None where a wall beside the face is no plane, or where the plane `at` does not surely stay short of a
 /// rail among them ([`is_rail`]): a round would be left there with nothing behind it. None either where one
-/// ends past `at` by hardly more than the resolution ([`leaves_a_stub`]).
+/// ends at `at`, to hardly more than the resolution ([`leaves_a_stub`]).
 fn far_edges(
     body: &Brep,
     pick: &Pick<'_>,
@@ -856,11 +856,12 @@ fn runs_out(
     Ok(held)
 }
 
-/// Whether an edge that starts on the way ends past the new plane by no more than twice the resolution: the
-/// wall it leads to beside the face is too low there to stay, or hardly there. Nothing in the body made then says
-/// that the next move goes along that wall, and not along what stands past it (row PF11966).
+/// Whether an edge that starts on the way ends on the new plane, short of it by no more than the resolution or
+/// past it by no more than twice that: the wall it leads to beside the face is gone there, or too low to stay.
+/// Nothing in the body made then says that the next move goes along that wall, and not along what stands past it
+/// (row PF11966).
 fn leaves_a_stub([_, left]: &[HeightReach; 2], zone: f64) -> bool {
-    left.most.lo > READ * zone && left.most.lo <= 2.0 * zone
+    left.most.hi >= -zone && left.most.lo <= 2.0 * zone
 }
 
 /// Whether an edge of the heights `gone` over the face and `left` over the new plane surely starts between
