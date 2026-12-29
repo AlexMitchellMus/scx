@@ -159,6 +159,17 @@ impl Circle {
         jet3_from(o, &self.frame, r, r * self.sense.sign(), t)
     }
 
+    /// [`Self::jet_about_over`] in the axes `to` reads a vector in, the frame taken there first.
+    pub(crate) fn jet_in_over<T: Trig, const D: usize>(
+        &self,
+        t: T,
+        about: Point3,
+        to: impl Fn(Vec3<T>) -> Vec3<T>,
+    ) -> CurveJet<D, T> {
+        let r = self.radius.mm();
+        jet3_in(&self.frame, about, to, (r, r * self.sense.sign()), t)
+    }
+
     /// The same circle run the other way, `C'(t) = C(-t)`: the sense reversed, the frame
     /// and radius kept. Exact: `C'(t)` has `C(-t)`'s bits (the sine is odd and the cosine
     /// even to the bit).
@@ -305,6 +316,17 @@ impl Ellipse {
         let o = less(self.frame.origin(), about);
         let (a, b) = (self.semi_x.mm(), self.semi_y.mm() * self.sense.sign());
         jet3_from(o, &self.frame, a, b, t)
+    }
+
+    /// [`Self::jet_about_over`] in the axes `to` reads a vector in, as [`Circle::jet_in_over`].
+    pub(crate) fn jet_in_over<T: Trig, const D: usize>(
+        &self,
+        t: T,
+        about: Point3,
+        to: impl Fn(Vec3<T>) -> Vec3<T>,
+    ) -> CurveJet<D, T> {
+        let (a, b) = (self.semi_x.mm(), self.semi_y.mm() * self.sense.sign());
+        jet3_in(&self.frame, about, to, (a, b), t)
     }
 
     /// The same ellipse run the other way, `C'(t) = C(-t)`: the sense reversed, the frame
@@ -570,9 +592,33 @@ fn jet3_from<T: Trig, const D: usize>(
     b: f64,
     t: T,
 ) -> CurveJet<D, T> {
+    let (x, y) = (lift3::<T>(f.x().as_vec()), lift3::<T>(f.y().as_vec()));
+    jet3_on(o, (x, y), (a, b), t)
+}
+
+/// [`jet3`] about `about` in the axes `to` reads a vector in: over a box of `t` each coordinate
+/// there is a sinusoid of its own, not a sum of three that each span the box.
+fn jet3_in<T: Trig, const D: usize>(
+    f: &Frame,
+    about: Point3,
+    to: impl Fn(Vec3<T>) -> Vec3<T>,
+    semi: (f64, f64),
+    t: T,
+) -> CurveJet<D, T> {
+    let o = to(less::<T>(f.origin(), about).to_vec()).to_point();
+    let axes = (to(lift3(f.x().as_vec())), to(lift3(f.y().as_vec())));
+    jet3_on(o, axes, semi, t)
+}
+
+/// [`jet3_from`] with the frame's axes given in `T` too: the whole frame read in other axes.
+fn jet3_on<T: Trig, const D: usize>(
+    o: Point3<T>,
+    (x, y): (Vec3<T>, Vec3<T>),
+    (a, b): (f64, f64),
+    t: T,
+) -> CurveJet<D, T> {
     let (s, c) = t.sin_cos();
     let (a, b) = (T::lift(a), T::lift(b));
-    let (x, y) = (lift3::<T>(f.x().as_vec()), lift3::<T>(f.y().as_vec()));
     let (cx, cy) = coeffs(0, a, b, s, c);
     CurveJet {
         point: o + x * cx + y * cy,

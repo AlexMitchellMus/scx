@@ -506,6 +506,13 @@ pub(crate) const JET: usize = 4;
 /// below `D` takes the first `n + 1` (the same arithmetic, so the same bits).
 fn take2<const D: usize>(c: &Curve2, t: Ivl, n: usize) -> Vec<[Ivl; 2]> {
     let j = match c {
+        // A circle or an ellipse over a box is read in the chart's own axes, clear of a break it
+        // runs along a hair off (PF11426).
+        Curve2::OnChart(o)
+            if t.lo < t.hi && matches!(o.curve(), Curve::Circle(_) | Curve::Ellipse(_)) =>
+        {
+            o.jet_over::<Ivl, D>(t, Approach::Above)
+        }
         // A pcurve through a chart of a NURBS curve: over a box on one knot span, the 3-D
         // curve's jet from its power form ([`curve_centred`]), whose derivatives grow with
         // the curve's own; the basis form's grow with the control points' size over the
