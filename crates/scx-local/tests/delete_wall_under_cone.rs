@@ -509,6 +509,9 @@ fn a_straight_side_of_any_degree_is_the_side() {
 }
 
 /// A side no reading takes (degree 10, its poles once back on their way) is told from one crossed.
+///
+/// The boss of radius 4 fits this plate: the right body holds 26272.418686 mm3, 24000 and its
+/// chamfer's skirt, and is refused only because the side is not read.
 #[test]
 fn a_side_that_cannot_be_read_is_refused_by_that_name() {
     let mut poles = even(10);
@@ -622,6 +625,24 @@ fn a_leaning_boss_runs_on_to_the_plate_or_is_refused() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// The ellipse 0.2 micrometres short of the side and past it, its rim whole and in arcs.
+#[test]
+fn a_leaning_boss_just_fits_or_just_does_not() {
+    let seam = 51.0;
+    for (reach, n) in [(14.9998, 1), (14.9998, 4), (15.0002, 1), (15.0002, 4)] {
+        // cos t - sin t = sqrt(2) cos(t + 45 degrees)
+        let tilt = (13.0 / (reach * 2.0_f64.sqrt())).acos() - PI / 4.0;
+        let b = ellipses_cut(&leaning(4.0, tilt, At { seam, ..HERE }), n);
+        let name = format!("reach {reach} arcs {n}");
+        let fits = (reach < 15.0).then(|| 24000.0 + leaning_skirt(4.0, tilt));
+        runs_down(&name, &b, &walls(&b, 4.0), fits);
+        if fits.is_none() {
+            let e = del(&b, &walls(&b, 4.0)).unwrap_err();
+            assert_eq!(why(&e), Some(NoClosure::NotEnclosed), "{name}: {e:?}");
         }
     }
 }

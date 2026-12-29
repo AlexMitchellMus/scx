@@ -10,11 +10,13 @@
 
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_curve::Curve;
+use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Drawn, PlanarError, Region};
 use scx_surface::Surface;
 
-use super::{Bound, Plan, pay};
+use super::{Bound, Plan, exact, pay};
 use crate::error::{LocalDefect, LocalError};
 use crate::replace::{Work, absent};
 
@@ -86,12 +88,10 @@ pub(super) fn judged(
 }
 
 /// Marks the flat face of the rail `b`, `rest` for [`bounds_region`] ([`Plan::rings`]) unless the
-/// new rail `curve` is shown to leave it more than it had: within the hole it closes, or round the
-/// outline it takes the place of. Shown for a circle or an ellipse in the place of another, and for
-/// a spline whose poles lie in the hole; any other rail marks the face.
+/// new rail `curve` is shown to leave it more than it had ([`leaves_more`]).
 ///
 /// The rail is one whole curve, in however many arcs: where a vertex cuts it says nothing of the
-/// face. It is the face's outline where it runs the way the plane's frame turns.
+/// face.
 pub(super) fn eats_flat(
     work: &mut Work<'_, '_>,
     (b, rest): (&Bound, &[Bound]),
@@ -100,8 +100,8 @@ pub(super) fn eats_flat(
 ) -> Result<(), LocalError> {
     let body = work.body;
     let face = body.face(b.face).ok_or_else(|| absent(b.face.into()))?;
-    let up = match face.surface() {
-        Surface::Plane(plane) => plane.frame().z().as_vec(),
+    let flat = match face.surface() {
+        Surface::Plane(plane) => plane.frame(),
         // A flat net's normal says nothing of its loops' sense here.
         s @ Surface::Nurbs(net) => {
             pay(work, net.points().points().len())?;
@@ -112,7 +112,7 @@ pub(super) fn eats_flat(
         }
         _ => return Ok(()),
     };
-    let mut whole: Option<(Oval, bool)> = None;
+    let mut old: Option<(&Curve, Sense)> = None;
     for x in std::iter::once(b).chain(rest) {
         pay(work, 1)?;
         let rail = face
@@ -124,105 +124,233 @@ pub(super) fn eats_flat(
         let edge = body
             .edge(rail.edge)
             .ok_or_else(|| absent(rail.edge.into()))?;
-        let mut arc = None;
-        if let EdgeShape::Curve { curve, interval } = edge.shape() {
-            arc = Oval::of(curve);
-            if let Curve::Nurbs(n) = curve {
-                pay(work, n.points().len())?;
-                let read = curve.as_arc(*interval, work.tol);
-                arc = read.and_then(|(circle, _)| Oval::of(&Curve::Circle(circle)));
-            }
-        }
-        let one = arc.map(|a| (a, a.turn.dot(up) * rail.sense.sign() > 0.0));
-        whole = match (one, whole) {
-            (Some(one), None) => Some(one),
-            (Some((a, turn)), Some((o, t))) if t == turn && a.is(&o, work.tol) => whole,
-            _ => {
-                plan.rings.insert(b.face);
-                return Ok(());
-            }
+        // One curve and one way round to the last bit: arcs of two that are only near each other
+        // bound neither's disc.
+        let one = match edge.shape() {
+            EdgeShape::Curve { curve, .. } => Some((curve, rail.sense)),
+            EdgeShape::Collapsed => None,
         };
-    }
-    let Some((old, outline)) = whole else {
-        return Err(LocalDefect::Boundary.into());
-    };
-    let leaves_more = match (curve, Oval::of(curve)) {
-        (_, Some(new)) if outline => old.within(&new),
-        (_, Some(new)) => new.within(&old),
-        (Curve::Nurbs(n), None) if !outline => {
-            pay(work, n.points().len())?;
-            n.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0))
-                && n.points()
-                    .iter()
-                    .all(|p| old.holds(Point3::new(p[0], p[1], p[2])))
+        if one.is_none() || old.is_some_and(|o| Some(o) != one) {
+            plan.rings.insert(b.face);
+            return Ok(());
         }
-        _ => false,
-    };
-    if !leaves_more {
+        old = one;
+    }
+    if let Curve::Nurbs(n) = curve {
+        pay(work, n.points().len())?;
+    }
+    if !old.is_some_and(|o| leaves_more(flat, o, curve)) {
         plan.rings.insert(b.face);
     }
     Ok(())
 }
 
-/// A whole circle or ellipse: the points `centre + cos t a + sin t b`, `a` and `b` square to each
-/// other.
+/// Whether the rail `new`, in the place of the whole curve `old` that a face on the plane of `flat`
+/// runs along in `sense`, is shown to leave the face more than it had: within the hole `old` closes,
+/// or round the outline it is. It is the outline where it runs the way the plane's frame turns.
+///
+/// Shown for a circle or an ellipse in the place of another, and for a polynomial spline whose poles
+/// lie in the hole; in intervals, so `false` is also said where rounding leaves it open.
+fn leaves_more(flat: &Frame, (old, sense): (&Curve, Sense), new: &Curve) -> bool {
+    let Some((old, turn)) = Oval::of(old, flat) else {
+        return false;
+    };
+    let turn = turn * Ivl::from(sense.sign());
+    let (outline, hole) = (turn.lo > 0.0, turn.hi < 0.0);
+    match (new, Oval::of(new, flat)) {
+        (_, Some((new, _))) => (outline && old.within(&new)) || (hole && new.within(&old)),
+        (Curve::Nurbs(n), None) => {
+            hole && !n.is_rational()
+                && n.points()
+                    .iter()
+                    .all(|p| old.holds(seen(flat, Point3::new(p[0], p[1], p[2]))))
+        }
+        _ => false,
+    }
+}
+
+/// A vector in the plane, in intervals.
+type Flat = [Ivl; 2];
+
+/// `p` in the coordinates of the plane frame `flat`.
+fn seen(flat: &Frame, p: Point3) -> Flat {
+    let o = flat.origin();
+    let d = Vec3::new(
+        Ivl::difference(p.x, o.x),
+        Ivl::difference(p.y, o.y),
+        Ivl::difference(p.z, o.z),
+    );
+    along(flat, d)
+}
+
+/// The part of `v` along each axis of the plane frame `flat`.
+fn along(flat: &Frame, v: Vec3<Ivl>) -> Flat {
+    [flat.x(), flat.y()].map(|axis| v.dot(exact(axis.as_vec())))
+}
+
+/// `sqrt(x^2 + y^2)`.
+fn length([x, y]: Flat) -> Ivl {
+    (x.square() + y.square()).sqrt()
+}
+
+/// A whole circle or ellipse seen in a plane's coordinates: the points `centre + cos t a + sin t b`.
 #[derive(Clone, Copy, Debug)]
 struct Oval {
-    centre: Point3,
-    a: Vec3,
-    b: Vec3,
-    /// The axis its edge turns about.
-    turn: Vec3,
+    centre: Flat,
+    a: Flat,
+    b: Flat,
 }
 
 impl Oval {
-    /// `None` for any other curve.
-    fn of(curve: &Curve) -> Option<Self> {
+    /// The oval `curve` is, seen in `flat`, with a number of the sign it turns by there. `None` for any
+    /// other curve.
+    fn of(curve: &Curve, flat: &Frame) -> Option<(Self, Ivl)> {
         let (f, sense, [a, b]) = match curve {
             Curve::Circle(c) => (c.frame(), c.sense(), [c.radius().mm(); 2]),
             Curve::Ellipse(c) => (c.frame(), c.sense(), [c.semi_x().mm(), c.semi_y().mm()]),
             _ => return None,
         };
-        Some(Self {
-            centre: f.origin(),
-            a: f.x().as_vec() * a,
-            b: f.y().as_vec() * b,
-            turn: f.z().as_vec() * sense.sign(),
-        })
+        let axis = |v: Vec3, by: f64| along(flat, exact(v)).map(|x| x * Ivl::from(by));
+        let oval = Self {
+            centre: seen(flat, f.origin()),
+            a: axis(f.x().as_vec(), a),
+            b: axis(f.y().as_vec(), b),
+        };
+        Some((oval, oval.area() * Ivl::from(sense.sign())))
     }
 
-    /// `v` in units of the semi-axes: the oval itself is the unit circle there.
-    fn along(&self, v: Vec3) -> (f64, f64) {
-        (
-            v.dot(self.a) / self.a.dot(self.a),
-            v.dot(self.b) / self.b.dot(self.b),
-        )
+    /// The signed area `a` and `b` span.
+    fn area(&self) -> Ivl {
+        self.a[0] * self.b[1] - self.a[1] * self.b[0]
     }
 
-    /// Whether the oval's disc holds `p`, a point of its plane.
-    fn holds(&self, p: Point3) -> bool {
-        let (x, y) = self.along(p - self.centre);
-        x * x + y * y <= 1.0
+    /// `v` in units of `a` and `b`: the oval itself is the unit circle there.
+    fn units(&self, [x, y]: Flat) -> Flat {
+        let area = self.area();
+        [
+            (x * self.b[1] - y * self.b[0]) / area,
+            (y * self.a[0] - x * self.a[1]) / area,
+        ]
     }
 
-    /// How far from `o`'s centre a point of this one gets at the most, `o` itself one away: the
-    /// centres' distance and the greatest stretch of the unit circle's map, where the two add up.
-    fn reach(&self, o: &Self) -> f64 {
-        let (dx, dy) = o.along(self.centre - o.centre);
-        let ((p, r), (q, s)) = (o.along(self.a), o.along(self.b));
-        let (sum, det) = (p * p + q * q + r * r + s * s, p * s - q * r);
-        let most = (0.5 * (sum + (sum * sum - 4.0 * det * det).max(0.0).sqrt())).sqrt();
-        (dx * dx + dy * dy).sqrt() + most
+    /// Whether the oval's disc is shown to hold the point `p`.
+    fn holds(&self, p: Flat) -> bool {
+        let d = [p[0] - self.centre[0], p[1] - self.centre[1]];
+        length(self.units(d)).hi <= 1.0
     }
 
-    /// Whether this one's disc lies within `o`'s.
+    /// Whether this one's disc is shown to lie within `o`'s: how far from `o`'s centre a point of it
+    /// gets at the most, `o` itself one away, is the centres' distance and the greatest stretch of the
+    /// map of the unit circle, `[p q; r s]`. The stretch is half the sum of two lengths, which keeps
+    /// what is past 1 where the squares' own sum would round it off.
     fn within(&self, o: &Self) -> bool {
-        self.reach(o) <= 1.0
+        let off = [self.centre[0] - o.centre[0], self.centre[1] - o.centre[1]];
+        let ([p, r], [q, s]) = (o.units(self.a), o.units(self.b));
+        let stretch = (length([p + s, r - q]) + length([p - s, r + q])) * Ivl::from(0.5);
+        (length(o.units(off)) + stretch).hi <= 1.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_curve::{Circle, Ellipse};
+    use scx_num::fmath;
+    use scx_num::units::Length;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::*;
+
+    /// A circle or an ellipse of semi-axes `a` and `b` about `(x, 0)` in a frame turned by `turn`,
+    /// `out` from the origin.
+    fn oval([a, b]: [f64; 2], x: f64, turn: f64, out: f64) -> Curve {
+        let at = Point3::new(out + x, out, out);
+        let away = Vec3::X * fmath::cos(turn) + Vec3::Y * fmath::sin(turn);
+        let f = Frame::new(at, Vec3::Z, away).unwrap();
+        let mm = Length::from_mm;
+        if a == b {
+            Curve::Circle(Circle::new(f, mm(a), Sense::Forward).unwrap())
+        } else {
+            Curve::Ellipse(Ellipse::new(f, mm(a), mm(b), Sense::Forward).unwrap())
+        }
     }
 
-    /// Whether the two are one curve within `tol`.
-    fn is(&self, o: &Self, tol: f64) -> bool {
-        let near = |x: &Self, y: &Self| (x.reach(y) - 1.0) * y.a.length().max(y.b.length()) <= tol;
-        near(self, o) && near(o, self)
+    fn plane(out: f64) -> Frame {
+        Frame::new(Point3::new(out, out, out), Vec3::Z, Vec3::X).unwrap()
+    }
+
+    /// `inner` is shown to lie in `outer`: as the new rail of the hole `outer`, and as the old outline
+    /// under the new one `outer`, alike.
+    fn inside(inner: &Curve, outer: &Curve, out: f64) -> bool {
+        let hole = leaves_more(&plane(out), (outer, Sense::Reversed), inner);
+        let outline = leaves_more(&plane(out), (inner, Sense::Forward), outer);
+        assert_eq!(hole, outline, "{inner:?} {outer:?}");
+        hole
+    }
+
+    /// An ellipse whose long tip is past the circle by far less than its size is never said to lie in
+    /// it, however little that is; nor the circle in the ellipse, whose short tip is as far within.
+    #[test]
+    fn a_tip_past_the_rim_by_a_last_bit_is_never_within() {
+        for turn in [0.0, 0.7] {
+            for out in [0.0, 1e5] {
+                for k in [5, 13, 15, 20, 30, 38] {
+                    let (r, d) = (8192.0, fmath::powi(0.5, k));
+                    let circle = oval([r, r], 0.0, turn, out);
+                    let ellipse = oval([r + d, r - d], 0.0, turn, out);
+                    assert!(!inside(&ellipse, &circle, out), "{turn} {out} {k}");
+                    assert!(!inside(&circle, &ellipse, out), "{turn} {out} {k}");
+                    // The same circle but off its middle.
+                    let off = oval([r, r], d, turn, out);
+                    assert!(!inside(&off, &circle, out) && !inside(&circle, &off, out));
+                }
+            }
+        }
+        // One curve is not shown to lie in itself: the flat is read.
+        let c = oval([3.0, 2.0], 0.0, 0.3, 0.0);
+        assert!(!inside(&c, &c, 0.0));
+    }
+
+    /// Rails that do leave more material are shown to, down to a gap a last bit cannot hide.
+    #[test]
+    fn a_rail_with_room_is_within() {
+        for turn in [0.0, 0.7] {
+            for out in [0.0, 1e5] {
+                for d in [1e-3, 1.0] {
+                    let circle = oval([10.0; 2], 0.0, 0.0, out);
+                    let ellipse = oval([10.0 - d, 7.0], 0.0, turn, out);
+                    assert!(inside(&ellipse, &circle, out), "{turn} {out} {d}");
+                    assert!(!inside(&circle, &ellipse, out), "{turn} {out} {d}");
+                    let long = oval([20.0, 10.0 + d], 0.0, turn, out);
+                    assert!(inside(&circle, &long, out), "{turn} {out} {d}");
+                    let off = oval([10.0 - 2.0 * d; 2], d, turn, out);
+                    assert!(inside(&off, &circle, out), "{turn} {out} {d}");
+                }
+            }
+        }
+    }
+
+    /// A spline is within a hole where its poles are, the rim's own points left open; an outline it
+    /// takes the place of is always read, and so is one of weights.
+    #[test]
+    fn a_spline_is_within_the_hole_that_holds_its_poles() {
+        let hole = oval([8192.0; 2], 0.0, 0.0, 0.0);
+        let square = |r: f64, weights: Option<Vec<f64>>| {
+            let at = [[r, 0.0], [0.0, r], [-r, 0.0], [0.0, -r], [r, 0.0]];
+            let points = at.map(|[x, y]| [x, y, 0.0]).to_vec();
+            let knots = vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0];
+            let knots = KnotVector::new(1, knots).unwrap();
+            Curve::Nurbs(NurbsCurve::new(knots, points, weights).unwrap().into())
+        };
+        let says = |new: &Curve, sense| leaves_more(&plane(0.0), (&hole, sense), new);
+        assert!(says(&square(8191.0, None), Sense::Reversed));
+        assert!(!says(&square(8191.0, None), Sense::Forward));
+        let weights = vec![1.0, 2.0, 1.0, 2.0, 1.0];
+        assert!(!says(&square(8191.0, Some(weights)), Sense::Reversed));
+        for k in [5, 20, 38] {
+            let r = 8192.0 + fmath::powi(0.5, k);
+            assert!(!says(&square(r, None), Sense::Reversed), "{k}");
+        }
     }
 }
