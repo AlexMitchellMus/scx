@@ -746,11 +746,16 @@ fn looked(
     if join == Join::Extend
         && let Some(hole) = crate::bend_holes::filled(body, own, asks, offsetting, budget, cx)?
     {
-        let around = |cx: &mut Cx<'_>| {
-            let moved = joined(&hole.cut.body, own, &hole.asks, offsetting, join, cx)?;
-            hole.drilled(moved.done, cx)
-        };
-        let done = counted(budget, cx, around, |d| Some(&d.report))??;
+        // The drilling goes on with what the move left of the grant.
+        let step = |cx: &mut Cx<'_>| joined(&hole.cut.body, own, &hole.asks, offsetting, join, cx);
+        let mut moved = counted(budget, cx, step, |g| Some(&g.done.report))??.done;
+        moved.report.work = 0;
+        let done = counted(
+            budget,
+            cx,
+            |cx| hole.drilled(moved, cx),
+            |d| Some(&d.report),
+        )??;
         return settled(done, budget).map(Gated::unpassed);
     }
     // A flat face that closes between others moved with it is taken out where it does, and the
