@@ -938,20 +938,25 @@ const ALONG_DEPTH: u32 = 24;
 const ALONG_READS: u64 = 1 << 14;
 
 /// The points [`searched_foot`] reads.
-const SEARCH_READS: u64 = 33 + 2 * 60 + 2;
+const SEARCH_READS: u64 = 33 + 2 * 60 + 1;
 
-/// A parameter of `curve` within `over` near its point nearest to `p`: the best of 33 evenly spaced
-/// ones, narrowed between its neighbours. No proof of the nearest: [`runs_along`] encloses how far
-/// the point it gives is, and any will do.
-fn searched_foot(curve: &Curve, over: Extent1d, p: Point3) -> f64 {
-    let far = |t: f64| curve.point(t).distance(p);
-    let nearer = |a: &f64, b: &f64| far(*a).total_cmp(&far(*b));
+/// A parameter within `over` near the one at which `far` is least, how far a curve's point is from a
+/// given one: the best of 33 evenly spaced ones, narrowed between its neighbours, each read once. No
+/// proof of the nearest: [`runs_along`] encloses how far the point it gives is, and any will do.
+fn searched_foot(mut far: impl FnMut(f64) -> f64, over: Extent1d) -> f64 {
     let step = over.length() / 32.0;
-    let best = (0..=32_u32)
-        .map(|k| (over.min() + step * f64::from(k)).min(over.max()))
-        .min_by(nearer)
-        .unwrap_or_else(|| over.min());
-    let (mut a, mut b) = ((best - step).max(over.min()), (best + step).min(over.max()));
+    let mut best = (over.min(), f64::INFINITY);
+    for k in 0..=32_u32 {
+        let t = (over.min() + step * f64::from(k)).min(over.max());
+        let d = far(t);
+        if d < best.1 {
+            best = (t, d);
+        }
+    }
+    let (mut a, mut b) = (
+        (best.0 - step).max(over.min()),
+        (best.0 + step).min(over.max()),
+    );
     for _ in 0..60 {
         let third = (b - a) / 3.0;
         if far(a + third) < far(b - third) {
@@ -961,7 +966,7 @@ fn searched_foot(curve: &Curve, over: Extent1d, p: Point3) -> f64 {
         }
     }
     let mid = 0.5 * (a + b);
-    if far(mid) < far(best) { mid } else { best }
+    if far(mid) < best.1 { mid } else { best.0 }
 }
 
 /// Whether every point of the edge's `curve` over `interval` is proved to lie within `tol` of the
@@ -1026,7 +1031,7 @@ fn runs_along(
             Ok(Inversion::Inside(f)) => f.at.max(over.min()).min(over.max()),
             Ok(Inversion::Outside(_)) if far(over.min()) <= far(over.max()) => over.min(),
             Ok(Inversion::Outside(_)) => over.max(),
-            Err(_) => searched_foot(on, over, p),
+            Err(_) => searched_foot(far, over),
         };
         let (p, q) = (curve.enclose_over(t, t), on.enclose_over(at, at));
         let away = norm3_upper([(p.x - q.x).mag(), (p.y - q.y).mag(), (p.z - q.z).mag()]);
@@ -2431,8 +2436,18 @@ fn reach_of_feet(
 }
 
 /// Whether the refused rail crosses the corner this trim takes (#2399).
-pub(crate) fn crosses_corner(body: &Brep, edge: EdgeId, leave: &crate::Leave) -> bool {
-    corner::across(body, edge, leave).is_some()
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+pub(crate) fn crosses_corner(
+    body: &Brep,
+    edge: EdgeId,
+    leave: &crate::Leave,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    Ok(corner::across(body, edge, leave, budget, stop)?.is_some())
 }
 
 /// The sheet of `plan`'s one chain (the module docs).
@@ -2478,7 +2493,7 @@ pub(crate) fn sheet_of(
         };
         let extended = if let [piece] = pieces.as_mut_slice()
             && piece.own
-            && let Some((c, end, cut)) = corner::at_end(body, plan, run)
+            && let Some((c, end, cut)) = corner::at_end(body, plan, run, budget, cx.stop)?
         {
             across = Some(c);
             corner::run_on(body, run, (c, end, cut), piece, tol, budget, cx.stop)?
@@ -3132,6 +3147,23 @@ mod tests {
     use super::*;
     use scx_num::vector3d::Vec3;
     use scx_nurbs::{KnotVector, NurbsCurve};
+
+    /// A foot is searched for with the reads that are charged for it, each once, and is the nearest
+    /// place of a distance with one least place, at an end or between.
+    #[test]
+    fn a_searched_foot_reads_what_is_charged() {
+        let over = Extent1d::new(-1.0, 3.0).unwrap();
+        for at in [-2.0, -1.0, 0.3, 1.0, 2.99, 3.0, 5.0] {
+            let mut reads = 0;
+            let far = |t: f64| {
+                reads += 1;
+                (t - at).abs()
+            };
+            let foot = searched_foot(far, over);
+            assert!((foot - at.clamp(-1.0, 3.0)).abs() < 1e-9, "{at}: {foot}");
+            assert_eq!(reads, SEARCH_READS);
+        }
+    }
 
     /// Row `PF8924`: an edge runs along a cut only where all of it lies on the cut's own part. The
     /// stretch next to the cut's end, on the same line, does not, nor one that leaves the cut

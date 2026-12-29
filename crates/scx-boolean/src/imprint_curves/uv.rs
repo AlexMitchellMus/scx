@@ -655,11 +655,14 @@ pub(crate) fn meets(
 /// place where they only come within the coincidence.
 const MET: f64 = 1e-3;
 
-/// The most halvings, and the most reads, a stretch between two meets is told by ([`beside`]).
+/// The most halvings, and the most parts read, a stretch between two meets is told by ([`beside`]),
+/// and the most spans of a curve or patches of a net that one read goes over there.
 const BESIDE_DEPTH: u32 = 10;
 const BESIDE_READS: u32 = 64;
+const BESIDE_SPANS: usize = 256;
 
-/// The meets of `found`, in their order along the first curve, each told once (row PF11574).
+/// The meets of `found`, in their order along the first curve and farther than `coin` apart on it,
+/// each told once (row PF11574).
 ///
 /// Two curves that come together at a shallow angle are within the coincidence of each other well
 /// before they meet, and the pairs of ranges there each give a place that is no root, only near
@@ -668,9 +671,12 @@ const BESIDE_READS: u32 = 64;
 /// place to the next ([`beside`]), only those where they meet stay, or the nearest where they meet
 /// at none.
 ///
-/// Every place where they meet stays, since the curves may change sides at each, and every one at
-/// an end of either curve, which is on the other there. So does what holds both ends of the first
-/// curve, which lies along the other.
+/// Of the places given, every one where the two points stand within [`MET`] of the coincidence of
+/// each other stays, since the curves may change sides at each, and every one at an end of either
+/// curve, which is on the other there. So does what holds both ends of the first curve, which lies
+/// along the other. That is a test of a residual, on the places given alone: of places within `coin`
+/// of each other on the first curve the caller has kept one, not always the end, and a root whose
+/// place was not brought near enough counts as a place that is only near.
 fn once_met(
     c: [&Curve2; 2],
     t: [Extent1d; 2],
@@ -692,6 +698,11 @@ fn once_met(
             .distance(surface.point(b.point(u)))
     };
     let met = MET * coin;
+    let mut pay = |work: usize| -> Result<(), BooleanError> {
+        stop.check()?;
+        budget.charge(work as u64)?;
+        Ok(())
+    };
     let mut out = Vec::with_capacity(found.len());
     let mut left = found;
     while let Some((first, rest)) = left.split_first() {
@@ -700,7 +711,7 @@ fn once_met(
         for next in rest {
             // two where they meet stay whatever lies between them
             let near = [last, next].into_iter().any(|m| gap(m) > met);
-            if !(near && beside(c, [*last, *next], surface, coin, budget, stop)?) {
+            if !(near && beside(c, [*last, *next], surface, coin, &mut pay)?) {
                 break;
             }
             (last, n) = (next, n + 1);
@@ -719,6 +730,37 @@ fn once_met(
     Ok(out)
 }
 
+/// What [`beside`] pays before each read, and where it looks at the stop.
+type Pay<'a> = &'a mut dyn FnMut(usize) -> Result<(), BooleanError>;
+
+/// The work of one read of `surface` over `uv`: the patches of a net there, or how much of a
+/// definition the read goes over ([`Surface::box_work`]). `None` where it is too much for one read.
+fn surface_work(surface: &Surface, uv: Extent2d) -> Option<usize> {
+    let net = match surface {
+        Surface::Nurbs(n) => n,
+        Surface::Procedural(p) => match p.exact_shared_net() {
+            Some(n) => n,
+            None => return Some(1 + surface.box_work(uv)).filter(|n| *n <= SPANS),
+        },
+        _ => return Some(1),
+    };
+    let along = |axis: ParamAxis, t: Ivl| {
+        let knots = net.knots(axis);
+        // a range past the net's ends is read on its own copies of it
+        net.own_parts(axis, t).map_or(knots.len(), |parts| {
+            let inner = |t: &Ivl| {
+                let from = knots.partition_point(|k| *k <= t.lo);
+                1 + knots.partition_point(|k| *k < t.hi).saturating_sub(from)
+            };
+            parts.iter().map(inner).sum()
+        })
+    };
+    let (u, v) = (uv.x_interval(), uv.y_interval());
+    let n = along(ParamAxis::U, Ivl::new(u.min(), u.max()))
+        .saturating_mul(along(ParamAxis::V, Ivl::new(v.min(), v.max())));
+    (n <= BESIDE_SPANS).then_some(n)
+}
+
 /// Whether two curves on `surface` are proved to keep within `coin` of each other from the meet
 /// `ends[0]` to the meet `ends[1]`, the parameter of the one taken evenly with the other's.
 ///
@@ -726,74 +768,104 @@ fn once_met(
 /// between its two ends by no more than `h / 4` of how much its derivative varies there, and the
 /// two straight ways stand no farther apart than their ends do. The stretch is halved until these
 /// three together are within `coin`; one whose middle is farther off is not told, nor one not told
-/// in [`BESIDE_DEPTH`] halvings or [`BESIDE_READS`]. Each read is charged before it is made.
+/// in [`BESIDE_DEPTH`] halvings or [`BESIDE_READS`], nor one with a read of a curve or a net over
+/// more than [`BESIDE_SPANS`] spans or patches, which is not made. Each read is paid by what it
+/// goes over before it is made.
 fn beside(
     [a, b]: [&Curve2; 2],
     ends: [(f64, f64); 2],
     surface: &Surface,
     coin: f64,
-    budget: &mut Budget,
-    stop: &Stop,
+    pay: Pay<'_>,
 ) -> Result<bool, BooleanError> {
-    // at most how far apart the two are at `at`
-    let apart = |(s, u): (f64, f64)| -> Option<f64> {
-        let p = space_box(surface, a.enclose_over(s, s))?;
-        let q = space_box(surface, b.enclose_over(u, u))?;
+    let curve = |c: &Curve2, r: [f64; 2], pay: Pay<'_>| -> Result<bool, BooleanError> {
+        let n = spans_read(c, r);
+        if n <= BESIDE_SPANS {
+            pay(n)?;
+        }
+        Ok(n <= BESIDE_SPANS)
+    };
+    let over = |p: Point2<Ivl>, pay: Pay<'_>| -> Result<Option<Extent2d>, BooleanError> {
+        let uv = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi);
+        let Some((uv, n)) = uv.and_then(|uv| Some((uv, surface_work(surface, uv)?))) else {
+            return Ok(None);
+        };
+        pay(n)?;
+        Ok(Some(uv))
+    };
+    let place = |c: &Curve2, t: f64, pay: Pay<'_>| -> Result<Option<Extent3d>, BooleanError> {
+        if !curve(c, [t, t], pay)? {
+            return Ok(None);
+        }
+        let uv = over(c.enclose_over(t, t), pay)?;
+        Ok(uv.and_then(|uv| surface.box_over(uv)))
+    };
+    // the places `m` with at most how far apart the two are there, within `coin`
+    let near = |m: (f64, f64), pay: Pay<'_>| -> Result<Option<_>, BooleanError> {
+        let (Some(p), Some(q)) = (place(a, m.0, pay)?, place(b, m.1, pay)?) else {
+            return Ok(None);
+        };
         let off = |lo: f64, hi: f64, x: f64, y: f64| {
             let d = Ivl::new(lo, hi) - Ivl::new(x, y);
             d.mag()
         };
         let ([p0, p1], [q0, q1]) = ([p.min(), p.max()], [q.min(), q.max()]);
-        Some(norm3_upper([
+        let apart = norm3_upper([
             off(p0.x, p1.x, q0.x, q1.x),
             off(p0.y, p1.y, q0.y, q1.y),
             off(p0.z, p1.z, q0.z, q1.z),
-        ]))
+        ]);
+        Ok((apart <= coin).then_some((m, apart)))
     };
     // at most how far `c` stands off its chord over `x` to `y`
-    let bow = |c: &Curve2, x: f64, y: f64| -> Option<Ivl> {
-        let j = c.enclose_jet_over(x.min(y), x.max(y));
-        let over = Extent2d::from_bounds(j.point.x.lo, j.point.y.lo, j.point.x.hi, j.point.y.hi)?;
-        let (su, sv) = surface.partials_over(over)?;
+    let bow = |c: &Curve2, x: f64, y: f64, pay: Pay<'_>| -> Result<Option<f64>, BooleanError> {
+        let r = [x.min(y), x.max(y)];
+        if !curve(c, r, pay)? {
+            return Ok(None);
+        }
+        let j = c.enclose_jet_over(r[0], r[1]);
+        let Some((su, sv)) = over(j.point, pay)?.and_then(|uv| surface.partials_over(uv)) else {
+            return Ok(None);
+        };
         let d = su * j.d[0].x + sv * j.d[0].y;
         let wide = [d.x, d.y, d.z].map(|x| (Ivl::from(x.hi) - Ivl::from(x.lo)).mag());
         let h = Ivl::from(y) - Ivl::from(x);
-        Some((h * Ivl::from(norm3_upper(wide))).times_point(0.25))
+        // a chord error is a length: its bound is the larger end of its enclosure
+        Ok(Some(
+            (h * Ivl::from(norm3_upper(wide))).times_point(0.25).mag(),
+        ))
     };
-    let mut pay = || -> Result<(), BooleanError> {
-        budget.charge(1)?;
-        stop.check()?;
-        Ok(())
-    };
-    pay()?;
-    let near = |m: (f64, f64)| apart(m).filter(|d| *d <= coin).map(|d| (m, d));
-    let [Some(first), Some(last)] = ends.map(near) else {
+    let (Some(first), Some(last)) = (near(ends[0], pay)?, near(ends[1], pay)?) else {
         return Ok(false);
     };
     let mut stack = vec![(first, last, 0_u32)];
     let mut reads = 0_u32;
-    while let Some((x, y, depth)) = stack.pop() {
+    while !stack.is_empty() && reads < BESIDE_READS {
+        let Some((x, y, depth)) = stack.pop() else {
+            break;
+        };
         reads += 1;
-        pay()?;
         let ((s0, u0), (s1, u1)) = (x.0, y.0);
-        let (Some(p), Some(q)) = (bow(a, s0, s1), bow(b, u0, u1)) else {
+        let Some(p) = bow(a, s0, s1, pay)? else {
             return Ok(false);
         };
-        // a chord error is a length: its bound is the larger end of its enclosure
-        let off = Ivl::from(x.1.max(y.1)) + Ivl::from(p.mag()) + Ivl::from(q.mag());
+        let Some(q) = bow(b, u0, u1, pay)? else {
+            return Ok(false);
+        };
+        let off = Ivl::from(x.1.max(y.1)) + Ivl::from(p) + Ivl::from(q);
         if off.hi <= coin {
             continue;
         }
-        if depth >= BESIDE_DEPTH || reads >= BESIDE_READS {
+        if depth >= BESIDE_DEPTH {
             return Ok(false);
         }
-        let Some(mid) = near((0.5 * (s0 + s1), 0.5 * (u0 + u1))) else {
+        let Some(mid) = near((0.5 * (s0 + s1), 0.5 * (u0 + u1)), pay)? else {
             return Ok(false);
         };
         stack.push((x, mid, depth + 1));
         stack.push((mid, y, depth + 1));
     }
-    Ok(true)
+    Ok(stack.is_empty())
 }
 
 /// The uv box `c` reaches over `t`, each side within `coin` of its own, on a surface with a
@@ -3873,5 +3945,141 @@ mod tests {
                 "{off}: {found:?}"
             );
         }
+    }
+
+    /// The two lines y = 0 and y = 3e-6 of a plane as curves of `n` spans, near each other all
+    /// along.
+    fn side_by_side(n: usize) -> [Curve2; 2] {
+        [0.0, 3e-6].map(|y| {
+            let at = |i: usize| i as f64 / n as f64;
+            let mut knots: Vec<f64> = (0..=n).map(at).collect();
+            knots.insert(0, 0.0);
+            knots.push(1.0);
+            let points = (0..=n).map(|i| [at(i), y]).collect();
+            let knots = KnotVector::new(1, knots).unwrap();
+            Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+        })
+    }
+
+    /// What [`beside`] tells of the curves from `r[0]` to `r[1]`, with the payments it made; the
+    /// caller's stop is set at the payment `stop_at`.
+    fn told(
+        [a, b]: &[Curve2; 2],
+        surface: &Surface,
+        r: [f64; 2],
+        stop_at: usize,
+    ) -> (Result<bool, BooleanError>, Vec<usize>) {
+        let (stop, mut paid) = (Stop::new(), Vec::new());
+        let told = beside([a, b], r.map(|t| (t, t)), surface, 1e-5, &mut |n| {
+            if paid.len() == stop_at {
+                stop.set();
+            }
+            stop.check()?;
+            paid.push(n);
+            Ok(())
+        });
+        (told, paid)
+    }
+
+    /// A read of the stretch between two places is paid by the spans it goes over, and one over
+    /// more than [`BESIDE_SPANS`] is not made: the places stay two. A short stretch of a long curve
+    /// costs what is in it.
+    #[test]
+    fn a_stretch_is_paid_by_its_spans_before_it_is_read() {
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        for n in [8, 256, 16384, 65536] {
+            let c = side_by_side(n);
+            let (long, paid) = told(&c, &plane, [0.125, 0.875], usize::MAX);
+            assert_eq!(long.unwrap(), n * 3 / 4 <= BESIDE_SPANS, "{n}");
+            assert!(paid.iter().all(|p| *p <= BESIDE_SPANS), "{n}: {paid:?}");
+            let sum: usize = paid.iter().sum();
+            if n * 3 / 4 <= BESIDE_SPANS {
+                assert!(sum >= 2 * n * 3 / 4, "{n}: {sum}");
+            } else {
+                assert!(sum <= 16, "{n}: {sum}");
+            }
+            let short = [0.5, 0.5 + 8.0 / n.max(16) as f64];
+            let (short, paid) = told(&c, &plane, short, usize::MAX);
+            assert!(short.unwrap(), "{n}");
+            assert!(paid.iter().sum::<usize>() <= 40, "{n}: {paid:?}");
+        }
+    }
+
+    /// A stop set at any payment ends it there, and so does a grant one short.
+    #[test]
+    fn a_stop_and_a_short_grant_end_the_read_of_a_stretch() {
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let c = side_by_side(256);
+        let (_, all) = told(&c, &plane, [0.125, 0.875], usize::MAX);
+        for k in 0..all.len() {
+            let (cut, paid) = told(&c, &plane, [0.125, 0.875], k);
+            assert!(matches!(cut, Err(BooleanError::Cancelled)), "{k}: {cut:?}");
+            assert_eq!(paid, all[..k]);
+        }
+        let need = all.iter().sum::<usize>() as u64;
+        let found = [(0.125, 0.125), (0.875, 0.875)];
+        let once = |grant: u64| {
+            let (mut budget, stop) = (Budget::new(grant), Stop::new());
+            let t = [span(0.0, 1.0); 2];
+            once_met([&c[0], &c[1]], t, &plane, &found, 1e-5, &mut budget, &stop)
+        };
+        assert!(matches!(
+            once(need - 1),
+            Err(BooleanError::Exhausted { .. })
+        ));
+        assert_eq!(once(need).unwrap().len(), 1);
+    }
+
+    /// The patches of a net under a read are paid too, in both directions together, and too many
+    /// are not read.
+    #[test]
+    fn the_patches_under_a_stretch_are_paid() {
+        let flat = |n: usize| {
+            let at = |i: usize| i as f64 / n as f64;
+            let mut knots: Vec<f64> = (0..=n).map(at).collect();
+            knots.insert(0, 0.0);
+            knots.push(1.0);
+            let points = (0..=n)
+                .flat_map(|i| (0..=n).map(move |j| [at(i), at(j), 0.0]))
+                .collect();
+            let [ku, kv] = [0, 1].map(|_| KnotVector::new(1, knots.clone()).unwrap());
+            let net = scx_nurbs_surface::Net::new(n + 1, n + 1, points).unwrap();
+            Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()))
+        };
+        let across = [0.0, 3e-6]
+            .map(|y| Curve2::Line(Line2::new(Point2::new(0.0, y), Vec2::new(1.0, 1.0)).unwrap()));
+        for (n, taken) in [(8, true), (16, true), (64, false)] {
+            let surface = flat(n);
+            let (told, paid) = told(&across, &surface, [0.13, 0.87], usize::MAX);
+            assert_eq!(told.unwrap(), taken, "{n}");
+            assert!(paid.iter().all(|p| *p <= BESIDE_SPANS), "{n}: {paid:?}");
+            let most = paid.into_iter().max().unwrap();
+            assert_eq!(most > n * n / 3, taken, "{n}: {most}");
+        }
+    }
+
+    /// Not more than [`BESIDE_READS`] parts are read, whether the last was told or not.
+    #[test]
+    fn a_stretch_is_told_in_so_many_parts_at_most() {
+        // the two run side by side on circles, so every part has the same bow
+        let arc = |r: f64| {
+            let frame = Frame2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+            Curve2::Circle(Circle2::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let c = [arc(1.0), arc(1.0 + 3e-6)];
+        let mut last = Vec::new();
+        for run in [1e-3, 0.01, 0.05, 0.1, 0.2, 0.4, 0.8] {
+            let (told, paid) = told(&c, &plane, [0.0, run], usize::MAX);
+            // four payments a place, and as many a part; a part halved has a place more
+            assert!(
+                paid.len() <= 8 + 8 * BESIDE_READS as usize,
+                "{run}: {}",
+                paid.len()
+            );
+            last.push(told.unwrap());
+        }
+        assert!(last[0] && !last[6], "{last:?}");
+        assert!(last.is_sorted_by(|a, b| a >= b), "{last:?}");
     }
 }

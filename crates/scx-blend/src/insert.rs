@@ -4561,9 +4561,15 @@ fn cap_refused_as_too_large(
         && let [ask] = asks
         && ask.edges.as_slice() == [*edge]
         && ball_of(ask).is_some()
-        && crate::crease_sheet::crosses_corner(body, *edge, leave)
     {
-        return sized_by_faces(body, asks, opts, refused, cx);
+        let mut budget = cx.budget();
+        let crosses = crate::crease_sheet::crosses_corner(body, *edge, leave, &mut budget, cx.stop);
+        cx.scratch.note_charged(budget.used());
+        match crosses {
+            Ok(true) => return sized_by_faces(body, asks, opts, refused, cx),
+            Ok(false) => {}
+            Err(stopped) => return stopped,
+        }
     }
     if !matches!(
         refused,

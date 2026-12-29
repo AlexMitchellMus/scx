@@ -5,7 +5,7 @@
 
 use scx_boolean::Cut;
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::frame::Frame;
@@ -160,7 +160,117 @@ impl Across {
 
 /// A rail of the plane/cone intersection crossed the next sharp edge bordering
 /// the end plane. The straight generator of a cone has its own trim.
-pub(super) fn across(body: &Brep, edge: EdgeId, leave: &Leave) -> Option<Across> {
+///
+/// The edges and uses it walks are charged as they are read.
+pub(super) fn across(
+    body: &Brep,
+    edge: EdgeId,
+    leave: &Leave,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Across>, InsertError> {
+    let Some((edge, faces)) = picked(body, edge, leave) else {
+        return Ok(None);
+    };
+    let Some(&v) = edge.ends().get(leave.end()) else {
+        return Ok(None);
+    };
+    let Some(plane) = end_at(body, v, faces, budget, stop)? else {
+        return Ok(None);
+    };
+    let wall = leave.onto();
+    let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+    if !matches!(surface(plane), Some(Surface::Plane(_)))
+        || !matches!(
+            surface(wall),
+            Some(Surface::Plane(_) | Surface::Cylinder(_))
+        )
+        || wall == plane
+    {
+        return Ok(None);
+    }
+    let Some(crossed) = body.edge(leave.edge()) else {
+        return Ok(None);
+    };
+    if crossed.ends().contains(&v) {
+        return Ok(None);
+    }
+    // The edge from the picked vertex to the corner is on the end plane and
+    // on the support that lost the rail.
+    let mut support = None;
+    for fin in crossed.fins() {
+        stop.check()?;
+        budget.charge(1)?;
+        if faces.contains(&fin.face) {
+            support = Some(fin.face);
+            break;
+        }
+    }
+    let (Some(support), Some(at)) = (support, body.vertex(v)) else {
+        return Ok(None);
+    };
+    let mut opposite = None;
+    if let Some(w) = edge.ends().into_iter().find(|&w| w != v) {
+        opposite = end_at(body, w, faces, budget, stop)?
+            .filter(|&g| matches!(surface(g), Some(Surface::Cylinder(_))));
+    }
+    for e in at.edges() {
+        stop.check()?;
+        budget.charge(1)?;
+        if !e.ends().iter().any(|w| crossed.ends().contains(w)) {
+            continue;
+        }
+        let mut on = [false; 2];
+        for fin in e.fins() {
+            stop.check()?;
+            budget.charge(1)?;
+            on = [on[0] || fin.face == plane, on[1] || fin.face == support];
+        }
+        if on == [true; 2] {
+            return Ok(Some(Across {
+                plane,
+                wall,
+                rim: leave.edge(),
+                opposite,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// The one face at `v` that is not among `known`, each edge and use of it read charged; `None`
+/// where there is none, or a second, at which the walk ends.
+fn end_at(
+    body: &Brep,
+    v: VertexId,
+    known: [FaceId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<FaceId>, InsertError> {
+    let Some(at) = body.vertex(v) else {
+        return Ok(None);
+    };
+    let mut end = None;
+    for e in at.edges() {
+        stop.check()?;
+        budget.charge(1)?;
+        for fin in e.fins() {
+            stop.check()?;
+            budget.charge(1)?;
+            if known.contains(&fin.face) || end == Some(fin.face) {
+                continue;
+            }
+            if end.is_some() {
+                return Ok(None);
+            }
+            end = Some(fin.face);
+        }
+    }
+    Ok(end)
+}
+
+/// The picked edge where it is a sharp hyperbola between a plane and a cone, with the two faces.
+fn picked<'a>(body: &'a Brep, edge: EdgeId, leave: &Leave) -> Option<(Edge<'a>, [FaceId; 2])> {
     let edge = body.edge(edge)?;
     if leave.smooth()
         || leave.contact().is_some()
@@ -183,55 +293,22 @@ pub(super) fn across(body: &Brep, edge: EdgeId, leave: &Leave) -> Option<Across>
     ) {
         return None;
     }
-    let v = *edge.ends().get(leave.end())?;
-    let plane = crate::crease_trim::end_face(body, v, &faces)?;
-    let wall = leave.onto();
-    if !matches!(body.face(plane)?.surface(), Surface::Plane(_))
-        || !matches!(
-            body.face(wall)?.surface(),
-            Surface::Plane(_) | Surface::Cylinder(_)
-        )
-    {
-        return None;
-    }
-    let crossed = body.edge(leave.edge())?;
-    if crossed.ends().contains(&v) || wall == plane {
-        return None;
-    }
-    // The edge from the picked vertex to the corner is on the end plane and
-    // on the support that lost the rail.
-    let support = crossed.fins().find(|f| faces.contains(&f.face))?.face;
-    let opposite = edge
-        .ends()
-        .into_iter()
-        .find(|&w| w != v)
-        .and_then(|w| crate::crease_trim::end_face(body, w, &faces))
-        .filter(|&g| {
-            matches!(
-                body.face(g).map(scx_brep::Face::surface),
-                Some(Surface::Cylinder(_))
-            )
-        });
-    body.vertex(v)?
-        .edges()
-        .any(|e| {
-            e.ends().iter().any(|w| crossed.ends().contains(w))
-                && e.fins().any(|f| f.face == plane)
-                && e.fins().any(|f| f.face == support)
-        })
-        .then_some(Across {
-            plane,
-            wall,
-            rim: leave.edge(),
-            opposite,
-        })
+    Some((edge, faces))
 }
 
 /// One constant-radius round, with its own supports throughout and one leave.
-pub(super) fn at_end(body: &Brep, plan: &Plan, run: &Run) -> Option<(Across, usize, EndCut)> {
-    let [one] = plan.chains() else { return None };
+pub(super) fn at_end(
+    body: &Brep,
+    plan: &Plan,
+    run: &Run,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Across, usize, EndCut)>, InsertError> {
+    let [one] = plan.chains() else {
+        return Ok(None);
+    };
     let [Overflow::Leaves { leave, .. }] = plan.overflows() else {
-        return None;
+        return Ok(None);
     };
     if one.bend() != Bend::Convex
         || one.chain().is_closed()
@@ -239,17 +316,19 @@ pub(super) fn at_end(body: &Brep, plan: &Plan, run: &Run) -> Option<(Across, usi
         || run.blend().section() != Section::Circle
         || !matches!(run.blend().size(), Size::Constant(_))
     {
-        return None;
+        return Ok(None);
     }
-    let across = across(body, run.lead(), leave)?;
-    let Surface::Plane(p) = body.face(across.plane)?.surface() else {
-        return None;
+    let Some(across) = across(body, run.lead(), leave, budget, stop)? else {
+        return Ok(None);
     };
-    let cut = EndCut::new(
-        core::slice::from_ref(p.frame()),
-        body.edge(run.lead())?.middle()?,
-    )?;
-    Some((across, leave.end(), cut))
+    let cut = || {
+        let Surface::Plane(p) = body.face(across.plane)?.surface() else {
+            return None;
+        };
+        let middle = body.edge(run.lead())?.middle()?;
+        EndCut::new(core::slice::from_ref(p.frame()), middle)
+    };
+    Ok(cut().map(|cut| (across, leave.end(), cut)))
 }
 
 /// Carry the net on over the trace's own spans, marching on as for an open
@@ -314,12 +393,12 @@ fn past(
             spans.next()
         } {
             stop.check()?;
+            budget.charge(1)?;
             let [a, b] = span.t();
             let t = if lower { a } else { b };
             if (lower && t >= *to) || (!lower && t <= *to) {
                 continue;
             }
-            budget.charge(1)?;
             let seeds = r.blend().supports().each_ref().map(|s| s.rail().point(t));
             let Ok(st) = r.blend().station_from(t, seeds) else {
                 continue;
@@ -347,4 +426,50 @@ fn past(
     reached(&on, budget)?;
     piece.blend = on.blend().clone();
     Ok(Some(on))
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::units::Length;
+
+    use super::*;
+
+    /// The face at a block's corner beside the two given is found for a payment an edge and a use,
+    /// and two such faces end the walk; a grant or a stop short of it ends it too.
+    #[test]
+    fn the_walk_round_a_corner_is_paid() {
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let side = Length::from_mm(2.0);
+        let body = scx_make::block(&Frame::WORLD, [side; 3], &mut cx)
+            .unwrap()
+            .body;
+        let v = body.vertices().next().unwrap();
+        let mut at: Vec<FaceId> = v.edges().flat_map(|e| e.fins().map(|f| f.face)).collect();
+        at.sort_unstable();
+        at.dedup();
+        let [a, b, c] = *at.as_slice() else {
+            panic!("{at:?}");
+        };
+        let walk = |known: [FaceId; 2], limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let end = end_at(&body, v.id(), known, &mut budget, stop);
+            (end, budget.used())
+        };
+        // three edges of two uses each
+        let (end, used) = walk([a, b], u64::MAX, &stop);
+        assert_eq!((end.unwrap(), used), (Some(c), 9));
+        let (two, used) = walk([a, a], u64::MAX, &stop);
+        assert!(two.unwrap().is_none() && used <= 9);
+        for limit in 0..9 {
+            let (short, _) = walk([a, b], limit, &stop);
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{limit}");
+        }
+        stop.set();
+        let (stopped, used) = walk([a, b], u64::MAX, &stop);
+        assert!(matches!(stopped, Err(InsertError::Stopped)) && used == 0);
+    }
 }
