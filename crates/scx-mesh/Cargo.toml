@@ -14,7 +14,7 @@ publish.workspace = true
 # bodies (the faces a distance is measured to); scx-curve's and scx-surface's kinds (the
 # closed forms); scx-num's points, extents, intervals, budget and units. scx-make's prism
 # (MK14) and scx-planar's regions: the body and profile an extrusion is recognised as.
-# scx-boolean's n-ary union (BO11) joins shoulder parts' pieces; scx-tess's constrained
+# scx-boolean's n-ary union (BO11) joins shoulder parts' pieces; scx-algo's constrained
 # Delaunay triangulation caps their sections (research 78 ME5).
 scx-algo = { path = "../scx-algo" }
 scx-base = { path = "../scx-base" }
@@ -27,7 +27,6 @@ scx-mass = { path = "../scx-mass" }
 scx-num = { path = "../scx-num" }
 scx-planar = { path = "../scx-planar" }
 scx-surface = { path = "../scx-surface" }
-scx-tess = { path = "../scx-tess" }
 
 [dev-dependencies]
 # The full check of a body made from a mesh (needle_block, PF7346).
@@ -38,6 +37,8 @@ scx-bodyq = { path = "../scx-bodyq" }
 # region scx-planar builds).
 scx-planar = { path = "../scx-planar" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
+# The meshes of bodies that the reconstruction tests read back.
+scx-tess = { path = "../scx-tess" }
 # The net a face is meshed past the cut of.
 scx-nurbs = { path = "../scx-nurbs" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }

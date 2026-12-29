@@ -138,15 +138,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "scx-interchange"
-version = "0.1.0"
-dependencies = [
- "scx-algo",
- "scx-base",
- "scx-num",
-]
-
-[[package]]
 name = "scx-make"
 version = "0.1.0"
 dependencies = [
@@ -194,7 +185,6 @@ dependencies = [
  "scx-num",
  "scx-planar",
  "scx-surface",
- "scx-tess",
 ]
 
 [[package]]
@@ -237,7 +227,6 @@ dependencies = [
  "scx-num",
  "scx-nurbs",
  "scx-profile",
- "scx-surface",
 ]
 
 [[package]]
@@ -341,31 +330,4 @@ dependencies = [
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",
-]
-
-[[package]]
-name = "scx-tess"
-version = "0.1.0"
-dependencies = [
- "scx-algo",
- "scx-base",
- "scx-brep",
- "scx-curve",
- "scx-interchange",
- "scx-num",
- "scx-nurbs",
- "scx-nurbs-surface",
- "scx-surface",
- "scx-tess-model",
-]
-
-[[package]]
-name = "scx-tess-model"
-version = "0.1.0"
-dependencies = [
- "scx-interchange",
- "scx-num",
- "scx-nurbs",
- "scx-nurbs-surface",
- "scx-surface",
 ]

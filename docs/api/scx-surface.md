@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 3: the analytic surface kinds, in closed form (research 63 §4).
 
-**Layer:** 3 · **Path:** `scx_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md) · **Public items:** 1777 (1777 with a doc comment)
+**Layer:** 3 · **Path:** `scx_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md) · **Public items:** 1775 (1775 with a doc comment)
 
 ### Entry-point functions
 
@@ -1506,12 +1506,10 @@
 | `scx_surface::certificate::Analytic` | `enum Analytic` | [kind.rs](../../crates/scx-surface/src/certificate/kind.rs) | An exact analytic surface a certificate compares a NURBS surface with. |
 | `Analytic::of` | `fn of(s: &Surface) -> Option<Self>` | [kind.rs](../../crates/scx-surface/src/certificate/kind.rs) | The analytic kind `s` is, or `None` for a NURBS or procedural surface. |
 | `scx_surface::certificate::Node` | `struct Node` | [span.rs](../../crates/scx-surface/src/certificate/span.rs) | One end of a span: the rail's parameter there and the surface's parameters. |
-| `scx_surface::certificate::Proof` | `enum Proof<P>` | [certificate.rs](../../crates/scx-surface/src/certificate.rs) | What a certificate proves of a form and its exact counterpart, with `P` the parameter of a witness (`f64` on a curve, `Point2` on a surface). |
 | `scx_surface::certificate::SpanBound` | `enum SpanBound` | [span.rs](../../crates/scx-surface/src/certificate/span.rs) | What `span_bound` proves. |
 | `scx_surface::certificate::SpanCertificate` | `struct SpanCertificate<'a>` | [span.rs](../../crates/scx-surface/src/certificate/span.rs) | `span_bound` for many spans of one surface and one rail: the surface's Bezier patches, the rail's spans and the knot lines are built once, at the first span, and each patch's forms when a segment first lands in it, then shared by every later span. |
 | `SpanCertificate::new` | `fn new(surface: &'a NurbsSurface<3>, rail: &'a NurbsCurve<3>) -> Self` | [span.rs](../../crates/scx-surface/src/certificate/span.rs) | The certificate of `rail` against `surface`; nothing is built until the first span. |
 | `SpanCertificate::bound` | `fn bound(&mut self, a: Node, b: Node, tol: Accuracy, budget: &mut Budget, stop: &Stop) -> Result<SpanBound, SurfaceError>` | [span.rs](../../crates/scx-surface/src/certificate/span.rs) | The proved bound of the distance between the surface and the rail between the nodes `a` and `b`: `span_bound`'s, with its errors. |
-| `scx_surface::certificate::Turn` | `enum Turn` | [circle.rs](../../crates/scx-surface/src/certificate/circle.rs) | Which way a curve turns about an axis (`turn_about_axis`). |
 | `scx_surface::datum::Analytic` | `enum Analytic` | [datum.rs](../../crates/scx-surface/src/datum.rs) | An analytic surface by its parameters, directions unit: the view the datum constructions read of a `Surface`'s analytic kinds. |
 | `scx_surface::frames::Corner` | `struct Corner` | [frames.rs](../../crates/scx-surface/src/frames.rs) | A corner between two pieces: where the tangent jumps. |
 | `scx_surface::frames::CurveFrames` | `struct CurveFrames` | [curve.rs](../../crates/scx-surface/src/frames/curve.rs) | A frame along a curve, one station per parameter asked. |
@@ -2181,9 +2179,10 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_surface::candidates` | `candidates` | [recognize.rs](../../crates/scx-surface/src/recognize.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::certificate::Analytic` | `Analytic` | [kind.rs](../../crates/scx-surface/src/certificate/kind.rs) | [certificate.rs](../../crates/scx-surface/src/certificate.rs) |
 | `scx_surface::certificate::Node` | `Node` | [span.rs](../../crates/scx-surface/src/certificate/span.rs) | [certificate.rs](../../crates/scx-surface/src/certificate.rs) |
+| `scx_surface::certificate::Proof` | [`scx-curve`](scx-curve.md) `Proof` | [certificate.rs](../../crates/scx-curve/src/certificate.rs) | [certificate.rs](../../crates/scx-surface/src/certificate.rs) |
 | `scx_surface::certificate::SpanBound` | `SpanBound` | [span.rs](../../crates/scx-surface/src/certificate/span.rs) | [certificate.rs](../../crates/scx-surface/src/certificate.rs) |
 | `scx_surface::certificate::SpanCertificate` | `SpanCertificate` | [span.rs](../../crates/scx-surface/src/certificate/span.rs) | [certificate.rs](../../crates/scx-surface/src/certificate.rs) |
-| `scx_surface::certificate::Turn` | `Turn` | [circle.rs](../../crates/scx-surface/src/certificate/circle.rs) | [certificate.rs](../../crates/scx-surface/src/certificate.rs) |
+| `scx_surface::certificate::Turn` | [`scx-curve`](scx-curve.md) `Turn` | [circle.rs](../../crates/scx-curve/src/certificate/circle.rs) | [certificate.rs](../../crates/scx-surface/src/certificate.rs) |
 | `scx_surface::certificate::arc_sweep` | `arc_sweep` | [circle.rs](../../crates/scx-surface/src/certificate/circle.rs) | [certificate.rs](../../crates/scx-surface/src/certificate.rs) |
 | `scx_surface::certificate::line_bound` | `line_bound` | [span.rs](../../crates/scx-surface/src/certificate/span.rs) | [certificate.rs](../../crates/scx-surface/src/certificate.rs) |
 | `scx_surface::certificate::on_analytic` | `on_analytic` | [kind.rs](../../crates/scx-surface/src/certificate/kind.rs) | [certificate.rs](../../crates/scx-surface/src/certificate.rs) |
