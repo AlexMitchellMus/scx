@@ -664,8 +664,9 @@ fn a_lens_with_a_post_or_a_hole_in_it() {
     }
 }
 
-/// #649. A hole 9.9 or 9.99 mm off centre in a disc, with both top
-/// rims rounded. At inset w the section is a disc of radius 15-w less
+/// #649. On a wall between one and two radii wide the rails cross each
+/// other without either leaving the flat. Below one radius each also
+/// crosses the opposite rim. At inset w the section is a disc of radius 15-w less
 /// its intersection with the hole of radius 5+w. Past first contact
 /// the intersection consists of the two circular segments.
 #[test]
@@ -687,7 +688,12 @@ fn the_two_rounds_on_an_eccentric_bore_do_not_depend_on_the_seams() {
         size: 0.5,
         round: true,
     };
-    for (d, expected) in [(9.9, 3_135.087_086), (9.99, 3_135.193_930)] {
+    for (d, expected) in [
+        (9.40, 3_134.863_600),
+        (9.49, 3_134.877_016),
+        (9.90, 3_135.087_086),
+        (9.99, 3_135.193_930),
+    ] {
         let area = |w: f64| {
             let (a, b) = (15. - w, 5. + w);
             let disc = |r: f64| 0.5 * TAU * r * r;
@@ -719,6 +725,81 @@ fn the_two_rounds_on_an_eccentric_bore_do_not_depend_on_the_seams() {
                 let out =
                     made_by(proofs, &b, &edges, ask).unwrap_or_else(|e| panic!("{case}: {e}"));
                 sound(&case, &out);
+                let got = vol(&out);
+                assert!((got - want).abs() < 1e-5, "{case}: {got} {want}");
+            }
+        }
+    }
+}
+
+/// The same on a disc that leans and stands far off, its seams beside the places the rails cross
+/// and well away from them: there a rail's turn and its circle's axis carry the last digits of the
+/// frame. And a wall as thick as the round, or up to the resolution thicker, where each rail comes up
+/// to the other rim and touches it.
+#[test]
+fn the_two_rounds_on_an_eccentric_bore_on_a_leaning_disc() {
+    let at = Point3::new(120.0, -45.0, 33.0);
+    let place = Frame::new(at, Vec3::new(0.3, -0.5, 0.8), Vec3::new(1.0, 0.2, 0.1)).unwrap();
+    let (z, size) = (Vec3::from(place.z()), 0.5);
+    let ask = Blend { size, round: true };
+    let far = [(180.0, 90.0), (270.0, 180.0), (123.4, 200.0), (12.0, 100.0)];
+    for d in [9.4, 9.49, 9.5 - 1e-5, 9.5 - 1e-6, 9.5] {
+        let left = |w: f64| {
+            let a = 15.0 - w;
+            0.5 * TAU * a * a - lens_of([a, 5.0 + w], d)
+        };
+        let want = volume_of(left, HIGH, ask);
+        // where the rails cross, as angles about the two axes
+        let (a, b) = (15.0 - size, 5.0 + size);
+        let x = (d * d + a * a - b * b) / (2.0 * d);
+        let (u, v) = (
+            fmath::acos(x / a).to_degrees(),
+            fmath::acos((x - d) / b).to_degrees(),
+        );
+        let hair = 1e-6_f64.to_degrees();
+        let beside = [(u, v), (u + hair, -v), (-u, v - hair)];
+        let seams = far.map(|s| (s, false)).into_iter();
+        for ((outer, inner), near) in seams.chain(beside.map(|s| (s, true))) {
+            let post = |x: f64, r: f64, low: f64, high: f64, seam: f64| {
+                let foot = place.origin() + z * low;
+                let f = Frame::new(foot, z, Vec3::from(place.x())).unwrap();
+                part(&f, &[Side::Post([x, 0.0], r)], high - low, seam)
+            };
+            let b = cut(
+                &post(0.0, 15.0, 0.0, HIGH, outer),
+                &post(d, 5.0, -1.0, 7.0, inner),
+            );
+            let edges = rim(&b, at + z * HIGH, z);
+            assert_eq!(edges.len(), 2);
+            for proofs in BOTH {
+                let case = format!("offset {d}, seams {outer}/{inner}, {proofs:?}");
+                let out =
+                    made_by(proofs, &b, &edges, ask).unwrap_or_else(|e| panic!("{case}: {e}"));
+                if near {
+                    // with a seam this near the crossing the check may leave one pair undecided,
+                    // the two rounds' own, as it did before where the body was built
+                    let got = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full));
+                    let got = got.unwrap();
+                    let tube = |f| match out.face(f).map(scx_brep::Face::surface) {
+                        Some(scx_surface::Surface::Torus(t)) => Some(t.frame().origin()),
+                        _ => None,
+                    };
+                    let own = |u: &scx_check::Undecided| match u {
+                        scx_check::Undecided::SsiRefused { a, b, .. } => {
+                            match (tube(*a), tube(*b)) {
+                                (Some(p), Some(q)) => ((p - q).length() - d).abs() < 1e-9,
+                                _ => false,
+                            }
+                        }
+                        _ => false,
+                    };
+                    assert!(got.list.is_empty(), "{case}: {got:?}");
+                    assert!(got.undecided.len() <= 1, "{case}: {got:?}");
+                    assert!(got.undecided.iter().all(own), "{case}: {got:?}");
+                    assert_eq!(got.class, scx_check::Class::Solid, "{case}");
+                } else {
+                    sound(&case, &out);
+                }
                 let got = vol(&out);
                 assert!((got - want).abs() < 1e-5, "{case}: {got} {want}");
             }

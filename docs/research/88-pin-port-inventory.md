@@ -175481,6 +175481,17 @@ A slit with a real gap, and a trim that crosses a line exactly at the common end
 - The pin refuses 9.9 at each of seven seam pairs.
 - Tests: scx-blend `arched_top_taken`. sampled: none. retries: none. slow-downs: none, a read of the two walls' edges where a round is off its face from the start.
 
+## PF10717 as built (12-28, PR #2365 by maxwxyz and our own commits): equal rounds on a wall between `r` and `2 r`
+
+- **The fault.** On such a wall the two rails cross on the flat and neither leaves it. The search for their meeting started from the nearest pair of samples, which the seams place; between the two crossings it read the pair as a touch, and the insert refused `TooLarge` with half the wall.
+- **The author's part.** `whole_crossing` (`touch.rs`): two whole circles on a plane, `|r - s| + reach < d < r + s - reach` on intervals, one crossing solved and proved on both. The pair goes to the crease trim that took it at the other seams.
+- **Ours.** It asked for a turn of at least `TAU` and for axes parallel to the last bit. A seam angle past zero, or a body that leans, broke one of the two, and the seam decided again. Now a turn may be short by the rounding of its two ends, no more, and a lean is added to the margin.
+- **A wall as thick as the round.** The rail touches the other rim, the region changes that wall at the touch, and `strayed` named it `Blocked` but where a `Leaves` had named the wall. `touched_walls` asks for the touch itself, within one resolution, lean and rounding inside it: a cylinder wall square to the flat standing at the rail's point, and an arc of the rim that comes to it, shown by reading the arc there, or both at a joint. `changed_past` then reads the edits once against those walls too, paid by the entry. `returning_rims` took thinner walls already; its range now goes up through `r` itself, to a resolution above.
+- **Table** (Sample: 24 walls from 0.9 to 2.2 radii for r 0.5, part of them for 0.05 and 1.5, 16 seam pairs, upright and leaning; blind holes, cone and ball walls; Prove on eight walls): every body made new has the volume of a closed-form integral within 2e-5, none main builds is lost or changed. At r 0.5: right at all 16 seam pairs at the thicknesses tried from `r` to 1.98 `r`, and at `2 r`. At r 0.05 on a leaning disc one of 16 is refused at exactly `r` and at 1.9 `r`, two at 1.98 `r`.
+- **Left**: a wall up to the resolution thinner than `r` is refused at some seams, among them both seams at the touch: at 1e-5 on a leaning disc 11 of 16 (main 15). As on main: with a seam 1e-5 to 1e-2 rad beside a crossing some pairs are refused by the Boolean (`pcurve_loop_winds`), 67 of 503 tried around the crossings, in one order of the picks and not the other; a wall 1e-3 or less under `2 r` meets the same at one or two of 16. The full check may leave the two rounds' own crossing undecided (`SsiRefused`), mostly within 1e-5 rad and near `2 r`, and on some leaning discs. Chamfers and two radii are #649's rest.
+- The pin refuses 9.4 at seven seam pairs (58b1877ee3; not run again).
+- Tests: scx-blend `arched_top_taken`, `touch.rs`, `crease.rs`. sampled: none. retries: none. slow-downs: none.
+
 ## PF10597 as built (12-27, PR #919 by donmahallem and our own commit): a loop's offset that crosses itself is refused
 
 - **The author's part.** `loop_offset.rs::arc_loop` asks the moved loop's signed area as `mixed_loop` does (`keeps_area`), and no segments with a distance other than 0 are `Closes` (before, `Ok` of nothing; with distance 0 still that).
