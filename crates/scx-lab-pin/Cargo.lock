@@ -418,7 +418,6 @@ dependencies = [
  "scx-planar",
  "scx-ssi",
  "scx-surface",
- "scx-teeth",
 ]
 
 [[package]]
@@ -822,16 +821,6 @@ dependencies = [
  "scx-planar",
  "scx-ssi",
  "scx-surface",
-]
-
-[[package]]
-name = "scx-teeth"
-version = "0.1.0"
-dependencies = [
- "scx-algo",
- "scx-num",
- "scx-nurbs",
- "scx-planar",
 ]
 
 [[package]]

@@ -258,7 +258,6 @@ dependencies = [
  "scx-record",
  "scx-ssi",
  "scx-surface",
- "scx-teeth",
  "scx-testkit",
 ]
 

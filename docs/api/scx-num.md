@@ -5,7 +5,7 @@
 
 **Purpose:** Layer 0 of solidcorex: plain numbers.
 
-**Layer:** 0 · **Path:** `scx_num` · **Depends on:** std only · **Public items:** 1140 (1140 with a doc comment)
+**Layer:** 0 · **Path:** `scx_num` · **Depends on:** std only · **Public items:** 1144 (1144 with a doc comment)
 
 ### Entry-point functions
 
@@ -921,6 +921,10 @@
 | `Rational::checked_div` | `fn checked_div(&self, other: &Self) -> Option<Self>` | [rational.rs](../../crates/scx-num/src/rational.rs) | `Self::try_div`, the refusal dropped. |
 | `Rational::checked_cmp` | `fn checked_cmp(&self, other: &Self) -> Option<Ordering>` | [rational.rs](../../crates/scx-num/src/rational.rs) | `Self::try_cmp`, the refusal dropped. |
 | `Rational::to_f64_approx` | `fn to_f64_approx(&self) -> f64` | [rational.rs](../../crates/scx-num/src/rational.rs) | A double near this value (top 64 bits of each part, then one division): for reporting and for candidates only, never inside an exact decision. |
+| `scx_num::seat::Inward` | `enum Inward` | [seat.rs](../../crates/scx-num/src/seat.rs) | The side a round face runs on to from its free end. |
+| `Inward::sign` | `const fn sign(self) -> f64` | [seat.rs](../../crates/scx-num/src/seat.rs) | 1 for `Inward::Along`, -1 for `Inward::Against`. |
+| `Inward::flipped` | `const fn flipped(self) -> Self` | [seat.rs](../../crates/scx-num/src/seat.rs) | The other side. |
+| `scx_num::seat::SeatFrame` | `struct SeatFrame` | [seat.rs](../../crates/scx-num/src/seat.rs) | The free end of a round face, as a frame to measure and build from: `scx-bodyq` reads bodies in it, `scx-teeth` plans a spline on it. |
 | `scx_num::series::InvSqrtSeries` | `struct InvSqrtSeries<T: GnScalar>` | [series.rs](../../crates/scx-num/src/series.rs) | `Ser::inv_sqrt` evaluated incrementally: the series it takes (z, its powers, the binomial sum and the result) are kept between calls, and a call computes only the coefficients its truncation computes (`Trunc::skipping`: the caller leaves out those whose operands' coefficients are unchanged). |
 | `InvSqrtSeries::update` | `fn update(&mut self, x: &Ser<T>, tr: Trunc) -> Result<&Ser<T>>` | [series.rs](../../crates/scx-num/src/series.rs) | `x^(-1/2)` as `Ser::inv_sqrt`, its coefficients that `tr` computes updated (the rest kept from earlier calls). `x` must hold every coefficient below each one computed. |
 | `scx_num::series::Ser` | `struct Ser<T: GnScalar>` | [series.rs](../../crates/scx-num/src/series.rs) | `sm_Ser`: the coefficients `ci` of `sigma^i eps^k`. |
@@ -1212,6 +1216,7 @@
 | `scx_num::rational` | [rational.rs](../../crates/scx-num/src/rational.rs) | `Rational`: exact rational numbers `(-1)^neg * (num / den) * 2^exp2` with a bounded size, for exact algebraic certificates where expansions cannot go (a quotient). |
 | `scx_num::regularized` | [regularized.rs](../../crates/scx-num/src/regularized.rs) | The damped least squares fit of the Forms edits: the `x` that minimises `\|A x - b\|² + damping \|x\|²` for a small dense system, solved in the smaller of its row and column spaces by one Cholesky factorisation of a positive definite Gram matrix. |
 | `scx_num::ring` | [ring.rs](../../crates/scx-num/src/ring.rs) | The scalar rings of the G^n certificate's templates (the fork's `Z` and `S`): `f64` and `Ivl`, with the functions a series takes in them (square root, arc cosine, sine and cosine), the interval ones widened past the C library's error. |
+| `scx_num::seat` | [seat.rs](../../crates/scx-num/src/seat.rs) | The free end of a round face as plain numbers: the plane square to its axis there, the side the face runs on to, its length and a point picked on it. |
 | `scx_num::series` | [series.rs](../../crates/scx-num/src/series.rs) | Truncated power series in two variables, sigma (along the leader's parameter s) and eps (`tau - 1`), over `f64` (the jets) or `Ivl` (their enclosures): `ci` the coefficient of `sigma^i eps^k`, kept up to the orders of a `Trunc`. |
 | `scx_num::small_matrix` | [small_matrix.rs](../../crates/scx-num/src/small_matrix.rs) | Small fixed-size matrix helpers of `SmGeomUtility` (`smgu_VecTripleProduct`, `smgu_3x3Determinate`, `smgu_3x3Inverse`, `smgu_4x4Determinate`, `smgu_4x4Mult`, `smgu_4x4Inverse`), on row-major arrays. |
 | `scx_num::taylor_model` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | Taylor models in one variable for the G^n certificate: a function of `t` on `[-1, 1]` enclosed as a polynomial with interval coefficients plus an interval remainder. |
