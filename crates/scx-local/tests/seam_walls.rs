@@ -18,7 +18,7 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, NurbsSite, Tool, boolean, split};
+use scx_boolean::{BooleanOp, Tool, boolean, split};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
@@ -227,32 +227,14 @@ fn sectors_that_overlap_at_a_groove_s_seam_join() {
 /// A sector of 350 degrees over the seam and the 10 degrees left, the seam in the first, on the
 /// side between them, and in the second.
 ///
-/// With the seam opposite the side between them the certified search for the edges on the wall ends
-/// without an answer, and under [`Proofs::Prove`] the union may be refused as an edge not intersected
-/// with a net ([`NurbsSite::EdgeSurface`], row `PF11683`), in either order. Sample builds it, and what is
-/// built has the volume of both and no finding in a Full check.
+/// An edge of the second along the wall touches the face of the first at both its ends and runs beside
+/// it between them, on the wall all the way (row `PF11683`).
 #[test]
 fn a_groove_s_nearly_whole_turn_takes_the_rest() {
     let cut = groove(3.0);
-    let pieces = |from: f64| (sector(&cut, from, 350.0), sector(&cut, from + 350.0, 10.0));
-    for from in [0.0, 5.0] {
-        let (a, b) = pieces(from);
+    for from in [0.0, 5.0, -180.0, -345.0] {
+        let (a, b) = (sector(&cut, from, 350.0), sector(&cut, from + 350.0, 10.0));
         beside(&format!("350 from {from}"), &a, &b, &[BooleanOp::Union]);
-    }
-    let (a, b) = pieces(-180.0);
-    for (x, y) in [(&a, &b), (&b, &a)] {
-        for proofs in BOTH {
-            let made = match with(proofs, |cx| boolean(&x.0, &y.0, BooleanOp::Union, cx)) {
-                Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
-                    site: NurbsSite::EdgeSurface,
-                    ..
-                })) if proofs == Proofs::Prove => continue,
-                made => made.unwrap().body,
-            };
-            let found = with(proofs, |cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
-            assert!(found.list.is_empty(), "{proofs:?}: {:?}", found.list);
-            assert!((volume(&made) - a.1 - b.1).abs() <= 1e-8 * (a.1 + b.1));
-        }
     }
 }
 
@@ -323,6 +305,7 @@ fn a_domed_rod_s_halves_join_wherever_its_seam_lies() {
         (Top::Dome(Profile::Spherical), 35.128),
         (Top::Turned, 0.0),
         (Top::Turned, 91.0),
+        (Top::Turned, 35.128),
     ] {
         let (whole, volume) = rod(top, seam);
         let cut = with(Proofs::Prove, |cx| {

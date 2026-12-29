@@ -640,7 +640,8 @@ fn off_the_face(
 /// tells there, or a touch where the parts on both sides of the cut are nearest the curve at it
 /// ([`Kept::meets`]); else it says only that the part ends, and the call is undecided (row `PF9162`: a curve that crosses a wall once, 16
 /// tolerances past the seam, was a touch at the seam and a crossing). So is a touch of one part and a
-/// run of the next that the curve does not leave the face between: one stretch, told as two. Only where
+/// run of the next that the curve does not leave the face between: one stretch, told as two; the curve
+/// leaves it also where it goes on along the surface beside the face ([`off_the_face`]). Only where
 /// the touch is within `tol` of the run's end, at a side of the face, and the curve is proved off the
 /// face a few tolerances on ([`leaves_past`]), is it that end: the run goes on to it (row `PF11683`: a
 /// face that ends a rounding past the seam, whose part there holds a point of the run).
@@ -784,6 +785,14 @@ fn across_parts(
             if j == k.part || way[0] >= way[1] {
                 continue;
             }
+            let end = gate.place(if after { r.max() } else { r.min() });
+            let apart = gate.apart(&end, &k.place, budget)?;
+            // The curve may lie on the surface all the way between the two and be off the face: at a
+            // nearly whole turn's two sides. The proof below asks for the surface.
+            let halfway = 0.5 * way[0] + 0.5 * way[1];
+            if apart && !closed && off_the_face(&gate, n, parts, halfway, budget)? {
+                continue;
+            }
             let clips = [j, k.part]
                 .into_iter()
                 .filter_map(|p| parts.get(p)?.intersect(domain));
@@ -791,9 +800,8 @@ fn across_parts(
                 continue;
             }
             // The run's own end, told by a part that holds nothing more of it.
-            let end = gate.place(if after { r.max() } else { r.min() });
             let ends_here = !closed
-                && !gate.apart(&end, &k.place, budget)?
+                && !apart
                 && k.at_own_side(parts, domain, cut)
                 && leaves_past(&gate, ce, n, parts, (t, after), budget)?;
             let joined = Extent1d::new(r.min().min(t), r.max().max(t)).filter(|_| ends_here);
