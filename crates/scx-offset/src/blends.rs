@@ -70,7 +70,7 @@ use scx_bodyq::BodyqError;
 use scx_brep::op::{Cx, Done, NotHonoured, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, UseGeom, VertexId};
 use scx_brep::{Changes, Entity};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_local::blend::{FilletChain, Identified, NotAFillet, Recognised, RoundKind};
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal, Offsetting};
 use scx_num::budget::{Budget, Stop};
@@ -1736,15 +1736,56 @@ enum On {
     Kin,
 }
 
-/// [`supports_of`] with how each wall lies on its support. The one place the records are
-/// compared, in the body's frame: what is decided from how they matched reads it here, for a
-/// second comparison would have to place the supports again.
+/// [`supports_of`] with how each wall lies on its support.
 fn matched(
     body: &Brep,
     own: &OwnSurfaces,
     f: FaceId,
     surface: &BlendSurface,
 ) -> Result<Option<[(FaceId, On); 2]>, OffsetError> {
+    match beside(body, own, (f, surface), &mut |_| Ok(()))? {
+        Some(walls) => one_each(f, &walls),
+        None => Ok(None),
+    }
+}
+
+/// The faces across a stored blend's edges that lie on each of its two supports.
+type Walls = [BTreeMap<FaceId, On>; 2];
+
+/// The one wall on each support: `None` where one has none, so that it is not this body's blend but
+/// an ordinary face.
+fn one_each(f: FaceId, [a, b]: &Walls) -> Result<Option<[(FaceId, On); 2]>, OffsetError> {
+    let (Some((&s1, &on1)), Some((&s2, &on2))) = (a.first_key_value(), b.first_key_value()) else {
+        return Ok(None);
+    };
+    if a.len() != 1 || b.len() != 1 || s1 == s2 {
+        return Err(unsupported(f, BlendWhy::Supports));
+    }
+    Ok(Some([(s1, on1), (s2, on2)]))
+}
+
+/// What reading a surface's record costs: its control points, one for a closed form.
+fn record(s: &Surface) -> usize {
+    match s {
+        Surface::Nurbs(n) => n.points().points().len(),
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Blend(b) => b.base().net().points().points().len(),
+            _ => 1,
+        },
+        _ => 1,
+    }
+}
+
+/// The [`Walls`] of the stored blend `f`. The one place the records are compared, in the body's
+/// frame: what is decided from how they matched reads it here, for a second comparison would have to
+/// place the supports again. `pay` is asked before each step for the control points and the uses it
+/// reads.
+fn beside(
+    body: &Brep,
+    own: &OwnSurfaces,
+    (f, surface): (FaceId, &BlendSurface),
+    pay: &mut dyn FnMut(usize) -> Result<(), OffsetError>,
+) -> Result<Option<Walls>, OffsetError> {
     let Some(face) = body.face(f) else {
         return Ok(None);
     };
@@ -1752,6 +1793,16 @@ fn matched(
         return Ok(None);
     }
     let blend = surface.base().blend();
+    let mut supports = 0;
+    for s in blend.supports() {
+        let rail = match s.rail() {
+            Curve2::Nurbs(n) => n.points().len(),
+            _ => 1,
+        };
+        supports += record(s.surface());
+        pay(rail)?;
+    }
+    pay(supports)?;
     // A body moved, turned, mirrored or scaled keeps the blend as it was made and its
     // placement apart: its supports are compared where the body stands, each rail in the
     // parameters its placed support has.
@@ -1777,12 +1828,14 @@ fn matched(
             Extent2d::from_bounds(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y))
         });
     }
-    let mut on: [BTreeMap<FaceId, On>; 2] = [BTreeMap::new(), BTreeMap::new()];
+    let mut on: Walls = [BTreeMap::new(), BTreeMap::new()];
     let res = body.resolution();
     let reach = face.bounding_box();
     for u in face.uses() {
+        pay(1 + u.edge().fins().len())?;
         for n in u.edge().fins().filter(|n| n.face != f) {
             let Some(g) = body.face(n.face) else { continue };
+            pay(g.uses().count() + 2 * record(g.surface()) + supports)?;
             // The two faces' reach: where a support's surface must agree with the face's.
             // Without a box only the same record is the same surface.
             let over = g.bounding_box().zip(reach).map(|(a, b)| a.union(b));
@@ -1814,15 +1867,7 @@ fn matched(
             }
         }
     }
-    let [a, b] = on;
-    let (Some((&s1, &on1)), Some((&s2, &on2))) = (a.first_key_value(), b.first_key_value()) else {
-        // Its supports are not beside it: not this body's blend; an ordinary face.
-        return Ok(None);
-    };
-    if a.len() != 1 || b.len() != 1 || s1 == s2 {
-        return Err(unsupported(f, BlendWhy::Supports));
-    }
-    Ok(Some([(s1, on1), (s2, on2)]))
+    Ok(Some(on))
 }
 
 /// Whether the wall `g` lies on `support`, a round's stored support, though the two records

@@ -4,10 +4,13 @@
 //! face both touch the same two supports. Take them off together
 //! and distinguish their histories when the rails are put back.
 
+use super::super::{Walls, beside, one_each, stored_on};
 use super::{AskSize, BlendWhy, Brep, Carried, Done, FaceId, OffsetError, Surface, unsupported};
 use scx_brep::{EdgeId, EdgeShape, Origin, Origins};
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use std::borrow::Cow;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 struct End {
@@ -676,14 +679,19 @@ pub(super) fn uncover(
 
 /// A second blend at a normal end has no stored definition: a bevel is a
 /// cone there, a round a torus. Only consider the circular ends of the cylindrical rounds already being carried.
+///
+/// Every use and fin of the rounds, and each stored blend read beside them, is paid for, found or not.
 pub(super) fn collect_ends(
     b: &Brep,
     picks: &[FaceId],
     carried: &mut Vec<Carried>,
-    cx: &super::Cx<'_>,
+    (budget, stop): (&mut Budget, &Stop),
 ) -> Result<(), OffsetError> {
     let mut ends = Vec::new();
+    let mut known: BTreeSet<FaceId> = carried.iter().map(|c| c.face).collect();
+    let mut read = BTreeMap::new();
     for round in carried.iter() {
+        super::step(budget, stop)?;
         let Some(wall) = b.face(round.face) else {
             continue;
         };
@@ -692,15 +700,13 @@ pub(super) fn collect_ends(
         {
             continue;
         }
-        for bevel in tilted_bevels(b, round)? {
-            if picks.contains(&bevel.face) {
-                return Err(unsupported(bevel.face, BlendWhy::Supports));
-            }
-            if carried.iter().chain(&ends).all(|c| c.face != bevel.face) {
+        for bevel in tilted_bevels(b, round, picks, &mut read, (budget, stop))? {
+            if known.insert(bevel.face) {
                 ends.push(bevel);
             }
         }
         for u in wall.uses() {
+            super::step(budget, stop)?;
             let edge = u.edge();
             if !matches!(
                 edge.shape(),
@@ -712,9 +718,9 @@ pub(super) fn collect_ends(
                 continue;
             }
             if let Some(other) = edge.fins().find(|f| f.face != round.face)
-                && let Some(end) = end_blend(b, round, other.face, cx)?
+                && let Some(end) = end_blend(b, round, other.face, (budget, stop))?
                 && !picks.contains(&end.face)
-                && !carried.iter().any(|c| c.face == end.face)
+                && known.insert(end.face)
             {
                 ends.push(end);
             }
@@ -728,42 +734,78 @@ pub(super) fn collect_ends(
 /// that leans to it. When a wall of the round moves the round follows, and such a bevel loses its rail
 /// on it, though the wall is none of its supports. Its square ends, and the piece it may have beyond
 /// the round, are read with it.
-fn tilted_bevels(b: &Brep, round: &Carried) -> Result<Vec<Carried>, OffsetError> {
-    let uses = b
-        .face(round.face)
-        .into_iter()
-        .flat_map(scx_brep::Face::uses);
-    let ids: BTreeSet<FaceId> = uses
-        .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
-        .collect();
-    let flat = |f: FaceId| {
-        b.face(f)
+///
+/// A stored blend beside the round that is no such bevel is no part of this, whatever its size: only
+/// what lies on its supports is read, once for all the rounds it stands beside (`read`).
+///
+/// # Errors
+///
+/// [`BlendWhy::Supports`] for such a bevel among the `picks`, and [`BlendWhy::Size`] for one of two
+/// setbacks.
+fn tilted_bevels(
+    b: &Brep,
+    round: &Carried,
+    picks: &[FaceId],
+    read: &mut BTreeMap<FaceId, Option<Walls>>,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Vec<Carried>, OffsetError> {
+    let mut pay = |n: usize| {
+        stop.check().map_err(|_| OffsetError::Stopped)?;
+        budget.charge(n as u64).map_err(|_| OffsetError::Exhausted)
+    };
+    let mut ids: BTreeSet<FaceId> = BTreeSet::new();
+    for u in (b.face(round.face).into_iter()).flat_map(scx_brep::Face::uses) {
+        let e = u.edge();
+        pay(1 + e.fins().len())?;
+        ids.extend(e.fins().map(|n| n.face));
+    }
+    let flat = |f: &FaceId| {
+        b.face(*f)
             .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
     };
+    let own = crate::read_nets::OwnSurfaces::new();
     let mut out = Vec::new();
     for id in ids {
+        pay(1)?;
         let Some(Surface::Procedural(p)) = b.face(id).map(scx_brep::Face::surface) else {
             continue;
         };
         let super::super::Definition::Blend(s) = p.definition() else {
             continue;
         };
-        let own = crate::read_nets::OwnSurfaces::new();
-        if let Some((supports, size, super::Section::Chord)) = super::super::stored(b, &own, id, s)?
-            && supports.contains(&round.face)
-            && supports.iter().any(|&f| flat(f))
-        {
-            out.push(Carried {
-                face: id,
-                supports,
-                size,
-                section: super::Section::Chord,
-                route: super::super::Route::Reblend,
-                linked: false,
-                picked: false,
-                stretches: None,
-            });
+        if s.base().blend().section() != super::Section::Chord {
+            continue;
         }
+        let walls = match read.entry(id) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(new) => new.insert(beside(b, &own, (id, s), &mut pay)?),
+        };
+        // before the sizes: the bevel of two other faces is not this rule's to refuse
+        let Some(walls) = walls.as_ref().filter(|walls| {
+            walls.iter().any(|w| w.contains_key(&round.face))
+                && walls.iter().any(|w| w.keys().any(flat))
+        }) else {
+            continue;
+        };
+        let Some(on) = one_each(id, walls)? else {
+            continue;
+        };
+        if picks.contains(&id) {
+            return Err(unsupported(id, BlendWhy::Supports));
+        }
+        let Some((supports, size, section)) = stored_on(id, s, on.map(|(g, _)| g))? else {
+            continue;
+        };
+        out.push(Carried {
+            face: id,
+            supports,
+            size,
+            section,
+            route: super::super::Route::Reblend,
+            linked: false,
+            picked: false,
+            stretches: None,
+        });
     }
     Ok(out)
 }
@@ -777,10 +819,9 @@ fn end_blend(
     b: &Brep,
     round: &Carried,
     id: FaceId,
-    cx: &super::Cx<'_>,
+    (budget, stop): (&mut Budget, &Stop),
 ) -> Result<Option<Carried>, OffsetError> {
-    let ends = scx_blend::square_ends_of(b, &[id], &mut cx.budget(), cx.stop)
-        .map_err(super::flat_end::spent)?;
+    let ends = scx_blend::square_ends_of(b, &[id], budget, stop).map_err(super::flat_end::spent)?;
     let square: Vec<FaceId> = ends
         .iter()
         .filter(|e| e.supports.contains(&round.face))
@@ -899,4 +940,183 @@ fn second_blend(b: &Brep, round: &Carried, id: FaceId, square: &[FaceId]) -> Opt
         picked: false,
         stretches: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::direct::move_faces;
+    use scx_blend::{BlendAsk, Chamfer, EdgeLaw};
+    use scx_brep::Document;
+    use scx_brep::op::{Cx, PlainCx};
+    use scx_local::Motion;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::blend::{LawRound, Measure, Section};
+
+    fn mm(x: f64) -> Length {
+        Length::from_mm(x)
+    }
+
+    /// The edge of `b` in the corner where x and y are largest, the arc there above `z` once it is
+    /// round, or the one below.
+    fn corner(b: &Brep, arc: Option<bool>) -> EdgeId {
+        let found = b.edges().find(|e| {
+            e.ends().iter().all(|&v| {
+                let p = b.vertex(v).unwrap().point();
+                p.x > 9. && p.y > 9. && arc.is_none_or(|high| (p.z > 5.) == high)
+            })
+        });
+        found.unwrap().id()
+    }
+
+    fn blended(b: &Brep, edge: EdgeId, size: AskSize, section: Section, cx: &mut Cx<'_>) -> Brep {
+        let ask = BlendAsk {
+            edges: vec![edge],
+            size,
+            section,
+        };
+        scx_blend::blend(b, &[ask], cx).unwrap().done.body
+    }
+
+    /// A block with a leaning lid and one upright edge rounded, that round, and the faces it stands on.
+    fn stock(cx: &mut Cx<'_>) -> (Brep, Carried) {
+        let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let b = scx_make::block(&at, [mm(10.); 3], cx).unwrap().body;
+        let lid = b
+            .faces()
+            .find(|f| f.uses().all(|u| u.edge().start().point().z > 5.))
+            .unwrap()
+            .id();
+        let by = Motion::Rotate {
+            point: Point3::new(0., 0., 10.),
+            axis: Vec3::Y.normalized().unwrap(),
+            angle: 0.025,
+        };
+        let b = move_faces(&b, &[lid], by, cx).unwrap().body;
+        let edge = corner(&b, None);
+        let walls: Vec<FaceId> = b.edge(edge).unwrap().fins().map(|n| n.face).collect();
+        let size = AskSize::Radius(mm(0.4));
+        let rounded = blended(&b, edge, size.clone(), Section::Circle, cx);
+        let face = rounded.faces().find(|f| b.face(f.id()).is_none()).unwrap();
+        let round = Carried {
+            face: face.id(),
+            supports: walls.try_into().unwrap(),
+            size,
+            section: Section::Circle,
+            route: super::super::super::Route::Reblend,
+            linked: false,
+            picked: false,
+            stretches: None,
+        };
+        (rounded, round)
+    }
+
+    fn collected(
+        b: &Brep,
+        picks: &[FaceId],
+        rounds: &[Carried],
+        (budget, stop): (&mut Budget, &Stop),
+    ) -> Result<Vec<FaceId>, OffsetError> {
+        let mut all = rounds.to_vec();
+        collect_ends(b, picks, &mut all, (budget, stop))?;
+        Ok(all.iter().skip(rounds.len()).map(|c| c.face).collect())
+    }
+
+    fn chamfered(b: &Brep, size: Chamfer, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+        let out = blended(
+            b,
+            corner(b, Some(true)),
+            AskSize::Chamfer(size),
+            Section::Chord,
+            cx,
+        );
+        let new = out
+            .faces()
+            .find(|f| b.face(f.id()).is_none() && matches!(f.surface(), Surface::Procedural(_)));
+        let id = new.unwrap().id();
+        (out, id)
+    }
+
+    /// The bevel on the leaning end goes along, and a round of a varying radius on the other end, whose
+    /// size cannot be asked again, does not stand in its way. Picked itself, the bevel is refused.
+    #[test]
+    fn a_blend_that_is_no_bevel_does_not_stop_the_bevel() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let (b, round) = stock(cx);
+        let foot = corner(&b, Some(false));
+        let from = b.edge(foot).unwrap().start().id();
+        let radii = [mm(0.05), mm(0.15)];
+        let law = EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &radii, from).unwrap();
+        let b = blended(&b, foot, AskSize::Law(law.into()), Section::Circle, cx);
+        // it is beside the round, and its size is one no ask takes back
+        let own = crate::read_nets::OwnSurfaces::new();
+        let beside_it = b.face(round.face).unwrap().uses().any(|u| {
+            u.edge()
+                .fins()
+                .any(|n| match b.face(n.face).unwrap().surface() {
+                    Surface::Procedural(p) => match p.definition() {
+                        super::super::super::Definition::Blend(s) => {
+                            super::super::super::stored(&b, &own, n.face, s).is_err()
+                        }
+                        _ => false,
+                    },
+                    _ => false,
+                })
+        });
+        assert!(beside_it);
+        let (b, bevel) = chamfered(&b, Chamfer::Equal(mm(0.2)), cx);
+        let rounds = [round];
+        let go = Stop::new();
+        let mut all = Budget::new(u64::MAX);
+        let found = collected(&b, &[], &rounds, (&mut all, &go)).unwrap();
+        assert_eq!(found, [bevel]);
+        let picked = collected(&b, &[bevel], &rounds, (&mut Budget::new(u64::MAX), &go));
+        assert!(
+            matches!(&picked, Err(OffsetError::Unsupported(_))),
+            "{picked:?}"
+        );
+        assert!(format!("{picked:?}").contains("Supports"), "{picked:?}");
+
+        // every step is paid: at one unit less it runs out, wherever that is
+        let cost = all.used();
+        for grant in 0..cost {
+            let short = collected(&b, &[], &rounds, (&mut Budget::new(grant), &go));
+            assert!(matches!(short, Err(OffsetError::Exhausted)), "{grant}");
+        }
+        let halt = Stop::new();
+        halt.set();
+        let halted = collected(&b, &[], &rounds, (&mut Budget::new(cost), &halt));
+        assert!(matches!(halted, Err(OffsetError::Stopped)));
+        // two rounds beside one blend read what it stands on once
+        let two = [&rounds[..], &rounds[..]].concat();
+        let mut both = Budget::new(u64::MAX);
+        collected(&b, &[], &two, (&mut both, &go)).unwrap();
+        assert!(both.used() < 2 * cost, "{} {cost}", both.used());
+    }
+
+    /// The bevel of the round and the lid itself, of two setbacks: that one is refused by its size.
+    #[test]
+    fn a_bevel_of_two_setbacks_is_refused() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let (b, round) = stock(cx);
+        let two = Chamfer::Distances {
+            first: mm(0.2),
+            second: mm(0.1),
+            along: round.face,
+        };
+        let (b, _) = chamfered(&b, two, cx);
+        let out = collected(
+            &b,
+            &[],
+            &[round],
+            (&mut Budget::new(u64::MAX), &Stop::new()),
+        );
+        assert!(format!("{out:?}").contains("Size"), "{out:?}");
+    }
 }
