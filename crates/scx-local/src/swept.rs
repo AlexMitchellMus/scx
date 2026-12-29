@@ -139,7 +139,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
-use scx_num::tol::{coincidence_reach_3d, rounding_of_copies};
+use scx_num::tol::coincidence_reach_3d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -670,8 +670,6 @@ fn far_edges(
         return Ok(far);
     };
     let zone = body.resolution().zone().mm();
-    // Where a height at the resolution is only told by its rounding, the edge does not start on the way.
-    let reach = zone + rounding_of_copies(2.0 * largest_coordinate(body.bounding_box())).mm();
     let beyond = pick.beyond(g, &mut Meter::new(walls, cx.stop))?;
     let mut before = BTreeSet::new();
     for &e in &beyond {
@@ -686,8 +684,8 @@ fn far_edges(
         if !short && rail(body, e, walls, cx)?.map_err(LocalDefect::Tangency)? {
             return Ok(BTreeSet::new());
         }
-        let starts = read.as_ref().is_some_and(|r| starts_on_the_way(r, reach));
-        if starts && read.is_some_and(|r| leaves_a_stub(&r, reach)) {
+        let starts = read.as_ref().is_some_and(|r| starts_on_the_way(r, zone));
+        if starts && read.is_some_and(|r| leaves_a_stub(&r, zone)) {
             return Ok(BTreeSet::new());
         }
         let mut meter = Meter::new(walls, cx.stop);

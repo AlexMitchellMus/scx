@@ -88,7 +88,7 @@ fn moved(b: &Brep, by: f64) -> Result<Brep, String> {
 }
 
 /// A row that is wrong, or refused where it may not be.
-fn fault(of: String, got: Result<Brep, String>, want: f64, may_refuse: bool) -> Option<String> {
+fn fault(of: &str, got: Result<Brep, String>, want: f64, may_refuse: bool) -> Option<String> {
     match got.map(|b| size(&b)) {
         Ok(v) if (v - want).abs() < 1e-6 => None,
         Err(_) if may_refuse => None,
@@ -125,7 +125,7 @@ fn an_end_trims_the_bevel_beside_a_notch_whose_floor_is_at_its_foot() {
                     let want = size(&part(18.0 + by, bevel, &notches));
                     // Moved out past a floor at the bevel's foot or below it, the end would lose an edge.
                     let may_refuse = by > 0.0 && floor < 0.1;
-                    bad.extend(fault(of, moved(&b, by), want, may_refuse));
+                    bad.extend(fault(&of, moved(&b, by), want, may_refuse));
                 }
             }
         }
@@ -170,7 +170,7 @@ fn an_end_trims_the_round_beside_a_notch_whose_floor_is_at_its_foot() {
                     &b,
                     &[[[18.0 + by, 30.0], [-1.0, 17.0], [-1.0, 15.0]]],
                 ));
-                bad.extend(fault(of, moved(&b, by), want, tangent));
+                bad.extend(fault(&of, moved(&b, by), want, tangent));
             }
         }
     }
