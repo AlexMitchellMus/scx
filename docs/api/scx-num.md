@@ -5,7 +5,7 @@
 
 **Purpose:** Layer 0 of solidcorex: plain numbers.
 
-**Layer:** 0 · **Path:** `scx_num` · **Depends on:** std only · **Public items:** 1140 (1140 with a doc comment)
+**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md) · **Public items:** 1138 (1138 with a doc comment)
 
 ### Entry-point functions
 
@@ -48,7 +48,6 @@
 | `scx_num::eft::two_prod` | `fn two_prod(a: f64, b: f64) -> (f64, f64)` | [eft.rs](../../crates/scx-num/src/eft.rs) | Two-product: `(p, e)` with `p = fl(a * b)` and `a * b = p + e` exactly. |
 | `scx_num::eft::two_sum` | `fn two_sum(a: f64, b: f64) -> (f64, f64)` | [eft.rs](../../crates/scx-num/src/eft.rs) | Knuth's two-sum: `(s, e)` with `s = fl(a + b)` and `a + b = s + e` exactly, for finite `a` and `b` whose sum does not overflow and, when `\|a\| < \|b\|`, whose `s - a` does not either. |
 | `scx_num::eft::two_sum_error` | `fn two_sum_error(a: f64, b: f64, s: f64) -> f64` | [eft.rs](../../crates/scx-num/src/eft.rs) | The exact rounding error `(a + b) - s` of `s = fl(a + b)` (Knuth's two-sum), for a sum `s` that the caller has already formed. Valid under the same overflow conditions as `two_sum`. |
-| `scx_num::error::chain` | `fn chain<'a>(e: &'a (dyn std::error::Error + 'static)) -> impl fmt::Display + 'a` | [error.rs](../../crates/scx-num/src/error.rs) | The error and its sources, one frame each, joined by ": " (research 62 §2.4). Each `Display` prints its own frame only; this prints the chain a report shows. |
 | `scx_num::expansion::add3` | `fn add3(a: &ExactVec3, b: &ExactVec3) -> ExactVec3` | [expansion.rs](../../crates/scx-num/src/expansion.rs) | `a + b`, componentwise, exactly. |
 | `scx_num::expansion::cross3` | `fn cross3(a: &ExactVec3, b: &ExactVec3) -> ExactVec3` | [expansion.rs](../../crates/scx-num/src/expansion.rs) | `a × b`, exactly. |
 | `scx_num::expansion::difference3` | `fn difference3(p: Point3, q: Point3) -> ExactVec3` | [expansion.rs](../../crates/scx-num/src/expansion.rs) | The exact displacement `p - q` between two finite points. |
@@ -250,6 +249,7 @@
 | `Reads::keys` | `fn keys(&self) -> &[u64]` | [cert.rs](../../crates/scx-num/src/cert.rs) | The keys, in the order given. |
 | `scx_num::Recorded` | `struct Recorded` | [cert.rs](../../crates/scx-num/src/cert.rs) | An entity's recorded accuracy and its basis. Stored as `Option<Recorded>` on an edge, a vertex or an edge use: `None` means within the body's resolution stamp. |
 | `Recorded::measured` | `fn measured(length: Length) -> Option<Self>` | [cert.rs](../../crates/scx-num/src/cert.rs) | A `Basis::Measured` record of `length`, or `None` when `length` is no valid `Accuracy` (negative, NaN, or infinite). |
+| `Recorded::certified` | `fn certified(claim: Claim, method: Method, bound: Length) -> Option<Self>` | [cert.rs](../../crates/scx-num/src/cert.rs) | A `Basis::Certified` record of `bound` with `Reads::NONE`, or `None` when `bound` is no valid `Accuracy` (negative, NaN, or infinite). |
 | `Recorded::stated` | `fn stated(&self) -> Option<Accuracy>` | [cert.rs](../../crates/scx-num/src/cert.rs) | The accuracy the record states, `None` where it states none and the entity lies within the body's resolution, as one with no record does: zero on a basis that owes (see the type). |
 | `Recorded::larger_covers` | `fn larger_covers(a: Option<&Self>, b: Option<&Self>, zone: Length) -> bool` | [cert.rs](../../crates/scx-num/src/cert.rs) | Whether the larger of the lengths of two records holds for what both are of. |
 | `Recorded::beyond` | `fn beyond(&self, zone: Length) -> bool` | [cert.rs](../../crates/scx-num/src/cert.rs) | Whether an edge's or a vertex's record says more than none there does, `zone` being the body's resolution: a length past it, or a proof owed. |
@@ -357,8 +357,6 @@
 | `UvDomain::new` | `const fn new(u: ParamDomain, v: ParamDomain) -> Self` | [domain.rs](../../crates/scx-num/src/domain.rs) | The domain `u × v`. |
 | `UvDomain::working` | `fn working(&self, u: Clamp, v: Clamp) -> Extent2d` | [domain.rs](../../crates/scx-num/src/domain.rs) | `ParamDomain::working` in each direction, each under its own rule (a kind may grow linearly in one direction and as a square in the other). |
 | `UvDomain::held` | `fn held(&self, uv: Point2) -> Point2` | [domain.rs](../../crates/scx-num/src/domain.rs) | `uv` held in the domain's bounded ends. |
-| `scx_num::error::ErrorKind` | `enum ErrorKind` | [error.rs](../../crates/scx-num/src/error.rs) | What the caller can do about an error (01 §5, research 62 §1.1). Every error of every crate has one; it is read from the cause, never stored. |
-| `ErrorKind::name` | `const fn name(self) -> &'static str` | [error.rs](../../crates/scx-num/src/error.rs) | The kind's stable name. |
 | `scx_num::error::Invalid` | `enum Invalid` | [error.rs](../../crates/scx-num/src/error.rs) | What was wrong with an argument a routine refused (`NumError::InvalidInput`). |
 | `Invalid::name` | `fn name(&self) -> &'static str` | [error.rs](../../crates/scx-num/src/error.rs) | The cause's stable name, unique in the crate (research 62 D6). |
 | `scx_num::error::Limit` | `enum Limit` | [error.rs](../../crates/scx-num/src/error.rs) | A limit that ran out, with what was asked and the limit (`ErrorKind::Exhausted`, research 62 M1: a limit the caller or the machine sets, fixed caps on input size included). |
@@ -1126,6 +1124,7 @@
 | `scx_num::consts::EPS_LEN` | `const EPS_LEN: f64` | [consts.rs](../../crates/scx-num/src/consts.rs) | The absolute numeric zero, a length. |
 | `scx_num::consts::EPS_PARAM` | `const EPS_PARAM: f64` | [consts.rs](../../crates/scx-num/src/consts.rs) | The numeric zero of a curve or surface parameter (knots, parameter values). A parameter. solidcore's `SM_EFF_ZERO_PARAM`, 1.2e-8. |
 | `scx_num::consts::EPS_REL` | `const EPS_REL: f64` | [consts.rs](../../crates/scx-num/src/consts.rs) | The relative numeric zero, applied as `EPS_REL * (1 + \|x\|)` (the scaled zeros of `crate::tol`). Unitless. solidcore's `SM_EFF_ZERO` read as a relative factor; see `EPS_LEN`. |
+| `scx_num::consts::GAUSS_LEGENDRE_8` | `const GAUSS_LEGENDRE_8: [(f64, f64); 8]` | [consts.rs](../../crates/scx-num/src/consts.rs) | Nodes and weights of the 8-point Gauss-Legendre quadrature rule on `[-1, 1]` (exact for polynomials up to degree 15). |
 | `scx_num::consts::MAX_ACCURACY_RATIO` | `const MAX_ACCURACY_RATIO: f64` | [consts.rs](../../crates/scx-num/src/consts.rs) | The largest ratio of an entity's tolerance to the body's, a validity limit (Test 82 of the validity spec). |
 | `scx_num::consts::PARALLEL_ANGLE_DEG` | `const PARALLEL_ANGLE_DEG: f64` | [consts.rs](../../crates/scx-num/src/consts.rs) | The largest angle between two directions that are parallel (or, from a right angle, perpendicular), the default of `crate::tol::are_parallel`'s callers. |
 | `scx_num::consts::PARALLEL_ANGLE_RAD` | `const PARALLEL_ANGLE_RAD: f64` | [consts.rs](../../crates/scx-num/src/consts.rs) | `PARALLEL_ANGLE_DEG` in radians, `0.5 * PI / 180` as solidcore's `SM_ANG_TOL_RAD` computes it. |
@@ -1255,6 +1254,8 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_num::cert::Stamp` | `Stamp` | [fork.rs](../../crates/scx-num/src/cert/fork.rs) | [cert.rs](../../crates/scx-num/src/cert.rs) |
 | `scx_num::cert::Unproved` | `Unproved` | [fork.rs](../../crates/scx-num/src/cert/fork.rs) | [cert.rs](../../crates/scx-num/src/cert.rs) |
 | `scx_num::coincident` | `coincident` | [units.rs](../../crates/scx-num/src/units.rs) | [lib.rs](../../crates/scx-num/src/lib.rs) |
+| `scx_num::error::ErrorKind` | [`scx-base`](scx-base.md) `ErrorKind` | [error.rs](../../crates/scx-base/src/error.rs) | [error.rs](../../crates/scx-num/src/error.rs) |
+| `scx_num::error::chain` | [`scx-base`](scx-base.md) `chain` | [error.rs](../../crates/scx-base/src/error.rs) | [error.rs](../../crates/scx-num/src/error.rs) |
 | `scx_num::jet::CurveJet` | `CurveJet` | [curve.rs](../../crates/scx-num/src/jet/curve.rs) | [jet.rs](../../crates/scx-num/src/jet.rs) |
 | `scx_num::jet::CurveJet2` | `CurveJet2` | [curve.rs](../../crates/scx-num/src/jet/curve.rs) | [jet.rs](../../crates/scx-num/src/jet.rs) |
 | `scx_num::jet::Jet2` | `Jet2` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | [jet.rs](../../crates/scx-num/src/jet.rs) |
