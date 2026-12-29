@@ -968,6 +968,113 @@ fn a_skipped_tolerance_reports_a_wrong_modifier_type() {
     );
 }
 
+/// A right type is right however it is written: in small letters, or on a datum by the name of
+/// the select its attribute has, `DATUM_REFERENCE_MODIFIER`. That one is no type of a tolerance's
+/// modifier or of the kind of one with a value.
+#[test]
+fn a_right_modifier_type_is_read_in_every_spelling() {
+    let on_a = "SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)";
+    let on_frame = "((.MAXIMUM_MATERIAL_REQUIREMENT.))POS";
+    let whole = changed("", "", "");
+    let read = |a: &str, frame: &str| {
+        let frame = format!("(({frame}))POS");
+        changed_twice((on_a, a), (on_frame, &frame), "")
+    };
+    assert_eq!(
+        read(
+            "simple_datum_reference_modifier(.maximum_material_requirement.)",
+            "geometric_tolerance_modifier(.maximum_material_requirement.)",
+        ),
+        whole
+    );
+    let select = "DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)";
+    assert_eq!(read(select, ".MAXIMUM_MATERIAL_REQUIREMENT."), whole);
+
+    let wrong = |datum: Option<&str>, word: &str, value_mm| {
+        lost(
+            43,
+            Loss::ModifierType {
+                datum: datum.map(str::to_owned),
+                word: word.into(),
+                supplied: "DATUM_REFERENCE_MODIFIER".into(),
+                value_mm,
+            },
+        )
+    };
+    let got = read(on_a, select);
+    assert_eq!(
+        got.partial,
+        [wrong(None, "MAXIMUM_MATERIAL_REQUIREMENT", None)]
+    );
+    let got = changed(
+        on_a,
+        "#60",
+        "#60=DATUM_REFERENCE_MODIFIER_WITH_VALUE(DATUM_REFERENCE_MODIFIER(.DISTANCE.),#7);",
+    );
+    assert_eq!(got.partial, [wrong(Some("A"), "DISTANCE", Some(12.0))]);
+}
+
+/// Wrong types count towards the 64 modifiers a record holds, and their losses towards the 64 it
+/// lists: a right word after 64 wrong ones is said to be past the record, never dropped in
+/// silence, and 65 losses end in [`Loss::More`].
+#[test]
+fn many_wrong_modifier_types_stay_within_the_limits() {
+    let on_a = "SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)";
+    let on_frame = "((.MAXIMUM_MATERIAL_REQUIREMENT.))POS";
+    let read = |a: &str, frame: &str| {
+        let frame = format!("(({frame}))POS");
+        changed_twice((on_a, a), (on_frame, &frame), "")
+    };
+    let wrong = |datum: Option<&str>, word: &str| {
+        lost(
+            43,
+            Loss::ModifierType {
+                datum: datum.map(str::to_owned),
+                word: word.into(),
+                supplied: "OTHER_TYPE".into(),
+                value_mm: None,
+            },
+        )
+    };
+    let (free, plain) = ("FREE_STATE", ".FREE_STATE.");
+    let same = |n: usize| format!("{}{plain}", "OTHER_TYPE(.FREE_STATE.),".repeat(n));
+
+    // The 64th entry is held, the 65th is not; the same wrong one is said once.
+    let got = read(&same(63), &same(63));
+    let t = &got.parts[0].pmi.tolerances[0];
+    assert_eq!(t.modifiers, [ToleranceModifier::FreeState]);
+    assert_eq!(
+        t.datums[0].references[0].modifiers,
+        [DatumModifier::FreeState]
+    );
+    assert_eq!(got.partial, [wrong(None, free), wrong(Some("A"), free)]);
+    let got = read(&same(64), &same(64));
+    let t = &got.parts[0].pmi.tolerances[0];
+    assert!(t.modifiers.is_empty() && t.datums[0].references[0].modifiers.is_empty());
+    let past = Loss::DatumModifier {
+        letters: "A".into(),
+        word: free.into(),
+        value_mm: None,
+    };
+    assert_eq!(
+        got.partial,
+        [
+            wrong(None, free),
+            lost(43, Loss::Modifier(free.into())),
+            wrong(Some("A"), free),
+            lost(43, past),
+        ]
+    );
+
+    let words: Vec<String> = (0..70).map(|i| format!("W{i}")).collect();
+    let each: Vec<String> = words.iter().map(|w| format!("OTHER_TYPE(.{w}.)")).collect();
+    let got = read(on_a, &each.join(","));
+    let mut said: Vec<Partial> = words[..64].iter().map(|w| wrong(None, w)).collect();
+    said.push(lost(43, Loss::More));
+    assert_eq!(got.partial, said);
+    assert!(got.parts[0].pmi.tolerances[0].modifiers.is_empty());
+}
+
 /// The modifiers of a common datum's own references are held with the datum each is on.
 #[test]
 fn a_common_datums_modifiers_are_with_their_datum() {
