@@ -4977,7 +4977,12 @@ fn swept(
             meet.get(piece).copied().unwrap_or(false) || behind_at(piece, l, g)
         })?;
         walls.sort_by_key(|(piece, _)| *piece);
-        let caps = caps.map(|fs| fs.into_iter().filter_map(map).collect::<Vec<_>>());
+        // (a mitre near the path's own end may leave its end face in several pieces)
+        let caps = caps.map(|fs| {
+            let mut seen = BTreeSet::new();
+            let left = fs.into_iter().flat_map(&map_all);
+            left.filter(|&f| seen.insert(f)).collect::<Vec<_>>()
+        });
         if !uncut_clear && let Asked::Meet(met) = clear(&body, &walls, &caps, &|_| true, cx)? {
             return Ok(Swept::Meet(met));
         }

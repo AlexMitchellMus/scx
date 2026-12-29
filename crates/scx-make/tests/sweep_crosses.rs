@@ -1028,6 +1028,111 @@ fn a_leg_flush_on_the_paths_own_end_is_refused() {
     }
 }
 
+/// How near a leg may come to the face its path starts with, a corner farther on: nearer than the
+/// resolution, or into the face, it is refused by the two pieces; past it the two are apart, and the
+/// body is clean. (Once built at every gap to `1e-5`, the full check finding the faces in one
+/// another.)
+#[test]
+fn a_leg_nearer_the_paths_own_end_than_the_resolution_is_refused() {
+    let [_, (_, square, area)] = sections();
+    for placed in &placements() {
+        for (gap, meets) in [
+            (-1.1e-5, true),
+            (-5e-6, true),
+            (0.0, true),
+            (5e-6, true),
+            (1.1e-5, false),
+            (1e-4, false),
+        ] {
+            let there = past_the_end(-1.0 - gap, placed);
+            let home: Vec<Piece> = there.iter().rev().map(reversed).collect();
+            for (path, pieces) in [(&there, (0, 2)), (&home, (1, 3))] {
+                let what = format!("{}, {gap}, {pieces:?}", placed.name);
+                if meets {
+                    let got = swept(&square, path, placed);
+                    let (first, second, _) = meeting(got, placed, &what);
+                    assert_eq!((first, second), pieces, "{what}");
+                } else {
+                    let want = area * (9.0 - gap + 15.0 * PI + 30.0 + 10.0);
+                    assert_builds(&square, path, placed, want, &what);
+                }
+            }
+        }
+    }
+}
+
+/// A round bar's leg that touches the face its path starts with along a line builds: the two share
+/// no area.
+#[test]
+fn a_round_leg_that_touches_the_paths_own_end_builds() {
+    let [(_, disc, area), _] = sections();
+    for placed in &placements() {
+        let there = past_the_end(-1.0, placed);
+        let home: Vec<Piece> = there.iter().rev().map(reversed).collect();
+        for (path, way) in [(&there, "there"), (&home, "home")] {
+            let what = format!("{}, {way}", placed.name);
+            let want = area * (9.0 + 15.0 * PI + 30.0 + 10.0);
+            assert_builds(&disc, path, placed, want, &what);
+        }
+    }
+}
+
+/// Out along `x`, three quarters round and back across the start, `x` along it, then a corner and
+/// a line away.
+fn past_the_end(x: f64, placed: &Placed) -> Vec<Piece> {
+    let far = 10.0 + x;
+    let out = legs(&[[0.0; 3], [far, 0.0, 0.0]], placed)[0];
+    let turn = bend([far, 10.0, 0.0], [far, 0.0, 0.0], 1.5 * PI, true, placed);
+    let home = [[x, 10.0, 0.0], [x, -20.0, 0.0], [x - 10.0, -20.0, 0.0]];
+    [vec![out, turn], legs(&home, placed)].concat()
+}
+
+/// A channel, its web to the inner side of a corner that stands nearer the start than the web
+/// reaches: the corner's plane takes the web from the first leg, and the face the path starts with
+/// is left in two, the ends of the flanges. Both are named, from either end of the path.
+#[test]
+fn an_end_face_a_corner_leaves_in_two_is_named_by_both() {
+    let corners = [
+        [-2.0, -2.0],
+        [2.0, -2.0],
+        [2.0, -1.0],
+        [-1.0, -1.0],
+        [-1.0, 1.0],
+        [2.0, 1.0],
+        [2.0, 2.0],
+        [-2.0, 2.0],
+    ]
+    .map(Point2::from);
+    let side = |i: usize| Segment::line(corners[i], corners[(i + 1) % 8]);
+    let channel = Region::new((0..8).map(side).collect(), vec![], doc().resolution()).unwrap();
+    // of the area 10 the centroid lies 0.3 to the web's side, so the leg after the corner holds
+    // `10 (10 - 0.3)`; the leg before it the flanges, 1 thick, `1 + u` long at `u` from -1 to 2
+    let want = 97.0 + 2.0 * 4.5;
+    for placed in &placements() {
+        // up `z`, then to `-x`: the section's `x` is the drawing's, and its `z` past the corner
+        let at = [[0.0; 3], [0.0, 0.0, 1.0], [-10.0, 0.0, 1.0]];
+        let there = legs(&at, placed);
+        let home: Vec<Piece> = there.iter().rev().map(reversed).collect();
+        let [x, _, z] = placed.axes;
+        let ways = [
+            (there, Frame::new(placed.point(at[0]), z, x).unwrap()),
+            (home, Frame::new(placed.point(at[2]), x, z).unwrap()),
+        ];
+        for (k, (pieces, plane)) in ways.iter().enumerate() {
+            let what = format!("{}, {k}", placed.name);
+            let path = Path::new(pieces, doc().resolution()).unwrap();
+            let made = under(Proofs::Sample, |cx| {
+                sweep(&channel, plane, &path, &PLAIN, cx).unwrap()
+            });
+            let v = measured(&made.body);
+            assert!((v - want).abs() <= 1e-8 * want, "{what}: {v} for {want}");
+            assert_named(&made, &what);
+            let ends = [made.faces.start.len(), made.faces.end.len()];
+            assert_eq!(ends, if k == 0 { [2, 1] } else { [1, 2] }, "{what}");
+        }
+    }
+}
+
 /// The piece walked the other way.
 fn reversed(piece: &Piece) -> Piece {
     match *piece {
