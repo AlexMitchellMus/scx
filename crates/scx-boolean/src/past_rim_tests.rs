@@ -327,9 +327,9 @@ fn a_span_on_another_face_along_the_way_ends_it() {
     }
 }
 
-/// The face of z = 0 over x in [0, 2] and y in [-1.5, 1.5], and where `window`, less 3/8 < x < 5/8,
-/// |y| < 1/8. Its edge on x = 0 is first: straight, or `rim`, from y = -1.5 to 1.5.
-fn floor(window: bool, rim: Option<Curve>) -> scx_brep::Brep {
+/// The face of z = 0 over x in [0, 2] and y in [-half, half], and where `window`, less 3/8 < x < 5/8,
+/// |y| < 1/8. Its edge on x = 0 is first: straight, or `rim`, from y = half to -half.
+fn floor(half: f64, window: bool, rim: Option<Curve>) -> scx_brep::Brep {
     use scx_brep::{Document, Draft, EdgeGeom, FaceRecord, RegionId, ShellRecord, VertexRecord};
     use scx_num::frame::{Frame, Sense};
     let doc = Document::default();
@@ -352,12 +352,12 @@ fn floor(window: bool, rim: Option<Curve>) -> scx_brep::Brep {
             .collect::<Vec<_>>()
     };
     let mut rings = vec![ring(
-        [(0.0, -1.5), (0.0, 1.5), (2.0, 1.5), (2.0, -1.5)],
+        [(0.0, half), (0.0, -half), (2.0, -half), (2.0, half)],
         rim,
     )];
     if window {
         let (a, b, c) = (0.375, 0.625, 0.125);
-        rings.push(ring([(a, -c), (b, -c), (b, c), (a, c)], None));
+        rings.push(ring([(a, -c), (a, c), (b, c), (b, -c)], None));
     }
     let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
     let loops = d.exact_loops(&plane, &rings, &doc).unwrap();
@@ -412,8 +412,8 @@ fn in_floor(
 #[test]
 fn a_window_on_the_way_is_no_way_on() {
     let (mut b, stop) = (Budget::unlimited(), Stop::new());
-    assert!(in_floor(&floor(false, None), 0.5, &mut b, &stop).unwrap());
-    assert!(!in_floor(&floor(true, None), 0.5, &mut b, &stop).unwrap());
+    assert!(in_floor(&floor(1.5, false, None), 0.5, &mut b, &stop).unwrap());
+    assert!(!in_floor(&floor(1.5, true, None), 0.5, &mut b, &stop).unwrap());
 }
 
 /// The rim itself comes back over the seam on the way, twice. A rim of the same kind that does not is no
@@ -428,10 +428,10 @@ fn a_rim_that_comes_back_is_no_way_on() {
         ))
     };
     let back = rim(vec![
-        [0.0, -1.5, 0.0],
-        [0.0, 3.0, 0.0],
-        [1.5, -3.0, 0.0],
         [0.0, 1.5, 0.0],
+        [0.0, -3.0, 0.0],
+        [1.5, 3.0, 0.0],
+        [0.0, -1.5, 0.0],
     ]);
     let y = |t: f64| back.point(t).y;
     let crossings: Vec<f64> = (0..1000)
@@ -444,7 +444,7 @@ fn a_rim_that_comes_back_is_no_way_on() {
     assert!(crossings[1..].iter().all(|t| back.point(*t).x - x < 1.0));
     let (mut b, stop) = (Budget::unlimited(), Stop::new());
     // the seam is moved to the rim's first crossing, which the reach must hold
-    let face = floor(false, Some(back));
+    let face = floor(1.5, false, Some(back));
     let ops = Operands { a: &face, b: &face };
     let at = Point3::new(x, 0.0, 0.0);
     let line = Curve::Line(scx_curve::Line::new(at, Vec3::new(1.0, 0.0, 0.0)).unwrap());
@@ -460,14 +460,14 @@ fn a_rim_that_comes_back_is_no_way_on() {
     );
     assert!(!own.unwrap());
 
-    let flat = rim(vec![[0.0, -1.5, 0.0], [0.0, 0.0, 0.0], [0.0, 1.5, 0.0]]);
-    assert!(in_floor(&floor(false, Some(flat)), 0.5, &mut b, &stop).unwrap());
+    let flat = rim(vec![[0.0, 1.5, 0.0], [0.0, 0.0, 0.0], [0.0, -1.5, 0.0]]);
+    assert!(in_floor(&floor(1.5, false, Some(flat)), 0.5, &mut b, &stop).unwrap());
 }
 
-/// The proof of the trim is paid for and stopped.
+/// The proof of the trim is paid for and stopped: of a rim far longer than the way, the rest is searched.
 #[test]
 fn the_trim_is_paid_for_and_stopped() {
-    let face = floor(false, None);
+    let face = floor(6.0, false, None);
     let mut spent = Budget::unlimited();
     assert!(in_floor(&face, 0.5, &mut spent, &Stop::new()).unwrap());
     assert!(spent.used() > 1);
