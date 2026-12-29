@@ -94,7 +94,7 @@ impl<'a> Voids<'a> {
             (p - origin).dot(normal.as_vec()).abs() + rounding * 3f64.sqrt() <= tol
         };
         for f in faces {
-            if self.plane(f.surface).is_none() {
+            if !f.reads || self.plane(f.surface).is_none() {
                 return false;
             }
             let Some(bounds) = self.bounds(f.entity) else {
