@@ -21,9 +21,21 @@
 //!
 //! **A foot that rolls on.** `d` along a face is the ball's foot only while the foot is on that
 //! face. Over a smooth edge the ball rolls on, onto the next face, and touches that one somewhere
-//! else than `d` along the two; an equal distance goes on along them. So an edge with a smooth edge
-//! of either face nearer than `d`, beside it and not past its ends, keeps the ball
-//! ([`Reader::rolls_on`]). Over a sharp edge both are the one plane, cut where the face ends.
+//! else than `d` along the two; an equal distance goes on along them. Over a sharp edge both are the
+//! one plane, cut where the face ends. So an edge is read as a distance only where every edge of
+//! either face nearer than `d`, beside it and not past its ends, is proved sharp all along what of it
+//! is so near ([`Reader::rolls_on`]): by enclosures of both faces' normals, off running straight on by
+//! more than the angle of a smooth joint. An edge smooth on a stretch, however short, keeps the ball,
+//! and so does one in doubt. Where it is not proved, Sample reads the edge at three places and takes
+//! one sharp at each of them for sharp; the blend owes
+//! [`Owed::FeetOnRim`](scx_num::cert::Owed::FeetOnRim) for it.
+//!
+//! **The request as given.** An edge asked twice at two sizes, or an ask of no edge, is the plan's to
+//! refuse, in the terms given: such a request is not read at all ([`one_size_each`]).
+//!
+//! **Work.** All of it is on the blend's own budget, paid before it is done and the stop asked each
+//! time: each ask, edge and use, a face's region ([`Face::read_region_within`]), the
+//! poles of a curve before it is put in a frame, and the knot spans and patches of each enclosure.
 //!
 //! **Where the ball is kept** the chamfer is refused in some places the round builds: at corners
 //! beside a curved wall (row `PF11720`), where it runs out over a neighbour face or takes one up
@@ -39,23 +51,29 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
-use scx_curve::Curve;
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, VertexId};
+use scx_curve::{Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{DecisionSite, Mark, Proofs};
+use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{Surface, SurfaceError, leans_from_quadric, recognize};
 
-use crate::edge_reach::{Found, Framed, Piece};
+use crate::edge_reach::{Framed, PIECES, knots_met, parts, poles, spans_met};
 use crate::geom::GeomError;
-use crate::insert::{InsertError, asks_as_given, spend};
+use crate::insert::{InsertError, asks_as_given};
+use crate::wedge::Sides;
 use crate::{BlendAsk, Blended, Chamfer, PlanError, RollWhy, Size, TraceError};
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, settle};
+
+mod sampled;
 
 /// What the feet may move by, as a share of the resolution, for one distance to be the chamfer
 /// asked; and how near two distances of one ask are to be built as one.
@@ -71,6 +89,10 @@ pub(crate) struct Read {
     sizes: BTreeMap<EdgeId, [f64; 2]>,
     /// The edges asked and not read so, their sizes in the measure they were asked in.
     others: BTreeSet<EdgeId>,
+    /// Those of `sizes` with an edge beside them taken for sharp by three readings.
+    sampled: BTreeSet<EdgeId>,
+    /// The mark of that reading; `None` where it may not be made.
+    mark: Option<Mark>,
 }
 
 /// What the size named for an edge is measured in.
@@ -110,16 +132,33 @@ struct Reader<'a> {
     zone: f64,
     /// Each face read, once; `None` for one that is no plane, cylinder or cone.
     sides: BTreeMap<FaceId, Option<Side>>,
+    /// Whether an edge not proved sharp may be read at places ([`sampled`]).
+    sample: Option<Mark>,
+    /// The edges read as a distance on such readings.
+    on_samples: BTreeSet<EdgeId>,
     budget: &'a mut Budget,
     stop: &'a Stop,
+    /// The units after which the stop is set, for a test.
+    #[cfg(test)]
+    halt: u64,
 }
+
+/// Numbers read for one unit of work.
+const READ: usize = 16;
+
+/// The knot spans of an edge enclosed between two looks at the stop.
+const SPANS: usize = 32;
+
+/// The most patches of a net one enclosure of its normals reads; a piece of an edge that needs more is
+/// halved.
+const PATCHES: usize = 64;
 
 /// `asks` with each chamfer by a radius that is one of equal distances read as that; `None` where
 /// none is.
 ///
 /// perf: PF11637: for a chamfer by a radius only, two normals an edge, the edges of its two faces
-/// enclosed against it, and one recognition for each NURBS face beside one. A request without one
-/// costs nothing.
+/// enclosed against it and the normals along those near it, and one recognition for each NURBS face
+/// beside one. A request without one costs nothing.
 ///
 /// # Errors
 ///
@@ -133,95 +172,171 @@ pub(crate) fn read(
     if asks.iter().all(|a| by_radius(a).is_none()) {
         return Ok(None);
     }
-    let mut reader = Reader {
-        body,
-        zone: cx.doc.resolution().approx().mm(),
-        sides: BTreeMap::new(),
-        budget,
-        stop: cx.stop,
-    };
-    let mut sizes: BTreeMap<EdgeId, [f64; 2]> = BTreeMap::new();
-    let mut others = BTreeSet::new();
-    let mut left = Vec::new();
-    for ask in asks {
-        spend(reader.budget, reader.stop)?;
-        let r = by_radius(ask);
-        for &e in &ask.edges {
-            spend(reader.budget, reader.stop)?;
-            let d = match r {
-                Some(r) => reader.distance(e, r)?.map(|d| [r, d]),
-                None => None,
-            };
-            if let Some(s) = d {
-                sizes.insert(e, s);
-            } else {
-                others.insert(e);
-                if r.is_some() {
-                    left.push(e);
-                }
-            }
-        }
-    }
-    // an edge asked twice, once in another measure, is refused as asked
-    for e in &others {
-        if sizes.remove(e).is_some() {
-            left.push(*e);
-        }
-    }
-    // an edge that keeps the ball keeps it for every chamfer by a radius it meets, and theirs
-    let mut at: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
-    for &e in sizes.keys() {
-        spend(reader.budget, reader.stop)?;
-        for v in ends(body, e) {
-            at.entry(v).or_default().push(e);
-        }
-    }
-    while let Some(e) = left.pop() {
-        spend(reader.budget, reader.stop)?;
-        for v in ends(body, e) {
-            for met in at.remove(&v).into_iter().flatten() {
-                spend(reader.budget, reader.stop)?;
-                if sizes.remove(&met).is_some() {
-                    others.insert(met);
-                    left.push(met);
-                }
-            }
-        }
-    }
-    if sizes.is_empty() {
-        return Ok(None);
-    }
-    let near = ONE_DISTANCE * reader.zone;
-    let mut out = Read {
-        asks: Vec::with_capacity(asks.len()),
-        given: Vec::with_capacity(asks.len()),
-        sizes,
-        others,
-    };
+    Reader::new(body, budget, cx).asks(asks)
+}
+
+/// `asks` with a chamfer's edge that an equal ask names already left out of the later one, and an ask
+/// left with none left out with it, each with its index: one pick, as the blend reads it. `None` for a
+/// request the blend refuses as it was given: an ask of no edge, or an edge asked at two sizes. Read
+/// apart, the sizes of such an edge would be one, whichever came last.
+fn one_size_each(
+    asks: &[BlendAsk],
+    pay: &mut impl FnMut(u64) -> Result<(), InsertError>,
+) -> Result<Option<Vec<(usize, BlendAsk)>>, InsertError> {
+    let mut first: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    let mut out = Vec::with_capacity(asks.len());
     for (i, ask) in asks.iter().enumerate() {
-        reader.budget.charge(1 + ask.edges.len() as u64)?;
-        cx.stop.check().map_err(|_| InsertError::Stopped)?;
-        if by_radius(ask).is_none() {
-            out.push(i, ask.clone());
-            continue;
+        pay(1)?;
+        if ask.edges.is_empty() {
+            return Ok(None);
         }
-        for (d, edges) in by_size(&ask.edges, &out.sizes, near) {
-            let size = d.map_or_else(
-                || ask.size.clone(),
-                |d| Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
-            );
-            let section = ask.section;
-            out.push(
+        let ball = by_radius(ask).is_some();
+        let mut edges = Vec::with_capacity(ask.edges.len());
+        for &e in &ask.edges {
+            pay(1)?;
+            let before = match first.entry(e) {
+                Entry::Vacant(new) => {
+                    new.insert(i);
+                    edges.push(e);
+                    continue;
+                }
+                Entry::Occupied(known) => asks.get(*known.get()),
+            };
+            if before.is_none_or(|b| (&b.size, b.section) != (&ask.size, ask.section)) {
+                return Ok(None);
+            }
+            // equal asks of another kind are the blend's own to join: a law is read along its chain
+            if !ball {
+                edges.push(e);
+            }
+        }
+        if !edges.is_empty() {
+            let (size, section) = (ask.size.clone(), ask.section);
+            out.push((
                 i,
                 BlendAsk {
                     edges,
                     size,
                     section,
                 },
-            );
+            ));
         }
     }
     Ok(Some(out))
+}
+
+impl<'a> Reader<'a> {
+    fn new(body: &'a Brep, budget: &'a mut Budget, cx: &Cx<'a>) -> Self {
+        Self {
+            body,
+            zone: cx.doc.resolution().approx().mm(),
+            sides: BTreeMap::new(),
+            sample: may_read(cx.settings.proofs),
+            on_samples: BTreeSet::new(),
+            budget,
+            stop: cx.stop,
+            #[cfg(test)]
+            halt: u64::MAX,
+        }
+    }
+
+    /// Takes `n` units, before what they pay for.
+    fn pay(&mut self, n: u64) -> Result<(), InsertError> {
+        #[cfg(test)]
+        if self.budget.used() >= self.halt {
+            self.stop.set();
+        }
+        self.stop.check().map_err(|_| InsertError::Stopped)?;
+        Ok(self.budget.charge(n)?)
+    }
+
+    /// [`read`].
+    fn asks(mut self, asks: &[BlendAsk]) -> Result<Option<Read>, InsertError> {
+        let reader = &mut self;
+        let body = reader.body;
+        let Some(asks) = one_size_each(asks, &mut |n| reader.pay(n))? else {
+            return Ok(None);
+        };
+        let mut sizes: BTreeMap<EdgeId, [f64; 2]> = BTreeMap::new();
+        let mut others = BTreeSet::new();
+        let mut left = Vec::new();
+        for (_, ask) in &asks {
+            reader.pay(1)?;
+            let r = by_radius(ask);
+            for &e in &ask.edges {
+                reader.pay(1)?;
+                let d = match r {
+                    Some(r) => reader.distance(e, r)?.map(|d| [r, d]),
+                    None => None,
+                };
+                if let Some(s) = d {
+                    sizes.insert(e, s);
+                } else {
+                    others.insert(e);
+                    if r.is_some() {
+                        left.push(e);
+                    }
+                }
+            }
+        }
+        // an edge that keeps the ball keeps it for every chamfer by a radius it meets, and theirs
+        let mut at: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
+        for &e in sizes.keys() {
+            reader.pay(1)?;
+            for v in ends(body, e) {
+                at.entry(v).or_default().push(e);
+            }
+        }
+        while let Some(e) = left.pop() {
+            reader.pay(1)?;
+            for v in ends(body, e) {
+                for met in at.remove(&v).into_iter().flatten() {
+                    reader.pay(1)?;
+                    if sizes.remove(&met).is_some() {
+                        others.insert(met);
+                        left.push(met);
+                    }
+                }
+            }
+        }
+        if sizes.is_empty() {
+            return Ok(None);
+        }
+        let near = ONE_DISTANCE * reader.zone;
+        let mut sampled = core::mem::take(&mut reader.on_samples);
+        sampled.retain(|e| sizes.contains_key(e));
+        let mut out = Read {
+            asks: Vec::with_capacity(asks.len()),
+            given: Vec::with_capacity(asks.len()),
+            sizes,
+            others,
+            sampled,
+            mark: reader.sample,
+        };
+        for (i, ask) in asks {
+            reader.pay(1 + ask.edges.len() as u64)?;
+            if by_radius(&ask).is_none() {
+                out.push(i, ask);
+                continue;
+            }
+            for (d, edges) in by_size(&ask.edges, &out.sizes, near) {
+                let size = d.map_or_else(
+                    || ask.size.clone(),
+                    |d| Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+                );
+                let section = ask.section;
+                out.push(
+                    i,
+                    BlendAsk {
+                        edges,
+                        size,
+                        section,
+                    },
+                );
+            }
+        }
+        Ok(Some(out))
+    }
 }
 
 /// `edges` parted by their distances in `sizes` (`None`: the ball), those within `near` of the least
@@ -334,6 +449,33 @@ fn moves(r: f64, angle: f64, most: f64) -> Option<f64> {
         .then(|| r * fmath::sin(most) / least * (1.0 + 1e-12))
 }
 
+/// Whether an edge not proved sharp may be told so by three readings of it, at the decision site
+/// [`Owed::FeetOnRim`](scx_num::cert::Owed::FeetOnRim): under [`Proofs::Sample`] alone. Prove keeps the ball there.
+fn may_read(proofs: Proofs) -> Option<Mark> {
+    let mut mark = None;
+    let read = proofs
+        .fork_decision(
+            DecisionSite::FeetOnRim,
+            &mut (),
+            (),
+            |(), ()| Ok(false),
+            |(), lic, ()| sampled::may_read(lic),
+        )
+        .unwrap_or_else(|never: core::convert::Infallible| match never {})
+        // the blend notes it on each face it rests on ([`Read::made`])
+        .settle_with(|m| mark = Some(m));
+    mark.filter(|_| read)
+}
+
+/// Pays for the region of `f` and reads it, for the reads of its box that look at no budget.
+fn region(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    f.read_region_within(budget, stop).map_err(|e| match e {
+        CurveError::Exhausted(e) => InsertError::Exhausted(e),
+        _ => InsertError::Stopped,
+    })
+}
+
 impl Reader<'_> {
     /// Reads `face`, once.
     fn side(&mut self, face: FaceId) -> Result<Option<&mut Side>, InsertError> {
@@ -350,6 +492,7 @@ impl Reader<'_> {
                 }
                 Some((f, s @ Surface::Nurbs(_))) => {
                     let near = Accuracy::new(Length::from_mm(ONE_DISTANCE * self.zone));
+                    region(f, self.budget, self.stop)?;
                     match crate::flat::cover(f).zip(near) {
                         Some((over, near)) => {
                             match recognize(s, &over, near, self.budget, self.stop) {
@@ -480,13 +623,19 @@ impl Reader<'_> {
             }
         }
         let closed = ends(body, e).len() < 2;
-        let Some(beside) = Beside::new(curve, interval, &s, &t, closed) else {
+        let Some(beside) = Beside::new(curve, interval, &s, &t, closed, self)? else {
             return Ok(None);
         };
-        for (own, form) in [(f, &s), (g, &t)] {
-            if self.rolls_on(own, form, e, &beside, d)? {
-                return Ok(None);
+        let mut on_samples = false;
+        for own in [f, g] {
+            match self.rolls_on(own, e, &beside, d)? {
+                Foot::RollsOn => return Ok(None),
+                Foot::TakenToStay => on_samples = true,
+                Foot::Stays => {}
             }
+        }
+        if on_samples {
+            self.on_samples.insert(e);
         }
         Ok(Some(d))
     }
@@ -498,63 +647,164 @@ impl Reader<'_> {
         })
     }
 
-    /// Whether a smooth edge of `face`, whose form is `form`, comes nearer than `d` to `e`
-    /// beside it: a ball whose foot stands `d` back would roll on over it. A face beyond on the
-    /// same surface is the face going on, and its edges are asked with it. In doubt it does: the ball
-    /// is kept, which is right wherever its foot is.
+    /// What the ball's foot on `face`, `d` back from `e`, does at the edges of the face that come
+    /// nearer than `d` beside `e`. A face beyond on the same surface is the face going on, and its edges
+    /// are asked with it. In doubt it rolls on: the ball is kept, which is right wherever its foot is.
     fn rolls_on(
         &mut self,
         face: FaceId,
-        form: &Surface,
         e: EdgeId,
         beside: &Beside,
         d: f64,
-    ) -> Result<bool, InsertError> {
+    ) -> Result<Foot, InsertError> {
         let body = self.body;
         let reach = d - ONE_DISTANCE * self.zone;
         let (mut seen, mut faces) = (BTreeSet::from([face]), vec![face]);
         let mut asked = BTreeSet::from([e]);
+        let mut foot = Foot::Stays;
         while let Some(own) = faces.pop() {
             let Some(of) = body.face(own) else {
-                return Ok(true);
+                return Ok(Foot::RollsOn);
             };
             for u in of.loops().flat_map(scx_brep::Loop::uses) {
-                spend(self.budget, self.stop)?;
+                self.pay(1)?;
                 let x = u.record().edge;
                 let Some(edge) = body.edge(x) else {
-                    return Ok(true);
+                    return Ok(Foot::RollsOn);
                 };
-                let EdgeShape::Curve { interval, .. } = edge.shape() else {
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
                     continue;
                 };
                 let mut across = edge.fins().take(3).map(|f| f.face).filter(|f| *f != own);
                 let Some(next) = across.next() else {
                     continue;
                 };
-                if !asked.insert(x) || !beside.nearer(body, x, reach, self)? {
+                if !asked.insert(x) {
                     continue;
                 }
-                let goes_on = body.face(next).is_some_and(|n| n.surface() == form);
+                let goes_on = body.face(next).is_some_and(|n| n.surface() == of.surface());
+                // of an edge the face goes on past only its place is asked
+                let sides = if goes_on {
+                    None
+                } else {
+                    Sides::of(body, x).ok()
+                };
+                if !self.open(curve, interval, beside, reach, sides.as_ref())? {
+                    continue;
+                }
                 if goes_on {
                     if seen.insert(next) {
                         faces.push(next);
                     }
                     continue;
                 }
+                if self.sample.is_none() {
+                    return Ok(Foot::RollsOn);
+                }
                 for share in [0.5, 0.1, 0.9] {
                     let t = interval.min() + share * interval.length();
+                    self.pay(1)?;
                     match crate::chain::smooth_at(body, x, t, self.budget, self.stop) {
                         Ok(false) => {}
                         Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
                         Err(TraceError::Stopped) => return Err(InsertError::Stopped),
                         // one that can't be read is not told sharp
-                        Ok(true) | Err(_) => return Ok(true),
+                        Ok(true) | Err(_) => return Ok(Foot::RollsOn),
                     }
                 }
+                foot = Foot::TakenToStay;
             }
+        }
+        Ok(foot)
+    }
+
+    /// Whether some of an edge, `curve` over `interval`, may stand nearer than `reach` beside the
+    /// chamfer's ([`Beside::clear`]) without being proved sharp there from `sides`, its faces' normals
+    /// along it (`None`: not asked). Each piece of it is proved away or sharp, or halved; one the middle of
+    /// which is neither ends the search, and so does one no wider than the zone or the last of [`PIECES`].
+    fn open(
+        &mut self,
+        curve: &Curve,
+        interval: &Extent1d,
+        beside: &Beside,
+        reach: f64,
+        sides: Option<&Sides<'_>>,
+    ) -> Result<bool, InsertError> {
+        let zone = self.zone;
+        self.pay(1 + poles(curve).div_ceil(READ) as u64)?;
+        let Some(edge) = Framed::of(curve, *interval, beside.frame()) else {
+            return Ok(true);
+        };
+        let mut left = parts(curve, [interval.min(), interval.max()], SPANS);
+        left.reverse();
+        let mut read = 0;
+        while let Some([a, b]) = left.pop() {
+            read += 1;
+            self.pay(spans_met(edge.curve(), a, b))?;
+            let spans = [Vec3::X, Vec3::Y, Vec3::Z].map(|n| edge.along([a, b], n));
+            if beside.clear(&edge, [a, b], spans, reach, zone) || self.sharp(sides, [a, b])? {
+                continue;
+            }
+            let m = 0.5 * (a + b);
+            let wide = spans.iter().fold(0.0, |w: f64, s| w.max(s[1] - s[0]));
+            if wide <= zone || !(a < m && m < b) || read >= PIECES {
+                return Ok(true);
+            }
+            self.pay(spans_met(edge.curve(), m, m))?;
+            let spans = [Vec3::X, Vec3::Y, Vec3::Z].map(|n| edge.along([m, m], n));
+            if !beside.clear(&edge, [m, m], spans, reach, zone) && !self.sharp(sides, [m, m])? {
+                return Ok(true);
+            }
+            left.push([m, b]);
+            left.push([a, m]);
         }
         Ok(false)
     }
+
+    /// Whether the faces of `sides` are proved to fold by more than the angle of a smooth joint
+    /// ([`PARALLEL_ANGLE_RAD`]) all along `[a, b]` of their edge. The spans of the pcurves and the patches
+    /// of the nets are paid for before their normals are enclosed.
+    fn sharp(&mut self, sides: Option<&Sides<'_>>, [a, b]: [f64; 2]) -> Result<bool, InsertError> {
+        let Some(sides) = sides else {
+            return Ok(false);
+        };
+        let faces = sides.faces();
+        for (_, p) in faces {
+            self.pay(match p {
+                Curve2::Nurbs(n) => knots_met(n.knots(), a, b) as u64,
+                Curve2::OnChart(on) => spans_met(on.curve(), a, b),
+                _ => 1,
+            })?;
+        }
+        for (s, p) in faces {
+            let uv = p.enclose_over(a, b);
+            let over = |x: Ivl| Extent1d::new(x.lo, x.hi);
+            let over = over(uv.x).zip(over(uv.y));
+            let patches =
+                over.and_then(|(u, v)| s.normal_pieces(Extent2d::from_intervals(u, v), PATCHES));
+            let Some(patches) = patches else {
+                return Ok(false);
+            };
+            self.pay(patches as u64)?;
+        }
+        match sides.sharp_over(a, b, PARALLEL_ANGLE_RAD, self.budget) {
+            Ok(sharp) => Ok(sharp),
+            Err(TraceError::Exhausted(e)) => Err(InsertError::Exhausted(e)),
+            Err(TraceError::Stopped) => Err(InsertError::Stopped),
+            Err(_) => Ok(false),
+        }
+    }
+}
+
+/// What the ball's foot does on a face, a distance back from the edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Foot {
+    /// No edge it could roll on over comes so near: proved.
+    Stays,
+    /// None does by three readings of an edge that is not proved sharp.
+    TakenToStay,
+    /// One may.
+    RollsOn,
 }
 
 /// Where a place stands against an edge of two planes, or a rim: in the plane square to the edge
@@ -563,7 +813,7 @@ enum Beside {
     /// A straight edge along the frame's `z`, from its origin, this long.
     Line { frame: Frame, long: f64 },
     /// A rim about the frame's `z`: its radius, and half the angle it runs through about `x`
-    /// (`None` all round). Its height is 0.
+    /// (`None` all round, and where that angle is not proved). Its height is 0.
     Rim {
         frame: Frame,
         radius: f64,
@@ -579,79 +829,59 @@ impl Beside {
         s: &Surface,
         t: &Surface,
         closed: bool,
-    ) -> Option<Self> {
+        reader: &mut Reader<'_>,
+    ) -> Result<Option<Self>, InsertError> {
         let round = [s, t].into_iter().find_map(|s| {
             let (at, along) = axis(s)?;
             Some((at?, along))
         });
         let [a, b] = [interval.min(), interval.max()].map(|t| curve.point(t));
         let Some((at, along)) = round else {
-            let frame = Frame::toward_first(a, b - a, &[Vec3::X, Vec3::Y])?;
             let long = (b - a).length();
-            return Some(Self::Line { frame, long });
+            return Ok(Frame::toward_first(a, b - a, &[Vec3::X, Vec3::Y])
+                .map(|frame| Self::Line { frame, long }));
         };
         let p = curve.point(interval.mid());
         let foot = at + along * (p - at).dot(along);
         let radius = (p - foot).length();
-        if closed {
-            let frame = Frame::new(foot, along, p - foot)?;
-            return Some(Self::Rim {
-                frame,
-                radius,
-                half: None,
-            });
-        }
-        // the angle run through, in steps no longer than half a turn
-        let frame = Frame::new(foot, along, a - foot)?;
-        let turn = |t: f64| {
-            let q = frame.to_local(curve.point(t));
-            fmath::atan2(q.y, q.x)
+        let turned = if closed {
+            None
+        } else {
+            let Some(frame) = Frame::new(foot, along, a - foot) else {
+                return Ok(None);
+            };
+            turned(curve, interval, &frame, reader)?.map(|[lo, hi]| {
+                let (s, c) = fmath::sin_cos(0.5 * (lo + hi));
+                let middle = frame.x().as_vec() * c + frame.y().as_vec() * s;
+                (middle, 0.5 * (hi - lo))
+            })
         };
-        let (mut last, mut swept) = (0.0, 0.0);
-        for i in 1..=STEPS {
-            let share = f64::from(i) / f64::from(STEPS);
-            let now = turn(interval.min() + share * interval.length());
-            swept += fmath::atan2(fmath::sin(now - last), fmath::cos(now - last));
-            last = now;
-        }
-        let (s, c) = fmath::sin_cos(0.5 * swept);
-        let middle = frame.x().as_vec() * c + frame.y().as_vec() * s;
-        Some(Self::Rim {
-            frame: Frame::new(foot, along, middle)?,
+        let (middle, half) = turned.map_or((p - foot, None), |(m, half)| (m, Some(half)));
+        Ok(Frame::new(foot, along, middle).map(|frame| Self::Rim {
+            frame,
             radius,
-            half: Some(0.5 * swept.abs()),
-        })
+            half,
+        }))
     }
 
-    /// Whether some of edge `x` may be nearer than `reach` in a plane square to the edge between its
-    /// ends, by enclosures: a place too many, never one missed. At the ends themselves there is no
-    /// foot past them.
-    fn nearer(
-        &self,
-        body: &Brep,
-        x: EdgeId,
-        reach: f64,
-        reader: &mut Reader<'_>,
-    ) -> Result<bool, InsertError> {
-        let zone = reader.zone;
+    /// The frame it is told in.
+    const fn frame(&self) -> &Frame {
         let (Self::Line { frame, .. } | Self::Rim { frame, .. }) = self;
-        let Some(edge) = Framed::new(body, x, frame) else {
-            return Ok(true);
-        };
-        let found = edge.least(zone, reader.budget, reader.stop, |edge, at, piece| {
-            if self.clear(edge, at, piece, reach, zone) {
-                Found::Clear
-            } else {
-                Found::Above(0.0)
-            }
-        })?;
-        Ok(found.is_some())
+        frame
     }
 
     /// Whether the whole of a piece is `reach` away or more, or past the ends.
-    fn clear(&self, edge: &Framed, at: [f64; 2], piece: &Piece, reach: f64, zone: f64) -> bool {
-        let [x, y, z] = piece.spans;
-        let mid = Vec3::new(piece.mid.x, piece.mid.y, 0.0);
+    /// By enclosures: a place too many is near, never one missed. At the ends themselves there is no
+    /// foot past them.
+    fn clear(
+        &self,
+        edge: &Framed,
+        at: [f64; 2],
+        [x, y, z]: [[f64; 2]; 3],
+        reach: f64,
+        zone: f64,
+    ) -> bool {
+        let mid = Vec3::new(0.5 * (x[0] + x[1]), 0.5 * (y[0] + y[1]), 0.0);
         let out = mid.length();
         // the spans toward the piece's middle and square to that: what bounds its distance from the
         // frame's axis closest
@@ -694,8 +924,51 @@ fn length(a: f64, b: f64) -> f64 {
     (a * a + b * b).sqrt()
 }
 
-/// The steps the angle of an open rim is followed in.
-const STEPS: u32 = 16;
+/// The most pieces the angle of an open rim is followed in.
+const TURNS: usize = 256;
+
+/// The range of the angle `curve` runs through over `interval` about the `z` of `frame`, from its `x`,
+/// where the curve starts. Each step is a piece proved to stay within a quarter turn of one direction
+/// either way, so that the angle between its ends is the one it turns by, however fast the parameter
+/// runs; the ends of the steps are the range's, within a quarter turn, and those of a circle's own arc
+/// exactly. `None` where the pieces do not come so short: then nothing of the rim is told past its ends.
+fn turned(
+    curve: &Curve,
+    interval: &Extent1d,
+    frame: &Frame,
+    reader: &mut Reader<'_>,
+) -> Result<Option<[f64; 2]>, InsertError> {
+    reader.pay(1 + poles(curve).div_ceil(READ) as u64)?;
+    let Some(edge) = Framed::of(curve, *interval, frame) else {
+        return Ok(None);
+    };
+    let place = |t: f64| {
+        let p = edge.curve().point(t);
+        Vec3::new(p.x, p.y, 0.0)
+    };
+    let mut left = parts(curve, [interval.min(), interval.max()], SPANS);
+    left.reverse();
+    let (mut swept, mut range, mut read) = (0.0, [0.0_f64; 2], 0);
+    while let Some([a, b]) = left.pop() {
+        read += 1;
+        reader.pay(spans_met(curve, a, b))?;
+        let m = 0.5 * (a + b);
+        let one_way =
+            (place(m).normalized()).is_some_and(|n| edge.along([a, b], n.as_vec())[0] > 0.0);
+        if one_way {
+            let (p, q) = (place(a), place(b));
+            swept += fmath::atan2(p.x * q.y - p.y * q.x, p.dot(q));
+            range = [range[0].min(swept), range[1].max(swept)];
+            continue;
+        }
+        if read >= TURNS || !(a < m && m < b) {
+            return Ok(None);
+        }
+        left.push([m, b]);
+        left.push([a, m]);
+    }
+    Ok(Some(range))
+}
 
 /// Whether two radii with their distances are one size, by their rounding.
 fn alike(a: [f64; 2], b: [f64; 2]) -> bool {
@@ -711,11 +984,30 @@ impl Read {
         self.given.push(given);
     }
 
-    /// `made` with each face's ask the index in the asks given.
-    pub(crate) fn made(&self, mut made: Blended) -> Blended {
+    /// `made` with each face's ask the index in the asks given, and the debt of the edges read as a
+    /// distance on samples on their faces.
+    pub(crate) fn made(&self, mut made: Blended, cx: &mut Cx<'_>) -> Blended {
         for m in &mut made.made {
             m.ask = self.given.get(m.ask).copied().unwrap_or(m.ask);
         }
+        let Some(sampled) = self.mark.filter(|_| !self.sampled.is_empty()) else {
+            return made;
+        };
+        let mark = cx.scratch.owed_mark();
+        let on = |m: &&crate::MadeFace| self.sampled.contains(&m.edge());
+        let faces = (made.made.iter().filter(on)).map(crate::MadeFace::face);
+        let faces: BTreeSet<FaceId> = faces.collect();
+        for &face in &faces {
+            cx.settle_mark(sampled, Some(Entity::Face(face)));
+        }
+        if faces.is_empty() {
+            cx.settle_mark(sampled, None);
+        }
+        let warned = settle(&mut made.done.body, cx.scratch, mark);
+        let warnings = &mut made.done.report.warnings;
+        warnings.extend(warned);
+        warnings.sort();
+        warnings.dedup();
         made
     }
 
@@ -849,3 +1141,6 @@ impl Read {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

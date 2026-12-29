@@ -18,7 +18,8 @@
 use core::f64::consts::PI;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, ChamferCorner, EdgeLaw, InsertError, Size, blend_with,
+    BlendAsk, BlendOptions, Blended, Chamfer, ChamferCorner, EdgeLaw, InsertError, PlanError, Size,
+    blend_step, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
@@ -26,7 +27,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -465,6 +466,116 @@ fn a_refusal_names_the_size_of_its_own_ask() {
                 (got.1 - radius).abs() < 1e-6,
                 "{deg}: {got:?}, not {radius}"
             );
+        }
+    }
+}
+
+/// An edge asked twice at two sizes is refused, whichever is asked first and in whatever measure, and an
+/// ask of no edge by its own index. Each radius would be read as a distance of its own, and the last
+/// taken for both: 980 or 995 mm3 by the order. Twice at one size is one pick.
+#[test]
+fn a_request_that_contradicts_itself_is_refused_as_it_was_given() {
+    let body = prism(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]], 10.0);
+    let e = edges(&body, on_axis);
+    let far = edges(&body, |p| hypot(p.x - 10.0, p.y - 10.0) < 1e-7);
+    let equal = |d: f64| ask(&e, Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
+    let round = ask(&e, Size::Radius(mm(1.0)), Section::Circle);
+    let both = [e.clone(), far.clone()].concat();
+    let ball = |r: f64| by_radius(&e, r);
+    let twice = |got: &InsertError| matches!(got, InsertError::Plan(PlanError::Twice { edge }) if *edge == e[0]);
+    let run = |asks: &[BlendAsk], proofs: Proofs, step: bool| {
+        within(proofs, |cx| {
+            let opts = BlendOptions::default();
+            if step {
+                blend_step(&body, asks, &opts, cx)
+            } else {
+                blend_with(&body, asks, &opts, cx)
+            }
+        })
+    };
+    for proofs in BOTH {
+        for step in [false, true] {
+            for asks in [
+                [ball(1.0), ball(2.0)],
+                [ball(2.0), ball(1.0)],
+                // the distance of the ball of 1 is 1 here, and still another measure
+                [ball(1.0), equal(1.0)],
+                [equal(1.0), ball(1.0)],
+                [equal(2.0), ball(1.0)],
+                [ball(1.0), round.clone()],
+                [by_radius(&both, 1.0), ball(2.0)],
+            ] {
+                let got = run(&asks, proofs, step).map(|g| vol(&g.done.body));
+                let refused = got.as_ref().is_err_and(&twice);
+                assert!(refused, "{proofs:?}, {step}, {asks:?}: {got:?}");
+            }
+            // the refusals below say which ask
+            let empty = |r: f64| by_radius(&[], r);
+            for (asks, none) in [
+                (vec![ball(1.0), empty(2.0)], 1),
+                (vec![empty(2.0), ball(1.0)], 0),
+                (vec![ball(1.0), equal(1.0), empty(1.0)], usize::MAX),
+            ] {
+                let got = run(&asks, proofs, step).map(|g| vol(&g.done.body));
+                let refused = match &got {
+                    Err(InsertError::Plan(PlanError::NoEdges { ask })) => *ask == none,
+                    Err(e) => none == usize::MAX && twice(e),
+                    Ok(_) => false,
+                };
+                assert!(refused, "{proofs:?}, {step}, {asks:?}: {got:?}");
+            }
+            for (asks, want) in [
+                (vec![ball(1.0), ball(1.0)], 995.0),
+                (vec![by_radius(&[e[0], e[0]], 1.0)], 995.0),
+                (vec![by_radius(&both, 1.0), ball(1.0)], 990.0),
+                (vec![ball(1.0), by_radius(&both, 1.0)], 990.0),
+                (vec![ball(1.0), by_radius(&far, 2.0)], 975.0),
+            ] {
+                let name = format!("{proofs:?}, {step}, {asks:?}");
+                holds(run(&asks, proofs, step), want, 1e-9, &name);
+            }
+        }
+    }
+}
+
+/// The top of a block runs on past a joint 1 from its edge into a patch that falls away, folded by 45
+/// degrees all along it or for all but a tenth of its length, where the two are tangent. A ball of 2 stands
+/// 2 back on a flat top. Where the fold is proved all along that is the chamfer, and nothing is owed;
+/// where it is not, Prove does not take it for one, and Sample, which reads the joint at three places, owes
+/// [`Owed::FeetOnRim`] for what it builds.
+#[test]
+fn a_joint_no_enclosure_tells_sharp_keeps_the_ball_or_owes_it() {
+    let knots = [0.0, 0.0, 0.0, 0.2, 0.25, 0.35, 0.4, 1.0, 1.0, 1.0];
+    let doc = Document::default();
+    // over the strip the plane at 45 degrees takes 1.5; past the joint, up to where it meets the patch
+    let y = 72.0_f64.sqrt() - 8.0;
+    let taken = 10.0 * (1.5 + y - y * y - y * y * y / 24.0);
+    for (fall, sharp) in [
+        ([1.0; 7], true),
+        ([1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0], false),
+    ] {
+        let (draft, [e, _]) = scx_testkit::bodies::joined_block(1.0, &knots, &fall, &doc).unwrap();
+        let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        for proofs in BOTH {
+            let name = format!("{fall:?}, {proofs:?}");
+            let got = blended(&body, &[by_radius(&[e], 2.0)], proofs);
+            let owes = got.as_ref().is_ok_and(|g| {
+                scx_brep::op::decided(&g.done.body)
+                    .iter()
+                    .any(|&(_, owed)| owed == Owed::FeetOnRim)
+            });
+            println!(
+                "{name}: {:?} owes {owes}",
+                got.as_ref().map(|g| vol(&g.done.body))
+            );
+            assert_eq!(
+                owes,
+                !sharp && proofs == Proofs::Sample && got.is_ok(),
+                "{name}"
+            );
+            if sharp {
+                holds(got, vol(&body) - taken, 1e-5, &name);
+            }
         }
     }
 }

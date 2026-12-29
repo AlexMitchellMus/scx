@@ -775,6 +775,11 @@ impl<'a> Sides<'a> {
         })
     }
 
+    /// The two faces' surfaces, each with the edge's pcurve on it.
+    pub(crate) const fn faces(&self) -> [(&'a Surface, &'a Curve2); 2] {
+        self.faces
+    }
+
     /// `of` the two faces, each with the edge's pcurve on it.
     pub(crate) fn meeting<T>(&self, of: impl FnOnce([(&Surface, &Curve2); 2]) -> T) -> T {
         of(self.faces)

@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 use scx_brep::Document;
+use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_planar::{Region, Segment};
@@ -40,22 +41,25 @@ fn facing(lower: &Brep, upper: &Brep, net: bool) -> Brep {
     made.map_err(|u| u.cause).unwrap().0
 }
 
+const FREE: [u64; 2] = [u64::MAX; 2];
+
 /// What is said of the wall behind the lower plate's top (or, `down`, the upper one's underside), and
-/// the units it took.
-fn said(body: &Brep, down: bool, grant: u64, stop: &Stop) -> (Result<Wall, InsertError>, u64) {
+/// the units it took; the stop is set after `halt` of them.
+fn said(body: &Brep, down: bool, [grant, halt]: [u64; 2]) -> (Result<Wall, InsertError>, u64) {
     let face = body.faces().find(|f| {
         let up = f.inner_point().map(|p| p.z);
         let flat = f.bounding_box().unwrap();
         let level = flat.max().z - flat.min().z < 1e-3;
         level && up.is_some_and(|z| z.abs() < 1e-3) && {
-            let mut b = Budget::unlimited();
-            let read = Flats::default().of(body, *f, ZONE, &mut b, &Stop::new());
+            let (mut free, stop) = (Budget::unlimited(), Stop::new());
+            let read = Flats::default().of(body, *f, ZONE, &mut Meter::new(&mut free, &stop));
             (read.unwrap().unwrap().out.z < 0.0) == down
         }
     });
-    let mut budget = Budget::new(grant);
-    let mut flats = Flats::default();
-    let said = wall(body, face.unwrap(), ZONE, &mut flats, &mut budget, stop);
+    let (mut budget, stop) = (Budget::new(grant), Stop::new());
+    let mut meter = Meter::new(&mut budget, &stop);
+    meter.halt = halt;
+    let said = wall(body, face.unwrap(), ZONE, &mut Flats::default(), &mut meter);
     (said, budget.used())
 }
 
@@ -76,7 +80,7 @@ fn a_wall_under_the_resolution_is_gone_and_one_of_it_stands() {
                 let upper = plate(0.0, 10.0, 0.0, 0.0);
                 let body = facing(&plate(x, r, 0.0, -1.0 - gap), &upper, net);
                 for down in [false, true] {
-                    let got = said(&body, down, u64::MAX, &Stop::new()).0.unwrap();
+                    let got = said(&body, down, FREE).0.unwrap();
                     assert_eq!(got, want, "net {net}, at {x}, {r}, gap {gap:e}, {down}");
                 }
             }
@@ -99,29 +103,63 @@ fn an_island_in_the_hole_of_a_facing_ring_is_not_refused() {
             let ring = plate(0.0, 10.0, 5.0, 0.0);
             let body = facing(&plate(x, r, 0.0, -1.0 - 5e-6), &ring, net);
             for down in [false, true] {
-                let got = said(&body, down, u64::MAX, &Stop::new()).0.unwrap();
+                let got = said(&body, down, FREE).0.unwrap();
                 assert_eq!(got, want, "net {net}, at {x}, {r}, {down}");
             }
         }
     }
 }
 
-/// Every short grant ends the reading, and a stop does before anything is read.
+/// Two discs that overlap by less than the resolution, 5e-6 over the one: there is a common strip, too
+/// narrow for the lines across them to meet a point of. That is no proof they are apart: it is in doubt,
+/// and so owed. As far apart as they overlapped, they are proved so.
+#[test]
+fn an_overlap_under_the_resolution_is_no_proof_of_none() {
+    for net in [false, true] {
+        for (x, want) in [
+            (17.0 - 5e-6, [Wall::Doubt, Wall::Gone]),
+            (17.0 + 5e-6, [Wall::Stands; 2]),
+        ] {
+            let body = facing(
+                &plate(x, 7.0, 0.0, -1.0 - 5e-6),
+                &plate(0.0, 10.0, 0.0, 0.0),
+                net,
+            );
+            for down in [false, true] {
+                let got = said(&body, down, FREE).0.unwrap();
+                assert!(want.contains(&got), "net {net}, at {x}, {down}: {got:?}");
+            }
+        }
+    }
+}
+
+/// Every short grant ends the reading, and a stop at each step of it does: through a ring's trims, and
+/// past sixty plates its box meets that have no part in common with it.
 #[test]
 fn a_short_grant_and_a_stop_end_the_reading() {
     let ring = plate(0.0, 10.0, 5.0, 0.0);
-    let body = facing(&plate(0.0, 3.0, 0.0, -1.0 - 5e-6), &ring, true);
-    let (whole, all) = said(&body, false, u64::MAX, &Stop::new());
-    assert_eq!(whole.unwrap(), Wall::Doubt);
-    for grant in 0..all {
-        let (short, _) = said(&body, false, grant, &Stop::new());
-        assert!(
-            matches!(short, Err(InsertError::Exhausted(_))),
-            "{grant} of {all}"
-        );
+    let one = facing(&plate(0.0, 3.0, 0.0, -1.0 - 5e-6), &ring, true);
+    let mut many = plate(0.0, 200.0, 150.0, 0.0).into_draft();
+    for i in 0..60 {
+        let x = 4.0 * f64::from(i) - 118.0;
+        many.append(&plate(x, 1.0, 0.0, -1.0 - 1e-3)).unwrap();
     }
-    let stop = Stop::new();
-    stop.set();
-    let (halted, _) = said(&body, false, u64::MAX, &stop);
-    assert!(matches!(halted, Err(InsertError::Stopped)));
+    let many = many.finish(&Document::default());
+    let many = many.map_err(|u| u.cause).unwrap().0;
+    for (body, down, want) in [(one, false, Wall::Doubt), (many, true, Wall::Stands)] {
+        let (whole, all) = said(&body, down, FREE);
+        assert_eq!(whole.unwrap(), want);
+        if down {
+            // each of the plates' tops is looked at
+            assert!(all > 180, "{all}");
+        }
+        for part in 0..all {
+            let (short, _) = said(&body, down, [part, u64::MAX]);
+            let spent = matches!(short, Err(InsertError::Exhausted(_)));
+            assert!(spent, "{part} of {all}");
+            let (halted, used) = said(&body, down, [u64::MAX, part]);
+            assert!(matches!(halted, Err(InsertError::Stopped)), "{part}");
+            assert!(used <= part + 200, "{used} past {part}");
+        }
+    }
 }

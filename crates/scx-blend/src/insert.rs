@@ -3395,7 +3395,7 @@ pub fn blend_with(
         return after_spending(spent, cx, |cx| blend_said(body, asks, opts, cx));
     };
     after_spending(spent, cx, |cx| blend_said(body, &read.asks, opts, cx))
-        .map(|made| read.made(made))
+        .map(|made| read.made(made, cx))
         .map_err(|e| read.refused(e))
 }
 
@@ -3475,7 +3475,7 @@ pub fn blend_step(
         return after_spending(spent, cx, |cx| step_within(body, asks, opts, cx));
     };
     after_spending(spent, cx, |cx| step_within(body, &read.asks, opts, cx))
-        .map(|made| read.made(made))
+        .map(|made| read.made(made, cx))
         .map_err(|e| read.refused(e))
 }
 
@@ -12965,7 +12965,7 @@ fn images(
 /// `see` for each face of `out` whose box meets `bx`, and each with no box
 /// ([`Brep::faces_meeting`]); for every face where `bx` is `None`. A step is paid a node of the box
 /// tree and a face looked at, before it is.
-fn each_meeting<P: FnMut() -> Result<(), InsertError>>(
+pub(crate) fn each_meeting<P: FnMut() -> Result<(), InsertError>>(
     out: &Brep,
     bx: Option<Extent3d>,
     pay: &mut P,

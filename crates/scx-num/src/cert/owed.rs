@@ -252,4 +252,5 @@ owed_kinds! {
     RuledStripClear = 120, "ruled_strip_clear", "crates/kernel/src/surface_ruled.rs::crossed_face_loops", pending;
     RimsApart = 128, "rims_apart", "none", pending;
     ChamferWall = 138, "chamfer_wall", "none", pending;
+    FeetOnRim = 149, "feet_on_rim", "none", decision;
 }

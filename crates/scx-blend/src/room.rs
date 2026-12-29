@@ -750,7 +750,13 @@ pub(crate) fn room(
             let ask = m.ask();
             return Err(InsertError::Plan(PlanError::Trace { ask, cause }));
         }
-        match wall::wall(out, face, zone, &mut flats, budget, cx.stop)? {
+        match wall::wall(
+            out,
+            face,
+            zone,
+            &mut flats,
+            &mut Meter::new(budget, cx.stop),
+        )? {
             Wall::Stands => {}
             Wall::Gone => return Err(InsertError::too_large(m.edge(), 0.0)),
             Wall::Doubt => {
