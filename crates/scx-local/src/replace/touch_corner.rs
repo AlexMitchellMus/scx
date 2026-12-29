@@ -9,58 +9,83 @@
 //!
 //! Both places are read from the planes, before the move and after it: the corner of the wall and the
 //! bar's two sides, and how far that stands over the floor. The vertex's own point only fixes where
-//! they are measured from. A plane is known up to the rounding of its place, so each height is an
-//! interval ([`over`]), wide where the three planes are close to dependent.
+//! they are measured from. Two readings are asked, and the corner parts only where both say so:
+//!
+//! - of the planes as they are stored, which must prove the distances, short by no more than the
+//!   rounding of the body's own places ([`least_apart_along`], D190);
+//! - of every plane its stored numbers may stand for ([`placed`]), which must agree on the side of the
+//!   line, and on the height to a sixteenth of the resolution. Where the three planes are close to
+//!   dependent, or the coordinates large, they do not.
 
 use std::collections::BTreeSet;
 
 use scx_brep::{FaceId, Vertex};
+use scx_num::Resolution;
 use scx_num::interval::Ivl;
-use scx_num::tol::rounding_of_copies;
+use scx_num::tol::{least_apart_along, rounding_of_copies};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
 
-/// Whether the corner `v`, of planes alone, parts from the line it touches as its faces move to
-/// `now`: where the move takes it a resolution or more over the floor, or under it, and it then stands
-///
-/// - inside the wall, a resolution or more off the line; or
-/// - on the line's other side, no farther off than it stood before. A corner past the line by less than
-///   the resolution is the line's own, but the one vertex already stood off by as much the other way.
-///
-/// `zone` is the resolution, which a gap may be exactly. `false` wherever a face is not a plane, before
-/// the move or after it, and wherever the last digits leave open which side of the line the corner is on.
-pub(super) fn parts<'s>(
-    v: Vertex<'_>,
-    was: impl Fn(FaceId) -> Option<&'s Surface>,
-    now: impl Fn(FaceId) -> Option<&'s Surface>,
-    zone: f64,
-) -> bool {
-    try_parts(v, was, now, zone).unwrap_or(false)
+/// A corner of planes alone that touches a line of its own wall, and its four planes before a move
+/// and after it.
+pub(super) struct Moving<'s> {
+    touch: Touch,
+    at: Point3,
+    before: [&'s Plane; 4],
+    after: [&'s Plane; 4],
 }
 
-fn try_parts<'s>(
+/// The corner `v` as its faces move from `was` to `now`; `None` where it is not such a corner, or any of
+/// its faces is not a plane, before the move or after it: all eight are seen first.
+pub(super) fn moving<'s>(
     v: Vertex<'_>,
     was: impl Fn(FaceId) -> Option<&'s Surface>,
     now: impl Fn(FaceId) -> Option<&'s Surface>,
-    zone: f64,
-) -> Option<bool> {
+) -> Option<Moving<'s>> {
     let touch = Touch::of(v)?;
-    // Every surface is seen to be a plane before any of them decides.
-    let [before, after] = [
-        touch.planes(|f| plane(was(f)?))?,
-        touch.planes(|f| plane(now(f)?))?,
-    ];
+    let before = touch.planes(|f| plane(was(f)?))?;
+    let after = touch.planes(|f| plane(now(f)?))?;
     let at = v.point();
-    let inner = touch.inner(before[3], zone)?;
-    let (old, new) = (over(before, at)? * inner, over(after, at)? * inner);
-    // The corner is on the wall, so its way to the line there is at least the height over the floor.
-    let through = tells(old) && tells(new) && old.is_positive() != new.is_positive();
-    let stands = if through {
-        new.mig() <= old.mag()
-    } else {
-        new.is_positive() && new.hi >= zone
-    };
-    Some(stands && (new - old).mag() >= zone)
+    Some(Moving {
+        touch,
+        at,
+        before,
+        after,
+    })
+}
+
+impl Moving<'_> {
+    /// Whether the corner parts from the line: where the move takes it a resolution or more over the
+    /// floor, or under it, and it then stands
+    ///
+    /// - inside the wall, a resolution or more off the line; or
+    /// - on the line's other side, no farther off than it stood before. A corner past the line by less than
+    ///   the resolution is the line's own, but the one vertex already stood off by as much the other way.
+    ///
+    /// Each is proved, a distance up to the rounding of the body's places, whose largest coordinates are
+    /// `largest`. `false` wherever it is not.
+    pub(super) fn parts(&self, res: Resolution, largest: [f64; 3]) -> bool {
+        self.try_parts(res, largest).unwrap_or(false)
+    }
+
+    fn try_parts(&self, res: Resolution, largest: [f64; 3]) -> Option<bool> {
+        let zone = res.zone().mm();
+        let up = self.after[3].frame().z().as_vec();
+        let least = least_apart_along(res, up, largest)?.mm();
+        let inner = self.touch.inner(self.before[3], zone)?;
+        let height = |planes, read| Some(over(planes, self.at, read)? * inner);
+        // The corner is on the wall, so its way to the line there is at least the height over the floor.
+        let [old_side, side] = [height(self.before, placed)?, height(self.after, placed)?];
+        if [old_side, side].iter().any(|h| h.hi - h.lo > zone / 8.0) {
+            return None;
+        }
+        let [old, new] = [height(self.before, stored)?, height(self.after, stored)?];
+        let inside = side.is_positive() && new.lo >= least;
+        let through =
+            tells(old_side) && tells(side) && old_side.is_positive() != side.is_positive();
+        let nearer = through && new.mag() <= old.mig() + (zone - least);
+        Some((inside || nearer) && (new - old).mig() >= least)
+    }
 }
 
 /// The side of the line is told: the height is not 0 for any place the planes may have.
@@ -142,10 +167,10 @@ const fn plane(s: &Surface) -> Option<&Plane> {
 }
 
 /// How far the common point of the first three planes stands over the fourth, along its normal, for
-/// every place the planes may have; `None` where the three may be dependent. Measured about `at`, so
+/// every plane `read` takes them for; `None` where the three may be dependent. Measured about `at`, so
 /// that no coordinate far from the origin is multiplied.
-fn over([w, g, h, floor]: [&Plane; 4], at: Point3) -> Option<Ivl> {
-    let [a, b, c, d] = [w, g, h, floor].map(|p| held(p, at));
+fn over(planes: [&Plane; 4], at: Point3, read: Reading) -> Option<Ivl> {
+    let [a, b, c, d] = planes.map(|p| read(p, at));
     let (bc, ca, ab) = (b.0.cross(c.0), c.0.cross(a.0), a.0.cross(b.0));
     let det = a.0.dot(bc);
     if !tells(det) {
@@ -157,9 +182,23 @@ fn over([w, g, h, floor]: [&Plane; 4], at: Point3) -> Option<Ivl> {
     height.is_finite().then_some(height)
 }
 
-/// The plane's normal and its height over `at`, each with what rounding leaves open of it: a coordinate of
-/// the plane's place by its own size ([`rounding_of_copies`]), a normal by two units of 1.
-fn held(p: &Plane, at: Point3) -> (Vec3<Ivl>, Ivl) {
+/// A plane's normal and its height over a place.
+type Reading = fn(&Plane, Point3) -> (Vec3<Ivl>, Ivl);
+
+/// The plane its numbers say.
+fn stored(p: &Plane, at: Point3) -> (Vec3<Ivl>, Ivl) {
+    let (o, normal) = (p.frame().origin(), p.frame().z().as_vec().map(Ivl::from));
+    let from = Vec3::new(
+        Ivl::difference(o.x, at.x),
+        Ivl::difference(o.y, at.y),
+        Ivl::difference(o.z, at.z),
+    );
+    (normal, normal.dot(from))
+}
+
+/// Every plane its numbers may stand for: a coordinate of its place by its own size
+/// ([`rounding_of_copies`]), its normal by two units of 1.
+fn placed(p: &Plane, at: Point3) -> (Vec3<Ivl>, Ivl) {
     let (o, n) = (p.frame().origin(), p.frame().z().as_vec());
     let about = |by: f64| Ivl::new(-by, by);
     let normal = n.map(|x| Ivl::from(x) + about(2.0 * f64::EPSILON));
@@ -176,11 +215,19 @@ mod tests {
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::op::PlainCx;
     use scx_brep::{Brep, Document};
+    use scx_num::budget::{Budget, Stop};
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_surface::Cylinder;
 
     use super::*;
+    use crate::runs_on::Meter;
+
+    fn largest_places(body: &Brep) -> [f64; 3] {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut meter = Meter::new(&mut budget, &stop);
+        crate::least_gap::largest_places(body, &mut meter).unwrap()
+    }
 
     const TOL: f64 = 1e-5;
 
@@ -249,7 +296,9 @@ mod tests {
                 all
             };
             let (a, b) = (make(was, both), make(now, true));
-            parts(v, |f| a.get(&f), |f| b.get(&f), TOL)
+            let largest = largest_places(&self.body);
+            moving(v, |f| a.get(&f), |f| b.get(&f))
+                .is_some_and(|m| m.parts(self.body.resolution(), largest))
         }
     }
 
@@ -278,6 +327,7 @@ mod tests {
                 assert!(parts(0.5, -0.5), "{name}: back through");
                 assert!(parts(-0.9, 0.1), "{name}: through to less");
                 assert!(parts(-0.5, -1.5), "{name}: from off the line");
+                assert!(parts(0.5, -1.5), "{name}: through to well inside");
                 // Still on the line, short of the resolution, or on past the corner; through to farther off
                 // than before, and off by a resolution but not by this move.
                 for (from, to) in [
@@ -285,7 +335,9 @@ mod tests {
                     (0.0, -0.5),
                     (-0.2, 0.2),
                     (-0.5, 0.0),
+                    (0.0, -0.999),
                     (0.0, 1.0),
+                    (-0.5, 0.501),
                     (-0.1, 0.9),
                     (-0.2, -1.1),
                 ] {
@@ -356,5 +408,62 @@ mod tests {
             let near = (h, Surface::Plane(Plane::new(at)));
             assert!(!bar.parts([0.0, -TOL], &[near], true), "{lean:e}");
         }
+    }
+    /// One plane, its origin written elsewhere in it, answers alike: what its larger coordinates leave
+    /// open grants nothing.
+    #[test]
+    fn where_a_plane_has_its_origin_says_nothing() {
+        for o in places() {
+            let bar = Bar::new(o, 0.2);
+            let (_, [.., floor]) = bar.corner();
+            for by in [0.0, 1e4, 1e8] {
+                let goes = |to: f64| {
+                    let Surface::Plane(p) = bar.raised(floor, to * TOL) else {
+                        unreachable!()
+                    };
+                    let at = p.frame();
+                    let origin = at.origin() + Vec3::X * by;
+                    let moved = Frame::new(origin, at.z().as_vec(), at.x().as_vec()).unwrap();
+                    let other = [(floor, Surface::Plane(Plane::new(moved)))];
+                    bar.parts([0.0, 0.0], &other, false)
+                };
+                assert!(!goes(-0.997), "{o:?} {by:e}");
+                assert!(goes(-1.0), "{o:?} {by:e}");
+                assert!(goes(-1.001), "{o:?} {by:e}");
+            }
+            // So far that the rounding is the gap: no word.
+            let at = plane(bar.surface(floor)).unwrap().frame();
+            let far = at.origin() + Vec3::X * 1e11 - Vec3::Z * TOL;
+            let far = Frame::new(far, at.z().as_vec(), at.x().as_vec()).unwrap();
+            let far = [(floor, Surface::Plane(Plane::new(far)))];
+            assert!(!bar.parts([0.0, 0.0], &far, false), "{o:?}");
+        }
+    }
+
+    /// Sides whose last digits leave the side of the line told and the height open: a part of the
+    /// resolution that may be there is no gap.
+    #[test]
+    fn a_side_told_with_the_height_open_does_not_part() {
+        let bar = Bar::new(Point3::new(1e5, -3.5e4, 1.1e5), 0.2);
+        let (v, [wall, g, h, floor]) = bar.corner();
+        let mut open = 0;
+        let mut lean = 1e-3;
+        for _ in 0..40 {
+            lean *= 0.7;
+            let n = bar.normal(g) + bar.normal(h) * lean;
+            let near = Surface::Plane(Plane::new(Frame::new(v.point(), n, Vec3::Y).unwrap()));
+            let down = bar.raised(floor, -1.2 * TOL);
+            let planes =
+                [bar.surface(wall), bar.surface(g), &near, &down].map(|s| plane(s).unwrap());
+            let Some(height) = over(planes, v.point(), placed) else {
+                continue;
+            };
+            if tells(height) && height.hi - height.lo > TOL / 8.0 {
+                open += 1;
+                let near = (h, near.clone());
+                assert!(!bar.parts([0.0, -1.2 * TOL], &[near], true), "{lean:e}");
+            }
+        }
+        assert!(open > 0);
     }
 }

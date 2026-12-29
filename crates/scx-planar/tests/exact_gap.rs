@@ -38,7 +38,7 @@ fn held(outer: [[f64; 2]; 4], holes: &[[[f64; 2]; 4]], zone: f64) -> [bool; 2] {
     let whole = Region::new(ring(outer), holes.clone(), res).map(|_| ());
     [
         told(whole),
-        told(bounds_region(ring(outer), holes, res, |_| res.zone())),
+        told(bounds_region(ring(outer), holes, res, |_| Ok(res.zone()))),
     ]
 }
 
@@ -108,10 +108,11 @@ fn a_gap_short_by_what_the_caller_knows_of_rounding_stays() {
     for (short, off, stays) in [(1, 1, true), (2, 1, false), (0, 0, true), (1, 0, false)] {
         let less = |k: i32| zone * (1.0 - f64::from(k) * part(30));
         let hole = [[8.0, less(short)], [8.0, 16.0], [16.0, 16.0], [16.0, 4.0]];
-        let read = bounds_region(ring(SQUARE), vec![ring(hole)], res, |n| {
-            assert_eq!(n.x, 0.0);
-            Length::from_mm(less(off))
-        });
+        let read: Result<(), PlanarError> =
+            bounds_region(ring(SQUARE), vec![ring(hole)], res, |n| {
+                assert_eq!(n.x, 0.0);
+                Ok(Length::from_mm(less(off)))
+            });
         assert_eq!(read.is_ok(), stays, "{short} {off}: {read:?}");
     }
 }

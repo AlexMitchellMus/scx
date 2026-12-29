@@ -20,6 +20,7 @@
 use scx_num::certified::Verdict;
 use scx_num::expansion::Expansion;
 use scx_num::frame::Sense;
+use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::cert::{IP, Iv, greater, not, or, orient};
@@ -394,15 +395,15 @@ pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> Cont
 /// inside the other side, each other end is proved apart, and the gap is compared exactly, as the
 /// points are given: `|(p - a) x d|^2 >= least^2 |d|^2`, `least` asked for the way square to that side.
 /// `None` for any other pair.
-pub(crate) fn corner_at(
+pub(crate) fn corner_at<E>(
     a: &Segment,
     b: &Segment,
     res: f64,
-    least: &impl Fn(Vec2) -> f64,
-) -> Option<(Point2, bool)> {
+    least: &mut impl FnMut(Vec2) -> Result<Length, E>,
+) -> Result<Option<(Point2, bool)>, E> {
     let shapes = [Shape::new(a), Shape::new(b)];
     let [Shape::Line(x), Shape::Line(y)] = &shapes else {
-        return None;
+        return Ok(None);
     };
     let mut acc = Acc {
         joints: &[],
@@ -412,7 +413,7 @@ pub(crate) fn corner_at(
     };
     line_line(x, y, &mut acc);
     if acc.crossing {
-        return None;
+        return Ok(None);
     }
     let ires = Iv::exact(res);
     let [sa, sb] = &shapes;
@@ -428,13 +429,13 @@ pub(crate) fn corner_at(
         }
         let at = found.is_none()
             && foot_inside(p, l, ires)
-            && no_nearer(p, l, least((l.b - l.a).perp()));
+            && no_nearer(p, l, least((l.b - l.a).perp())?.mm());
         if !at {
-            return None;
+            return Ok(None);
         }
         found = Some((p, of_a));
     }
-    found
+    Ok(found)
 }
 
 /// Whether the foot of `p` on `l` is proved inside it, more than `res` from `p` off either end.

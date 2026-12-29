@@ -61,8 +61,8 @@ use scx_brep::{
 use scx_check::{Finding, Placed, Undecided};
 use scx_curve::Curve;
 use scx_local::{
-    LocalCause, LocalDefect, LocalError, LocalRefusal, MoveRefusal, Offsetting, ReplaceRefusal,
-    ReplaceUnsupported, least_apart_on, touching_loops_hold,
+    LeastGap, LocalCause, LocalDefect, LocalError, LocalRefusal, Meter, MoveRefusal, Offsetting,
+    ReplaceRefusal, ReplaceUnsupported, touching_loops_hold,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, DecisionSite, Owed, Proofs};
@@ -72,7 +72,7 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{LoopId, PlanarError, Segment, SegmentRef, bounds_region, touching_pairs};
+use scx_planar::{LoopId, PlanarError, Segment, SegmentRef, touching_pairs};
 use scx_ssi::SsiError;
 use scx_surface::{Procedural, SideMargins, Surface};
 
@@ -2473,8 +2473,9 @@ pub(crate) fn gate_since(
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
     charged(cx, |budget, stop| {
+        let mut gaps = LeastGap::new(body);
         for f in scx_check::faces_since(body, input) {
-            match face_loops_hold(body, f, budget, stop)? {
+            match face_loops_hold(&mut gaps, body, f, budget, stop)? {
                 Loops::Undecided => {}
                 read => loop_verdict(f, &read)?,
             }
@@ -2524,8 +2525,9 @@ pub(crate) fn pairs_cross(
         _ => None,
     }) {
         charged(cx, |budget, stop| {
+            let mut gaps = LeastGap::new(body);
             for f in scx_check::faces_since(body, input) {
-                if let read @ Loops::Touch(_) = face_loops_hold(body, f, budget, stop)? {
+                if let read @ Loops::Touch(_) = face_loops_hold(&mut gaps, body, f, budget, stop)? {
                     loop_verdict(f, &read)?;
                 }
             }
@@ -2577,7 +2579,11 @@ pub(crate) fn gate_new(
     copied: impl FnOnce(&Brep) -> BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
-    loops_hold(body, |f| Ok(plane_loops_hold(body, f.id())))?;
+    charged(cx, |budget, stop| {
+        loops_hold(body, |gaps, f| {
+            plane_loops_hold(gaps, body, f.id(), budget, stop)
+        })
+    })?;
     let copied = copied(body);
     pairs_asked(body, Asked::New(kept, &copied), cx)
 }
@@ -2610,7 +2616,11 @@ enum Asked<'a> {
 
 /// [`gate`], asking the pairs `asked` names.
 fn gated_pairs(body: &mut Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
-    loops_hold(body, |f| Ok(plane_loops_hold(body, f.id())))?;
+    charged(cx, |budget, stop| {
+        loops_hold(body, |gaps, f| {
+            plane_loops_hold(gaps, body, f.id(), budget, stop)
+        })
+    })?;
     pairs_asked(body, asked, cx)
 }
 
@@ -2629,7 +2639,7 @@ pub(crate) fn gate_in(
         budget.charge(units).map_err(|_| OffsetError::Exhausted)
     };
     let before = budget.used();
-    let met = loops_hold(body, |face| {
+    let met = loops_hold(body, |gaps, face| {
         charge(budget, 1)?;
         if matches!(face.surface(), Surface::Plane(_)) {
             for ring in face.loops() {
@@ -2637,7 +2647,7 @@ pub(crate) fn gate_in(
                 charge(budget, uses)?;
             }
         }
-        face_loops_hold(body, face.id(), budget, stop)
+        face_loops_hold(gaps, body, face.id(), budget, stop)
     })
     .and_then(|()| prior_pairs(body, || charge(budget, 1)))
     .and_then(|mut met| {
@@ -2653,10 +2663,11 @@ pub(crate) fn gate_in(
 /// or [`face_loops_hold`]).
 fn loops_hold(
     body: &Brep,
-    mut read: impl FnMut(Face<'_>) -> Result<Loops, OffsetError>,
+    mut read: impl FnMut(&mut LeastGap<'_>, Face<'_>) -> Result<Loops, OffsetError>,
 ) -> Result<(), OffsetError> {
+    let mut gaps = LeastGap::new(body);
     for face in body.faces() {
-        loop_verdict(face.id(), &read(face)?)?;
+        loop_verdict(face.id(), &read(&mut gaps, face)?)?;
     }
     Ok(())
 }
@@ -2664,7 +2675,9 @@ fn loops_hold(
 /// [`loops_hold`] by [`face_loops_hold`], one budget over all the faces.
 fn all_loops_hold(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     charged(cx, |budget, stop| {
-        loops_hold(body, |f| face_loops_hold(body, f.id(), budget, stop))
+        loops_hold(body, |gaps, f| {
+            face_loops_hold(gaps, body, f.id(), budget, stop)
+        })
     })
 }
 
@@ -3315,6 +3328,7 @@ enum Loops {
 ///
 /// Those pairs take their work from `budget` and poll `stop`; one pair not told in its own share is left to the full check.
 fn face_loops_hold(
+    gaps: &mut LeastGap<'_>,
     body: &Brep,
     f: FaceId,
     budget: &mut Budget,
@@ -3324,7 +3338,7 @@ fn face_loops_hold(
         return Ok(Loops::Hold);
     };
     if in_plane(face).is_some() {
-        return Ok(plane_loops_hold(body, f));
+        return plane_loops_hold(gaps, body, f, budget, stop);
     }
     if scx_check::loops_unnested(face) {
         return Ok(Loops::Fail);
@@ -3353,35 +3367,41 @@ fn in_plane(face: Face<'_>) -> Option<Vec<Vec<Segment>>> {
 /// vertex, as below two pins that touch along an edge (#25285), are judged there as the
 /// replacement judges them ([`touching_loops_hold`]). Loops that touch anywhere else bound
 /// no face there, as the pin refuses them, by how they meet ([`contact_of`]).
-fn plane_loops_hold(body: &Brep, f: FaceId) -> Loops {
-    let Some(loops) = body.face(f).and_then(in_plane) else {
-        return Loops::Hold;
+fn plane_loops_hold(
+    gaps: &mut LeastGap<'_>,
+    body: &Brep,
+    f: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Loops, OffsetError> {
+    let Some(face) = body.face(f) else {
+        return Ok(Loops::Hold);
+    };
+    let Some(loops) = in_plane(face) else {
+        return Ok(Loops::Hold);
     };
     if loops.is_empty() {
-        return Loops::Hold;
+        return Ok(Loops::Hold);
     }
     let one = loops.len() == 1;
     let segs = |mut loops: Vec<Vec<Segment>>| (loops.remove(0), loops);
     let (outer, holes) = segs(loops);
     let res = body.resolution();
     if one && crate::polygons::convex_ring(&outer, res.zone().mm()) {
-        return Loops::Hold;
+        return Ok(Loops::Hold);
     }
-    let least = |n| {
-        let face = body.face(f);
-        face.map_or_else(|| res.zone(), |face| least_apart_on(body, face, n))
-    };
-    let read = bounds_region(outer, holes, res, least);
+    let read = gaps.bounds(face, (outer, holes), &mut Meter::new(budget, stop));
+    let read = read.map_err(OffsetError::of_read)?;
     if read.is_ok() || touching_loops_hold(body, f) == Some(true) {
-        return Loops::Hold;
+        return Ok(Loops::Hold);
     }
     let neither = match read {
         Err(PlanarError::Undecided { .. }) => Loops::Undecided,
         _ => Loops::Fail,
     };
     // Read again (the region took them): only a face refused comes here.
-    let Some((outer, loops)) = body.face(f).and_then(in_plane).map(segs) else {
-        return Loops::Fail;
+    let Some((outer, loops)) = in_plane(face).map(segs) else {
+        return Ok(Loops::Fail);
     };
     // A touch is named before any crossing, as the pin refuses it before cutting at them.
     let seg = |r: SegmentRef| match r.in_loop {
@@ -3389,7 +3409,7 @@ fn plane_loops_hold(body: &Brep, f: FaceId) -> Loops {
         LoopId::Hole(i) => loops.get(i).and_then(|l| l.get(r.segment)),
     };
     let Ok(pairs) = touching_pairs(outer.clone(), loops.clone(), res) else {
-        return Loops::Fail;
+        return Ok(Loops::Fail);
     };
     let tol = res.zone().mm();
     let next = |r: SegmentRef, by: isize| {
@@ -3411,11 +3431,11 @@ fn plane_loops_hold(body: &Brep, f: FaceId) -> Loops {
                 || crosses_at_joint(sb, next(b, -1)?, next(b, 1)?, sa, tol),
         )
     };
-    pairs
+    let touch = pairs
         .into_iter()
         .find(|&(a, b)| (one || a.in_loop != b.in_loop) && at_vertex(a, b) != Some(true))
-        .and_then(|(a, b)| Some(Loops::Touch(contact_of(seg(a)?, seg(b)?, tol))))
-        .unwrap_or(neither)
+        .and_then(|(a, b)| Some(Loops::Touch(contact_of(seg(a)?, seg(b)?, tol))));
+    Ok(touch.unwrap_or(neither))
 }
 
 /// Whether segment `x` (`before` and `after` its neighbours in its loop) passes through

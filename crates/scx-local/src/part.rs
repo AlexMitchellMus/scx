@@ -23,7 +23,8 @@
 //!   orientation test, [`keeps_pinch`]); two lobes of the face meeting there keep their one
 //!   loop, and the face joins its fans as any face does.
 //!
-//! The split changes no geometry. The replacement then moves each side on its own, and every
+//! The split changes no geometry but one: a corner left to planes that all stay is put where they
+//! meet, which the touch had it off by up to the resolution ([`left_corner`]). The replacement then moves each side on its own, and every
 //! face that held a parted vertex is proved to bound a region ([`Judge::Proved`]): walls that
 //! stand within the zone of each other still, or cross, are refused.
 //!
@@ -46,10 +47,11 @@ use scx_surface::Surface;
 use crate::draft::out_side;
 use crate::error::LocalDefect;
 use crate::loops::Turning;
+use crate::replace::left_corner;
 
 /// A body with the touches of its replaced faces parted.
 pub(crate) struct Parted {
-    /// The body, its geometry as it was.
+    /// The body, its geometry as it was but for the corners put on their planes.
     pub(crate) body: Brep,
     /// How it came from the one it was made of.
     pub(crate) changes: Changes,
@@ -256,6 +258,15 @@ pub(crate) fn part(
             let joined = draft.edge(kept)?.ends();
             ends.remove(&gone);
             ends.insert(kept, joined);
+        }
+    }
+    for parted in &split {
+        let Some(&v) = parted.first() else {
+            continue;
+        };
+        for &w in parted {
+            // One that stays is what it was: no part of the answer.
+            let _ = left_corner::put(body, &mut draft, [v, w], &ends, new);
         }
     }
     let (body, changes) = draft.finish(cx.doc).ok()?;
