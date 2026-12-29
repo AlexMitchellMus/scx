@@ -2087,13 +2087,14 @@ fn a_plane_placed_by_a_stretch_holds_its_points() {
 #[test]
 fn a_round_surface_placed_by_a_stretch_is_refused() {
     let turn = [0.6, -0.8, 0., 1., 0.8, 0.6, 0., 0., 0., 0., 1., 0.];
-    // off by 1.4e-8 of any length: under the tolerance of 1e-5 mm at these radii
+    // off by 6e-7 of any length, more than its digits or single precision explain, but under the
+    // tolerance of 1e-5 mm at the small radii
     let rounded = [
         0.6,
-        -0.800_000_01,
+        -0.800_000_4,
         0.,
         1.,
-        0.799_999_99,
+        0.799_999_6,
         0.6,
         0.,
         0.,
@@ -2479,22 +2480,22 @@ fn placed_area(f: &Iges, resolution: &str, surface: i64, form: &str) -> Option<f
     }
 }
 
-/// An eighth of a sphere of a metre's radius, stretched along y by a share: it is the sphere while
+/// An eighth of a sphere of 25 mm, stretched along y by a share: it is the sphere while
 /// no point of it is off by more than the file's resolution (1e-5 mm at least), and refused past
 /// that, not made with a radius between the two it has.
 #[test]
 fn a_stretched_sphere_is_held_to_a_length_not_a_share() {
-    let r = 1000.0;
+    let r = 25.0;
     // the greatest stretch kept is the resolution over 0.82 of the radius
     for (resolution, share, kept) in [
         ("1.0E-6", 0.0, true),
-        ("1.0E-6", 1e-8, true),
-        ("1.0E-6", 1.5e-8, false),
+        ("1.0E-6", 4e-7, true),
+        ("1.0E-6", 6e-7, false),
         ("1.0E-6", 5e-5, false),
         ("1.0E-6", 1e-3, false),
-        ("1.0E-3", 1e-6, true),
-        ("1.0E-3", 1.5e-6, false),
-        ("1.0E-3", 5e-5, false),
+        ("1.0E-3", 4e-5, true),
+        ("1.0E-3", 6e-5, false),
+        ("1.0E-3", 1e-3, false),
     ] {
         let mut f = Iges::default();
         let m = [1., 0., 0., 0., 0., 1. + share, 0., 0., 0., 0., 1., 0.];
@@ -2526,8 +2527,8 @@ fn a_stretched_sphere_is_held_to_a_length_not_a_share() {
 fn a_stretched_cone_is_held_as_far_as_its_face_goes() {
     for (share, far, kept) in [
         (0.0, 1000.0, true),
-        (1e-7, 2.0, true),
-        (1e-7, 1000.0, false),
+        (5e-7, 2.0, true),
+        (5e-7, 1000.0, false),
         (1e-3, 2.0, false),
     ] {
         let mut f = Iges::default();
@@ -2577,4 +2578,193 @@ fn a_circle_lies_in_the_image_of_its_plane() {
         .collect();
     assert_eq!(axes.len(), 1, "one arc");
     assert!(axes[0][0].abs().max(axes[0][1].abs()) < 1e-12, "{axes:?}");
+}
+
+/// The turn by `angle` about the unit `d`, its columns times `stretch`, as nine entries by rows.
+fn slanted(d: V, angle: f64, stretch: V) -> [V; 3] {
+    let (s, c) = fmath::sin_cos(angle);
+    let skew = [[0., -d[2], d[1]], [d[2], 0., -d[0]], [-d[1], d[0], 0.]];
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            let one = if i == j { c } else { 0.0 };
+            stretch[j] * (one + s * skew[i][j] + (1.0 - c) * d[i] * d[j])
+        })
+    })
+}
+
+/// How a file writes its reals.
+#[derive(Clone, Copy, Debug)]
+enum Digits {
+    /// So many after the point, the zeros at the end written.
+    After(usize),
+    /// So many after the point, the zeros at the end dropped.
+    Short(usize),
+    /// So many in all, with an exponent.
+    InAll(usize),
+    /// So many after the point, the rest cut off and not rounded.
+    Cut(usize),
+    /// Kept in single precision, printed with 15 after the point.
+    Single,
+}
+
+impl Digits {
+    fn matrix(self, m: [V; 3], shift: V) -> Vec<String> {
+        let real = |x: f64| match self {
+            Digits::After(n) => format!("{x:.n$}"),
+            Digits::Short(n) => format!("{x:.n$}").trim_end_matches('0').to_string(),
+            Digits::InAll(n) => format!("{x:.0$E}", n - 1).replace('E', "D"),
+            Digits::Cut(n) => {
+                let long = format!("{x:.15}");
+                long[..long.len() - 15 + n].to_string()
+            }
+            Digits::Single => format!("{:.15}", f64::from(x as f32)),
+        };
+        (0..3)
+            .flat_map(|i| [m[i][0], m[i][1], m[i][2], shift[i]].map(real))
+            .collect()
+    }
+}
+
+/// A file's matrices are rounded: an eighth of a ball of a metre's radius under matrices of six
+/// digits is the whole ball's part, wherever they turn it, in a mirror and through two of them,
+/// and its radius is the one written. A real stretch by a ten-thousandth stays one.
+#[test]
+fn a_matrix_of_few_digits_is_the_motion_it_was_rounded_from() {
+    let r = 1000.0;
+    let (d, e) = ([1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0], [0.6, 0.0, 0.8]);
+    let turn = slanted(d, 0.7, [1.0; 3]);
+    let other = slanted(e, -2.1, [1.0; 3]);
+    let mirror = slanted(d, 0.7, [1.0, 1.0, -1.0]);
+    let double = slanted(d, 0.7, [2.0; 3]);
+    let long = 1.0001;
+    let along_x = slanted(d, 0.0, [long, 1.0, 1.0]);
+    let turned_long = slanted(d, 0.7, [long, 1.0, 1.0]);
+    let six = [
+        Digits::After(6),
+        Digits::Short(6),
+        Digits::InAll(6),
+        Digits::Cut(6),
+        Digits::Single,
+    ];
+    let mut cases: Vec<(Vec<[V; 3]>, Digits, Option<f64>)> = Vec::new();
+    for how in six {
+        cases.push((vec![turn], how, Some(1.0)));
+        cases.push((vec![mirror], how, Some(1.0)));
+        cases.push((vec![double], how, Some(2.0)));
+        cases.push((vec![turn, other], how, Some(1.0)));
+        cases.push((vec![mirror, other], how, Some(1.0)));
+        cases.push((vec![along_x], how, None));
+        cases.push((vec![turned_long], how, None));
+    }
+    cases.push((vec![along_x], Digits::InAll(7), None));
+    cases.push((vec![along_x], Digits::Short(4), None));
+    // a hundred-thousandth, in numbers of full length
+    let slight = [1.00001, 1.0, 1.0];
+    for m in [slanted(d, 0.0, slight), slanted(d, 0.7, slight)] {
+        cases.push((vec![m], Digits::After(15), None));
+    }
+    cases.push((vec![turn], Digits::After(4), Some(1.0)));
+    cases.push((vec![turn], Digits::After(3), Some(1.0)));
+    for (chain, how, scale) in cases {
+        let what = format!("{chain:?} {how:?}");
+        let mut f = Iges::default();
+        let mut xf = 0;
+        for m in &chain {
+            xf = f.add(124, 0, xf, &how.matrix(*m, [30.0, -20.0, 10.0]));
+        }
+        let at = f.add(116, 0, 0, &Iges::reals(&[0.0; 3])).to_string();
+        let ball = f.add(196, 0, xf, &[vec![at], Iges::reals(&[r])].concat());
+        let turns = [
+            [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.],
+            [0., 0., 1., 0., 1., 0., 0., 0., 0., 1., 0., 0.],
+            [0., 1., 0., 0., 0., 0., 1., 0., 1., 0., 0., 0.],
+        ];
+        let sides = turns.map(|t| {
+            let own = f.add(124, 0, xf, &Iges::reals(&t));
+            f.add(100, 0, own, &Iges::reals(&[0.0, 0.0, 0.0, r, 0.0, 0.0, r]))
+        });
+        face_within(&mut f, ball, &sides);
+        let got = placed_area(&f, "1.0E-6", ball, "SPHERICAL_SURFACE");
+        assert_eq!(got.is_some(), scale.is_some(), "{what}");
+        if let (Some(got), Some(k)) = (got, scale) {
+            // a scale of its own is read from the digits; no scale is none at all
+            let rel = if k == 1.0 { 1e-9 } else { 1e-5 };
+            close(got, 0.5 * PI * (k * r) * (k * r), rel);
+        }
+    }
+}
+
+/// The rims of a wall of a metre's radius lie on it when one matrix of six digits places both.
+#[test]
+fn a_rim_stays_on_its_wall_under_a_matrix_of_few_digits() {
+    let (r, high) = (1000.0, 50.0);
+    let d = [1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0];
+    let written = [Digits::After(6), Digits::Cut(6), Digits::Single];
+    for (side, how) in written.into_iter().flat_map(|h| [(1.0, h), (-1.0, h)]) {
+        let m = slanted(d, 0.7, [1.0, 1.0, side]);
+        let mut f = Iges::default();
+        let xf = f.add(124, 0, 0, &how.matrix(m, [30.0, -20.0, 10.0]));
+        let at = f.add(116, 0, 0, &Iges::reals(&[0.0; 3])).to_string();
+        let up = f.add(123, 0, 0, &Iges::reals(&[0.0, 0.0, 1.0])).to_string();
+        let wall = f.add(192, 0, xf, &[vec![at, up], Iges::reals(&[r])].concat());
+        let rim = |f: &mut Iges, z: f64| {
+            let arc = Iges::reals(&[z, 0.0, 0.0, r, 0.0, 0.0, r]);
+            f.add(100, 0, xf, &arc)
+        };
+        let line = |f: &mut Iges, x: f64, y: f64| {
+            f.add(110, 0, xf, &Iges::reals(&[x, y, 0.0, x, y, high]))
+        };
+        let sides = [
+            rim(&mut f, 0.0),
+            line(&mut f, 0.0, r),
+            rim(&mut f, high),
+            line(&mut f, r, 0.0),
+        ];
+        face_within(&mut f, wall, &sides);
+        let (imp, tr) = import_all(&f.text());
+        assert!(tr.skipped.is_empty(), "{side} {how:?}: {:?}", tr.skipped);
+        assert_eq!(imp.built.len(), 1, "{side} {how:?}");
+        let body = &imp.built[0].body;
+        close(surface_area(body), 0.5 * PI * r * high, 1e-9);
+        let scx_surface::Surface::Cylinder(on) = body.faces().next().unwrap().surface() else {
+            panic!("{side} {how:?}: no cylinder");
+        };
+        close(on.radius().mm(), r, 1e-12);
+        let (o, z) = (
+            on.frame().origin().to_array(),
+            on.frame().z().as_vec().to_array(),
+        );
+        let mut rims = 0;
+        for edge in body.edges() {
+            let scx_brep::EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } = edge.shape()
+            else {
+                continue;
+            };
+            rims += 1;
+            let c0 = c.frame().origin().to_array();
+            let [x, y] = [c.frame().x(), c.frame().y()].map(|v| v.as_vec().to_array());
+            for k in 0..64 {
+                let (s, t) = fmath::sin_cos(PI * f64::from(k) / 32.0);
+                let p: V =
+                    std::array::from_fn(|i| c0[i] + c.radius().mm() * (t * x[i] + s * y[i]) - o[i]);
+                let h: f64 = (0..3).map(|i| p[i] * z[i]).sum();
+                let from = (0..3)
+                    .map(|i| {
+                        let x = p[i] - h * z[i];
+                        x * x
+                    })
+                    .sum::<f64>()
+                    .sqrt();
+                assert!(
+                    (from - r).abs() < 1e-5,
+                    "{side} {how:?}: off by {}",
+                    from - r
+                );
+            }
+        }
+        assert_eq!(rims, 2, "{side} {how:?}");
+    }
 }

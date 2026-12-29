@@ -18,7 +18,9 @@
 //! - **Geometry**: lines (110), arcs (100), composites (102), canonical ellipses (104 form 1),
 //!   rational B-splines (126, 128), planes (108, 190), the analytic surfaces 192 to 198,
 //!   revolutions (120) and extrusions (122), each placed by its transformation chain (124) and
-//!   in millimetres.
+//!   in millimetres. A matrix written with few digits, or in single precision, is the motion it
+//!   comes from, taken once for all it places: a stretch no larger than what its digits leave open
+//!   is not told from one.
 //!
 //! What a file holds that is not read (an entity type, a broken face) is skipped and named in
 //! [`Translated::skipped`], as the pin warns; the file is refused only when nothing reads.
@@ -52,6 +54,7 @@ use crate::error::{IgesError, Malformed};
 use crate::file::{Entity, File, MAX_ENTITIES, UnitNote, same_scale};
 
 mod assembly;
+mod rounded;
 
 type V3 = [f64; 3];
 type R<T> = Result<T, IgesError>;
@@ -572,6 +575,20 @@ impl<'f> Tr<'f> {
                 k += 1;
             }
             r[3] *= unit;
+        }
+        // The motion its digits are rounded from, before anything is placed by it.
+        let written = |i: usize, j: usize| self.de(t).map(|de| de.text(1 + 4 * i + j));
+        let mut digits = [[""; 3]; 3];
+        for (i, row) in digits.iter_mut().enumerate() {
+            for (j, x) in row.iter_mut().enumerate() {
+                *x = written(i, j)?;
+            }
+        }
+        let turn = m.map(|[a, b, c, _]| [a, b, c]);
+        if let Some(turn) = rounded::motion(&turn, digits) {
+            for (row, [a, b, c]) in m.iter_mut().zip(turn) {
+                *row = [a, b, c, row[3]];
+            }
         }
         let parent = self.own_xf_in(t, depth + 1, unit)?;
         Ok(parent.then(&Xf(m)))
