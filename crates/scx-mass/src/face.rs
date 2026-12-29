@@ -3131,8 +3131,18 @@ pub(crate) fn integrate_on(
 /// The part of its face's range that a span of a net is looked at up to ([`passed_by`]), or
 /// [`INSIDE`] floats of the greatest parameter that the face reaches or the net has, whichever is
 /// longer: far from zero a span of one float is no small part of the range, and a face near zero can
-/// read a copy of a net that lies far out, at the net's own floats. Longer ones are left to the rules.
+/// read a copy of a net that lies far out, at the net's own floats. Where the net's copies there
+/// cannot be told apart the face is refused.
 const PASSED: f64 = 1e-6;
+
+/// The floats a span has inside from which on what the places' rounding hides of it is a few `1e-12` of
+/// its area by the bound below, less in truth. Longer spans are left to the rules; one between this
+/// and [`PASSED`] is counted as the shorter are, but refuses nothing. Without it a wall ten million
+/// floats wide was read `3e-6` off with `2e-10` stated.
+///
+/// perf: a net with such spans pays for a look at each: 26,110 units a measure for a ball screw, a
+/// fifth of its area at 1e-3; none of the other 138 STEP files of the repository has one.
+const LEFT: f64 = 8_796_093_022_208.0;
 
 /// The most short spans that a face's error counts ([`passed_by`]).
 const MOST_SHORT: usize = 1 << 20;
@@ -3192,14 +3202,17 @@ pub(crate) fn passed_by(
             a.abs().max(b.abs())
         })
     });
+    // Up to where a span is counted, and up to where it refuses the face if it cannot be.
     let short = |[u, v]: [(f64, f64); 2]| {
         let of = |(lo, hi): (f64, f64), far: f64| {
             let float = lo.abs().max(hi.abs()).max(far) * f64::EPSILON;
-            (PASSED * (hi - lo)).max(INSIDE * float)
+            let must = (PASSED * (hi - lo)).max(INSIDE * float);
+            (must.max(LEFT * float), must)
         };
         let short = [of(u, far[0]), of(v, far[1])];
-        (least[0] <= short[0] || least[1] <= short[1]).then_some(short)
+        (least[0] <= short[0].0 || least[1] <= short[1].0).then_some(short)
     };
+    let refuses = |short: [(f64, f64); 2]| least[0] <= short[0].1 || least[1] <= short[1].1;
     let whole = |d: ParamDomain| match d {
         ParamDomain::Bounded(d) => (d.min(), d.max()),
         ParamDomain::Periodic { period, base, .. } => (base, base + period),
@@ -3211,9 +3224,9 @@ pub(crate) fn passed_by(
         Some(b) => [(b.x_min(), b.x_max()), (b.y_min(), b.y_max())],
         None => [whole(domain.u), whole(domain.v)],
     };
-    if short(about).is_none() {
+    let Some(known) = short(about) else {
         return Ok(());
-    }
+    };
     // The range of the loops with what of them runs past an open end, and their pieces below: their
     // uses and numbers are paid block by block, before and while they are read.
     let mut toll = Toll::new(&mut pay);
@@ -3224,7 +3237,13 @@ pub(crate) fn passed_by(
     let uv = face.uv_reach_by(|n| toll.add(usize::try_from(n).unwrap_or(usize::MAX)))?;
     toll.settle()?;
     // Without a range no wall is known to be read.
-    let uv = uv.ok_or(MassError::Defect(MassDefect::StepControl { at }))?;
+    let Some(uv) = uv else {
+        return if refuses(known) {
+            Err(MassError::Defect(MassDefect::StepControl { at }))
+        } else {
+            Ok(())
+        };
+    };
     let ranges = [(uv.x_min(), uv.x_max()), (uv.y_min(), uv.y_max())];
     let Some(short) = short(ranges) else {
         return Ok(());
@@ -3246,8 +3265,12 @@ pub(crate) fn passed_by(
         (Dir::V, ranges[1], ranges[0], short[1]),
     ] {
         // As far as the copies cannot be told apart, or with too many, no wall is known to be read.
-        let spans = short_spans(surface, dir, range, short, MOST_SHORT, |n| pay(walked(n)))?
-            .ok_or(MassError::Defect(MassDefect::StepControl { at }))?;
+        let (short, must) = short;
+        let mut spans = short_spans(surface, dir, range, short, MOST_SHORT, |n| pay(walked(n)))?;
+        if spans.is_none() && must < short {
+            spans = short_spans(surface, dir, range, must, MOST_SHORT, |n| pay(walked(n)))?;
+        }
+        let spans = spans.ok_or(MassError::Defect(MassDefect::StepControl { at }))?;
         for (place, [a, b]) in spans {
             pay(1)?;
             let own = a.abs().max(b.abs()) * f64::EPSILON;
@@ -3263,7 +3286,14 @@ pub(crate) fn passed_by(
             }
             toll.settle()?;
             if hidden > 0.0 {
-                area += hidden * span_area(surface, dir, [a, b], over, &mut pay)?;
+                let wall = span_area(surface, dir, [a, b], over, &mut pay)?;
+                // A longer one that has no bound is no wall of its own: the face's size stands for it.
+                area += hidden
+                    * if b - a > must && !wall.is_finite() {
+                        size * size
+                    } else {
+                        wall
+                    };
             }
         }
     }

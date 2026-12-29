@@ -144,7 +144,9 @@ fn rounded(a: f64, b: f64) -> f64 {
 /// by no more than the place is off (the second bound of [`Loss`]).
 ///
 /// What the uv runs on a span is no more than its polygon's length times what the chart stretches a
-/// step by, at most, over the box of its points ([`stretched`]); on a plane the polygon's own image.
+/// step by, at most, over the box of its points ([`stretched`]); on a plane the polygon's own image,
+/// each step of it taken before it is turned into the plane: far from the plane's origin the images
+/// of two points can round to one.
 /// So a curve that stands still where it is read is not taken for one that stands still. Where the
 /// box holds a pole or an axis there is no such bound, and the whole face's extent stands for it.
 ///
@@ -161,6 +163,8 @@ fn moved_loss(
     let first = span_at(n, shift.unapply(a) - off);
     let last = span_at(n, shift.unapply(b) + off);
     let plane = matches!(c.chart().kind(), ChartKind::Plane);
+    let frame = c.chart().frame();
+    let axes = [frame.x(), frame.y()].map(|a| [a.x, a.y, a.z]);
     let block = (POINTS_A_BLOCK / (p + 1)).max(1);
     let (mut sum, mut fine) = (0.0, true);
     let mut from = first;
@@ -170,9 +174,8 @@ fn moved_loss(
         for s in from..=to {
             let l = if plane {
                 loss(n, s, off, |p, q| {
-                    let at = |[x, y, z]: [f64; 3]| c.chart().inverse(Point3::new(x, y, z));
-                    let d = at(q) - at(p);
-                    larger(of(d.x, extent.x), of(d.y, extent.y))
+                    let [du, dv] = axes.map(|a| along(p, q, a));
+                    larger(of(du, extent.x), of(dv, extent.y))
                 })
             } else {
                 loss(n, s, off, |p, q| length(p, q, 1.0))
@@ -228,6 +231,16 @@ fn stretched(c: &OnChart, n: &NurbsCurve<3>, s: usize, (a, b): (f64, f64), exten
         return f64::INFINITY;
     }
     larger(u, v)
+}
+
+/// The most that the step from `p` to `q` can run along `axis`, its roundings with it; no step runs nowhere.
+fn along(p: [f64; 3], q: [f64; 3], axis: [f64; 3]) -> f64 {
+    if p == q {
+        return 0.0;
+    }
+    let ([a, b, c], [d, e, f], [x, y, z]) = (p, q, axis);
+    let step = |from: f64, to: f64, k: f64| (Ivl::from(to) - Ivl::from(from)) * Ivl::from(k);
+    (step(a, d, x) + step(b, e, y) + step(c, f, z)).mag()
 }
 
 /// The distance from `p` to `q` as a part of `size`.
@@ -371,9 +384,20 @@ mod tests {
 
     /// The spline of degree 3 over `[0, long]` with these points, its parameter moved by 1.
     fn moved(kind: ChartKind, long: f64, inner: &[f64], points: Vec<[f64; 3]>) -> OnChart {
+        moved_in(Frame::WORLD, kind, long, inner, points)
+    }
+
+    /// [`moved`] on a chart in `frame`.
+    fn moved_in(
+        frame: Frame,
+        kind: ChartKind,
+        long: f64,
+        inner: &[f64],
+        points: Vec<[f64; 3]>,
+    ) -> OnChart {
         let knots = [&[0.0; 4][..], inner, &[long; 4]].concat();
         let n = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
-        let chart = Chart::new(Frame::WORLD, Sense::Forward, kind).unwrap();
+        let chart = Chart::new(frame, Sense::Forward, kind).unwrap();
         let curve = Curve::Nurbs(Arc::new(n));
         let range = Extent1d::new(0.0, long).unwrap();
         let ends = [0.0, long].map(|t| chart.inverse(curve.point(t)));
@@ -461,6 +485,36 @@ mod tests {
             let c = moved(kind, E, &[], vec![from, from, to, to]);
             let lost = read(&c, &mut Budget::unlimited(), &Stop::new()).unwrap();
             assert!((1.0..100.0).contains(&lost), "{from:?} to {to:?}: {lost}");
+        }
+    }
+
+    /// Far from a plane's origin the images of two points round to one, and the run between them is
+    /// still counted (t2 1389X: a loss of 0 for a run of 2e-5): six times the run, `2 p` of it, along
+    /// the axis it runs on, in a plane along the world's axes and in turned ones.
+    #[test]
+    fn a_short_run_far_from_a_plane_s_origin_is_not_lost() {
+        let far = -274_877_906_944.0;
+        let turned = |x: [f64; 3], z: [f64; 3]| {
+            let v = |[a, b, c]: [f64; 3]| Vec3::new(a, b, c);
+            Frame::new(Point3::new(far, 0.0, 0.0), v(z), v(x)).unwrap()
+        };
+        for frame in [
+            turned([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+            turned([2.0, 2.0, -1.0], [2.0, -1.0, 2.0]),
+            turned([0.6, 0.8, 0.0], [0.0, 0.0, -1.0]),
+        ] {
+            for axis in [frame.x(), frame.y()] {
+                for run in [1e-9, 2e-5, 4e-5, 1.0] {
+                    let to = [axis.x * run, axis.y * run, axis.z * run];
+                    let points = vec![[0.0; 3], [0.0; 3], to, to];
+                    let c = moved_in(frame, ChartKind::Plane, E, &[], points);
+                    let lost = read(&c, &mut Budget::unlimited(), &Stop::new()).unwrap();
+                    assert!(
+                        (lost - 6.0 * run).abs() <= 1e-12 * run,
+                        "{axis:?} {run}: {lost}"
+                    );
+                }
+            }
         }
     }
 

@@ -18,6 +18,7 @@ use crate::face::{FIRST_WORK, fail, reachable};
 use crate::kronrod::{self, K7, Meter, Tol};
 use crate::narrow::{self, Reading};
 use crate::patch::short_of;
+use crate::rounding::larger;
 use crate::spec::{Estimate, RelAccuracy};
 
 /// The edge's length; zero for a collapsed edge.
@@ -65,6 +66,7 @@ pub fn edge_length(
     let width = hi - lo;
     let run = |held: f64, meter: &mut Meter<'_>| -> Result<(f64, f64), MassError> {
         let (mut value, mut error) = ([0.0], [0.0]);
+        let (mut floors, mut counted) = (0.0, false);
         narrow::pay_edge(curve, ends.len(), meter).map_err(|f| fail(at, f))?;
         for w in ends.windows(2) {
             let [a, b] = *w else { continue };
@@ -73,7 +75,10 @@ pub fn edge_length(
             let share = held / ends.len() as f64;
             let own = narrow::edge(curve, (a, b), (size, share), meter).map_err(|f| fail(at, f))?;
             let (curve, a, b) = match &own {
-                Reading::Counted(c) => (c, 0.0, b - a),
+                Reading::Counted(c) => {
+                    counted = true;
+                    (c, 0.0, b - a)
+                }
                 Reading::AsIs(lost) => {
                     let [e] = &mut error;
                     *e += lost * size;
@@ -81,6 +86,7 @@ pub fn edge_length(
                 }
             };
             let floor = [size * own.floor((b - a) / width, 1.0 / ends.len() as f64)];
+            floors += floor[0];
             let tol = Tol {
                 accuracy: held,
                 floor: &floor,
@@ -104,7 +110,16 @@ pub fn edge_length(
             )
             .map_err(|f| fail(at, f))?;
         }
-        Ok((value[0], error[0]))
+        let ([value], [error]) = (value, error);
+        // Beside a span so short the wire can all but stop at a knot, where the two rules may agree by
+        // more than they are right by: 9.5e-10 off with 6.7e-10 stated, of 21.2 asked to 1e-9. So no
+        // less is stated than every piece was held to, which is within the accuracy.
+        let least = if counted {
+            held * (value + floors)
+        } else {
+            0.0
+        };
+        Ok((value, larger(error, least)))
     };
     // As a face's ([`crate::face::integrate`]): where the coordinates' rounding is above
     // the accuracy, a first attempt on fewer pieces, then one held to the rounding.

@@ -134,13 +134,20 @@ impl Dip {
 
     /// The area between the dip and `y = 0`, and the dip's length.
     fn measures(&self) -> (f64, f64) {
-        let (mut under, mut length) = (0.0, 0.0);
+        // a sum and what its roundings lost
+        let (mut under, mut length) = ([0.0; 2], [0.0; 2]);
+        let add = |[sum, lost]: &mut [f64; 2], x: f64| {
+            let (y, was) = (x - *lost, *sum);
+            *sum = was + y;
+            *lost = (*sum - was) - y;
+        };
         for i in self.degree..self.points.len() {
             let w = self.knots[i + 1] - self.knots[i];
             if w <= 0.0 {
                 continue;
             }
-            let parts = 64;
+            // close together at the span's ends, where the wire can all but stop
+            let parts = 256;
             for part in 0..parts {
                 for (x, g) in [
                     (-0.861_136_311_594_052_6, 0.347_854_845_137_453_9),
@@ -149,14 +156,14 @@ impl Dip {
                     (0.861_136_311_594_052_6, 0.347_854_845_137_453_9),
                 ] {
                     let s = (f64::from(part) + 0.5 * (1.0 + x)) / f64::from(parts);
-                    let (q, d) = self.at(i, s);
-                    let g = g * 0.5 * w / f64::from(parts);
-                    under += g * q[1] * d[0];
-                    length += g * scx_num::fmath::hypot(d[0], d[1]);
+                    let (q, d) = self.at(i, s * s * (3.0 - 2.0 * s));
+                    let g = g * 0.5 * w / f64::from(parts) * 6.0 * s * (1.0 - s);
+                    add(&mut under, g * q[1] * d[0]);
+                    add(&mut length, g * scx_num::fmath::hypot(d[0], d[1]));
                 }
             }
         }
-        (under, length)
+        (under[0], length[0])
     }
 }
 
@@ -404,10 +411,14 @@ fn grid(counts: &[i64], turns: &[usize], mut each: impl FnMut(i64, Read)) {
         }
     }
     println!("built {built_some:?}");
-    assert!(built_some.iter().all(|&b| b > 0));
+    let few = counts.iter().any(|&n| n < 100);
+    assert!(built_some[0] > 0 && (built_some[1] > 0 || !few));
 }
 
 const COUNTS: [i64; 5] = [3, 10, 13, 1000, 10_000_001];
+/// Wider, up to 1.1e-3 of the range at the parameter 1000: the places' rounding is still 2e-10 of
+/// the wall there.
+const WIDER: [i64; 4] = [1_000_001, 100_000_001, 1_000_000_001, 10_000_000_001];
 
 /// Upright the block's volume is read on the dipped edges alone: right to the
 /// accuracy asked, whatever the floats of the short spans. Before, 5270.83 for 5200 at 3 floats, and
@@ -441,6 +452,8 @@ fn a_dip_on_short_spans_has_its_volume() {
                 .map(|w| (l.value - w).abs());
             let off = want.fold(f64::INFINITY, f64::min);
             assert!(off <= 1e-9 * l.value, "{}: {l:?}", r.what);
+            let round = 16.0 * f64::EPSILON * l.value;
+            assert!(off <= l.error + round && l.reached, "{}: {l:?}", r.what);
         }
     });
     println!("read {read}");
@@ -449,13 +462,13 @@ fn a_dip_on_short_spans_has_its_volume() {
 
 /// The dipped face itself is a net with a wall between knots a few floats apart: its area, and the
 /// volume where the flux runs through it. On these blocks the stated error, mostly far over the
-/// accuracy asked, holds the truth; that is no promise for every net. The areas known to be
-/// missed are named in [`KNOWN_MISSES`].
+/// accuracy asked, holds the truth; that is no promise for every net. Where the wall was wider than
+/// what was looked at for it, ten million floats, areas were up to 3e-6 off with 2.2e-10 stated.
 #[test]
 fn a_dipped_face_on_short_spans_is_in_the_error() {
     let accuracy = RelAccuracy::new(1e-9).unwrap();
-    let (mut told, mut missed, mut known) = (0, Vec::new(), 0);
-    grid(&COUNTS, &[0, 1, 2], |_, r| {
+    let (mut told, mut missed) = (0, Vec::new());
+    let mut each = |r: Read| {
         let (mut s, mut all, stop) = (Scratch::default(), Budget::unlimited(), Stop::new());
         let v = volume(&r.b.body, accuracy, &mut s, &mut all, &stop);
         let a = area(&r.b.body, accuracy, &mut s, &mut all, &stop);
@@ -466,13 +479,7 @@ fn a_dipped_face_on_short_spans_is_in_the_error() {
                     assert_eq!(e.reached, e.error <= 1e-9 * e.value.abs());
                     // (the truth's own sums round)
                     let off = (e.value - want).abs() - 8.0 * f64::EPSILON * want;
-                    let named = KNOWN_MISSES.iter().find(|m| i == 1 && m.0 == r.what);
-                    if let Some((what, most)) = named {
-                        known += 1;
-                        // mended: take it out of the list
-                        assert!(off > e.error && e.reached, "{what}: {e:?} for {want}");
-                        assert!(off <= *most, "{what}: {e:?} for {want}");
-                    } else if off > e.error {
+                    if off > e.error {
                         missed.push(format!("{}, {i}: {off:e}, {:e} stated", r.what, e.error));
                     }
                 }
@@ -480,34 +487,12 @@ fn a_dipped_face_on_short_spans_is_in_the_error() {
                 Err(e) => panic!("{}: {e:?}", r.what),
             }
         }
-    });
+    };
+    grid(&COUNTS, &[0, 1, 2], |_, r| each(r));
+    grid(&WIDER, &[0], |_, r| each(r));
     assert!(told > 0);
     assert!(missed.is_empty(), "{missed:#?}");
-    assert_eq!(known, KNOWN_MISSES.len());
 }
-
-/// Known faults, not wanted (PF11244): the areas of [`grid`]'s blocks that are farther off than they
-/// state, and count as reached, each with the most it may be off. Their nets have a wall over 1.1e-6 of
-/// the parameter at 1000, wider than `passed_by` looks at, where the places' rounding is a part 1e-7 of
-/// it. One that holds the truth is taken out here.
-const KNOWN_MISSES: [(&str, f64); 4] = [
-    (
-        "10000001 floats at 1000.3, 1, dip 2, 0, [0.0, 0.0, 0.0]",
-        3.1e-6,
-    ),
-    (
-        "10000001 floats at 1000.3, 1, dip 2, 2, [0.0, 0.0, 0.0]",
-        3.1e-6,
-    ),
-    (
-        "10000001 floats at 1000.3, 1, dip 4, 0, [0.0, 0.0, 0.0]",
-        5e-7,
-    ),
-    (
-        "10000001 floats at 1000.3, 1, dip 4, 2, [0.0, 0.0, 0.0]",
-        5e-7,
-    ),
-];
 
 /// The table of the issue, asked 1e-9: a dip of degree 2, and two of degree 1, whose knots are `n`
 /// floats apart from 0.4 on. It was off by up to 212.5 / `n` for the odd `n` from 13 on, still by
