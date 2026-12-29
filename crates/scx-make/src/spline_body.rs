@@ -36,7 +36,7 @@
 //!   is the input's ([`SplineBodyFault::Unfinished`]).
 
 use core::fmt;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_base::union_find;
@@ -194,9 +194,13 @@ pub enum SplineBodyFault {
 pub enum CavityCause {
     /// It lies outside every solid piece, or its corners are not all in one.
     Outside,
-    /// A corner of it lies on a solid piece, or is one of its corners: it touches one.
+    /// A corner of it lies on a solid piece, or is one of the piece's own: it touches one.
     Touching,
-    /// Where a point of it lies was not answered.
+    /// Several solid pieces hold all its corners, and which of them is innermost is not told
+    /// by their own corners (each has corners in the other, or neither has).
+    Undecided,
+    /// Where a point of it lies was not answered, or the work budget ran out before it was
+    /// asked.
     Query(scx_bodyq::BodyqError),
 }
 
@@ -205,6 +209,7 @@ impl fmt::Display for CavityCause {
         match self {
             Self::Outside => write!(f, "it does not lie in one solid piece"),
             Self::Touching => write!(f, "it touches a solid piece"),
+            Self::Undecided => write!(f, "which solid piece around it is innermost is not told"),
             Self::Query(e) => write!(f, "where it lies is not answered: {e}"),
         }
     }
@@ -246,12 +251,37 @@ struct Side {
 
 /// How a solid's faces were laid out: each face's piece, each piece's sides, and the ids made
 /// for the faces and edges.
-struct Laid<'a> {
-    piece: &'a [usize],
-    sides: &'a [Side],
-    faces: &'a [FaceId],
-    edges: &'a [EdgeId],
-    vertices: &'a [VertexId],
+struct Laid {
+    piece: Vec<usize>,
+    sides: Vec<Side>,
+    faces: Vec<FaceId>,
+    edges: Vec<EdgeId>,
+    vertices: Vec<VertexId>,
+}
+
+/// What a piece runs through: its first face, its edges and its points.
+#[derive(Debug, Clone, Default)]
+struct Runs {
+    face: Option<usize>,
+    edges: BTreeSet<usize>,
+    points: BTreeSet<usize>,
+}
+
+/// A cavity's lining: its first face, its two sides, its corners, and the solid pieces found to
+/// hold all of them.
+struct Lining {
+    face: usize,
+    side: Side,
+    corners: Vec<Point3>,
+    around: Vec<usize>,
+}
+
+/// How many of some points a solid piece holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    All,
+    Some,
+    None,
 }
 
 /// The points edge `e` of `body` runs between (a collapsed edge's point twice).
@@ -266,20 +296,25 @@ fn edge_ends(body: &SplineBody, e: usize) -> Option<[usize; 2]> {
 /// Each piece of a solid enclosing a negative volume is a cavity's lining (the pin's
 /// `assemble` in its sew: the flux sign of each closed shell), put in the solid piece all its
 /// corners lie in, the innermost of several (the pin's winding number; here
-/// [`scx_bodyq::classify_point`] on each solid piece finished alone). The lining's far side becomes a void region of its own, its near
-/// side the solid's region. A piece whose side is not decided is left as laid out, for
-/// `finish` to judge.
+/// [`scx_bodyq::classify_point`] on each solid piece finished alone). The lining's far side
+/// becomes a void region of its own, its near side the solid's region. A piece whose side is not
+/// decided is left as laid out, for `finish` to judge.
+///
+/// Only corners are asked: a lining with all its corners in a solid may still leave it between
+/// them (through a notch, say). That is a body crossing itself, which the full check finds.
 fn nest_cavities(
     draft: &mut Draft,
     body: &SplineBody,
-    laid: &Laid<'_>,
+    laid: &Laid,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<(), MakeError> {
     // perf: a solid of several pieces measures each piece's orientation once more here
     // (`finish` measures it again); one with a cavity also finishes each of its solid pieces
     // alone, each from a copy of the draft, and classifies every corner of a cavity against
-    // each. A solid of one piece does none of this.
+    // each: work by the solid pieces times all the faces, on the budget before each copy. A
+    // solid piece that shares a cavity with another is copied once more. One copy is held at a
+    // time. A solid of one piece does none of this.
     let inner: Vec<ShellId> = laid.sides.iter().map(|s| s.inside).collect();
     let cavity: Vec<bool> = draft
         .shells_enclose(&inner)
@@ -290,176 +325,228 @@ fn nest_cavities(
         return Ok(());
     }
     let in_cavity = |p: usize| cavity.get(p).copied() == Some(true);
-    // The points each piece runs through, and its first face.
-    let mut points = vec![BTreeSet::new(); cavity.len()];
-    let mut first_face = vec![None; cavity.len()];
-    for (i, (f, &p)) in body.faces.iter().zip(laid.piece).enumerate() {
-        if let Some(slot @ None) = first_face.get_mut(p) {
-            *slot = Some(i);
-        }
-        if let Some(own) = points.get_mut(p) {
-            let ends = f.loops.iter().flatten();
-            own.extend(ends.flat_map(|&(e, _)| edge_ends(body, e).into_iter().flatten()));
-        }
-    }
-    let on_solid: BTreeSet<usize> = points
-        .iter()
-        .enumerate()
-        .filter(|(o, _)| !in_cavity(*o))
-        .flat_map(|(_, own)| own.iter().copied())
-        .collect();
-    let mut linings = Vec::new();
-    for (p, &side) in laid.sides.iter().enumerate() {
-        if !in_cavity(p) {
-            continue;
-        }
-        let (Some(face), Some(own)) = (first_face.get(p).copied().flatten(), points.get(p)) else {
+    let mut runs = vec![Runs::default(); cavity.len()];
+    for (i, (f, &p)) in body.faces.iter().zip(&laid.piece).enumerate() {
+        cx.stop.check()?;
+        let Some(own) = runs.get_mut(p) else {
             continue;
         };
-        // A corner that is a solid piece's own as well is not asked about: it touches there.
-        if !own.is_disjoint(&on_solid) {
-            return Err(refuse(SplineBodyFault::Cavity {
-                face,
-                cause: CavityCause::Touching,
-            }));
+        own.face.get_or_insert(i);
+        for &(e, _) in f.loops.iter().flatten() {
+            own.edges.insert(e);
+            own.points.extend(edge_ends(body, e).into_iter().flatten());
         }
-        let corners = own.iter().filter_map(|&v| body.points.get(v).copied());
+    }
+    let on_solid: BTreeSet<usize> = runs
+        .iter()
+        .enumerate()
+        .filter(|&(o, _)| !in_cavity(o))
+        .flat_map(|(_, r)| r.points.iter().copied())
+        .collect();
+    let mut linings = Vec::new();
+    for (p, (own, &side)) in runs.iter().zip(&laid.sides).enumerate() {
+        // Every piece has a face.
+        let Some(face) = own.face.filter(|_| in_cavity(p)) else {
+            continue;
+        };
+        // A corner that is one of a solid's own touches it there, wherever the others lie.
+        if own.points.is_empty() || own.points.iter().any(|v| on_solid.contains(v)) {
+            return Err(misplaced(face, CavityCause::Touching));
+        }
         linings.push(Lining {
             face,
             side,
-            corners: corners.collect(),
-            around: None,
+            corners: corners(body, own),
+            around: Vec::new(),
         });
     }
+    let Some(first) = linings.first().map(|l| l.face) else {
+        return Ok(());
+    };
     // Each solid piece by itself: one standing in another's cavity lies over it until the
     // cavity is cut, and a point asked of both would be told by whichever a ray meets first.
-    // One at a time: each is as large as the draft, whose tables keep the places of what is
-    // taken away.
     for (o, side) in laid.sides.iter().enumerate() {
-        if in_cavity(o) || linings.is_empty() {
+        if in_cavity(o) {
             continue;
         }
-        let alone = piece_alone(draft, body, laid, o, cx)?;
-        let across = alone
-            .bounding_box()
-            .map_or(f64::INFINITY, |b| (b.max() - b.min()).length());
-        for lining in &mut linings {
-            if lining.within(&alone, side.region, budget, cx)?
-                && lining.around.is_none_or(|(least, _)| across < least)
-            {
-                lining.around = Some((across, side.region));
+        let alone = piece_alone(draft, laid, &runs, o, first, budget, cx)?;
+        for l in &mut linings {
+            match held(&alone, side.region, &l.corners, l.face, budget, cx)? {
+                Held::All => l.around.push(o),
+                // A lining partly in a piece bounds no cavity.
+                Held::Some => return Err(misplaced(l.face, CavityCause::Outside)),
+                Held::None => {}
             }
         }
     }
-    for lining in linings {
-        let (_, region) = lining
-            .around
-            .ok_or_else(|| lining.refused(CavityCause::Outside))?;
+    let within = nested(draft, body, laid, &runs, &linings, budget, cx)?;
+    for l in &linings {
+        // Of several solids around the lining, each is in a cavity of the next: the innermost
+        // is in every other, and none of them is in it.
+        let innermost = l.around.iter().find(|&&o| {
+            let mut others = l.around.iter().filter(|&&a| a != o);
+            others.all(|&a| within.contains(&(o, a)) && !within.contains(&(a, o)))
+        });
+        let region = innermost
+            .and_then(|&o| laid.sides.get(o))
+            .map(|s| s.region)
+            .ok_or_else(|| {
+                let none = l.around.is_empty();
+                let cause = if none {
+                    CavityCause::Outside
+                } else {
+                    CavityCause::Undecided
+                };
+                misplaced(l.face, cause)
+            })?;
         let void = draft.add_region(false)?;
-        if let Some(shell) = draft.shell_mut(lining.side.inside) {
+        if let Some(shell) = draft.shell_mut(l.side.inside) {
             shell.region = region;
         }
-        if let Some(shell) = draft.shell_mut(lining.side.out) {
+        if let Some(shell) = draft.shell_mut(l.side.out) {
             shell.region = void;
         }
-        draft.remove_region(lining.side.region);
+        draft.remove_region(l.side.region);
     }
     Ok(())
 }
 
-/// A cavity's lining to be put in a solid piece ([`nest_cavities`]).
-struct Lining {
-    /// Its first face, by which it is refused.
-    face: usize,
-    side: Side,
-    corners: Vec<Point3>,
-    /// The smallest solid piece so far that all its corners are in, by the diagonal of its box: of
-    /// two around the lining, one is in a cavity of the other.
-    around: Option<(f64, RegionId)>,
-}
-
-impl Lining {
-    fn refused(&self, cause: CavityCause) -> MakeError {
-        refuse(SplineBodyFault::Cavity {
-            face: self.face,
-            cause,
-        })
-    }
-
-    /// Whether all its corners are in `alone`, a solid piece whose inside is `region`, and not
-    /// none of them. A lining partly in a piece bounds no cavity.
-    fn within(
-        &self,
-        alone: &Brep,
-        region: RegionId,
-        budget: &mut Budget,
-        cx: &Cx<'_>,
-    ) -> Result<bool, MakeError> {
-        let mut inside = 0;
-        for &at in &self.corners {
-            match scx_bodyq::classify_point(alone, at, budget, cx.stop) {
-                Ok(PointClass::In(r)) => inside += usize::from(r == region),
-                // On the boundary (or any later answer): no region to put it in.
-                Ok(_) => return Err(self.refused(CavityCause::Touching)),
-                Err(e) => {
-                    cx.stop.check()?;
-                    return Err(self.refused(CavityCause::Query(e)));
-                }
+/// The pairs `(o, a)` of solid pieces around one lining, piece `o` with all its corners in piece
+/// `a`. The shells are asked, not their boxes: a box only encloses, and a loose one, or two as
+/// large as each other, would order the pieces wrongly. Nothing is asked where no lining has
+/// more than one solid around it.
+fn nested(
+    draft: &Draft,
+    body: &SplineBody,
+    laid: &Laid,
+    runs: &[Runs],
+    linings: &[Lining],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<BTreeSet<(usize, usize)>, MakeError> {
+    // What to ask of each piece: the others around a lining with it, and that lining's face.
+    let mut asked: BTreeMap<usize, BTreeMap<usize, usize>> = BTreeMap::new();
+    for l in linings.iter().filter(|l| l.around.len() > 1) {
+        for &a in &l.around {
+            for &o in l.around.iter().filter(|&&o| o != a) {
+                cx.stop.check()?;
+                asked.entry(a).or_default().entry(o).or_insert(l.face);
             }
         }
-        if inside > 0 && inside < self.corners.len() {
-            return Err(self.refused(CavityCause::Outside));
-        }
-        Ok(inside > 0)
     }
+    let mut within = BTreeSet::new();
+    for (&a, others) in &asked {
+        let (Some(side), Some(&face)) = (laid.sides.get(a), others.values().next()) else {
+            continue;
+        };
+        let alone = piece_alone(draft, laid, runs, a, face, budget, cx)?;
+        for (&o, &face) in others {
+            let Some(own) = runs.get(o) else { continue };
+            if held(&alone, side.region, &corners(body, own), face, budget, cx)? == Held::All {
+                within.insert((o, a));
+            }
+        }
+    }
+    Ok(within)
+}
+
+/// The points `runs` goes through.
+fn corners(body: &SplineBody, runs: &Runs) -> Vec<Point3> {
+    let at = |&v: &usize| body.points.get(v).copied();
+    runs.points.iter().filter_map(at).collect()
+}
+
+/// How many of `points` lie in region `region` of `alone`, for the lining of face `face`; none
+/// may lie on its boundary.
+fn held(
+    alone: &Brep,
+    region: RegionId,
+    points: &[Point3],
+    face: usize,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Held, MakeError> {
+    let mut inside = 0;
+    for &at in points {
+        cx.stop.check()?;
+        match scx_bodyq::classify_point(alone, at, budget, cx.stop) {
+            Ok(PointClass::In(r)) => inside += usize::from(r == region),
+            // On the boundary (or any later answer): no region to put it in.
+            Ok(_) => return Err(misplaced(face, CavityCause::Touching)),
+            Err(e) => {
+                cx.stop.check()?;
+                return Err(misplaced(face, CavityCause::Query(e)));
+            }
+        }
+    }
+    Ok(if inside == 0 {
+        Held::None
+    } else if inside == points.len() {
+        Held::All
+    } else {
+        Held::Some
+    })
 }
 
 /// Piece `o` of `draft` finished by itself: every face, edge and point of the others taken away.
+/// The copy, the walks over it and its finish are on `budget` before the copy is made, one unit
+/// for each piece, face, edge and point laid out; `face` is the lining's it is asked for, to name
+/// where that runs out.
 fn piece_alone(
     draft: &Draft,
-    body: &SplineBody,
-    laid: &Laid<'_>,
+    laid: &Laid,
+    runs: &[Runs],
     o: usize,
+    face: usize,
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Brep, MakeError> {
+    cx.stop.check()?;
+    let size = laid.sides.len() + laid.faces.len() + laid.edges.len() + laid.vertices.len();
+    budget
+        .charge(size as u64)
+        .map_err(|e| misplaced(face, CavityCause::Query(e.into())))?;
     let mut alone = draft.clone();
-    let mut edges = [BTreeSet::new(), BTreeSet::new()];
-    for ((f, &p), &id) in body.faces.iter().zip(laid.piece).zip(laid.faces) {
+    for (&p, &id) in laid.piece.iter().zip(&laid.faces) {
+        cx.stop.check()?;
         if p != o {
             alone.remove_face(id);
         }
-        let [own, others] = &mut edges;
-        let to = if p == o { own } else { others };
-        to.extend(f.loops.iter().flatten().map(|&(e, _)| e));
     }
-    let [own, others] = edges.map(|of| {
-        let ends: BTreeSet<usize> = of
-            .iter()
-            .flat_map(|&e| edge_ends(body, e).into_iter().flatten())
-            .collect();
-        (of, ends)
-    });
-    for &e in others.0.difference(&own.0) {
-        if let Some(&id) = laid.edges.get(e) {
-            alone.remove_edge(id);
+    // Pieces share no edge; a point may be one of several pieces'.
+    let own = runs.get(o).map(|r| &r.points);
+    let mut gone = BTreeSet::new();
+    for (p, (side, others)) in laid.sides.iter().zip(runs).enumerate() {
+        if p == o {
+            continue;
         }
-    }
-    for &v in others.1.difference(&own.1) {
-        if let Some(&id) = laid.vertices.get(v) {
-            alone.remove_vertex(id);
+        for &e in &others.edges {
+            cx.stop.check()?;
+            if let Some(&id) = laid.edges.get(e) {
+                alone.remove_edge(id);
+            }
         }
-    }
-    for (p, side) in laid.sides.iter().enumerate() {
-        if p != o {
-            alone.remove_shell(side.out);
-            alone.remove_shell(side.inside);
-            alone.remove_region(side.region);
+        for &v in &others.points {
+            cx.stop.check()?;
+            if own.is_none_or(|own| !own.contains(&v))
+                && gone.insert(v)
+                && let Some(&id) = laid.vertices.get(v)
+            {
+                alone.remove_vertex(id);
+            }
         }
+        alone.remove_shell(side.out);
+        alone.remove_shell(side.inside);
+        alone.remove_region(side.region);
     }
     let (alone, _) = alone
         .finish(cx.doc)
         .map_err(|un| refuse(SplineBodyFault::Unfinished(un.cause)))?;
     Ok(alone)
+}
+
+const fn misplaced(face: usize, cause: CavityCause) -> MakeError {
+    refuse(SplineBodyFault::Cavity { face, cause })
 }
 
 const fn refuse(fault: SplineBodyFault) -> MakeError {
@@ -508,6 +595,37 @@ fn pieces(body: &SplineBody) -> Vec<usize> {
 /// that make no valid body ([`Draft::finish`]'s cause); [`MakeError::Full`] if a table runs
 /// out of ids.
 pub fn spline_body(body: &SplineBody, cx: &Cx<'_>) -> Result<Made<SplineBodyFaces>, MakeError> {
+    let doc: Document = *cx.doc;
+    let mut budget = cx.budget();
+    let (mut draft, laid) = lay_out(body, &mut budget, cx)?;
+    if body.kind == BodyKind::Solid && laid.sides.len() > 1 {
+        nest_cavities(&mut draft, body, &laid, &mut budget, cx)?;
+    }
+    let Laid { faces, edges, .. } = laid;
+    // An edge more than two uses run along, its fins in radial order (a sheet may end there).
+    let zone = doc.resolution().zone().mm();
+    let free = body.kind == BodyKind::Sheet;
+    for (i, &e) in edges.iter().enumerate() {
+        if draft.edge(e).is_some_and(|v| v.fins().len() > 2) {
+            order_fins(&mut draft, e, free, zone)
+                .map_err(|cause| refuse(SplineBodyFault::Radial { edge: i, cause }))?;
+        }
+    }
+    match draft.finish(&doc) {
+        Ok((body, _changes)) => Ok(Made {
+            body,
+            faces: SplineBodyFaces { faces },
+        }),
+        Err(un) => Err(refuse(SplineBodyFault::Unfinished(un.cause))),
+    }
+}
+
+/// The faces and edges of `body` as they are given, each connected piece a solid of its own.
+fn lay_out(
+    body: &SplineBody,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(Draft, Laid), MakeError> {
     let doc: Document = *cx.doc;
     if body.faces.is_empty() {
         return Err(refuse(SplineBodyFault::NoFaces));
@@ -576,7 +694,6 @@ pub fn spline_body(body: &SplineBody, cx: &Cx<'_>) -> Result<Made<SplineBodyFace
         };
         sides.push(side);
     }
-    let mut budget = cx.budget();
     let mut faces = Vec::with_capacity(body.faces.len());
     for (i, f) in body.faces.iter().enumerate() {
         let loops: Vec<Vec<(EdgeId, Sense)>> = f
@@ -615,7 +732,7 @@ pub fn spline_body(body: &SplineBody, cx: &Cx<'_>) -> Result<Made<SplineBodyFace
                 &given,
                 &doc,
                 cx.settings.proofs,
-                &mut budget,
+                budget,
                 cx.stop,
             )
             .map_err(pcurve)?;
@@ -630,32 +747,14 @@ pub fn spline_body(body: &SplineBody, cx: &Cx<'_>) -> Result<Made<SplineBodyFace
         };
         faces.push(draft.add_face(FaceRecord::new(surface, pair, records))?);
     }
-    if body.kind == BodyKind::Solid && count > 1 {
-        let laid = Laid {
-            piece: &piece,
-            sides: &sides,
-            faces: &faces,
-            edges: &edges,
-            vertices: &vertices,
-        };
-        nest_cavities(&mut draft, body, &laid, &mut budget, cx)?;
-    }
-    // An edge more than two uses run along, its fins in radial order (a sheet may end there).
-    let zone = doc.resolution().zone().mm();
-    let free = body.kind == BodyKind::Sheet;
-    for (i, &e) in edges.iter().enumerate() {
-        if draft.edge(e).is_some_and(|v| v.fins().len() > 2) {
-            order_fins(&mut draft, e, free, zone)
-                .map_err(|cause| refuse(SplineBodyFault::Radial { edge: i, cause }))?;
-        }
-    }
-    match draft.finish(&doc) {
-        Ok((body, _changes)) => Ok(Made {
-            body,
-            faces: SplineBodyFaces { faces },
-        }),
-        Err(un) => Err(refuse(SplineBodyFault::Unfinished(un.cause))),
-    }
+    let laid = Laid {
+        piece,
+        sides,
+        faces,
+        edges,
+        vertices,
+    };
+    Ok((draft, laid))
 }
 
 impl scx_brep::Located for SplineBodyFault {
@@ -670,3 +769,6 @@ impl scx_brep::Located for SplineBodyFault {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

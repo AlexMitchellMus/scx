@@ -24,7 +24,7 @@ use crate::nurbs_solid::NurbsSolidFault;
 use crate::polyhedron::PolyhedronFault;
 use crate::screw::ScrewFault;
 use crate::sewn::{SewFault, SewUnsupported};
-use crate::spline_body::SplineBodyFault;
+use crate::spline_body::{CavityCause, SplineBodyFault};
 use crate::sweep::{LawFault, Needed};
 
 /// Which size of a constructor is meant.
@@ -597,6 +597,11 @@ impl MakeError {
             Self::Unsupported(Unsupported::EndsOverlap(RegionBooleanError::Defect)) => {
                 ErrorKind::Defect
             }
+            // where a cavity lies was not answered: the question's own kind
+            Self::SplineBody(SplineBodyFault::Cavity {
+                cause: CavityCause::Query(e),
+                ..
+            }) => e.kind(),
             Self::Refused(_) | Self::SplineBody(_) | Self::Sew(_) => ErrorKind::Refused,
             Self::Unsupported(_) | Self::SewUnsupported(_) => ErrorKind::Unsupported,
             Self::Defect(
