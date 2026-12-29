@@ -101,6 +101,10 @@ positive `uncertainty` are in millimetres. Only the part placement moves the poi
 `Written::scans` gives the id of the `SCAN_3D_MODEL` that links the device to its
 dataset. Without a device it gives the dataset id directly.
 
+A `Scan` has one optional scanner. A scan that was read with several
+(`ImportedMesh::scanners`) cannot be written back through this interface without loss.
+The writer never picks one from a list: the caller says which, or sets none.
+
 `WriteOptions::with_scans` takes the scans and a total limit. Three points with all
 three channels cost twelve entries, even if the part occurs twice. All files of a
 split export share the limit. The reader's separate ceiling on points still applies.

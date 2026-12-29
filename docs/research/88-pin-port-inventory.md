@@ -178381,9 +178381,10 @@ Written from the maths; solidcore's own source was read for the question alone.
 ## PF12147 as built (2026-12-29), PR #2562 (maxwxyz): each scan written with its scanner
 
 - `write::Scan::scanner` takes a `write::Scanner`: name, identification, frame and, where known, uncertainty, all in the scan's own frame and in millimetres. The scan is then a `SCAN_3D_MODEL` of one `SCANNER_BASIC_PROPERTIES` and its one dataset, and `Written::scans` gives the model's id. Without a scanner the dataset itself is the item, as before, since the schema wants at least one entry in both sets.
-- Two scans never share a scanner record, also where the two are equal: the reader takes a record two scans name for neither.
+- Equal acquisitions are written as separate records. The reader still leaves out a scanner record that several scan models name, and lists it as unread.
+- A `Scan` has one optional scanner. A scan read with several cannot be written back without loss, and the writer never picks one from a list.
 - An uncertainty that is not finite or not above zero is refused by name with the scan's index (`ScanCause::ScannerUncertainty`), before anything is written. Edition 1 leaves the whole scan out and lists it, or refuses with the strict option.
-- Read back, everything is as given: strings, origin and uncertainty bit for bit, the axes within 4 units in the last place, in editions 2 to 4, with the part moved and turned, and from split files.
+- Read back, everything is as given: strings, origin and uncertainty bit for bit, each component of the axes within 4 epsilon (absolute, since directions that are read are normalised again), in editions 2 to 4, with the part moved and turned, and from split files.
 - Tests: scx-step `tests/write/scans.rs`. sampled: none. retries: none. slow-downs: none for a scan without a scanner.
 
 ## PF11683 as built (12-29): what a face's parts on both sides of a seam tell of one edge (issue #1769)
