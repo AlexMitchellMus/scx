@@ -20430,6 +20430,12 @@ fn once(
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
+    // a lone round at a low step's foot, rolled over onto the round along its top, where the step runs on
+    // past the plate (row PF11899): built whole, as its end is no vertex of three edges
+    if let Some(made) = crate::long_step::fill(body, plan, asks, budget, cx)? {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
     // a lone convex round wider than a face beside it keeps that face's outer far edge (row
     // PF3892): the ball touches the edge, built whole
     if let Some(made) = crate::outline::keep(body, plan, asks, opts, false, budget, cx)? {

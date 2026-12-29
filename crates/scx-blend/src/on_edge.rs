@@ -369,13 +369,13 @@ pub(crate) fn face_edges(body: &Brep, f: FaceId) -> Vec<EdgeId> {
 }
 
 /// `n` units of a walk, paid before it is walked and the stop asked.
-fn walk(n: u64, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+pub(crate) fn walk(n: u64, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
     budget.charge(n).map_err(Halt::Exhausted)?;
     stop.check().map_err(|_| Halt::Stopped)
 }
 
 /// [`face_edges`] as a set, each use paid for before it is read.
-fn edges_paid(
+pub(crate) fn edges_paid(
     body: &Brep,
     f: FaceId,
     budget: &mut Budget,
@@ -759,7 +759,7 @@ fn radial(c: &Cylinder, line: &Line, du: Vec3, tol: f64) -> bool {
 /// # Errors
 ///
 /// [`Halt`] where the budget runs out, a unit a pole, or the call is stopped.
-fn straight(
+pub(crate) fn straight(
     body: &Brep,
     e: EdgeId,
     tol: f64,
@@ -1089,7 +1089,7 @@ macro_rules! step {
 /// # Errors
 ///
 /// [`Halt`] where the budget runs out or the call is stopped.
-fn read_at(
+pub(crate) fn read_at(
     body: &Brep,
     e: EdgeId,
     t: f64,
@@ -1107,14 +1107,14 @@ fn read_at(
 /// The strip of a plane face beside a straight edge, between the planes the edge's ends lie on
 /// (module docs: **Beside the foot**).
 #[derive(Clone, Copy)]
-struct Band {
+pub(crate) struct Band {
     /// The edge's start, and its unit direction.
-    o: Point3,
-    du: Vec3,
+    pub(crate) o: Point3,
+    pub(crate) du: Vec3,
     /// Into the face, square to the edge.
-    into: Vec3,
+    pub(crate) into: Vec3,
     /// A point and the normal of each end's plane, the edge's start first.
-    ends: [(Point3, Vec3); 2],
+    pub(crate) ends: [(Point3, Vec3); 2],
 }
 
 /// What [`beside`] reads: the far edge, the faces across its other pieces, the ends' faces and
@@ -1158,7 +1158,7 @@ impl Band {
     ///
     /// [`Halt`] where the budget runs out or the call is stopped.
     #[allow(clippy::too_many_arguments)]
-    fn is_own(
+    pub(crate) fn is_own(
         &self,
         body: &Brep,
         (e, f): (EdgeId, FaceId),
@@ -2553,7 +2553,7 @@ pub(crate) fn refused<T>(kind: ErrorKind, cx: &Cx<'_>) -> Result<Option<T>, Inse
 /// # Errors
 ///
 /// A spent budget or a stop.
-fn only_read(
+pub(crate) fn only_read(
     at: &Brep,
     done: &Brep,
     f: FaceId,
