@@ -21,9 +21,10 @@ use super::*;
 use scx_brep::EdgeId;
 use scx_p21::protocol::{Ap242Edition as Edition, Protocol, of_exchange};
 use scx_step::write::{
-    Mesh, MeshCause, MeshEdge, MeshLinkIssue, MeshLinkProblem as Problem, MeshLinks,
-    UnresolvedMeshLink, plan,
+    FileNames, Mesh, MeshCause, MeshEdge, MeshLinkIssue, MeshLinkProblem as Problem, MeshLinks,
+    UnresolvedMeshLink, plan, write_files,
 };
+use std::collections::BTreeSet;
 
 const EDITIONS: [(Edition, u8); 4] = [
     (Edition::First, 1),
@@ -661,4 +662,207 @@ fn one_edge_written_for_two_solids_does_not_pick_the_first_sector() {
         imp.meshes[0].mesh.as_ref().unwrap().curves[0].link,
         Some(line)
     );
+}
+
+/// The mesh in `text` has one face of two triangles and its four sides. Each is tied to what is
+/// where it is: the face to the exact face with its corners, each side to the exact edge between
+/// its ends.
+fn tied_in_place(text: &str, edition: Edition) {
+    let ex = parse(text).unwrap().exchange;
+    assert_eq!(of_exchange(&ex).protocol, Protocol::Ap242(Some(edition)));
+    let imp = read_mesh(&ex, true);
+    let [built] = imp.built.as_slice() else {
+        panic!("{:?}", imp.unbuilt);
+    };
+    let [imported] = imp.meshes.as_slice() else {
+        panic!("one mesh")
+    };
+    assert_eq!(imported.style.as_ref().unwrap().colour, [0., 0., 1.]);
+    let mesh = imported.mesh.as_ref().unwrap();
+    let vertex = |id| built.body.vertex(id).unwrap().point();
+    let near = |a: Point3, b: Point3| (a - b).length() < 1e-9;
+    let [face] = mesh.faces.as_slice() else {
+        panic!("one face")
+    };
+    let link = face.link.unwrap();
+    assert_eq!(get(&ex, link).name(), "ADVANCED_FACE");
+    let exact = built.faces.iter().find(|f| f.0 == link).unwrap().1;
+    let uses = built.body.face(exact).unwrap();
+    let mut sides = BTreeSet::new();
+    for l in uses.loops() {
+        sides.extend(l.uses().map(|u| u.edge().id()));
+    }
+    assert_eq!((sides.len(), mesh.curves.len()), (4, 4));
+    for side in &mesh.curves {
+        let link = side.link.unwrap();
+        assert_eq!(get(&ex, link).name(), "EDGE_CURVE");
+        let edge = built.edges.iter().find(|e| e.0 == link).unwrap().1;
+        assert!(sides.remove(&edge), "a side of the face, once");
+        let [a, b] = [0, 1].map(|k| mesh.positions[side.points[k] as usize]);
+        let ends = built.body.edge(edge).unwrap().ends();
+        let [p, q] = [0, 1].map(|k| vertex(ends[k]));
+        assert!(near(a, p) && near(b, q) || near(a, q) && near(b, p));
+    }
+}
+
+/// A part used twice, its file in inches, taken to another edition with the links of its mesh: in
+/// one file and with a file for each part.
+#[test]
+fn the_links_of_a_placed_part_in_inches_hold_in_another_edition() {
+    fn twice<'a>(body: &'a Brep, other: &'a Brep) -> [Part<'a>; 3] {
+        let place = |part, x| Child::new(part, at([x, 0., 0.]));
+        let part = |name, body| Part {
+            name,
+            bodies: vec![Body::new(name, body)],
+            ..Part::default()
+        };
+        let top = Part {
+            name: "Top",
+            children: vec![place(2, 0.), place(2, 500.), place(1, 900.)],
+            ..Part::default()
+        };
+        [top, part("Other", other), part("Block", body)]
+    }
+    let size = [8., 6., 2.];
+    let b = block([0.; 3], size);
+    let other = block([0.; 3], [1.; 3]);
+    let corners = [[0., 0.], [8., 0.], [8., 6.], [0., 6.]].map(|[x, y]| Point3::new(x, y, 2.));
+    let between = |a: Point3, c: Point3| {
+        let has = |e: &EdgeId, p| {
+            let ends = b.edge(*e).unwrap().ends();
+            ends.iter().any(|&v| b.vertex(v).unwrap().point() == p)
+        };
+        let mut all = b.edges().map(|e| e.id());
+        all.find(|e| has(e, a) && has(e, c)).unwrap()
+    };
+    let top = b.faces().find(|f| {
+        let mut uses = f.loops().flat_map(scx_brep::Loop::uses);
+        uses.all(|u| {
+            let ends = u.edge().ends();
+            ends.iter().all(|&v| b.vertex(v).unwrap().point().z == 2.)
+        })
+    });
+    let mut face = scx_step::write::MeshFace::new(vec![[0, 1, 2], [0, 2, 3]]);
+    face.face = Some(top.unwrap().id());
+    let mut mesh = Mesh::new("top", corners.to_vec(), vec![face]);
+    (mesh.part, mesh.body) = (2, Some(0));
+    mesh.colour = Some(Colour::opaque([1., 0., 0.]).unwrap());
+    for k in 0..4 {
+        let next = (k + 1) % 4;
+        let mut side = MeshEdge::new(vec![k as u32, next as u32]);
+        side.edge = Some(between(corners[k], corners[next]));
+        mesh.edges.push(side);
+    }
+    for (from, to) in [
+        (Edition::First, Edition::Fourth),
+        (Edition::Fourth, Edition::First),
+    ] {
+        let opts = WriteOptions::default()
+            .in_edition(from)
+            .with_meshes([mesh.clone()])
+            .refusing_unwritable();
+        let w = run(|cx| write(&twice(&b, &other), 0, &opts, cx)).unwrap();
+        let text = ball_rims::in_inches(&w.into_parts().0.text);
+        let ex = parse(&text).unwrap().exchange;
+        let imp = read_mesh(&ex, true);
+        // The block is the greater one.
+        let volume = |k: usize| measure(&imp.built[k].body).0;
+        let (own, small) = if volume(0) > volume(1) {
+            (0, 1)
+        } else {
+            (1, 0)
+        };
+        close(volume(own), 96. * 25.4 * 25.4 * 25.4, 1e-6);
+        let built = &imp.built[own];
+        let mut links = MeshLinks::default();
+        for &(entity, face) in &built.faces {
+            links.add_face(entity, 0, face);
+        }
+        for &(entity, edge) in &built.edges {
+            links.add_edge(entity, 0, edge);
+        }
+        let convert = |links: &MeshLinks| {
+            let mut m = Mesh::of_import_for_edition(&imp.meshes[0], 2, links, &ex, to).unwrap();
+            m.colour = Some(Colour::opaque([0., 0., 1.]).unwrap());
+            m
+        };
+        let parts = twice(&built.body, &imp.built[small].body);
+        let m = convert(&links);
+        assert!(m.unresolved_links().is_empty());
+        let opts = WriteOptions::default()
+            .in_edition(to)
+            .with_meshes([m])
+            .refusing_unwritable();
+        let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+        assert!(w.omitted.is_empty());
+        let text = w.into_parts().0.text;
+        let whole = read_mesh(&parse(&text).unwrap().exchange, true);
+        assert_eq!(
+            whole
+                .read
+                .products
+                .placements_of_mesh(whole.meshes[0].entity)
+                .count(),
+            2
+        );
+        let names = FileNames::of_parts("top.stp", &parts);
+        let files = run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap();
+        assert!(files.structure.omitted.is_empty());
+        let block = files.parts.iter().find(|p| p.part == 2).unwrap();
+        assert!(block.written.omitted.is_empty());
+        tied_in_place(&block.written.clone().into_parts().0.text, to);
+        let alone = [
+            Part {
+                children: vec![Child::new(1, at([500., 0., 0.]))],
+                name: "Top",
+                ..Part::default()
+            },
+            parts[2].clone(),
+        ];
+        let mut m = convert(&links);
+        m.part = 1;
+        let one = WriteOptions::default().in_edition(to).with_meshes([m]);
+        let w = run(|cx| write(&alone, 0, &one, cx)).unwrap();
+        assert!(w.omitted.is_empty());
+        tied_in_place(&w.into_parts().0.text, to);
+
+        // A link that is lost is told by the mesh, in whichever file it is.
+        let (gone, _) = built
+            .edges
+            .iter()
+            .find(|e| {
+                let curves = &imp.meshes[0].mesh.as_ref().unwrap().curves;
+                curves[0].link == Some(e.0)
+            })
+            .unwrap();
+        let mut fewer = MeshLinks::default();
+        for &(entity, face) in &built.faces {
+            fewer.add_face(entity, 0, face);
+        }
+        for &(entity, edge) in built.edges.iter().filter(|e| e.0 != *gone) {
+            fewer.add_edge(entity, 0, edge);
+        }
+        let opts = WriteOptions::default()
+            .in_edition(to)
+            .with_meshes([convert(&fewer)]);
+        let files = run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap();
+        let block = files.parts.iter().find(|p| p.part == 2).unwrap();
+        let [(0, Omitted::UnresolvedMeshLink { mesh: 0, issue })] = &block.written.omitted[..]
+        else {
+            panic!("{:?}", block.written.omitted);
+        };
+        assert_eq!(
+            (issue.link.target, issue.problem),
+            (*gone, Problem::Unmapped)
+        );
+        let strict = opts.refusing_unwritable();
+        let refused = run(|cx| write_files(&parts, 0, &names, &strict, cx)).unwrap_err();
+        assert!(matches!(
+            refused,
+            WriteError::Mesh {
+                mesh: 0,
+                cause: MeshCause::Unresolved(_)
+            }
+        ));
+    }
 }
