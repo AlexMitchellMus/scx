@@ -20,16 +20,22 @@ use core::f64::consts::PI;
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
+use scx_check::{Class, Scope};
 use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_planar::Segment;
 use scx_surface::blend::Section;
 
-use crate::sc::{common, edges_at, extrude_in, frame, mm, p2, polygon, sound, vol};
+use crate::sc::{block, common, edges_at, extrude_in, frame, mm, p2, polygon, sound, vol, with_cx};
 
 /// `points` of `body` blended `r` in one call, under `proofs`.
 fn blended(body: &Brep, points: &[[f64; 3]], r: f64, chamfer: bool, proofs: Proofs) -> Brep {
+    asked(body, points, r, chamfer, proofs).unwrap()
+}
+
+/// As [`blended`], `None` where it is refused.
+fn asked(body: &Brep, points: &[[f64; 3]], r: f64, chamfer: bool, proofs: Proofs) -> Option<Brep> {
     let (size, section) = if chamfer {
         (Size::Chamfer(Chamfer::Equal(mm(r))), Section::Chord)
     } else {
@@ -43,7 +49,7 @@ fn blended(body: &Brep, points: &[[f64; 3]], r: f64, chamfer: bool, proofs: Proo
         size,
         section,
     };
-    blend(body, &[ask], &mut cx).unwrap().done.body
+    Some(blend(body, &[ask], &mut cx).ok()?.done.body)
 }
 
 /// The block's side view `0..w` wide at its foot, leaning in by `deg`, from `y = 0` to `20`.
@@ -127,5 +133,73 @@ fn where_the_earlier_arc_s_circle_starts_changes_nothing() {
         is("the corner", &first, 3_000.0 - 250.0 * (1.0 - PI / 4.0));
         let round = blended(&first, &[picks(20.0, 45.0)[1]], 5.0, false, Proofs::Prove);
         is(&format!("spin {spin}"), &round, 2_870.502_717_329_283_8);
+    }
+}
+
+/// The side a cone about the upright line through `(x, 20)`, `radius` at `z = 0` and leaning in by
+/// `deg`, the top again twice the round wide along `y = 20`: the wall's rail ends on the earlier
+/// round's circle as on a plane, and the body's loops crossed there. Without the proofs it is built;
+/// with them the round's trace along the cone is not proved, and a body that comes must be this one.
+///
+/// The volumes, of the body and of its corner over `y = 20 - r` and `z = 8`, integrate at each
+/// height what a ball of `r` rolling inside the wall `y = 20` and the cone reaches, less the upright
+/// round. The round along the cone is a fitted surface.
+#[test]
+fn a_cone_leaning_beside_an_upright_round() {
+    for (x, radius, deg, r, volume, corner) in [
+        (
+            -3.741_954_522_011_387,
+            25.0,
+            45.0,
+            5.0,
+            2_246.091_909_3,
+            85.464_669_7,
+        ),
+        (
+            -10.694_910_584_370_57,
+            25.0,
+            30.0,
+            4.0,
+            1_498.577_418_7,
+            54.034_459_5,
+        ),
+        (
+            -16.001_372_853_514_347,
+            24.0,
+            10.0,
+            3.0,
+            778.309_831_1,
+            29.287_502_8,
+        ),
+    ] {
+        let lean = fmath::tan(f64::to_radians(deg));
+        let foot = frame([x, 20.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let radii = [mm(radius), mm(radius - 10.0 * lean)];
+        let wall = with_cx(|cx| scx_make::cone(&foot, radii, mm(10.0), cx).unwrap().body);
+        let sharp = common(&block([0.0; 3], [80.0, 20.0, 10.0]), &wall);
+        let picks = [[0.0, 20.0, 0.5], [x + radius - 0.5 * lean, 20.0, 0.5]];
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("cone {radius} deg {deg} r {r} {proofs:?}");
+            let first = blended(&sharp, &picks[..1], r, false, proofs);
+            let Some(body) = asked(&first, &picks[1..], r, false, proofs) else {
+                assert!(proofs == Proofs::Prove, "{what}: refused");
+                continue;
+            };
+            // checked as it was built: with the proofs one pair of faces of the second stays undecided
+            let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let report = scx_check::check(&body, &mut cx, Scope::Full).unwrap();
+            let solid = report.is_clean() && report.class == Class::Solid;
+            assert!(solid, "{what}: {report:?}");
+            let got = vol(&body);
+            assert!((got - volume).abs() < 1e-4, "{what}: {got} for {volume}");
+            let cut = common(&body, &block([-1.0, 20.0 - r, 8.0], [40.0, r + 1.0, 3.0]));
+            let got = vol(&cut);
+            assert!(
+                (got - corner).abs() < 1e-4,
+                "{what}: corner {got} for {corner}"
+            );
+        }
     }
 }
