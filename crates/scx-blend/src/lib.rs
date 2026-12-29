@@ -98,6 +98,7 @@ mod ball_ends;
 mod ball_filled;
 mod ball_seam;
 pub(crate) mod band_cut;
+mod bend_corner;
 mod between;
 mod blended_fans;
 mod capped_foot;
@@ -268,6 +269,7 @@ mod wedge;
 mod whole_rim;
 
 pub use band_cut::BAND_CUT_BASIS;
+pub use bend_corner::BendLimit;
 pub use between::{BetweenAsk, BetweenError, BlendedBetween, MadeBetween, blend_between};
 pub use capped_foot::{CappedFootError, FootPart};
 pub use carried::{

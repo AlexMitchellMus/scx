@@ -324,10 +324,10 @@ pub use reach::Near;
 pub use reads::{
     EdgeClosest, EdgePoint, FaceUv, LineHit, LineMeets, Nearest, ParallelTurnError, class_material,
     classified_material, closest_to_point, closest_to_points, edge_at, edge_closest_point,
-    edge_distance, face_contains, face_contains_except, face_interior, face_line_hits,
-    face_line_meets, face_line_nearest, face_normal_angle, face_uv, faces_against, faces_at,
-    outward_normal, outward_normal_near, point_on_face, point_within_face_outline, rim_edges,
-    trim_segments, turn_to_parallel,
+    edge_distance, face_contains, face_contains_except, face_contains_paid, face_interior,
+    face_line_hits, face_line_meets, face_line_nearest, face_normal_angle, face_uv, faces_against,
+    faces_at, outward_normal, outward_normal_near, point_on_face, point_within_face_outline,
+    rim_edges, trim_segments, turn_to_parallel,
 };
 pub use recognize::{
     Bore, Equivalence, Layer, Lone, NotPrism, Options as StackOptions, Piece, PrismSection,

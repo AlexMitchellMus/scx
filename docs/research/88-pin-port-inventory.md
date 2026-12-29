@@ -178139,3 +178139,37 @@ Two overlapping sectors of a disc with a ball groove about its axis joined with 
 - **Left** (row PF11628): from 1.195 to 1.218 (23 degrees at 1.3) the crossing is inside the corner's cylinder but the ball's section there bulges out of it by up to 0.013 and comes back, so the piece past the crossing is two faces, one at each rail. Refused as before (`geom_rib_needs_general`, `geom_rib_trace`), as in the pin.
 - Up to 1.19 the round is one face, as in the pin: past the foot's end the cut's round is carried on, not the wall.
 - sampled: no new tag. retries: none. Tests: `the_bore_rims_round_rolls_onto_the_wall_before_the_corners_round` (scx-lab), `an_arc_is_held_to_a_cylinder_on_either_side`, `the_way_off_an_end_is_the_first_derivatives_wherever_the_curve_stands`, `a_net_is_a_wall_only_where_it_is_proved_one`, `a_wall_past_its_nets_cut_is_not_read`, `a_wall_that_is_missed_is_paid_for`, `a_thin_walls_boundary_is_paid_for_to_its_end`, `the_faces_round_a_corner_are_read_once_and_paid_for`, `a_walls_normal_at_a_corner_is_its_own_there`, `a_run_is_held_to_a_wall_all_the_way`, `a_flats_upper_edge_is_chamfered_up_to_the_bore` (scx-lab).
+
+## PF11513 as built (2026-12-29): a rim rounded larger than its tightest bend
+
+- **The user's case.** A cap whose outline bends smoothly tighter than the round (lab `edge_of_one_face`, outline `lobe`, r above 0.7759). scx
+  refused it `TooTight`; the pin refuses it too (`TooLarge`, `CornerUnsupported`). Here it is built, under Sample.
+- **The law** (`scx-blend/src/bend_corner.rs`). The ball of the bend's own least radius `rho` rolls down the crease of the two rounds beside the
+  bend: PF7558's law, where the smaller corner is no arc but a curve with one tightest place. At the angle `a` from the wall the ball touches
+  both rounds where the circle of radius `m = R - (R - rho) cos a` touches the outline at two places from inside. So `a = 0` is the bend, `a = pi/2`
+  the cap's point `R` from both sides, and nothing jumps at `R = rho` or as `rho` goes to 0 (a sharp corner's mitre).
+- **The faces.** The rim is cut at the two contacts of `m = R`; each round ends on its section there. The corner has what is left of each round, and
+  a pipe of radius `rho` between the ball's two contact lines. They are degree 5 fits within a hundredth of the approximation tolerance,
+  graded by the bend's radius; tested down to a bend of 0.0005 under a round of 1.5.
+- **The contacts near the bend.** There two places lie on one circle but for the third power of their distance, so points and normals do not tell the
+  radius. They are solved from the curvature's polynomial about the bend; further out by Newton's steps on the two places.
+- **The flanks.** Beside such a bend a round is traced to its section and no further (`Rims::held_at`): just past it the round turns over.
+- **Refused by name**, with a size below it that was built: `bend: Room` (the corner reaches the rim's end, a jump in its curvature, another
+  bend's corner or the cap's far side; on the lobe at 1.3833, PF11558), `RoundedCorner` (it reaches the round of a picked upright edge at the rim's end; 1.055 there) and
+  `BendRadius` (the size is near a local bend radius: less than a ten-thousandth of the rim's length below it, or half that above. The cap's edge
+  would turn within a few microns). That test only keeps the new corner from being built there. Below the bend's radius the ordinary
+  trace still answers, and may build a body the check flags (0.775 on the lobe, PF11653), so not every size either side of the window builds.
+- **At the lobe's sharp notch** the two rounds beside it run on by the wall's own curve, as they do below every bend's radius, and meet on the
+  mitre: 0.0093647 mm3 more off a rim than straight on at 1.2, 0.0165476 at 1.38 (integrated by sectors about the notch).
+- **One cut.** The rim is cut once, and the bends are read again on it as the plan will read them. A contact that is not at a cut then is refused
+  by name (`Unsettled`); nothing is cut a second time. No rim is known that does it.
+- **Work.** All of it is on the blend's budget and stop: a unit a place read on the outline, more at a high degree, before it is read, found or not; so
+  also for the largest size named in a refusal (up to 80 sizes solved) and for each place and row of a fit. A halt is never taken for a rim
+  without a corner. What a rim costs to read is in the blend's report whether or not it is cut.
+  Where a point lies on a face is paid for by what the face's boundary comes to and then by each step of the look at it (`Face::contains_uv_by`),
+  and a second look, at the foot placed in the face's box, by itself (`scx_bodyq::face_contains_paid`: a rounding beside a side it may cost a hundred times the first),
+  a cap on a net by its points, a split by the uses on the outlines beside its edge, earlier splits' too (k contacts on one cap are k^2 uses), and
+  the search over the asks in blocks of 64, however few edges each has.
+- **Truths.** Integrals over the outline outside the kernel, the ball's part by two separately written methods that agree within 3e-6 mm3.
+- **Not here.** Chamfers and other sections, walls that are not square to the cap, sloping or curved caps, bends of constant radius (PF7558's or
+  refused as before), Prove (`Owed::BendRolled`: the size is refused as before).

@@ -237,6 +237,9 @@ scx eccentric_seal_groove both_chamfer
 scx eccentric_seal_groove closed_chamfer
 scx eccentric_seal_groove closed_chamfer_nurbs
 scx edge_of_one_face all
+scx edge_of_one_face bend_round_notch
+scx edge_of_one_face bend_round_notch_nurbs
+scx edge_of_one_face bend_sharp_notch
 scx edge_of_one_face notch_all
 scx edge_of_one_face notch_all_half
 scx edge_of_one_face notch_top

@@ -1197,6 +1197,7 @@ fn march_piece(
                 fits: 1.0 / kk,
                 below: None,
                 sampled: Some(Owed::BallNotEnclosed),
+                bend: None,
             });
         }
         // the rolled-on foot is the run's at its certified crossing, on the seam: it may read

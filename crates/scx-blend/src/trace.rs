@@ -6519,6 +6519,7 @@ impl TightZone<'_, '_> {
                 fits,
                 below: None,
                 sampled,
+                bend,
             }) if self.names && edge == self.edge.named() => {
                 let asked = self.blend(self.size.clone())?;
                 let named = self.named(&asked, fits, budget, stop)?;
@@ -6529,6 +6530,7 @@ impl TightZone<'_, '_> {
                     fits: named.fits,
                     below: (named.limit > 0.0).then_some(named.limit),
                     sampled,
+                    bend,
                 })
             }
             other => other,
@@ -8095,6 +8097,16 @@ fn run<R: Reach>(
             (*l, *c) = (t, t);
         }
     }
+    // beside a bend tighter than the round it ends on its section there, where the bend's corner
+    // begins (row PF11513): just past it the round turns over
+    for (((l, c), t), v) in (lims.iter_mut().zip(&mut caps))
+        .zip([ta, tb])
+        .zip(e.ends(body)?)
+    {
+        if rims.holds(e, v) {
+            (*l, *c) = (t, t);
+        }
+    }
     // a law past an end is traced no farther than five extension factors of its interval
     // (the pin's `LoadInitialValues` reach for a variable round, `extend_trace_to_its_rails`)
     let law_past = 5.0 * room::SURFACE_EXTENSION * (tb - ta).abs();
@@ -8276,6 +8288,7 @@ fn run<R: Reach>(
                     fits,
                     below,
                     sampled: Some(Owed::BallNotEnclosed),
+                    bend: None,
                 });
             }
             // a ball that folds inside its round alone leaves a round that crosses itself along
@@ -10812,6 +10825,7 @@ fn first_solved<S>(
                 fits,
                 below: None,
                 sampled,
+                bend: None,
             },
             None => TraceError::Station { edge: e, cause },
         }
@@ -11344,6 +11358,7 @@ fn first_reads(
                 fits: 1.0 / kk,
                 below: None,
                 sampled: Some(Owed::BallNotEnclosed),
+                bend: None,
             });
         }
     }

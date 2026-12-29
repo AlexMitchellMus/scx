@@ -708,6 +708,7 @@ mod tess_corner_patches;
 mod thread_end;
 mod threaded_rim;
 mod tight_ball;
+mod tight_bend;
 mod tight_on_wall_edge;
 mod tiny_arc_chamfer;
 mod toilet_rim_chamfer;

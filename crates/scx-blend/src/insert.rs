@@ -4792,6 +4792,7 @@ fn unnamed_trace(cause: crate::TraceError) -> crate::TraceError {
             offset,
             below,
             sampled,
+            bend,
             ..
         } => T::TooTight {
             edge,
@@ -4800,6 +4801,7 @@ fn unnamed_trace(cause: crate::TraceError) -> crate::TraceError {
             fits: 0.0,
             below,
             sampled,
+            bend,
         },
         T::BallFolds { edge, radius, .. } => T::BallFolds {
             edge,
@@ -6289,6 +6291,76 @@ fn corner_faces(
     ))
 }
 
+/// `body` with each rim of `asks` that bends tighter than its round (row `PF11513`) cut at the round's contacts
+/// beside the bend, for the plan to bridge what is between, and `opts` on it. `None` where none is to be cut.
+/// Cut once: where the contacts are not at the cuts when they are read again on the cut rim, it is refused.
+fn past_a_bend(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<(crate::bend_corner::Cut, BlendOptions)>, InsertError> {
+    let proofs = cx.settings.proofs;
+    let Some(cut) = crate::bend_corner::cut(body, asks, proofs, *cx.doc, budget, cx.stop)? else {
+        return Ok(None);
+    };
+    if let Some(at) = cut.unsettled {
+        let refused = InsertError::Plan(PlanError::Trace {
+            ask: (cut.asks.iter().position(|a| a.edges.contains(&at.edge))).unwrap_or_default(),
+            cause: crate::TraceError::TooTight {
+                edge: at.edge,
+                face: at.wall,
+                offset: at.big,
+                fits: 0.0,
+                below: None,
+                // of no face's radius: the bend read at samples is what `Unsettled` says
+                sampled: None,
+                bend: Some(crate::BendLimit::Unsettled),
+            },
+        });
+        return Err(picked_named(refused, &cut_from(&cut)));
+    }
+    budget.charge(opts.edge_turns.len() as u64 / 64)?;
+    let mut rules: Vec<EdgeTurn> = (opts.edge_turns.iter())
+        .flat_map(|t| cut.pieces(t.edge).map(|edge| EdgeTurn { edge, ..*t }))
+        .collect();
+    // a rim that turns back into itself at a corner is mitred there, as it is whole
+    if opts.turn == TurnChoice::Auto && !cut.turned_back.is_empty() {
+        let asked: BTreeSet<EdgeId> = (cut.asks.iter())
+            .flat_map(|a| a.edges.iter().copied())
+            .collect();
+        let mut ruled: BTreeSet<EdgeId> = rules.iter().map(|t| t.edge).collect();
+        for &(v, base) in &cut.turned_back {
+            let at = cut.body.vertex(v).into_iter();
+            for edge in at.flat_map(scx_brep::Vertex::edges).map(scx_brep::Edge::id) {
+                budget.charge(1)?;
+                if asked.contains(&edge)
+                    && cut.body.edge_faces(edge).contains(&base)
+                    && ruled.insert(edge)
+                {
+                    rules.push(EdgeTurn {
+                        vertex: Some(v),
+                        ..EdgeTurn::new(edge, TurnChoice::Mitre, 0)
+                    });
+                }
+            }
+        }
+    }
+    let opts = BlendOptions {
+        edge_turns: rules,
+        ..opts.clone()
+    };
+    Ok(Some((cut, opts)))
+}
+
+/// The edge each new piece of `cut` was cut off.
+fn cut_from(cut: &crate::bend_corner::Cut) -> BTreeMap<EdgeId, EdgeId> {
+    (cut.made.iter())
+        .flat_map(|(&was, new)| new.iter().map(move |&n| (n, was)))
+        .collect()
+}
+
 /// [`blend_with`], its corner refusals as the blend gives them.
 pub(crate) fn blend_asked(
     body: &Brep,
@@ -6416,6 +6488,41 @@ pub(crate) fn blend_asked(
     if let Some(found) = crate::flat_corner::find(body, asks, opts, cx.doc.resolution()) {
         return flat_corner(body, asks, opts, &found, earlier, cx);
     }
+    // a rim that bends tighter than its round is cut first (row `PF11513`), decided from its curve. What
+    // that takes is of the blend's budget and work, whether or not one is
+    let mut left = cx.budget();
+    let cut = past_a_bend(body, asks, opts, &mut left, cx);
+    let spent = left.used();
+    let cut = cut.inspect_err(|_| cx.scratch.note_unreported(spent))?;
+    after_spending(spent, cx, |cx| {
+        let Some((cut, opts)) = cut else {
+            return past_steps(body, asks, opts, earlier, cx);
+        };
+        let Blended {
+            done,
+            made,
+            corners,
+            ends: _,
+        } = past_steps(&cut.body, &cut.asks, &opts, earlier, cx)
+            .map_err(|e| picked_named(e, &cut_from(&cut)))?;
+        let corners = made_corner::traced(corners, &cut.changes);
+        let changes = cut.changes.then(done.changes, &done.body, |o| o);
+        Ok(Blended::new(
+            Done::new(done.body, changes, done.report),
+            made,
+            corners,
+        ))
+    })
+}
+
+/// [`blend_asked`] once its rims are cut beside the bends their rounds do not go round.
+fn past_steps(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    earlier: Earlier<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // both edges of a step lower than their two rounds, the top's first and the foot's on it
     // (row `PF9073`), decided from closed forms before anything is built
     let steps = crate::low_step::find(body, asks, opts, cx)?;
@@ -21462,7 +21569,13 @@ fn once_routed(
                 for b in plan.bridges().iter().filter(|b| b.vertices[0] == *v) {
                     budget.charge(1)?;
                     shapes.push((*v, CornerShape::Bridge));
-                    extra.push(
+                    if let crate::tight::Over::Bend(bend) = &b.over
+                        && let Some(owed) = bend.owed()
+                    {
+                        // read at samples of the rim ([`crate::bend_corner::bends`])
+                        cx.scratch.rest_on(owed);
+                    }
+                    extra.extend(
                         crate::tight::solve(body, &mut all, b, reach, res, budget, cx.stop)
                             .map_err(solve)?,
                     );
@@ -25343,16 +25456,22 @@ impl Insert<'_> {
         // a bridged arc leaves its faces' loops (row PF102): the base closes at the pole
         // between its flanks' rails, the corner cylinder takes the contact in its gap
         for b in self.plan.bridges() {
-            for face in [b.base, b.cylinder] {
+            let gone: BTreeSet<EdgeId> = b.edges.iter().copied().collect();
+            for face in std::iter::once(b.base).chain(b.across.iter().copied()) {
                 self.draft
                     .edit_face(face, |rec| {
                         for l in &mut rec.loops {
-                            l.uses.retain(|u| u.edge != b.edge);
+                            l.uses.retain(|u| !gone.contains(&u.edge));
                         }
                     })
                     .ok_or(InsertError::Loop { face })?;
             }
         }
+        // the bridged ends of the rims' bends (row PF11513)
+        let at_bends: BTreeSet<VertexId> = (self.plan.bridges().iter())
+            .filter(|b| matches!(b.over, crate::tight::Over::Bend(_)))
+            .flat_map(|b| b.vertices)
+            .collect();
         let mut made_contacts = Vec::with_capacity(extra.len());
         // each contact's use on its support, and how far its pcurve is proved to stand off it
         let mut contacts_stand: Vec<(FaceId, EdgeId, f64)> = Vec::new();
@@ -25361,6 +25480,9 @@ impl Insert<'_> {
             let mut out = Vec::with_capacity(cf.contacts.len());
             for c in &cf.contacts {
                 let id = self.rib(cf.vertex, &c.curve, c.over, budget)?;
+                if at_bends.contains(&cf.vertex) {
+                    self.contact_ends_on(id, c.face, budget)?;
+                }
                 let piece = (id, c.on_face.clone(), c.over);
                 if let Some(off) = c.on_face_stands {
                     contacts_stand.push((c.face, id, off.mm()));
@@ -25373,6 +25495,19 @@ impl Insert<'_> {
                 out.push((id, c.on_corner.clone()));
             }
             made_contacts.push(out);
+        }
+        // the walls' edges at a bend's own vertices end on the corner's edges on the walls (row
+        // PF11513)
+        for b in self.plan.bridges() {
+            let crate::tight::Over::Bend(bend) = &b.over else {
+                continue;
+            };
+            for &(v, up) in &bend.inner {
+                if let Some(x) = up {
+                    self.reend(x, v, b.vertices[0], budget)?;
+                }
+                corners.push(v);
+            }
         }
         for ((face, _), pieces) in gaps {
             self.close_gap_with(face, &pieces)?;
@@ -25742,7 +25877,9 @@ impl Insert<'_> {
             self.draft.remove_edge(l.lens.edge);
         }
         for b in self.plan.bridges() {
-            self.draft.remove_edge(b.edge);
+            for &e in &b.edges {
+                self.draft.remove_edge(e);
+            }
         }
         for v in corners {
             if self.seated.contains(&v) {
@@ -30912,6 +31049,17 @@ impl Insert<'_> {
                 let there = rec.surface.normal(rib.on_blend().point(t), ABOVE);
                 (rec, here, there)
             }
+            SidesFrom::Like { alike } => {
+                stated = Some(alike);
+                let rec = self
+                    .draft
+                    .face(like_id)
+                    .ok_or_else(|| side.clone())?
+                    .record();
+                let c = cf.ribs.first().ok_or_else(|| bad.clone())?;
+                let here = surface.normal(c.1.point(0.0), ABOVE);
+                (rec, here, here)
+            }
             SidesFrom::Contact | SidesFrom::Stated { .. } => {
                 if let SidesFrom::Stated { alike } = cf.sides {
                     stated = Some(alike);
@@ -32610,6 +32758,26 @@ impl Insert<'_> {
         ))?;
         self.draft.derive(id, Origin::Vertex(at))?;
         Ok(id)
+    }
+
+    /// Names `face` at the ends of contact `id`, an edge of the corner on it, for the edges of the
+    /// face that end there ([`Insert::reend`]).
+    fn contact_ends_on(
+        &mut self,
+        id: EdgeId,
+        face: FaceId,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let Some(ends) = self.draft.edge(id).map(scx_brep::Edge::ends) else {
+            return Ok(());
+        };
+        budget.charge(1 + self.verts.len() as u64 / 64)?;
+        for n in self.verts.iter_mut().filter(|n| ends.contains(&n.id)) {
+            if !n.faces.contains(&face) {
+                n.faces.push(face);
+            }
+        }
+        Ok(())
     }
 
     /// Records a rib's edge `id`: a marched rib's sampled accuracy (row `BL7r`), owed the rib's
