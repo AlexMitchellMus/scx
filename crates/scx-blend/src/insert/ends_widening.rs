@@ -30,7 +30,7 @@ use scx_surface::blend::Section;
 use super::{InsertError, feet_behind, over_the_opening, step_read, step_within, widening};
 use crate::ends::{Openings, in_order};
 use crate::flat::Halt;
-use crate::{BlendAsk, BlendEnd, BlendOptions, Chamfer, EndAt, EndStyle, Size};
+use crate::{BlendAsk, BlendEnd, BlendOptions, Chamfer, EndAt, EndStyle, RunOnWhy, Size};
 
 const fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -626,4 +626,45 @@ fn a_short_grant_after_the_feet_ends_the_blend_over_the_opening() {
     let (made, spent) = run(u64::MAX, true);
     assert!(matches!(made, Err(InsertError::Stopped)), "{made:?}");
     assert_eq!(spent, 0);
+}
+
+/// One line of walls round the opening ends the edge at both ends: a run-on at one is refused, and the work of finding
+/// that is told; on anything less the budget runs out by name first.
+#[test]
+fn a_run_on_that_takes_the_other_end_is_refused_with_its_work_told() {
+    let (b, picks) = comb(1);
+    let vertex = b.edge(picks[0]).unwrap().start().id();
+    let end_at = vec![EndAt {
+        edge: picks[0],
+        vertex,
+        style: EndStyle::RunOn,
+    }];
+    let opts = BlendOptions { end_at, ..square() };
+    let kept = b.edge(picks[0]).unwrap().end().id();
+    let asks = [chamfer(picks, 2.0)];
+    let run = |limit: u64| {
+        let (doc, stop) = (Document::default(), Stop::new());
+        let settings = Settings::new().with_budget(limit);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = over_the_opening(&b, &asks, &opts, &mut cx).map(|m| m.is_some());
+        (made, scratch.charged())
+    };
+    let named = |made: &Result<bool, InsertError>| {
+        matches!(
+            made,
+            Err(InsertError::RunOn { vertex, why: RunOnWhy::TakesOtherEnd, .. }) if *vertex == kept
+        )
+    };
+    let (made, all) = run(u64::MAX);
+    assert!(named(&made), "{made:?}");
+    let (made, used) = run(all);
+    assert!(named(&made) && used == all, "{used} of {all}: {made:?}");
+    for limit in [1, all / 4, all / 2, all - 20, all - 10, all - 2, all - 1] {
+        let (made, _) = run(limit);
+        assert!(
+            matches!(made, Err(InsertError::Exhausted(_))),
+            "{limit} of {all}: {made:?}"
+        );
+    }
 }

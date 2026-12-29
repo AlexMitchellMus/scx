@@ -177906,7 +177906,7 @@ A sheet of several faces round one axis could be extended past the room its othe
 - **A square wall of one straight foot** at such an end is taken away with them: it ends the blend on its own plane by every rule, and so also holds a blend deeper than the part.
 - **Where the walls run on to are the other end's too** (one line of walls round a pocket's back, or so near that taking the one away takes part of the other), the pair is refused at the end that would change, `RunOnWhy::TakesOtherEnd`, unless the front wall there reaches as far in as the blend.
 - **On nets** the end that does not run on takes what it takes on the same part of planes, since the route puts the walls on their planes first.
-- **On one budget**: the reading of the feet, the route and the blend inside it each have what those before left.
+- **On one budget**: the reading of the feet, the route and the blend inside it each have what those before left. The walks over the columns and the other ends (`round_into_wall/other_ends.rs`) gather the edges at each end once, bound each once, and pay for every visit before it, misses too.
 - **PF11167.** A window whose sides narrow and then widen, a blend exactly as deep as the wall: 130.5 under Stop (the front's plane), 132.633 under Run on in the row's figures. The switch at exactly the wall's thickness is left only under `EndStyle::AsBefore`, which saved features keep.
 - **To the resolution.** A blend no deeper than the front, to within 1e-5, has nothing behind the front to go on to: no choice and no warning.
 - Tests: scx-blend `end_rule_run_on.rs`. sampled: none new. retries: none. slow-downs: only where a style is asked by name, the walls at each end are read once more. splits: none.

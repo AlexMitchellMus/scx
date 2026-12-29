@@ -313,7 +313,7 @@ pub enum RunOnWhy {
     /// The end runs on over an opening to the wall behind it, and another of the request goes straight on.
     OverOpening,
     /// The end named does not run on, and the walls another one runs on to would change the cut there: one line of
-    /// walls ends the edge at both, or they stand too near. Every end asked alike can be built.
+    /// walls ends the edge at both, or they stand too near.
     TakesOtherEnd,
 }
 
