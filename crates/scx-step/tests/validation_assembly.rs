@@ -2113,6 +2113,44 @@ fn a_centre_that_no_written_axes_take_there_is_not_compared() {
     assert_eq!(bare(8.6), [Outcome::NotChecked { why }; 2]);
 }
 
+/// Under a power of ten a number is written with a digit more. X written (0.1, 0.995, 0.0001) was no
+/// less than 0.09995 along x, by four decimals and by three digits alike, so a centre at 1000 mm that
+/// is turned 0.4 mm to the side of less is not compared. The other way X is (0.1004, 0.99495, 0.0001)
+/// there, and that is written so with three digits.
+#[test]
+fn a_centre_does_not_match_across_a_power_of_ten() {
+    let r = std::f64::consts::FRAC_1_SQRT_2;
+    let eighth = [[0.0, 0.0, 1.0], [r, r, 0.0]];
+    let corner = [995.0, -5.0, -4.0];
+    let text = far_cube(eighth, corner, Digits::Decimals(1), false);
+    let as_written = [1000.0 * r, 1000.0 * r, 1.0];
+    let why = Why::FewDigits;
+    for sign in [1.0, -1.0] {
+        let text = text.replace("(0.7,0.7,0.0)", &format!("({:?},0.995,0.0001)", sign * 0.1));
+        assert!(text.contains("0.995"));
+        let at = |by: f64| {
+            // The unit vector along (0.1, 0.995), and what is square to it.
+            let long = (0.01_f64 + 0.995 * 0.995).sqrt();
+            let (x, y) = (0.1 / long, 0.995 / long);
+            let half = 0.5 * by;
+            let (s, c) = (
+                2.0 * half * (1.0 - half * half).sqrt(),
+                1.0 - 2.0 * half * half,
+            );
+            let to = [
+                sign * 1000.0 * (x * c - y * s),
+                1000.0 * (y * c + x * s),
+                1.0,
+            ];
+            let by = [to[0] - as_written[0], to[1] - as_written[1], 0.0];
+            stated_by(&text, [as_written; 2], by)
+        };
+        assert_eq!(at(0.0), [Outcome::Matches; 2]);
+        assert_eq!(at(0.0004), [Outcome::NotChecked { why }; 2]);
+        assert_eq!(at(-0.0004), [Outcome::Matches; 2]);
+    }
+}
+
 /// An X axis written (0.7, 0.7, 0.0) may be off by 0.087, half of the last place on each axis. For a
 /// cube of 10 mm 1000 mm out that is 87 mm, more than the cube is large, so that a centre 20 mm round
 /// the axis from it could be the right one says nothing: it is not compared. 200 mm off it differs

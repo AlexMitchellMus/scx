@@ -319,27 +319,46 @@ enum Format {
     Significant,
 }
 
-/// A direction as it is written, the unit vector the reader makes of it, and how far each component
-/// of the one that was rounded may be from it: nowhere where it is taken as exact.
+impl Format {
+    /// What `x` reads as when it is written so, with the digits `shown`.
+    fn read_back(self, x: f64, shown: Shown) -> Option<f64> {
+        let text = match self {
+            Self::Decimals => format!("{x:.*}", usize::try_from(shown.places).ok()?),
+            Self::Significant => {
+                format!("{x:.*e}", usize::try_from(shown.digits - 1).ok()?)
+            }
+        };
+        text.parse().ok()
+    }
+}
+
+/// A direction as it is written, the unit vector the reader makes of it, and at most how far each
+/// component of the one that was rounded may be from it: nowhere where it is taken as exact. Just
+/// under a power of ten a number has a digit more, and may be off by a tenth of that only: `off` is to
+/// look for directions, and [`Direction::is`] says whether one is written so.
 #[derive(Clone, Copy, Debug)]
 struct Direction {
     written: Vec3,
     unit: Vec3,
     off: Option<[f64; 3]>,
+    by: Format,
+    shown: Shown,
 }
 
 impl Direction {
     fn of(v: [f64; 3], by: Format) -> Option<Self> {
         let unit = *vec(v).normalized()?;
+        let shown = Shown::of(v);
         if rounded(v) <= 0.0 {
             return Some(Self {
                 written: unit,
                 unit,
                 off: None,
+                by,
+                shown,
             });
         }
         let v = without_left(v);
-        let shown = Shown::of(v);
         let off = v.map(read).map(|(x, _, power)| match by {
             Format::Decimals => 0.5 * powi(10.0, -shown.places),
             Format::Significant if x > 0.0 => 0.5 * powi(10.0, power.min(-1) + 1 - shown.digits),
@@ -349,17 +368,22 @@ impl Direction {
             written: vec(v),
             unit,
             off: Some(off),
+            by,
+            shown,
         })
     }
 
-    /// Whether the unit vector `v` is written as this is.
+    /// Whether the unit vector `v` is written as this is: with the same digits, or, where this is
+    /// exact, by being it.
     fn is(&self, v: Vec3) -> bool {
-        let off = self.off.unwrap_or_default();
-        let by = (v - self.written).to_array();
-        // What is left of a zero, and the rounding of `v`.
-        by.into_iter()
-            .zip(off)
-            .all(|(by, off)| by.abs() <= off + LEFT)
+        if self.off.is_none() {
+            let by = (v - self.written).to_array();
+            return by.into_iter().all(|by| by.abs() <= LEFT);
+        }
+        without_left(v.to_array())
+            .into_iter()
+            .zip(self.written.to_array())
+            .all(|(x, written)| self.by.read_back(x, self.shown) == Some(written))
     }
 }
 
@@ -756,6 +780,83 @@ mod tests {
         let apart = of(a).into_iter().zip(of(b)).map(|(a, b)| (a - b).length());
         let apart: Vec<f64> = apart.collect();
         2.0 * asin((norm([apart[0], apart[1], apart[2]]) / 8.0_f64.sqrt()).min(1.0))
+    }
+
+    /// Just under a power of ten a number has a digit more: with three digits 0.1 is what 0.09995 to
+    /// 0.1005 are written as. With three decimals it is 0.0995 to 0.1005. So 1 begins at 0.9995 either
+    /// way, as what is less has a decimal for its first digit.
+    #[test]
+    fn a_direction_is_written_as_one_only_with_its_own_digits() {
+        use Format::{Decimals, Significant};
+        // A direction, the component that is changed, and what is written so and what is not.
+        for (written, by, k, is, not) in [
+            (
+                [0.1, 0.995, 0.0],
+                Significant,
+                0,
+                [0.099_96, 0.100_4],
+                [0.099_94, 0.100_6],
+            ),
+            (
+                [0.1, 0.995, 0.0],
+                Decimals,
+                0,
+                [0.099_6, 0.100_4],
+                [0.099_4, 0.100_6],
+            ),
+            (
+                [0.01, 0.999_95, 0.0],
+                Significant,
+                0,
+                [0.009_999_96, 0.010_000_4],
+                [0.009_999_94, 0.010_000_6],
+            ),
+            (
+                [0.01, 0.999_95, 0.0],
+                Decimals,
+                0,
+                [0.009_996, 0.010_004],
+                [0.009_994, 0.010_006],
+            ),
+            (
+                [0.031_6, 1.0, 0.0],
+                Significant,
+                1,
+                [0.999_6, 1.0],
+                [0.999_4, 0.99],
+            ),
+            (
+                [0.031_6, 1.0, 0.0],
+                Decimals,
+                1,
+                [0.999_96, 1.0],
+                [0.999_94, 0.99],
+            ),
+        ] {
+            for sign in [1.0, -1.0] {
+                let direction = Direction::of(written.map(|x| sign * x), by).unwrap();
+                assert!(direction.off.is_some(), "{direction:?}");
+                let with = |x: f64| {
+                    let mut v = written;
+                    v[k] = x;
+                    direction.is(vec(v) * sign)
+                };
+                assert_eq!(is.map(with), [true; 2], "{direction:?}");
+                assert_eq!(not.map(with), [false; 2], "{direction:?}");
+            }
+        }
+    }
+
+    /// The reader makes a direction unit, and that may be another in its digits: 0.1 of this one is
+    /// 0.0999941, which is 0.09999 with four digits. A placement that stands as it is read has to be
+    /// written as it is too.
+    #[test]
+    fn a_direction_made_unit_may_be_written_in_another_way() {
+        let of = |by| Direction::of([0.1, 0.6, 0.793_8], by).unwrap();
+        let by_digits = of(Format::Significant);
+        assert!(!by_digits.is(by_digits.unit));
+        let by_places = of(Format::Decimals);
+        assert!(by_places.is(by_places.unit));
     }
 
     /// Exact axes against those of their directions written with some number of digits: they are
