@@ -310,6 +310,9 @@ pub(crate) fn planar_fill(
     if sides.len() < 3 {
         return Err(defect("a fill of fewer than three rounds"));
     }
+    if certify::axis(sides).is_none() {
+        return mvs::mvs_fill_g2(sides, tolerance, work);
+    }
     let rows = round_rows(sides, tolerance)?;
     let ngon = Polygon::new(sides.len());
     let mut turned_back = false;

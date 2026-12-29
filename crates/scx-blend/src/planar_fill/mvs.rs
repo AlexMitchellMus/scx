@@ -33,11 +33,18 @@ const ACROSS_G2: usize = 5;
 const MVS_DEGREE: usize = 6;
 /// Minimum-bending-energy symmetric quintic spring curve parameter (`5/16`) for one-convexity corners.
 const ALPHA_ONE_CONVEXITY: f64 = 5.0 / 16.0;
-/// Symmetric quintic spring curve parameter (`1/2`, inner control points at rail crossing `X`)
-/// for mixed-convexity corners.
-const ALPHA_MIXED: f64 = 0.5;
+/// Fuller symmetric quintic spring curve parameter (`7/16`) tried when tight one-convexity
+/// setbacks require a gentler corner transition alongside `O(v^4)` plane contact matching.
+const ALPHA_ONE_CONVEXITY_TIGHT: f64 = 7.0 / 16.0;
+/// Symmetric quintic spring curve parameter (`7/16`, inner control points 7/8 of the way to
+/// rail crossing `X`) for mixed-convexity corners: sweeps cleanly outside reflex corners with
+/// milder Gaussian curvature than `1/2`.
+const ALPHA_MIXED: f64 = 7.0 / 16.0;
 /// Columns per side constrained to lie on each adjacent face plane (G2 contact).
 const FACE_COLS: usize = 3;
+/// Columns per side constrained when the round's end section itself has 4 columns on each face
+/// (`O(v^4)` contact, as all `form(2, w)` G2 sections do).
+const FACE_COLS_G3: usize = 4;
 
 /// 5-point Gauss-Legendre rule on `[0, 1]`.
 const GAUSS5: [(f64, f64); 5] = [
@@ -157,7 +164,12 @@ fn rail_end(
     Ok((p, dir, d.length()))
 }
 
-fn build_rail(side: &FillSide, faces: [&FacePlane; 2], tolerance: f64) -> Result<Rail, FillError> {
+fn build_rail(
+    side: &FillSide,
+    faces: [&FacePlane; 2],
+    face_cols: usize,
+    tolerance: f64,
+) -> Result<Rail, FillError> {
     let mut h0 = side.section.clone();
     let t = side.toward;
     let mut h1: Vec<[f64; 4]> = h0
@@ -169,7 +181,7 @@ fn build_rail(side: &FillSide, faces: [&FacePlane; 2], tolerance: f64) -> Result
         return Err(defect("a G2 section of degree below 2"));
     }
     for (k, face) in faces.into_iter().enumerate() {
-        for c in 0..FACE_COLS {
+        for c in 0..face_cols {
             let col = if k == 0 { c } else { q - c };
             let w0 = h0.get(col).ok_or(defect("a section's end"))?[3];
             for h in [&mut h0, &mut h1] {
@@ -248,13 +260,104 @@ struct SetbackBuild {
     lv: f64,
 }
 
+/// Returns whether every side's end section has `cols` columns lying on both adjacent face
+/// planes within `tolerance` (e.g. `4` for `form(2, w)` G2 sections with `O(v^4)` contact).
+fn sections_have_face_cols(sides: &[FillSide], cols: usize, tolerance: f64) -> bool {
+    sides
+        .iter()
+        .zip(sides.iter().cycle().skip(1))
+        .all(|(side, next)| {
+            let Some(q) = side.section.len().checked_sub(1) else {
+                return false;
+            };
+            if q + 1 < 2 * cols {
+                return false;
+            }
+            for (k, face) in [&side.face, &next.face].into_iter().enumerate() {
+                for c in 0..cols {
+                    let col = if k == 0 { c } else { q - c };
+                    let Some(h) = side.section.get(col) else {
+                        return false;
+                    };
+                    if offset(h, face).abs() > tolerance * h[3].abs().max(1.0) {
+                        return false;
+                    }
+                }
+            }
+            true
+        })
+}
+
 /// 3D variational Minimum-Variation Surface (MVS) order-2 (G2) fill for a planar corner of
 /// arbitrary convexity.
-#[allow(clippy::too_many_lines)]
+///
+/// For one-convexity corners, the minimal `(alpha = 5/16, degree = 6, face_cols = 3)` fill is
+/// tried first. If it is not certified convex and every round's end section itself has 4 columns
+/// on each adjacent face (`O(v^4)` contact, as all `form(2, w)` G2 sections do), matching that
+/// contact order prevents the inevitable `O(v^4) -> O(v^3)` negative Gaussian-curvature ridge
+/// near the rail (`K ~ -45 c^2 u^4 v^4 < 0`) and certifies tight practical setbacks (`1.5×r`,
+/// `2.0×r`, `2.5×r`).
 pub(crate) fn mvs_fill_g2(
     sides: &[FillSide],
     tolerance: f64,
     work: &mut Work<'_>,
+) -> Result<PlanarFill, FillError> {
+    if certify::axis(sides).is_none() {
+        let mut last = Err(refuse(PlanarFillRefusal::NetTurnsBack));
+        for degree in MVS_DEGREE..=9 {
+            match mvs_fill_g2_one(sides, tolerance, work, ALPHA_MIXED, degree, FACE_COLS) {
+                Err(FillError::Planar(PlanarFillRefusal::NetTurnsBack)) => continue,
+                other => {
+                    last = other;
+                    break;
+                }
+            }
+        }
+        return last;
+    }
+    let first = mvs_fill_g2_one(
+        sides,
+        tolerance,
+        work,
+        ALPHA_ONE_CONVEXITY,
+        MVS_DEGREE,
+        FACE_COLS,
+    );
+    if let Ok(ref fill) = first
+        && fill.shaped
+    {
+        return first;
+    }
+    if sections_have_face_cols(sides, FACE_COLS_G3, tolerance) {
+        let mut fallback = first;
+        for (alpha, degree) in [
+            (ALPHA_ONE_CONVEXITY, 8),
+            (ALPHA_ONE_CONVEXITY_TIGHT, 8),
+            (ALPHA_ONE_CONVEXITY, 7),
+        ] {
+            match mvs_fill_g2_one(sides, tolerance, work, alpha, degree, FACE_COLS_G3) {
+                Ok(fill) if fill.shaped => return Ok(fill),
+                Ok(fill) => {
+                    if fallback.is_err() {
+                        fallback = Ok(fill);
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        return fallback;
+    }
+    first
+}
+
+#[allow(clippy::too_many_lines)]
+fn mvs_fill_g2_one(
+    sides: &[FillSide],
+    tolerance: f64,
+    work: &mut Work<'_>,
+    alpha: f64,
+    d: usize,
+    face_cols: usize,
 ) -> Result<PlanarFill, FillError> {
     let n = sides.len();
     if n < 3 {
@@ -292,13 +395,8 @@ pub(crate) fn mvs_fill_g2(
     let rails: Vec<Rail> = local
         .iter()
         .zip(local.iter().cycle().skip(1))
-        .map(|(side, next)| build_rail(side, [&side.face, &next.face], tolerance))
+        .map(|(side, next)| build_rail(side, [&side.face, &next.face], face_cols, tolerance))
         .collect::<Result<Vec<_>, _>>()?;
-    let alpha = if certify::axis(&local).is_some() {
-        ALPHA_ONE_CONVEXITY
-    } else {
-        ALPHA_MIXED
-    };
     let springs = build_springs(&rails, alpha)?;
 
     // Canonical regular n-gon in R^2 with isometric domain tangent/acceleration fields.
@@ -336,7 +434,6 @@ pub(crate) fn mvs_fill_g2(
         tau.push([vm[0] * t_mag, vm[1] * t_mag]);
     }
 
-    let d = MVS_DEGREE;
     let mono: Vec<(usize, usize)> = monomials(d).collect();
     let nm = mono.len();
     let nvars = 3 * nm;
@@ -486,9 +583,9 @@ pub(crate) fn mvs_fill_g2(
             }
         }
 
-        // 2) Exact G2 face flatness on cols 0..3 (face m) and qv-2..=qv (face next).
+        // 2) Exact G2 (or G3) face flatness on cols 0..face_cols (face m) and qv-face_cols+1..=qv (face next).
         for ri in 3..=ACROSS_G2 {
-            for col_off in 0..FACE_COLS {
+            for col_off in 0..face_cols {
                 for (high, ci) in [(0usize, col_off), (1usize, qv - col_off)] {
                     let face = &at(&local, (m + high) % n)?.face;
                     let idx = ri * (qv + 1) + ci;
@@ -768,7 +865,7 @@ pub(crate) fn mvs_fill_g2(
         }
         // Verify and snap face-constrained control points onto local face planes.
         for ri in 3..=ACROSS_G2 {
-            for col_off in 0..FACE_COLS {
+            for col_off in 0..face_cols {
                 for (high, ci) in [(0usize, col_off), (1usize, qv - col_off)] {
                     let face = &at(&local, (m + high) % n)?.face;
                     let h = at_mut(&mut pts, ri * (qv + 1) + ci)?;
@@ -831,7 +928,7 @@ pub(crate) fn mvs_fill_g2(
     for (m, net) in nets.iter_mut().take(n).enumerate() {
         let qv = net.q;
         for ri in 3..=ACROSS_G2 {
-            for col_off in 0..FACE_COLS {
+            for col_off in 0..face_cols {
                 for (high, ci) in [(0usize, col_off), (1usize, qv - col_off)] {
                     let face = &at(sides, (m + high) % n)?.face;
                     snap(at_mut(&mut net.pts, ri * (qv + 1) + ci)?, face);
