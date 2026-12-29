@@ -2,8 +2,8 @@
 //! A bar 10 wide and 8 high whose far wall and top bend at one place, or at two: the round or
 //! chamfer of its long edge between them runs on past the bend, cut by the walls beyond, up to
 //! where their shared edge meets it. With the faces written as nets the blend goes on the planes
-//! only where those build it right: between flat end faces that bend away from the supports and
-//! into the round, at both of its ends.
+//! only where those build it right: at both of its ends between flat end faces that bend away from
+//! the supports, not both of them standing out.
 //!
 //! Truth: the bar is straight along `x` below its two outlines, so what the blend takes is, at each
 //! `x`, the part of the corner outside the ball's circle or the chamfer's line that both walls
@@ -179,6 +179,9 @@ const WAYS: &[(Proofs, bool)] = &[
     (Proofs::Prove, false),
 ];
 
+/// Both proofs with promotion on.
+const PROMOTED: &[(Proofs, bool)] = &[(Proofs::Sample, true), (Proofs::Prove, true)];
+
 /// The faces of `b` that `which` takes, as nets.
 fn nets(b: &Brep, which: impl Fn(&Brep) -> Vec<FaceId>) -> Brep {
     nurbs_twin_of(b, &which(b)).unwrap().body
@@ -266,6 +269,40 @@ fn a_blend_beside_a_wall_that_goes_straight_on_keeps_its_net() {
     // proved, the round's cut by the wall is not traced, as before
     for (ask, ways) in [((true, 1.5), &WAYS[..2]), ((false, 1.5), WAYS)] {
         takes(&b, ways, ask, taken(ask.0, ask.1, right, None));
+    }
+}
+
+/// One wall leans in past the bend and the other stands out: carried back, the one that stands out
+/// leaves part of what the blend alone would take, and the one that leans in leaves it all. As nets
+/// the bar was refused; it is put on its planes, which build it.
+#[test]
+fn a_blend_between_a_wall_leaning_in_and_one_standing_out_goes_on_the_planes() {
+    for (far, top) in [(-10.0_f64, 10.0_f64), (30.0, -10.0), (-30.0, 10.0)] {
+        let b = nets(&bar(([Past::Flat(far), Past::Flat(top)], 8.0), None), every);
+        let back = ([Past::Flat(-far.min(top)), Past::Flat(0.0)], LONG);
+        for (round, size) in [(true, 1.5), (false, 1.5)] {
+            let want = corner(round, size, size, size) * LONG - past(round, size, back);
+            takes(&b, PROMOTED, (round, size), want);
+        }
+    }
+}
+
+/// The top stands out so little that, carried back, it would cut the chamfer all along the bar to
+/// its far end and past it: the planes take 97.7 mm3 for 99.6 there, so as nets the bar is not put
+/// on them.
+#[test]
+fn a_chamfer_that_one_wall_would_cut_back_past_the_whole_bar_is_not_put_on_planes() {
+    let b = nets(
+        &bar(([Past::Flat(0.3), Past::Flat(-10.0)], 40.0), None),
+        every,
+    );
+    let back = ([Past::Flat(0.0), Past::Flat(10.0)], LONG);
+    let want = corner(false, 4.0, 4.0, 4.0) * LONG - past(false, 4.0, back);
+    for &(proofs, promote) in WAYS {
+        if let Ok(got) = blended(&b, (false, 4.0), proofs, promote) {
+            let off = vol(&b) - vol(&got);
+            assert!((off - want).abs() < 1e-6, "{off}, want {want}");
+        }
     }
 }
 
