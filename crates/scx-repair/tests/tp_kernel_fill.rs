@@ -716,7 +716,8 @@ fn rims_of_one_or_two_arcs_read_their_edges_held_form() {
     };
     let circle = (vec![([0.0, 0.0], 10.0, 50.0, 410.0)], [0.0, 0.0]);
     // (case, G0 through the point, G1, G1 through the point): the pin's patch areas, None
-    // where the pin refuses; on the snow rim the first is scx's own. A fill is not unique: the sides here are joined in standard form
+    // where scx refuses as the pin does; on the snow rim the first is scx's own, on the lens
+    // both of G1. A fill is not unique: the sides here are joined in standard form
     // where the pin rescales the weights (the module notes of `scx_make`'s iso fill), so a
     // piece cut mid-span has its knots a little off the pin's (0.348 where the pin's are at a
     // third on the snow rim), and the areas agree to the share `near` below.
@@ -730,13 +731,19 @@ fn rims_of_one_or_two_arcs_read_their_edges_held_form() {
                 Some(410.973_694_768_735_2),
             ],
         ),
+        // G1 the two walls clash at the lens's corners. The pin holds the fill's spokes there
+        // smooth all the same: it refuses the rim alone, and through the point it built 185.2059,
+        // scx with it, at 16 spans and just within the angle asked (7.6e-4 of 8.7e-4). Free
+        // there (row PF11841) both are built at 8 spans, off by 1.4e-4. Those two areas are
+        // scx's own, records against change; the first is 1.306 times its plan, between the
+        // 1.291 and 1.327 of lenses turning 60 and 75 degrees at their corners.
         (
             "lens",
             lens,
             [
                 Some(163.755_897_421_044_2),
-                None,
-                Some(185.205_894_725_268_3),
+                Some(206.963_286_778_126_3),
+                Some(193.623_884_581_804_3),
             ],
         ),
         // The pin refuses all three since its #27981 ("the patch's equations are singular"): the
@@ -768,7 +775,7 @@ fn rims_of_one_or_two_arcs_read_their_edges_held_form() {
             let patched = got.unwrap_or_else(|e| panic!("{name}: {e:?}"));
             let s = &patched.done.body;
             let patch = area(s) - area(&open);
-            let own = name.starts_with("snow");
+            let own = name.starts_with("snow") || name.starts_with("lens G1");
             let whose = if own { "scx's own record" } else { "the pin's" };
             eprintln!("{name}: patch area {patch} ({whose} {pin})");
             assert!(

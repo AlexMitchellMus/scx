@@ -816,16 +816,20 @@ pub enum PatchUnsupported {
         folded: bool,
     },
     /// A ring of [`iso_fill`] has a corner between two faces of one tangent plane that stand up
-    /// from the opening (a tube's wavy end): held to both, its cap would start with the walls'
-    /// own curvature and rise far off its rim.
+    /// from the opening, their common way into the fill more than 45 degrees off the chord to
+    /// the ring's inner corner (a tube's wavy end): held to both, its cap would start with the
+    /// walls' own curvature and rise far off its rim.
     IsoRimCorner {
         /// How far (radians) the rim turns there.
         turn: f64,
     },
-    /// [`iso_fill`]'s ring stands above or below its rim by more than its angle tolerance
-    /// over the rim's size, with no face across, no point and no crown to pull it there.
+    /// A point of a sample of [`iso_fill`]'s ring (9 by 9 a patch) stands past the heights of
+    /// the rim's control points by more than its tolerance and than its angle tolerance over
+    /// the rim's size, though no face across and no point pulls it there. Read on the fill
+    /// before a crown is put on it. Not a certificate: a ring that passes may still stray
+    /// between the sample's points.
     IsoStrays {
-        /// How far past the rim's heights, along the rim's area vector.
+        /// How far past the rim's heights, along the rim's area vector, the farthest of them.
         past: f64,
     },
     /// A solve of [`iso_fill`]'s inside met a pivot not positive and finite, or gave a result not

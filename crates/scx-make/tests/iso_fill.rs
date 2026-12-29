@@ -1162,6 +1162,72 @@ fn a_round_rim_creased_out_of_its_opening_is_filled_beside_it() {
     }
 }
 
+/// The same opening split off the middle of its halves, and mirrored, is filled alike (review
+/// 1388R: rising by 4e-6 it took 8 spans one way and 1 the other, by which of two unequal
+/// sides was read first). The level rim and a clear crease stand on either side.
+#[test]
+fn a_mirrored_rim_is_filled_alike() {
+    let pi = core::f64::consts::PI;
+    for split in [1.0, 0.4] {
+        for h in [0.0, 4e-6, 5e-6, 7e-6, 1.1e-5, 2.5e-5, 0.1] {
+            let [one, other] = [split, pi - split].map(|t| {
+                let mut sides = Vec::new();
+                for s in [1.0, -1.0] {
+                    let (a, b) = (Vec3::new(9.0 * s, 0.0, 0.0), Vec3::new(0.0, 9.0 * s, h));
+                    let frame = Frame::new(Point3::ORIGIN, a.cross(b), b).unwrap();
+                    let (big, small) = (Length::from_mm(b.length()), Length::from_mm(9.0));
+                    let curve = if h == 0.0 {
+                        Curve::Circle(Circle::new(frame, small, Sense::Forward).unwrap())
+                    } else {
+                        Curve::Ellipse(Ellipse::new(frame, big, small, Sense::Forward).unwrap())
+                    };
+                    for (from, to) in [(0.0, t), (t, pi)] {
+                        let on = Extent1d::new(from - FRAC_PI_2, to - FRAC_PI_2).unwrap();
+                        sides.push(PatchSide::new(curve.clone(), on));
+                    }
+                }
+                let mut st = plain(&sides);
+                let m = fill(&sides, &mut st, &[]).unwrap();
+                assert_eq!(m.faces.layout, IsoLayout::Ring);
+                let up = Vec3::new(0.0, 0.0, 1.0);
+                (m.faces.spans, area_and_heights(&m, Point3::ORIGIN, up).0)
+            });
+            eprintln!("split at {split}, rising by {h}: {one:?} and {other:?}");
+            assert_eq!(one.0, other.0, "split at {split}, rising by {h}");
+            // Not the same to the last digit: a spoke's rows are weighed by the side read
+            // first, and the areas are read across the sides' own knots, to about 1e-3.
+            assert!(
+                (one.1 - other.1).abs() < 3e-3,
+                "{split} {h}: {one:?} {other:?}"
+            );
+            if h == 0.0 {
+                assert_eq!(one.0, [1, 1]);
+            } else if h == 0.1 {
+                assert_eq!(one.0, [8, 8]);
+            }
+        }
+    }
+}
+
+/// A crown over a rim that creases out of its opening: the fill is read against its rim
+/// before the crown is put on it, so the crown's own height is not taken for straying.
+#[test]
+fn a_crown_over_a_creased_rim_is_not_refused_as_straying() {
+    let (r, o, f) = (12.0, Point3::new(40.0, -25.0, 60.0), askew());
+    let sides = halves(o, f, r, [2.0, 2.0]);
+    let past = |crown: f64| {
+        let mut st = plain(&sides);
+        let m = crowned(&sides, &mut st, &[], crown).unwrap();
+        sides_on(&m);
+        let (_, [lo, hi]) = area_and_heights(&m, o, f[2]);
+        (hi - 2.0).max(-lo)
+    };
+    assert!(past(0.0) < 1e-3);
+    let high = past(0.1);
+    eprintln!("crown 0.1: {high} past the rim");
+    assert!(high > 0.5, "{high}");
+}
+
 /// Row PF11841: a lens of two arcs tilted about the line through its corners, each corner
 /// turning partly in the opening and partly out of it. Filled as above: at least its plan's
 /// area, at most its two flat halves', between its heights. A lens turning 170 degrees at its
@@ -1267,6 +1333,118 @@ fn a_tubes_wavy_end_is_capped_as_its_level_one_or_refused_by_name() {
                 PatchError::Unsupported(PatchUnsupported::IsoRimCorner { .. })
             ),
             "{rise:?}: {e:?}"
+        );
+    }
+}
+
+/// Two walls that meet at a corner of the rim leave a cap no tangent plane there, so nothing
+/// holds the ring's spoke at its foot: a prism on a half circle of 10 and two arcs of 20 is
+/// capped level (refused before) and on rims a little and clearly out of level by nearly the
+/// same cap, higher than the round one of its half circle's radius (4.77). Held smooth, the
+/// spoke at such a corner made the cap bulge to 7.1 or left it short of its walls.
+#[test]
+fn a_rim_with_a_corner_between_walls_is_capped_level_and_out_of_level() {
+    use core::f64::consts::PI;
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let cap = |rise: f64| {
+        // Each arc tilted about the corner's far side of the plan, y = 10, so that the corner
+        // drops by `rise`: the prism cut by a sloping plane, its walls upright.
+        let lift = |p: Point3| (p.y - 10.0) * rise / (10.0 + 10.0 * 3f64.sqrt());
+        let slope = Vec3::new(0.0, 1.0, rise / (10.0 + 10.0 * 3f64.sqrt()));
+        let arc = |x: f64, r: f64, from: f64, to: f64| {
+            let c = Point3::new(x, 0.0, 0.0);
+            let c = Point3::new(x, 0.0, lift(c));
+            let (big, small) = (slope * r, Vec3::new(r, 0.0, 0.0));
+            // The angle from x, turned to the frame's first axis along the slope.
+            let on = Extent1d::new(from - FRAC_PI_2, to - FRAC_PI_2).unwrap();
+            let frame = Frame::new(c, small.cross(big), big).unwrap();
+            let curve = if rise == 0.0 {
+                Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
+            } else {
+                let (big, small) = (Length::from_mm(big.length()), Length::from_mm(r));
+                Curve::Ellipse(Ellipse::new(frame, big, small, Sense::Forward).unwrap())
+            };
+            PatchSide::new(curve, on)
+        };
+        let sides = [
+            arc(0.0, 10.0, 0.0, FRAC_PI_2),
+            arc(0.0, 10.0, FRAC_PI_2, PI),
+            arc(10.0, 20.0, PI, 4.0 * PI / 3.0),
+            arc(-10.0, 20.0, 5.0 * PI / 3.0, 2.0 * PI),
+        ];
+        let centre = [0.0, 0.0, 10.0, -10.0];
+        let mut st = |k: usize, ts: &[f64]| -> Result<Vec<MatchedStation>, PatchError> {
+            let mut at = plain(&sides)(k, ts)?;
+            for s in &mut at {
+                let out = Vec3::new(s.point.x - centre[k], s.point.y, 0.0);
+                s.across = Some(MatchedAcross {
+                    leave: up,
+                    normal: out.normalized().unwrap().as_vec(),
+                    bend: None,
+                    jet: None,
+                });
+            }
+            Ok(at)
+        };
+        let m = fill(&sides, &mut st, &[]).unwrap();
+        assert_eq!(m.faces.layout, IsoLayout::Ring);
+        let (area, [lo, hi]) = area_and_heights(&m, Point3::ORIGIN, up);
+        eprintln!("corner lower by {rise}: area {area}, {lo}..{hi}");
+        assert!(lo >= -rise - 1e-3, "{rise}: {lo}");
+        (area, hi)
+    };
+    let (area, high) = cap(0.0);
+    assert!(high > 4.77 && high < 5.5, "{high}");
+    for (rise, within) in [(1e-3, 1e-3), (0.1, 0.01), (2.0, 0.05)] {
+        let (a, h) = cap(rise);
+        assert!((a - area).abs() <= within * area, "{rise}: {a} for {area}");
+        assert!(h <= high + within * high, "{rise}: {h} for {high}");
+    }
+}
+
+/// A hole across a ridge, each half's face one of its two planes: the fill lies in the two
+/// planes but for the ridge, which it rounds, so its area is between the plan's and theirs. The
+/// two planes clash at the rim's ends of the ridge, where no foot can be smooth to both; it was
+/// refused while the spoke there was held.
+#[test]
+fn a_hole_across_a_ridge_is_filled_in_its_two_planes() {
+    let (r, o, f) = (12.0, Point3::new(40.0, -25.0, 60.0), askew());
+    let disc = core::f64::consts::PI * r * r;
+    for rise in [0.1, 2.0, -2.0] {
+        let sides = halves(o, f, r, [rise, rise]);
+        let mut st = |k: usize, ts: &[f64]| -> Result<Vec<MatchedStation>, PatchError> {
+            let y = f[1] * if k < 2 { r } else { -r } + f[2] * rise;
+            let normal = f[0].cross(y).normalized().unwrap().as_vec();
+            let mut at = plain(&sides)(k, ts)?;
+            for (s, t) in at.iter_mut().zip(ts) {
+                let on = &sides[k].interval;
+                let u = on.min() + (on.max() - on.min()) * t;
+                let along = sides[k].curve.jet::<1>(u, Approach::Above).d[0];
+                let leave = normal.cross(along).normalized().unwrap().as_vec();
+                // Into the opening: towards its middle.
+                let leave = if leave.dot(o - s.point) < 0.0 {
+                    -leave
+                } else {
+                    leave
+                };
+                s.across = Some(MatchedAcross {
+                    leave,
+                    normal,
+                    bend: None,
+                    jet: None,
+                });
+            }
+            Ok(at)
+        };
+        let m = fill(&sides, &mut st, &[]).unwrap();
+        let (area, [lo, hi]) = area_and_heights(&m, o, f[2]);
+        let flat = disc * scx_num::fmath::hypot(rise / r, 1.0);
+        eprintln!("ridge {rise}: area {area} in {disc}..{flat}, heights {lo}..{hi}");
+        assert!(area >= disc - 1e-3 && area <= flat + 1e-3, "{rise}: {area}");
+        let (least, most) = (rise.min(0.0), rise.max(0.0));
+        assert!(
+            lo >= least - 1e-3 && hi <= most + 1e-3,
+            "{rise}: {lo}..{hi}"
         );
     }
 }

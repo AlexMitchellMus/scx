@@ -70,7 +70,8 @@
 //!   two patches' derivatives away from it are opposed up to the linear gluing of a G1 join
 //!   at an `N`-valent point (C. Loop, J. Peters, J. Hahn): `D_a + beta(t) D_b = alpha(t) L`,
 //!   `alpha = 2 cos(2 pi / N) t` towards the centre (`N = 3` at a ring's inner corner), at a
-//!   ring spoke's foot what the loop's two sides there ask ([`foot_gluing`]). G2 to G4 at a
+//!   ring spoke's foot what the loop's two sides there ask ([`foot_gluing`]); where they crease
+//!   out of the opening the first [`CLASH_SHARE`] of the spoke is not joined. G2 to G4 at a
 //!   station whose face across gives its height jet ([`Jet`], row PF1848): the patch's
 //!   linkage curve across the side (its partials of orders 2 ..= n into the patch, read on
 //!   the frame `t = n x w`, `w`) holds the face's jet, each order `k` linearised about the
@@ -241,7 +242,9 @@ impl IsoLayout {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct IsoAchieved {
     /// The largest angle (radians) between the fill's normal and a G1 face's (or, across a
-    /// spoke, between the two patches') at a station held to the tolerance.
+    /// spoke, between the two patches') at a station held to the tolerance: not those near a
+    /// corner whose faces clash, nor on the freed part of a spoke from a crease of the rim
+    /// ([`iso_fill`]).
     pub normal_deviation: f64,
     /// As `normal_deviation`, at every station.
     pub normal_deviation_all: f64,
@@ -284,6 +287,13 @@ pub struct IsoFaces {
 /// (G0 where none). `stations(k, ts)` samples side `k` at the fractions `ts` of it, run the
 /// loop's way from where side `k - 1` ends; each station is placed on the side by its point.
 ///
+/// The patches join G1 across the curves they share, with one exception: at a ring's corner
+/// between two faces that clash, and at one with no face on a side where the rim creases (by
+/// more than `spec.tol`) out of every plane the shared curve could leave in, the first 0.15 of
+/// that curve from the rim is left free. The angle there is not held to
+/// `spec.angle_tol` and is no part of [`IsoAchieved::normal_deviation`];
+/// [`IsoAchieved::normal_deviation_all`] has it.
+///
 /// # Errors
 ///
 /// [`PatchRefusal::MatchSpec`] for a tolerance not a positive number;
@@ -291,8 +301,9 @@ pub struct IsoFaces {
 /// [`PatchRefusal::Neighbour`] for a side whose stations are not as many as asked or not
 /// finite; [`PatchUnsupported::IsoLayout`] for a loop with no layout here;
 /// [`PatchUnsupported::IsoShort`] where no space up to [`MAX_ISO_SPANS`] spans meets the
-/// angle, the points and unfolded patches; [`PatchUnsupported::IsoStrays`] where a ring that
-/// nothing pulls off its rim leaves it; [`PatchUnsupported::IsoRimCorner`] at a ring's corner
+/// angle, the points and unfolded patches; [`PatchUnsupported::IsoStrays`] where a sample of
+/// a ring with no face across and no point, read before any crown, stands past its rim (a
+/// ring that passes is not proved to stay within it); [`PatchUnsupported::IsoRimCorner`] at a ring's corner
 /// between walls standing up from it; [`PatchUnsupported::IsoSingular`] where a space's
 /// solve is singular or not finite; as [`super::coons`] for the sides; what
 /// `stations` returns; [`PatchError::Exhausted`] and [`PatchError::Stopped`].
@@ -389,7 +400,7 @@ fn iso_within(
     let size = loop_size(&work);
     // The corners' agreement, read at the sides' ends: a side's first edge's start and its
     // last edge's end.
-    let (corners, leaves) = {
+    let (corners, faces) = {
         let mut ends = |k: usize, ts: &[f64]| -> Result<Vec<SideStation>, PatchError> {
             let chain = shares.get(k).ok_or(defect("a side's edges"))?;
             let mut out = Vec::with_capacity(ts.len());
@@ -413,7 +424,7 @@ fn iso_within(
     loop {
         stop.check().map_err(|_| PatchError::Stopped)?;
         budget.charge(1).map_err(PatchError::Exhausted)?;
-        let quilt = Quilt::new(layout, &lw, &extra, degree, spec, &leaves)?;
+        let quilt = Quilt::new(layout, &lw, &extra, degree, spec, &faces)?;
         let shared = !quilt.seams.is_empty();
         let at = placed(sides, &work, &lw, &shares, &quilt, stations, &corners)?;
         let fewest = |d: usize| {
@@ -443,9 +454,10 @@ fn iso_within(
             && along.angle.iter().all(|a| *a <= spec.angle_tol);
         let refine = refinable(spans, wanted, shared, quilt.unknowns);
         if !wanted.iter().any(|w| *w) || (must && !refine) {
-            // A ring with no face across and no point has nothing to pull it off its rim.
+            // A ring with no face across and no point has nothing to pull it off its rim. Read
+            // before the crown, which does.
             if layout == IsoLayout::Ring && order == 0 && spec.points.is_empty() {
-                let past = past_rim(&quilt, &lw)?;
+                let past = past_rim(&quilt, &lw, budget, stop)?;
                 if past > spec.tol.max(spec.angle_tol * size) {
                     return Err(PatchError::Unsupported(PatchUnsupported::IsoStrays {
                         past,
@@ -1251,29 +1263,55 @@ fn loop_size(work: &[Side]) -> f64 {
     if d.is_finite() { d } else { 0.0 }
 }
 
+/// How many of a side's poles [`past_rim`] reads between two payments.
+const POLE_BLOCK: usize = 64;
+
 /// How far the quilt stands above or below the loop `work`, along the loop's area vector: the
-/// farthest of a grid of its points past the heights of the loop's control points.
-fn past_rim(quilt: &Quilt, work: &[Side]) -> Result<f64, PatchError> {
-    let rim: Vec<Vec3> = work
-        .iter()
-        .flat_map(|s| s.work.points())
-        .map(|h| Vec3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]))
-        .collect();
-    let Some(&first) = rim.first() else {
-        return Ok(0.0);
+/// farthest past the heights of the loop's control points of a grid of its points,
+/// [`PAST_SAMPLES`] spans each way of every patch. A sample: what rises between its points is
+/// not seen. Each of the two walks over the loop's poles pays for a block of them and asks for
+/// the stop before it reads them.
+///
+/// # Errors
+///
+/// [`PatchError::Exhausted`] and [`PatchError::Stopped`]; those of the patches' evaluation.
+fn past_rim(
+    quilt: &Quilt,
+    work: &[Side],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, PatchError> {
+    let mut walk = |read: &mut dyn FnMut(Vec3)| -> Result<(), PatchError> {
+        for block in work.iter().flat_map(|s| s.work.points().chunks(POLE_BLOCK)) {
+            stop.check().map_err(|_| PatchError::Stopped)?;
+            budget
+                .charge(block.len() as u64)
+                .map_err(PatchError::Exhausted)?;
+            for h in block {
+                read(Vec3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]));
+            }
+        }
+        Ok(())
     };
-    let area = rim.windows(2).fold(Vec3::ZERO, |sum, w| match w {
-        [a, b] => sum + (*a - first).cross(*b - first),
-        _ => sum,
-    });
-    let Some(up) = area.normalized().map(scx_num::math::UnitVec3::as_vec) else {
+    // The first pole and the last one read, from the first.
+    let mut held: Option<(Vec3, Vec3)> = None;
+    let mut area = Vec3::ZERO;
+    walk(&mut |p| {
+        let (first, last) = held.unwrap_or((p, Vec3::ZERO));
+        area += last.cross(p - first);
+        held = Some((first, p - first));
+    })?;
+    let (Some((first, _)), Some(up)) =
+        (held, area.normalized().map(scx_num::math::UnitVec3::as_vec))
+    else {
         return Ok(0.0);
     };
     let height = |p: Vec3| (p - first).dot(up);
-    let (lo, hi) = rim
-        .iter()
-        .map(|p| height(*p))
-        .fold((0.0f64, 0.0f64), |(lo, hi), z| (lo.min(z), hi.max(z)));
+    let (mut lo, mut hi) = (0.0f64, 0.0f64);
+    walk(&mut |p| {
+        let z = height(p);
+        (lo, hi) = (lo.min(z), hi.max(z));
+    })?;
     let mut past = 0.0f64;
     for patch in &quilt.patches {
         for i in 0..=PAST_SAMPLES {
@@ -1310,19 +1348,18 @@ fn within_order(
 
 /// To what order the faces at each corner (`[k]`: where side `k` starts) agree, from their
 /// conditions at the two sides' ends ([`corner_agreement`]); no cap (`usize::MAX`) where
-/// either side asks G0 there (the pin's `corner_orders`). With each, the unit direction into
-/// the fill the two faces share where they agree on a tangent plane: the way a spoke starting
-/// at the corner must leave ([`foot_gluing`]).
+/// either side asks G0 there (the pin's `corner_orders`). With each, what the two faces ask of
+/// a spoke starting at the corner ([`Corner`]).
 fn corner_orders(
     work: &[Side],
     stations: &mut StationsFn<'_>,
     size: f64,
     angle_tol: f64,
-) -> Result<(Vec<usize>, Vec<Option<Vec3>>), PatchError> {
+) -> Result<(Vec<usize>, Vec<Corner>), PatchError> {
     let n = work.len();
     let mut out = vec![usize::MAX; n];
-    let mut leaves = vec![None; n];
-    for (k, (slot, leave)) in out.iter_mut().zip(&mut leaves).enumerate() {
+    let mut faces = vec![Corner::Open; n];
+    for (k, (slot, face)) in out.iter_mut().zip(&mut faces).enumerate() {
         let prev = (k + n - 1) % n;
         let before = read(stations, prev, &[1.0])?.first().and_then(|s| s.1);
         let after = read(stations, k, &[0.0])?.first().and_then(|s| s.1);
@@ -1336,11 +1373,15 @@ fn corner_orders(
             continue;
         };
         *slot = corner_agreement(&x, &y, [d0, d1], size, angle_tol);
-        if *slot >= 1 {
-            *leave = unit(x.leave + y.leave);
-        }
+        // By the tangent planes alone: two faces of one plane whose curvatures differ (an order
+        // of 0 all the same) still give the spoke its plane.
+        let one_plane = x.normal.dot(y.normal).abs() >= fmath::cos(2.0 * angle_tol);
+        *face = match unit(x.leave + y.leave) {
+            Some(leave) if one_plane => Corner::Agreed(leave),
+            _ => Corner::Clash,
+        };
     }
-    Ok((out, leaves))
+    Ok((out, faces))
 }
 
 /// To what order the faces `before` and `after` a corner of the loop agree there, where no
@@ -1758,8 +1799,8 @@ struct Seam {
     alpha: [f64; 2],
     beta: [f64; 2],
     ends: [End; 2],
-    /// Whether the loop creases at the seam's start out of any plane the seam could leave in
-    /// ([`Foot::Crease`]): no G1 join holds there, so the first [`CLASH_SHARE`] of the seam is
+    /// Whether no surface could be smooth at the seam's start, for the loop's crease or its
+    /// faces ([`Foot::Crease`]): no G1 join holds there, so the first [`CLASH_SHARE`] of the seam is
     /// left free (the pin's `kink_start`).
     crease: bool,
 }
@@ -1787,13 +1828,36 @@ impl Seam {
     }
 }
 
+/// What the faces beside a corner of the loop ask of the fill there ([`corner_orders`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Corner {
+    /// No face on at least one side.
+    Open,
+    /// Two faces whose tangent planes differ: no surface is smooth to both there.
+    Clash,
+    /// Two faces of one tangent plane: the unit direction into the fill they share, the way a
+    /// spoke starting at the corner must leave.
+    Agreed(Vec3),
+}
+
+/// How far a spoke's foot is held smooth across the loop's crease ([`foot_gluing`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hold {
+    /// While a plane through the spoke is within this length of both sides' tangents.
+    Within(f64),
+    /// Never: no surface has a tangent plane at the corner to hold.
+    Never,
+    /// Whatever the loop does: the faces beside it hold the spoke.
+    Always,
+}
+
 /// What the loop's two sides ask of a spoke at its foot between them ([`foot_gluing`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Foot {
     /// A surface smooth across the spoke can hold both sides: its gluing there.
     Smooth { beta: f64, alpha: f64 },
-    /// The sides crease out of every plane the spoke could leave in: no smooth join; the
-    /// ratio of their speeds.
+    /// No smooth join: the sides crease out of every plane the spoke could leave in, or the
+    /// faces beside them clash; the ratio of the sides' speeds.
     Crease { beta: f64 },
 }
 
@@ -1808,17 +1872,36 @@ enum Foot {
 /// opening that is `l` itself. Where the sides crease out of the opening (two tilted half
 /// ellipses meeting on a tube's end), `D_a + beta D_b` stands off `l`, `alpha` shrinks and
 /// the spoke would leave the opening, the longer the slighter the crease (row PF11841: a
-/// dome of area 1886 over a rim of radius 9 rising by 1). So where the part of
-/// `D_a + beta D_b` off `l` is longer than `slack` (a length, as the sides' tangents are over
-/// a whole side; `None` between faces that agree, which hold the spoke themselves), the foot
-/// is a crease. The pin keeps the gluing until that part is as long
-/// as the part along `l` (its #41607); a lens of two arcs, 85 degrees either side of its
-/// corners' chord and tilted by 5, then still bulges 3.4 above its rim, by area 257.8 for
-/// 227.5. Within `slack` the loop runs straight on: `alpha = 0` where the rest is mostly
-/// off `l`.
-fn foot_gluing(da: Vec3, db: Vec3, l: Vec3, slack: Option<f64>) -> Foot {
+/// dome of area 1886 over a rim of radius 9 rising by 1). `hold` says when such a foot is a
+/// crease instead:
+///
+/// - with no faces, as soon as no plane through `l` is within the tolerance of both sides'
+///   tangents ([`off_plane`]; a length, as those tangents are over a whole side). The pin
+///   keeps the gluing until its part off `l` is as long as its part along `l` (its #41607); a
+///   lens of two arcs, 85 degrees either side of its corners' chord and tilted by 5, then
+///   still bulges 3.4 above its rim, by area 257.8 for 227.5. A free foot costs nothing there:
+///   the fill of a flat rim is flat either way.
+/// - between two faces that clash, always, level rims too. The fill's tangent plane at the
+///   corner would have to be both faces', so what the sides ask of the spoke means nothing
+///   there. Held, a rim of three arcs with one corner on a prism is refused level and capped
+///   by area 675.6 on a saddle, where the free foot gives 536.0 and 518.1, in step with rims
+///   of other corners up to the round one.
+///
+/// The first is asked of the two sides alike: the fit is not, its residual being measured off
+/// the plane of `D_b` and `l`, and by it the same opening was held or freed by which of two
+/// unequal sides came first. A foot that is held where the loop runs straight on has
+/// `alpha = 0`: the rest is mostly off `l`.
+fn foot_gluing(da: Vec3, db: Vec3, l: Vec3, hold: Hold) -> Foot {
     let speeds = da.length() / db.length();
     let beta = if speeds.is_finite() { speeds } else { 1.0 };
+    let crease = match hold {
+        Hold::Always => false,
+        Hold::Never => true,
+        Hold::Within(tol) => off_plane(da, db, l) > tol,
+    };
+    if crease {
+        return Foot::Crease { beta };
+    }
     let level = Foot::Smooth { beta, alpha: 0.0 };
     let (a11, a12, a22) = (db.dot(db), -db.dot(l), l.dot(l));
     let (r1, r2) = (-db.dot(da), l.dot(da));
@@ -1831,12 +1914,31 @@ fn foot_gluing(da: Vec3, db: Vec3, l: Vec3, slack: Option<f64>) -> Foot {
         return level;
     }
     let off = (da + db * b - l * alpha).length();
-    if slack.is_some_and(|s| off > s) {
-        Foot::Crease { beta }
-    } else if off <= (l * alpha).length() {
+    if off <= (l * alpha).length() {
         Foot::Smooth { beta: b, alpha }
     } else {
         level
+    }
+}
+
+/// How far the ends of `da` and `db` stand off the plane through `l` that the farther of them
+/// is nearest to: the same to the last bit with `da` and `db` exchanged, and nought where one
+/// of them runs along `l`, whatever plane rounding would then read from the two.
+///
+/// Across `l` the plane is a line, and the ends the points `a` and `b`. The line equally far
+/// from both runs along `a - b` or `a + b`, at the distance `|a x b|` over that length: the
+/// longer is the nearer.
+fn off_plane(da: Vec3, db: Vec3, l: Vec3) -> f64 {
+    let Some(way) = l.normalized().map(scx_num::math::UnitVec3::as_vec) else {
+        return 0.0;
+    };
+    let across = |d: Vec3| d - way * d.dot(way);
+    let (a, b) = (across(da), across(db));
+    let long = (a - b).length().max((a + b).length());
+    if long > 0.0 {
+        a.cross(b).length() / long
+    } else {
+        0.0
     }
 }
 
@@ -1847,9 +1949,11 @@ fn foot_gluing(da: Vec3, db: Vec3, l: Vec3, slack: Option<f64>) -> Foot {
 /// Where the loop turns by no more than `corner_turn`, the spoke leaves along the faces: a
 /// tube's cap leaves up the wall, where its rim's rise lies too. At a corner the two sides'
 /// directions carry the faces' whole curvature into the fill, so it starts as the faces run
-/// on. That is a hole's fill where they run into the opening, and the chord is read as the
-/// pin's; where they stand up from it (more than 45 degrees off the chord), the cap would
-/// have to start straight up and only then turn over.
+/// on. There, and only there, the angle between `leave` and the chord `l` decides. Within 45
+/// degrees the faces run into the opening, as beside a hole, and the chord is read, as the
+/// pin's; beyond it they stand up from the opening, and the cap would have to start straight
+/// up and only then turn over. That angle is between the faces' departure and the chord; how
+/// far the loop creases off the spoke is [`foot_gluing`]'s question, which has no such limit.
 ///
 /// # Errors
 ///
@@ -1902,7 +2006,7 @@ struct Quilt {
 impl Quilt {
     /// The fill's patches over the loop's sides `work` at degree `degree` (at least) in
     /// spaces refined by `extra` breaks (along u and v; about a centre or in a ring every
-    /// space takes `extra[0]`). `leaves`: the way each corner's two faces share into the fill
+    /// space takes `extra[0]`). `faces`: what the faces beside each corner ask of the fill there
     /// ([`corner_orders`]), read at a ring's spokes ([`foot_gluing`]).
     fn new(
         layout: IsoLayout,
@@ -1910,12 +2014,12 @@ impl Quilt {
         extra: &[Vec<f64>; 2],
         degree: usize,
         spec: &IsoSpec<'_>,
-        leaves: &[Option<Vec3>],
+        faces: &[Corner],
     ) -> Result<Quilt, PatchError> {
         match layout {
             IsoLayout::One => Quilt::one(work, extra, degree),
             IsoLayout::Centre => Quilt::centre(work, extra, degree),
-            IsoLayout::Ring => Quilt::ring(work, extra, degree, spec, leaves),
+            IsoLayout::Ring => Quilt::ring(work, extra, degree, spec, faces),
         }
     }
 
@@ -2099,7 +2203,7 @@ impl Quilt {
         extra: &[Vec<f64>; 2],
         degree: usize,
         spec: &IsoSpec<'_>,
-        leaves: &[Option<Vec3>],
+        faces: &[Corner],
     ) -> Result<Quilt, PatchError> {
         let bad = || defect("a ring of four sides");
         if work.len() != 4 {
@@ -2284,11 +2388,15 @@ impl Quilt {
                 b.eval([0.0, 0.0], [1, 0])? * -1.0,
             );
             let l = b.eval([0.0, 0.0], [0, 1])?;
-            let (way, slack) = match leaves.get(k).copied().flatten() {
-                None => (l, Some(spec.tol)),
-                Some(leave) => (agreed_way(da, db, l, leave, spec.corner_turn)?, None),
+            let (way, hold) = match faces.get(k).copied().ok_or_else(bad)? {
+                Corner::Open => (l, Hold::Within(spec.tol)),
+                Corner::Clash => (l, Hold::Never),
+                Corner::Agreed(leave) => (
+                    agreed_way(da, db, l, leave, spec.corner_turn)?,
+                    Hold::Always,
+                ),
             };
-            let (beta, alpha, crease) = match foot_gluing(da, db, way, slack) {
+            let (beta, alpha, crease) = match foot_gluing(da, db, way, hold) {
                 Foot::Smooth { beta, alpha } => (beta, alpha, false),
                 Foot::Crease { beta } => (beta, 0.0, true),
             };
@@ -3552,8 +3660,118 @@ mod tests {
             Vec3::new(0.0, 14.0, -rise),
             Vec3::new(0.0, -7.0, -0.5 * rise),
             Vec3::new(-4.5, 0.0, 0.0),
-            Some(1e-5),
+            Hold::Within(1e-5),
         )
+    }
+
+    /// Which of two unequal sides comes first does not decide whether the foot is free
+    /// (review 1388R: speeds of 14 and 7 were freed one way and held the other): not about the
+    /// limit, nor where one side runs along the spoke, where the plane of that side and the
+    /// spoke is rounding's.
+    #[test]
+    fn a_foot_reads_the_same_from_either_side() {
+        let freed = |da: Vec3, db: Vec3, l: Vec3, hold: Hold| {
+            [(da, db), (db, da)]
+                .map(|(a, b)| matches!(foot_gluing(a, b, l, hold), Foot::Crease { .. }))
+        };
+        let free = |da: Vec3, db: Vec3, l: Vec3| freed(da, db, l, Hold::Within(1e-5));
+        let l = Vec3::new(-4.5, 0.0, 0.0);
+        for (rise, want) in [
+            (0.0, false),
+            (7e-6, false),
+            (1.4e-5, false),
+            (1.6e-5, true),
+            (2.2e-5, true),
+            (0.1, true),
+        ] {
+            let (da, db) = (
+                Vec3::new(0.0, 14.0, -rise),
+                Vec3::new(0.0, -7.0, -0.5 * rise),
+            );
+            assert_eq!(free(da, db, l), [want; 2], "{rise}");
+        }
+        // One side along the spoke but for `side`, out of the other's plane by `out`; upright
+        // and turned.
+        let (sin, cos) = (fmath::sin(0.7), fmath::cos(0.7));
+        let turned = |v: Vec3| {
+            let v = Vec3::new(cos * v.x - sin * v.y, sin * v.x + cos * v.y, v.z);
+            Vec3::new(v.x, cos * v.y - sin * v.z, sin * v.y + cos * v.z)
+        };
+        for (side, out, want) in [
+            (0.0, 0.0, false),
+            (1e-14, 1e-14, false),
+            (1e-9, 0.0, false),
+            (0.0, 5e-6, false),
+            (1e-9, 1e-4, true),
+        ] {
+            let (da, db) = (Vec3::new(0.0, 14.0, 0.0), Vec3::new(-7.0, side, out));
+            assert_eq!(free(da, db, l), [want; 2], "{side} {out}");
+            let read = free(turned(da), turned(db), turned(l));
+            assert_eq!(read, [want; 2], "turned {side} {out}");
+        }
+        // Between faces that clash no foot is held, between faces that agree every one is.
+        for up in [0.0, 1.0, 1e2] {
+            let (da, db) = (Vec3::new(-3.0, 14.0, up), Vec3::new(-1.5, -7.0, 0.5 * up));
+            assert_eq!(freed(da, db, l, Hold::Never), [true; 2], "clash {up}");
+            assert_eq!(freed(da, db, l, Hold::Always), [false; 2], "agreed {up}");
+        }
+    }
+
+    /// The same opening split at `t` and mirrored frees the same spokes: two half ellipses of
+    /// radius 9 that rise by `h`, a rim's level and its clear crease on either side of the
+    /// rises at which the first and the mirrored loop chose apart.
+    #[test]
+    fn a_mirrored_rim_frees_the_same_spokes() {
+        use scx_num::extent1d::Extent1d;
+        use scx_num::units::Length;
+        let half = core::f64::consts::FRAC_PI_2;
+        let freed = |h: f64, t: f64| -> Vec<bool> {
+            let mut sides = Vec::new();
+            for s in [1.0, -1.0] {
+                let (a, b) = (Vec3::new(9.0 * s, 0.0, 0.0), Vec3::new(0.0, 9.0 * s, h));
+                let frame = scx_num::frame::Frame::new(Point3::ORIGIN, a.cross(b), b).unwrap();
+                let (big, small) = (Length::from_mm(b.length()), Length::from_mm(9.0));
+                let curve = if h == 0.0 {
+                    let c = scx_curve::Circle::new(frame, small, Sense::Forward).unwrap();
+                    scx_curve::Curve::Circle(c)
+                } else {
+                    let e = scx_curve::Ellipse::new(frame, big, small, Sense::Forward).unwrap();
+                    scx_curve::Curve::Ellipse(e)
+                };
+                for (from, to) in [(0.0, t), (t, 2.0 * half)] {
+                    let on = Extent1d::new(from - half, to - half).unwrap();
+                    sides.push(PatchSide::new(curve.clone(), on));
+                }
+            }
+            let work = looped(&sides, 1e-5, ArcForm::Exact, false).unwrap();
+            let spec = IsoSpec {
+                tol: 1e-5,
+                angle_tol: 1e-3,
+                corner_turn: 0.02,
+                points: &[],
+                crown: 0.0,
+                arcs: ArcForm::Exact,
+                ring: None,
+            };
+            let none = [Vec::new(), Vec::new()];
+            let quilt =
+                Quilt::new(IsoLayout::Ring, &work, &none, 1, &spec, &[Corner::Open; 4]).unwrap();
+            quilt.seams.iter().take(4).map(|s| s.crease).collect()
+        };
+        for t in [1.0, 0.4, 0.25] {
+            let mirrored = 2.0 * half - t;
+            for h in [
+                0.0, 3e-6, 4e-6, 5e-6, 7e-6, 9e-6, 1.1e-5, 1.5e-5, 2.5e-5, 0.1,
+            ] {
+                let (one, other) = (freed(h, t), freed(h, mirrored));
+                assert_eq!(one, other, "split at {t}, rising by {h}");
+                if h == 0.0 {
+                    assert_eq!(one, [false; 4]);
+                } else if h == 0.1 {
+                    assert_eq!(one, [true, false, true, false]);
+                }
+            }
+        }
     }
 
     /// The gluing at a spoke's foot: a rim running straight on has none, one creased within
@@ -3574,7 +3792,7 @@ mod tests {
             Vec3::new(3.0, 4.0, 0.0),
             Vec3::new(3.0, -4.0, 0.0),
             Vec3::new(-4.0, 0.0, 0.0),
-            Some(1e-5),
+            Hold::Within(1e-5),
         );
         let Foot::Smooth { beta, alpha } = lens else {
             panic!("{lens:?}");
@@ -3607,11 +3825,25 @@ mod tests {
             ring: None,
         };
         let none = [Vec::new(), Vec::new()];
-        let mut quilt = Quilt::new(IsoLayout::Ring, &work, &none, 2, &spec, &[None; 4]).unwrap();
-        assert!(past_rim(&quilt, &work).unwrap() < 1e-12);
+        let mut quilt =
+            Quilt::new(IsoLayout::Ring, &work, &none, 2, &spec, &[Corner::Open; 4]).unwrap();
+        let past = |quilt: &Quilt, limit: u64| {
+            past_rim(quilt, &work, &mut Budget::new(limit), &Stop::new())
+        };
+        // The poles are walked twice, each walk paid for before it reads.
+        let poles: u64 = work.iter().map(|s| s.work.points().len() as u64).sum();
+        assert!(past(&quilt, 2 * poles).unwrap() < 1e-12);
+        for limit in [0, poles, 2 * poles - 1] {
+            let short = past(&quilt, limit);
+            assert!(matches!(short, Err(PatchError::Exhausted(_))), "{limit}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let stopped = past_rim(&quilt, &work, &mut Budget::new(2 * poles), &stop);
+        assert!(matches!(stopped, Err(PatchError::Stopped)));
         let up = Vec3::new(0.0, 0.0, 3.0);
         let lifted: Vec<Point3> = quilt.values().into_iter().map(|p| p + up).collect();
         quilt.set(&lifted);
-        assert!((past_rim(&quilt, &work).unwrap() - 3.0).abs() < 1e-9);
+        assert!((past(&quilt, 2 * poles).unwrap() - 3.0).abs() < 1e-9);
     }
 }

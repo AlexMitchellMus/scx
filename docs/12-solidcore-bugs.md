@@ -21,6 +21,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 **Wrong solids**
 
 - [`wavy-tube-end-capped-far-too-high`](#wavy-tube-end-capped-far-too-high): a tube's end cut a little out of level, capped smoothly to its wall, gets a cap up to four times as high as the level end's.
+- [`cap-with-a-corner-between-walls-held-smooth`](#cap-with-a-corner-between-walls-held-smooth): a prism's end whose outline has a corner, capped smoothly to its walls, is refused, or bulges.
 - [`tilted-lens-opening-bulges`](#tilted-lens-opening-bulges): an opening between two arcs tilted out of one plane is filled by a sheet that bulges above both.
 
 - [`bars-from-one-point-shelled-under-their-v`](#bars-from-one-point-shelled-under-their-v): two bars from one point, about 16 to 18.4 degrees apart, are not shelled with their ends open, though they are at less and at more.
@@ -10574,6 +10575,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Why: at a corner of the rim the two sides' directions carry the wall's whole curvature into the cap, so it has to start straight up.
 - scx: rims that turn by no more than a corner's turn (1 degree) are capped within 10 % of the level cap (4.55 for 0.05); past that refused by name (`IsoRimCorner`).
 - Row: PF11841. Evidence: `a_tubes_wavy_end_is_capped_as_its_level_one_or_refused_by_name` in crates/scx-make/tests/iso_fill.rs.
+
+### `cap-with-a-corner-between-walls-held-smooth`
+
+**A prism's end whose outline has one or two corners, capped G1 to its walls, is refused, or the cap bulges.**
+
+- Input: `patch_edges`, G1, on an open prism: the intersection of two discs of radius 10, 8 apart; and a half circle of 10 with two arcs of 20, cut by a saddle.
+- Truth: a cap in step with those of outlines whose corners are flatter or sharper: 1.29 to 1.33 times its plan for lenses turning 60 to 75 degrees at the corners, 1.38 for the round one.
+- solidcore (pin 45f4a1dfd5, recorded): refuses the lens. For the three arcs, not run: scx's port of its fill gave 675.6 (1.7 times the plan, 7.1 high), and with the rule of its #41607 671.6.
+- Why: the fill's inner edge from the corner is held smooth across, though two walls that meet at an angle leave the cap no tangent plane there.
+- scx: free there; the lens 206.96 (1.31), the three arcs 518.1 (1.3).
+- Row: PF11841. Evidence: `a_rim_with_a_corner_between_walls_is_capped_level_and_out_of_level` in crates/scx-make/tests/iso_fill.rs.
 
 ### `tilted-lens-opening-bulges`
 
