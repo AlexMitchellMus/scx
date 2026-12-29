@@ -24,6 +24,7 @@
 //!
 //! Neither changes any geometry.
 
+use core::ops::Range;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -89,15 +90,25 @@ fn paid<T>(
 fn whole(body: &Brep, pay: &mut Pay<'_>) -> Result<usize, LocalError> {
     let mut n = body.edges().len() + body.vertices().len();
     pay(1)?;
-    for f in body.faces() {
-        pay(1)?;
-        n += 1 + uses(f.record(), pay)?;
+    for block in blocks(body.face_slots()) {
+        pay(block.len())?;
+        for f in block.filter_map(|i| body.face(FaceId::from_raw(i))) {
+            n += 1 + uses(f.record(), pay)?;
+        }
     }
     Ok(n)
 }
 
 /// The items a walk reads from one payment, and poll of the stop, to the next.
 const BLOCK: usize = 256;
+
+/// The slots of a table in blocks of [`BLOCK`], each to be paid for before it is read: a slot left empty
+/// is read as any other, and a body may have many more of them than entities.
+fn blocks(slots: usize) -> impl Iterator<Item = Range<u32>> {
+    let end = u32::try_from(slots).unwrap_or(u32::MAX);
+    let block = move |from: u32| from..end.min(from.saturating_add(BLOCK as u32));
+    (0..end).step_by(BLOCK).map(block)
+}
 
 /// The uses of a face's loops, the loops paid for as they are read.
 fn uses(face: &FaceRecord, pay: &mut Pay<'_>) -> Result<usize, LocalError> {
@@ -261,8 +272,8 @@ fn parted(
 /// zone, and so is a run of more, first to last. Ends that follow one another that closely over a
 /// longer run, and an edge no longer than the zone, are refused: nothing says which is which. So are
 /// ends of one place whose vertices are stored further apart than the zone and the kept one's accuracy
-/// (far from the origin, a point's rounding is that large), and ends that close on a curve with too many
-/// spans between them to be measured.
+/// (far from the origin, a point's rounding is that large), and ends that their distance does not prove
+/// apart where the curve has 64 knots or more between them, counting repetitions.
 ///
 /// Every walk is paid for before it is made, and polls the stop; the work is in the report, and
 /// noted in the scratch however the join ends.
@@ -318,6 +329,7 @@ fn joined(
     // the edges over each stretch from a mark to the next, and the vertices at each mark
     let mut over: Vec<Vec<EdgeId>> = vec![Vec::new(); marks.at.len()];
     let mut at: Vec<BTreeSet<VertexId>> = vec![BTreeSet::new(); marks.at.len()];
+    let mut added: Vec<EdgeId> = Vec::new();
     for (&(e, _), &[from, to]) in spans.iter().zip(&marks.of) {
         let cuts = marks.at.get(from + 1..to).ok_or(FanRefusal::Order)?;
         pay(1)?;
@@ -338,6 +350,7 @@ fn joined(
         if made.len() != cuts.len() {
             return Err(FanRefusal::Order.into());
         }
+        added.extend(made.iter().map(|&(_, piece)| piece));
         let pieces = core::iter::once(e).chain(made.iter().map(|&(_, piece)| piece));
         for (k, piece) in (from..to).zip(pieces) {
             let ends = draft
@@ -364,7 +377,6 @@ fn joined(
         return Ok(None);
     }
     let marks: BTreeSet<usize> = joined.iter().flat_map(|&(k, _)| [k, k + 1]).collect();
-    // the edges at each of those vertices, from one walk: a draft keeps none
     let mut star: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
     for &k in &marks {
         for &v in at.get(k).into_iter().flatten() {
@@ -372,14 +384,7 @@ fn joined(
             star.insert(v, Vec::new());
         }
     }
-    for e in draft.edges() {
-        pay(1)?;
-        for v in e.geometry().ends.into_iter().collect::<BTreeSet<_>>() {
-            if let Some(star) = star.get_mut(&v) {
-                star.push(e.id());
-            }
-        }
-    }
+    stars(&draft, body.edge_slots(), &added, &mut star, pay)?;
     let mut to: BTreeMap<VertexId, VertexId> = BTreeMap::new();
     for k in marks {
         // a closed curve's two ends are two marks at one vertex
@@ -406,12 +411,41 @@ fn joined(
             .order_fins(kept, zone)
             .map_err(|_| FanRefusal::Order)?;
     }
-    one_shell(&mut draft, &on, pay)?;
+    one_shell(&mut draft, body.face_slots(), &on, pay)?;
     pay(all)?;
     let made = draft
         .finish(&doc)
         .map_err(|u| LocalError::Defect(LocalDefect::Finish(u.cause)))?;
     Ok(Some(made))
+}
+
+/// The edges at each vertex `star` names, from one walk: a draft keeps none. They are looked for in the
+/// first `slots` of `draft`'s, those of the body it was made from, and among the `added` since.
+fn stars(
+    draft: &Draft,
+    slots: usize,
+    added: &[EdgeId],
+    star: &mut BTreeMap<VertexId, Vec<EdgeId>>,
+    pay: &mut Pay<'_>,
+) -> Result<(), LocalError> {
+    let mut read = |e: EdgeId| {
+        let Some(e) = draft.edge(e) else { return };
+        let [from, to] = e.geometry().ends;
+        for v in [Some(from), Some(to).filter(|&to| to != from)] {
+            if let Some(star) = v.and_then(|v| star.get_mut(&v)) {
+                star.push(e.id());
+            }
+        }
+    };
+    for block in blocks(slots) {
+        pay(block.len())?;
+        block.map(EdgeId::from_raw).for_each(&mut read);
+    }
+    for block in added.chunks(BLOCK) {
+        pay(block.len())?;
+        block.iter().copied().for_each(&mut read);
+    }
+    Ok(())
 }
 
 /// The places along a curve where edges on it start and stop.
@@ -470,8 +504,8 @@ const PIECES: usize = 64;
 
 /// Whether `curve` from `a` to `b` is no longer than `zone`: a curve that comes back to where it
 /// was is not. Both answers are proved: longer by the enclosures of the two points, or either by the
-/// length. An undecided length is an error ([`FanRefusal::Order`]), and so is one over more than
-/// [`PIECES`] knot spans, which are counted and not read.
+/// length. An undecided length is an error ([`FanRefusal::Order`]), and so are [`PIECES`] interior knots or
+/// more, counting repetitions, where the two points do not prove it: they are counted and not read.
 fn one_place(
     curve: &Curve,
     [a, b]: [f64; 2],
@@ -655,9 +689,14 @@ fn join_edges(draft: &mut Draft, on: &[Vec<EdgeId>], pay: &mut Pay<'_>) -> Resul
 }
 
 /// Makes the shells that meet between two neighbouring fins of the first edge of each stretch of
-/// `on` one: the shells of two sides that stood apart and touch again. The body's faces are walked
-/// once, and only where two shells meet.
-fn one_shell(draft: &mut Draft, on: &[Vec<EdgeId>], pay: &mut Pay<'_>) -> Result<(), LocalError> {
+/// `on` one: the shells of two sides that stood apart and touch again. The body's faces, in its `slots`,
+/// are walked once, and only where two shells meet.
+fn one_shell(
+    draft: &mut Draft,
+    slots: usize,
+    on: &[Vec<EdgeId>],
+    pay: &mut Pay<'_>,
+) -> Result<(), LocalError> {
     let mut to: BTreeMap<ShellId, ShellId> = BTreeMap::new();
     for &edge in on.iter().filter_map(|on| on.first()) {
         let e = draft.edge(edge).ok_or_else(|| absent(edge))?;
@@ -689,10 +728,12 @@ fn one_shell(draft: &mut Draft, on: &[Vec<EdgeId>], pay: &mut Pay<'_>) -> Result
         return Ok(());
     }
     let mut faces: Vec<FaceId> = Vec::new();
-    for f in draft.faces() {
-        pay(1)?;
-        if f.record().sides.iter().any(|s| to.contains_key(s)) {
-            faces.push(f.id());
+    for block in blocks(slots) {
+        pay(block.len())?;
+        for f in block.filter_map(|i| draft.face(FaceId::from_raw(i))) {
+            if f.record().sides.iter().any(|s| to.contains_key(s)) {
+                faces.push(f.id());
+            }
         }
     }
     for f in faces {
@@ -800,6 +841,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
     use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::EntityKind;
     use scx_brep::op::PlainCx;
     use scx_curve::Line;
     use scx_num::frame::Frame;
@@ -954,7 +996,7 @@ mod tests {
     }
 
     /// Two unit blocks that share the line `x = y = 1`, and that edge.
-    fn blocks() -> (Brep, EdgeId) {
+    fn two_blocks() -> (Brep, EdgeId) {
         let doc = Document::default();
         let block = |x: f64| {
             let at = Frame::new(Point3::new(x, x, 0.0), Vec3::Z, Vec3::X).unwrap();
@@ -998,9 +1040,100 @@ mod tests {
         made.unwrap().unwrap()
     }
 
+    /// `body` with `holes` empty slots of each kind after its own.
+    fn sparse(body: &Brep, holes: u32) -> Brep {
+        let mut draft = body.edit();
+        for kind in [EntityKind::Face, EntityKind::Edge, EntityKind::Vertex] {
+            draft.skip(kind, holes).unwrap();
+        }
+        draft.finish(&Document::default()).unwrap().0
+    }
+
+    /// `f`, a walk that ends in `holes` empty slots: what it pays, a block at a time; a grant one short of
+    /// it, and a stop at the last block or halfway through them, end it.
+    fn paid_through_holes(
+        holes: u32,
+        slots: usize,
+        f: impl Fn(&mut Pay<'_>) -> Result<(), LocalError>,
+    ) {
+        let mut asked: Vec<usize> = Vec::new();
+        let got = f(&mut |n| {
+            asked.push(n);
+            Ok(())
+        });
+        assert!(got.is_ok());
+        assert!(asked.iter().all(|&n| n <= BLOCK), "{holes}: {asked:?}");
+        let all: usize = asked.iter().sum();
+        assert!(all >= slots, "{holes}: {all} for {slots}");
+        for last in [asked.len() - 1, asked.len() / 2] {
+            let mut left = last;
+            let got = f(&mut |_| {
+                let on = left > 0;
+                left = left.saturating_sub(1);
+                on.then_some(()).ok_or(LocalError::Stopped)
+            });
+            assert!(matches!(got, Err(LocalError::Stopped)), "{holes}");
+        }
+        let mut budget = scx_num::budget::Budget::new(all as u64 - 1);
+        let stop = scx_num::budget::Stop::new();
+        let mut meter = Meter::new(&mut budget, &stop);
+        let short = f(&mut |n| meter.spend(n));
+        let kind = short.unwrap_err().kind();
+        assert_eq!(kind, scx_num::error::ErrorKind::Exhausted, "{holes}");
+    }
+
+    #[test]
+    fn the_empty_slots_of_a_sparse_body_are_paid_for_before_they_are_read() {
+        let dense = two_blocks().0;
+        for holes in [0, 8192, 65_536] {
+            let body = sparse(&dense, holes);
+            assert_eq!(body.edges().len(), dense.edges().len());
+            assert_eq!(body.edge_slots(), dense.edge_slots() + holes as usize);
+            let n = whole(&body, &mut free).unwrap();
+            assert_eq!(n, whole(&dense, &mut free).unwrap());
+            paid_through_holes(holes, body.face_slots(), |pay| whole(&body, pay).map(drop));
+
+            // no edge at a vertex the body has not, and one cut since the edit found with the others
+            let mut draft = body.edit();
+            let e = body.edges().next().unwrap();
+            let EdgeShape::Curve { interval, .. } = e.shape() else {
+                panic!("a line");
+            };
+            let made = draft.split_edge_at(e.id(), &[interval.mid()]).unwrap();
+            let added: Vec<EdgeId> = made.iter().map(|m| m.1).collect();
+            let slots = body.edge_slots();
+            let none = VertexId::from_raw(u32::MAX);
+            paid_through_holes(holes, slots + 1, |pay| {
+                let mut star = BTreeMap::from([(none, Vec::new())]);
+                let got = stars(&draft, slots, &added, &mut star, pay);
+                assert!(star[&none].is_empty());
+                got
+            });
+            let ends = draft.edge(added[0]).unwrap().geometry().ends;
+            let mut star: BTreeMap<_, _> = ends.map(|v| (v, Vec::new())).into();
+            stars(&draft, slots, &added, &mut star, &mut free).unwrap();
+            for (&v, star) in &star {
+                let want: Vec<EdgeId> = (draft.vertex(v).unwrap().edges()).map(Edge::id).collect();
+                assert_eq!(*star, want, "{holes}");
+            }
+        }
+    }
+
+    /// The split and the join of a sparse body, stopped at every payment: those for the holes too.
+    #[test]
+    fn a_sparse_body_is_split_and_joined_as_a_dense_one() {
+        let (dense, line) = two_blocks();
+        let body = sparse(&dense, 8192);
+        let doc = Document::default();
+        let split = stopped_everywhere(|pay| parted(&body, line, TouchSide::Material, doc, pay));
+        let (back, _) = stopped_everywhere(|pay| joined(&split.body, &split.edges, doc, pay));
+        assert_eq!(back.edges().len(), dense.edges().len());
+        assert_eq!(back.vertices().len(), dense.vertices().len());
+    }
+
     #[test]
     fn a_stop_at_any_payment_ends_the_split_and_the_join() {
-        let (body, line) = blocks();
+        let (body, line) = two_blocks();
         let doc = Document::default();
         let split = stopped_everywhere(|pay| parted(&body, line, TouchSide::Material, doc, pay));
         let (back, _) = stopped_everywhere(|pay| joined(&split.body, &split.edges, doc, pay));

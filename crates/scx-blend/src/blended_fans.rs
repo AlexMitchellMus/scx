@@ -355,25 +355,26 @@ fn now(
     Ok(out)
 }
 
-/// The vertices of `body` a walk reads from one payment, and poll of the stop, to the next.
+/// The slots of a body's vertices a walk reads from one payment, and poll of the stop, to the next.
 const BLOCK: usize = 256;
 
-/// The vertices of `body` that are `there`, in id order, all of them paid for as they are read.
+/// The vertices of `body` that are `there`, in id order. `pay` is asked for each block of slots before it
+/// is read, those left empty too: a body may have many more of them than vertices.
 fn standing(
     body: &Brep,
     there: impl Fn(Vertex<'_>) -> bool,
-    budget: &mut Budget,
-    stop: &Stop,
+    mut pay: impl FnMut(usize) -> Result<(), InsertError>,
 ) -> Result<Vec<VertexId>, InsertError> {
-    let all = body.vertices().len();
+    let end = u32::try_from(body.vertex_slots()).unwrap_or(u32::MAX);
     let mut out = Vec::new();
-    for (i, v) in body.vertices().enumerate() {
-        if i.is_multiple_of(BLOCK) {
-            pay(budget, stop, BLOCK.min(all - i))?;
-        }
-        if there(v) {
-            out.push(v.id());
-        }
+    for from in (0..end).step_by(BLOCK) {
+        let block = from..end.min(from.saturating_add(BLOCK as u32));
+        pay(block.len())?;
+        out.extend(
+            block
+                .map(VertexId::from_raw)
+                .filter(|&v| body.vertex(v).is_some_and(&there)),
+        );
     }
     Ok(out)
 }
@@ -436,7 +437,7 @@ fn grazes(
             let mut beside: BTreeSet<FaceId> = BTreeSet::new();
             let there =
                 |w: Vertex<'_>| w.id() != v.id() && w.point().distance(v.point()) <= zone.mm();
-            for w in standing(body, there, budget, stop)? {
+            for w in standing(body, there, |n| pay(budget, stop, n))? {
                 for x in body.vertex(w).into_iter().flat_map(Vertex::edges) {
                     pay(budget, stop, 1 + x.fins().len())?;
                     beside.extend(x.fins().map(|f| f.face).filter(|f| !own.contains(f)));
@@ -528,7 +529,9 @@ pub(crate) fn join(
     for at in points {
         let there = |v: Vertex<'_>| v.point().distance(at) <= reach(v.accuracy());
         let near = cx.metered(&mut left, |cx| {
-            paid(cx, |budget, stop| standing(&body, there, budget, stop))
+            paid(cx, |budget, stop| {
+                standing(&body, there, |n| pay(budget, stop, n))
+            })
         })?;
         let Some((&survivor, rest)) = near.split_first() else {
             continue;
@@ -630,6 +633,56 @@ mod tests {
             ask(Point3::new(5.0, 0.0, 10.0)),
         ];
         (body, asks)
+    }
+
+    #[test]
+    fn a_search_for_vertices_pays_for_empty_slots_before_it_reads_them() {
+        let (dense, _) = blocks();
+        for holes in [0, 8192, 65_536] {
+            let mut draft = dense.edit();
+            draft.skip(scx_brep::EntityKind::Vertex, holes).unwrap();
+            let body = draft.finish(&Document::default()).unwrap().0;
+            let slots = body.vertex_slots();
+            assert_eq!(slots, dense.vertex_slots() + holes as usize);
+            let all = standing(&body, |_| true, |_| Ok(())).unwrap();
+            assert_eq!(all.len(), dense.vertices().len());
+
+            // none found: every slot is paid for, a block at a time
+            let mut asked: Vec<usize> = Vec::new();
+            let none = standing(
+                &body,
+                |_| false,
+                |n| {
+                    asked.push(n);
+                    Ok(())
+                },
+            );
+            assert!(none.unwrap().is_empty());
+            assert_eq!(asked.iter().sum::<usize>(), slots);
+            assert!(asked.iter().all(|&n| n <= BLOCK), "{asked:?}");
+
+            // a grant one short, and a stop at any block, most of them in the holes
+            let mut budget = Budget::new(slots as u64 - 1);
+            let stop = Stop::new();
+            let got = standing(&body, |_| false, |n| pay(&mut budget, &stop, n));
+            assert!(matches!(got, Err(InsertError::Exhausted(_))), "{holes}");
+            for k in 0..asked.len() {
+                let (stop, mut read) = (Stop::new(), 0);
+                let got = standing(
+                    &body,
+                    |_| false,
+                    |_| {
+                        if read == k {
+                            stop.set();
+                        }
+                        read += 1;
+                        Ok(stop.check()?)
+                    },
+                );
+                assert!(matches!(got, Err(InsertError::Stopped)), "{k}");
+                assert_eq!(read, k + 1);
+            }
+        }
     }
 
     /// The search for touches is paid for whether it finds one or not, and a grant that ends within
