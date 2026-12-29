@@ -1451,7 +1451,9 @@ impl Work<'_, '_> {
     }
 
     /// The flip of edge `e` between four planes (`planes`: its own two faces', then the two at
-    /// its ends), or `None` where the line of the ends' planes does not meet both of its own.
+    /// its ends), or `None` where the line of the ends' planes does not meet both of its own. A line
+    /// that runs along a plane but for rounding (two parallels turned in space) meets it 1e15 away:
+    /// no corner, as where the two are parallel to the last bit.
     fn flip(
         &self,
         e: EdgeId,
@@ -1461,14 +1463,20 @@ impl Work<'_, '_> {
         at_ends: [Point3; 2],
     ) -> Option<Flip> {
         let line = self.planes_line(s0, s1, at_ends)?;
+        let corner = |plane: (Point3, Vec3)| {
+            let p = meet(line, plane, self.tol)?;
+            let [near, far] = at_ends.map(|at| plane.0.distance(at));
+            let along = line.1.dot(plane.1).abs() * (near + far) <= self.tol * plane.1.length();
+            (!along || p.distance(at_ends[0]) <= near + far).then_some(p)
+        };
         Some(Flip {
             edge: e,
             ends,
             wall_edges: around.wall_edges,
             across_edges: around.across_edges,
             sides: around.sides,
-            p: meet(line, w, self.tol)?,
-            q: meet(line, a, self.tol)?,
+            p: corner(w)?,
+            q: corner(a)?,
             curve: None,
             stop: None,
         })

@@ -20,7 +20,7 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::direct;
+use scx_offset::{Join, direct, offset_faces};
 use scx_surface::{Plane, Surface};
 
 fn with<R>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
@@ -56,8 +56,11 @@ fn bevelled(a: f64, b: f64, map: &Affine, cx: &mut Cx<'_>) -> Brep {
         let tool = slab(rail, n * (1.0 / long), cx);
         body = boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body;
     }
-    let mut draft = body.compact().0.into_draft();
-    let doc = Document::default();
+    placed(&body.compact().0, map)
+}
+
+fn placed(body: &Brep, map: &Affine) -> Brep {
+    let (mut draft, doc) = (body.clone().into_draft(), Document::default());
     draft.transform(map, &doc).unwrap();
     draft.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
@@ -212,6 +215,49 @@ fn a_strip_that_runs_out_ends_in_the_corner_that_stood_still() {
                     assert!((v.point() - p).dot(n).abs() < 1e-5, "{lean}: {:?}", v.id());
                 }
             }
+        }
+    }
+}
+
+/// A block with a step up of 2 on its back half and one bevel over both heights: the cap's top edge runs along the
+/// step's tread. The cap in to `left` short of where the bevel meets the tread, and then 0.1 on: the edge between
+/// tread and bevel goes. Turned in space and back, the tread and the cap are square but for a rounding, and the
+/// line of the two ran along the bevel to a corner 1e15 away.
+#[test]
+fn a_cap_passes_a_bevel_s_edge_on_a_tread_turned_and_back() {
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(0.3, -0.5, 1.1), 1.234).unwrap();
+    let body = with(Proofs::Prove, |cx| {
+        let mut boxed = |lo: [f64; 3], size: [f64; 3]| {
+            let at = Point3::new(lo[0], lo[1], lo[2]);
+            let at = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            let made = scx_make::block(&at, size.map(Length::from_mm), cx);
+            made.unwrap().body
+        };
+        let whole = boxed([-10.0; 3], [20.0, 20.0, 22.0]);
+        let front = boxed([-20.0, -20.0, 10.0], [40.0, 20.0, 10.0]);
+        let step = boolean(&whole, &front, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let n = Vec3::new(1.0, 0.0, 1.0) * (1.0 / 2.0_f64.sqrt());
+        let tool = slab(Point3::new(9.0, 0.0, 10.0), n, cx);
+        let made = boolean(&step, &tool, BooleanOp::Subtract, cx).unwrap();
+        made.body.compact().0
+    });
+    let body = placed(&placed(&body, &turn), &turn.inverse().unwrap());
+    let same = Affine::IDENTITY;
+    for left in [1e-5, 1.1e-5, 1.5e-5, 3e-5, 1e-4, 1e-3] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let step = |body: &Brep, by: f64| {
+                let asks = [(cap(body, &same), Length::from_mm(by))];
+                let made = with(proofs, |cx| offset_faces(body, &asks, Join::Extend, cx));
+                made.unwrap_or_else(|e| panic!("{left}: {e}")).body
+            };
+            let on = step(&step(&body, left - 1.0), -0.1);
+            // The front is 20 high, the back 22 up to x = 7 and `29 - x` from there.
+            let past = 1.9 + left;
+            let back = 17.0 * 22.0 + 22.0 * past - past * past / 2.0;
+            let volume = 200.0 * (18.9 + left) + 10.0 * back;
+            assert_eq!(held(&on, volume, 1e-8, &format!("{left}")), [9, 21, 14]);
         }
     }
 }
