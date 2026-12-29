@@ -354,6 +354,7 @@ fn beside_pole(
     meter: &mut Meter<'_>,
 ) -> Result<bool, Fail> {
     let away = |t: f64| surface.point(p.point(t)).distance(pole);
+    meter.charge_aside(pts.len() as u64)?;
     let reads: Vec<(f64, f64)> = (pts.iter())
         .map(|(t, q)| (*t, surface.point(*q).distance(pole)))
         .collect();
