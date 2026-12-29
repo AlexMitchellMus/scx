@@ -7,7 +7,7 @@
 //! original supports, independently of the stations used to plan it.
 
 use std::collections::BTreeSet;
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId};
@@ -293,23 +293,40 @@ fn arc_distances(circle: &Circle, interval: Extent1d, from: Point3) -> [f64; 2] 
     let (frame, radius) = (circle.frame(), circle.radius().mm());
     let off = frame.origin() - from;
     let gap = off.length();
-    // the curve's own parameter runs with its sense, which the frame's angle does not
-    let up = circle.sense().sign() * off.dot(*frame.y());
-    let far = fmath::atan2(up, off.dot(*frame.x()));
-    let on = |t: f64| {
-        let past = (t - interval.min() + AT_A_CUT).rem_euclid(TAU);
-        gap == 0.0 || past <= interval.length() + 2.0 * AT_A_CUT
+    // Angles are taken from the arc's start, whose direction is found from its own parameter: a
+    // turn far from zero is not told by the parameter's rounding. The curve's parameter runs with
+    // its sense, which the frame's angle does not.
+    let (sin, cos) = fmath::sin_cos(interval.min());
+    let (x, y) = (
+        off.dot(*frame.x()),
+        circle.sense().sign() * off.dot(*frame.y()),
+    );
+    let [level, up] = [cos * x + sin * y, cos * y - sin * x];
+    // what rounding in the two places can turn the line through them by
+    let size = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+    let turned = 8.0 * f64::EPSILON * (size(from) + size(frame.origin())) / gap;
+    let slack = AT_A_CUT + turned;
+    // an angle that is not told, as at one centre, counts as on the arc
+    let on = |past: f64| {
+        let past = (past + slack).rem_euclid(TAU);
+        past.is_nan() || past <= interval.length() + 2.0 * slack
     };
-    let near = if on(far + PI) {
+    let near = if on(fmath::atan2(-up, -level)) {
         (gap - radius).abs()
     } else {
         f64::INFINITY
     };
-    [near, if on(far) { gap + radius } else { 0.0 }]
+    let away = if on(fmath::atan2(up, level)) {
+        gap + radius
+    } else {
+        0.0
+    };
+    [near, away]
 }
 
-/// How far past an arc's end, rad, its nearest or farthest point is still taken to be on it: what
-/// rounding can make of the angle, and more. The distance is off by half the square of it.
+/// How far past an arc's end, rad, its nearest or farthest point is still taken to be on it: more
+/// than rounding makes of the angle from its start. One taken in there makes the wall shorter by
+/// no more than the radius times this, never longer.
 const AT_A_CUT: f64 = 1e-9;
 
 #[cfg(test)]
@@ -321,6 +338,7 @@ mod tests {
     use scx_num::vector2d::Point2;
     use scx_planar::{Region, Segment, Sense as Turn};
     use scx_testkit::bodies::made;
+    use std::f64::consts::PI;
 
     fn p3(x: f64, y: f64, z: f64) -> Point3 {
         Point3::new(x, y, z)
@@ -383,6 +401,38 @@ mod tests {
         let [near, away] = arc_distances(&c, over, Point3::ORIGIN);
         assert!(near.is_infinite());
         assert!((away - 100.000_02).abs() < 1e-9, "{away}");
+    }
+
+    /// An arc whose parameters lie so far out that they are 2^-7 apart passes its farthest or its
+    /// nearest point a twentieth of the way along. It is seen, also written the other way, and not
+    /// on the arc that goes on from its end.
+    #[test]
+    fn a_crest_is_seen_however_far_out_the_parameters_are() {
+        let lo = f64::from_bits(0x42cc_9297_2436_e037);
+        assert!((lo - 62_831_853_071_808.43).abs() < 0.01, "{lo}");
+        let hi = lo + 0.03125;
+        let z = Vec3::Z;
+        let frame = Frame::new(p3(100.0, 0.0, 0.0), z, Vec3::X).unwrap();
+        let c = Circle::new(frame, Length::from_mm(100.0), Sense::Forward).unwrap();
+        let ends = [lo, hi].map(|t| (c.point(t) - Point3::ORIGIN).length());
+        assert!(ends[0].max(ends[1]) < 200.0 - 5e-5, "{ends:?}");
+        let first = Extent1d::new(lo, hi).unwrap();
+        let next = Extent1d::new(hi, hi + 0.03125).unwrap();
+        for (c, first, next) in [
+            (c, first, next),
+            (c.reversed(), first.negated(), next.negated()),
+        ] {
+            let [near, away] = arc_distances(&c, first, Point3::ORIGIN);
+            assert!(near.is_infinite() && (away - 200.0).abs() < 1e-12, "{away}");
+            let [near, away] = arc_distances(&c, first, p3(300.0, 0.0, 0.0));
+            assert!((near - 100.0).abs() < 1e-12 && away == 0.0, "{near}");
+            for from in [Point3::ORIGIN, p3(300.0, 0.0, 0.0)] {
+                let [near, away] = arc_distances(&c, next, from);
+                assert!(near.is_infinite() && away == 0.0, "{near} {away}");
+            }
+        }
+        // one centre: every point is as far
+        assert_eq!(arc_distances(&c, first, frame.origin()), [100.0, 100.0]);
     }
 
     /// A flat wall beside a bent rim, 2 up to the contact on a circle of `contact`, its other end
