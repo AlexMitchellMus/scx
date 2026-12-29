@@ -479,6 +479,16 @@ fn a_conic_trim_needs_a_spatial_proof() {
     assert_eq!(read(&plane, 0.0625), Some(Radius::Clear));
     assert!(matches!(read(&plane, 0.063), Some(Radius::Below { .. })));
     assert_eq!(read(&ball, 0.063), None);
+    // an ellipse is paid like the rest, before it is read
+    let one = Length::from_mm(1.0);
+    let ellipse = scx_curve::Ellipse2::new(scx_num::frame::Frame2::WORLD, one, one, Sense::Forward);
+    let ellipse = Curve2::Ellipse(ellipse.unwrap());
+    let grant = |units| {
+        let mut budget = Budget::new(units);
+        super::conic_image(&ellipse, &plane, interval, 0.063, &mut budget, &Stop::new()).unwrap()
+    };
+    assert_eq!(grant(0), Some(Radius::Open(crate::ShapeOpen::Exhausted)));
+    assert_eq!(grant(1), Some(Radius::Clear));
 }
 
 // Exercise the trim pass alone. Give a sheet boundary a quarter

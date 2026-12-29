@@ -110,7 +110,6 @@ fn axes(u: &Vector, v: &Vector, over: Extent1d, zone: f64) -> Radius {
     let (lo, hi) = (over.min(), over.max());
     let pi = core::f64::consts::PI;
     let turns = (lo / pi - offset).ceil() + offset;
-    let tip = Ivl::from(turns) * Ivl::new(pi.next_down(), pi.next_up());
     let at = (turns * pi).clamp(lo, hi);
     if lo <= 0.0 && hi >= 0.0 && cube(&yy).sub(&threshold).sign() < 0 {
         return Radius::Below {
@@ -118,11 +117,17 @@ fn axes(u: &Vector, v: &Vector, over: Extent1d, zone: f64) -> Radius {
             value: cube(&yy).quotient(&det).sqrt(),
         };
     }
-    if square_axes && turns.abs() < 4_503_599_627_370_496.0 && tip.lo >= lo && tip.hi <= hi {
-        return Radius::Below {
-            at,
-            value: cube(b2).quotient(&det).sqrt(),
-        };
+    // A tip lies at no double but 0. The speed at the double beside it is at most this, exactly.
+    if square_axes {
+        let (s, c) = Ivl::from(at).sin_cos();
+        let q = E::of(if offset == 0.0 { s } else { c }.mag());
+        let most = cube(&b2.add(&a2.sub(b2).mul(&square(&q))));
+        if most.sub(&threshold).sign() < 0 {
+            return Radius::Below {
+                at,
+                value: most.quotient(&det).sqrt(),
+            };
+        }
     }
     // Enclose a clipped interval, including across the seam. For axes
     // slightly off square an axis tip is only a candidate witness.
@@ -280,6 +285,7 @@ fn span(
     stop: &Stop,
 ) -> Result<Radius, CheckError> {
     let threshold = z2.mul(k);
+    let whole = d.clone();
     let mut stack = vec![(d, lo, hi, 0)];
     let mut result = Radius::Clear;
     while let Some((controls, l, h, depth)) = stack.pop() {
@@ -310,11 +316,19 @@ fn span(
             result = open();
             continue;
         }
-        let left = a.mid(b);
-        let right = b.mid(c);
-        let centre = left.mid(&right);
-        stack.push(([centre.clone(), right, c.clone()], m, h, depth + 1));
-        stack.push(([a.clone(), left, centre], l, m, depth + 1));
+        // a control belongs to the parameter it is reported at: halves only where `m` is the
+        // exact middle, and else the span's own controls cut at `m`
+        if E::difference(m, l).sub(&E::difference(h, m)).sign() == 0 {
+            let left = a.mid(b);
+            let right = b.mid(c);
+            let centre = left.mid(&right);
+            stack.push(([centre.clone(), right, c.clone()], m, h, depth + 1));
+            stack.push(([a.clone(), left, centre], l, m, depth + 1));
+        } else {
+            let part = |from, to| piece(&whole, [lo, lo, hi, hi], from, to);
+            stack.push((part(m, h), m, h, depth + 1));
+            stack.push((part(l, m), l, m, depth + 1));
+        }
     }
     Ok(result)
 }
@@ -399,16 +413,27 @@ fn surely_clear(
     true
 }
 
-/// An active span: its ends, its knots and its controls as stored ([`piece`] cuts them).
-type Active = ([f64; 2], [f64; 4], [Control; 3]);
+/// An active span: its ends, its knots and its homogeneous points and weights as stored
+/// ([`controls`] lifts them, [`piece`] cuts them).
+type Active<const N: usize> = ([f64; 2], [f64; 4], [[f64; N]; 3], [f64; 3]);
+
+/// The controls of an active span, lifted into space.
+fn controls<const N: usize>(
+    points: [[f64; N]; 3],
+    [p, q, r]: [f64; 3],
+    lift: impl Fn([f64; N]) -> Vector,
+) -> [Control; 3] {
+    let [a, b, c] = points.map(lift);
+    [(a, p), (b, q), (c, r)].map(|(p, w)| Control { p, w: E::of(w) })
+}
 
 /// Visit exactly the active spans in knot order. Skip the unused prefix
 /// by binary search. Interior knots have multiplicity at most two.
+/// Nothing is computed of a span here, so that the caller can pay first.
 fn pieces<const N: usize>(
     curve: &NurbsCurve<N>,
     over: Extent1d,
-    lift: impl Fn([f64; N]) -> Vector,
-) -> Option<impl Iterator<Item = Active>> {
+) -> Option<impl Iterator<Item = Active<N>>> {
     let (points, weights) = (curve.weighted_points()?, curve.weights()?);
     if curve.degree() != 2 || over.min() < curve.domain().min() || over.max() > curve.domain().max()
     {
@@ -433,16 +458,7 @@ fn pieces<const N: usize>(
                 if lo >= hi {
                     return None;
                 }
-                let control = |p, w| Control {
-                    p: lift(p),
-                    w: E::of(w),
-                };
-                let controls = [
-                    control(points[0], weights[0]),
-                    control(points[1], weights[1]),
-                    control(points[2], weights[2]),
-                ];
-                Some(([lo, hi], *knots, controls))
+                Some(([lo, hi], *knots, *points, *weights))
             }),
     )
 }
@@ -478,7 +494,7 @@ pub(super) fn circular(
     let Curve::Nurbs(c) = curve else {
         return Ok(None);
     };
-    let Some(spans) = pieces(c, over, |p| p.map(E::of)) else {
+    let Some(spans) = pieces(c, over) else {
         return Ok(None);
     };
     let Some(arc) = candidate(curve, over) else {
@@ -491,12 +507,13 @@ pub(super) fn circular(
     let within = |a: &E, b: &E| a.sub(b).sign() <= 0 && a.add(b).sign() >= 0;
     let radial = |q: &E, w: &E| within(&q.sub(&square(&r).mul(w)), &r.mul(&eps).mul(w));
     let mut seen = false;
-    for ([lo, hi], knots, controls) in spans {
+    for ([lo, hi], knots, points, weights) in spans {
         stop.check().map_err(|_| CheckError::Cancelled)?;
         budget
             .charge(1)
             .map_err(|e| CheckError::Exhausted { limit: e.limit })?;
-        let mut controls = piece(&controls, knots, lo, hi);
+        let stored = controls(points, weights, |p| p.map(E::of));
+        let mut controls = piece(&stored, knots, lo, hi);
         for p in &mut controls {
             p.p = sub(&p.p, &scale(&centre, &p.w));
             if !within(&dot(&p.p, &normal), &eps.mul(&p.w)) {
@@ -526,6 +543,8 @@ pub(super) fn circular(
 /// check finite homogeneous coordinates and strictly positive weights.
 /// A single span, in particular a polynomial fit, proves nothing by itself.
 /// A singular or linear span leaves the original shape checks in charge.
+/// Each span pays one unit before its interval reading and one more before
+/// its exact setup, and [`span`] one per piece.
 fn quadratic<const N: usize>(
     curve: &NurbsCurve<N>,
     over: Extent1d,
@@ -534,18 +553,23 @@ fn quadratic<const N: usize>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Radius>, CheckError> {
-    let Some(spans) = pieces(curve, over, lift) else {
+    let Some(spans) = pieces(curve, over) else {
         return Ok(None);
     };
     let mut result = None;
-    for ([lo, hi], knots, controls) in spans {
+    for ([lo, hi], knots, points, weights) in spans {
         stop.check().map_err(|_| CheckError::Cancelled)?;
+        if budget.charge(1).is_err() {
+            return Ok(Some(Radius::Open(ShapeOpen::Exhausted)));
+        }
+        let controls = controls(points, weights, &lift);
         if surely_clear(&controls, knots, [lo, hi], zone) {
-            if budget.charge(1).is_err() {
-                return Ok(Some(Radius::Open(ShapeOpen::Exhausted)));
-            }
             result.get_or_insert(Radius::Clear);
             continue;
+        }
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        if budget.charge(1).is_err() {
+            return Ok(Some(Radius::Open(ShapeOpen::Exhausted)));
         }
         let Some((d, k)) = velocity(piece(&controls, knots, lo, hi)) else {
             return Ok(None);
@@ -660,8 +684,9 @@ mod tests {
                 let least = speed * speed * speed / (a * b);
                 let over = Extent1d::new(from, 1.).unwrap();
                 for (zone, clears) in [(0.99 * least, true), (1.001 * least, false)] {
-                    let mut spans = pieces(&curve, over, |p| p.map(E::of)).unwrap();
-                    let (ends, knots, controls) = spans.next().unwrap();
+                    let mut spans = pieces(&curve, over).unwrap();
+                    let (ends, knots, points, weights) = spans.next().unwrap();
+                    let controls = controls(points, weights, |p| p.map(E::of));
                     assert_eq!(
                         surely_clear(&controls, knots, ends, zone),
                         clears,
@@ -823,5 +848,105 @@ mod tests {
             spatial(&c, c.domain(), 1e-5, &mut Budget::unlimited(), &stop),
             Err(CheckError::Cancelled)
         ));
+    }
+
+    /// The radius of [`arc`] at the fraction `u` of its span: its ellipse has the semi-axes 1 and
+    /// 1/4.
+    fn arc_radius(u: f64) -> f64 {
+        let s = 0.25 * (3.0 * u - 1.0);
+        let q = 1.0 + s * s;
+        let speed = scx_num::fmath::hypot(1.0 - s * s, 8.0 * s);
+        speed * speed * speed / (16.0 * q * q * q)
+    }
+
+    /// A finding names a parameter, and its radius is the curve's there. On three doubles the
+    /// middle rounds off the exact half: a third of the way the arc is below the limit, and at
+    /// two thirds, where the rounded middle is, it is not.
+    #[test]
+    fn a_radius_below_the_limit_is_the_one_at_its_parameter() {
+        let (k, d, zone) = (1_099_511_627_776.0_f64, 1.0 / 4096.0, 0.2);
+        assert!(arc_radius(2.0 / 3.0) > 0.5);
+        for n in [3.0, 4.0, 5.0, 7.0] {
+            let curve = arc(k, k + n * d);
+            let flat = NurbsCurve::from_homogeneous(
+                curve.knot_vector().clone(),
+                vec![[15., -2.], [18., 1.], [12., 4.]],
+                vec![17., 14., 20.],
+            )
+            .unwrap();
+            let (over, stop) = (curve.domain(), Stop::new());
+            let mut free = Budget::unlimited();
+            for answer in [
+                spatial(&curve, over, zone, &mut free.clone(), &stop),
+                planar(&flat, &Frame::WORLD, over, zone, &mut free, &stop),
+            ] {
+                let Some(Radius::Below { at, value }) = answer.unwrap() else {
+                    panic!("{n}: the arc dips below the limit");
+                };
+                let truth = arc_radius((at - k) / (n * d));
+                assert!((value - truth).abs() < 1e-12, "{n}: {value} for {truth}");
+                assert!(truth < zone);
+            }
+        }
+    }
+
+    /// Far round its circle an ellipse's tip lies well off the double beside it: what is named is
+    /// the radius at that double, or nothing.
+    #[test]
+    fn an_ellipse_names_a_double_it_is_below_the_limit_at() {
+        let (a, b) = (Length::from_mm(1.), Length::from_mm(0.25));
+        let e = Ellipse::new(Frame::WORLD, a, b, Sense::Forward).unwrap();
+        for turns in [1.0, 1e6, 1e12, 1e15] {
+            let mid: f64 = turns * core::f64::consts::PI;
+            for zone in [0.0626, 0.07, 0.2] {
+                let over = Extent1d::new(mid - 1.0, mid + 1.0).unwrap();
+                if let Radius::Below { at, value } = ellipse(&e, over, zone) {
+                    let (s, c) = Ivl::from(at).sin_cos();
+                    let q = (s.square() + c.square() * Ivl::from(0.0625)).hi;
+                    assert!(over.min() <= at && at <= over.max() && value < zone);
+                    assert!((q * q.sqrt() * 4.0 - value).abs() < 1e-6, "{turns} {zone}");
+                } else {
+                    assert!(turns > 1e6, "{turns} {zone}");
+                }
+            }
+        }
+    }
+
+    /// Nothing is read of a span that is not paid for, or once the stop is set: `lift` is asked
+    /// for the first control only then. So too for a span that turns out to be a line.
+    #[test]
+    fn a_span_is_paid_before_it_is_read() {
+        use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        let line = NurbsCurve::new(
+            KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+            vec![[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]],
+            Some(vec![1., 0.5, 1.]),
+        )
+        .unwrap();
+        for (curve, answer) in [(arc(0., 1.), true), (line, false)] {
+            let read = |units, stopped: bool| {
+                let lifted = AtomicU32::new(0);
+                let stop = Stop::new();
+                if stopped {
+                    stop.set();
+                }
+                let lift = |p: [f64; 3]| {
+                    lifted.fetch_add(1, Relaxed);
+                    p.map(E::of)
+                };
+                let mut budget = Budget::new(units);
+                let got = quadratic(&curve, curve.domain(), 0.0625, lift, &mut budget, &stop);
+                (got, lifted.into_inner())
+            };
+            let spent = Some(Radius::Open(ShapeOpen::Exhausted));
+            let (none, one, all) = (read(0, false), read(1, false), read(u64::MAX, false));
+            assert_eq!((none.0.unwrap(), none.1), (spent, 0));
+            // the interval reading is paid, the exact setup is not
+            assert_eq!((one.0.unwrap(), one.1), (spent, 3));
+            assert_eq!(all.0.unwrap().is_some(), answer);
+            let (got, lifted) = read(u64::MAX, true);
+            assert!(matches!(got, Err(CheckError::Cancelled)));
+            assert_eq!(lifted, 0);
+        }
     }
 }

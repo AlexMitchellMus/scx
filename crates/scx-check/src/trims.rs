@@ -732,10 +732,13 @@ fn conic_image(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<conic::Radius>, CheckError> {
+    // one unit a trim, a conic on a plane or not, before anything is read of it
+    let paid = budget.remaining() > 0 && budget.charge(1).is_ok();
     let Surface::Plane(plane) = surface else {
         return Ok(None);
     };
     match curve {
+        Curve2::Ellipse(_) if !paid => Ok(Some(conic::Radius::Open(crate::ShapeOpen::Exhausted))),
         Curve2::Ellipse(e) => Ok(Some(conic::on_plane(e, plane.frame(), interval, tol))),
         Curve2::Nurbs(c) => conic::planar(c, plane.frame(), interval, tol, budget, stop),
         _ => Ok(None),

@@ -130,14 +130,21 @@ pub(crate) fn run(
         budget,
         stop,
     )?;
+    // one unit an edge, an ellipse or not, before anything is read of it; with none left each
+    // ellipse is open
     for edge in body.edges() {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        let paid = budget.remaining() > 0 && budget.charge(1).is_ok();
         if let EdgeShape::Curve {
             curve: Curve::Ellipse(e),
             interval,
         } = edge.shape()
         {
-            stop.check().map_err(|_| CheckError::Cancelled)?;
-            let radius = conic::ellipse(e, *interval, body.resolution().zone().mm());
+            let radius = if paid {
+                conic::ellipse(e, *interval, body.resolution().zone().mm())
+            } else {
+                conic::Radius::Open(ShapeOpen::Exhausted)
+            };
             let radius = sections.edge_radius(edge, radius, budget, stop)?;
             record_radius(&mut out, edge.id(), radius);
         }
@@ -255,6 +262,9 @@ pub(crate) fn run_on(
             None => None,
         };
         let conic = radius.is_some();
+        // the scan has what the radius left, and its own work alone is kept with it: the radius
+        // reads the exact interval, which the key does not hold
+        let (before, left) = (sub.used(), sub.remaining());
         let mut key = kept_bits(curve, [lo, hi], check.ends, zone, proofs);
         if let Some(radius) = radius {
             record_radius(&mut out, id, radius);
@@ -266,9 +276,9 @@ pub(crate) fn run_on(
         let mut kept = None;
         if let Some(bits) = key {
             match scratch.memo::<Vec<u8>, Scan>(bits_key(&bits), bits) {
-                // a kept scan within this share is this share's scan; past it the scan
+                // a kept scan within what is left is the scan here; past it the scan
                 // may run out here, so it is run
-                Memo::Hit(hit) if hit.work() <= share => {
+                Memo::Hit(hit) if hit.work() <= left => {
                     let work = hit.work();
                     let Ok(scan) = hit.charge(|_| Ok::<(), Infallible>(()));
                     // a kept scan was asked nothing that costs work: with none to spend, an answer
@@ -289,7 +299,6 @@ pub(crate) fn run_on(
             if let Some(m) = scan.mark {
                 out.unchecked.push((id, m.site().owed()));
             }
-            sub = Budget::new(share);
             sub.record(work);
             let asked: Vec<(ShapeTest, f64, Knee)> = scan
                 .asks
@@ -327,7 +336,7 @@ pub(crate) fn run_on(
                     mark,
                     asks: asks.clone(),
                 };
-                miss.keep(scratch, scan, sub.used());
+                miss.keep(scratch, scan, sub.used().saturating_sub(before));
             }
             let asked = asks
                 .into_iter()
@@ -583,3 +592,6 @@ pub(crate) fn spans_over<const D: usize>(curve: &NurbsCurve<D>, interval: Extent
         hi.map_or_else(|| domain.max(), |&k| k.min(domain.max())),
     )
 }
+
+#[cfg(test)]
+mod tests;
