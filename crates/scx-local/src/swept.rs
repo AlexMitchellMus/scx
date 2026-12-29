@@ -645,7 +645,8 @@ fn outward(body: &Brep, f: FaceId) -> Result<Option<Vec3>, LocalError> {
 /// The far edges of the flat wall `wall` beside the moved face `pick` ([`Pick::beyond`]), whose own end
 /// the move may pass: what stands past it keeps its own faces (module docs, "A wall passed whole").
 /// None where a wall beside the face is no plane, or where the plane `at` does not surely stay short of a
-/// rail among them ([`is_rail`]): a round would be left there with nothing behind it.
+/// rail among them ([`is_rail`]): a round would be left there with nothing behind it. None either where one
+/// ends past `at` by hardly more than the resolution ([`leaves_a_stub`]).
 fn far_edges(
     body: &Brep,
     pick: &Pick<'_>,
@@ -678,7 +679,10 @@ fn far_edges(
         if !short && rail(body, e, walls, cx)?.map_err(LocalDefect::Tangency)? {
             return Ok(BTreeSet::new());
         }
-        let starts = read.is_some_and(|r| starts_on_the_way(&r, zone));
+        let starts = read.as_ref().is_some_and(|r| starts_on_the_way(r, zone));
+        if starts && read.is_some_and(|r| leaves_a_stub(&r, zone)) {
+            return Ok(BTreeSet::new());
+        }
         let mut meter = Meter::new(walls, cx.stop);
         if short {
             before.insert(e);
@@ -760,7 +764,7 @@ type Held = BTreeMap<EdgeId, FaceId>;
 /// # Errors
 ///
 /// [`MoveRefusal::PassesEnd`], where the face stopped short of that place by the resolution, so that an edge of it
-/// is left aslant. Forward or back, the side then follows what goes out.
+/// is left aslant.
 ///
 /// The outline is read and paid for in [`walls_passed`], which goes before; an edge in line with a wall's costs a
 /// unit here for each of them it is asked with.
@@ -795,27 +799,19 @@ fn runs_out(
         (Convexity::Convex, 1.0)
     };
     let bends = |e: Edge<'_>| convex_mid(body, e.id(), EFF_ZERO_RAD).is_ok_and(|c| c == corner);
-    // Off the face's plane at both ends, by the height an edge aslant beside it climbs.
-    let off = |e: Edge<'_>, climbs: f64| {
-        let high = |p: Point3| (p - from.frame().origin()).dot(z).abs();
-        high(e.start().point()).min(high(e.end().point())) > 0.5 * climbs.abs()
-    };
     for lp in face.loops() {
         let edges: Vec<Edge<'_>> = lp.uses().map(Use::edge).collect();
         let n = edges.len();
         for (i, &e) in edges.iter().enumerate() {
             // An edge aslant to the face, within the resolution: the face stopped that short of what goes out
-            // beside it, and over the whole of a side there may be no wall left to stay on. Forward it would run on
-            // along that. Back it would follow it into the block, where the face's edge on it lies wholly off the
-            // face's plane: the wall between them was too low to stay. An edge on the plane, or that leaves it at
-            // one end, is the face's own border there, and the way back goes along what it borders on.
+            // beside it, and over the whole of a side there may be no wall left to stay on.
             let along = e.end().point() - e.start().point();
             if along.dot(z).abs() > SMOOTH * along.length() {
                 for &x in [i + 1, i + n - 1].iter().filter_map(|&j| edges.get(j % n)) {
                     meter.spend(looks(x))?;
                     let Some(g) = behind(x, f) else { continue };
                     let opens = outward(body, g)?.is_some_and(|m| m.dot(out) > EFF_ZERO_RAD);
-                    if opens && (bends(x) || off(x, along.dot(z))) {
+                    if opens && bends(x) {
                         return Err(MoveRefusal::PassesEnd { faces: vec![f] }.into());
                     }
                 }
@@ -858,6 +854,13 @@ fn runs_out(
         }
     }
     Ok(held)
+}
+
+/// Whether an edge that starts on the way ends past the new plane by no more than twice the resolution: the
+/// wall it leads to beside the face is too low there to stay, or hardly there. Nothing in the body made then says
+/// that the next move goes along that wall, and not along what stands past it (row PF11966).
+fn leaves_a_stub([_, left]: &[HeightReach; 2], zone: f64) -> bool {
+    left.most.lo > READ * zone && left.most.lo <= 2.0 * zone
 }
 
 /// Whether an edge of the heights `gone` over the face and `left` over the new plane surely starts between
