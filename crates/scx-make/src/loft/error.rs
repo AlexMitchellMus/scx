@@ -1218,14 +1218,18 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::RailsMeet { section }) => {
                 write!(f, "two rails meet section {section} at one point")
             }
-            Self::Refused(LoftRefusal::RailMeetsMiddle { span, place }) => write!(
-                f,
-                "the rail comes to the middle of the loft between sections {span} and {}, near ({}, {}, {}): its section would shrink to almost nothing there",
-                span + 1,
-                place.x,
-                place.y,
-                place.z
-            ),
+            Self::Refused(LoftRefusal::RailMeetsMiddle { span, place }) => {
+                f.write_str("the rail comes to the middle of the loft ")?;
+                match span.checked_add(1) {
+                    Some(next) => write!(f, "between sections {span} and {next}")?,
+                    None => write!(f, "after section {span}")?,
+                }
+                write!(
+                    f,
+                    ", near ({}, {}, {}): its section would shrink to almost nothing there",
+                    place.x, place.y, place.z
+                )
+            }
             Self::Refused(LoftRefusal::Shrinks { span }) => write!(
                 f,
                 "a station on span {span} would shrink to nothing: a rail through its middle, or two rails meeting"

@@ -20,7 +20,7 @@
 //!   relative `1e-9`): a rail drawn to start on the path's first station reaches it however
 //!   its end rounded.
 //! - A root at a knot is one value for both spans that share it (exact duplicates only).
-//! - A loft's rail ([`crossing_at`]): a plane met other than exactly once, with the distance
+//! - A loft's rail ([`crossing_in`]): a plane met other than exactly once, with the distance
 //!   changing sign over the rail, is refused by name ([`RailFault`]).
 //! - A sweep's rail ([`crossing_start`], [`crossing_on`]): the stations walk along the path, each taking the
 //!   first crossing on from the station before's (the pin's walk), so a plane that meets
@@ -532,20 +532,11 @@ fn point_at(hom: &[[f64; 4]], s: f64) -> Option<Point3> {
     Some(Point3::new(x / w, y / w, z / w))
 }
 
-/// Where `rail` crosses the plane through `p` square to the unit `t` exactly once, `tiny` the
+/// Where the rail of `spans` crosses the plane through `p` square to the unit `t` exactly once, `tiny` the
 /// document's resolution (module docs), and the crossing's parameter on the rail's spans (a
 /// NURBS rail's own parameter).
-pub(crate) fn crossing_at(
-    rail: &Rail,
-    p: Point3,
-    t: UnitVec3,
-    tiny: f64,
-) -> Result<(f64, Point3), RailFault> {
-    let spans = rail.spans()?;
-    unhalted(|each| crossing_in(&spans, p, t, tiny, each))
-}
-
-/// [`crossing_at`] of the rail of `spans`, with `each` before every span and root is gone over.
+///
+/// `each` comes before every span and root is gone over.
 fn crossing_in<E>(
     spans: &[Span],
     p: Point3,
@@ -591,12 +582,12 @@ enum Place {
 /// How a loft's rail meets a section's plane ([`meeting_at`]).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Meeting {
-    /// It crosses the plane exactly once ([`crossing_at`]): the parameter and the point.
+    /// It crosses the plane exactly once ([`crossing_in`]): the parameter and the point.
     Crosses(f64, Point3),
     /// It meets the plane more than once, or lies in it along runs of its spans: each place it
     /// meets it, in the rail's order (a crossing, or an end of a run), for the section to pick
     /// the one on it, and whether a run of its spans lies in the plane (`lies`, where
-    /// [`crossing_at`] refuses [`RailFault::InPlane`]).
+    /// [`crossing_in`] refuses [`RailFault::InPlane`]).
     Several {
         /// The places, in the rail's order.
         meets: Vec<Meet>,
@@ -619,9 +610,9 @@ pub(crate) struct Meet {
 }
 
 /// Where `rail` meets the plane through `p` square to the unit `t`, `tiny` the document's
-/// resolution: [`crossing_at`]'s one crossing, or else every place it meets it, crossings and
+/// resolution: [`crossing_in`]'s one crossing, or else every place it meets it, crossings and
 /// the ends of each run of its spans that lies in the plane (each of the span's control points
-/// within its rounding, as [`crossing_at`] reads a zero). A root where the distance keeps its
+/// within its rounding, as [`crossing_in`] reads a zero). A root where the distance keeps its
 /// sign is a touch, not a meeting, and so is a run inside the rail that arrives and leaves on
 /// one side; a run's end is the rail's own end or a departure. The section then picks the
 /// place on it (`loft::rails::met_on`): the pin's `rail_crossing` takes a rail's first point on
@@ -630,7 +621,7 @@ pub(crate) struct Meet {
 ///
 /// # Errors
 ///
-/// [`crossing_at`]'s where no span lies in the plane and it is not [`RailFault::Twice`];
+/// [`crossing_in`]'s where no span lies in the plane and it is not [`RailFault::Twice`];
 /// otherwise [`RailFault::TooNear`] where a span off the runs cannot be read or beside a run
 /// lies too near the plane to tell its side, and [`RailFault::Touches`] (or
 /// [`RailFault::Short`]) where it only touches the plane (or never meets it).
@@ -653,15 +644,17 @@ fn meeting_in<E>(
     each: &mut Each<'_, E>,
 ) -> Result<Meeting, Unread<E>> {
     let tv = t.as_vec();
-    // perf: one pass of the spans' coefficients more than `crossing_at`'s, per rail and
+    // perf: one pass of the spans' coefficients more than `crossing_in`'s, per rail and
     // planar section (PF3556); a plane met more than once reads the rail a third time.
-    let mut read: Vec<Result<Reading, RailFault>> = Vec::with_capacity(spans.len());
+    let mut read: Vec<Result<Reading, RailFault>> = Vec::new();
+    let mut lies = false;
     for (k, span) in spans.iter().enumerate() {
         each(span.hom.len()).map_err(Unread::Halted)?;
-        read.push(crossings(spans, k, (p, tv), tiny));
+        let found = crossings(spans, k, (p, tv), tiny);
+        lies |= matches!(found, Ok(Reading::Lies));
+        read.push(found);
     }
     let lying = |k: usize| matches!(read.get(k), Some(Ok(Reading::Lies)));
-    let lies = (0..spans.len()).any(lying);
     if !lies {
         match crossing_in(spans, p, t, tiny, each) {
             Ok((x, at)) => return Ok(Meeting::Crosses(x, at)),
@@ -800,18 +793,18 @@ fn meeting_in<E>(
 }
 
 /// Where a loft's rail meets the plane of a station between two sections, the rail met at the
-/// parameters `between` on them (either order): [`crossing_at`]'s one crossing; where the plane
+/// parameters `between` on them (either order): [`crossing_in`]'s one crossing; where the plane
 /// meets the rail more than once ([`RailFault::Twice`], the places then read by
 /// [`meeting_at`]), the one crossing strictly between. The pin walks each rail on from the
 /// station before's crossing (`rail_crossing`'s cursor), so a rail that meets a station's plane
 /// again outside the stretch between the sections (one running on past the last section and
 /// back across the stations' planes, or whose own end on a section lies within the resolution
 /// of the plane of a station beside it) is met within it, as the pin's. The second read is the one route for a plane met more than once, not a
-/// retry: [`crossing_at`]'s `Twice` says only that it met more than one root.
+/// retry: [`crossing_in`]'s `Twice` says only that it met more than one root.
 ///
 /// # Errors
 ///
-/// [`crossing_at`]'s but `Twice`; [`meeting_at`]'s; [`RailFault::Twice`] where not exactly one
+/// [`crossing_in`]'s but `Twice`; [`meeting_at`]'s; [`RailFault::Twice`] where not exactly one
 /// crossing lies strictly between.
 pub(crate) fn crossing_between<E>(
     spans: &[Span],
@@ -1499,13 +1492,9 @@ fn met<E>(
     let mut roots: Vec<(f64, usize, f64, Kind)> = Vec::new();
     let mut ends: Option<(f64, f64)> = None;
     let mut blocked = None;
-    let order: Vec<usize> = if from.back {
-        (0..spans.len()).rev().collect()
-    } else {
-        (0..spans.len()).collect()
-    };
-    for k in order {
+    for i in 0..spans.len() {
         each(1).map_err(Unread::Halted)?;
+        let k = if from.back { spans.len() - 1 - i } else { i };
         let Some(span) = spans.get(k) else {
             return Err(RailFault::Shape.into());
         };
@@ -2321,11 +2310,75 @@ mod tests {
         meeting_at(rail, Point3::new(x, 0.0, 0.0), UnitVec3::X, 1e-7)
     }
 
+    /// [`crossing_in`] over the spans of `rail`.
+    fn crossing_at(
+        rail: &Rail,
+        p: Point3,
+        t: UnitVec3,
+        tiny: f64,
+    ) -> Result<(f64, Point3), RailFault> {
+        let spans = rail.spans()?;
+        unhalted(|each| crossing_in(&spans, p, t, tiny, each))
+    }
+
     fn at(t: f64, y: f64, leaves: Option<bool>) -> Meet {
         Meet {
             t,
             at: Point3::new(0.0, y, 0.0),
             leaves,
+        }
+    }
+
+    /// A walk over 10,000 spans from either end asks for its first span before all else: stopped
+    /// there it asks no more, and where that span lies in the plane it ends after it. Its roots
+    /// come in its own order.
+    #[test]
+    fn a_walk_over_a_long_rail_ends_at_its_first_span() {
+        // the first leg in the plane, the next two across it and back, then a long way off it
+        let mut points = vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 2.0, 0.0]];
+        points.push([-1.0, 3.0, 0.0]);
+        points.extend((4..=10_000).map(|i| [1.0, f64::from(i), 0.0]));
+        for back in [false, true] {
+            if back {
+                points.reverse();
+            }
+            let spans = polyline(&points).spans().unwrap();
+            assert_eq!(spans.len(), 10_000);
+            let nth = |i: usize| if back { spans.len() - 1 - i } else { i };
+            let ask = |x: f64, halt: usize| {
+                let at = if back {
+                    f64::INFINITY
+                } else {
+                    f64::NEG_INFINITY
+                };
+                let (p, mut calls) = (Point3::new(x, 0.0, 0.0), 0);
+                let got = met(
+                    &spans,
+                    p,
+                    UnitVec3::X,
+                    1e-7,
+                    Walked { at, back },
+                    &mut |_| {
+                        calls += 1;
+                        if calls == halt { Err(()) } else { Ok(()) }
+                    },
+                );
+                (calls, got)
+            };
+            let (calls, got) = ask(0.0, usize::MAX);
+            let Ok(got) = got else { panic!("read") };
+            assert_eq!(got.blocked, Some((nth(0), RailFault::InPlane)));
+            assert_eq!((calls, got.roots.len()), (2, 0));
+
+            let (calls, got) = ask(0.0, 1);
+            assert!(matches!(got, Err(Unread::Halted(()))));
+            assert_eq!(calls, 1);
+
+            let (calls, got) = ask(0.5, usize::MAX);
+            let Ok(got) = got else { panic!("read") };
+            let order: Vec<usize> = got.roots.iter().map(|r| r.1).collect();
+            assert_eq!(order, [nth(1), nth(2), nth(3)]);
+            assert!(calls >= 2 * spans.len(), "{calls}");
         }
     }
 

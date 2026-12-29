@@ -428,7 +428,7 @@ impl Met {
 pub(super) enum Astray {
     /// The rail meets `section`'s plane again between its meetings with it and a section
     /// beside it: `fault` is [`RailFault::InPlane`] where a run of it lies in the plane,
-    /// else [`RailFault::Twice`] (the refusal [`crate::sweep::rail::crossing_at`] gives).
+    /// else [`RailFault::Twice`] (the refusal [`crossing_between`] gives).
     Plane { section: usize, fault: RailFault },
     /// Its meetings' parameters do not run one way along it.
     TurnsBack,
@@ -2605,6 +2605,18 @@ mod tests {
         assert!(seen <= 9 + 8 * 512, "{seen}");
     }
 
+    /// The refusal names the two sections, and a section past every count without the next.
+    #[test]
+    fn a_rail_at_the_middle_is_told_with_its_sections() {
+        let told = |span: usize| {
+            let place = Point3::new(1.0, 2.0, 3.0);
+            LoftError::Refused(LoftRefusal::RailMeetsMiddle { span, place }).to_string()
+        };
+        assert!(told(1).contains("between sections 1 and 2, near (1, 2, 3)"));
+        let last = format!("after section {}, near", usize::MAX);
+        assert!(told(usize::MAX).contains(&last));
+    }
+
     /// A rail of 10,000 spans in one line beside a round section: every reading of it goes over them all,
     /// charged a span at a time and ended by a stop in the middle, and the search of a loft along it
     /// passes on that its grant is spent.
@@ -2636,6 +2648,8 @@ mod tests {
         };
         let (seen, got) = read(usize::MAX);
         assert!(got.is_ok() && seen >= SPANS, "{seen} {got:?}");
+        // (the 5,000th call, about the 2,500th span: each is asked for before it is looked at, and
+        // again before it is read)
         let (seen, got) = read(5000);
         assert!(
             matches!(got, Err(Unread::Halted(LoftError::Stopped(_)))),
