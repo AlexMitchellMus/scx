@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The filling between two boss walls of which at least one is a cone.
+//! The filling between two boss walls where at least one is a cone or the ball varies.
 //!
 //! The ball's centre no longer runs along the axes. Where the walls draw apart upwards it
 //! climbs in front, crosses over the gap at the *saddle* and comes down behind
@@ -34,7 +34,6 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Blend;
 use scx_surface::{Cone, Cylinder, Surface};
 
-use super::apart;
 use super::crest::Crest;
 use super::lid::{self, Work};
 use super::ridge::WHOLE;
@@ -47,6 +46,7 @@ use super::{
     Asked, BetweenAsk, BetweenError, Filled, LEAST_ZONES, MadeBetween, Placing, one,
     operand_origins, placed, radius, rounds_asked, shared_edges, united,
 };
+use super::{apart, height};
 use crate::MadeBlend;
 
 /// How many places an edge of a wall is read at to see whether it reaches under the filling.
@@ -270,8 +270,9 @@ impl Gap {
     }
 
     /// The path of a ball of radius `size`.
-    fn track(&self, size: f64) -> Track {
+    fn track(&self, size: f64) -> Track<'static> {
         Track {
+            law: None,
             flanks: self.flanks,
             apart: self.apart,
             size,
@@ -649,7 +650,7 @@ fn rounds(
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Rounds, BetweenError> {
+) -> Result<Rounds<'static>, BetweenError> {
     let least = LEAST_ZONES * zone;
     let tracks = sizes.map(|r| gap.track(r));
     let asks = asked.either();
@@ -870,7 +871,43 @@ pub(super) fn fill(
     ];
     let [read_a, read_b] = &reads;
     let levels = Gap::levels([read_a, read_b], &tracks, zone)?;
-    let rounds = rounds(&gap, sizes, &asked, levels, zone, budget, cx.stop)?;
+    // A varying ball used the largest control for the wall read. Its facing strip
+    // contains every smaller one. From here use the actual contacts, including at the rims.
+    let law = near
+        .first()
+        .and_then(|n| n.from)
+        .map(|from| {
+            let request = asks.get(first).ok_or(BetweenError::NoAsks)?;
+            height::place(
+                gap.pair(levels[0]),
+                &request.size,
+                first,
+                gap.seat.height(from),
+                levels,
+                zone,
+            )
+        })
+        .transpose()?;
+    let tracks = tracks.map(|track| Track {
+        law: law.as_ref(),
+        ..track
+    });
+    let rounds = if let Some(law) = &law {
+        let both = Rounds::Two(tracks);
+        // The two arcs are mirrors, so the caps cut both over the same heights.
+        let over = super::sheet::reach(&both, 0, levels).ok_or(BetweenError::LawExtent)?;
+        height::check(
+            gap.pair(levels[0]),
+            law,
+            first,
+            [over.min(), over.max()],
+            zone,
+        )
+        .map_err(|_| BetweenError::LawExtent)?;
+        both
+    } else {
+        rounds(&gap, sizes, &asked, levels, zone, budget, cx.stop)?
+    };
     let halves = match (&rounds, asked.halves.clone()) {
         (Rounds::Two(_), halves) => halves?,
         (_, halves) => [halves.map_or(first, |h| h[0]); 2],
@@ -929,6 +966,7 @@ pub(super) fn fill(
         {
             ridge(&gap, sizes, halves, levels, c.lowest, zone)
         }
+        (_, e) if law.is_some() => e,
         (_, e) => unmade(e, &gap, (sizes, halves), levels[0]),
     })?;
     cx.scratch

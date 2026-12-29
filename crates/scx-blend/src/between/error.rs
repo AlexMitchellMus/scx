@@ -106,6 +106,21 @@ pub enum BetweenError {
         /// [`Self::TooSmall`] names one.
         fits: Option<Length>,
     },
+    /// The varying ball leaves no material at this height, even if it does everywhere else.
+    RollsThroughAt {
+        /// The ask.
+        ask: usize,
+        /// Axial distance of the centre from the start of the overlap.
+        height: Length,
+    },
+    /// The law's starting vertex is missing or lies on neither end of the overlap.
+    LawStart {
+        /// The ask.
+        ask: usize,
+    },
+    /// The varying ball was not proved to leave two separate, unfolded rounds
+    /// through both end planes, including the extension needed to trim them.
+    LawExtent,
     /// The ball is too large for these walls at the body's resolution: its round is flat to
     /// the zone, the rounds in front and behind meet again beyond the smaller wall, or
     /// the round of a ball larger than both walls is not fitted within what its proof allows.
@@ -195,7 +210,7 @@ pub enum BetweenError {
         /// The face across it.
         face: FaceId,
     },
-    /// Another size than a ball's constant radius.
+    /// A size or combination of sizes these walls do not take.
     SizeKind {
         /// The ask.
         ask: usize,
@@ -213,11 +228,11 @@ pub enum BetweenError {
     Union(Box<BooleanError>),
     /// Where the walls touch, how near another face lies behind one of them is not read.
     Clearance(BodyqError),
-    /// The net of a round between tapered walls was not made.
+    /// The net of a round between walls was not made.
     Net(Box<NetError>),
-    /// An edge of a round between tapered walls was not laid onto one of its faces.
+    /// An edge of a round between walls was not laid onto one of its faces.
     Edge(Box<PcurveFitError>),
-    /// The filling between tapered walls did not close.
+    /// The filling between walls did not close.
     Filling(Box<RegionError>),
     /// A round's definition was not made.
     Definition,
@@ -251,6 +266,8 @@ impl BetweenError {
             | Self::Apart
             | Self::TooSmall { .. }
             | Self::RollsThrough { .. }
+            | Self::RollsThroughAt { .. }
+            | Self::LawStart { .. }
             | Self::TooLarge { .. }
             | Self::Grazes { .. }
             | Self::RunsOn { .. }
@@ -264,6 +281,7 @@ impl BetweenError {
             | Self::AxesLean { .. }
             | Self::WallsCross
             | Self::EndNotSquare { .. }
+            | Self::LawExtent
             | Self::SizeKind { .. }
             | Self::Section { .. } => ErrorKind::Unsupported,
             Self::Curve(e) => e.kind(),
@@ -311,7 +329,7 @@ impl BetweenError {
         }
     }
 
-    /// As [`Self::curve`], for the net of a round between tapered walls.
+    /// As [`Self::curve`], for the net of a round between walls.
     pub(super) fn net(e: NetError) -> Self {
         if e.kind() == ErrorKind::Cancelled {
             Self::Stopped
@@ -380,6 +398,19 @@ impl fmt::Display for BetweenError {
                     write!(f, "; a radius of {} mm fills this gap", r.mm())
                 })
             }
+            Self::LawExtent => write!(
+                f,
+                "the radius law does not give two proved, separate rounds through both ends"
+            ),
+            Self::LawStart { ask } => write!(
+                f,
+                "ask {ask} needs a starting vertex at one end of the common height"
+            ),
+            Self::RollsThroughAt { ask, height } => write!(
+                f,
+                "the ball of ask {ask} rolls through the gap at height {} mm",
+                height.mm()
+            ),
             Self::RollsThrough { asks, ask, fits } => {
                 write!(
                     f,
@@ -451,7 +482,10 @@ impl fmt::Display for BetweenError {
                 "a side ends, across the gap, on a face whose surface does not close the gap"
             ),
             Self::SizeKind { .. } => {
-                write!(f, "a round between faces is built at one constant radius")
+                write!(
+                    f,
+                    "these sides need a radius or one rolling radius law for both rounds between cylindrical bosses"
+                )
             }
             Self::Section { .. } => {
                 write!(f, "a round between faces is built with a circular section")
@@ -459,7 +493,7 @@ impl fmt::Display for BetweenError {
             Self::Curve(_) => write!(f, "an edge's extent is not read"),
             Self::Make(_) => write!(f, "the filling is not made"),
             Self::Union(_) => write!(f, "the filling is not united with the body"),
-            Self::Net(_) => write!(f, "a round between tapered walls is not fitted"),
+            Self::Net(_) => write!(f, "a round between walls is not fitted"),
             Self::Edge(_) => write!(f, "an edge of a round is not laid onto its face"),
             Self::Filling(_) => write!(f, "the filling does not close"),
             Self::Clearance(_) => write!(f, "how thick a side is where the two touch is not read"),
@@ -517,10 +551,13 @@ impl scx_brep::Located for BetweenError {
             | Self::Apart
             | Self::TooSmall { .. }
             | Self::RollsThrough { .. }
+            | Self::RollsThroughAt { .. }
+            | Self::LawStart { .. }
             | Self::TooLarge { .. }
             | Self::FillsMeet { .. }
             | Self::AxesLean { .. }
             | Self::WallsCross
+            | Self::LawExtent
             | Self::SizeKind { .. }
             | Self::Section { .. }
             | Self::Curve(_)

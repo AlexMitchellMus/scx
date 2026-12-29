@@ -10,7 +10,7 @@
 //! **What is built.** Straight boss walls: each side is faces of one cylinder with the
 //! material inside, and the two axes are parallel. Square to the axes the walls are two
 //! circles of radii `R1` and `R2`, `D` apart, and a ball of radius `r` that touches both has its
-//! centre `R1 + r` from one and `R2 + r` from the other. Its path is a line along the axes, so
+//! centre `R1 + r` from one and `R2 + r` from the other. At constant radius its path is a line, so
 //! each round is an exact cylinder, tangent to each wall along a line. Nothing is sampled or
 //! fitted.
 //!
@@ -18,6 +18,14 @@
 //! The ball's centre is then `r` from the plane and `R + r` from the axis, its path a line as
 //! before. Two flat walls leave no such line that closes a gap, and a groove's floor would be
 //! swallowed by one round: both are refused as the walls they are ([`BetweenError::Wall`]).
+//!
+//! **Variable radius.** One rolling radius law can supply both rounds between separate
+//! cylinders with square ends ([`BetweenAsk::size`]). For centre `C(h)` and radius `r(h)`
+//! at axial height `h`, a point `P` of the envelope satisfies both `|P - C|² = r²` and
+//! `(P - C) dot C' = -r r'`. The wall contacts lie at height `h`. The intervening arc
+//! can leave that plane. Its centre is `C - C' r r' / |C'|²`. The end planes trim this
+//! envelope, using the same polynomial past the ends where necessary. A roll-through
+//! names a height from the chosen end ([`BetweenError::RollsThroughAt`]).
 //!
 //! **Tapered walls.** A side may be faces of one cone about such an axis instead ([`taper`]),
 //! beside a boss, not beside a flat wall.
@@ -105,6 +113,7 @@ use crate::{MadeBlend, Size};
 mod apart;
 mod crest;
 mod error;
+mod height;
 mod lid;
 mod ridge;
 mod section;
@@ -134,7 +143,11 @@ fn one<T>(pair: &[T; 2], i: usize) -> &T {
 pub struct BetweenAsk {
     /// The faces of side A and of side B, each in any order.
     pub sides: [Vec<FaceId>; 2],
-    /// The size: a ball's radius.
+    /// A ball's radius. For two separate cylindrical bosses with square ends, a single
+    /// ask for both rounds also takes a one-piece rolling radius [law](crate::EdgeLaw).
+    /// Its first value is at the end of the common height containing the vertex
+    /// [from](crate::EdgeLaw::from), its last at the other end. The parameter between
+    /// them is the height of the ball's centre as a fraction of that overlap.
     pub size: Size,
     /// The cross-section.
     pub section: Section,
@@ -233,6 +246,8 @@ struct Gap {
 #[derive(Debug, Clone, Copy)]
 struct Asked {
     ask: usize,
+    /// The law's start in the original body, before earlier fillings can renumber vertices.
+    from: Option<Point3>,
     /// Its point.
     near: Option<Point3>,
     /// Whether it names the gap's two sides the other way round.
@@ -386,9 +401,7 @@ fn gaps<'a>(
     let mut places: BTreeMap<[Vec<FaceId>; 2], usize> = BTreeMap::new();
     for (i, ask) in asks.into_iter().enumerate() {
         stop.check()?;
-        let Size::Radius(size) = ask.size else {
-            return Err(BetweenError::SizeKind { ask: i });
-        };
+        let (size, from) = height::read(body, ask, i)?;
         if ask.section != Section::Circle {
             return Err(BetweenError::Section { ask: i });
         }
@@ -418,6 +431,7 @@ fn gaps<'a>(
         let turned = a > b;
         let asked = Asked {
             ask: i,
+            from,
             near: ask.near,
             turned,
         };
@@ -452,6 +466,8 @@ fn gaps<'a>(
 fn radius(asks: &[BetweenAsk], i: usize) -> f64 {
     match asks.get(i).map(|a| &a.size) {
         Some(Size::Radius(r)) => r.mm(),
+        // The largest control bounds the wall strip read before the overlap is known.
+        Some(Size::Law(law)) => law.largest(),
         _ => f64::NAN,
     }
 }
@@ -582,6 +598,12 @@ fn fill_as_asked(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Filled, BetweenError> {
+    if let Some(a) = gap.iter().find(|a| a.from.is_some()) {
+        if gap.len() != 1 || taper::is_tapered(body, sides) {
+            return Err(BetweenError::SizeKind { ask: a.ask });
+        }
+        return taper::fill(body, sides, gap, asks, budget, cx);
+    }
     if taper::is_tapered(body, sides) {
         return taper::fill(body, sides, gap, asks, budget, cx);
     }

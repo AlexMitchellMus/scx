@@ -1,0 +1,234 @@
+// Written for solidcorex. Apache-2.0.
+//! Issue 610. Check the returned body against the two offset circles, and its net
+//! against both equations of the moving sphere, independently of the blend solver.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+use std::sync::Arc;
+
+use scx_blend::{BetweenAsk, BetweenError, EdgeLaw, MadeBetween, MadeBlend, Size};
+use scx_bodyq::{Tangency, tangent_all_along};
+use scx_brep::op::Outcome;
+use scx_brep::{Brep, FaceId};
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
+use scx_num::vector3d::Vec3;
+use scx_surface::Surface;
+use scx_surface::blend::{LawRound, Measure, Size as DefSize, StationCache};
+
+use crate::between_faces::{ask, bosses, centre, refused, run, section_area, walls};
+use crate::between_tapered::{TURN, frustum};
+use crate::sc::b3::{block, close, full_clean, mm, p2, p3, shells, union, vol};
+
+fn sides(body: &Brep, [a, b]: [f64; 2], d: f64) -> [Vec<FaceId>; 2] {
+    [walls(body, [0.0, 0.0], a), walls(body, [d, 0.0], b)]
+}
+
+fn varying(b: &Brep, sides: [Vec<FaceId>; 2], start: f64, values: &[f64]) -> BetweenAsk {
+    let from = b
+        .vertices()
+        .find(|v| (v.point().z - start).abs() < 1e-8)
+        .unwrap()
+        .id();
+    let values: Vec<_> = values.iter().copied().map(mm).collect();
+    let law = EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &values, from).unwrap();
+    // Exercise the raw variant even in the constant case. Size::law already reduces it.
+    BetweenAsk {
+        size: Size::Law(Arc::new(law)),
+        ..ask(sides, 1.0)
+    }
+}
+
+#[test]
+fn a_constant_law_keeps_the_analytic_body_and_names() {
+    let b = bosses([15.0; 2], 40.0, [30.0; 2]);
+    let sides = sides(&b, [15.0; 2], 40.0);
+    let scalar = run(&b, &[ask(sides.clone(), 10.0)]).unwrap();
+    let out = run(&b, &[varying(&b, sides, 0.0, &[10.0; 4])]).unwrap();
+    assert_eq!(
+        scx_record::write_text(out.body()).unwrap(),
+        scx_record::write_text(scalar.body()).unwrap()
+    );
+    assert_eq!(out.made, scalar.made);
+    close(
+        vol(out.body()) - vol(&b),
+        3_748.963_723,
+        1e-8,
+        "known constant filling",
+    );
+}
+
+#[test]
+fn one_height_without_material_names_the_distance_from_either_start() {
+    // At R = 12 and D = 36 the waist closes at r = 7.5. Over 32 mm this law
+    // is exactly 7.5 + (h - 11)^2 / 256, with no change of sign to find.
+    let b = bosses([12.0; 2], 36.0, [32.0, 38.0]);
+    let sides = sides(&b, [12.0; 2], 36.0);
+    let mut values = [7.972_656_25, 6.597_656_25, 9.222_656_25];
+    for (start, want) in [(0.0, 11.0), (32.0, 21.0)] {
+        let request = varying(&b, sides.clone(), start, &values);
+        let e = refused(&b, &[request]);
+        assert_eq!(e.kind(), ErrorKind::Refused);
+        let BetweenError::RollsThroughAt { ask: 0, height } = e else {
+            panic!("{e:?}")
+        };
+        assert!((height.mm() - want).abs() < 1e-10, "{e}");
+        assert!(e.to_string().contains(&height.mm().to_string()));
+        values.reverse();
+    }
+}
+
+#[test]
+fn the_second_of_two_stationary_radii_is_an_isolated_touch() {
+    // r = 7.5 + 3 (u - a)^2 (u + b) has a maximum before its minimum at a.
+    // Both end rates are positive. Neither the endpoints nor a sign test finds it.
+    let body = bosses([12.0; 2], 36.0, [32.0; 2]);
+    let (a, b) = (355.0 / 512.0, 1.0 / 16.0);
+    let first = 7.5 + 3.0 * a * a * b;
+    let step = a * a - 2.0 * a * b;
+    let values = [
+        first,
+        first + step,
+        first + 2.0 * step + b - 2.0 * a,
+        7.5 + 3.0 * (1.0 - a) * (1.0 - a) * (1.0 + b),
+    ];
+    let request = varying(&body, sides(&body, [12.0; 2], 36.0), 0.0, &values);
+    let e = refused(&body, &[request]);
+    let BetweenError::RollsThroughAt { ask: 0, height } = e else {
+        panic!("{e:?}")
+    };
+    assert!((height.mm() - 32.0 * a).abs() < 1e-10, "{e}");
+}
+
+#[test]
+fn a_cap_cut_cannot_continue_the_ball_through_the_gap() {
+    let b = bosses([12.0; 2], 36.0, [32.0; 2]);
+    let request = varying(&b, sides(&b, [12.0; 2], 36.0), 0.0, &[7.501, 10.0]);
+    assert!(matches!(refused(&b, &[request]), BetweenError::LawExtent));
+}
+
+#[test]
+fn the_start_has_to_name_an_end_of_the_overlap() {
+    let b = bosses([15.0; 2], 40.0, [30.0, 41.0]);
+    let request = varying(&b, sides(&b, [15.0; 2], 40.0), 41.0, &[8.0, 10.0]);
+    assert!(matches!(
+        refused(&b, &[request]),
+        BetweenError::LawStart { ask: 0 }
+    ));
+}
+
+/// Identify the adjacent cylinder of every rail segment in the result. A seam can
+/// split either contact, so counting two smooth edges alone would miss a lost rail.
+fn both_rails(b: &Brep, round: &MadeBetween) {
+    let mut touched = [false; 2];
+    for u in b.face(round.face()).unwrap().uses() {
+        let edge = u.edge();
+        let other = edge.fins().find(|f| f.face != round.face()).unwrap().face;
+        let Surface::Cylinder(c) = b.face(other).unwrap().surface() else {
+            continue;
+        };
+        let t =
+            tangent_all_along(b, edge.id(), TURN, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert!(matches!(t, Tangency::Tangent { .. }), "{t:?}");
+        touched[usize::from(c.frame().origin().x > 1.0)] = true;
+    }
+    assert_eq!(touched, [true; 2]);
+}
+
+#[test]
+fn the_moving_sphere_and_its_derivative_hold_across_both_rounds() {
+    // The overlap starts 7 mm up and ends at the shorter boss. The end slopes vanish.
+    let plate = block([-60.0, -60.0, -3.0], [100.0, 60.0, 7.0]);
+    let radii = [15.0; 2];
+    for [a, b] in [[0.0, 0.5], [0.25, 0.8], [0.1, 0.45]] {
+        let left = frustum([0.0, 0.0, 7.0], radii, 30.0, a);
+        let right = frustum([40.0, 0.0, 7.0], radii, 36.0, b);
+        let body = union(&union(&plate, &left), &right);
+        let sides = sides(&body, radii, 40.0);
+        let request = varying(&body, sides.clone(), 7.0, &[8.0, 8.0, 10.0, 10.0]);
+        let out = run(&body, &[request]).unwrap();
+        full_clean(out.body(), "cubic law");
+        assert_eq!(shells(out.body()), 1);
+        assert_eq!(out.made.len(), 2);
+        let added = vol(out.body()) - vol(&body);
+        let constant = |r| 30.0 * section_area(radii, 40.0, [r; 2]);
+        assert!(constant(8.0) < added && added < constant(10.0), "{added}");
+        for (m, sign) in out.made.iter().zip([1.0, -1.0]) {
+            both_rails(out.body(), m);
+            assert_eq!(m.ask(), 0);
+            for (wall, f) in sides.iter().zip(m.between()) {
+                assert!(wall.contains(&f));
+            }
+            let MadeBlend::Rolled(def) = m.blend() else {
+                panic!("no roll")
+            };
+            let DefSize::Law(law) = def.size() else {
+                panic!("no law")
+            };
+            let face = out.body().face(m.face()).unwrap();
+            let surface = face.surface();
+            let vs = surface.net().unwrap().domain().y_interval();
+            let tol = body.resolution().zone().mm();
+            for u in [0.125, 0.25, 0.5, 0.75, 0.875] {
+                let p = law.origin() + u / law.scale();
+                let s = def.station_in(p, &mut StationCache::new()).unwrap();
+                let z = 7.0 + 30.0 * u;
+                let r = 8.0 + 2.0 * u * u * (3.0 - 2.0 * u);
+                let rate = 12.0 * u * (1.0 - u) / 30.0;
+                let y = sign * ((15.0 + r) * (15.0 + r) - 400.0).sqrt();
+                let c = p3(20.0, y, z);
+                let velocity = Vec3::new(0.0, (15.0 + r) * rate / y, 1.0);
+                assert!((s.centre() - c).length() < tol);
+                assert!((s.radius() - r).abs() < tol);
+                let feet = [0.0, 40.0].map(|x| {
+                    let axis = p3(x, 0.0, z);
+                    axis + (c - axis) * (15.0 / (15.0 + r))
+                });
+                for (got, want) in s.feet().into_iter().zip(feet) {
+                    assert!((got - want).length() < tol);
+                }
+                for v in [vs.min(), vs.mid(), vs.max()] {
+                    let q = surface.point(p2(p, v));
+                    let d = q - c;
+                    assert!((d.length() - r).abs() < tol, "sphere at {q:?}");
+                    assert!(
+                        (d.dot(velocity) + r * rate).abs() < tol * velocity.length(),
+                        "envelope at {q:?}"
+                    );
+                    if v == vs.mid() && u == 0.5 {
+                        assert!((q.z - (7.0 + 15.722_900_582_548_265)).abs() < tol, "{q:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn nonzero_end_slopes_cut_the_caps_between_unequal_bosses() {
+    let radii = [15.0, 10.0];
+    let b = bosses(radii, 35.0, [30.0; 2]);
+    let mut sides = sides(&b, radii, 35.0);
+    sides.reverse();
+    let request = varying(&b, sides, 30.0, &[8.0, 10.0]);
+    let out = run(&b, &[request]).unwrap();
+    full_clean(out.body(), "linear law from the top");
+    assert_eq!(out.made.len(), 2);
+    for m in &out.made {
+        both_rails(out.body(), m);
+        let MadeBlend::Rolled(def) = m.blend() else {
+            panic!("no roll")
+        };
+        let DefSize::Law(law) = def.size() else {
+            panic!("no law")
+        };
+        for h in [0.0, 6.0, 24.0, 30.0] {
+            let t = law.origin() + h / (30.0 * law.scale());
+            let s = def.station_in(t, &mut StationCache::new()).unwrap();
+            let [x, y] = centre(radii, 35.0, 8.0 + h / 15.0);
+            let want = p3(x, s.centre().y.signum() * y, 30.0 - h);
+            assert!((s.centre() - want).length() < b.resolution().zone().mm());
+            assert!(s.feet()[0].x > s.feet()[1].x);
+        }
+    }
+}
