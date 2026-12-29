@@ -25,6 +25,9 @@
 //! touch although the gap may turn there; nor is an end of the curve that does not run the
 //! partner's way, nor a place at the circle's centre. Where the curve stops, as at a cusp, it touches
 //! only what it comes along or leaves along.
+//!
+//! **Stretches.** Two runs along the partner are one stretch only where the curve between them runs
+//! its way too. A step across it, however short, parts them: each is then given for itself.
 
 use core::cmp::Ordering;
 use core::fmt;
@@ -86,10 +89,10 @@ pub enum TouchPick {
 /// How a curve's touches are read.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TouchTolerance {
-    /// Two lengths this near count as one: a gap no larger is a tangency, places no farther apart
-    /// along the curve are one place, and the curve runs along the partner over a stretch where its
-    /// gap would drift by no more over the whole curve, and leans by no more than a hundredth of a
-    /// radian. At least [`MIN_TOLERANCE_ROUNDINGS`] roundings of the largest
+    /// Two lengths this near count as one: a gap no larger is a tangency, plain places no farther
+    /// apart along the curve are one place, and the curve runs along the partner over a stretch
+    /// where its gap would drift by no more over the whole curve, and leans by no more than a
+    /// hundredth of a radian. At least [`MIN_TOLERANCE_ROUNDINGS`] roundings of the largest
     /// coordinate, and eight times what the curve runs over one rounding of its parameter.
     pub length: f64,
     /// The largest angle, in radians, between the tangents of two pieces that still join smoothly.
@@ -403,6 +406,8 @@ struct Search<'a> {
     /// The size of [`Partner::rate`] up to which the curve runs the partner's way: over the whole
     /// curve the gap then drifts by no more than the length tolerance. At most [`MOST_LEVEL`].
     level: f64,
+    /// What the gaps of two places may differ by through the rounding of the points alone.
+    blur: f64,
 }
 
 /// The most a curve may lean on its partner's way, in radians, and still run that way, however short
@@ -417,6 +422,23 @@ struct Shell {
     /// No more than the distance of any of its points, and no less.
     away: [f64; 2],
 }
+
+/// Places next to each other along the curve taken as one ([`Search::joined`]).
+struct Run {
+    /// The first taken in; of plain places the one that stands for all.
+    touch: Touch,
+    /// Whether a stretch is among them.
+    stretch: bool,
+    /// From the first place taken in to the end of the last.
+    over: [f64; 2],
+    /// The least and the greatest gap at the ends of what is taken in.
+    gaps: [f64; 2],
+    /// Between two stretches, in order: what [`Search::bridged`] says yes to.
+    bridges: Vec<[f64; 2]>,
+}
+
+/// How many parts of a piece between two stretches are read ([`Search::bridged`]).
+const BRIDGE_PARTS: usize = 8;
 
 /// How many times the nearest distance the farthest of a [`Shell`] may be.
 const SHELL: f64 = 4.0;
@@ -831,53 +853,153 @@ impl Search<'_> {
             let ends = a.over[0].total_cmp(&b.over[0]);
             ends.then(b.over[1].total_cmp(&a.over[1]))
         });
-        let mut out: Vec<Touch> = Vec::new();
+        let mut runs: Vec<Run> = Vec::new();
         for t in found {
             charge_units(budget, stop, units)?;
-            let joins = match out.last() {
-                Some(o) => self.close(o.over[1], t.over[0], budget, stop)?,
+            let next = self.alone(t);
+            let taken = match runs.last_mut() {
+                Some(o) => self.takes_in(o, &next, budget, stop)?,
                 None => false,
             };
-            match out.last_mut().filter(|_| joins) {
-                Some(o) => self.join(o, t),
-                None => out.push(t),
+            if !taken {
+                runs.push(next);
             }
         }
         // the seam read from its two sides is one place, that of a stretch where one ends there
         if seam
-            && out.len() > 1
-            && let (Some(a), Some(b)) = (out.first().copied(), out.last().copied())
-            && self.close(first, a.over[0], budget, stop)?
-            && self.close(b.over[1], last, budget, stop)?
+            && runs.len() > 1
+            && let (Some(a), Some(b)) = (runs.first(), runs.last())
         {
-            let plain = |t: &Touch| t.over[0] == t.over[1];
-            if plain(&b) {
-                out.pop();
-                if let Some(a) = out.first_mut().filter(|a| plain(a)) {
-                    a.turns |= b.turns;
+            let met = a.over[0] <= first && b.over[1] >= last;
+            match (a.stretch, b.stretch) {
+                (false, false) => {
+                    if self.about_seam(a.over[1], b.over[0], budget, stop)? {
+                        let turns = b.touch.turns;
+                        runs.pop();
+                        if let Some(a) = runs.first_mut() {
+                            a.touch.turns |= turns;
+                        }
+                    }
                 }
-            } else if plain(&a) {
-                out.remove(0);
+                (true, false) if met => {
+                    runs.pop();
+                }
+                (false, true) if met => {
+                    runs.remove(0);
+                }
+                _ => {}
             }
         }
-        Ok(out)
+        Ok(runs.iter().map(|r| self.of(r)).collect())
     }
 
-    /// `o` and the next place `t`, no farther along than the tolerance, as one: at the proved one
-    /// where one is, in the middle where one is a stretch.
-    fn join(&self, o: &mut Touch, t: Touch) {
-        let over = [o.over[0].min(t.over[0]), o.over[1].max(t.over[1])];
-        let stretch = [*o, t].iter().any(|x| x.over[0] < x.over[1]);
-        let at = if stretch {
-            0.5 * over[0] + 0.5 * over[1]
-        } else if t.turns && !o.turns {
-            t.at
-        } else {
-            o.at
+    fn alone(&self, touch: Touch) -> Run {
+        let [a, b] = touch.over.map(|t| self.partner.gap(self.curve.point(t)));
+        Run {
+            touch,
+            stretch: touch.over[0] < touch.over[1],
+            over: touch.over,
+            gaps: [a.min(b), a.max(b)],
+            bridges: Vec::new(),
+        }
+    }
+
+    /// The touch of a run: for a stretch in its middle, but on what was found to run along the partner.
+    fn of(&self, run: &Run) -> Touch {
+        if !run.stretch {
+            return run.touch;
+        }
+        let mid = 0.5 * run.over[0] + 0.5 * run.over[1];
+        let next = run.bridges.partition_point(|b| b[1] <= mid);
+        let at = match run.bridges.get(next) {
+            Some(&[a, b]) if a < mid => {
+                if mid - a <= b - mid {
+                    a
+                } else {
+                    b
+                }
+            }
+            _ => mid,
         };
-        let over = if stretch { over } else { [at, at] };
-        // two turns are two: they may take each other back
-        *o = self.touch(at, over, !stretch && (o.turns != t.turns));
+        self.touch(at, run.over, false)
+    }
+
+    /// Whether `t`, the next along the curve, is one with `o`, and then `o` with it taken in.
+    ///
+    /// Two plain places are one where the curve is no longer than the length tolerance from the first
+    /// one taken in to the last: the proved one where one is. With a stretch it is not enough to be
+    /// near: the curve may go from one run along the partner to the next by a step across it. What is
+    /// between has to run the partner's way too ([`Self::bridged`]), and the gap to stay within the
+    /// tolerance over the whole.
+    fn takes_in(&self, o: &mut Run, t: &Run, budget: &mut Budget, stop: &Stop) -> Result<bool> {
+        let over = [o.over[0].min(t.over[0]), o.over[1].max(t.over[1])];
+        let gaps = [o.gaps[0].min(t.gaps[0]), o.gaps[1].max(t.gaps[1])];
+        if o.stretch || t.stretch {
+            let from = if o.stretch { o.over[1] } else { o.over[0] };
+            let between = [from, t.over[0]];
+            if gaps[1] - gaps[0] > self.tol.length + self.blur
+                || !self.bridged(between, budget, stop)?
+            {
+                return Ok(false);
+            }
+            if between[0] < between[1] {
+                o.bridges.push(between);
+            }
+            o.stretch = true;
+        } else {
+            if !self.close(over[0], over[1], budget, stop)? {
+                return Ok(false);
+            }
+            let at = if t.touch.turns && !o.touch.turns {
+                t.touch.at
+            } else {
+                o.touch.at
+            };
+            // two turns are two: they may take each other back
+            o.touch = self.touch(at, [at, at], o.touch.turns != t.touch.turns);
+        }
+        (o.over, o.gaps) = (over, gaps);
+        Ok(true)
+    }
+
+    /// Whether what lies between two stretches belongs to them: nothing, or no more of the curve than
+    /// the length tolerance that runs the partner's way wherever it is read, on both sides of each
+    /// break and at places between them. About a stop, or where a search ends short, no enclosure
+    /// says so. Where the points' rounding hides the way, the gap must be the same but for that.
+    fn bridged(&self, [a, b]: [f64; 2], budget: &mut Budget, stop: &Stop) -> Result<bool> {
+        if a >= b {
+            return Ok(true);
+        }
+        if !self.close(a, b, budget, stop)? {
+            return Ok(false);
+        }
+        let units = enclosure_units(&self.up);
+        let (mut level, mut gaps) = (true, [f64::INFINITY, f64::NEG_INFINITY]);
+        for [a, b] in self.at_breaks([a, b]) {
+            charge_units(budget, stop, units)?;
+            for k in 0..=BRIDGE_PARTS {
+                let t = (a + (b - a) * (k as f64 / BRIDGE_PARTS as f64)).min(b);
+                let gap = self.partner.gap(self.curve.point(t));
+                gaps = [gaps[0].min(gap), gaps[1].max(gap)];
+                level = level
+                    && (k == 0 || self.is_level(self.way(t, Approach::Below)))
+                    && (k == BRIDGE_PARTS || self.is_level(self.way(t, Approach::Above)));
+            }
+            if !level && gaps[1] - gaps[0] > self.blur {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether the curve is no longer than the length tolerance from `t` over the seam to `s`.
+    fn about_seam(&self, s: f64, t: f64, budget: &mut Budget, stop: &Stop) -> Result<bool> {
+        let (Some(&first), Some(&last)) = (self.cuts.first(), self.cuts.last()) else {
+            return Ok(false);
+        };
+        let most = self.tol.length;
+        let after = self.length([first, s], most, budget, stop)?;
+        Ok(after <= most && after + self.length([t, last], most, budget, stop)? <= most)
     }
 
     /// `[a, b]` cut at the curve's breaks inside it.
@@ -1025,16 +1147,14 @@ impl Search<'_> {
     /// into it.
     fn rounding(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec2> {
         let (roundings, size) = if let Curve2::Nurbs(n) = self.curve {
-            if n.weights().is_some_and(|w| w.iter().any(|&w| w <= 0.0)) {
+            let weight = |i: usize| {
+                n.weights()
+                    .map_or(1.0, |w| w.get(i).copied().unwrap_or(0.0))
+            };
+            let points = n.points().iter().enumerate().map(|(i, p)| (*p, weight(i)));
+            let Some(size) = largest(points, budget, stop)? else {
                 return Ok(Vec2::new(f64::INFINITY, f64::INFINITY));
-            }
-            let mut size = [0.0_f64; 2];
-            for block in n.points().chunks(POINTS_A_UNIT) {
-                charge_units(budget, stop, 1)?;
-                for p in block {
-                    size = [size[0].max(p[0].abs()), size[1].max(p[1].abs())];
-                }
-            }
+            };
             // The basis takes 3 p + 1 of them, and the curve less a point near it, whose rates bound a
             // piece, p more; the division by the weights' sum as many again.
             let sums = if n.is_rational() { 2.0 } else { 1.0 };
@@ -1261,14 +1381,28 @@ impl Search<'_> {
         if self.close(s, t, budget, stop)? {
             return Ok(true);
         }
-        let ends = (self.cuts.first(), self.cuts.last());
-        let (Some(&first), Some(&last)) = ends else {
-            return Ok(false);
-        };
-        Ok(self.closes()
-            && self.close(first, s, budget, stop)?
-            && self.close(t, last, budget, stop)?)
+        Ok(self.closes() && self.about_seam(s, t, budget, stop)?)
     }
+}
+
+/// The largest coordinates in x and in y of control points, each given with its weight; `None` where
+/// a weight is not above 0. Each block is paid and the stop asked before it is read.
+fn largest(
+    mut points: impl ExactSizeIterator<Item = ([f64; 2], f64)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[f64; 2]>> {
+    let mut size = [0.0_f64; 2];
+    while points.len() > 0 {
+        charge_units(budget, stop, 1)?;
+        for (p, w) in points.by_ref().take(POINTS_A_UNIT) {
+            if w <= 0.0 {
+                return Ok(None);
+            }
+            size = [size[0].max(p[0].abs()), size[1].max(p[1].abs())];
+        }
+    }
+    Ok(Some(size))
 }
 
 /// No less than the length of `curve` from `a` to `b`, with no break between them: its largest speed
@@ -1413,8 +1547,7 @@ impl Curve2 {
         // a stretch over the seam, given as its two parts, is nearest at the seam in both
         if let [first, .., last] = good.as_slice()
             && search.closes()
-            && search.close(over.min(), first.at, budget, stop)?
-            && search.close(last.at, over.max(), budget, stop)?
+            && search.about_seam(first.at, last.at, budget, stop)?
         {
             good.pop();
         }
@@ -1477,6 +1610,7 @@ impl Curve2 {
             partner,
             tol,
             level,
+            blur: 4.0 * f64::EPSILON * size,
         })
     }
 }
@@ -1496,6 +1630,38 @@ mod tests {
         let points = (0..spans + 2).map(|i| [at(i), 0.0]).collect();
         let knots = KnotVector::new(2, knots).unwrap();
         NurbsCurve::new(knots, points, None).unwrap().into()
+    }
+
+    #[test]
+    fn control_points_and_weights_are_read_block_by_block_as_they_are_paid() {
+        let n = 10 * POINTS_A_UNIT + 5;
+        // grant, and after how many points the stop is set
+        let run = |grant: u64, set_at: usize, bad: usize| {
+            let stop = Stop::new();
+            let mut points = (0..n).map(|i| {
+                if i == set_at {
+                    stop.set();
+                }
+                (
+                    [i as f64, -2.0 * i as f64],
+                    if i == bad { 0.0 } else { 1.0 },
+                )
+            });
+            let mut budget = Budget::new(grant);
+            let size = largest(&mut points, &mut budget, &stop).map_err(|e| e.kind());
+            (size, n - points.len())
+        };
+        let last = (n - 1) as f64;
+        assert_eq!(run(11, n, n), (Ok(Some([last, 2.0 * last])), n));
+        for grant in 0..11 {
+            let read = grant as usize * POINTS_A_UNIT;
+            assert_eq!(run(grant, n, n), (Err(ErrorKind::Exhausted), read));
+        }
+        for set_at in [0, 100, 400] {
+            let read = (set_at / POINTS_A_UNIT + 1) * POINTS_A_UNIT;
+            assert_eq!(run(11, set_at, n), (Err(ErrorKind::Cancelled), read));
+        }
+        assert_eq!(run(11, n, 200), (Ok(None), 201));
     }
 
     #[test]

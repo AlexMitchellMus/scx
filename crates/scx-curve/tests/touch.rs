@@ -1225,3 +1225,132 @@ fn an_arc_about_the_guess_is_as_near_all_along_however_large() {
         }
     }
 }
+
+/// Six runs of 1 along x, each a step of `h` above the last, moved to `o` and turned by `turn`;
+/// upside down where `flip`, and run through backwards where `back`.
+fn stairs(h: f64, o: Point2, turn: f64, flip: bool, back: bool) -> (Curve2, Partner) {
+    let (x, y) = (
+        Vec2::new(turn.cos(), turn.sin()),
+        Vec2::new(-turn.sin(), turn.cos()),
+    );
+    let h = if flip { -h } else { h };
+    let mut points: Vec<[f64; 2]> = (0..12)
+        .map(|k| o + x * f64::from((k + 1) / 2) + y * (h * f64::from(k / 2)))
+        .map(|p| [p.x, p.y])
+        .collect();
+    if back {
+        points.reverse();
+    }
+    let mut knots = vec![0.0];
+    knots.extend((0..12).map(f64::from));
+    knots.push(11.0);
+    let partner = Partner::Line {
+        at: o,
+        along: x.normalized().unwrap(),
+    };
+    (spline(1, &knots, &points, None), partner)
+}
+
+#[test]
+fn runs_with_a_step_between_them_are_places_of_their_own_however_low_the_step() {
+    let over = ext(0.0, 11.0);
+    for (o, turn) in [
+        (pt(0.0, 0.0), 0.0),
+        (pt(0.0, 0.0), 0.7),
+        (pt(300.0, -200.0), 2.5),
+    ] {
+        for h in [1e-9, 1e-7, 0.4e-6, 0.75e-6, 1.25e-6] {
+            for (flip, back) in [(false, false), (true, false), (false, true), (true, true)] {
+                let (c, partner) = stairs(h, o, turn, flip, back);
+                let why = format!("{o:?} {turn} {h:e} {flip} {back}");
+                let found = all(&c, over, partner);
+                assert_eq!(found.len(), 6, "{why}: {found:?}");
+                for (i, t) in found.iter().enumerate() {
+                    let start = 2.0 * i as f64;
+                    assert_eq!(t.over, [start, start + 1.0], "{why}");
+                    assert_eq!(t.at, start + 0.5, "{why}");
+                    let step = if back { 5 - i } else { i } as f64;
+                    assert!((t.gap.abs() - step * h).abs() < 1e-12, "{why}: {t:?}");
+                    assert_eq!(t.tangent, step * h <= 1e-6, "{why}: {t:?}");
+                }
+                // the run on the partner, and those as good within the tolerance
+                let least = pick_over(&c, over, partner, TouchPick::LeastGap).unwrap();
+                let good = found.iter().filter(|t| t.tangent).count();
+                assert_eq!(1 + least.tied.len(), good, "{why}");
+                assert!(least.touch.tangent && least.tied.iter().all(|t| t.tangent));
+                assert!(
+                    [least.touch]
+                        .iter()
+                        .chain(&least.tied)
+                        .any(|t| t.gap.abs() < 1e-12)
+                );
+                // the middle of a step is on no run
+                if h >= 0.4e-6 {
+                    let guess = c.point(5.5);
+                    let near =
+                        |reach: f64| pick_over(&c, over, partner, TouchPick::Near { guess, reach });
+                    let miss = near(0.0);
+                    assert!(
+                        matches!(miss, Err(NoTouch::OutOfReach { distance, .. })
+                            if (distance - 0.5 * h).abs() < 1e-12),
+                        "{why}: {miss:?}"
+                    );
+                    let t = near(h).unwrap().touch;
+                    assert!(t.over[0] <= t.at && t.at <= t.over[1], "{why}: {t:?}");
+                    assert!((t.at - t.at.round()).abs() < 1e-8, "{why}: {t:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_step_between_two_stops_parts_the_runs_too() {
+    // cubics that stop at both ends: along by 1, across by h, along by 1
+    for h in [1e-7, 2e-7, 0.75e-6] {
+        for flip in [1.0, -1.0] {
+            let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, flip * h], [2.0, flip * h]];
+            let mut points = vec![corners[0]];
+            for w in corners.windows(2) {
+                points.extend([w[0], w[1], w[1]]);
+            }
+            let knots = [
+                0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0,
+            ];
+            let c = spline(3, &knots, &points, None);
+            let found = all(&c, ext(0.0, 3.0), line(0.0, 0.0, 0.0));
+            let runs: Vec<_> = found.iter().filter(|t| t.over[0] < t.over[1]).collect();
+            assert_eq!(runs.len(), 2, "{h:e}: {found:?}");
+            assert!(
+                runs[0].over[1] <= 1.0 + 1e-12 && runs[1].over[0] >= 2.0 - 1e-12,
+                "{found:?}"
+            );
+            for t in &found {
+                assert!(
+                    !(1.0 + 1e-12 < t.at && t.at < 2.0 - 1e-12),
+                    "{h:e}: {found:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn turns_a_little_apart_are_not_taken_together_one_after_the_other() {
+    // a zigzag of smooth pieces that turns every 0.75 tolerances over 40 of them
+    let n = 42_usize;
+    let mut knots = vec![0.0; 2];
+    knots.extend((0..n - 1).map(|i| i as f64));
+    knots.extend([(n - 2) as f64; 2]);
+    let points: Vec<_> = (0..n)
+        .map(|i| [0.3e-6 * i as f64, 0.3e-6 * (i % 2) as f64])
+        .collect();
+    let c = spline(2, &knots, &points, None);
+    let found = all(&c, ext(0.0, (n - 2) as f64), line(0.0, 1.0, 0.0));
+    let first = found.first().unwrap().point;
+    let last = found.last().unwrap().point;
+    assert!(first.distance(last) > 10e-6, "{found:?}");
+    for w in found.windows(2) {
+        assert!(w[0].point.distance(w[1].point) < 2e-6, "{found:?}");
+    }
+}
