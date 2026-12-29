@@ -3,12 +3,15 @@
 //! §2.3, §33, BW6; the pin's `eval::hole_stacks::stacks`).
 //!
 //! Two round holes meet when each one's axis sits within `axis_tolerance` of the other's and
-//! their extents sit within `touching` of each other. That is read from the two alone, whatever
-//! other holes there are, and runs of holes that meet one another are stacks, one
-//! layer per body's stretch (a counterbore and its through hole are one layer, of their
-//! narrowest opening), and a stack needs two bodies. A slot joins the line of any round hole
-//! that runs through it; slots that no round hole runs through stack on the axis through the
-//! middle of the length they share.
+//! their extents sit within `touching` of each other along either one's axis: the two readings
+//! differ by a hair where the axes lean, and one of them is enough. Each end is let out by what
+//! rounding may have done to it, `1e-9` mm at most, so a gap over `touching` by twice that at most
+//! may still count. All that is read from the two alone, whatever other holes there are.
+//! A stack is every hole that such pairs lead to, so its outermost holes need not meet each
+//! other and may lie further apart than either length. It has one layer per body's stretch (a
+//! counterbore and its through hole are one layer, of their narrowest opening), and a stack
+//! needs two bodies. A slot joins the line of any round hole that runs through it; slots that
+//! no round hole runs through stack on the axis through the middle of the length they share.
 //!
 //! **The two lengths are the caller's** ([`Options`]): how far apart layers may be and how
 //! far apart axes may be are the design's, not the kernel's. Everything else is the
@@ -121,6 +124,8 @@ impl Options {
 /// bodies, and the bores in none. Each body's [`bores`] are read first; a slot with
 /// `with_slots(false)` and a bore outside every diameter range count as not there. The
 /// indices in the answer are into the bores each body kept, in [`bores`] order.
+///
+/// Which holes meet, and that a stack is all the holes such pairs lead to: [`stack_bores`].
 ///
 /// One unit of `budget` per face read and per comparison made.
 ///
@@ -260,8 +265,10 @@ impl Meter<'_> {
 #[derive(Default)]
 struct Gathered {
     refs: Vec<Ref>,
-    /// Each bore a set of its own.
+    /// Each bore a set of its own, for the lines.
     parent: Vec<usize>,
+    /// Each bore a set of its own, for those of a line that hang together.
+    runs: Vec<usize>,
     rounds: Vec<usize>,
     slots: Vec<usize>,
     /// The round bores' points that are numbers.
@@ -279,6 +286,7 @@ impl Gathered {
                 let r = self.refs.len();
                 self.refs.push((body, index));
                 self.parent.push(r);
+                self.runs.push(r);
                 if b.slot.is_some() {
                     self.slots.push(r);
                     continue;
@@ -297,6 +305,11 @@ impl Gathered {
 /// The stacks among `bodies`' bores (each body's, from [`bores`](super::bores)), and the bores
 /// in none.
 ///
+/// Two round holes meet when each one's axis is within the axis tolerance of the other's and their
+/// extents, read along either one's axis, are within `touching` of each other, with each end let
+/// out by at most `1e-9` mm for rounding. A stack is every hole that such pairs lead to: its
+/// outermost ones need not meet each other.
+///
 /// # Errors
 ///
 /// [`BodyqError::Exhausted`] when the comparisons outrun `budget`, [`BodyqError::Cancelled`]
@@ -314,6 +327,7 @@ pub fn stack_bores(
     let Gathered {
         refs,
         mut parent,
+        mut runs,
         rounds,
         slots,
         points,
@@ -357,7 +371,6 @@ pub fn stack_bores(
     // `parent` holds the lines of round holes, `runs` those of a line that hang together: a pair is
     // joined there by what the two are and nothing else, so another hole, the order or the way
     // round an axis is given adds no pair and takes none away. The frames only find the pairs.
-    let mut runs = parent.clone();
     let mut compare = |i: usize, j: usize, meter: &mut Meter<'_>| -> Result<(), BodyqError> {
         if union_find::root(&mut runs, i) == union_find::root(&mut runs, j)
             || !on_one_line(i, j, meter)?
