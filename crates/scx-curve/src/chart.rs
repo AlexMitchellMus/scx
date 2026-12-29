@@ -43,6 +43,7 @@
 
 use core::f64::consts::PI;
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -934,6 +935,24 @@ impl OnChart {
         let on_curve = Extent1d::new(self.shift.unapply(e.min()), self.shift.unapply(e.max()))
             .ok_or(CurveError::NotFinite(Part::Origin))?;
         self.with_shift(self.curve.restrict(on_curve)?, self.shift)
+    }
+
+    /// The pcurve's one piece over `[a, b]`, its parameter counted from `a`, where its 3-D curve
+    /// is a NURBS curve at its own parameter ([`NurbsCurve::piece_from`]); `None` otherwise. A
+    /// moved parameter's knots lie between its floats, so no piece ends on one of them.
+    ///
+    /// [`NurbsCurve::piece_from`]: scx_nurbs::NurbsCurve::piece_from
+    #[must_use]
+    pub fn piece_from(&self, a: f64, b: f64) -> Option<Self> {
+        let Curve::Nurbs(n) = &self.curve else {
+            return None;
+        };
+        if self.shift != ParamShift::NONE {
+            return None;
+        }
+        let curve = Curve::Nurbs(Arc::new(n.piece_from(a, b)?));
+        let over = Extent1d::new(self.over.min() - a, self.over.max() - a)?;
+        Self::new(curve, self.chart, over, self.reference).ok()
     }
 
     /// The same pcurve moved by `turns` whole periods in `u` and `v` (a coordinate with no

@@ -71,6 +71,8 @@ use crate::integrand::Set;
 use crate::kronrod::{
     self, Fail, G3, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Nodes, Rule, Tol, Travel,
 };
+use crate::narrow::{self, Reading};
+use crate::patch::short_of;
 use crate::rounding::{gamma, larger};
 use crate::turn::{self, End, One, Watch};
 
@@ -176,6 +178,41 @@ impl Piece<'_> {
         }
     }
 
+    /// Pays for [`Piece::read`] of the path cut in `pieces`.
+    fn pay_read(&self, pieces: usize, meter: &mut Meter<'_>) -> Result<(), Fail> {
+        match self.path {
+            Path::Curve { curve, .. } => narrow::pay_trim(curve, pieces, meter),
+            Path::Segment { .. } => Ok(()),
+        }
+    }
+
+    /// How the path is read over a piece of it, on a face of `extent` in uv, to lose no more than
+    /// `share` ([`narrow::trim`]).
+    fn read(
+        &self,
+        range: (f64, f64),
+        (extent, share): (Vec2, f64),
+        meter: &mut Meter<'_>,
+    ) -> Result<Reading<Curve2>, Fail> {
+        match self.path {
+            Path::Curve { curve, .. } => narrow::trim(curve, range, (extent, share), meter),
+            Path::Segment { .. } => Ok(Reading::AsIs(0.0)),
+        }
+    }
+
+    /// `near`, one of its pieces counted from its start and `length` long, run as the piece is.
+    fn along<'c>(&self, near: &'c Curve2, length: f64) -> Piece<'c> {
+        Piece {
+            path: Path::Curve {
+                curve: near,
+                sign: self.sign(),
+            },
+            lo: 0.0,
+            hi: length,
+            strip: None,
+        }
+    }
+
     fn point(&self, t: f64) -> Point2 {
         match self.path {
             Path::Curve { curve, .. } => curve.point(t),
@@ -251,6 +288,19 @@ impl Piece<'_> {
                 ..
             } => own + derivative_rounding(c, lo, hi) * (hi - lo),
             _ => own,
+        }
+    }
+
+    /// Whether `t` is one of the path's own spline's knots: what is read there is the next span.
+    fn ends_at(&self, t: f64) -> bool {
+        let Path::Curve { curve, .. } = self.path else {
+            return false;
+        };
+        let has = |knots: &[f64]| knots.binary_search_by(|k| k.total_cmp(&t)).is_ok();
+        match curve {
+            Curve2::Nurbs(n) => has(n.knots()),
+            Curve2::OnChart(c) => matches!(c.curve(), Curve::Nurbs(n) if has(n.knots())),
+            _ => false,
         }
     }
 
@@ -3577,7 +3627,8 @@ fn attempt(
     for (s, &p) in scale.iter_mut().zip(&powers) {
         *s = area * (0..p).fold(1.0, |a, _| a * size);
     }
-    let uv_area = (u_hi - u_lo) * (v_hi - v_lo);
+    let extent = Vec2::new(u_hi - u_lo, v_hi - v_lo);
+    let uv_area = extent.x * extent.y;
     let uv_area = if uv_area > 0.0 { uv_area } else { 1.0 };
     let mut density = [0.0; MAX_COMPONENTS];
     for (d, s) in density.iter_mut().zip(&scale) {
@@ -3733,14 +3784,39 @@ fn attempt(
         ends.dedup();
         let width = p.hi - p.lo;
         let build = p.build();
+        let whole = p;
         let mut band = 0;
+        p.pay_read(ends.len(), meter).map_err(|f| fail(at, f))?;
         for w in ends.windows(2) {
             let [a, b] = *w else { continue };
-            let within = bands.of(p.point(0.5 * (a + b)).y);
-            p.pass(&mut bands, (band, within), a);
+            // Where the trim's own parameter has too few floats, its piece counted from `a`; what
+            // is lost where it is read as it is goes into the error ([`narrow`]).
+            let part = 1.0 / (ends.len() * pieces.len()) as f64;
+            let read = p
+                .read((a, b), (extent, held * part), meter)
+                .map_err(|f| fail(at, f))?;
+            let counted = match &read {
+                Reading::Counted(c) => Some(p.along(c, b - a)),
+                Reading::AsIs(lost) => {
+                    for (e, s) in error.iter_mut().zip(&scale) {
+                        *e += lost * s;
+                    }
+                    None
+                }
+            };
+            let (at_a, at_b) = (a, b);
+            let (p, a, b) = match &counted {
+                Some(c) => (c, c.lo, c.hi),
+                None => (p, a, b),
+            };
+            // A node that rounds onto the piece's end is read before it.
+            let own_end = whole.ends_at(at_b);
+            let place = |t: f64| if own_end { short_of(t, a, b) } else { t };
+            let within = bands.of(p.point(place(0.5 * (a + b))).y);
+            whole.pass(&mut bands, (band, within), at_a);
             band = within;
             let base = bands.floor(band);
-            let share = len / total * (b - a) / width;
+            let share = read.floor(len / total * (b - a) / width, part);
             let mut floor = [0.0; MAX_COMPONENTS];
             for (f, s) in floor.iter_mut().zip(&scale) {
                 *f = s * share;
@@ -3835,6 +3911,7 @@ fn attempt(
                 // the trim's speed along `u` at the last sample beside what it read
                 &mut (&mut jets, Reads::default(), 0.0),
                 |(jets, reads, speed), t, out, row: Option<&mut Vec<Vec3>>, meter| {
+                    let t = place(t);
                     // Where the sample's rounding is read on an exact pcurve, its point and
                     // derivative come with their chart rounding from one curve jet.
                     let (q, d, chart_noise, chart_moved) = match &chart {
@@ -3915,7 +3992,7 @@ fn attempt(
                     Ok(())
                 },
                 |(jets, reads, speed), t, _, row, meter| {
-                    let q = p.point(t);
+                    let q = p.point(place(t));
                     let at = cell.read(q.x, point_rounding(q, build));
                     reads.again(jets, at, q.y, *speed, row, meter)
                 },
@@ -3936,14 +4013,57 @@ fn attempt(
                 ends.sort_by(f64::total_cmp);
                 ends.dedup();
             }
+            p.pay_read(ends.len(), meter).map_err(|f| fail(at, f))?;
+            narrow::pay_edge(edge.curve(), ends.len(), meter).map_err(|f| fail(at, f))?;
             // the widest the strip is where it was sampled
             let mut found = 0.0_f64;
             // the farthest the edge stands off the surface
             let mut stands = 0.0_f64;
             for w in ends.windows(2) {
                 let [a, b] = *w else { continue };
-                let cells = across.cells(p.point(0.5 * (a + b)), builds);
+                // As the trim's: the trim and the edge are each counted from `a` where they are
+                // splines, and read at `a` and the count otherwise.
+                // What the trim loses as it is was stated with its own integral.
+                let part = 1.0 / (ends.len() * pieces.len()) as f64;
+                let spline = match p
+                    .read((a, b), (extent, held * part), meter)
+                    .map_err(|f| fail(at, f))?
+                {
+                    Reading::Counted(c) => Some(c),
+                    Reading::AsIs(_) => None,
+                };
+                let whole = (bbox.max_length(), held * part);
+                let own_edge = match narrow::edge(edge.curve(), (a, b), whole, meter)
+                    .map_err(|f| fail(at, f))?
+                {
+                    Reading::Counted(c) => Some(edge.along(c)),
+                    Reading::AsIs(lost) => {
+                        for (e, s) in error.iter_mut().zip(&scale) {
+                            *e += lost * s;
+                        }
+                        None
+                    }
+                };
+                let count = spline.is_some() || own_edge.is_some();
+                let (from, to) = (a, b);
+                let (a, b) = if count { (0.0, b - a) } else { (a, b) };
+                let read = |counted: bool| {
+                    move |t: f64| {
+                        if counted {
+                            t
+                        } else if count {
+                            short_of(from + t, from, to)
+                        } else {
+                            short_of(t, from, to)
+                        }
+                    }
+                };
+                let (on_trim, on_edge) = (read(spline.is_some()), read(own_edge.is_some()));
+                let edge = own_edge.as_ref().unwrap_or(&edge);
+                let p = &spline.as_ref().map_or(*p, |c| p.along(c, b));
+                let cells = across.cells(p.point(on_trim(0.5 * (a + b))), builds);
                 let share = len / total * (b - a) / width;
+                let share = if count { larger(share, part) } else { share };
                 let mut floor = [0.0; MAX_COMPONENTS];
                 for (f, s) in floor.iter_mut().zip(&scale) {
                     *f = s * share;
@@ -3968,14 +4088,14 @@ fn attempt(
                     meter,
                     |t, out, _| {
                         let rounding = out.rounds.then_some(out.rounding);
-                        let (q, d) = p.at(t);
+                        let (q, d) = p.at(on_trim(t));
                         let at = (Across::read(cells, q), d);
                         let (w, off) = closure::strip_at(
                             set,
-                            (rail, &edge),
+                            (rail, edge),
                             sign,
                             at,
-                            t,
+                            on_edge(t),
                             (out.value, &mut apart),
                             rounding,
                         )?;

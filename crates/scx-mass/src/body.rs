@@ -130,9 +130,11 @@ pub fn volume(
         shells.add(f, r.value[1], r.error[1]);
     }
     shells.check(body, scratch, budget, stop)?;
+    let (value, error) = (value.value(), error + value.bound());
     Ok(Estimate {
-        value: value.value(),
-        error: error + value.bound(),
+        value,
+        error,
+        reached: accuracy.holds(value, error),
         edges: 0.0,
         gaps_proved,
         rounding_estimated,
@@ -198,9 +200,11 @@ pub fn area(
         gaps_proved &= r.gaps_proved;
         area_owed = area_owed.or(r.area_owed);
     }
+    let (value, error) = (value.value(), error + value.bound());
     Ok(Estimate {
-        value: value.value(),
-        error: error + value.bound(),
+        value,
+        error,
+        reached: accuracy.holds(value, error),
         edges,
         gaps_proved,
         rounding_estimated: false,
@@ -226,6 +230,7 @@ pub fn face_area(
     Ok(Estimate {
         value: r.value[0],
         error: r.error[0],
+        reached: accuracy.holds(r.value[0], r.error[0]),
         edges: r.edges,
         gaps_proved: r.gaps_proved,
         rounding_estimated: false,
@@ -258,6 +263,7 @@ pub fn face_area_moment(
     let area = Estimate {
         value: r.value[0],
         error: r.error[0],
+        reached: accuracy.holds(r.value[0], r.error[0]),
         edges: r.edges,
         gaps_proved: r.gaps_proved,
         rounding_estimated: false,

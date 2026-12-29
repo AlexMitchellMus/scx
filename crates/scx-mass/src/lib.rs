@@ -22,7 +22,10 @@
 //! - **Accuracy.** A [`RelAccuracy`] is requested, not proved: each piece's Kronrod-Gauss
 //!   difference is held to a tenth of it, and every result returns the summed estimate
 //!   ([`Estimate`], [`MassErrors`]) with a first-order bound of its rounding added (the
-//!   `rounding` module; sums are compensated).
+//!   `rounding` module; sums are compensated). Where the integration cannot get there it is
+//!   [`MassDefect::StepControl`] by name; where it is the body that cannot be read any better
+//!   (walls between a net's neighbouring knots, recorded gaps, coordinates far out) the value
+//!   is given, [`Estimate::error`] is over the accuracy asked and [`Estimate::reached`] false.
 //! - **What a stated error leaves out.** Two faces are each stored to the rounding of their
 //!   coordinates and don't meet closer than that. What passes there grows with the distance
 //!   from the point asked. The body's own size is left out of it, about its middle, another
@@ -81,6 +84,7 @@ mod integrand;
 mod kronrod;
 mod memo;
 mod moved;
+mod narrow;
 mod patch;
 mod placed;
 mod rechart;

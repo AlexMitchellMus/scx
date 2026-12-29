@@ -674,6 +674,35 @@ impl<const D: usize> NurbsCurve<D> {
         ))
     }
 
+    /// The one polynomial (or rational) piece the curve is on `[a, b]`, its parameter counted
+    /// from `a`: the piece at `s` is the curve at `a + s`, for `s` in `[0, b - a]`.
+    ///
+    /// On a span a few floats long there are too few parameters to read the curve at, however
+    /// far it runs there. Counted from `a` there are as many as anywhere: the span's own knots
+    /// are taken off exactly, the others within a rounding of their distance from it, which the
+    /// evaluation makes anyway. The control points are the curve's.
+    ///
+    /// `None` where a knot lies strictly between `a` and `b`, or they are not in order inside
+    /// the domain.
+    // perf: one search and a copy of `p + 1` points, however long the curve.
+    #[must_use]
+    pub fn piece_from(&self, a: f64, b: f64) -> Option<Self> {
+        let (p, knots) = (self.degree(), self.knots());
+        let s = knots.partition_point(|&k| k <= a).checked_sub(1)?;
+        let inside = s >= p && *knots.get(s)? <= a && a < b && b <= *knots.get(s + 1)?;
+        if !inside {
+            return None;
+        }
+        let near = knots.get(s - p..=s + p + 1)?.iter().map(|k| k - a);
+        let knots = KnotVector::new(p, near.collect()).ok()?;
+        let points = self.points.get(s - p..=s)?.to_vec();
+        let weights = match self.weights() {
+            Some(w) => Some(w.get(s - p..=s)?.to_vec()),
+            None => None,
+        };
+        Self::new(knots, points, weights).ok()
+    }
+
     /// The same curve with its degree raised by `times` (A5.9): every distinct knot gains
     /// `times` in multiplicity, so the continuity at each is kept.
     ///
@@ -1372,6 +1401,84 @@ mod tests {
     fn ours(d: &scx_testkit::data::CurveData<3>) -> NurbsCurve<3> {
         let knots = KnotVector::new(d.degree, d.knots.clone()).unwrap();
         NurbsCurve::new(knots, d.points.clone(), d.weights.clone()).unwrap()
+    }
+
+    /// The piece on each span, counted from its start or from a place in it, is the curve: at
+    /// an ordinary span place for place.
+    #[test]
+    fn a_piece_from_its_start_is_the_curve() {
+        for d in curves(0x10552).iter().filter(|d| !has_break(d)) {
+            let c = ours(d);
+            let size = c
+                .points()
+                .iter()
+                .flatten()
+                .fold(1.0_f64, |m, x| m.max(x.abs()));
+            for i in c.knot_vector().span_indices() {
+                let (lo, hi) = (c.knots()[i], c.knots()[i + 1]);
+                for a in [lo, 0.75 * lo + 0.25 * hi] {
+                    let p = c.piece_from(a, hi).unwrap();
+                    // (on a short span the curve itself is not at `a + s`, which rounds)
+                    let parts = if hi - lo > 1e-3 {
+                        &[0.0, 0.3, 0.9][..]
+                    } else {
+                        &[0.0]
+                    };
+                    for &part in parts {
+                        let s = part * (hi - a);
+                        let (q, w) = (
+                            p.point(s, Approach::Above).unwrap(),
+                            c.point(a + s, Approach::Above).unwrap(),
+                        );
+                        for (x, y) in q.iter().zip(&w) {
+                            assert!((x - y).abs() <= 1e-9 * size, "{x} for {y}");
+                        }
+                    }
+                }
+                let next = c.knots()[i + 1..].iter().copied().find(|&k| k > hi);
+                assert!(next.is_none_or(|k| c.piece_from(lo, k).is_none()));
+            }
+        }
+    }
+
+    /// On a span of `n` floats, far from the parameter 0, the piece runs from the curve's point
+    /// at the one end to its point at the other, and its derivative sums to that run.
+    #[test]
+    fn a_piece_a_few_floats_long_runs_from_end_to_end() {
+        for n in [1_u32, 2, 3, 10, 1000] {
+            for t in [0.4, 1000.3, -0.4] {
+                let up = |t: f64| (0..n).fold(t, |x, _| x.next_up());
+                let (a, b, c) = (t, up(t), up(up(t)));
+                let knots = [t - 1.0, a, b, c, t + 1.0];
+                let knots = [vec![knots[0]; 3], knots[1..4].to_vec(), vec![knots[4]; 3]].concat();
+                let y = [0.0, 0.0, 3.0, 3.0, 0.0, 0.0];
+                let x = [0.0, 4.0, 9.0, 11.0, 16.0, 20.0];
+                let points = x.iter().zip(y).map(|(&x, y)| [x, y]).collect();
+                let whole =
+                    NurbsCurve::<2>::new(KnotVector::new(2, knots).unwrap(), points, None).unwrap();
+                for (from, to) in [(a, b), (b, c)] {
+                    let p = whole.piece_from(from, to).unwrap();
+                    let w = to - from;
+                    let (first, last) = (
+                        whole.point(from, Approach::Above).unwrap(),
+                        whole.point(to, Approach::Above).unwrap(),
+                    );
+                    let slope = |s: f64| {
+                        let (_, [d]) = p.jet::<1>(s, Approach::Above).unwrap();
+                        d
+                    };
+                    let (d0, d1, d2) = (slope(0.0), slope(0.5 * w), slope(w));
+                    for k in 0..2 {
+                        assert!(
+                            (p.point(0.0, Approach::Above).unwrap()[k] - first[k]).abs() < 1e-13
+                        );
+                        assert!((p.point(w, Approach::Above).unwrap()[k] - last[k]).abs() < 1e-13);
+                        let run = w * (d0[k] + 4.0 * d1[k] + d2[k]) / 6.0;
+                        assert!((run - (last[k] - first[k])).abs() < 1e-13, "{n} {t}: {run}");
+                    }
+                }
+            }
+        }
     }
 
     /// Whether an interior knot repeats `p + 1` times (`Knots::Multiple` makes some).

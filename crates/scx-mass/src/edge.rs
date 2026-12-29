@@ -16,6 +16,8 @@ use scx_nurbs::Approach;
 use crate::error::{MassDefect, MassError, MassUnsupported};
 use crate::face::{FIRST_WORK, fail, reachable};
 use crate::kronrod::{self, K7, Meter, Tol};
+use crate::narrow::{self, Reading};
+use crate::patch::short_of;
 use crate::spec::{Estimate, RelAccuracy};
 
 /// The edge's length; zero for a collapsed edge.
@@ -35,6 +37,7 @@ pub fn edge_length(
         return Ok(Estimate {
             value: 0.0,
             error: 0.0,
+            reached: true,
             edges: 0.0,
             gaps_proved: true,
             rounding_estimated: false,
@@ -62,9 +65,22 @@ pub fn edge_length(
     let width = hi - lo;
     let run = |held: f64, meter: &mut Meter<'_>| -> Result<(f64, f64), MassError> {
         let (mut value, mut error) = ([0.0], [0.0]);
+        narrow::pay_edge(curve, ends.len(), meter).map_err(|f| fail(at, f))?;
         for w in ends.windows(2) {
             let [a, b] = *w else { continue };
-            let floor = [size * (b - a) / width];
+            // Where the edge's own parameter has too few floats, its piece counted from `a`; what
+            // is lost where it is read as it is goes into the error ([`narrow`]).
+            let share = held / ends.len() as f64;
+            let own = narrow::edge(curve, (a, b), (size, share), meter).map_err(|f| fail(at, f))?;
+            let (curve, a, b) = match &own {
+                Reading::Counted(c) => (c, 0.0, b - a),
+                Reading::AsIs(lost) => {
+                    let [e] = &mut error;
+                    *e += lost * size;
+                    (curve, a, b)
+                }
+            };
+            let floor = [size * own.floor((b - a) / width, 1.0 / ends.len() as f64)];
             let tol = Tol {
                 accuracy: held,
                 floor: &floor,
@@ -79,7 +95,7 @@ pub fn edge_length(
                 &mut error,
                 meter,
                 |t, out, _| {
-                    let [d] = curve.jet::<1>(t, Approach::Above).d;
+                    let [d] = curve.jet::<1>(short_of(t, a, b), Approach::Above).d;
                     if let Some(v) = out.value.first_mut() {
                         *v = d.length();
                     }
@@ -119,6 +135,7 @@ pub fn edge_length(
     Ok(Estimate {
         value,
         error,
+        reached: accuracy.holds(value, error),
         edges: 0.0,
         gaps_proved: true,
         rounding_estimated: false,

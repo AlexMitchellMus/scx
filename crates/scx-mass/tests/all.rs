@@ -23,6 +23,7 @@ mod placed;
 mod rounding;
 mod short_spans;
 mod short_walls;
+mod short_wires;
 mod spans;
 mod strip_lines;
 mod thin;
