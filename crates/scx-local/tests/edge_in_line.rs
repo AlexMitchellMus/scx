@@ -383,3 +383,41 @@ fn a_patch_of_a_divided_end_moves_where_the_division_turns_in_line_with_a_side()
     }
     assert!(bad.is_empty(), "{bad:#?}");
 }
+
+/// The bar goes on past the block's top as well, so no wall stands over it. Past the place by the resolution, told only
+/// by the rounding, the first step is refused by name, or every step after it is right.
+#[test]
+fn an_underside_does_not_stop_a_hair_past_a_bar_with_no_wall_over_it() {
+    let mut bad: Vec<String> = Vec::new();
+    let square = [[0.0, 0.0], [12.0, 0.0], [12.0, 12.0], [0.0, 12.0]];
+    for slope in [0.05, 0.2, 0.4] {
+        let (s, c) = (fmath::sin(slope), fmath::cos(slope));
+        let p = |u: f64, v: f64| [5.0 + u * c - v * s, 1.0 + u * s + v * c];
+        let bar = [p(0.0, 0.0), p(9.0, 0.0), p(9.0, 14.0), p(0.0, 14.0)];
+        let block = both(
+            &prism(&square, 0.0, 12.0),
+            &prism(&bar, 4.0, 15.0),
+            BooleanOp::Union,
+        );
+        for past in [4e-6, 1e-5, 1e-4] {
+            let first = 1.0 + 7.0 * fmath::tan(slope) + past;
+            let there = match tried(&block, -1.0, 0.0, first) {
+                Err(LocalError::Refused(_)) if past <= 1e-5 => continue,
+                there => there.unwrap(),
+            };
+            for by in [0.02, 0.3] {
+                match tried(&there, -1.0, first, by) {
+                    Ok(made) => {
+                        let off = size(&made) - size(&block) + 144.0 * (first + by);
+                        if off.abs() > 1e-6 {
+                            bad.push(format!("{slope} {past} {by}: {off}"));
+                        }
+                    }
+                    Err(LocalError::Refused(_)) => {}
+                    Err(e) => bad.push(format!("{slope} {past} {by}: {e:?}")),
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}

@@ -139,7 +139,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
-use scx_num::tol::coincidence_reach_3d;
+use scx_num::tol::{coincidence_reach_3d, rounding_of_copies};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -670,6 +670,8 @@ fn far_edges(
         return Ok(far);
     };
     let zone = body.resolution().zone().mm();
+    // Where a height at the resolution is told by its rounding only, the edge doesn't start on the way.
+    let sure = zone + rounding_of_copies(2.0 * largest_coordinate(body.bounding_box())).mm();
     let beyond = pick.beyond(g, &mut Meter::new(walls, cx.stop))?;
     let mut before = BTreeSet::new();
     for &e in &beyond {
@@ -684,8 +686,12 @@ fn far_edges(
         if !short && rail(body, e, walls, cx)?.map_err(LocalDefect::Tangency)? {
             return Ok(BTreeSet::new());
         }
-        let starts = read.as_ref().is_some_and(|r| starts_on_the_way(r, zone));
-        if starts && read.is_some_and(|r| leaves_a_stub(&r, zone)) {
+        let level = body
+            .edge(e)
+            .is_some_and(|e| goes_on_level(body, e, wall, at, zone));
+        let reach = if level { zone } else { sure };
+        let starts = read.as_ref().is_some_and(|r| starts_on_the_way(r, reach));
+        if starts && read.is_some_and(|r| leaves_a_stub(&r, reach)) {
             return Ok(BTreeSet::new());
         }
         let mut meter = Meter::new(walls, cx.stop);
@@ -1149,6 +1155,19 @@ fn looks_along(
     };
     let at = curve.point(0.5 * (interval.min() + interval.max()));
     meter.normal(body, g, at)
+}
+
+/// Whether the face across the edge `e` of `wall` leaves the direction of the plane `at` by no more than twice the
+/// resolution over all of itself: a face moved to that plane goes on past it, and nothing leans there.
+fn goes_on_level(body: &Brep, e: Edge<'_>, wall: FaceId, at: &Plane, zone: f64) -> bool {
+    let Some(g) = behind(e, wall) else {
+        return false;
+    };
+    let (Some(p), Some(b)) = (flat(body, g), body.face(g).and_then(Face::surface_box)) else {
+        return false;
+    };
+    let lean = p.frame().z().as_vec().cross(at.frame().z().as_vec());
+    lean.length() * (b.max() - b.min()).length() <= 2.0 * zone
 }
 
 /// Whether an edge that starts on the way ends on the new plane, short of it by no more than the resolution or
