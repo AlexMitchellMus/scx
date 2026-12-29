@@ -2476,6 +2476,11 @@ pub(crate) const fn overflow_chain(o: &Overflow) -> usize {
 /// pin decides an end face's trim from the corner's rails up front (`fillet_corner/p3.rs`
 /// `adjust_topology_nx2_with`). Reads only: sections and cut planes, no region or Boolean.
 ///
+/// Asked too of a leave at a narrow end (row `PF12152`): a chain's link along a rim that is no
+/// line or circle, an edge that starts at a smooth corner, two rounds that meet where the arc between
+/// them is used up. There the part is filled out at that end
+/// ([`crate::past_opening::past_bevel`]).
+///
 /// # Errors
 ///
 /// [`InsertError`] where the budget runs out, the call is stopped or an edge is not read.

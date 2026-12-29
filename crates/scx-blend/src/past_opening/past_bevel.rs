@@ -18,6 +18,15 @@
 //! - the blend there is of one size along a line, between faces that are planes as they stand,
 //!   and the end face is bounded by lines, with no other asked edge at its corners.
 //!
+//! **A chain that overflows there** (row `PF12152`). A convex chain whose rail leaves its
+//! face goes to the crease trim, which has a region for a round along a line or a circle and a cut where
+//! two such meet. Where it has none ([`beyond_refused`]: the rim's corner is an ellipse because the walls
+//! lean, the arc between two rounds is used up by them, the edge starts at a smooth corner), the part is
+//! filled past the bevel as above, and the chain is blended there as on any other part.
+//!
+//! The rest of the chain does not matter to the fill, so any the insert builds without the bevel is
+//! built with it.
+//!
 //! **Other solids.** One the fill can reach (by their boxes) is set aside before the fill and put
 //! back after the cut as it was, told as itself ([`crate::set_aside`]): in the fill it would be
 //! blended and cut away with it. Not asked where it touches the blended solid or shares a cavity with
@@ -53,7 +62,7 @@ use super::{
 };
 use crate::carry_on::{own, stops};
 use crate::corner::{CornerEvent, CornerRoute};
-use crate::crease::{NarrowEnd, Reach, narrow_ends};
+use crate::crease::{NarrowEnd, Reach, beyond_refused, narrow_ends};
 use crate::insert::{Blended, InsertError, OverOpeningWhy};
 use crate::overflow::RollWhy;
 use crate::plan::{Earlier, Plan};
@@ -91,10 +100,24 @@ pub(crate) fn carried(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Past, InsertError> {
-    if !past_trim(plan, routes) {
-        return Ok(Past::Not);
+    let given = past_trim(plan, routes);
+    let mut ends = Vec::new();
+    if given {
+        ends = narrow_ends(body, plan, asks, Reach::Every, budget, cx)?;
     }
-    let ends = narrow_ends(body, plan, asks, Reach::Every, budget, cx)?;
+    if ends.is_empty()
+        && one_pass(routes)
+        && let Some(overflow) = crate::crease::leaves(body, plan, budget, cx.stop)?
+    {
+        if !given {
+            ends = narrow_ends(body, plan, asks, Reach::Every, budget, cx)?;
+        }
+        // perf: PF12152: the trim's sections and cut planes, read here and again by the trim where
+        // it has them
+        if !ends.is_empty() && !beyond_refused(body, plan, asks, overflow, budget, cx)? {
+            return Ok(Past::Not);
+        }
+    }
     let Some(first) = ends.first() else {
         return Ok(Past::Not);
     };
@@ -146,16 +169,20 @@ pub(crate) fn carried(
     ))))
 }
 
-/// Whether `plan`, built in one pass, holds a corner the crease trim does not cut
-/// (`crate::crease`'s end cut takes turns of two, ends and a chain's own joins).
-fn past_trim(plan: &Plan, routes: &[(VertexId, CornerRoute)]) -> bool {
-    let one_pass = !routes.iter().any(|(_, r)| {
+/// Whether every corner of `routes` is one that a single pass builds.
+fn one_pass(routes: &[(VertexId, CornerRoute)]) -> bool {
+    !routes.iter().any(|(_, r)| {
         matches!(
             r,
             CornerRoute::Built(CornerEvent::Mixed) | CornerRoute::Unsupported { .. }
         )
-    });
-    one_pass
+    })
+}
+
+/// Whether `plan`, built in one pass, holds a corner the crease trim does not cut
+/// (`crate::crease`'s end cut takes turns of two, ends and a chain's own joins).
+fn past_trim(plan: &Plan, routes: &[(VertexId, CornerRoute)]) -> bool {
+    one_pass(routes)
         && (plan.chains().iter().any(|c| c.bend() == Bend::Concave)
             || plan.corners().iter().any(|c| {
                 c.blended().len() > 2
