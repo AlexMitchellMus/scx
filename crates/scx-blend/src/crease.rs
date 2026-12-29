@@ -3050,9 +3050,15 @@ fn cut_rounds(
                     .flatten()
                     .any(|w| r.faces.get(w.k) == Some(face))
             });
+            if wall {
+                return Err(refuse(RollWhy::Rollover { edge: x }));
+            }
+            if let Some((beyond, most)) = plan.outgrown_onto(*edge, *face) {
+                return Err(refuse(RollWhy::Outgrown { face: beyond, most }));
+            }
             return Err(refuse(match plan.folded_onto(*edge, *face) {
-                Some(beyond) if !wall => RollWhy::Folds { face: beyond },
-                _ => RollWhy::Rollover { edge: x },
+                Some(beyond) => RollWhy::Folds { face: beyond },
+                None => RollWhy::Rollover { edge: x },
             }));
         }
         // nor is the round's other face, over a smooth edge its foot passes (row PF11284)

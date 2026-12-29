@@ -40,7 +40,8 @@
 //! a join onto the next strip rolled off). Its round is the chain's traced face; a face beyond
 //! whose offset by the ball is not proved unfolded over the whole face (a convex ball larger
 //! than the cylinder it would roll inside) is not rolled onto, and the ball off its strip is
-//! refused as [`RollWhy::Folds`] (the pin refuses the size as without the roll-over).
+//! refused as [`RollWhy::Folds`] (the pin refuses the size as without the roll-over). One larger
+//! than any that touches both faces is refused as [`RollWhy::Outgrown`], with that size.
 //!
 //! **Checks.** Every refusal is decided before the draft is written, by name
 //! ([`RollWhy`]): each region the roll changes (on the kept face, the face across and each
@@ -490,6 +491,16 @@ pub enum RollWhy {
         /// The face beyond.
         face: FaceId,
     },
+    /// The ball, off its face past a smooth edge, is larger than any that touches both `face`
+    /// beyond and the flat face its other side stays on. `most` is the radius of the largest that
+    /// does, in mm: half the depth between the two where they are level with each other. It bounds
+    /// the size and is not shown to build. A refusal of the asked size, not a step to come.
+    Outgrown {
+        /// The face beyond.
+        face: FaceId,
+        /// The largest radius, in mm.
+        most: f64,
+    },
     /// Taking the blend's region away leaves more separate solids than the body had: what
     /// stood only on the part cut off (a boss on the corner of an end face) would be left
     /// loose (row `PF819`). A refusal of the asked size, not a step to come.
@@ -606,6 +617,7 @@ impl RollWhy {
         matches!(
             self,
             Self::Folds { .. }
+                | Self::Outgrown { .. }
                 | Self::Loose { .. }
                 | Self::StripBelowResolution { .. }
                 | Self::KeepsNothing { .. }
@@ -730,6 +742,11 @@ impl fmt::Display for RollWhy {
             Self::Folds { .. } => write!(
                 f,
                 "the face beyond the smooth edge does not carry the ball: its offset folds"
+            ),
+            Self::Outgrown { most, .. } => write!(
+                f,
+                "the round is too large for the part: a ball that touches both of its faces there \
+                 has a radius no larger than {most:.6} mm"
             ),
             Self::Rollover { .. } => {
                 write!(
@@ -3887,6 +3904,7 @@ impl scx_brep::Located for RollWhy {
             | Self::Blocked { face }
             | Self::Level { face }
             | Self::Folds { face }
+            | Self::Outgrown { face, .. }
             | Self::OffFace { face } => face.loci(),
             Self::ConeWall { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::RunsOff { face, onto, .. } => {

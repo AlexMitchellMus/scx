@@ -3239,6 +3239,9 @@ pub struct Plan {
     /// Row `PF80`: the sides whose ball is off its face past a smooth far edge onto a face
     /// beyond that does not carry it ([`crate::tangent_roll::Decided::folded`]).
     folded: Vec<crate::tangent_roll::RolledOver>,
+    /// The sides whose ball is larger than any the face beyond and the other side's face touch
+    /// together, with the largest that is ([`crate::tangent_roll::Decided::outgrown`]).
+    outgrown: Vec<(crate::tangent_roll::RolledOver, f64)>,
     /// The analytic surfaces the NURBS and offset faces beside the asked edges stand for
     /// ([`crate::stand_in`]), read once.
     analytic: BTreeMap<FaceId, StandIn>,
@@ -3532,6 +3535,15 @@ impl Plan {
             .iter()
             .find(|r| r.edge == edge && r.off == off)
             .map(|r| r.onto)
+    }
+
+    /// The face beyond a smooth far edge of `off` that the ball of asked edge `edge` is too large
+    /// for, and the radius of the largest that is not, in mm.
+    pub(crate) fn outgrown_onto(&self, edge: EdgeId, off: FaceId) -> Option<(FaceId, f64)> {
+        self.outgrown
+            .iter()
+            .find(|(r, _)| r.edge == edge && r.off == off)
+            .map(|(r, most)| (r.onto, *most))
     }
 
     /// The chains, in the order of their first asked edge.
@@ -4424,7 +4436,7 @@ fn plan_body(
     // every face's edges, listed once for all the chains (`closed` module docs)
     // Row PF80: the sides of the asked edges that roll over a smooth far edge onto the face
     // beyond (the `tangent_roll` module docs); the trace puts their supports there.
-    let (mut rolled_over, mut folded) = (Vec::new(), Vec::new());
+    let (mut rolled_over, mut folded, mut outgrown) = (Vec::new(), Vec::new(), Vec::new());
     let mut rolls_owed = None;
     for &e in &order {
         let Some(a) = ask_of.get(&e).and_then(|&i| asks.get(i)) else {
@@ -4438,6 +4450,7 @@ fn plan_body(
         }
         rolled_over.extend(decided.rolled);
         folded.extend(decided.folded);
+        outgrown.extend(decided.outgrown);
     }
     // Row PF1002: the ends the plan settles by its roll-on to an End, an End at a smooth
     // vertex, decided before the trace: a march that stalls toward one after a rail left
@@ -5680,6 +5693,7 @@ fn plan_body(
         bridges,
         rolled_over,
         folded,
+        outgrown,
         analytic,
         retried,
         ledges: Vec::new(),

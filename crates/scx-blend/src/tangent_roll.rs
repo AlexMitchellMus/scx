@@ -22,6 +22,10 @@
 //! `nurb_offset_unfolded`): a side whose face beyond is not proved so is not rolled (a convex
 //! ball larger than the cylinder it would roll inside).
 //!
+//! Nor does it where the ball is larger than the part is thick there ([`largest_between`]): the
+//! face the other side stays on is flat, the round beyond turns back level with it, and no ball
+//! larger than half the depth between them touches both. That size is told with the refusal.
+//!
 //! As the pin does, the section is solved at the edge's ends and [`SAMPLES`] - 1 points
 //! between, and a side rolls over the whole length only where the contact is off its face at
 //! every one ([`off_all_along`], the pin's `sides_wholly_off`; sampled, [`ROLL_BASIS`]).
@@ -123,10 +127,13 @@ pub(crate) fn at_ends(rolled: &[RolledOver], edge: EdgeId, supports: [FaceId; 2]
 /// a smooth far edge but whose face beyond is not proved to carry it (its offset by the ball
 /// folds, or is not proved unfolded): no ball of the asked size rolls on there (the pin
 /// refuses the size as without the roll-over).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Decided {
     pub(crate) rolled: Vec<RolledOver>,
     pub(crate) folded: Vec<RolledOver>,
+    /// The sides whose ball is larger than any that touches the face beyond and the face the other
+    /// side stays on, each with the largest that does, in mm ([`largest_between`]).
+    pub(crate) outgrown: Vec<(RolledOver, f64)>,
     /// The sides of `rolled` decided from the pin's sections ([`ROLL_BASIS`], sampled); the
     /// rest were proved off their face all along in closed form ([`prismatic_off`],
     /// [`revolved_off`]).
@@ -333,6 +340,7 @@ pub(crate) fn decide(
         // beyond carries the ball at every section (the pin's `carried`); one that folds is
         // kept to name the refusal where none rolls
         let mut folded: Option<RolledOver> = None;
+        let mut outgrown: Option<(RolledOver, f64)> = None;
         let mut rolled: Option<RolledOver> = None;
         // whether the contact is off `F` all along (`Some`, sampled or proved), once asked
         let mut wholly: Option<Option<bool>> = None;
@@ -381,6 +389,15 @@ pub(crate) fn decide(
                     continue;
                 }
             }
+            // (a chamfer's sides have no ball in common)
+            if !chamfer
+                && let Some(most) =
+                    largest_between(body, e, &contact, k, beyond, d, tolerance, budget, stop)?
+                && r > most + tolerance.mm()
+            {
+                outgrown = outgrown.or(Some((side, most)));
+                continue;
+            }
             // asked once, for the first candidate whose offset does not fold
             let off = if let Some(off) = wholly {
                 off
@@ -406,16 +423,17 @@ pub(crate) fn decide(
                 break;
             }
         }
-        match (rolled, folded) {
-            (Some(side), _) => {
+        match (rolled, outgrown, folded) {
+            (Some(side), ..) => {
                 out.rolled.push(side);
                 here.push(side);
                 if sampled {
                     out.sampled.push(side);
                 }
             }
-            (None, Some(side)) => out.folded.push(side),
-            (None, None) => {}
+            (None, Some(told), _) => out.outgrown.push(told),
+            (None, None, Some(side)) => out.folded.push(side),
+            (None, None, None) => {}
         }
     }
     // both sides rolled: they must carry the ball together too, else neither rolls (the
@@ -1059,6 +1077,101 @@ fn end_caps(
         }
     }
     Ok(caps)
+}
+
+/// The radius of the largest ball that touches both the flat face the other side of `contact`
+/// stays on and face `beyond`, a round the ball rolls inside (`d` its signed offset there), in mm.
+///
+/// In the section the round is a circle of radius `R` whose centre is `D` under the flat. A ball of
+/// `r` that touches the flat has its centre `r` under it, and one that touches the circle from
+/// inside has it `R - r` from the circle's centre: together `|D - r| <= R - r`, so with `D <= R`,
+/// `r <= (D + R) / 2`. That is half the depth of the round's far point, `D + R` under the flat,
+/// where its surface is level with the flat again.
+///
+/// `None`, and no size is told, where these two faces do not limit the ball so:
+/// - the pair is not a plane and a cylinder along it or a ring torus about its normal;
+/// - the ball rolls outside the round, or `D > R`;
+/// - the far point is not on `beyond`: the ball may roll on past that face's end;
+/// - the other side's contact is off its own face.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+#[allow(clippy::too_many_arguments)] // `carried`'s reads and the side asked
+fn largest_between(
+    body: &Brep,
+    e: EdgeId,
+    contact: &crate::trace::Contact,
+    k: usize,
+    beyond: scx_brep::Face<'_>,
+    d: f64,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, PlanError> {
+    let other = 1 - k;
+    let (Some(kept), Some(&at), Some(&foot)) = (
+        contact.faces.get(other).and_then(|f| body.face(*f)),
+        contact.station.uv().get(other),
+        contact.station.feet().get(other),
+    ) else {
+        return Ok(None);
+    };
+    let centre = contact.station.centre();
+    let Surface::Plane(plane) = kept.surface() else {
+        return Ok(None);
+    };
+    let z = *plane.frame().z();
+    // from the flat to the ball
+    let down = if (centre - foot).dot(z) > 0.0 { z } else { -z };
+    let (middle, radius) = match beyond.surface() {
+        Surface::Cylinder(c) if c.frame().z().dot(z).abs() <= ROUNDING => {
+            let (o, along) = (c.frame().origin(), *c.frame().z());
+            (o + along * (centre - o).dot(along), c.radius().mm())
+        }
+        Surface::Torus(t) if t.frame().z().cross(z).length() <= ROUNDING => {
+            let (o, axis) = (t.frame().origin(), *t.frame().z());
+            let out = centre - o;
+            let Some(out) = (out - axis * out.dot(axis)).normalized() else {
+                return Ok(None);
+            };
+            (o + *out * t.major().mm(), t.minor().mm())
+        }
+        _ => return Ok(None),
+    };
+    let depth = (middle - foot).dot(down);
+    let most = 0.5 * (depth + radius);
+    if depth > radius || most <= 0.0 {
+        return Ok(None);
+    }
+    let far = middle + down * radius;
+    budget.charge(1)?;
+    let uv = match beyond.surface().invert(far, None, None, budget, stop) {
+        Ok(i) => i.into_foot().at,
+        Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+        Err(scx_surface::SurfaceError::Stopped) => return Err(PlanError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    // inside the round, the ball is on the side of the far point its centre is
+    let inside =
+        (beyond.surface().normal(uv, ABOVE)).is_some_and(|n| down.dot(n.as_vec()) * d < 0.0);
+    if !inside {
+        return Ok(None);
+    }
+    let tol = tolerance.mm();
+    let on = on_face(
+        body,
+        e,
+        kept,
+        at,
+        foot,
+        contact.station.bound() + tol,
+        budget,
+        stop,
+    )?
+    .value
+        && on_face(body, e, beyond, uv, far, tol, budget, stop)?.value;
+    Ok(on.then_some(most))
 }
 
 /// One step of a search: the stop asked, and a unit charged.
