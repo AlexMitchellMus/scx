@@ -5139,3 +5139,59 @@ fn small_steps_beside_a_shelfs_tips_are_built() {
         }
     }
 }
+
+/// A bar leans out through two walls of the block at once, and the floor goes in past its tip and back
+/// out below it. What stands beyond the wall ends at the tip, so the wall under the bar is not there to
+/// run on: an offset may refuse the way back, or fill what the floor sweeps, but not leave it hollow.
+#[test]
+fn a_floor_back_past_a_shelfs_tip_leaves_no_hollow() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let block = scx_make::block(&frame(0., 0., 0.), [mm(20.); 3], cx)
+        .unwrap()
+        .body;
+    let (s, c) = (5. / 13., 12. / 13.);
+    let at = Frame::new(
+        Point3::new(9., 9., 1.),
+        Vec3::new(-s, 0., c),
+        Vec3::new(c, 0., s),
+    )
+    .unwrap();
+    let bar = scx_make::block(&at, [mm(14.), mm(15.), mm(3.)], cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&block, &bar, scx_boolean::BooleanOp::Union, cx)
+        .unwrap()
+        .body
+        .compact()
+        .0;
+    let floor = b
+        .faces()
+        .find(
+            |f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z < -0.99999999),
+        )
+        .unwrap()
+        .id();
+    let tip = 1. + 11. * 5. / 12.;
+    let offset = |b: &Brep, f: FaceId, by: f64, cx: &mut Cx<'_>| {
+        scx_offset::offset_faces(b, &[(f, mm(by))], scx_offset::Join::Extend, cx)
+    };
+    for past in [1e-3, 0.1] {
+        let first = offset(&b, floor, -(tip + past), cx).unwrap();
+        let kept = first.changes.faces.kept(floor);
+        let [f] = kept[..] else { panic!("{past}") };
+        let was = valid(&first.body, cx);
+        for back in [past + 0.029, tip + past - 1., tip + past] {
+            // The floor is 400 mm2 at every height of the block.
+            if let Ok(r) = offset(&first.body, f, back, cx) {
+                let off = valid(&r.body, cx) - (was + 400. * back);
+                assert!(off.abs() < 1e-6, "{past} {back}: {off:e}");
+            }
+        }
+        // Short of the tip it is built.
+        let r = offset(&first.body, f, past / 2., cx).unwrap();
+        let off = valid(&r.body, cx) - (was + 200. * past);
+        assert!(off.abs() < 1e-6, "{past}: {off:e}");
+    }
+}

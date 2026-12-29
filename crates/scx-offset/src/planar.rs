@@ -958,6 +958,8 @@ impl Soup {
         let mut turns: BTreeSet<EdgeId> = BTreeSet::new();
         // Each use's corners at its start and end, by (edge, face).
         let mut ends: BTreeMap<(EdgeId, FaceId), (usize, usize)> = BTreeMap::new();
+        // Whether a slope cut a rim at some corner: what stands beyond is on the wall's own plane.
+        let mut cut_rim = false;
         // Each corner of four faces read once, so every face round it takes one split.
         let mut splits: BTreeMap<VertexId, Split> = BTreeMap::new();
         for face in body.faces() {
@@ -1022,6 +1024,7 @@ impl Soup {
                         // Where the two go on as one plane it has no length. So it is where a slope
                         // cut the end's rim on one side: the wall and the back of the part beyond it
                         // stand on one plane, and the corner runs along the slope.
+                        cut_rim |= a == bk;
                         let gk = b.plane(Pl {
                             n: g.n,
                             c: g.h + g.d,
@@ -1141,6 +1144,13 @@ impl Soup {
                 });
                 on.push(fk);
             }
+        }
+        // The corner runs along the slope only while everything beside it stays. Where an edge has
+        // turned round, the end has gone past a part that stood beyond a wall, there or at another
+        // wall, and with it what the wall is to be drawn from: wound on, that part turns inside out
+        // and leaves a hollow under the slope.
+        if cut_rim && !turns.is_empty() {
+            return Err(topology(asks));
         }
         // Step faces where two coplanar sides move apart.
         for edge in body.edges() {
