@@ -82,7 +82,7 @@
 
 use scx_algo::box_tree::BoxTree;
 use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 
@@ -214,7 +214,7 @@ pub(crate) struct Rims<'a> {
     meets: Vec<(EdgeId, VertexId)>,
     /// The ends of asked edges cut beside a bend tighter than the round, each edge with the vertex
     /// ([`Rims::held_at`]).
-    held: Vec<(EdgeId, VertexId)>,
+    held: BTreeSet<(EdgeId, VertexId)>,
     /// Whether the plan reads every run's stall ([`crate::trace::Run::stall`]) and settles
     /// it by a roll-on past the rail's crossing, else refuses it (row `PF1602`,
     /// [`Rims::settling_stalls`]).
@@ -298,7 +298,7 @@ impl<'a> Rims<'a> {
             rolled: Vec::new(),
             to_ends: Vec::new(),
             meets: Vec::new(),
-            held: Vec::new(),
+            held: BTreeSet::new(),
             settles: false,
             analytic: BTreeMap::new(),
             still: body.edges().map(|e| (e.id(), OnceLock::new())).collect(),
@@ -371,14 +371,14 @@ impl<'a> Rims<'a> {
 
     /// These rims with the ends of asked edges a round is traced to and no further (row
     /// `PF11513`): beside a bend tighter than it the round turns over just past them.
-    pub(crate) fn held_at(mut self, held: Vec<(EdgeId, VertexId)>) -> Self {
+    pub(crate) fn held_at(mut self, held: BTreeSet<(EdgeId, VertexId)>) -> Self {
         self.held = held;
         self
     }
 
     /// Whether the round of `e` is traced to its end `v` and no further ([`Rims::held_at`]).
     pub(crate) fn holds(&self, e: &LinkEdge<'_>, v: VertexId) -> bool {
-        (self.held.iter()).any(|(x, at)| *at == v && e.edges().contains(x))
+        !self.held.is_empty() && e.edges().iter().any(|&x| self.held.contains(&(x, v)))
     }
 
     /// These rims for a blend that stops at the ends of the edges picked, or not

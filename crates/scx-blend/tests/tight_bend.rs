@@ -18,6 +18,8 @@ use scx_check::{Class, Scope};
 use scx_make::{Span, extrude_joined};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -126,22 +128,23 @@ fn hold(of: Vec<(String, Brep, Vec<EdgeId>, f64, f64, f64)>) {
 }
 
 /// The lobe's rims, its wall one face or two, from the bend's radius up: the volume runs on
-/// through it without a jump.
+/// through it without a jump. Past the sharp notch the two rounds run on by the wall's own curve and meet on
+/// the notch's mitre. At 1.2 that takes 0.0093647 more than straight on, at 1.38 0.0165476, and a mitre in
+/// the place of the ball at the bends another 0.002 or so.
 #[test]
 fn a_rim_rounded_past_its_tightest_bend_rolls_the_bends_ball_down_the_crease() {
     let mut of = Vec::new();
     for (r, one) in [
-        (0.75, 567.720_354_423),
+        (0.75, 567.718_967_567),
         // past the bends beside the notch and short of the far one, and past that too
-        (0.78, 567.422_885_598),
-        (0.79, 567.321_267_715),
-        (0.9, 566.122_531_866),
-        (1.0, 564.904_986_680),
-        (1.2, 562.110_880_701),
-        (1.38, 559.196_100_830),
+        (0.78, 567.421_259_605),
+        (0.79, 567.319_555_479),
+        (0.9, 566.119_625_192),
+        (1.0, 564.900_526_600),
+        (1.2, 562.101_515_974),
+        (1.38, 559.179_553_276),
     ] {
-        // the notch's rounds may run on straight or along the wall's own curve, 0.0046 r^4 apart
-        let near = 2e-6 + 0.005 * r * r * r * r;
+        let near = 1e-5;
         // a wall of two faces at the ends of the sizes, and once between
         for split in [false, true] {
             if split && ![0.75, 1.2].contains(&r) {
@@ -388,6 +391,69 @@ fn a_nose_into_a_pocket_is_rounded_past_its_tip() {
         of.map(|(r, v)| ("pocket".into(), block.clone(), top.clone(), r, v, 4e-5))
             .to_vec(),
     );
+}
+
+/// The body returned rests on the sampled bends, its rims cut and rounded on the cut body, and its report says so.
+#[test]
+fn a_rim_past_its_bend_owes_the_bend_s_proof() {
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = Proofs::Sample;
+    for (b, r) in [(lobe(true), 1.2), (plate(0.8), 1.5)] {
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks = [BlendAsk {
+            edges: rim(&b, HEIGHT),
+            size: Size::Radius(Length::from_mm(r)),
+            section: Section::Circle,
+        }];
+        let done = blend(&b, &asks, &mut cx).unwrap().done;
+        let owed = |of: &Brep| {
+            (scx_brep::op::decided(of).iter()).any(|(_, owed)| *owed == Owed::BendRolled)
+        };
+        assert!(owed(&done.body), "{:?}", scx_brep::op::decided(&done.body));
+        assert!(!owed(&b));
+        let told = format!("{:?}", done.report.warnings);
+        assert!(told.contains("BendRolled"), "{told}");
+    }
+}
+
+/// What it takes to read the rim, cut it and round it is on one budget and in the report once, on a rim that
+/// is cut and on one read for a bend and left: just as much builds it, a unit less ends it. A refusal pays for its
+/// search of a size.
+#[test]
+fn a_rim_past_its_bend_is_read_on_the_blend_s_budget() {
+    let doc = Document::default();
+    let b = lobe(false);
+    let run = |r: f64, limit: u64| {
+        let mut settings = Settings::new().with_budget(limit);
+        settings.proofs = Proofs::Sample;
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks = [BlendAsk {
+            edges: rim(&b, HEIGHT),
+            size: Size::Radius(Length::from_mm(r)),
+            section: Section::Circle,
+        }];
+        let got = blend(&b, &asks, &mut cx).map(|b| b.done.report.work);
+        (got, scratch.charged(), scratch.unreported())
+    };
+    for r in [0.5, 1.2] {
+        let (work, charged, unreported) = run(r, u64::MAX);
+        let work = work.unwrap();
+        assert_eq!((charged, unreported), (work, 0), "r {r}");
+        assert_eq!(run(r, work).0.unwrap(), work, "r {r}");
+        for limit in [0, 1000, 10_000, work / 2, work - 1] {
+            let e = run(r, limit).0.unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "r {r}, {limit} of {work}");
+        }
+    }
+    let (refused, charged, unreported) = run(1.5, u64::MAX);
+    assert_eq!(refused.unwrap_err().kind(), ErrorKind::Refused);
+    for limit in [1000, 10_000, (charged + unreported) / 4] {
+        let e = run(1.5, limit).0.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}");
+    }
 }
 
 /// Under Prove the rim past its bend is refused by name, as it was: nothing proves the corner yet.

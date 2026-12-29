@@ -34,9 +34,15 @@
 //! **Taken**: a constant circular round; a flat cap; a wall read square to it down to depth `R`;
 //! one bend tighter than `R` between the two contacts, on a spline. A bend of constant radius
 //! is [`crate::tight`]'s or refused as before.
+//!
+//! **Work.** Everything here is on the caller's budget and stop ([`Work`]): a place read on the outline costs a unit
+//! ([`unit`]), paid before it is read, whether or not anything comes of it.
 
 mod sampled;
+#[cfg(test)]
+mod tests;
 
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -49,13 +55,14 @@ use scx_num::fmath;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::fit::{End, interpolate};
+use scx_nurbs::fit::{End, Spline, interpolate};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::blend::Section;
 use scx_surface::{PcurveAim, PcurveFitError, Surface, fit_pcurve};
 
 use crate::corner::{self, Contact, CornerError, CornerFace, Seam, SidesFrom};
+use crate::flat::Halt;
 use crate::geom::{BlendFace, FaceEnd};
 use crate::plan::BlendAsk;
 use crate::{Size, turn};
@@ -86,6 +93,78 @@ const GAUSS: [(f64, f64); 5] = [
     (0.906_179_845_938_664, 0.236_926_885_056_189_08),
 ];
 
+/// The caller's budget and stop.
+struct Work<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+}
+
+impl Work<'_> {
+    /// Pays `units` for the block that follows, and asks for the stop.
+    fn pay(&mut self, units: u64) -> Result<(), Halt> {
+        self.budget.charge(units).map_err(Halt::Exhausted)?;
+        #[cfg(test)]
+        tests::sets_the_stop(self.stop);
+        self.poll()
+    }
+
+    /// Pays for a pass over `count` things that takes little for each.
+    fn pass(&mut self, count: usize) -> Result<(), Halt> {
+        self.pay(1 + count as u64 / 64)
+    }
+
+    fn poll(&self) -> Result<(), Halt> {
+        self.stop.check().map_err(|_| Halt::Stopped)
+    }
+}
+
+/// Why a step here gives nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Miss {
+    /// There is no such place, circle or fit.
+    Nothing,
+    /// The caller's budget or stop ended it, which tells nothing about the rim.
+    Halted(Halt),
+}
+
+impl From<Halt> for Miss {
+    fn from(h: Halt) -> Self {
+        Self::Halted(h)
+    }
+}
+
+impl From<Miss> for CornerError {
+    fn from(m: Miss) -> Self {
+        match m {
+            Miss::Nothing => Self::Shape,
+            Miss::Halted(Halt::Exhausted(x)) => Self::Exhausted(x),
+            Miss::Halted(Halt::Stopped) => Self::Stopped,
+        }
+    }
+}
+
+/// `of`, or that there is nothing.
+fn some<T>(of: Option<T>) -> Result<T, Miss> {
+    of.ok_or(Miss::Nothing)
+}
+
+/// What was found, if anything; a halt is passed on.
+fn settled<T>(of: Result<T, Miss>) -> Result<Option<T>, Halt> {
+    match of {
+        Ok(t) => Ok(Some(t)),
+        Err(Miss::Nothing) => Ok(None),
+        Err(Miss::Halted(h)) => Err(h),
+    }
+}
+
+/// The units a few dozen reads of `curve` cost: one, more at a high degree.
+fn unit(curve: &Curve) -> u64 {
+    match curve {
+        Curve::Nurbs(c) => ((c.degree() as u64 + 1).pow(2)).div_ceil(16),
+        _ => 1,
+    }
+}
+
 /// An edge of the rim, in the outline's direction.
 #[derive(Debug, Clone, PartialEq)]
 struct Piece {
@@ -98,6 +177,8 @@ struct Piece {
     from: f64,
     /// The share of the way along at the ends of its spans, and its own length there.
     marks: Vec<(f64, f64)>,
+    /// What a place on it costs to read ([`unit`]).
+    unit: u64,
 }
 
 impl Piece {
@@ -132,16 +213,25 @@ impl Piece {
     }
 
     /// Adds the spans from share `a` to share `b`, of length `whole` by one rule, halved until the rule holds.
-    fn mark(&mut self, a: f64, b: f64, whole: f64, deeper: u32) {
+    fn mark(
+        &mut self,
+        a: f64,
+        b: f64,
+        whole: f64,
+        deeper: u32,
+        work: &mut Work<'_>,
+    ) -> Result<(), Halt> {
+        work.pay(self.unit)?;
         let mid = 0.5 * (a + b);
         let (one, two) = (self.between(a, mid), self.between(mid, b));
         if deeper == 0 || (one + two - whole).abs() <= 1e-14 * whole {
             let l = self.length() + one + two;
             self.marks.push((b, l));
         } else {
-            self.mark(a, mid, one, deeper - 1);
-            self.mark(mid, b, two, deeper - 1);
+            self.mark(a, mid, one, deeper - 1, work)?;
+            self.mark(mid, b, two, deeper - 1, work)?;
         }
+        Ok(())
     }
 
     /// The share at length `l` from its start.
@@ -203,7 +293,7 @@ struct Outline {
 /// One bend tighter than the round, solved.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Bend {
-    outline: Outline,
+    outline: Arc<Outline>,
     /// The round's radius and the bend's.
     big: f64,
     small: f64,
@@ -255,15 +345,15 @@ fn poly(c: &[f64], x: f64) -> f64 {
 
 impl Near {
     /// Read about `peak`, `wide` either way; with where in it the curvature is greatest.
-    fn read(o: &Outline, peak: f64, wide: f64) -> Option<(Self, f64)> {
+    fn read(o: &Outline, peak: f64, wide: f64, work: &mut Work<'_>) -> Result<(Self, f64), Miss> {
         if !o.closed && (peak < wide || peak + wide > o.total) {
-            return None;
+            return Err(Miss::Nothing);
         }
         let mut xs = [0.0; NODES];
         let mut ks = [0.0; NODES];
         for (i, (x, k)) in xs.iter_mut().zip(&mut ks).enumerate() {
             *x = fmath::cos(core::f64::consts::PI * (i as f64 + 0.5) / NODES as f64);
-            *k = o.at(peak + *x * wide)?.k;
+            *k = o.at(peak + *x * wide, work)?.k;
         }
         // the polynomial through them, by Newton's rule: at each node a term that is 0 at those before it
         let mut c = [0.0; NODES];
@@ -291,14 +381,14 @@ impl Near {
             top -= d / dd;
         }
         if top.is_nan() || top.abs() >= 0.1 {
-            return None;
+            return Err(Miss::Nothing);
         }
         let mut turn = [0.0; NODES + 1];
         for (j, (t, k)) in turn.iter_mut().skip(1).zip(&c).enumerate() {
             *t = k * wide / (j + 1) as f64;
         }
         let small = 1.0 / poly(&c, top);
-        Some((Self { wide, turn, small }, top * wide))
+        Ok((Self { wide, turn, small }, top * wide))
     }
 
     /// The circle that touches at two places `2 h` apart (over `wide`): the middle between them and its radius.
@@ -339,18 +429,21 @@ impl Near {
     }
 
     /// The contacts of the circle `grow` larger than the bend's, as lengths either way from the bend;
-    /// `None` where they are not well within what was read.
-    fn touching(&self, grow: f64) -> Option<[f64; 2]> {
-        let grown = |q: f64| self.circle(q.sqrt()).1 - self.small;
+    /// nothing where they are not well within what was read. Each circle tried costs a unit.
+    fn touching(&self, grow: f64, work: &mut Work<'_>) -> Result<[f64; 2], Miss> {
+        let mut grown = |q: f64| -> Result<f64, Halt> {
+            work.pay(1)?;
+            Ok(self.circle(q.sqrt()).1 - self.small)
+        };
         // the growth goes nearly by the square of the distance
         let mut q0 = 0.25;
-        let mut f0 = grown(q0);
+        let mut f0 = grown(q0)?;
         let mut q = q0 * grow / f0;
         for _ in 0..24 {
             if !(q > 0.0 && q < 0.64) {
-                return None;
+                return Err(Miss::Nothing);
             }
-            let f = grown(q);
+            let f = grown(q)?;
             if f == f0 {
                 break;
             }
@@ -362,9 +455,127 @@ impl Near {
             }
         }
         let h = q.sqrt();
+        work.pay(1)?;
         let c = self.circle(h).0;
-        (h.is_finite() && c.is_finite()).then_some([(h - c) * self.wide, (h + c) * self.wide])
+        let found = [(h - c) * self.wide, (h + c) * self.wide];
+        some((h.is_finite() && c.is_finite()).then_some(found))
     }
+}
+
+/// The asked edges, indexed, each with the places in the request of the asks that hold it.
+struct Picks(BTreeSet<(EdgeId, usize)>);
+
+impl Picks {
+    fn of(asks: &[BlendAsk], work: &mut Work<'_>) -> Result<Self, Halt> {
+        let mut all = BTreeSet::new();
+        for (i, a) in asks.iter().enumerate() {
+            work.pass(a.edges.len())?;
+            all.extend(a.edges.iter().map(|&e| (e, i)));
+        }
+        Ok(Self(all))
+    }
+
+    /// The asks that hold `edge`, in turn.
+    fn on(&self, edge: EdgeId) -> impl Iterator<Item = usize> + '_ {
+        (self.0.range((edge, 0)..=(edge, usize::MAX))).map(|x| x.1)
+    }
+}
+
+/// Of the edges at `v` that `asked` holds and that lie on `base`, the one that `e`, on the rim, goes on into
+/// smoothly, with whether it leaves `v` at its start.
+fn next_on(
+    body: &Brep,
+    asked: &dyn Fn(EdgeId) -> bool,
+    base: FaceId,
+    (e, v): (EdgeId, VertexId),
+    work: &mut Work<'_>,
+) -> Result<Option<(EdgeId, bool)>, Halt> {
+    let leaves = |x: EdgeId, start: bool| -> Option<Vec3> {
+        let EdgeShape::Curve { curve, interval } = body.edge(x)?.shape() else {
+            return None;
+        };
+        let (t, side, sign) = if start {
+            (interval.min(), Approach::Above, 1.0)
+        } else {
+            (interval.max(), Approach::Below, -1.0)
+        };
+        Some((curve.jet::<2>(t, side).d[0] * sign).normalized()?.as_vec())
+    };
+    let (Some(here), Some(at)) = (body.edge(e), body.vertex(v)) else {
+        return Ok(None);
+    };
+    let [a, b] = here.ends();
+    let mut found = None;
+    for x in at.edges().map(scx_brep::Edge::id) {
+        work.pay(1)?;
+        if !asked(x) {
+            continue;
+        }
+        let Some(on) = body.edge_face_pair(x) else {
+            return Ok(None);
+        };
+        if !on.contains(&base) {
+            continue;
+        }
+        let Some(ends) = body.edge(x).map(scx_brep::Edge::ends) else {
+            return Ok(None);
+        };
+        for (start, end) in [(true, ends[0]), (false, ends[1])] {
+            if end != v || (x == e && a != b) {
+                continue;
+            }
+            for from in [a == v, b != v] {
+                let (Some(one), Some(two)) = (leaves(e, from), leaves(x, start)) else {
+                    return Ok(None);
+                };
+                if (x != e || from != start) && (one + two).length() < SQUARE {
+                    // a closed edge goes on into itself, read from either end
+                    if x != e && found.is_some_and(|f| f != (x, start)) {
+                        return Ok(None);
+                    }
+                    found = Some((x, start));
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The smooth run of asked edges on `base` that holds `edge`, each with whether it runs `edge`'s way, and whether
+/// it closes.
+fn run_through(
+    body: &Brep,
+    asked: &dyn Fn(EdgeId) -> bool,
+    base: FaceId,
+    edge: EdgeId,
+    work: &mut Work<'_>,
+) -> Result<(VecDeque<(EdgeId, bool)>, bool), Miss> {
+    let mut run = VecDeque::from([(edge, true)]);
+    let mut on_it = BTreeSet::from([edge]);
+    for ahead in [true, false] {
+        let mut here = (edge, true);
+        loop {
+            let ends = some(body.edge(here.0))?.ends();
+            let v = if here.1 == ahead { ends[1] } else { ends[0] };
+            let Some((x, start)) = next_on(body, asked, base, (here.0, v), work)? else {
+                break;
+            };
+            if !on_it.insert(x) {
+                if x == edge {
+                    return Ok((run, true));
+                }
+                break;
+            }
+            // it runs forward where it is entered at its start going ahead
+            here = (x, start == ahead);
+            if ahead {
+                run.push_back(here);
+            } else {
+                run.push_front(here);
+            }
+        }
+    }
+    Ok((run, false))
 }
 
 impl Outline {
@@ -377,19 +588,26 @@ impl Outline {
         }
     }
 
-    /// The piece at `s`, and the curve's parameter there.
-    fn place(&self, s: f64) -> Option<(&Piece, f64)> {
+    /// The piece at `s`.
+    fn piece(&self, s: f64) -> Option<&Piece> {
         let s = self.wrap(s);
         let k = self.pieces.partition_point(|p| p.from <= s).max(1) - 1;
-        let p = self.pieces.get(k)?;
-        Some((p, p.param(p.share(s - p.from))))
+        self.pieces.get(k)
+    }
+
+    /// The piece at `s`, and the curve's parameter there.
+    fn place(&self, s: f64, work: &mut Work<'_>) -> Result<(&Piece, f64), Miss> {
+        let p = some(self.piece(s))?;
+        work.pay(p.unit)?;
+        Ok((p, p.param(p.share(self.wrap(s) - p.from))))
     }
 
     /// How far the rim runs on in one curve from `s`, back or ahead.
-    fn smooth(&self, s: f64, back: bool) -> f64 {
+    fn smooth(&self, s: f64, back: bool, work: &mut Work<'_>) -> Result<f64, Halt> {
+        work.pass(self.joints.len())?;
         let ends = [0.0, self.total].map(|at| Joint { at, jump: 0.0 });
         let ends = ends.iter().filter(|_| !self.closed);
-        (self.joints.iter().chain(ends))
+        Ok((self.joints.iter().chain(ends))
             .map(|j| {
                 let d = if back { s - j.at } else { j.at - s };
                 // at a joint to rounding there is none of it left
@@ -403,30 +621,37 @@ impl Outline {
                 (d - near, d >= 0.0)
             })
             .filter(|d| d.1)
-            .fold(self.total, |least, d| least.min(d.0.max(0.0)))
+            .fold(self.total, |least, d| least.min(d.0.max(0.0))))
     }
 
-    fn at(&self, s: f64) -> Option<At> {
-        let (piece, t) = self.place(s)?;
+    /// The rim read at `s`: a unit, or more at a high degree ([`unit`]).
+    fn at(&self, s: f64, work: &mut Work<'_>) -> Result<At, Miss> {
+        let (piece, t) = self.place(s, work)?;
         let [d, dd] = piece.curve.jet::<2>(t, Approach::Above).d;
         let v = d.length();
         let along = d * (if piece.forward { 1.0 } else { -1.0 } / v);
         let n = self.normal.cross(along) * if self.turned { -1.0 } else { 1.0 };
         let k = dd.dot(n) / (v * v);
-        (k.is_finite()).then_some(At {
+        some((k.is_finite()).then_some(At {
             p: piece.curve.point(t),
             n,
             k,
-        })
+        }))
     }
 
     /// The circle of radius `m` that touches the outline from inside before and past `peak`: its two places as
     /// lengths either way from there, by Newton's steps from `guess`. Moved along the outline by `ds`, a
     /// centre `m` in from it moves `(1 - k m) ds` along the tangent.
-    fn touching(&self, peak: f64, m: f64, guess: [f64; 2]) -> Option<[f64; 2]> {
+    fn touching(
+        &self,
+        peak: f64,
+        m: f64,
+        guess: [f64; 2],
+        work: &mut Work<'_>,
+    ) -> Result<[f64; 2], Miss> {
         let [mut x, mut y] = guess;
         for _ in 0..24 {
-            let [one, two] = [self.at(peak - x)?, self.at(peak + y)?];
+            let [one, two] = [self.at(peak - x, work)?, self.at(peak + y, work)?];
             let apart = (one.p - two.p) + (one.n - two.n) * m;
             let [t1, t2] = [one, two].map(|q| self.normal.cross(q.n));
             let turn = t1.cross(t2).dot(self.normal);
@@ -440,117 +665,61 @@ impl Outline {
             if !(x.is_finite() && y.is_finite())
                 || (!self.closed && (x > peak || peak + y > self.total))
             {
-                return None;
+                return Err(Miss::Nothing);
             }
             if dx.abs().max(dy.abs()) < 1e-13 * (x.abs() + y.abs()) + 1e-15 * self.total {
-                return Some([x, y]);
+                return Ok([x, y]);
             }
         }
         // no nearer than rounding lets it
-        let [one, two] = [self.at(peak - x)?, self.at(peak + y)?];
+        let [one, two] = [self.at(peak - x, work)?, self.at(peak + y, work)?];
         let apart = (one.p - two.p) + (one.n - two.n) * m;
-        (apart.length() < 1e-12 * self.total).then_some([x, y])
+        some((apart.length() < 1e-12 * self.total).then_some([x, y]))
     }
 
-    /// The asked edges from `edge` on, either way, while they go on into each other smoothly on one
-    /// flat cap; `None` where the edge is no curve between a flat face and another.
-    fn read(body: &Brep, asked: &[EdgeId], edge: EdgeId, big: f64) -> Option<Self> {
-        let pair = body.edge_face_pair(edge)?;
+    /// The edges `asked` holds from `edge` on, either way, while they go on into each other smoothly on one
+    /// flat cap; nothing where the edge is no curve between a flat face and another.
+    fn read(
+        body: &Brep,
+        asked: &dyn Fn(EdgeId) -> bool,
+        edge: EdgeId,
+        big: f64,
+        work: &mut Work<'_>,
+    ) -> Result<Self, Miss> {
+        let pair = some(body.edge_face_pair(edge))?;
         let flat = |f: FaceId| body.face(f)?.outward_flat().map(|(_, n)| n);
-        let (base, wall, out) = pair
-            .into_iter()
-            .zip([1, 0])
-            .find_map(|(f, other)| Some((f, *pair.get(other)?, flat(f)?)))
-            .filter(|(f, w, _)| f != w)?;
+        let caps = (pair.into_iter().zip([1, 0]))
+            .find_map(|(f, other)| Some((f, *pair.get(other)?, flat(f)?)));
+        let (base, wall, out) = some(caps.filter(|(f, w, _)| f != w))?;
         // the ball is in the solid where the wall runs down from the rim into it
-        let e = body.edge(edge)?;
-        let EdgeShape::Curve { curve, interval } = e.shape() else {
-            return None;
+        let EdgeShape::Curve { curve, interval } = some(body.edge(edge))?.shape() else {
+            return Err(Miss::Nothing);
         };
+        work.pay(unit(curve))?;
         let mid = curve.point(interval.mid());
-        let toward =
-            scx_bodyq::outward_normal_near(body, wall, mid, &mut Budget::unlimited(), &Stop::new())
-                .ok()??;
+        let toward = normal_near(body, wall, mid, work)?;
         let tol = body.resolution().approx().mm();
-        let on = |d: Vec3| crate::tight::on_face(body, wall, mid + d * (0.5 * big), tol, false);
-        let (down, ball) = match (on(-out), on(out)) {
+        let mut on = |d: Vec3| {
+            let q = mid + d * (0.5 * big);
+            crate::tight::on_face_within(body, wall, q, tol, false, work.budget, work.stop)
+        };
+        let (down, ball) = match (on(-out)?, on(out)?) {
             (Some(true), Some(false)) => (-out, -toward),
             (Some(false), Some(true)) => (out, toward),
-            _ => return None,
+            _ => return Err(Miss::Nothing),
         };
         let along = curve.jet::<2>(interval.mid(), Approach::Above).d[0];
         let turned = out.cross(along).dot(ball) < 0.0;
         // forward from `edge`, then back, the outline's direction being `edge`'s own
-        let next = |e: EdgeId, v: VertexId| -> Option<(EdgeId, bool)> {
-            let leaves = |x: EdgeId, start: bool| -> Option<Vec3> {
-                let EdgeShape::Curve { curve, interval } = body.edge(x)?.shape() else {
-                    return None;
-                };
-                let (t, side, sign) = if start {
-                    (interval.min(), Approach::Above, 1.0)
-                } else {
-                    (interval.max(), Approach::Below, -1.0)
-                };
-                Some((curve.jet::<2>(t, side).d[0] * sign).normalized()?.as_vec())
-            };
-            let [a, b] = body.edge(e)?.ends();
-            let mut found = None;
-            for x in body.vertex(v)?.edges().map(scx_brep::Edge::id) {
-                if !asked.contains(&x) || !body.edge_face_pair(x)?.contains(&base) {
-                    continue;
-                }
-                let ends = body.edge(x)?.ends();
-                for (start, end) in [(true, ends[0]), (false, ends[1])] {
-                    if end != v || (x == e && a != b) {
-                        continue;
-                    }
-                    for from in [a == v, b != v] {
-                        let (one, two) = (leaves(e, from)?, leaves(x, start)?);
-                        if (x != e || from != start) && (one + two).length() < SQUARE {
-                            // a closed edge goes on into itself, read from either end
-                            if x != e && found.is_some_and(|f| f != (x, start)) {
-                                return None;
-                            }
-                            found = Some((x, start));
-                        }
-                    }
-                }
-            }
-            found
-        };
-        let mut run = vec![(edge, true)];
-        let mut closed = false;
-        for ahead in [true, false] {
-            if closed {
-                break;
-            }
-            let mut here = (edge, true);
-            loop {
-                let ends = body.edge(here.0)?.ends();
-                let v = if here.1 == ahead { ends[1] } else { ends[0] };
-                let Some((x, start)) = next(here.0, v) else {
-                    break;
-                };
-                if run.iter().any(|r| r.0 == x) {
-                    closed = x == edge;
-                    break;
-                }
-                // it runs forward where it is entered at its start going ahead
-                here = (x, start == ahead);
-                if ahead {
-                    run.push(here);
-                } else {
-                    run.insert(0, here);
-                }
-            }
-        }
+        let (run, closed) = run_through(body, asked, base, edge, work)?;
         let mut from = 0.0;
         let mut pieces = Vec::with_capacity(run.len());
         for (x, forward) in run {
-            let EdgeShape::Curve { curve, interval } = body.edge(x)?.shape() else {
-                return None;
+            let EdgeShape::Curve { curve, interval } = some(body.edge(x))?.shape() else {
+                return Err(Miss::Nothing);
             };
-            let wall = body.edge_face_pair(x)?.into_iter().find(|&f| f != base)?;
+            let pair = some(body.edge_face_pair(x))?;
+            let wall = some(pair.into_iter().find(|&f| f != base))?;
             let mut piece = Piece {
                 edge: x,
                 wall,
@@ -559,10 +728,15 @@ impl Outline {
                 forward,
                 from,
                 marks: vec![(0.0, 0.0)],
+                unit: unit(curve),
             };
+            // compared with its neighbours' below
+            if let Curve::Nurbs(c) = curve {
+                work.pass(c.points().len())?;
+            }
             for k in 0..SPANS {
                 let (a, b) = (k as f64 / SPANS as f64, (k + 1) as f64 / SPANS as f64);
-                piece.mark(a, b, piece.between(a, b), DEEPER);
+                piece.mark(a, b, piece.between(a, b), DEEPER, work)?;
             }
             from += piece.length();
             pieces.push(piece);
@@ -588,7 +762,7 @@ impl Outline {
                 jump: (curvature(a, false) - curvature(b, true)).abs(),
             })
             .collect();
-        (from.is_finite() && from > 0.0).then_some(Self {
+        some((from.is_finite() && from > 0.0).then_some(Self {
             pieces,
             closed,
             total: from,
@@ -597,44 +771,46 @@ impl Outline {
             normal: out,
             turned,
             down,
-        })
+        }))
     }
 
-    /// The places of the bends tighter than `big`, each the one maximum of the curvature on a run of
-    /// the outline where it is above `1 / big`, with its radius. Nothing where one is of another kind.
-    fn bends(&self, big: f64) -> Option<Vec<(f64, f64)>> {
+    /// The bends tighter than `reach`, read once for every size up to it ([`Tops::within`]).
+    fn tops(&self, reach: f64, work: &mut Work<'_>) -> Result<Tops, Miss> {
         let mut read = Vec::with_capacity(self.pieces.len() * SPANS);
         for piece in &self.pieces {
             let spline = matches!(piece.curve, Curve::Nurbs(_));
             for w in piece.marks.windows(2) {
                 let &[(_, a), (_, b)] = w else { continue };
                 let s = piece.from + 0.5 * (a + b);
-                read.push((s, self.at(s)?.k, spline));
+                read.push((s, self.at(s, work)?.k, spline));
             }
         }
         let n = read.len();
-        let above = |i: usize| read.get(i % n).is_some_and(|r| r.1 * big > 1.0);
-        let mut out = Vec::new();
+        let mut out = Tops {
+            other: 0.0,
+            bends: Vec::new(),
+        };
         for i in 0..n {
             let Some(&(s, k, spline)) = read.get(i) else {
                 continue;
             };
-            if !above(i) {
+            if k * reach <= 1.0 {
                 continue;
-            }
-            if !spline {
-                return None;
             }
             let beside = |j: Option<usize>| j.and_then(|j| read.get(j)).map(|r| (r.0, r.1));
             let before = beside(match i {
                 0 if self.closed => Some(n - 1),
                 0 => None,
                 i => Some(i - 1),
-            })?;
+            });
             let after = beside(match i + 1 {
                 j if j == n && self.closed => Some(0),
                 j => Some(j),
-            })?;
+            });
+            let (true, Some(before), Some(after)) = (spline, before, after) else {
+                out.other = out.other.max(k);
+                continue;
+            };
             if !(k >= before.1 && k > after.1) {
                 continue;
             }
@@ -649,44 +825,84 @@ impl Outline {
             let g = 0.5 * (5.0_f64.sqrt() - 1.0);
             for _ in 0..48 {
                 let (x, y) = (b - g * (b - a), a + g * (b - a));
-                if self.at(x)?.k > self.at(y)?.k {
+                if self.at(x, work)?.k > self.at(y, work)?.k {
                     b = y;
                 } else {
                     a = x;
                 }
             }
             let peak = 0.5 * (a + b);
-            out.push((self.wrap(peak), 1.0 / self.at(peak)?.k));
+            let small = 1.0 / self.at(peak, work)?.k;
+            out.bends.push((k, self.wrap(peak), small));
         }
-        Some(out)
+        Ok(out)
     }
 
     /// Whether the walls stand square to the cap from `s0` to `s1`, down to depth `big`.
-    fn stands(&self, body: &Brep, [s0, s1]: [f64; 2], big: f64) -> Option<bool> {
+    fn stands(
+        &self,
+        body: &Brep,
+        [s0, s1]: [f64; 2],
+        big: f64,
+        work: &mut Work<'_>,
+    ) -> Result<bool, Miss> {
         let tol = body.resolution().approx().mm();
         for k in 0..=8 {
             let s = s0 + (s1 - s0) * f64::from(k) / 8.0;
-            let (piece, _) = self.place(s)?;
-            let at = self.at(s)?;
+            let wall = some(self.piece(s))?.wall;
+            let at = self.at(s, work)?;
             for depth in [0.5 * big, big] {
                 let q = at.p + self.down * depth;
-                if crate::tight::on_face(body, piece.wall, q, tol, false) != Some(true) {
-                    return Some(false);
-                }
-                let n = scx_bodyq::outward_normal_near(
+                let on = crate::tight::on_face_within(
                     body,
-                    piece.wall,
+                    wall,
                     q,
-                    &mut Budget::unlimited(),
-                    &Stop::new(),
-                )
-                .ok()??;
-                if n.dot(self.down).abs() > SQUARE {
-                    return Some(false);
+                    tol,
+                    false,
+                    work.budget,
+                    work.stop,
+                )?;
+                if on != Some(true)
+                    || normal_near(body, wall, q, work)?.dot(self.down).abs() > SQUARE
+                {
+                    return Ok(false);
                 }
             }
         }
-        Some(true)
+        Ok(true)
+    }
+}
+
+/// The unit normal out of the solid on `face` beside `p`.
+fn normal_near(body: &Brep, face: FaceId, p: Point3, work: &mut Work<'_>) -> Result<Vec3, Miss> {
+    work.pay(1)?;
+    match scx_bodyq::outward_normal_near(body, face, p, work.budget, work.stop) {
+        Ok(n) => some(n),
+        Err(e) => Err(crate::tight::halt_of(e).map_or(Miss::Nothing, Miss::Halted)),
+    }
+}
+
+/// The bends of an outline tighter than some reach.
+#[derive(Debug, Clone, PartialEq)]
+struct Tops {
+    /// The greatest curvature read where no bend of the kind taken is: on another curve than a spline, or at an open
+    /// end. 0 where there is none.
+    other: f64,
+    /// The bends in the outline's order: the curvature read by each, its place, and its radius there.
+    bends: Vec<(f64, f64, f64)>,
+}
+
+impl Tops {
+    /// The places of the bends tighter than `big`, no larger than the reach they were read for, each the one maximum
+    /// of the curvature on a run of the outline where it is above `1 / big`, with its radius. `None` where one is
+    /// of another kind.
+    fn within(&self, big: f64) -> Option<impl Iterator<Item = (f64, f64)> + '_> {
+        let above = move |k: f64| k * big > 1.0;
+        (!above(self.other)).then(|| {
+            (self.bends.iter())
+                .filter(move |b| above(b.0))
+                .map(|&(_, peak, small)| (peak, small))
+        })
     }
 }
 
@@ -702,7 +918,9 @@ pub(crate) struct Found {
 /// A rim with a bend tighter than its round that no corner is solved for at its size.
 #[derive(Debug)]
 pub(crate) struct Short {
-    outline: Outline,
+    outline: Arc<Outline>,
+    /// Its bends; `None` where they are not told.
+    tops: Option<Tops>,
     big: f64,
     /// Whether the size is too near a bend's own radius ([`beside_a_bend`]).
     near: bool,
@@ -718,163 +936,214 @@ struct Beside {
     ask: usize,
     radius: f64,
     /// The rim beyond the end, and whether it leaves it at its start.
-    next: Outline,
+    next: Arc<Outline>,
     from_start: bool,
 }
 
 /// Whether the round of `big` stands too near one of the radii `tight` the outline bends with: its edge on the cap
 /// turns there in what is left of the bend's radius, or past the bend in about twice that.
-fn beside_a_bend(outline: &Outline, big: f64, tight: &[(f64, f64)]) -> bool {
+fn beside_a_bend(outline: &Outline, big: f64, tight: &Tops) -> bool {
     let least = TURNS * outline.total;
-    (tight.iter()).any(|&(_, small)| {
-        let over = big - small;
-        -over < least && 2.0 * over < least
+    let reach = big + least;
+    (tight.within(reach)).is_none_or(|mut bends| {
+        bends.any(|(_, small)| {
+            let over = big - small;
+            -over < least && 2.0 * over < least
+        })
     })
 }
 
-/// The bends of `outline` tighter than `big`, each solved and clear of the others; `None` where one is
-/// not, or the outline's curvature has no single greatest places there.
+/// The bends of `outline` tighter than `big`, each solved and clear of the others; nothing where one is
+/// not, or the outline's curvature has no single greatest places there (`tops`).
 /// Nor does one that has no rim left before the rounds at the rim's `ends`.
-fn all(body: &Brep, outline: &Outline, big: f64, ends: [f64; 2]) -> Option<Vec<Bend>> {
+fn all(
+    body: &Brep,
+    outline: &Arc<Outline>,
+    tops: &Tops,
+    big: f64,
+    ends: [f64; 2],
+    work: &mut Work<'_>,
+) -> Result<Vec<Bend>, Miss> {
+    work.pass(tops.bends.len())?;
+    let mut here = Vec::new();
     // read a little beyond `big`: a run just above it may lie between two reads
-    let here: Vec<Bend> = (outline.bends(big + TURNS * outline.total)?.into_iter())
-        .filter(|&(_, small)| small < big)
-        .map(|(peak, small)| Bend::new(body, outline, peak, small, big))
-        .collect::<Option<_>>()?;
-    let turns = [0.0, outline.total, -outline.total];
-    let turns = turns.get(..if outline.closed { 3 } else { 1 })?;
-    // two need a flank between them
-    let apart = here.iter().enumerate().all(|(i, a)| {
-        here.iter().skip(i + 1).all(|b| {
-            turns
-                .iter()
-                .all(|by| a.s[1] < b.s[0] + by || b.s[1] + by < a.s[0])
-        })
-    });
+    for (peak, small) in some(tops.within(big + TURNS * outline.total))? {
+        if small < big {
+            here.push(Bend::new(body, outline, peak, small, big, work)?);
+        }
+    }
+    // two need a flank between them: each and the one after it, and round a closed rim the last and the first
+    let mut parts: Vec<[f64; 2]> = here.iter().map(|b| b.s).collect();
+    parts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let round = (parts.first().filter(|_| outline.closed)).map(|p| p.map(|s| s + outline.total));
+    let apart = (parts.iter())
+        .zip(parts.iter().skip(1).chain(round.as_ref()))
+        .all(|(a, b)| a[1] < b[0]);
     let clear = outline.closed
         || (here.iter()).all(|b| ends[0] < b.s[0] && b.s[1] < outline.total - ends[1]);
-    (apart && clear).then_some(here)
+    some((apart && clear).then_some(here))
 }
 
 impl Outline {
     /// The place `d` in from its start or its end.
-    fn in_from(&self, start: bool, d: f64) -> Option<At> {
-        (d <= self.total).then(|| self.at(if start { d } else { self.total - d }))?
+    fn in_from(&self, start: bool, d: f64, work: &mut Work<'_>) -> Result<At, Miss> {
+        if d > self.total || d.is_nan() {
+            return Err(Miss::Nothing);
+        }
+        self.at(if start { d } else { self.total - d }, work)
     }
 
-    /// How far from its end the circle of `radius` that touches it and `next` in their corner touches it.
-    fn corner(&self, start: bool, next: (&Self, bool), radius: f64) -> Option<f64> {
-        let grown = |d: f64| -> Option<f64> {
-            let one = self.in_from(start, d)?;
-            let off = |b: f64| -> Option<f64> {
-                let two = next.0.in_from(next.1, b)?;
-                Some((one.p - two.p).dot(one.n + two.n))
-            };
-            let mut lo = 0.2 * d;
-            let first = off(lo)?;
-            let mut hi = lo;
-            while off(hi)? * first > 0.0 {
-                lo = hi;
-                hi *= 1.2;
-            }
-            for _ in 0..50 {
-                let mid = 0.5 * (lo + hi);
-                if off(mid)? * first > 0.0 {
-                    lo = mid;
-                } else {
-                    hi = mid;
-                }
-            }
-            let two = next.0.in_from(next.1, 0.5 * (lo + hi))?;
-            Some((one.p - two.p).length() / (one.n - two.n).length())
+    /// The radius of the circle that touches it `d` from its end and touches `next` in their corner.
+    fn grown(
+        &self,
+        start: bool,
+        next: (&Self, bool),
+        d: f64,
+        work: &mut Work<'_>,
+    ) -> Result<f64, Miss> {
+        let one = self.in_from(start, d, work)?;
+        let mut off = |b: f64| -> Result<f64, Miss> {
+            let two = next.0.in_from(next.1, b, work)?;
+            Ok((one.p - two.p).dot(one.n + two.n))
         };
-        let (mut lo, mut hi) = (0.0, 1e-2 * radius);
-        while grown(hi)? < radius {
+        let mut lo = 0.2 * d;
+        let first = off(lo)?;
+        let mut hi = lo;
+        while off(hi)? * first > 0.0 {
             lo = hi;
             hi *= 1.2;
         }
         for _ in 0..50 {
             let mid = 0.5 * (lo + hi);
-            if grown(mid)? < radius {
+            if off(mid)? * first > 0.0 {
                 lo = mid;
             } else {
                 hi = mid;
             }
         }
-        Some(hi)
+        let two = next.0.in_from(next.1, 0.5 * (lo + hi), work)?;
+        Ok((one.p - two.p).length() / (one.n - two.n).length())
     }
 
-    /// The rounds asked at its two ends beside it ([`Beside`]); nothing at a closed one's.
-    fn beside(&self, body: &Brep, asks: &[BlendAsk], big: f64) -> [Option<Beside>; 2] {
-        if self.closed {
-            return [None, None];
+    /// How far from its end the circle of `radius` that touches it and `next` in their corner touches it.
+    fn corner(
+        &self,
+        start: bool,
+        next: (&Self, bool),
+        radius: f64,
+        work: &mut Work<'_>,
+    ) -> Result<f64, Miss> {
+        let (mut lo, mut hi) = (0.0, 1e-2 * radius);
+        while self.grown(start, next, hi, work)? < radius {
+            lo = hi;
+            hi *= 1.2;
         }
-        [true, false].map(|start| {
-            let piece = if start {
-                self.pieces.first()
+        for _ in 0..50 {
+            let mid = 0.5 * (lo + hi);
+            if self.grown(start, next, mid, work)? < radius {
+                lo = mid;
             } else {
-                self.pieces.last()
-            }?;
-            let [first, last] = body.edge(piece.edge)?.ends();
-            let v = if start == piece.forward { first } else { last };
-            let on_cap = |e: EdgeId| {
-                body.edge_face_pair(e)
-                    .is_some_and(|f| f.contains(&self.base))
-            };
-            let at: Vec<EdgeId> = body.vertex(v)?.edges().map(scx_brep::Edge::id).collect();
-            let (ask, radius) = asks.iter().enumerate().find_map(|(i, a)| {
+                hi = mid;
+            }
+        }
+        Ok(hi)
+    }
+
+    /// The round asked at its start or its end beside it ([`Beside`]); nothing at a closed one's.
+    fn beside(
+        self: &Arc<Self>,
+        body: &Brep,
+        (asks, picks): (&[BlendAsk], &Picks),
+        big: f64,
+        start: bool,
+        work: &mut Work<'_>,
+    ) -> Result<Beside, Miss> {
+        let piece = if start {
+            self.pieces.first()
+        } else {
+            self.pieces.last()
+        };
+        let piece = some(piece.filter(|_| !self.closed))?;
+        let [first, last] = some(body.edge(piece.edge))?.ends();
+        let v = if start == piece.forward { first } else { last };
+        // the first ask of a round that picks an edge there off the cap, and the cap's other edge there
+        let (mut found, mut other) = (None::<(usize, f64)>, None);
+        for e in some(body.vertex(v))?.edges().map(scx_brep::Edge::id) {
+            work.pay(1)?;
+            let on_cap = (body.edge_face_pair(e)).is_some_and(|f| f.contains(&self.base));
+            if on_cap {
+                other = other.or_else(|| (e != piece.edge).then_some(e));
+                continue;
+            }
+            let round = picks.on(e).find_map(|i| {
+                let a = asks.get(i)?;
                 let (Size::Radius(r), Section::Circle) = (&a.size, a.section) else {
                     return None;
                 };
-                let picked = at.iter().any(|e| a.edges.contains(e) && !on_cap(*e));
-                picked.then_some((i, r.mm()))
-            })?;
-            let other = at.iter().copied().find(|&e| e != piece.edge && on_cap(e));
-            let (next, from_start) = match other {
-                Some(e) if !self.pieces.iter().any(|p| p.edge == e) => {
-                    let next = Self::read(body, &[e], e, big)?;
-                    let from_start = body.edge(e)?.ends()[0] == v;
-                    (next, from_start)
-                }
-                // the rim comes back to its own start at a corner
-                _ => (self.clone(), !start),
+                Some((i, r.mm()))
+            });
+            found = match (found, round) {
+                (Some(f), Some(r)) if f.0 <= r.0 => Some(f),
+                (f, r) => r.or(f),
             };
-            Some(Beside {
-                ask,
-                radius,
-                next,
-                from_start,
-            })
+        }
+        let (ask, radius) = some(found)?;
+        work.pass(self.pieces.len())?;
+        let (next, from_start) = match other {
+            Some(e) if !self.pieces.iter().any(|p| p.edge == e) => {
+                let next = Self::read(body, &|x| x == e, e, big, work)?;
+                let from_start = some(body.edge(e))?.ends()[0] == v;
+                (Arc::new(next), from_start)
+            }
+            // the rim comes back to its own start at a corner
+            _ => (Arc::clone(self), !start),
+        };
+        Ok(Beside {
+            ask,
+            radius,
+            next,
+            from_start,
         })
     }
 
     /// How far the rounds at its ends take it, those of ask `own` at radius `big`.
-    fn taken(&self, ends: &[Option<Beside>; 2], own: usize, big: f64) -> Option<[f64; 2]> {
+    fn taken(
+        &self,
+        ends: &[Option<Beside>; 2],
+        own: usize,
+        big: f64,
+        work: &mut Work<'_>,
+    ) -> Result<[f64; 2], Miss> {
         let mut out = [0.0; 2];
         for ((x, b), start) in out.iter_mut().zip(ends).zip([true, false]) {
             if let Some(b) = b {
                 let radius = if b.ask == own { big } else { b.radius };
-                *x = self.corner(start, (&b.next, b.from_start), radius)?;
+                *x = self.corner(start, (&b.next, b.from_start), radius, work)?;
             }
         }
-        Some(out)
+        Ok(out)
     }
 }
 
 /// Whether `curve` may bend tighter than `big` over `over`: at [`SPANS`] places it bends half so tightly, or it runs
 /// so much slower at one that a bend may lie between two. Its length is not read for it, which costs more.
-fn may_bend(curve: &Curve, over: Extent1d, big: f64) -> bool {
+fn may_bend(curve: &Curve, over: Extent1d, big: f64, work: &mut Work<'_>) -> Result<bool, Halt> {
+    /// The places a payment is for.
+    const BLOCK: usize = 32;
     let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
     for k in 0..SPANS {
+        if k % BLOCK == 0 {
+            work.pay(unit(curve))?;
+        }
         let t = over.min() + over.length() * (k as f64 + 0.5) / SPANS as f64;
         let [d, dd] = curve.jet::<2>(t, Approach::Above).d;
         let v = d.length();
         if 2.0 * big * d.cross(dd).length() > v * v * v {
-            return true;
+            return Ok(true);
         }
         (least, most) = (least.min(v), most.max(v));
     }
-    least < 0.1 * most
+    Ok(least < 0.1 * most)
 }
 
 /// The bends of the rims `asks` rounds that are tighter than the round (module docs), each once,
@@ -883,14 +1152,14 @@ fn may_bend(curve: &Curve, over: Extent1d, big: f64) -> bool {
 ///
 /// # Errors
 ///
-/// The budget's.
+/// The budget's and the stop's.
 pub(crate) fn bends(
     body: &Brep,
     asks: &[BlendAsk],
     proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Found, scx_num::budget::Exhausted> {
+) -> Result<Found, Halt> {
     let read = proofs
         .fork_decision(
             DecisionSite::BendRolled,
@@ -909,54 +1178,73 @@ pub(crate) fn bends(
 }
 
 /// The bends as [`bends`] reads them at samples. A rim is taken with all its bends or not at all.
-fn found(
-    body: &Brep,
-    asks: &[BlendAsk],
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Found, scx_num::budget::Exhausted> {
+fn found(body: &Brep, asks: &[BlendAsk], budget: &mut Budget, stop: &Stop) -> Result<Found, Halt> {
+    let work = &mut Work { budget, stop };
     let mut out = Found::default();
+    let mut picks = None;
     for (index, ask) in asks.iter().enumerate() {
         let (Size::Radius(big), Section::Circle) = (&ask.size, ask.section) else {
             continue;
         };
         let big = big.mm();
-        let mut seen: Vec<EdgeId> = Vec::new();
-        for &edge in &ask.edges {
+        let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
+        for (i, &edge) in ask.edges.iter().enumerate() {
+            if i % 64 == 63 {
+                work.pay(1)?;
+            }
+            work.poll()?;
             // the cheap test first: a spline that may bend so
-            let tight = || match body.edge(edge).map(scx_brep::Edge::shape) {
-                Some(EdgeShape::Curve { curve, interval }) => {
-                    matches!(curve, Curve::Nurbs(_)) && may_bend(curve, *interval, big)
-                }
-                _ => false,
+            let Some(EdgeShape::Curve { curve, interval }) =
+                body.edge(edge).map(scx_brep::Edge::shape)
+            else {
+                continue;
             };
-            if seen.contains(&edge) || !tight() || stop.check().is_err() {
+            // perf: PF11513: a rim's curvature read at SPANS places an edge, on asked splines alone
+            if !matches!(curve, Curve::Nurbs(_))
+                || seen.contains(&edge)
+                || !may_bend(curve, *interval, big, work)?
+            {
                 continue;
             }
-            // perf: PF11513: a rim's curvature read at SPANS places an edge, on asked splines alone
-            budget.charge(1)?;
-            let Some(outline) = Outline::read(body, &ask.edges, edge, big) else {
+            if picks.is_none() {
+                picks = Some(Picks::of(asks, work)?);
+            }
+            let Some(picks) = picks.as_ref() else {
                 continue;
             };
+            let asked = |e: EdgeId| picks.on(e).any(|i| i == index);
+            let Some(outline) = settled(Outline::read(body, &asked, edge, big, work))? else {
+                continue;
+            };
+            let outline = Arc::new(outline);
             seen.extend(outline.pieces.iter().map(|p| p.edge));
             // most rims have no bend so tight
-            let tight = outline.bends(big + TURNS * outline.total);
-            if tight.as_ref().is_some_and(Vec::is_empty) {
-                continue;
-            }
-            let near = tight.is_none_or(|t| beside_a_bend(&outline, big, &t));
-            let ends = outline.beside(body, asks, big);
-            let found = (outline.taken(&ends, index, big))
-                .filter(|_| !near)
-                .and_then(|taken| all(body, &outline, big, taken));
-            match found {
-                Some(found) => {
-                    budget.charge(found.len() as u64)?;
-                    out.bends.extend(found);
+            let reach = big + TURNS * outline.total;
+            let tops = settled(outline.tops(reach, work))?;
+            if let Some(t) = &tops {
+                work.pass(t.bends.len())?;
+                if t.within(reach).is_some_and(|mut b| b.next().is_none()) {
+                    continue;
                 }
+            }
+            let near = (tops.as_ref()).is_none_or(|t| beside_a_bend(&outline, big, t));
+            let mut ends = [None, None];
+            for (end, start) in ends.iter_mut().zip([true, false]) {
+                *end = settled(outline.beside(body, (asks, picks), big, start, work))?;
+            }
+            let found = match &tops {
+                Some(tops) if !near => settled(
+                    (outline.taken(&ends, index, big, work))
+                        .and_then(|taken| all(body, &outline, tops, big, taken, work)),
+                )?,
+                _ => None,
+            };
+            match found {
+                Some(found) => out.bends.extend(found),
                 None => out.short.push(Short {
                     near,
                     outline,
+                    tops,
                     big,
                     ask: index,
                     ends,
@@ -975,44 +1263,70 @@ impl Short {
 
     /// The radius from which on the rim has no corner for a bend, every bend having one just below it, and
     /// what ends it there. `None` where there is none past the tightest bend's own radius either.
+    ///
+    /// # Errors
+    ///
+    /// The budget's and the stop's.
     // perf: PF11513: on a refusal only, the rim's bends solved at up to 80 sizes
-    pub(crate) fn below(&self, body: &Brep) -> Option<(f64, BendLimit)> {
-        let reach = self.big + TURNS * self.outline.total;
-        let tightest = (self.outline.bends(reach)?.iter())
-            .map(|b| b.1)
-            .fold(self.big, f64::min);
+    pub(crate) fn below(
+        &self,
+        body: &Brep,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(f64, BendLimit)>, Halt> {
+        let work = &mut Work { budget, stop };
+        let least = TURNS * self.outline.total;
+        let Some(tops) = &self.tops else {
+            return Ok(None);
+        };
+        work.pass(tops.bends.len())?;
+        let Some(bends) = tops.within(self.big + least) else {
+            return Ok(None);
+        };
         if self.near {
-            let least = TURNS * self.outline.total;
-            let bend = (self.outline.bends(reach)?.iter())
+            let bend = bends
                 .map(|b| b.1)
                 .filter(|small| 2.0 * (self.big - small) < least)
                 .fold(f64::INFINITY, f64::min);
-            return (bend > least).then_some((bend - least, BendLimit::BendRadius));
+            return Ok((bend > least).then_some((bend - least, BendLimit::BendRadius)));
         }
-        let most = |ends: &[Option<Beside>; 2]| {
-            let (mut lo, mut hi) = (tightest, self.big);
-            for _ in 0..40 {
-                let mid = 0.5 * (lo + hi);
-                let fits = (self.outline.taken(ends, self.ask, mid))
-                    .and_then(|taken| all(body, &self.outline, mid, taken));
-                if fits.is_some() {
-                    lo = mid;
-                } else {
-                    hi = mid;
-                }
-            }
-            (lo > tightest).then_some(lo)
+        let tightest = bends.map(|b| b.1).fold(self.big, f64::min);
+        let Some(bound) = self.most(body, tops, tightest, &self.ends, work)? else {
+            return Ok(None);
         };
-        let bound = most(&self.ends)?;
         // the same without the rounds at its ends: further on, they are what is in the way
         let limit = if self.ends.iter().any(Option::is_some)
-            && most(&[None, None]).is_some_and(|free| free > bound * (1.0 + 1e-6))
+            && (self.most(body, tops, tightest, &[None, None], work)?)
+                .is_some_and(|free| free > bound * (1.0 + 1e-6))
         {
             BendLimit::RoundedCorner
         } else {
             BendLimit::Room
         };
-        Some((bound, limit))
+        Ok(Some((bound, limit)))
+    }
+
+    /// The largest size over `tightest` at which every bend of the rim has its corner between the rounds at `ends`.
+    fn most(
+        &self,
+        body: &Brep,
+        tops: &Tops,
+        tightest: f64,
+        ends: &[Option<Beside>; 2],
+        work: &mut Work<'_>,
+    ) -> Result<Option<f64>, Halt> {
+        let (mut lo, mut hi) = (tightest, self.big);
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            let fits = (self.outline.taken(ends, self.ask, mid, work))
+                .and_then(|taken| all(body, &self.outline, tops, mid, taken, work));
+            if settled(fits)?.is_some() {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Ok((lo > tightest).then_some(lo))
     }
 }
 
@@ -1025,15 +1339,17 @@ pub enum BendLimit {
     Room,
     /// It reaches the round of another picked edge at the rim's end.
     RoundedCorner,
-    /// The size is a bend's own radius to a few thousandths: the round's edge on the cap would turn there
-    /// too sharply for an edge and too gently for a corner. Sizes either side of it are built.
+    /// The size is near a local bend radius, to a few thousandths: the round's edge on the cap would turn there
+    /// too sharply for an edge and too gently for a corner.
     BendRadius,
+    /// On the rim cut at the corner's contacts these are not found at the cuts again. It is cut once and no more.
+    Unsettled,
 }
 
 impl Bend {
     /// The corner at which the rim comes back to its own start, where it does. As a rim of one round it is
     /// mitred there; cut beside its bends it stays so.
-    pub(crate) fn turned_back(&self, body: &Brep) -> Option<(VertexId, FaceId)> {
+    fn turned_back(&self, body: &Brep) -> Option<(VertexId, FaceId)> {
         let o = &self.outline;
         let (one, two) = (o.pieces.first()?, o.pieces.last()?);
         let end = |p: &Piece, start: bool| {
@@ -1044,14 +1360,21 @@ impl Bend {
         (!o.closed && end(two, false)? == v).then_some((v, o.base))
     }
 
-    fn new(body: &Brep, outline: &Outline, peak: f64, small: f64, big: f64) -> Option<Self> {
+    fn new(
+        body: &Brep,
+        outline: &Arc<Outline>,
+        peak: f64,
+        small: f64,
+        big: f64,
+        work: &mut Work<'_>,
+    ) -> Result<Self, Miss> {
         let wide = 0.15 * small.min(outline.total);
-        let (_, off) = Near::read(outline, peak, wide)?;
+        let (_, off) = Near::read(outline, peak, wide, work)?;
         let peak = peak + off;
-        let (near, _) = Near::read(outline, peak, wide)?;
+        let (near, _) = Near::read(outline, peak, wide, work)?;
         let near_small = near.small;
         let mut bend = Self {
-            outline: outline.clone(),
+            outline: Arc::clone(outline),
             big,
             small: near_small,
             s: [peak; 2],
@@ -1061,7 +1384,7 @@ impl Bend {
             owed: None,
         };
         if near_small < body.resolution().approx().mm() {
-            return None;
+            return Err(Miss::Nothing);
         }
         let end = core::f64::consts::FRAC_PI_2;
         let longest = end / STEPS as f64;
@@ -1080,44 +1403,29 @@ impl Bend {
                 [.., (a0, x0), (a1, x1)] => toward(*x0, *x1, (to - a0) / (a1 - a0)),
                 _ => [0.0; 2],
             };
-            let next = bend.touching(to, guess).filter(|next| {
-                // on along the outline, and still opening: past where the two sides stand parallel the
-                // circle grows no more, and one found there is another place's
-                let on = next
-                    .iter()
-                    .zip(&guess)
-                    .zip(&last)
-                    .all(|((next, guess), last)| {
-                        let (went, by) = (next - last, (guess - last).abs());
-                        went > 0.0 && (by == 0.0 || went < 1.5 * by)
-                    });
-                on && [outline.at(peak - next[0]), outline.at(peak + next[1])]
-                    .into_iter()
-                    .collect::<Option<Vec<_>>>()
-                    .is_some_and(|q| matches!(q.as_slice(), [a, b] if (a.n + b.n).length() > 0.05))
-            });
+            let next = settled(bend.follow(to, guess, last, work))?;
             if let Some(next) = next {
                 bend.table.push((to, next));
                 step = (2.0 * step).min(longest);
             } else {
                 step *= 0.5;
                 if step < shortest {
-                    return None;
+                    return Err(Miss::Nothing);
                 }
             }
         }
-        let [a, b] = bend.table.last()?.1;
+        let [a, b] = some(bend.table.last())?.1;
         let s = [peak - a, peak + b];
         if outline.closed && a + b >= outline.total {
-            return None;
+            return Err(Miss::Nothing);
         }
         // the circle of radius `m` lies in the outline at both its places all the way, which keeps the
         // faces regular: between two contacts the rim may bend again, but nowhere so tightly
         for &(a, [x, y]) in &bend.table {
             let m = big - (big - bend.small) * fmath::cos(a);
-            let [one, two] = [outline.at(peak - x)?, outline.at(peak + y)?];
+            let [one, two] = [outline.at(peak - x, work)?, outline.at(peak + y, work)?];
             if one.k.max(two.k) * m > 1.0 + 1e-9 {
-                return None;
+                return Err(Miss::Nothing);
             }
         }
         // where the curvature jumps the round's surface does too, and no one face holds both
@@ -1125,59 +1433,111 @@ impl Bend {
             let at = [j.at - outline.total, j.at, j.at + outline.total];
             j.jump * small > 1e-6 && at.iter().any(|x| s[0] < *x && *x < s[1])
         };
+        work.pass(outline.joints.len())?;
         if outline.joints.iter().any(jumps) {
-            return None;
+            return Err(Miss::Nothing);
         }
         // `P` strictly in the cap, and the wall under the bend
         let tol = body.resolution().approx().mm();
-        let one = outline.at(s[0])?;
+        let one = outline.at(s[0], work)?;
         let pole = one.p + one.n * big;
-        let inside = crate::tight::on_face(body, outline.base, pole, tol, true)?;
+        let inside = crate::tight::on_face_within(
+            body,
+            outline.base,
+            pole,
+            tol,
+            true,
+            work.budget,
+            work.stop,
+        )?;
         bend.s = s;
-        (inside && outline.stands(body, s, big)?).then_some(bend)
+        some((some(inside)? && outline.stands(body, s, big, work)?).then_some(bend))
+    }
+
+    /// The contacts at angle `a`, `guess` near them, where they lie on along the outline from `last` and the circle is
+    /// still opening: past where the two sides stand parallel it grows no more, and one found there is
+    /// another place's.
+    fn follow(
+        &self,
+        a: f64,
+        guess: [f64; 2],
+        last: [f64; 2],
+        work: &mut Work<'_>,
+    ) -> Result<[f64; 2], Miss> {
+        let next = self.touching(a, guess, work)?;
+        let on = (next.iter().zip(&guess).zip(&last)).all(|((next, guess), last)| {
+            let (went, by) = (next - last, (guess - last).abs());
+            went > 0.0 && (by == 0.0 || went < 1.5 * by)
+        });
+        if !on {
+            return Err(Miss::Nothing);
+        }
+        let o = &self.outline;
+        let [one, two] = [
+            o.at(self.peak - next[0], work)?,
+            o.at(self.peak + next[1], work)?,
+        ];
+        some(((one.n + two.n).length() > 0.05).then_some(next))
     }
 
     /// The ball's contacts at angle `a`, as lengths either way from the bend, `guess` near them.
-    fn touching(&self, a: f64, guess: [f64; 2]) -> Option<[f64; 2]> {
+    fn touching(&self, a: f64, guess: [f64; 2], work: &mut Work<'_>) -> Result<[f64; 2], Miss> {
         let half = fmath::sin(0.5 * a);
         let grow = (self.big - self.small) * 2.0 * half * half;
         if a <= 0.0 {
-            return Some([0.0; 2]);
+            return Ok([0.0; 2]);
         }
         if guess[0].max(guess[1]) < 0.6 * self.near.wide
-            && let Some(found) = self.near.touching(grow)
+            && let Some(found) = settled(self.near.touching(grow, work))?
         {
-            return Some(found);
+            return Ok(found);
         }
-        self.outline.touching(self.peak, self.small + grow, guess)
+        (self.outline).touching(self.peak, self.small + grow, guess, work)
     }
 
     /// As [`Self::touching`], from the steps already followed.
-    fn contacts(&self, a: f64) -> Option<[f64; 2]> {
+    fn contacts(&self, a: f64, work: &mut Work<'_>) -> Result<[f64; 2], Miss> {
         let k = (self.table.partition_point(|t| t.0 <= a)).clamp(1, self.table.len().max(2) - 1);
-        let (&(a0, one), &(a1, two)) = (self.table.get(k - 1)?, self.table.get(k)?);
+        let (&(a0, one), &(a1, two)) = (some(self.table.get(k - 1))?, some(self.table.get(k))?);
         let u = ((a - a0) / (a1 - a0)).clamp(0.0, 1.0);
-        self.touching(a, toward(one, two, u))
+        self.touching(a, toward(one, two, u), work)
     }
 
     /// The vertex of the rim within `tol` of `s`, if any.
-    fn vertex(&self, body: &Brep, s: f64, tol: f64) -> Option<VertexId> {
-        let (piece, _) = self.outline.place(s)?;
-        let p = self.outline.at(s)?.p;
-        body.edge(piece.edge)?
-            .ends()
-            .into_iter()
-            .find(|&v| body.vertex(v).is_some_and(|v| v.point().distance(p) <= tol))
+    fn vertex(
+        &self,
+        body: &Brep,
+        s: f64,
+        tol: f64,
+        work: &mut Work<'_>,
+    ) -> Result<Option<VertexId>, Miss> {
+        let p = self.outline.at(s, work)?.p;
+        let ends = some(body.edge(some(self.outline.piece(s))?.edge))?.ends();
+        Ok((ends.into_iter())
+            .find(|&v| body.vertex(v).is_some_and(|v| v.point().distance(p) <= tol)))
     }
 
     /// The bridge over the bend, where the rim is cut at both contacts.
-    pub(crate) fn bridge(self, body: &Brep, tol: f64) -> Option<Bridged> {
-        let [Some(v0), Some(v1)] = self.s.map(|s| self.vertex(body, s, tol)) else {
-            return None;
-        };
+    ///
+    /// # Errors
+    ///
+    /// The budget's and the stop's.
+    pub(crate) fn bridge(
+        self,
+        body: &Brep,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Bridged>, Halt> {
+        settled(self.bridged(body, tol, &mut Work { budget, stop }))
+    }
+
+    fn bridged(self, body: &Brep, tol: f64, work: &mut Work<'_>) -> Result<Bridged, Miss> {
+        let v0 = some(self.vertex(body, self.s[0], tol, work)?)?;
+        let v1 = some(self.vertex(body, self.s[1], tol, work)?)?;
         let o = &self.outline;
-        let whole = |s: f64| o.place(s).map(|p| p.0);
         // the pieces whose middles lie between the contacts, in turn, and the two beside them
+        work.pass(o.pieces.len())?;
         let mut mids: Vec<(f64, &Piece)> = o
             .pieces
             .iter()
@@ -1193,24 +1553,26 @@ impl Bend {
             .collect();
         mids.sort_by(|a, b| a.0.total_cmp(&b.0));
         let edges: Vec<EdgeId> = mids.iter().map(|m| m.1.edge).collect();
+        let among: BTreeSet<EdgeId> = edges.iter().copied().collect();
         let step = 2.0 * tol;
-        let flanks = [whole(self.s[0] - step)?.edge, whole(self.s[1] + step)?.edge];
-        if edges.is_empty() || flanks.iter().any(|f| edges.contains(f)) {
-            return None;
+        let flanks = [
+            some(o.piece(self.s[0] - step))?.edge,
+            some(o.piece(self.s[1] + step))?.edge,
+        ];
+        if edges.is_empty() || flanks.iter().any(|f| among.contains(f)) {
+            return Err(Miss::Nothing);
         }
         // the rim's vertices between them, each with the walls' edge there if there is one
         let mut inner = Vec::new();
         for (_, p) in mids.iter().skip(1) {
-            let [start, end] = body.edge(p.edge)?.ends();
+            let [start, end] = some(body.edge(p.edge))?.ends();
             let v = if p.forward { start } else { end };
-            let mut ups = body
-                .vertex(v)?
-                .edges()
-                .map(scx_brep::Edge::id)
-                .filter(|e| !edges.contains(e));
-            let up = ups.next();
-            if ups.next().is_some() {
-                return None;
+            let mut up = None;
+            for e in some(body.vertex(v))?.edges().map(scx_brep::Edge::id) {
+                work.pay(1)?;
+                if !among.contains(&e) && up.replace(e).is_some() {
+                    return Err(Miss::Nothing);
+                }
             }
             inner.push((v, up));
         }
@@ -1222,7 +1584,7 @@ impl Bend {
             .map(|m| m.0 - 0.5 * m.1.length())
             .skip(1)
             .collect();
-        Some(Bridged {
+        Ok(Bridged {
             base: o.base,
             edges,
             vertices: [v0, v1],
@@ -1258,58 +1620,131 @@ impl Bridged {
     }
 }
 
-/// `body` with the rim of each of `bends` cut at its contacts, where no vertex is there already,
-/// and `asks` on it; `None` where nothing is to be cut.
-///
-/// # Errors
-///
-/// [`scx_brep::FinishError`] and [`scx_brep::SplitError`], as the text of the refusal.
-#[allow(clippy::type_complexity, clippy::trivially_copy_pass_by_ref)]
-pub(crate) fn cuts(
-    body: &Brep,
-    asks: &[BlendAsk],
-    bends: &[Bend],
-    doc: &Document,
-) -> Option<(Brep, Changes, Vec<BlendAsk>, Vec<(EdgeId, EdgeId)>)> {
+/// A place on a rim where the round of a bend's corner ends and the body has no vertex.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Uncut {
+    pub(crate) edge: EdgeId,
+    pub(crate) wall: FaceId,
+    /// The round's radius.
+    pub(crate) big: f64,
+    /// The curve's parameter there.
+    at: f64,
+}
+
+/// The contacts of `bends` at which `body`, whose rims they are read on, has no vertex.
+fn uncut(body: &Brep, bends: &[Bend], work: &mut Work<'_>) -> Result<Vec<Uncut>, Miss> {
     let tol = body.resolution().approx().mm();
-    let mut at: Vec<(EdgeId, f64)> = Vec::new();
+    let mut out = Vec::new();
     for b in bends {
         for s in b.s {
-            if b.vertex(body, s, tol).is_none() {
-                let (piece, t) = b.outline.place(s)?;
-                at.push((piece.edge, t));
+            if b.vertex(body, s, tol, work)?.is_none() {
+                let (piece, at) = b.outline.place(s, work)?;
+                out.push(Uncut {
+                    edge: piece.edge,
+                    wall: piece.wall,
+                    big: b.big,
+                    at,
+                });
             }
         }
     }
+    Ok(out)
+}
+
+/// A body with the rims that bend tighter than their round cut beside the bends.
+#[derive(Debug)]
+pub(crate) struct Cut {
+    pub(crate) body: Brep,
+    pub(crate) changes: Changes,
+    /// The asks on it.
+    pub(crate) asks: Vec<BlendAsk>,
+    /// The new pieces of each edge cut, which keeps the first itself.
+    pub(crate) made: BTreeMap<EdgeId, Vec<EdgeId>>,
+    /// The vertices at which a rim turns back into itself, each with its cap ([`Bend::turned_back`]).
+    pub(crate) turned_back: BTreeSet<(VertexId, FaceId)>,
+    /// A contact not found at a cut when the bends are read again on the cut body: none is cut a second time.
+    pub(crate) unsettled: Option<Uncut>,
+}
+
+impl Cut {
+    /// `edge` and what was cut off it.
+    pub(crate) fn pieces(&self, edge: EdgeId) -> impl Iterator<Item = EdgeId> + '_ {
+        std::iter::once(edge).chain(self.made.get(&edge).into_iter().flatten().copied())
+    }
+}
+
+/// `body` with the rim of each bend tighter than its round ([`bends`]) cut at its contacts, where no vertex is
+/// there already, and `asks` on it; `None` where nothing is to be cut. The bends are read again on what is cut,
+/// as the plan reads them.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(crate) fn cut(
+    body: &Brep,
+    asks: &[BlendAsk],
+    proofs: Proofs,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Cut>, Halt> {
+    let found = bends(body, asks, proofs, budget, stop)?.bends;
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let Some(mut cut) = settled(cut_at(body, asks, &found, doc, &mut Work { budget, stop }))?
+    else {
+        return Ok(None);
+    };
+    let again = bends(&cut.body, &cut.asks, proofs, budget, stop)?.bends;
+    cut.unsettled = settled(uncut(&cut.body, &again, &mut Work { budget, stop }))?
+        .and_then(|left| left.first().copied());
+    Ok(Some(cut))
+}
+
+/// [`cut`] at the contacts of `bends`.
+fn cut_at(
+    body: &Brep,
+    asks: &[BlendAsk],
+    bends: &[Bend],
+    doc: Document,
+    work: &mut Work<'_>,
+) -> Result<Cut, Miss> {
+    let mut at = uncut(body, bends, work)?;
     if at.is_empty() {
-        return None;
+        return Err(Miss::Nothing);
     }
-    at.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    at.sort_by(|a, b| a.edge.cmp(&b.edge).then(a.at.total_cmp(&b.at)));
+    // the body is copied, and read whole when it is finished
+    work.pay(body.edges().len() as u64)?;
     let mut draft = body.edit();
-    let mut made: Vec<(EdgeId, EdgeId)> = Vec::new();
-    for run in at.chunk_by(|a, b| a.0 == b.0) {
-        let (edge, _) = *run.first()?;
-        let ts: Vec<f64> = run.iter().map(|r| r.1).collect();
-        for (_, new) in draft.split_edge_at(edge, &ts).ok()? {
-            made.push((edge, new));
-        }
+    let mut made: BTreeMap<EdgeId, Vec<EdgeId>> = BTreeMap::new();
+    for run in at.chunk_by(|a, b| a.edge == b.edge) {
+        work.pay(run.len() as u64)?;
+        let edge = some(run.first())?.edge;
+        let ts: Vec<f64> = run.iter().map(|r| r.at).collect();
+        let new = some(draft.split_edge_at(edge, &ts).ok())?;
+        made.insert(edge, new.into_iter().map(|n| n.1).collect());
     }
-    let (cut, changes) = draft.finish(doc).ok()?;
-    let asks = asks
-        .iter()
-        .map(|a| BlendAsk {
-            edges: a
-                .edges
-                .iter()
-                .flat_map(|e| {
-                    std::iter::once(*e).chain(made.iter().filter(move |m| m.0 == *e).map(|m| m.1))
-                })
-                .collect(),
+    let (cut, changes) = some(draft.finish(&doc).ok())?;
+    let mut out = Cut {
+        body: cut,
+        changes,
+        asks: Vec::with_capacity(asks.len()),
+        made,
+        turned_back: bends.iter().filter_map(|b| b.turned_back(body)).collect(),
+        unsettled: None,
+    };
+    for a in asks {
+        work.pass(a.edges.len())?;
+        let edges = a.edges.iter().flat_map(|&e| out.pieces(e)).collect();
+        out.asks.push(BlendAsk {
+            edges,
             size: a.size.clone(),
             section: a.section,
-        })
-        .collect();
-    Some((cut, changes, asks, made))
+        });
+    }
+    Ok(out)
 }
 
 /// The faces' parameters are graded, `x = scale sinh(p)`: close by a tight bend everything turns within about its
@@ -1335,24 +1770,24 @@ struct Ball {
 }
 
 impl Bend {
-    fn ball(&self, a: f64) -> Option<Ball> {
+    fn ball(&self, a: f64, work: &mut Work<'_>) -> Result<Ball, Miss> {
         let o = &self.outline;
         let (sin, cos) = (fmath::sin(a), fmath::cos(a));
         let m = self.big - (self.big - self.small) * cos;
-        let [x, y] = self.contacts(a)?;
+        let [x, y] = self.contacts(a, work)?;
         let s = [self.peak - x, self.peak + y];
-        let [one, two] = [o.at(s[0])?, o.at(s[1])?];
+        let [one, two] = [o.at(s[0], work)?, o.at(s[1], work)?];
         // both sides give the centre: their middle
         let [c0, c1] =
             [one, two].map(|q| q.p + q.n * m + o.down * (self.big - (self.big - self.small) * sin));
         let centre = c0 + (c1 - c0) * 0.5;
         let to = [one, two].map(|q| q.n * -cos - o.down * sin);
-        let mid = (to[0] + to[1]).normalized()?.as_vec();
+        let mid = some((to[0] + to[1]).normalized())?.as_vec();
         // the centre's path: along the medial axis by the circle's growth, and up to the cap
-        let axis = (one.n + two.n).normalized()?.as_vec();
+        let axis = some((one.n + two.n).normalized())?.as_vec();
         let path = axis * (sin / axis.dot(one.n)) - o.down * cos;
-        let across = path.normalized()?.as_vec().cross(mid);
-        Some(Ball {
+        let across = some(path.normalized())?.as_vec().cross(mid);
+        Ok(Ball {
             centre,
             to,
             mid,
@@ -1376,10 +1811,10 @@ impl Bend {
     }
 
     /// The balls at `count` even places of the way from the bend to the pole.
-    fn balls(&self, count: usize) -> Option<Vec<Ball>> {
-        let way = self.way()?;
+    fn balls(&self, count: usize, work: &mut Work<'_>) -> Result<Vec<Ball>, Miss> {
+        let way = some(self.way())?;
         (0..count)
-            .map(|k| self.ball(self.angle(way.max() * k as f64 / (count - 1) as f64)))
+            .map(|k| self.ball(self.angle(way.max() * k as f64 / (count - 1) as f64), work))
             .collect()
     }
 }
@@ -1400,47 +1835,59 @@ fn between(ts: &[f64]) -> Vec<f64> {
         .collect()
 }
 
+/// A place of a curve to fit, read at a parameter.
+type Reads<'a> = dyn Fn(f64, &mut Work<'_>) -> Result<Point3, Miss> + 'a;
+
+/// The spline of degree [`DEGREE`] through `data` at `ts`.
+fn through(data: &[[f64; 3]], ts: &[f64], work: &mut Work<'_>) -> Result<Spline<3>, Miss> {
+    // solved, then read between its points
+    work.pay(1 + data.len() as u64 / 8)?;
+    some(interpolate(data, ts, DEGREE, &End::Point, &End::Point).ok())
+}
+
 /// The curve of degree [`DEGREE`] through `read` over `over`, by points doubled until it is within `tol` of it
-/// between them; `None` where it does not come so near.
-fn fitted(read: &dyn Fn(f64) -> Option<Point3>, over: Extent1d, tol: f64) -> Option<NurbsCurve<3>> {
+/// between them; nothing where it does not come so near.
+fn fitted(
+    read: &Reads<'_>,
+    over: Extent1d,
+    tol: f64,
+    work: &mut Work<'_>,
+) -> Result<NurbsCurve<3>, Miss> {
     let mut count = 17;
     while count <= MOST {
         let ts = even(over, count);
         let mut data = Vec::with_capacity(count);
         for &t in &ts {
-            data.push(read(t)?.to_array());
+            data.push(read(t, work)?.to_array());
         }
-        let c = interpolate(&data, &ts, DEGREE, &End::Point, &End::Point)
-            .ok()?
-            .into_curve()
-            .ok()?;
+        let c = some(through(&data, &ts, work)?.into_curve().ok())?;
         let held = Curve::Nurbs(Arc::new(c.clone()));
         let mut off = 0.0_f64;
         for t in between(&ts) {
-            off = off.max(held.point(t).distance(read(t)?));
+            off = off.max(held.point(t).distance(read(t, work)?));
         }
         if off <= tol {
-            return Some(c);
+            return Ok(c);
         }
         count = 2 * count - 1;
     }
-    None
+    Err(Miss::Nothing)
 }
 
 /// The surface whose rows across `u` are the circle's arc of control points `rows` at each place
 /// of `over`, the middle one weighted `cos`.
 fn swept(
-    rows: [&dyn Fn(f64) -> Option<Point3>; 3],
+    rows: [&Reads<'_>; 3],
     cos: f64,
     over: Extent1d,
     tol: f64,
-) -> Option<NurbsSurface<3>> {
-    let curves: Vec<NurbsCurve<3>> = rows
-        .into_iter()
-        .map(|r| fitted(r, over, tol))
-        .collect::<Option<_>>()?;
+    work: &mut Work<'_>,
+) -> Result<NurbsSurface<3>, Miss> {
     // one knot vector for the three: that of the finest, the others read again on its points
-    let count = curves.iter().map(|c| c.points().len()).max()?;
+    let mut count = 0;
+    for r in rows {
+        count = count.max(fitted(r, over, tol, work)?.points().len());
+    }
     let ts = even(over, count);
     let mut points = Vec::with_capacity(3 * count);
     let mut weights = Vec::with_capacity(3 * count);
@@ -1448,20 +1895,23 @@ fn swept(
     for (r, w) in rows.into_iter().zip([1.0, cos, 1.0]) {
         let data: Vec<[f64; 3]> = ts
             .iter()
-            .map(|&t| r(t).map(Point3::to_array))
-            .collect::<Option<_>>()?;
-        let c = interpolate(&data, &ts, DEGREE, &End::Point, &End::Point).ok()?;
+            .map(|&t| r(t, work).map(Point3::to_array))
+            .collect::<Result<_, _>>()?;
+        let c = through(&data, &ts, work)?;
         points.extend_from_slice(c.points());
         weights.extend(std::iter::repeat_n(w, count));
         knots = Some(c.knot_vector().clone());
     }
-    NurbsSurface::new(
-        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).ok()?,
-        knots?,
-        Net::new(3, count, points).ok()?,
-        Some(Net::new(3, count, weights).ok()?),
-    )
-    .ok()
+    let made = || {
+        NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).ok()?,
+            knots?,
+            Net::new(3, count, points).ok()?,
+            Some(Net::new(3, count, weights).ok()?),
+        )
+        .ok()
+    };
+    some(made())
 }
 
 /// Solves bridge `b` over the faces `all`: each round beside the bend ended on its section at the
@@ -1490,22 +1940,22 @@ pub(crate) fn solve(
     let near = 0.01 * res.approx().mm();
     let unit = Extent1d::new(0.0, 1.0).ok_or_else(shape)?;
     let quarter = bend.way().ok_or_else(shape)?;
-    // perf: PF11513: the circles of a bend solved by bisection, at up to MOST places a fit
-    budget.charge(64).map_err(CornerError::Exhausted)?;
+    // perf: PF11513: the circles of a bend solved by Newton's steps, at up to MOST places a fit
+    let work = &mut Work { budget, stop };
     let contact = |i: usize| {
-        move |p: f64| -> Option<Point3> {
-            let ball = bend.ball(bend.angle(p))?;
-            Some(ball.centre + *ball.to.get(i)? * small)
+        move |p: f64, work: &mut Work<'_>| -> Result<Point3, Miss> {
+            let ball = bend.ball(bend.angle(p), work)?;
+            Ok(ball.centre + *some(ball.to.get(i))? * small)
         }
     };
-    let on = |curve: &Curve, over: Extent1d, s: &Surface, budget: &mut Budget| match fit_pcurve(
+    let on = |curve: &Curve, over: Extent1d, s: &Surface, work: &mut Work<'_>| match fit_pcurve(
         curve,
         s,
         over,
         PcurveAim::within(res.approx().mm()),
         res,
-        budget,
-        stop,
+        work.budget,
+        work.stop,
     ) {
         Ok(fit) => Ok(fit.curve()),
         Err(PcurveFitError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
@@ -1514,22 +1964,21 @@ pub(crate) fn solve(
     };
     let mut lines = Vec::with_capacity(2);
     for i in 0..2 {
-        let c = fitted(&contact(i), quarter, near).ok_or_else(shape)?;
+        let c = fitted(&contact(i), quarter, near, work)?;
         lines.push(Curve::Nurbs(Arc::new(c)));
     }
     // the ball's face: a pipe about its centre's path, past both contact lines
     let widest = bend
-        .balls(65)
-        .ok_or_else(shape)?
+        .balls(65, work)?
         .iter()
         .map(|x| fmath::acos(x.mid.dot(x.to[0]).clamp(-1.0, 1.0)))
         .fold(0.0, f64::max);
     let half = 0.5 * (widest + (widest + 0.3).min(core::f64::consts::FRAC_PI_2));
     let (sin, cos) = (fmath::sin(half), fmath::cos(half));
     let row = |x: f64, y: f64| {
-        move |p: f64| -> Option<Point3> {
-            let q = bend.ball(bend.angle(p))?;
-            Some(q.centre + (q.mid * x + q.across * y) * small)
+        move |p: f64, work: &mut Work<'_>| -> Result<Point3, Miss> {
+            let q = bend.ball(bend.angle(p), work)?;
+            Ok(q.centre + (q.mid * x + q.across * y) * small)
         }
     };
     let pipe = swept(
@@ -1537,8 +1986,8 @@ pub(crate) fn solve(
         cos,
         quarter,
         near,
-    )
-    .ok_or_else(shape)?;
+        work,
+    )?;
     let pipe = Surface::Nurbs(Arc::new(pipe));
     let mut faces = Vec::with_capacity(3);
     let mut pipe_ribs = Vec::with_capacity(2);
@@ -1549,7 +1998,7 @@ pub(crate) fn solve(
             return Err(CornerError::Faces);
         };
         // the round beside ends on its section at the contact
-        let place = o.at(s).ok_or_else(shape)?;
+        let place = o.at(s, work)?;
         let foot = place.p + o.down * big;
         let pole = place.p + place.n * big;
         let f = corner::face_at(all, *x)?;
@@ -1561,16 +2010,35 @@ pub(crate) fn solve(
             if matches!(rail.curve, Curve::Line(_)) {
                 corner::trim_rail(body, &surface, rail, x.2, want, square, res, edge)?;
             } else if net {
-                turn::trim_net_to(body, rail, x.2, want, reach, res, edge, budget, stop)?;
+                turn::trim_net_to(
+                    body,
+                    rail,
+                    x.2,
+                    want,
+                    reach,
+                    res,
+                    edge,
+                    work.budget,
+                    work.stop,
+                )?;
             } else {
                 turn::trim_exact_to(
-                    body, &surface, rail, x.2, want, reach, res, edge, budget, stop,
+                    body,
+                    &surface,
+                    rail,
+                    x.2,
+                    want,
+                    reach,
+                    res,
+                    edge,
+                    work.budget,
+                    work.stop,
                 )?;
             }
         }
         let arc = section(foot, place.p, pole).ok_or_else(shape)?;
         let rib = if net {
-            turn::rib_on_net(f, &arc, unit, res, budget, stop)?
+            turn::rib_on_net(f, &arc, unit, res, work.budget, work.stop)?
         } else {
             corner::rib_on(f, &arc, unit, res)?
         };
@@ -1586,18 +2054,19 @@ pub(crate) fn solve(
             };
         }
         // what is left of the round from the section to the ball's contact line
-        let side = bend.side(i, near).ok_or_else(shape)?;
+        let side = bend.side(i, near, work)?;
         let ribs = vec![
-            (i, on(&arc, unit, &side, budget)?),
-            (2 + i, on(line, quarter, &side, budget)?),
+            (i, on(&arc, unit, &side, work)?),
+            (2 + i, on(line, quarter, &side, work)?),
         ];
-        pipe_ribs.push((2 + i, on(line, quarter, &pipe, budget)?));
+        pipe_ribs.push((2 + i, on(line, quarter, &pipe, work)?));
         // the wall takes the round's edge at depth `big`, a piece to a wall
         let (lo, hi) = if i == 0 {
             (s, bend.peak)
         } else {
             (bend.peak, s)
         };
+        work.pass(b.joints.len()).map_err(Miss::Halted)?;
         let mut stops = vec![lo];
         stops.extend(b.joints.iter().filter(|j| lo < **j && **j < hi));
         stops.push(hi);
@@ -1613,18 +2082,18 @@ pub(crate) fn solve(
                 graded(to - bend.peak, small),
             )
             .ok_or_else(shape)?;
-            let (piece, _) = o.place(0.5 * (from + to)).ok_or_else(shape)?;
+            let piece = o.piece(0.5 * (from + to)).ok_or_else(shape)?;
             let wall = body.face(piece.wall).ok_or(CornerError::Faces)?.surface();
-            let foot = |p: f64| {
+            let foot = |p: f64, work: &mut Work<'_>| {
                 let s = (bend.peak + ungraded(p, small)).clamp(from, to);
-                o.at(s).map(|q| q.p + o.down * big)
+                Ok(o.at(s, work)?.p + o.down * big)
             };
-            let c = Curve::Nurbs(Arc::new(fitted(&foot, over, near).ok_or_else(shape)?));
+            let c = Curve::Nurbs(Arc::new(fitted(&foot, over, near, work)?));
             contacts.push(Contact {
                 on_face_stands: Some(Length::from_mm(res.approx().mm())),
                 face: piece.wall,
-                on_corner: on(&c, over, &side, budget)?,
-                on_face: on(&c, over, wall, budget)?,
+                on_corner: on(&c, over, &side, work)?,
+                on_face: on(&c, over, wall, work)?,
                 curve: c,
                 over,
             });
@@ -1671,57 +2140,59 @@ impl Bend {
     /// What is left of the round on side `i`: `u` its angle from the wall to the cap, `v` from a little before the
     /// section there to a little past the ball's contact line, both [`graded`]. No further: past that line the
     /// round turns over soon.
-    fn side(&self, i: usize, near: f64) -> Option<Surface> {
+    fn side(&self, i: usize, near: f64, work: &mut Work<'_>) -> Result<Surface, Miss> {
         let o = &self.outline;
-        let (s, ahead) = (*self.s.get(i)?, i == 1);
+        let (s, ahead) = (*some(self.s.get(i))?, i == 1);
         // the round at length `x` from the bend, on this side
-        let at = |x: f64| o.at(if ahead { self.peak + x } else { self.peak - x });
+        let at = |x: f64, work: &mut Work<'_>| {
+            o.at(if ahead { self.peak + x } else { self.peak - x }, work)
+        };
         let whole = (s - self.peak).abs();
         // by how much the round opens there at angle `a`: 0 where it turns over
-        let opens = |x: f64, a: f64| -> Option<f64> {
-            Some(1.0 - at(x)?.k * self.big * (1.0 - fmath::cos(a)))
+        let opens = |x: f64, a: f64, work: &mut Work<'_>| -> Result<f64, Miss> {
+            Ok(1.0 - at(x, work)?.k * self.big * (1.0 - fmath::cos(a)))
         };
-        let line = |a: f64| Some(*self.contacts(a)?.get(i)?);
-        let way = self.way()?;
-        let regular = |before: f64, past: f64| -> Option<bool> {
+        let line = |a: f64, work: &mut Work<'_>| some(self.contacts(a, work)?.get(i).copied());
+        let way = some(self.way())?;
+        let regular = |before: f64, past: f64, work: &mut Work<'_>| -> Result<bool, Miss> {
             for k in 0..=16 {
                 let a = self.angle(way.max() * f64::from(k) / 16.0);
-                let x = line(a)?;
-                if opens(x - past, a)? < 0.5 * opens(x, a)?
-                    || opens(whole + before, a)? < 0.5 * opens(whole, a)?
+                let x = line(a, work)?;
+                if opens(x - past, a, work)? < 0.5 * opens(x, a, work)?
+                    || opens(whole + before, a, work)? < 0.5 * opens(whole, a, work)?
                 {
-                    return Some(false);
+                    return Ok(false);
                 }
             }
-            Some(true)
+            Ok(true)
         };
         // before the section no further than the rim runs on in one curve
-        let mut before = (0.05 * whole).min(o.smooth(s, !ahead));
+        let mut before = (0.05 * whole).min(o.smooth(s, !ahead, work)?);
         let mut past = (0.05 * whole).min(0.5 * self.small);
         let mut tries = 0;
-        while !regular(before, past)? {
+        while !regular(before, past, work)? {
             (before, past) = (0.5 * before, 0.5 * past);
             tries += 1;
             if tries > 16 {
-                return None;
+                return Err(Miss::Nothing);
             }
         }
         let far = graded(whole + before, self.small);
-        let read = |p: f64, ts: &[f64]| -> Option<Vec<[f64; 3]>> {
+        let read = |p: f64, ts: &[f64], work: &mut Work<'_>| -> Result<Vec<[f64; 3]>, Miss> {
             let a = self.angle(p);
             let (sin, cos) = (fmath::sin(a), fmath::cos(a));
             // `n`'s share, and down the wall
             let (inward, down) = (self.big * (1.0 - cos), o.down * (self.big * (1.0 - sin)));
-            let to = graded(line(a)? - past, self.small);
+            let to = graded(line(a, work)? - past, self.small);
             ts.iter()
                 .map(|t| {
                     let x = ungraded(far + (to - far) * t, self.small).min(whole + before);
-                    let q = at(x)?;
-                    Some((q.p + q.n * inward + down).to_array())
+                    let q = at(x, work)?;
+                    Ok((q.p + q.n * inward + down).to_array())
                 })
                 .collect()
         };
-        patch(&read, way, near).map(|s| Surface::Nurbs(Arc::new(s)))
+        patch(&read, way, near, work).map(|s| Surface::Nurbs(Arc::new(s)))
     }
 }
 
@@ -1729,62 +2200,63 @@ impl Bend {
 /// from 0 to 1, by rows and places doubled until it is within `tol` of them between.
 #[allow(clippy::type_complexity)]
 fn patch(
-    read: &dyn Fn(f64, &[f64]) -> Option<Vec<[f64; 3]>>,
+    read: &dyn Fn(f64, &[f64], &mut Work<'_>) -> Result<Vec<[f64; 3]>, Miss>,
     wide: Extent1d,
     tol: f64,
-) -> Option<NurbsSurface<3>> {
-    let through = |data: &[[f64; 3]], ts: &[f64]| {
-        interpolate(data, ts, DEGREE, &End::Point, &End::Point).ok()
-    };
-    let unit = Extent1d::new(0.0, 1.0)?;
+    work: &mut Work<'_>,
+) -> Result<NurbsSurface<3>, Miss> {
+    let unit = some(Extent1d::new(0.0, 1.0))?;
     let (mut rows, mut places) = (17, 17);
     while rows.max(places) <= 257 {
         let (us, vs) = (even(wide, rows), even(unit, places));
         let mut lines = Vec::with_capacity(rows);
         for &u in &us {
-            lines.push(through(&read(u, &vs)?, &vs)?);
+            lines.push(through(&read(u, &vs, work)?, &vs, work)?);
         }
         let mut columns = Vec::with_capacity(places);
         for j in 0..places {
             let data: Vec<[f64; 3]> = lines
                 .iter()
-                .map(|l| l.points().get(j).copied())
-                .collect::<Option<_>>()?;
-            columns.push(through(&data, &us)?);
+                .map(|l| some(l.points().get(j).copied()))
+                .collect::<Result<_, _>>()?;
+            columns.push(through(&data, &us, work)?);
         }
         let mut points = Vec::with_capacity(rows * places);
         for i in 0..rows {
             for c in &columns {
-                points.push(*c.points().get(i)?);
+                points.push(*some(c.points().get(i))?);
             }
         }
-        let made = NurbsSurface::new(
-            columns.first()?.knot_vector().clone(),
-            lines.first()?.knot_vector().clone(),
-            Net::new(rows, places, points).ok()?,
-            None,
-        )
-        .ok()?;
+        work.pass(points.len())?;
+        let made = some(
+            NurbsSurface::new(
+                some(columns.first())?.knot_vector().clone(),
+                some(lines.first())?.knot_vector().clone(),
+                some(Net::new(rows, places, points).ok())?,
+                None,
+            )
+            .ok(),
+        )?;
         let held = Surface::Nurbs(Arc::new(made.clone()));
-        let off = |us: &[f64], vs: &[f64]| -> Option<f64> {
+        let off = |us: &[f64], vs: &[f64], work: &mut Work<'_>| -> Result<f64, Miss> {
             let mut off = 0.0_f64;
             for &u in us {
-                for (q, &v) in read(u, vs)?.into_iter().zip(vs) {
+                for (q, &v) in read(u, vs, work)?.into_iter().zip(vs) {
                     off = off.max(
                         held.point(Point2::new(u, v))
                             .distance(Point3::from_array(q)),
                     );
                 }
             }
-            Some(off)
+            Ok(off)
         };
         let few = |ts: &[f64]| -> Vec<f64> {
             ts.iter().copied().step_by((ts.len() / 8).max(1)).collect()
         };
-        let over_u = off(&between(&us), &few(&vs))? > tol;
-        let over_v = off(&few(&us), &between(&vs))? > tol;
+        let over_u = off(&between(&us), &few(&vs), work)? > tol;
+        let over_v = off(&few(&us), &between(&vs), work)? > tol;
         if !over_u && !over_v {
-            return Some(made);
+            return Ok(made);
         }
         if over_u {
             rows = 2 * rows - 1;
@@ -1793,7 +2265,7 @@ fn patch(
             places = 2 * places - 1;
         }
     }
-    None
+    Err(Miss::Nothing)
 }
 
 /// The quarter circle from `foot` on the wall to `pole` on the cap, about the corner across

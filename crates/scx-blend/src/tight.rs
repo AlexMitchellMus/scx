@@ -67,17 +67,21 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use scx_bodyq::BodyqError;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UvSide, VertexId};
 use scx_curve::{Curve, Curve2};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{PcurveAim, PcurveFitError, StandIn, Surface, fit_pcurve, pcurve_of};
+use scx_surface::{
+    PcurveAim, PcurveFitError, StandIn, Surface, SurfaceError, fit_pcurve, pcurve_of,
+};
 
 use crate::corner::{self, Contact, CornerError, CornerFace, SidesFrom};
+use crate::flat::Halt;
 use crate::flat_corner::two_faces;
 use crate::geom::{BlendFace, FaceEnd};
 
@@ -536,26 +540,69 @@ pub(crate) fn on_face(
     tol: f64,
     strict: bool,
 ) -> Option<bool> {
-    let face = body.face(f)?;
-    let at = face
-        .surface()
-        .invert(point, None, None, &mut Budget::unlimited(), &Stop::new())
-        .ok()?
-        .foot()
-        .at;
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    // neither can end it
+    on_face_within(body, f, point, tol, strict, &mut budget, &stop)
+        .ok()
+        .flatten()
+}
+
+/// [`on_face`] on the caller's budget and stop.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(crate) fn on_face_within(
+    body: &Brep,
+    f: FaceId,
+    point: Point3,
+    tol: f64,
+    strict: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, Halt> {
+    let Some(face) = body.face(f) else {
+        return Ok(None);
+    };
+    // the face's loops are read for the side
+    let uses = face.uses().count() as u64;
+    budget.charge(1 + uses / 16).map_err(Halt::Exhausted)?;
+    stop.check().map_err(|_| Halt::Stopped)?;
+    let at = match face.surface().invert(point, None, None, budget, stop) {
+        Ok(found) => found.foot().at,
+        Err(SurfaceError::Exhausted(x)) => return Err(Halt::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(Halt::Stopped),
+        Err(_) => return Ok(None),
+    };
     if exceeds(face.surface().point(at).distance(point), tol) {
-        return Some(false);
+        return Ok(Some(false));
     }
-    Some(match face.contains_uv(at)? {
-        UvSide::Inside => true,
-        UvSide::Near => !strict,
+    Ok(match face.contains_uv(at) {
+        None => None,
+        Some(UvSide::Inside) => Some(true),
+        Some(UvSide::Near) => Some(!strict),
         // perf: an edge read only where the uv side puts the point outside, on a bridge's
         // room proof (one per wall)
-        UvSide::Outside if !strict => {
-            scx_bodyq::face_contains(body, f, point, &mut Budget::unlimited(), &Stop::new()).ok()?
+        Some(UvSide::Outside) if !strict => {
+            match scx_bodyq::face_contains(body, f, point, budget, stop) {
+                Ok(on) => Some(on),
+                Err(e) => match halt_of(e) {
+                    Some(halt) => return Err(halt),
+                    None => None,
+                },
+            }
         }
-        UvSide::Outside => false,
+        Some(UvSide::Outside) => Some(false),
     })
+}
+
+/// The caller's halt a body's query ended by, if that is what it is.
+pub(crate) const fn halt_of(e: BodyqError) -> Option<Halt> {
+    match e {
+        BodyqError::Exhausted { limit } => Some(Halt::Exhausted(Exhausted { limit })),
+        BodyqError::Cancelled => Some(Halt::Stopped),
+        _ => None,
+    }
 }
 
 /// The length of line edge `e` and its unit direction leaving `v`.

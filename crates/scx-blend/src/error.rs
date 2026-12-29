@@ -781,10 +781,11 @@ impl fmt::Display for TraceError {
             Self::TooTight {
                 offset,
                 fits,
-                below: Some(below),
+                below,
                 bend: Some(limit),
                 ..
             } => {
+                let below = below.unwrap_or(*offset);
                 match limit {
                     BendLimit::Room => write!(
                         f,
@@ -800,8 +801,13 @@ impl fmt::Display for TraceError {
                     )?,
                     BendLimit::BendRadius => write!(
                         f,
-                        "the radius {offset} is almost the edge's own at its tightest bend, where \
-                         the round's edge would turn too sharply; a little larger may fit"
+                        "the radius {offset} is near a local bend radius of the edge, where the \
+                         round's edge would turn too sharply; a little larger may fit"
+                    )?,
+                    BendLimit::Unsettled => write!(
+                        f,
+                        "the edge bends tighter than the radius {offset}, and cut for the round's \
+                         corner at the bend it does not hold the corner's ends where it was cut"
                     )?,
                 }
                 if *fits > 0.0 {

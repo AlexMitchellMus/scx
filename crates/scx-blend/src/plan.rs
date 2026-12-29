@@ -4094,10 +4094,14 @@ fn plan_body(
     let mut bridges = bridges_in(body, &order, &ask_of, asks, &links, &analytic, tolerance);
     // Row PF11513: so is a rim's bend tighter than its round, cut at the round's contacts beside
     // it ([`crate::bend_corner`], sampled)
-    let found = crate::bend_corner::bends(body, asks, reads.proofs, budget, stop)
-        .map_err(PlanError::Exhausted)?;
+    let found =
+        crate::bend_corner::bends(body, asks, reads.proofs, budget, stop).map_err(halted)?;
     let short = found.short;
-    for b in (found.bends.into_iter()).filter_map(|b| b.bridge(body, tolerance.mm())) {
+    for b in found.bends {
+        let made = b.bridge(body, tolerance.mm(), budget, stop);
+        let Some(b) = made.map_err(halted)? else {
+            continue;
+        };
         for (v, _) in &b.inner {
             links.remove(v);
         }
@@ -4368,21 +4372,20 @@ fn plan_body(
             t => t,
         };
         // row PF11513: a rim refused at its tightest bend takes the bend's corner up to a larger size
-        let traced = traced.map_err(|e| match e {
-            TraceError::TooTight {
+        let traced = match traced {
+            Err(TraceError::TooTight {
                 edge,
                 face,
                 offset,
                 sampled,
                 ..
-            } if let Some((below, limit)) = (short.iter())
-                .find(|s| s.of(edge))
-                .and_then(|s| s.below(body)) =>
+            }) if let Some(rim) = short.iter().find(|s| s.of(edge))
+                && let Some((below, limit)) = rim.below(body, budget, stop).map_err(halted)? =>
             {
                 let margin = body
                     .edge(edge)
                     .map_or(0.0, |e| FIT_MARGIN * crate::chain::accuracy(body, e));
-                TraceError::TooTight {
+                Err(TraceError::TooTight {
                     edge,
                     face,
                     offset,
@@ -4390,10 +4393,10 @@ fn plan_body(
                     below: Some(below),
                     sampled,
                     bend: Some(limit),
-                }
+                })
             }
-            e => e,
-        });
+            traced => traced,
+        };
         // row PF830: a trace stops at the first link whose foot starts off its face, so an open
         // chain walked from one end stops at that end's link where that is off; the other
         // end's link may be off a face of every link, which the plan past the face continues.
@@ -5463,6 +5466,14 @@ fn rolled_onto_neighbours(body: &Brep, planned: &Planned) -> Vec<crate::tangent_
         }
     }
     out
+}
+
+/// The plan's error of a halt in reading the rims' bends.
+const fn halted(h: crate::flat::Halt) -> PlanError {
+    match h {
+        crate::flat::Halt::Exhausted(x) => PlanError::Exhausted(x),
+        crate::flat::Halt::Stopped => PlanError::Stopped,
+    }
 }
 
 /// Row `PF102`: the asked arcs [`crate::tight::bridge_at`] bridges, each linked at both ends

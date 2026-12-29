@@ -177893,7 +177893,16 @@ A sheet of several faces round one axis could be extended past the room its othe
 - **The flanks.** Beside such a bend a round is traced to its section and no further (`Rims::held_at`): just past it the round turns over.
 - **Refused by name**, with a size below it that was built: `bend: Room` (the corner reaches the rim's end, a jump in its curvature, another
   bend's corner or the cap's far side; on the lobe at 1.3833, PF11558), `RoundedCorner` (it reaches the round of a picked upright edge at the rim's end; 1.055 there) and
-  `BendRadius` (the size is a bend's radius to within a ten-thousandth of the rim's length: the cap's edge would turn within a few microns).
+  `BendRadius` (the size is near a local bend radius: less than a ten-thousandth of the rim's length below it, or half that above. The cap's edge
+  would turn within a few microns). That test only keeps the new corner from being built there. Below the bend's radius the ordinary
+  trace still answers, and may build a body the check flags (0.775 on the lobe, PF11653), so not every size either side of the window builds.
+- **At the lobe's sharp notch** the two rounds beside it run on by the wall's own curve, as they do below every bend's radius, and meet on the
+  mitre: 0.0093647 mm3 more off a rim than straight on at 1.2, 0.0165476 at 1.38 (integrated by sectors about the notch).
+- **One cut.** The rim is cut once, and the bends are read again on it as the plan will read them. A contact that is not at a cut then is refused
+  by name (`Unsettled`); nothing is cut a second time. No rim is known that does it.
+- **Work.** All of it is on the blend's budget and stop: a unit a place read on the outline, more at a high degree, before it is read, found or not; so
+  also for the largest size named in a refusal (up to 80 sizes solved) and for each place and row of a fit. A halt is never taken for a rim
+  without a corner. What a rim costs to read is in the blend's report whether or not it is cut.
 - **Truths.** Integrals over the outline outside the kernel, the ball's part by two separately written methods that agree within 3e-6 mm3.
 - **Not here.** Chamfers and other sections, walls that are not square to the cap, sloping or curved caps, bends of constant radius (PF7558's or
   refused as before), Prove (`Owed::BendRolled`: the size is refused as before).
