@@ -29,6 +29,9 @@ use crate::returning::{rims_clear, unproved};
 /// The entries read between two looks at the stop.
 const BLOCK: usize = 64;
 
+/// A span of an edge: the face, the parameters, and whether only sampled ([`Span::ranged`]).
+type Lain = (FaceId, Extent1d, bool);
+
 /// The contacts and spans of stage 2 by the edge they are of: read once, for the ends of spans that
 /// need them.
 #[derive(Debug, Default)]
@@ -36,8 +39,8 @@ pub(crate) struct Places {
     /// Each edge's contacts inside it: the parameter, and the contact's place among stage 2's,
     /// in rising order.
     contacts: BTreeMap<(Side, EdgeId), Vec<(f64, usize)>>,
-    /// Each edge's spans: the face, the parameters, and whether only sampled ([`Span::ranged`]).
-    spans: BTreeMap<(Side, EdgeId), Vec<(FaceId, Extent1d, bool)>>,
+    /// Each edge's spans.
+    spans: BTreeMap<(Side, EdgeId), Vec<Lain>>,
 }
 
 impl Places {
@@ -173,7 +176,7 @@ impl Places {
             Side::B => c.members[0].on,
         };
         let touches = c.tangent && matches!(theirs, On::Face { face: f, .. } if f == face);
-        if !touches || !(interval.min() <= t && t <= interval.max()) {
+        if !(touches && interval.min() <= t && t <= interval.max()) {
             return Ok(None);
         }
         let Some(way) = Extent1d::new(end.min(t), end.max(t)) else {

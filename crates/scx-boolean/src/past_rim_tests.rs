@@ -7,6 +7,7 @@
 // small whole numbers, exact as floats
 #![allow(clippy::cast_precision_loss)]
 
+use core::f64::consts::TAU;
 use std::sync::Arc;
 
 use scx_num::vector2d::Point2;
@@ -234,19 +235,19 @@ fn another_place_before_the_touch_ends_the_way() {
     }
 }
 
+/// The circle of radius 1 about the origin.
+fn circle() -> Curve {
+    use scx_num::frame::{Frame, Sense};
+    let radius = scx_num::units::Length::from_mm(1.0);
+    Curve::Circle(scx_curve::Circle::new(Frame::WORLD, radius, Sense::Forward).unwrap())
+}
+
 /// A circle from its vertex once round, the wall's span ending a quarter before the vertex and the foot
 /// touched an eighth past it. The vertex stands between them, whether the span is read inside the edge's
 /// interval or a turn off it. A span and touch with no vertex between are found, both ways round.
 #[test]
 fn no_way_on_passes_an_end_of_the_edge() {
-    use core::f64::consts::TAU;
-    let radius = scx_num::units::Length::from_mm(1.0);
-    let circle = scx_curve::Circle::new(
-        scx_num::frame::Frame::WORLD,
-        radius,
-        scx_num::frame::Sense::Forward,
-    );
-    let circle = Curve::Circle(circle.unwrap());
+    let circle = circle();
     let on_edge = |t: [f64; 2], touch: f64, end: f64| {
         let touch = place(Side::A, SEAM, touch, on(FOOT), true);
         found_on((&circle, [0.0, TAU]), &[touch], &[span(Side::A, t)], end)
@@ -309,13 +310,7 @@ fn a_span_on_another_face_along_the_way_ends_it() {
             assert_eq!(ask([1.0, 2.0], ranged), Some((way, 0)));
         }
     }
-    use core::f64::consts::TAU;
-    let circle = scx_curve::Circle::new(
-        scx_num::frame::Frame::WORLD,
-        scx_num::units::Length::from_mm(1.0),
-        scx_num::frame::Sense::Forward,
-    );
-    let circle = Curve::Circle(circle.unwrap());
+    let circle = circle();
     let touch = [place(Side::A, SEAM, 2.0, on(FOOT), true)];
     for turn in [-TAU, 0.0, TAU] {
         let other = Span {
