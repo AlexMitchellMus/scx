@@ -848,6 +848,117 @@ fn identical_acquisitions_in_a_split_file_keep_distinct_records() {
     assert_ne!(get(&ex, a).params()[1], get(&ex, b).params()[1]);
 }
 
+/// What the reader says took each scan, against what was given.
+fn same_scanners(imp: &Import, scans: &[(usize, u64)], given: &[Scan]) {
+    assert_eq!(imp.meshes.len(), scans.len());
+    for &(k, id) in scans {
+        let read = imp.meshes.iter().find(|m| m.entity == id).unwrap();
+        assert_eq!(read.mesh.as_ref().unwrap().positions, given[k].points);
+        let want = given[k].scanner.as_ref().unwrap();
+        let [got] = &read.scanners[..] else {
+            panic!("scan {k}: {:?}", read.scanners)
+        };
+        assert_eq!(got.name, want.name);
+        assert_eq!(got.identification, want.identification);
+        assert_eq!(got.uncertainty, want.uncertainty);
+        assert_eq!(got.location.origin(), want.location.origin());
+        // The reader makes the three axes square and of length one again.
+        for (a, b) in [
+            (got.location.x(), want.location.x()),
+            (got.location.z(), want.location.z()),
+        ] {
+            for (a, b) in a.to_array().into_iter().zip(b.to_array()) {
+                close(a, b, 4. * f64::EPSILON);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_scanner_is_read_as_it_was_given_wherever_its_part_stands() {
+    let body = block([0.; 3], [2., 3., 5.]);
+    let long = "long name ".repeat(20_000);
+    let scans: Vec<_> = [
+        ("", "", at([0.; 3]), None),
+        (
+            "it's; #1 \\X2\\ /* no */",
+            "Gerät €\u{1F4F7}\n\t\"7\"",
+            frame([1., 2., 3.], [1., 0., 0.], [0., 0., 1.]),
+            Some(0.125),
+        ),
+        (
+            "tilted",
+            &long,
+            frame([-1e7, 0.1, 1e-9], [1., 2., 3.], [3., -1., 0.5]),
+            Some(1e-12),
+        ),
+        // The smallest and the largest lengths a number of the file holds.
+        (
+            &long,
+            "down",
+            frame([0., 0., -7.], [0., 0., -1.], [0.3, 0.7, 0.]),
+            Some(f64::from_bits(1)),
+        ),
+        ("far", "device", at([4e8, -4e8, 0.]), Some(f64::MAX)),
+    ]
+    .into_iter()
+    .map(|(name, identification, location, uncertainty)| {
+        let mut scan = measured(1);
+        let mut device = Scanner::new(name, identification, location);
+        device.uncertainty = uncertainty;
+        scan.scanner = Some(device);
+        scan
+    })
+    .collect();
+    let turned = frame([30., 0., 0.], [1., 2., 2.], [0., 1., -1.]);
+    let places = [
+        vec![at([0.; 3])],
+        vec![turned],
+        vec![at([20., 0., 0.]), turned],
+    ];
+    for edition in [Second, Third, Fourth] {
+        for places in &places {
+            let parts = assembly(&body, places);
+            let opts = WriteOptions::default()
+                .with_scans(scans.clone(), 60)
+                .in_edition(edition);
+            let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+            let items = w.scans.clone();
+            let (_, imp) = read_back(&w.into_parts().0.text);
+            only_box(&imp);
+            same_scanners(&imp, &items, &scans);
+            for &(_, id) in &items {
+                assert_eq!(
+                    imp.read.products.placements_of_mesh(id).count(),
+                    places.len()
+                );
+            }
+
+            // A scan of a part without bodies is in the structure file, one beside a body in the
+            // file of its part.
+            let names = FileNames::of_parts("assembly.stp", &parts);
+            for part in [1, 2] {
+                let mut opts = opts.clone();
+                for scan in &mut opts.scans {
+                    scan.part = part;
+                }
+                let split = run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap();
+                let [design] = split.parts.try_into().unwrap();
+                let file = if part == 1 {
+                    split.structure
+                } else {
+                    design.written
+                };
+                let items = file.scans.clone();
+                assert_eq!(items.len(), scans.len());
+                let ex = parse(&file.into_parts().0.text).unwrap().exchange;
+                let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+                same_scanners(&imp, &items, &scans);
+            }
+        }
+    }
+}
+
 #[test]
 fn scanner_uncertainty_must_be_a_positive_length_when_present() {
     for u in [0., -1., f64::INFINITY, f64::NAN] {
