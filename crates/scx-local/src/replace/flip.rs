@@ -59,6 +59,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_ssi::general::Implicit;
 use scx_surface::{Cone, Cylinder, Plane, Surface, Torus};
 
 use super::split::Held;
@@ -776,6 +777,24 @@ impl Work<'_, '_> {
             .map(|i| (if sweep > 0. { c.clone() } else { c.reversed() }, i)))
     }
 
+    /// The plane of the face `f`, or the one its net lies by over its whole domain, and how far the net leaves it
+    /// at most; `None` for any other surface. A unit for each point of the net.
+    ///
+    /// # Errors
+    ///
+    /// The stop, or the budget spent; a face the body lacks.
+    fn flat_side(&mut self, f: FaceId) -> Result<Option<(PlaneAt, f64)>, LocalError> {
+        let s = self.surface_of(f)?.clone();
+        let Surface::Nurbs(net) = &s else {
+            return Ok(plane(&s).map(|p| (p, 0.0)));
+        };
+        for _ in 0..net.points().points().len() {
+            crate::seams::turn(self.budget, self.stop)?;
+        }
+        let flat = Implicit::planar(&s, &net.domain()).and_then(|i| i.plane());
+        Ok(flat.map(|(at, n, off)| ((at, n), off)))
+    }
+
     /// [`beside_a_rim`] of the short edge `e` between `sides`, on the new surfaces.
     fn thins_to(
         &mut self,
@@ -1078,7 +1097,23 @@ impl Work<'_, '_> {
             let planes =
                 [w, a, around.sides[0], around.sides[1]].map(|f| self.surface_of(f).map(plane));
             let [pw, pa, s0, s1] = planes;
-            if let (Some(pw), Some(pa), Some(s0), Some(s1)) = (pw?, pa?, s0?, s1?) {
+            let (pw, pa, s0, s1) = (pw?, pa?, s0?, s1?);
+            // Ends that passed each other by a hair, and what the crossing leaves beside the corner that stood
+            // still is thinner than the resolution: that corner is where all four meet. Past the section tolerance
+            // it would stand too far off the line of the wall and the face that passed it.
+            let hair = apart <= self.tol;
+            if hair
+                && pw.is_some()
+                && pa.is_some()
+                && let Some(v) = far
+                && let Some((s0, off0)) = self.flat_side(around.sides[0])?
+                && let Some((s1, off1)) = self.flat_side(around.sides[1])?
+                && thinner_than_res(v.point(), [s0, s1], off0 + off1, [p0, p1], self.res)
+            {
+                out.squeezed.push((e, v0, v1));
+                continue;
+            }
+            if let (Some(pw), Some(pa), Some(s0), Some(s1)) = (pw, pa, s0, s1) {
                 let flip = self.flip(e, [v0, v1], &around, [pw, pa, s0, s1], [p0, p1]);
                 let lip = |f: &Flip| far.is_some_and(|v| leaves_a_lip(body, f, [first, second], v));
                 let Some(flip) = flip.filter(|f| !lip(f)) else {
@@ -1086,7 +1121,7 @@ impl Work<'_, '_> {
                 };
                 // Ends that passed each other by a hair, and no edge between the other two faces either:
                 // all four meet in one place.
-                if apart <= self.tol && flip.p.distance(flip.q) <= zone {
+                if hair && flip.p.distance(flip.q) <= zone {
                     out.squeezed.push((e, v0, v1));
                 } else {
                     flips.push(flip);
@@ -1702,6 +1737,69 @@ fn thin_beside([from, p, end]: [Point3; 3], [n, m]: [Vec3; 2], res: Resolution) 
         && past - turns * (run.length() + to.length()) > res.zone().mm()
 }
 
+/// A plane as a point of it and a normal, of any length.
+type PlaneAt = (Point3, Vec3);
+
+/// Whether `at` is less than the resolution off the line on which the two planes meet: the strip between them
+/// that ends in `at` is then thinner than the resolution and goes (D190); one exactly that wide stays, and so does
+/// one a rounding of the coordinates under it (`ends`, the places of the edge that the strip is read at).
+///
+/// The planes are read as they are stored and the distance is held against the limit squared, by exact products: a
+/// plane given by another of its points, however far off, by the opposite normal or as the other of the two has
+/// the same answer (PF11477). Surfaces that lie up to `off` from the two planes, both together, move the line by
+/// that over the sine between them, which comes off the limit.
+fn thinner_than_res(
+    at: Point3,
+    planes: [PlaneAt; 2],
+    off: f64,
+    ends: [Point3; 2],
+    res: Resolution,
+) -> bool {
+    let [(o, n), (q, m)] = planes;
+    let finite = [at, o, q].iter().all(|p| p.is_finite()) && n.is_finite() && m.is_finite();
+    if !finite {
+        return false;
+    }
+    let (n, m) = (vec3(n), vec3(m));
+    let (x, y) = (dot3(&difference3(o, at), &n), dot3(&difference3(q, at), &m));
+    let (nn, nm, mm) = (dot3(&n, &n), dot3(&n, &m), dot3(&m, &m));
+    // The square of the sine between the two normals, times those of their lengths.
+    let sine = nn.mul(&mm).sub(&nm.mul(&nm));
+    if sine.sign() <= 0 {
+        return false;
+    }
+    let leans = sine.quotient(&nn.mul(&mm)).sqrt();
+    if leans <= TURNS {
+        return false;
+    }
+    // The step from `at` to the line, square to it: `(a n + b m) / sine` meets both planes.
+    let (a, b) = (mm.mul(&x).sub(&nm.mul(&y)), nn.mul(&y).sub(&nm.mul(&x)));
+    // Its length times `sine`, squared, is `(a x + b y) sine`.
+    let far = a.mul(&x).add(&b.mul(&y));
+    if far.sign() == 0 && off == 0.0 {
+        return true;
+    }
+    let step = |n: &Expansion, m: &Expansion| nearest_ratio(&a.mul(n).add(&b.mul(m)), &sine);
+    let ([n0, n1, n2], [m0, m1, m2]) = (&n, &m);
+    let (Some(i), Some(j), Some(k)) = (step(n0, m0), step(n1, m1), step(n2, m2)) else {
+        return false;
+    };
+    let [p, q] = ends;
+    let most = |of: fn(Point3) -> f64| of(at).abs().max(of(p).abs()).max(of(q).abs());
+    let size = [most(|p| p.x), most(|p| p.y), most(|p| p.z)];
+    let to = Vec3::new(i, j, k);
+    let least = if to == Vec3::ZERO {
+        Some(res.zone())
+    } else {
+        least_apart_along(res, to, size)
+    };
+    let Some(limit) = least.map(|d| d.mm() - off / leans * (1.0 + TURNS)) else {
+        return false;
+    };
+    let most = Expansion::of(limit.max(0.0));
+    far.sub(&most.mul(&most).mul(&sine)).sign() < 0
+}
+
 /// What the roundings of two stored unit directions may turn the one by against the other.
 const TURNS: f64 = 8.0 * f64::EPSILON;
 
@@ -2069,6 +2167,95 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// What two planes that meet leave beside a point: thinner than the resolution goes, exactly that stays,
+    /// however the planes lean and wherever their points are given.
+    #[test]
+    fn a_strip_thinner_than_the_resolution_is_told_by_its_width() {
+        let res = Resolution::default();
+        for angle in [0.02_f64, 0.5, 1.0, 1.5] {
+            let (s, c) = (scx_num::fmath::sin(angle), scx_num::fmath::cos(angle));
+            let lean = Vec3::new(s, 0.0, c);
+            for (wide, want) in [(0.0, true), (9.99e-6, true), (1e-5, false), (1.1e-5, false)] {
+                for far in [0.0, 30.0] {
+                    let deck = (Point3::new(-far, far, 0.0), Vec3::Z);
+                    let lid = (Point3::new(-wide, far, 0.0), lean);
+                    for planes in [[deck, lid], [lid, deck], [(deck.0, -deck.1), lid]] {
+                        let got =
+                            thinner_than_res(Point3::ORIGIN, planes, 0.0, [Point3::ORIGIN; 2], res);
+                        assert_eq!(got, want, "{angle} {wide} {far}");
+                    }
+                }
+            }
+        }
+        // Parallel planes meet nowhere.
+        let flat = (Point3::ORIGIN, Vec3::Z);
+        assert!(!thinner_than_res(
+            Point3::ORIGIN,
+            [flat, flat],
+            0.0,
+            [Point3::ORIGIN; 2],
+            res
+        ));
+    }
+
+    /// The strip's width is the planes' alone: whichever of its points gives a plane, however far off, whichever way
+    /// its normal looks and however long it is, and whichever plane comes first, what is thinner than the resolution
+    /// goes and exactly that stays (PF11477).
+    #[test]
+    fn a_strip_is_as_wide_whichever_point_gives_its_planes() {
+        let res = Resolution::default();
+        // Each square to `(c, 0, -a)` and to y: the line is the y axis, and each step below is exact.
+        for (a, c) in [(1.0, 1.0), (1.0, -3.0), (1.0, 1024.0), (512.0, 1.0)] {
+            let lean = Vec3::new(a, 0.0, c);
+            for (wide, want) in [
+                (0.0, true),
+                (9e-6, true),
+                (9.999_999e-6, true),
+                (1e-5, false),
+                (1.1e-5, false),
+                (1.4e-5, false),
+            ] {
+                let at = Point3::new(wide, 0.0, 0.0);
+                let mut told = 0;
+                for k in [0.0, 1.0, -1024.0, 1024.0, 274_877_906_944.0] {
+                    for y in [0.0, 3.0, -1_048_577.0] {
+                        let deck = (Point3::new(k, y, 0.0), Vec3::Z);
+                        let lid = (Point3::new(c * k, y, -a * k), lean);
+                        assert_eq!(
+                            dot3(&difference3(lid.0, Point3::ORIGIN), &vec3(lean)).sign(),
+                            0
+                        );
+                        let turned = (lid.0, -lid.1);
+                        let long = (lid.0, lid.1 * 4.0);
+                        for planes in [[deck, lid], [lid, deck], [turned, deck], [deck, long]] {
+                            let got = thinner_than_res(at, planes, 0.0, [at; 2], res);
+                            assert_eq!(got, want, "{a} {c} {wide} {k} {y}");
+                            told += 1;
+                        }
+                    }
+                }
+                assert_eq!(told, 60);
+            }
+        }
+        // What a surface may leave its plane by comes off the limit: 1e-6 at a right angle, twice that at 30 degrees.
+        let deck = (Point3::ORIGIN, Vec3::Z);
+        let at = Point3::new(8.5e-6, 0.0, 0.0);
+        for (lean, want) in [
+            (Vec3::X, true),
+            (Vec3::new(1.0, 0.0, 3.0_f64.sqrt()), false),
+        ] {
+            let got = thinner_than_res(at, [deck, (Point3::ORIGIN, lean)], 1e-6, [at; 2], res);
+            assert_eq!(got, want, "{lean:?}");
+        }
+        // A corner at zero of an edge 10 long: a rounding of the 10 under the resolution is still it.
+        let ends = [Point3::ORIGIN, Point3::new(10.0, 0.0, 10.0)];
+        for (wide, want) in [(1e-5 - 2e-15, false), (1e-5 - 1e-12, true)] {
+            let wall = (Point3::new(wide, 0.0, 0.0), Vec3::X);
+            let got = thinner_than_res(Point3::ORIGIN, [deck, wall], 0.0, ends, res);
+            assert_eq!(got, want, "{wide}");
         }
     }
 
