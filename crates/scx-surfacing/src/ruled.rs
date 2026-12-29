@@ -34,6 +34,7 @@
 //! | `base_curve`, `cubic_if_straight`, `without_smooth_joints`, `halved`, `halved_to` | `base_form` over [`scx_curve::Curve::nurbs_over`]; `cubic_if_straight` by exact degree elevation; `without_smooth_joints` by the certified knot removal; `follow`'s rounds and `knots_for`, by Boehm insertion |
 //! | `followed`, `far_curves` with `close`, `rational_basis` (#40705) | [`follow`] (Sampled): banded, one strip at a time, more knots beside the edge's own than elsewhere |
 //! | `far_curves` faired, `chosen`'s smoother strip where one that follows folds or crosses itself | not ported: that strip is not as wide as asked and nothing says so. Refused: [`StripRefusal::Folds`], [`StripRefusal::CrossesItself`] |
+//! | `fold_limit` (#41196): the widest strip and where, a note on a strip that is built | [`fold_measured`]: the same two values for a strip that is refused, from the edge's bend itself |
 //! | `turns_back` (#42061), `crossed_face_loops` | [`clear`]: a flat strip's rows and outline, a strip along one direction by its edge seen along it, any other by samples ([`Owed::RuledStripClear`]) |
 //! | `Joint::new`, `side`, `corner_faces`, `Strip::face`, `revolved`, `polygon`, `face_of` | `joint`, `Joint::side`, `corner_faces`, `strip_face` over the core makers (whole) |
 //! | `sheet_of` (SMLib stitching) | [`scx_stitch::stitch`] with [`Want::Sheets`] |
@@ -47,6 +48,7 @@
 
 mod clear;
 mod follow;
+mod room;
 
 use core::fmt;
 use std::sync::Arc;
@@ -71,6 +73,8 @@ use scx_planar::{Polycurve, Region, Segment};
 use scx_stitch::{NoItems, StitchError, Want, stitch};
 use scx_surface::Surface;
 
+pub use room::{MeasuredFold, fold_measured};
+
 /// Samples along an edge when classifying its strip (the pin's `SAMPLES`).
 const SAMPLES: usize = 16;
 /// Samples in each span of a net edge, or of the net beside an edge, when classifying its strip.
@@ -84,6 +88,8 @@ pub const MAX_FREE: usize = 8192;
 /// Closeness samples inside each knot span where a close far curve is fitted (the pin's
 /// `CLOSE_PER_SPAN`).
 const CLOSE_PER_SPAN: usize = 6;
+/// A strip is narrower than this, a kilometre (the pin's `1e6` mm).
+const WIDEST: f64 = 1e6;
 
 /// The direction a strip leaves its edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -219,7 +225,8 @@ pub enum StripRefusal {
         tol: f64,
     },
     /// A strip folds over itself: its far edge runs against its edge, so its rulings
-    /// cross before they end (try a shorter distance or a smaller angle).
+    /// cross before they end (try a shorter distance or a smaller angle; [`fold_measured`]
+    /// measures where, and how wide a strip fits there).
     Folds {
         /// The strip's place in the chain.
         strip: usize,
@@ -625,9 +632,21 @@ impl Edge<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Reading, StripError> {
-        let e = self.id;
         let (p, der) =
-            point_tangent(base, f).ok_or(StripError::Refused(StripRefusal::NoTangent(e)))?;
+            point_tangent(base, f).ok_or(StripError::Refused(StripRefusal::NoTangent(self.id)))?;
+        self.read(p, der, field, budget, stop)
+    }
+
+    /// The reading at the point `p` of the edge, which runs along `der` there.
+    fn read(
+        &self,
+        p: Point3,
+        der: Vec3,
+        field: &Field,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Reading, StripError> {
+        let e = self.id;
         let tan = unit(der).ok_or(StripError::Refused(StripRefusal::NoTangent(e)))?;
         let n = face_normal_at(self.body, self.face, p, budget, stop)?
             .and_then(unit)
@@ -1599,8 +1618,7 @@ struct Plan {
 
 fn checked(r: &RuledStrip) -> Result<Rulings, StripError> {
     let d = r.distance;
-    // the pin's 1e6 mm: a strip no longer than a kilometre
-    if !(d.is_finite() && d > 0.0 && d < 1e6) {
+    if !(d.is_finite() && d > 0.0 && d < WIDEST) {
         return refused(StripRefusal::Distance(d));
     }
     let direction = |v: Vec3| {
@@ -1649,50 +1667,23 @@ fn plan(
     made
 }
 
-fn planned(
-    body: &Brep,
+/// A chain of edges, each one's form run along the chain, and the face beside it.
+struct Beside<'b> {
+    chain: Vec<(EdgeId, bool)>,
+    closed: bool,
+    forms: Vec<(NurbsCurve<3>, Curve, Extent1d)>,
+    sides: Vec<Edge<'b>>,
+}
+
+/// The chain of `edges` and the face the directions are taken from beside each: `face` where the
+/// edge borders it ([`RuledStrip::face`]).
+fn beside<'b>(
+    body: &'b Brep,
     edges: &[EdgeId],
-    r: &RuledStrip,
-    tol: Option<f64>,
-    res: Resolution,
+    face: Option<FaceId>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Plan, StripError> {
-    let rulings = checked(r)?;
-    let d = r.distance;
-    let handles = &r.handles;
-    if handles.len() > 10_000 {
-        return refused(StripRefusal::Handles { strip: 0, want: 0 });
-    }
-    // the entries themselves, those with no list or an empty one too
-    follow::pay_list(handles.len(), budget, stop)?;
-    if tol.is_some() && handles.iter().any(Option::is_some) {
-        return refused(StripRefusal::HandlesForClose);
-    }
-    if handles.iter().flatten().any(|h| h.len() > 100_000) {
-        return refused(StripRefusal::Handles { strip: 0, want: 0 });
-    }
-    let listed = handles.iter().flatten().map(Vec::len).sum::<usize>();
-    follow::pay_list(listed, budget, stop)?;
-    if handles.iter().flatten().flatten().any(|p| !p.is_finite()) {
-        return refused(StripRefusal::Handles { strip: 0, want: 0 });
-    }
-    let size = body
-        .bounding_box()
-        .map_or(0.0, |b| (b.max() - b.min()).length());
-    // the pin's classification tolerance
-    let eps = 1e-9 * (1.0 + size + d);
-    let tol = tol.unwrap_or_else(|| res.approx().mm().min(1e-3 * d));
-    // what a strip taken as exact may be off the width asked: no less than a coordinate is rounded
-    let largest = body.bounding_box().map_or(0.0, |b| {
-        let of = |p: Point3| {
-            p.to_array()
-                .into_iter()
-                .fold(0.0, |m: f64, x| m.max(x.abs()))
-        };
-        of(b.min()).max(of(b.max()))
-    });
-    let near = tol.max(32.0 * f64::EPSILON * (largest + d));
+) -> Result<Beside<'b>, StripError> {
     let (chain, closed) = chain(body, edges)?;
     let n = chain.len();
     // the faces beside each chain edge, and whether each one's loop runs it the chain's way
@@ -1715,7 +1706,7 @@ fn planned(
     }
     let mut chosen: Vec<Option<usize>> = around
         .iter()
-        .map(|list| list.iter().position(|(f, _)| Some(*f) == r.face))
+        .map(|list| list.iter().position(|(f, _)| Some(*f) == face))
         .collect();
     if chosen.iter().all(Option::is_none) {
         chosen = around
@@ -1797,11 +1788,6 @@ fn planned(
             break;
         }
     }
-    let field = Field {
-        rulings,
-        flip: r.flip,
-        distance: d,
-    };
     let mut sides = Vec::with_capacity(n);
     for (j, k) in chosen.iter().enumerate() {
         let e = chain
@@ -1818,6 +1804,70 @@ fn planned(
             runs,
         });
     }
+    Ok(Beside {
+        chain,
+        closed,
+        forms,
+        sides,
+    })
+}
+
+fn planned(
+    body: &Brep,
+    edges: &[EdgeId],
+    r: &RuledStrip,
+    tol: Option<f64>,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Plan, StripError> {
+    let rulings = checked(r)?;
+    let d = r.distance;
+    let handles = &r.handles;
+    if handles.len() > 10_000 {
+        return refused(StripRefusal::Handles { strip: 0, want: 0 });
+    }
+    // the entries themselves, those with no list or an empty one too
+    follow::pay_list(handles.len(), budget, stop)?;
+    if tol.is_some() && handles.iter().any(Option::is_some) {
+        return refused(StripRefusal::HandlesForClose);
+    }
+    if handles.iter().flatten().any(|h| h.len() > 100_000) {
+        return refused(StripRefusal::Handles { strip: 0, want: 0 });
+    }
+    let listed = handles.iter().flatten().map(Vec::len).sum::<usize>();
+    follow::pay_list(listed, budget, stop)?;
+    if handles.iter().flatten().flatten().any(|p| !p.is_finite()) {
+        return refused(StripRefusal::Handles { strip: 0, want: 0 });
+    }
+    let size = body
+        .bounding_box()
+        .map_or(0.0, |b| (b.max() - b.min()).length());
+    // the pin's classification tolerance
+    let eps = 1e-9 * (1.0 + size + d);
+    let tol = tol.unwrap_or_else(|| res.approx().mm().min(1e-3 * d));
+    // what a strip taken as exact may be off the width asked: no less than a coordinate is rounded
+    let largest = body.bounding_box().map_or(0.0, |b| {
+        let of = |p: Point3| {
+            p.to_array()
+                .into_iter()
+                .fold(0.0, |m: f64, x| m.max(x.abs()))
+        };
+        of(b.min()).max(of(b.max()))
+    });
+    let near = tol.max(32.0 * f64::EPSILON * (largest + d));
+    let Beside {
+        chain,
+        closed,
+        forms,
+        sides,
+    } = beside(body, edges, r.face, budget, stop)?;
+    let n = chain.len();
+    let field = Field {
+        rulings,
+        flip: r.flip,
+        distance: d,
+    };
     let mut readings = Vec::with_capacity(n);
     let mut watches = Vec::with_capacity(n);
     for (side, (form, curve, _)) in sides.iter().zip(&forms) {
