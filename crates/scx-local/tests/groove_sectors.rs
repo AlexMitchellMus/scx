@@ -17,7 +17,7 @@
     clippy::disallowed_methods
 )]
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
@@ -208,6 +208,85 @@ fn overlapping_lengths_of_a_bent_rod_join_wherever_its_seam_lies() {
                     core::f64::consts::PI * 16.0 * 20.0 * 50f64.to_radians(),
                 );
                 assert_eq!(made.faces().count(), 3, "{what}: a wall and two ends");
+            }
+        }
+    }
+}
+
+/// Two wedges of a ball that overlap at both ends make the whole ball: every edge lies inside the
+/// joined face, which keeps one seam from pole to pole. Any grant short of the
+/// least that suffices is told as used up, a stop as a stop.
+#[test]
+fn wedges_that_close_a_ball_keep_one_seam() {
+    // cut from one ball, so both have its surface and its seam at 0
+    let wedge = |from: f64, proofs| {
+        let at = [(0.0, -9.0), (9.0, -9.0), (9.0, 9.0), (0.0, 9.0)].map(|(r, z)| Point2::new(r, z));
+        let sides = (0..4)
+            .map(|i| Segment::line(at[i], at[(i + 1) % 4]))
+            .collect();
+        let region = Region::new(sides, vec![], Document::default().resolution()).unwrap();
+        let turn = Turn::Partial {
+            from: from.to_radians(),
+            to: (from + 200.0).to_radians(),
+        };
+        let upright = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+        let ball = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        with(proofs, |cx| {
+            let block = revolve(&region, &upright, turn, cx).unwrap().body;
+            let ball = sphere(&ball, Length::from_mm(4.0), cx).unwrap().body;
+            boolean(&ball, &block, BooleanOp::Intersect, cx)
+                .unwrap()
+                .body
+        })
+    };
+    let want = 4.0 / 3.0 * core::f64::consts::PI * 64.0;
+    for proofs in BOTH {
+        for from in [-100.0, -20.0, 0.0, 40.0] {
+            let [a, b] = [from, from + 180.0].map(|f| wedge(f, proofs));
+            for (order, x, y) in [("a, b", &a, &b), ("b, a", &b, &a)] {
+                let what = format!("ball from {from}, {order}, {proofs:?}");
+                let made = with(proofs, |cx| boolean(x, y, BooleanOp::Union, cx));
+                let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_measured(&what, &made.body, want);
+                assert_eq!(made.body.faces().count(), 1, "{what}: one face");
+                let granted = |limit: u64, stop: &Stop| {
+                    let (doc, mut scratch) = (Document::default(), Scratch::new());
+                    let settings = Settings::new().with_proofs(proofs).with_budget(limit);
+                    boolean(
+                        x,
+                        y,
+                        BooleanOp::Union,
+                        &mut Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace),
+                    )
+                };
+                // the least grant that suffices
+                let (mut short, mut least) = (0, 1 << 20);
+                while least - short > 1 {
+                    let half = short + (least - short) / 2;
+                    match granted(half, &Stop::new()) {
+                        Ok(_) => least = half,
+                        Err(BooleanError::Exhausted { .. }) => short = half,
+                        Err(e) => panic!("{what}: {half} units: {e}"),
+                    }
+                }
+                assert!(
+                    granted(least, &Stop::new()).is_ok(),
+                    "{what}: {least} units"
+                );
+                for less in 1..=least.min(40) {
+                    let got = granted(least - less, &Stop::new()).map(|_| ());
+                    assert!(
+                        matches!(got, Err(BooleanError::Exhausted { .. })),
+                        "{what}: {less} short of {least}: {got:?}"
+                    );
+                }
+                let stop = Stop::new();
+                stop.set();
+                let stopped = granted(least, &stop).map(|_| ());
+                assert!(
+                    matches!(stopped, Err(BooleanError::Cancelled)),
+                    "{what}: {stopped:?}"
+                );
             }
         }
     }

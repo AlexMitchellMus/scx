@@ -4537,7 +4537,37 @@ fn on_one_net(
         return Ok(false);
     };
     let domain = on.surface().domain();
-    goes_round([domain.u, domain.v], &uses, budget, stop)
+    let mut poll = || stop.check().map_err(BooleanError::from);
+    goes_round([domain.u, domain.v], &uses, budget, &mut poll)
+}
+
+/// The most periods between two pieces that are read ([`whole_turns`]): any sum over fewer than
+/// `2^33` of them, a face each, is exact in an `i64`.
+const MOST_TURNS: f64 = (1_u64 << 30) as f64;
+
+/// The steps of a walk between two polls of the caller's stop.
+const POLL: usize = 1024;
+
+/// The whole periods of `d` from `a` to `b`, `None` where they are no whole number of periods
+/// apart to [`SAME_UV`] or so far out that this cannot be told.
+///
+/// What rounding may hide, in the two places, their difference and the periods taken off it, is
+/// under `2^-51` of `|a| + |b|` and a period, and is counted against the places.
+fn whole_turns(d: &ParamDomain, a: f64, b: f64) -> Option<i64> {
+    let period = d.period().unwrap_or(0.0);
+    let turns = match d.period() {
+        // a period this short would hold any two places together
+        Some(w) if w <= 4.0 * SAME_UV => return None,
+        Some(w) => ((b - a) / w).round(),
+        None => 0.0,
+    };
+    let hidden = 4.0 * f64::EPSILON * (a.abs() + b.abs() + period);
+    let met = (b - a - turns * period).abs() + hidden <= SAME_UV;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a whole number, at most `MOST_TURNS`"
+    )]
+    (met && turns.abs() <= MOST_TURNS).then_some(turns as i64)
 }
 
 /// Whether the pieces of one surface with the edges `uses` (each with the faces using it and the
@@ -4546,62 +4576,66 @@ fn on_one_net(
 /// back to its start a period on, and the face they make needs a seam. Where such places exist
 /// the face lies in one unrolled copy of the surface, across the seam line or not, and needs none.
 ///
-/// The answer rests on no order of the pieces or edges: such places exist or they do not. Where the
-/// surface closes both ways (a torus) the periods along `u` and `v` are counted apart.
+/// The periods are whole numbers and their sums exact, so the answer rests on no order of the
+/// pieces or edges: such places exist or they do not. Where the surface closes both ways (a torus)
+/// the periods along `u` and `v` are counted apart.
 ///
-/// A piece that keeps a seam of its own goes round by itself. Two uses apart by no whole period
-/// (a net that closes without recording one, [`on_seam`]) are brought together by no move.
+/// A piece that keeps a seam of its own goes round by itself. Two uses apart by no whole period (a
+/// net that closes without recording one, [`on_seam`]), or too far out to tell ([`whole_turns`]),
+/// are taken for a seam: on doubt it is kept.
 ///
-/// Charges a unit for each edge and polls `stop` before the walk's first step, whatever it answers.
+/// Charges a unit for each edge before the walk's first step, whatever it answers, and asks `poll`
+/// then and every [`POLL`] steps, within one piece's edges too.
 fn goes_round(
     domain: [ParamDomain; 2],
     uses: &BTreeMap<EdgeId, Vec<(FaceId, Option<Point2>)>>,
     budget: &mut Budget,
-    stop: &Stop,
+    poll: &mut dyn FnMut() -> Result<(), BooleanError>,
 ) -> Result<bool, BooleanError> {
-    stop.check()?;
+    poll()?;
     budget.charge(uses.len() as u64)?;
-    // The whole periods from `a` to `b` along one parameter.
-    let turns = |d: &ParamDomain, a: f64, b: f64| {
-        let k = d.period().map_or(0.0, |w| ((b - a) / w).round());
-        let left = b - a - k * d.period().unwrap_or(0.0);
-        (left.abs() <= SAME_UV).then_some(k)
+    let mut steps = 0_usize;
+    let mut step = || {
+        steps += 1;
+        if steps.is_multiple_of(POLL) {
+            poll()
+        } else {
+            Ok(())
+        }
     };
-    let mut beside: BTreeMap<FaceId, Vec<(FaceId, [f64; 2])>> = BTreeMap::new();
+    let [du, dv] = &domain;
+    let mut beside: BTreeMap<FaceId, Vec<(FaceId, [i64; 2])>> = BTreeMap::new();
     for at in uses.values() {
+        step()?;
         let &[(f, Some(p)), (g, Some(q))] = at.as_slice() else {
             continue;
         };
-        let [du, dv] = &domain;
-        let (Some(u), Some(v)) = (turns(du, p.x, q.x), turns(dv, p.y, q.y)) else {
+        let (Some(u), Some(v)) = (whole_turns(du, p.x, q.x), whole_turns(dv, p.y, q.y)) else {
             return Ok(true);
         };
         beside.entry(f).or_default().push((g, [u, v]));
         beside.entry(g).or_default().push((f, [-u, -v]));
     }
     // Each piece's place, in whole periods from the first piece of its connected set.
-    let mut place: BTreeMap<FaceId, [f64; 2]> = BTreeMap::new();
+    let mut place: BTreeMap<FaceId, [i64; 2]> = BTreeMap::new();
     for &first in beside.keys() {
+        step()?;
         if place.contains_key(&first) {
             continue;
         }
-        place.insert(first, [0.0; 2]);
-        let mut next = vec![(first, [0.0; 2])];
+        place.insert(first, [0; 2]);
+        let mut next = vec![(first, [0; 2])];
         while let Some((f, [u, v])) = next.pop() {
             for &(g, [du, dv]) in beside.get(&f).into_iter().flatten() {
+                step()?;
                 let to = [u + du, v + dv];
                 match place.entry(g) {
                     Entry::Vacant(e) => {
                         e.insert(to);
                         next.push((g, to));
                     }
-                    // whole numbers, so compared as such
-                    Entry::Occupied(e) => {
-                        let [a, b] = *e.get();
-                        if (a - to[0]).abs() > 0.5 || (b - to[1]).abs() > 0.5 {
-                            return Ok(true);
-                        }
-                    }
+                    Entry::Occupied(e) if *e.get() != to => return Ok(true),
+                    Entry::Occupied(_) => {}
                 }
             }
         }
@@ -4762,23 +4796,6 @@ fn spliced(
     let mut shifted = false;
     // The uses of collapsed edges among the twins.
     let mut poles: BTreeSet<At> = BTreeSet::new();
-    // Two pieces that keep the seam between them do not run on into each other at the pole it ends
-    // at: the loop comes to the pole along the seam's one use, passes every piece round it and
-    // leaves by the other.
-    let parted: BTreeSet<(FaceId, FaceId, VertexId)> = by_edge
-        .iter()
-        .filter(|&(&e, _)| net && !is_collapsed(m, e))
-        .filter_map(|(&e, at)| {
-            let &[p, q] = at.as_slice() else {
-                return None;
-            };
-            let mid = |a: At| record(a).and_then(|u| use_mid(&u.geom));
-            let apart = mid(p)?.distance(mid(q)?) > SAME_UV;
-            (apart && p.0 != q.0).then_some((p.0, q.0, m.draft.edge(e)?.geometry().ends))
-        })
-        .flat_map(|(f, g, ends)| ends.map(|v| [(f, g, v), (g, f, v)]))
-        .flatten()
-        .collect();
     for (&e, at) in &by_edge {
         let (Some(&p), Some(&q), 2) = (at.first(), at.get(1), at.len()) else {
             continue;
@@ -4806,20 +4823,19 @@ fn spliced(
         // A collapsed edge (a sphere's pole) inside: the two pieces' uses are parts of
         // the pole's line in uv, which the merged face keeps as one use, so its loops are
         // made again with the edge once where the walk crosses it.
-        if m.draft
-            .edge(e)
-            .is_some_and(|v| matches!(v.shape(), Some(EdgeShape::Collapsed)))
-        {
-            let at = m.draft.edge(e).map(|v| v.geometry().ends[0]);
-            if at.is_some_and(|v| parted.contains(&(p.0, q.0, v))) {
-                // each piece passes the pole by itself, and the passes in a row are one (below)
-                shifted = true;
-                continue;
-            }
-            poles.insert(p);
-            poles.insert(q);
+        // Where the group's seams are kept, each piece passes the pole by itself, and the passes in a
+        // row are made one below: pieces with a seam or another piece between them there do not run
+        // on into each other.
+        if is_collapsed(m, e) {
             shifted = true;
-        } else if one_net {
+            if !net {
+                poles.extend([p, q]);
+                twin.insert(p, q);
+                twin.insert(q, p);
+            }
+            continue;
+        }
+        if one_net {
             let (Some(rp), Some(rq)) = (record(p), record(q)) else {
                 return Err(defect());
             };
@@ -7090,10 +7106,10 @@ pub(crate) fn unused(m: &mut Imprint, claimed: &BTreeSet<ShellId>) {
 
 #[cfg(test)]
 mod goes_round_tests {
-    use super::{BTreeMap, goes_round};
+    use super::{BTreeMap, BTreeSet, POLL, goes_round};
     use crate::error::BooleanError;
     use scx_brep::{EdgeId, FaceId};
-    use scx_num::budget::{Budget, Stop};
+    use scx_num::budget::Budget;
     use scx_num::domain::ParamDomain;
     use scx_num::extent1d::Extent1d;
     use scx_num::vector2d::Point2;
@@ -7102,12 +7118,24 @@ mod goes_round_tests {
     /// the second lies from its use on the first.
     type Between = (u32, u32, [f64; 2]);
 
-    fn asked(edges: &[Between], budget: &mut Budget, stop: &Stop) -> Result<bool, BooleanError> {
+    /// The caller's poll: heard `left` times, then a stop.
+    fn stop_after(left: &mut usize) -> impl FnMut() -> Result<(), BooleanError> + '_ {
+        move || {
+            *left = left.checked_sub(1).ok_or(BooleanError::Cancelled)?;
+            Ok(())
+        }
+    }
+
+    fn asked(
+        edges: &[Between],
+        budget: &mut Budget,
+        polls: &mut usize,
+    ) -> Result<bool, BooleanError> {
         let round = |period| ParamDomain::periodic(period, 0.0).unwrap();
         let uses: BTreeMap<_, _> = (0..)
             .zip(edges)
             .map(|(e, &(f, g, [u, v]))| {
-                let (p, q) = (Point2::new(0.3, 0.2), Point2::new(0.3 + u, 0.2 + 2.0 * v));
+                let (p, q) = (Point2::new(0.25, 0.5), Point2::new(0.25 + u, 0.5 + 2.0 * v));
                 let at = vec![
                     (FaceId::from_raw(f), Some(p)),
                     (FaceId::from_raw(g), Some(q)),
@@ -7115,29 +7143,44 @@ mod goes_round_tests {
                 (EdgeId::from_raw(e), at)
             })
             .collect();
-        goes_round([round(1.0), round(2.0)], &uses, budget, stop)
+        goes_round(
+            [round(1.0), round(2.0)],
+            &uses,
+            budget,
+            &mut stop_after(polls),
+        )
     }
 
-    /// `edges` in the order given, reversed, each edge turned about and the pieces numbered the
-    /// other way: one answer.
+    /// Both directions of the surface, the pieces numbered in every order (up to four of them), the
+    /// edges as given and reversed, each as given and turned about: one answer.
     fn answer(edges: &[Between]) -> bool {
-        let turned: Vec<_> = edges
-            .iter()
-            .map(|&(f, g, [u, v])| (g, f, [-u, -v]))
-            .collect();
-        let named: Vec<_> = edges.iter().map(|&(f, g, d)| (9 - f, 9 - g, d)).collect();
-        let back = |e: &[Between]| e.iter().rev().copied().collect::<Vec<_>>();
-        let all = [
-            edges.to_vec(),
-            back(edges),
-            back(&turned),
-            turned,
-            back(&named),
-            named,
-        ];
-        let got = all.map(|e| asked(&e, &mut Budget::unlimited(), &Stop::new()).unwrap());
-        assert!(got.iter().all(|&g| g == got[0]), "{edges:?}: {got:?}");
-        got[0]
+        let mut got = BTreeSet::new();
+        for n in 0..256_u32 {
+            let name = [n & 3, (n >> 2) & 3, (n >> 4) & 3, n >> 6];
+            if BTreeSet::from(name).len() < 4 {
+                continue;
+            }
+            for way in 0..8 {
+                let mut e: Vec<Between> = edges
+                    .iter()
+                    .map(|&(f, g, [u, v])| {
+                        let (f, g) = (name[f as usize], name[g as usize]);
+                        let [u, v] = if way & 1 == 0 { [u, v] } else { [v, u] };
+                        if way & 2 == 0 {
+                            (f, g, [u, v])
+                        } else {
+                            (g, f, [-u, -v])
+                        }
+                    })
+                    .collect();
+                if way & 4 != 0 {
+                    e.reverse();
+                }
+                got.insert(asked(&e, &mut Budget::unlimited(), &mut 9).unwrap());
+            }
+        }
+        assert_eq!(got.len(), 1, "{edges:?}: both answers");
+        got.contains(&true)
     }
 
     #[test]
@@ -7153,35 +7196,71 @@ mod goes_round_tests {
         let hole = [
             (0, 1, [1.0, 0.0]),
             (1, 2, [-1.0, 0.0]),
-            (2, 3, [0.0, 0.0]),
-            (3, 0, [0.0, 0.0]),
+            (2, 3, [0.0; 2]),
+            (3, 0, [0.0; 2]),
         ];
         assert!(!answer(&hole));
         assert!(answer(&[
-            (0, 1, [0.0, 0.0]),
-            (1, 2, [0.0, 0.0]),
+            (0, 1, [0.0; 2]),
+            (1, 2, [0.0; 2]),
             (2, 0, [1.0, 0.0])
         ]));
         // two halves of a band, and one piece with a seam of its own
-        assert!(answer(&[(0, 1, [0.0, 0.0]), (0, 1, [1.0, 0.0])]));
-        assert!(answer(&[(0, 0, [1.0, 0.0]), (0, 1, [0.0, 0.0])]));
+        assert!(answer(&[(0, 1, [0.0; 2]), (0, 1, [1.0, 0.0])]));
+        assert!(answer(&[(0, 0, [1.0, 0.0]), (0, 1, [0.0; 2])]));
     }
 
     #[test]
     fn a_torus_is_asked_along_both_its_parameters() {
-        assert!(answer(&[(0, 1, [0.0, 0.0]), (0, 1, [0.0, 1.0])]));
+        assert!(answer(&[(0, 1, [0.0; 2]), (0, 1, [0.0, 1.0])]));
         assert!(answer(&[(0, 1, [1.0, 0.0]), (0, 1, [0.0, 1.0])]));
-        assert!(!answer(&[(0, 1, [1.0, 1.0]), (0, 1, [1.0, 1.0])]));
+        assert!(!answer(&[(0, 1, [1.0; 2]), (0, 1, [1.0; 2])]));
+    }
+
+    /// Pieces written many periods off: exact while a place can be told from its neighbour a period
+    /// on, and past that a seam on doubt, whichever piece the walk starts from. In floating point the
+    /// ring by `2^54` came out closed from one piece and a period on from another.
+    #[test]
+    fn a_far_ring_is_told_whichever_piece_is_first() {
+        let two_to = |n: i32| (0..n).fold(1.0, |x: f64, _| 2.0 * x);
+        for far in [3.0, 1e3, f64::from(1 << 20)] {
+            assert!(answer(&[
+                (0, 1, [far, 0.0]),
+                (1, 2, [1.0, 0.0]),
+                (2, 0, [-far, 0.0])
+            ]));
+            assert!(!answer(&[
+                (0, 1, [far, 0.0]),
+                (1, 2, [1.0, 0.0]),
+                (2, 0, [-far - 1.0, 0.0])
+            ]));
+            assert!(!answer(&[
+                (0, 1, [far, -far]),
+                (1, 2, [1.0, 2.0]),
+                (2, 0, [-far - 1.0, far - 2.0])
+            ]));
+        }
+        for far in [two_to(40), two_to(50), two_to(54), 1e300, f64::INFINITY] {
+            assert!(answer(&[
+                (0, 1, [far, 0.0]),
+                (1, 2, [1.0, 0.0]),
+                (2, 0, [-far, 0.0])
+            ]));
+            // half a period lost in the difference is no whole number of periods
+            assert!(answer(&[(0, 1, [far + 0.5, 0.0])]));
+        }
     }
 
     #[test]
     fn a_step_that_is_no_whole_period_is_a_seam_no_move_takes_away() {
         assert!(answer(&[(0, 1, [0.5, 0.0])]));
         let ends = ParamDomain::Bounded(Extent1d::new(0.0, 1.0).unwrap());
+        let tiny = ParamDomain::periodic(1e-8, 0.0).unwrap();
         let at = |f, u| (FaceId::from_raw(f), Some(Point2::new(u, 0.5)));
         let uses = BTreeMap::from([(EdgeId::from_raw(0), vec![at(0, 0.0), at(1, 1.0)])]);
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        assert!(goes_round([ends, ends], &uses, &mut budget, &stop).unwrap());
+        for domain in [[ends, ends], [tiny, ends]] {
+            assert!(goes_round(domain, &uses, &mut Budget::new(1), &mut || Ok(())).unwrap());
+        }
     }
 
     /// A unit an edge, the same for either answer; one short is refused, and a stop is heard first.
@@ -7192,20 +7271,53 @@ mod goes_round_tests {
             [(0, 1, [1.0, 0.0]), (1, 2, [0.0; 2])],
         ] {
             let mut budget = Budget::new(2);
-            asked(&edges, &mut budget, &Stop::new()).unwrap();
+            asked(&edges, &mut budget, &mut 1).unwrap();
             assert_eq!(budget.used(), 2);
-            let short = asked(&edges, &mut Budget::new(1), &Stop::new());
+            let short = asked(&edges, &mut Budget::new(1), &mut 1);
             assert!(
                 matches!(short, Err(BooleanError::Exhausted { .. })),
                 "{short:?}"
             );
-            let stop = Stop::new();
-            stop.set();
-            let stopped = asked(&edges, &mut Budget::new(1), &stop);
+            let stopped = asked(&edges, &mut Budget::new(1), &mut 0);
             assert!(
                 matches!(stopped, Err(BooleanError::Cancelled)),
                 "{stopped:?}"
             );
+        }
+    }
+
+    /// Many pieces in a row, and many about one: the places agree, one link more leaves a period
+    /// over, and a stop is heard however late it comes, within the one piece's edges too.
+    #[test]
+    fn a_large_group_is_told_and_stopped_on_the_way() {
+        let n = 5 * POLL as u32;
+        let place = |f: u32| f64::from(f * 7 % 11) - 5.0;
+        let link = |f: u32, g: u32| (f, g, [place(g) - place(f), place(f) - place(g)]);
+        let row: Vec<Between> = (0..n).map(|f| link(f, f + 1)).collect();
+        let star: Vec<Between> = (1..=n).map(|g| link(0, g)).collect();
+        for edges in [row, star] {
+            let mut left = usize::MAX;
+            let units = u64::from(n);
+            assert!(!asked(&edges, &mut Budget::new(units), &mut left).unwrap());
+            let polls = usize::MAX - left;
+            // the first, and one in each block of the edges, the pieces and each edge from both sides
+            assert_eq!(polls, 1 + (4 * n as usize + 1) / POLL);
+            for heard in 0..polls {
+                let stopped = asked(&edges, &mut Budget::new(units), &mut { heard });
+                assert!(
+                    matches!(stopped, Err(BooleanError::Cancelled)),
+                    "{heard}: {stopped:?}"
+                );
+            }
+            let short = asked(&edges, &mut Budget::new(units - 1), &mut { polls });
+            assert!(
+                matches!(short, Err(BooleanError::Exhausted { .. })),
+                "{short:?}"
+            );
+            let mut ring = edges;
+            let (f, g, [u, v]) = link(n, 1);
+            ring.push((f, g, [u + 1.0, v]));
+            assert!(asked(&ring, &mut Budget::unlimited(), &mut { usize::MAX }).unwrap());
         }
     }
 }
