@@ -3,8 +3,8 @@
 //! the pin's `fold_limit`).
 //!
 //! **The width.** Off an edge `B(t)` along unit rulings `r(t)` the far edge of a strip `w` wide is
-//! `B + w r`. It stands still where `B' + w r'` has no part left along `B'`, and past that it runs
-//! back against its edge. The rulings are square to the edge all along, `r . B' = 0`, so
+//! `B + w r`. It turns back where `B' + w r'` has no part left along `B'`: past that it runs
+//! against its edge. The rulings are square to the edge all along, `r . B' = 0`, so
 //! `r' . B' = -r . B''`, and the width is
 //!
 //! ```text
@@ -36,10 +36,10 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 
-use super::follow::spans;
+use super::follow::{pay, spans};
 use super::{
-    Beside, Edge, Field, RuledStrip, Rulings, SAME_RULING, StripError, StripRefusal, WIDEST,
-    beside, checked, unit,
+    Edge, Field, Picks, RuledStrip, Rulings, SAME_RULING, StripError, StripRefusal, WIDEST,
+    base_form, chained, checked, ends_of, unit,
 };
 
 /// Steps a span is read at (the pin's `BEND_SAMPLES`).
@@ -61,7 +61,7 @@ const TIGHTER: f64 = 1e-12;
 #[non_exhaustive]
 pub struct MeasuredFold {
     /// The point of the edge the strip folds at first: where the edge bends most tightly towards
-    /// the rulings (the first such point along the chain, as on an arc).
+    /// the rulings (the first measured along the chain where several are as tight, as on an arc).
     pub at: Point3,
     /// The width (mm) the strip folds at there; 0 at a corner within the edge.
     pub widest: f64,
@@ -228,12 +228,16 @@ impl Bent<'_> {
 /// widest strip there is (a straight edge, the outside of an arc), run along one direction
 /// ([`Rulings::Direction`]), or the strip has handles.
 ///
-/// The two values are measured, never proved ([`MeasuredFold`]).
+/// The two values are measured at places along the edge, never proved: an estimate. A bend shorter
+/// than a sixteenth of its span can lie between two of the places and be missed. So `None` can also
+/// mean a missed bend, and [`MeasuredFold::widest`] can be too large. Where several places are as
+/// tight, to a part in `1e12`, it is the first measured along the chain.
 ///
 /// # Errors
 ///
-/// As [`ruled_strip`](super::ruled_strip) for the settings, the chain and the faces beside it, and
-/// [`StripRefusal::Edges`] for a place the chain does not have.
+/// As [`ruled_strip`](super::ruled_strip) for the settings, then [`StripRefusal::Edges`] for a
+/// place the chain does not have. Only where a width can be known are the chain, the face beside
+/// the strip's edge and that edge's curve read, with their errors.
 pub fn fold_measured(
     body: &Brep,
     edges: &[EdgeId],
@@ -257,18 +261,42 @@ fn measured(
     stop: &Stop,
 ) -> Result<Option<MeasuredFold>, StripError> {
     let rulings = checked(r)?;
-    let Beside { forms, sides, .. } = beside(body, edges, r.face, budget, stop)?;
-    let (Some((form, ..)), Some(edge)) = (forms.get(strip), sides.get(strip)) else {
-        return Err(StripError::Refused(StripRefusal::Edges(strip)));
-    };
+    pay(1, budget, stop)?;
+    let missing = StripError::Refused(StripRefusal::Edges(strip));
+    if strip >= edges.len() {
+        return Err(missing);
+    }
     if matches!(rulings, Rulings::Direction(_)) || r.handles.get(strip).is_some_and(Option::is_some)
     {
         return Ok(None);
     }
+    let (chain, closed) = chained(body, edges, budget, stop)?;
+    // an edge given twice is one strip
+    let Some(&(e, forward)) = chain.get(strip) else {
+        return Err(missing);
+    };
+    let mut picks = Picks::of(body, &chain, closed, r.face, budget, stop)?;
+    // a neighbour's form is made only where the choice of a face has to be carried past it
+    let mut ends = |j: usize, budget: &mut Budget, stop: &Stop| match chain.get(j) {
+        Some(&(e, forward)) => Ok(ends_of(&base_form(body, e, forward, budget, stop)?)),
+        None => Ok(None),
+    };
+    picks.carry(Some(strip), &mut ends, budget, stop)?;
+    let edge = picks.side(strip)?;
+    let (form, ..) = base_form(body, e, forward, budget, stop)?;
     let field = Field {
         rulings,
         flip: r.flip,
         distance: r.distance,
     };
-    Bent { edge, form, field }.tightest(budget, stop)
+    Bent {
+        edge: &edge,
+        form: &form,
+        field,
+    }
+    .tightest(budget, stop)
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests;
