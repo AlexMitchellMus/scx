@@ -302,98 +302,120 @@ fn a_wall_too_short_to_tell_is_read_alike_in_both_orders() {
     }
 }
 
-/// PF11682: the axes of two walls that face each other part by the radii's difference on the heights
-/// both have, or the walls do not cross. The second wall is a tenth high, leans 4e-6 and is `wider`:
-/// the axes part by 4e-7 there, so 3e-6 wider it clears the first all the way, though the two would
-/// cross a little farther up, and is read as if they faced one way; 3e-7 wider it does not. Wherever its own origin lies, `out` down its axis.
-#[test]
-fn walls_that_face_each_other_cross_only_where_both_are() {
+/// A cylinder leaning `angle` about y through the origin, its own origin `out` down its axis, over a
+/// whole turn and the heights `h` from the origin; `turned`, its axis runs the other way.
+fn leaning(angle: f64, r: f64, out: f64, h: [f64; 2], turned: bool) -> (Surface, Extent2d) {
+    let along = Vec3::new(fmath::sin(angle), 0.0, fmath::cos(angle));
+    let zero = Point3::new(0.0, 0.0, 0.0);
+    let n = Frame::new(zero, along, Vec3::Y).unwrap().z().as_vec();
+    let (way, v) = if turned {
+        (along * -1.0, [-(out + h[1]), -(out + h[0])])
+    } else {
+        (along, [out + h[0], out + h[1]])
+    };
+    let f = Frame::new(zero - n * out, way, Vec3::Y).unwrap();
+    let s = Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap());
+    (s, ext([0.0, core::f64::consts::TAU * r], v))
+}
+
+/// The two at the resolution, in both orders, facing each other or not.
+fn in_both_orders(
+    a: &(Surface, Extent2d),
+    b: &(Surface, Extent2d),
+    facing: bool,
+) -> [Closed<Intersection>; 2] {
     let t = Accuracy::new(mm(1e-9)).unwrap();
     let res = Resolution::new(mm(1e-5)).unwrap();
-    let faced = |facing| Rims {
+    let rims = Rims {
         facing,
         ..Rims::default()
     };
-    let round = core::f64::consts::TAU * 2.0;
-    let tall =
-        Surface::Cylinder(Cylinder::new(up([0.0, 0.0, 0.0]), mm(2.0), Sense::Forward).unwrap());
-    let te = ext([0.0, round], [0.0, 100.0]);
-    for out in [0.0, 200_000.0] {
-        for (wider, one) in [(3e-6, false), (3e-7, true)] {
-            let n = *Vec3::new(4e-6, 0.0, 1.0).normalized().unwrap();
-            let f = Frame::new(
-                Point3::new(0.0, 0.0, 0.0) - n * out,
-                n,
-                Vec3::new(1.0, 0.0, -4e-6),
-            )
-            .unwrap();
-            let r = 2.0 + wider;
-            let low = Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap());
-            let le = ext([0.0, core::f64::consts::TAU * r], [out, out + 0.1]);
-            for swap in [false, true] {
-                let ask = |facing| {
-                    let rims = faced(facing);
-                    if swap {
-                        intersect_rims(&low, &le, &tall, &te, [t, t], res, rims)
-                    } else {
-                        intersect_rims(&tall, &te, &low, &le, [t, t], res, rims)
-                    }
-                };
-                let got = ask(true);
-                let what = format!("{wider:e} wider, {out} out, swapped {swap}: {got:?}");
-                assert_eq!(matches!(kind(&got), Kind::Coincident(_)), one, "{what}");
-                if !one {
-                    assert_eq!(kind(&got), kind(&ask(false)), "{what}");
+    [(a, b), (b, a)].map(|(p, q)| intersect_rims(&p.0, &p.1, &q.0, &q.1, [t, t], res, rims))
+}
+
+/// PF12137: two walls that face each other are one where they stay within the resolution over the
+/// heights both have, and two where they do not, whichever comes first. One is 100 high, the other
+/// `high` and leaning by `lean`, `wider` than the first; at its top the axes part by `lean * high`, and
+/// that with the radii's difference is how far apart they stand. Three of them stand clear of each other
+/// all round (the first was one wall in one order and none in the other), one crosses (one wall and no
+/// answer).
+#[test]
+fn walls_that_face_each_other_are_one_or_not_whichever_comes_first() {
+    for (lean, wider, high, one) in [
+        (1e-6, 2e-6, 1.5, true),
+        (1e-6, 3e-6, 5.0, true),
+        (4e-6, 3e-6, 0.1, true),
+        (1e-6, -8e-6, 1.5, true),
+        (1e-6, 9e-6, 1.5, false),
+        (1e-6, 1.2e-5, 1.5, false),
+        (6e-6, 2e-6, 1.5, false),
+        // clear all round, 9.5e-6 from each other at most, but sliding by 6e-5: their step stays
+        (3e-5, 8e-6, 0.05, false),
+    ] {
+        for (angle, out, turned) in [
+            (0.0, 0.0, false),
+            (-0.25, 0.0, true),
+            (-0.25, 65_536.0, false),
+            (0.1, 4_294_967_296.0, false),
+            (0.1, 8_589_934_592.0, true),
+        ] {
+            let tall = leaning(angle, 2.0, out, [0.0, 100.0], false);
+            // (a height there is known to 1e-6 at best: a tenth of overlap is left open)
+            if high < 1.0 && out > 1e6 {
+                continue;
+            }
+            let low = leaning(angle + lean, 2.0 + wider, out, [0.0, high], turned);
+            for got in in_both_orders(&tall, &low, true) {
+                assert_eq!(
+                    matches!(kind(&got), Kind::Coincident(_)),
+                    one,
+                    "{lean:e}, {wider:e} wider, {high} high, at {angle}, {out} out: {got:?}"
+                );
+            }
+        }
+    }
+}
+
+/// PF12136: how far the axes part is read of the axes as stored, so origins far down them take
+/// nothing from it: at 2^33 a height taken off a place rounds by 1.9e-6. Two walls 1.5 high whose axes
+/// run side by side, `beside` apart: one within the resolution, not one past it, facing or not.
+#[test]
+fn how_far_axes_part_is_not_rounded_by_how_far_out_their_origins_are() {
+    for out in [0.0, 8_589_934_592.0] {
+        for (beside, one) in [(9.9e-6, true), (1.01e-5, false)] {
+            let wall = |x: f64, long: f64| {
+                let f = up([x, 0.0, -out]);
+                let s = Surface::Cylinder(Cylinder::new(f, mm(2.0), Sense::Forward).unwrap());
+                (
+                    s,
+                    ext([0.0, core::f64::consts::TAU * 2.0], [out, out + long]),
+                )
+            };
+            let (a, b) = (wall(0.0, 1.5), wall(beside, 1.5));
+            for facing in [false, true] {
+                for got in in_both_orders(&a, &b, facing) {
+                    assert_eq!(
+                        matches!(kind(&got), Kind::Coincident(_)),
+                        one,
+                        "{beside:e} apart, {out} out: {got:?}"
+                    );
                 }
             }
         }
     }
 }
 
-/// PF11682: two walls whose origins lie `out` down their axes, which meet where the walls begin and lean
-/// 1e-6 apart. The second is a tenth high, where the axes part by 1e-7, and `wider`: 1e-6 or 3e-6 wider
-/// it stands clear all round. From 2^33 out the axes, read by taking a height that large off a place,
-/// seemed 1.9e-6 apart, and the gap a crossing.
+/// PF12137: a short wall that stands clear inside a long one it leans in, farther from it than the
+/// resolution on one side, is told clear whichever comes first.
 #[test]
-fn a_gap_all_round_is_no_crossing_however_far_the_origins() {
-    let t = Accuracy::new(mm(1e-9)).unwrap();
-    let res = Resolution::new(mm(1e-5)).unwrap();
-    let wall = |angle: f64, r: f64, out: f64, long: f64| {
-        let along = Vec3::new(fmath::sin(angle), 0.0, fmath::cos(angle));
-        let zero = Point3::new(0.0, 0.0, 0.0);
-        let n = Frame::new(zero, along, Vec3::Y).unwrap().z().as_vec();
-        let f = Frame::new(zero - n * out, along, Vec3::Y).unwrap();
-        assert_eq!(f.z().as_vec(), n);
-        let s = Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap());
-        let round = core::f64::consts::TAU * r;
-        (s, ext([0.0, round], [out, out + long]))
-    };
-    for out in [4_294_967_296.0, 8_589_934_592.0] {
-        let (a, ae) = wall(0.1, 2.0, out, 100.0);
-        for wider in [1e-6, 3e-6] {
-            let (b, be) = wall(0.1 + 1e-6, 2.0 + wider, out, 0.1);
-            for (one, one_e, other, other_e) in [(&a, &ae, &b, &be), (&b, &be, &a, &ae)] {
-                let ask = |facing| {
-                    let rims = Rims {
-                        facing,
-                        ..Rims::default()
-                    };
-                    kind(&intersect_rims(
-                        one,
-                        one_e,
-                        other,
-                        other_e,
-                        [t, t],
-                        res,
-                        rims,
-                    ))
-                };
-                let got = ask(true);
-                let what = format!("{wider:e} wider, {out} out: {got:?}");
-                assert!(!matches!(got, Kind::Coincident(_)), "{what}");
-                assert_eq!(got, ask(false), "{what}");
-            }
-        }
+fn a_wall_clear_inside_another_is_clear_whichever_comes_first() {
+    let long = leaning(1.3, 2.0, 0.0, [0.0, 100.0], false);
+    let short = leaning(1.3 + 1e-7, 2.0 + 9e-6, 0.0, [40.0, 41.5], true);
+    for got in in_both_orders(&long, &short, false) {
+        assert!(
+            matches!(got, Closed::Solved(Intersection::Empty)),
+            "{got:?}"
+        );
     }
 }
 

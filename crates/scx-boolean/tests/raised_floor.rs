@@ -142,3 +142,54 @@ fn raised(s: Sizes, lean: f64, way: Vec3) {
         }
     }
 }
+
+/// PF12137: a pin through a plate 1.5 thick, flush below and 100 long, leaning 1e-7 or 1e-6 in a hole
+/// 2e-6 wider or narrower than it. The walls stand within 3.5e-6 of each other wherever both are, so the
+/// pin fills the hole: one solid, a plain pin's length less the plate, whichever comes first. The join
+/// was refused (`NonManifold`) where the pin is the narrower one and comes in one of the two orders, the
+/// pin standing in a gap all round that no edge closes.
+#[test]
+fn a_pin_that_leans_by_a_hair_in_a_hole_a_hair_wider_joins_in_either_order() {
+    let s = Sizes {
+        side: 12.0,
+        high: 1.5,
+        deep: 1.5,
+        r: 2.0,
+    };
+    let volume = |b: &Brep| {
+        let good = scx_mass::RelAccuracy::new(1e-12).unwrap();
+        let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
+        let v = scx_mass::volume(b, good, &mut scratch, &mut budget, &Stop::new());
+        v.unwrap().value
+    };
+    let long = 100.0;
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let hole = s.rod(0.0, Vec3::X, 1.0, 3.5);
+        let plate = run(
+            &s.slab(0.0, 1.5),
+            &hole,
+            BooleanOp::Subtract,
+            proofs,
+            "plate",
+        );
+        for lean in [1e-7, 1e-6] {
+            for wider in [-2e-6, 2e-6] {
+                let pin = Sizes {
+                    r: s.r + wider,
+                    ..s
+                };
+                let post = pin.rod(lean, Vec3::X, 0.0, long);
+                for (a, b) in [(&plate, &post), (&post, &plate)] {
+                    let what = format!("{proofs:?}, lean {lean:e}, {wider:e} wider");
+                    let made = run(a, b, BooleanOp::Union, proofs, &what);
+                    assert_eq!(made.lumps().count(), 1, "{what}: lumps");
+                    assert_eq!(made.faces().count(), 8, "{what}: faces");
+                    let want = s.side * s.side * 1.5 + PI * pin.r * pin.r * (long - 1.5);
+                    let film = 2.0 * PI * s.r * 1.5 * (wider.abs() + lean * 1.5) * 1.01;
+                    let got = volume(&made);
+                    assert!((got - want).abs() <= film, "{what}: {got} for {want}");
+                }
+            }
+        }
+    }
+}
