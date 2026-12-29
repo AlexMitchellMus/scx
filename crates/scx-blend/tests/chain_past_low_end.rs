@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Row `PF12152`: rounds along several edges in one request, the last of which ends
+//! Rows `PF12152` and `PF12078`: rounds along several edges in one request, the last of which ends
 //! on a face lower than the round is deep.
 //!
 //! **A notch's rim** (`PF12152`). A block with a notch in its back, the notch's three walls leaning
@@ -7,21 +7,33 @@
 //! ellipses. The block's top is bevelled along the back. A round of the whole rim ends on the bevel
 //! at both sides, and where it is deeper than the bevel it goes on over the back face below.
 //!
-//! The round keeps its section to the part's end, so the volumes are integrals over that section,
-//! worked here from the sizes alone ([`rim_volume`]).
+//! **A chain onto a low end** (`PF12078`). A plate with one corner cut at 45 degrees, the cut's front
+//! edge rounded, and the side the cut runs onto cut away from below, so that only a low strip of it is
+//! left. A round of the top's front edge, the rounded corner and the cut ends on that strip, and
+//! where it is deeper than the strip it goes on over the slant below.
+//!
+//! In both the round keeps its section to the part's end, so the volumes are integrals over that
+//! section, worked here from the sizes alone ([`rim_volume`], [`plate_volume`]). A round larger than
+//! the corner's radius has no such integral; its body is that of the plate rounded first and cut
+//! from below afterwards.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, Size, blend_with};
+use std::f64::consts::{FRAC_PI_4, FRAC_PI_8};
+
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::Scope;
-use scx_make::polyhedron;
+use scx_make::{Span, extrude, polyhedron};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
+use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
 fn mm(x: f64) -> Length {
@@ -366,5 +378,103 @@ fn a_leaning_notchs_rim_is_one_blend_in_any_order() {
         rounds(&body, &picks, 4.0, want, 1e-3, proofs);
         picks.rotate_left(2);
         rounds(&body, &picks, 4.0, want, 1e-3, proofs);
+    }
+}
+
+// ---- a chain onto a low end
+
+const X: f64 = 70.0;
+const Y: f64 = 50.0;
+const Z: f64 = 18.0;
+/// The corner's cut, back along the front and the side.
+const CUT: f64 = 16.0;
+/// How much of the side is cut away from below; `Z - LOW` is left.
+const LOW: f64 = 14.0;
+
+/// The plate, its cut's front edge rounded `corner`; `low` with the side cut away from below.
+fn plate(corner: f64, low: bool) -> Brep {
+    let doc = Document::default();
+    let at = [[0.0, 0.0], [X - CUT, 0.0], [X, CUT], [X, Y], [0.0, Y]];
+    let p = |i: usize| Point2::new(at[i % 5][0], at[i % 5][1]);
+    let outline = (0..5).map(|i| Segment::line(p(i), p(i + 1))).collect();
+    let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+    let span = Span::new(mm(0.0), mm(Z));
+    let body = extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let upright = [Point3::new(X - CUT, 0.0, Z / 2.0)];
+    let body = blended(&body, &upright, Size::Radius(mm(corner)), Proofs::Prove).unwrap();
+    if low { cut_below(&body) } else { body }
+}
+
+fn cut_below(body: &Brep) -> Brep {
+    let foot = [Point3::new(X, f64::midpoint(CUT, Y), 0.0)];
+    let size = Size::Chamfer(Chamfer::Equal(mm(LOW)));
+    blended(body, &foot, size, Proofs::Prove).unwrap()
+}
+
+/// The top's front edge, the rounded corner and the cut.
+fn chain(corner: f64) -> [Point3; 3] {
+    let back = corner * fmath::tan(FRAC_PI_8);
+    let start = X - CUT - back;
+    let half = (CUT - back * fmath::cos(FRAC_PI_4)) / 2.0;
+    [
+        Point3::new(start / 2.0, 0.0, Z),
+        Point3::new(
+            start + corner * fmath::sin(FRAC_PI_8),
+            corner - corner * fmath::cos(FRAC_PI_8),
+            Z,
+        ),
+        Point3::new(X - half, CUT - half, Z),
+    ]
+}
+
+/// What a round of radius `r`, no larger than the corner's, takes along the chain. At the depth `w` it is
+/// `wide(w)` across. It runs `X - CUT - corner tan(pi/8)` along the front, turns by 45 degrees about the
+/// corner's axis, and along the cut to the side, at `X`, or to the slant where `w` is deeper than the strip:
+/// there a point `s` in from the cut starts `s / sqrt 2` nearer the front.
+fn plate_volume(corner: f64, r: f64) -> f64 {
+    let wide = |w: f64| r - (r * r - (r - w) * (r - w)).max(0.0).sqrt();
+    let back = corner * fmath::tan(FRAC_PI_8);
+    let from = X - CUT + back * fmath::cos(FRAC_PI_4);
+    let taken = |w: f64| {
+        let s = wide(w);
+        let end = X - (w - (Z - LOW)).max(0.0);
+        let turned = FRAC_PI_4 * (corner * s - s * s / 2.0);
+        s * (X - CUT - back) + turned + (end - from) * s * 2.0_f64.sqrt() + s * s / 2.0
+    };
+    vol(&plate(corner, true)) - over_depth(taken, r, r, Z - LOW)
+}
+
+/// Up to the corner's own radius, where the round's face there shrinks to a point.
+#[test]
+fn a_chain_is_rounded_onto_a_low_end_up_to_the_corners_radius() {
+    for (corner, sizes) in [
+        (8.0, [3.0, 4.0, 5.0, 8.0]),
+        (5.0, [2.0, 3.9, 4.1, 5.0]),
+        (4.0, [2.0, 3.0, 3.9, 4.0]),
+    ] {
+        let body = plate(corner, true);
+        for r in sizes {
+            let want = plate_volume(corner, r);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                rounds(&body, &chain(corner), r, want, 1e-6, proofs);
+            }
+        }
+    }
+}
+
+/// Past the corner's radius the plate rounded first and cut from below afterwards is the same body.
+#[test]
+fn a_chain_is_rounded_onto_a_low_end_past_the_corners_radius() {
+    for (corner, r) in [(4.0, 4.5), (4.0, 6.0), (8.0, 9.5)] {
+        let mut picks = chain(corner);
+        let size = Size::Radius(mm(r));
+        let whole = blended(&plate(corner, false), &picks, size, Proofs::Sample).unwrap();
+        let want = vol(&cut_below(&whole));
+        let body = plate(corner, true);
+        rounds(&body, &picks, r, want, 1e-4, Proofs::Sample);
+        picks.reverse();
+        rounds(&body, &picks, r, want, 1e-4, Proofs::Sample);
     }
 }

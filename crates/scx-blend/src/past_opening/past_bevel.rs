@@ -18,13 +18,17 @@
 //! - the blend there is of one size along a line, between faces that are planes as they stand,
 //!   and the end face is bounded by lines, with no other asked edge at its corners.
 //!
-//! **A chain that overflows there** (row `PF12152`). A convex chain whose rail leaves its
+//! **A chain that overflows there** (rows `PF12152` and `PF12078`). A convex chain whose rail leaves its
 //! face goes to the crease trim, which has a region for a round along a line or a circle and a cut where
 //! two such meet. Where it has none ([`beyond_refused`]: the rim's corner is an ellipse because the walls
 //! lean, the arc between two rounds is used up by them, the edge starts at a smooth corner), the part is
-//! filled past the bevel as above, and the chain is blended there as on any other part.
+//! filled at the ends the blend is too deep for, and the chain is blended there as on any other part:
+//! - past a bevel, as above;
+//! - at a low end ([`low_ends`]): the end face is lower than the blend is deep, and the face below it
+//!   draws back behind it. Filled in is what lies between that face and the end face's plane carried on
+//!   down, as far as the blend reaches, so the edge ends where it did and the end face is deep enough.
 //!
-//! The rest of the chain does not matter to the fill, so any the insert builds without the bevel is
+//! The rest of the chain does not matter to the fill, so any the insert builds without the low end is
 //! built with it.
 //!
 //! **Other solids.** One the fill can reach (by their boxes) is set aside before the fill and put
@@ -62,7 +66,7 @@ use super::{
 };
 use crate::carry_on::{own, stops};
 use crate::corner::{CornerEvent, CornerRoute};
-use crate::crease::{NarrowEnd, Reach, beyond_refused, narrow_ends};
+use crate::crease::{NarrowEnd, Reach, beyond_refused, low_ends, narrow_ends};
 use crate::insert::{Blended, InsertError, OverOpeningWhy};
 use crate::overflow::RollWhy;
 use crate::plan::{Earlier, Plan};
@@ -112,6 +116,10 @@ pub(crate) fn carried(
         if !given {
             ends = narrow_ends(body, plan, asks, Reach::Every, budget, cx)?;
         }
+        // an end capped past its own narrow face is read there
+        let capped: Vec<EdgeId> = ends.iter().map(|end| end.edge).collect();
+        let low = low_ends(body, plan, asks, budget, cx)?;
+        ends.extend(low.into_iter().filter(|end| !capped.contains(&end.edge)));
         // perf: PF12152: the trim's sections and cut planes, read here and again by the trim where
         // it has them
         if !ends.is_empty() && !beyond_refused(body, plan, asks, overflow, budget, cx)? {
@@ -205,6 +213,10 @@ fn stands(body: &Brep, end: &NarrowEnd, asked: &impl Fn(EdgeId) -> bool, cx: &Cx
     let Some(face) = body.face(end.face) else {
         return false;
     };
+    if end.low.is_some() {
+        // its edges are read as it is found
+        return end.sides.into_iter().chain([end.face]).all(flat);
+    }
     end.even
         && end.sides.into_iter().all(flat)
         // the end face is made again as a plane
@@ -402,7 +414,8 @@ fn on_fills(
 }
 
 /// What the end face of `end` leaves empty before its cap: the end face's outline swept along the
-/// run-out, beside the end face's outer side, up to the cap.
+/// run-out, beside the end face's outer side, up to the cap. At a low end the piece of the
+/// face below it that the blend reaches is swept so, up to the end face's plane.
 fn filling(body: &Brep, end: &NarrowEnd, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Brep> {
     let Some(at) = body.vertex(end.vertex).map(scx_brep::Vertex::point) else {
         return Ok(None);
@@ -410,10 +423,21 @@ fn filling(body: &Brep, end: &NarrowEnd, m: &mut Meter, cx: &mut Cx<'_>) -> Step
     let Some(frame) = frame_square_to(at, end.out) else {
         return Ok(None);
     };
-    let Some(outline) = outline(body, end.face, &frame, cx) else {
+    let (o, x, y) = (frame.origin(), Vec3::from(frame.x()), Vec3::from(frame.y()));
+    let outline = match end.low {
+        None => outline(body, end.face, &frame, cx),
+        Some([a, b]) => {
+            let seen = |v: Vec3| Point2::new(v.dot(x), v.dot(y));
+            let mut four = vec![seen(Vec3::ZERO), seen(a), seen(a + b), seen(b)];
+            if x.cross(y).dot(a.cross(b)) < 0.0 {
+                four.reverse();
+            }
+            Some(four)
+        }
+    };
+    let Some(outline) = outline else {
         return Ok(None);
     };
-    let (o, x, y) = (frame.origin(), Vec3::from(frame.x()), Vec3::from(frame.y()));
     let z: Vec3 = frame.z().into();
     // how far along the run-out the plane through `q` square to `n` is beside each corner
     let reach = |q: Point3, n: Vec3| {
@@ -609,6 +633,22 @@ fn built(
         }
         changes = changes.then(cut.changes, &cut.body, |o| o);
         out = cut.body;
+        // the piece of the face below a low end, and that face, one again
+        if let (Some([a, b]), Some(at)) = (end.low, point(end)) {
+            let sides = [(at + a, b), (at + b, a)].map(|(p, v)| (p, v.cross(end.out)));
+            let sides = sides.map(|(p, n)| (p, n / n.length()));
+            let near = body.resolution().approx().mm();
+            if let Some((whole, merges)) = super::caps_merged(&out, &sides, near, cx) {
+                crate::keep_features::carry_made(&mut made, &mut corners, &merges, &whole);
+                for (b, _) in &mut back {
+                    if let [one] = merges.faces.kept(*b)[..] {
+                        *b = one;
+                    }
+                }
+                changes = changes.then(merges, &whole, |o| o);
+                out = whole;
+            }
+        }
     }
     if made.is_empty() {
         return Ok(None);
@@ -673,6 +713,18 @@ fn run_on(body: &Brep, filled: &Brep, asks: &[BlendAsk], ends: &[NarrowEnd]) -> 
         let [a, b] = [e.start().point(), e.end().point()];
         let last = if along(a) > along(b) { a } else { b };
         let tol = filled.resolution().approx().mm();
+        if end.low.is_some() {
+            // the edge ends where it did, on the end face run on down
+            let (Some(was), Some(on)) = (body.edge(end.edge), end.cap.on) else {
+                return false;
+            };
+            let old = [was.start().point(), was.end().point()];
+            return edge_middle(filled, end.edge).is_some()
+                && [e.start(), e.end()]
+                    .into_iter()
+                    .all(|x| old.iter().any(|p| p.distance(x.point()) <= tol))
+                && filled.face(on).is_some();
+        }
         along(last) > tol
             && (last - end.cap.at).dot(end.cap.normal).abs() <= tol
             && edge_middle(filled, end.edge).is_some()
