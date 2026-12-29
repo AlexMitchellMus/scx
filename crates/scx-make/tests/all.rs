@@ -118,6 +118,7 @@ mod lofts_share_section;
 mod long_coil;
 mod loop_dome;
 mod lune_box;
+mod mass_gap;
 mod mitre_reach;
 mod mixed_split;
 mod near_pairs;

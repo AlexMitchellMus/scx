@@ -46,6 +46,7 @@ fn corner_flux(first: bool, reversed: bool, near: &Near) -> (f64, f64) {
     };
     let loose = Piece {
         path: Path::Curve {
+            original: None,
             curve: &pcurve,
             sign: if reversed { -1.0 } else { 1.0 },
         },
@@ -295,6 +296,7 @@ impl Weighted {
         };
         let loose = Piece {
             path: Path::Curve {
+                original: None,
                 curve: &pcurve,
                 sign: if reversed { -1.0 } else { 1.0 },
             },
