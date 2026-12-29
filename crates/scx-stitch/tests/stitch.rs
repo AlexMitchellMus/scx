@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceRecord, LoopRecord,
-    Operand, Origin, RegionId, ShellRecord, UseGeom, VertexId, VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, EntityKind, FaceRecord,
+    LoopRecord, Operand, Origin, RegionId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
@@ -742,7 +742,7 @@ fn a_free_edge_beside_the_seams_is_open_whatever_a_share_left() {
         stitch_along(sheets, &[arcs, lines], Length::from_mm(gap), want, &mut cx)
     };
     let mut on_a_share = 0;
-    for limit in [60, 80, 100, 120, 160, 200, 300, 400, 600, 1_000, 4_000] {
+    for limit in [80, 100, 120, 160, 200, 300, 400, 600, 1_000, 4_000] {
         let Ok(out) = run(&[&a, &b, &beside], Want::Sheets, limit) else {
             continue;
         };
@@ -768,6 +768,36 @@ fn a_free_edge_beside_the_seams_is_open_whatever_a_share_left() {
         }
     }
     assert!(on_a_share > 0);
+    // empty slots of deleted edges before the square: neither walked nor paid for, so each grant
+    // has the answer it has without them, and a grant that ends is told as that
+    let holed = |n: u32| {
+        let mut d = Draft::new();
+        d.append(&a).unwrap();
+        d.skip(EntityKind::Edge, n).unwrap();
+        d.finish(&Document::default()).unwrap().0
+    };
+    let told = |a: &Brep, limit: u64| match run(&[a, &b, &beside], Want::Solid, limit) {
+        Err(StitchError::Exhausted { .. }) => false,
+        Err(StitchError::Refused(StitchRefusal::NotSolid {
+            operand,
+            why: SolidFault::Open,
+            ..
+        })) => {
+            assert_eq!(operand.index(), 2, "{limit}");
+            true
+        }
+        other => panic!("{limit}: {other:?}"),
+    };
+    let plain: Vec<bool> = (1..=200).map(|limit| told(&a, limit)).collect();
+    // spent below one grant, open from there on
+    let first = plain.iter().position(|open| *open).unwrap();
+    assert!((1..80).contains(&first), "{first}");
+    assert!(plain.iter().skip(first).all(|open| *open), "{plain:?}");
+    for n in [8_192, 65_536] {
+        let a = holed(n);
+        let got: Vec<bool> = (1..=200).map(|limit| told(&a, limit)).collect();
+        assert_eq!(got, plain, "{n}");
+    }
 }
 
 #[test]

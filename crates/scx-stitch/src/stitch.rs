@@ -508,7 +508,7 @@ fn stitched_on(
         // The sheets that close on their own beside the solid (row PF11389).
         let filled = b.fill_beside(&left, cx, budget)? || filled;
         if want == Want::Solid {
-            b.solids_only(&left)?;
+            b.solids_only(&left, budget, cx.stop)?;
             if !filled {
                 return Err(StitchError::Unsupported(StitchUnsupported::SolidOperand {
                     operand,
