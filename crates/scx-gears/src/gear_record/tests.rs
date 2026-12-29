@@ -137,3 +137,59 @@ fn refuse_bad_records_without_replacing_the_saved_gear() {
     );
     assert_eq!(Canonical::of(&back).unwrap(), saved);
 }
+
+/// Every number that is not finite is refused where it stands.
+#[test]
+fn a_number_that_is_not_finite_is_refused_at_its_place() {
+    let p = wheel(GearForm::External, Fill::Within { bore: Some(2.0) });
+    let saved = Canonical::of(&p).unwrap();
+    let rack = FEATURE + 1;
+    // The module, then past the tooth count the other six; the radius, the width, the aim.
+    let after = rack + 8 + 4;
+    let places = [rack]
+        .into_iter()
+        .chain((0..6).map(|i| after + 8 * i))
+        .chain((0..3).map(|i| RADIUS + 8 * i));
+    for at in places {
+        for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut bytes = saved.bytes().to_vec();
+            bytes[at..at + 8].copy_from_slice(&v.to_le_bytes());
+            refused(&bytes, at, ReadCause::NonFinite);
+        }
+    }
+}
+
+/// A gear saved in format 37, the first that holds one, byte for byte. It is read by every
+/// later version: do not write these bytes again, give a new field its own version instead.
+#[test]
+fn a_gear_saved_in_the_first_version_is_still_read() {
+    #[rustfmt::skip]
+    let bytes = [
+        b'S', b'C', b'X', b'G', 37, 0, 1,
+        0, 0, 0, 0, 0, 0, 0x04, 0x40, // The module, 2.5.
+        31, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0xd8, 0x3f, // The pressure angle, 0.375.
+        0, 0, 0, 0, 0, 0, 0xf0, 0x3f, // The addendum, 1.
+        0, 0, 0, 0, 0, 0, 0xf4, 0x3f, // The dedendum, 1.25.
+        0, 0, 0, 0, 0, 0, 0xc0, 0xbf, // The shift, -0.125.
+        0, 0, 0, 0, 0, 0, 0xd0, 0x3f, // The tip round, 0.25.
+        0, 0, 0, 0, 0, 0, 0xb0, 0x3f, // The thinning, 0.0625.
+        1, 2,
+        0, 0, 0, 0, 0, 0, 0x48, 0x40, // The rim, 48.
+        0, 0, 0, 0, 0, 0, 0x12, 0x40, // The width, 4.5.
+        0, 0, 0, 0, 0, 0, 0x50, 0x3f, // The aim, 2^-10.
+    ];
+    let rack = InvoluteRack {
+        module: 2.5,
+        teeth: 31,
+        pressure_angle: 0.375,
+        addendum: 1.0,
+        dedendum: 1.25,
+        shift: -0.125,
+        tip_round: 0.25,
+        thinning: 0.0625,
+    };
+    let fill = Fill::Around { outer: 48.0 };
+    let want = GearParams::new(rack, GearForm::Internal, fill, 4.5, 0.000_976_562_5);
+    assert_eq!(Canonical::decode::<GearParams>(&bytes), Ok(want));
+}

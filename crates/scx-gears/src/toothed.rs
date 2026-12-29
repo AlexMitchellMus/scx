@@ -162,7 +162,12 @@ pub struct ToothedBody<K: Kernel> {
 
 impl GearParams {
     /// Work out the teeth afresh and build the [`gear`] in the supplied frame.
-    /// Its z axis gives the extrusion direction and its x axis sets the tooth orientation.
+    /// Its z axis gives the extrusion direction. Its x axis runs through the middle of a tooth
+    /// of an external gear, and through the middle of a space of an internal one.
+    ///
+    /// The work and the memory grow with the count of teeth, which a saved record may give as
+    /// any `u32`. The context's budget bounds both, and by default it has no limit: set one
+    /// before building a record from an unknown source.
     ///
     /// # Errors
     ///

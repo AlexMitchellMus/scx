@@ -17,11 +17,12 @@ use scx_gears::{
 use scx_gears_scx::Scx;
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Region;
 use scx_teeth::section::outline_loop;
-use scx_teeth::{InvoluteRack, Outline, TeethError, TeethRefusal};
+use scx_teeth::{InvoluteRack, Outline, TeethError, TeethRefusal, ViewError};
 
 type Out = Result<ToothedBody<Scx>, FeatureError<Scx, ToothedCause<Scx>>>;
 
@@ -263,4 +264,226 @@ fn save_finite_inputs_as_given_and_refuse_them_only_at_build_time() {
     assert_eq!(last, good);
     assert_eq!(Canonical::of(&last).unwrap(), saved);
     rebuild(&last, plain());
+}
+
+/// A frame off the origin whose axes lie along none of the world's.
+fn leaning() -> Frame {
+    Frame::new(
+        Point3::new(30.0, -20.0, 10.0),
+        Vec3::new(1.0, 2.0, 2.0),
+        Vec3::new(2.0, 1.0, -2.0),
+    )
+    .unwrap()
+}
+
+fn cube(x: f64) -> f64 {
+    x * x * x
+}
+
+/// `tan t - t` where the involute of a circle of radius `base` reaches `radius`, and `tan t`.
+fn involute(base: f64, radius: f64) -> (f64, f64) {
+    let t = (radius * radius - base * base).sqrt() / base;
+    (t - fmath::atan(t), t)
+}
+
+/// The area within an external gear of module 2 and `z` teeth, 20 degrees, addendum and dedendum
+/// one module, cut by a rack with sharp corners, and half the angle of a tooth's top. By
+/// Green's theorem over half a tooth: the top, the involute, the curve the rack's corner cuts
+/// (not undercut from 18 teeth on) and the root circle.
+fn external_truth(z: f64) -> (f64, f64) {
+    let a = 20.0_f64.to_radians();
+    let (r, depth) = (z, 2.0);
+    let (base, tip, root) = (r * fmath::cos(a), r + 2.0, r - depth);
+    let (at_pitch, _) = involute(base, r);
+    let (at_tip, t_tip) = involute(base, tip);
+    let half_top = PI / (2.0 * r) + at_pitch - at_tip;
+    // The corner cuts the flank's foot this far along the rack from where it cuts the root.
+    let along = depth / fmath::tan(a);
+    let (_, t_foot) = involute(base, fmath::hypot(root, along));
+    let foot_angle = (PI / 2.0 + depth * fmath::tan(a)) / r;
+    let half = tip * tip * half_top / 2.0
+        + base * base * (cube(t_tip) - cube(t_foot)) / 6.0
+        + (root * depth * along - cube(along) / 3.0) / (2.0 * r)
+        + root * root * (PI / z - foot_angle) / 2.0;
+    (2.0 * z * half, half_top)
+}
+
+/// The area of the opening of an internal gear of module 2 and `z` teeth, 20 degrees, addendum 0.8
+/// and dedendum 1.25 modules, its root corners sharp, and half the angle of a space's floor.
+fn internal_truth(z: f64) -> (f64, f64) {
+    let a = 20.0_f64.to_radians();
+    let (r, tip, root) = (z, z - 1.6, z + 2.5);
+    let base = r * fmath::cos(a);
+    let (at_pitch, _) = involute(base, r);
+    let half_space = |(inv, _)| PI / (2.0 * r) + at_pitch - inv;
+    let (at_tip, at_root) = (involute(base, tip), involute(base, root));
+    let half = root * root * half_space(at_root) / 2.0
+        + base * base * (cube(at_root.1) - cube(at_tip.1)) / 6.0
+        + tip * tip * (PI / z - half_space(at_tip)) / 2.0;
+    (2.0 * z * half, half_space(at_root))
+}
+
+/// Whether `body` has corners at `radius` and `angle` either side of the direction `x`.
+fn corners_about(body: &Brep, frame: &Frame, x: f64, radius: f64, angle: f64) -> bool {
+    [-angle, angle].into_iter().all(|by| {
+        let at = frame.origin()
+            + frame.x().as_vec() * (x * radius * fmath::cos(by))
+            + frame.y().as_vec() * (radius * fmath::sin(by));
+        body.vertices().any(|v| {
+            let d = v.point() - at;
+            d.dot(d).sqrt() < 1e-5
+        })
+    })
+}
+
+/// A reopened gear against closed forms, not against the code that draws it: its volume, and
+/// what lies on the frame's x axis (a tooth of an external gear, a space of an internal one;
+/// with an odd count the other side holds the opposite).
+#[test]
+fn a_reopened_gear_has_its_closed_form_volume_and_first_tooth() {
+    let sharp = |teeth, addendum, dedendum| InvoluteRack {
+        tip_round: 0.0,
+        addendum,
+        dedendum,
+        ..InvoluteRack::spur(2.0, teeth)
+    };
+    let width = 4.0;
+    for (rack, form, fill) in [
+        (
+            sharp(31, 1.0, 1.0),
+            GearForm::External,
+            Fill::Within { bore: Some(6.0) },
+        ),
+        (
+            sharp(41, 0.8, 1.25),
+            GearForm::Internal,
+            Fill::Around { outer: 50.0 },
+        ),
+    ] {
+        let z = f64::from(rack.teeth);
+        let (area, half, far) = if form == GearForm::External {
+            let (outer, half) = external_truth(z);
+            (outer - PI * 36.0, half, z + 2.0)
+        } else {
+            let (opening, half) = internal_truth(z);
+            (PI * 2500.0 - opening, half, z + 2.5)
+        };
+        let saved = Canonical::of(&GearParams::new(rack, form, fill, width, WITHIN)).unwrap();
+        let back: GearParams = Canonical::decode(saved.bytes()).unwrap();
+        for frame in [plain(), leaning()] {
+            let body = rebuild(&back, frame);
+            // Each flank and root curve is drawn within `WITHIN`, and is under 12 mm long.
+            let slack = WITHIN * width * 2.0 * z * 12.0;
+            let got = volume(&body);
+            assert!(
+                (got - width * area).abs() <= slack,
+                "{form:?}: got {got}, want {}",
+                width * area
+            );
+            assert!(corners_about(&body, &frame, 1.0, far, half), "{form:?}");
+            assert!(!corners_about(&body, &frame, -1.0, far, half), "{form:?}");
+        }
+    }
+}
+
+/// A bore up to the root circle, and a rim down to it: a wall of 0.001 mm is built, and no
+/// wall, or a circle through the teeth, is refused by the profile.
+#[test]
+fn a_bore_or_a_rim_at_the_root_circle() {
+    let spur = InvoluteRack::spur(2.0, 18); // Root 15.5, tip 20.
+    let ring = InvoluteRack {
+        tip_round: 0.1,
+        addendum: 0.8,
+        ..InvoluteRack::spur(2.0, 40) // Tip 38.4, root 42.5.
+    };
+    let bored = |r| {
+        let fill = Fill::Within { bore: Some(r) };
+        GearParams::new(spur, GearForm::External, fill, 4.0, WITHIN)
+    };
+    let rimmed = |outer| {
+        let fill = Fill::Around { outer };
+        GearParams::new(ring, GearForm::Internal, fill, 4.0, WITHIN)
+    };
+    let of = |p: &GearParams| volume(&rebuild(p, plain()));
+    near(
+        of(&bored(2.0)) - of(&bored(15.499)),
+        4.0 * PI * (15.499 * 15.499 - 4.0),
+        "thin gear",
+    );
+    near(
+        of(&rimmed(48.0)) - of(&rimmed(42.501)),
+        4.0 * PI * (48.0 * 48.0 - 42.501 * 42.501),
+        "thin ring",
+    );
+    for p in [
+        bored(15.5),
+        bored(17.0),
+        bored(21.0),
+        rimmed(42.5),
+        rimmed(40.0),
+        rimmed(30.0),
+    ] {
+        let saved = Canonical::of(&p).unwrap();
+        let back: GearParams = Canonical::decode(saved.bytes()).unwrap();
+        let e = run(|cx| back.build::<Scx>(plain(), cx)).unwrap_err();
+        assert!(
+            matches!(
+                &e,
+                FeatureError::Op {
+                    step,
+                    cause: ToothedCause::Make(_)
+                } if *step == StepName::new(Feature::Gear, Stage::Make)
+            ),
+            "{:?}: {e:?}",
+            p.fill
+        );
+    }
+}
+
+/// A count of teeth no wheel has is still a number: it is read as it stands, and the budget
+/// refuses it before the outline's memory is taken.
+#[test]
+fn a_hostile_tooth_count_ends_at_the_budget() {
+    let p = |teeth| {
+        GearParams::new(
+            InvoluteRack::spur(1e-3, teeth),
+            GearForm::External,
+            Fill::Within { bore: None },
+            4.0,
+            1e-3,
+        )
+    };
+    let doc = Document::default();
+    let settings = Settings::new().with_budget(1_000_000);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    for form in [GearForm::External, GearForm::Internal] {
+        let mut many = p(u32::MAX);
+        many.form = form;
+        let saved = Canonical::of(&many).unwrap();
+        let back: GearParams = Canonical::decode(saved.bytes()).unwrap();
+        assert_eq!(back, many);
+        let e = back.build::<Scx>(plain(), &mut cx).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                FeatureError::Op {
+                    cause: ToothedCause::View(ViewError::Exhausted(_)),
+                    ..
+                }
+            ),
+            "{form:?}: {e:?}"
+        );
+    }
+    let e = p(0).build::<Scx>(plain(), &mut cx).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            FeatureError::Op {
+                cause: ToothedCause::Teeth(TeethError::Refused(TeethRefusal::OutOfRange { .. })),
+                ..
+            }
+        ),
+        "{e:?}"
+    );
 }

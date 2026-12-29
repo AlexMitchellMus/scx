@@ -1,5 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! The editable inputs of a gear, before its tooth outline is worked out.
+//!
+//! The record has no list and no count that sizes one: reading it takes no memory by what it
+//! says. A field added later goes with a new [`scx_record::FORMAT_VERSION`], and records of the
+//! versions before it (37 is the first with a gear) are read without it, by
+//! [`Source::version`].
 
 use scx_record::{ReadCause, ReadError, Record, Sink, Source, Tag, WriteError, tags};
 use scx_teeth::InvoluteRack;
