@@ -2,7 +2,7 @@
 //! Read conversion of ISO 10303-42 locally refined spline surfaces (#939).
 //! A degree-one local B-spline is a hat. In the linear nodal basis of a finer
 //! grid its coefficients are exactly its values at the grid knots. Quadratic
-//! functions use exact knot insertion instead. In either case each
+//! and cubic functions use exact knot insertion instead. In either case each
 //! product expands as an outer product, including products that cross a T.
 //! This is coefficient conversion, with no fitting or plane recognition here.
 
@@ -18,7 +18,7 @@ use scx_p21::{Exchange, Instance, Param};
 use super::Recognize;
 use crate::{BuildError, LocalSplineFault as Fault, Note};
 
-mod quadratic;
+mod insertion;
 
 pub(crate) const LOCAL: &str = "LOCALLY_REFINED_SPLINE_SURFACE";
 pub(crate) const RATIONAL: &str = "RATIONAL_LOCALLY_REFINED_SPLINE_SURFACE";
@@ -103,7 +103,7 @@ pub(crate) fn on_face(
     }
     let input = Input::read(params, rational).map_err(fail)?;
     // Bound the file's lists before walking the terms. The control grid
-    // can be larger than the distinct knot grid for degree two.
+    // includes all repetitions before we allocate or evaluate anything.
     let distinct = [input.u.len(), input.v.len()];
     let terms = input.controls.len();
     let minimum = work(distinct, terms).map_err(fail)?;
@@ -120,9 +120,9 @@ pub(crate) fn on_face(
     let mut grid = distinct;
     let mut u_plan;
     let mut v_plan;
-    let plans = if degree == Some(2) {
-        u_plan = quadratic::Plan::new(input.u.len());
-        v_plan = quadratic::Plan::new(input.v.len());
+    let plans = if let Some(degree @ (2 | 3)) = degree.and_then(|d| usize::try_from(d).ok()) {
+        u_plan = insertion::Plan::new(input.u.len(), degree);
+        v_plan = insertion::Plan::new(input.v.len(), degree);
         for (u, v) in input.u_terms.iter().zip(input.v_terms) {
             if rec.stop.is_set() {
                 return Err(BuildError::Cancelled);
@@ -305,7 +305,7 @@ impl<'a> Input<'a> {
         ex: &Exchange,
         reader: &Reader<'_>,
         rec: &mut Recognize<'_>,
-        plans: Option<(&quadratic::Plan, &quadratic::Plan)>,
+        plans: Option<(&insertion::Plan, &insertion::Plan)>,
     ) -> core::result::Result<(BSplineSurface, f64), Halt> {
         let [du, dv] = self.domain;
         let u = knots(self.u, du)?;
@@ -393,7 +393,7 @@ impl<'a> Input<'a> {
                 .collect()
         };
         let (degree, u_mult, v_mult) = match axes {
-            Some((a, b)) => (2, a.mult, b.mult),
+            Some((a, b)) => (a.degree, a.mult, b.mult),
             None => (1, mult(u.len()), mult(v.len())),
         };
         Ok((
