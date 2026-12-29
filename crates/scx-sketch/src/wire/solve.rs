@@ -11,8 +11,10 @@ use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::vector3d::Point3;
 
 use super::kind::{WireKind, xyz};
+use super::meter::{Meter, Short};
 use super::num::{Dual, V};
-use super::rollback::{Classes, Rollback, in_range, off, place, to_blame};
+use super::place::{Classes, first_reading, place};
+use super::rollback::{Rollback, in_range, off, to_blame};
 use super::{Operand, Oversized, WireReport, WireSolved, WireSystem};
 
 /// Every residual below this ends a group's solve.
@@ -36,6 +38,9 @@ const STALL_DECREASE: f64 = 1e-5;
 const STALL_RESIDUAL: f64 = 1e-4;
 /// Most times one run nudges a stalled start (see [`nudge`]).
 const MAX_NUDGES: usize = 3;
+/// How many readings of the whole sketch are kept back for the placing: most take one, and a
+/// second of what goes back.
+const JUDGING: f64 = 4.0;
 /// Largest coordinate a placed point may have (the pin's `MAX_COORD`).
 pub const MAX_COORD: f64 = 1e9;
 
@@ -158,8 +163,11 @@ pub(super) fn dist(a: Point3, b: Point3) -> f64 {
 /// more from the origin along an axis. No point is moved to such a place either.
 ///
 /// The work of the solves and the counts is charged to `budget` (multiply-adds; the pin gives
-/// [`WIRE_WORK`]), and the points read to judge the curves, which the budget never ends: a group the budget does not reach stays where it was, reported
-/// `out_of_time`, its constraints not said to conflict.
+/// [`WIRE_WORK`]): a group the budget does not reach stays where it was, reported
+/// `out_of_time`, its constraints not said to conflict. So is what the placing reads, where
+/// any point moves, and up to four readings of the curves are kept back from the solves for it.
+/// Where that runs out every point stays where it was, `out_of_time`; the constraints found to
+/// fail until then are named.
 ///
 /// # Errors
 ///
@@ -173,19 +181,24 @@ pub fn solve_wires(
 ) -> Result<WireSolved, Stopped> {
     let limit = budget.remaining() as f64;
     let mut work = 0.0;
-    let out = solve_in(sys, hold, count, limit, &mut work, stop);
+    let out = solve_in(sys, hold, count, limit, &mut work, stop, &|| stop.check());
     budget.record(work.min(u64::MAX as f64) as u64);
     out
 }
 
-fn solve_in(
+pub(super) fn solve_in(
     sys: &WireSystem,
     hold: Option<usize>,
     count: bool,
     limit: f64,
     work: &mut f64,
     stop: &Stop,
+    placing_stop: &dyn Fn() -> Result<(), Stopped>,
 ) -> Result<WireSolved, Stopped> {
+    // Kept back from the solves, so that what they place can be judged when they use up the
+    // rest.
+    let kept = (JUDGING * first_reading(sys)).min(limit);
+    let limit = limit - kept;
     let mut rep = WireReport::new();
     // What fails and what stays where it was with it: the rest still move.
     let mut rolled = Rollback::default();
@@ -289,7 +302,7 @@ fn solve_in(
     // Its points stay, and what asks them to be elsewhere fails, wherever it is listed.
     for c in fixed_apart {
         rolled.name(to_blame(movers.get(&c).map_or(&[], Vec::as_slice)));
-        rolled.put_back([c]);
+        rolled.put_back(vec![c]);
     }
     rolled.note_still(&fixed, &class, positions);
     // The other constraints, grouped by the free classes they connect, with the joins and fixes
@@ -474,8 +487,20 @@ fn solve_in(
         group_of: &group_of,
         movers: &movers,
     };
-    let points = place(sys, &classes, &mut rolled, work, stop)?;
+    let mut meter = Meter::new(kept + (limit - *work).max(0.0), placing_stop);
+    let points = place(sys, &classes, &mut rolled, &mut meter);
+    *work += meter.used();
     (rep.ok, rep.failing) = rolled.report();
+    let points = match points {
+        Ok(points) => points,
+        Err(Short::Stopped) => return Err(Stopped),
+        // Nothing that wasn't judged is kept.
+        Err(Short::Spent) => {
+            rep.ok = false;
+            rep.out_of_time = true;
+            positions.clone()
+        }
+    };
     Ok(WireSolved {
         points,
         report: rep,

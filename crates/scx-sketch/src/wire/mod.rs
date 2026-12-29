@@ -19,7 +19,9 @@
 
 mod fillet;
 mod kind;
+mod meter;
 pub mod num;
+mod place;
 mod rollback;
 mod solve;
 

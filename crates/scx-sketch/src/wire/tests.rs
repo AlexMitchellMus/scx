@@ -1,9 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! Truth tests: each solve's result checked against the closed form it must satisfy.
 
-use scx_num::budget::{Budget, Stop};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::vector3d::{Axis, Point3, Vec3};
 
+use super::meter::BLOCK;
+use super::solve::solve_in;
 use super::{
     CurveShape, Operand, WireConstraint, WireCurve, WireKind, WirePlane, WireSolved, WireSystem,
     arc_through, solve_wires,
@@ -575,7 +579,9 @@ fn a_group_out_of_work_stays_where_it_was() {
     let (_, d) = line(&mut sys, p(0.0, 5.0, 0.0), p(1.0, 5.0, 0.0));
     let at = p(6.0, 5.0, 0.0);
     con(&mut sys, WireKind::Fix { at }, &[d]);
-    let s = solve_wires(&sys, None, true, &mut Budget::new(1), &Stop::default()).expect("runs");
+    // What is kept back to judge the points: four readings of them and of the two lines.
+    let mut kept = Budget::new(4 * (4 + 2 * 2));
+    let s = solve_wires(&sys, None, true, &mut kept, &Stop::default()).expect("runs");
     assert!(!s.report.ok && s.report.out_of_time, "{:?}", s.report);
     assert_eq!(s.report.failing, Vec::<usize>::new());
     assert_eq!((s.points[b], s.points[d]), (sys.points[b], at));
@@ -668,7 +674,7 @@ fn a_spline_whose_points_go_back_one_by_one_is_read_in_parts() {
         budget.used()
     };
     let (few, many) = (used(100), used(400));
-    assert!(few > 0 && many <= 4 * few + 100, "{few}, {many}");
+    assert!(few > 0 && many <= 5 * few, "{few}, {many}");
 }
 
 /// A spline that two fixes closed up waits while arcs with a point on it go back one a round, each
@@ -716,7 +722,7 @@ fn a_spline_broken_by_two_fixes_waits_unread() {
         budget.used()
     };
     let (few, many) = (used(100), used(400));
-    assert!(few > 0 && many <= 4 * few + 100, "{few}, {many}");
+    assert!(few > 0 && many <= 5 * few, "{few}, {many}");
 }
 
 /// The join that closed a line up is named, also where its points are solved with a group. One
@@ -806,6 +812,120 @@ fn what_is_measured_from_a_point_that_never_moved_still_holds() {
             assert!((len(s.points[0], s.points[3]) - 4.0).abs() < 1e-6, "{case}");
         }
         assert_eq!(failing(&s), want, "{case}");
+    }
+}
+
+/// `n` points in a row, the first put on the second, and curves through the first 2, 3, .. `n`.
+fn prefixes(n: usize) -> WireSystem {
+    let mut sys = dots(&[]);
+    sys.points = (0..n).map(|i| p(i as f64, 0.0, 0.0)).collect();
+    sys.curves = (2..=n)
+        .map(|len| WireCurve {
+            first: 0,
+            len,
+            shape: CurveShape::Through,
+        })
+        .collect();
+    let at = p(1.0, 0.0, 0.0);
+    con(&mut sys, WireKind::Fix { at }, &[0]);
+    sys
+}
+
+/// Curves that share their points are read within the work given, each point paid for first.
+/// Without enough of it every point stays and no constraint is said to conflict.
+#[test]
+fn curves_over_the_same_points_are_read_within_the_work() {
+    for n in [256_usize, 512, 1024] {
+        let sys = prefixes(n);
+        let run = |grant: u64| {
+            let mut budget = Budget::new(grant);
+            let s = solve_wires(&sys, None, false, &mut budget, &Stop::default()).expect("runs");
+            assert_eq!(s.points, sys.points, "{n} points, {grant}");
+            assert!(!s.report.ok);
+            assert!(budget.used() <= grant, "{n}: {} of {grant}", budget.used());
+            (s.report, budget.used())
+        };
+        let read = (n * (n + 1) / 2 - 1) as u64;
+        for grant in [0, 1, n as u64, read / 2, read] {
+            let (rep, _) = run(grant);
+            assert!(rep.out_of_time && rep.failing.is_empty(), "{n}, {grant}");
+        }
+        let (rep, used) = run(super::WIRE_WORK);
+        assert!(!rep.out_of_time && rep.failing == [0], "{n}: {rep:?}");
+        assert!(used <= 5 * read, "{n}: {used} for {read}");
+    }
+}
+
+/// Whatever work a sketch of several rounds is given, it is placed as with all of it or not at
+/// all, and only what fails with all of it is named.
+#[test]
+fn work_that_ends_in_any_round_places_nothing() {
+    let mut sys = WireSystem::default();
+    let ([_, top, _], _) = raised(&mut sys);
+    let ([_, pulled, _], _) = flattened(&mut sys, 0.0);
+    let value = len(p(0.0, 10.0, 9.0), p(0.0, 0.0, 0.0));
+    con(&mut sys, WireKind::Distance { value }, &[top, pulled]);
+    let (_, far) = line(&mut sys, p(0.0, 50.0, 0.0), p(1.0, 50.0, 0.0));
+    let at = p(7.0, 50.0, 0.0);
+    con(&mut sys, WireKind::Fix { at }, &[far]);
+    let run = |grant: u64| {
+        let mut budget = Budget::new(grant);
+        let s = solve_wires(&sys, None, false, &mut budget, &Stop::default()).expect("runs");
+        (s, budget.used())
+    };
+    let (all, used) = run(super::WIRE_WORK);
+    assert!(!all.report.ok && !all.report.out_of_time);
+    assert_eq!(all.points[far], at);
+    let fails = failing(&all);
+    let mut named_early = false;
+    for grant in 0..used {
+        let (s, spent) = run(grant);
+        assert!(spent <= grant && s.report.out_of_time, "{grant} of {used}");
+        assert_eq!(s.points, sys.points, "{grant} of {used}");
+        assert!(s.report.failing.iter().all(|id| fails.contains(id)));
+        named_early |= !s.report.failing.is_empty();
+    }
+    // Some of them ended after a round had found what fails.
+    assert!(named_early);
+    let (s, _) = run(used);
+    assert_eq!(failing(&s), fails);
+    assert_eq!(s.points, all.points);
+}
+
+/// One long spline is read in blocks: the stop is asked in each, and ends the solve wherever it
+/// is set.
+#[test]
+fn a_long_spline_is_stopped_between_its_blocks() {
+    let n = 50_000;
+    let mut sys = prefixes(n);
+    sys.curves.drain(..n - 2);
+    let run = |stop_at: usize, limit: f64| {
+        let (asked, mut work) = (AtomicUsize::new(0), 0.0);
+        let ask = || {
+            if asked.fetch_add(1, Relaxed) >= stop_at {
+                Err(Stopped)
+            } else {
+                Ok(())
+            }
+        };
+        let s = solve_in(&sys, None, false, limit, &mut work, &Stop::default(), &ask);
+        (s, asked.load(Relaxed), work)
+    };
+    let (all, asks, work) = run(usize::MAX, f64::INFINITY);
+    assert_eq!(all.expect("runs").report.failing, [0]);
+    assert!(
+        asks as f64 >= work / (2 * BLOCK) as f64,
+        "{asks} for {work}"
+    );
+    for stop_at in [0, 1, asks / 2, asks - 1] {
+        let (s, asked, _) = run(stop_at, f64::INFINITY);
+        assert!(s.is_err() && asked == stop_at + 1, "{stop_at} of {asks}");
+    }
+    for limit in [0.0, n as f64, 1.5 * n as f64, work - 1.0] {
+        let (s, _, used) = run(usize::MAX, limit);
+        let s = s.expect("runs");
+        assert!(used <= limit && s.report.out_of_time, "{used} of {limit}");
+        assert_eq!(s.points, sys.points);
     }
 }
 
@@ -1269,7 +1389,8 @@ fn freedoms_the_work_does_not_reach_are_said_to_be_uncounted() {
     let mut full = Budget::new(super::WIRE_WORK);
     let solved = run(false, &mut full);
     assert!(solved.report.ok && solved.report.dof == 0 && !solved.report.uncounted);
-    let short = run(true, &mut Budget::new(full.used()));
+    // The solve needs its work beside the four readings kept back for the placing.
+    let short = run(true, &mut Budget::new(full.used() + 4 * (4 + 2 * 2)));
     assert!(
         short.report.ok && short.report.uncounted,
         "{:?}",
