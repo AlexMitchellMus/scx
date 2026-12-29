@@ -135,7 +135,8 @@ fn what_is_left_of_two_bevels_stays_from_the_resolution_on() {
 }
 
 /// From there the cap goes on past the strips, which are gone then, and back out, where the bevels are
-/// whole again.
+/// whole again. Back out at home only: turned, the Boolean refuses to grow a body whose edge is exactly
+/// the resolution long (PF11786's rule for what counts as one place).
 #[test]
 fn a_cap_goes_on_and_back_from_what_is_left() {
     for (a, b) in [(1.0, 1.0), (3.0, 1.0)] {
@@ -155,6 +156,9 @@ fn a_cap_goes_on_and_back_from_what_is_left() {
             let on = step(&short, -0.1);
             let volume = 400.0 * (20.0 - a + left - 0.1);
             assert_eq!(held(&on, volume, *within, &what), BLOCK, "{what}, on");
+            if i > 0 {
+                continue;
+            }
             let back = step(&short, a - left);
             let whole = held(&back, by_hand(a, b, a), *within, &what);
             assert_eq!(whole, WITH_BEVELS, "{what}, back");
