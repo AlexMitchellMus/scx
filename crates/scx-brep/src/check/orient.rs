@@ -710,16 +710,97 @@ fn cap_support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], reach: f64) 
             }
         }
     }
-    // Allow rounding of the frames and trims. Keep support's three orders of
-    // separation between a possible crossing and the witness on the other side.
+    // Allow rounding of the frames and trims.
     let eps = 64.0 * f64::EPSILON * scale;
-    if heights.lo >= -eps && far > 1e3 * eps {
-        Some(side == FaceSide::Front)
-    } else if heights.hi <= eps && far < -1e3 * eps {
-        Some(side == FaceSide::Back)
+    beyond(heights, far, eps).map(|front| front == (side == FaceSide::Front))
+}
+
+/// Whether a shell that spans `span` of the way along a face's normal, its farthest vertex at
+/// `far`, lies wholly in front of the face (behind it: `false`), its places known to `eps`. The
+/// vertex stands clear of what `eps` could hide: `eps` holds the rounding of both many times
+/// over, so a few of it are enough for a wall 1e-5 thick a kilometre out.
+fn beyond(span: Ivl, far: f64, eps: f64) -> Option<bool> {
+    if span.lo >= -eps && far > CLEAR * eps {
+        Some(true)
+    } else if span.hi <= eps && far < -CLEAR * eps {
+        Some(false)
     } else {
         None
     }
+}
+
+/// How many times the rounding a vertex stands off a support ([`beyond`]).
+const CLEAR: f64 = 8.0;
+
+/// [`cap_support`] for a shell of cylinders and cones without a flat face: a ring as wide as the
+/// resolution, whose floor is gone. A cylinder with the whole shell outside it (or inside it) is a
+/// support too: the space along its axis (or around it) reaches from that face to infinity and
+/// meets no other. No axis is taken to be another's: a wall across the cylinder reaches in to its
+/// axis ([`spread_about`]).
+///
+/// Only the narrowest cylinder can have all others outside it and only the widest all inside, so
+/// two are tried however many there are.
+fn bore_support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], reach: f64) -> Option<bool> {
+    let mut walls = Vec::with_capacity(parts.len());
+    for &(id, side) in parts {
+        let rec = t.faces.get(id)?;
+        walls.push((rec, side, wall(&rec.surface)?));
+    }
+    let straight = || walls.iter().filter(|w| w.2.3 == 0.0);
+    let narrowest = straight().min_by(|a, b| a.2.2.total_cmp(&b.2.2));
+    let widest = straight().max_by(|a, b| a.2.2.total_cmp(&b.2.2));
+    let mut tried = narrowest.into_iter().chain(widest);
+    tried.find_map(|&(own, side, (frame, sense, r, _))| {
+        let (o, z) = (frame.origin(), *frame.z());
+        let mut scale = reach.max(o.to_vec().max_dimension()).max(r);
+        let mut span = Ivl::from(0.0);
+        let mut far = 0.0_f64;
+        for &(rec, _, (f, along, r1, k1)) in &walls {
+            if core::ptr::eq(rec, own) {
+                continue;
+            }
+            let uv = rec.uv_enclosure()?;
+            let v = Ivl::new(uv.min().y, uv.max().y);
+            let radius = Ivl::from(r1) + Ivl::from(k1) * v;
+            scale = scale
+                .max(f.origin().to_vec().max_dimension())
+                .max(v.mag())
+                .max(radius.mag());
+            let away = spread_about((o, z), (f, along), v, radius) - Ivl::from(r);
+            if !away.is_finite() {
+                return None;
+            }
+            span = span.hull(away);
+            for u in rec.loops.iter().flat_map(|lp| &lp.uses) {
+                let p = t.vertices.get(t.edges.get(u.edge)?.ends[0])?.point;
+                let d = z.cross(p - o).length() - r;
+                span = span.hull(Ivl::from(d));
+                if d.abs() > far.abs() {
+                    far = d;
+                }
+            }
+        }
+        let eps = 64.0 * f64::EPSILON * scale;
+        // The natural normal points off the axis, or to it where the sense is reversed.
+        let front = beyond(span, far, eps)? == (sense == Sense::Forward);
+        Some(front == (side == FaceSide::Front))
+    })
+}
+
+/// How far from the line through `o` along `z` a wall about the axis of `f` can stand, over the
+/// heights `v` (along the axis, or against it as `along` says) and the radii `radius` it has there.
+/// Seen along `z`, a circle square to the wall's axis is an ellipse with the half axes `R` and
+/// `R |cos|` of the angle between the two, moved aside with the axis' own point; of those points
+/// the farthest is at an end.
+fn spread_about((o, z): (Point3, Vec3), (f, along): (&Frame, Sense), v: Ivl, radius: Ivl) -> Ivl {
+    let at = |v: f64| {
+        z.cross(f.origin() + *f.z() * (along.sign() * v) - o)
+            .length()
+    };
+    let aside = at(v.lo).max(at(v.hi));
+    let least = radius.lo.max(-radius.hi).max(0.0);
+    let seen = z.dot(*f.z()).abs().min(1.0);
+    Ivl::new((least * seen - aside).max(0.0), radius.mag() + aside)
 }
 
 /// The volume `parts` (a shell's face sides) enclose, its error and verdict; `None` when the
@@ -781,7 +862,8 @@ fn measure(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], level: Level) ->
     }
     let mut verdict = decide(volume, error, scale, FLAT * reach * reach * reach);
     if walls.is_some() && matches!(verdict, Verdict::Flat | Verdict::Unknown) {
-        verdict = match cap_support(t, parts, reach) {
+        let support = cap_support(t, parts, reach).or_else(|| bore_support(t, parts, reach));
+        verdict = match support {
             Some(true) => Verdict::Positive,
             Some(false) => Verdict::Negative,
             None => {
@@ -1651,6 +1733,65 @@ mod tests {
         let t = draft.tables();
         let faces = shell_faces(t);
         assert!(cap_support(t, faces.get(inner).unwrap(), 60_000.0).is_none());
+    }
+
+    /// The bore of a thin ring whose cap is a wall that crosses the bore: a cylinder or a cone
+    /// about an axis square to the bore's, all its rim outside the bore. It is material inside the
+    /// bore, which is then no support, whatever the order of the faces; a wall about the bore's
+    /// own axis leaves it one.
+    #[test]
+    fn a_bore_closed_by_a_wall_across_it_is_no_support() {
+        use scx_num::units::Length;
+        use scx_surface::{Cone, Cylinder};
+
+        let (body, inner) = cone_ring(true, 0.0, 0.0);
+        let cap = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(_)))
+            .unwrap()
+            .id();
+        let across = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+        let mm = Length::from_mm;
+        // The plane's trims, a disc of 30,000 about the origin, are the wall's chart here: its
+        // heights are within 30,000 of the origin, its radius over twice that.
+        let drum = |at, sense| Surface::Cylinder(Cylinder::new(at, mm(70_000.0), sense).unwrap());
+        let lean = |at, sense| Surface::Cone(Cone::new(at, mm(70_000.0), 1e-3, sense).unwrap());
+        let asked = |surface: Surface, swap: bool| {
+            let mut draft = body.edit();
+            draft.face_mut(cap).unwrap().surface = surface.clone();
+            if swap {
+                for f in body.faces() {
+                    draft.face_mut(f.id()).unwrap().sides.swap(0, 1);
+                }
+            }
+            let t = draft.tables();
+            let faces = shell_faces(t);
+            let parts = faces.get(inner).unwrap().to_vec();
+            assert_eq!(parts.len(), 3);
+            let said = [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ]
+            .map(|o| bore_support(t, &o.map(|i| *parts.get(i).unwrap()), 60_000.0));
+            assert!(said.iter().all(|x| *x == said[0]), "{surface:?}: {said:?}");
+            said[0]
+        };
+        for (sense, swap) in [Sense::Forward, Sense::Reversed]
+            .into_iter()
+            .flat_map(|s| [(s, false), (s, true)])
+        {
+            let forward = sense == Sense::Forward;
+            // No cylinder but the bore: nothing is left to stand on.
+            assert_eq!(asked(lean(across, sense), swap), None);
+            // The drum has the whole shell inside it and says the side, not the bore.
+            assert_eq!(asked(drum(across, sense), swap), Some(forward == swap));
+            // About the bore's own axis the bore has the shell outside it, whatever the cap.
+            assert_eq!(asked(lean(Frame::WORLD, sense), swap), Some(!swap));
+        }
     }
 
     #[test]
