@@ -2316,7 +2316,7 @@ impl Build<'_> {
                 ended.push(edge);
                 continue;
             }
-            let PcurveWriteError::OffSurface { edge, miss, .. } = e else {
+            let Some((edge, miss)) = found_off(&e) else {
                 return Err(loops_error(&e, operand, f));
             };
             let allowed = self.allowed(edge, operand, f);
@@ -4794,6 +4794,23 @@ pub(crate) fn record_plane_run(
     };
     record_gap(draft, edge, gap)?;
     Ok(true)
+}
+
+/// The edge a loops writer found off its face's surface past the edge's own reach, and a distance
+/// it is no nearer than: the exact writer's farthest sample, or, on a surface with no exact
+/// pcurve (a net), the lower end of the fitter's certified bracket. The two say one thing of the
+/// edge, so what is decided from it does not depend on the surface's kind (PF11658: a weld's toe,
+/// fitted to 0.01 mm, runs beside a straight pass's edge 5.6e-4 off, one edge by its record; the
+/// line kept for both stands 4e-4 off the rounded end's net).
+pub(crate) const fn found_off(e: &PcurveWriteError) -> Option<(EdgeId, f64)> {
+    match e {
+        PcurveWriteError::OffSurface { edge, miss, .. } => Some((*edge, *miss)),
+        PcurveWriteError::Fit {
+            edge,
+            cause: FitCause::OffSurface { bracket },
+        } => Some((*edge, bracket.lower())),
+        _ => None,
+    }
 }
 
 /// Where a writer found the draft's `edge` off `surface`, `on`'s operand face, by `miss`

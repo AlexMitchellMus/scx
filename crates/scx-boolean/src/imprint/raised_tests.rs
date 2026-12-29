@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use scx_brep::{
-    Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FittedUse, PcurveWriteError, UseGeom,
-    VertexRecord,
+    Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FitCause, FittedUse, PcurveWriteError,
+    UseGeom, VertexRecord,
 };
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -19,7 +19,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::Surface;
+use scx_surface::{Bracket, Surface};
 use scx_testkit::bodies::made::block;
 
 use super::Build;
@@ -165,6 +165,50 @@ fn the_fitted_edges_are_read_once_and_charged() {
             stop.set();
             let got = build.record_left(at, &uses, &fitted, &surface, &mut Budget::new(40), &stop);
             assert_eq!(got, Err(BooleanError::Cancelled));
+        }
+    }
+}
+
+/// PF11658: the fitter's refusal of an edge off a net says what the exact writer's says of one
+/// off a plane. Within the coincidence of the two the edge takes its certified distance as its
+/// record and is written again; past it the refusal stands, and the edge keeps no record.
+#[test]
+fn an_edge_the_fitter_finds_off_a_net_is_recorded_as_one_off_a_plane_is() {
+    let doc = Document::default();
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let made = block(&frame, [Length::from_mm(1.0); 3], &doc).unwrap();
+    let ops = Operands {
+        a: &made.body,
+        b: &made.body,
+    };
+    let (side, f) = (Side::A.operand(), made.faces.top);
+    let stop = Stop::new();
+    for (off, taken) in [(0.9 * T, true), (3.0 * T, false)] {
+        let mut build = Build::new(ops, doc, Proofs::Prove);
+        let e = edge(&mut build);
+        let write = |d: &Draft, _: &_, _: &mut _| {
+            if d.edge(e).unwrap().accuracy().is_some() {
+                return Ok(());
+            }
+            Err(PcurveWriteError::Fit {
+                edge: e,
+                cause: FitCause::OffSurface {
+                    bracket: Bracket::new(0.5 * off, 1.1 * off).unwrap(),
+                },
+            })
+        };
+        let budget = &mut Budget::new(1 << 20);
+        let got = build.write_loops(&flat(T - off), side, f, budget, &stop, write);
+        let has = build.draft.edge(e).unwrap().accuracy().copied();
+        if taken {
+            assert_eq!(got, Ok(()));
+            let has = has.unwrap();
+            assert_eq!(has.basis, Basis::Measured);
+            let mm = has.acc.length().mm();
+            assert!((off..=off + T / 32.0).contains(&mm), "{mm} for {off}");
+        } else {
+            assert!(got.is_err(), "{off} off is past the coincidence");
+            assert_eq!(has, None);
         }
     }
 }
