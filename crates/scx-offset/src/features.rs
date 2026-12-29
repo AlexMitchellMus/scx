@@ -74,8 +74,8 @@
 //! opening beside a level cap.
 //!
 //! What it covers besides is the mitre again, long where the wall leans far. Of that, a piece whose
-//! intersection with the lump grown by `t` to round edges, all its faces moved, comes out empty is no
-//! wall and stays (row `PF11498`, [`over_caps`]). Any other is taken whole.
+//! intersection with the lump grown by `t` to round edges, all its faces moved, comes out empty stays
+//! (row `PF11498`, [`over_caps`]). Any other is taken whole, with what of it no wall asks for.
 //!
 //! The cap of an open face moves too, to run past the opening, but for a step's: where the lump
 //! runs on past the plane of the one open face (row `PF10193`), a cap moved out would pass the
@@ -1152,7 +1152,9 @@ fn grown(
 /// ([`under_opening`]): with a piece taken, every cap that moved may have given it.
 ///
 /// perf: beside the growth and the Boolean of any lump: two offsets and one Boolean, one more Boolean for each
-/// piece, and one for each piece taken; where no piece stays, one more. All of it is on `budget`.
+/// piece, and one for each piece taken; where no piece stays, one more. All of it is on `budget`. A shell of 27 faces
+/// with one piece takes 119 M instructions, and 61 M with the whole growth taken off unread. Of more pieces each adds
+/// some 14 M where it stays and 25 M where it is taken.
 ///
 /// # Errors
 ///
@@ -1209,8 +1211,9 @@ struct Excused {
 
 /// The pieces that `all`, the lump `b` grown by its `asks`, takes from the cavity `made` and the growth with
 /// `caps` standing does not. One stays where its intersection with the lump grown to round edges, all faces
-/// moved, is made and has no solid: read to the resolution, by the kernel's own decisions, all of it is then the wall or more from the
-/// pocket. Every other one is taken, one of which that is not told too. `None` where no piece stays, or a step refuses.
+/// moved, is made and has no solid: that is read to the resolution, by the kernel's own decisions, and proves no
+/// distance. Every other one is taken whole, also what of it is clear of the wall, and one of which that is not told
+/// too. `None` where no piece stays, or a step refuses.
 ///
 /// # Errors
 ///
@@ -1704,10 +1707,13 @@ fn net_of(s: &Surface) -> usize {
     }
 }
 
-/// Pays for one reading of the edges and control points of `f`.
+/// Pays for one reading of the edges and control points of `f`, loop by loop.
 fn pay_for(f: Face<'_>, work: &mut CapWork<'_>) -> Result<(), OffsetError> {
-    let read = f.loops().map(|l| l.uses().len()).sum::<usize>() + net_of(f.surface());
-    pay(work, u64::try_from(read).unwrap_or(u64::MAX))
+    let units = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+    for l in f.loops() {
+        pay(work, units(l.uses().len()))?;
+    }
+    pay(work, units(net_of(f.surface())))
 }
 
 impl<'a> Piece<'a> {
@@ -2140,8 +2146,9 @@ fn height(p: Point3, from: Point3, u: Vec3) -> Ivl {
     (Ivl::from(sum) + rest) / size(u.map(Ivl::from))
 }
 
-/// Bounds on the [`height`] of every point of `f`, rounded outward, paid for by the edges and control points it reads. `None`
-/// where the face is of a kind not read, or a height is not finite.
+/// Bounds on the [`height`] of every point of `f`, rounded outward. `None` where the face is of a kind not read,
+/// or a height is not finite. Paid for by the edges and control points it reads, and on a net by what the trim
+/// takes that tells the part of it the face is on: its curves may hold far more points than the net.
 fn reach(
     f: Face<'_>,
     from: Point3,
@@ -2150,7 +2157,8 @@ fn reach(
 ) -> Result<Option<[f64; 2]>, OffsetError> {
     pay_for(f, work)?;
     let mut read = true;
-    let found = extent_by(f, u, true, |p| {
+    let cover = f.net_cover_past_within(|n| pay(work, n))?;
+    let found = extent_by(f, cover, u, true, |p| {
         let h = height(p, from, u);
         read &= h.is_finite();
         let mid = h.mid();
@@ -2856,7 +2864,7 @@ mod bands;
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic)]
 
     use std::f64::consts::PI;
     use std::slice;
@@ -2866,6 +2874,7 @@ mod tests {
     use scx_curve::{Circle, Curve};
     use scx_mass::{RelAccuracy, volume};
     use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::vector3d::{Point3, Vec3};
@@ -2873,6 +2882,7 @@ mod tests {
     use scx_surface::Plane;
 
     use super::*;
+    use crate::between::tests::{Told, long_trim};
     use crate::consumed::extent_from;
     use crate::error::OffsetDefect;
 
@@ -3256,6 +3266,94 @@ mod tests {
                 );
                 assert!(spent > limit, "{limit} of {all}: {spent}");
             }
+        }
+    }
+
+    /// Row PF11498: a wall of the cavity on a net of four poles whose trim has 10,000 points, beside the same wall with a
+    /// plain trim; the net ends 1e-9 short of the wall all round. The look whether the cavity stands past a cap pays for all that it reads of the trim, on a
+    /// box that is read already too. A grant that is short ends it wherever it runs out, before the box is found and
+    /// in the test of the box's sides, and a stop before anything is read.
+    #[test]
+    fn a_long_trim_is_paid_for_where_a_cavity_is_looked_at() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let block = scx_make::block(&Frame::WORLD, [4.0, 3.0, 2.0].map(mm), &mut plain.cx(&doc));
+        let nets = scx_bodyq::nurbs_twin(&block.unwrap().body, &[])
+            .unwrap()
+            .body;
+        let wall = nets.faces().next().unwrap();
+        let Surface::Nurbs(net) = wall.surface() else {
+            panic!("no net")
+        };
+        let (wall, d, by) = (wall.id(), net.domain(), 1e-9);
+        let short = Extent2d::from_bounds(
+            d.x_min() + by,
+            d.y_min() + by,
+            d.x_max() - by,
+            d.y_max() - by,
+        );
+        let short = net.restrict(&short.unwrap()).unwrap();
+        let mut draft = nets.edit();
+        draft.face_mut(wall).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(short));
+        let nets = draft.finish(&doc).unwrap().0;
+        let caps = BTreeMap::from([(wall, (Point3::new(0.0, 0.0, 2.5), Vec3::Z))]);
+        let look = |b: &Brep, grant: u64, stop: &Stop| {
+            let budget = &mut Budget::new(grant);
+            let past = stands_past(b, &caps, &mut CapWork { budget, stop });
+            (past, budget.used())
+        };
+        let long = || long_trim(&nets, wall, 10_000);
+        let told = |b: &Brep| Told::of(b.face(wall).unwrap());
+        let (few, many) = (told(&nets), told(&long()));
+        assert!(many.outline - few.outline >= 9_998, "{few:?} {many:?}");
+        assert!(many.reach - few.reach >= 9_998, "{few:?} {many:?}");
+        let all = |b: &Brep| -> u64 {
+            let each = |f: Face<'_>| f.uses().count() as u64 + Told::of(f).hair();
+            b.faces().map(each).sum()
+        };
+        let (go, set) = (Stop::new(), Stop::new());
+        set.set();
+        for (b, whole) in [(nets.clone(), all(&nets)), (long(), all(&long()))] {
+            for _ in 0..2 {
+                assert!(matches!(look(&b, whole, &go), (Ok(false), used) if used == whole));
+            }
+            let (short, _) = look(&b, whole - 1, &go);
+            assert!(matches!(short, Err(OffsetError::Exhausted)));
+        }
+        // The wall is looked at first: its four sides and poles, then its trim.
+        let found = 8 + many.outline + many.parts;
+        let cuts = |from: u64, over: u64| (0..6).map(move |k| from + over * k / 6);
+        let grants = cuts(0, found).chain([found - 1]);
+        for grant in grants.chain(cuts(found, many.reach)) {
+            let b = long();
+            let (short, used) = look(&b, grant, &go);
+            assert!(matches!(short, Err(OffsetError::Exhausted)), "{grant}");
+            assert!(used > grant, "{grant}: {used}");
+            let read = b.face(wall).unwrap().uv_box_is_read();
+            assert_eq!(read, grant >= found, "{grant} of {found}");
+        }
+        let b = long();
+        assert!(matches!(
+            look(&b, u64::MAX, &set),
+            (Err(OffsetError::Stopped), 0)
+        ));
+        assert!(!b.face(wall).unwrap().uv_box_is_read());
+    }
+
+    /// Row PF11498: the sides of a face are counted and paid for loop by loop, those of a hole after the outer ones.
+    #[test]
+    fn a_face_is_paid_for_loop_by_loop() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let body = holed(&mut plain.cx(&doc));
+        let top = body.faces().find(|f| f.loops().count() == 2).unwrap();
+        let sides: Vec<u64> = top.loops().map(|l| l.uses().len() as u64).collect();
+        let stop = &Stop::new();
+        for (grant, spent) in [(0, sides[0]), (sides[0], sides[0] + sides[1])] {
+            let budget = &mut Budget::new(grant);
+            let short = pay_for(top, &mut CapWork { budget, stop });
+            assert!(matches!(short, Err(OffsetError::Exhausted)));
+            assert_eq!(budget.used(), spent);
         }
     }
 
