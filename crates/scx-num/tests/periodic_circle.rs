@@ -174,6 +174,59 @@ fn a_span_is_added_to_the_point_on_the_seam() {
     }
 }
 
+/// A gap in the circle is there or not by its length alone: a point in the extent added to it, or
+/// the extent to the point, says it is the whole circle where the gap is no more than the
+/// tolerance, whichever way the span is given and wherever the gap lies, the seam in it or not.
+#[test]
+fn a_gap_is_lost_only_up_to_the_tolerance() {
+    let sz = PERIOD.scaled_zero();
+    // the gap in tolerances, and the part of it after the place it lies at
+    let mut gaps = vec![(1.0, 0.0), (1.0, 1.0), (1.5, 0.5)];
+    for k in [0.5, 0.99, 1.01, 1.5, 1.99, 2.5] {
+        gaps.extend([0.0, 0.25, 0.5, 1.0].map(|part| (k, part)));
+    }
+    for (k, part) in gaps {
+        let (after, before) = (k * part * sz, k * (1.0 - part) * sz);
+        for (from, to, inside) in [
+            (after, PERIOD - before, 6.0),
+            (3.0 + after, 3.0 - before, 9.0),
+        ] {
+            let what = format!("{k} {part} at {from}");
+            let mut extent = PeriodicExtent1d::full(PERIOD);
+            extent.set_min_max(from, to, None, false).unwrap();
+            let point = PeriodicExtent1d::from_parts(inside, inside, PERIOD, false);
+            for forward in [true, false] {
+                let (mut e, mut p) = (extent, point);
+                e.add_interval(inside, inside, forward).unwrap();
+                let (x, y) = if forward { (from, to) } else { (to, from) };
+                p.add_interval(x, y, forward).unwrap();
+                for (order, mut u) in [("extent", e), ("point", p)] {
+                    assert_eq!(
+                        u.is_full_period(),
+                        k <= 1.0,
+                        "{what} {order} {forward}: {u:?}"
+                    );
+                    if k > 1.0 {
+                        assert_eq!((u.min(), u.max()), (from, to), "{what} {order} {forward}");
+                    }
+                    u.complement();
+                    assert_eq!(u.is_empty(), k <= 1.0, "{what} {order} {forward}: {u:?}");
+                }
+            }
+        }
+    }
+    // the same span on its own
+    for (k, whole) in [(0.99, true), (1.5, false)] {
+        let mut e = PeriodicExtent1d::from_parts(1.0, 1.0, PERIOD, false);
+        e.complement();
+        e.complement();
+        assert!(e.is_empty());
+        e.add_interval(0.5 * k * sz, PERIOD - 0.5 * k * sz, true)
+            .unwrap();
+        assert_eq!(e.is_full_period(), whole, "{k} added to nothing: {e:?}");
+    }
+}
+
 /// Nothing is called contained that is not.
 #[test]
 fn an_extent_lies_only_in_what_covers_it() {

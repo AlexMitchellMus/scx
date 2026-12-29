@@ -63,8 +63,9 @@
 //!   and `other` is not; upstream omitted `self.is_empty()`, letting empty `[BIG_DOUBLE, -BIG_DOUBLE]`
 //!   take the seam-crossing branch.
 //! - `add_interval` sets the full period where two spans that do not cross the seam run together
-//!   from `0` to `period`, and where the ends of the extent and the span are exactly `sz` apart;
-//!   upstream gives `[0, period]` without the flag, and an extent with a gap.
+//!   from `0` to `period`, and where the union leaves out no more than `sz`, wherever on the circle:
+//!   upstream gives `[0, period]` without the flag, an extent with a gap or a point, and takes a span
+//!   that leaves out up to `sz` at each side of the seam for the whole circle.
 //! - `add_interval` to the point on the seam stored as `[0, period]` without the flag adds to that
 //!   point; upstream takes the extent for the whole circle.
 //! - `complement` of the point on the seam `[period, 0]` is the full period, as of any other
@@ -280,7 +281,7 @@ impl PeriodicExtent1d {
         let mut swapped = false; // remember switching case 2 into case 1
 
         // check for Full Period intervals
-        if self.is_full_period() || (tol::in_tol(from, sz) && tol::in_tol(to - self.period, sz)) {
+        if self.is_full_period() || self.is_whole(from, to) {
             self.set_full();
             return Ok(());
         }
@@ -328,10 +329,11 @@ impl PeriodicExtent1d {
             SeamCase::Neither => {
                 // disjoint cases
                 if (to < self.min - sz) || (from > self.max + sz) {
+                    (self.min, self.max) = (orig_min, orig_max);
                     return Err(NumError::failed(
                         OP,
                         NumFailure::Disjoint {
-                            a: [self.min, self.max],
+                            a: [orig_min, orig_max],
                             b: [from, to],
                         },
                     ));
@@ -342,7 +344,7 @@ impl PeriodicExtent1d {
                 if to > self.max {
                     self.max = to;
                 }
-                if tol::in_tol(self.min, sz) && tol::in_tol(self.max - self.period, sz) {
+                if self.is_whole(self.min, self.max) {
                     self.set_full();
                 }
             }
@@ -350,27 +352,18 @@ impl PeriodicExtent1d {
                 // disjoint case
                 if (from > self.max + sz) && (to < self.min - sz) {
                     // the extent and the span as the caller gave them (case 2 swapped them)
-                    let (extent, span) = if swapped {
-                        ([from, to], [self.min, self.max])
+                    let span = if swapped {
+                        [self.min, self.max]
                     } else {
-                        ([self.min, self.max], [from, to])
+                        [from, to]
                     };
-                    if swapped {
-                        self.min = from;
-                        self.max = to;
-                    }
-                    if orig_seam_point {
-                        self.min = orig_min;
-                        self.max = orig_max;
-                    }
-                    let extent = if orig_seam_point {
-                        [orig_min, orig_max]
-                    } else {
-                        extent
-                    };
+                    (self.min, self.max) = (orig_min, orig_max);
                     return Err(NumError::failed(
                         OP,
-                        NumFailure::Disjoint { a: extent, b: span },
+                        NumFailure::Disjoint {
+                            a: [orig_min, orig_max],
+                            b: span,
+                        },
                     ));
                 }
                 // full case (closed at the tolerance boundary so equality cannot fall through)
@@ -389,6 +382,10 @@ impl PeriodicExtent1d {
                         self.max = to;
                     }
                 }
+                // what is left out is no more than the tolerance
+                if self.min > self.max && self.min <= self.max + sz {
+                    self.set_full();
+                }
             }
             SeamCase::Both => {
                 if from < self.min {
@@ -406,6 +403,17 @@ impl PeriodicExtent1d {
         }
 
         Ok(())
+    }
+
+    /// Whether `[min, max]`, not across the seam, leaves out no more of the circle than the period's
+    /// scaled zero `z`, before `min` and after `max` together. Written as the test across the seam is
+    /// (`min <= max + z`), so that both agree where that is `z` exactly.
+    fn is_whole(&self, min: f64, max: f64) -> bool {
+        let sz = self.period.scaled_zero();
+        // the ends each at theirs, which a negative period needs
+        tol::in_tol(min, 2.0 * sz)
+            && tol::in_tol(max - self.period, 2.0 * sz)
+            && self.period <= max + (sz - min)
     }
 
     /// `[0, period]` with the full-period flag set.
