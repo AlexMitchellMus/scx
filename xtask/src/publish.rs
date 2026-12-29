@@ -507,9 +507,10 @@ pub(crate) fn release(root: &Path, args: &[String]) -> Result<String, String> {
     files.push(path.clone());
     files.extend(edits.iter().map(|(p, _)| p.clone()));
     or_put_back(&files, || {
-        println!("{}", put(&edits)?);
+        // Nothing is printed in here: a print that fails panics, and then nothing is put back.
+        let manifests = put(&edits)?;
         put(&[(path, text.into_bytes())])?;
-        relock(root, version, &locks)
+        Ok(format!("{manifests}\n{}", relock(root, version, &locks)?))
     })
 }
 
