@@ -1949,18 +1949,52 @@ fn an_arc_placed_by_a_mirror_keeps_its_side() {
     }
 }
 
+/// The first and the last control point of each rational curve of the STEP file `text`, with the
+/// weights the same entity gives, in its order.
+fn weighted_ends(text: &str) -> Vec<([V; 2], Vec<f64>)> {
+    let entity = |id: &str| -> &str {
+        let from = text.find(&format!("\n{id}=")).expect("a listed point");
+        text[from..].split(';').next().unwrap()
+    };
+    let list = |e: &str, before: &str| -> Vec<String> {
+        let from = e.find(before).expect(before) + before.len();
+        let inner = e[from..].split(')').next().unwrap();
+        inner.split(',').map(|x| x.trim().to_owned()).collect()
+    };
+    let numbers = |of: Vec<String>| -> Vec<f64> { of.iter().map(|x| x.parse().unwrap()).collect() };
+    text.split(';')
+        .filter(|e| e.contains("RATIONAL_B_SPLINE_CURVE("))
+        .map(|e| {
+            let poles = list(e, "B_SPLINE_CURVE(2,(");
+            let at = |id: &String| -> V {
+                numbers(list(entity(id), "CARTESIAN_POINT('',("))
+                    .try_into()
+                    .unwrap()
+            };
+            let ends = [at(&poles[0]), at(&poles[poles.len() - 1])];
+            (ends, numbers(list(e, "RATIONAL_B_SPLINE_CURVE((")))
+        })
+        .collect()
+}
+
 /// A B-spline trim piece that misses its corner by a hundredth of a millimetre is made to end
 /// there as a line is, whichever end of it misses and whichever way round the file writes it: a
 /// rational piece keeps its weights, and the box is one solid of its own volume. A piece half a
 /// millimetre short is not moved: the gap stays open and is counted.
 #[test]
 fn a_spline_trim_piece_is_closed_onto_its_corner() {
-    // The straight edge as a rational quadratic, its middle weight 3.
+    // The straight edge as a rational quadratic, each of its weights another: 2 at the origin,
+    // whichever end the piece begins at.
     let conic = |f: &mut Iges, a: V, b: V| {
         let mid: V = std::array::from_fn(|k| 0.5 * (a[k] + b[k]));
         let mut q: Vec<String> = ["2", "2", "1", "0", "0", "0"].map(str::to_owned).to_vec();
         q.extend(Iges::reals(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]));
-        q.extend(Iges::reals(&[1.0, 3.0, 1.0]));
+        let weights = if a[1] < b[1] {
+            [2.0, 3.0, 5.0]
+        } else {
+            [5.0, 3.0, 2.0]
+        };
+        q.extend(Iges::reals(&weights));
         q.extend(Iges::reals(&[a, mid, b].concat()));
         q.extend(Iges::reals(&[0.0, 1.0, 0.0, 0.0, 1.0]));
         f.add(126, 0, 0, &q)
@@ -1988,6 +2022,21 @@ fn a_spline_trim_piece_is_closed_onto_its_corner() {
                 assert_eq!(bodies.len(), 1, "{what}");
                 close(vol(bodies[0]), 6000.0, 1e-9);
                 close(surface_area(bodies[0]), 2200.0, 1e-9);
+                let text = scx_p21::write(&tr.exchange).unwrap();
+                let kept = weighted_ends(&text);
+                assert!(!kept.is_empty(), "{what}: no rational piece");
+                for (ends, weights) in kept {
+                    // the end at the origin has the weight 2, the one at the corner 5
+                    let (along, of) = if ends[0][1] < ends[1][1] {
+                        ([0.0, 20.0], [2.0, 3.0, 5.0])
+                    } else {
+                        ([20.0, 0.0], [5.0, 3.0, 2.0])
+                    };
+                    assert_eq!(weights, of, "{what}: the weights from {ends:?}");
+                    for (p, y) in ends.iter().zip(along) {
+                        assert_eq!(*p, [0.0, y, 0.0], "{what}");
+                    }
+                }
             } else {
                 let text = scx_p21::write(&tr.exchange).unwrap();
                 assert!(!text.contains("CLOSED_SHELL"), "{what}: the gap was closed");
