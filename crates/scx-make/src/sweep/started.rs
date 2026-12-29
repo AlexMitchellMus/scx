@@ -20,7 +20,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Resolution;
 
 use super::walls::SweepFaces;
-use super::within::renumbered;
+use super::within::{part, renumbered};
 use crate::error::{Defect, MakeError};
 use crate::frames::{G1_TANGENTS, Path, Piece, Stop, frames};
 
@@ -152,8 +152,9 @@ pub(super) fn restarted(
     pieces.extend(joints.iter().skip(first).take(n - 1 - first).map(|j| j.0));
     pieces.push(whole);
     pieces.extend(joints.iter().skip(1).take(first - 1).map(|j| j.0));
-    let restated = path
-        .alike(&pieces, res)
+    // the two halves made one can end off the next piece by more than either did: a gap of the
+    // restated path alone, named by that piece ([`Defect::Station`])
+    let restated = part(path, &pieces, |q| given_piece(n, first, q), res)
         .map_err(|e| MakeError::Defect(Defect::Station(e)))?;
     let st =
         frames(path, &[Stop::At(fraction)]).map_err(|e| MakeError::Defect(Defect::Station(e)))?;
@@ -174,16 +175,22 @@ pub(super) fn restarted(
     }))
 }
 
+/// The index, in a path of `given` pieces, of piece `q` of the same restated from its piece `first`
+/// with its last and first joined: the joined piece is the given path's last.
+fn given_piece(given: usize, first: usize, q: usize) -> usize {
+    let tail = given - 1 - first;
+    match q.cmp(&tail) {
+        Ordering::Less => first + q,
+        Ordering::Equal => given - 1,
+        Ordering::Greater => q - tail,
+    }
+}
+
 impl Restart {
     /// The given index of the restated path's piece `q`: the joined piece is the given
     /// path's last (its first is the other half).
     pub(super) fn piece(&self, q: usize) -> usize {
-        let tail = self.given - 1 - self.first;
-        match q.cmp(&tail) {
-            Ordering::Less => self.first + q,
-            Ordering::Equal => self.given - 1,
-            Ordering::Greater => q - tail,
-        }
+        given_piece(self.given, self.first, q)
     }
 
     /// The restated path's index of given piece `i`.

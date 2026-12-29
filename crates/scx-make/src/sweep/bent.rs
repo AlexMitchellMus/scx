@@ -59,7 +59,7 @@ use super::cornered::{Part, unite};
 use super::ends::turned;
 use super::mitred;
 use super::walls::{SweepFaces, reach};
-use super::within::Within;
+use super::within::{Within, part};
 use crate::Made;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::{Arcs, one_curve_kinds};
@@ -2489,7 +2489,7 @@ pub(super) fn plain(
             .iter()
             .map(|(p, _)| *p)
             .collect();
-        let sub = path.alike(&pieces, res)?;
+        let sub = part(path, &pieces, |q| i + q, res)?;
         let f = joints.get(i).map_or(0.0, |(_, f)| *f);
         let st = station(path, f)?;
         let pose = if i == 0 {

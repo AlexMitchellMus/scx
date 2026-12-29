@@ -534,6 +534,12 @@ pub enum Defect {
     /// `Draft::finish` refused the draft the constructor built.
     Finish(FinishCause),
     /// A sweep's own stations were refused by the frames of a path already validated.
+    ///
+    /// A [`FrameError::Gap`] here is one of the path as the sweep restates it, not of the path as
+    /// given: a part of it read at the document's resolution, or a closed path taken from its
+    /// first corner, the two halves it was started between made one arc about the first's centre,
+    /// which can put the arc's end farther from the next piece than either half's was. Its `index`
+    /// is still the given path's piece after the gap.
     Station(FrameError),
     /// The planar union of a prism's regions did not close its kept pieces into loops
     /// ([`RegionBooleanError::Defect`]).
@@ -547,7 +553,7 @@ pub enum Defect {
 }
 
 /// The pieces and corners a frame error names, as [`MakeError::renumbered`] has them.
-fn renumber_frame(
+pub(crate) fn renumber_frame(
     e: &mut FrameError,
     piece: impl Fn(usize) -> usize,
     corner: impl Fn(usize) -> usize,
@@ -1134,6 +1140,9 @@ impl fmt::Display for MakeError {
                 f,
                 "{open} edges of the mitres of an open sweep through a corner next to an arc piece were left open by the stitch"
             ),
+            Self::Defect(Defect::Station(e @ FrameError::Gap { .. })) => {
+                write!(f, "the path as the sweep restates it: {e}")
+            }
             Self::Defect(Defect::Station(e)) => write!(f, "a sweep's station: {e}"),
             Self::Defect(Defect::Surface(e)) => write!(f, "a surface of the body: {e}"),
             Self::Defect(Defect::Curve(e)) => write!(f, "a curve of the body: {e}"),

@@ -11,11 +11,12 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use scx_brep::Document;
 use scx_brep::op::{PlainCx, WarningKind};
 use scx_make::{
-    LawFault, MakeError, Orientation, Path, PathFrame, Piece, Refusal, Shape, Stop, Unsupported,
-    frames, sweep, sweep_open,
+    Defect, FrameError, LawFault, MakeError, Orientation, Path, PathFrame, Piece, Refusal, Shape,
+    Stop, Unsupported, frames, sweep, sweep_open,
 };
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Polycurve, Region, Segment};
@@ -389,6 +390,168 @@ fn a_corner_warned_of_round_a_closed_path_is_one_place_from_every_start() {
             let right =
                 matches!(ends[..], [a, b] if (a + half).abs() < 1e-9 && (b - half).abs() < 1e-9);
             assert!(right, "from {part} of piece {k}: {ends:?}");
+        }
+    }
+}
+
+/// The centred square of side `side` swept along `pieces`, a path made at a resolution of
+/// `path_res` mm in a document of the default one, from a plane square to its start whose `x` is
+/// `x`. Where a joint of the path is open by more than the document's resolution, a part of the
+/// path is refused while it is made, before there is a path to sweep.
+fn loose(
+    side: f64,
+    pieces: &[Piece],
+    path_res: f64,
+    x: Vec3,
+    frame: &PathFrame,
+) -> Result<(), MakeError> {
+    let doc = Document::default();
+    let h = side / 2.0;
+    let corners = [[-h, -h], [h, -h], [h, h], [-h, h]].map(|[x, y]| Point2::new(x, y));
+    let sides = (0..4).map(|k| Segment::line(corners[k], corners[(k + 1) % 4]));
+    let square = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+    let path = Path::new(pieces, Resolution::new(Length::from_mm(path_res)).unwrap()).unwrap();
+    let start = frames(&path, &[Stop::At(0.0)]).unwrap()[0];
+    let plane = Frame::new(start.at, start.tangent.as_vec(), x).unwrap();
+    sweep(&square, &plane, &path, frame, &mut PlainCx::new().cx(&doc)).map(|_| ())
+}
+
+/// A joint open by `gap` is the one before piece `piece`.
+fn assert_gap(e: &FrameError, piece: usize, gap: f64) {
+    match e {
+        FrameError::Gap { index, gap: g } => {
+            assert_eq!(*index, piece, "{e:?}");
+            assert!((g - gap).abs() < 1e-9, "{e:?}, not {gap}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The line before the eight ends short of it, so the joint before piece 4 is open. A half of the
+/// path (the first path) and the stretch after a tight bend (the second) are refused for it as they
+/// are made; closed to within the document's resolution, the eight's lost wall is piece 5's.
+#[test]
+fn a_part_that_cannot_be_made_names_the_whole_paths_piece() {
+    let turn = 300.0_f64.to_radians();
+    let eight = [Arc(1.5, turn, 0.0), Arc(1.5, turn, PI)];
+    let halves = [
+        Line(20.0),
+        Arc(20.0, 0.6, 0.0),
+        Arc(20.0, 0.6, PI),
+        Line(30.0),
+    ];
+    let bend = [Line(20.0), Arc(0.8, 1.2, 0.0), Line(15.0), Line(15.0)];
+    let plain = PathFrame::Shaped(Shape::PLAIN);
+    for before in [halves, bend] {
+        for gap in [0.0, 5e-6, 5e-5] {
+            let mut path = pieces(&[&before[..], &eight].concat());
+            let Piece::Line { from, to } = path[3] else {
+                panic!("a line")
+            };
+            let way = (to - from).normalized().unwrap().as_vec();
+            path[3] = Piece::Line {
+                from,
+                to: to - way * gap,
+            };
+            let e = loose(2.0, &path, 1e-4, Vec3::X, &plain).unwrap_err();
+            match &e {
+                MakeError::Refused(Refusal::Path(f)) if gap > 1e-5 => assert_gap(f, 4, gap),
+                e if gap < 1e-5 => assert_eq!(wall_lost(e), 5, "{gap}"),
+                other => panic!("{gap}: {other:?}"),
+            }
+        }
+    }
+}
+
+/// A closed path started inside an arc whose two halves have centres 9e-6 apart. Taken from its
+/// first corner the arc is one, about the last half's centre, and ends 1.8e-5 from piece 1, though
+/// no joint of the path given is open by more than 9e-6. The refusal names piece 1 and says that the
+/// gap is in the path as restated.
+#[test]
+fn a_gap_a_closed_path_has_only_as_restated_names_the_piece_after_it() {
+    let s = 50.0_f64.sqrt();
+    let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+    let arc = |centre: Point3, start: Point3| Piece::Arc {
+        centre,
+        axis: Vec3::Z.normalized().unwrap(),
+        start,
+        angle: PI / 4.0,
+    };
+    let line = |from: Point3, to: Point3| Piece::Line { from, to };
+    let plain = PathFrame::Shaped(Shape::PLAIN);
+    for d in [0.0, 4e-6, 9e-6] {
+        let path = [
+            arc(p(d, 0.0), p(s + d, s)),
+            line(p(2.0 * d, 10.0), p(-10.0, 10.0)),
+            line(p(-10.0, 10.0), p(10.0, 0.0)),
+            arc(p(0.0, 0.0), p(10.0, 0.0)),
+        ];
+        let e = loose(0.2, &path, 1e-5, Vec3::Z, &plain).unwrap_err();
+        match &e {
+            MakeError::Defect(Defect::Station(f)) if d > 5e-6 => {
+                assert_gap(f, 1, 2.0 * d);
+                let told = e.to_string();
+                assert!(told.contains("as the sweep restates it"), "{told}");
+            }
+            MakeError::Unsupported(Unsupported::CornerOnArc { corner: 0 }) if d < 5e-6 => {}
+            other => panic!("{d}: {other:?}"),
+        }
+    }
+}
+
+/// Carried parallel, the path is swept in a run from corner to corner. The second run's own joint
+/// is open: that before piece 2.
+#[test]
+fn a_parallel_run_that_cannot_be_made_names_the_whole_paths_piece() {
+    let parallel = PathFrame::Shaped(Shape {
+        orientation: Orientation::Parallel {
+            least_crossing: 0.0,
+        },
+        ..Shape::PLAIN
+    });
+    let p = |x: f64, z: f64| Point3::new(x, 0.0, z);
+    let line = |from: Point3, to: Point3| Piece::Line { from, to };
+    for gap in [0.0, 5e-6, 5e-5] {
+        let path = [
+            line(Point3::ORIGIN, p(0.0, 5.0)),
+            line(p(0.0, 5.0), p(3.0, 9.0)),
+            line(p(3.0 + 0.6 * gap, 9.0 + 0.8 * gap), p(6.0, 13.0)),
+        ];
+        match loose(0.2, &path, 1e-4, Vec3::X, &parallel) {
+            Ok(()) if gap < 1e-5 => {}
+            Err(MakeError::Defect(Defect::Station(f))) if gap > 1e-5 => assert_gap(&f, 2, gap),
+            other => panic!("{gap}: {other:?}"),
+        }
+    }
+}
+
+/// A run between cut corners, an arc after the corner and a line after the arc: the joint between
+/// them, before piece 2, is the run's own.
+#[test]
+fn a_run_between_corners_that_cannot_be_made_names_the_whole_paths_piece() {
+    let p = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
+    let plain = PathFrame::Shaped(Shape::PLAIN);
+    for gap in [0.0, 5e-6, 5e-5] {
+        let path = [
+            Piece::Line {
+                from: Point3::ORIGIN,
+                to: p(0.0, 0.0, 20.0),
+            },
+            Piece::Arc {
+                centre: p(0.0, 5.0, 20.0),
+                axis: Vec3::Z.normalized().unwrap(),
+                start: p(0.0, 0.0, 20.0),
+                angle: FRAC_PI_2,
+            },
+            Piece::Line {
+                from: p(5.0, 5.0 + gap, 20.0),
+                to: p(5.0, 25.0, 20.0),
+            },
+        ];
+        match loose(0.2, &path, 1e-4, Vec3::X, &plain) {
+            Ok(()) if gap < 1e-5 => {}
+            Err(MakeError::Refused(Refusal::Path(f))) if gap > 1e-5 => assert_gap(&f, 2, gap),
+            other => panic!("{gap}: {other:?}"),
         }
     }
 }

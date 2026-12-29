@@ -87,7 +87,7 @@ use crate::extrude::{given, piece_nurbs, runs_of, segment_nurbs};
 use crate::frames::{G1_TANGENTS, Path, Piece, Station, Stop, frames};
 use crate::screw::{ccw_sweep, circle_nurbs};
 use crate::sweep::walls::{Profile, Run, SweepFaces, farthest, rail_length, reach};
-use crate::sweep::within::Within;
+use crate::sweep::within::{Within, part};
 
 /// One wall: its generator (running against the loop), the generator's range, and the
 /// generator placed at the path's end over the same range.
@@ -542,7 +542,8 @@ pub(super) fn build_runs(
     }
     let runs = pieces
         .iter()
-        .map(|p| path.alike(p, res))
+        .zip(&run_at)
+        .map(|(p, &(_, first))| part(path, p, |q| first + q, res))
         .collect::<Result<Vec<Path>, _>>()
         .map_err(|e| MakeError::Defect(Defect::Station(e)))?;
     let ends = |run: &Path| -> Result<[Station; 2], MakeError> {

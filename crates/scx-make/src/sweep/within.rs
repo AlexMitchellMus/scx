@@ -4,12 +4,46 @@
 //! A sweep counts the pieces and corners of the path it is given, and tells a place on it by its
 //! fraction of the length. A route that sweeps a stretch, a run or a half as a path of its own
 //! hands on what that sweep refuses, or warns of, through a [`Within`], so the caller meets the
-//! numbers of the path they gave.
+//! numbers of the path they gave. The part is made by [`part`], so that a joint that fails there,
+//! before there is a path to sweep, is named the same way.
 
 use scx_brep::op::{Warning, WarningKind};
+use scx_num::units::Resolution;
 
-use crate::error::MakeError;
-use crate::frames::Path;
+use crate::error::{MakeError, renumber_frame};
+use crate::frames::{FrameError, Path, Piece};
+
+/// The path of `pieces`, a part of `whole` or the same restated, under its G1 rule
+/// ([`Path::alike`]). `given`: by the index in `pieces`, the piece of `whole`.
+///
+/// # Errors
+///
+/// Those of [`Path::new`], the piece they name that of `whole`. A joint of `whole` can fail here
+/// where `res` is finer than the resolution `whole` was made at, or where restating moves an end.
+pub(super) fn part(
+    whole: &Path,
+    pieces: &[Piece],
+    given: impl Fn(usize) -> usize,
+    res: Resolution,
+) -> Result<Path, FrameError> {
+    whole.alike(pieces, res).map_err(|mut e| {
+        // (making a path names no corner)
+        renumber_frame(&mut e, given, |corner| corner);
+        e
+    })
+}
+
+/// By the piece of a part made of the pieces `pieces` with a lead before (the first of `leads`)
+/// or after them, the whole path's piece: a lead goes by the piece next to it.
+pub(super) fn led(mut pieces: Vec<usize>, leads: [bool; 2]) -> Vec<usize> {
+    if let (true, Some(&first)) = (leads[0], pieces.first()) {
+        pieces.insert(0, first);
+    }
+    if let (true, Some(&last)) = (leads[1], pieces.last()) {
+        pieces.push(last);
+    }
+    pieces
+}
 
 /// A path that is part of another.
 #[derive(Debug)]
@@ -38,15 +72,10 @@ impl<'a> Within<'a> {
         }
     }
 
-    /// The same, `part` having a lead before (the first of `leads`) or after those pieces too. A
-    /// lead goes by the piece next to it.
+    /// The same, `part` having a lead before (the first of `leads`) or after those pieces too
+    /// ([`led`]).
     pub(super) fn with_leads(mut self, leads: [bool; 2]) -> Self {
-        if let (true, Some(&first)) = (leads[0], self.pieces.first()) {
-            self.pieces.insert(0, first);
-        }
-        if let (true, Some(&last)) = (leads[1], self.pieces.last()) {
-            self.pieces.push(last);
-        }
+        self.pieces = led(self.pieces, leads);
         self.leads = leads;
         self
     }
@@ -131,7 +160,7 @@ mod tests {
 
     use super::*;
     use crate::error::{Defect, Refusal, Unsupported};
-    use crate::frames::{FrameError, Piece, Stop};
+    use crate::frames::Stop;
     use crate::sweep::{LawFault, RailFault};
 
     /// The lines through `at`, in the plane `z = 0`.

@@ -163,7 +163,7 @@ use super::started;
 use super::touch::Route;
 use super::walls::crossing::{Asked, Asks, Met, Swept};
 use super::walls::{self, CornerFaces, Profile, SweepFaces, crossing, reach};
-use super::within::Within;
+use super::within::{Within, led, part as part_of};
 use crate::Made;
 use crate::block::block;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
@@ -3545,7 +3545,8 @@ fn swept(
                 .ok_or(MakeError::Defect(Defect::Interval))?
                 .1;
             let (a0, b1) = (ends(head).0, ends(tail).1);
-            let core = path.alike(&given, res)?;
+            let of = |q: usize| run.pieces.get(q).copied().unwrap_or(q);
+            let core = part_of(path, &given, of, res)?;
             let end_turn = match run.exit {
                 Some(_) => {
                     frames(&core, &[Stop::At(1.0)])
@@ -3681,7 +3682,9 @@ fn swept(
         if p.exit.is_some() {
             route.push(exit_lead(b1, t1, post));
         }
-        let route = path.alike(&route, res)?;
+        let of = led(p.run.pieces.clone(), [p.entry.is_some(), p.exit.is_some()]);
+        let of = |q: usize| of.get(q).copied().unwrap_or(q);
+        let route = part_of(path, &route, of, res)?;
         let frame = if s == 0 && p.entry.is_none() {
             *plane
         } else {
@@ -4539,7 +4542,10 @@ fn swept(
             } else {
                 frame
             };
-            (path.alike(&pieces, res)?, frame)
+            let leads = [entry.is_some() && !alone_in, exit.is_some() && !alone_out];
+            let of = led(run.pieces.clone(), leads);
+            let of = |q: usize| of.get(q).copied().unwrap_or(q);
+            (part_of(path, &pieces, of, res)?, frame)
         } else {
             (route, frame)
         };
@@ -4776,7 +4782,7 @@ fn swept(
                         profile,
                         joins,
                         &lead_frame,
-                        &path.alike(&[piece], res)?,
+                        &part_of(path, &[piece], |_| beside, res)?,
                         doc,
                     )
                     .map_err(|e| e.renumbered(|_| beside, |corner| corner, |_| meets))?;

@@ -40,7 +40,7 @@ use scx_planar::{Region, RegionBooleanError, Segment};
 
 use super::walls::crossing::{Asks, Swept, clear};
 use super::walls::{self, SweepFaces};
-use super::within::Within;
+use super::within::{Within, part};
 use super::{PathFrame, Placement, Shape, placements};
 use crate::Made;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
@@ -163,8 +163,8 @@ fn halves(
     }
     let middle = pieces.len() / 2;
     let (head, tail) = pieces.split_at(middle);
-    let head = path.alike(head, res)?;
-    let tail = path.alike(tail, res)?;
+    let head = part(path, head, |q| q, res)?;
+    let tail = part(path, tail, |q| middle + q, res)?;
     let joint = place_end(&head, plane, doc)?;
     let tail_plane = Frame::new(
         joint.at,
@@ -173,8 +173,8 @@ fn halves(
     )
     .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
     let halved = |half: &Path, from: Range<usize>, pose: &Frame, cx: &mut Cx<'_>| {
-        let part = Within::new(path, half, from);
-        halves(profile, joins, pose, half, true, cx).map_err(|e| part.error(e))
+        let within = Within::new(path, half, from);
+        halves(profile, joins, pose, half, true, cx).map_err(|e| within.error(e))
     };
     let first = halved(&head, 0..middle, plane, cx)?;
     let second = halved(&tail, middle..pieces.len(), &tail_plane, cx)?;
