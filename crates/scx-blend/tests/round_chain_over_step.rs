@@ -14,6 +14,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_make::{Span, block};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -45,9 +46,13 @@ fn at(body: &Brep, q: Point3) -> EdgeId {
         EdgeShape::Curve { curve, interval } => (0..=2000)
             .map(|i| interval.min() + interval.length() * f64::from(i) / 2000.0)
             .any(|t| curve.point(t).distance(q) < 0.02),
-        _ => false,
+        EdgeShape::Collapsed => false,
     };
-    let found: Vec<_> = body.edges().filter(through).map(|e| e.id()).collect();
+    let found: Vec<_> = body
+        .edges()
+        .filter(through)
+        .map(scx_brep::Edge::id)
+        .collect();
     match found.as_slice() {
         [e] => *e,
         _ => panic!("{} edges at {q:?}", found.len()),
@@ -62,10 +67,10 @@ const STEP: f64 = -11.1;
 fn a_torus_that_ends_nearer_than_the_net_is_refused_by_name() {
     // about the arc's centre: it runs from the leaning wall at -lean to 0 degrees
     let on = |a: f64| {
-        let (s, c) = a.to_radians().sin_cos();
+        let (s, c) = fmath::sin_cos(a.to_radians());
         Point2::new(5.0 * c, 5.0 * s)
     };
-    let lean = 0.4_f64.atan().to_degrees();
+    let lean = fmath::atan(0.4).to_degrees();
     let p = Point2::new;
     let (low, mid, o) = (on(-lean), on(STEP), p(0.0, 0.0));
     let foot = p(low.x - 8.0, low.y - 20.0);

@@ -20,6 +20,7 @@ use scx_make::{Span, block};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -240,7 +241,8 @@ fn less(body: &Brep, at: Point3, n: Vec3, cx: &mut Cx<'_>) -> Brep {
 /// `lean` degrees to the floor, the corner between the two rounded by `r`: the body and a point
 /// of each of its slope's edges round that corner.
 fn leaning([angle, skew, lean]: [f64; 3], r: f64) -> (Brep, [Point3; 3]) {
-    let [(sa, ca), (sk, ck), (sl, cl)] = [angle, skew, lean].map(|d| d.to_radians().sin_cos());
+    let [(sa, ca), (sk, ck), (sl, cl)] =
+        [angle, skew, lean].map(|d: f64| fmath::sin_cos(d.to_radians()));
     let n = Vec3::new(sa * sk, sa * ck, ca);
     // the point of the slope over (x, z)
     let on = |x: f64, z: f64| Point3::new(x, 20.0 - (x * n.x + z * n.z) / n.y, z);
@@ -255,11 +257,11 @@ fn leaning([angle, skew, lean]: [f64; 3], r: f64) -> (Brep, [Point3; 3]) {
     let corner = near(&body, Point3::new(0.0, 10.0, 0.0));
     let body = rounded(&body, &[corner], r, Proofs::Prove);
     let half = (0.5 * lean).to_radians();
-    let (flat, over) = (r / half.tan(), r / half.sin() - r);
+    let (flat, over) = (r / fmath::tan(half), r / fmath::sin(half) - r);
     let up = 0.5 * (flat + 20.0 * n.y / (cl * n.x + sl * n.z));
     let at = [
         on(up * cl, up * sl),
-        on(over * half.cos(), over * half.sin()),
+        on(over * fmath::cos(half), over * fmath::sin(half)),
         on(0.5 * (flat + 20.0), 0.0),
     ];
     (body, at)
@@ -272,7 +274,7 @@ fn near(body: &Brep, q: Point3) -> EdgeId {
             .map(|i| interval.min() + interval.length() * f64::from(i) / 2000.0)
             .map(|t| curve.point(t).distance(q))
             .fold(f64::INFINITY, f64::min),
-        _ => f64::INFINITY,
+        EdgeShape::Collapsed => f64::INFINITY,
     };
     body.edges()
         .min_by(|a, b| far(*a).total_cmp(&far(*b)))
@@ -349,12 +351,12 @@ enum Side {
 /// lines over `back`, under a slope of 45 degrees that falls 25 degrees off x and stands 20 high
 /// over the origin: the body and the middle of each side's edge on the slope.
 fn column(sides: &[Side], back: &[[f64; 2]]) -> (Brep, Vec<Point3>) {
-    let (sk, ck) = 25.0_f64.to_radians().sin_cos();
+    let (sk, ck) = fmath::sin_cos(25.0_f64.to_radians());
     let on = |q: Point2| Point3::new(q.x, q.y, 20.0 - q.x * ck - q.y * sk);
     let (mut at, mut head) = (Point2::new(0.0, 0.0), 0.0_f64);
     let (mut section, mut middles) = (Vec::new(), Vec::new());
     for side in sides {
-        let (s, c) = head.to_radians().sin_cos();
+        let (s, c) = fmath::sin_cos(head.to_radians());
         let end = match *side {
             Side::Line(l) => {
                 let along = |l: f64| Point2::new(at.x + l * c, at.y + l * s);
@@ -366,7 +368,7 @@ fn column(sides: &[Side], back: &[[f64; 2]]) -> (Brep, Vec<Point3>) {
                 let k = r * turn.signum();
                 let o = Point2::new(at.x - k * s, at.y + k * c);
                 let round = |by: f64| {
-                    let (s, c) = (head + by).to_radians().sin_cos();
+                    let (s, c) = fmath::sin_cos((head + by).to_radians());
                     Point2::new(o.x + k * s, o.y - k * c)
                 };
                 let sense = [Sense::Reversed, Sense::Forward][usize::from(turn > 0.0)];
@@ -432,17 +434,17 @@ fn an_ellipse_beside_an_ellipse_and_in_a_ring() {
 /// refuses this size.
 #[test]
 fn two_ellipses_where_both_walls_change() {
-    let (sf, cf) = 60.0_f64.to_radians().sin_cos();
+    let (sf, cf) = fmath::sin_cos(60.0_f64.to_radians());
     let n = Vec3::new(0.0, FRAC_1_SQRT_2, FRAC_1_SQRT_2);
     let bend = Vec3::new(cf, -sf * FRAC_1_SQRT_2, sf * FRAC_1_SQRT_2);
     let up = bend.cross(n);
     let up = up * up.z.signum();
     let turned = |a: f64| {
-        let (s, c) = a.to_radians().sin_cos();
+        let (s, c) = fmath::sin_cos(a.to_radians());
         n * c + up * s
     };
     let v = Point3::new(0.0, 15.0, 5.0);
-    let crease = v + up * (6.0 * 20.0_f64.to_radians().tan());
+    let crease = v + up * (6.0 * fmath::tan(20.0_f64.to_radians()));
     let body = under(Proofs::Prove, |cx| {
         let slab = block(&Frame::WORLD, [mm(20.0); 3], cx).unwrap().body;
         less(&slope(&slab, 1.0, cx), crease, turned(40.0), cx)
