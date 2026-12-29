@@ -706,6 +706,26 @@ impl<B: Bounds> BoxTree<B> {
     /// disjoint within `tol` (`self`'s box tested against `other`'s), ascending.
     #[must_use]
     pub fn pairs(&self, other: &Self, tol: f64) -> Vec<(usize, usize)> {
+        match self.pairs_until(other, tol, || Ok::<(), core::convert::Infallible>(())) {
+            Ok(pairs) => pairs,
+            Err(never) => match never {},
+        }
+    }
+
+    /// [`pairs`](Self::pairs), given up where `go_on` fails: it is asked before each step of the
+    /// join, which tests no more pairs than two leaves hold (or one box with all of the other
+    /// tree's, where a bound of it is no number), and once for each pair found before it is kept, so a caller that counts
+    /// its calls bounds the pairs held.
+    ///
+    /// # Errors
+    ///
+    /// What `go_on` fails with.
+    pub fn pairs_until<E>(
+        &self,
+        other: &Self,
+        tol: f64,
+        mut go_on: impl FnMut() -> Result<(), E>,
+    ) -> Result<Vec<(usize, usize)>, E> {
         let mut out = Vec::new();
         let mut stack: Vec<(usize, usize)> = if self.nodes.is_empty() || other.nodes.is_empty() {
             Vec::new()
@@ -713,6 +733,7 @@ impl<B: Bounds> BoxTree<B> {
             vec![(0, 0)]
         };
         while let Some((ka, kb)) = stack.pop() {
+            go_on()?;
             let (Some(na), Some(nb)) = (self.nodes.get(ka), other.nodes.get(kb)) else {
                 continue;
             };
@@ -727,6 +748,7 @@ impl<B: Bounds> BoxTree<B> {
                         };
                         for &j in other.items(nb) {
                             if other.met_by(j, bi, tol) {
+                                go_on()?;
                                 out.push((i, j));
                             }
                         }
@@ -750,27 +772,25 @@ impl<B: Bounds> BoxTree<B> {
         }
         // Pairs with an unplaced item on either side, one by one.
         for &i in &self.unplaced {
+            go_on()?;
             if let Some(bi) = self.boxes.get(i) {
-                out.extend(
-                    (0..other.len())
-                        .filter(|&j| other.met_by(j, bi, tol))
-                        .map(|j| (i, j)),
-                );
+                for j in (0..other.len()).filter(|&j| other.met_by(j, bi, tol)) {
+                    go_on()?;
+                    out.push((i, j));
+                }
             }
         }
-        for &i in &self.order {
-            if let Some(bi) = self.boxes.get(i) {
-                out.extend(
-                    other
-                        .unplaced
-                        .iter()
-                        .filter(|&&j| other.met_by(j, bi, tol))
-                        .map(|&j| (i, j)),
-                );
+        for &j in &other.unplaced {
+            go_on()?;
+            for &i in &self.order {
+                if self.boxes.get(i).is_some_and(|bi| other.met_by(j, bi, tol)) {
+                    go_on()?;
+                    out.push((i, j));
+                }
             }
         }
         out.sort_unstable();
-        out
+        Ok(out)
     }
 
     /// The pairs `i < j` of items whose boxes are not disjoint within `tol` (`boxes[i]`
@@ -1280,6 +1300,32 @@ mod tests {
         let pairs = BoxTree::new(&[one; 40]).self_pairs_until(0.0, go_on);
         assert_eq!(pairs.unwrap().len(), 780);
         assert!(asked >= 780, "{asked}");
+    }
+
+    /// The join of two trees gives up the same way: 3,000 equal boxes against as many have
+    /// 9,000,000 pairs, and 100 answers hold no more than 100 of them.
+    #[test]
+    fn a_join_of_two_trees_is_given_up_when_told() {
+        let one = Extent1d::new(0.0, 1.0).unwrap();
+        let many = BoxTree::new(&vec![one; 3000]);
+        for limit in [0, 1, 100] {
+            let mut asked = 0;
+            let go_on = || {
+                asked += 1;
+                if asked > limit { Err(asked) } else { Ok(()) }
+            };
+            assert_eq!(many.pairs_until(&many, 0.0, go_on), Err(limit + 1));
+        }
+        let few = BoxTree::new(&[one; 40]);
+        let mut asked = 0;
+        let go_on = || {
+            asked += 1;
+            Ok::<(), ()>(())
+        };
+        let pairs = few.pairs_until(&few, 0.0, go_on).unwrap();
+        assert_eq!(pairs, few.pairs(&few, 0.0));
+        assert_eq!(pairs.len(), 1600);
+        assert!(asked > 1600, "{asked}");
     }
 
     /// The groups by a union over every pair `self_pairs` lists.

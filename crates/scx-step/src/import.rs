@@ -947,6 +947,23 @@ impl fmt::Display for Apart {
     }
 }
 
+/// Why a closed shell of a surface model was not read as a hollow ([`Note::ClosedShellWithin`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HollowDoubt {
+    /// It lies in a solid and faces outward, as a solid does.
+    FacesOutward,
+    /// It lies in a shell that faces inward itself: which of the two is material is not said.
+    AroundFacesInward,
+    /// It lies in a shell whose own place is not told ([`Note::ClosedShellWithin`] names that one
+    /// too): what it would be rests on what that one is.
+    AroundUntold,
+    /// It meets the other shell: it touches the solid's faces from inside, or the two cross.
+    Meets,
+    /// Whether it lies in the other shell, or crosses it, was not settled.
+    Open,
+}
+
 /// What the build changed in the file's data, besides the raises.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -1018,6 +1035,18 @@ pub enum Note {
     TurnedShell {
         /// The shell.
         shell: u64,
+    },
+    /// The closed shell of a surface model may be a hollow, and nothing the file says tells it is:
+    /// it was read as a solid of its own, as every closed shell of such a model is unless it is
+    /// told to be a hollow. Where it lies in another shell the body holds the space twice, and is
+    /// possibly a wrong body.
+    ClosedShellWithin {
+        /// The shell.
+        shell: u64,
+        /// The shell it lies in (the innermost), or the one it meets; `None` where that is open.
+        around: Option<u64>,
+        /// Why it was not read as a hollow.
+        why: HollowDoubt,
     },
     /// The face, on a sphere or a torus, was turned over ([`Note::TurnedFace`]) and then its shell
     /// ([`Note::TurnedShell`], or the stitch of a body sewn from its faces, which notes none), and
