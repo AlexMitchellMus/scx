@@ -69,11 +69,12 @@ pub enum BesideWhy {
     /// The flat end would lie past the piece beyond the opening, or before the picked one.
     PastThePart,
     /// The blend reaches past the wall's own end: a floor there, or another wall that the same
-    /// plane does not halve. The largest size (a radius, a chord or a chamfer's distance) that
-    /// stays on the wall.
+    /// plane does not halve.
     WallEnds {
-        /// That size: a radius, a chord or a chamfer's distance, or the larger of a chamfer's two
-        /// lengths, the other in proportion.
+        /// The largest size whose section stays on the first wall, measured as the request's own: a
+        /// radius, a chord or a chamfer's distance; for two distances or two offsets the larger one
+        /// given, both scaled together; for a distance and an angle the distance on the named face, the
+        /// angle kept. It is that wall's limit, no promise that every later step builds.
         fits: Length,
     },
     /// Something of the part stands in the opening.
@@ -2812,7 +2813,7 @@ mod tests {
         for after in [0, pays / 2, pays.saturating_sub(1)] {
             if after < pays {
                 let stop = Stop::new();
-                fail_after(&stop, ("pay", after));
+                let _step = fail_after(&stop, ("pay", after));
                 let stopped = on(open, &stop).0.map(|_| ()).unwrap_err();
                 assert_eq!(stopped.kind(), ErrorKind::Cancelled, "{after} of {pays}");
             }
