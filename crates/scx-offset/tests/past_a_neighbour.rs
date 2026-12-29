@@ -482,9 +482,7 @@ fn a_landing_that_is_made_does_not_excuse_one_that_is_not() {
                             && how == "offset"
                             && matches!(
                                 e,
-                                OffsetError::Unsupported(
-                                    scx_offset::OffsetUnsupported::TopologyChanges { .. }
-                                )
+                                OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
                             ),
                         "{what} {how}: {e:?}"
                     ),
