@@ -177016,6 +177016,46 @@ Open: both pairs close and a spoke is periodic (`Ambiguous`; PF10402). Where the
 - **Left as they were**: an end within the zone of the new plane; a plane that comes back out to the bevel below the lower top (`LoopCrossesItself`).
 - Tests: scx-offset `replaced_past_a_bevel.rs`: tilts 0 and 1e-12 to 1e-2, both signs, over the width and over the height, volumes by hand, both proof modes; the replacement alone, refused by name; and an end moved with its bevel (`ChainCutTwice`). scx-local `motion/unread.rs`: a miss paid and polled, one budget over all three, a defect that is the answer, what is not given up. sampled: none. retries: one, by name (above): the replacement after a space that does not represent the move, on what the budget has left. slow-downs: the far ends of the edges at a replaced flat face are read; one past such an end pays a Boolean.
 
+## PF11295 as built (12-28: a chamfer whose rail stands just past a wall)
+
+Not a port: scx's own grazing rule (row PF2434) held to what the chamfer does below the edge.
+
+- **Cause.** A foot within the tolerance of its face's boundary is held on the face, so a rail that dips that little past a
+  wall's top edge ran on as if it stayed. The strip left out is measured across the edge. A round's section leaves its foot
+  along the face, so its strip is that thin all over; a chamfer's chord meets the wall `d / tan(a)` below the edge for an
+  overhang `d` and an angle `a` to the wall. On the rim of a ball pocket (9 degrees) `1e-5` past the wall is a notch
+  `6.3e-5` deep and `0.012` long, left standing. A plain bore with an unequal chamfer shows the same. Two crossings nearer
+  than the resolution tells apart also read as one touch, so rails up to `1.5e-5` past the wall went the same way.
+- **The rule** (`graze::breaks_wall`): a held foot of a chord section is off its face where the chord goes through the wall's
+  own face the resolution or more from the edge (exactly the resolution stays a notch, D190). A plane is cut in closed form,
+  any other wall as it is (`intersect_curve` with the chord, at 1/65536 of the resolution): at a radius of 100 resolutions the
+  tangent plane reads 0.998 of the resolution where the wall is met at 1.024. The answer is through, clear or not told; what is
+  measured (the feet's bound over the sine to the wall, the edge's accuracy past the resolution, the cut's tolerance) is kept
+  apart from the limit and from rounding: it leaves a place across the limit not told, and only rounding counts as exactly the
+  resolution. A place met so near a foot that the foot's bound may take it off the chord is not told, nor is a chord whose foot may stand
+  on the wall; the side of the wall's face is told for all the places the one met may be at. On a wall that
+  bends the sine is the least over every place the one met may come to while the feet move, proved from the partials over that
+  cell; where the cell is not proved to hold it the place is not told, as a chord nearly along the wall may meet it well to one
+  side and then miss it (review 1376N). Nor is it told where the cell may reach the cut of a net that repeats: its ends may
+  stand a step apart, which no partial tells (review 1377J). Nor on another copy than the
+  surface's own: a parameter is taken home from there by a remainder that rounds, and over a period of 2^30 two places 1e-8 apart
+  are read on the two sides of the cut (review 1378S). A miss of a bent wall is no proof: held, and left to the finished body.
+- **Who asks.** The closed form (`closed::stands_past`): one place between two crossings may witness a break and clears
+  nothing; the general trace decides. The general trace (`Tracer::held_by`): through is off the face; clear and not told are held, and the run
+  records the wall (`Run::held`), as the feet between the places it reads are told by nothing.
+- **The finished body** (`insert::clear_of_walls`), whichever route made it: each chamfer face against the walls its own chain was held at
+  and, for a closed chain, every wall beside its supports (the sampled trace may pass a dip without a foot in it), by the certified crossing test (at most 65,536 units a
+  pair on average, paid and polled a pair at a time; the walks before it are indexed, paid and polled a step at a time). A chamfer face with no box is asked with every face. Proved to cross: refused, `RunsOff` or `BreaksThrough`. Open at that cap: the body
+  stands and owes `Owed::WallBeside` (127) for the chamfer's face, a warning in the report in both modes, on an edge of that face that owes nothing yet, else on the outside region; the proof is PF11465. Cut short by the caller's budget: `Exhausted`.
+- **Told apart** (`closed::told_apart`, chamfers only): a touch, or a hit at the run's end, whose rail is past the edge or not
+  told to be held there is read again at a quarter of its distance or of the resolution, whichever is less. Only the hit in
+  question is replaced, by the crossings half way to its neighbours; with none there the general trace decides.
+- **At the rail's own vertex** (`insert::to_the_vertex`): a closed rail, a chamfer's or a round's, whose vertex lies in a dip thinner than that was met
+  on both sides of the vertex and refused `LeavesFace`. Where the certified gap from the rail to the edge is within the reach all the
+  way on both sides it is one touch there, joined by the touches at a vertex (row PF11009).
+- **Open:** the split of the sheet by the walls ends in a defect where the notch is within about a fifth of the resolution of
+  it, or where the chamfer's seam runs through a notch less than two resolutions deep.
+
 ## PF11286 slice 1 as built (2026-12-28): the wall of a slender horn is drawn and proved
 
 - A loft from a circle of radius 10 (z 0) through one of radius 3 (z 6) to the point (40, 0) at z 12 ends in a slender oblique horn. Toward the point its wall is thinner than a triangle there is long.
