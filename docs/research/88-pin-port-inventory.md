@@ -174963,8 +174963,9 @@ One round alone was right, since then its mate is only carried. This is the pin'
 
 - **The fault.** A blend refused for an overflow it cannot build is asked whether two of its bands meet between walls that face opposite ways (row PF4208), so that the refusal can name the size that fits. The meeting of every pair of asked edges on a shared face was searched, and those not between such walls dropped afterwards. Four thin blades about a ring, swept 10 up under a quarter turn, all 48 edges rounded by 1: every pair of the caps' edges was searched, each ball dropped on twisted walls again and again, and none could count, since a twisted wall is no plane.
 - **The cure.** `bands_meetings` takes the question which pairs count, and `walls_meeting` puts it before the search (`between_walls`: topology and two normals). The answer is the same: the least of the same meetings.
-- **Cost** (1e9 instructions, sampled, the whole refusal): 443 before, 80 after. What is left is the blend itself, up to its overflow.
-- Test: scx-paths `twisted_blades.rs`, refused by its overflow within 10 million units; the search alone took more than 20 million.
+- **What it pays**: every ordered pair of asked edges is a unit, whether it counts or not, paid 64 at a time before they are looked at, with a look at the stop. A cap with many picked edges has a pair for each two of them, and none may reach the search, which paid for itself.
+- **Cost** (1e9 instructions, sampled, the whole refusal), measured before the pairs were paid for: 443 before and 76 after, both with PF11524's reading. On the main it was made from the cure alone gives 80; what that main took was not counted. What is left is the blend itself, up to its overflow.
+- Test: scx-paths `twisted_blades.rs`, refused by its overflow within 10 million units; the search alone took more than 20 million. scx-blend `insert.rs` `pairs_tests`: 71 edges of a prism's top, no two between opposite walls; the pairs asked about are counted with a short grant and with a stop on the way.
 - Open: the same blend proved is refused for a fold in a chain's trace, after 940e9 instructions.
 
 ## PF10596 as built (12-27, PR #918 by donmahallem and our own commit): a run of seams that runs down is joined
