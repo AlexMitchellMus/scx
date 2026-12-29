@@ -181,6 +181,26 @@ pub(crate) fn controls<const D: usize>(
     b: f64,
     about: Option<[f64; D]>,
 ) -> Option<Vec<Homog<D>>> {
+    // A nonempty span between two knots of multiplicity at least p
+    // is already Bezier. All p left knots in the recurrence are a
+    // and all p right knots are b. Its j-th blossom therefore just
+    // selects pole s-p+j. Read the stored numerators with the usual
+    // exact scaling and origin shift, without widening through p
+    // levels of multiplication by enclosed zeros and ones.
+    let p = curve.degree();
+    let first = s.checked_sub(p)?;
+    let knots = curve.knots();
+    if p > 0
+        && p <= MAX_DEGREE
+        && a < b
+        && *knots.get(first + 1)? == a
+        && *knots.get(s)? == a
+        && *knots.get(s + 1)? == b
+        && *knots.get(s + p)? == b
+    {
+        let control = span_poles(curve, s, about)?;
+        return (first..=s).map(control).collect();
+    }
     blossoms(curve, s, a, b, about, false)
 }
 
@@ -291,15 +311,12 @@ fn hodograph<const D: usize>(
     blossoms(curve, s, a, b, about, true)
 }
 
-/// [`controls`], or with `derivative` [`hodograph`].
-fn blossoms<const D: usize>(
+/// Read the homogeneous poles in the scale and frame of a single span.
+fn span_poles<const D: usize>(
     curve: &NurbsCurve<D>,
     s: usize,
-    a: f64,
-    b: f64,
     about: Option<[f64; D]>,
-    derivative: bool,
-) -> Option<Vec<Homog<D>>> {
+) -> Option<impl Fn(usize) -> Option<Homog<D>> + '_> {
     let p = curve.degree();
     let first = s.checked_sub(p)?;
     // With `about`, each point is `H - w about`, `H` the stored numerator ([`less`]): the
@@ -312,7 +329,7 @@ fn blossoms<const D: usize>(
     // 1e-300 or 1e300 neither underflows nor overflows, and the quotients and derivative are
     // unchanged.
     let norm = exact_norm(curve, first..=first + p)?;
-    let control = |k: usize| -> Option<Homog<D>> {
+    let control = move |k: usize| -> Option<Homog<D>> {
         let w = match curve.weights() {
             Some(w) => *w.get(k)? * norm,
             None => 1.0,
@@ -331,6 +348,19 @@ fn blossoms<const D: usize>(
         };
         Some(Homog { p, w: Ivl::from(w) })
     };
+    Some(control)
+}
+
+/// [`controls`], or with `derivative` [`hodograph`].
+fn blossoms<const D: usize>(
+    curve: &NurbsCurve<D>,
+    s: usize,
+    a: f64,
+    b: f64,
+    about: Option<[f64; D]>,
+    derivative: bool,
+) -> Option<Vec<Homog<D>>> {
+    let control = span_poles(curve, s, about)?;
     blossoms_of(curve, s, a, b, derivative, control)
 }
 
@@ -904,6 +934,31 @@ mod tests {
 
     fn holds(b: Ivl, x: f64) -> bool {
         b.lo <= x && x <= b.hi
+    }
+
+    #[test]
+    fn whole_bezier_spans_read_their_poles_only_at_full_multiplicity() {
+        let knots = KnotVector::new(2, vec![0., 0., 0., 1., 1., 2., 3., 3., 3.]).unwrap();
+        let points = vec![[0., 2.], [1., 4.], [3., 1.], [4., 7.], [5., 8.], [6., 1.]];
+        let c = NurbsCurve::new(knots, points, Some(vec![1., 3., 1., 2., 4., 1.])).unwrap();
+        let same = |q: &[Homog<2>], r: &[Homog<2>]| {
+            assert_eq!(q.len(), r.len());
+            for (p, t) in q.iter().zip(r) {
+                assert_eq!((p.p, p.w), (t.p, t.w));
+            }
+        };
+        for origin in [None, Some([1e6, -1e5])] {
+            let read = span_poles(&c, 2, origin).unwrap();
+            let poles = [read(0).unwrap(), read(1).unwrap(), read(2).unwrap()];
+            same(&controls(&c, 2, 0., 1., origin).unwrap(), &poles);
+            // Cutting either end, or a knot shared less than twice, requires the recurrence.
+            for (i, a, b) in [(2, 0., 0.75), (2, 0.25, 1.), (4, 1., 2.), (5, 2., 3.)] {
+                same(
+                    &controls(&c, i, a, b, origin).unwrap(),
+                    &blossoms(&c, i, a, b, origin, false).unwrap(),
+                );
+            }
+        }
     }
 
     /// Weights `257 x 2^-1015`, `2^60` and `2^60`: scaled by the last, the first falls between two
