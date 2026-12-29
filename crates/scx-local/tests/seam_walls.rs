@@ -164,13 +164,18 @@ fn volume(b: &Brep) -> f64 {
 
 /// The two pieces, which share a side, under each of `ops` in both orders and both modes.
 fn beside(what: &str, a: &(Brep, f64), b: &(Brep, f64), ops: &[BooleanOp]) {
+    over(what, a, b, 0.0, ops);
+}
+
+/// As [`beside`], of two bodies with `common` of their volume in both.
+fn over(what: &str, a: &(Brep, f64), b: &(Brep, f64), common: f64, ops: &[BooleanOp]) {
     for proofs in BOTH {
         for (order, (x, vx), (y, vy)) in [("a, b", a, b), ("b, a", b, a)] {
             for &op in ops {
                 let want = match op {
-                    BooleanOp::Union => vx + vy,
-                    BooleanOp::Subtract => *vx,
-                    BooleanOp::Intersect => 0.0,
+                    BooleanOp::Union => vx + vy - common,
+                    BooleanOp::Subtract => vx - common,
+                    BooleanOp::Intersect => common,
                 };
                 let told = format!("{what}, {order}, {op:?}, {proofs:?}");
                 let got = with(proofs, |cx| boolean(x, y, op, cx));
@@ -203,6 +208,19 @@ fn sectors_with_a_spindle_groove_join_wherever_its_seam_lies() {
         let cut = groove(r);
         let (a, b) = (sector(&cut, from, 30.0), sector(&cut, from + 30.0, 30.0));
         beside(&format!("r {r} from {from}"), &a, &b, &ALL);
+    }
+}
+
+/// Two sectors 20 degrees apart that overlap by 10. With the seam on the first one's side, its face's
+/// box ends a rounding past the seam, and the part behind it told the end of an edge's run along the
+/// wall as a touch beside it (row `PF11683`).
+#[test]
+fn sectors_that_overlap_at_a_groove_s_seam_join() {
+    let cut = groove(3.0);
+    for from in [-30.0, -20.0, -5.0] {
+        let (a, b) = (sector(&cut, from, 30.0), sector(&cut, from + 20.0, 30.0));
+        let common = sector(&cut, from + 20.0, 10.0).1;
+        over(&format!("30 from {from}"), &a, &b, common, &ALL);
     }
 }
 

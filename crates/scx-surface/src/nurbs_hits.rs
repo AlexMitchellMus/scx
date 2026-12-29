@@ -549,6 +549,23 @@ impl Kept {
         self.cuts != [None; 2]
     }
 
+    /// Whether its foot lies on a side of its part that is a side of the face, not the cut between two
+    /// parts.
+    fn at_own_side(&self, parts: &[Extent2d], domain: Extent2d, cut: [bool; 2]) -> bool {
+        let Some(p) = parts.get(self.part) else {
+            return false;
+        };
+        let (lo, hi) = (domain.min(), domain.max());
+        [
+            (self.uv.x, p.x_min(), p.x_max(), lo.x, hi.x, cut[0]),
+            (self.uv.y, p.y_min(), p.y_max(), lo.y, hi.y, cut[1]),
+        ]
+        .into_iter()
+        .any(|(x, a, b, lo, hi, cut)| {
+            (x <= a && !(cut && a <= lo)) || (x >= b && !(cut && b >= hi))
+        })
+    }
+
     /// Whether this touch and `other` on the cut, one contact, are nearest the curve on both sides of it:
     /// on one cut alone, its opposite sides, their parts the same in the other direction. At a
     /// corner of two cuts four parts meet, and two of them do not show what the others hold.
@@ -564,6 +581,57 @@ impl Kept {
     }
 }
 
+/// How far past a run's end, in tolerances, [`leaves_past`] asks whether the curve has left the face.
+const PAST_END: f64 = 4.0;
+
+/// Whether the curve is proved farther than the gate's tolerance from the face, all of its `parts`,
+/// [`PAST_END`] tolerances on from its place at `t`, `on` its way or against it; or ends at `t`.
+// perf: one place, against at most `DECIDE_PIECES` pieces of the net a part.
+fn leaves_past(
+    gate: &Gate<'_>,
+    ce: &Extent1d,
+    n: &NurbsSurface<3>,
+    parts: &[Extent2d],
+    (t, on): (f64, bool),
+    budget: &mut Budget,
+) -> Result<bool, SurfaceError> {
+    if if on { t >= ce.max() } else { t <= ce.min() } {
+        return Ok(true);
+    }
+    let [d] = gate.c.jet::<1>(t, Approach::Above).d;
+    let step = PAST_END * gate.tol / d.length();
+    let past = if on { t + step } else { t - step };
+    if !past.is_finite() {
+        return Ok(false);
+    }
+    off_the_face(gate, n, parts, past.clamp(ce.min(), ce.max()), budget)
+}
+
+/// Whether the curve at `t` is proved farther than the gate's tolerance from the face, all of its
+/// `parts`: the surface may go on beside it.
+fn off_the_face(
+    gate: &Gate<'_>,
+    n: &NurbsSurface<3>,
+    parts: &[Extent2d],
+    t: f64,
+    budget: &mut Budget,
+) -> Result<bool, SurfaceError> {
+    let Some((p, off)) = nurbs_invert::enclosed_point(gate.c, t) else {
+        return Ok(false);
+    };
+    let far = (p, (Ivl::from(gate.tol) + Ivl::from(off)).hi);
+    for part in parts {
+        let Some(clip) = part.intersect(n.domain()) else {
+            return Ok(false);
+        };
+        let told = nurbs_invert::clip_farther_than(n, &clip, far, budget, gate.stop, &mut |_| ())?;
+        if told != Some(true) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The hits `found` in `parts`, in the curve's order, each with its part and, a point, its
 /// parameter there: those told of two parts once ([`intersect_core`]). `cut` is the directions
 /// the parts are cut in.
@@ -572,7 +640,10 @@ impl Kept {
 /// tells there, or a touch where the parts on both sides of the cut are nearest the curve at it
 /// ([`Kept::meets`]); else it says only that the part ends, and the call is undecided (row `PF9162`: a curve that crosses a wall once, 16
 /// tolerances past the seam, was a touch at the seam and a crossing). So is a touch of one part and a
-/// run of the next that the curve does not leave the face between: one stretch, told as two.
+/// run of the next that the curve does not leave the face between: one stretch, told as two. Only where
+/// the touch is within `tol` of the run's end, at a side of the face, and the curve is proved off the
+/// face a few tolerances on ([`leaves_past`]), is it that end: the run goes on to it (row `PF11683`: a
+/// face that ends a rounding past the seam, whose part there holds a point of the run).
 ///
 /// # Errors
 ///
@@ -693,7 +764,9 @@ fn across_parts(
         return Err(SurfaceError::Undecided { t: k.place.t });
     }
     // perf: the way from a touch to the next run on each side, where another part tells that run.
-    for k in &kept {
+    let closed = matches!(c, Curve::Circle(_) | Curve::Ellipse(_)) && ce.length() >= TAU;
+    let mut told_by_run = vec![false; kept.len()];
+    for (k, taken) in kept.iter().zip(&mut told_by_run) {
         let CurveSurfaceHit::Point { t, contact, .. } = k.hit else {
             continue;
         };
@@ -701,24 +774,40 @@ fn across_parts(
             continue;
         }
         let next = runs.partition_point(|(_, r)| r.max() < t);
-        let before = next.checked_sub(1).and_then(|i| runs.get(i));
+        let before = next.checked_sub(1);
         let ways = [
-            before.map(|&(j, r)| (j, [r.max(), t])),
-            runs.get(next).map(|&(j, r)| (j, [t, r.min()])),
+            before.and_then(|i| Some((i, *runs.get(i)?, true))),
+            runs.get(next).map(|&r| (next, r, false)),
         ];
-        for (j, way) in ways.into_iter().flatten() {
+        for (i, (j, r), after) in ways.into_iter().flatten() {
+            let way = if after { [r.max(), t] } else { [t, r.min()] };
             if j == k.part || way[0] >= way[1] {
                 continue;
             }
             let clips = [j, k.part]
                 .into_iter()
                 .filter_map(|p| parts.get(p)?.intersect(domain));
-            if one_contact(c, ce, (s, n), clips, tol, way, &[k.uv], budget, stop)? {
-                return Err(SurfaceError::Undecided { t });
+            if !one_contact(c, ce, (s, n), clips, tol, way, &[k.uv], budget, stop)? {
+                continue;
             }
+            // The run's own end, told by a part that holds nothing more of it.
+            let end = gate.place(if after { r.max() } else { r.min() });
+            let ends_here = !closed
+                && !gate.apart(&end, &k.place, budget)?
+                && k.at_own_side(parts, domain, cut)
+                && leaves_past(&gate, ce, n, parts, (t, after), budget)?;
+            let joined = Extent1d::new(r.min().min(t), r.max().max(t)).filter(|_| ends_here);
+            let (Some(joined), Some((_, run))) = (joined, runs.get_mut(i)) else {
+                return Err(SurfaceError::Undecided { t });
+            };
+            *run = joined;
+            *taken = true;
         }
     }
-    let mut out: Vec<CurveSurfaceHit> = kept.into_iter().map(|k| k.hit).collect();
+    let mut out: Vec<CurveSurfaceHit> = (kept.into_iter().zip(told_by_run))
+        .filter(|(_, taken)| !taken)
+        .map(|(k, _)| k.hit)
+        .collect();
     out.extend(
         runs.into_iter()
             .map(|(_, t)| CurveSurfaceHit::Overlap { t }),
