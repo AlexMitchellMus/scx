@@ -26,6 +26,7 @@ use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -65,7 +66,18 @@ struct Part {
 }
 
 /// The box between two corners and the ball of radius `r`, its poles and its seam `towards`.
-fn part(proofs: Proofs, [lo, hi]: [[f64; 3]; 2], r: f64, towards: [Vec3; 2]) -> Part {
+fn part(proofs: Proofs, corners: [[f64; 3]; 2], r: f64, towards: [Vec3; 2]) -> Part {
+    let p = smooth_part(proofs, corners, r, towards);
+    let body = scx_bodyq::nurbs_twin(&p.body, &[]).unwrap().body;
+    assert!(
+        (body.faces()).all(|f| matches!(f.surface(), Surface::Nurbs(_))),
+        "every face a net"
+    );
+    Part { body, ..p }
+}
+
+/// [`part`] with its planes and its ball as they are made.
+fn smooth_part(proofs: Proofs, [lo, hi]: [[f64; 3]; 2], r: f64, towards: [Vec3; 2]) -> Part {
     let smooth = under(proofs, |cx| {
         let ([x, y, z], [to_x, to_y, to_z]) = (lo, hi);
         let at = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
@@ -95,12 +107,7 @@ fn part(proofs: Proofs, [lo, hi]: [[f64; 3]; 2], r: f64, towards: [Vec3; 2]) -> 
         })
         .filter(|rim| !rim.is_empty())
         .collect();
-    let body = scx_bodyq::nurbs_twin(&smooth, &[]).unwrap().body;
-    assert!(
-        (body.faces()).all(|f| matches!(f.surface(), Surface::Nurbs(_))),
-        "every face a net"
-    );
-    Part { body, rims }
+    Part { body: smooth, rims }
 }
 
 fn rounded(
@@ -330,4 +337,109 @@ fn another_corner_asked_at_a_touch_is_refused_there() {
         let got = by(&two, &styled(corner, vec![auto])).unwrap_or_else(|e| panic!("{e}"));
         is_right(&got, 10_469.137_91, "the default by name");
     }
+}
+
+/// The cube in the ball with the faces that are planes alone (`flat`), or those that are the ball
+/// alone, as nets.
+fn half_net(proofs: Proofs, flat: bool) -> Part {
+    let p = smooth_part(proofs, CUBE, 200.0_f64.sqrt(), UPRIGHT);
+    let keep: Vec<_> = (p.body.faces())
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)) != flat)
+        .map(scx_brep::Face::id)
+        .collect();
+    let body = scx_bodyq::nurbs_twin(&p.body, &keep).unwrap().body;
+    Part { body, ..p }
+}
+
+/// Nets for the planes beside the ball itself: the ball used to be rolled over each touch, which
+/// takes 11.873 mm3 too much. And the ball a net between planes.
+#[test]
+fn nets_beside_smooth_faces_meet_in_the_same_lines() {
+    for flat in [true, false] {
+        let p = half_net(Proofs::Sample, flat);
+        let got = rounded(Proofs::Sample, &p.body, p.rims.concat(), 1.0).unwrap();
+        is_right(&got, 7_712.815_612, &format!("planes the nets: {flat}"));
+    }
+}
+
+/// Rounds so wide that nothing is left of the ball: three of them meet in each corner. The truth is
+/// the integral the module tells, which the smooth part's own rounds don't reach yet.
+#[test]
+fn rounds_that_use_up_the_ball_meet_at_the_corners() {
+    let p = half_net(Proofs::Sample, false);
+    let got = rounded(Proofs::Sample, &p.body, p.rims.concat(), 7.0).unwrap();
+    assert_eq!(got.done.body.faces().len(), 6 + 24);
+    is_right(&got, 7_265.947_384, "7");
+}
+
+/// The order in which the edges are picked, and whether two rims are of one ask, are nothing to the
+/// body.
+#[test]
+fn the_order_of_the_picks_is_nothing_to_the_body() {
+    let p = half_net(Proofs::Sample, false);
+    let touching: Vec<Vec<EdgeId>> = p.rims.iter().take(3).cloned().collect();
+    let backwards = touching.concat().into_iter().rev().collect();
+    let apart = touching
+        .iter()
+        .rev()
+        .cloned()
+        .map(round_on)
+        .collect::<Vec<_>>();
+    let volumes = [
+        vec![round_on(touching.concat())],
+        vec![round_on(backwards)],
+        apart,
+    ]
+    .map(|asks| {
+        let got = under(Proofs::Sample, |cx| blend(&p.body, &asks, cx)).unwrap();
+        volume(
+            &got.done.body,
+            RelAccuracy::new(1e-10).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value
+    });
+    for v in volumes {
+        assert!((v - volumes[0]).abs() <= 1e-6, "{volumes:?}");
+    }
+}
+
+/// The rims short of touching by less than the part resolves, their edges sharing a vertex still.
+#[test]
+fn rims_a_hair_short_of_touching_meet_too() {
+    let p = part(Proofs::Sample, CUBE, 200.0_f64.sqrt() - 5e-6, UPRIGHT);
+    let got = rounded(Proofs::Sample, &p.body, p.rims.concat(), 1.0).unwrap();
+    is_right(&got, 7_712.814_06, "5e-6 short");
+}
+
+/// A budget that runs out while the touches are looked for or built is said as that, and a stop as
+/// a stop: neither is a touch that is not built.
+#[test]
+fn a_short_budget_or_a_stop_is_not_a_refused_touch() {
+    let p = half_net(Proofs::Sample, false);
+    let asks = [BlendAsk {
+        edges: p.rims.concat(),
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    let settings = Settings::new()
+        .with_proofs(Proofs::Sample)
+        .with_geometry_promotion_disabled(true);
+    let kind = |settings: &Settings, stop: &Stop| {
+        let doc = Document::default();
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, settings, &mut scratch, stop, &NoTrace);
+        blend(&p.body, &asks, &mut cx).map_err(|e| e.kind())
+    };
+    for limit in (0..14).map(|k| 1 << k) {
+        let short = settings.with_budget(limit);
+        let e = kind(&short, &Stop::new()).err();
+        assert_eq!(e, Some(ErrorKind::Exhausted), "{limit}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    assert_eq!(kind(&settings, &stop).err(), Some(ErrorKind::Cancelled));
 }
