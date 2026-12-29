@@ -177904,6 +177904,7 @@ A sheet of several faces round one axis could be extended past the room its othe
   also for the largest size named in a refusal (up to 80 sizes solved) and for each place and row of a fit. A halt is never taken for a rim
   without a corner. What a rim costs to read is in the blend's report whether or not it is cut.
   Where a point lies on a face is paid for by what the face's boundary comes to and then by each step of the look at it (`Face::contains_uv_by`),
+  and a second look, at the foot placed in the face's box, by itself (`scx_bodyq::face_contains_paid`: a rounding beside a side it may cost a hundred times the first),
   a cap on a net by its points, a split by the uses on the outlines beside its edge, earlier splits' too (k contacts on one cap are k^2 uses), and
   the search over the asks in blocks of 64, however few edges each has.
 - **Truths.** Integrals over the outline outside the kernel, the ball's part by two separately written methods that agree within 3e-6 mm3.

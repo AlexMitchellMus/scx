@@ -934,8 +934,11 @@ impl<S: Stage> Face<'_, S> {
 
     /// [`Face::contains_uv`] for a caller that pays for it or may stop it: `charge` is told before each step
     /// of the look what it comes to, each loop's part of the boundary and each part of a pcurve enclosed near
-    /// the point. The answer is the same. The boundary itself is not told: it is paid for and
-    /// filled by [`Face::read_region_within`] before.
+    /// the point. The answer is the same.
+    ///
+    /// The boundary itself is not told: where no read has filled it yet, this fills it first, whole and
+    /// before `charge` is asked at all. A caller with a budget or a stop calls
+    /// [`Face::read_region_within`] before.
     ///
     /// # Errors
     ///

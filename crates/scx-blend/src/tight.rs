@@ -576,7 +576,6 @@ pub(crate) fn on_face_within(
         return Ok(Some(false));
     }
     // the boundary is read and paid for first, then the look at it
-    let before = budget.used();
     match face.read_region_within(budget, stop) {
         Ok(()) => {}
         Err(CurveError::Exhausted(x)) => return Err(Halt::Exhausted(x)),
@@ -589,7 +588,6 @@ pub(crate) fn on_face_within(
         crate::bend_corner::sets_the_stop(stop);
         stop.check().map_err(|_| Halt::Stopped)
     })?;
-    let read = budget.used().saturating_sub(before);
     Ok(match side {
         None => None,
         Some(UvSide::Inside) => Some(true),
@@ -597,11 +595,9 @@ pub(crate) fn on_face_within(
         // perf: an edge read only where the uv side puts the point outside, on a bridge's
         // room proof (one per wall)
         Some(UvSide::Outside) if !strict => {
-            // the side is looked for once more there and the loops gone over for their edges, each of
-            // which it pays for
-            budget.charge(read).map_err(Halt::Exhausted)?;
-            stop.check().map_err(|_| Halt::Stopped)?;
-            match scx_bodyq::face_contains(body, f, point, budget, stop) {
+            // its foot is placed in the face's box, so the side is looked for at another uv, if only by a
+            // rounding, and may cost much more than here: it pays for that look itself
+            match scx_bodyq::face_contains_paid(body, f, point, budget, stop) {
                 Ok(on) => Some(on),
                 Err(e) => match halt_of(e) {
                     Some(halt) => return Err(halt),

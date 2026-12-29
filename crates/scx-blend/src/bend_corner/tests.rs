@@ -417,10 +417,45 @@ fn a_side_of_a_cap_is_paid_for_and_stopped() {
             if k > 0 {
                 // the edges are asked too
                 let again = on(false, late);
-                assert!(again >= 2 * used, "{x} {y}: {again} after {used}");
+                assert!(again > 3 * used / 2, "{x} {y}: {again} after {used}");
             }
         }
     }
+}
+
+/// A place a rounding beside a wall's side is outside at once by its own foot, and hundreds of units are spent on it
+/// by the foot placed in the wall's box: the second look is paid for by itself, and twice the first look's price ends
+/// inside it.
+#[test]
+fn the_second_look_at_a_side_is_paid_for_by_itself() {
+    let doc = Document::default();
+    let tol = doc.resolution().approx().mm();
+    let mut seen = 0;
+    for u0 in [0.5, 0.125, 1.0, 1.25] {
+        let (draft, face) = scx_testkit::bodies::uv_window(u0).unwrap();
+        let (body, _) = draft.finish(&doc).unwrap();
+        for k in 0..400 {
+            let at = Point2::new(u0 - f64::from(k) * 1e-17, 0.371);
+            let p = body.face(face).unwrap().surface().point(at);
+            let look = |strict: bool, budget: &mut Budget, stop: &Stop| {
+                crate::tight::on_face_within(&body, face, p, tol, strict, budget, stop)
+            };
+            let (got, first) = under(u64::MAX, None, |b, s| look(true, b, s));
+            let (_, used) = under(u64::MAX, None, |b, s| look(false, b, s));
+            // outside by the first look, at a small price, and the second is another
+            if got != Ok(Some(false)) || first > 100 || used < 2 * first + 200 {
+                continue;
+            }
+            seen += 1;
+            assert_eq!(halts_past(0, &|b, s| look(false, b, s)), used);
+            for limit in [2 * first, 2 * first + 50] {
+                let (got, _) = under(limit, None, |b, s| look(false, b, s));
+                assert!(matches!(got, Err(Halt::Exhausted(_))), "{limit} of {used}");
+            }
+            break;
+        }
+    }
+    assert!(seen > 0, "no such place");
 }
 
 /// Many contacts on one cap: each split goes over the whole outline, with what the splits before it added, and
