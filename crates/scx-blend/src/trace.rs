@@ -6608,10 +6608,12 @@ struct Past {
 /// are matched to faces by id, so the links' fin orders do not matter.
 ///
 /// Where both are rounds of one radius on every face, one ball touches the support and both blends'
-/// other faces, and its foot on the support is where the rails cross ([`one_ball_crossing`]): how
-/// far that stands from `v` is taken where it is farther than the tangents' crossing (row PF11522:
-/// near the largest size that has a mitre the rails turn along each other, and cross at almost
-/// twice the tangents' distance).
+/// other faces, and its foot on the support is where the rails cross ([`crate::turn::ball_foot`],
+/// from the tangents' crossing): how far that stands from `v` is taken where it is found and is
+/// farther than the tangents' crossing. Near the largest size that has a mitre the rails turn along
+/// each other, and cross at almost twice the tangents' distance (row PF11522); and where the support
+/// bends away between the two they cross farther on than their tangents do (a slot's floor round and
+/// upright on a post, at 7.1 for 4.1, row `PF11741`).
 ///
 /// `Ok(0.0)` where it does not apply or does not read: `v` is no such corner, the other's
 /// chain or ask is not given (rims made outside a plan), its offsets vary along it (held
@@ -6637,7 +6639,23 @@ fn concave_crossing(
     let Some(vx) = body.vertex(v) else {
         return Ok(Past::default());
     };
-    let edges: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
+    stop.check()?;
+    let mut edges: Vec<EdgeId> = Vec::with_capacity(3);
+    for (k, x) in vx.edges().map(scx_brep::Edge::id).enumerate() {
+        // the corner's three are read as they come, each one more is paid before it is
+        if k >= 3 {
+            stop.check()?;
+            budget.charge(1)?;
+        }
+        // a face goes on across its own seam, which is no edge of the corner
+        if crate::ends::own_seam(body, x) {
+            continue;
+        }
+        if edges.len() == 3 {
+            return Ok(Past::default());
+        }
+        edges.push(x);
+    }
     let others: Vec<EdgeId> = edges
         .iter()
         .copied()
@@ -6761,21 +6779,41 @@ fn concave_crossing(
                 offs: [(FaceId, f64); 2],
                 face: FaceId,
                 budget: &mut Budget|
-     -> Result<Option<f64>, TraceError> {
+     -> Result<Option<Setback>, TraceError> {
         let r = match read(body, edge, t, budget, stop) {
             Ok(r) => r,
             Err(cause) => return fatal(cause).map(|()| None),
         };
         let off = |f: FaceId| offs.iter().find(|(g, _)| *g == f).map(|(_, o)| *o);
-        let [r0, r1] = r.faces;
-        let (far, own) = if r0 == face { (r1, r0) } else { (r0, r1) };
-        let (Some(own), Some(far)) = (off(own), off(far)) else {
+        let ([r0, r1], [i0, i1]) = (r.faces, r.into);
+        let ((far, i_far), (own, i_own)) = if r0 == face {
+            ((r1, i1), (r0, i0))
+        } else {
+            ((r0, i0), (r1, i1))
+        };
+        let (Some(o_own), Some(o_far)) = (off(own), off(far)) else {
             return Ok(None);
         };
-        let theta = fmath::acos(r.into[0].dot(r.into[1]).clamp(-1.0, 1.0));
+        let theta = fmath::acos(i_own.dot(i_far).clamp(-1.0, 1.0));
         let (s, c) = (fmath::sin(theta), fmath::cos(theta));
-        Ok((s > 0.0 && r.faces.contains(&face)).then(|| (far + own * c) / s))
+        let by = (o_far + o_own * c) / s;
+        let foot = r.p + i_own * by;
+        let beyond = r.p + i_far * ((o_own + o_far * c) / s);
+        Ok((s > 0.0 && own == face).then(|| Setback {
+            by,
+            foot,
+            within: foot + (beyond - foot) * 0.5,
+            far,
+        }))
     };
+    // two rounds of one radius on every face hold one ball where their rails cross
+    let one_radius = Some(g0).filter(|&r| {
+        rounds
+            && r > 0.0
+            && [g1, q0, q1]
+                .iter()
+                .all(|o| (o - r).abs() <= f64::EPSILON * r)
+    });
     for face in faces {
         if !mid.faces.contains(&face) {
             continue;
@@ -6799,6 +6837,8 @@ fn concave_crossing(
         };
         let ((x, a), (_, b)) = (turn.arrive, turn.leave);
         let (na, nb) = (n.cross(a), n.cross(b));
+        let (oe, oo) = (&se, &so);
+        let (se, so) = (se.by, so.by);
         // the arriving rail `s a + d_a na` meets the leaving one (`nb . p = d_b`) at `s`, past
         // `v` where positive; the leaving rail `s b + d_b nb` meets the arriving one
         // (`na . p = d_a`) at `s`, past `v` (behind its edge's start) where negative
@@ -6808,88 +6848,41 @@ fn concave_crossing(
             -(so - se * na.dot(nb)) / na.dot(b)
         };
         if past.is_finite() && past > 0.0 {
-            let (out, across) = if x == e { (a, na) } else { (b * -1.0, nb) };
-            let near = vx.point() + out * past + across * se;
-            let at = [(e, tv, ours), (other, ov, theirs)];
-            let foot = if rounds {
-                one_ball_crossing(body, face, at, near, budget, stop)?
-            } else {
-                None
-            };
-            let far = foot.map_or(past, |x| past.max((x - vx.point()).length()));
+            let mut far = past;
+            if let Some(r) = one_radius {
+                // the rail's own way, from its foot at `v`
+                let along = if x == e { a } else { -b };
+                let ball = crate::turn::ball_foot(
+                    body,
+                    [face, oe.far, oo.far],
+                    (r, tol),
+                    (oe.foot + along * past, oe.within),
+                    [oe.within, oo.within],
+                    budget,
+                    stop,
+                );
+                far = match ball {
+                    Ok(Some(at)) => past.max(at.distance(vx.point())),
+                    Err(crate::corner::CornerError::Exhausted(x)) => {
+                        return Err(TraceError::Exhausted(x));
+                    }
+                    Err(crate::corner::CornerError::Stopped) => return Err(TraceError::Stopped),
+                    Ok(None) | Err(_) => past,
+                };
+            }
             return Ok(Past { far, rounds });
         }
     }
     Ok(Past::default())
 }
 
-/// An edge at a corner: its id, its parameter there and its offsets by face.
-type AtCorner = (EdgeId, f64, [(FaceId, f64); 2]);
-
-/// The foot on `face` of the one ball that touches it and the other face of each of the two edges
-/// `at` that meet at a corner of `face`, by Newton from the ball over `near`
-/// ([`crate::turn::rail_x::ball_on`]). `None` where the four offsets are not one, a face is
-/// procedural (moving it into the solve's frame makes its net again, at a cost not known before)
-/// or no such ball is found: nothing is proved, it sizes a search.
-///
-/// # Errors
-///
-/// [`TraceError::Exhausted`] and [`TraceError::Stopped`] from any reading.
-// perf: one ball's solve at each end of a blend at a concave corner
-fn one_ball_crossing(
-    body: &Brep,
-    face: FaceId,
-    at: [AtCorner; 2],
-    near: Point3,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<Point3>, TraceError> {
-    let [(_, _, [(_, r), _]), _] = at;
-    let one = |(_, o): &(FaceId, f64)| (o - r).abs() <= f64::EPSILON * r;
-    if !(r > 0.0) || !at.iter().all(|(_, _, offs)| offs.iter().all(one)) {
-        return Ok(None);
-    }
-    // each edge's other face, a point between its two faces as its ball stands, and the way
-    // into that other face, on the ball's side of `face`
-    let mut sides = Vec::with_capacity(2);
-    for (edge, t, _) in at {
-        let m = match read(body, edge, t, budget, stop) {
-            Ok(m) => m,
-            Err(cause) => return fatal(cause).map(|()| None),
-        };
-        let [f0, f1] = m.faces;
-        let [i0, i1] = m.into;
-        let (far, into) = if f0 == face { (f1, i1) } else { (f0, i0) };
-        let Some(far) = body.face(far) else {
-            return Ok(None);
-        };
-        sides.push((far.surface(), m.p + (i0 + i1) * (0.5 * r), into));
-    }
-    let (Some(support), [(sa, in_a, into), (sb, in_b, _)]) = (body.face(face), sides.as_slice())
-    else {
-        return Ok(None);
-    };
-    let support = support.surface();
-    if [support, *sa, *sb]
-        .iter()
-        .any(|s| matches!(s, Surface::Procedural(_)))
-    {
-        return Ok(None);
-    }
-    match crate::turn::rail_x::ball_on(
-        [support, sa, sb],
-        support,
-        r,
-        (near, near + *into * r),
-        [*in_a, *in_b],
-        budget,
-        stop,
-    ) {
-        Ok(foot) => Ok(foot),
-        Err(crate::corner::CornerError::Exhausted(x)) => Err(TraceError::Exhausted(x)),
-        Err(crate::corner::CornerError::Stopped) => Err(TraceError::Stopped),
-        Err(_) => Ok(None),
-    }
+/// An edge's section at a point of it, as [`concave_crossing`] reads it: how far back its ball's foot
+/// on the support is, that foot, a point inside the ball and the section's other face.
+struct Setback {
+    by: f64,
+    foot: Point3,
+    within: Point3,
+    far: FaceId,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -14974,21 +14967,50 @@ impl<'a> Tracer<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, TraceError> {
+        self.on_own_seam(face, |w| w.id() == v, foot, budget, stop)
+    }
+
+    /// [`Self::on_own_seam_at`] of a seam that ends within the zone of the spine's point at `t`
+    /// (row `PF11507`).
+    fn on_own_seam_beside(
+        &self,
+        face: FaceId,
+        t: f64,
+        foot: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, TraceError> {
+        let at = self.blend.spine().jet::<0>(t, Approach::Above).point;
+        let zone = self.body.resolution().zone().mm();
+        self.on_own_seam(face, |w| w.point().distance(at) <= zone, foot, budget, stop)
+    }
+
+    /// Whether `foot` lies within the tolerance and the edge's accuracy of a seam of `face` with
+    /// an end that `ends` takes.
+    fn on_own_seam(
+        &self,
+        face: FaceId,
+        ends: impl Fn(scx_brep::Vertex<'_>) -> bool,
+        foot: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, TraceError> {
         let Some(f) = self.body.face(face) else {
             return Ok(false);
         };
         for lp in f.loops() {
             for u in lp.uses() {
+                stop.check()?;
+                budget.charge(1)?;
                 let edge = u.edge();
                 if edge.fins().any(|fin| fin.face != face)
-                    || (edge.start().id() != v && edge.end().id() != v)
+                    || !(ends(edge.start()) || ends(edge.end()))
                 {
                     continue;
                 }
                 let Ok((curve, [a, b])) = curve_of(self.body, edge.id()) else {
                     continue;
                 };
-                budget.charge(1)?;
                 let domain = Extent1d::new(a, b);
                 match curve.invert_within(foot, domain.as_ref(), budget, stop) {
                     Ok(Inversion::Inside(n))
@@ -16808,6 +16830,19 @@ impl<'a> Tracer<'a> {
                         && let Some(&face) = here.faces.get(j)
                         && here.near_join_section(*t_out, limit)
                         && here.on_own_seam_at(face, v, foot, budget, stop)?
+                    {
+                        *slot = None;
+                    }
+                    // row PF11507: nor is one at a corner whose vertex the face's own seam ends
+                    // beside, within the zone (a post's seam a hair past a slot's side, on the
+                    // floor arc's rail): past the seam the rail is on the same face
+                    if join.is_none()
+                        && let Some(([_, t_out], out)) = slot.as_ref()
+                        && let Some(&foot) = out.feet().get(j)
+                        && let Some(&face) = here.faces.get(j)
+                        && let Some(&t_end) = here.edge_t.get(usize::from(dir > 0.0))
+                        && here.near_join_section(*t_out, t_end)
+                        && here.on_own_seam_beside(face, t_end, foot, budget, stop)?
                     {
                         *slot = None;
                     }

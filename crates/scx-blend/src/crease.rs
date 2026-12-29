@@ -2499,7 +2499,16 @@ pub(crate) fn beyond_refused(
             why: RollWhy::ConeWall { .. } | RollWhy::TracedWall { .. },
             ..
         }) => Ok(false),
-        Err(InsertError::Unrolled { .. }) => Ok(true),
+        // a round's section is read of one edge: a chain with an edge in two pieces across a
+        // seam is not the crease trim's either, and the leave runs out as beside a whole edge
+        // (row PF11507)
+        Err(
+            InsertError::Unrolled { .. }
+            | InsertError::Plan(PlanError::Trace {
+                cause: crate::TraceError::SeveralEdges { .. },
+                ..
+            }),
+        ) => Ok(true),
         Err(e) => Err(e),
     }
 }
