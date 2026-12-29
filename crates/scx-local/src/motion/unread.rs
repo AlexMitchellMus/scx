@@ -134,7 +134,7 @@ const fn not_the_move(e: &LocalError) -> bool {
 /// # Errors
 ///
 /// `op`'s, and the budget spent: no step succeeds past it.
-fn step<T>(
+pub(super) fn step<T>(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
     op: impl FnOnce(&mut Cx<'_>) -> Result<T, LocalError>,
@@ -155,7 +155,7 @@ fn step<T>(
 }
 
 /// Asks the stop and charges one unit.
-fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
+pub(super) fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
     stop.check().map_err(|_| LocalError::Stopped)?;
     Ok(budget.charge(1).map_err(CurveError::from)?)
 }

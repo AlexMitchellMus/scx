@@ -16,6 +16,7 @@ use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, Moved, move_faces
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{atan2, tan};
 use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
@@ -274,5 +275,172 @@ fn a_rib_on_nets_takes_its_round_along() {
             let want = was.moved(side, t).volume();
             assert!(right(&done.body, want), "{} not {want}", vol(&done.body));
         }
+    }
+}
+
+/// Where the round at the rib's foot turns a corner of `turn` radians instead of running on smoothly.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ridge {
+    Floor,
+    Wall,
+}
+
+/// The rib 8 x 12 whose foot on the left is `round`, from the floor to the wall. With it the floor,
+/// the round and the wall.
+fn drawn(round: Segment) -> (Brep, [FaceId; 3]) {
+    let p = Point2::new;
+    let corners = [
+        p(0.0, 20.0),
+        p(0.0, 0.0),
+        p(70.0, 0.0),
+        p(70.0, 20.0),
+        p(38.0, 20.0),
+        p(38.0, 32.0),
+        p(30.0, 32.0),
+    ];
+    let mut segments = vec![Segment::line(round.end(), corners[0])];
+    segments.extend(corners.windows(2).map(|w| Segment::line(w[0], w[1])));
+    segments.push(Segment::line(corners[6], round.start()));
+    segments.push(round);
+    let last = segments.len() - 1;
+    let region = Region::new(segments, vec![], doc().resolution()).unwrap();
+    let span = Span::new(mm(0.0), mm(LONG));
+    let made = scx_make::extrude(&region, &plain(), span, &mut PlainCx::new().cx(&doc())).unwrap();
+    let walls = &made.faces.walls[0];
+    let named = [walls[0], walls[last], walls[last - 1]];
+    (made.body, named)
+}
+
+/// The round of radius 2 from the wall down to the floor, turning a corner of `turn` where `at` says.
+fn off_by(turn: f64, at: Ridge) -> Segment {
+    let (s, c) = (2.0 * turn, 2.0 * (1.0 - turn * turn / 2.0));
+    let p = Point2::new;
+    let (centre, up, down) = match at {
+        Ridge::Floor => (p(28.0, 20.0 + c), p(30.0, 20.0 + c), p(28.0 + s, 20.0)),
+        Ridge::Wall => (p(30.0 - c, 22.0), p(30.0, 22.0 - s), p(30.0 - c, 20.0)),
+    };
+    Segment::arc(centre, up, down, Sense::Reversed)
+}
+
+/// t2 1381D: only a rail shown to be tangent takes the round along, and each of its two is asked. A round
+/// that meets the floor or the wall in a ridge of 5e-5 is no neighbour's to move: it stays where it is or
+/// the move is refused, on nets too; the same round without the ridge goes.
+#[test]
+fn a_round_with_a_ridge_at_either_rail_is_not_carried() {
+    for (at, turn) in [
+        (Ridge::Floor, 0.0),
+        (Ridge::Floor, 5.0e-5),
+        (Ridge::Wall, 5.0e-5),
+    ] {
+        let (b, [floor, round, wall]) = drawn(off_by(turn, at));
+        let was = vol(&b);
+        let nets = [floor, round, wall]
+            .iter()
+            .fold(b.clone(), |b, &f| with_nurbs_image(&b, f));
+        for (kind, b) in [("plain", &b), ("nets", &nets)] {
+            for (f, t, more) in [
+                (floor, Vec2::new(0.0, 1.0), 30.0 * LONG),
+                (floor, Vec2::new(0.0, -1.0), -30.0 * LONG),
+                (wall, Vec2::new(-1.0, 0.0), 12.0 * LONG),
+                (wall, Vec2::new(1.0, 0.0), -12.0 * LONG),
+            ] {
+                let name = format!("{at:?} {turn:e} {kind} {f:?} by {t:?}");
+                let carried = |d: &Done<Moved>| (vol(&d.body) - was - more).abs() < 1.0e-6;
+                match mv(b, f, t) {
+                    Ok(done) => assert_eq!(carried(&done), turn == 0.0, "{name}"),
+                    Err(LocalError::Refused(_)) if turn > 0.0 => {}
+                    Err(e) => panic!("{name}: {e}"),
+                }
+            }
+        }
+    }
+}
+
+/// A foot that is no arc but a spline: whether it is tangent is read to the fit of a net only, so it is
+/// refused by name, tangent or a hair off, and never carried or left behind.
+#[test]
+fn a_spline_at_the_foot_is_refused_and_not_carried() {
+    let p = Point2::new;
+    let k = 1.1;
+    for off in [0.0, 5.0e-5] {
+        let [a, b, c, d] = [
+            p(30.0, 22.0),
+            p(30.0, 22.0 - k),
+            p(30.0 - k, 20.0 + off),
+            p(28.0, 20.0),
+        ];
+        // The cubic of the four, raised a degree.
+        let mix = |a: Point2, b: Point2, s: f64| a + (b - a) * s;
+        let ends = [a, mix(a, b, 0.75), mix(b, c, 0.5), mix(c, d, 0.25), d];
+        let (b, [floor, round, wall]) = drawn(Segment::bezier(&ends).unwrap());
+        for (f, t) in [
+            (floor, Vec2::new(0.0, 1.0)),
+            (floor, Vec2::new(0.0, -1.0)),
+            (wall, Vec2::new(-1.0, 0.0)),
+            (wall, Vec2::new(1.0, 0.0)),
+        ] {
+            match mv(&b, f, t) {
+                Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::TouchesBlend {
+                    faces,
+                }))) => assert_eq!(faces, [round]),
+                other => panic!("{off:e} {f:?} by {t:?}: {:?}", other.map(|d| vol(&d.body))),
+            }
+        }
+    }
+}
+
+/// The work of a move with its round is one sum on one budget, the reading, what was only asked and both moves
+/// of a body whose nets stay nets: told by the report where it is made, by the scratch where it is
+/// not, and never under a grant short of it.
+#[test]
+fn the_reading_and_the_move_share_one_budget() {
+    let (b, sides) = rib((8.0, 12.0), 0.0, [2.0, 2.0]).solid();
+    let nets = sides
+        .iter()
+        .fold(b.clone(), |b, &f| with_nurbs_image(&b, f));
+    let d = doc();
+    let (stop, trace) = (Stop::new(), scx_brep::op::NoTrace);
+    let run = |b: &Brep, f: FaceId, t: Vec2, kept: bool, grant: u64| {
+        let settings = scx_brep::op::Settings::new()
+            .with_geometry_promotion_disabled(kept)
+            .with_budget(grant);
+        let mut scratch = scx_brep::op::Scratch::new();
+        let mut cx = scx_brep::op::Cx::new(&d, &settings, &mut scratch, &stop, &trace);
+        let by = Motion::Translate(Vec3::new(t.x, t.y, 0.0));
+        let made = move_faces(b, &[f], by, &mut cx);
+        (made, scratch.unreported())
+    };
+    let all = u64::MAX;
+    for (body, kept) in [(&b, false), (&nets, false), (&nets, true)] {
+        for (side, t) in [
+            (5, Vec2::new(-1.0, 0.0)),
+            (5, Vec2::new(1.0, 0.0)),
+            (6, Vec2::new(0.0, 1.0)),
+            (6, Vec2::new(0.0, -1.0)),
+        ] {
+            let (made, lost) = run(body, sides[side], t, kept, all);
+            let work = made.unwrap().report.work;
+            assert_eq!(lost, 0);
+            let (made, _) = run(body, sides[side], t, kept, work);
+            assert_eq!(made.unwrap().report.work, work);
+            for grant in [
+                0,
+                1,
+                work / 8,
+                work / 4,
+                work / 2,
+                work - work / 4,
+                work - 1,
+            ] {
+                let (made, lost) = run(body, sides[side], t, kept, grant);
+                let e = made.map(|d| d.report.work).unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant} of {work}: {e:?}");
+                assert!(grant == 0 || lost > 0, "{grant} of {work}");
+            }
+        }
+        // A round used up on the way is refused with what it cost told.
+        let (made, lost) = run(body, sides[5], Vec2::new(-29.0, 0.0), kept, all);
+        assert!(matches!(made, Err(LocalError::Refused(_))));
+        assert!(lost > 0);
     }
 }

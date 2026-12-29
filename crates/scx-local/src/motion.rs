@@ -50,7 +50,7 @@
 //! **A round in an inside corner (PF11620).** That is for a round on an outside edge. A round
 //! between a flat face moved straight and a wall that rises from it goes with the face, in and out
 //! ([`foot`]), as the pin's `transform_face` takes it since #37981 and #42585. A turned face still
-//! meets the round where it is.
+//! meets the round where it is, and an offset ([`Motion::Offset`]) of the same face is refused as below.
 //!
 //! Anything else (an offset, a moved face that is not a plane, a round that is not an analytic
 //! cylinder or is a stored blend, a plane that turns off the ruling's direction, one tangent to
@@ -93,6 +93,7 @@ use scx_boolean::{BooleanError, with_analytics};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_check::{CheckError, Finding, Undecided};
+use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -110,6 +111,7 @@ use crate::read_nets::{Pick, Read};
 use crate::replace::{Carry, GapCause, ReplaceRefusal, absent, replace_carrying};
 use crate::runs_on::say_runs_on;
 use crate::swept::{Apart, Swept};
+use unread::{pay, step};
 
 /// The most the normals of two faces across an edge may differ, radians, for the edge to be
 /// taken as a tangent joint of a blend.
@@ -355,7 +357,12 @@ pub fn move_faces(
     let goes = |&f: &FaceId| Some((f, Goes::of(body.face(f)?, by)));
     let asks: Vec<_> = faces.iter().filter_map(goes).collect();
     let done = say_left_standing(done, body, &asks, cx);
-    say_runs_on(done, body, &asks, cx)
+    let work = done.report.work;
+    let said = say_runs_on(done, body, &asks, cx);
+    if said.is_err() {
+        cx.scratch.note_unreported(work);
+    }
+    said
 }
 
 /// [`move_faces`] for a caller that reads the result's crossings itself (`scx-offset`'s direct
@@ -511,27 +518,48 @@ fn moved_by_route(
         } => Some(shift),
         _ => None,
     };
-    let mut read = 0;
-    let foot = match straight.filter(|_| sweep == Sweep::Asked) {
-        Some(t) => {
-            let mut budget = cx.budget();
-            let foot = foot::foot(body, &moved, t, &mut budget, cx);
-            read = budget.used();
-            cx.scratch.note_unreported(read);
-            foot?
-        }
-        None => None,
+    // No round is left behind by the whole body moved as one, nor by no move.
+    let whole = moved.len() == body.faces().len();
+    let asked = |t: &Vec3| sweep == Sweep::Asked && !whole && *t != Vec3::ZERO;
+    let Some(t) = straight.filter(asked) else {
+        return by_passes(body, faces, (by, map), sweep, cx);
     };
-    let mut done = match &foot {
-        Some(foot) => Some(with_foot(body, faces, (by, map), foot, cx)?),
-        None => by_passes(body, faces, (by, map), sweep, cx)?,
-    };
-    // What the reading cost goes into the move's report.
-    if let Some(done) = &mut done {
-        let since = cx.scratch.unreported().saturating_sub(read);
-        done.report.work += cx.scratch.take_unreported(since);
+    // The reading and the move share one budget: its work is told once, on either way out.
+    let since = cx.scratch.unreported();
+    let mut budget = cx.budget();
+    let mut made = with_rounds(body, (faces, &moved), t, (by, map), &mut budget, cx);
+    cx.scratch.take_unreported(since);
+    if let Ok(Some(done)) = &mut made {
+        done.report.work = budget.used();
+    } else {
+        cx.scratch.note_unreported(budget.used());
     }
-    Ok(done)
+    made
+}
+
+/// The move by `t`, on `budget`, of `faces` and of the rounds in their inside corners, if any.
+fn with_rounds(
+    body: &Brep,
+    (faces, moved): (&[FaceId], &BTreeSet<FaceId>),
+    t: Vec3,
+    (by, map): (Motion, Option<Affine>),
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, LocalError> {
+    match foot::foot(body, moved, t, budget, cx)? {
+        Some(foot) => with_foot(body, faces, (by, map), &foot, budget, cx).map(Some),
+        None => step(
+            budget,
+            cx,
+            |cx| by_passes(body, faces, (by, map), Sweep::Asked, cx),
+            |done| told(done.as_ref()),
+        ),
+    }
+}
+
+/// The work `done` reports.
+fn told(done: Option<&Done<Moved>>) -> u64 {
+    done.map_or(0, |done| done.report.work)
 }
 
 /// The move `by` of `faces` with the rounds of `foot`.
@@ -539,86 +567,125 @@ fn moved_by_route(
 /// What the faces pass on the way is asked first, the rounds left where they are: a face that closes or
 /// lands on the way can take its rounds with it, and the body is then the same whichever way they
 /// went. A pocket's floor that goes out through the far side leaves a through hole and what is left of
-/// its rounds, as before ([`foot::is_floor`]). Where else the faces pass something that does not go with
+/// its rounds, as before ([`foot::are_floors`]). Where else the faces pass something that does not go with
 /// them, the round would have to be made again, which is refused by name.
 ///
 /// A body with nets is moved as its planes and cylinders, as one whose faces pass others is
 /// ([`swept`]): two loops that cross on a net are not seen. With promotion off ([`Cx::promotes`]) that
-/// is for its answer alone, and the nets are moved.
+/// is for its answer alone, and the nets are moved. A move that takes its rounds with it, or goes out through
+/// the far side, is made of the body given whatever the setting, as one without a round is.
 fn with_foot(
     body: &Brep,
     faces: &[FaceId],
     (by, map): (Motion, Option<Affine>),
     foot: &foot::Foot,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
     let own = body;
     let body = foot.read.as_ref().unwrap_or(own);
-    // perf: the move is made twice on a body with nets where they are to stay nets.
-    let twice = foot.read.is_some() && !cx.promotes();
     let torn = || {
         LocalError::from(MoveRefusal::TouchesBlend {
             faces: foot.rounds.iter().copied().collect(),
         })
     };
-    let kept = |done: &Done<Moved>, f: FaceId| done.changes.faces.kept(f).len();
-    if let Some(asks) = level_asks(body, faces, by)?
-        && crate::passes::squeezed::<Moved>(body, &asks, cx)
-            .map_err(pass_error)?
-            .is_some()
-    {
-        let done = by_passes(body, faces, (by, map), Sweep::Asked, cx)?.ok_or_else(torn)?;
-        if foot.rounds.iter().any(|&f| kept(&done, f) > 0) {
-            return Err(torn());
+    let passed = |budget: &mut Budget, cx: &mut Cx<'_>, gone: &[FaceId]| {
+        let done = step(
+            budget,
+            cx,
+            |cx| by_passes(own, faces, (by, map), Sweep::Asked, cx),
+            |done| told(done.as_ref()),
+        )?
+        .ok_or_else(torn)?;
+        let kept = (done.changes.faces).kept_index(|_| pay(budget, cx.stop))?;
+        for &f in gone {
+            pay(budget, cx.stop)?;
+            if kept.of(f).next().is_some() {
+                return Err(torn());
+            }
         }
-        return if twice {
-            by_passes(own, faces, (by, map), Sweep::Asked, cx)?.ok_or_else(torn)
-        } else {
-            Ok(done)
-        };
+        Ok(done)
+    };
+    if let Some(asks) = level_asks(body, faces, by)? {
+        let squeezed = step(
+            budget,
+            cx,
+            |cx| crate::passes::squeezed::<Moved>(body, &asks, cx).map_err(pass_error),
+            |made| match made {
+                Some(Squeezed::Closed(done) | Squeezed::Landed(done)) => done.report.work,
+                None => 0,
+            },
+        )?;
+        if squeezed.is_some() {
+            let rounds: Vec<FaceId> = foot.rounds.iter().copied().collect();
+            return passed(budget, cx, &rounds);
+        }
     }
     let mut with = Vec::with_capacity(faces.len());
     if let Some(map) = &map {
         for &f in faces {
+            pay(budget, cx.stop)?;
             let face = body.face(f).ok_or_else(|| absent(f.into()))?;
             with.push((f, face.surface().transformed(map)?.0));
         }
     }
-    let since = cx.scratch.unreported();
-    if let Swept::Made(done) = swept(body, &with, by, map.as_ref(), cx)? {
-        let mut through = !faces.iter().any(|&f| kept(&done, f) > 0);
+    let swept = step(
+        budget,
+        cx,
+        |cx| swept(body, &with, by, map.as_ref(), cx),
+        |swept| match swept {
+            Swept::Made(done) => done.report.work,
+            Swept::Clear | Swept::Unread => 0,
+        },
+    )?;
+    if let Swept::Made(done) = swept {
+        let kept = (done.changes.faces).kept_index(|_| pay(budget, cx.stop))?;
+        let mut through = true;
         for &f in faces {
-            through = through && foot::is_floor(body, f)?;
+            pay(budget, cx.stop)?;
+            through = through && kept.of(f).next().is_none();
         }
-        if through {
-            return Ok(*done);
+        if through && foot::are_floors(body, faces, budget, cx)? {
+            return if foot.read.is_some() {
+                passed(budget, cx, faces)
+            } else {
+                Ok(*done)
+            };
         }
+        let Some(slid) = &foot.slid else {
+            return Err(torn());
+        };
         // Only what goes with the faces may stand in their way: a corner's patch, or the next
         // wall's round, which they meet at a point.
-        let along =
-            |f: FaceId| faces.contains(&f) || foot.rounds.contains(&f) || foot.still.contains(&f);
-        if body
-            .faces()
-            .any(|f| !along(f.id()) && kept(&done, f.id()) != 1)
-        {
-            return Err(torn());
+        let moved: BTreeSet<FaceId> = faces.iter().copied().collect();
+        for f in body.faces().map(scx_brep::Face::id) {
+            pay(budget, cx.stop)?;
+            let along = moved.contains(&f) || foot.rounds.contains(&f) || slid.still.contains(&f);
+            if !along && kept.of(f).count() != 1 {
+                return Err(torn());
+            }
         }
     }
-    let read = cx.scratch.take_unreported(since);
+    let slid = foot.slid.as_ref().ok_or_else(torn)?;
     let all: Vec<FaceId> = faces.iter().chain(&foot.rounds).copied().collect();
     let by = (
-        Motion::Translate(foot.by),
-        Some(Affine::translation(foot.by)),
+        Motion::Translate(slid.by),
+        Some(Affine::translation(slid.by)),
     );
-    let how = (Sweep::Asked, &foot.still);
-    let mut done = moved_as_given(body, &all, by, how, cx)?.ok_or_else(torn)?;
-    if twice {
-        let work = done.report.work;
-        done = moved_as_given(own, &all, by, how, cx)?.ok_or_else(torn)?;
-        done.report.work += work;
-    }
-    done.report.work += read;
-    Ok(done)
+    let how = (Sweep::Asked, &slid.still);
+    // perf: the move is made twice on a body with nets where they are to stay nets.
+    let twice = foot.read.is_some() && !cx.promotes();
+    let mut made = |body: &Brep| {
+        step(
+            budget,
+            cx,
+            |cx| moved_as_given(body, &all, by, how, cx),
+            |done| told(done.as_ref()),
+        )?
+        .ok_or_else(torn)
+    };
+    let done = made(body)?;
+    if twice { made(own) } else { Ok(done) }
 }
 
 /// The move of `faces`, those that close on the way and the planes that land read first.
@@ -1083,7 +1150,7 @@ fn nurbs_offset(
     face: FaceId,
     d: Length,
     aim: f64,
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
     stop: &scx_num::budget::Stop,
 ) -> Result<Surface, LocalError> {
     use scx_surface::OffsetProof;
@@ -1115,7 +1182,7 @@ fn revolved_offset(
     face: FaceId,
     d: Length,
     aim: f64,
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
     stop: &scx_num::budget::Stop,
 ) -> Result<Surface, LocalError> {
     use scx_surface::RevolvedError;
@@ -1212,7 +1279,7 @@ fn touches_blend(
     body: &Brep,
     (moved, still): (&BTreeSet<FaceId>, &BTreeSet<FaceId>),
     (with, rigid): (&[(FaceId, Surface)], bool),
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Vec<FaceId>, LocalError> {
     let tol = cx.doc.resolution().zone().mm();
