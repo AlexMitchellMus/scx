@@ -51,6 +51,7 @@ use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::{BodyKind, body_kind, representation_params};
 use scx_p21::units::{UnitKind, length_mm, listed};
 
+use crate::turned::Turn;
 use crate::units::scaled;
 
 mod assembly;
@@ -615,11 +616,24 @@ pub enum Unchecked {
 
 /// What bodies of one kind (solids, or sheets) add up to.
 #[derive(Clone, Copy, Debug)]
+#[allow(clippy::large_enum_variant)] // a plain `Copy` value, and nearly every one is `Known`
 enum Totals {
     /// They cannot be added up, and why.
     Unknown(Why),
     /// Their sums.
     Known(Sum),
+}
+
+/// Which of the places some bodies stand in may be turned by the digits its axes are written with.
+#[derive(Clone, Copy, Debug)]
+#[allow(clippy::large_enum_variant)] // a plain `Copy` value, held inline in each `Sum`
+enum Turns {
+    /// None.
+    None,
+    /// This one, and all the bodies stand in it.
+    One(Turn),
+    /// More than one, or one that only some of the bodies stand in.
+    Several,
 }
 
 /// The sums of some bodies.
@@ -631,6 +645,16 @@ struct Sum {
     by_volume: [f64; 3],
     /// Their area-weighted centres, not yet divided.
     by_area: [f64; 3],
+    /// How far each of the two may be off by the digits the file writes its places with, and by the
+    /// rounding of these ([`Written::turn`](crate::turned::Written::turn)).
+    written: [f64; 2],
+    /// The same if directions that seem exact were rounded too
+    /// ([`Written::open`](crate::turned::Written::open)).
+    open: [f64; 2],
+    /// What of `open` is not by the one place of `turns`.
+    others: [f64; 2],
+    /// Which of the places they stand in the digits may have turned.
+    turns: Turns,
     /// Whether each has one shell.
     single_shells: bool,
     /// Whether any has the centre of its volume, which is not its area's.
@@ -648,6 +672,10 @@ impl Sum {
         area: 0.0,
         by_volume: [0.0; 3],
         by_area: [0.0; 3],
+        written: [0.0; 2],
+        open: [0.0; 2],
+        others: [0.0; 2],
+        turns: Turns::None,
         single_shells: true,
         closed: false,
         any: false,
@@ -669,11 +697,21 @@ impl Sum {
             let ([ax, ay, az], [bx, by, bz]) = (a, b);
             [ax + bx, ay + by, az + bz]
         };
+        let both = |[av, aa]: [f64; 2], [bv, ba]: [f64; 2]| [av + bv, aa + ba];
         Self {
             volume: self.volume + more.volume,
             area: self.area + more.area,
             by_volume: sum(self.by_volume, more.by_volume),
             by_area: sum(self.by_area, more.by_area),
+            written: both(self.written, more.written),
+            open: both(self.open, more.open),
+            others: both(self.others, more.others),
+            turns: match (self.turns, more.turns) {
+                (Turns::None, Turns::None) => Turns::None,
+                (turns, _) if !more.any => turns,
+                (_, turns) if !self.any => turns,
+                _ => Turns::Several,
+            },
             single_shells: self.single_shells && more.single_shells,
             closed: self.closed || more.closed,
             any: self.any || more.any,
@@ -727,6 +765,10 @@ fn totals<'p>(
             area: m.area,
             by_volume: m.centroid.map(|c| c * m.volume),
             by_area: m.centroid.map(|c| c * m.area),
+            written: [0.0; 2],
+            open: [0.0; 2],
+            others: [0.0; 2],
+            turns: Turns::None,
             single_shells: m.shells <= 1,
             closed: m.closed,
             any: true,
@@ -923,14 +965,56 @@ fn judged_box(stated: [[f64; 3]; 2], found: Extent3d, limit: Near) -> Judged {
     near(Value::Box(stated), ends, limit.of(diagonal(found)))
 }
 
-/// A centre against the bodies', `weighted / w`, by what is near for their `size` (nothing to
-/// compare when the weight is not positive).
-fn centre(stated: [f64; 3], weighted: [f64; 3], w: f64, size: f64, limit: Near) -> Judged {
+/// A centre against that of `sum`'s volume, or of its area (`by_area`), by what is near for their
+/// `size` (nothing to compare when that has no weight).
+///
+/// Where it is further off, the digits the file writes the places with may still allow it. How far
+/// they do is a bound on the way a point goes, not a proof that it goes there. Beyond the widest, that
+/// of [`Written::open`](crate::turned::Written::open), it differs. Within that the centre matches
+/// only where all the bodies are turned by one place and directions are found for it that are written
+/// with the same digits and take them there ([`Turn::takes`]), and it differs where no turn does
+/// ([`Turn::keeps`]). Else the digits leave it open: where none are found, where several places are
+/// turned, and where they allow more than the `size`.
+fn centre(stated: [f64; 3], sum: &Sum, by_area: bool, size: f64, limit: Near) -> Judged {
+    let (weighted, w, [written, open, others]) = if by_area {
+        let digits = [sum.written, sum.open, sum.others].map(|[_, by_area]| by_area);
+        (sum.by_area, sum.area, digits)
+    } else {
+        let digits = [sum.written, sum.open, sum.others].map(|[by_volume, _]| by_volume);
+        (sum.by_volume, sum.volume, digits)
+    };
     if w.is_nan() || w <= 0.0 {
         return Judged::Skipped(Why::NoSize);
     }
     let measured = weighted.map(|x| x / w);
-    near(Value::Point(stated), Value::Point(measured), limit.of(size))
+    let judged = near(Value::Point(stated), Value::Point(measured), limit.of(size));
+    let Judged::Off {
+        compared: Some(Compared { off, limit }),
+        ..
+    } = judged
+    else {
+        return judged;
+    };
+    let (digits, open, others) = (written / w, open / w, others / w);
+    // Nothing is within a limit that is none, or below 0.
+    if limit.is_nan() || limit < 0.0 || off > limit + open {
+        return judged;
+    }
+    match sum.turns {
+        Turns::One(turn) if others <= limit => {
+            let slack = limit + others;
+            if !turn.keeps(measured, stated, slack) {
+                judged
+            } else if off > limit + digits || digits > size || !turn.takes(measured, stated, slack)
+            {
+                Judged::Skipped(Why::FewDigits)
+            } else {
+                let limit = limit + digits;
+                Judged::Matches(Some(Compared { off, limit }))
+            }
+        }
+        _ => Judged::Skipped(Why::FewDigits),
+    }
 }
 
 /// Figure `stated` of a part against its bodies, `sums` giving the totals of its solids
@@ -980,14 +1064,10 @@ fn judged(
         (Kind::Area | Kind::SheetArea | Kind::WettedArea, Value::Number(a)) => {
             scalar(a, sum.area, limits.area)
         }
-        (Kind::Centre, Value::Point(c)) => {
-            centre(c, sum.by_volume, sum.volume, size(sum), limits.centre)
-        }
+        (Kind::Centre, Value::Point(c)) => centre(c, sum, false, size(sum), limits.centre),
         // Not even where the two agree: the file may state the wrong one of them.
         (Kind::SheetCentre, Value::Point(_)) if sum.closed => Judged::Skipped(Why::CentreOfVolume),
-        (Kind::SheetCentre, Value::Point(c)) => {
-            centre(c, sum.by_area, sum.area, size(sum), limits.centre)
-        }
+        (Kind::SheetCentre, Value::Point(c)) => centre(c, sum, true, size(sum), limits.centre),
         _ => Judged::Skipped(Why::Unsupported),
     }
 }
