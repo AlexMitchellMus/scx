@@ -101,7 +101,8 @@ pub(crate) enum Lines {
 /// taken once, the net's own where it is one of them, and otherwise the copy's nearer the net.
 /// `None` where the copies cannot all be told ([`copies_over`]): an empty list says that no line
 /// lies in the range. Over more than `most` lines the walk ends with more than `most`, so that its
-/// work is a search on each copy and that many lines, whatever the net has.
+/// work is a search on each copy and that many lines, whatever the net has. A list of `most` or
+/// fewer has every line; a longer one can have a line twice, or not have one.
 pub(crate) fn net_lines(
     s: &Surface,
     dir: Dir,
@@ -153,12 +154,16 @@ pub(crate) fn net_lines(
             }
         }
     }
+    // A list that stopped keeps the lines that two copies share, so that it has more than `most`.
+    let stopped = out.len() > most;
     if which == Lines::Inner {
         out.extend(cuts_within(period, [base, last], (lo, hi))?);
     }
     if out.len() > own {
         out.sort_by(f64::total_cmp);
-        out.dedup();
+        if !stopped {
+            out.dedup();
+        }
     }
     Some(out)
 }
