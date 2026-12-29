@@ -441,6 +441,47 @@ fn a_diagonal_rod_moved_along_itself_keeps_its_dip() {
     }
 }
 
+/// A rod square to a ring's own axis beside its equator, the contact at a double. One step nearer is a crossing
+/// that is certain. For radii 20, 5 and 8 the step below 33 is `16 h` with `h = 2^-51`: the rod's place goes out by
+/// `8 h` at the most and the radii down by `4 h`, `h` and `h`. Every direction is an axis, and a
+/// unit vector along one has no other length.
+#[test]
+fn one_step_into_a_ring_along_an_axis_crosses() {
+    for (big, tube, r) in [(20.0, 5.0, 8.0), (20.0, 6.0, 7.0), (20.0, 5.0, 9.0)] {
+        let reach: f64 = big + tube + r;
+        for (out, along) in [
+            (X, Vec3::Y),
+            (Vec3::Y, X),
+            (X * -1.0, Vec3::Y),
+            (Vec3::Y * -1.0, X),
+        ] {
+            for first in [X, Vec3::Y] {
+                let ring = torus(
+                    frame(p(0.0, 0.0, 0.0), Z, first),
+                    big,
+                    tube,
+                    Sense::Forward,
+                    TURN,
+                    TURN,
+                );
+                let told = |steps: u64| {
+                    let at = out * f64::from_bits(reach.to_bits() - steps);
+                    let at = frame(p(at.x, at.y, at.z), along, Z);
+                    union_touches(&ring, &cylinder(at, r, Sense::Forward, TURN, [-40.0, 40.0]))
+                };
+                assert_eq!(told(0), (1, false), "{big} {tube} {r} {out:?} {first:?}");
+                for steps in [1, 2, 3] {
+                    assert_eq!(
+                        told(steps),
+                        (0, false),
+                        "{big} {tube} {r} {out:?} {first:?} {steps}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// A caller who means a contact stores the nearest doubles: off the axes, and far out, the pair then stands in
 /// each other or apart by a rounding. It touches all the same.
 #[test]

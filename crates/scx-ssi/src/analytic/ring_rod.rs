@@ -34,9 +34,11 @@
 //!   what a copy of them may round, and only for a caller that leaves a lens out; or, for one that
 //!   asks for them as they were placed ([`Places::Rounded`](super::Places::Rounded)), where the dip is one
 //!   the pair may have got by being stored: numbers that round to the stored ones are shown to have the
-//!   walls clear of each other ([`Gap::may_be_clear`]). A dip that no such numbers take away is
-//!   certain, and crosses. Walls read off nets ([`Places::Read`](super::Places::Read)) have no caller's
-//!   numbers: there it is a dip no deeper than the reading is proved to be off by;
+//!   walls clear of each other ([`Gap::may_be_clear`]), their directions as stored. A dip that no such
+//!   numbers take away is certain, and crosses. Walls read off nets
+//!   ([`Places::Read`](super::Places::Read)) have no caller's
+//!   numbers: there it is a dip no deeper than the reading is proved to be off by, which shows no contact: the
+//!   nets may be in each other, and who shares the place owes that;
 //! - anything else crosses.
 //!
 //! Two least places are two touches, each asked of the faces by itself, however little `f` rises
@@ -113,38 +115,27 @@ impl Gap<'_> {
     }
 
     /// Whether numbers that round to the stored ones have the walls nowhere in each other: a caller who
-    /// meant a touch may have given this pair. Shown by such a pair and not by a bound: every stored
-    /// number is moved the way that opens the gap at `angle`, by just under half its step to the next double
-    /// *that way* ([`moved`]), and the pair they make is asked exactly. Where it is still in itself, or
-    /// cannot be told, the answer is no, and the pair crosses.
+    /// meant a touch may have given this pair. Shown by such a pair and not by a bound: the two places and the
+    /// three radii are moved the way that opens the gap at `angle`, each number by just under half its step to
+    /// the next double *that way* ([`moved`]), and the pair they make is asked exactly. Where it is still in
+    /// itself, or cannot be told, the answer is no, and the pair crosses.
     ///
-    /// The stored numbers are the two places, the ring's axis and first direction, the rod's axis and the
-    /// three radii; the ring's second direction follows from its two others.
+    /// The directions stay as they are stored. A frame's are unit vectors and square to each other, so their
+    /// coordinates do not round each for itself: `x` moved from `(1, 0, 0)` to a number under 1 would only
+    /// draw the ring's circle in, which no ring torus does.
     fn may_be_clear(&self, angle: f64, rod: &Revolution, near: &[f64]) -> Option<bool> {
         let (sn, cs) = fmath::sin_cos(angle);
-        let (q, w) = self.way(angle);
-        let l = w.normalized()?.as_vec();
+        let l = self.way(angle).1.normalized()?.as_vec();
         let axes = &self.ring.axes;
         let n = axes.x * l.x + axes.y * l.y + axes.z * l.z;
-        // The frame's own third axis, whichever way the wall's normal has turned it.
-        let z = if axes.z.cross(axes.x).dot(axes.y) < 0.0 {
-            -axes.z
-        } else {
-            axes.z
-        };
-        // How far along the rod the place lies from the rod's stored origin.
-        let run = (axes.point([q.x, q.y, q.z]) - rod.axes.o).dot(rod.axes.z);
-        // Each opens the gap the way its place, or what it carries, goes along `n`: the rod's with it, the
-        // ring's against it. The ring's point is `big (cs x + sn (z cross x))` from its centre.
+        // The rod's place opens the gap along `n` and the ring's against it; the ring's point there is `big`
+        // along its own way out.
         let centre = moved3(axes.o.to_vec(), -n)?;
-        let x = moved3(axes.x, -(n * cs + n.cross(z) * sn))?;
-        let z = moved3(z, -(axes.x.cross(n) * sn))?;
-        let y = exact::cross(&z, &x).ok()?;
         let big = moved(self.big, -(l.x * cs + l.y * sn))?;
         let on = moved3(rod.axes.o.to_vec(), n)?;
-        let d = moved3(rod.axes.z, n * run)?;
         let radii = [moved(self.r_t, -1.0)?, moved(self.r_c, -1.0)?];
-        let apart = exact::Apart::of((centre, [x, y], big), (on, d), near).ok()?;
+        let [x, y, d] = [axes.x, axes.y, rod.axes.z].map(|v| exact::exactly(v).ok());
+        let apart = exact::Apart::of((centre, [x?, y?], big), (on, d?), near).ok()?;
         apart.all_past(&radii).ok()
     }
 
@@ -191,9 +182,10 @@ fn moved(x: f64, toward: f64) -> Option<Rational> {
     } else {
         x.next_down()
     };
-    // Exact: the step is a power of two.
-    let half = Rational::from_f64((next - x) * (0.5 - f64::from(f32::EPSILON))).ok()?;
-    stored.try_add(&half).ok()
+    // The step between neighbours is a double; its part need not be one, beside the least of them.
+    let step = Rational::from_f64(next - x).ok()?;
+    let part = Rational::from_f64(0.5 - f64::from(f32::EPSILON)).ok()?;
+    stored.try_add(&step.try_mul(&part).ok()?).ok()
 }
 
 /// [`moved`], of each coordinate by its own part of `toward`.
@@ -403,4 +395,52 @@ pub(super) fn touch(
         Intersection::pieces(Vec::new(), points)
     };
     Some((Closed::Solved(met), sampled))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use core::cmp::Ordering;
+
+    use super::*;
+
+    /// Strictly between the double and the middle to the next one, also where the step is the least double or
+    /// two of them, which no double halves so; and the closer step below a power of two.
+    #[test]
+    fn a_number_moved_still_rounds_to_itself() {
+        let least = f64::from_bits(1);
+        for x in [
+            least,
+            f64::MIN_POSITIVE,
+            2.0 * f64::MIN_POSITIVE,
+            5e-308,
+            1.0,
+            20.0,
+            33.0,
+            8.0,
+            -8.0,
+            1e300,
+        ] {
+            for toward in [1.0, -1.0] {
+                let next = if toward > 0.0 {
+                    x.next_up()
+                } else {
+                    x.next_down()
+                };
+                let at = |x: f64| Rational::from_f64(x).unwrap();
+                let there = moved(x, toward).unwrap();
+                let off = there.try_sub(&at(x)).unwrap().abs();
+                let twice = off.try_add(&off).unwrap();
+                assert!(!off.is_zero(), "{x:e} {toward}");
+                assert_eq!(
+                    twice.try_cmp(&at((next - x).abs())),
+                    Ok(Ordering::Less),
+                    "{x:e} {toward}"
+                );
+            }
+        }
+        assert!(moved(0.0, 1.0).unwrap().is_zero());
+        assert_eq!(moved(f64::MAX, 1.0), None);
+    }
 }
