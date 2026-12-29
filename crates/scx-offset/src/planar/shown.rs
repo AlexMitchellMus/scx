@@ -40,8 +40,8 @@ pub(super) struct Turned {
     pub to: [Vec3; 2],
     /// Whether the loop runs the other way round the face's outward normal.
     pub back: bool,
-    /// The one of its two faces that moves, where the other stays.
-    pub alone: Option<Src>,
+    /// The one of its two faces that moves, where the other stays, and the way it looks.
+    pub alone: Option<(Src, Vec3)>,
 }
 
 /// The plane of a face with an edge of it that comes out the other way round: the edge along the first axis,

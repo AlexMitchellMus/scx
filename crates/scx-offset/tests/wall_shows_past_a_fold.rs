@@ -172,7 +172,7 @@ fn by_hand((pocket, from, fall, roof, by): Move) -> f64 {
 #[track_caller]
 fn moved(it: Move, at: f64) -> Option<f64> {
     let ways = [Way::PlanFirst, Way::SideFirst, Way::Wedge];
-    let made = ways.map(|way| moved_from(&body(it, way), it, at));
+    let made = ways.map(|way| moved_from(&body(it, way), it, at, 0.0));
     let same = |b: Option<f64>| match (made[0], b) {
         (Some(a), Some(b)) => (a - b).abs() < 1e-4,
         (a, b) => a.is_none() && b.is_none(),
@@ -181,25 +181,33 @@ fn moved(it: Move, at: f64) -> Option<f64> {
     made[0]
 }
 
+/// The same of one body. Where `end` is not 0 the end wall goes along x by it in the same move.
 #[track_caller]
-fn moved_from(body: &Brep, it: Move, at: f64) -> Option<f64> {
+fn moved_from(body: &Brep, it: Move, at: f64, end: f64) -> Option<f64> {
     let doc = Document::default();
     let mut draft = body.clone().edit();
     let there = Affine::translation(Vec3::new(at, at, at));
     draft.transform(&there, &doc).unwrap();
     let given = draft.finish(&doc).unwrap().0;
-    let out = if it.0 { -Vec3::Y } else { Vec3::Y };
-    let mut walls = given.faces().filter(|f| {
-        f.outward_flat()
-            .is_some_and(|(p, n)| (n - out).length() < 1e-9 && (p.y - at - 8.0).abs() < 1e-9)
-    });
-    let wall = walls.next().unwrap().id();
-    assert!(walls.next().is_none());
-    let by = Length::from_mm(if it.0 { -it.4 } else { it.4 });
-    let made = [Proofs::Prove, Proofs::Sample].map(|proofs| {
-        let made = run(proofs, |cx| {
-            offset_faces(&given, &[(wall, by)], Join::Extend, cx)
+    let into = if it.0 { -1.0 } else { 1.0 };
+    let wall = |out: Vec3, stands: Vec3| {
+        let mut walls = given.faces().filter(|f| {
+            f.outward_flat().is_some_and(|(p, n)| {
+                let off = p.to_vec() - stands - Vec3::new(at, at, at);
+                (n - out * into).length() < 1e-9 && off.dot(out).abs() < 1e-9
+            })
         });
+        let wall = walls.next().unwrap().id();
+        assert!(walls.next().is_none());
+        wall
+    };
+    let by = |d: f64| Length::from_mm(d * into);
+    let mut asks = vec![(wall(Vec3::Y, Vec3::Y * 8.0), by(it.4))];
+    if end != 0.0 {
+        asks.push((wall(-Vec3::X, Vec3::X * it.1), by(-end)));
+    }
+    let made = [Proofs::Prove, Proofs::Sample].map(|proofs| {
+        let made = run(proofs, |cx| offset_faces(&given, &asks, Join::Extend, cx));
         let made = match made {
             Ok(made) => made.body,
             Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })) => {
@@ -358,6 +366,23 @@ fn a_wall_past_a_roof_that_levels_off_is_right_or_refused() {
     for pocket in [false, true] {
         for (fall, by) in [(0.25, 0.9), (-0.25, -2.4)] {
             right_or_refused((pocket, -12.0, fall, LESS, by), 0.0, 1e-6);
+        }
+    }
+}
+
+/// One wall out and another in: there the body as given says nothing of what may be there.
+#[test]
+fn a_wall_moves_past_a_short_ramp_as_the_end_wall_moves_in() {
+    for pocket in [false, true] {
+        for way in [Way::PlanFirst, Way::SideFirst, Way::Wedge] {
+            for roof in [RAMP, DIP, LESS] {
+                let it = (pocket, -12.0, 0.25, roof, 0.9);
+                let want = by_hand((pocket, -11.5, 0.25, roof, 0.9));
+                let got = moved_from(&body(it, way), it, 0.0, 0.5);
+                let right = got.is_some_and(|got| (got - want).abs() < 1e-6);
+                assert_eq!(right, roof == RAMP, "{it:?}, {way:?}: {got:?} for {want}");
+                assert_eq!(got.is_some(), right, "{it:?}, {way:?}: {got:?} for {want}");
+            }
         }
     }
 }

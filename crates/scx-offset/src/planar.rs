@@ -1106,8 +1106,12 @@ impl Soup {
                         let it = backs.entry(u.edge().id()).or_insert_with(|| Round {
                             start: u.start().id(),
                             faces: [
-                                Some(face.id()),
-                                u.edge().fins().map(|f| f.face).find(|&f| f != face.id()),
+                                Some(me),
+                                u.edge()
+                                    .fins()
+                                    .map(|f| f.face)
+                                    .find(|&f| f != face.id())
+                                    .and_then(face_in),
                             ],
                             sides: [fk, get(&across, i, 0)],
                             moves: [me.d != 0.0, !still(i)],
@@ -1384,8 +1388,8 @@ impl Soup {
         stop: &Stop,
     ) -> Result<bool, OffsetError> {
         for it in passed {
-            if let Some(src) = it.alone {
-                if self.left_past(it, src, tol, budget, stop)? {
+            if let Some((src, out)) = it.alone {
+                if self.left_past(it, (src, out), tol, budget, stop)? {
                     return Ok(true);
                 }
                 continue;
@@ -1421,17 +1425,13 @@ impl Soup {
     fn left_past(
         &self,
         it: &shown::Turned,
-        src: Src,
+        (src, out): (Src, Vec3),
         tol: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, OffsetError> {
         let mine = || self.polys.iter().filter(|p| p.src == src);
         read(budget, self.polys.len(), stop)?;
-        let Some(n) = mine().next().map(|p| self.area(p)) else {
-            return Ok(false);
-        };
-        let out = self.looks.get(&src).copied().unwrap_or(n);
         let Some(line) = shown::Line::new(it.to, out) else {
             return Ok(false);
         };
@@ -2043,7 +2043,7 @@ struct Round {
     /// Where the use it was first read from starts.
     start: VertexId,
     /// Its two faces, that use's first, their planes, and whether each moves.
-    faces: [Option<FaceId>; 2],
+    faces: [Option<In>; 2],
     sides: [Key; 2],
     moves: [bool; 2],
     /// The plane that ends it at either end, and whether that one stays.
@@ -2068,7 +2068,9 @@ impl Round {
             to: self.to,
             back: self.back,
             alone: match (self.moves, self.faces) {
-                ([true, false], [Some(f), _]) | ([false, true], [_, Some(f)]) => Some(Src::Face(f)),
+                ([true, false], [Some(f), _]) | ([false, true], [_, Some(f)]) => {
+                    Some((Src::Face(f.id), f.n))
+                }
                 _ => None,
             },
         })
