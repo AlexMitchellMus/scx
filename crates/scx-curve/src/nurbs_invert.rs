@@ -888,8 +888,8 @@ pub(crate) fn invert_linear(
 
 /// The nearest point of `curve` to `p` over `domain` (`None`: the curve's own).
 ///
-/// A degree-1 curve is answered in closed form ([`linear`]), each further [`BLOCK`] of its segments
-/// a unit of `budget`; a higher degree by the search.
+/// A degree-1 curve is answered in closed form ([`linear`]), each further [`BLOCK`] of its
+/// segments, and of its weights, a unit of `budget`; a higher degree by the search.
 pub(crate) fn invert(
     curve: &NurbsCurve<3>,
     p: Point3,
@@ -1427,8 +1427,11 @@ mod tests {
                 assert_eq!(used, units, "{n}");
             }
         }
-        let weighted = polyline(128, Some(vec![2.0; 129]));
-        assert_eq!(look(&weighted, 100, &go).1, 1 + 2);
+        // (the weights are one more than the segments)
+        for (n, units) in [(63, 0), (64, 1), (65, 2), (128, 3)] {
+            let weighted = polyline(n, Some(vec![2.0; n as usize + 1]));
+            assert_eq!(look(&weighted, 100, &go).1, units, "{n}");
+        }
         // a stop set once the search is under way
         let (c, stop, mut budget) = (polyline(20_000, None), Stop::new(), Budget::new(1000));
         let mut blocks = 0;

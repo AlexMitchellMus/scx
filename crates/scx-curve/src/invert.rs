@@ -485,8 +485,9 @@ impl Curve {
     /// foot's distance is the least over that range to a gap of `1e-12` of its size, no less
     /// than a few dozen ulps of the largest coordinate, and a tie (a circle queried at its
     /// centre) gives any one of the tied feet. A NURBS curve of degree 1 is read segment by segment,
-    /// each 64 past the first 64 a unit of `budget` and a look at `stop`. The analytic kinds take
-    /// neither and answer as [`Curve::invert`].
+    /// each 64 past the first 64 a unit of `budget` and a look at `stop`; where it has weights they
+    /// are read first, one more than the segments, and cost the same again: 64 segments with weights
+    /// take one unit, 65 take two. The analytic kinds take neither and answer as [`Curve::invert`].
     ///
     /// # Errors
     ///
