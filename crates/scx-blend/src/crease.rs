@@ -5170,6 +5170,7 @@ fn section(
     // (no wedge: as `Size::at_wedge` reads one)
     let wedged = wedge.is_finite() && wedge > 0.0 && wedge <= std::f64::consts::PI;
     let cusp = !wedged && law.is_none() && walls.iter().any(Option::is_some);
+    let mut stands = None;
     let at = if cusp {
         let (_, gap) = decide_sides(body, edge, &reading, size.scale().mm()).map_err(|cause| {
             InsertError::Plan(PlanError::Trace {
@@ -5201,8 +5202,13 @@ fn section(
             Some(x) => law_at_wedge(x, edge, 0.0, wedge),
             None => size.at_wedge(edge, reading.faces, wedge, ask.section),
         };
-        let Ok(at) = at else {
-            return Ok(Err(RollWhy::Section));
+        // two distances need no chamfer on the straight section, their feet stand on the faces'
+        // curves (below); every other size is taken only where it has one there
+        let two = matches!(size, Size::Chamfer(crate::Chamfer::Distances { .. }));
+        let at = match at {
+            Ok(at) => Some(at),
+            Err(_) if two => None,
+            Err(_) => return Ok(Err(RollWhy::Section)),
         };
         // a chamfer beside a wall that bends in the section is measured on its curve (row
         // PF2094, [`crate::chamfer_section`]), as the trace measures it; sizes with no chamfer
@@ -5221,12 +5227,32 @@ fn section(
                 ) {
                     Ok(m) => {
                         // the trace refuses it on the face (`SizeError::ChamferThroughFace`)
-                        // nor is it placed by offsets that belong to nearer feet too (row
-                        // PF9405): it came out as a sliver past two arcs cut short by a flat
-                        if m.through(ask.section).is_some() || m.twinned() {
+                        if m.through(ask.section).is_some() {
                             return Ok(Err(RollWhy::Section));
                         }
-                        if let Some(c) = m.curved() {
+                        // the offsets of its feet belong to nearer feet too (row PF9405: placed by
+                        // them it came out as a sliver past two arcs cut short by a flat), or no
+                        // offsets state them (row PF11621: 1.8 down a flat and 9.2 round a shaft of
+                        // 15 were built as 6.1 and 14.6): the feet stand where they are asked, as
+                        // the trace holds them
+                        let curved = m.curved().filter(|_| !m.twinned());
+                        let asked = match curved {
+                            Some(_) => None,
+                            None => m.feet_as_asked(reading.faces),
+                        };
+                        if let Some(feet) = asked {
+                            let Ok(Some(law)) = size.held(edge, reading.faces, wedge, ask.section)
+                            else {
+                                return Ok(Err(RollWhy::Section));
+                            };
+                            stands = Some(feet);
+                            let setbacks = feet.map(Vec3::length);
+                            crate::size::AtWedge {
+                                size: law.size(),
+                                offsets: setbacks,
+                                setbacks,
+                            }
+                        } else if let Some(c) = curved {
                             crate::size::AtWedge {
                                 size: scx_surface::blend::Size::Offsets(
                                     c.offsets.map(Length::from_mm),
@@ -5238,8 +5264,15 @@ fn section(
                             // read on the straight section: named where its sizes are not the
                             // ones asked (row PF4830, as the trace names its links, PF4823)
                             if let crate::chamfer_section::Measure::Exact { exact, .. } = m {
+                                // two distances with no feet on the faces' curves have no chamfer
+                                if exact.of_distances() {
+                                    return Ok(Err(RollWhy::Section));
+                                }
                                 note = exact.note(tol);
                             }
+                            let Some(at) = at else {
+                                return Ok(Err(RollWhy::Section));
+                            };
                             at
                         }
                     }
@@ -5249,7 +5282,10 @@ fn section(
                     Err(_) => return Ok(Err(RollWhy::Section)),
                 }
             }
-            _ => at,
+            _ => match at {
+                Some(at) => at,
+                None => return Ok(Err(RollWhy::Section)),
+            },
         }
     };
     // the section's growth per unit length: the law's value at the edge's end over its start's
@@ -5314,7 +5350,9 @@ fn section(
     // on a wall, the ball (a chord's offsets' meet) is placed on the plane and the wall's
     // circle, or on the two walls' circles; a chord width is the feet's distance there, not
     // across the edge's wedge
-    if walls.iter().any(Option::is_some) {
+    if let Some(at_feet) = stands {
+        feet = at_feet.map(back);
+    } else if walls.iter().any(Option::is_some) {
         let offsets = match ask.size {
             Size::ChordWidth(width) => match wall_width(walls, [ia, ib], dir, width.mm()) {
                 Some(r) => [r; 2],
