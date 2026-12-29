@@ -900,6 +900,30 @@ fn curves_over_the_same_points_are_read_within_the_work() {
     }
 }
 
+/// Where the work ends after a group was solved, its points stay too and it takes no freedoms.
+#[test]
+fn a_group_whose_place_is_not_judged_takes_no_freedoms() {
+    let mut sys = prefixes(64);
+    let (a, b) = line(&mut sys, p(0.0, 9.0, 0.0), p(3.0, 9.0, 0.0));
+    con(&mut sys, WireKind::Distance { value: 5.0 }, &[a, b]);
+    let run = |grant: u64| {
+        let mut budget = Budget::new(grant);
+        let s = solve_wires(&sys, None, true, &mut budget, &Stop::default()).expect("runs");
+        (s, budget.used())
+    };
+    let (all, used) = run(super::WIRE_WORK);
+    let free = 3 * (sys.points.len() - 1);
+    assert_eq!((all.report.dof, all.report.out_of_time), (free - 1, false));
+    for grant in 0..used {
+        let (s, _) = run(grant);
+        if s.points == sys.points {
+            assert_eq!(s.report.dof, free, "{grant} of {used}");
+        }
+    }
+    let (s, _) = run(used - 1);
+    assert!(s.report.out_of_time && s.points == sys.points);
+}
+
 /// Whatever work a sketch of several rounds is given, it is placed as with all of it or not at
 /// all, and only what fails with all of it is named.
 #[test]

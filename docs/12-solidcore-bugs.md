@@ -3487,7 +3487,7 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - Input 2: three points fixed 1 mm from where they are, 10 mm apart, with the lengths 10 and 12 between them.
 - Truth 2: only 12 is wrong. Its two points go back, so 10 is not met either, whichever is listed first.
 - solidcore (pin 6589c047a1, run): 1, the second arc keeps its fix if it is listed after the first and loses it if before, and the fix that went is not named. 2, with 10 listed first `failing` holds 12 alone, though 10 is not met either; with 12 first it holds both.
-- scx: one answer in every order, as in the truths, and both lengths named.
+- scx: for these inputs one answer in every order, as in the truths, and both lengths named. Where a group has to be solved, the order can still choose between its solutions (research 88, PF12188).
 - Row: PF12188 (PR #2580). Evidence: scx-sketch `wire/tests.rs`, `only_what_has_to_goes_back_in_any_order_of_the_curves`, `constraints_between_fixed_points_fail_alike_in_any_order`.
 
 ### `global-solver-reads-wrong-objects`
@@ -3988,8 +3988,8 @@ Neither answer is wrong, or the two were not asked the same thing.
 - Input: a line of 5 mm with both ends fixed where they are and the length 7 asked between them; a free point that is to be 4 mm from the first end.
 - Truth: the 7 can't be met. The 4 can: nothing it is measured from moves.
 - solidcore (pin 6589c047a1, run): both lengths fail and the free point stays where it was.
-- scx: the 7 is named and the report is not `ok`, as in solidcore; the free point is placed at 4. From a point that was fixed elsewhere, and so goes back, the 4 fails in both.
-- Row: PF12188 (PR #2580). Evidence: scx-sketch `wire/tests.rs`, `what_is_measured_from_a_point_that_never_moved_still_holds`.
+- scx: the 7 is named and the report is not `ok`, as in solidcore; the free point is placed at 4. From a point that was fixed elsewhere, and so goes back, the 4 fails in both. The other side of it: what stays placed that way can close up a curve together with another fix, and then both go back, where solidcore leaves that fix in place (points at 0, 1, 3 and 4, the last two a line, fixed at 0, 1, 2 and 2, with the lengths 5 between the first two and 1 between the next two).
+- Row: PF12188 (PR #2580). Evidence: scx-sketch `wire/tests.rs`, `what_is_measured_from_a_point_that_never_moved_still_holds`, `a_point_fixed_where_it_stands_stays_in_any_order_of_its_fixes`.
 
 ### `shell-thin-lip-under-an-opening-refused`
 

@@ -493,10 +493,12 @@ pub(super) fn solve_in(
             None => rep.uncounted = true,
         }
     }
+    let mut unsolved = 0;
     if count {
         let classes: BTreeSet<usize> = class.iter().copied().collect();
         let free = classes.iter().filter(|c| !fixed.contains_key(c)).count();
-        rep.dof = free.saturating_mul(3).saturating_sub(rank);
+        unsolved = free.saturating_mul(3);
+        rep.dof = unsolved.saturating_sub(rank);
     }
     let classes = Classes {
         of: &class,
@@ -511,8 +513,9 @@ pub(super) fn solve_in(
     let points = match points {
         Ok(points) => points,
         Err(Short::Stopped) => return Err(Stopped),
-        // Nothing that wasn't judged is kept.
+        // Nothing that wasn't judged is kept, so no group takes a freedom.
         Err(Short::Spent) => {
+            rep.dof = unsolved;
             rep.ok = false;
             rep.out_of_time = true;
             positions.clone()
