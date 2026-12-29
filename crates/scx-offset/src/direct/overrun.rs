@@ -2,7 +2,8 @@
 //! A convex round carried on one wall can run out against the other.
 //! While any part of the contact line is left the cylinder must be
 //! trimmed in place. Once both ends of that line lie outside the fixed
-//! wall, the sharp intersection comes first along the moving wall.
+//! wall, or inside it by less than the resolution, the sharp
+//! intersection comes first along the moving wall.
 
 use super::{Brep, FaceId, Surface, Vec3};
 use scx_brep::{Face, FaceSide};
@@ -40,7 +41,11 @@ fn line((p, n): Flat, o: Point3, r: &Expansion, m: Vec3, d: Vec3) -> (Expansion,
 }
 
 pub(super) enum Reach<'a> {
-    Trim,
+    /// Trimmed in place. `hair`: at an end the strip left is about as
+    /// wide as the resolution, and the body is to be held to it.
+    Trim {
+        hair: bool,
+    },
     Spent(&'a (FaceId, Surface), FaceId),
 }
 
@@ -92,7 +97,7 @@ pub(super) fn read<'a>(
         return None;
     }
     let (rise, grade) = line(stop, o, &r, m, d);
-    let mut spent = true;
+    let (mut spent, mut hair) = (true, false);
     let (mut low, mut high) = (None, None);
     for u in face.uses() {
         let peer = u.edge().fins().find(|f| f.face != round)?.face;
@@ -119,16 +124,19 @@ pub(super) fn read<'a>(
         if !side.enclosure().is_finite() {
             return None;
         }
+        // What is left of the round is a strip as wide as the moving
+        // plane still is between the contact and the fixed wall.
+        let (n, r) = (stop.1, cylinder.radius().mm());
+        let scale = n.cross(m).length();
+        let short = (side.enclosure() / s.enclosure()).mag();
+        hair |= short < 2. * zone * scale;
         if side.sign() * s.sign() < 0 {
-            // A transformed axis origin can be rounded a coordinate
-            // step short of contact. Bound the strip left on the
-            // moving plane, not just its projection on the fixed one.
-            // As for the conical land, never spend a modelling zone.
-            let p = o + d * t.mid() + m * cylinder.radius().mm();
-            let n = stop.1;
-            let noise = super::rim::contact_roundoff(p, n, cylinder.radius().mm(), zone);
-            let short = (side.enclosure() / s.enclosure()).mag();
-            spent &= short <= noise * n.cross(m).length();
+            // It goes only where it is thinner than the resolution at
+            // both ends, so all along; one of just the resolution
+            // stays, rounding allowed for (D190): the contact, the two
+            // planes and the axis are each stored to a coordinate step.
+            let noise = 4. * super::rim::contact_roundoff(o + d * t.mid() + m * r, n, r, zone);
+            spent &= short < (zone - noise) * scale;
         }
         *end = Some(t);
     }
@@ -138,7 +146,7 @@ pub(super) fn read<'a>(
     Some(if spent {
         Reach::Spent(wall, fixed)
     } else {
-        Reach::Trim
+        Reach::Trim { hair }
     })
 }
 

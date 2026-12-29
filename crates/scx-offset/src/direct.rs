@@ -172,7 +172,8 @@ pub fn delete_faces(
 /// round goes where its cylinder is put, as any other face: it is cut
 /// at a wall it no longer touches, or a step closes the gap between
 /// them. An isolated convex round is spent when its whole contact
-/// with the carried plane passes the other wall between its flat ends.
+/// with the carried plane passes the other wall between its flat ends,
+/// or stands inside it by less than the resolution.
 /// If a mixed corner is selected with a support, its full
 /// replacement surface must agree with the corner rebuilt on the
 /// selected supports.
@@ -342,14 +343,16 @@ fn edit(
             Request::Supports(with) => Some(with),
             Request::Motion(_) => carried.as_deref(),
         };
-        let mut request = request;
         if let Some(with) = with {
             let corner = corner.as_ref().map_or(&[][..], |(ids, _)| ids.as_slice());
             match cx.metered(&mut budget, |cx| {
                 replace_chain(body, with, corner, noted, cx)
             })? {
                 Chain::Built(out) => return Ok(*out),
-                Chain::Faces => request = Request::Supports(with),
+                Chain::Faces(hair) => {
+                    return cx
+                        .metered(&mut budget, |cx| each(body, (faces, with), hair, noted, cx));
+                }
                 Chain::Not => {}
             }
         }
@@ -393,13 +396,44 @@ fn as_faces(
     })
 }
 
+/// `faces` put on their new surfaces `with`, each by itself ([`Chain::Faces`]). A `hair`, a round of
+/// which a strip about as wide as the resolution is left, may not cross what stands beside it, nor
+/// itself.
+fn each(
+    body: &Brep,
+    (faces, with): (&[FaceId], &[(FaceId, Surface)]),
+    hair: Option<FaceId>,
+    noted: &mut Vec<Relied>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, OffsetError> {
+    let mut budget = cx.budget();
+    let request = Request::Supports(with);
+    let made = cx.metered(&mut budget, |cx| as_faces(body, faces, request, noted, cx))?;
+    if let Some(round) = hair {
+        let asks: Vec<_> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
+        hairs_stand(&[round], &asks, &made, &mut budget, cx)?;
+        // A wedge as wide as the resolution at its one end alone may lie on its own other edge.
+        // perf: only with a hair left; the edges of each face of the result are asked once.
+        let found = cx.metered(&mut budget, |cx| scx_check::loops_cross(&made.body, cx));
+        let found = found.map_err(|e| match e {
+            scx_check::CheckError::Cancelled => OffsetError::Stopped,
+            _ => OffsetError::Exhausted,
+        })?;
+        if !found.list.is_empty() {
+            return Err(crate::between::closes(Some(round), &asks));
+        }
+    }
+    Ok(made)
+}
+
 /// What [`replace_chain`] made of an edit.
 enum Chain {
     /// The run came off and went back on.
     Built(Box<Done<Moved>>),
     /// A run, one of whose named rounds cannot come off with it: every named face is put on its
-    /// new surface by itself, a rigid motion too (row PF9819).
-    Faces,
+    /// new surface by itself, a rigid motion too (row PF9819). Of the round given, if any, a strip
+    /// about as wide as the resolution is left, and what is built is held to it ([`hairs_stand`]).
+    Faces(Option<FaceId>),
     /// No run.
     Not,
 }
@@ -982,7 +1016,9 @@ fn replace_chain(
         if !rail.closed && chain.faces().len() == 1 && with.len() == 2 {
             tick(cx, &mut budget)?;
             match overrun::read(body, *id, supports, c, with) {
-                Some(overrun::Reach::Trim) => return Ok(Chain::Faces),
+                Some(overrun::Reach::Trim { hair }) => {
+                    return Ok(Chain::Faces(hair.then_some(*id)));
+                }
                 Some(overrun::Reach::Spent(wall, fixed)) => {
                     let done = cx.metered(&mut budget, |cx| {
                         overrun::sharpen(body, *id, wall, fixed, noted, cx)
@@ -1104,7 +1140,7 @@ fn replace_chain(
             continue;
         }
         if corner.is_empty() {
-            return Ok(Chain::Faces);
+            return Ok(Chain::Faces(None));
         }
         return Err(crate::blends::unsupported(id, crate::BlendWhy::Unread));
     }
@@ -1421,11 +1457,9 @@ impl Prepared<'_> {
         {
             match cx.metered(&mut budget, |cx| replace_chain(body, &with, &[], noted, cx))? {
                 Chain::Built(done) => return Ok(*done),
-                Chain::Faces => {
-                    let request = Request::Supports(&with);
-                    return cx.metered(&mut budget, |cx| {
-                        as_faces(body, &self.faces, request, noted, cx)
-                    });
+                Chain::Faces(hair) => {
+                    let to = (&self.faces[..], &with[..]);
+                    return cx.metered(&mut budget, |cx| each(body, to, hair, noted, cx));
                 }
                 Chain::Not => {}
             }
