@@ -1787,19 +1787,18 @@ pub enum WarningKind {
     },
     /// The flat face that was moved ran on past the end of a face beside it, on which it could as
     /// well have stopped flush (row `PF10599`, Brett's D188): a slope pushed up past the top of the step
-    /// it leans on goes on over that top, as a lip. Both bodies are right, and nothing in the body given
-    /// says which was meant. The entity is the moved face, an id of the body given. One warning for each
+    /// it leans on goes on over that top, as a lip. The moved end continues past this face. Inspect the lip
+    /// or extra cut. The entity is the moved face, an id of the body given. One warning for each
     /// face passed so, wherever the face started, as long as it stands further past than it did; one that comes out sideways
     /// under the corner, by the mouth of a notch, is told too. Nothing is
-    /// said where the end stopped, where a lip was only carried along, or where the face beside it was used
-    /// up whole.
+    /// said where the end stopped, or where a lip was only carried along.
     EndRunsOn {
         /// The face it ran on past, an id of the body given.
         beside: FaceId,
     },
     /// Whether the entity, a face that was moved, ran on past the end of a face beside it
-    /// ([`Self::EndRunsOn`]) was not read to the end. The body is as asked, and what was found is named as
-    /// usual. Either it stands past such a face and how a corner of it came there could not be told (a round
+    /// ([`Self::EndRunsOn`]) was not read to the end. The check could not establish how far the end ran on.
+    /// Inspect this end before using the result. What was found is named as usual. Either it stands past such a face and how a corner of it came there could not be told (a round
     /// wall, four faces at the corner), or the reading's own small grant ran out. Then the moved faces after it
     /// in the order asked were not read either.
     EndRunsOnUnread,
