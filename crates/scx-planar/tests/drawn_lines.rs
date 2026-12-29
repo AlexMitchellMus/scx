@@ -1,0 +1,333 @@
+// Written for solidcorex. Apache-2.0.
+//! Lines drawn on a region ([`Region::walks_along`]) and the region of an outline that runs out
+//! along a line and back over it ([`outline_region`]; issue #1378).
+
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
+use scx_planar::{
+    Degenerate, InnerLine, LineEnd, LinedStep, LinedWalks, LinesFault, LoopId, PlanarError, Region,
+    Segment, SegmentRef, outline_region,
+};
+
+fn p(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
+}
+
+fn points(of: &[(f64, f64)]) -> Vec<Point2> {
+    of.iter().map(|&(x, y)| p(x, y)).collect()
+}
+
+fn read(
+    outer: &[(f64, f64)],
+    holes: &[&[(f64, f64)]],
+) -> Result<(Region, Vec<InnerLine>), PlanarError> {
+    let holes: Vec<_> = holes.iter().map(|h| points(h)).collect();
+    outline_region(&points(outer), &holes, Resolution::default())
+}
+
+/// Each walk's points, one a step: where the step starts.
+fn walked(region: &Region, lines: &[InnerLine], found: &LinedWalks) -> Vec<Vec<(f64, f64)>> {
+    let start = |step: &LinedStep| match *step {
+        LinedStep::Segment(r) => region.in_loop(r.in_loop).unwrap().segments()[r.segment].start(),
+        LinedStep::Line { line, back } => lines[line].ends[usize::from(back)],
+    };
+    let end = |step: &LinedStep| match *step {
+        LinedStep::Segment(r) => region.in_loop(r.in_loop).unwrap().segments()[r.segment].end(),
+        LinedStep::Line { line, back } => lines[line].ends[usize::from(!back)],
+    };
+    for walk in &found.walks {
+        for (a, b) in walk.iter().zip(walk.iter().cycle().skip(1)) {
+            assert!(end(a).distance(start(b)) < 1e-5, "{a:?} {b:?}");
+        }
+    }
+    let of = |w: &Vec<LinedStep>| w.iter().map(|s| (start(s).x, start(s).y)).collect();
+    found.walks.iter().map(of).collect()
+}
+
+/// `walk` begun at the place `first`.
+fn from(walk: &[(f64, f64)], first: (f64, f64)) -> Vec<(f64, f64)> {
+    let i = walk.iter().position(|&q| q == first).unwrap();
+    [&walk[i..], &walk[..i]].concat()
+}
+
+/// A 100 by 60 plate whose notch from the side x = 0 to x = 50 is closed onto the line y = 30, its
+/// end a side of no length, or already one corner.
+#[test]
+fn a_closed_notch_is_a_line_from_the_side() {
+    let whole = [
+        (0., 0.),
+        (100., 0.),
+        (100., 60.),
+        (0., 60.),
+        (0., 30.),
+        (50., 30.),
+        (50., 30.),
+        (0., 30.),
+    ];
+    let mut one = whole.to_vec();
+    one.remove(6);
+    for outline in [whole.to_vec(), one] {
+        for turn in 0..outline.len() {
+            for back in [false, true] {
+                let mut outline = outline.clone();
+                outline.rotate_left(turn);
+                if back {
+                    outline.reverse();
+                }
+                let (region, lines) = read(&outline, &[]).unwrap();
+                assert_eq!(region.area(), 6000.);
+                assert_eq!(region.outer().segments().len(), 5);
+                let found = region.walks_along(&lines).unwrap();
+                assert_eq!((found.walks.len(), found.places.len()), (1, 1));
+                let walk = walked(&region, &lines, &found);
+                assert_eq!(
+                    from(&walk[0], (0., 60.)),
+                    [
+                        (0., 60.),
+                        (0., 30.),
+                        (50., 30.),
+                        (0., 30.),
+                        (0., 0.),
+                        (100., 0.),
+                        (100., 60.)
+                    ],
+                    "{turn} {back}"
+                );
+            }
+        }
+    }
+}
+
+/// A notch with a bend in it, one whose mouth is slanted, so that one side is longer, and a notch
+/// at a corner of the plate.
+#[test]
+fn a_bent_notch_and_a_slanted_mouth_are_lines_too() {
+    // in along y = 30 to x = 50, then up to y = 45
+    let bent = [
+        (0., 0.),
+        (100., 0.),
+        (100., 60.),
+        (0., 60.),
+        (0., 30.),
+        (50., 30.),
+        (50., 45.),
+        (50., 45.),
+        (50., 30.),
+        (0., 30.),
+    ];
+    let (region, lines) = read(&bent, &[]).unwrap();
+    assert_eq!((region.area(), lines.len()), (6000., 2));
+    let found = region.walks_along(&lines).unwrap();
+    let walk = walked(&region, &lines, &found);
+    assert_eq!(walk.len(), 1);
+    assert_eq!(
+        from(&walk[0], (0., 60.))[1..6],
+        [(0., 30.), (50., 30.), (50., 45.), (50., 30.), (0., 30.)]
+    );
+    // the side under the notch stands 10 farther in than the one above it
+    let step = [
+        (10., 0.),
+        (100., 0.),
+        (100., 60.),
+        (0., 60.),
+        (0., 30.),
+        (50., 30.),
+        (50., 30.),
+        (10., 30.),
+    ];
+    let (region, lines) = read(&step, &[]).unwrap();
+    assert_eq!((region.area(), lines.len()), (5700., 1));
+    assert_eq!(region.outer().segments().len(), 6);
+    let ends = lines[0].ends;
+    assert_eq!(ends.map(|e| (e.x, e.y)), [(10., 30.), (50., 30.)]);
+    region.walks_along(&lines).unwrap();
+}
+
+/// A hole closed whole onto one line is no hole: the line stands inside, a walk of its own. One
+/// closed at its end keeps the rest.
+#[test]
+fn a_hole_closed_onto_a_line_is_that_line() {
+    let plate = [(0., 0.), (100., 0.), (100., 60.), (0., 60.)];
+    let shut = [(20., 30.), (20., 30.), (50., 30.), (50., 30.)];
+    let (region, lines) = read(&plate, &[&shut]).unwrap();
+    assert!(region.holes().is_empty());
+    assert_eq!((lines.len(), lines[0].on_loop), (1, [false; 2]));
+    let found = region.walks_along(&lines).unwrap();
+    assert_eq!(found.walks.len(), 2);
+    assert_eq!(found.places.len(), 2);
+    assert!(matches!(found.walks[0][0], LinedStep::Segment(r) if r.in_loop == LoopId::Outer));
+    assert_eq!(found.walks[1].len(), 2);
+
+    let slot = [
+        (20., 20.),
+        (30., 20.),
+        (30., 30.),
+        (50., 30.),
+        (50., 30.),
+        (30., 30.),
+        (30., 40.),
+        (20., 40.),
+    ];
+    let (region, lines) = read(&plate, &[&shut.map(|(x, _)| (x, 50.)), &slot]).unwrap();
+    assert_eq!((region.holes().len(), lines.len()), (1, 2));
+    assert_eq!(region.area(), 5800.);
+    let found = region.walks_along(&lines).unwrap();
+    // the outer loop, the hole with its line, and the line alone
+    assert_eq!(
+        found.walks.iter().map(Vec::len).collect::<Vec<_>>(),
+        [4, 7, 2]
+    );
+}
+
+/// An outline with no such line is [`Region::new`]'s, its refusals too, by the corners given.
+#[test]
+fn what_is_no_closed_notch_is_read_as_before() {
+    let open = [
+        (0., 0.),
+        (100., 0.),
+        (100., 60.),
+        (0., 60.),
+        (0., 31.),
+        (50., 31.),
+        (50., 29.),
+        (0., 29.),
+    ];
+    let (region, lines) = read(&open, &[]).unwrap();
+    assert_eq!((region.area(), lines.len()), (5900., 0));
+    // a short side beside no such line
+    let short = [(0., 0.), (100., 0.), (100., 0.), (100., 60.), (0., 60.)];
+    let at = SegmentRef {
+        in_loop: LoopId::Outer,
+        segment: 1,
+    };
+    assert_eq!(
+        read(&short, &[]).unwrap_err(),
+        PlanarError::Degenerate {
+            at,
+            why: Degenerate::Short
+        }
+    );
+    // a side that runs over another, but not from a tip: the outline crosses itself there
+    let eight = [(0., 0.), (10., 10.), (10., 0.), (0., 10.)];
+    assert!(matches!(
+        read(&eight, &[]),
+        Err(PlanarError::Crossing { .. })
+    ));
+    // out and back, and nothing else
+    assert!(read(&[(0., 0.), (10., 0.), (10., 0.)], &[]).is_err());
+    assert!(read(&[(0., 0.), (f64::NAN, 0.), (10., 0.)], &[]).is_err());
+    // a closed notch, and two sides that cross beside it: named by the corners given
+    let both = [
+        (0., 0.),
+        (0., 30.),
+        (20., 30.),
+        (0., 30.),
+        (0., 60.),
+        (60., 0.),
+        (60., 60.),
+    ];
+    let named = |k| SegmentRef {
+        in_loop: LoopId::Outer,
+        segment: k,
+    };
+    assert_eq!(
+        read(&both, &[]).unwrap_err(),
+        PlanarError::Crossing {
+            a: named(4),
+            b: named(6)
+        }
+    );
+}
+
+/// Lines from a corner, taken in turn; from the outer loop to a hole, which are one walk then; at
+/// a star inside; and on a region with round sides.
+#[test]
+fn the_walk_keeps_the_region_on_its_left() {
+    let line = |a: (f64, f64), b: (f64, f64), names: [u32; 2], on_loop: [bool; 2]| InnerLine {
+        ends: [p(a.0, a.1), p(b.0, b.1)],
+        names,
+        on_loop,
+        spread: 0.0,
+    };
+    let plate = [(0., 0.), (10., 0.), (10., 10.), (0., 10.)];
+    let (square, _) = read(&plate, &[]).unwrap();
+    let low = line((0., 0.), (5., 1.), [0, 1], [true, false]);
+    let high = line((1., 5.), (0., 0.), [2, 0], [false, true]);
+    let on = line((5., 1.), (8., 5.), [1, 3], [false; 2]);
+    for lines in [
+        vec![low, high, on],
+        vec![on, high, low],
+        vec![high, on, low],
+    ] {
+        let found = square.walks_along(&lines).unwrap();
+        let walk = walked(&square, &lines, &found);
+        assert_eq!(walk.len(), 1);
+        // round the corner clockwise: the high one first, coming down the side x = 0
+        assert_eq!(
+            from(&walk[0], (0., 10.)),
+            [
+                (0., 10.),
+                (0., 0.),
+                (1., 5.),
+                (0., 0.),
+                (5., 1.),
+                (8., 5.),
+                (5., 1.),
+                (0., 0.),
+                (10., 0.),
+                (10., 10.)
+            ]
+        );
+    }
+
+    let hole = [(4., 4.), (4., 6.), (6., 6.), (6., 4.)];
+    let (ring, _) = read(&plate, &[&hole]).unwrap();
+    let bridge = line((0., 0.), (4., 4.), [0, 1], [true; 2]);
+    let found = ring.walks_along(&[bridge]).unwrap();
+    assert_eq!(walked(&ring, &[bridge], &found)[0].len(), 10);
+    assert_eq!(found.walks.len(), 1);
+    assert!(found.ends[0].iter().all(|e| matches!(e, LineEnd::Joint(_))));
+    // a second one cuts the ring in two, as a line across the square does
+    let second = line((10., 10.), (6., 6.), [2, 3], [true; 2]);
+    assert_eq!(
+        ring.walks_along(&[bridge, second]),
+        Err(LinesFault::Cut { line: 1 })
+    );
+    let across = line((0., 0.), (10., 10.), [0, 1], [true; 2]);
+    assert_eq!(
+        square.walks_along(&[across]),
+        Err(LinesFault::Cut { line: 0 })
+    );
+    let out = line((0., 0.), (12., 5.), [0, 1], [true, false]);
+    assert_eq!(square.walks_along(&[out]), Err(LinesFault::NotHeld));
+
+    let arms = [(8., 5.), (5., 8.), (2., 5.), (5., 2.)];
+    let star: Vec<_> = (0..4)
+        .map(|i| line((5., 5.), arms[i], [0, 1 + i as u32], [false; 2]))
+        .collect();
+    let found = square.walks_along(&star).unwrap();
+    let walk = walked(&square, &star, &found);
+    assert_eq!(walk.len(), 2);
+    let tips: Vec<_> = from(&walk[1], (8., 5.))
+        .into_iter()
+        .filter(|q| *q != (5., 5.))
+        .collect();
+    // about a tree the region lies outside: clockwise
+    assert_eq!(tips, [(8., 5.), (5., 2.), (2., 5.), (5., 8.)]);
+
+    // a disc, with a line from its seam to the middle
+    let disc = Segment::circle(p(0., 0.), 5., scx_planar::Sense::Forward);
+    let seam = disc.start();
+    let disc = Region::new(vec![disc], vec![], Resolution::default()).unwrap();
+    let spoke = line((seam.x, seam.y), (0., 0.), [0, 1], [true, false]);
+    let found = disc.walks_along(&[spoke]).unwrap();
+    assert_eq!(found.walks.iter().map(Vec::len).collect::<Vec<_>>(), [3]);
+}

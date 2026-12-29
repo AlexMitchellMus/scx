@@ -81,10 +81,10 @@ pub enum Place {
 /// An end of a line as [`Region::holds_lines`] holds it: where, its name, and whether it is
 /// a joint of the loops.
 #[derive(Clone, Copy)]
-struct End {
-    at: Point2,
-    name: u32,
-    joint: bool,
+pub(crate) struct End {
+    pub(crate) at: Point2,
+    pub(crate) name: u32,
+    pub(crate) joint: bool,
 }
 
 /// The ends of `lines` as [`Region::holds_lines`] holds them beside the region's segments
@@ -92,7 +92,7 @@ struct End {
 /// each other, or through others of that name, are one: held at the loops' joint where one of them
 /// is on it, else at the least of their points, by x and then y. `None` where that is not one
 /// place: an end near two joints, or one further than `res` from where it would be held.
-fn held_ends(loops: &[Segment], lines: &[InnerLine], res: f64) -> Option<Vec<[End; 2]>> {
+pub(crate) fn held_ends(loops: &[Segment], lines: &[InnerLine], res: f64) -> Option<Vec<[End; 2]>> {
     /// An end as given: where, its name, and the loops' joint it is on.
     type Given = (Point2, u32, Option<Point2>);
     let near = |a: Point2, b: Point2| a.distance(b) <= res;

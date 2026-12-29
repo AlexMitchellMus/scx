@@ -12,7 +12,7 @@ use scx_num::error::ErrorKind;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::parameter_line::ParameterLineError;
-use scx_planar::{CrossError, PlanarError, RegionBooleanError, SegmentRef};
+use scx_planar::{CrossError, LinesFault, PlanarError, RegionBooleanError, SegmentRef};
 use scx_surface::SurfaceError;
 
 use crate::blended_revolve::BlendedFault;
@@ -122,6 +122,9 @@ pub enum Refusal {
     ZeroRadii,
     /// A prism or sheet of no regions.
     NoRegions,
+    /// Lines drawn on a sheet ([`sheet_with_lines`](crate::sheet_with_lines)) that its region does
+    /// not hold, or that would cut it in two.
+    Lines(LinesFault),
     /// A face's uv box that is empty, not finite, longer than a period of the surface, or
     /// past its domain (a sphere's `v` outside `[0, 1]`, a cone's beyond its apex).
     UvBox {
@@ -634,6 +637,7 @@ impl MakeError {
             Self::Refused(Refusal::Annulus { .. }) => "annulus",
             Self::Refused(Refusal::ZeroRadii) => "zero_radii",
             Self::Refused(Refusal::NoRegions) => "no_regions",
+            Self::Refused(Refusal::Lines(_)) => "lines",
             Self::Unsupported(Unsupported::RegionsMeet { .. }) => "regions_meet",
             Self::Unsupported(Unsupported::RegionsTouch { .. }) => "regions_touch",
             Self::Unsupported(Unsupported::RegionUnion(_)) => "region_union",
@@ -756,6 +760,7 @@ impl fmt::Display for MakeError {
             ),
             Self::Refused(Refusal::ZeroRadii) => write!(f, "both radii of the cone are zero"),
             Self::Refused(Refusal::NoRegions) => write!(f, "no regions were given"),
+            Self::Refused(Refusal::Lines(e)) => write!(f, "{e}"),
             Self::Unsupported(Unsupported::RegionsMeet { first, second }) => write!(
                 f,
                 "regions {first} and {second} overlap, touch or cross: merging them is not done yet"
