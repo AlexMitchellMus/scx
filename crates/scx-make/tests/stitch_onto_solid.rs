@@ -13,11 +13,13 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use std::collections::BTreeSet;
+
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeShape, Entity, Operand, RegionId, ShellRecord, VertexId,
-    VertexRecord,
+    VertexRecord, Voids,
 };
 use scx_check::{Class, Scope};
 use scx_curve::{Circle, Curve, Line};
@@ -1417,8 +1419,8 @@ fn refused_and_left(solid: &Brep, sheets: &[Brep], why: impl Fn(&StitchError) ->
     }
 }
 
-/// `solid` of 1000 with the hood `sheets`, whose well ends clear of it or on its edges at `floor`:
-/// one solid, `inside` faces taken out.
+/// `solid` of 1000 with the hood `sheets`, whose well ends clear of it, flat on it or on its edges at
+/// `floor`: one solid, `inside` faces taken out.
 #[track_caller]
 fn fills_round_the_well(solid: &Brep, sheets: &[Brep], floor: f64, inside: usize) {
     let first = refs(solid, sheets);
@@ -1438,13 +1440,13 @@ fn fills_round_the_well(solid: &Brep, sheets: &[Brep], floor: f64, inside: usize
 
 /// A hood's well that goes on through the top of the cube it stands on crosses only that top, the
 /// face the fill would take out: filled, it would leave 1476 and so take 4 out of the cube, where
-/// a fill only adds (`bug:sheet-crossing-its-solid-stitched-valid`). Clear of the top it fills.
+/// a fill only adds (`bug:sheet-crossing-its-solid-stitched-valid`). Clear of the top it fills, and
+/// with its floor flat on it, which the fill takes out (issue 1059).
 #[test]
 fn a_hoods_well_into_its_own_cube_is_refused() {
     for at in At::all() {
         let cube = at.cube();
-        // through it, just through it, and its floor flat on it (1480 as a union, not built)
-        for floor in [9.0, 9.99, 10.0] {
+        for floor in [9.0, 9.99] {
             refused_and_left(&cube, &hood_with_a_well(&at, floor), |e| match e {
                 StitchError::Refused(StitchRefusal::NotSolid {
                     operand,
@@ -1454,7 +1456,7 @@ fn a_hoods_well_into_its_own_cube_is_refused() {
                 _ => None,
             });
         }
-        for floor in [10.01, 11.0] {
+        for floor in [10.0, 10.01, 11.0] {
             fills_round_the_well(&cube, &hood_with_a_well(&at, floor), floor, 1);
         }
     }
@@ -2089,5 +2091,353 @@ fn a_late_place_is_found_and_paid_for() {
         limit = (limit - 1) * 9 / 10;
         let got = sewn_on(&sheets, Want::Closed, limit, &Stop::new());
         assert!(matches!(got, Err(StitchError::Exhausted { .. })), "{limit}");
+    }
+}
+
+/// `body` with no material in it: its skins, closed sheets.
+fn emptied(body: &Brep) -> Brep {
+    let within: Vec<RegionId> = body
+        .regions()
+        .filter(|r| r.is_solid())
+        .map(scx_brep::Region::id)
+        .collect();
+    let mut d = body.edit();
+    for r in within {
+        d.region_mut(r).unwrap().solid = false;
+    }
+    d.finish(&doc()).unwrap().0
+}
+
+/// A rod of radius `r` along z from `foot`, its seam toward `x`.
+fn rod(at: &At, foot: [f64; 3], r: f64, height: f64, x: [f64; 3]) -> Brep {
+    let f = at.frame(foot, [0.0, 0.0, 1.0], x);
+    let (r, h) = (Length::from_mm(r), Length::from_mm(height));
+    scx_make::cylinder(&f, r, h, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// The six sides of the cube, `[4, 6]^2` printed on its top, and on its bottom too with `both`.
+fn printed(at: &At, both: bool) -> Vec<Brep> {
+    let (x, y) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let mut out = at.hood([0.0; 3], [10.0; 3]);
+    out.pop();
+    for z in [0.0, 10.0] {
+        if z > 0.0 || both {
+            out.push(ringed(at, z));
+            out.push(at.rect([4.0, 4.0, z], (x, 2.0), (y, 2.0)));
+        } else {
+            out.push(at.rect([0.0; 3], (x, 10.0), (y, 10.0)));
+        }
+    }
+    out
+}
+
+/// `sheets` stitched in both orders, both modes and for both wants.
+#[track_caller]
+fn each_way(sheets: &[Brep], mut told: impl FnMut(Result<Stitched, StitchError>)) {
+    let mut sheets: Vec<&Brep> = sheets.iter().collect();
+    for _ in 0..2 {
+        sheets.reverse();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for want in [Want::Solid, Want::Closed] {
+                told(sewn_under(&sheets, want, proofs));
+            }
+        }
+    }
+}
+
+/// Two sets of loose faces that each close, one through the other: two solids would count the
+/// overlap twice (issue 1059). Refused, a corner in the other or none, by a hair or by half, and
+/// where no two faces cross, a post or a bar down through edges printed on the cube. A solid far
+/// beside them, or a third set, changes nothing.
+#[test]
+fn closed_sheets_through_each_other_are_refused() {
+    for at in At::all() {
+        let cube = || at.six([0.0; 3], [10.0; 3]);
+        let with = |mut a: Vec<Brep>, b: Vec<Brep>| {
+            a.extend(b);
+            a
+        };
+        let mut far = with(cube(), at.six([5.0, 2.0, 2.0], [10.0, 6.0, 6.0]));
+        far.push(at.block([40.0, 0.0, 0.0], [5.0; 3]));
+        for sheets in [
+            with(cube(), at.six([5.0, 2.0, 2.0], [10.0, 6.0, 6.0])),
+            with(cube(), at.six([9.99, 2.0, 2.0], [10.0, 6.0, 6.0])),
+            with(cube(), at.six([-1.0, 2.0, 2.0], [12.0, 6.0, 6.0])),
+            // their tops flush: two of the faces lie on each other, their material on one side
+            with(cube(), at.six([5.0, 2.0, 4.0], [10.0, 6.0, 6.0])),
+            with(
+                printed(&at, false),
+                at.six([4.0, 4.0, 5.0], [2.0, 2.0, 10.0]),
+            ),
+            with(
+                printed(&at, true),
+                at.six([4.0, 4.0, -5.0], [2.0, 2.0, 20.0]),
+            ),
+            // the third in the cube, a cavity were it not for the second
+            with(
+                with(cube(), at.six([5.0, 2.0, 2.0], [10.0, 6.0, 6.0])),
+                at.six([1.0; 3], [1.0; 3]),
+            ),
+            far,
+        ] {
+            each_way(&sheets, |got| refused_crossing(&got));
+        }
+    }
+}
+
+/// The same of round faces, the rod's seam on three sides: through the cube, sunk into its top by
+/// half a millimetre, and into a rod beside it.
+#[test]
+fn closed_round_sheets_through_each_other_are_refused() {
+    let at = At::all()[1];
+    let cube = emptied(&at.cube());
+    for x in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-0.6, 0.8, 0.0]] {
+        let rod = |foot: [f64; 3], h: f64| emptied(&rod(&at, foot, 2.0, h, x));
+        for pair in [
+            [cube.clone(), rod([5.0, 5.0, -1.0], 12.0)],
+            [cube.clone(), rod([5.0, 5.0, 9.5], 9.0)],
+            [rod([0.0; 3], 9.0), rod([3.9, 0.0, 1.0], 9.0)],
+        ] {
+            each_way(&pair, |got| refused_crossing(&got));
+        }
+    }
+}
+
+/// Two closed sets that stand against each other are two solids, and one that stands against the
+/// other's wall from inside is a cavity: the check finds that they touch, as it does of two solids
+/// that do, but nothing is counted twice.
+#[test]
+fn closed_sheets_that_only_touch_are_solids_of_their_own() {
+    let pi = core::f64::consts::PI;
+    for at in At::all() {
+        let cube = at.six([0.0; 3], [10.0; 3]);
+        for (lo, size, right, n) in [
+            ([10.0, 2.0, 2.0], [10.0, 6.0, 6.0], 1360.0, 2),
+            ([10.0, -2.0, 2.0], [10.0, 14.0, 6.0], 1840.0, 2),
+            ([4.0, 2.0, 2.0], [6.0, 6.0, 6.0], 784.0, 1),
+        ] {
+            let mut sheets = cube.clone();
+            sheets.extend(at.six(lo, size));
+            each_way(&sheets, |got| {
+                let b = got.unwrap().done.body;
+                assert_eq!((b.faces().len(), solids(&b)), (12, n));
+                assert!((vol(&b) - right).abs() < 1e-6, "{} vs {right}", vol(&b));
+            });
+        }
+        for x in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-0.6, 0.8, 0.0]] {
+            let rod = |foot: [f64; 3], h: f64| emptied(&rod(&at, foot, 2.0, h, x));
+            for (pair, right) in [
+                // along a line, and one on the other's top
+                ([rod([0.0; 3], 9.0), rod([4.0, 0.0, 1.0], 9.0)], 72.0 * pi),
+                (
+                    [emptied(&at.cube()), rod([5.0, 5.0, 10.0], 9.0)],
+                    1000.0 + 36.0 * pi,
+                ),
+            ] {
+                each_way(&pair, |got| {
+                    let b = got.unwrap().done.body;
+                    assert_eq!(solids(&b), 2);
+                    assert!((vol(&b) - right).abs() < 1e-6, "{} vs {right}", vol(&b));
+                });
+            }
+        }
+    }
+}
+
+/// The cap with a round well of radius 2 from its roof down to `floor`, its seams toward `x`: the
+/// walls, the roof with its hole, and the well with its floor in one sheet.
+fn hood_with_a_round_well(at: &At, floor: f64, x: [f64; 3]) -> Vec<Brep> {
+    let mut out = at.cap(10.0);
+    out.pop();
+    let c = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]].map(Point2::from);
+    let square = (0..4)
+        .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+        .collect();
+    let (centre, seam) = (Point2::new(5.0, 5.0), Point2::new(5.0 + x[0], 5.0 + x[1]));
+    let hole = Segment::circle_seamed_at(centre, 2.0, seam, Sense::Forward).unwrap();
+    let r = Region::new(square, vec![vec![hole]], doc().resolution()).unwrap();
+    let f = at.frame([0.0, 0.0, 15.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let roof = scx_make::sheet(&[r], &f, &mut PlainCx::new().cx(&doc())).unwrap();
+    out.push(roof.body);
+    let well = rod(at, [5.0, 5.0, floor], 2.0, 15.0 - floor, x);
+    let (top, up) = (at.point([0.0, 0.0, 15.0]), at.dir([0.0, 0.0, 1.0]));
+    let mouth = |f: &scx_brep::Face<'_>| {
+        f.uses()
+            .all(|u| (u.edge().start().point() - top).dot(up).abs() < 1e-6)
+    };
+    let mouth = well.faces().find(mouth).unwrap().id();
+    let mut d = emptied(&well).edit();
+    d.remove_faces(
+        &[mouth].into(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        Voids::Joined,
+    )
+    .unwrap();
+    out.push(d.finish(&doc()).unwrap().0);
+    out
+}
+
+/// The cap with a square funnel from `[3, 7]^2` in its roof down to `[4, 6]^2` at `floor`.
+fn hood_with_a_funnel(at: &At, floor: f64) -> Vec<Brep> {
+    let mut out = at.cap(10.0);
+    out.pop();
+    let square = |lo: f64, hi: f64| [[lo, lo], [hi, lo], [hi, hi], [lo, hi]];
+    let ring = |lo: f64, hi: f64| {
+        let c = square(lo, hi).map(Point2::from);
+        (0..4)
+            .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+            .collect::<Vec<_>>()
+    };
+    let r = Region::new(ring(0.0, 10.0), vec![ring(3.0, 7.0)], doc().resolution()).unwrap();
+    let f = at.frame([0.0, 0.0, 15.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let roof = scx_make::sheet(&[r], &f, &mut PlainCx::new().cx(&doc())).unwrap();
+    out.push(roof.body);
+    let mouth = square(3.0, 7.0).map(|[x, y]| [x, y, 15.0]);
+    let foot = square(4.0, 6.0).map(|[x, y]| [x, y, floor]);
+    for i in 0..4 {
+        let k = (i + 1) % 4;
+        // drawn from a slanted edge: its rectangle there reaches below its foot
+        out.push(polygon(at, &[mouth[k], foot[k], foot[i], mouth[i]]));
+    }
+    out.push(polygon(at, &foot));
+    out
+}
+
+/// [`a_hoods_well_into_its_own_cube_is_refused`] of a well with round walls, its seams on three
+/// sides, and of one with slanted walls: filled flat on the cube, not a hair into it.
+#[test]
+fn a_round_or_slanted_well_flat_on_its_cube_fills() {
+    let pi = core::f64::consts::PI;
+    let crossing = |e: &StitchError| match e {
+        StitchError::Refused(StitchRefusal::NotSolid {
+            operand,
+            at: Entity::Face(_),
+            why: SolidFault::Crossing,
+        }) => Some(*operand),
+        _ => None,
+    };
+    for at in At::all() {
+        let cube = at.cube();
+        let fills = |hood: &[Brep], out: f64, counts: [usize; 3]| {
+            let mut sheets = refs(&cube, hood);
+            for _ in 0..2 {
+                sheets.reverse();
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    for want in [Want::Solid, Want::Closed] {
+                        let s = sewn_under(&sheets, want, proofs).unwrap();
+                        is_solid(&s.done.body, 1500.0 - out, counts);
+                        assert_eq!(s.report.inside.len(), 1);
+                    }
+                }
+            }
+        };
+        for x in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-0.6, 0.8, 0.0]] {
+            refused_and_left(&cube, &hood_with_a_round_well(&at, 9.99, x), crossing);
+            for floor in [10.0, 10.01] {
+                let hood = hood_with_a_round_well(&at, floor, x);
+                fills(&hood, 4.0 * pi * (15.0 - floor), [12, 23, 14]);
+            }
+        }
+        refused_and_left(&cube, &hood_with_a_funnel(&at, 9.99), crossing);
+        for floor in [10.0, 10.01] {
+            // a frustum of 16 over 4
+            let out = (15.0 - floor) * (16.0 + 8.0 + 4.0) / 3.0;
+            fills(&hood_with_a_funnel(&at, floor), out, [15, 32, 20]);
+        }
+    }
+}
+
+/// `sheets` with a space to fill beside a body that stands against them, in both orders, both modes
+/// and for both wants: `n` solids of `want` in all, one face taken out.
+#[track_caller]
+fn filled_beside(sheets: &[&Brep], want: f64, n: usize) {
+    let mut sheets = sheets.to_vec();
+    for _ in 0..2 {
+        sheets.reverse();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for how in [Want::Solid, Want::Closed] {
+                let s = sewn_under(&sheets, how, proofs).unwrap();
+                let v = vol(&s.done.body);
+                assert!((v - want).abs() < 1e-6, "{v} vs {want}");
+                assert_eq!((solids(&s.done.body), s.report.inside.len()), (n, 1));
+            }
+        }
+    }
+}
+
+/// A body that only stands against a filled cube stays beside it (issue 1059): flat on the hood, on
+/// the cube, on both and past them, or on the roof; a rod standing on the roof or lying against the
+/// wall, its seam on it or away. So do six loose faces that close, and a hood with a well in it. The
+/// check finds that the two touch, as it does of two solids that do.
+#[test]
+fn a_body_against_the_filled_space_stays_beside_it() {
+    let pi = core::f64::consts::PI;
+    for at in At::all() {
+        let (cube, cap) = (at.cube(), at.cap(10.0));
+        let beside = |hood: &[Brep], bodies: &[Brep], want: f64| {
+            let mut sheets = refs(&cube, hood);
+            sheets.extend(bodies);
+            filled_beside(&sheets, want, 2);
+        };
+        for (lo, size) in [
+            ([10.0, 3.0, 11.0], [3.0; 3]),
+            ([10.0, 3.0, 4.0], [3.0; 3]),
+            ([10.0, 3.0, 8.0], [4.0; 3]),
+            ([10.0, -3.0, 5.0], [3.0, 16.0, 16.0]),
+            ([3.0, 3.0, 15.0], [3.0; 3]),
+            // clear of it, as before
+            ([12.0, 3.0, 11.0], [3.0; 3]),
+        ] {
+            let own = size[0] * size[1] * size[2];
+            beside(&cap, &[at.block(lo, size)], 1500.0 + own);
+        }
+        beside(&cap, &at.six([10.0, 3.0, 11.0], [3.0; 3]), 1527.0);
+        let small = at.block([10.0, 3.0, 11.0], [3.0; 3]);
+        beside(&hood_with_a_well(&at, 10.0), &[small], 1507.0);
+        for x in [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.6, 0.8, 0.0]] {
+            let standing = rod(&at, [5.0, 5.0, 15.0], 2.0, 3.0, x);
+            beside(&cap, &[standing], 1500.0 + 12.0 * pi);
+            let leaning = rod(&at, [12.0, 5.0, 8.0], 2.0, 6.0, x);
+            beside(&cap, &[leaning], 1500.0 + 24.0 * pi);
+        }
+    }
+}
+
+/// A body a hair into the hood's wall, one flat on that wall from inside, and six loose faces
+/// through it: none only stands against the space, and it stays unfilled.
+#[test]
+fn a_body_into_the_wall_of_the_space_leaves_it_unfilled() {
+    for at in At::all() {
+        let (cube, cap) = (at.cube(), at.cap(10.0));
+        for bodies in [
+            vec![at.block([9.99, 3.0, 11.0], [3.0; 3])],
+            vec![at.block([7.0, 3.0, 11.0], [3.0; 3])],
+            at.six([9.0, 3.0, 11.0], [3.0; 3]),
+        ] {
+            let mut sheets = refs(&cube, &cap);
+            sheets.extend(&bodies);
+            for _ in 0..2 {
+                sheets.reverse();
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let got = sewn_under(&sheets, Want::Solid, proofs);
+                    assert!(
+                        matches!(
+                            got,
+                            Err(StitchError::Unsupported(StitchUnsupported::Nesting {
+                                why: NestingPending::Touching,
+                                ..
+                            }))
+                        ),
+                        "{got:?}"
+                    );
+                    let s = sewn_under(&sheets, Want::Closed, proofs).unwrap();
+                    assert!(s.report.inside.is_empty());
+                    assert!((vol(&s.done.body) - 1027.0).abs() < 1e-6);
+                }
+            }
+        }
     }
 }

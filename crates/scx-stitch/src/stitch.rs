@@ -75,9 +75,15 @@ const UNIT: u64 = 1;
 /// fills a pocket, a blend between two solids makes them one. A partition a solid came with
 /// stays. Where a sheet crosses another or the solid itself, a face that would be taken out
 /// among its faces, no space is filled: refused for [`Want::Solid`]
-/// ([`SolidFault::Crossing`](crate::SolidFault::Crossing)). A sheet that closes nothing is refused for [`Want::Solid`] (its open edge
+/// ([`SolidFault::Crossing`](crate::SolidFault::Crossing)). One that ends flat on a face taken
+/// out crosses nothing, and a body or a closed set that only stands against the filled solid stays
+/// beside it. A sheet that closes nothing is refused for [`Want::Solid`] (its open edge
 /// [`SolidFault::Open`](crate::SolidFault::Open), or the solid
 /// [`StitchUnsupported::SolidOperand`]) and left joined beside the solid otherwise.
+///
+/// **Closed sets of sheets**, for the same two: each is a solid, one inside another its cavity, and
+/// two that only stand against each other are two solids. Two that run through each other are
+/// refused ([`SolidFault::Crossing`](crate::SolidFault::Crossing)).
 ///
 /// **A closed set of sheets beside a solid** (row `PF11389`), joined to none, for the same two:
 /// it is made a solid, nested ones cavities, as with no solid among the sheets. In a solid's void

@@ -24,7 +24,10 @@
 //!    [`Owed::VolumeSign`] (PF3500) reads the side as the pin's stitch does, by its ray
 //!    fire ([`scx_bodyq::outside_of_shell`]): no thin test, recorded `Basis::Decided` on
 //!    each unit's least face.
-//! 4. **Nesting.** A unit whose box holds every vertex of another may hold it: a point of the inner
+//! 4. **Apart.** Units come loose of each other, so two may run through each other: made solid
+//!    they would count the overlap twice. That is [`SolidFault::Crossing`]; two that only stand
+//!    against each other are two solids ([`crossed`], issue 1059).
+//! 5. **Nesting.** A unit whose box holds every vertex of another may hold it: a point of the inner
 //!    unit is classified ([`scx_bodyq::classify_point`]) against a body of the outer unit alone, made
 //!    solid on its outward side. Each unit's parent is its deepest container. Units at
 //!    even depth bound solids; at odd depth, cavities (a void region, its outer side a
@@ -36,7 +39,7 @@
 //! The trial body is the answer when no sign is negative and nothing nests, so the common
 //! case finishes once; otherwise the stitched draft is labelled again and finished.
 //!
-//! Closed sheets beside a solid, joined to none, are oriented by the same four steps, and placed
+//! Closed sheets beside a solid, joined to none, are oriented by the same steps, and placed
 //! against the solids besides ([`beside`], row PF11389).
 //!
 //! A result left as sheets is oriented too, without regions ([`Build::face_one_way`], row
@@ -50,6 +53,7 @@ mod crossed;
 mod fill;
 mod loose;
 mod skin;
+mod standing;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -299,6 +303,7 @@ impl Build<'_> {
         if units.len() < 2 {
             return Ok(plan);
         }
+        let apart = self.kept_apart(body, units, &plan, cx, budget)?;
         // Candidate pairs: the boxes meet. A box is only an enclosure, so one that reaches past
         // another's does not put its unit outside; a vertex past the other's does.
         let mut boxes = Vec::with_capacity(units.len());
@@ -314,7 +319,7 @@ impl Build<'_> {
         let mut holds: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (i, j) in BoxTree::new(&boxes).self_pairs(0.0) {
             budget.charge(1)?;
-            if plan.base.get(i) != plan.base.get(j) {
+            if plan.base.get(i) != plan.base.get(j) || apart.contains(&(i.min(j), i.max(j))) {
                 continue;
             }
             let (Some(bi), Some(bj)) = (boxes.get(i), boxes.get(j)) else {
@@ -362,7 +367,8 @@ impl Build<'_> {
     /// Whether unit `k` lies inside unit `outer`, by a vertex of `k` classified against
     /// `alone` (unit `outer` alone, `region` its solid). A vertex on `outer`, or whose record
     /// reaches it, gives way to the next. One point stands for the unit only as the two units'
-    /// faces do not cross: a space to fill asks that first ([`skin`]), sheets alone do not.
+    /// faces do not cross, which is asked first: of a space to fill by [`skin`], of sheets alone
+    /// by [`crossed`].
     fn held(
         &self,
         alone: &Brep,
