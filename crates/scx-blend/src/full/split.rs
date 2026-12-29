@@ -479,6 +479,10 @@ impl Walls {
     /// part itself, under the same runs and as [`Corner::reach`] reads the joined ones, so an
     /// edge knows its panel and its own depth. Only one that surely ends above the contact is
     /// told, less than `line` down; where none does, the wall is not read.
+    ///
+    /// Of edges that surely end the wall too soon and are as far down within a hundredth of the
+    /// resolution, any may be told, the wider under the run first. The `reaches` of the refusal is
+    /// the joined wall's limit, and not promised to be the told panel's own.
     fn ends_at(
         &self,
         body: &Brep,
