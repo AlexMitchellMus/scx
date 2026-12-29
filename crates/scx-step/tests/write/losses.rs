@@ -968,11 +968,11 @@ fn a_skipped_tolerance_reports_a_wrong_modifier_type() {
     );
 }
 
-/// A right type is right however it is written: in small letters, or on a datum by the name of
-/// the select its attribute has, `DATUM_REFERENCE_MODIFIER`. That one is no type of a tolerance's
-/// modifier or of the kind of one with a value.
+/// Compatibility: a right type is read in small letters too, and on a datum by the name of the select
+/// its attribute has, `DATUM_REFERENCE_MODIFIER`, which Part 21 does not write (it has the type
+/// chosen). That one is no type of a tolerance's modifier or of the kind of one with a value.
 #[test]
-fn a_right_modifier_type_is_read_in_every_spelling() {
+fn compatibility_a_datum_modifier_is_read_by_the_name_of_its_select() {
     let on_a = "SIMPLE_DATUM_REFERENCE_MODIFIER(.MAXIMUM_MATERIAL_REQUIREMENT.)";
     let on_frame = "((.MAXIMUM_MATERIAL_REQUIREMENT.))POS";
     let whole = changed("", "", "");

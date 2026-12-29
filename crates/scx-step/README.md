@@ -74,6 +74,9 @@ them.
   `MAXIMUM_MATERIAL_REQUIREMENT` can occur on both a tolerance and a datum reference.
   Swapping their types leaves the affected modifier out and reports the word and supplied
   type in `pmi::Loss::ModifierType` on the tolerance, with the datum letters where applicable.
+  One exception, for compatibility: on a datum, `DATUM_REFERENCE_MODIFIER(.X.)` is still read,
+  though it names the select and not the type chosen. The writer gives
+  `SIMPLE_DATUM_REFERENCE_MODIFIER(.X.)`.
 - What no reader takes: named in the report, and given on request as records that a caller can keep,
   each group of them tied to the parts, faces and PMI it is about.
 - Optional steps on import: closing gaps, healing, and building a refused solid as surfaces.
