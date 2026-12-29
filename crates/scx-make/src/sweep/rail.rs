@@ -259,6 +259,11 @@ impl Rail {
     }
 
     pub(crate) fn spans(&self) -> Result<Vec<Span>, RailFault> {
+        unhalted(|each| self.spans_by(each))
+    }
+
+    /// [`Rail::spans`], with `each` before every span is made.
+    pub(crate) fn spans_by<E>(&self, each: &mut Each<'_, E>) -> Result<Vec<Span>, Unread<E>> {
         match self {
             Self::Line { from, to } => Ok(vec![Span {
                 runs_on: false,
@@ -290,9 +295,38 @@ impl Rail {
                     })
                     .collect())
             }
-            Self::Nurbs(c) => nurbs_spans(c, None),
+            Self::Nurbs(c) => nurbs_spans(c, None, each),
         }
     }
+}
+
+/// Why a rail was not read: the rail's own fault, or the caller's halt.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Unread<E> {
+    Fault(RailFault),
+    Halted(E),
+}
+
+impl<E> From<RailFault> for Unread<E> {
+    fn from(fault: RailFault) -> Self {
+        Self::Fault(fault)
+    }
+}
+
+/// What a walk over a rail calls before each piece of its work, with the control points or places that
+/// piece goes over: the caller's price and stop.
+pub(crate) type Each<'a, E> = dyn FnMut(usize) -> Result<(), E> + 'a;
+
+/// A walk nobody halts.
+fn unhalted<T>(
+    walk: impl FnOnce(
+        &mut Each<'_, core::convert::Infallible>,
+    ) -> Result<T, Unread<core::convert::Infallible>>,
+) -> Result<T, RailFault> {
+    walk(&mut |_| Ok(())).map_err(|e| match e {
+        Unread::Fault(fault) => fault,
+        Unread::Halted(never) => match never {},
+    })
 }
 
 /// The quarter turns (at least 1) an arc of `angle` is split into.
@@ -320,7 +354,13 @@ fn quarters(angle: f64) -> usize {
 /// out of range but by what [`mixed`] charges; where the weights come out too small for that, or
 /// the rows do not scale exactly, how far the span is off is infinite, and no bound is made of it
 /// (t2 1248W).
-fn nurbs_spans(c: &NurbsCurve<3>, from: Option<Point3>) -> Result<Vec<Span>, RailFault> {
+///
+/// `each` comes before every span.
+fn nurbs_spans<E>(
+    c: &NurbsCurve<3>,
+    from: Option<Point3>,
+    each: &mut Each<'_, E>,
+) -> Result<Vec<Span>, Unread<E>> {
     let p = c.degree();
     let knots = c.knots();
     let at = |i: usize| knots.get(i).copied().ok_or(RailFault::Shape);
@@ -330,6 +370,7 @@ fn nurbs_spans(c: &NurbsCurve<3>, from: Option<Point3>) -> Result<Vec<Span>, Rai
         if a >= b {
             continue;
         }
+        each((p + 1).saturating_mul(p + 1)).map_err(Unread::Halted)?;
         let near = rows(c, j - p..=j, from).ok_or(RailFault::Shape)?;
         let mut hom = Vec::with_capacity(p + 1);
         let mut offs = Vec::with_capacity(p + 1);
@@ -340,7 +381,7 @@ fn nurbs_spans(c: &NurbsCurve<3>, from: Option<Point3>) -> Result<Vec<Span>, Rai
                 let mut next = Vec::with_capacity(work.len());
                 for (k, pair) in work.windows(2).enumerate() {
                     let &[x, y] = pair else {
-                        return Err(RailFault::Shape);
+                        return Err(RailFault::Shape.into());
                     };
                     let first = j + step + k - p;
                     next.push(mixed(x, y, [at(first)?, at(first + p + 1 - step)?], t));
@@ -348,10 +389,10 @@ fn nurbs_spans(c: &NurbsCurve<3>, from: Option<Point3>) -> Result<Vec<Span>, Rai
                 work = next;
             }
             let &[(h, off)] = work.as_slice() else {
-                return Err(RailFault::Shape);
+                return Err(RailFault::Shape.into());
             };
             if off.iter().any(|x| x.is_nan()) || !h.iter().all(|x| x.is_finite()) {
-                return Err(RailFault::Shape);
+                return Err(RailFault::Shape.into());
             }
             hom.push(h);
             offs.push(off);
@@ -373,7 +414,7 @@ fn nurbs_spans(c: &NurbsCurve<3>, from: Option<Point3>) -> Result<Vec<Span>, Rai
         });
     }
     if out.is_empty() {
-        return Err(RailFault::Shape);
+        return Err(RailFault::Shape.into());
     }
     Ok(out)
 }
@@ -501,13 +542,24 @@ pub(crate) fn crossing_at(
     tiny: f64,
 ) -> Result<(f64, Point3), RailFault> {
     let spans = rail.spans()?;
+    unhalted(|each| crossing_in(&spans, p, t, tiny, each))
+}
+
+/// [`crossing_at`] of the rail of `spans`, with `each` before every span and root is gone over.
+fn crossing_in<E>(
+    spans: &[Span],
+    p: Point3,
+    t: UnitVec3,
+    tiny: f64,
+    each: &mut Each<'_, E>,
+) -> Result<(f64, Point3), Unread<E>> {
     let all = Walked {
         at: f64::NEG_INFINITY,
         back: false,
     };
-    let met = met(&spans, p, t, tiny, all)?;
+    let met = met(spans, p, t, tiny, all, each)?;
     if let Some((_, fault)) = met.blocked {
-        return Err(fault);
+        return Err(fault.into());
     }
     match met.roots.as_slice() {
         &[(x, k, s, kind)] => {
@@ -515,17 +567,17 @@ pub(crate) fn crossing_at(
                 .ends
                 .is_some_and(|(a, b)| (a > 0.0 && b > 0.0) || (a < 0.0 && b < 0.0));
             if same_side {
-                return Err(RailFault::Touches);
+                return Err(RailFault::Touches.into());
             }
             if matches!(kind, Kind::Untold | Kind::Unbounded) {
-                return Err(RailFault::TooNear);
+                return Err(RailFault::TooNear.into());
             }
             let span = spans.get(k).ok_or(RailFault::Shape)?;
             let at = point_at(&span.hom, s).ok_or(RailFault::Shape)?;
             Ok((x, at))
         }
-        [] => Err(RailFault::Short),
-        _ => Err(RailFault::Twice),
+        [] => Err(RailFault::Short.into()),
+        _ => Err(RailFault::Twice.into()),
     }
 }
 
@@ -589,27 +641,41 @@ pub(crate) fn meeting_at(
     tiny: f64,
 ) -> Result<Meeting, RailFault> {
     let spans = rail.spans()?;
+    unhalted(|each| meeting_in(&spans, p, t, tiny, each))
+}
+
+/// [`meeting_at`] of the rail of `spans`, with `each` before every span and place is gone over.
+fn meeting_in<E>(
+    spans: &[Span],
+    p: Point3,
+    t: UnitVec3,
+    tiny: f64,
+    each: &mut Each<'_, E>,
+) -> Result<Meeting, Unread<E>> {
     let tv = t.as_vec();
     // perf: one pass of the spans' coefficients more than `crossing_at`'s, per rail and
     // planar section (PF3556); a plane met more than once reads the rail a third time.
-    let read: Vec<Result<Reading, RailFault>> = (0..spans.len())
-        .map(|k| crossings(&spans, k, (p, tv), tiny))
-        .collect();
+    let mut read: Vec<Result<Reading, RailFault>> = Vec::with_capacity(spans.len());
+    for (k, span) in spans.iter().enumerate() {
+        each(span.hom.len()).map_err(Unread::Halted)?;
+        read.push(crossings(spans, k, (p, tv), tiny));
+    }
     let lying = |k: usize| matches!(read.get(k), Some(Ok(Reading::Lies)));
     let lies = (0..spans.len()).any(lying);
     if !lies {
-        match crossing_at(rail, p, t, tiny) {
+        match crossing_in(spans, p, t, tiny, each) {
             Ok((x, at)) => return Ok(Meeting::Crosses(x, at)),
-            Err(RailFault::Twice) => {}
-            Err(fault) => return Err(fault),
+            Err(Unread::Fault(RailFault::Twice)) => {}
+            Err(other) => return Err(other),
         }
     }
     let (Some(first), Some(last)) = (spans.first(), spans.last()) else {
-        return Err(RailFault::Shape);
+        return Err(RailFault::Shape.into());
     };
     let (rail_lo, rail_hi) = (first.lo, last.hi);
     let mut places: Vec<Place> = Vec::new();
     for (k, (span, found)) in spans.iter().zip(&read).enumerate() {
+        each(1).map_err(Unread::Halted)?;
         let Reading::Meets { places: found, .. } = found.as_ref().map_err(|e| *e)? else {
             if let Some(Place::Run(_, b)) = places.last_mut()
                 && *b + 1 == k
@@ -649,7 +715,11 @@ pub(crate) fn meeting_at(
         Place::Run(a, b) => Some((spans.get(a)?.lo, spans.get(b)?.hi)),
     };
     let side = |u: f64| -> Option<f64> {
-        let span = spans.iter().find(|s| s.lo <= u && u <= s.hi)?;
+        // (the first that reaches `u`: they follow one another)
+        let span = spans.get(spans.partition_point(|s| s.hi < u))?;
+        if span.lo > u {
+            return None;
+        }
         let width = span.hi - span.lo;
         let s = if width > 0.0 {
             (u - span.lo) / width
@@ -662,6 +732,7 @@ pub(crate) fn meeting_at(
     let mut meets = Vec::new();
     let mut touched = false;
     for (i, place) in places.iter().enumerate() {
+        each(1).map_err(Unread::Halted)?;
         let (lo, hi) = bounds(place).ok_or(RailFault::Shape)?;
         let before = i
             .checked_sub(1)
@@ -675,7 +746,7 @@ pub(crate) fn meeting_at(
                 let rail_end = x == rail_lo || x == rail_hi;
                 if rail_end || !matches!((b, a), (Some(b), Some(a)) if b * a > 0.0) {
                     if matches!(kind, Kind::Untold | Kind::Unbounded) {
-                        return Err(RailFault::TooNear);
+                        return Err(RailFault::TooNear.into());
                     }
                     let span = spans.get(k).ok_or(RailFault::Shape)?;
                     let at = point_at(&span.hom, s).ok_or(RailFault::Shape)?;
@@ -690,7 +761,7 @@ pub(crate) fn meeting_at(
             }
             Place::Run(ka, kb) => {
                 let (Some(sa), Some(sb)) = (spans.get(ka), spans.get(kb)) else {
-                    return Err(RailFault::Shape);
+                    return Err(RailFault::Shape.into());
                 };
                 // the side the rail leaves to at a departure: off the run, read halfway to the
                 // next place, where the distance has no root
@@ -722,8 +793,8 @@ pub(crate) fn meeting_at(
         }
     }
     match meets.as_slice() {
-        [] if touched => Err(RailFault::Touches),
-        [] => Err(RailFault::Short),
+        [] if touched => Err(RailFault::Touches.into()),
+        [] => Err(RailFault::Short.into()),
         _ => Ok(Meeting::Several { meets, lies }),
     }
 }
@@ -742,15 +813,16 @@ pub(crate) fn meeting_at(
 ///
 /// [`crossing_at`]'s but `Twice`; [`meeting_at`]'s; [`RailFault::Twice`] where not exactly one
 /// crossing lies strictly between.
-pub(crate) fn crossing_between(
-    rail: &Rail,
+pub(crate) fn crossing_between<E>(
+    spans: &[Span],
     p: Point3,
     t: UnitVec3,
     tiny: f64,
     between: (f64, f64),
-) -> Result<(f64, Point3), RailFault> {
-    match crossing_at(rail, p, t, tiny) {
-        Err(RailFault::Twice) => {}
+    each: &mut Each<'_, E>,
+) -> Result<(f64, Point3), Unread<E>> {
+    match crossing_in(spans, p, t, tiny, each) {
+        Err(Unread::Fault(RailFault::Twice)) => {}
         read => return read,
     }
     let (lo, hi) = if between.0 <= between.1 {
@@ -758,16 +830,17 @@ pub(crate) fn crossing_between(
     } else {
         (between.1, between.0)
     };
-    let meets = match meeting_at(rail, p, t, tiny)? {
+    let meets = match meeting_in(spans, p, t, tiny, each)? {
         Meeting::Crosses(x, at) => return Ok((x, at)),
         Meeting::Several { meets, .. } => meets,
     };
+    each(meets.len()).map_err(Unread::Halted)?;
     let mut inside = meets
         .iter()
         .filter(|m| m.leaves.is_none() && lo < m.t && m.t < hi);
     match (inside.next(), inside.next()) {
         (Some(m), None) => Ok((m.t, m.at)),
-        _ => Err(RailFault::Twice),
+        _ => Err(RailFault::Twice.into()),
     }
 }
 
@@ -998,7 +1071,7 @@ pub(crate) fn strays(
         return None;
     };
     let c = point_at(&spans.get(knots.0)?.hom, 0.0)?;
-    let spans = nurbs_spans(curve, Some(c)).ok()?;
+    let spans = unhalted(|each| nurbs_spans(curve, Some(c), each)).ok()?;
     let (k, _) = stands(&spans, walked.at)?;
     let (from, from_off) = Leg::of(spans.get(k)?).at(walked.at)?;
     let mut hull: Vec<(Vec3, f64)> = Vec::new();
@@ -1319,7 +1392,7 @@ fn walk(
     tiny: f64,
     from: Walked,
 ) -> Result<(f64, Point3, f64), RailFault> {
-    let met = met(spans, p, t, tiny, from)?;
+    let met = unhalted(|each| met(spans, p, t, tiny, from, each))?;
     let (Some(first), Some(last)) = (spans.first(), spans.last()) else {
         return Err(RailFault::Shape);
     };
@@ -1412,7 +1485,16 @@ struct Met {
 /// The roots of the signed distance of the rail of `spans` from the plane through `p` square
 /// to the unit `t` (module docs), on the spans from `from` on its way, up to the first it
 /// cannot read.
-fn met(spans: &[Span], p: Point3, t: UnitVec3, tiny: f64, from: Walked) -> Result<Met, RailFault> {
+///
+/// `each` comes before every span, and before a root is held against those found.
+fn met<E>(
+    spans: &[Span],
+    p: Point3,
+    t: UnitVec3,
+    tiny: f64,
+    from: Walked,
+    each: &mut Each<'_, E>,
+) -> Result<Met, Unread<E>> {
     let t = t.as_vec();
     let mut roots: Vec<(f64, usize, f64, Kind)> = Vec::new();
     let mut ends: Option<(f64, f64)> = None;
@@ -1423,12 +1505,14 @@ fn met(spans: &[Span], p: Point3, t: UnitVec3, tiny: f64, from: Walked) -> Resul
         (0..spans.len()).collect()
     };
     for k in order {
+        each(1).map_err(Unread::Halted)?;
         let Some(span) = spans.get(k) else {
-            return Err(RailFault::Shape);
+            return Err(RailFault::Shape.into());
         };
         if (!from.back && span.hi < from.at) || (from.back && span.lo > from.at) {
             continue;
         }
+        each(span.hom.len()).map_err(Unread::Halted)?;
         let (mut places, [first, last]) = match crossings(spans, k, (p, t), tiny) {
             Ok(Reading::Meets { places, ends }) => (places, ends),
             Ok(Reading::Lies) => {
@@ -1466,6 +1550,7 @@ fn met(spans: &[Span], p: Point3, t: UnitVec3, tiny: f64, from: Walked) -> Resul
             } else {
                 span.lo + (span.hi - span.lo) * s
             };
+            each(roots.len()).map_err(Unread::Halted)?;
             if !roots.iter().any(|r| r.0 == x) {
                 roots.push((x, k, s, kind));
             }

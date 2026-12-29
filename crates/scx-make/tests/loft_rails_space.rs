@@ -811,6 +811,45 @@ fn a_tube_that_runs_smooth_through_a_turn_names_the_section_on_it() {
     }
 }
 
+/// A square tube 10 wide round a quarter bend of radius 20 on a rail from the middle of
+/// one outer side to that of the other: it is refused where the rail comes inside the bend, by 1.5 halfway,
+/// and built where it stays outside, by 1 (PF11666).
+#[test]
+fn a_tube_whose_rail_crosses_its_middle_is_refused() {
+    let square = |a: f64| {
+        let (sin, cos) = (fmath::sin(a), fmath::cos(a));
+        let ring = [
+            [-5.0, -5.0],
+            [5.0, -5.0],
+            [5.0, 5.0],
+            [-5.0, 5.0],
+            [-5.0, -5.0],
+        ];
+        let points = ring.map(|[u, z]| [(20.0 + u) * cos, (20.0 + u) * sin, z]);
+        CurveSection {
+            curve: polyline(points.to_vec()),
+            plane: Vec3::new(-sin, cos, 0.0)
+                .normalized()
+                .map(|n| (Point3::new(20.0 * cos, 20.0 * sin, 0.0), n)),
+        }
+    };
+    let sections = [square(0.0), square(PI / 2.0)];
+    for (halfway, crosses) in [(18.5, true), (21.0, false)] {
+        let k = 0.5 * (4.0 * halfway * FRAC_1_SQRT_2 - 25.0);
+        let rail = bezier(vec![[25.0, 0.0, 0.0], [k, k, 0.0], [0.0, 25.0, 0.0]]);
+        for fit in [RailFit::Scale, RailFit::Stretch] {
+            match lofted(&sections, core::slice::from_ref(&rail), fit, 4e-3) {
+                Err(LoftError::Refused(LoftRefusal::RailMeetsMiddle { span: 0, place })) => {
+                    assert!(crosses, "{fit:?} {halfway}: {place:?}");
+                    let from = place.distance(Point3::ORIGIN);
+                    assert!((from - 20.0).abs() < 1e-6, "{fit:?}: {place:?}");
+                }
+                other => assert!(!crosses && other.is_ok(), "{fit:?} {halfway}: {other:?}"),
+            }
+        }
+    }
+}
+
 /// PF7610: squares of side 20 at `z = 0` and `20`, each one curve from corner to corner, lofted
 /// along a rail up each corner and capped, are the block `20 x 20 x 20`. Its walls part at the
 /// squares' corners, where the skin creases: cut at the middle of the curve alone, the other
