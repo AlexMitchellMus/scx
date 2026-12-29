@@ -1770,7 +1770,7 @@ Bound and decision sites: proofs a caller under `Proofs::Defer` skips, and decis
 ### `FeetOnRim`
 
 - Class: `decision`
-- Proof deferred: the enclosure of the faces' normals along the whole of the edge that is so near, which scx has under Prove; a re-run under `Proofs::Prove` keeps the ball there.
+- Proof deferred: the enclosure of the faces' normals along the whole of the edge that is so near. A re-run under `Proofs::Prove` keeps the ball wherever that does not show the edge sharp.
 - Sites: 1: `scx-blend/src/by_radius.rs (may_read)`
 <!-- sampled-ledger:end -->
 

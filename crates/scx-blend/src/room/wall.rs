@@ -149,6 +149,55 @@ impl Flats {
     }
 }
 
+/// The most units taken between two looks at the stop, for what one read takes.
+const AT_ONCE: u64 = 1024;
+
+/// Pays for `n` units, [`AT_ONCE`] at a time.
+fn in_blocks(mut n: u64, meter: &mut Meter<'_>) -> Result<(), InsertError> {
+    while n > 0 {
+        let some = n.min(AT_ONCE);
+        meter.pay(some)?;
+        n -= some;
+    }
+    Ok(())
+}
+
+/// What a read made for what it keeps gives, not looked at.
+const fn filled<T>(_: &T) {}
+
+/// Pays for the box of each face, edge and vertex of `body` and for the tree over them, and fills what is
+/// kept of each, so that the walks after it are short. The sum is the same whether or not an earlier read
+/// has filled them: a face's outline, whose pieces' boxes are put on its surface, its region, and its net
+/// where the box is read off that; an edge's poles.
+fn boxes(body: &Brep, meter: &mut Meter<'_>) -> Result<(), InsertError> {
+    for f in body.faces() {
+        meter.pay(1)?;
+        for u in f.loops().flat_map(scx_brep::Loop::uses) {
+            in_blocks(1 + stored(u.record()) as u64, meter)?;
+        }
+        let (budget, stop) = meter.purse();
+        f.read_region_within(budget, stop).map_err(halted)?;
+        let net = f.uv_box().map_or(0, |uv| f.surface().box_work(uv));
+        in_blocks(units(net), meter)?;
+        filled(&f.bounding_box());
+    }
+    for e in body.edges() {
+        let held = match e.shape() {
+            EdgeShape::Curve { curve, .. } => poles(curve),
+            EdgeShape::Collapsed => 0,
+        };
+        in_blocks(1 + units(held), meter)?;
+        filled(&e.bounding_box());
+    }
+    in_blocks(body.vertices().len() as u64, meter)?;
+    // each face once a level
+    let faces = body.faces().len() as u64;
+    let levels = faces.checked_ilog2().unwrap_or(0);
+    in_blocks(faces * (1 + u64::from(levels)), meter)?;
+    filled(&body.face_tree());
+    Ok(())
+}
+
 /// The units of reading `n` numbers.
 const fn units(n: usize) -> u64 {
     n.div_ceil(READ) as u64
@@ -357,8 +406,8 @@ fn shares(
 ///
 /// # Errors
 ///
-/// A spent budget and a stop: each face, node of the box tree, edge, span, pole, chord and point is paid
-/// for before it is read, and the stop is asked each time.
+/// A spent budget and a stop: the boxes of the whole body, once, and each face, node of the box tree,
+/// edge, span, pole, chord and point is paid for before it is read, and the stop is asked each time.
 // perf: PF11637: for a flat chamfer's face alone: the faces its box meets and the plane of each, the
 // edges of one turned against it as far as the first off its plane, and points only of one that lies on it
 pub(super) fn wall(
@@ -371,9 +420,11 @@ pub(super) fn wall(
     let Some(own) = flats.of(out, face, zone, meter)? else {
         return Ok(Wall::Stands);
     };
+    if !flats.boxed {
+        boxes(out, meter)?;
+        flats.boxed = true;
+    }
     read_uses(face, meter)?;
-    let (budget, stop) = meter.purse();
-    face.read_region_within(budget, stop).map_err(halted)?;
     let Some(reach) = face.bounding_box() else {
         return Ok(Wall::Stands);
     };
@@ -381,11 +432,6 @@ pub(super) fn wall(
     let Some(frame) = Frame::toward_first(own.at, own.out, &[along, Vec3::X, Vec3::Y]) else {
         return Ok(Wall::Stands);
     };
-    if !flats.boxed {
-        // the first look at the tree boxes every face
-        meter.pay(out.faces().len() as u64)?;
-        flats.boxed = true;
-    }
     let mut near = Vec::new();
     each_meeting(out, Some(reach), &mut || meter.pay(1), |g, _| {
         near.push(g.id());

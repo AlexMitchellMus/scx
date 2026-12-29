@@ -559,20 +559,12 @@ fn a_joint_no_enclosure_tells_sharp_keeps_the_ball_or_owes_it() {
         for proofs in BOTH {
             let name = format!("{fall:?}, {proofs:?}");
             let got = blended(&body, &[by_radius(&[e], 2.0)], proofs);
-            let owes = got.as_ref().is_ok_and(|g| {
-                scx_brep::op::decided(&g.done.body)
-                    .iter()
-                    .any(|&(_, owed)| owed == Owed::FeetOnRim)
-            });
-            println!(
-                "{name}: {:?} owes {owes}",
-                got.as_ref().map(|g| vol(&g.done.body))
-            );
-            assert_eq!(
-                owes,
-                !sharp && proofs == Proofs::Sample && got.is_ok(),
-                "{name}"
-            );
+            // each of the four builds, so that the debt is asked of a body
+            let made = got.as_ref().unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let owes = scx_brep::op::decided(&made.done.body)
+                .iter()
+                .any(|&(_, owed)| owed == Owed::FeetOnRim);
+            assert_eq!(owes, !sharp && proofs == Proofs::Sample, "{name}");
             if sharp {
                 holds(got, vol(&body) - taken, 1e-5, &name);
             }

@@ -3,9 +3,11 @@ use std::sync::Arc;
 
 use scx_brep::Document;
 use scx_brep::op::{NoTrace, Scratch, Settings};
+use scx_curve::Line2;
 use scx_num::frame::Sense;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_surface::{Cylinder, Plane};
+use scx_surface::{Cylinder, Offset, Plane, Procedural};
 use scx_testkit::bodies::joined_block;
 
 use super::*;
@@ -80,6 +82,11 @@ fn a_joint_smooth_on_a_stretch_keeps_the_ball() {
     }
 }
 
+/// Whether a stop ended what gave `got`: one set in the last step of it finds it done.
+fn stopped<R>(got: &Result<R, InsertError>, used: u64, all: u64) -> bool {
+    matches!(got, Err(InsertError::Stopped)) || got.is_ok() && used == all
+}
+
 /// Each step of the reading is paid for before it is done, and the stop is asked at each.
 #[test]
 fn a_short_grant_and_a_stop_end_the_reading_of_a_long_joint() {
@@ -102,9 +109,144 @@ fn a_short_grant_and_a_stop_end_the_reading_of_a_long_joint() {
         assert!(spent, "{part} of {all}");
         // no more than one step past the place it is set at
         let (halted, used) = reading(&body, &asks, Proofs::Prove, [u64::MAX, part]);
-        assert!(matches!(halted, Err(InsertError::Stopped)), "{part}");
+        assert!(stopped(&halted, used, all), "{part}");
         assert!(used <= part + 80, "{used} past {part}");
     }
+}
+
+/// `read` with a reader of `body` that may take `grant` units and is stopped after `halt`, and what it took.
+fn with<R>(
+    body: &Brep,
+    [grant, halt]: [u64; 2],
+    read: impl FnOnce(&mut Reader<'_>) -> R,
+) -> (R, u64) {
+    let (doc, settings) = (Document::default(), Settings::new());
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut budget = Budget::new(grant);
+    let mut reader = Reader::new(body, &mut budget, &cx);
+    reader.halt = halt;
+    let got = read(&mut reader);
+    (got, budget.used())
+}
+
+/// Every grant short of `all` ends `read`, and a stop set at any place of it does within `step` units.
+fn ends_short(
+    body: &Brep,
+    (all, step): (u64, u64),
+    read: impl Fn(&mut Reader<'_>) -> Result<bool, InsertError>,
+) {
+    for part in (0..all).step_by(11).chain([all - 1]) {
+        let (short, _) = with(body, [part, u64::MAX], &read);
+        let spent = matches!(short, Err(InsertError::Exhausted(_)));
+        assert!(spent, "{part} of {all}");
+        let (halted, used) = with(body, [u64::MAX, part], &read);
+        assert!(stopped(&halted, used, all), "{part}");
+        assert!(used <= part + step, "{used} past {part}");
+    }
+}
+
+/// The knots of 400 even spans.
+fn long_knots() -> Vec<f64> {
+    let mut knots = vec![0.0, 0.0];
+    knots.extend((0..=400).map(|i| f64::from(i) / 400.0));
+    knots.extend([1.0, 1.0]);
+    knots
+}
+
+/// Two nets stored apart are compared once for a pair of faces, each part paid for before it is read, and
+/// so is a pair that differs in its last row alone. A net the two share is not read.
+#[test]
+fn two_long_nets_are_compared_once_and_paid_for() {
+    let doc = Document::default();
+    let (knots, even) = (long_knots(), vec![1.0; 402]);
+    let block = |fall: &[f64]| {
+        let (draft, _) = joined_block(1.0, &knots, fall, &doc).unwrap();
+        draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+    };
+    let mut other = even.clone();
+    other[401] = 1.5;
+    for (second, alike) in [(&even, true), (&other, false)] {
+        let mut two = block(&even).into_draft();
+        two.append(&block(second)).unwrap();
+        let body = two.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let nets = body.faces().filter(|f| f.surface().net().is_some());
+        let nets: Vec<FaceId> = nets.map(Face::id).collect();
+        let [f, g] = nets[..] else {
+            panic!("{nets:?}");
+        };
+        let ((once, again), all) = with(&body, FREE, |r| {
+            let once = (r.one_surface(f, g).unwrap(), r.budget.used());
+            let again = (r.one_surface(g, f).unwrap(), r.budget.used());
+            (once, again)
+        });
+        assert_eq!((once.0, again.0), (alike, alike));
+        // the 402 rows of three points of either
+        assert!(once.1 >= 2 * 402 * 9 / 16, "{}", once.1);
+        assert_eq!(again.1, once.1, "read again");
+        ends_short(&body, (all, 64), |r| r.one_surface(f, g));
+        let (own, none) = with(&body, FREE, |r| r.one_surface(f, f).unwrap());
+        assert_eq!((own, none), (true, 0), "a shared net");
+    }
+}
+
+/// Beside an offset a pcurve's poles are read once for all the pieces of the joint, and paid for. A short
+/// one costs what it did.
+#[test]
+fn the_poles_of_a_long_trim_on_an_offset_are_read_once() {
+    let body = joined(&[1.0; 7]).0;
+    let patch = body.faces().find_map(|f| {
+        let s = f.surface();
+        s.net().is_some().then(|| s.clone())
+    });
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 4.0).unwrap();
+    let (mut free, never) = (Budget::unlimited(), Stop::new());
+    let away = Length::from_mm(0.1);
+    let offset = Offset::new(patch.unwrap(), away, over, 1e-3, &mut free, &never).unwrap();
+    let offset = Surface::Procedural(Arc::new(Procedural::new(offset).unwrap()));
+    let top = Surface::Plane(Plane::new(Frame::WORLD));
+    let along = Curve2::Line(Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap());
+    for (spans, poles) in [(4, 0), (4000, 2 * 4001 / 16)] {
+        let mut knots = vec![0.0];
+        knots.extend((0..=spans).map(|i| f64::from(i) / f64::from(spans)));
+        knots.push(1.0);
+        let at = (0..=spans).map(|i| [f64::from(i) / f64::from(spans), 0.0]);
+        let trim = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), at.collect(), None);
+        let trim = Curve2::Nurbs(Arc::new(trim.unwrap()));
+        let sides = || Sides::on([(&top, &along), (&offset, &trim)]);
+        let first = [0.2, 0.2 + 1e-4];
+        let ((), both) = with(&body, FREE, |r| {
+            let sides = sides();
+            assert!(r.sharp(Some(&sides), first).unwrap(), "{spans}");
+            let once = r.budget.used();
+            assert!(once >= poles && once <= poles + 24, "{spans}: {once}");
+            assert!(r.sharp(Some(&sides), [0.7, 0.7 + 1e-4]).unwrap());
+            assert!(r.budget.used() <= once + 24, "{spans}: read again");
+        });
+        assert!(both <= poles + 48);
+        let (_, all) = with(&body, FREE, |r| r.sharp(Some(&sides()), first).unwrap());
+        ends_short(&body, (all, 40), |r| r.sharp(Some(&sides()), first));
+    }
+}
+
+/// A face's edges that are away are told by their place alone, whatever lies beyond them: of a long joint
+/// a foot does not come near nothing is read but the curve, and nothing of the nets that meet in it.
+#[test]
+fn a_joint_that_is_away_is_not_read() {
+    let doc = Document::default();
+    let short = joined(&[1.0; 7]);
+    let (draft, [e, _]) = joined_block(1.0, &long_knots(), &[1.0; 402], &doc).unwrap();
+    let long = (draft.finish(&doc).map_err(|u| u.cause).unwrap().0, e);
+    let of = |(body, e): &(Brep, EdgeId)| {
+        let (got, used) = reading(body, &[ball(*e, 0.9)], Proofs::Prove, FREE);
+        assert!(got.unwrap().is_some());
+        used
+    };
+    let (small, all) = (of(&short), of(&long));
+    // the box of an edge and of its sides
+    assert!(small < 120, "{small}");
+    // the poles once and the spans once or twice, for the joint
+    assert!(all < small + 1200, "{all} for {small}");
 }
 
 /// The arc of radius 10 from 0 to 300 degrees as four rational pieces, three quadrants and 30 degrees,

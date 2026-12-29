@@ -4,7 +4,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_planar::{Region, Segment};
-use scx_testkit::bodies::made;
+use scx_testkit::bodies::{joined_block, made};
 
 use super::*;
 
@@ -133,6 +133,17 @@ fn an_overlap_under_the_resolution_is_no_proof_of_none() {
     }
 }
 
+/// The most units a face's region of `body` takes: it asks the stop itself at each, but the one a test sets
+/// is set only after it.
+fn most_of_a_region(body: &Brep) -> u64 {
+    let each = body.faces().map(|f| {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        f.read_region_within(&mut budget, &stop).unwrap();
+        budget.used()
+    });
+    each.max().unwrap()
+}
+
 /// Every short grant ends the reading, and a stop at each step of it does: through a ring's trims, and
 /// past sixty plates its box meets that have no part in common with it.
 #[test]
@@ -153,13 +164,68 @@ fn a_short_grant_and_a_stop_end_the_reading() {
             // each of the plates' tops is looked at
             assert!(all > 180, "{all}");
         }
+        let region = most_of_a_region(&body);
         for part in 0..all {
             let (short, _) = said(&body, down, [part, u64::MAX]);
             let spent = matches!(short, Err(InsertError::Exhausted(_)));
             assert!(spent, "{part} of {all}");
             let (halted, used) = said(&body, down, [u64::MAX, part]);
             assert!(matches!(halted, Err(InsertError::Stopped)), "{part}");
-            assert!(used <= part + 200, "{used} past {part}");
+            assert!(used <= part + region + AT_ONCE, "{used} past {part}");
         }
+    }
+}
+
+/// The boxes of the whole body are paid for before the first walk of its tree, a far face's with a rim of
+/// 4,000 spans by what that rim holds, and as much where an earlier read has made them. Every short grant
+/// ends the reading and so does a stop inside it. Two plain plates cost what little they hold.
+#[test]
+fn the_box_of_a_far_face_with_a_long_rim_is_paid_for() {
+    let doc = Document::default();
+    let spans = 4000;
+    let mut knots = vec![0.0, 0.0];
+    knots.extend((0..=spans).map(|i| f64::from(i) / f64::from(spans)));
+    knots.extend([1.0, 1.0]);
+    let plates = || {
+        facing(
+            &plate(100.0, 7.0, 0.0, -2.0),
+            &plate(100.0, 10.0, 0.0, 0.0),
+            false,
+        )
+    };
+    let far = || {
+        let fall = vec![1.0; knots.len() - 3];
+        let (block, _) = joined_block(1.0, &knots, &fall, &doc).unwrap();
+        let mut both = plates().into_draft();
+        let block = block.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        both.append(&block).unwrap();
+        both.finish(&doc).map_err(|u| u.cause).unwrap().0
+    };
+    let (small, few) = said(&plates(), true, FREE);
+    assert_eq!(small.unwrap(), Wall::Stands);
+    assert!(few < 200, "{few}");
+
+    let body = far();
+    let (whole, all) = said(&body, true, FREE);
+    assert_eq!(whole.unwrap(), Wall::Stands);
+    // the rim's trim on the flat top, and its curve
+    assert!(all > few + 4000 + 4000 / 16, "{all}, {few} without");
+    assert_eq!(said(&body, true, FREE).1, all, "read again");
+    // one that nothing has read yet: `said` boxes the faces to find its own
+    let cold = far();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    boxes(&cold, &mut Meter::new(&mut budget, &stop)).unwrap();
+    let first = budget.used();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    boxes(&cold, &mut Meter::new(&mut budget, &stop)).unwrap();
+    assert_eq!(budget.used(), first, "a cold and a warm body");
+    let region = most_of_a_region(&body);
+    for part in (0..64).map(|i| all * i / 64).chain([all - 1]) {
+        let (short, _) = said(&body, true, [part, u64::MAX]);
+        let spent = matches!(short, Err(InsertError::Exhausted(_)));
+        assert!(spent, "{part} of {all}");
+        let (halted, used) = said(&body, true, [u64::MAX, part]);
+        assert!(matches!(halted, Err(InsertError::Stopped)), "{part}");
+        assert!(used <= part + region + AT_ONCE, "{used} past {part}");
     }
 }

@@ -35,7 +35,9 @@
 //!
 //! **Work.** All of it is on the blend's own budget, paid before it is done and the stop asked each
 //! time: each ask, edge and use, a face's region ([`Face::read_region_within`]), the
-//! poles of a curve before it is put in a frame, and the knot spans and patches of each enclosure.
+//! poles of a curve before it is put in a frame, the knot spans and patches of each enclosure, the
+//! numbers of two nets that may be one ([`Reader::one_surface`]) and the uses a joint's two are looked
+//! for among. What a joint's faces say is read only of one that comes near.
 //!
 //! **Where the ball is kept** the chamfer is refused in some places the round builds: at corners
 //! beside a curved wall (row `PF11720`), where it runs out over a neighbour face or takes one up
@@ -50,6 +52,7 @@
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, VertexId};
 use scx_curve::{Curve, Curve2, CurveError};
@@ -63,12 +66,14 @@ use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::Section;
-use scx_surface::{Surface, SurfaceError, leans_from_quadric, recognize};
+use scx_surface::{Definition, Surface, SurfaceError, leans_from_quadric, recognize};
 
 use crate::edge_reach::{Framed, PIECES, knots_met, parts, poles, spans_met};
 use crate::geom::GeomError;
 use crate::insert::{InsertError, asks_as_given};
+use crate::keep_features::stored;
 use crate::wedge::Sides;
 use crate::{BlendAsk, Blended, Chamfer, PlanError, RollWhy, Size, TraceError};
 use scx_brep::op::{Cx, settle};
@@ -136,6 +141,10 @@ struct Reader<'a> {
     sample: Option<Mark>,
     /// The edges read as a distance on such readings.
     on_samples: BTreeSet<EdgeId>,
+    /// Whether two faces, the lower id first, lie on nets of the same numbers, stored apart.
+    alike: BTreeMap<[FaceId; 2], bool>,
+    /// The units of a walk over a face's uses.
+    walks: BTreeMap<FaceId, u64>,
     budget: &'a mut Budget,
     stop: &'a Stop,
     /// The units after which the stop is set, for a test.
@@ -146,12 +155,23 @@ struct Reader<'a> {
 /// Numbers read for one unit of work.
 const READ: usize = 16;
 
+/// The units of reading `n` numbers.
+const fn units(n: usize) -> u64 {
+    n.div_ceil(READ) as u64
+}
+
 /// The knot spans of an edge enclosed between two looks at the stop.
 const SPANS: usize = 32;
 
 /// The most patches of a net one enclosure of its normals reads; a piece of an edge that needs more is
 /// halved.
 const PATCHES: usize = 64;
+
+/// The directions of a net.
+const AXES: [ParamAxis; 2] = [ParamAxis::U, ParamAxis::V];
+
+/// The most numbers of each of two nets compared on one payment.
+const AT_ONCE: usize = 512;
 
 /// `asks` with each chamfer by a radius that is one of equal distances read as that; `None` where
 /// none is.
@@ -202,7 +222,14 @@ fn one_size_each(
                 }
                 Entry::Occupied(known) => asks.get(*known.get()),
             };
-            if before.is_none_or(|b| (&b.size, b.section) != (&ask.size, ask.section)) {
+            let Some(before) = before else {
+                return Ok(None);
+            };
+            match ask.size.numbers_against(&before.size) {
+                0 => {}
+                n => pay(units(2 * n))?,
+            }
+            if before.section != ask.section || !ask.size.is(&before.size) {
                 return Ok(None);
             }
             // equal asks of another kind are the blend's own to join: a law is read along its chain
@@ -233,6 +260,8 @@ impl<'a> Reader<'a> {
             sides: BTreeMap::new(),
             sample: may_read(cx.settings.proofs),
             on_samples: BTreeSet::new(),
+            alike: BTreeMap::new(),
+            walks: BTreeMap::new(),
             budget,
             stop: cx.stop,
             #[cfg(test)]
@@ -467,13 +496,22 @@ fn may_read(proofs: Proofs) -> Option<Mark> {
     mark.filter(|_| read)
 }
 
-/// Pays for the region of `f` and reads it, for the reads of its box that look at no budget.
+/// Pays for the region of `f`, a net, and reads it, for the reads of its box that look at no budget; of a
+/// closed one also for its uses once more for each side of the box, which [`crate::flat::cover`] may read.
 fn region(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
     stop.check().map_err(|_| InsertError::Stopped)?;
     f.read_region_within(budget, stop).map_err(|e| match e {
         CurveError::Exhausted(e) => InsertError::Exhausted(e),
         _ => InsertError::Stopped,
-    })
+    })?;
+    let closed = |n: &NurbsSurface<3>| AXES.iter().any(|&axis| n.period(axis).is_some());
+    if f.surface().net().is_some_and(closed) {
+        for u in f.loops().flat_map(scx_brep::Loop::uses) {
+            stop.check().map_err(|_| InsertError::Stopped)?;
+            budget.charge(1 + units(4 * stored(u.record())))?;
+        }
+    }
+    Ok(())
 }
 
 impl Reader<'_> {
@@ -682,15 +720,24 @@ impl Reader<'_> {
                 if !asked.insert(x) {
                     continue;
                 }
-                let goes_on = body.face(next).is_some_and(|n| n.surface() == of.surface());
-                // of an edge the face goes on past only its place is asked
-                let sides = if goes_on {
-                    None
-                } else {
-                    Sides::of(body, x).ok()
-                };
-                if !self.open(curve, interval, beside, reach, sides.as_ref())? {
+                // its place first: nothing else is read of one that is away
+                if !self.open(curve, interval, beside, reach, None)? {
                     continue;
+                }
+                // of an edge the face goes on past only its place is asked
+                let goes_on = self.one_surface(own, next)?;
+                if !goes_on {
+                    // a joint of more is not told sharp
+                    if edge.fins().len() != 2 {
+                        return Ok(Foot::RollsOn);
+                    }
+                    // the two uses are looked for among those of their faces
+                    let walks = self.walk(own)? + self.walk(next)?;
+                    self.pay(walks)?;
+                    let sides = Sides::of(body, x).ok();
+                    if !self.open(curve, interval, beside, reach, sides.as_ref())? {
+                        continue;
+                    }
                 }
                 if goes_on {
                     if seen.insert(next) {
@@ -718,6 +765,70 @@ impl Reader<'_> {
         Ok(foot)
     }
 
+    /// Whether the faces `f` and `g` lie on one surface as it is stored. The numbers of two nets stored
+    /// apart are read once for the two faces, each payment before they are, up to the first that
+    /// differs. `f` is one [`Self::side`] reads, or goes on from one: no procedural face.
+    fn one_surface(&mut self, f: FaceId, g: FaceId) -> Result<bool, InsertError> {
+        let body = self.body;
+        let (Some(s), Some(t)) = (body.face(f), body.face(g)) else {
+            return Ok(false);
+        };
+        let (a, b) = match (s.surface(), t.surface()) {
+            (Surface::Nurbs(a), Surface::Nurbs(b)) => (a, b),
+            (Surface::Procedural(_), _) => return Ok(false),
+            (s, t) => return Ok(s == t),
+        };
+        if Arc::ptr_eq(a, b) {
+            return Ok(true);
+        }
+        let pair = [f.min(g), f.max(g)];
+        if let Some(&known) = self.alike.get(&pair) {
+            return Ok(known);
+        }
+        let alike = self.same_net(a, b)?;
+        self.alike.insert(pair, alike);
+        Ok(alike)
+    }
+
+    /// `a == b`, each part of their numbers paid for before it is read.
+    fn same_net(&mut self, a: &NurbsSurface<3>, b: &NurbsSurface<3>) -> Result<bool, InsertError> {
+        if AXES
+            .iter()
+            .any(|&x| a.degree(x) != b.degree(x) || a.period(x) != b.period(x))
+            || a.weights().is_some() != b.weights().is_some()
+        {
+            return Ok(false);
+        }
+        for i in 0..5 {
+            let (x, y) = (list(a, i), list(b, i));
+            if x.len() != y.len() {
+                return Ok(false);
+            }
+            for (x, y) in x.chunks(AT_ONCE).zip(y.chunks(AT_ONCE)) {
+                self.pay(units(2 * x.len()))?;
+                if x != y {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// The units of a walk over the uses of `face`, its loops counted once.
+    fn walk(&mut self, face: FaceId) -> Result<u64, InsertError> {
+        if let Some(&known) = self.walks.get(&face) {
+            return Ok(known);
+        }
+        let mut uses = 0;
+        for l in self.body.face(face).into_iter().flat_map(Face::loops) {
+            self.pay(1)?;
+            uses += l.uses().len();
+        }
+        let walk = units(uses);
+        self.walks.insert(face, walk);
+        Ok(walk)
+    }
+
     /// Whether some of an edge, `curve` over `interval`, may stand nearer than `reach` beside the
     /// chamfer's ([`Beside::clear`]) without being proved sharp there from `sides`, its faces' normals
     /// along it (`None`: not asked). Each piece of it is proved away or sharp, or halved; one the middle of
@@ -731,7 +842,7 @@ impl Reader<'_> {
         sides: Option<&Sides<'_>>,
     ) -> Result<bool, InsertError> {
         let zone = self.zone;
-        self.pay(1 + poles(curve).div_ceil(READ) as u64)?;
+        self.pay(1 + units(poles(curve)))?;
         let Some(edge) = Framed::of(curve, *interval, beside.frame()) else {
             return Ok(true);
         };
@@ -762,13 +873,15 @@ impl Reader<'_> {
     }
 
     /// Whether the faces of `sides` are proved to fold by more than the angle of a smooth joint
-    /// ([`PARALLEL_ANGLE_RAD`]) all along `[a, b]` of their edge. The spans of the pcurves and the patches
-    /// of the nets are paid for before their normals are enclosed.
+    /// ([`PARALLEL_ANGLE_RAD`]) all along `[a, b]` of their edge. The poles of a pcurve on a procedural
+    /// face, read once, the spans of the pcurves and the patches of the nets are paid for before their
+    /// normals are enclosed.
     fn sharp(&mut self, sides: Option<&Sides<'_>>, [a, b]: [f64; 2]) -> Result<bool, InsertError> {
         let Some(sides) = sides else {
             return Ok(false);
         };
         let faces = sides.faces();
+        sides.read_hulls(|n| self.pay(units(n)))?;
         for (_, p) in faces {
             self.pay(match p {
                 Curve2::Nurbs(n) => knots_met(n.knots(), a, b) as u64,
@@ -780,8 +893,7 @@ impl Reader<'_> {
             let uv = p.enclose_over(a, b);
             let over = |x: Ivl| Extent1d::new(x.lo, x.hi);
             let over = over(uv.x).zip(over(uv.y));
-            let patches =
-                over.and_then(|(u, v)| s.normal_pieces(Extent2d::from_intervals(u, v), PATCHES));
+            let patches = over.and_then(|(u, v)| patches(s, Extent2d::from_intervals(u, v)));
             let Some(patches) = patches else {
                 return Ok(false);
             };
@@ -794,6 +906,40 @@ impl Reader<'_> {
             Err(_) => Ok(false),
         }
     }
+}
+
+/// The numbers of `n` in five lists: its knots along u and v, points, weights and weighted points.
+fn list(n: &NurbsSurface<3>, which: usize) -> &[f64] {
+    match which {
+        0 => n.knot_vector(ParamAxis::U).knots(),
+        1 => n.knot_vector(ParamAxis::V).knots(),
+        2 => n.points().points().as_flattened(),
+        3 => n.weights().map_or(&[], |w| w.points()),
+        _ => n
+            .weighted_points()
+            .map_or(&[], |w| w.points().as_flattened()),
+    }
+}
+
+/// How many pieces the normals of `s` over `uv` are enclosed from, told by a search; `None` for more than
+/// [`PATCHES`]. An offset's are its base's, each read for its shape too, that it does not fold there.
+fn patches(s: &Surface, uv: Extent2d) -> Option<usize> {
+    let offset = match s {
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Offset(o) => Some(o),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(o) = offset else {
+        return s.normal_pieces(uv, PATCHES);
+    };
+    let (lo, hi) = (uv.min(), uv.max());
+    let on = |flip: bool, a: f64, b: f64| if flip { (-b, -a) } else { (a, b) };
+    let [fu, fv] = o.flip();
+    let ((u0, u1), (v0, v1)) = (on(fu, lo.x, hi.x), on(fv, lo.y, hi.y));
+    let base = patches(o.base(), Extent2d::from_bounds(u0, v0, u1, v1)?)?;
+    Some(2 * base).filter(|&n| n <= PATCHES)
 }
 
 /// What the ball's foot does on a face, a distance back from the edge.
@@ -938,7 +1084,7 @@ fn turned(
     frame: &Frame,
     reader: &mut Reader<'_>,
 ) -> Result<Option<[f64; 2]>, InsertError> {
-    reader.pay(1 + poles(curve).div_ceil(READ) as u64)?;
+    reader.pay(1 + units(poles(curve)))?;
     let Some(edge) = Framed::of(curve, *interval, frame) else {
         return Ok(None);
     };

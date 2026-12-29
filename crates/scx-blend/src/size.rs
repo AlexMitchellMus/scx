@@ -961,6 +961,22 @@ impl Chamfer {
 }
 
 impl Size {
+    /// How many numbers a comparison with another size reads past a few: a law's values, breaks and
+    /// places (one asked for is placed later, by the blend). None for the law itself, shared.
+    pub(crate) fn numbers_against(&self, other: &Self) -> usize {
+        match (self, other) {
+            (Self::Law(a), Self::Law(b)) if !Arc::ptr_eq(a, b) => {
+                a.values.len() * LAW_VALUES + a.breaks.len() + a.place.len()
+            }
+            _ => 0,
+        }
+    }
+
+    /// Whether it is `other`, a law shared by the two not read.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        matches!((self, other), (Self::Law(a), Self::Law(b)) if Arc::ptr_eq(a, b)) || self == other
+    }
+
     /// The largest length the size names: the scale the edge reads (smooth or sharp, the
     /// knife-edge rule) are judged at.
     #[must_use]

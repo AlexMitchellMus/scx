@@ -9,5 +9,5 @@ three: an edge that is smooth on a stretch between them is not seen, and the cha
 ball's there. The pin has no chamfer by a radius, so the pin method is `none`. A decision site (class
 `decision`): recorded `Basis::Decided` on the chamfer's face.
 Twin: scx-blend::chamfer_by_radius::a_joint_no_enclosure_tells_sharp_keeps_the_ball_or_owes_it
-Owed: the enclosure of the faces' normals along the whole of the edge that is so near, which scx has
-under Prove; a re-run under `Proofs::Prove` keeps the ball there.
+Owed: the enclosure of the faces' normals along the whole of the edge that is so near. A re-run under
+`Proofs::Prove` keeps the ball wherever that does not show the edge sharp.
