@@ -817,14 +817,20 @@ jobs:
         with:
           shared-key: pack
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: python3 .github/scripts/pack_release.py "$RUNNER_TEMP/SUMS"
+      # --main: a push to main that came through no gate may change a crate whose version is out; that is no release
+      - id: pack
+        run: |
+          python3 .github/scripts/pack_release.py "$RUNNER_TEMP/SUMS" ${{ github.ref == 'refs/heads/main' && '--main' || '' }}
+          [ ! -f "$RUNNER_TEMP/SUMS" ] || echo "release=true" >> "$GITHUB_OUTPUT"
       - name: Gather the packages
+        if: steps.pack.outputs.release == 'true'
         run: |
           mkdir "$RUNNER_TEMP/packages"
           cp "$RUNNER_TEMP/SUMS" "$RUNNER_TEMP/packages/"
           tail -n +2 "$RUNNER_TEMP/SUMS" | while read -r _ file; do cp "target/package/$file" "$RUNNER_TEMP/packages/"; done
           cd "$RUNNER_TEMP/packages" && tail -n +2 SUMS | sha256sum --check --quiet && du -sh .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.pack.outputs.release == 'true'
         with:
           name: packages
           path: ${{ runner.temp }}/packages

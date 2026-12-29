@@ -2,28 +2,51 @@
 # Written for solidcorex. Apache-2.0.
 """Packs the crates that go to crates.io and checks the packages (docs/16-releases.md). It uploads nothing.
 
-  pack_release.py SUMS   run in a clean checkout. Packs every published crate, checks the packages (size, licence
-                         files, the manifest inside) and builds a program that uses every crate from its package. Only when all of that is right it
-                         writes SUMS: a line "<commit>  commit", then "<sha256>  <file>" for each package, which cargo
-                         leaves in <target>/package.
+  pack_release.py SUMS [--main]   run in a clean checkout. Packs every published crate, checks the packages (size,
+         licence files, the manifest inside) and builds a program that uses every crate from its package. Only when all
+         of that is right it writes SUMS: a line "<commit>  commit", then "<sha256>  <file>" for each package, which
+         cargo leaves in <target>/package.
 
 A crate whose version is on crates.io with the same contents is not packed again: the program takes it from there. One
-that is there with other contents is a fault: its version has to be raised. Standard library only.
+that is there with other contents is a fault: its version has to be raised. With --main it is none: a push to main that
+came through no gate (a README, say) is no release, and the script stops there without SUMS. Standard library only.
 """
 import hashlib
+import http.client
 import io
 import json
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
-import urllib.error
 import urllib.request
 from pathlib import Path
 
 LIMIT = 10 * 1024 * 1024  # bytes, crates.io's for a package
 AGENT = {"User-Agent": "scx-release (github.com/tangency-labs/scx)"}
+PAUSES = (5, 15, 30, 60)  # seconds between the tries when crates.io doesn't answer
+
+
+class Changed(SystemExit):
+    """A crate is on crates.io in this version, with other contents."""
+
+
+def fetch(url):
+    """What is at `url`, or None when there is nothing."""
+    for pause in (*PAUSES, None):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=AGENT), timeout=30) as r:
+                return r.read()
+        except (OSError, http.client.HTTPException) as e:  # urllib's own errors are OSErrors
+            code = getattr(e, "code", None)
+            if code in (404, 410):
+                return None
+            if pause is None or (code and code < 500 and code != 429):
+                raise
+            print(f"{url}: {e}; next try in {pause} s", flush=True)
+            time.sleep(pause)
 
 
 def run(*cmd):
@@ -58,13 +81,7 @@ def versions(name):
     """What crates.io's index has of a crate: version to sha256."""
     low = name.lower()  # every scx name is longer than three letters
     url = f"https://index.crates.io/{low[:2]}/{low[2:4]}/{low}"
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=AGENT), timeout=30) as r:
-            lines = r.read().decode().splitlines()
-    except urllib.error.HTTPError as e:
-        if e.code in (404, 410):
-            return {}
-        raise
+    lines = (fetch(url) or b"").decode().splitlines()
     return {v["vers"]: v["cksum"] for v in map(json.loads, lines)}
 
 
@@ -83,8 +100,9 @@ def contents(crate):
 
 def same_as_published(name, version, target):
     url = f"https://static.crates.io/crates/{name}/{name}-{version}.crate"
-    with urllib.request.urlopen(urllib.request.Request(url, headers=AGENT), timeout=60) as r:
-        there = r.read()
+    there = fetch(url)
+    if there is None:
+        sys.exit(f"{name} {version} is in crates.io's index, but its package is not there")
     return contents(there) == contents((target / "package" / f"{name}-{version}.crate").read_bytes())
 
 
@@ -125,7 +143,7 @@ def missing(todo, target):
             continue
         pack([(n, v)], target)
         if not same_as_published(n, v, target):
-            sys.exit(f"{n} {v} is on crates.io with other contents: raise the version")
+            raise Changed(f"{n} {v} is on crates.io with other contents: raise the version")
         print(f"{n} {v} is there already", flush=True)
     return out
 
@@ -169,13 +187,19 @@ def pack(todo, target):
 
 
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["--main"]):
         sys.exit(__doc__)
     sums_file = Path(sys.argv[1])
     sums_file.unlink(missing_ok=True)
     sha = commit()
     every, target = crates()
-    todo = missing(every, target)
+    try:
+        todo = missing(every, target)
+    except Changed as e:
+        if "--main" not in sys.argv:
+            raise
+        print(f"no release: {e}")
+        return
     sums = pack(todo, target)
     check(todo, every, target)
     sums_file.write_text(f"{sha}  commit\n" + "".join(f"{s}  {f}\n" for f, s in sums.items()))

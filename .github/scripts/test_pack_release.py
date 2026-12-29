@@ -2,7 +2,10 @@
 # pack_release.py: what it refuses in a packed manifest, and when a version counts as published already.
 import io
 import tarfile
+import tempfile
 import unittest
+import urllib.error
+from pathlib import Path
 from unittest import mock
 
 import pack_release
@@ -66,6 +69,46 @@ class Published(unittest.TestCase):
             with mock.patch.object(pack_release, "same_as_published", return_value=False):
                 with self.assertRaisesRegex(SystemExit, "raise the version"):
                     pack_release.missing(todo, None)
+
+    def test_a_changed_crate_is_a_fault_but_on_main(self):
+        with tempfile.TemporaryDirectory() as d:
+            sums = Path(d) / "SUMS"
+            sums.write_text("old")
+            with (mock.patch.object(pack_release, "commit", return_value="c"),
+                  mock.patch.object(pack_release, "crates", return_value=([], None)),
+                  mock.patch.object(pack_release, "missing", side_effect=pack_release.Changed("x"))):
+                with mock.patch("sys.argv", ["p", str(sums), "--main"]):
+                    pack_release.main()
+                self.assertFalse(sums.exists())
+                with mock.patch("sys.argv", ["p", str(sums)]), self.assertRaises(pack_release.Changed):
+                    pack_release.main()
+
+
+class Fetch(unittest.TestCase):
+    def tries(self, *answers):
+        """(what fetch gave, how often it waited)"""
+        def answer(*_, **__):
+            a = left.pop(0)
+            if isinstance(a, bytes):
+                return io.BytesIO(a)
+            raise a if isinstance(a, Exception) else urllib.error.HTTPError("u", a, "", {}, io.BytesIO())
+
+        left = list(answers)
+        with mock.patch("urllib.request.urlopen", answer), mock.patch("time.sleep") as sleep:
+            try:
+                got = pack_release.fetch("https://u")
+            except OSError:
+                got = "gave up"
+        return got, sleep.call_count
+
+    def test_an_outage_is_waited_for(self):
+        self.assertEqual(self.tries(b"x"), (b"x", 0))
+        self.assertEqual(self.tries(503, urllib.error.URLError("down"), TimeoutError(), 429, b"x"), (b"x", 4))
+        self.assertEqual(self.tries(*[503] * 5), ("gave up", 4))
+
+    def test_an_answer_is_not_asked_for_again(self):
+        self.assertEqual(self.tries(404), (None, 0))
+        self.assertEqual(self.tries(403), ("gave up", 0))
 
 
 if __name__ == "__main__":
