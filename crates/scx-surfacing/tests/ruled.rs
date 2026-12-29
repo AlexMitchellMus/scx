@@ -1174,34 +1174,14 @@ fn strips_along_two_faces_normals_are_joined_by_a_quarter_disc() {
     assert!(joined >= 24, "{joined}");
 }
 
-/// Where the two faces' normals lean alike out of the plane square to the edge between them, by `lean`, the corner
-/// between strips along them is the flat sector, a quarter disc, up to the lean at which the cone about the line
-/// halfway between the normals turns by the most a corner may; past it that cone, `sqrt(2)` as large. Both sides
-/// of that jump, near 3.54e-7 rad.
+/// Two strips along a cube's top edges, each `lean` off the normal of its own side of the cube, so that both lean
+/// alike out of the plane of the two normals. Up to the lean at which the cone about the line halfway between the
+/// normals turns by the most a corner may, the corner is the flat sector, a quarter disc; past it that cone, `sqrt(2)`
+/// as large. Both sides of that jump, near 3.54e-7 rad.
 #[test]
 fn a_lean_past_the_turn_limit_takes_the_cone_between_the_normals() {
-    // Two prisms with one side leaning, long past each other: the top's two edges meet at (10, 10, 10).
-    let leaning = |lean: f64| {
-        let foot = 10.0 + 10.0 * lean.tan();
-        let at =
-            [[0.0, 0.0], [foot, 0.0], [10.0, 10.0], [0.0, 10.0]].map(|[x, y]| Point2::new(x, y));
-        let segs = (0..4).map(|i| Segment::Line {
-            start: at[i],
-            end: at[(i + 1) % 4],
-        });
-        let region = Region::new(segs.collect(), Vec::new(), doc().resolution()).unwrap();
-        let along = |o: Point3, n: Vec3, x: Vec3| {
-            let on = Frame::new(o, n, x).unwrap();
-            extrude(&region, &on, Span::new(mm(0.0), mm(12.0)), &doc())
-                .unwrap()
-                .body
-        };
-        let a = along(p(0.0, 11.0, 0.0), v(0.0, -1.0, 0.0), v(1.0, 0.0, 0.0));
-        let b = along(p(-1.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0));
-        with_cx(|cx| boolean(&a, &b, BooleanOp::Intersect, cx))
-            .unwrap()
-            .body
-    };
+    let b = cube();
+    let ends = [p(10.0, 5.0, 10.0), p(5.0, 10.0, 10.0)].map(|q| edge_at(&b, q));
     for (lean, corner) in [
         (0.0, PI),
         (2e-7, PI),
@@ -1209,19 +1189,21 @@ fn a_lean_past_the_turn_limit_takes_the_cone_between_the_normals() {
         (4e-7, PI * 2f64.sqrt()),
         (-4e-7, PI * 2f64.sqrt()),
     ] {
-        let b = leaning(lean);
-        let ends = [p(10.0, 5.0, 10.0), p(5.0, 10.0, 10.0)].map(|q| edge_at(&b, q));
+        let along = Rulings::Angle {
+            angle: lean,
+            reference: None,
+        };
         let mut round = 0;
         for f in b.faces().map(scx_brep::Face::id) {
             let asked = RuledStrip {
                 corners: Corners::Round,
-                ..strip(Rulings::Normal, 2.0, f)
+                ..strip(along, 2.0, f)
             };
             let Ok(s) = with_cx(|cx| ruled_strip(&b, &ends, &asked, cx)) else {
                 continue;
             };
             let got = area_of(&s.done.body) - 40.0;
-            // one normal for both: nothing between them
+            // both along the top's normal: nothing between them
             if got.abs() > 1e-3 {
                 assert!((got - corner).abs() < 1e-3, "{lean}: {got} for {corner}");
                 round += 1;
