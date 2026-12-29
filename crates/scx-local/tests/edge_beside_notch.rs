@@ -193,7 +193,8 @@ fn prism(at: &[[f64; 2]], y: [f64; 2]) -> Brep {
 /// Two notches at the ends of one bevel, their floors at its foot, and undercut slots behind them. The wall of the one
 /// slot is parallel to the bevel over all of it, the other's over a part. Whatever edge the end's outline starts on,
 /// in what order the slots were cut and on which side they lie, the move has one answer: the end trimmed, or a refusal
-/// by name where a floor doesn't tell or the two differ. The refused ones could be trimmed: a stated loss.
+/// by name wherever a slot's wall overhangs the floor: a slab between two parallel planes is a bar's as well as a
+/// bevel's, and the faces do not say which.
 #[test]
 fn an_end_is_moved_alike_whatever_edge_its_outline_starts_on() {
     let mut bad: Vec<String> = Vec::new();
@@ -201,13 +202,26 @@ fn an_end_is_moved_alike_whatever_edge_its_outline_starts_on() {
     let partly = [[13.0, 10.0], [14.0, 10.0], [12.0, 15.0], [11.0, 15.0]];
     let upright = [[10.0, 10.0], [12.0, 10.0], [12.0, 15.0], [10.0, 15.0]];
     let sloped = [[10.0, 10.0], [12.0, 10.0], [10.0, 15.0], [8.0, 15.0]];
+    let between = [2.0, 13.0];
     for (kind, first, second, refused) in [
-        ("both", Some(whole), Some(partly), true),
-        ("the parallel one", Some(whole), None, true),
+        ("both", Some((whole, between)), Some(partly), true),
+        ("the parallel one", Some((whole, between)), None, true),
         ("the part one", None, Some(partly), true),
-        ("upright", Some(upright), None, false),
-        ("less steep", Some(sloped), None, true),
+        ("upright", Some((upright, between)), None, false),
+        ("less steep", Some((sloped, between)), None, true),
         ("none", None, None, false),
+        (
+            "a parallel one across",
+            Some((whole, [-1.0, 17.0])),
+            None,
+            true,
+        ),
+        (
+            "an upright one across",
+            Some((upright, [-1.0, 17.0])),
+            None,
+            false,
+        ),
     ] {
         for (mirrored, back) in [(false, false), (true, false), (false, true), (true, true)] {
             let y = |[a, b]: [f64; 2]| {
@@ -222,7 +236,7 @@ fn an_end_is_moved_alike_whatever_edge_its_outline_starts_on() {
                 prism(&rect(9.0), y([-1.0, 4.0])),
                 prism(&rect(12.8), y([12.0, 17.0])),
             ];
-            tools.extend(first.map(|at| prism(&at, y([2.0, 13.0]))));
+            tools.extend(first.map(|(at, over)| prism(&at, y(over))));
             tools.extend(second.map(|at| prism(&at, y([9.0, 14.0]))));
             if back {
                 tools.reverse();

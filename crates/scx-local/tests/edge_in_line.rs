@@ -1,10 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! Row PF11966: a block's underside moved up in two steps, past where a leaning bar goes out through the block's
 //! side. Where the first step stops within the resolution of that place the underside borders on the bar along the
-//! side's own line. The second step takes the block's slab and leaves the bar outside the block alone, as one move
-//! does; it does not run the underside on along the bar. Where the step would stop short of the place by the
-//! resolution, the first or the second may be refused by name, as may one beside a bar that leans little: none may
-//! cut the block along the bar.
+//! side's own line. The second step would take the block's slab and leave the bar outside the block alone, as one move
+//! does. The faces there are those of a bevel beside a notch with an undercut slot behind it, which such a move trims
+//! (row PF12230), so it may be refused by name, as may a step that stops short of the place by the resolution or one
+//! beside a bar that leans little: none may cut the block along the bar.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use crate::common;
@@ -131,8 +131,9 @@ fn an_underside_goes_on_past_where_a_leaning_bar_leaves_the_block() {
                                 bad.push(format!("{of}: {off}"));
                             }
                         }
-                        // Beside the steep bar the step goes on from the place and from past it.
-                        Err(LocalError::Refused(_)) if slope < 0.1 || stop < 0.0 || by < 0.0 => {}
+                        // At the place the faces do not tell the bar from a bevel (row PF12230).
+                        Err(LocalError::Refused(_))
+                            if near || slope < 0.1 || stop < 0.0 || by < 0.0 => {}
                         Err(e) => bad.push(format!("{of}: {e:?}")),
                     }
                 }

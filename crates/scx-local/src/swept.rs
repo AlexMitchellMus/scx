@@ -60,11 +60,13 @@
 //! Nor along the roof or the floor of a pocket that folds beside the wall ([`folds_on`]).
 //!
 //! **An edge in line with a wall's.** Where the face has come to an edge along which something goes out through a
-//! wall, it borders on that along the wall's own line. Its side stays on the wall there ([`runs_out`]). So it is only where
-//! what goes out is a bar: the wall goes on past it, the way of the move, and the bar's far side leans as its near
-//! one does ([`Wall::beside`]). A bevel along the moved face borders on it along the line of a notch's floor just
-//! so. But that floor ends at the notch's own walls, or runs on behind the bevel in a slot across it, and what stands
-//! there does not lean: the bevel is a face beside the moved one, trimmed as any other (row PF12230).
+//! wall, it borders on that along the wall's own line. A block's underside does so that has come to where a leaning bar
+//! goes out through the block's side: moved on, it would run out along the bar and take a wedge of it (row PF11966).
+//! A bevel along the moved face borders on it along the line of a notch's floor just so, and is a face beside it like
+//! any other, to be trimmed (row PF12230). Where nothing overhangs the wall beyond that edge, it is that one: the
+//! floor ends at the notch's own walls, or runs on behind the bevel in a slot with upright walls. Where something does,
+//! a bar's far side and the undercut wall of such a slot leave the same faces, and the move is refused by name
+//! ([`runs_out`]).
 //!
 //! **A mouth in a wall beside the face.** A bore through a pocket's wall changes nothing of its own
 //! where the floor is raised past it: the space ends on the wall, and closes the bore there. But the
@@ -118,7 +120,6 @@
 //! perf: flat faces moved together that are beside one another pay their spaces, and one
 //! replacement less than there are faces, before the move itself.
 
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{
@@ -343,7 +344,6 @@ fn space(
     f: FaceId,
     to: &Surface,
     land: Option<&Landing>,
-    held: &Held,
     walls: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Space>, LocalError> {
@@ -413,9 +413,6 @@ fn space(
             let (Some(n), None) = (across.next(), across.next()) else {
                 return Ok(None);
             };
-            // Beside a wall the face ends on, its side stays on that wall.
-            let stays = held.get(&edge.id());
-            let n = stays.copied().unwrap_or(n);
             let Some(next) = body.face(n).map(Face::surface) else {
                 return Ok(None);
             };
@@ -424,7 +421,7 @@ fn space(
                 continue;
             }
             lies.insert(side, n);
-            if stays.is_none() && runs_along(part, edge.id(), add) {
+            if runs_along(part, edge.id(), add) {
                 if i > 0 || !add {
                     gaps.insert(side);
                     if i == 0 {
@@ -475,7 +472,7 @@ fn space(
             let Some((area, thick)) = web_bound(&body, q.frame(), past.frame(), way, zone) else {
                 // The walls carry the way to where the web may be none, or a whole zone: it ends
                 // where it was asked.
-                return space(part, f, to, None, held, walls, cx);
+                return space(part, f, to, None, walls, cx);
             };
             let how = if add {
                 Removal::Closed
@@ -770,21 +767,19 @@ fn folds_on(
     Ok(on)
 }
 
-/// The edges of a moved face over which its side stays on a wall beside it, and that wall ([`runs_out`]).
-type Held = BTreeMap<EdgeId, FaceId>;
-
-/// The edges of the flat face `f` in line with one it has on a wall, where the face across falls away past that
-/// wall: a block's underside that has come to where a leaning bar goes out through the block's side. The plane
-/// `to`, parallel to `from`, would run on along the bar, out past the wall the face ends on; what is there stands
-/// on the wall and is no part of what the face sweeps (ruling D129, row PF11966).
+/// Refuses the move of the flat face `f` where it would run out along something past a wall it ends on. The face has
+/// an edge in line with one it has on the wall, and the face across that edge falls away past the wall: a block's
+/// underside that has come to where a leaning bar goes out through the block's side. The plane `to`, parallel to
+/// `from`, would run on along the bar, and what is there is no part of what the face sweeps (ruling D129, row
+/// PF11966). A bevel beside a notch whose floor stands at its foot is no such thing (row PF12230): [`Wall::leans_over`]
+/// tells the two apart where the faces do, and every wall in line with the edge is asked.
 ///
 /// # Errors
 ///
-/// [`MoveRefusal::PassesEnd`], where the face stopped short of that place by the resolution, so that an edge of it
-/// is left aslant, or a corner of it has one flat face across both its edges ([`turns_off`]) that is not in its own
-/// plane ([`in_one_plane`]). That one holds whichever way the face moves (row PF12118).
-///
-/// What goes out has to be a bar ([`Wall::beside`]); where that is not told, the move is refused by the same name.
+/// [`MoveRefusal::PassesEnd`], where something may lean out over one of the walls; where the face stopped short of that
+/// place by the resolution, so that an edge of it is left aslant; or where a corner of it has one flat face across
+/// both its edges ([`turns_off`]) that is not in its own plane ([`in_one_plane`]). That last one holds whichever way
+/// the face moves (row PF12118).
 ///
 /// The outline is read and paid for in [`walls_passed`], which goes before; an edge in line with a wall's costs a
 /// unit here for each of them it is asked with, the edge after it another, and where the mark is found what
@@ -795,8 +790,7 @@ fn runs_out(
     f: FaceId,
     [from, to]: [&Plane; 2],
     meter: &mut Meter<'_>,
-) -> Result<Held, LocalError> {
-    let held = Held::new();
+) -> Result<(), LocalError> {
     let z = from.frame().z().as_vec();
     let ways = ways(from, to);
     let (Some(face), [up], true) = (
@@ -804,16 +798,16 @@ fn runs_out(
         &ways[..],
         same_way(z, to.frame().z().as_vec()),
     ) else {
-        return Ok(held);
+        return Ok(());
     };
     let Some(out) = outward(body, f)? else {
-        return Ok(held);
+        return Ok(());
     };
     let way = if *up { z } else { -z };
     let zone = body.resolution().zone().mm();
     // The end of a step this short is the place itself.
     if (to.frame().origin() - from.frame().origin()).dot(z).abs() <= 2.0 * zone {
-        return Ok(held);
+        return Ok(());
     }
     let (corner, side) = if out.dot(way) > 0.0 {
         (Convexity::Concave, -1.0)
@@ -821,7 +815,8 @@ fn runs_out(
         (Convexity::Convex, 1.0)
     };
     let bends = |e: Edge<'_>| convex_mid(body, e.id(), EFF_ZERO_RAD).is_ok_and(|c| c == corner);
-    let mut asked = Asked::new();
+    // The edges to be told on by the wall they are in line with, each with the way the face across it looks.
+    let mut asked: BTreeMap<FaceId, BTreeMap<EdgeId, (Edge<'_>, Vec3)>> = BTreeMap::new();
     for lp in face.loops() {
         let edges: Vec<Edge<'_>> = lp.uses().map(Use::edge).collect();
         let n = edges.len();
@@ -879,59 +874,25 @@ fn runs_out(
                     let down = leans.cross(x.end().point() - x.start().point());
                     let down = down * down.dot(way);
                     if down.dot(off) * side > EFF_ZERO_RAD * down.length() && bends(x) && bends(e) {
-                        asked
-                            .entry(x.id())
-                            .or_insert_with(|| (x, leans, BTreeMap::new()))
-                            .2
-                            .insert(w, off);
+                        asked.entry(w).or_default().insert(x.id(), (x, leans));
                     }
                 }
             }
         }
     }
-    held_on(body, f, (way, &asked), meter)
-}
-
-/// The edges of a moved face to be told on: each with the way the face across it looks, and the walls it is in line
-/// with by the way each looks.
-type Asked<'a> = BTreeMap<EdgeId, (Edge<'a>, Vec3, BTreeMap<FaceId, Vec3>)>;
-
-/// The edges of `f` among `asked` whose side stays on a wall, and that wall. Every wall in line with an edge is asked
-/// what stands on it there ([`Wall::beside`]), as a bevel has a floor of a notch at each end: the walls have to agree,
-/// whatever edge the outline starts on. Where one is not told, or two differ, or a bar goes out through two that look
-/// different ways, the move is refused ([`MoveRefusal::PassesEnd`]).
-fn held_on(
-    body: &Brep,
-    f: FaceId,
-    (way, asked): (Vec3, &Asked<'_>),
-    meter: &mut Meter<'_>,
-) -> Result<Held, LocalError> {
-    let mut held = Held::new();
-    let mut walls: BTreeMap<FaceId, Wall> = BTreeMap::new();
-    for (&e, (x, leans, on)) in asked {
-        let mut first: Option<(Beyond, FaceId, Vec3)> = None;
-        for (&w, &off) in on {
-            let wall = match walls.entry(w) {
-                Entry::Occupied(read) => read.into_mut(),
-                Entry::Vacant(new) => new.insert(Wall::read(body, w, *x, way, meter)?),
+    for (&w, on) in &asked {
+        let mut wall: Option<Wall> = None;
+        for &(x, leans) in on.values() {
+            let wall = match &wall {
+                Some(read) => read,
+                None => wall.insert(Wall::read(body, w, x, way, meter)?),
             };
-            let told = wall.beside(body, *x, *leans, meter)?;
-            let agree = match first {
-                None => true,
-                Some((was, _, looks)) => {
-                    was == told && (told == Beyond::Beside || same_way(looks, off))
-                }
-            };
-            if told == Beyond::Untold || !agree {
+            if wall.leans_over(body, x, leans, meter)? {
                 return Err(MoveRefusal::PassesEnd { faces: vec![f] }.into());
             }
-            first.get_or_insert((told, w, off));
-        }
-        if let Some((Beyond::Bar, w, _)) = first {
-            held.insert(e, w);
         }
     }
-    Ok(held)
+    Ok(())
 }
 
 /// Whether the edge `x` of a flat face with the normal `z` surely ends further than `zone` off the line of `next`,
@@ -1028,20 +989,8 @@ struct Bound {
     edge: EdgeId,
     /// The face across it from the wall.
     across: Option<FaceId>,
-    /// How far it reaches along the line, and ahead of it; none where that is not read.
-    reach: Option<[HeightReach; 2]>,
-}
-
-/// What stands on a wall beside an edge of a moved face, by what bounds the wall ahead of the edge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Beyond {
-    /// A face beside the moved one like any other, as a bevel is: the wall ends beside it, or what stands on the wall
-    /// does not lean along it.
-    Beside,
-    /// Something that leans out through the wall, its far side level with the near one: a bar.
-    Bar,
-    /// Neither is told.
-    Untold,
+    /// How far it reaches along the line; none where that is not read.
+    reach: Option<HeightReach>,
 }
 
 impl Wall {
@@ -1098,7 +1047,7 @@ impl Wall {
                     wall.ahead.push(Bound {
                         edge: e.id(),
                         across,
-                        reach: over(line)?.zip(up).map(|(along, up)| [along, up]),
+                        reach: over(line)?.filter(|_| up.is_some()),
                     });
                 }
             }
@@ -1110,72 +1059,47 @@ impl Wall {
         Ok(wall)
     }
 
-    /// What stands on the wall beside `x`, an edge on its line whose face across from the moved one looks along
-    /// `leans`. Where the wall goes on ahead of a stretch of `x`, an edge of the wall bounds it over that stretch; one
-    /// that reaches over no more of `x` than the zone counts for nothing. A bar has a far side: a plane parallel to
-    /// its near one, looking the other way, which overhangs the wall. Where it bounds the wall over all of `x`, and
-    /// nothing else does nearer than that, the bar goes out through the wall ([`Beyond::Bar`]). Where no face that
-    /// looks back along the way and overhangs the wall bounds it over `x`, what stands there does not lean out.
+    /// Whether what stands on the wall beside `x`, an edge on its line whose face across from the moved one looks along
+    /// `leans`, may lean out over the wall as a bar does. Where the wall goes on ahead of a stretch of `x`, an edge of
+    /// the wall bounds it over that stretch; one that reaches over no more of `x` than the zone counts for nothing. A
+    /// bar has a far side: a face that looks back along the way and overhangs the wall. Where one bounds the wall over
+    /// `x`, it may be that, or the undercut wall of a slot behind a bevel: the faces don't say which. So it is too where
+    /// an edge or a normal is not read.
     ///
-    /// The faces do not say everything. The wall of a slot behind a bevel, undercut parallel to the bevel over all of
-    /// it, leaves between the two the very faces of a bar, and is read as one. A curved face across an edge is read by
-    /// its normal at the middle of the edge alone: one that overhangs only elsewhere is not seen.
+    /// A curved face across an edge is read by its normal at the middle of the edge alone: one that overhangs only
+    /// elsewhere is not seen.
     ///
     /// Each edge kept costs a unit, and one over `x` what the normal of a curved face across it costs.
-    fn beside(
+    fn leans_over(
         &self,
         body: &Brep,
         x: Edge<'_>,
         leans: Vec3,
         meter: &mut Meter<'_>,
-    ) -> Result<Beyond, LocalError> {
+    ) -> Result<bool, LocalError> {
         let Some((from, [line, way], off)) = self.at else {
-            return Ok(Beyond::Untold);
+            return Ok(true);
         };
         let zone = body.resolution().zone().mm();
         let [a, b] = [x.start(), x.end()].map(|v| height(v.point(), from, line.as_vec()));
         let (lo, hi) = (a.lo.min(b.lo), a.hi.max(b.hi));
-        // The far side of a bar over the edge, how far ahead it comes, and how near anything else does.
-        let (mut far, mut top, mut near) = (Vec::new(), 0.0_f64, f64::INFINITY);
         for bound in &self.ahead {
             meter.spend(1)?;
-            let Some([along, up]) = &bound.reach else {
-                return Ok(Beyond::Untold);
+            let Some(along) = &bound.reach else {
+                return Ok(true);
             };
             if along.most.hi.min(hi) - along.least.lo.max(lo) <= zone {
                 continue;
             }
             let Some(n) = looks_along(body, bound, meter)? else {
-                return Ok(Beyond::Untold);
+                return Ok(true);
             };
             let back = n.dot(way.as_vec()) * leans.dot(way.as_vec()) < 0.0;
-            if !back || n.dot(off) >= -EFF_ZERO_RAD {
-                near = near.min(up.least.lo);
-            } else if n.cross(leans).length() <= EFF_ZERO_RAD
-                && bound.across.is_some_and(|g| flat(body, g).is_some())
-            {
-                far.push([along.least.hi, along.most.lo]);
-                top = top.max(up.most.hi);
-            } else {
-                return Ok(Beyond::Untold);
+            if back && n.dot(off) < -EFF_ZERO_RAD {
+                return Ok(true);
             }
         }
-        if far.is_empty() {
-            return Ok(Beyond::Beside);
-        }
-        far.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        let mut to = lo;
-        for [a, b] in far {
-            if a > to + zone {
-                return Ok(Beyond::Untold);
-            }
-            to = to.max(b);
-        }
-        Ok(if to >= hi - zone && near >= top {
-            Beyond::Bar
-        } else {
-            Beyond::Untold
-        })
+        Ok(false)
     }
 }
 
@@ -1916,7 +1840,7 @@ fn in_turn<K>(
     let mut read = cx.budget();
     for (i, (f, to)) in with.iter().enumerate() {
         let on = so_far.as_ref().unwrap_or(body);
-        let Some(mut s) = space(on, *f, to, None, &Held::new(), &mut search.budget, cx)? else {
+        let Some(mut s) = space(on, *f, to, None, &mut search.budget, cx)? else {
             return Ok(Swept::Unread);
         };
         let Some(room) = s.body.bounding_box() else {
@@ -2192,7 +2116,6 @@ fn through<K>(
     // The cheap reading first: a face past the moved one's plane, before its new one.
     let mut near: Vec<BTreeSet<FaceId>> = Vec::with_capacity(with.len());
     let mut land: Vec<Option<Landing>> = Vec::with_capacity(with.len());
-    let mut held: Vec<Held> = Vec::with_capacity(with.len());
     let mut mouth = false;
     let mut ways: BTreeMap<FaceId, Extent3d> = BTreeMap::new();
     let mut size = largest_coordinate(body.bounding_box());
@@ -2287,12 +2210,7 @@ fn through<K>(
         let turned = search.turned((body, *f, q), &moved, cx.stop)?;
         met.extend(turned);
         let mut meter = Meter::new(&mut search.budget, cx.stop);
-        let stay = runs_out(body, *f, [p, q], &mut meter)?;
-        for e in stay.keys().filter_map(|&e| body.edge(e)) {
-            meter.spend(looks(e))?;
-            met.extend(e.fins().map(|x| x.face).filter(|g| g != f));
-        }
-        held.push(stay);
+        runs_out(body, *f, [p, q], &mut meter)?;
         near.push(met);
         land.push(onto);
     }
@@ -2318,17 +2236,13 @@ fn through<K>(
     }
     open.sort_unstable();
     open.dedup();
-    let free = held.iter().all(BTreeMap::is_empty);
     if open.is_empty() && !mouth && near.iter().all(BTreeSet::is_empty) {
         return Ok(Swept::Clear);
     }
     let mut spaces = Vec::with_capacity(with.len());
     let mut passed = BTreeSet::new();
-    for ((((f, to), near), land), held) in with.iter().zip(near).zip(&land).zip(&held) {
-        let Some(s) = space(body, *f, to, land.as_ref(), held, &mut search.budget, cx)? else {
-            if !held.is_empty() {
-                return Err(MoveRefusal::PassesEnd { faces: vec![*f] }.into());
-            }
+    for (((f, to), near), land) in with.iter().zip(near).zip(&land) {
+        let Some(s) = space(body, *f, to, land.as_ref(), &mut search.budget, cx)? else {
             return Ok(Swept::Unread);
         };
         let Some(room) = s.body.bounding_box() else {
@@ -2352,7 +2266,7 @@ fn through<K>(
             passed.extend([f.0, g.0]);
         }
     }
-    if free && !mouth && passed.is_empty() {
+    if !mouth && passed.is_empty() {
         return Ok(Swept::Clear);
     }
     off_loose_lumps(body, &moved, &mut spaces, cx)?;
@@ -2372,15 +2286,11 @@ fn through<K>(
         return Ok(Swept::Clear);
     };
     let Some((made, stands)) = summed::<K>(body, &spaces, order, cx)? else {
-        if !free {
-            let faces = moved.into_iter().collect();
-            return Err(MoveRefusal::PassesEnd { faces }.into());
-        }
         return Ok(Swept::Clear);
     };
     // The sweep runs through what is loose too: where it changes that, its body is the one.
     passed.extend(&loose);
-    if free && !touches(&made.changes.faces, &passed) && (!mouth || stands.none()) {
+    if !touches(&made.changes.faces, &passed) && (!mouth || stands.none()) {
         cx.scratch.note_unreported(made.report.work);
         return Ok(Swept::Clear);
     }

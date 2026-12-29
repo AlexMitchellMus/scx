@@ -90,17 +90,9 @@ fn a_space_its_walls_carry_past_a_web_is_made_to_the_plane_asked_for() {
 
         let mut made = |land: Option<&Landing>| {
             let since = cx.scratch.unreported();
-            let s = space(
-                &body,
-                floor,
-                &to,
-                land,
-                &Held::new(),
-                &mut Budget::unlimited(),
-                &mut cx,
-            )
-            .unwrap()
-            .unwrap();
+            let s = space(&body, floor, &to, land, &mut Budget::unlimited(), &mut cx)
+                .unwrap()
+                .unwrap();
             (s, cx.scratch.take_unreported(since))
         };
         let (plain, once) = made(None);
