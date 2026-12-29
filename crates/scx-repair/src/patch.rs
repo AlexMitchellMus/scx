@@ -1742,7 +1742,7 @@ fn place_matched(
     if held && !crowned && runs.len() > scx_make::MAX_MATCHED_SIDES {
         return Err(Fail::Item(PatchCause::Patch {
             edges,
-            cause: PatchError::Refused(scx_make::PatchRefusal::Count { given: runs.len() }),
+            cause: PatchError::Refused(PatchRefusal::Count { given: runs.len() }),
         }));
     }
     let zone = doc.resolution().zone();
