@@ -2384,6 +2384,12 @@ impl InsertError {
         }
     }
 
+    /// Whether this is a stop or a spent budget, whatever wraps it: no other route is tried after
+    /// it.
+    const fn halts(&self) -> bool {
+        matches!(self.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted)
+    }
+
     /// A stable name.
     #[must_use]
     pub const fn name(&self) -> &'static str {
@@ -3419,7 +3425,7 @@ pub fn blend_with(
     let spent = cx.scratch.charged().saturating_sub(before);
     let made = crate::band_cut::touches_said(body, asks, made, spent, cx)?;
     // every step had what the ones before it left, and the last may have gone past that
-    crate::straight_on::within_budget(before, cx)?;
+    within_budget(before, cx)?;
     Ok(made)
 }
 
@@ -3515,7 +3521,7 @@ pub(crate) fn step_within(
         let before = cx.scratch.charged();
         let done = blend_unplaced(body, asks, opts, cx)?;
         let mut done = placed_whole(body, asks, opts, done, before, cx)?;
-        crate::straight_on::within_budget(before, cx)?;
+        within_budget(before, cx)?;
         done.ends = crate::ends::records_as_before(body, asks, &done.made, cx.stop);
         return Ok(done);
     }
@@ -7429,9 +7435,12 @@ fn blend_ends_read(
             crate::past_opening::Over::NotPlanned => {}
         }
     }
+    let mark = cx.scratch.owed_mark();
     match blend_seams(body, asks, opts, earlier, cx) {
-        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
+        Err(e) if e.halts() => Err(e),
         Err(refused) => {
+            // what the refused blend noted is not said of a body another route makes
+            drop(cx.scratch.take_owed(mark));
             // a blend's end beside a wall that covers part of its edge (rows PF8917, PF8927,
             // PF8928): built into that wall, the route the reading chose; where it builds nothing
             // the refusal is the answer, never a later route's cut under the wall
@@ -8005,7 +8014,7 @@ fn full_round_in_turns(
     };
     let first = match blend_seams(body, &[round(shorts.clone())], opts, earlier, cx) {
         Ok(done) => done,
-        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
+        Err(e) if e.halts() => return Err(e),
         Err(_) => return Ok(None),
     };
     // the second turn: each ask's other edges, and each cap with the ask of its face's short
@@ -8103,9 +8112,7 @@ fn full_round_in_turns(
     let done = match blend_seams(at, &turn, &then, earlier, cx) {
         Ok(done) => done,
         // a refusal of the user's picks (row PF5961) is the request's, not this route's
-        Err(
-            e @ (InsertError::Exhausted(_) | InsertError::Stopped | InsertError::CornerPick { .. }),
-        ) => {
+        Err(e) if e.halts() || matches!(e, InsertError::CornerPick { .. }) => {
             return Err(inherited.as_given(e));
         }
         Err(_) => return Ok(None),
@@ -9391,10 +9398,15 @@ fn in_turns(
         };
         let done = on_balance(&mut left, cx, step, |m| m.done.report.work)
             .map_err(|e| of_the_whole(e, spent))?;
+        // the pick each blended edge is of
+        let mut picks: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+        for &(now, asked) in &of {
+            picks.entry(now).or_insert(asked);
+        }
         // what a turn says names the pick and what is beside it as asked, not their pieces of now
         if let Some(before) = &changes {
             for mut w in cx.scratch.take_warnings(warned) {
-                as_asked(&mut w, body, before, &of);
+                as_asked(&mut w, body, before, &picks);
                 cx.scratch.note_warning(w);
             }
         }
@@ -9417,7 +9429,7 @@ fn in_turns(
         let next = chains + m.iter().map(|x| x.chain + 1).max().unwrap_or(0);
         for mut x in m {
             x.ask = places.get(x.ask).copied().flatten().unwrap_or(x.ask);
-            if let Some(&(_, asked)) = of.iter().find(|(now, _)| *now == x.edge) {
+            if let Some(&asked) = picks.get(&x.edge) {
                 x.edge = asked;
             }
             x.chain += chains;
@@ -9451,25 +9463,37 @@ fn joins_any(before: &Changes, asks: &[BlendAsk]) -> bool {
 /// would be lost.
 fn styles_kept(body: &Brep, turns: &[Vec<BlendAsk>], opts: &BlendOptions) -> bool {
     let auto = crate::CornerChoice::Auto;
-    let mut picks = opts.corner_at.iter().filter(|c| c.corner != auto);
-    picks.all(|c| {
-        let ends_there = |e: &EdgeId| body.edge(*e).is_some_and(|x| x.ends().contains(&c.vertex));
-        let there = |t: &&Vec<BlendAsk>| t.iter().flat_map(|a| &a.edges).any(ends_there);
-        turns.iter().filter(there).count() < 2
-    })
+    let picks = opts.corner_at.iter().filter(|c| c.corner != auto);
+    let picked: BTreeSet<VertexId> = picks.map(|c| c.vertex).collect();
+    if picked.is_empty() {
+        return true;
+    }
+    // the turn of the edges seen so far at each
+    let mut at: BTreeMap<VertexId, usize> = BTreeMap::new();
+    for (k, turn) in turns.iter().enumerate() {
+        for e in turn.iter().flat_map(|a| &a.edges) {
+            let ends = body.edge(*e).into_iter().flat_map(scx_brep::Edge::ends);
+            for v in ends.filter(|v| picked.contains(v)) {
+                if *at.entry(v).or_insert(k) != k {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// Names what a turn's warning says of the body it was given by the entities of `body` they are
-/// pieces of, after the edits `before`; `of` pairs each edge the turn blends with the pick it is of.
+/// pieces of, after the edits `before`; `picks` gives the pick each edge the turn blends is of.
 /// What the warning says of the turn's result keeps its name: only the warnings of a pick, and of
 /// what a blend does beside one, name the body given.
-fn as_asked(w: &mut Warning, body: &Brep, before: &Changes, of: &[(EdgeId, EdgeId)]) {
+fn as_asked(w: &mut Warning, body: &Brep, before: &Changes, picks: &BTreeMap<EdgeId, EdgeId>) {
     // an entity cut, by its piece, or one made again from it alone
     fn whole<I: Copy + PartialEq>(split: &[scx_brep::Split<I>], x: I) -> Option<I> {
         split.iter().find(|s| s.pieces.contains(&x)).map(|s| s.from)
     }
     let edge = |x: EdgeId| {
-        if let Some(&(_, asked)) = of.iter().find(|(now, _)| *now == x) {
+        if let Some(&asked) = picks.get(&x) {
             return asked;
         }
         if body.edge(x).is_some() {
@@ -50927,7 +50951,7 @@ mod turn_orders {
         let at = scx_num::frame::Frame::new(Point3::new(8.0, -1.0, 2.0), z, x).unwrap();
         let slot = scx_make::block(&at, [4.0, 12.0, 6.0].map(Length::from_mm), &mut cx);
         let slot = slot.unwrap().body;
-        let cut = scx_boolean::boolean(&body, &slot, scx_boolean::BooleanOp::Subtract, &mut cx);
+        let cut = boolean(&body, &slot, BooleanOp::Subtract, &mut cx);
         let changes = cut.unwrap().changes;
         // the face the pick bounds that is level with it
         let level = |f: &scx_brep::Face<'_>| {
@@ -50941,10 +50965,14 @@ mod turn_orders {
         let piece = *piece.iter().find(|e| body.edge(**e).is_none()).unwrap();
         let wall = changes.faces.split_of(top).unwrap().pieces.clone();
         let wall = *wall.iter().find(|f| body.face(**f).is_none()).unwrap();
-        let other = body.edges().map(|e| e.id()).find(|e| *e != edge).unwrap();
+        let other = body
+            .edges()
+            .map(scx_brep::Edge::id)
+            .find(|e| *e != edge)
+            .unwrap();
         let named = |entity, kind, of: &[(EdgeId, EdgeId)]| {
             let mut w = Warning { entity, kind };
-            as_asked(&mut w, &body, &changes, of);
+            as_asked(&mut w, &body, &changes, &of.iter().copied().collect());
             (w.entity, w.kind)
         };
         let taken = |by| WarningKind::PickNotHonoured {

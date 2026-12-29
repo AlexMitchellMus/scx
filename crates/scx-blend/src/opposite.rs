@@ -227,8 +227,9 @@ pub(crate) fn turns(
         plan.corners().iter().map(|c| (c.vertex(), c)).collect();
     let mut needs: Vec<Vec<usize>> = Vec::new();
     for (v, here) in apart {
-        // the route looks its edges up in the plan's chains
-        pay(budget, cx.stop, here.len() + plan.chains().len())?;
+        // the route looks its edges up in the plan's chains, and its style among those asked
+        let looked = plan.chains().len() + opts.corner_at.len() + opts.edge_turns.len();
+        pay(budget, cx.stop, here.len() + looked)?;
         let Some(&corner) = corners.get(&v) else {
             return Ok(None);
         };
@@ -335,9 +336,9 @@ mod tests {
     use super::*;
     use scx_brep::op::PlainCx;
     use scx_num::frame::Frame;
-    use scx_num::point3d::Point3;
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Point3;
     use scx_planar::{Region, Segment};
 
     /// A prism of `n` sides, and the asks of a round of its upright edges, no two of which meet: one
@@ -359,7 +360,7 @@ mod tests {
         let picks: Vec<EdgeId> = body
             .edges()
             .filter(|e| (level(e.start().point()) - level(e.end().point())).abs() > 1.0)
-            .map(|e| e.id())
+            .map(scx_brep::Edge::id)
             .collect();
         assert_eq!(picks.len(), n as usize);
         let ask = |edges| BlendAsk {
