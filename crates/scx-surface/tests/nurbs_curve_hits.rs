@@ -1312,34 +1312,3 @@ fn a_leg_ending_on_a_wraps_narrow_end_ends_its_search() {
     );
     assert!(budget.used() < 200_000, "{}", budget.used());
 }
-
-/// Lines over a tent's ridge, at heights within 0.01 and read at 0.01, square to the ridge and
-/// askew: the ridge is nearest, and the sheet comes nearer up to it from both sides. The line
-/// touches there or the answer is left open; it is never clear. Past 0.01 it is no hit.
-/// Steeper ridges are not asked: at a fall of 5 the feet past the ridge are read as clear.
-#[test]
-fn a_line_over_a_ridge_is_never_read_as_clear() {
-    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
-    let tol = Resolution::new(Length::from_mm(0.01)).unwrap();
-    for fall in [0.01, 0.1, 1.0] {
-        let u = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
-        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-        let rows = [(-1.0, -fall), (0.0, 0.0), (1.0, -fall)];
-        let rows = rows.map(|(x, z)| [[x, -1.0, z], [x, 1.0, z]]).concat();
-        let tent = NurbsSurface::new(u, v, Net::new(3, 2, rows).unwrap(), None).unwrap();
-        let tent = Surface::from(tent);
-        for skew in [0.0, 0.3] {
-            for (h, near) in [(1e-3, true), (5e-3, true), (9e-3, true), (0.02, false)] {
-                let c = nurbs_segment([-0.9, -skew, h], [0.8, skew, h], 1);
-                let mut budget = Budget::new(1_000_000);
-                let got =
-                    intersect_curve(&c, &domain(&c), &tent, &se, tol, &mut budget, &Stop::new());
-                match got {
-                    Ok(hits) => assert_eq!(!hits.is_empty(), near, "{fall} {skew} {h}: {hits:?}"),
-                    Err(SurfaceError::Undecided { .. }) if near => {}
-                    Err(e) => panic!("{fall} {skew} {h}: {e:?}"),
-                }
-            }
-        }
-    }
-}

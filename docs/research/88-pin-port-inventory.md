@@ -178127,7 +178127,8 @@ of the bead).
   and a box that wide beside the net's side was neither clear of the curve nor had its feet proved: "edge on surface". A box
   that would end the call is now first read by its distance in space (`F` was read along the axes) and by whether the patch comes
   nearer all over it towards another box, no crease between; else it is cut on to the default resolution, at most 256 such
-  boxes in a call (these passes ask for 6). Every box is charged. A box still open there, or past the 256, ends the call
+  boxes in a call, over all its searches (these passes ask for 6). Neither reading is asked of a box past the knots of the
+  patch it was read on. Every box is charged. A box still open there, or past the 256, ends the call
   undecided as before. No box that was decided before is read differently, and at the default resolution nothing is cut
   further.
 
