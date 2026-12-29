@@ -178102,3 +178102,15 @@ A shaft of 15 between flats at x = 6 and x = -3, the edge at x = 6 chamfered 1.8
 - **A half-space cut skewed by rounding.** The plane cut of a region took its direction in the wall from the edge crossed with the wall's normal. For a wall square to the edge that is nothing but rounding on a body turned in space. It is taken across the foot there. No wall came that way before this row.
 - **Left:** upright walls past the edge (the swept corner is not cut by the plate); a NURBS floor (PF9922, PF10854); a floor that turns in within the band's reach.
 - Tests: `sharp_foot_past_sides.rs`; `overflow.rs` holds the single band to its volume; the lab's `named.rs` the chamfer past a ledge; `foot_over_drawn_lines.rs` now builds the user's triangle at 2.5 with its drawn lines. Lab: foot_over_split_lines has the triangle's volume past the edges. sampled: none new. retries: none new.
+
+## PF11172 as built (12-29, PR #2501 by maxwxyz and a commit of ours, #1983): a full round whose wall has a hole in the middle
+
+A lug 15 by 12 by 10 with a bore of radius 2.5 along it, both edges of its end rounded at 5, half its thickness: refused as too large, though 4.999999 built and the same lug without the bore built at 5.
+
+- **Cause.** The two rounds start on the line down the middle of the end wall. With the bore there the first point stood on no material, and that was read as a round past its wall.
+- **The author's part.** `across_wall` (`trace.rs`) lets such a pair start beside the hole where the two walls are parallel planes with the asked edges between them, up to the full round. `opposite_rounds` (`crease.rs`) takes the same measure. The Boolean's `coincide` keeps two nearly equal cylinders apart where moving one onto the other loses a plane it touches.
+- **Ours 1.** The widths and directions were compared exactly, so a lug turned in space stayed refused. They are compared to the rounding of where the body stands (`PLACED`), and the start also takes an overlap within the tolerance the feet are read to.
+- **Ours 2.** The question in `coincide` is asked only where the two cylinders meet along a line. Without that, two rounded bars set end to end kept two round faces from 1e-12 mm between their axes, where main has one.
+- **Table** (own integral, 1e-4 mm3; upright, leaning and far from the origin; Prove and Sample): 916 calls, five holes and several at once, thicknesses 10 and 7.3, radii from 1e-5 below half to 3e-6 past it. 350 that main refuses are right, all 520 that main builds right are as before. A square, a blind and a notched opening build at 5 too; those have no reference of their own, their volumes run on from 4.99.
+- **Left**: at 3e-6 past half the thickness with a hole at the wall's lower edge the call is refused (five places of six), by the Boolean.
+- Tests: scx-blend `full_round_hole.rs`, `crease.rs`; scx-boolean `build.rs`. sampled: none new. retries: none. slow-downs: none.
