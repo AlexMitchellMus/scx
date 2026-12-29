@@ -63,6 +63,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
+use super::crumb::units;
 use crate::error::BooleanError;
 use crate::imprint::Imprint;
 
@@ -113,7 +114,8 @@ impl Ends {
 ///
 /// # Errors
 ///
-/// [`BooleanError::Exhausted`] / [`BooleanError::Cancelled`] from a turn's fits.
+/// [`BooleanError::Exhausted`] / [`BooleanError::Cancelled`] before a pass over the edges and
+/// from a turn's fits.
 pub(super) fn turn_off_curves(
     m: &mut Imprint,
     doc: Document,
@@ -166,8 +168,12 @@ fn turn_reading(
         stop.check()?;
         // Planned on the draft as it stands: an earlier turn may have moved this face's
         // neighbours.
-        let at = ends.get_or_insert_with(|| read(&m.draft));
-        let Some(p) = plan(m, f, &named, at) else {
+        if ends.is_none() {
+            // paid before the pass: a unit for each 64 edges, an edge being two looks at its ends
+            budget.charge(units(m.draft.edges().len() / 64))?;
+            ends = Some(read(&m.draft));
+        }
+        let Some(p) = ends.as_ref().and_then(|at| plan(m, f, &named, at)) else {
             continue;
         };
         let Some(room) = route(m, &p, doc, trace) else {
@@ -600,6 +606,44 @@ mod tests {
             assert_eq!(edges as u32, 24 + 3 * n * n);
             assert_eq!(turned(&mut m, doc), (Vec::new(), vec![edges]), "{n}");
         }
+    }
+
+    /// The pass over the edges is paid for before it is made, a unit for each 64 edges, and not
+    /// made once the stop is set.
+    #[test]
+    fn the_pass_over_the_edges_is_paid_first_and_stops() {
+        let doc = Document::default();
+        let size = [100.0, 10.0, 5.0].map(Length::from_mm);
+        let mut plate = block(&at([0.0; 3], Vec3::Z, Vec3::X), size, &doc)
+            .unwrap()
+            .body;
+        for k in 0..38 {
+            let [x, y] = [k % 19, k / 19].map(|i| 2.5 + 5.0 * f64::from(i));
+            plate = union(&plate, &post([x, y, 5.0], 1.5, 2.0, doc), doc);
+        }
+        let mut m = less(&plate, &post([97.5, 5.0, -1.0], 1.0, 7.0, doc), doc);
+        // the plate's 12, three for each post and for the hole
+        assert_eq!(m.draft.edges().len(), 129);
+        let mut read = 0;
+        let mut turn = |budget: &mut Budget, stop: &Stop| {
+            let mut count = |d: &Draft| {
+                read += 1;
+                Ends::read(d)
+            };
+            let done = turn_reading(&mut m, doc, &[], &[], budget, stop, &NoTrace, &mut count);
+            (done, read)
+        };
+        let mut enough = Budget::new(2);
+        let (done, read) = turn(&mut enough, &Stop::new());
+        assert_eq!((done.unwrap(), read, enough.used()), (Vec::new(), 1, 2));
+        let (done, read) = turn(&mut Budget::new(1), &Stop::new());
+        assert!(matches!(done, Err(BooleanError::Exhausted { limit: 1 })));
+        assert_eq!(read, 1);
+        let stop = Stop::new();
+        stop.set();
+        let (done, read) = turn(&mut Budget::unlimited(), &stop);
+        assert!(matches!(done, Err(BooleanError::Cancelled)));
+        assert_eq!(read, 1);
     }
 
     /// After a turn the ends are read again, for the walls that follow and for no other reason: a
