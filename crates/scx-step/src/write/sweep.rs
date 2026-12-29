@@ -14,7 +14,9 @@ use crate::{Resolved, SourceSolid, solids};
 pub struct Sweep {
     /// The original construction from [`crate::Built::source_solid`].
     pub source: SourceSolid,
-    /// Where its profile and trims are defined.
+    /// Where its profile and trims are defined. As it was read: where sections were added or
+    /// changed since and nothing was looked up yet, the sweep is not tried
+    /// ([`SweepCause::Unverified`]), as that would first go through the whole file.
     pub exchange: Arc<Exchange>,
     /// The representation's units and uncertainty ([`crate::ImportedBody::context`]).
     pub context: Resolved,
@@ -119,11 +121,14 @@ mod tests {
 
     use scx_brep::op::PlainCx;
     use scx_brep::{Brep, Document};
+    use scx_curve::Curve;
     use scx_num::budget::{Budget, Stop};
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_p21::part42::read::Reader;
     use scx_p21::units::Units;
 
     use super::*;
+    use crate::write::geometry;
 
     /// An extrusion of the face with the one bound `#20`, and `more`.
     fn file(more: &str) -> Exchange {
@@ -275,7 +280,7 @@ ENDSEC;\nDATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\n#2=DIRECTION('',(0.,0.,1.));
             };
             let (done, all, asked, price) = tried(u64::MAX, u64::MAX);
             assert!(done, "{what}");
-            assert!(asked == price && price > 500, "{what}: {asked}, {price}");
+            assert!(asked > 500 && price >= asked, "{what}: {asked}, {price}");
             assert!(tried(price, u64::MAX).0, "{what}");
             // The plane alone, until the uses are collected.
             let plane = tried(0, u64::MAX).1;
@@ -285,16 +290,108 @@ ENDSEC;\nDATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\n#2=DIRECTION('',(0.,0.,1.));
                 assert_eq!(tried(k - 1, u64::MAX), (false, plane, k, k), "{what}");
             }
             let mut last = plane;
-            for k in [price / 2 + uses / 2, price - 1, price] {
+            for k in [asked / 2 + uses / 2, asked - 1, asked] {
                 let (done, written, asked, _) = tried(u64::MAX, k);
                 assert!(!done && asked == k, "{what} at {k}: {asked}");
                 assert!(
                     last < written && written < all,
                     "{what} at {k}: {written} of {all}"
                 );
-                assert_eq!(tried(k - 1, u64::MAX), (false, written, k, k), "{what}");
                 last = written;
             }
+            for limit in [price / 2, price - 1] {
+                let (done, written, _, used) = tried(limit, u64::MAX);
+                assert!(
+                    !done && used > limit && written < all,
+                    "{what} on {limit}: {used}"
+                );
+            }
+            if uses == 1 {
+                // The one use takes two units. Then its curve is prepared: the knots, the points
+                // and their measures are each paid for whole before the first is read. On two
+                // units the knots are refused, and nothing comes after them.
+                let poles = asked - 5;
+                let block = |entries: u64| entries.div_ceil(solids::ENTRIES as u64);
+                let (knots, points) = (block(poles + 2), block(poles));
+                assert!(knots > 1 && price == 2 + knots + 2 * points + poles);
+                assert_eq!(tried(2, u64::MAX), (false, plane + 2, 3, 2 + knots));
+                // Stopped there, and at each ask up to the first point: a vertex and its own
+                // point are written, no more.
+                for (k, used) in [(3, 2), (4, 2 + knots), (5, 2 + knots + points)] {
+                    assert_eq!(tried(u64::MAX, k), (false, plane + 2, k, used));
+                }
+                assert_eq!(tried(u64::MAX, 6), (false, plane + 2, 6, price - poles));
+            }
         }
+    }
+
+    /// A spline is prepared in blocks, each asked for before it is gone through, and comes out as
+    /// one that nobody pays for.
+    #[test]
+    fn a_spline_is_paid_for_as_it_is_prepared() {
+        const N: usize = 5_000;
+        let points: Vec<[f64; 3]> = (0..N).map(|i| [i as f64, (i % 7) as f64, 0.0]).collect();
+        let inner = (1..N - 3).map(|i| i as f64);
+        let mut knots = vec![0.0; 4];
+        knots.extend(inner);
+        knots.extend([(N - 3) as f64; 4]);
+        let knots = KnotVector::new(3, knots).unwrap();
+        let ones = vec![1.0; N].into_iter().enumerate();
+        let uneven = ones.map(|(i, w)| w + (i % 3) as f64).collect();
+        for weights in [None, Some(uneven)] {
+            let n = NurbsCurve::new(knots.clone(), points.clone(), weights).unwrap();
+            // With the first `most` asks granted: what is made, and the entries of each ask.
+            let prepared = |most: usize| {
+                let mut asked = Vec::new();
+                let mut pay = |entries| {
+                    asked.push(entries);
+                    asked.len() <= most
+                };
+                let made = geometry::spline(&n, &mut pay);
+                (made, asked)
+            };
+            let (made, all) = prepared(usize::MAX);
+            let made = made.unwrap().unwrap();
+            let same = geometry::curve(&Curve::Nurbs(n.clone().into())).unwrap();
+            assert_eq!(scx_p21::part42::geom::Curve::BSpline(made.into()), same);
+            // The knots, the points and their two measures; the weights and the whole once more.
+            let rational = n.weights().is_some();
+            let least = N * if rational { 10 } else { 3 };
+            assert!(all.iter().sum::<usize>() >= least, "{all:?}");
+            let blocks = &all[usize::from(rational)..];
+            assert!(blocks.iter().all(|&entries| entries <= 1_024), "{all:?}");
+            for most in 0..all.len() {
+                let (made, asked) = prepared(most);
+                assert!(made.is_none() && asked == all[..=most], "{most}");
+            }
+        }
+    }
+
+    /// A file whose next look-up would index all of it is not tried: nothing is looked up.
+    #[test]
+    fn a_file_without_its_index_is_not_gone_through() {
+        let mut ex = polygon(8);
+        let price = profile_of(&ex, u64::MAX).1;
+        let context = crate::units::resolve(&ex, None, Some(Units::default())).unwrap();
+        let solid = Reader::new(&ex, context.units).solid(8).unwrap();
+        let more = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');
+FILE_NAME('','2026-01-01T00:00:00',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;\nDATA;\n#9000=DIRECTION('',(0.,0.,1.));\nENDSEC;\nEND-ISO-10303-21;\n";
+        let other = scx_p21::parse(more).unwrap().exchange;
+        ex.sections.push(other.sections[0].clone());
+        assert!(!ex.sections.is_indexed());
+        let doc = Document::default();
+        let tried = |entity: u64| {
+            let (source, mut work) = (SourceSolid { entity, solid }, Budget::unlimited());
+            let mut own = PlainCx::new();
+            let made = solids::sweep_profile(&ex, source, &context, &mut own.cx(&doc), &mut work);
+            (made.is_some(), work.used())
+        };
+        // Neither the sweep nor one that is not there.
+        assert_eq!([tried(8), tried(77)], [(false, 0); 2]);
+        assert!(!ex.sections.is_indexed());
+        // Once something was looked up it is as in one section.
+        assert!(ex.get(9_000).is_some() && ex.sections.is_indexed());
+        assert_eq!(tried(8), (true, price));
     }
 }

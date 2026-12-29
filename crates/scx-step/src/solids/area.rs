@@ -31,7 +31,7 @@ use crate::import::{AreaFault, BuildError};
 use crate::skeleton::{REFS_AT_ONCE, boolean, fail, get, reference, refs_while, wrong};
 use crate::units::Resolved;
 
-use super::tree::Count;
+use super::tree::{Count, ENTRIES};
 
 /// The most loops an area is read with: they are nested two by two.
 pub(crate) const MAX_LOOPS: usize = 2_000;
@@ -57,7 +57,8 @@ pub(crate) struct Area {
     pub frame: Frame,
     /// What bounds it, in the file's order.
     bounds: Vec<Bound>,
-    /// Whether what its curves are followed for is work of the build too ([`curves::pieces`]).
+    /// Whether it is only tried: what its curves are followed for is work of the build too
+    /// ([`curves::pieces`]), and so are the segments, which the constructors go through again.
     pub priced: bool,
     /// How the axis it is turned about lay to its plane before it was moved there: how far off it
     /// the axis's point was (mm), and the sine of the angle between the two. Both zero for an area
@@ -376,14 +377,35 @@ impl Area {
                 return Err(too_many(of, what, segments, MAX_CURVES).into());
             }
         }
-        if segments > MAX_LOOPS {
-            let ends = pieces.iter().map(|d| &d.piece).flat_map(|p| {
-                curves::between_knots(p)
-                    .map(|range| [range.min(), range.max()].map(|t| p.curve.point(t)))
-            });
-            let loops = curves::loops(ends, zone, cx.stop)?;
+        if self.priced || segments > MAX_LOOPS {
+            let ends = || {
+                pieces.iter().map(|d| &d.piece).flat_map(|p| {
+                    curves::between_knots(p)
+                        .map(|range| [range.min(), range.max()].map(|t| p.curve.point(t)))
+                })
+            };
+            let loops = curves::loops(ends(), zone, cx.stop)?;
             if loops > MAX_LOOPS {
                 return Err(too_many(self.entity, Counted::Bounds, loops, MAX_LOOPS).into());
+            }
+            if self.priced {
+                // The ends are held against those within the zone of them along x: as many as
+                // there are, on an edge that runs along y.
+                let x = |p: Point3| self.frame.to_local(p).x;
+                let mut at: Vec<f64> = ends().flatten().map(x).collect();
+                at.sort_by(f64::total_cmp);
+                let mut from = 0;
+                for (k, x) in at.iter().enumerate() {
+                    cx.stop.check().map_err(|_| BuildError::Cancelled)?;
+                    while at.get(from).is_some_and(|first| x - first > zone) {
+                        from += 1;
+                    }
+                    work.charge(((k - from) / ENTRIES) as u64)
+                        .map_err(BuildError::Exhausted)?;
+                }
+                // Each loop is held against each other one, all their segments gone through.
+                let pairs = (loops as u64).saturating_mul(segments as u64);
+                work.charge(pairs).map_err(BuildError::Exhausted)?;
             }
         }
         let drawn: Vec<(Curve, Extent1d)> = pieces
@@ -403,7 +425,15 @@ impl Area {
                 fault(AreaFault::Curves(cause))
             })?;
         match (found.pop(), found.len()) {
-            (Some(region), 0) => Ok((region, pieces)),
+            (Some(region), 0) => {
+                let loops = std::iter::once(region.region.outer()).chain(region.region.holes());
+                for l in loops.filter(|_| self.priced) {
+                    cx.stop.check().map_err(|_| BuildError::Cancelled)?;
+                    work.charge(l.segments().len() as u64)
+                        .map_err(BuildError::Exhausted)?;
+                }
+                Ok((region, pieces))
+            }
             (_, others) => Err(fault(AreaFault::Parts(others + 1))),
         }
     }

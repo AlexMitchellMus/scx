@@ -270,6 +270,10 @@ pub(crate) fn sweep_profile(
     cx: &mut Cx<'_>,
     work: &mut Budget,
 ) -> Option<Brep> {
+    // The first look-up would go through the whole file and sort it, unpaid and unstopped.
+    if !ex.sections.is_indexed() {
+        return None;
+    }
     let mut reader = Reader::new(ex, context.units);
     let solid = reader.solid(source.entity).ok()?;
     if solid != source.solid {
@@ -287,11 +291,6 @@ pub(crate) fn sweep_profile(
     let mut area = area::read(ex, swept, &mut reader, &mut count).ok()?;
     area.priced = true;
     let (region, _) = area.region(ex, context, cx, work).ok()?;
-    // `sheet_joined` goes through the segments and charges nothing for them.
-    for l in std::iter::once(region.region.outer()).chain(region.region.holes()) {
-        cx.stop.check().ok()?;
-        work.charge(l.segments().len() as u64).ok()?;
-    }
     // Keep the spans of one curve on one edge, just as the sweep does on its wall.
     let joins = region.joins.into_iter().map(Some).collect();
     let made = cx.metered(work, |cx| {
@@ -316,7 +315,11 @@ pub(crate) fn rebuild_sweep(
     let mut met = Met::default();
     let stopped = || cx.stop.is_set();
     let mut count = Count::for_build(id, &mut met, &stopped, work);
-    let plan = planned(ex, id, &solid, &mut reader, &context, &mut count).ok()?;
+    ahead(ex, id, &mut |entries| count.charge(entries)).ok()?;
+    let mut plan = planned(ex, id, &solid, &mut reader, &context, &mut count).ok()?;
+    if let Plan::Extruded(area, _) | Plan::Revolved(area, ..) = &mut plan {
+        area.priced = true;
+    }
     let (body, notes) = made(ex, id, plan, &context, cx, work).ok()?;
     notes.is_empty().then_some(body)
 }

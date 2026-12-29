@@ -298,7 +298,7 @@ pub fn region_of_curves(
     };
     Ok(CurveRegions {
         frame,
-        regions: nest(&read, res)?,
+        regions: nest(&read, res, stop)?,
     })
 }
 
@@ -339,7 +339,7 @@ pub fn regions_in_frame(
         }
     }
     let read = read_all(pieces, frame, res, budget, stop)?;
-    nest(&read, res)
+    nest(&read, res, stop)
 }
 
 /// The pieces read into a plane: the input piece of each segment, the chains, and whether
@@ -378,7 +378,13 @@ fn read_all(
             segments.extend(segs);
         }
     }
-    let pinches = pinch_vertices(&mut segments, &mut piece_of, zone);
+    let pinches =
+        pinch_vertices(&mut segments, &mut piece_of, zone, || stop.check()).map_err(|why| {
+            CurveRegionsError::Projection {
+                piece: 0,
+                cause: why.into(),
+            }
+        })?;
     let joined = join(&segments, res).map_err(|e| match e {
         JoinError::NotFinite { piece } => CurveRegionsError::NotFinite {
             piece: piece_of.get(piece).copied().unwrap_or(piece),
@@ -428,11 +434,15 @@ struct End {
 ///
 /// `from` is each segment's source: where a segment has to be split to end at its pinch
 /// ([`Segment::moved_to`]) its pieces take its place, each with that source.
-pub(crate) fn pinch_vertices(
+///
+/// `go_on` is asked before each end is held against those after it: all of them, where every end
+/// has the same x. What it gives as an error ends it, with the segments as they were.
+pub(crate) fn pinch_vertices<E>(
     segments: &mut Vec<Segment>,
     from: &mut Vec<usize>,
     zone: f64,
-) -> Vec<Point2> {
+    mut go_on: impl FnMut() -> Result<(), E>,
+) -> Result<Vec<Point2>, E> {
     let mut ends: Vec<End> = Vec::with_capacity(2 * segments.len());
     for (i, s) in segments.iter().enumerate() {
         if matches!(s, Segment::Circle { .. }) {
@@ -460,6 +470,7 @@ pub(crate) fn pinch_vertices(
     let mut parent: Vec<usize> = (0..ends.len()).collect();
     let near = |a: &End, b: &End| scx_num::fmath::hypot(b.p.x - a.p.x, b.p.y - a.p.y) <= zone;
     for (n, &a) in order.iter().enumerate() {
+        go_on()?;
         for &b in order.iter().skip(n + 1) {
             if x(b) - x(a) > zone {
                 break;
@@ -530,7 +541,7 @@ pub(crate) fn pinch_vertices(
         }
     }
     made.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-    made
+    Ok(made)
 }
 
 /// Chain `c` cut at each of `pinches` it passes more than once: from each pass to the next
@@ -620,7 +631,7 @@ struct Lone {
 }
 
 /// The loops of `read` nested into regions at even depth.
-fn nest(read: &Read, res: Resolution) -> Result<Vec<CurveRegion>, CurveRegionsError> {
+fn nest(read: &Read, res: Resolution, stop: &Stop) -> Result<Vec<CurveRegion>, CurveRegionsError> {
     // pinched curves let loops meet at their pinches; others are checked as before
     let region = |outer: Vec<Segment>, holes: Vec<Vec<Segment>>| {
         if read.pinched {
@@ -662,6 +673,10 @@ fn nest(read: &Read, res: Resolution) -> Result<Vec<CurveRegion>, CurveRegionsEr
             } else {
                 (b, a, j, i)
             };
+            stop.check().map_err(|why| CurveRegionsError::Projection {
+                piece: small.least,
+                cause: why.into(),
+            })?;
             let hole = small.region.outer().segments().to_vec();
             match region(big.region.outer().segments().to_vec(), vec![hole]) {
                 Ok(_) => {

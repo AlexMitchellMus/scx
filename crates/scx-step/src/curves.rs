@@ -682,13 +682,7 @@ impl<'a> Work<'a> {
             }
             return Ok(out);
         }
-        let (mut own, mut all) = (cx.budget(), self.budget);
-        let before = all.map_or(0, |b| b.used());
-        let mut feet = Feet {
-            near,
-            budget: all.as_mut().unwrap_or(&mut own),
-            stop: cx.stop,
-        };
+        let (mut own, stop) = (cx.budget(), cx.stop);
         let pieces = if let Some(p) = e.record("EDGE_CURVE") {
             let curve = reference(id, p, 3)?;
             let up = boolean(id, p, 4)?;
@@ -698,7 +692,7 @@ impl<'a> Work<'a> {
             ];
             let curve = reader.curve(curve)?;
             self.follow(weight(bounded::drawn_with(&curve)))?;
-            bounded::edge(&curve, ends, up, &mut feet)
+            bounded::edge(&curve, ends, up, &mut self.feet(&mut own, near, stop))
         } else if let Some(p) = e.record("SUBEDGE") {
             // (name, start, end, parent edge): the part of the parent between two vertices.
             let parent = reference(id, p, 3)?;
@@ -714,7 +708,7 @@ impl<'a> Work<'a> {
             ];
             let curve = reader.curve(curve)?;
             self.follow(weight(bounded::drawn_with(&curve)))?;
-            bounded::edge(&curve, ends, up, &mut feet)
+            bounded::edge(&curve, ends, up, &mut self.feet(&mut own, near, stop))
         } else if e.has("POLY_LOOP") {
             let mut points = self
                 .list_while(id, "POLY_LOOP", 1, || go_on(cx.stop))?
@@ -722,17 +716,15 @@ impl<'a> Work<'a> {
                 .map(|p| go_on(cx.stop).and_then(|()| Ok(reader.point(p)?)))
                 .collect::<Made<Vec<_>>>()?;
             points.extend(points.first().copied());
-            bounded::pieces(&FileCurve::Polyline(points), &mut feet)
+            bounded::pieces(
+                &FileCurve::Polyline(points),
+                &mut self.feet(&mut own, near, stop),
+            )
         } else {
             let curve = reader.curve(id)?;
             self.follow(weight(bounded::drawn_with(&curve)))?;
-            bounded::pieces(&curve, &mut feet)
+            bounded::pieces(&curve, &mut self.feet(&mut own, near, stop))
         };
-        // What was followed meanwhile is charged to `self.budget`, the rest to its copy.
-        if let (Some(all), Some(own)) = (&mut all, self.budget) {
-            all.record(own.used().saturating_sub(before));
-        }
-        self.budget = all;
         pieces.map_err(|why| {
             Fault::Of(if bounded::stopped(&why) {
                 BuildError::Cancelled
@@ -754,6 +746,14 @@ impl<'a> Work<'a> {
             out.extend(of.each().rev().map(|d| d.turned()));
         }
         Ok(())
+    }
+
+    /// What the ends of a curve are found on: all that is left of the budget once the curve is
+    /// followed, itself and no copy, so that what is spent is spent however the search ends.
+    /// `own` where there is none.
+    fn feet<'b>(&'b mut self, own: &'b mut Budget, near: f64, stop: &'b Stop) -> Feet<'b> {
+        let budget = self.budget.as_mut().unwrap_or(own);
+        Feet { near, budget, stop }
     }
 
     /// The point of the vertex at `index` of the edge `id`.
@@ -1072,6 +1072,67 @@ ENDSEC;\nEND-ISO-10303-21;\n"
         assert_eq!(asked, 11);
         for at in [0, 5, 10] {
             assert_eq!(read(at), (BuildError::Cancelled, at + 1));
+        }
+    }
+
+    /// The ends of a curve are found on what is left once it is followed, not on what was there
+    /// before: with nothing left the first search ends at its first unit.
+    #[test]
+    fn the_ends_are_found_on_what_following_left() {
+        // Followed for a quarter of its points, 64 for a unit.
+        const N: usize = 25_600;
+        const FOLLOWED: u64 = 100;
+        let points: Vec<String> = (0..N)
+            .map(|i| format!("#{}=CARTESIAN_POINT('',({i}.,{}.,0.));\n", 100 + i, i % 7))
+            .collect();
+        let list: Vec<String> = (0..N).map(|i| format!("#{}", 100 + i)).collect();
+        let inner: Vec<String> = (0..=N - 3).map(|i| format!("{i}.")).collect();
+        let mut times = vec!["1"; N - 2];
+        (times[0], times[N - 3]) = ("4", "4");
+        let last = 100 + N - 1;
+        let text = format!(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');
+FILE_NAME('','2026-01-01T00:00:00',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;\nDATA;\n#1=B_SPLINE_CURVE_WITH_KNOTS('',3,({}),.UNSPECIFIED.,.F.,.F.,({}),({}),.UNSPECIFIED.);
+#2=VERTEX_POINT('',#100);\n#3=VERTEX_POINT('',#{last});\n#4=EDGE_CURVE('',#2,#3,#1,.T.);
+#5=SUBEDGE('',#2,#3,#4);\n#6=TRIMMED_CURVE('',#1,(#100),(#{last}),.T.,.CARTESIAN.);\n{}ENDSEC;
+END-ISO-10303-21;\n",
+            list.join(","),
+            times.join(","),
+            inner.join(","),
+            points.concat(),
+        );
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let units = scx_p21::units::Units::default();
+        let context = crate::units::resolve(&ex, None, Some(units)).unwrap();
+        let doc = scx_brep::Document::default();
+        for id in [4, 5, 6] {
+            let made = |priced: bool, limit: u64| {
+                let mut work = Work::on(&ex, Budget::new(limit));
+                work.priced = priced;
+                let mut source = Source::of_space(&ex, &context);
+                let mut own = scx_brep::op::PlainCx::new();
+                let (cx, near) = (&mut own.cx(&doc), near(&context));
+                let made = work.pieces(id, &mut source, &mut Pieces::new(), near, 0, cx);
+                let spent = matches!(made, Err(Fault::Of(BuildError::Exhausted(_))));
+                (made.is_ok(), spent, work.budget.unwrap().used())
+            };
+            let (done, _, ends) = made(false, u64::MAX);
+            assert!(done && ends > 10, "#{id}: {ends}");
+            assert_eq!(made(true, u64::MAX), (true, false, FOLLOWED + ends));
+            assert_eq!(made(true, FOLLOWED + ends), (true, false, FOLLOWED + ends));
+            for left in [0, 1, 5, ends - 1] {
+                let (done, _, alone) = made(false, left);
+                assert!(
+                    !done && alone > left && alone <= ends,
+                    "#{id} on {left}: {alone}"
+                );
+                let (done, _, used) = made(true, FOLLOWED + left);
+                assert_eq!((done, used), (false, FOLLOWED + alone), "#{id} on {left}");
+            }
+            let (_, spent, used) = made(true, FOLLOWED - 1);
+            assert!(spent, "#{id}");
+            assert_eq!(used, FOLLOWED);
         }
     }
 }
