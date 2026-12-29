@@ -179308,3 +179308,27 @@ Pinned: `a_box_is_cut_as_the_whole_net_is` (both kinds of factor), `a_small_box_
 - **A foot at the corner of an offset's box.** The walk to a point's foot (`part_foot`) ended at the domain of an offset's base and read the normal a rounding past the box the offset is proved over, where there is none. So a thickening of an offset sheet cropped out of a net refused its own corner (`Sheet(Corner)`), or not, by the last digits of the corner's place. The walk now ends at that box's sides. The new skins moved those digits.
 - **What pays:** the motions are one pass over the sections and the segments they lie on, a unit for each; each loop's copy of them a unit a section; the skin's rates a unit a point of a section; the reading of the walls a unit for each edge, face and knot span, and an edge's points and knots before its part is cut out. The stop is looked at every 256 units at most.
 - Tests: `issue_sweeps.rs`, `turned_back/tests.rs`, `bend.rs`. sampled: `fit_holds`, under the sweep's own `Owed::PathSkin`. retries: none. slow-downs: a profile the rough bound does not clear for its whole reach is asked the walls' proof, and is read against the bends again for that reach only where the proof does not clear it, so a refusal far from the origin can take seconds; from three quarters of a radius the built walls are read once more.
+
+## PF12252 as built (12-30): a seam under the rim of a round that rolls onto its wall
+
+A filling between two posts touches each post along a contact, and where that contact leans (a radius that changes with the height, or a tapered post) it crosses the post's seam. The union was refused for most places of the seam under the contact, in 0.3.0 and 0.4.0: `Unsupported(Nurbs at an edge, AfterFoot(Build))`, an edge left with one face.
+
+- **The cause.** The seam lies on the post's wall and touches the round where it crosses the round's rim. The round leaves the wall so slowly that the seam is within the resolution of it for up to 1e-2 mm along, and the search puts the touch anywhere there, by the last digits of the fitted net: 6.9e-3 mm off in the case found, 4e-4 mm from the rim. That was read as a point inside the round. The seam was cut there and the rim was not.
+- **The cure** (`touches_past_a_rim`, `contact.rs`). The two edges cross at an angle, so the place is searched on the two curves, and the touch is put there where the edge between the two places is proved within the reach of the round (`curve_surface_gap`). No seam moves, and no tolerance is raised. It is done only where the rim lies on a wall of the edge and no contact names the crossing yet; a crossing at a corner is left to the corner's own contacts. A first version without these two conditions also moved touches that were right (ridges and bars a hair off a wall), and 16 tests refused or lost a point. The pin splits every pair of edges that meet, curve against curve (`split_proto_edge_pairs`); scx had only the edge against the face there.
+- **Measured**, Full check, volume against the parts' sum (within 1.5e-10 mm3 wherever a union is built), against 0.4.0 and against 0.4.0 with #575 put back, whose tighter normal gives the coarse net. The first post's seam at 22 places from 29.6 to 36.86 degrees:
+
+| calls that are clean | calls | 0.4.0 | with #575 | with the cure |
+|---|---|---|---|---|
+| fine net, union in both orders, Prove | 44 | 14 | 9 | 39 |
+| the same at three seams, Sample | 6 | 2 | 2 | 6 |
+| second post's seam at 17 places | 17 | 9 | 5 | 17 |
+| coarse net, both orders, Prove and Sample | 88 | not read | 24 | 80 |
+| coarse net, posts 41 and 30 high | 12 | not read | 0 | 12 |
+| coarse net, walls on their nets | 6 | not read | 0 | 6 |
+| tapered post 40 apart, seam at 20 to 40 degrees, Prove and Sample | 82 | 56 | 56 | 80 |
+| tapered post 36 apart, 43 apart | 52 | 45 | 45 | 52 |
+
+- The cure loses no clean result. #575 loses one of 0.4.0's: the fine net with the seam at 36.85 degrees, posts first, one of the places below.
+- **Left, refused by name:** a seam at 36.84 to 36.86 degrees, a few hundredths of a degree from the end of the contact, where the contact runs up the wall beside it and a strip of the wall 5e-3 mm wide or less is left (13 calls); and one at 29.5 degrees on the tapered post, whose foot is 8.5e-3 mm from the filling's corner (2 calls). The filling taken from the posts is refused as `ThinnerThanResolution` with the seam at 0 and at 36 degrees, the posts taken from the filling at 36, with and without the cure.
+- **The pin** on the same two pairs of bodies: on the fine net it builds the union, the difference in both orders and nothing in common. On the coarse net it builds the union and the difference with the filling first, and refuses the same calls with the posts first. scx builds the union of both nets in both orders.
+- Tests: `between_over_seam.rs`. sampled: under Sample the place is found by `meetings_under` and owes what that owes; the point on a spline rim owes `NurbsEdgeFoot`, as any such contact. retries: none. slow-downs: per touch inside a face, one search per edge of that face that lies on a wall of the touching edge; no work count in `t_slice` moves.
