@@ -7615,11 +7615,11 @@ fn hole_at(
     let [a, b, c] = rotated(*tris.get(i).ok_or_else(lost)?, k);
     let first = u32::try_from(i).map_err(|_| lost())?;
     let (mut out, mut made) = (vec![first], Vec::new());
-    let mut gone = std::collections::BTreeSet::from([first]);
+    let mut gone = BTreeSet::from([first]);
     // The hole's outline still to join to the corner, the way round it runs; the first side is
     // always opened. The points on it, each once.
     let mut open = vec![[a, b]];
-    let mut points = std::collections::BTreeSet::from([a, b]);
+    let mut points = BTreeSet::from([a, b]);
     while let Some([p, q]) = open.pop() {
         ends.stop.check()?;
         let new = [p, q, c];
