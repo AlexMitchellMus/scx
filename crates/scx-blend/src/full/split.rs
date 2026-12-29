@@ -1,11 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! One straight full round across smooth splits of its walls.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find::{join, root};
 use scx_boolean::Cut;
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Refusal};
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -41,12 +43,13 @@ pub(super) fn read(
     };
     let zone = body.resolution().zone().mm();
     let stray = STRAY * zone;
-    let mut rims = rims_of(body, middle, budget, stop)?;
+    let rims = rims_of(body, middle, budget, stop)?;
     let top = Flat::read(body, middle)?;
     let from = corner_of(body, middle).ok_or(FullError::NotSolid { face: middle })?;
     let mut long = far(body, middle, |p| (p - from).length());
     let mut walls = Vec::new();
     for group in &ask.sides {
+        pay(group.len(), budget, stop)?;
         // The first face named may be below the split, without a rim of its own.
         let &first = group
             .iter()
@@ -100,18 +103,9 @@ pub(super) fn read(
         down: if falls { -top.out } else { top.out },
         radius,
     };
-    let joined = band.join(body, ask, &rims, budget, cx)?;
-    // The rim edges keep their ids. Re-index them by the walls they now border.
-    let (body, ask) = if let Some(w) = &joined {
-        rims = rims_of(&w.body, middle, budget, stop)?;
-        (&w.body, &w.ask)
-    } else {
-        (body, ask)
-    };
-    let mut edges = [Vec::new(), Vec::new()];
-    // Check the whole outline left after joining. A ledge between stations
-    // or a missing stretch of the lower panel still limits the depth.
-    for ((group, rim), (wall, other)) in ask.sides.iter().zip(&mut edges).zip([(a, b), (b, a)]) {
+    // A side whose every panel meets the middle and reaches the contact stays as it is.
+    let mut short = [false; 2];
+    for ((group, short), (wall, other)) in ask.sides.iter().zip(&mut short).zip([(a, b), (b, a)]) {
         for &face in group {
             pay(1, budget, stop)?;
             let panel = Flat::read(body, face)?;
@@ -119,11 +113,57 @@ pub(super) fn read(
             if panel.out.dot(wall.out) <= 0.0 {
                 return Err(unsupported);
             }
-            let on = corner(body, &rims, &panel, &other, budget)?;
-            let (reaches, _) = on.reach(body, (&top, &panel), falls, radius, budget, stop)?;
+            *short = !rims.contains_key(&face) || {
+                let on = corner(body, &rims, &panel, &other, budget)?;
+                on.reach(body, (&top, &panel), falls, radius, budget, stop)?
+                    .0
+                    < radius - zone
+            };
+            if *short {
+                break;
+            }
+        }
+    }
+    let joined = band.join(body, ask, (&rims, short), budget, cx)?;
+    // Index the rim edges by the walls they now border.
+    let whole = joined.as_ref().map_or((body, ask), |w| (&w.body, &w.ask));
+    let whole_rims = match &joined {
+        Some(w) => Cow::Owned(rims_of(&w.body, middle, budget, stop)?),
+        None => Cow::Borrowed(&rims),
+    };
+    let mut edges = [Vec::new(), Vec::new()];
+    // Check the whole outline left after joining. A ledge between stations
+    // or a missing stretch of the lower panel still limits the depth.
+    let sides = whole.1.sides.iter().zip(&ask.sides).zip(&mut edges);
+    for (((group, named), rim), (wall, other)) in sides.zip([(a, b), (b, a)]) {
+        for &face in group {
+            pay(1, budget, stop)?;
+            let panel = Flat::read(whole.0, face)?;
+            if panel.out.dot(wall.out) <= 0.0 {
+                return Err(unsupported);
+            }
+            let on = corner(whole.0, &whole_rims, &panel, &other, budget)?;
+            let (reaches, _) = on.reach(whole.0, (&top, &panel), falls, radius, budget, stop)?;
             if reaches < radius - zone {
+                // Of panels joined, the one at the middle that ends nearest to there: the one
+                // with the ledge, or the last above it.
+                let mut short = (f64::INFINITY, face);
+                for &f in named
+                    .iter()
+                    .filter(|f| joined.is_some() && rims.contains_key(f))
+                {
+                    pay(1, budget, stop)?;
+                    let panel = Flat::read(body, f)?;
+                    let on = corner(body, &rims, &panel, &other, budget)?;
+                    let own = on
+                        .reach(body, (&top, &panel), falls, radius, budget, stop)?
+                        .0;
+                    if (own - reaches).abs() < short.0 {
+                        short = ((own - reaches).abs(), f);
+                    }
+                }
                 return Err(FullError::TooShort {
-                    face,
+                    face: short.1,
                     reaches: Length::from_mm(reaches),
                     needed: Length::from_mm(radius),
                     radius: Length::from_mm(radius),
@@ -133,7 +173,7 @@ pub(super) fn read(
         }
         rim.sort_unstable();
     }
-    let straight = one_section(body, ask, budget, stop).map_err(|e| match e {
+    let straight = one_section(whole.0, whole.1, budget, stop).map_err(|e| match e {
         Failure::Stopped => FullError::Stopped,
         Failure::Exhausted(x) => FullError::Exhausted(x),
         e => FullError::Trace(e),
@@ -205,7 +245,7 @@ struct Band {
 }
 
 /// A working copy with the panels joined across the splits the ball reaches.
-/// The picked edges and the middle keep their ids on this copy.
+/// The middle keeps its id on this copy.
 pub(super) struct Walls {
     body: Brep,
     changes: Changes,
@@ -216,55 +256,74 @@ pub(super) struct Walls {
 
 impl Band {
     /// Follow shared edges of the named panels only. A gap between two coplanar
-    /// faces, however small, supplies no join. Keep the splits between panels
-    /// that already have their own rims, and those out of reach of the ball.
+    /// faces, however small, supplies no join. Only a side that is `short` is
+    /// joined, and there every split the ball reaches, between two panels at the
+    /// middle too: the wall is one there, however it is cut up. A split out of the
+    /// ball's reach stays the edge it is, but for one between panels that are joined
+    /// elsewhere, which would be left inside a face. A panel that goes on from the
+    /// wall below the ball is not asked for a rim of its own.
     fn join(
         &self,
         body: &Brep,
         ask: &FullAsk,
-        rims: &BTreeMap<FaceId, Vec<EdgeId>>,
+        (rims, short): (&BTreeMap<FaceId, Vec<EdgeId>>, [bool; 2]),
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Option<Walls>, FullError> {
         let stop = cx.stop;
         let mut splits = BTreeSet::new();
         let mut restore = Vec::new();
-        let limit = self.radius + STRAY * body.resolution().zone().mm();
-        for group in &ask.sides {
-            let mut named = BTreeSet::new();
-            for &id in group {
+        let mut sides = ask.sides.clone();
+        let zone = body.resolution().zone().mm();
+        for (group, short) in sides.iter_mut().zip(short) {
+            let mut named = BTreeMap::new();
+            for (i, &id) in group.iter().enumerate() {
                 pay(1, budget, stop)?;
-                if !named.insert(id) {
+                if named.insert(id, i).is_some() {
                     return Err(FullError::Trace(Failure::Face(id)));
                 }
             }
-            for &id in group.iter().filter(|id| !rims.contains_key(id)) {
-                for edge in outlines(body, id, budget, stop)?.into_iter().flatten() {
-                    let Some(next) = across(&edge, id) else {
-                        continue;
-                    };
-                    if !named.contains(&next) || splits.contains(&edge.id()) {
-                        continue;
-                    }
-                    let EdgeShape::Curve { curve, interval } = edge.shape() else {
-                        continue;
-                    };
-                    if curve.as_line().is_none() {
-                        continue;
-                    }
-                    let [a, b] =
-                        [edge.start(), edge.end()].map(|v| (v.point() - self.at).dot(self.down));
-                    if a.min(b) > limit {
-                        continue;
-                    }
-                    splits.insert(edge.id());
-                    if a.max(b) > limit {
-                        restore.push((id, Cut::over(curve.clone(), *interval)));
-                    }
+            if !short {
+                continue;
+            }
+            let shared = self.shared(body, group, &named, budget, stop)?;
+            // the panels joined, and those the wall goes on to in any way
+            let mut one: Vec<usize> = (0..group.len()).collect();
+            let mut wall = one.clone();
+            for s in &shared {
+                let [i, j] = s.panels;
+                join(&mut wall, i, j);
+                // Less than the resolution of wall between a split and the contact goes with
+                // the round, exactly the resolution stays: hence the numbers' own rounding.
+                if s.depths[0] < self.radius + zone - s.rounds {
+                    join(&mut one, i, j);
                 }
             }
+            for s in shared {
+                let [i, j] = s.panels;
+                if root(&mut one, i) != root(&mut one, j) {
+                    continue;
+                }
+                if s.depths[1] >= self.radius + zone - s.rounds {
+                    restore.push((s.face, s.cut));
+                }
+                splits.insert(s.edge);
+            }
+            let mut met = [BTreeSet::new(), BTreeSet::new()];
+            for (_, &i) in named.iter().filter(|(id, _)| rims.contains_key(id)) {
+                pay(1, budget, stop)?;
+                met[0].insert(root(&mut one, i));
+                met[1].insert(root(&mut wall, i));
+            }
+            // the panels at the middle first: they are the ones that can be too short
+            group.sort_by_key(|id| !rims.contains_key(id));
+            group.retain(|id| {
+                named.get(id).is_none_or(|&i| {
+                    met[0].contains(&root(&mut one, i)) || !met[1].contains(&root(&mut wall, i))
+                })
+            });
         }
-        if splits.is_empty() {
+        if splits.is_empty() && sides == ask.sides {
             return Ok(None);
         }
 
@@ -287,42 +346,53 @@ impl Band {
         if let Some(&id) = splits.difference(&gone).next() {
             return Err(FullError::Unread { edge: id });
         }
-        // A split may also have divided the edge down the end of the part.
-        // Rejoin only those pairs, never a picked edge or a branch.
-        let ends: BTreeSet<_> = gone
+        // A split may also have divided the edge it ended on: down the end of the part, or
+        // along the middle. Rejoin only those pairs, never a branch. The rim's edges are
+        // read anew on the copy, so a rim joined here is picked whole.
+        // All in one pass, as each join alone copies the draft.
+        let mut near = BTreeSet::new();
+        for v in gone
             .iter()
             .filter_map(|&e| body.edge(e))
             .flat_map(scx_brep::Edge::ends)
-            .collect();
-        for v in ends {
+        {
             pay(1, budget, stop)?;
-            let Some(vertex) = body.vertex(v) else {
-                continue;
-            };
-            let mut left = vertex.edges().filter(|e| !gone.contains(&e.id()));
-            if let (Some(a), Some(b), None) = (left.next(), left.next(), left.next())
-                && ![a, b]
-                    .iter()
-                    .any(|e| e.fins().any(|f| ask.middle.contains(&f.face)))
-            {
-                pay(whole, budget, stop)?;
-                // At a genuine corner there is no pair on one curve to join.
+            near.insert(v);
+        }
+        let mut kept = BTreeSet::new();
+        for edge in body.edges() {
+            pay(1, budget, stop)?;
+            if !gone.contains(&edge.id()) && !edge.ends().iter().any(|v| near.contains(v)) {
+                kept.insert(edge.id());
+            }
+        }
+        pay(whole, budget, stop)?;
+        let healed = draft
+            .join_edges(&kept, cx.doc)
+            .map_err(|_| FullError::NotPlaced)?;
+        // a pair whose places on a face do not run on is written anew
+        for left in healed.left {
+            pay(whole, budget, stop)?;
+            if let Entity::Vertex(v) = left.at {
                 match draft.join_edges_at_anew(v, cx.doc) {
-                    Ok(_) | Err(scx_brep::Refusal::NotACandidate) => {}
-                    Err(_) => return Err(FullError::Unread { edge: a.id() }),
+                    Ok(_) | Err(Refusal::NotACandidate) => {}
+                    Err(_) => {
+                        let edge = body.vertex(v).and_then(|v| v.edges().next());
+                        return Err(edge
+                            .map_or(FullError::NotPlaced, |e| FullError::Unread { edge: e.id() }));
+                    }
                 }
             }
         }
         pay(whole, budget, stop)?;
         let (body, changes) = draft.finish(cx.doc).map_err(|_| FullError::NotPlaced)?;
         let index = changes.faces.kept_index(|n| pay(n, budget, stop))?;
-        let sides = ask.sides.each_ref().map(|group| {
-            group
-                .iter()
-                .flat_map(|&f| index.of(f))
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect()
+        // in the order of the panels, each face they became once
+        let sides = sides.map(|group| {
+            let mut seen = BTreeSet::new();
+            let mut faces: Vec<FaceId> = group.iter().flat_map(|&f| index.of(f)).collect();
+            faces.retain(|&f| seen.insert(f));
+            faces
         });
         let mut cuts = BTreeMap::<FaceId, Vec<Cut>>::new();
         for (f, cut) in restore {
@@ -340,6 +410,63 @@ impl Band {
             cuts: cuts.into_iter().collect(),
         }))
     }
+
+    /// The straight edges between two of the panels `named`, each once, by its lesser panel.
+    fn shared(
+        &self,
+        body: &Brep,
+        group: &[FaceId],
+        named: &BTreeMap<FaceId, usize>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Shared>, FullError> {
+        let mut out = Vec::new();
+        for (i, &face) in group.iter().enumerate() {
+            for edge in outlines(body, face, budget, stop)?.into_iter().flatten() {
+                let next = across(&edge, face).and_then(|f| named.get(&f));
+                let Some(&j) = next.filter(|&&j| i < j) else {
+                    continue;
+                };
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                    continue;
+                };
+                if curve.as_line().is_none() {
+                    continue;
+                }
+                let ends = [edge.start(), edge.end()].map(scx_brep::Vertex::point);
+                let [a, b] = ends.map(|p| (p - self.at).dot(self.down));
+                let far = ends
+                    .iter()
+                    .chain([&self.at])
+                    .map(|p| (*p - Point3::ORIGIN).length())
+                    .fold(0.0, f64::max);
+                out.push(Shared {
+                    edge: edge.id(),
+                    face,
+                    panels: [i, j],
+                    depths: [a.min(b), a.max(b)],
+                    rounds: 16.0 * f64::EPSILON * far,
+                    cut: Cut::over(curve.clone(), *interval),
+                });
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// A straight split between two panels of a side.
+struct Shared {
+    edge: EdgeId,
+    /// The first of the two panels.
+    face: FaceId,
+    /// Both, by their places in the side.
+    panels: [usize; 2],
+    /// How far below the middle it begins and ends, the lesser first.
+    depths: [f64; 2],
+    /// What rounding can make of a depth.
+    rounds: f64,
+    /// Itself, to be put back.
+    cut: Cut,
 }
 
 impl Walls {

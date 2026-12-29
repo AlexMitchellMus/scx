@@ -177876,3 +177876,17 @@ A sheet of several faces round one axis could be extended past the room its othe
 - **Measured**, union, common and difference in both orders and both modes, volumes against closed forms and a Full check: spindle grooves in sectors 576 of 576, a leaning ball mill's cuts 216 of 216.
 - **Left, refused by name:** the halves of a domed rod whose seam lies inside one of them (the second part). And row PF11683: a sector of 350 degrees joined with the 10 left, the seam opposite the side between them, under Prove; some overlapping sectors in one mode or the other; a piece cut out over the seam of a turned rod and put back, under Sample; some halves of a rod turned in one with its dome, under Prove. There the net's certified search ends without an answer.
 - Tests: `seam_walls.rs` in `scx-local`, `eval_tp.rs` in `scx-surface`. sampled: none new. retries: none.
+
+## PF11606 as built (12-29): a full round follows a split wall down to the contact (PR #2398 by maxwxyz, issue #669)
+
+- **What**: where a straight split ends a wall's panel above the ball's contact, the panels named in one side are joined over the straight edges they share, on a working copy; the reach is checked on the outline that is left, the round is built once, and the part of a split below the contact is put back (`full/split.rs`, `split_back::restore`). The body is the unsplit wall's.
+- **Ours on top.**
+  - A panel named although it begins just below the contact was refused (`Between`), by 1e-6 as by 7. It is the same wall: the split out of reach stays an edge, and the panel is asked for no edge at the middle.
+  - A wall split along the run and across it, a half of it split along, a split that bends and one that an opening parts were refused (`Unread`, `SplitBack`): only the splits met on the way down were taken out. Every split the ball reaches is, and one out of reach whose two panels are joined elsewhere.
+  - A slant that ends on the middle's edge was `TooShort`. The edge along the middle is joined there too, which the blend needs.
+  - The name of the refusal for a strip left out hung on the order of the faces. It is `TooShort` above the contact and `Apart` below it.
+- **Measured**: 186 split ribs and grooves, each in two orders and both proof modes, splits 0.5 to 12 deep, level, slanted, bent, crossed and in three columns, turned and 1e6 mm out: every one built has the unsplit wall's volume within 1e-6 and checks clean.
+- **Refused by name**: a slot or a strip left out in the ball's reach, a lower panel under a part of the run, NURBS planes (`NotFlat`, as unsplit).
+- **Left as it was**: an edge along the middle in two pieces between the same two faces, on walls that are not split, is `TooLarge` with a fit of 0.
+- **Left of step 3:** faces from a curved trace, several middle faces, leaning walls that run together, split walls in a call of several asks.
+- Tests: `full_split_walls.rs`. sampled: none. retries: none. slow-downs: a merge and an imprint where a side is joined, nothing elsewhere.

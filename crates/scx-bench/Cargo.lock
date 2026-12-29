@@ -658,6 +658,7 @@ name = "scx-blend"
 version = "0.1.0"
 dependencies = [
  "scx-algo",
+ "scx-base",
  "scx-bodyq",
  "scx-boolean",
  "scx-brep",
