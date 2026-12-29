@@ -937,6 +937,33 @@ fn along_an_edge(
 const ALONG_DEPTH: u32 = 24;
 const ALONG_READS: u64 = 1 << 14;
 
+/// The points [`searched_foot`] reads.
+const SEARCH_READS: u64 = 33 + 2 * 60 + 2;
+
+/// A parameter of `curve` within `over` near its point nearest to `p`: the best of 33 evenly spaced
+/// ones, narrowed between its neighbours. No proof of the nearest: [`runs_along`] encloses how far
+/// the point it gives is, and any will do.
+fn searched_foot(curve: &Curve, over: Extent1d, p: Point3) -> f64 {
+    let far = |t: f64| curve.point(t).distance(p);
+    let nearer = |a: &f64, b: &f64| far(*a).total_cmp(&far(*b));
+    let step = over.length() / 32.0;
+    let best = (0..=32_u32)
+        .map(|k| (over.min() + step * f64::from(k)).min(over.max()))
+        .min_by(nearer)
+        .unwrap_or_else(|| over.min());
+    let (mut a, mut b) = ((best - step).max(over.min()), (best + step).min(over.max()));
+    for _ in 0..60 {
+        let third = (b - a) / 3.0;
+        if far(a + third) < far(b - third) {
+            b -= third;
+        } else {
+            a += third;
+        }
+    }
+    let mid = 0.5 * (a + b);
+    if far(mid) < far(best) { mid } else { best }
+}
+
 /// Whether every point of the edge's `curve` over `interval` is proved to lie within `tol` of the
 /// cut's own part of its curve (row PF8924): the stretch between two of their meets where no piece
 /// of the cut is kept, too near the edge to be told from it. A point whose foot on the curve is
@@ -949,9 +976,8 @@ const ALONG_READS: u64 = 1 << 14;
 /// `tol` the stretch is told: each is enclosed, the ends at the parameters as they are held, so an
 /// edge far out, whose places round by more than it runs past the cut, is not. A foot is only a
 /// choice of parameter, and any on the cut's part will do. An end not proved within `tol` of its
-/// foot ends it, and an edge not told in [`ALONG_DEPTH`] halvings or [`ALONG_READS`] is not taken,
-/// nor one beside a cut whose curve gives no foot (a NURBS curve's of degree 2 or more). Each read
-/// is charged before it is made.
+/// foot ends it, and an edge not told in [`ALONG_DEPTH`] halvings or [`ALONG_READS`] is not taken.
+/// Each read is charged before it is made.
 ///
 /// # Errors
 ///
@@ -977,9 +1003,10 @@ fn runs_along(
         budget.charge(reads)?;
         Ok(true)
     };
-    // the foot on a polyline goes over all of it, on another NURBS curve there is none
+    // the foot on a polyline goes over all of it, on another NURBS curve it is searched for
     let to_foot = match on {
         Curve::Nurbs(n) if n.degree() == 1 => 1 + n.points().len() as u64,
+        Curve::Nurbs(_) => SEARCH_READS,
         _ => 1,
     };
     // the knots a box of the curve goes over
@@ -995,10 +1022,11 @@ fn runs_along(
     let foot = |t: f64| -> Option<(f64, f64, f64)> {
         let p = curve.point(t);
         let far = |at: f64| on.point(at).distance(p);
-        let at = match on.invert(p, Some(&over)).ok()? {
-            Inversion::Inside(f) => f.at.max(over.min()).min(over.max()),
-            Inversion::Outside(_) if far(over.min()) <= far(over.max()) => over.min(),
-            Inversion::Outside(_) => over.max(),
+        let at = match on.invert(p, Some(&over)) {
+            Ok(Inversion::Inside(f)) => f.at.max(over.min()).min(over.max()),
+            Ok(Inversion::Outside(_)) if far(over.min()) <= far(over.max()) => over.min(),
+            Ok(Inversion::Outside(_)) => over.max(),
+            Err(_) => searched_foot(on, over, p),
         };
         let (p, q) = (curve.enclose_over(t, t), on.enclose_over(at, at));
         let away = norm3_upper([(p.x - q.x).mag(), (p.y - q.y).mag(), (p.z - q.z).mag()]);
