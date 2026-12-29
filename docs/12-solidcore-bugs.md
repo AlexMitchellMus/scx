@@ -356,6 +356,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`distance-along-a-leaning-cope-reads-far`](#distance-along-a-leaning-cope-reads-far): the distance from a tube to a cope whose gap changes by 1e-3 along its end is read 4.7e-5 too far.
 - [`distance-along-a-close-cope-undecided`](#distance-along-a-close-cope-undecided): the certified distance from a tube to one coped round it is given up undecided.
 - [`global-solver-reads-wrong-objects`](#global-solver-reads-wrong-objects): the global solver's maximum, ray and parameter answers are wrong for some set-ups.
+- [`nodes-only-solutions-all-the-same`](#nodes-only-solutions-all-the-same): any two solutions that only name tree nodes count as the same one.
 - [`point-before-voxel-grid-goes-to-last-cell`](#point-before-voxel-grid-goes-to-last-cell): a point just before a voxel grid is put in its last cell, not its first.
 - [`voxel-corner-pair-lost`](#voxel-corner-pair-lost): two points within their tolerances of each other, on the two sides of a voxel's corner, are not found as a pair.
 - [`region-beside-another-hides-a-path`](#region-beside-another-hides-a-path): a path that runs through two regions with a shared edge is said to run through none.
@@ -3507,6 +3508,17 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - solidcore: no pair in either (run at pin 58b1877ee3): the two points of the first are in the voxels 0, 1, 2, 4 and 7, 6, 5, 3, those of the second in 1, 0 and 2. `ObjsInVoxels::add` (`geom/hash_table.rs`) enters a point across at most one face on each axis, and never across an edge or a corner.
 - scx: right. It enters a point in every voxel that its tolerance reaches, so its lists of voxels, items and capacities are longer.
 - Evidence: `hash_table.rs` in `scx-algo`, `a_pair_across_a_voxel_corner_is_found` and `the_pairs_are_those_of_every_comparison`; `pin_defects::ht_voxels`.
+
+### `nodes-only-solutions-all-the-same`
+
+**Any two solutions that only name tree nodes count as the same one.**
+
+- Input: two `SolutionType::NodesOnly` solutions that name different nodes of a tree.
+- Truth: the nodes are all that such a solution says, so two that name other nodes are different.
+- solidcore (by reading, geom/solution_array.rs `is_equal_in`, geom/global_solver.rs `identical_solutions_in`): the counts, the types, the objects, the values and the parameters are compared, not the nodes. A nodes-only solution has no objects, no parameters and the value 0, so any two are equal, and a sorted insertion keeps one. `GlobalSolver::local_solve`, which makes them, adds them unsorted and keeps all.
+- scx: the nodes of nodes-only solutions are compared too.
+- Evidence: scx-algo `solution_truth.rs` `solutions_that_name_other_nodes_are_not_the_same`.
+- Row: none (scx right). Seen: current pin.
 
 ### `distance-along-a-leaning-cope-reads-far`
 
