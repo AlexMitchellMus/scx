@@ -6360,12 +6360,12 @@ impl Work<'_, '_> {
                         // Beyond it the continuation is only a candidate, even
                         // when it crosses the moved wall exactly. Let a fresh
                         // section of the walls place the corner if this point
-                        // misses one of its three supports.
+                        // misses one of its three supports. A trim that records
+                        // nothing says no more of where it runs on.
                         if faces.len() == 3
+                            && *rank == 0
                             && matches!(c, Curve::Nurbs(_))
-                            && let Some((_, t)) = at
-                            && let Some(h) = held
-                            && !within_run(c, &h.interval, t)
+                            && at.is_some_and(|(hand, t)| hand.rides(t).is_none())
                             && !self.on_all(&faces, p)?
                         {
                             continue;

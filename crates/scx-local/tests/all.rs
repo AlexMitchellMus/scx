@@ -75,5 +75,6 @@ mod split_joint;
 mod src_c_local;
 mod subdivide;
 mod tp_kernel_untrim;
+mod trim_past_its_run;
 mod turned_wedges;
 mod untrim;
