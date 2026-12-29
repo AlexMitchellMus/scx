@@ -1474,6 +1474,96 @@ fn a_gap_far_along_the_line_is_the_same_in_either_order() {
     assert!((500..1900).contains(&stacked), "{stacked} stacks of 2000");
 }
 
+/// Two holes with one extent, one of them measured from far off and so let out by a little more,
+/// and a third that only that one reaches: the three are the same stack in any order, with the
+/// line or any one of the holes turned round.
+#[test]
+fn holes_of_one_extent_reach_as_far_in_any_order() {
+    let turned = |b: Bore| Bore {
+        axis: -b.axis,
+        t: [-b.t[1], -b.t[0]],
+        ..b
+    };
+    for (k, gap, layers) in [
+        (8.0, 0.049, 3),
+        (8.0, 0.050_000_000_5, 2),
+        (8.0, 0.050_000_003, 2),
+        (2e6, 0.049, 3),
+        (2e6, 0.050_000_000_5, 3),
+        (2e6, 0.050_000_003, 2),
+    ] {
+        // the third before the two, and after them
+        for after in [false, true] {
+            let c = if after {
+                [7.0 + gap, 12.0]
+            } else {
+                [-3.0, 2.0 - gap]
+            };
+            // The second's walls also a hair short of the first's, less than it is let out by.
+            for short in [0.0, 2e-10] {
+                let all = [
+                    hole([0.0; 3], [2.0, 7.0], 4.0),
+                    hole([0.01, 0.0, k], [2.0 + short - k, 7.0 - short - k], 4.0),
+                    hole([0.0; 3], c, 4.0),
+                ];
+                for turn in 0..8 {
+                    let way = |i: usize| {
+                        if turn >> i & 1 == 1 {
+                            turned(all[i])
+                        } else {
+                            all[i]
+                        }
+                    };
+                    for order in [
+                        [0, 1, 2],
+                        [0, 2, 1],
+                        [1, 0, 2],
+                        [1, 2, 0],
+                        [2, 0, 1],
+                        [2, 1, 0],
+                    ] {
+                        let of = order.map(way);
+                        let s = stacks(&[&of[..1], &of[1..2], &of[2..]], &opts());
+                        let got: Vec<usize> = s.stacks.iter().map(|s| s.layers.len()).collect();
+                        let what =
+                            format!("{gap} at {k}, after {after}, {short}, {turn}, {order:?}");
+                        assert_eq!(got, [layers], "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Two holes of one line whose axes point the stack's two ways by their last digit: the layers go
+/// from the start along the axis given, whichever hole that is of.
+#[test]
+fn layers_go_along_the_axis_given_where_it_turns_on_a_last_digit() {
+    let one = |z: f64, t: [f64; 2]| Bore {
+        axis: Vec3::new(1.0, 0.0, z).normalized().unwrap(),
+        ..hole([0.0; 3], t, 4.0)
+    };
+    let (a, b) = (one(-1.0, [0.0, 5.0]), one(-1.0 - 1e-15, [5.0, 11.0]));
+    let mut ways = BTreeSet::new();
+    for pair in [[a, b], [b, a]] {
+        let s = stacks(&[&pair[..1], &pair[1..]], &opts());
+        let [st] = s.stacks.as_slice() else {
+            panic!("{s:?}");
+        };
+        ways.insert(st.axis.x > 0.0);
+        assert!(close(st.grip, 11.0, 1e-9), "{st:?}");
+        let mut start = 0.0;
+        for l in &st.layers {
+            let long = pair[l.body].t[1] - pair[l.body].t[0];
+            assert!(close(l.t[0], start, 1e-9), "{st:?}");
+            assert!(close(l.t[1], start + long, 1e-9), "{st:?}");
+            start += long;
+        }
+        assert_eq!(st.layers.len(), 2);
+    }
+    assert_eq!(ways.len(), 2, "the two do point the two ways");
+}
+
 /// A hole whose point lies far off along its line and one whose point is at hand are looked for
 /// by the same foot: they are one line where their walls meet.
 #[test]

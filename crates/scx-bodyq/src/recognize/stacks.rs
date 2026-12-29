@@ -205,8 +205,8 @@ pub struct Stacks {
 struct Line {
     point: Vec3,
     axis: Vec3,
-    /// The point and axis its members' extents are held against each other along: they do not
-    /// depend on which of the round holes comes first.
+    /// The point and axis its members' extents are held against each other along, either way
+    /// round: they do not depend on which of the round holes comes first.
     frame: (Vec3, Vec3),
     members: Vec<usize>,
 }
@@ -394,10 +394,7 @@ pub fn stack_bores(
             let by = a.iter().zip(&b).map(|(a, b)| a.total_cmp(b));
             by.fold(Ordering::Equal, Ordering::then)
         });
-        let frame = least.map_or((p, axis), |l| {
-            let way = if l.axis.dot(axis) < 0.0 { -1.0 } else { 1.0 };
-            (l.point.to_vec(), *l.axis * way)
-        });
+        let frame = least.map_or((p, axis), |l| (l.point.to_vec(), canonical(*l.axis)));
         let mut members = members;
         for &s in &slots {
             meter.tick()?;
@@ -510,27 +507,47 @@ pub fn stack_bores(
                 pieces.push((ends(h, line.frame.0, line.frame.1), m));
             }
         }
-        pieces.sort_by(|([a0, a1], a), ([b0, b1], b)| {
-            a0.total_cmp(b0).then(a1.total_cmp(b1)).then(a.cmp(b))
-        });
-        let mut runs: Vec<Vec<(f64, f64, usize)>> = Vec::new();
+        let in_order = |(a, m): &([End; 2], usize), (b, n): &([End; 2], usize)| {
+            let ends = a.iter().zip(b).map(|(a, b)| a.total_cmp(b));
+            ends.fold(Ordering::Equal, Ordering::then).then(m.cmp(n))
+        };
+        pieces.sort_by(in_order);
+        // Two bores meet where the one's first end is no more than `touching` past the other's
+        // last, so a run reaches as far as the furthest of its last ends.
+        let mut runs: Vec<Vec<([End; 2], usize)>> = Vec::new();
         let mut reach_end: Option<End> = None;
-        for ([from, to], m) in pieces {
-            let Some(h) = bore(m) else { continue };
-            let (t0, t1) = extent(h, line.point, line.axis);
+        for piece in pieces {
+            let [from, to] = piece.0;
             match (runs.last_mut(), &mut reach_end) {
-                (Some(run), Some(end)) if from.touches(end, o.touching) => {
-                    run.push((t0, t1, m));
+                (Some(run), Some(end)) if from.past(end) <= o.touching => {
+                    run.push(piece);
                     if end.total_cmp(&to).is_lt() {
                         *end = to;
                     }
                 }
                 _ => {
-                    runs.push(vec![(t0, t1, m)]);
+                    runs.push(vec![piece]);
                     reach_end = Some(to);
                 }
             }
         }
+        // The layers go the line's own way, which may be the other one.
+        if line.frame.1.dot(line.axis) < 0.0 {
+            runs.reverse();
+            for run in &mut runs {
+                for ([from, to], _) in run.iter_mut() {
+                    (*from, *to) = (to.turned(), from.turned());
+                }
+                run.sort_by(in_order);
+            }
+        }
+        let extent_of = |&(_, m): &([End; 2], usize)| {
+            let (t0, t1) = extent(bore(m)?, line.point, line.axis);
+            Some((t0, t1, m))
+        };
+        let runs = runs
+            .iter()
+            .map(|run| run.iter().filter_map(extent_of).collect::<Vec<_>>());
         for run in runs {
             let mut layers: Vec<(Layer, Vec<usize>)> = Vec::new();
             for (t0, t1, m) in &run {
@@ -1025,56 +1042,69 @@ fn extent(h: &Bore, p: Vec3, axis: Vec3) -> (f64, f64) {
 #[derive(Clone, Copy)]
 struct End {
     at: f64,
+    /// Less than the last digit of `at`, so that ends are in the order of `at`, then of this.
     rest: f64,
-    /// What the coordinates it is made of may be off by, as decimals are: a few last places, and
-    /// never more than [`End::OFF`].
-    off: f64,
 }
 
 impl End {
+    /// The most an end is let out by.
     const OFF: f64 = 1e-9;
+
+    fn new(at: f64, rest: f64) -> Self {
+        let (sum, left) = two_sum(at, rest);
+        if left.is_finite() {
+            Self {
+                at: sum,
+                rest: left,
+            }
+        } else {
+            Self { at, rest: 0.0 }
+        }
+    }
 
     fn total_cmp(&self, o: &Self) -> Ordering {
         self.at.total_cmp(&o.at).then(self.rest.total_cmp(&o.rest))
     }
 
-    /// Whether this end is no more than `touching` past `before`.
-    fn touches(&self, before: &Self, touching: f64) -> bool {
-        (self.at - before.at) + (self.rest - before.rest) <= touching + self.off + before.off
+    /// How far this end is past `before`.
+    fn past(&self, before: &Self) -> f64 {
+        (self.at - before.at) + (self.rest - before.rest)
+    }
+
+    /// The end as it lies along the line the other way.
+    fn turned(self) -> Self {
+        Self {
+            at: -self.at,
+            rest: -self.rest,
+        }
     }
 }
 
-/// The [`extent`] of a bore along `axis`, measured from `p`. Where rounding would tell by more
-/// than [`End::OFF`] it is worked out exactly and rounded once, into two numbers.
+/// The [`extent`] of a bore along `axis`, measured from `p`, each end let out by what the bore's
+/// coordinates may be off by, as decimals are: a few last places, and never more than
+/// [`End::OFF`]. Being in the ends, it is in their order too, and which of two bores with one
+/// extent comes first decides nothing. Where rounding would tell by more than that, an end is
+/// worked out exactly and rounded once, into two numbers.
 fn ends(h: &Bore, p: Vec3, axis: Vec3) -> [End; 2] {
     let long = norm(h.point.to_vec() - p) + h.t[0].abs().max(h.t[1].abs());
     let off = 1e-15 * long;
     if off <= End::OFF || !finite(h) || !p.is_finite() {
         let (t0, t1) = extent(h, p, axis);
-        return [t0, t1].map(|at| End { at, rest: 0.0, off });
+        return [End::new(t0, -off), End::new(t1, off)];
     }
     let along = expansion::vec3(axis);
     let base = expansion::dot3(&expansion::difference3(h.point, p.to_point()), &along);
     let share = expansion::dot3(&expansion::vec3(*h.axis), &along);
-    let end = |t: f64| {
-        let exact = base.add(&share.mul(&Expansion::of(t)));
+    let end = |t: f64, off: f64| {
+        let exact = base
+            .add(&share.mul(&Expansion::of(t)))
+            .add(&Expansion::of(off));
         let one = Expansion::of(1.0);
         let at = exact.quotient(&one);
-        let rest = if at.is_finite() {
-            exact.sub(&Expansion::of(at)).quotient(&one)
+        if at.is_finite() {
+            End::new(at, exact.sub(&Expansion::of(at)).quotient(&one))
         } else {
-            0.0
-        };
-        let (sum, left) = two_sum(at, rest);
-        let (at, rest) = if left.is_finite() {
-            (sum, left)
-        } else {
-            (at, 0.0)
-        };
-        End {
-            at,
-            rest,
-            off: End::OFF,
+            End { at, rest: 0.0 }
         }
     };
     let [t0, t1] = if share.sign() < 0 {
@@ -1082,7 +1112,7 @@ fn ends(h: &Bore, p: Vec3, axis: Vec3) -> [End; 2] {
     } else {
         h.t
     };
-    [end(t0), end(t1)]
+    [end(t0, -End::OFF), end(t1, End::OFF)]
 }
 
 /// A round bore's place, in numbers to order bores by.
