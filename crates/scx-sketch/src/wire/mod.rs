@@ -20,6 +20,7 @@
 mod fillet;
 mod kind;
 pub mod num;
+mod rollback;
 mod solve;
 
 #[cfg(test)]
@@ -66,6 +67,13 @@ pub struct WireCurve {
     pub shape: CurveShape,
 }
 
+impl WireCurve {
+    /// Its points' indices, however many it says it has.
+    fn slots(&self) -> core::ops::Range<usize> {
+        self.first..self.first.saturating_add(self.len)
+    }
+}
+
 /// A constraint: its kind and its operands, `None` when the caller could not place them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WireConstraint {
@@ -103,7 +111,9 @@ pub struct WireReport {
     pub ok: bool,
     /// Freedoms left (when counted).
     pub dof: usize,
-    /// The constraints that failed, by index.
+    /// The constraints that failed, by index. One that is undone because another failed (a
+    /// join, where its points go back with their group) may not hold either and is not always
+    /// among them.
     pub failing: Vec<usize>,
     /// The largest group too large to solve.
     pub oversized: Option<Oversized>,

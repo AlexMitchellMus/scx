@@ -333,3 +333,324 @@ fn measures() {
     .expect("angle");
     assert!((rise - core::f64::consts::FRAC_PI_6).abs() < 1e-12);
 }
+
+/// An arc of radius 5 whose top a [`WireKind::Fix`] pulls down onto the line between its ends,
+/// where no circle runs through its three points: its slots and the constraint's id.
+fn flattened(sys: &mut WireSystem, y: f64) -> ([usize; 3], usize) {
+    let slots = arc(sys, p(-5.0, y, 0.0), p(0.0, y + 5.0, 0.0), p(5.0, y, 0.0));
+    let at = p(0.0, y, 0.0);
+    (slots, con(sys, WireKind::Fix { at }, &[slots[1]]))
+}
+
+/// The constraints that failed, in id order.
+fn failing(s: &WireSolved) -> Vec<usize> {
+    let mut ids = s.report.failing.clone();
+    ids.sort_unstable();
+    ids
+}
+
+/// Each curve that can't be built again puts back its own points and names what moved them.
+/// However many do, with however few solved groups beside them, the rest is placed.
+#[test]
+fn a_fix_that_flattens_an_arc_holds_back_that_arc_alone() {
+    for arcs in 0..4 {
+        for groups in 0..3 {
+            let mut sys = WireSystem::default();
+            let (_, moved) = line(&mut sys, p(0.0, 0.0, 9.0), p(1.0, 0.0, 9.0));
+            con(
+                &mut sys,
+                WireKind::Fix {
+                    at: p(7.0, 0.0, 9.0),
+                },
+                &[moved],
+            );
+            let sized: Vec<_> = (0..groups)
+                .map(|g| {
+                    let y = f64::from(g);
+                    let (a, b) = line(&mut sys, p(0.0, y, 5.0), p(1.0, y, 5.0));
+                    fix(&mut sys, a);
+                    con(&mut sys, WireKind::Distance { value: 3.0 }, &[a, b]);
+                    (a, b)
+                })
+                .collect();
+            let (flat, want): (Vec<_>, Vec<_>) = (0..arcs)
+                .map(|k| flattened(&mut sys, 20.0 * f64::from(k)))
+                .unzip();
+            let s = solve(&sys, None);
+            let case = format!("{arcs} arcs, {groups} groups: {:?}", s.report);
+            assert_eq!(s.report.ok, arcs == 0, "{case}");
+            assert_eq!(failing(&s), want, "{case}");
+            assert_eq!(s.points[moved], p(7.0, 0.0, 9.0), "{case}");
+            for (a, b) in sized {
+                assert!((len(s.points[a], s.points[b]) - 3.0).abs() < 1e-6, "{case}");
+            }
+            for i in flat.into_iter().flatten() {
+                assert_eq!(s.points[i], sys.points[i], "{case}");
+            }
+        }
+    }
+}
+
+/// A line whose two ends are joined to one point has no length: the joins are named.
+#[test]
+fn joins_that_close_a_line_up_are_named() {
+    let mut sys = WireSystem::default();
+    let (a, b) = line(&mut sys, p(0.0, 0.0, 0.0), p(4.0, 0.0, 0.0));
+    let (c, d) = line(&mut sys, p(0.0, 3.0, 0.0), p(4.0, 3.0, 0.0));
+    let joins = [
+        con(&mut sys, WireKind::Coincident, &[a, c]),
+        con(&mut sys, WireKind::Coincident, &[b, c]),
+    ];
+    con(
+        &mut sys,
+        WireKind::Fix {
+            at: p(9.0, 3.0, 0.0),
+        },
+        &[d],
+    );
+    let s = solve(&sys, None);
+    assert!(!s.report.ok);
+    assert_eq!(failing(&s), joins);
+    assert_eq!(s.points[d], p(9.0, 3.0, 0.0));
+    for i in [a, b, c] {
+        assert_eq!(s.points[i], sys.points[i]);
+    }
+}
+
+/// A group solved against a place its anchor then has to leave goes back with it, and so does
+/// a constraint between fixed points.
+#[test]
+fn what_reads_a_rejected_anchor_fails_with_it() {
+    let mut sys = WireSystem::default();
+    let ([_, top, _], flat) = flattened(&mut sys, 0.0);
+    let (_, free) = line(&mut sys, p(0.0, 0.0, 9.0), p(3.0, 0.0, 9.0));
+    let reads = con(&mut sys, WireKind::Distance { value: 2.0 }, &[top, free]);
+    // Holds of the places the two are fixed at, and not of the one the arc's top goes back to.
+    let (_, other) = line(&mut sys, p(8.0, 0.0, 9.0), p(9.0, 0.0, 0.0));
+    con(
+        &mut sys,
+        WireKind::Fix {
+            at: p(6.0, 0.0, 0.0),
+        },
+        &[other],
+    );
+    let between = con(&mut sys, WireKind::Distance { value: 6.0 }, &[top, other]);
+    let s = solve(&sys, None);
+    assert_eq!(failing(&s), vec![flat, reads, between]);
+    assert_eq!(s.points, sys.points);
+}
+
+/// The ends of a flattened arc were fixed where they stood, or a rounding beside it: they are
+/// not what broke the arc, so what is measured from one of them still solves.
+#[test]
+fn an_anchor_that_never_moved_still_holds() {
+    for off in [0.0, 1e-12, 0.9 * super::ACCEPT] {
+        let mut sys = WireSystem::default();
+        let ([start, _, end], flat) = flattened(&mut sys, 0.0);
+        fix(&mut sys, start);
+        let at = sys.points[end] + Vec3::new(off, 0.0, 0.0);
+        con(&mut sys, WireKind::Fix { at }, &[end]);
+        let (_, free) = line(&mut sys, p(0.0, 0.0, 9.0), p(8.0, 0.0, 0.0));
+        con(&mut sys, WireKind::Distance { value: 2.0 }, &[end, free]);
+        let s = solve(&sys, None);
+        assert_eq!(failing(&s), vec![flat], "off by {off}");
+        assert_eq!(s.points[end], at, "off by {off}");
+        assert!((len(s.points[end], s.points[free]) - 2.0).abs() < 1e-6);
+    }
+}
+
+/// A join that is a rounding off has no part in it either, where a group moved the point it holds:
+/// here the arc's top, onto the line between the ends.
+#[test]
+fn a_join_a_rounding_off_is_not_blamed_for_what_a_group_moved() {
+    for off in [0.0, 1e-12, 0.9 * super::ACCEPT] {
+        let mut sys = WireSystem::default();
+        let (from, top, to) = (p(-5.0, 0.0, 0.0), p(0.0, 5.0, 0.0), p(5.0, 0.0, 0.0));
+        let [a, b, c] = arc(&mut sys, from, top, to);
+        let (d, _) = line(&mut sys, top + Vec3::new(off, 0.0, 0.0), p(0.0, 9.0, 0.0));
+        con(&mut sys, WireKind::Coincident, &[b, d]);
+        fix(&mut sys, a);
+        fix(&mut sys, c);
+        let flat = con(&mut sys, WireKind::PointOnLine, &[b, a, c]);
+        let s = solve(&sys, None);
+        assert_eq!(failing(&s), vec![flat], "off by {off}");
+        assert_eq!(s.points, sys.points, "off by {off}");
+    }
+}
+
+/// A line closed up by joins that are each within what a constraint may be off: no one of them
+/// is off by more, so all are named.
+#[test]
+fn joins_that_break_a_curve_only_together_are_all_named() {
+    let mut sys = WireSystem::default();
+    let step = Vec3::new(0.9 * super::ACCEPT, 0.0, 0.0);
+    let o = p(0.0, 0.0, 0.0);
+    let (a, b) = line(&mut sys, o, o + step + step);
+    sys.points.push(o + step);
+    let joins = vec![
+        con(&mut sys, WireKind::Coincident, &[a, 2]),
+        con(&mut sys, WireKind::Coincident, &[2, b]),
+    ];
+    let s = solve(&sys, None);
+    assert_eq!(failing(&s), joins);
+    assert_eq!(s.points, sys.points);
+}
+
+/// Constraints between fixed points give one answer in every order they are listed.
+#[test]
+fn constraints_between_fixed_points_fail_alike_in_any_order() {
+    // Three points fixed 1 mm on from where they are, 10 mm apart. The first distance holds,
+    // the second doesn't.
+    let kinds = [(10.0, [0, 1]), (12.0, [1, 2])];
+    for order in [[0, 1], [1, 0]] {
+        let mut sys = WireSystem::default();
+        for i in 0..3 {
+            let x = 10.0 * f64::from(i);
+            sys.points.push(p(x, 0.0, 0.0));
+        }
+        for i in 0..3 {
+            let at = sys.points[i] + Vec3::new(1.0, 0.0, 0.0);
+            con(&mut sys, WireKind::Fix { at }, &[i]);
+        }
+        let mut ids = Vec::new();
+        for k in order {
+            let (value, ends) = kinds[k];
+            ids.push(con(&mut sys, WireKind::Distance { value }, &ends));
+        }
+        let s = solve(&sys, None);
+        assert!(!s.report.ok);
+        assert_eq!(failing(&s), ids, "{order:?}");
+        assert_eq!(s.points, sys.points, "{order:?}");
+    }
+}
+
+/// A point that is no number ends the solve like any other curve that can't be built.
+#[test]
+fn a_curve_through_no_number_holds_back_itself_alone() {
+    let mut sys = WireSystem::default();
+    line(&mut sys, p(f64::NAN, 0.0, 0.0), p(1.0, 0.0, 0.0));
+    let (_, b) = line(&mut sys, p(0.0, 5.0, 0.0), p(1.0, 5.0, 0.0));
+    let at = p(6.0, 5.0, 0.0);
+    con(&mut sys, WireKind::Fix { at }, &[b]);
+    let s = solve(&sys, None);
+    assert!(!s.report.ok);
+    assert_eq!(s.points[b], at);
+}
+
+/// A group the work doesn't reach stays, with no constraint said to conflict; a fixed point
+/// needs no solve.
+#[test]
+fn a_group_out_of_work_stays_where_it_was() {
+    let mut sys = WireSystem::default();
+    let (a, b) = line(&mut sys, p(0.0, 0.0, 0.0), p(1.0, 2.0, 3.0));
+    fix(&mut sys, a);
+    con(&mut sys, WireKind::Distance { value: 9.0 }, &[a, b]);
+    let (_, d) = line(&mut sys, p(0.0, 5.0, 0.0), p(1.0, 5.0, 0.0));
+    let at = p(6.0, 5.0, 0.0);
+    con(&mut sys, WireKind::Fix { at }, &[d]);
+    let s = solve_wires(&sys, None, true, &mut Budget::new(1), &Stop::default()).expect("runs");
+    assert!(!s.report.ok && s.report.out_of_time, "{:?}", s.report);
+    assert_eq!(s.report.failing, Vec::<usize>::new());
+    assert_eq!((s.points[b], s.points[d]), (sys.points[b], at));
+}
+
+/// A curve that names more points than there are is left alone, however many it names.
+#[test]
+fn a_curve_past_the_last_point_is_left_out() {
+    let mut sys = WireSystem::default();
+    let (_, b) = line(&mut sys, p(0.0, 0.0, 0.0), p(1.0, 0.0, 0.0));
+    for (first, len) in [(0, 3), (0, usize::MAX), (usize::MAX, 2), (9, 0)] {
+        let shape = CurveShape::Through;
+        sys.curves.push(WireCurve { first, len, shape });
+    }
+    let at = p(4.0, 0.0, 0.0);
+    con(&mut sys, WireKind::Fix { at }, &[b]);
+    let s = solve(&sys, None);
+    assert!(s.report.ok, "{:?}", s.report);
+    assert_eq!(s.points[b], at);
+}
+
+/// An arc fixed 5 mm up from where it stands, still an arc: its slots and the three fixes.
+fn raised(sys: &mut WireSystem) -> ([usize; 3], [usize; 3]) {
+    let was = [p(-5.0, 0.0, 9.0), p(0.0, 5.0, 9.0), p(5.0, 0.0, 9.0)];
+    let slots = arc(sys, was[0], was[1], was[2]);
+    let up = Vec3::new(0.0, 5.0, 0.0);
+    let ids = [0, 1, 2].map(|i| con(sys, WireKind::Fix { at: was[i] + up }, &[slots[i]]));
+    (slots, ids)
+}
+
+/// A curve that stands as moved is judged again once a point of it goes back. The raised arc's
+/// top goes back with the flattened one it is measured from, onto the line between the ends
+/// that moved up, so they go back too. Whichever arc is listed first.
+#[test]
+fn a_curve_is_judged_again_when_a_point_of_it_goes_back() {
+    for flat_first in [true, false] {
+        let mut sys = WireSystem::default();
+        let early = flat_first.then(|| flattened(&mut sys, 0.0));
+        let ([_, top, _], [start, _, end]) = raised(&mut sys);
+        let ([_, pulled, _], flat) = early.unwrap_or_else(|| flattened(&mut sys, 0.0));
+        // Of the places they are fixed at, (0, 10, 9) and (0, 0, 0).
+        let value = 181.0_f64.sqrt();
+        let between = con(&mut sys, WireKind::Distance { value }, &[top, pulled]);
+        let s = solve(&sys, None);
+        let mut want = vec![flat, between, start, end];
+        want.sort_unstable();
+        assert_eq!(failing(&s), want, "flat first: {flat_first}");
+        assert_eq!(s.points, sys.points, "flat first: {flat_first}");
+    }
+}
+
+/// The join that closed a line up is named, also where its points are solved with a group. One
+/// that already held is not: it moved its points by a rounding at most.
+#[test]
+fn a_join_solved_with_a_group_is_named_when_it_breaks_a_curve() {
+    let mut sys = WireSystem::default();
+    let (a, b) = line(&mut sys, p(0.0, 0.0, 0.0), p(4.0, 0.0, 0.0));
+    let (c, d) = line(&mut sys, p(1e-12, 0.0, 0.0), p(0.0, 3.0, 0.0));
+    con(&mut sys, WireKind::Coincident, &[a, c]);
+    let closes = con(&mut sys, WireKind::Coincident, &[a, b]);
+    let group = con(&mut sys, WireKind::Distance { value: 3.0 }, &[a, d]);
+    let s = solve(&sys, None);
+    assert_eq!(failing(&s), vec![closes, group]);
+    assert_eq!(s.points, sys.points);
+}
+
+/// Two arcs are flattened by one shared point, the second with the help of a fix it would stand
+/// without. Both are judged as they were placed, so the fix goes back whichever is listed first.
+#[test]
+fn the_order_of_the_curves_changes_nothing() {
+    for second_first in [false, true] {
+        let mut sys = WireSystem::default();
+        let [a, m, b] = arc(
+            &mut sys,
+            p(-5.0, 0.0, 0.0),
+            p(0.0, 5.0, 0.0),
+            p(5.0, 0.0, 0.0),
+        );
+        let [_, n, d] = arc(
+            &mut sys,
+            p(-5.0, 20.0, 0.0),
+            p(0.0, 25.0, 0.0),
+            p(5.0, 20.0, 0.0),
+        );
+        fix(&mut sys, a);
+        fix(&mut sys, b);
+        let want = vec![
+            con(&mut sys, WireKind::PointOnLine, &[m, a, b]),
+            con(&mut sys, WireKind::Coincident, &[m, n]),
+            con(
+                &mut sys,
+                WireKind::Fix {
+                    at: p(5.0, -20.0, 0.0),
+                },
+                &[d],
+            ),
+        ];
+        if second_first {
+            sys.curves.reverse();
+        }
+        let s = solve(&sys, None);
+        assert_eq!(failing(&s), want, "second first: {second_first}");
+        assert_eq!(s.points, sys.points, "second first: {second_first}");
+    }
+}

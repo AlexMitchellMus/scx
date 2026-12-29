@@ -1,0 +1,260 @@
+// Written for solidcorex. Apache-2.0.
+//! What a wire solve gives up: the classes of points that go back to where they were, with
+//! everything that was held against them, and the points placed with the curves that can't be
+//! built through them put back.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_num::budget::{Stop, Stopped};
+use scx_num::vector3d::Point3;
+
+use super::solve::{ACCEPT, MAX_COORD, dist};
+use super::{CurveShape, WireCurve, WireSystem, arc_through};
+
+/// Constraints that fail as one, with the classes of points that go back when they do: a
+/// solved group, or one constraint between fixed points.
+#[derive(Default)]
+struct Unit {
+    ids: Vec<usize>,
+    moves: Vec<usize>,
+}
+
+/// The classes a solve gives up, and the constraints that failed.
+///
+/// A class goes back once, and each unit held against it fails then, whichever of them is found
+/// first. The work is linear in the units' sizes.
+#[derive(Default)]
+pub(super) struct Rollback {
+    units: Vec<Unit>,
+    /// The units held against the place of a class that hasn't gone back.
+    readers: BTreeMap<usize, Vec<usize>>,
+    /// The classes left where their points were, in the order they went back.
+    back: Vec<usize>,
+    is_back: BTreeSet<usize>,
+    /// The constraints that failed, each once, in the order they did.
+    failing: Vec<usize>,
+    named: BTreeSet<usize>,
+}
+
+impl Rollback {
+    /// Adds the constraints `ids`, which take the classes `moves` back when they fail and are
+    /// held against the places of `reads`. They fail at once where one of those is back
+    /// already.
+    pub(super) fn add(&mut self, ids: Vec<usize>, moves: Vec<usize>, reads: &[usize]) -> usize {
+        let unit = self.units.len();
+        self.units.push(Unit { ids, moves });
+        if reads.iter().any(|c| self.is_back(*c)) {
+            self.reject(unit);
+        } else {
+            for c in reads {
+                self.readers.entry(*c).or_default().push(unit);
+            }
+        }
+        unit
+    }
+
+    /// Whether class `c` stays where its points were.
+    pub(super) fn is_back(&self, c: usize) -> bool {
+        self.is_back.contains(&c)
+    }
+
+    /// Names the constraints that failed.
+    pub(super) fn name(&mut self, ids: impl IntoIterator<Item = usize>) {
+        for id in ids {
+            if self.named.insert(id) {
+                self.failing.push(id);
+            }
+        }
+    }
+
+    /// Fails `unit`: its constraints are named and its classes go back.
+    pub(super) fn reject(&mut self, unit: usize) {
+        if let Some(unit) = self.units.get_mut(unit).map(core::mem::take) {
+            self.name(unit.ids);
+            self.put_back(unit.moves);
+        }
+    }
+
+    /// Leaves `classes` where their points were, and fails every unit held against one.
+    pub(super) fn put_back(&mut self, classes: impl IntoIterator<Item = usize>) {
+        let mut todo: Vec<usize> = classes.into_iter().collect();
+        while let Some(c) = todo.pop() {
+            if !self.is_back.insert(c) {
+                continue;
+            }
+            self.back.push(c);
+            for unit in self.readers.remove(&c).unwrap_or_default() {
+                if let Some(unit) = self.units.get_mut(unit).map(core::mem::take) {
+                    self.name(unit.ids);
+                    todo.extend(unit.moves);
+                }
+            }
+        }
+    }
+
+    /// Whether every constraint holds, and those that failed.
+    pub(super) fn report(self) -> (bool, Vec<usize>) {
+        (
+            self.failing.is_empty() && self.back.is_empty(),
+            self.failing,
+        )
+    }
+}
+
+/// What the solve made of each class of points.
+pub(super) struct Classes<'a> {
+    /// The class of each point.
+    pub(super) of: &'a [usize],
+    /// Where each class goes.
+    pub(super) places: &'a BTreeMap<usize, Point3>,
+    /// The unit of the group that solved a class.
+    pub(super) group_of: &'a BTreeMap<usize, usize>,
+    /// The joins and fixes that its points didn't meet where they were, and how far they were
+    /// off.
+    pub(super) movers: &'a BTreeMap<usize, Vec<(usize, f64)>>,
+}
+
+/// How far two places are apart along the axis they are farthest along, as a join's residuals
+/// have it.
+pub(super) fn off(a: Point3, b: Point3) -> f64 {
+    let d = a - b;
+    d.x.abs().max(d.y.abs()).max(d.z.abs())
+}
+
+/// Of what is each off by some distance, what is to blame for a curve that broke or for points
+/// held apart: all that is off by more than a constraint may be ([`ACCEPT`]), and everything where
+/// nothing is.
+fn to_blame(by: &[(usize, f64)]) -> impl Iterator<Item = usize> {
+    let any = by.iter().any(|(_, off)| *off > ACCEPT);
+    by.iter()
+        .filter(move |(_, off)| !any || *off > ACCEPT)
+        .map(|(what, _)| *what)
+}
+
+/// The points of each class and the curves through each point.
+struct Uses {
+    points: Vec<Vec<usize>>,
+    curves: Vec<Vec<usize>>,
+}
+
+impl Uses {
+    fn of(sys: &WireSystem, class: &[usize]) -> Self {
+        let n = sys.points.len();
+        let mut uses = Self {
+            points: vec![Vec::new(); n],
+            curves: vec![Vec::new(); n],
+        };
+        for (s, c) in class.iter().enumerate() {
+            if let Some(points) = uses.points.get_mut(*c) {
+                points.push(s);
+            }
+        }
+        for (i, w) in sys.curves.iter().enumerate() {
+            for at in uses.curves.get_mut(w.slots()).into_iter().flatten() {
+                at.push(i);
+            }
+        }
+        uses
+    }
+}
+
+/// Every point where its class goes, but for the classes `rolled` leaves where they were.
+///
+/// A curve that can no longer be built through its moved points (an arc's points now in a
+/// line) goes back to where it was: what moved a point of it fails, the group that solved the
+/// point and the joins and fixes it didn't meet ([`to_blame`]). The rest stay placed. The curves
+/// are judged in rounds, all of one round as the points then stand, so their order changes
+/// nothing; from the second round on they are those with a point that went back.
+///
+/// # Errors
+///
+/// [`Stopped`] when `stop` is set.
+pub(super) fn place(
+    sys: &WireSystem,
+    classes: &Classes<'_>,
+    rolled: &mut Rollback,
+    stop: &Stop,
+) -> Result<Vec<Point3>, Stopped> {
+    let was = &sys.points;
+    let mut placed: Vec<Point3> = was
+        .iter()
+        .zip(classes.of)
+        .map(|(at, c)| match classes.places.get(c) {
+            Some(to) if !rolled.is_back(*c) => *to,
+            _ => *at,
+        })
+        .collect();
+    let mut seen = rolled.back.len();
+    let mut open: Vec<usize> = (0..sys.curves.len()).collect();
+    let mut uses = None;
+    loop {
+        // The classes that moved a point of a curve that can't be built.
+        let mut at_fault: BTreeSet<usize> = BTreeSet::new();
+        for w in open.iter().filter_map(|i| sys.curves.get(*i)) {
+            stop.check()?;
+            // One that names points that are not there is none.
+            let (Some(fit), Some(from), Some(of)) = (
+                placed.get(w.slots()),
+                was.get(w.slots()),
+                classes.of.get(w.slots()),
+            ) else {
+                continue;
+            };
+            if fit != from && !rebuilds(w, fit) {
+                let moved: Vec<(usize, f64)> = (fit.iter().zip(from).zip(of))
+                    .filter(|((to, at), c)| to != at && !rolled.is_back(**c))
+                    .map(|((to, at), c)| (*c, off(*to, *at)))
+                    .collect();
+                at_fault.extend(to_blame(&moved));
+            }
+        }
+        if at_fault.is_empty() {
+            return Ok(placed);
+        }
+        for c in at_fault {
+            rolled.name(to_blame(classes.movers.get(&c).map_or(&[], Vec::as_slice)));
+            if let Some(group) = classes.group_of.get(&c) {
+                rolled.reject(*group);
+            }
+            rolled.put_back([c]);
+        }
+        let uses = uses.get_or_insert_with(|| Uses::of(sys, classes.of));
+        open.clear();
+        for c in rolled.back.iter().skip(seen) {
+            for s in uses.points.get(*c).into_iter().flatten() {
+                if let (Some(to), Some(at)) = (placed.get_mut(*s), was.get(*s)) {
+                    *to = *at;
+                }
+                open.extend(uses.curves.get(*s).into_iter().flatten());
+            }
+        }
+        seen = rolled.back.len();
+        open.sort_unstable();
+        open.dedup();
+    }
+}
+
+/// A position a sketch accepts: finite and within [`MAX_COORD`].
+fn in_range(p: Point3) -> bool {
+    [p.x, p.y, p.z]
+        .iter()
+        .all(|c| c.is_finite() && c.abs() < MAX_COORD)
+}
+
+/// Whether a drawn curve can be built again through `fit`: every point in range, neighbouring
+/// points apart, an arc's three points on a circle (the pin's rebuild of a moved curve).
+fn rebuilds(curve: &WireCurve, fit: &[Point3]) -> bool {
+    if fit.iter().any(|p| !in_range(*p)) {
+        return false;
+    }
+    match curve.shape {
+        CurveShape::Arc => match fit {
+            [a, b, c] => arc_through(*a, *b, *c).is_some(),
+            _ => false,
+        },
+        CurveShape::Through | CurveShape::Control => fit.windows(2).all(|w| match w {
+            [a, b] => dist(*a, *b) >= 1e-9,
+            _ => true,
+        }),
+    }
+}

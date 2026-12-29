@@ -12,9 +12,8 @@ use scx_num::vector3d::Point3;
 
 use super::kind::{WireKind, xyz};
 use super::num::{Dual, V};
-use super::{
-    CurveShape, Operand, Oversized, WireCurve, WireReport, WireSolved, WireSystem, arc_through,
-};
+use super::rollback::{Classes, Rollback, off, place};
+use super::{Operand, Oversized, WireReport, WireSolved, WireSystem};
 
 /// Every residual below this ends a group's solve.
 const TOL: f64 = 1e-10;
@@ -140,40 +139,18 @@ fn union(parent: &mut [usize], a: usize, b: usize) {
     }
 }
 
-/// A position a sketch accepts: finite and within [`MAX_COORD`].
-fn in_range(p: Point3) -> bool {
-    [p.x, p.y, p.z]
-        .iter()
-        .all(|c| c.is_finite() && c.abs() < MAX_COORD)
-}
-
-fn dist(a: Point3, b: Point3) -> f64 {
+pub(super) fn dist(a: Point3, b: Point3) -> f64 {
     let (dx, dy, dz) = (a.x - b.x, a.y - b.y, a.z - b.z);
     (dx * dx + dy * dy + dz * dz).sqrt()
-}
-
-/// Whether a drawn curve can be built again through `fit`: every point in range, neighbouring
-/// points apart, an arc's three points on a circle (the pin's rebuild of a moved curve).
-fn rebuilds(curve: &WireCurve, fit: &[Point3]) -> bool {
-    if fit.iter().any(|p| !in_range(*p)) {
-        return false;
-    }
-    match curve.shape {
-        CurveShape::Arc => match fit {
-            [a, b, c] => arc_through(*a, *b, *c).is_some(),
-            _ => false,
-        },
-        CurveShape::Through | CurveShape::Control => fit.windows(2).all(|w| match w {
-            [a, b] => dist(*a, *b) >= 1e-9,
-            _ => true,
-        }),
-    }
 }
 
 /// Solve a system's constraints, moving its points. With `hold`, that point is kept where it
 /// is when the constraints allow (a drag); otherwise it moves like any other. With `count`,
 /// the freedoms left are counted (a rank pass a drag's frames skip). A group that fails
-/// leaves its points where they were; the other groups still solve.
+/// leaves its points where they were; the other groups still solve. So it is with what moves a
+/// curve's points to where it can't be built through them, a group or the constraints that
+/// join or fix them: they fail, with what was solved against those points, and the rest is
+/// placed.
 ///
 /// The work of the solves and the counts is charged to `budget` (multiply-adds; the pin gives
 /// [`WIRE_WORK`]): a group the budget does not reach stays where it was, reported
@@ -205,6 +182,8 @@ fn solve_in(
     stop: &Stop,
 ) -> Result<WireSolved, Stopped> {
     let mut rep = WireReport::new();
+    // What fails and what stays where it was with it: the rest still move.
+    let mut rolled = Rollback::default();
     let positions = &sys.points;
     let n_pts = positions.len();
     let slot = |s: usize| (s < n_pts).then_some(s);
@@ -222,8 +201,7 @@ fn solve_in(
         if let Some(refs) = refs {
             cons.push((id, &c.kind, refs.clone()));
         } else {
-            rep.ok = false;
-            rep.failing.push(id);
+            rolled.name([id]);
         }
     }
     // Points made coincident are one: classes of points, each one unknown (or constant).
@@ -238,10 +216,14 @@ fn solve_in(
     let class: Vec<usize> = (0..n_pts)
         .map(|s| union_find::root(&mut parent, s))
         .collect();
+    let class_of = |r: &Operand| match r {
+        Operand::Moving(s) => class.get(*s).copied(),
+        Operand::Fixed(_) => None,
+    };
     let held = hold.and_then(slot);
     let held_class = held.and_then(|h| class.get(h).copied());
     // Where each class starts: where it is fixed, else where the held point was put, else
-    // where its first point is.
+    // where its first point is. Once its group is solved, where that puts it.
     let mut start: BTreeMap<usize, Point3> = BTreeMap::new();
     for (s, c) in class.iter().enumerate() {
         if let Some(at) = positions.get(s) {
@@ -253,10 +235,26 @@ fn solve_in(
     {
         start.insert(c, *at);
     }
-    // Classes a failure leaves where their points are: the rest still move.
-    let mut failed: BTreeSet<usize> = BTreeSet::new();
     let mut fixed: BTreeMap<usize, Point3> = BTreeMap::new();
+    // The joins and fixes a class's points don't meet where they are, which moves them, and by
+    // how much.
+    let mut movers: BTreeMap<usize, Vec<(usize, f64)>> = BTreeMap::new();
+    let now = |o: &Operand| match o {
+        Operand::Moving(s) => positions.get(*s).copied(),
+        Operand::Fixed(at) => Some(*at),
+    };
     for (id, k, pts) in &cons {
+        let asked = match (k, pts.as_slice()) {
+            (WireKind::Fix { at }, [o]) => now(o).map(|o| (o, *at)),
+            (WireKind::Coincident, [a, b]) => now(a).zip(now(b)),
+            _ => None,
+        };
+        if let Some((a, b)) = asked
+            && a != b
+            && let Some(c) = pts.iter().find_map(class_of)
+        {
+            movers.entry(c).or_default().push((*id, off(a, b)));
+        }
         // A Fix, or a point made coincident with fixed geometry: held at that place.
         let held_at = match (k, pts.as_slice()) {
             (WireKind::Fix { at }, [Operand::Moving(s)])
@@ -270,9 +268,8 @@ fn solve_in(
             match fixed.get(&c) {
                 // Two fixes of one point (joined points) in different places.
                 Some(was) if dist(*was, at) > ACCEPT => {
-                    rep.ok = false;
-                    rep.failing.push(*id);
-                    failed.insert(c);
+                    rolled.name([*id]);
+                    rolled.put_back([c]);
                 }
                 Some(_) => {}
                 None => {
@@ -289,10 +286,6 @@ fn solve_in(
                 .is_some_and(|c| !matches!(c.1, WireKind::Coincident | WireKind::Fix { .. }))
         })
         .collect();
-    let class_of = |r: &Operand| match r {
-        Operand::Moving(s) => class.get(*s).copied(),
-        Operand::Fixed(_) => None,
-    };
     let mut gparent: Vec<usize> = (0..n_pts).collect();
     for i in &rel {
         let Some((_, _, pts)) = cons.get(*i) else {
@@ -310,6 +303,7 @@ fn solve_in(
         }
     }
     let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut unmet = Vec::new();
     for i in &rel {
         let Some((id, k, pts)) = cons.get(*i) else {
             continue;
@@ -332,23 +326,23 @@ fn solve_in(
                     Operand::Fixed(at) => Some(*at),
                 })
                 .collect();
-            if pts.iter().filter_map(class_of).any(|c| failed.contains(&c))
-                || k.residuals_at(&at)
-                    .iter()
-                    .any(|v| !v.is_finite() || v.abs() > ACCEPT)
-            {
-                rep.ok = false;
-                rep.failing.push(*id);
-                failed.extend(pts.iter().filter_map(class_of));
+            let holds = k
+                .residuals_at(&at)
+                .iter()
+                .all(|v| v.is_finite() && v.abs() <= ACCEPT);
+            let ends: Vec<usize> = pts.iter().filter_map(class_of).collect();
+            let unit = rolled.add(vec![*id], ends.clone(), &ends);
+            if !holds {
+                unmet.push(unit);
             }
         }
     }
-    let mut solved: BTreeMap<usize, Point3> = BTreeMap::new();
+    for unit in unmet {
+        rolled.reject(unit);
+    }
     let mut rank = 0usize;
-    // Each group's classes and constraints, for a curve that fails to rebuild below.
+    // The group that moves each free class, for a curve that can't be built again.
     let mut group_of: BTreeMap<usize, usize> = BTreeMap::new();
-    let mut group_cons: Vec<Vec<usize>> = Vec::new();
-    let mut group_reads: Vec<Vec<usize>> = Vec::new();
     // The solved groups, counted once every group is solved: the count must not use up the
     // work a later group needs to solve.
     let mut to_count = Vec::new();
@@ -380,33 +374,23 @@ fn solve_in(
         }
         let n = vars.len().saturating_mul(3);
         let rows: usize = blocks.iter().map(|b| b.kind.rows(b.pts.len())).sum();
-        for c in &vars {
-            group_of.insert(*c, group_cons.len());
-        }
-        group_cons.push(blocks.iter().map(|b| b.id).collect());
-        group_reads.push(
-            members
-                .iter()
-                .filter_map(|i| cons.get(*i))
-                .flat_map(|(_, _, pts)| pts.iter().filter_map(class_of))
-                .filter(|c| fixed.contains_key(c))
-                .collect(),
-        );
+        let reads: Vec<usize> = members
+            .iter()
+            .filter_map(|i| cons.get(*i))
+            .flat_map(|(_, _, pts)| pts.iter().filter_map(class_of))
+            .filter(|c| fixed.contains_key(c))
+            .collect();
+        let group = rolled.add(blocks.iter().map(|b| b.id).collect(), vars.clone(), &reads);
+        group_of.extend(vars.iter().map(|c| (*c, group)));
         if n > MAX_WIRE_VARS || rows > MAX_WIRE_ROWS {
-            rep.ok = false;
             if rep.oversized.is_none_or(|o| o.unknowns <= n) {
                 rep.oversized = Some(Oversized { unknowns: n, rows });
             }
-            failed.extend(vars.iter().copied());
+            rolled.put_back(vars);
             continue;
         }
-        if group_reads
-            .last()
-            .is_some_and(|reads| reads.iter().any(|c| failed.contains(c)))
-        {
-            rep.ok = false;
-            rep.failing.extend(blocks.iter().map(|b| b.id));
-            failed.extend(vars.iter().copied());
+        if vars.iter().any(|c| rolled.is_back(*c)) {
+            // It was to be solved against a place that is given up.
             continue;
         }
         let x0: Vec<f64> = vars
@@ -427,29 +411,32 @@ fn solve_in(
         match x {
             Lm::Done(x) if blocks.iter().all(|b| b.holds(&x)) => {
                 for (v, c) in vars.iter().enumerate() {
-                    solved.insert(*c, Block::at(&x, v));
+                    let to = Block::at(&x, v);
+                    // Where the group moved it, a join it met to what may be off did not.
+                    if start
+                        .insert(*c, to)
+                        .is_some_and(|was| off(was, to) > ACCEPT)
+                        && let Some(by) = movers.get_mut(c)
+                    {
+                        by.retain(|(_, off)| *off > ACCEPT);
+                    }
                 }
                 if count {
                     to_count.push((blocks, n, rows, x));
                 }
             }
             Lm::Done(x) => {
-                rep.ok = false;
-                rep.failing
-                    .extend(blocks.iter().filter(|b| !b.holds(&x)).map(|b| b.id));
-                failed.extend(vars.iter().copied());
+                rolled.name(blocks.iter().filter(|b| !b.holds(&x)).map(|b| b.id));
+                rolled.put_back(vars);
             }
             Lm::Diverged => {
-                rep.ok = false;
-                rep.failing.extend(blocks.iter().map(|b| b.id));
-                failed.extend(vars.iter().copied());
+                rolled.reject(group);
             }
             // Out of work: this group and the ones after it stay where they are, and their
             // constraints are not said to conflict.
             Lm::OutOfTime => {
-                rep.ok = false;
                 rep.out_of_time = true;
-                failed.extend(vars.iter().copied());
+                rolled.put_back(vars);
                 *work = f64::INFINITY;
             }
         }
@@ -465,73 +452,16 @@ fn solve_in(
         let free = classes.iter().filter(|c| !fixed.contains_key(c)).count();
         rep.dof = free.saturating_mul(3).saturating_sub(rank);
     }
-    // Each point where its class is, but for the classes a failure leaves where they were.
-    // A curve that can no longer be built through its moved points (an arc's points now in a
-    // line) fails its group, which stays where it was; the rest are placed again without it.
-    for _ in 0..=group_cons.len() {
-        // A group must use the same anchors the placing commits: rejected classes propagate
-        // before the curves are checked, also anchors rejected by a later curve.
-        for _ in 0..group_cons.len() {
-            let mut changed = false;
-            for (g, reads) in group_reads.iter().enumerate() {
-                if reads.iter().any(|c| failed.contains(c)) {
-                    for (c, _) in group_of.iter().filter(|(_, group)| **group == g) {
-                        changed |= failed.insert(*c);
-                    }
-                    for id in group_cons.get(g).into_iter().flatten() {
-                        if !rep.failing.contains(id) {
-                            rep.ok = false;
-                            rep.failing.push(*id);
-                        }
-                    }
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-        let place = |s: usize| match class.get(s) {
-            Some(c) if failed.contains(c) => positions.get(s).copied(),
-            Some(c) => solved.get(c).or_else(|| start.get(c)).copied(),
-            None => positions.get(s).copied(),
-        };
-        let placed: Vec<Point3> = (0..n_pts).map(|s| place(s).unwrap_or_default()).collect();
-        let broken = sys.curves.iter().find(|w| {
-            let (Some(fit), Some(was)) = (
-                placed.get(w.first..w.first + w.len),
-                positions.get(w.first..w.first + w.len),
-            ) else {
-                return false;
-            };
-            fit != was && !rebuilds(w, fit)
-        });
-        let Some(w) = broken else {
-            return Ok(WireSolved {
-                points: placed,
-                report: rep,
-            });
-        };
-        rep.ok = false;
-        for c in (w.first..w.first + w.len).filter_map(|i| class.get(i).copied()) {
-            if let Some(g) = group_of.get(&c).copied() {
-                let members: Vec<usize> = group_of
-                    .iter()
-                    .filter(|(_, h)| **h == g)
-                    .map(|(c, _)| *c)
-                    .collect();
-                failed.extend(members);
-                for id in group_cons.get(g).into_iter().flatten() {
-                    if !rep.failing.contains(id) {
-                        rep.failing.push(*id);
-                    }
-                }
-            } else {
-                failed.insert(c);
-            }
-        }
-    }
+    let classes = Classes {
+        of: &class,
+        places: &start,
+        group_of: &group_of,
+        movers: &movers,
+    };
+    let points = place(sys, &classes, &mut rolled, stop)?;
+    (rep.ok, rep.failing) = rolled.report();
     Ok(WireSolved {
-        points: positions.clone(),
+        points,
         report: rep,
     })
 }
