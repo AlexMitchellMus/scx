@@ -278,7 +278,7 @@ fn grazes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<bool, Insert
             (e.end(), interval.max(), interval.min()),
         ] {
             let step = 10.0 * zone.mm() * interval.length() / long;
-            if !(step < 0.5 * interval.length()) {
+            if step.is_nan() || step >= 0.5 * interval.length() {
                 continue;
             }
             let at = curve.point(from + step.copysign(to - from));
@@ -290,16 +290,12 @@ fn grazes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<bool, Insert
             for f in beside {
                 match scx_bodyq::point_on_face(body, f, at, zone, &mut budget, cx.stop) {
                     Ok(None) => {}
-                    Ok(Some(_)) => {
-                        found = true;
-                        break 'all;
-                    }
                     Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
                         return Err(Exhausted { limit }.into());
                     }
                     Err(scx_bodyq::BodyqError::Cancelled) => return Err(InsertError::Stopped),
-                    // not read: not taken for a body that is right
-                    Err(_) => {
+                    // what is not read is not taken for a body that is right
+                    Ok(Some(_)) | Err(_) => {
                         found = true;
                         break 'all;
                     }

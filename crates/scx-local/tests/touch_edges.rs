@@ -51,12 +51,14 @@ fn blocks() -> Brep {
 fn on_line(b: &Brep) -> Vec<EdgeId> {
     b.edges()
         .filter(|e| match e.shape() {
-            EdgeShape::Curve { curve, interval } => [interval.min(), interval.max()]
-                .iter()
-                .all(|&t| (curve.point(t).x - 1.0).hypot(curve.point(t).y - 1.0) < 1e-9),
+            EdgeShape::Curve { curve, interval } => {
+                [interval.min(), interval.max()].iter().all(|&t| {
+                    (curve.point(t) - Point3::new(1.0, 1.0, curve.point(t).z)).length() < 1e-9
+                })
+            }
             EdgeShape::Collapsed => false,
         })
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect()
 }
 
@@ -156,7 +158,7 @@ fn two_pockets_come_apart_across_the_space() {
 #[test]
 fn what_is_no_touch_is_left() {
     let body = block([0.0; 3], [1.0; 3]);
-    let two: Vec<EdgeId> = body.edges().map(|e| e.id()).take(2).collect();
+    let two: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).take(2).collect();
     let split = with_cx(|cx| split_touching_edge(&body, two[0], TouchSide::Material, cx)).unwrap();
     assert!(split.is_none());
     assert_eq!(
