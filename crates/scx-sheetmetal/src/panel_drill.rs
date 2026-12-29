@@ -134,8 +134,8 @@ pub enum NoDrillPath {
         /// The radius has to be more.
         above: f64,
     },
-    /// The outline runs along the drill's side at every radius tried within the tolerance, so which
-    /// parts of it are in the way is not settled. A larger tolerance may settle it.
+    /// The outline could not be settled at any of the radii tried within the tolerance: a side of it runs along
+    /// the drill's, or a curved piece is not told in from out there. A larger tolerance may settle it.
     Unsettled,
     /// The panel does not tell whether a point of the drill's axis is in it.
     Panel(PlanarError),
@@ -177,9 +177,9 @@ impl fmt::Display for NoDrillPath {
         match self {
             Self::Tolerance { least } => write!(f, "the tolerance must be at least {least}"),
             Self::Drill { above } => write!(f, "the drill's radius must be more than {above}"),
-            Self::Unsettled => f.write_str(
-                "the outline runs along the drill's side at every radius within the tolerance",
-            ),
+            Self::Unsettled => {
+                f.write_str("the outline could not be settled at any of the radii tried")
+            }
             Self::Panel(e) => e.fmt(f),
             Self::Exhausted(e) => e.fmt(f),
             Self::Stopped => Stopped.fmt(f),
