@@ -248,7 +248,8 @@ pub struct CreaseTurns {
 /// one sampler runs.
 ///
 /// The work is one normal pair per sample, charged to `budget` (the pin's `MAX_POINTS`
-/// bound).
+/// bound), and beside a face read through its use what is walked before the first: the uses up to
+/// the edge's, the knots and pieces of its curve and pcurves.
 ///
 /// # Errors
 ///
@@ -275,7 +276,7 @@ pub fn crease_turns(
     if planes {
         return Ok(none);
     }
-    let run = Edge::of(body, edge)?;
+    let run = Edge::metered(body, edge, budget, stop)?;
     let pieces = match &run.faces {
         Faces::Same => return Ok(none),
         Faces::Two(_) => run.pieces(),

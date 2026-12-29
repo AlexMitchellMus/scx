@@ -121,6 +121,15 @@ impl<'a> Form<'a> {
         }
     }
 
+    /// How many of a net's knots [`Form::lines`] across `axis` looks through; 0 for a definition's,
+    /// which are found by halving.
+    pub(crate) fn looked_through(&self, axis: ParamAxis) -> usize {
+        match self {
+            Self::Net(net) => net.knot_vector(axis).knots().len(),
+            Self::Defined { .. } => 0,
+        }
+    }
+
     /// Whether one of [`Form::lines`] lies strictly inside `r`, or a net's cannot be told.
     pub(crate) fn crossed(&self, axis: ParamAxis, r: Ivl) -> bool {
         let inside = |k: f64| k > r.lo && k < r.hi;

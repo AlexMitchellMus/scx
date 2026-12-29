@@ -1437,7 +1437,7 @@ impl Screw {
     ///
     /// A function of `u` times one of `v` in every term, so each coefficient is a product or two,
     /// and those in `u` are closed forms: with `x = a (u - m)` and `q = 1 / (1 - i x)` the turn is
-    /// `e^(i theta) = e^(i m) (2 q - 1)`, whose `n`-th coefficient is `2 e^(i m) (i a)^n q^(n + 1)`,
+    /// `e^(i theta) = e^(i m) (2 q - 1)`, whose `n`-th coefficient is `2 e^(i m) (i a)^n q^(n + 1)` for `n >= 1`,
     /// and `theta' = 2 a Re q`.
     // perf: the same formulas run on jets in both variables took some forty products of jets a
     // reading, nearly all of them of zeros (row PF11524).

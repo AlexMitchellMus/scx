@@ -61,7 +61,6 @@
 use core::convert::Infallible;
 
 use scx_curve::Curve2;
-use scx_num::budget::{Budget, Stop};
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
@@ -71,13 +70,26 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{CopySpan, ParamAxis};
 
-use crate::along::{Ask, N, Num, Span, Tm};
+use crate::along::{Ask, N, Num, Pay, Span, Tm};
 use crate::error::BodyqError;
 use crate::form::Form;
 use crate::section_rates;
 
 /// The most knots or pieces of a pcurve worked between two asks of the caller ([`stretches`]).
 const BLOCK: usize = 256;
+
+/// Calls `visit` with each of `list`, `pay` asked before each block of at most [`BLOCK`] of them.
+pub(crate) fn blocks<T: Copy, E>(
+    list: &[T],
+    pay: &mut (impl FnMut(usize) -> Result<(), E> + ?Sized),
+    mut visit: impl FnMut(T),
+) -> Result<(), E> {
+    for block in list.chunks(BLOCK) {
+        pay(block.len())?;
+        block.iter().copied().for_each(&mut visit);
+    }
+    Ok(())
+}
 
 /// The total order of the partials a piece's model reads for the point alone: its Taylor
 /// polynomial to order `N - 1` at the middle and its order-`N` remainder over the box.
@@ -320,6 +332,14 @@ impl<'a> NetUse<'a> {
         }
     }
 
+    /// The pcurve's knots as stored.
+    pub(crate) fn stored_knots(&self) -> &[f64] {
+        match self.pcurve {
+            Curve2::Nurbs(n) => n.knots(),
+            _ => &[],
+        }
+    }
+
     /// The parameters where the pcurve crosses an interior knot line of the net, found on
     /// each of `pieces` (each within one polynomial piece of the pcurve) whose ends' values
     /// of the crossing coordinate lie strictly either side of the line: the two adjacent
@@ -332,17 +352,19 @@ impl<'a> NetUse<'a> {
     /// piece) is left to the halving, as is a coordinate the pcurve holds exactly. Bisection
     /// on the floats decides only where to cut: every part is still enclosed.
     ///
-    /// The lines of a screw's stored stations are read where they are stored, a unit each and a look
-    /// at the stop before it ([`each_line`]).
+    /// The lines of a screw's stored stations are read where they are stored, `pay` asked for each
+    /// before it ([`each_line`]). With `walks` it is asked for each piece too, before the pcurve is
+    /// read at its ends, and for the net's knots looked through for its lines, a unit a [`BLOCK`]:
+    /// a pcurve of many pieces may meet no line at all.
     ///
     /// # Errors
     ///
-    /// `budget`'s and `stop`'s.
+    /// `pay`'s.
     pub(crate) fn crossings(
         &self,
         pieces: &[(f64, f64)],
-        budget: &mut Budget,
-        stop: &Stop,
+        walks: bool,
+        pay: Pay<'_>,
     ) -> Result<Vec<f64>, BodyqError> {
         let coords = |t: f64| {
             let p = self.pcurve.jet_over::<f64, 1>(t, Approach::Above).point;
@@ -351,7 +373,11 @@ impl<'a> NetUse<'a> {
         let mut out = Vec::new();
         for (k, axis) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
             let coord = |t: f64| coords(t).get(k).copied().unwrap_or(f64::NAN);
+            let each = 1 + self.net.looked_through(axis) / BLOCK;
             for &(lo, hi) in pieces {
+                if walks {
+                    pay(each)?;
+                }
                 if self.stretch(lo, hi).is_none_or(|s| s.along(k)) {
                     continue;
                 }
@@ -362,7 +388,7 @@ impl<'a> NetUse<'a> {
                 let (min, max) = if a < b { (a, b) } else { (b, a) };
                 let stored = self.net.stored(axis);
                 let lines = self.net.lines(axis, min, max);
-                each_line(lines.iter().copied(), stored, budget, stop, |line| {
+                each_line(lines.iter().copied(), stored, pay, |line| {
                     let below = a < line;
                     let (mut l, mut h) = (lo, hi);
                     loop {
@@ -885,15 +911,12 @@ fn stretches<E>(
     if let Curve2::Nurbs(n) = pcurve {
         each = n.degree() + 1;
         let d = n.knot_vector().domain();
-        for block in n.knots().chunks(BLOCK) {
-            pay(block.len())?;
-            for &k in block {
-                let inside = k > d.min() && k < d.max() && k < interval.max();
-                if inside && cuts.last().is_some_and(|&l| k > l) {
-                    cuts.push(k);
-                }
+        blocks(n.knots(), pay, |k| {
+            let inside = k > d.min() && k < d.max() && k < interval.max();
+            if inside && cuts.last().is_some_and(|&l| k > l) {
+                cuts.push(k);
             }
-        }
+        })?;
     }
     let ends = cuts.iter().skip(1).copied().chain([interval.max()]);
     let mut out = Vec::with_capacity(cuts.len());
@@ -1035,19 +1058,17 @@ fn v3(p: [Ivl; 3]) -> Vec3<Ivl> {
 mod tests;
 
 /// Calls `cut` with each of `lines`, increasing, once however often it is there. A `stored` list is
-/// paid for as it is walked: the stop is looked at and a unit charged before each.
+/// paid for as it is walked: `pay` is asked for one before each.
 fn each_line(
     lines: impl IntoIterator<Item = f64>,
     stored: bool,
-    budget: &mut Budget,
-    stop: &Stop,
+    pay: Pay<'_>,
     mut cut: impl FnMut(f64),
 ) -> Result<(), BodyqError> {
     let mut last = f64::NEG_INFINITY;
     for line in lines {
         if stored {
-            stop.check()?;
-            budget.charge(1)?;
+            pay(1)?;
         }
         if line > last {
             last = line;
@@ -1061,7 +1082,10 @@ fn each_line(
 mod each_line_tests {
     #![allow(clippy::unwrap_used)]
 
+    use scx_num::budget::{Budget, Stop};
+
     use super::*;
+    use crate::along::metered;
 
     /// A screw's long list is paid for and the stop looked at line by line: a stop set in the middle
     /// ends it there, and so does a grant that is short; a repeated line is cut at once and paid for
@@ -1078,7 +1102,9 @@ mod each_line_tests {
                 }
             });
             let listed = watched.map(|(_, line)| line);
-            let made = each_line(listed, stored, &mut budget, &stop, |l| cuts.push(l));
+            let made = each_line(listed, stored, &mut metered(&mut budget, &stop), |l| {
+                cuts.push(l);
+            });
             (made.is_ok(), cuts.len(), budget.used())
         };
         assert_eq!(walk(true, 5000, None), (true, 2500, 5000));
