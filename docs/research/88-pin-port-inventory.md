@@ -178003,7 +178003,7 @@ A sheet of several faces round one axis could be extended past the room its othe
 - **Reading a box across the seam.** `scx_surface::read_as` reads a procedural wall through its certified net. A box that runs past the net's knots by more than the zone was left as it is, and the edge or wall on the other side then had no reader (`EdgeSurface`). Where the net repeats, the wall there is the net's own copy a period on: `read::on_its_copies` asks `NurbsSurface::own_parts` in both directions, and the net is handed out with the box as it stands and the same bound. No seam is turned and no frame rebuilt. Boxes that were read before are read as before.
 - **Two readers that cut such a box to the knots** now keep it whole: `tangent_along::NetRead::of` in `scx-boolean`, and the recognition of quadrics in `scx-hlr`'s silhouettes.
 - **Measured**, union, common and difference in both orders and both modes, volumes against closed forms and a Full check: spindle grooves in sectors 576 of 576, a leaning ball mill's cuts 216 of 216.
-- **Left, refused by name:** the halves of a domed rod whose seam lies inside one of them (the second part). And row PF11683: a sector of 350 degrees joined with the 10 left, the seam opposite the side between them, under Prove; some overlapping sectors in one mode or the other; a piece cut out over the seam of a turned rod and put back, under Sample; some halves of a rod turned in one with its dome, under Prove. There the net's certified search ends without an answer.
+- **Left, refused by name:** the halves of a domed rod whose seam lies inside one of them (the second part). The rest was row PF11683, below.
 - Tests: `seam_walls.rs` in `scx-local`, `eval_tp.rs` in `scx-surface`. sampled: none new. retries: none.
 
 ## PF11523, first part, as built (12-29): two spindles that touch only at the end of an extent
@@ -178069,7 +178069,7 @@ A shaft of 15 between flats at x = 6 and x = -3, the edge at x = 6 chamfered 1.8
 - **The proved gap.** The row that turns is held against the circle by the quotients of Bernstein coefficients, span by span, and the other rows and weights against that row, in intervals. The gap of `net_revolution` is what its reading allows each point, and a net whose spans end almost opposite each other passes it with 3e-9 while it stands 1.9e-5 off (1381G; pinned along both parameters). Its other callers still take that gap: row PF11725.
 - A net and a NURBS edge are paid for before they are walked, and one of more than 4,096 points is left to the search.
 - **Measured:** flat, spherical and elliptical tops (1 to 15 high) at ten seam angles, union, common and difference in both orders and both modes: 840 of 840.
-- **Left, row PF11683:** 12 of 120 halves of a rod turned in one with its dome, refused by name under Prove.
+- **Left:** 12 of 120 halves of a rod turned in one with its dome, refused by name under Prove; row PF11683, below.
 - Tests: `turning_edge_tests` in `faceface.rs`, the domed rods in `seam_walls.rs`. sampled: none new. retries: none.
 
 ## PF11386 as built (12-28): two rims' rounds that have passed each other
@@ -178102,3 +178102,15 @@ A shaft of 15 between flats at x = 6 and x = -3, the edge at x = 6 chamfered 1.8
 - **A half-space cut skewed by rounding.** The plane cut of a region took its direction in the wall from the edge crossed with the wall's normal. For a wall square to the edge that is nothing but rounding on a body turned in space. It is taken across the foot there. No wall came that way before this row.
 - **Left:** upright walls past the edge (the swept corner is not cut by the plate); a NURBS floor (PF9922, PF10854); a floor that turns in within the band's reach.
 - Tests: `sharp_foot_past_sides.rs`; `overflow.rs` holds the single band to its volume; the lab's `named.rs` the chamfer past a ledge; `foot_over_drawn_lines.rs` now builds the user's triangle at 2.5 with its drawn lines. Lab: foot_over_split_lines has the triangle's volume past the edges. sampled: none new. retries: none new.
+
+## PF11683 as built (12-29): what a face's parts on both sides of a seam tell of one edge (issue #1769)
+
+A face across the seam of its wall is searched in parts, one on each side, and `across_parts` (`nurbs_hits.rs`) joins what they tell. In three places it could not say whether two answers are one contact, and ended the call as undecided. No budget ran out in any of them, and no limit was raised.
+
+- **A run that ends a rounding past the seam.** The part beyond holds only the run's last point, and tells a touch. The run goes on to that touch where it lies within the resolution of the run's end, on a side of the face and not on the cut, and the curve is proved off the face four resolutions on, or ends there.
+- **A curve that goes on along the wall beside its face.** At a nearly whole turn the edge leaves the face at one side and comes back at the other, and lies on the wall all the way. The proof that two contacts are apart asked that the curve leave the wall. Now the place halfway between them, proved off every part of the face, is enough. Not for a closed curve.
+- **An edge along the seam itself.** Each part tells one end of it as a touch. They are one run where both are ends of it, by the same proof as above, and `over_seam::run_holds` proves the curve within the resolution of the face over the whole of the way between them. A run that a search told keeps the 64th more that its ends may have.
+- **A gap stays a gap.** The ends say nothing of the way between them. An edge up the seam of a square prism, at its corner or down a flat side, that bows out by 1.001 resolutions or more, over nearly the whole way or over a millionth of it, stays undecided; one that bows out by half of one is a run. What PF9162 left undecided on purpose stays so.
+- **Measured**, union, common and difference in both orders and both modes: the 66 calls refused before are right, 2,504 of 2,520 in all. The other 16 are unions of overlapping sectors whose body has a slit (row PF11590); with that row's cure beside this one all 2,520 are right.
+- **Left:** a plain certified `intersect_curve` refuses a curve that lies along a ruled tube: row PF11813. Booleans do not ask it.
+- Tests: `seam_walls.rs` in `scx-local`, `over_seam_runs.rs` in `scx-surface`, `two_ends_along_a_seam_are_a_run_only_where_the_curve_stays` in `nurbs_hits.rs`. sampled: none new. retries: none. slow-downs: only in calls that were undecided before, a place past each end and the proof of the run; and one place halfway for a touch apart from the run beside it. The proof of a run over a seam now pays for the curve's knots and, once a run, for the rows at the cut, and looks at the stop between them.

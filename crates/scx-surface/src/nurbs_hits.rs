@@ -501,7 +501,7 @@ fn intersect_core(
         }
     }
     found.sort_by(|a, b| start(&a.1).total_cmp(&start(&b.1)));
-    let out = across_parts(c, ce, (s, n), (&parts, cut), found, tol, budget, stop)?;
+    let out = across_parts(c, ce, (s, n), (se, &parts, cut), found, tol, budget, stop)?;
     // perf: the runs joined, only where a part's were told by a search the check refused before.
     if let Some(open) = to_prove {
         let runs: Vec<Extent1d> = (out.iter())
@@ -511,7 +511,7 @@ fn intersect_core(
             })
             .collect();
         for &run in &runs {
-            if !over_seam::run_holds(c, s, n, se, &parts, run, tol, budget, stop)? {
+            if !over_seam::run_holds(c, s, n, se, &parts, run, end_reach(tol), budget, stop)? {
                 return Err(SurfaceError::Undecided { t: run.mid() });
             }
         }
@@ -638,7 +638,9 @@ fn off_the_face(
 ///
 /// A touch on the cut that its part does not show ([`Kept::shown`]) is the contact the next part
 /// tells there, or a touch where the parts on both sides of the cut are nearest the curve at it
-/// ([`Kept::meets`]); else it says only that the part ends, and the call is undecided (row `PF9162`: a curve that crosses a wall once, 16
+/// ([`Kept::meets`]), or the end of a run along the cut whose other end the next touch is, the curve
+/// proved within `tol` of the face all the way between them ([`over_seam::run_holds`]) and off it
+/// past both (row `PF11683`: an edge that is the wall's own seam); else it says only that the part ends, and the call is undecided (row `PF9162`: a curve that crosses a wall once, 16
 /// tolerances past the seam, was a touch at the seam and a crossing). So is a touch of one part and a
 /// run of the next that the curve does not leave the face between: one stretch, told as two; the curve
 /// leaves it also where it goes on along the surface beside the face ([`off_the_face`]). Only where
@@ -654,7 +656,7 @@ fn across_parts(
     c: &Curve,
     ce: &Extent1d,
     (s, n): (&Surface, &NurbsSurface<3>),
-    (parts, cut): (&[Extent2d], [bool; 2]),
+    (se, parts, cut): (&Extent2d, &[Extent2d], [bool; 2]),
     found: Vec<(usize, CurveSurfaceHit, Option<Point2>)>,
     tol: f64,
     budget: &mut Budget,
@@ -761,11 +763,53 @@ fn across_parts(
             kept.push(new);
         }
     }
+    let closed = matches!(c, Curve::Circle(_) | Curve::Ellipse(_)) && ce.length() >= TAU;
+    // A curve along the cut itself, of which each part told an end alone.
+    // perf: only for a touch no part shows, whose call was undecided: a place past each end, and the
+    // proof of the run between it and the touch beside it.
+    let mut i = 0;
+    while let [a, b] = kept.get(i..i + 2).unwrap_or_default() {
+        let ends = |k: &Kept, on: bool, budget: &mut Budget| {
+            let touch = matches!(
+                k.hit,
+                CurveSurfaceHit::Point {
+                    contact: Contact::Tangent,
+                    ..
+                }
+            );
+            let past = if on {
+                k.place.t >= ce.max()
+            } else {
+                k.place.t <= ce.min()
+            };
+            Ok::<_, SurfaceError>(
+                touch
+                    && (past
+                        || k.at_own_side(parts, domain, cut)
+                            && leaves_past(&gate, ce, n, parts, (k.place.t, on), budget)?),
+            )
+        };
+        let run = Extent1d::new(a.place.t, b.place.t)
+            .filter(|_| !closed && a.part != b.part && !(a.shown && b.shown));
+        let Some(run) = run else {
+            i += 1;
+            continue;
+        };
+        if ends(a, false, budget)?
+            && ends(b, true, budget)?
+            && over_seam::run_holds(c, s, n, se, parts, run, tol, budget, stop)?
+        {
+            let at = runs.partition_point(|(_, r)| r.max() < run.min());
+            runs.insert(at, (a.part, run));
+            kept.drain(i..i + 2);
+        } else {
+            i += 1;
+        }
+    }
     if let Some(k) = kept.iter().find(|k| !k.shown) {
         return Err(SurfaceError::Undecided { t: k.place.t });
     }
     // perf: the way from a touch to the next run on each side, where another part tells that run.
-    let closed = matches!(c, Curve::Circle(_) | Curve::Ellipse(_)) && ce.length() >= TAU;
     let mut told_by_run = vec![false; kept.len()];
     for (k, taken) in kept.iter().zip(&mut told_by_run) {
         let CurveSurfaceHit::Point { t, contact, .. } = k.hit else {
@@ -6959,6 +7003,95 @@ mod tests {
         }
     }
 
+    /// Two parts of a face over a seam each told one end of an edge along the seam (row `PF11683`), the
+    /// wall a square prism and the seam its corner, or a line down one of its flat sides. Told as one
+    /// run where the edge is within `tol` of the face all the way; not where it bows out farther in the
+    /// middle, however little, or leaves in one narrow place anywhere between two ends that both lie on
+    /// the seam: the ends say nothing of the way between them, and the call stays undecided.
+    #[test]
+    fn two_ends_along_a_seam_are_a_run_only_where_the_curve_stays() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use scx_nurbs_surface::Net;
+
+        const TOL: f64 = 1e-6;
+        let prism = |[a, b]: [[f64; 2]; 2]| {
+            let ring = [[1.0, 0.0], a, [-1.0, 0.0], b, [1.0, 0.0]];
+            let points = ring.iter().flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 5.0]]);
+            let around = vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0];
+            let n = NurbsSurface::new(
+                KnotVector::new(1, around).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(5, 2, points.collect()).unwrap(),
+                None,
+            );
+            n.unwrap().with_period(ParamAxis::U).unwrap()
+        };
+        let corner = prism([[0.0, 1.0], [0.0, -1.0]]);
+        let flat = prism([[1.0, 1.0], [1.0, -1.0]]);
+        let extent = |u0, u1| Extent2d::from_bounds(u0, 0.0, u1, 0.4).unwrap();
+        let (face, parts) = (extent(-0.25, 0.25), [extent(0.75, 1.0), extent(0.0, 0.25)]);
+        // up the seam from z = 1, off the face's top z = 2 at t = 0.5; out by `out` at `at`, the
+        // points `wide` to both sides of it on the seam
+        let ask = |n: &NurbsSurface<3>, at: f64, wide: f64, out: f64| {
+            let s = Surface::Nurbs(Arc::new(n.clone()));
+            let ts = [0.0, at - wide, at, at + wide, 1.0];
+            let points = ts.map(|t| [1.0 + if t == at { out } else { 0.0 }, 0.0, 1.0 + 2.0 * t]);
+            let knots = [&ts[..1], &ts, &ts[4..]].concat();
+            let c = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points.to_vec(), None);
+            let c = Curve::Nurbs(Arc::new(c.unwrap()));
+            let touch = |k, t: f64, uv| {
+                let (point, contact) = (c.point(t), Contact::Tangent);
+                let hit = CurveSurfaceHit::Point {
+                    t,
+                    uv,
+                    point,
+                    contact,
+                };
+                (k, hit, Some(uv))
+            };
+            let found = vec![
+                touch(0, 0.0, Point2::new(1.0, 0.2)),
+                touch(1, 0.5, Point2::new(0.0, 0.4)),
+            ];
+            across_parts(
+                &c,
+                &Extent1d::new(0.0, 1.0).unwrap(),
+                (&s, n),
+                (&face, &parts, [true, false]),
+                found,
+                TOL,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+        };
+        let run = Extent1d::new(0.0, 0.5).unwrap();
+        for (n, down_a_side) in [(&corner, false), (&flat, true)] {
+            for (at, wide) in [(0.25, 0.2), (0.25, 1e-3), (0.1, 1e-5), (0.4371, 1e-6)] {
+                // near the tolerance the proof may end undecided: at the corner, and where the bow is
+                // too narrow for the halvings
+                let near = if down_a_side && wide > 1e-6 {
+                    0.99
+                } else {
+                    0.5
+                };
+                for out in [0.0, 0.5 * TOL, near * TOL] {
+                    let told = ask(n, at, wide, out);
+                    assert!(
+                        matches!(told.as_deref(), Ok([CurveSurfaceHit::Overlap { t }]) if *t == run),
+                        "{at} {wide} {out:e}: {told:?}"
+                    );
+                }
+                for out in [1.001 * TOL, 1.01 * TOL, 1.5 * TOL, 3.0 * TOL, 1e-3] {
+                    let told = ask(n, at, wide, out);
+                    assert!(
+                        matches!(told, Err(SurfaceError::Undecided { .. })),
+                        "{at} {wide} {out:e}: {told:?}"
+                    );
+                }
+            }
+        }
+    }
+
     /// Touches told at the cuts of a net closed both ways are shown only by the parts on both sides of
     /// one cut: not by two on the same side of it, nor by any at the corner where four parts meet.
     /// A crossing told there is the contact, in whatever order it comes.
@@ -7007,7 +7140,7 @@ mod tests {
                 &c,
                 &ce,
                 (&s, &n),
-                (&parts, [true; 2]),
+                (&n.domain(), &parts, [true; 2]),
                 found,
                 1e-6,
                 budget,

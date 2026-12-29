@@ -23,7 +23,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_local::{DomeShape, Profile, dome};
-use scx_make::{Turn, cylinder, revolve};
+use scx_make::{Turn, block, cylinder, revolve};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -321,4 +321,33 @@ fn a_domed_rod_s_halves_join_wherever_its_seam_lies() {
         };
         beside(&format!("{top:?}, seam at {seam}"), a, b, &ALL);
     }
+}
+
+/// A block's worth taken out of a turned rod's shoulder over its seam goes back. The seam is an edge of
+/// the rest, which lies along the seam of the piece's own wall, on the piece's face for 0.15 mm: the parts on both sides of the seam each told one end of that (row `PF11683`).
+#[test]
+fn a_piece_cut_out_over_a_rod_s_seam_goes_back() {
+    let (whole, volume_of) = rod(Top::Turned, 10.0);
+    let frame = Frame::new(Point3::new(8.0, 0.0, 18.0), Vec3::Z, Vec3::X).unwrap();
+    let size = [6.0, 6.0, 20.0].map(Length::from_mm);
+    let tool = with(Proofs::Prove, |cx| block(&frame, size, cx))
+        .unwrap()
+        .body;
+    let part = |op| {
+        with(Proofs::Sample, |cx| boolean(&whole, &tool, op, cx))
+            .unwrap()
+            .body
+    };
+    let (rest, piece) = (part(BooleanOp::Subtract), part(BooleanOp::Intersect));
+    assert!((volume(&rest) + volume(&piece) - volume_of).abs() < 1e-8 * volume_of);
+    let made = with(Proofs::Sample, |cx| {
+        boolean(&rest, &piece, BooleanOp::Union, cx)
+    });
+    let made = made.unwrap().body;
+    let found = with(Proofs::Sample, |cx| {
+        scx_check::check(&made, cx, Scope::Full)
+    })
+    .unwrap();
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    assert!((volume(&made) - volume_of).abs() < 1e-8 * volume_of);
 }
