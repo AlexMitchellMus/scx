@@ -1154,9 +1154,7 @@ pub(crate) fn measured<'s>(
             angle,
             along,
         } => {
-            if !(angle.is_finite() && angle > 0.0) {
-                return Err(refuse(SizeError::AngleOutOfRange { angle }));
-            }
+            crate::size::angle_in_range(angle).map_err(refuse)?;
             (
                 Asked::DistanceAngle {
                     distance: positive(distance)?,

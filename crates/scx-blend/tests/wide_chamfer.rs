@@ -22,7 +22,7 @@ use scx_num::frame::Frame;
 use scx_num::vector3d::Point3;
 use scx_surface::blend::Section;
 
-use crate::sc::{arc, extrude_in, frame, line, mm, revolve_in, vol, with_cx};
+use crate::sc::{arc, block, extrude_in, frame, line, mm, revolve_in, vol, with_cx};
 
 /// A shaft of radius `r` about its frame's z between two flats at `x = a` and `x = b < a`.
 #[derive(Clone, Copy, Debug)]
@@ -229,11 +229,14 @@ fn a_chamfer_past_the_round_strip_cuts_through_the_second_flat() {
                     for size in sizes {
                         let got = chamfered(&b, e, size);
                         // past the strip an angle steeper than the shaft's tangent at the edge
-                        // may be refused as too large
+                        // is refused
                         let angled = matches!(size, Chamfer::DistanceAngle { .. });
-                        let steep = shaft.slope(d, s) >= shaft.angle(shaft.a);
-                        let refused = format!("{:?}", got.as_ref().err());
-                        if angled && steep && part > 1.0 && refused.contains("AngleTooLarge") {
+                        if angled && part > 1.0 && shaft.slope(d, s) >= shaft.angle(shaft.a) {
+                            let why = format!("{:?}", got.unwrap_err());
+                            assert!(
+                                why.contains("AngleTooLarge") || why.contains("why: Section"),
+                                "{shaft:?} {d} x {part}: {why}"
+                            );
                             continue;
                         }
                         if !matches!(got, Ok(v) if (v - want).abs() <= 1e-6 * want) {
@@ -272,6 +275,71 @@ fn nothing_jumps_where_the_chamfer_passes_the_strip() {
     assert!((short - 6_303.965_972_842).abs() < 1e-6, "{short}");
     assert!((past - 6_302.933_718_906).abs() < 1e-6, "{past}");
     assert!((left(1.02) - shaft.left(1.8, 1.02 * shaft.strip())).abs() < 1e-6);
+}
+
+/// An angle a full turn on has the sine and cosine of the one that passes, and is another angle: refused
+/// on either side of the strip, on nets, and on a block, where no route measures a curve.
+#[test]
+fn an_angle_a_full_turn_on_is_refused() {
+    let shaft = SHAFTS[0];
+    let at = upright();
+    let plain = shaft.body(&at);
+    let nets = scx_bodyq::nurbs_twin(&plain, &[]).unwrap().body;
+    let refused = |b: &Brep, e, along, angle: f64| {
+        for angle in [
+            angle + 2.0 * PI,
+            angle + 4.0 * PI,
+            angle + PI,
+            angle - 2.0 * PI,
+            PI,
+        ] {
+            let distance = mm(5.0);
+            let size = Chamfer::DistanceAngle {
+                distance,
+                angle,
+                along,
+            };
+            let why = chamfered(b, e, size).unwrap_err();
+            assert!(
+                format!("{why:?}").contains("AngleOutOfRange"),
+                "{angle}: {why:?}"
+            );
+        }
+    };
+    for b in [&plain, &nets] {
+        let (e, flat, _) = at_flat(b, shaft, &at);
+        for part in [0.999, 1.001, 1.0037] {
+            let s = part * shaft.strip();
+            let angle = shaft.slope(5.0, s);
+            let size = Chamfer::DistanceAngle {
+                distance: mm(5.0),
+                angle,
+                along: flat,
+            };
+            let (got, want) = (chamfered(b, e, size).unwrap(), shaft.left(5.0, s));
+            assert!(
+                (got - want).abs() <= 1e-6 * want,
+                "{part}: {got}, not {want}"
+            );
+            refused(b, e, flat, angle);
+        }
+    }
+    // past a block's far side, and well inside it
+    for wide in [4.0, 30.0] {
+        let b = block([0.0; 3], [wide, 30.0, 30.0]);
+        let (e, side, _) = picked(
+            &b,
+            Point3::new(0.0, 15.0, 30.0),
+            Point3::new(0.0, 15.0, 5.0),
+        );
+        let size = Chamfer::DistanceAngle {
+            distance: mm(5.0),
+            angle: 0.9,
+            along: side,
+        };
+        chamfered(&b, e, size).unwrap();
+        refused(&b, e, side, 0.9);
+    }
 }
 
 /// The same on the shaft's exact nets, where the section is read and not given.

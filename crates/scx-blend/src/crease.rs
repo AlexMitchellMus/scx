@@ -5055,6 +5055,14 @@ fn section(
             Some(x) => law_at_wedge(x, edge, 0.0, wedge),
             None => size.at_wedge(edge, reading.faces, wedge, ask.section),
         };
+        // two distances need no chamfer on the straight section, their feet stand on the faces'
+        // curves (below); every other size is taken only where it has one there
+        let two = matches!(size, Size::Chamfer(crate::Chamfer::Distances { .. }));
+        let at = match at {
+            Ok(at) => Some(at),
+            Err(_) if two => None,
+            Err(_) => return Ok(Err(RollWhy::Section)),
+        };
         // a chamfer beside a wall that bends in the section is measured on its curve (row
         // PF2094, [`crate::chamfer_section`]), as the trace measures it; sizes with no chamfer
         // there are refused as the trace refuses them
@@ -5115,7 +5123,7 @@ fn section(
                                 }
                                 note = exact.note(tol);
                             }
-                            let Ok(at) = at else {
+                            let Some(at) = at else {
                                 return Ok(Err(RollWhy::Section));
                             };
                             at
@@ -5128,8 +5136,8 @@ fn section(
                 }
             }
             _ => match at {
-                Ok(at) => at,
-                Err(_) => return Ok(Err(RollWhy::Section)),
+                Some(at) => at,
+                None => return Ok(Err(RollWhy::Section)),
             },
         }
     };
