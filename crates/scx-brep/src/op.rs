@@ -2586,6 +2586,50 @@ pub fn record_owed(body: &mut Brep, scratch: &mut Scratch, mark: OwedMark) -> Op
     recorded(body, scratch, mark, false)
 }
 
+/// Records on `face` of an operation's finished result, settled already, that it owes `owed` for a retry
+/// more, as [`settle`] places a note there, and gives the warnings of it: each of the face's edges whose
+/// own record owes it, or the outside region where every one owes another. It reads that face alone.
+/// `pay` is told before each edge is read what that comes to.
+///
+/// # Errors
+///
+/// The one `pay` gives, which ends it: the result is then not to be used.
+pub fn owe_on_face<E>(
+    body: &mut Brep,
+    scratch: &mut Scratch,
+    face: FaceId,
+    owed: Owed,
+    mut pay: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Vec<Warning>, E> {
+    let note = Basis::Sampled { owed };
+    let mut edges = Vec::new();
+    for u in body.face(face).into_iter().flat_map(crate::Face::uses) {
+        // here, where the note is placed, and where it is read back
+        pay(3)?;
+        edges.push(u.record().edge);
+    }
+    scratch.settled.push(note);
+    let placed = body.owe(Some(Entity::Face(face)), note).is_ok();
+    let mut out = Vec::new();
+    for e in edges {
+        pay(0)?;
+        let r = body.edge(e).and_then(crate::Edge::accuracy);
+        if r.is_some_and(|r| r.basis.debts().sampled().any(|o| o == owed)) {
+            out.push(Entity::Edge(e));
+        }
+    }
+    if !placed || out.is_empty() {
+        out.push(Entity::Region(RegionId::OUTSIDE));
+    }
+    out.sort();
+    out.dedup();
+    let kind = WarningKind::Sampled { owed };
+    Ok(out
+        .into_iter()
+        .map(|entity| Warning { entity, kind })
+        .collect())
+}
+
 /// [`record_owed`] for a maker's result, a body made from nothing: a Sampled or Decided note
 /// that names no entity of it (none, a region or a shell: the whole body's) is kept at body
 /// level ([`Brep::noted`], warned of by [`marked`]) and recorded on no edge. An edge's record

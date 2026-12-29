@@ -2177,7 +2177,8 @@ pub(super) fn at_seam_vertex(
 ///
 /// # Errors
 ///
-/// A spent budget or a stop, before two nets are compared point by point.
+/// A spent budget or a stop, before two nets are compared point by point and before the body's size is
+/// read, off its edges and vertices.
 fn splits_one(
     body: &Brep,
     f: FaceId,
@@ -2188,13 +2189,34 @@ fn splits_one(
     use scx_surface::Surface;
     stop.check().map_err(|_| TraceError::Stopped)?;
     budget.charge(1)?;
+    if f == g {
+        return Ok(true);
+    }
     let of = |f| body.face(f).map(scx_brep::Face::surface);
-    if let (Some(Surface::Nurbs(a)), Some(Surface::Nurbs(b))) = (of(f), of(g)) {
+    let (Some(a), Some(b)) = (of(f), of(g)) else {
+        return Ok(false);
+    };
+    let nets = match (a, b) {
+        (Surface::Nurbs(a), Surface::Nurbs(b)) => Some([a, b]),
+        // a definition may hold a base of any depth: its exact net tells the surface as well
+        (Surface::Procedural(a), Surface::Procedural(b)) => Some([a.shared_net(), b.shared_net()]),
+        _ => None,
+    };
+    if let Some([a, b]) = nets {
+        if Arc::ptr_eq(a, b) {
+            return Ok(true);
+        }
         let points = a.points().points().len().min(b.points().points().len());
         budget.charge(points as u64)?;
         return Ok(a == b);
     }
-    Ok(of(f) == of(g) || crate::past_opening::one_surface(body, f, g))
+    Ok(a == b
+        || crate::past_opening::one_quadric(body, f, g, || {
+            stop.check().map_err(|_| TraceError::Stopped)?;
+            // three points an edge and one a vertex, each face's box left unread
+            budget.charge(3 * body.edges().len() as u64 + body.vertices().len() as u64)?;
+            Ok::<_, TraceError>(Some(body.span()))
+        })?)
 }
 
 /// `pair` with the leads of support `swap` ended at the spine parameter `cross` toward the run's
@@ -2398,5 +2420,70 @@ mod tests {
         let back = |t: f64| -(t - 1.0) * (t - 2.0);
         assert_eq!(first_exit(back, [0.0, 4.0], 1e-9), Some(EndPlane::Short));
         assert_eq!(first_exit(|_| f64::NAN, [0.0, 4.0], 1e-9), None);
+    }
+}
+
+#[cfg(test)]
+mod one_wall_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_testkit::bodies::made;
+
+    use super::*;
+
+    /// Two blocks apart whose tops are one plane, about different points: told so by the body's size, which
+    /// is paid for off its edges and vertices. A top and a side are told apart before it is asked.
+    #[test]
+    fn the_size_two_quadrics_are_one_by_is_paid_for() {
+        let doc = Document::default();
+        let block = |x: f64| {
+            let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            let size = [Length::from_mm(5.0); 3];
+            made::block(&at, size, &doc).unwrap().body
+        };
+        let mut cx = PlainCx::new();
+        let both = boolean(
+            &block(0.0),
+            &block(20.0),
+            BooleanOp::Union,
+            &mut cx.cx(&doc),
+        );
+        let body = both.unwrap().body;
+        let facing = |n: Vec3| {
+            let on = move |f: &scx_brep::Face<'_>| match f.surface() {
+                scx_surface::Surface::Plane(p) => p.frame().z().as_vec().dot(n).abs() > 0.9,
+                _ => false,
+            };
+            body.faces()
+                .filter(on)
+                .map(scx_brep::Face::id)
+                .collect::<Vec<_>>()
+        };
+        let top = body.bounding_box().unwrap().max().z;
+        let mut tops = facing(Vec3::Z);
+        tops.retain(|&f| {
+            (body.face(f).unwrap().bounding_box().unwrap().min().z - top).abs() < 1e-3
+        });
+        let [f, g] = tops[..] else {
+            panic!("{} tops", tops.len());
+        };
+        let ask = |g: FaceId, grant: u64| {
+            let mut budget = Budget::new(grant);
+            let got = splits_one(&body, f, g, &mut budget, &Stop::new());
+            (got, budget.used())
+        };
+        let size = 3 * body.edges().len() as u64 + body.vertices().len() as u64;
+        let (got, work) = ask(g, u64::MAX);
+        assert!(got.unwrap());
+        assert_eq!(work, 1 + size);
+        assert!(matches!(ask(g, size).0, Err(TraceError::Exhausted(_))));
+        let (got, work) = ask(facing(Vec3::X)[0], u64::MAX);
+        assert!(!got.unwrap());
+        assert_eq!(work, 1);
     }
 }

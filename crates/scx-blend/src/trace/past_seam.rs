@@ -21,11 +21,11 @@ use scx_brep::{Brep, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
-use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{RolledOff, Spine, Support};
 use scx_surface::{Surface, SurfaceError};
 
@@ -211,7 +211,7 @@ fn walls_ended(
         let stands = match wall {
             Surface::Nurbs(n) => {
                 let jet = spine.jet::<1>(last, back);
-                ended |= leaves(wall, &n.domain(), foot, jet.d[0] * (cross - last));
+                ended |= leaves(wall, n, foot, jet.d[0] * (cross - last));
                 budget.charge(1)?;
                 room::continued(n).and_then(|to| foot_past(wall, q, foot, to))
             }
@@ -225,10 +225,13 @@ fn walls_ended(
     Ok(ended && off)
 }
 
-/// Whether the step `by` in space from `foot`, which stands on a side of the domain `d` of the net
-/// `wall`, goes out over that side: to a millionth of the domain's size, as
-/// [`crate::rib_march::onward`] ends at one.
-fn leaves(wall: &Surface, d: &Extent2d, foot: Point2, by: Vec3) -> bool {
+/// Whether the step `by` in space from `foot`, which stands on a side of the domain of the net `n` that
+/// `wall` is, goes out over that side: to a millionth of the domain's size, as
+/// [`crate::rib_march::onward`] ends at one. A direction the net runs round in has no end, only a cut
+/// ([`room::continued`] takes it as it is).
+fn leaves(wall: &Surface, n: &NurbsSurface<3>, foot: Point2, by: Vec3) -> bool {
+    let d = n.domain();
+    let ends = |a: ParamAxis| n.period(a).is_none();
     let j = wall.jet::<1>(foot, [Approach::Above; 2]);
     let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
         return false;
@@ -241,7 +244,8 @@ fn leaves(wall: &Surface, d: &Extent2d, foot: Point2, by: Vec3) -> bool {
         let slack = 1e-6 * (hi - lo);
         (x >= hi - slack && dx > slack) || (x <= lo + slack && dx < -slack)
     };
-    out(foot.x, step.x, d.x_min(), d.x_max()) || out(foot.y, step.y, d.y_min(), d.y_max())
+    (ends(ParamAxis::U) && out(foot.x, step.x, d.x_min(), d.x_max()))
+        || (ends(ParamAxis::V) && out(foot.y, step.y, d.y_min(), d.y_max()))
 }
 
 /// Where a reading that stands above zero short of the seam and below it past it changes sign.

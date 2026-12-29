@@ -1231,12 +1231,36 @@ pub(crate) fn one_surface(body: &Brep, f: FaceId, g: FaceId) -> bool {
     if f == g {
         return true;
     }
-    let Some((a, b)) = Quadric::of(body, f).zip(Quadric::of(body, g)) else {
-        return false;
+    let size = || {
+        let size = body.bounding_box().map(|b| b.min().distance(b.max()));
+        Ok::<_, core::convert::Infallible>(size)
     };
-    // the box is read last, for two quadrics alone: the first read of it fills every face's
-    let size = body.bounding_box().map(|b| b.min().distance(b.max()));
-    size.is_some_and(|size| a.same(&b, body.resolution().zone().mm(), size))
+    let Ok(one) = one_quadric(body, f, g, size);
+    one
+}
+
+/// [`one_surface`] of two faces, the body's size asked of `size` alone, and only for two quadrics no
+/// farther apart than the resolution whatever it is: the first read of the body's own box fills every
+/// face's, so a caller that pays for its work brings a size it has paid for.
+///
+/// # Errors
+///
+/// What `size` gives.
+pub(crate) fn one_quadric<E>(
+    body: &Brep,
+    f: FaceId,
+    g: FaceId,
+    size: impl FnOnce() -> Result<Option<f64>, E>,
+) -> Result<bool, E> {
+    let Some((a, b)) = Quadric::of(body, f).zip(Quadric::of(body, g)) else {
+        return Ok(false);
+    };
+    let tol = body.resolution().zone().mm();
+    // a smaller size takes a wider angle: two that are not one by the widest are not one
+    if !a.same(&b, tol, tol) {
+        return Ok(false);
+    }
+    Ok(size()?.is_some_and(|size| a.same(&b, tol, size)))
 }
 
 /// Whether the picked run `loose` is a piece of the rim `e` that the opening past `e`'s end `v`

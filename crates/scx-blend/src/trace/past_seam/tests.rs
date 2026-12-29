@@ -158,3 +158,32 @@ fn a_spine_off_its_walls_past_a_nets_end_keeps_the_runs() {
         );
     }
 }
+
+/// A square tube round y, from its corner at the origin along x first: at its far cut a step on along it
+/// goes over the end of a net that has one, and round where the net says it closes.
+#[test]
+fn a_step_over_the_cut_of_a_closed_net_leaves_nothing() {
+    let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)];
+    let points = (corners.iter())
+        .flat_map(|&(x, z)| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+    let n = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        scx_nurbs_surface::Net::new(5, 2, points).unwrap(),
+        None,
+    );
+    let open = n.unwrap();
+    let round = open.clone().with_period(ParamAxis::U).unwrap();
+    // the last side runs down z; across the tube is y, whose ends both have
+    let (far, near) = (Point2::new(4.0, 0.5), Point2::new(0.0, 0.5));
+    let side = Point2::new(0.5, 1.0);
+    for (net, ends) in [(open, true), (round, false)] {
+        let s = Surface::Nurbs(Arc::new(net.clone()));
+        let out = |foot, by| leaves(&s, &net, foot, by);
+        assert_eq!(out(far, -Vec3::Z * 0.1), ends);
+        assert_eq!(out(near, -Vec3::X * 0.1), ends);
+        assert!(!out(far, Vec3::Z * 0.1) && !out(near, Vec3::X * 0.1));
+        assert!(out(side, Vec3::Y * 0.1));
+    }
+}

@@ -16,7 +16,7 @@ use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::{Circle, Curve, Ellipse, Hyperbola};
+use crate::{Circle, Curve, Ellipse, Hyperbola, Parabola};
 
 /// The signed distance of a circle or an ellipse from the plane through `o` with unit
 /// normal `n`, as `d(s) = c + p cos s + q sin s`: `(c, p, q)`; `None` for other kinds.
@@ -42,9 +42,18 @@ pub fn conic_terms(curve: &Curve, o: Point3, n: Vec3) -> Option<(f64, f64, f64)>
     ))
 }
 
+/// What a parabola's distance along `n` takes of its parameter's square and of the parameter.
+fn lin_terms(c: &Parabola, n: Vec3) -> (f64, f64) {
+    let (f, frame) = (c.focal().mm(), c.frame());
+    (
+        f * frame.x().as_vec().dot(n),
+        2.0 * f * c.sense().sign() * frame.y().as_vec().dot(n),
+    )
+}
+
 /// The range of the signed distance of `curve` over `t` from the plane through `o` with
-/// normal `n` (times `n`'s length, where that is not 1): exact for a line, a circle and an
-/// ellipse, `None` for other kinds and where a term overflows. The work is the same for every
+/// normal `n` (times `n`'s length, where that is not 1): exact for a line, a circle, an
+/// ellipse and a parabola, `None` for other kinds and where a term overflows. The work is the same for every
 /// `t`, however long or far from zero.
 #[must_use]
 pub fn distance_range(curve: &Curve, t: Extent1d, o: Point3, n: Vec3) -> Option<(f64, f64)> {
@@ -52,6 +61,18 @@ pub fn distance_range(curve: &Curve, t: Extent1d, o: Point3, n: Vec3) -> Option<
     if let Curve::Line(_) = curve {
         let (a, b) = (lin(curve.point(t.min())), lin(curve.point(t.max())));
         return Some((a.min(b), a.max(b)));
+    }
+    if let Curve::Parabola(c) = curve {
+        // `d(t) = c + a t^2 + b t`, turning at `-b / 2a`
+        let (a, b) = lin_terms(c, n);
+        let (d0, d1) = (lin(curve.point(t.min())), lin(curve.point(t.max())));
+        let (mut lo, mut hi) = (d0.min(d1), d0.max(d1));
+        let turn = -b / (2.0 * a);
+        if t.min() < turn && turn < t.max() {
+            let d = lin(curve.point(turn));
+            (lo, hi) = (lo.min(d), hi.max(d));
+        }
+        return (lo.is_finite() && hi.is_finite()).then_some((lo, hi));
     }
     let (c, p, q) = conic_terms(curve, o, n)?;
     if !(c.is_finite() && p.is_finite() && q.is_finite()) {
@@ -724,7 +745,7 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
 
     use super::{arc_apart, conic_range, distance_range, one_circle, one_hyperbola, same_circle};
-    use crate::{Circle, Curve, Hyperbola};
+    use crate::{Circle, Curve, Hyperbola, Parabola};
 
     fn circle(c: Point3, r: f64, z: Vec3) -> Circle {
         let frame = Frame::new(c, z, Vec3::X).unwrap();
@@ -782,6 +803,27 @@ mod tests {
         )
         .unwrap();
         assert!(far.holds.hi - far.holds.lo > 21.0);
+    }
+
+    /// A parabola's range is its ends' and its turning point's, where that is on the piece.
+    #[test]
+    fn a_parabolas_range_holds_its_piece_and_no_more() {
+        let at = Frame::new(Point3::new(3.0, -4.0, 7.0), Vec3::Z, Vec3::X).unwrap();
+        let from = Point3::new(1.0, 1.0, 2.0);
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let c = Parabola::new(at, Length::from_mm(0.7), sense).unwrap();
+            let c = Curve::Parabola(c);
+            for n in [Vec3::new(0.36, 0.48, 0.8), Vec3::Y, Vec3::X, -Vec3::X] {
+                for (a, b) in [(-2.0, 3.0), (0.5, 2.0), (-3.0, -0.2), (-0.4, 0.1)] {
+                    let (lo, hi) = distance_range(&c, arc(a, b), from, n).unwrap();
+                    let read = (0..=100_000)
+                        .map(|i| (c.point(a + (b - a) * f64::from(i) / 100_000.0) - from).dot(n));
+                    let (l, h) = read.fold((f64::MAX, f64::MIN), |r, d| (r.0.min(d), r.1.max(d)));
+                    assert!(lo <= l + 1e-12 && h <= hi + 1e-12, "{n:?} {a} {b}");
+                    assert!(l - lo < 1e-8 && hi - h < 1e-8, "{n:?} {a} {b}");
+                }
+            }
+        }
     }
 
     /// A range that is returned holds the arc, whatever its radius. At 1e155 (t2's 1290F)
