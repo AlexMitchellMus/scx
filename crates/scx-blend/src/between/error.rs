@@ -219,6 +219,13 @@ pub enum BetweenError {
     Edge(Box<PcurveFitError>),
     /// The filling between tapered walls did not close.
     Filling(Box<RegionError>),
+    /// Refinement did not prove the contact along the whole spline wall.
+    Contact {
+        /// The supporting face.
+        face: FaceId,
+        /// The greatest separation allowed.
+        limit: Length,
+    },
     /// A round's definition was not made.
     Definition,
     /// The union did not leave each round as one face, or left a wall of the filling.
@@ -255,6 +262,7 @@ impl BetweenError {
             | Self::Grazes { .. }
             | Self::RunsOn { .. }
             | Self::NoFloor { .. }
+            | Self::Contact { .. }
             | Self::InTheWay { .. }
             | Self::FillsMeet { .. } => ErrorKind::Refused,
             Self::WallCut { .. }
@@ -426,6 +434,11 @@ impl fmt::Display for BetweenError {
             Self::FillsMeet { .. } => {
                 write!(f, "the filling reaches into the one of an earlier ask")
             }
+            Self::Contact { limit, .. } => write!(
+                f,
+                "refinement did not prove contact on the spline wall within {} mm along the whole round",
+                limit.mm()
+            ),
             Self::Wall { .. } => write!(
                 f,
                 "a side is neither the round wall of a boss nor a flat wall along the axis of a \
@@ -494,6 +507,7 @@ impl scx_brep::Located for BetweenError {
             | Self::NotSolid { face }
             | Self::NoFloor { face }
             | Self::InTheWay { face }
+            | Self::Contact { face, .. }
             | Self::Wall { face }
             | Self::SeveralWalls { face } => face.loci(),
             Self::SharedEdge { edge } | Self::WallCut { edge } => edge.loci(),

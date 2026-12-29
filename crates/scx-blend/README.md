@@ -1,6 +1,6 @@
 # scx-blend
 
-Fillets and chamfers on the edges of a body.
+Fillets and chamfers on the edges of a body, and rounds between walls that stand apart.
 
 ## What it handles
 
@@ -25,6 +25,7 @@ Fillets and chamfers on the edges of a body.
     contacts at the ends. A tip too narrow is `TooNarrow`, a wall too short `TooShort`.
   - **Curved.** See [below](#contact-on-a-curved-full-round).
 - `blend_with`: the same with `BlendOptions`, for setbacks and corner choices.
+- `blend_between` fills the gap between two walls named by `BetweenAsk`.
 - `blend_open`: leaves the setback corners as holes and returns them.
 - `plan` and `classify`: what a blend would do at each corner, without building it.
 - `vertex_chamfers`, `corner_cuts`.
@@ -58,6 +59,30 @@ quadratic. All three Bernstein coefficients matter, even when both ends
 are exact. An unproved contact names the support in `Failure::Unproved`.
 This check also works for changing radii. A general varying-radius fitted
 surface still needs its own proof and trims. The builder refuses that case.
+
+## Constant-radius rounds between spline walls
+
+When both sides are NURBS copies of cylindrical bosses, `blend_between` first
+proves the cylinder and its normal orientation over each trimmed face. It checks
+the edges, keeps each seam in place and uses the straight-boss construction.
+The two faces in `MadeBetween::between()` still name the input walls in ask order.
+
+For curved profiles, ask for both rounds with one radius and no near point.
+Each side can be one convex polynomial spline extruded straight up from a
+common planar floor to its own flat cap at the same height. The profile control
+polygons must turn strictly towards the material, advance in opposite directions
+and stand apart. Both contacts must lie inside the unsplit rims. A wall that
+twists with height, a mixed analytic and spline pair, or an obstruction that
+cannot be ruled out is outside this construction.
+
+The two offset crossings in the section give the centres. Each round is a
+cylinder. Its two contact lines split the original rims. The floor keeps one
+opening around the joined bosses and the two caps become one. For each line
+the operation bounds how far the lifts of the edge on the round and wall
+stray from the edge in space over its full height. `MadeBetween::contact_bound()`
+returns the sums of those bounds in wall order for these extruded profiles.
+If refinement cannot prove the contact, `BetweenError::Contact` names the
+wall and the required accuracy. A spent budget and a stop remain distinct.
 
 ## How it fits
 

@@ -976,6 +976,7 @@ pub(super) fn fill(
             between,
             ask,
             blend: MadeBlend::Rolled(blend),
+            contact: None,
         });
     }
     // in front is told along side A's own axis

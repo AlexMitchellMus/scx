@@ -1434,6 +1434,48 @@ impl Flats {
     }
 }
 
+/// The plane or cylinder a straight between-wall can use without moving any edge.
+/// Use the same whole-cover, side, seam and edge checks as [`Flats::wall`].
+pub(crate) fn straight_surface(
+    body: &Brep,
+    face: FaceId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Surface>, Halt> {
+    let Some(f) = body
+        .face(face)
+        .filter(|f| cx.promotes() && matches!(f.surface(), Surface::Nurbs(_)))
+    else {
+        return Ok(None);
+    };
+    let tol = cx.doc.resolution().approx();
+    let (Some(over), Some(acc)) = (cover(f), Accuracy::new(tol)) else {
+        return Ok(None);
+    };
+    let Some(s) = sided(f.surface(), &over, acc, UP_TO_CYLINDER, budget, cx.stop)? else {
+        return Ok(None);
+    };
+    let s = match s {
+        Surface::Plane(_) => s,
+        Surface::Cylinder(_) => {
+            let Some(turned) = turned_to(body, face, &s) else {
+                return Ok(None);
+            };
+            turned
+        }
+        _ => return Ok(None),
+    };
+    Ok(edges_stay(
+        f,
+        &s,
+        0.5 * tol.mm(),
+        body.resolution().zone(),
+        budget,
+        cx.stop,
+    )
+    .then_some(s))
+}
+
 /// Whether every edge of `f` is proved to stay within `tol` of `s`, a plane, cylinder or
 /// sphere, and has a record that lets it ([`record_allows`]): `f` can be put on `s` as it stands
 /// ([`put_on`]), no edge met again, whatever the faces across its edges are. A line or circle
@@ -2261,7 +2303,16 @@ pub(crate) fn put_on(
     walls: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes), LocalError> {
-    let mut budget = cx.budget();
+    put_on_under(body, walls, &mut cx.budget(), cx)
+}
+
+/// [`put_on`] on the caller's budget, shared with the proof and the filling.
+pub(crate) fn put_on_under(
+    body: &Brep,
+    walls: &[(FaceId, Surface)],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(Brep, Changes), LocalError> {
     let zone = body.resolution().zone();
     let tol = cx.doc.resolution().approx();
     let mut d = body.edit();
@@ -2281,17 +2332,10 @@ pub(crate) fn put_on(
             if exact_on_its_faces(&r) {
                 edge.accuracy = None;
             } else if let (Some(c), Some(tol)) = (left_of_a_proof(&r, zone), Accuracy::new(tol)) {
-                edge.accuracy = Some(Arc::new(stated_again(
-                    e,
-                    (&r, c),
-                    s,
-                    tol,
-                    &mut budget,
-                    cx.stop,
-                )));
+                edge.accuracy = Some(Arc::new(stated_again(e, (&r, c), s, tol, budget, cx.stop)));
             }
         }
-        d.write_pcurves_fitting(*face, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
+        d.write_pcurves_fitting(*face, cx.doc, cx.settings.proofs, budget, cx.stop)
             .map_err(|e| match e {
                 _ if cx.stop.is_set() => LocalError::Stopped,
                 PcurveWriteError::Fit {
