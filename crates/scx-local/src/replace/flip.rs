@@ -9,11 +9,11 @@
 //! each side meet. Those two points close up as the foot reaches the sides' meeting line, and
 //! past it they cross.
 //!
-//! - **Closed** (the ends within the tolerance): the edge is squeezed out, its two vertices
+//! - **Closed** (the ends within the resolution): the edge is squeezed out, its two vertices
 //!   one, as the pin squeezes an edge whose vertices met (`squeeze_closed_edge`, for a straight
 //!   edge, `squeezes_to_its_vertex`).
 //!   A fixed hyperbolic ridge can also shrink back to a bevel stop on a round wall.
-//! - **Crossed** (by more than the tolerance): the edge flips. Its faces, `wall` and `across`,
+//! - **Crossed** (by more than the resolution): the edge flips. Its faces, `wall` and `across`,
 //!   part, and the two faces at its ends (`sides`, one more at each end, which joins exactly
 //!   three edges) meet instead, along their planes' line from where it meets the wall's plane
 //!   (`p`) to where it meets the other's (`q`). The end vertices become `p` (with the wall's
@@ -869,27 +869,17 @@ impl Work<'_, '_> {
             // Only collisions need the incidence and support checks.
             let run = curve.point(interval.max()) - curve.point(interval.min());
             let length = run.length();
-            // An arc on a ring is an edge as long as it is longer than the zone, and the ring's
-            // own cases below ask for no more.
-            let ring = far.is_none()
-                && changed.contains(&e)
-                && edge
-                    .fins()
-                    .any(|u| matches!(self.surface(u.face), Some(Surface::Torus(_))));
-            let least = if ring { zone } else { self.tol };
             if length <= zone {
                 continue;
             }
+            // An edge longer than the resolution stays one, whatever it runs beside (D190): at the
+            // section tolerance, twice that, the short end of a bevel beside another went into one corner
+            // (PF11477). `apart` is the distance between its corners, along an arc its chord: it bounds
+            // no other face's distance.
             let apart = p0.distance(p1);
-            let on = (p1 - p0).dot(run) / length;
-            let closed = apart <= least;
-            let crossed = on < -least;
-            // Beside a round an edge longer than the zone stays an edge,
-            // as every edge does that comes no nearer to its end.
-            // `apart` is the distance between its corners, along an arc its
-            // chord: it bounds no other face's distance.
-            let ridge = (apart <= zone, on < -zone);
-            if !closed && !ridge.1 {
+            let closed = apart <= zone;
+            let crossed = (p1 - p0).dot(run) / length < -zone;
+            if !closed && !crossed {
                 continue;
             }
             let mut fins = edge.fins();
@@ -924,10 +914,10 @@ impl Work<'_, '_> {
                 })
                 && let Some(flip) = self.retract_arc(e, [w, a], [p0, p1])?
             {
-                match ridge {
-                    (true, _) => out.squeezed.push((e, v0, v1)),
-                    (_, true) => flips.push(flip),
-                    _ => {}
+                if closed {
+                    out.squeezed.push((e, v0, v1));
+                } else {
+                    flips.push(flip);
                 }
                 continue;
             }
@@ -941,11 +931,9 @@ impl Work<'_, '_> {
             {
                 let cross_cut = if rail.at == 0 { a } else { w };
                 segments.insert((cross_cut, e));
-                if ridge.0 {
+                if closed {
                     out.squeezed.push((e, v0, v1));
-                } else if ridge.1
-                    && let Some(bounds) = corners
-                {
+                } else if let Some(bounds) = corners {
                     let faces = [w, a];
                     let (Some((s0, w0, a0)), Some((s1, w1, a1))) =
                         (corner(body, e, v0, faces)?, corner(body, e, v1, faces)?)
@@ -983,9 +971,6 @@ impl Work<'_, '_> {
                         });
                     }
                 }
-                continue;
-            }
-            if length <= least || (!closed && !crossed) {
                 continue;
             }
             // Otherwise the additional corner lies outside the original
@@ -1057,7 +1042,16 @@ impl Work<'_, '_> {
             if let (Some(pw), Some(pa), Some(s0), Some(s1)) = (pw?, pa?, s0?, s1?) {
                 let flip = self.flip(e, [v0, v1], &around, [pw, pa, s0, s1], [p0, p1]);
                 let lip = |f: &Flip| far.is_some_and(|v| leaves_a_lip(body, f, [first, second], v));
-                flips.extend(flip.filter(|f| !lip(f)));
+                let Some(flip) = flip.filter(|f| !lip(f)) else {
+                    continue;
+                };
+                // Ends that passed each other by a hair, and no edge between the other two faces either:
+                // all four meet in one place.
+                if apart <= self.tol && flip.p.distance(flip.q) <= zone {
+                    out.squeezed.push((e, v0, v1));
+                } else {
+                    flips.push(flip);
+                }
                 continue;
             }
             // The chord orders the ends only of an edge that runs along it at both.
