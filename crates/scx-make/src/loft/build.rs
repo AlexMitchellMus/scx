@@ -75,6 +75,7 @@ use scx_num::eft::{two_prod, two_sum};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::{Ivl, norm3_upper, round_up};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::CompatibleCurves;
 use scx_nurbs::fit::End as Held;
@@ -582,7 +583,7 @@ fn uncapped_within(
         && us.len() == 2
         && let ([first, last], [start, finish]) = (sections, plan.placed.as_slice())
         && let (Some(a), Some(b)) = (Ring::of(first, start), Ring::of(last, finish))
-        && let Some(made) = frustum(&a, &b, skin, Sense::Forward, zone, cx)
+        && let Some(made) = frustum((&a, &b), skin, None, Sense::Forward, zone, cx)
     {
         let (side, moved) = made?;
         let written = Written {
@@ -1006,11 +1007,14 @@ fn holds_rim_walls(a: &Ring, b: &Ring, h: f64, zone: f64) -> bool {
 ///
 /// The distance is read off the cone as stored and the rims as written. At each end the points at
 /// one angle stand apart by [`Ring::from`] at most, and between the ends no more than at the worse
-/// one, both walls being ruled between them.
+/// one, both walls being ruled between them. The angles are counted from the seam. For circles that
+/// are to keep where they start, `drawn` is the first's start and what a section's end stands off its
+/// start: that is added, and what the seam and the rims' ends stand off the start and the skin's
+/// corner matched to it.
 pub(super) fn frustum(
-    a: &Ring,
-    b: &Ring,
+    (a, b): (&Ring, &Ring),
     skin: &NurbsSurface<3>,
+    drawn: Option<(Point3, f64)>,
     sense: Sense,
     zone: f64,
     cx: &mut Cx<'_>,
@@ -1029,7 +1033,8 @@ pub(super) fn frustum(
     if !on_one_axis(a, b, h) || !holds_rim_walls(a, b, h, zone) {
         return None;
     }
-    let seam = Point3::from_array(*skin.points().rows().next()?.first()?);
+    let row = skin.points().rows().next()?;
+    let seam = drawn.map_or(Point3::from_array(*row.first()?), |(start, _)| start);
     let frame = Frame::new(a.centre, z * sense.sign(), seam - a.centre)?;
     let angle = scx_num::fmath::atan((b.radius - a.radius) / h);
     let cone = Cone::new(frame, Length::from_mm(a.radius), angle, sense).ok()?;
@@ -1064,6 +1069,22 @@ pub(super) fn frustum(
         return None;
     };
     let near = |c: Point3| z.dot(c - a.centre) < h / 2.0;
+    // How far the seam and the rims' ends stand from the starts: a turn of the whole wall, which
+    // no centre, radius or normal shows.
+    let mut turned = 0.0_f64;
+    if let Some((_, open)) = drawn {
+        let last = Point3::from_array(*row.last()?);
+        let corners =
+            [(0.0, seam), (h, last)].map(|(v, start)| (cone.point(Point2::new(0.0, v)), start));
+        let ends = side.body.vertices().map(|v| {
+            let p = v.point();
+            (p, if near(p) { seam } else { last })
+        });
+        for (p, start) in corners.into_iter().chain(ends) {
+            turned = turned.max(p.distance(start));
+        }
+        turned += open;
+    }
     let (low, high) = match (near(one.0), near(two.0)) {
         (true, false) => (one, two),
         (false, true) => (two, one),
@@ -1077,7 +1098,7 @@ pub(super) fn frustum(
     // The points themselves, the skin's and the cone's, are rounded where they stand.
     let far = a.centre.max_dimension().max(b.centre.max_dimension());
     let round = gamma(64) * a.radius.max(b.radius).max(h).max(far);
-    let moved = round_up(gap(a, 0.0, low).max(gap(b, h, high)) + round);
+    let moved = round_up(gap(a, 0.0, low).max(gap(b, h, high)) + turned + round);
     (moved <= zone / 4.0).then_some(Ok((side, moved)))
 }
 

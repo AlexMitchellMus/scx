@@ -530,6 +530,131 @@ fn circular_sheet_keeps_its_seam_side_and_sources() {
     }
 }
 
+/// A whole turn drawn from another angle: `from + TAU` less `from` is often a last place off `TAU`.
+/// The second circle turns with the first wherever each was begun, so the wall has the frustum's
+/// area, and its seam runs from the first circle's own start within what the loft states, at the
+/// size of a part and a million times that.
+#[test]
+fn a_whole_turn_begun_elsewhere_makes_the_cone() {
+    let mut rounded = [0, 0];
+    let starts = (0..63).map(|k| f64::from(k) * 0.1);
+    for from in starts.chain([-5.0, 101.3, 201.7, 250.9]) {
+        let length = Extent1d::new(from, from + TAU).unwrap().length();
+        rounded[0] += usize::from(length < TAU);
+        rounded[1] += usize::from(length > TAU);
+        for (a, b) in [(from, from), (from, 0.0), (0.0, from)] {
+            for size in [1.0, 1e6] {
+                let sections = [
+                    vec![arc(20.0 * size, 0.0, a, a + TAU)],
+                    vec![arc(8.0 * size, 16.0 * size, b, b + TAU)],
+                ];
+                let m = made(&sections, 1, Scope::Full);
+                assert_eq!(counts(&m.body), ([1, 3, 2], 2));
+                near(area_of(&m.body), 560.0 * PI * size * size, 1e-9);
+                let Surface::Cone(cone) = m.body.faces().next().unwrap().surface() else {
+                    panic!("not a cone: {a} {b} {size}");
+                };
+                let through = m.faces.certificate.through;
+                assert!(through <= m.body.resolution().zone().mm());
+                let radial = Vec3::new(fmath::cos(a), fmath::sin(a), 0.0);
+                for (v, r) in [(0.0, 20.0 * size), (16.0 * size, 8.0 * size)] {
+                    let start = Point3::new(0.0, 0.0, v) + radial * r;
+                    let miss = cone.point(Point2::new(0.0, v)).distance(start);
+                    assert!(miss <= through, "{a} {b} {size}: {miss} past {through}");
+                    let end = m.body.vertices().map(|p| p.point().distance(start));
+                    assert!(end.fold(f64::INFINITY, f64::min) <= through);
+                }
+            }
+        }
+    }
+    assert!(rounded[0] > 0 && rounded[1] > 0, "{rounded:?}");
+}
+
+/// A start of 1e6 or 1e8 rounds the turn's length by more than a turn's own last places, but leaves
+/// under 1e-6 mm of the rim open, which the certificate counts: the cone.
+#[test]
+fn a_whole_turn_begun_far_off_makes_the_cone_while_its_rim_closes() {
+    for (from, other) in [(1e6, 1e6), (1e8, 1e8), (1e8, 0.0)] {
+        let short = (from + TAU - from - TAU).abs();
+        assert!(short > 1e-11);
+        let sections = [
+            vec![arc(20.0, 0.0, from, from + TAU)],
+            vec![arc(8.0, 16.0, other, other + TAU)],
+        ];
+        let m = made(&sections, 1, Scope::Full);
+        assert_eq!(counts(&m.body), ([1, 3, 2], 2));
+        assert!(matches!(
+            m.body.faces().next().unwrap().surface(),
+            Surface::Cone(_)
+        ));
+        let through = m.faces.certificate.through;
+        assert!(through >= 20.0 * short * 0.999, "the gap is counted");
+        assert!(through <= m.body.resolution().zone().mm());
+    }
+}
+
+/// Beside a start of 1e14 a double's last place is a hundredth of a radian: the arc stored for
+/// `[start, start + TAU]` is 6.28125 long and leaves 0.0387 mm of the 20 mm circle open. It is the
+/// open arc it says it is, on either ring and drawn either way, as the same length from 0 is.
+#[test]
+fn an_arc_short_of_a_turn_is_no_circle() {
+    let ring = |r: f64, z: f64, [a, b]: [f64; 2], sense: Sense| {
+        let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let c = Circle::new(frame, Length::from_mm(r), sense).unwrap();
+        vec![PatchSide::new(
+            Curve::Circle(c),
+            Extent1d::new(a, b).unwrap(),
+        )]
+    };
+    let far = 1e14 + TAU - 1e14;
+    assert_eq!(far, 6.28125);
+    for sense in [Sense::Forward, Sense::Reversed] {
+        for h in [16.0, -16.0] {
+            for open in [[1e14, 1e14 + TAU], [0.0, far], [1e15, 1e15 + TAU]] {
+                let first = [
+                    ring(20.0, 0.0, open, sense),
+                    ring(8.0, h, [0.0, TAU], sense),
+                ];
+                let last = [
+                    ring(20.0, 0.0, [0.0, TAU], sense),
+                    ring(8.0, h, open, sense),
+                ];
+                for sections in [first, last] {
+                    assert_eq!(refused(&sections, 1), LoftRefusal::Mixed { section: 1 });
+                }
+                let both = [ring(20.0, 0.0, open, sense), ring(8.0, h, open, sense)];
+                let m = made(&both, 1, Scope::Full);
+                assert!(matches!(
+                    m.body.faces().next().unwrap().surface(),
+                    Surface::Nurbs(_)
+                ));
+                assert_eq!(counts(&m.body), ([1, 4, 4], 4), "an open strip");
+            }
+            // An arc that overruns its start is no strip of what it has over: past the form's
+            // tolerance it is refused, a hair past it is the whole circle, and no cone.
+            let whole = ring(8.0, h, [0.0, TAU], sense);
+            let over = [ring(20.0, 0.0, [0.0, 6.296875], sense), whole.clone()];
+            let named = LoftRefusal::Form {
+                section: 0,
+                curve: 0,
+            };
+            assert_eq!(refused(&over, 1), named);
+            let hair = 1e11 + 0.9;
+            assert!(hair + TAU - hair > TAU + 1e-6);
+            let m = made(
+                &[ring(20.0, 0.0, [hair, hair + TAU], sense), whole],
+                1,
+                Scope::Full,
+            );
+            assert!(matches!(
+                m.body.faces().next().unwrap().surface(),
+                Surface::Nurbs(_)
+            ));
+            near(area_of(&m.body), 560.0 * PI, 1e-9);
+        }
+    }
+}
+
 #[test]
 fn a_sheet_needs_two_whole_coaxial_circles_for_a_cone() {
     use scx_brep::op::{Cx, NoTrace, Settings};

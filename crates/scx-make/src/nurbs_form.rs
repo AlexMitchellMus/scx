@@ -9,7 +9,7 @@ use scx_curve::{Circle, Curve, CurveError, Ellipse, INNER_POLE_ZONE};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::conic::DEFAULT_ANGLE_TOL;
 use scx_nurbs::{CircularArc, ConicDegree, KnotVector, NurbsCurve, NurbsError};
 
@@ -288,25 +288,44 @@ pub(crate) fn held_piece(
     NurbsCurve::new(knots, cut.points().to_vec(), weights).map_err(FormFault::Nurbs)
 }
 
+/// The axes `x`, `y` turned to where `interval` begins, and the degrees it sweeps from there. The
+/// form is built from its own start: an angle taken to degrees keeps its size, and what that rounds,
+/// a last place of the angle, would turn the whole arc.
+///
+/// Whole turns are one turn, within the tolerance an arc just short of one closes in. An arc that
+/// runs on past its own start by more has no form: only what it has over a turn would be built.
+fn from_start(x: Vec3, y: Vec3, interval: Extent1d) -> Result<(Vec3, Vec3, f64), FormFault> {
+    let (sin, cos) = fmath::sin_cos(interval.min());
+    let mut sweep = interval.length().to_degrees();
+    if sweep > 360.0 {
+        if (sweep - 360.0 * (sweep / 360.0).round()).abs() > DEFAULT_ANGLE_TOL {
+            return Err(FormFault::Interval);
+        }
+        sweep = 360.0;
+    }
+    Ok((x * cos + y * sin, y * cos - x * sin, sweep))
+}
+
 /// The rational quadratic form of circle `c` over `interval` with its knots over `[0, 1]`
 /// (its spans' joints at exact fractions there, whatever the interval).
 ///
 /// # Errors
 ///
-/// [`FormFault::Interval`] when the arc has no form.
+/// [`FormFault::Interval`] when the arc has no form, one that overruns its own start among them.
 pub(crate) fn circle_form(c: &Circle, interval: Extent1d) -> Result<NurbsCurve<3>, FormFault> {
     let frame = c.frame();
     let y = match c.sense() {
         Sense::Forward => frame.y().as_vec(),
         Sense::Reversed => -frame.y().as_vec(),
     };
+    let (x, y, sweep) = from_start(frame.x().as_vec(), y, interval)?;
     let arc = CircularArc {
         center: frame.origin().to_array(),
-        x: frame.x().as_vec().to_array(),
+        x: x.to_array(),
         y: y.to_array(),
         radius: c.radius().mm(),
-        start: interval.min().to_degrees(),
-        end: interval.max().to_degrees(),
+        start: 0.0,
+        end: sweep,
     };
     NurbsCurve::circular_arc(&arc, DEFAULT_ANGLE_TOL, ConicDegree::Quadratic)
         .map_err(|_| FormFault::Interval)
@@ -319,7 +338,7 @@ pub(crate) fn circle_form(c: &Circle, interval: Extent1d) -> Result<NurbsCurve<3
 ///
 /// # Errors
 ///
-/// [`FormFault::Interval`] when the arc has no form.
+/// [`FormFault::Interval`] when the arc has no form, one that overruns its own start among them.
 pub(crate) fn ellipse_form(e: &Ellipse, interval: Extent1d) -> Result<NurbsCurve<3>, FormFault> {
     let frame = e.frame();
     let (x, y) = (frame.x().as_vec(), frame.y().as_vec());
@@ -327,13 +346,14 @@ pub(crate) fn ellipse_form(e: &Ellipse, interval: Extent1d) -> Result<NurbsCurve
         Sense::Forward => y,
         Sense::Reversed => -y,
     };
+    let (from, across, sweep) = from_start(Vec3::X, Vec3::Y, interval)?;
     let arc = CircularArc {
         center: [0.0; 3],
-        x: [1.0, 0.0, 0.0],
-        y: [0.0, 1.0, 0.0],
+        x: from.to_array(),
+        y: across.to_array(),
         radius: 1.0,
-        start: interval.min().to_degrees(),
-        end: interval.max().to_degrees(),
+        start: 0.0,
+        end: sweep,
     };
     let unit = NurbsCurve::circular_arc(&arc, DEFAULT_ANGLE_TOL, ConicDegree::Quadratic)
         .map_err(|_| FormFault::Interval)?;
@@ -374,6 +394,32 @@ mod tests {
     use scx_nurbs::Approach;
 
     use super::*;
+
+    /// A form begins and ends where its curve does, however large the angle is written: through
+    /// degrees a start of 1e11 turned the arc by up to 1.5e-5.
+    #[test]
+    fn a_form_begins_at_its_own_angle() {
+        let mm = Length::from_mm;
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let c = Circle::new(Frame::WORLD, mm(20.0), sense).unwrap();
+            let e = Ellipse::new(Frame::WORLD, mm(20.0), mm(8.0), sense).unwrap();
+            for from in [0.0, 0.9, 1e4, 1e11 + 0.9, 1e14] {
+                for sweep in [1.0, 3.0, 6.0] {
+                    let on = Extent1d::new(from, from + sweep).unwrap();
+                    for (form, curve) in [
+                        (circle_form(&c, on).unwrap(), Curve::Circle(c)),
+                        (ellipse_form(&e, on).unwrap(), Curve::Ellipse(e)),
+                    ] {
+                        let ends = [form.points().first(), form.points().last()];
+                        for (p, t) in ends.into_iter().zip([on.min(), on.max()]) {
+                            let miss = Point3::from_array(*p.unwrap()).distance(curve.point(t));
+                            assert!(miss <= 1e-12, "{from} {sweep}: {miss}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /// A hyperbola's form over a span cut into arcs lies on the branch: every station of the
     /// form is within rounding of `(x / a)^2 - (y / b)^2 = 1` with `x > 0`, and its ends are

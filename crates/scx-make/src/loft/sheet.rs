@@ -42,6 +42,8 @@ use scx_brep::op::{Cx, Warning, note_owed};
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_num::budget::Stop;
 use scx_num::cert::Owed;
+use scx_num::certified::gamma;
+use scx_num::interval::round_up;
 
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
@@ -181,29 +183,65 @@ pub fn loft_sheet(
     } else {
         Starts::Nearest
     };
-    let (rows, round) = rows(chains, starts, cx.doc.resolution().zone().mm())?;
+    let zone = cx.doc.resolution().zone().mm();
+    let (rows, round) = rows(chains, starts, zone)?;
     let how = match (leaves, sections) {
         (Some(ends), _) => Some(Condition::Leaves(Leaves { ends, rule })),
-        (None, [a, b]) if round && cx.promotes() => one_turn(a)
-            .zip(one_turn(b))
+        (None, [a, b]) if round && cx.promotes() => one_turn(a, zone)
+            .zip(one_turn(b, zone))
             .map(|(a, b)| Condition::Circles([a, b])),
         _ => None,
     };
     sheet(&rows, round, degree, how, cx)
 }
 
-/// One full circle as drawn. Matching can restart longer intervals and
-/// the arc form can close a short one within its angle tolerance.
-fn one_turn(sides: &[PatchSide]) -> Option<&Circle> {
-    match sides {
-        [
-            PatchSide {
-                curve: Curve::Circle(c),
-                interval,
-            },
-        ] if interval.length() == TAU => Some(c),
-        _ => None,
-    }
+/// A section that is one full turn of a circle as drawn.
+#[derive(Clone, Copy)]
+pub(super) struct OneTurn<'a> {
+    pub(super) circle: &'a Circle,
+    /// Where it starts.
+    pub(super) start: Point3,
+    /// How far its end stands from its start.
+    pub(super) open: f64,
+}
+
+/// `sides` as one turn of a circle: its length a turn but for [`turn_slack`] and what storing its
+/// ends rounds off, and those ends, as the circle puts them, within a quarter of `zone`, the most
+/// the cone may move. The second is what holds a far start: beside 1e14 a double's last place is a
+/// hundredth of a radian, and `start + TAU` rounds to an arc visibly open. Two turns are not one,
+/// and an arc from 0 short by 1e-10 stays what it is, though its form closes.
+fn one_turn(sides: &[PatchSide], zone: f64) -> Option<OneTurn<'_>> {
+    let [
+        PatchSide {
+            curve: Curve::Circle(circle),
+            interval,
+        },
+    ] = sides
+    else {
+        return None;
+    };
+    let start = circle.point(interval.min());
+    let open = round_up(start.distance(circle.point(interval.max())));
+    let stored = gamma(2) * interval.min().abs().max(interval.max().abs());
+    let turn = (interval.length() - TAU).abs() <= turn_slack() + stored && open <= zone / 4.0;
+    turn.then_some(OneTurn {
+        circle,
+        start,
+        open,
+    })
+}
+
+/// What writing a turn as `start + TAU` may lose of its length, radians: a last place of the
+/// numbers up to about fifty turns, 4.5e-14.
+fn turn_slack() -> f64 {
+    TAU * gamma(64)
+}
+
+/// Whether `interval` goes the whole way round a circle, so that every start on it is one of the
+/// arc's own points and the circle can be started at any. One short of a turn by more than
+/// [`turn_slack`] has a gap that would move with the start.
+fn goes_round(interval: Extent1d) -> bool {
+    interval.length() >= TAU - turn_slack()
 }
 
 /// [`loft_sheet`] with no leaves through the stations of a sweep round a closed smooth path,
@@ -326,7 +364,7 @@ fn end_normals(rows: &[Row], ends: [LoftEnd; 2]) -> Result<[Option<Vec3>; 2], Lo
 #[derive(Clone, Copy)]
 pub(super) enum Condition<'a> {
     /// Free ends, each a full circle, matched by [`turn`].
-    Circles([&'a Circle; 2]),
+    Circles([OneTurn<'a>; 2]),
     /// Leaves ([`left`]).
     Leaves(Leaves),
     /// The solid loft's ends ([`skin_between`]), with the end rows' plane normals.
@@ -812,9 +850,25 @@ impl Chain {
         leave_points: bool,
     ) -> Result<Self, LoftError> {
         let refused = |r| LoftError::Refused(r);
+        let circle = match sides {
+            [
+                PatchSide {
+                    curve: Curve::Circle(c),
+                    interval,
+                },
+            ] if goes_round(*interval) => Some((*c, false)),
+            _ => None,
+        };
         let mut pieces = Vec::with_capacity(sides.len());
         for (curve, side) in sides.iter().enumerate() {
-            let form = skin_form(&side.curve, side.interval).map_err(|f| match f {
+            // A full circle's knots stay at the exact quarters, as [`Chain::restarted`]'s do: carried
+            // to an interval such as `[0.9, 0.9 + TAU]` and back they can miss them by a rounding,
+            // and the wall to the next circle would be cut into slivers there.
+            let form = match (&side.curve, circle) {
+                (Curve::Circle(c), Some(_)) => circle_form(c, side.interval),
+                _ => skin_form(&side.curve, side.interval),
+            }
+            .map_err(|f| match f {
                 FormFault::Nurbs(e) => LoftError::from(e),
                 FormFault::Interval => refused(LoftRefusal::Form { section, curve }),
             })?;
@@ -860,15 +914,6 @@ impl Chain {
                 return Err(e);
             }
         }
-        let circle = match sides {
-            [
-                PatchSide {
-                    curve: Curve::Circle(c),
-                    interval,
-                },
-            ] if interval.max() - interval.min() >= TAU => Some((*c, false)),
-            _ => None,
-        };
         Ok(Self {
             pieces,
             point,
@@ -1358,8 +1403,12 @@ fn written(
             && vs.len() == 2
             && made.surface.degree(ParamAxis::V) == 1
         {
-            let ([a, b], sense) = Ring::circles(circles);
-            if let Some(side) = frustum(&a, &b, &made.surface, sense, zone, cx) {
+            let [first, last] = circles;
+            let ([a, b], sense) = Ring::circles([first.circle, last.circle]);
+            // The first circle starts where it was drawn, the last where it was matched to it. What
+            // a turn leaves open its end moves by.
+            let drawn = Some((first.start, first.open.max(last.open)));
+            if let Some(side) = frustum((&a, &b), &made.surface, drawn, sense, zone, cx) {
                 let (mut side, moved) = side?;
                 let _ = note_owed(&mut side.body, cx.scratch, mark);
                 let wall = LoftSheet {
