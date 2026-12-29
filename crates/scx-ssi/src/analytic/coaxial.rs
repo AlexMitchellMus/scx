@@ -1849,7 +1849,9 @@ pub(super) fn coaxial_told(
         Revolution::of(a, ae),
         Revolution::of(b, be),
     ) else {
-        return Closed::General;
+        // A section of its own on one side at least (row PF12005).
+        return super::parallels::meet(a, ae, b, be, tol, zone)
+            .map_or(Closed::General, Closed::Solved);
     };
     if let (Form::Sphere { r: r1 }, Form::Sphere { r: r2 }) = (ra.form, rb.form) {
         let d = (rb.axes.o - ra.axes.o).length();

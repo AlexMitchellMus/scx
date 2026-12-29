@@ -67,12 +67,15 @@
 //! and undecided the pair falls through. Only what is left after the cut to the heights both
 //! walls have there is compared, and one counted in another must cross or touch the same way.
 
+use std::sync::Arc;
+
 use scx_curve::{Curve, Line};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
-use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::super::{Contact, Intersection, IntersectionCurve, IntersectionPoint, TANGENT_SINE};
@@ -85,6 +88,9 @@ const STEPS: usize = 32;
 /// The most halvings of a pair: a crossing or a touch is isolated in a few dozen, and profiles that
 /// run together never are.
 const HALVINGS: usize = 512;
+
+/// The work one distance of a point from a curve may take.
+const DISTANCE: u64 = 1 << 16;
 
 /// The most pairs of whole spans looked at.
 const MAX_PAIRS: usize = 1 << 16;
@@ -471,6 +477,160 @@ pub(in super::super) fn pair(
         ));
     }
     Some(Intersection::pieces(curves, points))
+}
+
+/// A plane curve in the `x, y` plane, one of two that [`sections`] meets.
+pub(in super::super) struct Section {
+    pub(in super::super) curve: NurbsCurve<3>,
+    /// The stretch of it that counts, and its period where it is closed and the stretch may run
+    /// over its seam.
+    pub(in super::super) window: [f64; 2],
+    pub(in super::super) period: Option<f64>,
+}
+
+/// A place where two [`Section`]s meet.
+pub(in super::super) struct Crossing {
+    /// The parameters, each in its curve's own domain, and the points there.
+    pub(in super::super) at: [f64; 2],
+    pub(in super::super) points: [Vec3; 2],
+    pub(in super::super) contact: Contact,
+}
+
+/// Where two plane curves meet, each meeting once (module docs), what is read of either standing
+/// `w` at most off what it is read for: the walls of the two over one stretch of the plane's normal.
+/// `None` where that is not proved, or where it is not whether a lens between two crossings is
+/// thinner than `zone`: within `w` of it, what is read of a lens may be on the one side and a part
+/// of the surfaces' own on the other.
+pub(in super::super) fn sections(
+    [a, b]: [Section; 2],
+    w: f64,
+    tol: f64,
+    zone: f64,
+) -> Option<Vec<Crossing>> {
+    let e = Vec3::new(0.0, 0.0, 1.0);
+    let wall = |s: Section| -> Option<Wall> {
+        let [p0, p1] = s.window;
+        let (lo, hi) = s.curve.knot_vector().ends();
+        if !(p1 > p0 && (s.period.is_some() || (p0 >= lo && p1 <= hi))) {
+            return None;
+        }
+        let up = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).ok()?;
+        Some(Wall {
+            sw: Swept {
+                profile: s.curve,
+                lambda: NurbsCurve::new(up, vec![[0.0], [1.0]], None).ok()?,
+                e,
+                sweep: ParamAxis::U,
+                rising: true,
+                off: w,
+                close: w,
+            },
+            period: s.period,
+            window: s.window,
+            heights: [0.0, 1.0],
+            up: e,
+        })
+    };
+    let (a, b) = (wall(a)?, wall(b)?);
+    let w = w + REL_SLACK * (1.0 + a.scale() + b.scale());
+    if w.is_nan() || w > 0.25 * tol {
+        return None;
+    }
+    let told = |(m, _): (Found, [f64; 2])| Crossing {
+        at: m.meet.at,
+        points: m.points,
+        contact: m.meet.contact,
+    };
+    let view = View { e, w, tol, zone };
+    let meets = view.meets(&a, &b)?;
+    let met = view.once(&a, &b, meets)?;
+    // Two that stay two are a lens not proved thinner than the zone; here it is to be proved no
+    // thinner. Every lens has a side on either curve, so the one curve's stretches tell of all.
+    if met.len() > 1 {
+        let at = |i: usize| -> Option<Vec<f64>> {
+            met.iter().map(|(m, _)| m.meet.at.get(i).copied()).collect()
+        };
+        if !parted(&a, &b, at(0)?, zone + w)? && !parted(&b, &a, at(1)?, zone + w)? {
+            return None;
+        }
+    }
+    Some(met.into_iter().map(told).collect())
+}
+
+/// The most steps for the place on a stretch that stands farthest from the other curve: each keeps
+/// less than two thirds of it, and it is as good as found where its distance is, to the rounding.
+const NARROWINGS: usize = 40;
+
+/// Whether on every stretch of `a` between two of its places `at`, in its own domain, that follow one
+/// another in its window, a point is proved `by` or more away from all of `b`. `None` where a
+/// distance is not told.
+// perf: one certified distance for a stretch that is plainly that far off at its middle; the corners
+// and some 80 more for one that is hardly or not.
+fn parted(a: &Wall, b: &Wall, mut at: Vec<f64>, by: f64) -> Option<bool> {
+    let (lo, hi) = a.sw.profile.knot_vector().ends();
+    let [p0, p1] = a.window;
+    if let Some(l) = a.period {
+        // in the window's own period, and round to the first again where it holds a whole one
+        let coarse = 4.0 * f64::EPSILON * (p0.abs().max(p1.abs()) + hi.abs().max(lo.abs()));
+        for t in &mut at {
+            *t += l * ((p0 - coarse - *t) / l).ceil();
+        }
+        at.sort_by(f64::total_cmp);
+        if p1 - p0 >= l - coarse {
+            at.push(at.first()? + l);
+        }
+    } else {
+        at.sort_by(f64::total_cmp);
+    }
+    let own = |t: f64| match a.period {
+        Some(l) => (t - l * ((t - lo) / l).floor()).clamp(lo, hi),
+        None => t,
+    };
+    let other = Curve::Nurbs(Arc::new(b.sw.profile.clone()));
+    // over all of a closed curve, which can only bring it nearer
+    let over = match b.period {
+        Some(_) => None,
+        None => Some(Extent1d::new(b.window[0], b.window[1])?),
+    };
+    let off = |t: f64| -> Option<f64> {
+        let [p, _] = a
+            .read(own(t), Approach::Above)
+            .or_else(|| a.read(own(t), Approach::Below))?;
+        let (mut budget, stop) = (Budget::new(DISTANCE), Stop::new());
+        let found = other.invert_within(pt([p.x, p.y, p.z]), over.as_ref(), &mut budget, &stop);
+        Some(found.ok()?.foot().distance)
+    };
+    for (&s, &t) in at.iter().zip(at.iter().skip(1)) {
+        if off(0.5 * (s + t))? >= by {
+            continue;
+        }
+        let copies = a.period.map_or_else(
+            || vec![0.0],
+            |l| {
+                let from = ((s - lo) / l).floor();
+                vec![from * l, (from + 1.0) * l]
+            },
+        );
+        let corners = a.sw.profile.knots().iter();
+        let mut far = false;
+        for k in corners.flat_map(|&k| copies.iter().map(move |c| k + c)) {
+            far = far || (k > s && k < t && off(k)? >= by);
+        }
+        let (mut x, mut y) = (s, t);
+        for _ in 0..NARROWINGS {
+            if far || y <= x {
+                break;
+            }
+            let (p, q) = (x + (y - x) / 3.0, y - (y - x) / 3.0);
+            let (m, n) = (off(p)?, off(q)?);
+            far = m.max(n) >= by;
+            if m < n { x = p } else { y = q }
+        }
+        if !far {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 /// The plane the profiles are seen in, square to `e`.
