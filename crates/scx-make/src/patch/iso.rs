@@ -158,6 +158,8 @@ const CORNER_SHARE: f64 = 0.1;
 /// the rows fade back in (the pin's `CLASH_SHARE`); also the share of a spoke near an inner
 /// corner whose angle is not held.
 const CLASH_SHARE: f64 = 0.15;
+/// The points a side the rim's plan is read at ([`rim_plan`]).
+const PLAN_SAMPLES: usize = 8;
 /// The fold check's grid (the pin's `FOLD_SAMPLES`).
 const FOLD_SAMPLES: usize = 24;
 /// The grid [`past_rim`] reads each patch on.
@@ -305,7 +307,8 @@ pub struct IsoFaces {
 /// a ring with no face across and no point, read before any crown, stands past its rim (a
 /// ring that passes is not proved to stay within it); [`PatchUnsupported::IsoRimCorner`] at a ring's corner
 /// between walls standing up from it; [`PatchUnsupported::IsoSingular`] where a space's
-/// solve is singular or not finite; as [`super::coons`] for the sides; what
+/// solve is singular or not finite, or, through points, would be near it: a freed crease on
+/// a rim with a side of several edges; as [`super::coons`] for the sides; what
 /// `stations` returns; [`PatchError::Exhausted`] and [`PatchError::Stopped`].
 pub fn iso_fill(
     sides: &[PatchSide],
@@ -419,6 +422,12 @@ fn iso_within(
         };
         corner_orders(&lw, &mut ends, size, spec.angle_tol)?
     };
+    // With no face across, a ring freed at a crease lies over its rim's plan.
+    let plan = if layout == IsoLayout::Ring && order == 0 {
+        rim_plan(&lw)?
+    } else {
+        None
+    };
     let mut extra: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
     let mut spans = [1usize; 2];
     loop {
@@ -426,6 +435,15 @@ fn iso_within(
         budget.charge(1).map_err(PatchError::Exhausted)?;
         let quilt = Quilt::new(layout, &lw, &extra, degree, spec, &faces)?;
         let shared = !quilt.seams.is_empty();
+        let freed = quilt.seams.iter().any(|s| s.crease);
+        // A side of several edges has a full knot at each joint, wherever that falls, and a freed
+        // crease asks for spans of an eighth: beside a joint they leave a sliver, whose energy
+        // sets the scale of the whole fairing. The solve is singular then, or it passes for
+        // regular with an answer that rounding chose, and rolls over or bulges on a clean body.
+        // Its answers cannot be told apart, so none is given (row PF11841).
+        if freed && order == 0 && !spec.points.is_empty() && shares.iter().any(|s| s.len() > 1) {
+            return Err(PatchError::Unsupported(PatchUnsupported::IsoSingular));
+        }
         let at = placed(sides, &work, &lw, &shares, &quilt, stations, &corners)?;
         let fewest = |d: usize| {
             quilt
@@ -442,7 +460,8 @@ fn iso_within(
             continue;
         }
         let (quilt, achieved, along) = solve(quilt, &at, spec)?;
-        let folded = quilt.patches.iter().any(folds);
+        let folded = quilt.patches.iter().any(folds)
+            || (freed && plan.is_some_and(|up| turned_over(&quilt, up, spec.angle_tol)));
         let mut wanted = along.missing(order, size, spec.angle_tol);
         if folded || achieved.point_deviation > spec.tol {
             wanted = [true; 2];
@@ -3581,6 +3600,55 @@ fn foot_in(patch: &Patch, target: Vec3, uv: [f64; 2]) -> [f64; 2] {
         v = (v - (aa * gb - ab * ga) / det).clamp(0.0, 1.0);
     }
     [u, v]
+}
+
+/// The way a ring's rim, the sides `lw`, winds: the unit normal it runs round counter-clockwise,
+/// where the rim seen along it is an outline that does not cross itself; `None` where it is no
+/// such outline. Read on the rim's chords, [`PLAN_SAMPLES`] a side.
+fn rim_plan(lw: &[Side]) -> Result<Option<Vec3>, PatchError> {
+    let mut p = Vec::with_capacity(PLAN_SAMPLES * lw.len());
+    for side in lw {
+        for i in 0..PLAN_SAMPLES {
+            p.push(on_work(side, i as f64 / PLAN_SAMPLES as f64)?.0.to_vec());
+        }
+    }
+    let first = p.first().copied().unwrap_or(Vec3::ZERO);
+    let chords = || p.iter().copied().zip(p.iter().copied().cycle().skip(1));
+    let area = chords().fold(Vec3::ZERO, |a, (x, y)| a + (x - first).cross(y - first));
+    let Some(up) = area.normalized().map(scx_num::math::UnitVec3::as_vec) else {
+        return Ok(None);
+    };
+    let left = |a: Vec3, b: Vec3, c: Vec3| (b - a).cross(c - a).dot(up) > 0.0;
+    let crosses = |(a, b): (Vec3, Vec3), (c, d): (Vec3, Vec3)| {
+        left(a, b, c) != left(a, b, d) && left(c, d, a) != left(c, d, b)
+    };
+    let all: Vec<_> = chords().collect();
+    let n = all.len();
+    for (i, x) in all.iter().enumerate() {
+        for (j, y) in all.iter().enumerate().skip(i + 2) {
+            // the last chord ends where the first starts
+            if !(i == 0 && j + 1 == n) && crosses(*x, *y) {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(up))
+}
+
+/// Whether a ring over a rim that is an outline seen along `up` ([`rim_plan`]) faces away from
+/// `up` anywhere, by more than `angle`, on the fold check's grid: it lies over itself there. The
+/// normals beside one another need not turn sharply for it, as [`folds`] asks: a near singular
+/// solve rolls a patch over smoothly (row PF11841).
+fn turned_over(quilt: &Quilt, up: Vec3, angle: f64) -> bool {
+    let n = FOLD_SAMPLES;
+    quilt.patches.iter().any(|patch| {
+        (0..=n).any(|i| {
+            (0..=n).any(|j| {
+                let uv = [i as f64 / n as f64, j as f64 / n as f64];
+                patch.normal(uv).is_some_and(|m| m.dot(up) < -angle)
+            })
+        })
+    })
 }
 
 /// Whether the patch folds back on itself: on a grid its normal reverses between

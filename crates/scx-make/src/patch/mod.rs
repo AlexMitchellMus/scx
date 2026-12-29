@@ -834,7 +834,8 @@ pub enum PatchUnsupported {
         past: f64,
     },
     /// A solve of [`iso_fill`]'s inside met a pivot not positive and finite, or gave a result not
-    /// finite. It doesn't say why, nor that no fill exists.
+    /// finite, or a rim gives equations near that: through points, a side of several edges beside a
+    /// crease the rim turns out of its plane by. It doesn't say why, nor that no fill exists.
     IsoSingular,
     /// A loop [`iso_fill`] has no layout for: fewer than three corners not in four pieces
     /// (the pin's ring takes four); the sides given and the corners among them.

@@ -178671,6 +178671,15 @@ Offset Face on the wall of a pocket or bar whose roof folds, the next wall leani
 - slow-downs: none for a joint with all its normals; up to eight more point readings where one is missing.
 - Tests: `a_crease_past_a_station_with_no_normal_is_read` in crates/scx-repair/src/patch/tangency.rs (both ways along the edge, either side first, a flat control). `a_fill_creased_at_its_rim_s_corners_says_so` in crates/scx-repair/tests/creased_rim.rs holds each angle to the formula within 1e-6, two and four arcs, rises 0 to 0.3 of the radius.
 
+## PF11841, as built (12-29): a G0 fill through a point over a joint inside a ring's side is refused
+
+- **What was wrong.** With a crease of the rim freed (12-28), G0 fills through a point are solved that were refused before. Over a rim whose ring side runs over a joint of two arcs some came out rolled over on themselves, or bulging past the rim, on a body that checks clean: tube of radius 10, arcs at 0, 0.6131, pi and 4 radians, one half rising by 3 and the other by 1.5, through (0, 0, 23) and through (3, 4, 21.5).
+- **Why.** The joint is a full knot of the side, at 0.39 here. A freed crease asks for eight spans, whose break at 0.375 leaves a sliver of a span beside it. Its bending energy sets the scale of the whole fairing, which falls under the rounding of the conditions. The solve is then singular, as most were, or passes for regular with an answer that rounding chose.
+- **What changed.** Such a fill (a freed crease, no face across, through points, a side of several edges) is refused as `IsoSingular` before it is solved. Behind it a second net: over a rim that is an outline seen from above, a ring freed at a crease that faces down anywhere on the fold check's grid counts as folded. `folds` asks only whether normals beside one another turn sharply, and these roll over smoothly. Fills with no freed crease are untouched by both.
+- **Left for later.** Joints on the refinement's own breaks take the sliver away: with that, 32 fills over the four uneven arcs built and none faced down. It changes every ring fill with several edges on a side, so it is a step of its own. At rises of 0.001 and 0.005 on a radius of 9, where nothing is freed, rims with a joint inside a side are filled with waves of up to eight times the rise; 0.1.0 gave the same ones over three arcs.
+- forgone: the right ones among the refused fills. slow-downs: none; the refusal comes before the solve, the facing check reads what `folds` reads.
+- Tests: `a_fill_over_a_joint_inside_a_side_is_refused` in crates/scx-repair/tests/creased_rim.rs, nine cuts of the rim on radii 9 and 12, Prove and Sample.
+
 ## PF11658 as built (2026-12-29): a weld's rounded bead in passes
 
 A bead's shaped end is a net whose rim edges are recorded to 0.01. It stands up to 4e-4 over the bead's crown in the last

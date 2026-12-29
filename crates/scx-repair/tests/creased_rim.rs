@@ -48,6 +48,12 @@ fn prism(outline: Vec<Segment>, on: &Frame, high: f64) -> Brep {
 /// The upright tube of radius `r`, closed below, whose open rim is at the height
 /// `TOP + rise |y| / r`, in the arcs that start at `from` (radians).
 fn tube(r: f64, rise: f64, from: &[f64]) -> Brep {
+    uneven(r, [rise; 2], from)
+}
+
+/// [`tube`] whose rim rises by `rises[0]` for y < 0 and by `rises[1]` for y > 0.
+fn uneven(r: f64, rises: [f64; 2], from: &[f64]) -> Brep {
+    let rise = rises[0].max(rises[1]);
     let at = |a: f64| Point2::new(r * a.cos(), r * a.sin());
     let arcs = (0..from.len())
         .map(|i| {
@@ -58,7 +64,8 @@ fn tube(r: f64, rise: f64, from: &[f64]) -> Brep {
     let post = prism(arcs, &Frame::WORLD, TOP + rise + r);
     // What stands over the two planes, across the tube.
     let (w, high) = (1.5 * r, TOP + 2.0 * (rise + r));
-    let mut outline = vec![(-w, TOP + 1.5 * rise), (w, TOP + 1.5 * rise), (w, high)];
+    let [low, up] = rises.map(|x| TOP + 1.5 * x);
+    let mut outline = vec![(-w, low), (w, up), (w, high)];
     outline.push((-w, high));
     if rise > 0.0 {
         outline.insert(1, (0.0, TOP));
@@ -162,4 +169,112 @@ fn a_fill_creased_at_its_rim_s_corners_says_so() {
             }
         }
     }
+}
+
+/// A G0 fill through a point over a creased rim, one half rising as fast as the other or twice as
+/// fast. Where a side of the ring runs over a joint of two arcs the equations are near singular:
+/// most solves failed, others gave a patch rolled over on itself or bulging past the rim, on a
+/// body that checks clean. Such a rim is refused by name. The others are filled right: facing up
+/// all over, between the rim's heights, and for a point half way up within half as much again of
+/// the least area over the disc, `rise^2 / pi` for each half.
+#[test]
+fn a_fill_over_a_joint_inside_a_side_is_refused() {
+    let q = FRAC_PI_2;
+    let sets: [(&str, &[f64], bool); 9] = [
+        ("2", &[0.0, PI], true),
+        ("3", &[0.0, q, PI], true),
+        ("4", &[0.0, q, PI, 3.0 * q], true),
+        ("4 nearly even", &[0.0, q + 1e-3, PI, 3.0 * q + 1e-3], true),
+        ("3 with a short one", &[0.0, 0.6131, PI], false),
+        ("4 uneven", &[0.0, 0.6131, PI, 4.0], false),
+        ("4 turned", &[0.0, q + 0.3, PI, 3.0 * q + 0.3], false),
+        ("5", &[0.0, 0.4, 1.7, PI, 5.0], false),
+        (
+            "6",
+            &[
+                0.0,
+                PI / 3.0,
+                2.0 * PI / 3.0,
+                PI,
+                4.0 * PI / 3.0,
+                5.0 * PI / 3.0,
+            ],
+            false,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (set, from, fills) in sets {
+        for r in [9.0, 12.0] {
+            for (share, other) in [(0.01, 1.0), (0.1, 0.5), (0.3, 1.0), (0.3, 0.5), (0.4, 0.5)] {
+                let rise = share * r;
+                let open = uneven(r, [other * rise, rise], from);
+                let rim = open_edges(&open);
+                for at in [
+                    [0.0, 0.0, 0.5],
+                    [0.0, 0.0, 1.0],
+                    [0.3, 0.4, 0.5],
+                    [-0.3, 0.2, 0.7],
+                ] {
+                    let through = [Point3::new(at[0] * r, at[1] * r, TOP + at[2] * rise)];
+                    for proofs in [Proofs::Sample, Proofs::Prove] {
+                        let name =
+                            format!("{set}: {r} rising {rise}, {other} through {at:?} {proofs:?}");
+                        let p = under(proofs, |cx| {
+                            patch_loop(&open, &rim, Continuity::G0, &through, 0.0, cx)
+                        });
+                        let p = match p {
+                            Ok(p) => p,
+                            Err(e) => {
+                                let e = format!("{e:?}");
+                                if fills || !e.contains("Unsupported(IsoSingular)") {
+                                    wrong.push(format!("{name}: {e}"));
+                                }
+                                continue;
+                            }
+                        };
+                        let (back, area, [lo, hi]) = facing_down(&p);
+                        let past = (TOP - lo).max(hi - TOP - rise);
+                        let least = (1.0 + other * other) * rise * rise / PI;
+                        let more = area - PI * r * r;
+                        let within = at[2] != 0.5 || share < 0.1 || more < 1.5 * least;
+                        if !fills || back > 0 || past > 0.02 * rise || !within {
+                            wrong.push(format!(
+                                "{name}: built, {back} face down, {past} past, {more} for {least}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// How many of the patch's samples face the other way than most of their face, with the area and
+/// the least and largest height read on them.
+fn facing_down(p: &Patched) -> (usize, f64, [f64; 2]) {
+    let (mut back, mut area) = (0, 0.0);
+    let mut heights = [f64::INFINITY, f64::NEG_INFINITY];
+    for f in &p.holes[0].faces {
+        let face = p.done.body.face(*f).unwrap();
+        let b = face.uv_box().unwrap();
+        let (mut up, mut down) = (0, 0);
+        for i in 0..60 {
+            for j in 0..60 {
+                let [u, v] = [i, j].map(|x| (f64::from(x) + 0.5) / 60.0);
+                let uv = Point2::new(
+                    b.min().x + (b.max().x - b.min().x) * u,
+                    b.min().y + (b.max().y - b.min().y) * v,
+                );
+                let jet = face.surface().jet::<1>(uv, [Approach::Above; 2]);
+                let n = jet.get(1, 0).unwrap().cross(jet.get(0, 1).unwrap());
+                area += n.length() * (b.max().x - b.min().x) * (b.max().y - b.min().y) / 3600.0;
+                let z = face.surface().point(uv).z;
+                heights = [heights[0].min(z), heights[1].max(z)];
+                if n.z > 0.0 { up += 1 } else { down += 1 }
+            }
+        }
+        back += up.min(down);
+    }
+    (back, area, heights)
 }
