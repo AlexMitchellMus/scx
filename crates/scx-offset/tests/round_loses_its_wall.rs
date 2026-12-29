@@ -410,6 +410,41 @@ fn a_slanted_riser_takes_the_round_up_to_its_new_edge() {
     }
 }
 
+/// A third face that moves with the two, the block's front or its back, says nothing of the
+/// round: it ends at the riser's new edge as without it, whichever is picked first.
+#[test]
+fn a_slanted_riser_takes_the_round_beside_a_third_pick_too() {
+    for k in [-0.1, 0.1] {
+        let b = step(k, 15.);
+        let riser = b
+            .faces()
+            .find(|f| {
+                f.uses().all(|u| {
+                    let p = u.start().point();
+                    (p.y - 20. - k * (p.x - 40.)).abs() < 1e-9 && p.z >= 20. - 1e-9
+                })
+            })
+            .unwrap()
+            .id();
+        let (low, side) = ((top(&b), mm(-7.)), (riser, mm(-1.)));
+        let shift = (1. + k * k).sqrt();
+        for (y, front) in [(0., 5.), (40., 0.)] {
+            let third = (flat(&b, 1, y, |_| true), mm(-5.));
+            // the low top at 13, the high strip from the front to the riser
+            let high = 800. * (1. - k) - 40. * (shift + front);
+            let plain = 40. * 35. * 13. + 11. * high + 800.;
+            for asks in [
+                [low, side, third],
+                [third, low, side],
+                [side, third, low],
+                [third, side, low],
+            ] {
+                backed(&b, &asks, plain, (15., 20. - shift));
+            }
+        }
+    }
+}
+
 #[test]
 fn a_side_pulled_along_the_round_takes_only_what_loses_its_wall() {
     for k in [-0.1, 0.1, 0.01, 0.] {

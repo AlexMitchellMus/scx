@@ -44,8 +44,7 @@
 //! costs a prism and a Boolean, three to four times what its own route
 //! took where that built the body.
 use super::shoulder::{
-    Levels, Piece, advance, advance_over, cut, level, lumps, neighbours, own_faces, passed, pieces,
-    prism,
+    Piece, advance, advance_over, cut, level, lumps, neighbours, own_faces, passed, pieces, prism,
 };
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
 use crate::thin::outward_plane;
@@ -584,56 +583,24 @@ pub(crate) fn offset_past_flush(
 /// footprint along its normal would leave a sliver at the wall. Move the riser by
 /// the ordinary plane offset first. The edge of the low end then gives the exact
 /// stretch of round to take, even where the riser has passed the whole run.
-///
-/// Both steps have one pick, so neither can come back here with a pair.
+/// What else is picked moves with that end, on what the riser's move leaves: with
+/// one pick less, so this comes to an end.
 fn slanted_riser(
     b: &Brep,
     asks: &[(FaceId, Length)],
     riser: Face<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
-    let &[a, z] = asks else { return Ok(None) };
-    let (side, (low, down)) = if a.0 == riser.id() { (a, z) } else { (z, a) };
-    let Some(end) = b.face(low) else {
+    let Some(&side) = asks.iter().find(|a| a.0 == riser.id()) else {
         return Ok(None);
     };
-    let (Some((p, up)), Some((q, n))) = (outward_plane(end), outward_plane(riser)) else {
-        return Ok(None);
-    };
-    let zone = b.resolution().zone().mm();
-    let eps = 64. * f64::EPSILON;
-    if up.dot(n).abs() > eps
-        || !neighbours(end).contains(&side.0)
-        || riser
-            .uses()
-            .any(|u| (u.start().point() - p).dot(up) < -zone)
-        || level(end, b, -1.).is_none()
-    {
-        return Ok(None);
-    }
+    let rest: Vec<_> = asks.iter().copied().filter(|a| a.0 != side.0).collect();
     let mut budget = cx.budget();
-    let Some(foot) = cx.metered(&mut budget, |cx| foot(b, low, -down.mm(), cx))? else {
-        return Ok(None);
-    };
-    let (None, [round]) = (&foot.outline, &foot.rounds[..]) else {
-        return Ok(None);
-    };
-    let picks = BTreeSet::from([low, side.0]);
-    let Unbacked::Part(w) = unbacked(b, low, round, &picks)? else {
-        return Ok(None);
-    };
-    // The riser must actually bound the unsupported stretch, on the same wall.
-    let way = n.dot(w.along);
-    let edge = if way > 0. {
-        w.at
-    } else {
-        w.at + w.along * w.long
-    };
-    if way.abs() <= eps
-        || n.cross(w.along).length() <= eps
-        || (edge - q).dot(n).abs() > zone
-        || !neighbours(riser).contains(&w.wall)
-    {
+    let mut bounds = false;
+    for &low in &rest {
+        bounds = bounds || cx.metered(&mut budget, |cx| ends_the_round(b, asks, riser, low, cx))?;
+    }
+    if !bounds {
         return Ok(None);
     }
     let first: Done<Moved> = super::stage(
@@ -643,16 +610,71 @@ fn slanted_riser(
         |d| Some(&d.report),
     )?
     .kind();
-    let lost = || super::topology(&[low, side.0]);
-    let [at] = first.changes.faces.kept(low)[..] else {
-        return Err(lost());
-    };
+    let lost = || super::topology(&asks.iter().map(|a| a.0).collect::<Vec<_>>());
+    let left = rest
+        .iter()
+        .map(|&(f, d)| match first.changes.faces.kept(f)[..] {
+            [f] => Ok((f, d)),
+            _ => Err(lost()),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let after = cx
-        .metered(&mut budget, |cx| past_flush(&first.body, &[(at, down)], cx))?
+        .metered(&mut budget, |cx| past_flush(&first.body, &left, cx))?
         .ok_or_else(lost)?;
     let mut made = first.then(after);
-    made.report.closed = passed(b, &[(low, down.mm()), (side.0, side.1.mm())], &made);
+    let ends: Vec<_> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
+    made.report.closed = passed(b, &ends, &made);
     Ok(Some(made))
+}
+
+/// Whether `riser` bounds, slanted, the stretch of a round that the pull of the end `low`
+/// leaves without its wall.
+fn ends_the_round(
+    b: &Brep,
+    asks: &[(FaceId, Length)],
+    riser: Face<'_>,
+    (low, down): (FaceId, Length),
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let Some(end) = b.face(low) else {
+        return Ok(false);
+    };
+    let (Some((p, up)), Some((q, n))) = (outward_plane(end), outward_plane(riser)) else {
+        return Ok(false);
+    };
+    let zone = b.resolution().zone().mm();
+    let eps = 64. * f64::EPSILON;
+    if up.dot(n).abs() > eps
+        || !neighbours(end).contains(&riser.id())
+        || riser
+            .uses()
+            .any(|u| (u.start().point() - p).dot(up) < -zone)
+        || level(end, b, -1.).is_none()
+    {
+        return Ok(false);
+    }
+    let Some(foot) = foot(b, low, -down.mm(), cx)? else {
+        return Ok(false);
+    };
+    let (None, [round]) = (&foot.outline, &foot.rounds[..]) else {
+        return Ok(false);
+    };
+    let picks: BTreeSet<FaceId> = asks.iter().map(|a| a.0).collect();
+    // A round whose run is not read stays with the local edit.
+    let Ok(Unbacked::Part(w)) = unbacked(b, low, round, &picks) else {
+        return Ok(false);
+    };
+    // The riser must actually bound the unsupported stretch, on the same wall.
+    let way = n.dot(w.along);
+    let edge = if way > 0. {
+        w.at
+    } else {
+        w.at + w.along * w.long
+    };
+    Ok(way.abs() > eps
+        && n.cross(w.along).length() > eps
+        && (edge - q).dot(n).abs() <= zone
+        && neighbours(riser).contains(&w.wall))
 }
 
 /// `body` with each end of `asks` moved by its distance, all into the
@@ -675,16 +697,34 @@ pub(crate) fn past_flush(
     let analytic = cx.metered(&mut budget, |cx| read(body, asks, cx))?;
     let b = analytic.as_ref().unwrap_or(body);
     let picks: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
-    let mut feet: Vec<Option<Foot>> = Vec::new();
-    let mut reached = false;
-    let (mut together, mut stepped) = (false, false);
-    for &(id, d) in asks {
-        let travel = -d.mm();
+    // Asked of every pick before any is followed, so that the order they come in says nothing.
+    let mut levels = Vec::with_capacity(asks.len());
+    let mut askew = Vec::new();
+    for &(id, _) in asks {
         let Some(end) = b.face(id) else {
             return Ok(None);
         };
-        let Some(Levels { next, .. }) = level(end, b, -1.) else {
-            return cx.metered(&mut budget, |cx| slanted_riser(b, asks, end, cx));
+        match level(end, b, -1.) {
+            Some(l) => levels.push(l.next),
+            None => askew.push(end),
+        }
+    }
+    if !askew.is_empty() {
+        for riser in askew {
+            let made = cx.metered(&mut budget, |cx| slanted_riser(b, asks, riser, cx))?;
+            if made.is_some() {
+                return Ok(made);
+            }
+        }
+        return Ok(None);
+    }
+    let mut feet: Vec<Option<Foot>> = Vec::new();
+    let mut reached = false;
+    let (mut together, mut stepped) = (false, false);
+    for (&(id, d), next) in asks.iter().zip(levels) {
+        let travel = -d.mm();
+        let Some(end) = b.face(id) else {
+            return Ok(None);
         };
         // An end whose walls lead to another end ahead of it moves with
         // it. Two that part, a slot's, each cut their own way, and so do
