@@ -126,7 +126,7 @@ use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError};
 use crate::loops::plane_loops;
 use crate::motion::{Beside, MoveRefusal, beside_round};
-use crate::replace::{keeps_a_least_gap, loops_hold, replace_step};
+use crate::replace::{loops_hold, replace_step};
 use crate::wedge::tool_faces_as;
 
 /// The least cosine between a plane and where it moves for heights over it to be read.
@@ -421,7 +421,7 @@ fn space(
         made.body
     } else {
         match replace_step(&made.body, &with, cx) {
-            Ok(done) => {
+            Ok((done, _)) => {
                 cx.scratch.note_unreported(done.report.work);
                 done.body
             }
@@ -783,12 +783,12 @@ fn in_turn<K>(
             break;
         }
         match replace_step(on, &[(*f, to.clone())], cx) {
-            Ok(done) => {
+            Ok((done, least)) => {
                 cx.scratch.note_unreported(done.report.work);
                 // A corner the resolution off another loop's side stays two with it (D190). The
                 // Boolean with the spaces, which reads such a gap at its coincidence reach, would
                 // make them one, so the replacement makes the move (row PF11531).
-                if keeps_a_least_gap(&done.body, &changed(&done), cx)? {
+                if !least.is_disjoint(&changed(&done)) {
                     return Ok(Swept::Unread);
                 }
                 so_far = Some(done.body);

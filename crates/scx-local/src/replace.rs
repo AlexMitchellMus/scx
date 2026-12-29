@@ -505,17 +505,18 @@ pub fn replace_faces(
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
-    replaced(body, with, Stage::Final, cx)
+    replaced(body, with, Stage::Final, cx).map(|made| made.0)
 }
 
 /// [`replace_faces`] for a body on the way to another, as a space a moved face sweeps
 /// ([`crate::swept`]): one that needs an edge beside a round exchanged with the arc past it is
-/// refused ([`Stage::Step`]), and the caller makes its move without such a body.
+/// refused ([`Stage::Step`]), and the caller makes its move without such a body. With it, the plane faces
+/// whose loops hold only by the least gap that stays, as [`loops_hold_read`] found them.
 pub(crate) fn replace_step(
     body: &Brep,
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
-) -> Result<Done<Replaced>, LocalError> {
+) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
     replaced(body, with, Stage::Step, cx)
 }
 
@@ -525,7 +526,7 @@ fn replaced(
     with: &[(FaceId, Surface)],
     stage: Stage,
     cx: &mut Cx<'_>,
-) -> Result<Done<Replaced>, LocalError> {
+) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
     // a face asked twice with one surface is one pick (07 §12 rule 5, row `PF3132`); with two
     // surfaces it is refused
     let once = once_each(with)?;
@@ -556,7 +557,7 @@ fn replaced(
     // perf: a face found crossing itself pays the meetings of each pair of its edges and one
     // section; the uv loops read here are taken by loops_hold where nothing was rebuilt.
     let (mut done, found) = themselves_resolved(done, &touched, cx)?;
-    loops_hold_read(body, &done.body, &touched, &found.read, cx)?;
+    let least = loops_hold_read(body, &done.body, &touched, &found.read, cx)?;
     // a face asked to take the surface it has changes nothing: named (07 §12 rule 4, row
     // `PF3129`), decided from the asks as the replacement reads them
     let unchanged = with
@@ -574,7 +575,7 @@ fn replaced(
     if warnings.len() > before {
         warnings.sort();
     }
-    Ok(done)
+    Ok((done, least))
 }
 
 /// `done` with each curved face of one loop among `touched` whose loop crosses itself (a
@@ -2224,17 +2225,19 @@ pub(crate) fn loops_hold(
         &BTreeMap::new(),
         cx,
     )
+    .map(drop)
 }
 
 /// [`loops_hold`], with the [`Verdict`]s already read off `made` ([`themselves_resolved`])
-/// taken as they are instead of read again (SD192).
+/// taken as they are instead of read again (SD192). The plane faces that hold only because a gap of the
+/// resolution stays ([`LeastGap`]): a corner of theirs is that near the side of another loop.
 pub(crate) fn loops_hold_read(
     body: &Brep,
     made: &Brep,
     faces: &BTreeSet<FaceId>,
     read: &BTreeMap<FaceId, Verdict>,
     cx: &mut Cx<'_>,
-) -> Result<(), LocalError> {
+) -> Result<BTreeSet<FaceId>, LocalError> {
     judged(
         (body, made),
         faces,
@@ -2273,10 +2276,11 @@ pub(crate) fn judge_loops(
     crossings: Crossings,
     cx: &mut Cx<'_>,
 ) -> Result<(), LocalError> {
-    judged((body, made), faces, bar, crossings, &BTreeMap::new(), cx)
+    judged((body, made), faces, bar, crossings, &BTreeMap::new(), cx).map(drop)
 }
 
-/// [`judge_loops`], with a face of `read` taken by its [`Verdict`] there, read off `made`.
+/// [`judge_loops`], with a face of `read` taken by its [`Verdict`] there, read off `made`; and the plane
+/// faces that hold only by the least gap ([`loops_hold_read`]).
 fn judged(
     (body, made): (&Brep, &Brep),
     faces: &BTreeSet<FaceId>,
@@ -2284,7 +2288,7 @@ fn judged(
     crossings: Crossings,
     read: &BTreeMap<FaceId, Verdict>,
     cx: &mut Cx<'_>,
-) -> Result<(), LocalError> {
+) -> Result<BTreeSet<FaceId>, LocalError> {
     let stop = cx.stop;
     let mut budget = cx.budget();
     let held = judged_on(
@@ -2307,9 +2311,10 @@ fn judged_on(
     crossings: Crossings,
     read: &BTreeMap<FaceId, Verdict>,
     (budget, stop): (&mut Budget, &Stop),
-) -> Result<(), LocalError> {
+) -> Result<BTreeSet<FaceId>, LocalError> {
     let mut meter = Meter::new(budget, stop);
     let mut gaps = LeastGap::new(made);
+    let mut least = BTreeSet::new();
     let unsure = |f: FaceId| match bar {
         Judge::Seen => Ok(()),
         Judge::Proved => Err(LocalError::from(ReplaceRefusal::LoopsUnchecked { face: f })),
@@ -2331,59 +2336,18 @@ fn judged_on(
             }
             continue;
         }
+        let before = gaps.kept();
         if !plane_holds(&mut gaps, face, crossings, made.resolution(), &mut meter)? {
             unsure(f)?;
+        }
+        if gaps.kept() > before {
+            least.insert(f);
         }
         if crossings == Crossings::Refused && turned_over(body, face, &mut finite, stop)? {
             return Err(ReplaceRefusal::TurnedOver { face: f }.into());
         }
     }
-    Ok(())
-}
-
-/// Whether one of the plane `faces` of `made`, whose loops were seen to hold, has a corner so near the side
-/// of another loop that only the least gap that stays ([`LeastGap`]) keeps the two apart. The faces whose
-/// loops' boxes stand clear are not read again.
-///
-/// # Errors
-///
-/// The stop, or the budget spent.
-pub(crate) fn keeps_a_least_gap(
-    made: &Brep,
-    faces: &BTreeSet<FaceId>,
-    cx: &mut Cx<'_>,
-) -> Result<bool, LocalError> {
-    let mut budget = cx.budget();
-    let kept = least_gap_kept(made, faces, &mut Meter::new(&mut budget, cx.stop));
-    cx.scratch.note_unreported(budget.used());
-    kept
-}
-
-/// [`keeps_a_least_gap`] on `meter`.
-fn least_gap_kept(
-    made: &Brep,
-    faces: &BTreeSet<FaceId>,
-    meter: &mut Meter<'_>,
-) -> Result<bool, LocalError> {
-    let mut gaps = LeastGap::new(made);
-    for face in faces.iter().filter_map(|&f| made.face(f)) {
-        meter.spend(1)?;
-        let Some(mut loops) = plane_held_loops(face) else {
-            continue;
-        };
-        if loops.len() < 2
-            || loops_apart(&loops, LOOP_BOX_PAD * made.resolution().zone().mm())
-            || Lobes::of(face, &loops).is_some()
-        {
-            continue;
-        }
-        let outer = loops.remove(0);
-        let before = gaps.asked();
-        if gaps.bounds(face, (outer, loops), meter)?.is_ok() && gaps.asked() > before {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(least)
 }
 
 /// Whether plane face `face`'s loops are read and seen to bound a region, `false` where they are

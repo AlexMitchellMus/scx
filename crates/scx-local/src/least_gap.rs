@@ -50,7 +50,8 @@ pub(crate) fn largest_places(body: &Brep, meter: &mut Meter<'_>) -> Result<[f64;
 pub struct LeastGap<'b> {
     body: &'b Brep,
     places: Option<[f64; 3]>,
-    asked: u64,
+    /// How many faces hold only by the least gap.
+    kept: u64,
 }
 
 impl<'b> LeastGap<'b> {
@@ -60,7 +61,7 @@ impl<'b> LeastGap<'b> {
         Self {
             body,
             places: None,
-            asked: 0,
+            kept: 0,
         }
     }
 
@@ -81,7 +82,9 @@ impl<'b> LeastGap<'b> {
     ) -> Result<Result<(), PlanarError>, LocalError> {
         let res = self.body.resolution();
         let frame = plane_frame(face);
+        let mut asked = false;
         let read = bounds_region(outer, holes, res, |n: Vec2| {
+            asked = true;
             let Some(frame) = frame else {
                 return Ok(res.zone());
             };
@@ -89,20 +92,23 @@ impl<'b> LeastGap<'b> {
             self.along(way, meter).map_err(Unread::Halted)
         });
         match read {
-            Ok(()) => Ok(Ok(())),
+            Ok(()) => {
+                self.kept += u64::from(asked);
+                Ok(Ok(()))
+            }
             Err(Unread::Loops(e)) => Ok(Err(e)),
             Err(Unread::Halted(e)) => Err(e),
         }
     }
 
-    /// How often a corner was so near another loop's side that the least gap was asked for.
+    /// How many faces read so far hold only because a corner as near another loop's side as the least gap
+    /// stays apart from it.
     #[must_use]
-    pub(crate) const fn asked(&self) -> u64 {
-        self.asked
+    pub(crate) const fn kept(&self) -> u64 {
+        self.kept
     }
 
     fn along(&mut self, way: Vec3, meter: &mut Meter<'_>) -> Result<Length, LocalError> {
-        self.asked += 1;
         let at = match self.places {
             Some(at) => at,
             None => *self.places.insert(largest_places(self.body, meter)?),
@@ -127,9 +133,11 @@ impl From<PlanarError> for Unread {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
     use scx_brep::{
-        Document, Draft, EdgeGeom, EdgeShape, EdgeUse, EntityKind, FaceRecord, LoopRecord,
+        Document, Draft, EdgeGeom, EdgeShape, EdgeUse, EntityKind, FaceId, FaceRecord, LoopRecord,
         RegionId, ShellRecord, UseGeom, VertexRecord,
     };
     use scx_curve::{Curve, Curve2, Line, Line2};
@@ -142,7 +150,7 @@ mod tests {
     use scx_surface::{Plane, Surface};
 
     use super::*;
-    use crate::replace::{keeps_a_least_gap, loops_hold};
+    use crate::replace::{loops_hold, loops_hold_read};
 
     /// A flat face `z` up, bounded by the polygons `loops`.
     fn add(d: &mut Draft, z: f64, loops: &[Vec<[f64; 2]>]) {
@@ -226,33 +234,58 @@ mod tests {
         assert_eq!(held(&far, u64::MAX, &Stop::new()).0, Ok(()));
     }
 
-    /// A body says of its faces whether one holds only by the least gap; a short grant and a stop are no word.
+    /// The faces of `body` that hold only by the least gap, as the check of its loops finds them, and the
+    /// work charged.
+    fn least(body: &Brep, grant: u64, stop: &Stop) -> (Result<Vec<usize>, LocalError>, u64) {
+        let doc = Document::default();
+        let settings = Settings::new().with_budget(grant);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let faces = body.faces().map(Face::id).collect();
+        let read = loops_hold_read(body, body, &faces, &BTreeMap::new(), &mut cx);
+        let told = read.map(|f| f.into_iter().map(FaceId::index).collect());
+        (told, scratch.charged())
+    }
+
+    /// A sheet 5000 by 10 with `n` holes 1 by 2 in a row, all clear, and past it one with a hole `gap` off
+    /// its side.
+    fn holed(n: u32, gap: f64) -> Brep {
+        let mut d = Draft::new();
+        let mut loops = vec![vec![[0.0, 0.0], [5000.0, 0.0], [5000.0, 10.0], [0.0, 10.0]]];
+        loops.extend((0..n).map(|i| {
+            let x = 2.0 + 3.0 * f64::from(i);
+            vec![[x, 2.0], [x, 4.0], [x + 1.0, 4.0], [x + 1.0, 2.0]]
+        }));
+        add(&mut d, 0.0, &loops);
+        let square = vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]];
+        let hole = vec![[20.0 - gap, 10.0], [12.0, 5.0], [12.0, 15.0]];
+        add(&mut d, 1.0, &[square, hole]);
+        d.finish_unoriented(&Document::default()).unwrap().0
+    }
+
+    /// The check of the loops names the faces that hold only by the least gap. One with many holes, all
+    /// clear, is not named and costs nothing for it; one that is near costs the walk over the vertices, in
+    /// proportion to them. A stop or a short grant that comes with the last face is the answer.
     #[test]
-    fn a_face_that_holds_by_the_least_gap_is_told() {
-        let asked = |body: &Brep, grant: u64, stop: &Stop| {
-            let doc = Document::default();
-            let settings = Settings::new().with_budget(grant);
-            let mut scratch = Scratch::new();
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
-            let faces = body.faces().map(Face::id).collect();
-            let kept = keeps_a_least_gap(body, &faces, &mut cx);
-            (kept, scratch.unreported())
-        };
-        let near = sheets(2, 1e-5, 1.0);
-        let (kept, work) = asked(&near, u64::MAX, &Stop::new());
-        assert_eq!(kept, Ok(true));
-        let clear = asked(&sheets(2, 1e-3, 1.0), u64::MAX, &Stop::new());
-        assert_eq!(clear.0, Ok(false));
-        // One that does not hold keeps nothing.
-        let short = asked(&sheets(2, 0.99e-5, 1.0), u64::MAX, &Stop::new());
-        assert_eq!(short.0, Ok(false));
-        for grant in 0..work {
-            let (read, _) = asked(&near, grant, &Stop::new());
-            assert_eq!(read.unwrap_err().kind(), ErrorKind::Exhausted, "{grant}");
+    fn the_check_of_the_loops_names_the_faces_that_hold_by_the_least_gap() {
+        let free = Stop::new();
+        for n in [8, 128, 1024] {
+            assert_eq!(least(&holed(n, 1e-3), u64::MAX, &free), (Ok(vec![]), 0));
+            let near = holed(n, 1e-5);
+            let all = u64::from(n) * 4 + 4 + 7;
+            assert_eq!(least(&near, all, &free), (Ok(vec![1]), all));
+            for grant in [0, all / 2, all - 1] {
+                let short = least(&near, grant, &free).0.unwrap_err();
+                assert_eq!(short.kind(), ErrorKind::Exhausted, "{n} holes, {grant}");
+            }
+            // The clear face before it is read, and the stop is seen at the near one.
+            let stop = Stop::new();
+            stop.set();
+            assert_eq!(least(&near, u64::MAX, &stop), (Err(LocalError::Stopped), 0));
         }
-        let stop = Stop::new();
-        stop.set();
-        assert_eq!(asked(&near, u64::MAX, &stop).0, Err(LocalError::Stopped));
+        // One that does not hold is refused, and no gap kept.
+        let short = least(&holed(8, 0.99e-5), u64::MAX, &free).0;
+        assert_eq!(short.unwrap_err().kind(), ErrorKind::Refused);
     }
 
     /// The empty slots of deleted vertices are paid for too, and a grant or a stop ends the walk in them.
