@@ -324,6 +324,7 @@ mod low_step_chamfers;
 mod low_step_pairs;
 mod made_merge;
 mod mass_pose;
+mod mitre_and_short_edge;
 mod mitre_at_scale;
 mod mitre_elbow;
 mod mixed_corner_alone;
