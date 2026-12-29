@@ -383,15 +383,13 @@ fn joined(
         let to = Became::read(from, &both.changes, &both.body, &mut ask)?;
         let mut warnings = Vec::new();
         for w in &of.warnings {
-            let now = to.of(w.entity);
-            ask(1 + now.len())?;
+            let now = to.of(w.entity, &mut ask)?;
             warnings.extend(now.into_iter().map(|entity| Warning { entity, ..*w }));
         }
         let mut raised = Vec::new();
         for r in &of.raised {
             // a raise goes where its entity went, as a warning on it does
-            let now = to.of(r.entity);
-            ask(1 + now.len())?;
+            let now = to.of(r.entity, &mut ask)?;
             raised.extend(now.into_iter().map(|entity| Raise { entity, ..*r }));
         }
         Ok::<_, OffsetError>(Report {

@@ -2998,8 +2998,10 @@ impl<'a> Became<'a> {
             charge: &mut impl FnMut(usize) -> Result<(), E>,
         ) -> Result<(), E> {
             let mut goes = |o: &Origin, y: I| {
+                // a new edge or vertex can come of a face too: a face went where faces are
                 if let Origin::Operand(k, e) = *o
                     && k == from
+                    && I::of(e).is_some()
                 {
                     to.entry(e).or_default().insert(y.into());
                 }
@@ -3040,18 +3042,41 @@ impl<'a> Became<'a> {
         Ok(Self { out, went })
     }
 
-    /// What `entity` became: nothing where it did not reach the result.
-    #[must_use]
-    pub fn of(&self, entity: Entity) -> Vec<Entity> {
+    /// What `entity` became, of its own kind: nothing where it did not reach the result. `charge` is
+    /// asked for the lookup, then for each target before it is taken.
+    ///
+    /// # Errors
+    ///
+    /// The first `charge` gives.
+    pub fn of<E>(
+        &self,
+        entity: Entity,
+        mut charge: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Vec<Entity>, E> {
+        fn paid<I: Into<Entity>, E>(
+            to: impl Iterator<Item = I>,
+            mut charge: impl FnMut(usize) -> Result<(), E>,
+        ) -> Result<Vec<Entity>, E> {
+            to.map(|y| charge(1).map(|()| y.into())).collect()
+        }
+        charge(1)?;
         let own = matches!(self.went, Went::Own(..));
+        let whole = match entity {
+            Entity::Region(r) => Some(own && self.out.region(r).is_some()),
+            Entity::Shell(s) => Some(own && self.out.shell(s).is_some()),
+            Entity::Face(_) | Entity::Edge(_) | Entity::Vertex(_) => None,
+        };
+        if let Some(there) = whole {
+            let outside = Entity::Region(RegionId::OUTSIDE);
+            let to = if there { entity } else { outside };
+            return paid(core::iter::once(to), charge);
+        }
         match (entity, &self.went) {
-            (Entity::Region(r), _) if own && self.out.region(r).is_some() => vec![entity],
-            (Entity::Shell(s), _) if own && self.out.shell(s).is_some() => vec![entity],
-            (Entity::Region(_) | Entity::Shell(_), _) => vec![Entity::Region(RegionId::OUTSIDE)],
-            (Entity::Face(f), Went::Own(k, _, _)) => k.of(f).map(Into::into).collect(),
-            (Entity::Edge(e), Went::Own(_, k, _)) => k.of(e).map(Into::into).collect(),
-            (Entity::Vertex(v), Went::Own(_, _, k)) => k.of(v).map(Into::into).collect(),
-            (_, Went::Operand(to)) => (to.get(&entity).into_iter().flatten().copied()).collect(),
+            (Entity::Face(f), Went::Own(k, _, _)) => paid(k.of(f), charge),
+            (Entity::Edge(e), Went::Own(_, k, _)) => paid(k.of(e), charge),
+            (Entity::Vertex(v), Went::Own(_, _, k)) => paid(k.of(v), charge),
+            (_, Went::Operand(to)) => paid(to.get(&entity).into_iter().flatten().copied(), charge),
+            (Entity::Region(_) | Entity::Shell(_), Went::Own(..)) => Ok(Vec::new()),
         }
     }
 }
@@ -3657,6 +3682,7 @@ mod tests {
             entity,
             kind: WarningKind::Coincident,
         };
+        let free = |_| Ok::<_, ()>(());
         for n in [10, 100, 1000] {
             let changes = changes(n);
             for from in [None, Some(tool)] {
@@ -3677,7 +3703,7 @@ mod tests {
                 for e in faces.map(|f| Entity::Face(id(f))).into_iter().chain(whole) {
                     let one = carried(&[on(e)], from, &changes, &out);
                     let one: Vec<Entity> = one.iter().map(|w| w.entity).collect();
-                    assert_eq!(read.of(e), one, "{n} {from:?} {e:?}");
+                    assert_eq!(read.of(e, free), Ok(one), "{n} {from:?} {e:?}");
                 }
                 // a caller's end between any two entries ends the reading there
                 for end in [0, 1, asked / 2, asked - 1] {
@@ -3688,6 +3714,84 @@ mod tests {
                     });
                     assert!(ended.is_err(), "{end} of {asked}");
                 }
+            }
+        }
+    }
+
+    /// A face is an origin of the edge and the vertex where it was cut, and an edge of a face
+    /// (review 1382J). A warning on it goes to faces alone: to none where no face of it is left.
+    #[test]
+    fn a_warning_goes_only_to_what_is_of_its_entitys_kind() {
+        let doc = Document::default();
+        let out = Draft::new().finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let (face, edge, corner) = (FaceId::from_raw, EdgeId::from_raw, VertexId::from_raw);
+        let tool = Operand::from_raw(1);
+        let of = |e: Entity| {
+            let both = vec![Origin::of(e).unwrap(), Origin::Operand(tool, e)];
+            crate::Origins::new(both)
+        };
+        let (f3, e4) = (Entity::Face(face(3)), Entity::Edge(edge(4)));
+        for (left, merged) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut changes = Changes::default();
+            changes.faces.removed = vec![face(3)];
+            changes.edges.removed = vec![edge(4)];
+            changes.vertices.created = vec![(corner(91), of(f3))];
+            changes.edges.created = vec![(edge(92), of(f3))];
+            changes.faces.created = vec![(face(94), of(e4))];
+            if left {
+                changes.faces.created.insert(0, (face(93), of(f3)));
+            }
+            if merged {
+                changes.edges.merged = vec![crate::Merge {
+                    survivor: edge(95),
+                    absorbed: Vec::new(),
+                    taken: vec![Origin::Operand(tool, f3), Origin::Operand(tool, e4)],
+                }];
+            }
+            for from in [None, Some(tool)] {
+                let read = Became::read(from, &changes, &out, |_| Ok::<_, ()>(())).unwrap();
+                let went = |e| read.of(e, |_| Ok::<_, ()>(())).unwrap();
+                for e in [f3, e4, Entity::Vertex(corner(3))] {
+                    let said = Warning {
+                        entity: e,
+                        kind: WarningKind::Coincident,
+                    };
+                    let one = carried(&[said], from, &changes, &out);
+                    let one: Vec<Entity> = one.iter().map(|w| w.entity).collect();
+                    assert_eq!(went(e), one, "{left} {merged} {from:?} {e:?}");
+                }
+                let faces: &[Entity] = if left { &[Entity::Face(face(93))] } else { &[] };
+                assert_eq!(went(f3), faces, "{left} {merged} {from:?}");
+            }
+        }
+    }
+
+    /// A face cut into thousands: each piece is asked for before it is taken, so a grant that ends
+    /// takes no more pieces than it paid for (review 1382J).
+    #[test]
+    fn the_pieces_of_a_face_are_paid_for_one_by_one() {
+        let doc = Document::default();
+        let out = Draft::new().finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let id = FaceId::from_raw;
+        let tool = Operand::from_raw(1);
+        let of = vec![
+            Origin::Face(id(3)),
+            Origin::Operand(tool, Entity::Face(id(3))),
+        ];
+        let of = crate::Origins::new(of);
+        let mut changes = Changes::default();
+        changes.faces.created = (0..5000).map(|k| (id(100 + k), of.clone())).collect();
+        changes.faces.removed = vec![id(3)];
+        for from in [None, Some(tool)] {
+            let read = Became::read(from, &changes, &out, |_| Ok::<_, ()>(())).unwrap();
+            for grant in [0, 1, 7, 5000, 5001] {
+                let mut asked = 0;
+                let found = read.of(Entity::Face(id(3)), |k| {
+                    asked += k;
+                    if asked > grant { Err(()) } else { Ok(()) }
+                });
+                assert_eq!(asked, (grant + 1).min(5001), "{from:?} {grant}");
+                assert_eq!(found.is_ok(), grant == 5001, "{from:?} {grant}");
             }
         }
     }
