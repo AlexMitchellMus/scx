@@ -4,7 +4,7 @@
 //! face both touch the same two supports. Take them off together
 //! and distinguish their histories when the rails are put back.
 
-use super::super::{Walls, beside, one_each, stored_on};
+use super::super::{Pay, Walls, beside, one_each, stored_on};
 use super::{AskSize, BlendWhy, Brep, Carried, Done, FaceId, OffsetError, Surface, unsupported};
 use scx_brep::{EdgeId, EdgeShape, Origin, Origins};
 use scx_curve::Curve;
@@ -677,10 +677,40 @@ pub(super) fn uncover(
     Ok(())
 }
 
+/// `n` units of a look at once, the stop asked first.
+fn paying<'a>(
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+) -> impl FnMut(usize) -> Result<(), OffsetError> + 'a {
+    move |n| {
+        stop.check().map_err(|_| OffsetError::Stopped)?;
+        budget.charge(n as u64).map_err(|_| OffsetError::Exhausted)
+    }
+}
+
+/// `ids` as a set, made in `at` when it is first asked for: a unit for each before it is put in, and
+/// nothing where nobody asks.
+fn once<'s>(
+    at: &'s mut Option<BTreeSet<FaceId>>,
+    ids: impl IntoIterator<Item = FaceId>,
+    pay: &mut Pay<'_>,
+) -> Result<&'s mut BTreeSet<FaceId>, OffsetError> {
+    if at.is_none() {
+        let mut set = BTreeSet::new();
+        for id in ids {
+            pay(1)?;
+            set.insert(id);
+        }
+        *at = Some(set);
+    }
+    Ok(at.get_or_insert_default())
+}
+
 /// A second blend at a normal end has no stored definition: a bevel is a
 /// cone there, a round a torus. Only consider the circular ends of the cylindrical rounds already being carried.
 ///
 /// Every use and fin of the rounds, and each stored blend read beside them, is paid for, found or not.
+/// The `picks` and the faces carried already are read, and paid for, when there is an end to ask them of.
 pub(super) fn collect_ends(
     b: &Brep,
     picks: &[FaceId],
@@ -688,9 +718,8 @@ pub(super) fn collect_ends(
     (budget, stop): (&mut Budget, &Stop),
 ) -> Result<(), OffsetError> {
     let mut ends = Vec::new();
-    let mut known: BTreeSet<FaceId> = carried.iter().map(|c| c.face).collect();
+    let (mut known, mut picked) = (None, None);
     let mut read = BTreeMap::new();
-    let picks: BTreeSet<FaceId> = picks.iter().copied().collect();
     for round in carried.iter() {
         super::step(budget, stop)?;
         let Some(wall) = b.face(round.face) else {
@@ -701,8 +730,10 @@ pub(super) fn collect_ends(
         {
             continue;
         }
-        for bevel in tilted_bevels(b, round, &picks, &mut read, (budget, stop))? {
-            if known.insert(bevel.face) {
+        let asked = (picks, &mut picked);
+        for bevel in tilted_bevels(b, round, asked, &mut read, (budget, stop))? {
+            let faces = carried.iter().map(|c| c.face);
+            if once(&mut known, faces, &mut paying(budget, stop))?.insert(bevel.face) {
                 ends.push(bevel);
             }
         }
@@ -723,10 +754,14 @@ pub(super) fn collect_ends(
             }
             if let Some(other) = edge.fins().find(|f| f.face != round.face)
                 && let Some(end) = end_blend(b, round, other.face, (budget, stop))?
-                && !picks.contains(&end.face)
-                && known.insert(end.face)
             {
-                ends.push(end);
+                let pay = &mut paying(budget, stop);
+                let faces = carried.iter().map(|c| c.face);
+                if !once(&mut picked, picks.iter().copied(), pay)?.contains(&end.face)
+                    && once(&mut known, faces, pay)?.insert(end.face)
+                {
+                    ends.push(end);
+                }
             }
         }
     }
@@ -749,14 +784,11 @@ pub(super) fn collect_ends(
 fn tilted_bevels(
     b: &Brep,
     round: &Carried,
-    picks: &BTreeSet<FaceId>,
+    (picks, picked): (&[FaceId], &mut Option<BTreeSet<FaceId>>),
     read: &mut BTreeMap<FaceId, Option<(Walls, bool)>>,
     (budget, stop): (&mut Budget, &Stop),
 ) -> Result<Vec<Carried>, OffsetError> {
-    let mut pay = |n: usize| {
-        stop.check().map_err(|_| OffsetError::Stopped)?;
-        budget.charge(n as u64).map_err(|_| OffsetError::Exhausted)
-    };
+    let mut pay = paying(budget, stop);
     let mut ids: BTreeSet<FaceId> = BTreeSet::new();
     for u in (b.face(round.face).into_iter()).flat_map(scx_brep::Face::uses) {
         let e = u.edge();
@@ -801,7 +833,7 @@ fn tilted_bevels(
         let Some(on) = one_each(id, walls)? else {
             continue;
         };
-        if picks.contains(&id) {
+        if once(picked, picks.iter().copied(), &mut pay)?.contains(&id) {
             return Err(unsupported(id, BlendWhy::Supports));
         }
         let Some((supports, size, section)) = stored_on(id, s, on.map(|(g, _)| g))? else {
@@ -964,7 +996,7 @@ fn second_blend(b: &Brep, round: &Carried, id: FaceId, square: &[FaceId]) -> Opt
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{Definition, Pay, paid_box, poles, ran_over};
+    use super::super::super::{Definition, paid_box, poles, ran_over};
     use super::*;
     use crate::direct::move_faces;
     use scx_blend::{BlendAsk, Chamfer, EdgeLaw};
@@ -1121,6 +1153,63 @@ mod tests {
         let mut both = Budget::new(u64::MAX);
         collected(&b, &[], &two, (&mut both, &go)).unwrap();
         assert!(both.used() < 2 * cost, "{} {cost}", both.used());
+    }
+
+    /// A long list of picks is read where there is a bevel to ask it of, a unit each: the bevel last in
+    /// it, or not in it at all. With no round to carry it is not read.
+    #[test]
+    fn a_long_list_of_picks_is_paid_where_it_is_read() {
+        const N: u32 = 300;
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let (b, round) = stock(cx);
+        let (b, bevel) = chamfered(&b, Chamfer::Equal(mm(0.2)), cx);
+        let absent: Vec<FaceId> = (0..N).map(|k| FaceId::from_raw(1000 + k)).collect();
+        let last = [&absent[..], &[bevel]].concat();
+        let go = Stop::new();
+        let cost = |picks: &[FaceId], rounds: &[Carried]| {
+            let mut all = Budget::new(u64::MAX);
+            let out = collected(&b, picks, rounds, (&mut all, &go));
+            (out, all.used())
+        };
+        let rounds = [round.clone()];
+        let (found, few) = cost(&[], &rounds);
+        assert_eq!(found.unwrap(), [bevel]);
+        let (missed, many) = cost(&absent, &rounds);
+        assert_eq!(missed.unwrap(), [bevel]);
+        assert_eq!(many, few + u64::from(N));
+        let (hit, late) = cost(&last, &rounds);
+        assert!(format!("{hit:?}").contains("Supports"), "{hit:?}");
+        assert!(late > u64::from(N));
+        for (picks, whole) in [(&absent, many), (&last, late)] {
+            for grant in 0..whole {
+                let short = collected(&b, picks, &rounds, (&mut Budget::new(grant), &go));
+                assert!(matches!(short, Err(OffsetError::Exhausted)), "{grant}");
+            }
+        }
+        // a chamfer is no round that an end is sought on
+        let flat = Carried {
+            section: Section::Chord,
+            ..round
+        };
+        let (none, idle) = cost(&last, &[flat]);
+        assert!(none.unwrap().is_empty());
+        assert_eq!(idle, 1);
+        assert_eq!(cost(&last, &[]).1, 0);
+
+        // stopped, or out of money, while the set is made: no more of the list is read, and no set kept
+        for k in 1..=last.len() {
+            let (mut at, mut read) = (None, 0);
+            let ids = last.iter().copied().inspect(|_| read += 1);
+            let (out, steps) = asked(
+                |pay| once(&mut at, ids, pay).map(|set| set.len()),
+                |s| (s.len() == k).then_some(OffsetError::Stopped),
+            );
+            assert!(matches!(out, Err(OffsetError::Stopped)));
+            assert_eq!((read, steps.len()), (k, k));
+            assert!(at.is_none());
+        }
     }
 
     /// The bevel of the round and the lid itself, of two setbacks: that one is refused by its size.
