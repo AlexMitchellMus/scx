@@ -10,8 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
-use scx_brep::op::Cx;
 use scx_brep::{Brep, Edge, EdgeId, Face, FaceId, VertexId};
+use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::vector3d::{Point3, Vec3};
@@ -59,7 +59,8 @@ pub(super) fn read(
     profile: usize,
     raised: bool,
     tol: f64,
-    cx: &Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Within, EmbossCause> {
     let mut out = Within::default();
     if round.is_empty() {
@@ -103,7 +104,6 @@ pub(super) fn read(
         .map(|u| (u.edge().id(), u.edge()))
         .collect();
 
-    let mut budget = cx.budget();
     // The rims of what is inside, in runs joined at their ends.
     let mut runs: Vec<(Side, BTreeSet<VertexId>)> = Vec::new();
     for (&id, &e) in &edges {
@@ -111,7 +111,7 @@ pub(super) fn read(
             continue;
         };
         let at = rims::middle(e).ok_or_else(|| unsettled(None))?;
-        let side = match convex_along(body, id, EFF_ZERO_RAD, &mut budget, cx.stop) {
+        let side = match convex_along(body, id, EFF_ZERO_RAD, budget, stop) {
             Ok(ConvexAlong::Convex) => Side::Falls,
             Ok(ConvexAlong::Concave) => Side::Rises,
             Ok(_) => return Err(unsettled(Some(at))),
