@@ -935,6 +935,107 @@ fn the_panel_told_is_where_the_wall_ends() {
     }
 }
 
+/// The rib `b` with both walls split across the run at `split_at` and 2 down is too short, `reaches`
+/// down, and the panel told is the lower one at the place `at` along the run: with the panels
+/// and the walls in either order, as it stands and turned.
+fn told_at(b: &Brep, split_at: f64, reaches: f64, at: f64) {
+    let cuts = [across(split_at), along(18.0, 0.0)];
+    let (s, ask) = split(b, faces(b, 20.0), [&cuts, &cuts]);
+    assert_eq!(ask.sides.each_ref().map(Vec::len), [4, 4]);
+    let mut asks = vec![ask; 4];
+    asks[1].sides[0].reverse();
+    asks[2].sides.swap(0, 1);
+    asks[3].sides[0].rotate_left(1);
+    let out = turned(&s, 10.0);
+    for ask in &asks {
+        for b in [&s, &out] {
+            let e = run(b, ask).unwrap_err();
+            let FullError::TooShort {
+                face, reaches: got, ..
+            } = e
+            else {
+                panic!("{at}: {e:?}")
+            };
+            assert!(
+                (got.mm() - reaches).abs() < 1e-9,
+                "{at}: {got:?} for {reaches}"
+            );
+            let c = corners(&s, face);
+            assert!(c.iter().all(|p| p.z < 18.0 + 1e-9), "{at}: {c:?}");
+            assert!(
+                c.iter().any(|p| p.x < at) && c.iter().any(|p| p.x > at),
+                "{at}: {c:?}"
+            );
+        }
+    }
+}
+
+/// Of two ledges less than the resolution apart, on either side of the depth the ball needs or
+/// both above it, the higher one ends the wall, though the other is the wider.
+#[test]
+fn the_panel_told_is_over_the_higher_of_two_ledges() {
+    for side in [1.0, -1.0] {
+        let ledge = |b: &Brep, x: [f64; 2], z: f64| {
+            let [a, c] = if side > 0.0 { x } else { [-x[1], -x[0]] };
+            cut(b, &block([a, -6.0, -1.0], [c, 6.0, z]))
+        };
+        for (wide, narrow) in [
+            (15.0, 15.000_013),
+            (15.000_006, 15.000_013),
+            (15.000_009, 15.000_011),
+            (15.000_006, 15.000_030),
+            (15.000_020, 15.000_025),
+        ] {
+            let b = ledge(&body(false).0, [-19.0, -1.0], wide);
+            let b = ledge(&b, [6.0, 14.0], narrow);
+            told_at(&b, 0.0, 20.0 - narrow, side * 10.0);
+        }
+        let b = ledge(&body(false).0, [-19.0, -1.0], 15.000_025);
+        let b = ledge(&b, [6.0, 14.0], 15.000_020);
+        told_at(&b, 0.0, 20.0 - 15.000_025, side * -10.0);
+    }
+}
+
+/// A round arch that comes a hair too near at its crest alone, 0.03 of the run, and is cut
+/// short on one side: the panel over the crest is told, with the wall split beside the arch or
+/// through it.
+#[test]
+fn the_panel_told_is_over_the_crest_of_an_arch() {
+    for side in [1.0, -1.0] {
+        let notch = |b: &Brep, x: [f64; 2], z: f64| {
+            let [a, c] = if side > 0.0 { x } else { [-x[1], -x[0]] };
+            cut(b, &block([a, -6.0, -1.0], [c, 6.0, z]))
+        };
+        for z in [12.000_050, 12.000_100] {
+            let b = notch(&body(false).0, [7.0, 13.0], z);
+            let round = cylinder([side * 10.0, -30.0, z], [0.0, 1.0, 0.0], 3.0, 60.0);
+            let b = notch(&cut(&b, &round), [6.0, 9.0], 13.0);
+            for split_at in [0.0, side * 9.5] {
+                told_at(&b, split_at, 17.0 - z, side * 10.0);
+            }
+        }
+    }
+}
+
+/// Finding the panel to tell is paid for before it is done: every grant that is short of it ends
+/// as a spent budget.
+#[test]
+fn every_short_grant_on_a_wall_too_short_is_told() {
+    let free = Stop::new();
+    let b = cut(&body(false).0, &block([6.0, -6.0, -1.0], [14.0, 6.0, 12.0]));
+    let round = cylinder([10.0, -30.0, 12.0], [0.0, 1.0, 0.0], 4.0, 60.0);
+    let b = cut(&b, &round);
+    let cuts = [across(0.0), along(18.0, 0.0)];
+    let (s, ask) = split(&b, faces(&b, 20.0), [&cuts, &[]]);
+    let kind = |limit: u64| within(&s, &ask, limit, &free).unwrap_err().kind();
+    let need = needed(|limit| kind(limit) != ErrorKind::Exhausted);
+    for limit in 0..need {
+        assert_eq!(kind(limit), ErrorKind::Exhausted, "{limit} of {need}");
+    }
+    let e = within(&s, &ask, need, &free).unwrap_err();
+    assert!(matches!(e, FullError::TooShort { .. }), "{e:?}");
+}
+
 /// A rib whose wall is cut by `n` slants from its top to its foot, all through the contact, or
 /// into `n` strips below it.
 fn many_cuts(n: u32, slants: bool) -> (Brep, FullAsk) {
@@ -952,7 +1053,8 @@ fn many_cuts(n: u32, slants: bool) -> (Brep, FullAsk) {
     split(&b, faces(&b, z), [&cuts, &[]])
 }
 
-/// Twice the splits are about twice the work, joined and put back, or left where they are.
+/// The work charged for 32 splits is about twice that for 16, joined and put back, or left where
+/// they are. It says nothing of more splits, nor of the time.
 #[test]
 fn many_splits_are_joined_in_proportion() {
     for slants in [true, false] {
