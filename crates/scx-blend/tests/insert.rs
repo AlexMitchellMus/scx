@@ -465,8 +465,9 @@ fn a_closed_rim_round_meets_the_wall_seam_wherever_it_lies() {
         assert_eq!(out.edges().len(), if split { 6 } else { 5 }, "seam {seam}");
         let (w, t, rail) = wall_top_rail(out, got.made[0].face());
         close(w, wall);
-        // the top's rail is fitted, so its area has a limit of its own. It is that of 1.4e-8 mm
-        // along the whole rail; the net promises 5e-6, and how much of that it uses goes with
+        // the top's rail is fitted, so its area has a limit of its own: 2.14e-7 mm^2, what the
+        // rail (25.95 mm) takes moved evenly by 8.25e-9 mm. An area bounds no single point of it.
+        // The net promises 5e-6 mm, and how much of that it uses goes with
         // how long its proofs let its spans be: over 72 seams 2.8e-8 of area at most with 374
         // spans or more, 8.1e-8 with 290 (PF9430). The rail's own place is held in
         // `a_closed_rim_rounds_rails_lie_on_their_ellipses`.
