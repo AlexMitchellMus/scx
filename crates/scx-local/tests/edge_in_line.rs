@@ -2,9 +2,9 @@
 //! Row PF11966: a block's underside moved up in two steps, past where a leaning bar goes out through the block's
 //! side. Where the first step stops within the resolution of that place the underside borders on the bar along the
 //! side's own line. The second step takes the block's slab and leaves the bar outside the block alone, as one move
-//! does; it does not run the underside on along the bar. Where the step stops short of the place a
-//! sliver of the bar's underside is left between two edges, and the second step may be refused by name, as may one
-//! beside a bar that leans little, and one back down: it must not cut the block along the bar.
+//! does; it does not run the underside on along the bar. Where the step would stop short of the place by the
+//! resolution, the first or the second may be refused by name, as may one beside a bar that leans little: none may
+//! cut the block along the bar.
 #![allow(clippy::unwrap_used)]
 
 use crate::common;
@@ -13,7 +13,7 @@ use common::{doc, mm, with_cx};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_brep::op::PlainCx;
-use scx_local::{LocalError, Motion, move_faces};
+use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, move_faces};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
@@ -22,6 +22,11 @@ use scx_planar::{Region, Segment};
 
 /// The outline `at`, as (x, z), over y from `from` to `to`.
 fn prism(at: &[[f64; 2]], from: f64, to: f64) -> Brep {
+    tilted(at, from, to, 0.0)
+}
+
+/// [`prism`], going up by `tilt` along y.
+fn tilted(at: &[[f64; 2]], from: f64, to: f64, tilt: f64) -> Brep {
     let corner = |i: usize| {
         let [x, z] = at.get(i % at.len()).copied().unwrap();
         Point2::new(x, z)
@@ -30,7 +35,7 @@ fn prism(at: &[[f64; 2]], from: f64, to: f64) -> Brep {
         start: corner(i),
         end: corner(i + 1),
     });
-    let on = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let on = Frame::new(Point3::ORIGIN, -Vec3::Y - Vec3::Z * tilt, Vec3::X).unwrap();
     with_cx(|cx| {
         let region = Region::new(segments.collect(), vec![], cx.doc.resolution()).unwrap();
         let span = scx_make::Span::new(mm(-to), mm(-from));
@@ -109,7 +114,12 @@ fn an_underside_goes_on_past_where_a_leaning_bar_leaves_the_block() {
                 let slab = 144.0 * (first + by);
                 for (b, out, more) in [(&block, -1.0, -slab), (&hollow, 1.0, slab)] {
                     let of = format!("{slope} {stop} {by} {out}");
-                    match tried(&up(b, out, 0.0, first), out, first, by) {
+                    // Short of the place by the resolution the first step may be refused.
+                    let there = match tried(b, out, 0.0, first) {
+                        Err(LocalError::Refused(_)) if stop < 0.0 => continue,
+                        there => there.unwrap(),
+                    };
+                    match tried(&there, out, first, by) {
                         Ok(made) => {
                             let off = size(&made) - size(b) - more;
                             if off.abs() > 1e-6 {
@@ -121,6 +131,62 @@ fn an_underside_goes_on_past_where_a_leaning_bar_leaves_the_block() {
                         Err(e) => bad.push(format!("{of}: {e:?}")),
                     }
                 }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The bar goes out over both ends of the block's side. Where the underside would stop short of it by the resolution,
+/// all along or at one end of a bar that is tilted as little, no wall is left there that a next step could go along:
+/// that first step is refused by name, or every step after it is right.
+#[test]
+fn an_underside_does_not_stop_a_hair_short_of_a_bar_as_wide_as_the_block() {
+    let mut bad: Vec<String> = Vec::new();
+    let least = 1e-5 / 12.0;
+    for (slope, tilt, short, refused) in [
+        (0.05, 0.0, 1e-5, true),
+        (0.2, 0.0, 1e-5, true),
+        (0.4, 0.0, 1e-5, true),
+        (0.2, 0.0, 3e-6, true),
+        (0.2, 5e-7, 4e-6, true),
+        (0.2, -5e-7, 1e-5, true),
+        (0.2, least, 0.0, true),
+        (0.2, -least, 1e-5, true),
+        (0.2, least, 2e-6, false),
+        (0.2, -least, 1.2e-5, false),
+    ] {
+        let (s, c) = (fmath::sin(slope), fmath::cos(slope));
+        let p = |u: f64, v: f64| [5.0 + u * c - v * s, 1.0 + u * s + v * c];
+        let bar = [p(0.0, 0.0), p(9.0, 0.0), p(9.0, 2.0), p(0.0, 2.0)];
+        let square = [[0.0, 0.0], [12.0, 0.0], [12.0, 12.0], [0.0, 12.0]];
+        let bar = tilted(&bar, -3.0, 15.0, tilt);
+        let block = both(&prism(&square, 0.0, 12.0), &bar, BooleanOp::Union);
+        // The height at which the bar's underside leaves the side at y = 0.
+        let leaves = (1.0 + 7.0 * fmath::tan(slope)) * (1.0 + tilt * tilt).sqrt();
+        let first = leaves - short;
+        let of = format!("{slope} {tilt} {short}");
+        let there = match tried(&block, -1.0, 0.0, first) {
+            Ok(there) => there,
+            Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::PassesEnd { .. }))) => continue,
+            Err(e) => {
+                bad.push(format!("{of}: {e:?}"));
+                continue;
+            }
+        };
+        if refused {
+            bad.push(format!("{of}: made"));
+        }
+        for by in [0.02, 0.3, -0.02, -0.3] {
+            match tried(&there, -1.0, first, by) {
+                Ok(made) => {
+                    let off = size(&made) - size(&block) + 144.0 * (first + by);
+                    if off.abs() > 1e-6 {
+                        bad.push(format!("{of} {by}: {off}"));
+                    }
+                }
+                Err(LocalError::Refused(_)) => {}
+                Err(e) => bad.push(format!("{of} {by}: {e:?}")),
             }
         }
     }
