@@ -110,13 +110,19 @@ impl Contact {
         let ([h, s], [rise, grade]) = (self.over(end), self.over(wall));
         grade * (h / s) - rise
     }
+
+    /// Its height over `lid` where it meets `end`.
+    fn off(&self, lid: Flat, end: Flat) -> Ivl {
+        let ([h, s], [gap, lean]) = (self.over(end), self.over(lid));
+        gap - lean * (h / s)
+    }
 }
 
 /// A round of which a strip about as wide as the resolution is left at an end.
 pub(super) struct Hair {
     pub(super) round: FaceId,
     /// The surface the round is put on in place of the moved one, whose rounding took the strip below the
-    /// resolution where the motion leaves that much: the same moved in by a few coordinate steps.
+    /// resolution where the motion leaves that much: the same moved in by no more than [`PLACED`] lets it.
     pub(super) put: Option<Surface>,
 }
 
@@ -124,13 +130,77 @@ pub(super) enum Reach<'a> {
     /// Trimmed in place. A `Hair` is to be held to the body built.
     Trim(Option<Hair>),
     Spent(&'a (FaceId, Surface), FaceId),
-    /// Whether a strip is left cannot be told: the motion is not known as finely as the resolution, and
-    /// the surfaces it is stored as leave less.
-    Untold,
+    /// The motion does not take the round away, and no stored surface within [`PLACED`] of the motion leaves
+    /// a strip sure to be an edge: too far out, or the motion is not known that finely.
+    Unplaced,
 }
 
-/// The coordinate steps by which a strip read from the surfaces and one between two stored corners may differ.
-const STEPS: f64 = 8.;
+/// The coordinate steps by which a strip read from the surfaces and one between two stored corners may
+/// differ: two for each corner. A strip over the resolution by that is an edge, and is left as it is.
+const SURE: f64 = 4.;
+
+/// The steps over the resolution at which a round is put in that has less than [`SURE`]: the least at which
+/// the check tells the arcs across the strip from edges too short as well. It encloses them to a few steps.
+const CLEAR: f64 = 8.;
+
+/// How far a round put in along its plane may stand from where the motion takes it, as a share of the
+/// resolution: 1e-9 mm. What storing it adds and what is not known of the motion count as well, so
+/// neither a body far out nor a surface whose frame stands far off gets more.
+const PLACED: f64 = 1e-4;
+
+/// An end of the round: the plane it stops at, and what is left there of the strip.
+struct End {
+    plane: Flat,
+    /// The strip the motion promises, along the carried plane; without a motion the stored one.
+    promised: Ivl,
+    /// No thinner than the resolution.
+    stays: bool,
+    /// The strip a round put in is to leave ([`CLEAR`]).
+    enough: f64,
+    /// A coordinate step at the corners.
+    step: f64,
+}
+
+/// `cylinder` moved `by` along `inward`, a direction of the carried plane `lid`, which is what the strip over
+/// `stop` lacks of [`End::enough`] at an end where it stays, and by the next steps where storing it takes
+/// some of that away. `None` unless the first that leaves enough stands within [`PLACED`] of the motion at
+/// both ends and as close to `lid`: every strip is read again from the surface as stored.
+fn placed(
+    cylinder: &Cylinder,
+    (inward, scale): (Vec3, f64),
+    (lid, stop): (Flat, Flat),
+    ends: &[End],
+    (mut by, zone): (f64, f64),
+) -> Option<Surface> {
+    let most = PLACED * zone;
+    let r = cylinder.radius().mm();
+    for _ in 0..8 {
+        let map = scx_num::math::Affine::translation(inward * by);
+        let to = Surface::Cylinder(*cylinder).transformed(&map).ok()?.0;
+        let Surface::Cylinder(put) = &to else {
+            return None;
+        };
+        let line = Contact::of(put.frame(), r, lid.1);
+        let (mut lacks, mut step) = (0_f64, 0_f64);
+        for end in ends {
+            let left = line.inside(stop, end.plane) / Ivl::from(scale);
+            let off = (left - end.promised).mag();
+            if off.max(line.off(lid, end.plane).mag()) > most || off.is_nan() {
+                return None;
+            }
+            if end.stays && left.lo < end.enough {
+                lacks = lacks.max(end.enough - left.lo);
+                step = step.max(end.step);
+            }
+        }
+        if lacks <= 0. {
+            return Some(to);
+        }
+        // Less than half a step may be lost again.
+        by += lacks.max(0.5 * step);
+    }
+    None
+}
 
 /// Where the contact line of an isolated round stands at its two ends.
 /// The caller has identified the round and its two supports.
@@ -189,7 +259,8 @@ pub(super) fn read<'a>(
     let scale = stop.1.cross(m).length();
     // In from the wall along the carried plane.
     let inward = (m * stop.1.dot(m) - stop.1) / scale;
-    let (mut spent, mut hair, mut untold) = (true, false, false);
+    let (mut hair, mut thin) = (false, false);
+    let mut ends = Vec::new();
     let mut short = 0_f64;
     let (mut low, mut high) = (None, None);
     for u in face.uses() {
@@ -226,43 +297,35 @@ pub(super) fn read<'a>(
         // on the way is in the width of `promised`.
         let at = cylinder.frame().origin() + cylinder.frame().z().as_vec() * t.mid() + m * r;
         let noise = 4. * contact_roundoff(at, stop.1, r, zone);
-        if promised.hi < (zone - noise) * scale {
-            *side = Some(t);
-            continue;
+        let step = spacing(at, inward).max(f64::EPSILON * r);
+        let end = End {
+            plane: end,
+            promised: promised / Ivl::from(scale),
+            stays: promised.hi >= (zone - noise) * scale,
+            enough: zone + CLEAR * step,
+            step,
+        };
+        // It stays, and what it is stored as may be less.
+        if end.stays && by.is_some() {
+            let left = left.lo / scale;
+            thin |= left < zone + SURE * step;
+            short = short.max(end.enough - left);
         }
-        spent = false;
-        // The strip stays, and what it is stored as may be less. The surfaces and the corners cut
-        // from them are each stored to a few coordinate steps.
-        let step = [
-            at,
-            cylinder.frame().origin(),
-            target.frame().origin(),
-            stop.0,
-        ]
-        .map(|q| spacing(q, inward))
-        .into_iter()
-        .fold(f64::EPSILON * r, f64::max);
-        let lacks = zone - left.mid() / scale;
-        if by.is_some() && lacks > -STEPS * step {
-            untold |= lacks > STEPS * step;
-            short = short.max(lacks + STEPS * step);
-        }
+        ends.push(end);
         *side = Some(t);
     }
     if low?.hi >= high?.lo {
         return None;
     }
-    if spent {
+    if !ends.iter().any(|e| e.stays) {
         return Some(Reach::Spent(wall, fixed));
     }
-    if untold {
-        return Some(Reach::Untold);
-    }
-    // It goes on touching the carried plane.
-    let put = if short > 0. {
-        let map = scx_num::math::Affine::translation(inward * short);
-        let to = Surface::Cylinder(*cylinder).transformed(&map).ok()?;
-        Some(to.0)
+    let put = if thin {
+        let lid = (target.frame().origin(), m);
+        match placed(cylinder, (inward, scale), (lid, stop), &ends, (short, zone)) {
+            Some(to) => Some(to),
+            None => return Some(Reach::Unplaced),
+        }
     } else {
         None
     };

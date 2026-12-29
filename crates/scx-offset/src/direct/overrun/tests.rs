@@ -2,7 +2,7 @@
 //! The reading of the strip left, and the last check of what is built with one.
 #![allow(clippy::unwrap_used)]
 use super::super::{Brep, FaceId, Motion, OffsetError, Surface, as_faces, hair_clear};
-use super::{Reach, read};
+use super::{PLACED, Reach, read};
 use scx_blend::{BlendAsk, Size};
 use scx_brep::{
     Document, Face,
@@ -17,7 +17,7 @@ use scx_num::{
     vector3d::{Point3, Vec3},
 };
 use scx_planar::{Region, Segment};
-use scx_surface::blend::Section;
+use scx_surface::{Cylinder, blend::Section};
 use std::collections::BTreeSet;
 
 const MM: fn(f64) -> Length = Length::from_mm;
@@ -78,38 +78,56 @@ fn surfaces(b: &Brep, faces: [FaceId; 2], by: Motion) -> [(FaceId, Surface); 2] 
 enum Says {
     Trim,
     Spent,
-    Untold,
+    Unplaced,
 }
 
 fn says(b: &Brep, k: f64, by: Motion, told: bool) -> Says {
+    let [lid, round, _] = parts(b, k);
+    reads(b, k, &surfaces(b, [lid, round], by), told.then_some(by)).0
+}
+
+/// What is told of the surfaces `with` for the lid and the round, and the cylinder the round is put on: the
+/// one of its own, or the one given.
+fn reads(
+    b: &Brep,
+    k: f64,
+    with: &[(FaceId, Surface); 2],
+    by: Option<Motion>,
+) -> (Says, Option<Cylinder>) {
     let [lid, round, wall] = parts(b, k);
-    let with = surfaces(b, [lid, round], by);
-    let Surface::Cylinder(c) = &with[1].1 else {
-        unreachable!()
+    let cylinder = |s: &Surface| match s {
+        Surface::Cylinder(c) => *c,
+        _ => unreachable!(),
     };
-    let supports = BTreeSet::from([lid, wall]);
-    match read(b, round, &supports, c, (&with, told.then_some(by))).unwrap() {
-        Reach::Trim(_) => Says::Trim,
-        Reach::Spent(..) => Says::Spent,
-        Reach::Untold => Says::Untold,
+    let c = cylinder(&with[1].1);
+    match read(b, round, &BTreeSet::from([lid, wall]), &c, (with, by)).unwrap() {
+        Reach::Trim(hair) => {
+            let put = hair.and_then(|h| h.put);
+            (Says::Trim, Some(put.map_or(c, |s| cylinder(&s))))
+        }
+        Reach::Spent(..) => (Says::Spent, None),
+        Reach::Unplaced => (Says::Unplaced, None),
     }
 }
 
 #[test]
 fn a_motion_is_read_as_it_was_given_however_far_out() {
+    use Says::{Spent, Trim, Unplaced};
     let doc = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&doc);
     let b = cube(cx);
-    let far = [0., 1e5, 33_554_532., 4_294_967_396., 8_589_934_692.];
-    for k in far {
+    // Of 9.9e-6, 1e-5, 1.001e-5 and 1.06e-5: the round goes only where the motion takes it, and stays only
+    // where its strip is sure to be an edge. A coordinate step at the last three is 7.5e-9, 9.5e-7 and 1.9e-6.
+    for (k, want) in [
+        (0., [Spent, Trim, Trim, Trim]),
+        (1e5, [Spent, Trim, Trim, Trim]),
+        (33_554_532., [Spent, Unplaced, Unplaced, Trim]),
+        (4_294_967_396., [Spent, Unplaced, Unplaced, Unplaced]),
+        (8_589_934_692., [Spent, Unplaced, Unplaced, Unplaced]),
+    ] {
         let b = rounded(&b, 2., k, cx);
-        for (left, stays) in [
-            (9.9e-6, false),
-            (1e-5, true),
-            (1.001e-5, true),
-            (1.06e-5, true),
-        ] {
+        for (left, want) in [9.9e-6, 1e-5, 1.001e-5, 1.06e-5].into_iter().zip(want) {
             let shift = Vec3::new(0., left - 2., 0.5);
             let near = Motion::TurnThenShift {
                 point: Point3::new(0., k - 8., 10.),
@@ -117,14 +135,12 @@ fn a_motion_is_read_as_it_was_given_however_far_out() {
                 angle: 0.,
                 shift,
             };
-            let want = if stays { Says::Trim } else { Says::Spent };
             for by in [Motion::Translate(shift), near] {
                 assert_eq!(says(&b, k, by, true), want, "{k} {left} {by:?}");
             }
-            // As surfaces the same is what was stored: a coordinate step out there is 1e-6 and 2e-6,
-            // and 10 or 5 of them are 9.54e-6.
-            let stored = stays && (k < 1e9 || left > 1.05e-5);
-            let want = if stored { Says::Trim } else { Says::Spent };
+            // As surfaces the same is what was stored: 10 or 5 of the last two steps are 9.54e-6.
+            let stored = left > 9.95e-6 && (k < 1e9 || left > 1.05e-5);
+            let want = if stored { Trim } else { Spent };
             assert_eq!(
                 says(&b, k, Motion::Translate(shift), false),
                 want,
@@ -134,10 +150,137 @@ fn a_motion_is_read_as_it_was_given_however_far_out() {
     }
 }
 
+/// Where the round is put, not only that it is: by the least that makes the strip an edge, within 1e-9 mm of
+/// the motion, or where the motion's own surface stands. A strip well above the resolution is left alone.
+#[test]
+fn a_round_is_put_no_farther_in_than_its_strip_needs() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = cube(cx);
+    for k in [0., 1e5, 5e5, 8_589_934_692.] {
+        let b = rounded(&b, 2., k, cx);
+        let [lid, round, _] = parts(&b, k);
+        for left in [1e-5, 1.001e-5, 2e-5, 3e-5] {
+            let shift = Vec3::new(0., left - 2., 0.5);
+            let turned = Motion::TurnThenShift {
+                point: Point3::new(0., k - 8., 10.),
+                axis: Vec3::X.normalized().unwrap(),
+                angle: 0.,
+                shift,
+            };
+            for by in [Motion::Translate(shift), turned] {
+                let with = surfaces(&b, [lid, round], by);
+                let Surface::Cylinder(given) = &with[1].1 else {
+                    unreachable!()
+                };
+                let (told, put) = reads(&b, k, &with, Some(by));
+                if k > 1e9 && left < 1.5e-5 {
+                    // The surfaces out there are 1.9e-6 apart.
+                    assert_eq!((told, put.is_none()), (Says::Unplaced, true), "{k} {left}");
+                    continue;
+                }
+                assert_eq!(told, Says::Trim, "{k} {left}");
+                let (put, given) = (put.unwrap().frame().origin(), given.frame().origin());
+                // The wall is at y = k - 10, and both differences are exact.
+                let strip = put.y - (k - 10.);
+                let step = (k - 10.).abs().next_up() - (k - 10.).abs();
+                assert_eq!((put.x, put.z), (given.x, given.z));
+                if left > 1e-5 {
+                    assert_eq!(put.y, given.y, "{k} {left}");
+                    assert!((strip - left).abs() <= step, "{k} {left} {strip}");
+                } else {
+                    assert!(put.y - given.y <= 10. * step, "{k} {left} {strip}");
+                    assert!(strip >= 1e-5 + 7. * step && strip - left <= 10. * step);
+                    assert!(strip - left <= PLACED * 1e-5);
+                }
+                // The strips themselves: 10 and 16 steps far out, for 2e-5 and 3e-5.
+                if k > 1e9 {
+                    let steps = if left < 2.5e-5 { 10. } else { 16. };
+                    assert_eq!(strip, steps * step);
+                }
+            }
+        }
+    }
+}
+
+/// A surface whose frame stands far along it is stored as finely as that place is. That gives the round no
+/// more room: it is put within 1e-9 mm of the motion or not at all.
+#[test]
+fn a_frame_far_off_gives_no_room() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = cube(cx);
+    let b = rounded(&b, 2., 0., cx);
+    let [lid, round, wall] = parts(&b, 0.);
+    // Turned, so that a step along the round is one across it as well.
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::Z, 0.6).unwrap();
+    let mut edit = b.edit();
+    edit.transform(&turn, cx.doc).unwrap();
+    let b = edit.finish(cx.doc).unwrap().0;
+    let normal = |f: FaceId| {
+        let Surface::Plane(p) = b.face(f).unwrap().surface() else {
+            unreachable!()
+        };
+        (p.frame().origin(), p.frame().z().as_vec())
+    };
+    let (at, n) = normal(wall);
+    let n = if n.dot(Point3::ORIGIN - at) > 0. {
+        n
+    } else {
+        -n
+    };
+    let by = Motion::Translate(n * (1e-5 - 2.) + Vec3::Z * 0.5);
+    for (off, sure) in [
+        (0., true),
+        (1e3, true),
+        (1e6, false),
+        (1e9, false),
+        (1e12, false),
+    ] {
+        let mut with = surfaces(&b, [lid, round], by);
+        let Surface::Cylinder(c) = with[1].1.clone() else {
+            unreachable!()
+        };
+        let f = c.frame();
+        let far = Frame::new(
+            f.origin() + f.z().as_vec() * off,
+            f.z().as_vec(),
+            f.x().as_vec(),
+        );
+        with[1].1 = Surface::Cylinder(Cylinder::new(far.unwrap(), c.radius(), c.sense()).unwrap());
+        let supports = BTreeSet::from([lid, wall]);
+        let Surface::Cylinder(given) = &with[1].1 else {
+            unreachable!()
+        };
+        let told = read(&b, round, &supports, given, (&with, Some(by)));
+        let put = match told {
+            Some(Reach::Trim(hair)) => hair.and_then(|h| h.put),
+            Some(Reach::Unplaced) | None => {
+                assert!(!sure, "{off}");
+                continue;
+            }
+            Some(Reach::Spent(..)) => panic!("{off}"),
+        };
+        let Some(Surface::Cylinder(put)) = put else {
+            assert!(!sure, "{off}");
+            continue;
+        };
+        // Read where the round is, by its axis's distance from the wall.
+        let (o, z) = (put.frame().origin(), put.frame().z().as_vec());
+        for end in [-10., 10.] {
+            let along = z * (end - (o - Point3::ORIGIN).dot(z));
+            let strip = ((o - at) + along).dot(n);
+            assert!((strip - 1e-5).abs() <= 1.5e-9, "{off} {strip}");
+        }
+    }
+}
+
 /// A turn about a point so far off that the motion is not known to the resolution takes no round away and
 /// leaves none the surfaces do not have.
 #[test]
-fn a_turn_about_a_point_far_off_is_not_told() {
+fn a_turn_about_a_point_far_off_places_nothing() {
     let doc = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&doc);
@@ -150,7 +293,7 @@ fn a_turn_about_a_point_far_off_is_not_told() {
         shift: Vec3::new(0., left - 2., 0.5),
     };
     assert_eq!(says(&b, 0., by(1.), true), Says::Trim);
-    assert_eq!(says(&b, 0., by(5e-6), true), Says::Untold);
+    assert_eq!(says(&b, 0., by(5e-6), true), Says::Unplaced);
     assert_eq!(says(&b, 0., by(-1.), true), Says::Spent);
 }
 

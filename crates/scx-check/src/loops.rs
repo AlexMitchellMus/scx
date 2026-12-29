@@ -113,13 +113,14 @@
 //!   ([`Why::Contact`]).
 //!
 //! **Budget** (74 R6): each face in order gets an equal share of what is left, and each of its
-//! pairs an equal share of that; one unit per piece enclosed, and one per [`A_UNIT`] spans of the
+//! pairs an equal share of that; one unit per piece enclosed, and one per [`BLOCK`] spans of the
 //! face's edges. A pair that spends its share is [`Why::Exhausted`]; one that reaches a limit
 //! of its own, [`PIECES`] pieces for each half turn of the longer edge's tangent or [`CUTS`]
 //! halvings of an edge against itself, is [`Why::Ceiling`]. Each pair has at most one undecided
 //! entry, its first; a share spent after that is told apart from it ([`Found::short`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+use std::collections::btree_map::{BTreeMap, Entry};
 use std::rc::Rc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom, VertexId};
@@ -142,7 +143,7 @@ use crate::gaps::{Found, NEAR, reach, stated};
 
 mod spans;
 
-use spans::Spans;
+use spans::{BLOCK, Pay, Spans, unpaid};
 
 /// An overlap is longer than this many times the distance its edges lie within.
 pub(crate) const LONG: f64 = 10.0;
@@ -184,9 +185,6 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found
 
 /// The edges' enclosures, which the two faces of an edge share.
 type Read<'a> = BTreeMap<EdgeId, Rc<Spans<'a>>>;
-
-/// How many spans of an edge are read for one unit of the budget.
-const A_UNIT: usize = 64;
 
 /// A boundary edge of the face.
 #[derive(Clone)]
@@ -388,14 +386,15 @@ impl Bound<'_> {
         if self.smooth {
             return end;
         }
-        let ahead = |c: &f64| if up { *c > t } else { *c < t };
-        let all = corners(self.curve, self.lo, self.hi)
-            .into_iter()
-            .filter(ahead);
+        // The spans may reach past the edge, as those of an edge's half do.
+        let all = self.spans.corners();
         if up {
-            all.fold(end, f64::min)
+            let next = all.partition_point(|c| *c <= t.max(self.lo));
+            all.get(next).map_or(end, |c| c.min(end))
         } else {
-            all.fold(end, f64::max)
+            let past = all.partition_point(|c| *c < t.min(self.hi));
+            let last = past.checked_sub(1).and_then(|i| all.get(i));
+            last.map_or(end, |c| c.max(end))
         }
     }
 
@@ -2077,31 +2076,14 @@ fn param(g: &Graph<'_>, x: f64) -> f64 {
     t
 }
 
-/// Whether a curve's derivative is continuous inside `[lo, hi]`.
-fn smooth(c: &Curve, lo: f64, hi: f64) -> bool {
-    corners(c, lo, hi).is_empty()
-}
-
-/// The knots inside `[lo, hi]` where a curve's derivative may break.
-fn corners(c: &Curve, lo: f64, hi: f64) -> Vec<f64> {
-    let Curve::Nurbs(n) = c else {
-        return Vec::new();
-    };
-    let inside: Vec<f64> = n
-        .knots()
-        .iter()
-        .copied()
-        .filter(|t| lo < *t && *t < hi)
-        .collect();
-    inside
-        .chunk_by(|x, y| x == y)
-        .filter(|same| same.len() >= n.degree())
-        .filter_map(|same| same.first().copied())
-        .collect()
-}
-
-/// The face's edges with a curve, each once, by id; `Err` the first that has no box.
-fn bounds<'a>(body: &Brep, f: Face<'a>, read: &mut Read<'a>) -> Result<Vec<Bound<'a>>, EdgeId> {
+/// The face's edges with a curve, each once, by id, or the first that has no box. The knots and spans not
+/// in `read` yet are paid for by the block; the uses are the caller's to pay.
+fn bounds<'a>(
+    body: &Brep,
+    f: Face<'a>,
+    read: &mut Read<'a>,
+    pay: Pay<'_>,
+) -> Result<Result<Vec<Bound<'a>>, EdgeId>, CheckError> {
     let mut out: BTreeMap<EdgeId, Bound<'a>> = BTreeMap::new();
     let mut nexts: Vec<[(EdgeId, usize); 2]> = Vec::new();
     for (k, l) in f.loops().enumerate() {
@@ -2134,12 +2116,14 @@ fn bounds<'a>(body: &Brep, f: Face<'a>, read: &mut Read<'a>) -> Result<Vec<Bound
                 continue;
             }
             let (lo, hi) = (interval.min(), interval.max());
-            let spans = read
-                .entry(e.id())
-                .or_insert_with(|| Rc::new(Spans::new(curve, lo, hi)));
+            let spans = match read.entry(e.id()) {
+                Entry::Occupied(at) => at.into_mut(),
+                Entry::Vacant(at) => at.insert(Rc::new(Spans::new(curve, lo, hi, pay)?)),
+            };
+            spans.index(false, pay)?;
             let bx = spans.jet(lo, hi).point;
             if !(bx.x.is_finite() && bx.y.is_finite() && bx.z.is_finite()) {
-                return Err(e.id());
+                return Ok(Err(e.id()));
             }
             let bound = Bound {
                 id: e.id(),
@@ -2153,7 +2137,7 @@ fn bounds<'a>(body: &Brep, f: Face<'a>, read: &mut Read<'a>) -> Result<Vec<Bound
                 bx,
                 reach: reach(e.accuracy(), body.resolution()),
                 stated: stated(e.accuracy(), body.resolution().zone().mm()),
-                smooth: smooth(curve, lo, hi),
+                smooth: spans.corners().is_empty(),
                 stops: [curve.stops_at(lo), curve.stops_at(hi)],
             };
             out.insert(e.id(), bound);
@@ -2166,7 +2150,7 @@ fn bounds<'a>(body: &Brep, f: Face<'a>, read: &mut Read<'a>) -> Result<Vec<Bound
             }
         }
     }
-    Ok(out.into_values().collect())
+    Ok(Ok(out.into_values().collect()))
 }
 
 /// The face's pairs (see the module doc).
@@ -2178,7 +2162,7 @@ fn face<'a>(
     stop: &Stop,
     out: &mut Found,
 ) -> Result<(), CheckError> {
-    let edges = match bounds(body, f, read) {
+    let edges = match bounds(body, f, read, &mut unpaid)? {
         Ok(e) => e,
         Err(edge) => {
             out.undecided.push(Undecided::NotFinite {
@@ -2188,7 +2172,7 @@ fn face<'a>(
             return Ok(());
         }
     };
-    let spans: usize = edges.iter().map(|e| e.spans.count() / A_UNIT).sum();
+    let spans: usize = edges.iter().map(|e| e.spans.count() / BLOCK).sum();
     budget.record(budget.remaining().min(spans as u64));
     // The boxes that meet, by a sweep along x.
     let mut order: Vec<(usize, &Bound<'_>)> = edges.iter().enumerate().collect();
@@ -2393,7 +2377,7 @@ pub fn loops_crossed(
         step(budget, 1)?;
     }
     let mut read = Read::new();
-    let Ok(edges) = bounds(body, face, &mut read) else {
+    let Ok(edges) = bounds(body, face, &mut read, &mut unpaid)? else {
         return Ok(None);
     };
     // in the order they come to along x, so that an edge is met only by those that begin before it ends
@@ -2458,8 +2442,9 @@ pub fn loops_crossed(
 /// it left thin; what stands elsewhere on the body is not read, and not told.
 ///
 /// Every use and every pair met on the way takes a unit of `budget` and polls `stop`, one whose boxes lie
-/// apart too, so a face of many edges beside this one is paid for before it is read. A pair searched takes its
-/// search as well, an equal share of what is left at most.
+/// apart too, so a face of many edges beside this one is paid for before it is read. So are an edge's knots and
+/// spans inside its trim, a unit a block. A pair searched takes its search as well, an equal share of what is
+/// left at most.
 ///
 /// # Errors
 ///
@@ -2490,7 +2475,7 @@ pub fn loops_cross_beside(
         for _ in f.uses() {
             step(budget, 1)?;
         }
-        let edges = match bounds(body, f, &mut read) {
+        let edges = match bounds(body, f, &mut read, &mut |_| step(budget, 1))? {
             Ok(edges) => edges,
             Err(edge) => {
                 out.undecided.push(Undecided::NotFinite {
@@ -2500,8 +2485,6 @@ pub fn loops_cross_beside(
                 continue;
             }
         };
-        let spans: usize = edges.iter().map(|e| e.spans.count() / A_UNIT).sum();
-        step(budget, spans as u64)?;
         let mut near = Vec::new();
         for (i, a) in edges
             .iter()
@@ -2522,6 +2505,12 @@ pub fn loops_cross_beside(
             }
         }
         near.sort_unstable();
+        // The searches read second derivatives, of these edges alone.
+        for e in near.iter().flat_map(|&(i, j)| [i, j]) {
+            if let Some(e) = edges.get(e) {
+                e.spans.index(true, &mut |_| step(budget, 1))?;
+            }
+        }
         let share = budget.remaining() / (n - k).max(1) as u64;
         let mut sub = Budget::new(share);
         each_pair(body, f, &edges, near, &mut sub, stop, &mut out)?;

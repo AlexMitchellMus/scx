@@ -114,6 +114,11 @@ fn cubic() -> Curve {
     ))
 }
 
+/// A curve's spans, unpaid.
+fn all(curve: &Curve, lo: f64, hi: f64) -> Spans<'_> {
+    Spans::new(curve, lo, hi, &mut unpaid).unwrap()
+}
+
 type Part<'a> = (&'a Curve, f64, f64);
 
 /// Whether a run of one edge along the other is proved, their ends joined as `joint` says and
@@ -127,7 +132,7 @@ fn overlaps(a: Part<'_>, b: Part<'_>, joint: [[bool; 2]; 2], same: f64) -> bool 
     let bound = |(curve, lo, hi)| Bound {
         id: e,
         curve,
-        spans: Rc::new(Spans::new(curve, lo, hi)),
+        spans: Rc::new(all(curve, lo, hi)),
         uv: Vec::new(),
         lo,
         hi,
@@ -198,7 +203,7 @@ fn a_run_goes_to_the_end_of_a_whole_circle_that_it_leaves_for() {
     let bound = |curve, lo, hi, ends| Bound {
         id: e,
         curve,
-        spans: Rc::new(Spans::new(curve, lo, hi)),
+        spans: Rc::new(all(curve, lo, hi)),
         uv: Vec::new(),
         lo,
         hi,
@@ -285,7 +290,7 @@ fn a_range_of_spans_is_enclosed_as_its_spans_are() {
         NurbsCurve::new(KnotVector::new(3, knots).unwrap(), CUBIC.to_vec(), None).unwrap(),
     ));
     let end = f64::from(u32::try_from(n - 3).unwrap());
-    let spans = Spans::new(&curve, 0.5, end);
+    let spans = all(&curve, 0.5, end);
     assert_eq!(spans.count(), n - 3);
     for i in 0..n - 3 {
         for j in i + 1..=n - 3 {
@@ -376,7 +381,7 @@ fn departing_over(
     let bound = |curve: &'static Curve, uv: &'static Curve2, stated: f64| Bound {
         id: e,
         curve,
-        spans: Rc::new(Spans::new(curve, 0.0, long)),
+        spans: Rc::new(all(curve, 0.0, long)),
         uv: vec![(0, uv)],
         lo: 0.0,
         hi: long,
@@ -385,7 +390,7 @@ fn departing_over(
         bx: Curve::enclose_over(curve, 0.0, long),
         reach: 1e-5,
         stated,
-        smooth: smooth(curve, 0.0, long),
+        smooth: all(curve, 0.0, long).corners().is_empty(),
         stops: [false; 2],
     };
     let (a, b) = (
@@ -517,7 +522,7 @@ fn in_the_normal_plane(a: Curve, b: Curve, long: f64) -> Told {
     let bound = |curve: &'static Curve| Bound {
         id: e,
         curve,
-        spans: Rc::new(Spans::new(curve, 0.0, long)),
+        spans: Rc::new(all(curve, 0.0, long)),
         uv: vec![(0, uv)],
         lo: 0.0,
         hi: long,
@@ -526,7 +531,7 @@ fn in_the_normal_plane(a: Curve, b: Curve, long: f64) -> Told {
         bx: Curve::enclose_over(curve, 0.0, long),
         reach: 1e-5,
         stated: 1e-5,
-        smooth: smooth(curve, 0.0, long),
+        smooth: all(curve, 0.0, long).corners().is_empty(),
         stops: [false; 2],
     };
     let (a, b) = (bound(Box::leak(Box::new(a))), bound(Box::leak(Box::new(b))));
@@ -614,7 +619,7 @@ fn edges_crossing_along_the_normal_are_not_cleared() {
     let bound = |id, end, curve: &'static Curve| Bound {
         id,
         curve,
-        spans: Rc::new(Spans::new(curve, 0.0, 1.0)),
+        spans: Rc::new(all(curve, 0.0, 1.0)),
         uv: vec![(0, uv)],
         lo: 0.0,
         hi: 1.0,
@@ -731,7 +736,7 @@ fn on_a_plane(a: Curve, b: Curve, up: Vec3) -> Told {
     let bound = |id, end, curve: &'static Curve| Bound {
         id,
         curve,
-        spans: Rc::new(Spans::new(curve, 0.0, 1.0)),
+        spans: Rc::new(all(curve, 0.0, 1.0)),
         uv: vec![(0, uv)],
         lo: 0.0,
         hi: 1.0,
@@ -740,7 +745,7 @@ fn on_a_plane(a: Curve, b: Curve, up: Vec3) -> Told {
         bx: Curve::enclose_over(curve, 0.0, 1.0),
         reach: 1e-5,
         stated: 1e-5,
-        smooth: smooth(curve, 0.0, 1.0),
+        smooth: all(curve, 0.0, 1.0).corners().is_empty(),
         stops: [false; 2],
     };
     let (a, b) = (
@@ -824,7 +829,7 @@ fn two_circles(circles: [Round; 2]) -> Told {
         bounds.push(Bound {
             id: e,
             curve,
-            spans: Rc::new(Spans::new(curve, 0.0, turn)),
+            spans: Rc::new(all(curve, 0.0, turn)),
             uv: vec![(0, uv)],
             lo: 0.0,
             hi: turn,
@@ -833,7 +838,7 @@ fn two_circles(circles: [Round; 2]) -> Told {
             bx: Curve::enclose_over(curve, 0.0, turn),
             reach: 1e-5,
             stated: 1e-5,
-            smooth: smooth(curve, 0.0, turn),
+            smooth: all(curve, 0.0, turn).corners().is_empty(),
             stops: [false; 2],
         });
     }
@@ -967,4 +972,173 @@ fn the_planes_part_two_turned_rims_only_while_they_are_clear() {
     assert!(!planes_part(&a, &a));
     // two last places of the centre's coordinates: as far as these are written, one circle
     assert!(!planes_part(&a, &ring(6e-11, 0.0)));
+}
+
+/// The straight edge from (4, 5, 0) to (6, 5, 0) over [0, 1], of degree one in `n` spans, its poles
+/// evenly spaced and its weights 1 and 1.1 in turn.
+fn dense(n: usize) -> Curve {
+    let at = |k: usize| k as f64 / n as f64;
+    let knots = std::iter::once(0.0)
+        .chain((0..=n).map(at))
+        .chain([1.0])
+        .collect();
+    let points = (0..=n).map(|k| [4.0 + 2.0 * at(k), 5.0, 0.0]).collect();
+    let weights = (0..=n)
+        .map(|k| if k % 2 == 0 { 1.0 } else { 1.1 })
+        .collect();
+    let knots = KnotVector::new(1, knots).unwrap();
+    Curve::Nurbs(Arc::new(
+        NurbsCurve::new(knots, points, Some(weights)).unwrap(),
+    ))
+}
+
+/// A strip below y = 0 and a lid above it, 10 by 10, with a hole in the middle, one side of it `side` over
+/// `[lo, hi]`.
+fn strip_and_lid(side: &Curve, lo: f64, hi: f64) -> Brep {
+    let (a, b) = (side.point(lo), side.point(hi));
+    let mut d = Draft::new();
+    let at = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [0.0, 10.0],
+        [0.0, -1.0],
+        [10.0, -1.0],
+        [a.x, a.y],
+        [b.x, b.y],
+        [b.x, 7.0],
+        [a.x, 7.0],
+    ]
+    .map(|[x, y]| Point3::new(x, y, 0.0));
+    let v = at.map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+    let mut edge = |i: usize, j: usize, of: Option<&Curve>| {
+        let (curve, [lo, hi]) = match of {
+            Some(c) => (c.clone(), [lo, hi]),
+            None => (
+                Curve::Line(Line::new(at[i], at[j] - at[i]).unwrap()),
+                [0.0, 1.0],
+            ),
+        };
+        let interval = Extent1d::new(lo, hi).unwrap();
+        let shape = EdgeShape::Curve { curve, interval };
+        let e = scx_brep::EdgeGeom::new(shape, [v[i], v[j]]);
+        (d.add_edge(e).unwrap(), Sense::Forward)
+    };
+    let shared = edge(0, 1, None);
+    let outline = vec![shared, edge(1, 2, None), edge(2, 3, None), edge(3, 0, None)];
+    let hole = vec![
+        edge(6, 7, Some(side)),
+        edge(7, 8, None),
+        edge(8, 9, None),
+        edge(9, 6, None),
+    ];
+    // Round the hole the other way.
+    let hole = hole.into_iter().rev();
+    let hole = hole.map(|(e, _)| (e, Sense::Reversed)).collect();
+    let strip = vec![
+        edge(0, 4, None),
+        edge(4, 5, None),
+        edge(5, 1, None),
+        (shared.0, Sense::Reversed),
+    ];
+    let doc = scx_brep::Document::default();
+    let outside = scx_brep::ShellRecord::new(scx_brep::RegionId::OUTSIDE);
+    let shell = d.add_shell(outside).unwrap();
+    let plane = Surface::Plane(Plane::new(Placed::WORLD));
+    for loops in [vec![strip], vec![outline, hole]] {
+        let loops = d.exact_loops(&plane, &loops, &doc).unwrap();
+        d.add_face(scx_brep::FaceRecord::new(
+            plane.clone(),
+            [shell, shell],
+            loops,
+        ))
+        .unwrap();
+    }
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The side of a hole far from the strip is paid for a block at a time: a grant that ends with the uses before
+/// it, or with any block, ends the check there. A trim of one span costs what a line does.
+#[test]
+fn a_dense_edge_of_a_face_beside_is_paid_for_by_the_block() {
+    let ask = |b: &Brep, grant: u64, stop: &Stop| {
+        let strip = b.faces().find(|f| f.uses().count() == 4).unwrap();
+        let mut budget = Budget::new(grant);
+        let told = loops_cross_beside(b, strip, &mut budget, stop);
+        (told, budget.used())
+    };
+    let go = Stop::new();
+    let work = |n: usize, [lo, hi]: [f64; 2]| {
+        let b = strip_and_lid(&dense(n), lo, hi);
+        let (told, used) = ask(&b, u64::MAX, &go);
+        assert_eq!(told.unwrap(), (Vec::new(), Vec::new()));
+        (b, used)
+    };
+    let (_, few) = work(1, [0.0, 1.0]);
+    for n in [128, 10_000] {
+        let (b, all) = work(n, [0.0, 1.0]);
+        // Its knots, its spans and the nodes over them.
+        let blocks = 2 * (n - 1).div_ceil(BLOCK) + n.div_ceil(BLOCK);
+        assert_eq!(all, few + blocks as u64);
+        for grant in (0..all).step_by(if n > 1000 { 7 } else { 1 }) {
+            let (told, used) = ask(&b, grant, &go);
+            assert!(matches!(told, Err(CheckError::Exhausted { .. })), "{grant}");
+            // No block past the one refused. A pair's search keeps to its share, so to the grant.
+            assert!(used == grant || used == grant + 1, "{grant}: {used}");
+        }
+        assert!(ask(&b, all, &go).0.is_ok());
+        let stopped = Stop::new();
+        stopped.set();
+        let told = ask(&b, u64::MAX, &stopped);
+        assert_eq!(told, (Err(CheckError::Cancelled), 0));
+        // From knot to knot and inside a span.
+        let at = |k: f64| (n as f64 / 2.0 + k) / n as f64;
+        for trim in [[at(0.0), at(1.0)], [at(0.25), at(0.75)]] {
+            assert_eq!(work(n, trim).1, few);
+        }
+    }
+}
+
+/// What is read of a curve of 10,000 spans is no more than was paid for before a grant ran out or a stop was
+/// set, of its knots and of its spans, and nothing where the trim holds no knot.
+#[test]
+fn a_dense_edge_is_read_no_further_than_it_is_paid_for() {
+    let curve = dense(10_000);
+    // The knots and spans told of, the spans enclosed, and the blocks, up to the last block let through.
+    let read = |blocks: usize, trim: [f64; 2]| {
+        let (stop, mut told, mut paid) = (Stop::new(), 0, 0);
+        let (mut knots, mut seen) = (0, 0);
+        let mut pay = |n: usize| {
+            stop.check().map_err(|_| CheckError::Cancelled)?;
+            assert!(0 < n && n <= BLOCK);
+            told += n;
+            paid += 1;
+            if paid == blocks {
+                stop.set();
+            }
+            Ok(())
+        };
+        let all = Spans::new(&curve, trim[0], trim[1], &mut pay).and_then(|s| {
+            knots = s.count() - 1;
+            if s.count() > 1 {
+                let enclose = |a, b| {
+                    seen += 1;
+                    curve.enclose_jet_over(a, b)
+                };
+                s.tree(enclose, &mut pay)?;
+            }
+            Ok(())
+        });
+        (all, told, paid, knots + seen)
+    };
+    let (n, whole) = (10_000, [0.0, 1.0]);
+    let (all, told, blocks, seen) = read(usize::MAX, whole);
+    assert_eq!((all, told, seen), (Ok(()), 3 * n - 2, 2 * n - 1));
+    for last in (1..blocks).step_by(5) {
+        let (all, told, paid, seen) = read(last, whole);
+        assert_eq!((all, paid), (Err(CheckError::Cancelled), last));
+        assert!(seen <= told && told <= BLOCK * last);
+    }
+    let one = [0.5, 0.5001];
+    assert_eq!(read(usize::MAX, one), (Ok(()), 0, 0, 0));
 }

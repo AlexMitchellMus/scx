@@ -1049,7 +1049,7 @@ fn replace_chain(
             tick(cx, &mut budget)?;
             match overrun::read(body, *id, supports, c, (with, by)) {
                 Some(overrun::Reach::Trim(hair)) => return Ok(Chain::Faces(hair)),
-                Some(overrun::Reach::Untold) => {
+                Some(overrun::Reach::Unplaced) => {
                     let asks: Vec<_> = with.iter().map(|w| (w.0, Length::ZERO)).collect();
                     return Err(crate::between::closes(Some(*id), &asks));
                 }
