@@ -138,10 +138,11 @@ use scx_boolean::{
 use scx_brep::op::MergeFaces;
 use scx_brep::op::{Cx, Done, Report, Warning, WarningKind};
 use scx_brep::{
-    Absent, Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Use, VertexId,
+    Absent, Brep, Changes, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, Operand, Origin,
+    Tracked, Use, VertexId,
 };
 use scx_curve::Curve;
-use scx_num::budget::{Budget, Stop as Halt, Stopped};
+use scx_num::budget::{Budget, Exhausted, Stop as Halt, Stopped};
 use scx_num::cert::Recorded;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
@@ -5482,21 +5483,199 @@ fn one_rim(
 }
 
 /// `f`, a step on faces that reports `work`, run on what the balance of `asks` has left and paid
-/// from it.
-fn on_balance<T, E>(
+/// from it, made or not: what its report carries and what the scratch holds of work no report does
+/// ([`Scratch::unreported`](scx_brep::op::Scratch::unreported)). A balance spent and a stop are
+/// told as themselves; any other end is [`Unsupported::CornerSew`].
+fn on_balance<T>(
     asks: &mut Asks<'_>,
     cx: &mut Cx<'_>,
-    f: impl FnOnce(&mut Cx<'_>) -> Result<T, E>,
+    f: impl FnOnce(&mut Cx<'_>) -> Result<T, StitchError>,
     work: impl FnOnce(&T) -> u64,
-) -> Result<T, E> {
+) -> Result<T, MakeError> {
     let before = cx.scratch.unreported();
     let made = cx.metered(asks.balance(), f);
-    let spent = match &made {
-        Ok(t) => work(t),
-        Err(_) => cx.scratch.unreported().saturating_sub(before),
+    let reported = made.as_ref().map_or(0, work);
+    let unreported = cx.scratch.unreported().saturating_sub(before);
+    asks.balance().record(reported.saturating_add(unreported));
+    made.map_err(|e| match e {
+        StitchError::Cancelled => MakeError::Stopped(Stopped),
+        e if e.kind() == ErrorKind::Exhausted => {
+            let limit = asks.balance().limit();
+            MakeError::Unsupported(Unsupported::CrossingWork(Exhausted { limit }))
+        }
+        e => MakeError::Unsupported(Unsupported::CornerSew {
+            kind: e.kind(),
+            name: e.name(),
+        }),
+    })
+}
+
+/// Where the entities of one kind went in a step, read once: what [`kept`], [`stitched_face`],
+/// [`vertex_taken`] and [`vertex_kept_in`] find by reading all of its [`Changes`] for each.
+struct Went<I> {
+    /// By an entity a kept one absorbed, the first that did.
+    absorbed: BTreeMap<I, I>,
+    /// By origin, the first new entity made of it, and the first that took such a one in.
+    created: BTreeMap<Origin, I>,
+    taken: BTreeMap<Origin, I>,
+    removed: BTreeSet<I>,
+}
+
+impl<I: Tracked> Went<I> {
+    /// Each entry is paid for from `asks` before it is read.
+    fn of(changes: &EntityChanges<I>, asks: &mut Asks<'_>, stop: &Halt) -> Result<Self, MakeError> {
+        let mut out = Self {
+            absorbed: BTreeMap::new(),
+            created: BTreeMap::new(),
+            taken: BTreeMap::new(),
+            removed: BTreeSet::new(),
+        };
+        for (id, origins) in &changes.created {
+            for &o in origins {
+                crossing::charge(asks, 1, stop)?;
+                out.created.entry(o).or_insert(*id);
+            }
+        }
+        for m in &changes.merged {
+            for &id in &m.absorbed {
+                crossing::charge(asks, 1, stop)?;
+                out.absorbed.entry(id).or_insert(m.survivor);
+            }
+            for &o in &m.taken {
+                crossing::charge(asks, 1, stop)?;
+                out.taken.entry(o).or_insert(m.survivor);
+            }
+        }
+        for &id in &changes.removed {
+            crossing::charge(asks, 1, stop)?;
+            out.removed.insert(id);
+        }
+        Ok(out)
+    }
+
+    /// Where `id` of the one body an edit changed went, itself where `live`: as [`kept`].
+    fn kept(&self, id: I, live: bool) -> Option<I> {
+        if live {
+            return Some(id);
+        }
+        let to = self.absorbed.get(&id);
+        to.or_else(|| self.created.get(&id.origin())).copied()
+    }
+
+    /// Where `id` of the one body an edit changed went, as [`vertex_kept_in`].
+    fn kept_in(&self, id: I) -> Option<I> {
+        self.kept(id, false)
+            .or_else(|| (!self.removed.contains(&id)).then_some(id))
+    }
+
+    /// Where `id` of operand `k` of a stitch went, as [`stitched_face`].
+    fn stitched(&self, k: usize, id: I) -> Option<I> {
+        let k = Operand::from_raw(u32::try_from(k).ok()?);
+        let from = Origin::Operand(k, id.into());
+        let to = self.created.get(&from);
+        to.or_else(|| self.taken.get(&from)).copied()
+    }
+}
+
+/// How many faces, corners and warnings `part` names: what carrying it through a step reads.
+fn names(part: &Part) -> u64 {
+    let walls = part.walls.iter().flat_map(|(_, loops)| loops).flatten();
+    let walls: usize = walls.map(|w| w.faces().len().max(1)).sum();
+    let others = [
+        part.start.len(),
+        part.end.len(),
+        part.at_corners.len(),
+        part.warnings.len(),
+    ];
+    (walls + others.iter().sum::<usize>()) as u64
+}
+
+/// Faces in groups, by the pairs of them found on one surface: a forest, each tree a group.
+#[derive(Default)]
+struct Groups {
+    /// By face, one nearer its tree's root; a root names itself.
+    up: BTreeMap<FaceId, FaceId>,
+    /// By root, how many faces its tree holds and which pair was its last.
+    trees: BTreeMap<FaceId, (usize, usize)>,
+    pairs: usize,
+}
+
+impl Groups {
+    /// The root of `f`'s tree, `f` its own where it has none yet, the way to it halved.
+    fn root(&mut self, mut f: FaceId) -> FaceId {
+        while let Some(&p) = self.up.get(&f).filter(|&&p| p != f) {
+            let q = self.up.get(&p).copied().unwrap_or(p);
+            self.up.insert(f, q);
+            f = q;
+        }
+        if self.up.insert(f, f).is_none() {
+            self.trees.insert(f, (1, 0));
+        }
+        f
+    }
+
+    /// Makes the groups of `f` and `g` one.
+    fn join(&mut self, f: FaceId, g: FaceId) {
+        self.pairs += 1;
+        let (a, b) = (self.root(f), self.root(g));
+        let of = |r: &FaceId| self.trees.get(r).map_or(1, |t| t.0);
+        let (m, n) = (of(&a), of(&b));
+        let (root, under) = if m >= n { (a, b) } else { (b, a) };
+        let mut faces = m;
+        if root != under {
+            faces += n;
+            self.up.insert(under, root);
+            self.trees.remove(&under);
+        }
+        self.trees.insert(root, (faces, self.pairs));
+    }
+
+    /// Each group's faces in order, the groups by the last pair that fell in each.
+    fn listed(mut self, asks: &mut Asks<'_>, stop: &Halt) -> Result<Vec<Vec<FaceId>>, MakeError> {
+        let mut by: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
+        let faces: Vec<FaceId> = self.up.keys().copied().collect();
+        for f in faces {
+            crossing::charge(asks, 1, stop)?;
+            let root = self.root(f);
+            let last = self.trees.get(&root).map_or(0, |t| t.1);
+            by.entry(last).or_default().push(f);
+        }
+        Ok(by.into_values().collect())
+    }
+}
+
+/// The faces either side of a seam of `seams` that lie on one surface, by what they make together:
+/// a profile's own split of a side lies beside no other. Each seam and its fins are paid for before
+/// they are read, and a net by each 64 of its points as the two are compared.
+fn on_one_surface(
+    body: &Brep,
+    seams: &[EdgeId],
+    res: Resolution,
+    asks: &mut Asks<'_>,
+    stop: &Halt,
+) -> Result<Vec<Vec<FaceId>>, MakeError> {
+    let mut groups = Groups::default();
+    crossing::charge(asks, body.faces().count() as u64, stop)?;
+    let Some(over) = body.bounding_box() else {
+        return Ok(Vec::new());
     };
-    asks.balance().record(spent);
-    made
+    for &e in seams {
+        crossing::charge(asks, 1, stop)?;
+        let Some(e) = body.edge(e) else { continue };
+        crossing::charge(asks, e.fins().len() as u64, stop)?;
+        let mut fins = e.fins().filter_map(|f| body.face(f.face));
+        if let (Some(f), Some(g), None) = (fins.next(), fins.next(), fins.next())
+            && f.id() != g.id()
+        {
+            if let Surface::Nurbs(net) = f.surface() {
+                crossing::charge(asks, (net.points().points().len() / 64) as u64, stop)?;
+            }
+            if same_surface(f.surface(), g.surface(), &over, res) {
+                groups.join(f.id(), g.id());
+            }
+        }
+    }
+    groups.listed(asks, stop)
 }
 
 /// The cut runs of a sweep joined into one solid where one wall cut both ([`Located`]): each run
@@ -5528,20 +5707,12 @@ fn joined_on_locus(
         })
         .collect::<Result<Vec<Brep>, MakeError>>()?;
     let sheets = one_rim(&parts, sheets, on, asks, cx)?;
-    let sew = |e: StitchError| match e {
-        StitchError::Cancelled => MakeError::Stopped(Stopped),
-        e => MakeError::Unsupported(Unsupported::CornerSew {
-            kind: e.kind(),
-            name: e.name(),
-        }),
-    };
     let done = on_balance(
         asks,
         cx,
         |cx| stitch(&sheets.iter().collect::<Vec<_>>(), Want::Solid, cx),
         |s| s.done.report.work,
-    )
-    .map_err(sew)?;
+    )?;
     let seams: Vec<EdgeId> = done.report.joined.iter().map(|j| j.edge).collect();
     let (mut body, changes) = (done.done.body, done.done.changes);
     let mut out = Part {
@@ -5553,12 +5724,15 @@ fn joined_on_locus(
         at_corners: Vec::new(),
         warnings: Vec::new(),
     };
+    let went = Went::of(&changes.faces, asks, cx.stop)?;
+    let vertices = Went::of(&changes.vertices, asks, cx.stop)?;
     for (k, p) in parts.into_iter().enumerate() {
+        crossing::charge(asks, names(&p), cx.stop)?;
         let map = |f: FaceId| {
             if k == 0 {
-                kept(&body, &changes, f)
+                went.kept(f, body.face(f).is_some())
             } else {
-                stitched_face(&changes, k, f)
+                went.stitched(k, f)
             }
         };
         let all = |f: FaceId| map(f).into_iter().collect::<Vec<_>>();
@@ -5574,7 +5748,14 @@ fn joined_on_locus(
         out.warnings.extend(warned(
             p.warnings,
             &all,
-            &|v| vertex_taken(&body, &changes, k, v),
+            &|v| {
+                // (as `vertex_taken`)
+                let first = || (k == 0).then(|| vertices.absorbed.get(&v).copied());
+                let own = || (k == 0 && body.vertex(v).is_some()).then_some(v);
+                (vertices.stitched(k, v))
+                    .or_else(|| first().flatten())
+                    .or_else(own)
+            },
             solid_of(&body),
         ));
     }
@@ -5582,52 +5763,36 @@ fn joined_on_locus(
     let said = done.done.report.warnings.into_iter();
     out.warnings
         .extend(said.filter(|w| w.kind != WarningKind::Coincident));
-    // the faces either side of a seam that lie on one surface, by what they make together: a
-    // profile's own split of a side lies beside no other
-    let over = body.bounding_box();
-    let mut groups: Vec<BTreeSet<FaceId>> = Vec::new();
-    for e in seams.iter().filter_map(|&e| body.edge(e)) {
-        let faces: Vec<_> = e.fins().filter_map(|f| body.face(f.face)).collect();
-        if let ([f, g], Some(over)) = (&faces[..], &over)
-            && f.id() != g.id()
-            && same_surface(f.surface(), g.surface(), over, cx.doc.resolution())
-        {
-            let mut one = BTreeSet::from([f.id(), g.id()]);
-            groups.retain(|h| {
-                let apart = h.is_disjoint(&one);
-                if !apart {
-                    one.extend(h);
-                }
-                apart
-            });
-            groups.push(one);
-        }
-    }
-    for group in groups {
-        let faces: Vec<FaceId> = group.into_iter().collect();
+    for faces in on_one_surface(&body, &seams, cx.doc.resolution(), asks, cx.stop)? {
         let made = on_balance(
             asks,
             cx,
             |cx| merge_faces(&body, &faces, cx),
             |m| m.done.report.work,
-        )
-        .map_err(sew)?;
+        )?;
         let ch = &made.done.changes;
-        let all = |f: FaceId| kept_all(ch, f);
+        let went = Went::of(&ch.faces, asks, cx.stop)?;
+        let vertices = Went::of(&ch.vertices, asks, cx.stop)?;
+        let pay = |n: usize| crossing::charge(asks, n as u64, cx.stop);
+        let every = ch.faces.kept_index(pay)?;
+        crossing::charge(asks, names(&out), cx.stop)?;
+        let all = |f: FaceId| every.of(f).collect::<Vec<_>>();
         out.walls = through(
             out.walls,
-            &|f| kept(&made.done.body, ch, f),
+            &|f| went.kept(f, made.done.body.face(f).is_some()),
             &all,
             &|_, _, _| false,
         )?;
         for cap in [&mut out.start, &mut out.end] {
-            *cap = capped(cap, &[], ch);
+            let mut seen = BTreeSet::new();
+            let now = cap.iter().flat_map(|&f| every.of(f));
+            *cap = now.filter(|&f| seen.insert(f)).collect();
         }
         out.at_corners = descended(out.at_corners, &all);
         out.warnings = warned(
             out.warnings,
             &all,
-            &|v| vertex_kept_in(ch, v).filter(|&w| made.done.body.vertex(w).is_some()),
+            &|v| (vertices.kept_in(v)).filter(|&w| made.done.body.vertex(w).is_some()),
             solid_of(&made.done.body),
         );
         out.warnings
@@ -6262,6 +6427,298 @@ mod tests {
         )
         .unwrap();
         block(&frame, size.map(Length::from_mm), cx).unwrap()
+    }
+
+    /// Two blocks 10 x 4 x 4 end to end along x as the two runs of a sweep, each with its end at
+    /// x = 10 as the wall that cut it.
+    fn end_to_end(cx: &mut Cx<'_>) -> Vec<Part> {
+        let run = |x: f64, cx: &mut Cx<'_>| {
+            let body = boxed([x, 0.0, 0.0], [10.0, 4.0, 4.0], cx).body;
+            let cut = |f: &scx_brep::Face<'_>| {
+                let mut uses = f.loops().flat_map(scx_brep::Loop::uses);
+                uses.all(|u| (u.edge().start().point().x - 10.0).abs() < 1e-9)
+            };
+            let face = body.faces().find(cut).unwrap().id();
+            let others = body.faces().map(scx_brep::Face::id).filter(|&f| f != face);
+            let walls = others.map(Wall::Face).collect();
+            Part {
+                walls: vec![(0, vec![walls])],
+                start: Vec::new(),
+                end: Vec::new(),
+                loose: Vec::new(),
+                at_corners: vec![AtCorner {
+                    corner: 0,
+                    lead: None,
+                    cut: true,
+                    face,
+                }],
+                warnings: Vec::new(),
+                body,
+            }
+        };
+        vec![run(0.0, cx), run(10.0, cx)]
+    }
+
+    /// The joining of two cut runs is paid for from the sweep's balance to its end: one block of
+    /// the two, its sides made one, at just what it takes. At any less the sweep's own balance is
+    /// what ran out, not a stitch refused, and a stop is a stop.
+    #[test]
+    fn the_joining_of_two_runs_is_paid_from_one_balance() {
+        let doc = Document::default();
+        let look = |limit: u64, stop: &Halt| {
+            let mut plain = PlainCx::new();
+            let parts = end_to_end(&mut plain.cx(&doc));
+            let cx = &mut plain.cx_stopping(&doc, stop);
+            let mut budget = Budget::new(limit);
+            let mut asks = Asks::new(&mut budget);
+            let made = joined_on_locus(parts, &|_| true, &|_, _, _| false, &mut asks, cx);
+            (made, budget.used())
+        };
+        let stop = Halt::new();
+        let (made, whole) = look(u64::MAX, &stop);
+        let made = made.unwrap();
+        assert_eq!(made.body.faces().count(), 6);
+        assert_eq!(made.walls.len(), 2);
+        let (again, used) = look(whole, &stop);
+        assert_eq!((again.unwrap().body.faces().count(), used), (6, whole));
+        for limit in [
+            0,
+            1,
+            whole / 8,
+            whole / 4,
+            whole / 2,
+            whole - whole / 8,
+            whole - 1,
+        ] {
+            let (short, used) = look(limit, &stop);
+            let Err(MakeError::Unsupported(Unsupported::CrossingWork(e))) = short else {
+                panic!("{limit} of {whole}: {:?}", short.map(|p| p.walls));
+            };
+            assert_eq!(e.limit, limit);
+            assert!(used > limit, "{used} of {limit}");
+        }
+        stop.set();
+        let (halted, used) = look(u64::MAX, &stop);
+        assert!(matches!(halted, Err(MakeError::Stopped(_))));
+        assert_eq!(used, 0);
+    }
+
+    /// A merge of faces that fails is paid for as one that is made: one unit short, and stopped
+    /// after its first reads, the sweep's balance and the scratch both hold what it spent.
+    #[test]
+    fn a_merge_that_fails_is_paid_for() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let sheets: Vec<Brep> = end_to_end(cx)
+            .iter()
+            .map(|p| p.body.without_faces(&[p.at_corners[0].face], &doc).unwrap())
+            .collect();
+        let both = stitch(&sheets.iter().collect::<Vec<_>>(), Want::Solid, cx).unwrap();
+        let body = both.done.body;
+        let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        let look = |limit: u64, stop: &Halt| {
+            let mut plain = PlainCx::new();
+            let cx = &mut plain.cx_stopping(&doc, stop);
+            let mut budget = Budget::new(limit);
+            let mut asks = Asks::new(&mut budget);
+            let made = on_balance(
+                &mut asks,
+                cx,
+                |cx| merge_faces(&body, &faces, cx),
+                |m| m.done.report.work,
+            );
+            let made = made.map(|m| (m.done.report.work, m.done.body.faces().count()));
+            (made, cx.scratch.unreported(), budget.used())
+        };
+        let stop = Halt::new();
+        let (made, unreported, used) = look(u64::MAX, &stop);
+        let (work, faces_left) = made.unwrap();
+        assert_eq!((faces_left, unreported, used), (6, 0, work));
+        let (short, unreported, used) = look(work - 1, &stop);
+        let none = matches!(
+            short,
+            Err(MakeError::Unsupported(Unsupported::CrossingWork(_)))
+        );
+        assert!(none, "{short:?}");
+        assert!(used >= work && unreported == used, "{unreported} {used}");
+        stop.set();
+        let (halted, unreported, used) = look(u64::MAX, &stop);
+        assert!(matches!(halted, Err(MakeError::Stopped(_))));
+        // (it reads every edge before it first looks)
+        assert!(used > body.edges().count() as u64);
+        assert_eq!(unreported, used);
+    }
+
+    /// The rim of the second run is looked for on the first's as it is stored, a line of `n` spans:
+    /// every foot pays for each 64 of them past the first, the ones that miss too. A balance that
+    /// ends within one foot ends the search there.
+    #[test]
+    fn a_rim_of_many_spans_is_paid_for_by_its_spans() {
+        let doc = Document::default();
+        let look = |n: u32, limit: u64| {
+            let mut plain = PlainCx::new();
+            let cx = &mut plain.cx(&doc);
+            let mut parts = end_to_end(cx);
+            let first = &parts[0];
+            let cut = first.at_corners[0].face;
+            let rim = first.body.face(cut).unwrap().loops();
+            let rim: Vec<EdgeId> = rim
+                .flat_map(scx_brep::Loop::uses)
+                .map(|u| u.edge().id())
+                .collect();
+            let mut draft = first.body.edit();
+            let mut faces = BTreeSet::new();
+            for &e in &rim {
+                let edge = first.body.edge(e).unwrap();
+                faces.extend(edge.fins().map(|f| f.face));
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                    panic!("a block's edge has a curve");
+                };
+                let (lo, hi) = (interval.min(), interval.max());
+                let at = |k: u32| match k {
+                    0 => lo,
+                    k if k == n => hi,
+                    k => lo + (hi - lo) * f64::from(k) / f64::from(n),
+                };
+                let ends = [vec![lo], (0..=n).map(at).collect(), vec![hi]];
+                let points = (0..=n).map(|k| curve.point(at(k)));
+                let points = points.map(|p| [p.x, p.y, p.z]).collect();
+                let knots = scx_nurbs::KnotVector::new(1, ends.concat()).unwrap();
+                let line = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+                let shape = EdgeShape::Curve {
+                    curve: Curve::Nurbs(std::sync::Arc::new(line)),
+                    interval: *interval,
+                };
+                draft.edge_mut(e).unwrap().shape = shape;
+            }
+            for f in faces {
+                draft.write_pcurves(f, &doc).unwrap();
+            }
+            parts[0].body = draft.finish(&doc).unwrap().0;
+            let sheets = parts.iter().map(|p| {
+                let gone = [p.at_corners[0].face];
+                p.body.without_faces(&gone, &doc).unwrap()
+            });
+            let sheets: Vec<Brep> = sheets.collect();
+            let mut budget = Budget::new(limit);
+            let mut asks = Asks::new(&mut budget);
+            let made = one_rim(&parts, sheets, &|_| true, &mut asks, cx);
+            // the second run's edges that are written on the first's
+            let on = made.map(|sheets| {
+                let shared = |e: &scx_brep::Edge<'_>| match e.shape() {
+                    EdgeShape::Curve { curve, .. } => matches!(curve, Curve::Nurbs(_)),
+                    EdgeShape::Collapsed => false,
+                };
+                sheets[1].edges().filter(shared).count()
+            });
+            (on, budget.used())
+        };
+        let (few, base) = look(2, u64::MAX);
+        assert_eq!(few.unwrap(), 4);
+        let [one, two] = [65 * 64, 129 * 64].map(|n| look(n, u64::MAX));
+        assert_eq!((one.0.unwrap(), two.0.unwrap()), (4, 4));
+        // 64 and 128 blocks past the first, over all the feet looked for: 20 at the least
+        let feet = (two.1 - one.1) / 64;
+        assert!(feet >= 20, "{feet}");
+        assert_eq!((two.1 - one.1) % 64, 0);
+        assert!(one.1 >= base + 64 * feet, "{base} {} {feet}", one.1);
+        let (short, used) = look(129 * 64, base + 100);
+        let none = matches!(
+            short,
+            Err(MakeError::Unsupported(Unsupported::CrossingWork(_)))
+        );
+        assert!(none, "{short:?}");
+        assert_eq!(used, base + 101);
+    }
+
+    /// Where a stitch's entities went is read once: every one is found as by a search of all, the
+    /// last and one it never held too, at a unit an entry.
+    #[test]
+    fn where_faces_went_is_read_once() {
+        let of = |k: u32, f: u32| {
+            Origin::Operand(Operand::from_raw(k), Entity::Face(FaceId::from_raw(f)))
+        };
+        let read = |n: u32, limit: u64, stop: &Halt| {
+            let mut changes = Changes::default();
+            for k in 0..n {
+                let from = scx_brep::Origins::new(vec![of(1, k), of(2, k)]);
+                let made = (FaceId::from_raw(n + k), from);
+                changes.faces.created.push(made);
+            }
+            let mut budget = Budget::new(limit);
+            let went = Went::of(&changes.faces, &mut Asks::new(&mut budget), stop);
+            let went = went.map(|w| {
+                (0..=n).all(|f| {
+                    let f = FaceId::from_raw(f);
+                    [1, 2, 3]
+                        .iter()
+                        .all(|&k| w.stitched(k, f) == stitched_face(&changes, k, f))
+                })
+            });
+            (went, budget.used())
+        };
+        let stop = Halt::new();
+        for n in [500, 1000] {
+            let (same, used) = read(n, 2 * u64::from(n), &stop);
+            assert!(same.unwrap());
+            assert_eq!(used, 2 * u64::from(n));
+            assert!(read(n, used - 1, &stop).0.is_err());
+        }
+        stop.set();
+        assert!(matches!(
+            read(500, 9, &stop),
+            (Err(MakeError::Stopped(_)), 0)
+        ));
+    }
+
+    /// Faces grouped by pairs: 1,024 groups that have nothing in common cost a unit a face, and any
+    /// pairs give the groups, in the order, that joining every group a pair touches does.
+    #[test]
+    fn groups_that_have_nothing_in_common_are_not_compared() {
+        let id = FaceId::from_raw;
+        let list = |pairs: &[(u32, u32)], limit: u64, stop: &Halt| {
+            let mut groups = Groups::default();
+            for &(f, g) in pairs {
+                groups.join(id(f), id(g));
+            }
+            let mut budget = Budget::new(limit);
+            let listed = groups.listed(&mut Asks::new(&mut budget), stop);
+            (listed, budget.used())
+        };
+        let stop = Halt::new();
+        let apart: Vec<(u32, u32)> = (0..1024).map(|k| (2 * k, 2 * k + 1)).collect();
+        let (listed, used) = list(&apart, 2048, &stop);
+        assert_eq!((listed.unwrap().len(), used), (1024, 2048));
+        assert!(list(&apart, 2047, &stop).0.is_err());
+        // pairs drawn over 200 faces, few enough to leave some apart
+        let mut x = 7_u32;
+        let mut draw = || {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (x >> 16) % 200
+        };
+        let drawn: Vec<(u32, u32)> = (0..90).map(|_| (draw(), draw())).collect();
+        let drawn: Vec<(u32, u32)> = drawn.into_iter().filter(|(f, g)| f != g).collect();
+        let mut plain: Vec<BTreeSet<FaceId>> = Vec::new();
+        for &(f, g) in &drawn {
+            let mut one = BTreeSet::from([id(f), id(g)]);
+            plain.retain(|h| {
+                let apart = h.is_disjoint(&one);
+                if !apart {
+                    one.extend(h);
+                }
+                apart
+            });
+            plain.push(one);
+        }
+        let plain: Vec<Vec<FaceId>> = plain.into_iter().map(|g| g.into_iter().collect()).collect();
+        assert!(plain.len() > 10 && plain.iter().any(|g| g.len() > 3));
+        assert_eq!(list(&drawn, u64::MAX, &stop).0.unwrap(), plain);
+        stop.set();
+        assert!(matches!(
+            list(&apart, 2048, &stop),
+            (Err(MakeError::Stopped(_)), 0)
+        ));
     }
 
     /// PF3659: a corner union's own warnings reach the part it makes. A rod of radius 2,

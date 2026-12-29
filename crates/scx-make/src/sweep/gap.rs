@@ -59,12 +59,12 @@
 //! line side runs past the path's end), a cut of more than two paths, an arc that does not
 //! carry its point to the plane within its own turn.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, SplitError, VertexId};
 use scx_curve::{Curve, CurveError};
-use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::Recorded;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -1192,7 +1192,8 @@ pub(super) fn lies_on(
             stop.check()?;
             budget.charge(1).map_err(spent)?;
             // the curve's parameter of `x`, where `x` lies on it within the tolerance
-            match curve.invert_within(x, None, budget, stop)? {
+            let foot = curve.invert_within(x, None, budget, stop);
+            match foot.map_err(|e| ended(e, budget, stop))? {
                 Inversion::Inside(f) if f.distance <= tol => *at = f.at,
                 _ => {
                     on = false;
@@ -1212,6 +1213,19 @@ pub(super) fn lies_on(
         }));
     }
     Ok(None)
+}
+
+/// `e`, or the balance or the caller's stop that ended the step with it.
+fn ended(e: impl Into<MakeError>, budget: &Budget, stop: &Stop) -> MakeError {
+    if stop.is_set() {
+        return MakeError::Stopped(Stopped);
+    }
+    if budget.used() > budget.limit() {
+        return spent(Exhausted {
+            limit: budget.limit(),
+        });
+    }
+    e.into()
 }
 
 /// The balance of a sweep's own questions run out.
@@ -1234,6 +1248,8 @@ pub(super) fn written_on(
     let mut draft = body.edit();
     // by face, how near the edges written on it lie
     let mut faces: BTreeMap<FaceId, f64> = BTreeMap::new();
+    // and by face, those of them that turn round
+    let mut turned: BTreeMap<FaceId, BTreeSet<EdgeId>> = BTreeMap::new();
     for LiesOn {
         edge: e,
         curve,
@@ -1242,29 +1258,33 @@ pub(super) fn written_on(
         tol,
     } in found
     {
-        for u in body.edge(e).ok_or_else(defect)?.uses() {
-            let near = faces.entry(u.face().id()).or_insert(tol);
+        for fin in body.edge(e).ok_or_else(defect)?.fins() {
+            let near = faces.entry(fin.face).or_insert(tol);
             *near = near.max(tol);
+            if against {
+                turned.entry(fin.face).or_default().insert(e);
+            }
         }
         let geom = draft.edge_mut(e).ok_or_else(defect)?;
         geom.shape = EdgeShape::Curve { curve, interval };
         if against {
             geom.ends.reverse();
-            for u in body.edge(e).ok_or_else(defect)?.uses() {
-                let f = u.face().id();
-                draft
-                    .edit_face(f, |rec| {
-                        for l in &mut rec.loops {
-                            for u in &mut l.uses {
-                                if u.edge == e {
-                                    u.sense = flip(u.sense);
-                                }
-                            }
-                        }
-                    })
-                    .ok_or_else(defect)?;
-            }
         }
+    }
+    for (f, edges) in turned {
+        let uses = body.face(f).ok_or_else(defect)?.loops();
+        let uses: usize = uses.map(|l| l.uses().len()).sum();
+        cx.stop.check()?;
+        budget.charge(uses as u64).map_err(spent)?;
+        draft
+            .edit_face(f, |rec| {
+                for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                    if edges.contains(&u.edge) {
+                        u.sense = flip(u.sense);
+                    }
+                }
+            })
+            .ok_or_else(defect)?;
     }
     for (f, tol) in faces {
         let within = Length::from_mm(tol);
@@ -1273,9 +1293,11 @@ pub(super) fn written_on(
             // a wall with no nearest point in closed form (a NURBS net): fitted, each bound
             // proved as the settings ask
             Err(scx_brep::PcurveWriteError::NeedsFit { .. }) => {
-                draft.write_pcurves_fitting(f, cx.doc, cx.settings.proofs, budget, cx.stop)?;
+                draft
+                    .write_pcurves_fitting(f, cx.doc, cx.settings.proofs, budget, cx.stop)
+                    .map_err(|e| ended(e, budget, cx.stop))?;
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(ended(e, budget, cx.stop)),
         }
     }
     let (written, _) = draft
