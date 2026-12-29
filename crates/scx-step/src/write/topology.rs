@@ -190,6 +190,9 @@ struct Item<'a> {
     /// not in a piece whose faces are not all of a shell, where one edge joins them.
     sectors: bool,
     out: &'a mut Out,
+    /// How many entities a test lets it write before the stop is set.
+    #[cfg(test)]
+    stops_at: usize,
 }
 
 /// A body's items as both exchange formats write them: each solid region's outer shell with
@@ -649,6 +652,8 @@ impl<'a> Item<'a> {
             stretches: BTreeMap::new(),
             sectors: true,
             out,
+            #[cfg(test)]
+            stops_at: usize::MAX,
         }
     }
 
@@ -750,6 +755,7 @@ impl<'a> Item<'a> {
         let ids = self.parts(wound::Source::Edge(edge.id()), [start, end], c)?;
         let accuracy = edge.accuracy().map(|a| a.acc.length().mm());
         for &id in &*ids {
+            self.polled()?;
             self.out.edges.push((edge.id(), id, accuracy));
         }
         self.edges.insert((edge.id(), at), Arc::clone(&ids));
@@ -779,6 +785,10 @@ impl<'a> Item<'a> {
 
     /// Asks the stop while the cuts are written. The budget has paid for them where they were looked for.
     fn polled(&self) -> Result<()> {
+        #[cfg(test)]
+        if self.w.len() >= self.stops_at {
+            self.search.1.set();
+        }
         let stopped = |_| BodyCause::Sign(scx_mass::MassError::Cancelled);
         Ok(self.search.1.check().map_err(stopped)?)
     }
@@ -1033,6 +1043,7 @@ impl<'a> Item<'a> {
                 let parts = self.edge(edge, at)?;
                 let along = (u.sense() == Sense::Forward) == natural_out;
                 for k in 0..parts.len() {
+                    self.polled()?;
                     let k = if along { k } else { parts.len() - 1 - k };
                     let Some(&e) = parts.get(k) else { continue };
                     oriented.push(self.w.add_distinct(Instance::simple(

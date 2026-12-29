@@ -1,12 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! The curves a face is cut along, as the file has them: the lines, circles and splines of the
-//! surface at one value of a parameter, checked against the surface over each stretch written, and
-//! against every point that has to be on one or clear of it.
+//! surface at one value of a parameter, with a bound of how far each is from the surface over the
+//! stretches written, and checked against every point that has to be on one or clear of it.
 //!
 //! A `LINE` holds a point and a direction and the reader goes on from there. So the direction is
 //! the cylinder's own axis, or the cone's generator at that angle, and never the difference of
 //! two points: far from the origin those are rounded, and a thousand times that error is at the
-//! other end of the stretch.
+//! other end of the stretch. A spline has its poles from a knot inserted into the surface's net, which
+//! rounds them: what that comes to is bounded from the poles ([`loss`]).
 
 use scx_curve::{Circle, Curve, Line};
 use scx_num::frame::{Frame, Sense};
@@ -20,7 +21,7 @@ use scx_p21::part42::geom as g;
 use scx_surface::Surface;
 
 use super::super::geometry;
-use super::{Look, UNDECIDED, Work, other, pair, spans};
+use super::{BLOCK, Look, UNDECIDED, Work, loss, other, pair, spans};
 
 /// A line of a surface at one value of a parameter.
 #[derive(Clone, Debug)]
@@ -36,10 +37,7 @@ pub(super) struct CutLine {
 #[derive(Clone, Copy, Debug)]
 enum Form {
     /// The point at 0 and the way for 1.
-    Line {
-        origin: Point3,
-        way: Vec3,
-    },
+    Line { origin: Point3, way: Vec3 },
     Circle {
         centre: Point3,
         x: Vec3,
@@ -49,17 +47,21 @@ enum Form {
         /// The surface's parameter a quarter turn before `x`, at `x` and a quarter after.
         quarters: [f64; 3],
     },
-    Spline,
+    Spline {
+        /// A bound of how far it is from the surface's net at one parameter.
+        off: f64,
+    },
 }
 
 impl CutLine {
     /// The line of `surface` at `at` of `axis`, the way the other parameter grows. `on` gives the
-    /// surface's points.
+    /// surface's points. A spline farther than `gap` from it is said to be, not how far.
     pub fn new(
         surface: &Surface,
         axis: ParamAxis,
         at: f64,
         on: impl Fn([f64; 2]) -> Point3,
+        gap: f64,
         work: &mut Work<'_>,
     ) -> Look<Self> {
         work.step()?;
@@ -72,6 +74,7 @@ impl CutLine {
             let circle = Circle::new(frame, r, Sense::Forward).map_err(|_| UNDECIDED)?;
             Look::Ok((Curve::from(circle), quarters))
         };
+        let mut off = 0.0;
         let (curve, quarters) = match surface {
             Surface::Cylinder(_) | Surface::Cone(_) => {
                 let jet = surface.jet::<1>(Point2::new(at, 0.0), [Approach::Above; 2]);
@@ -104,6 +107,7 @@ impl CutLine {
                 let (lo, hi) = kv.ends();
                 let at = lo + (at - lo).rem_euclid(hi - lo);
                 let iso = net.iso(axis, at).map_err(|_| UNDECIDED)?;
+                off = loss::of_line(net, axis, at, &iso, gap, work)?;
                 (Curve::from(iso), [0.0; 3])
             }
         };
@@ -124,7 +128,7 @@ impl CutLine {
                     quarters,
                 }
             }
-            _ => Form::Spline,
+            _ => Form::Spline { off },
         };
         Ok(Self {
             curve,
@@ -142,6 +146,15 @@ impl CutLine {
         self.at
     }
 
+    /// A bound of how far a spline is from the surface's net, mm; nought for the other forms, whose
+    /// stretches are measured ([`Self::strays`]).
+    pub const fn loss(&self) -> f64 {
+        match self.form {
+            Form::Spline { off } => off,
+            Form::Line { .. } | Form::Circle { .. } => 0.0,
+        }
+    }
+
     /// How far `p`, a point met at `b`, is from the written curve, mm. A spline's is that to its
     /// point at `b`, never less.
     pub fn off(&self, p: Point3, b: f64) -> f64 {
@@ -155,7 +168,7 @@ impl CutLine {
                 let h = d.dot(z);
                 scx_num::fmath::hypot(h, (d - z * h).length() - r)
             }
-            Form::Spline => {
+            Form::Spline { .. } => {
                 let domain = self.curve.domain();
                 let b = domain
                     .period()
@@ -170,8 +183,7 @@ impl CutLine {
     ///
     /// Two lines run apart in proportion, so the ends tell it. The difference of two circles over
     /// one angle is `a + b cos + c sin`, which three points give, and it is no longer than the
-    /// three together. A spline and the net it was taken from have the same knots: their ends and
-    /// middles are looked at.
+    /// three together. A spline's bound is of the whole of it, from its poles ([`loss::of_line`]).
     pub fn strays(
         &self,
         [b0, b1]: [f64; 2],
@@ -183,7 +195,12 @@ impl CutLine {
         let most = match self.form {
             Form::Line { origin, way } => {
                 let gap = |b: f64| off(origin + way * b, b).length();
-                gap(b0).max(gap(b1))
+                let (from, to) = (gap(b0), gap(b1));
+                // `max` leaves out what is not a number
+                if !(from.is_finite() && to.is_finite()) {
+                    return Err(UNDECIDED);
+                }
+                from.max(to)
             }
             Form::Circle {
                 centre,
@@ -199,17 +216,7 @@ impl CutLine {
                 let still = (low + high) * 0.5;
                 still.length() + (mid - still).length() + ((high - low) * 0.5).length()
             }
-            Form::Spline => {
-                let Curve::Nurbs(n) = &self.curve else {
-                    return Err(UNDECIDED);
-                };
-                work.pay(n.knots().len() as u64)?;
-                let kv = n.knot_vector();
-                let ends = kv.breakpoints().map(|k| k.0);
-                let all = ends.chain(kv.span_midpoints());
-                all.map(|b| off(self.curve.point(b), b).length())
-                    .fold(0.0, f64::max)
-            }
+            Form::Spline { off } => off,
         };
         if most.is_finite() {
             Ok(most)
@@ -222,7 +229,7 @@ impl CutLine {
     /// proved.
     pub fn clears(&self, p: Point3, gap: f64, work: &mut Work<'_>) -> Look<bool> {
         work.step()?;
-        if !matches!(self.form, Form::Spline) {
+        if !matches!(self.form, Form::Spline { .. }) {
             return Ok(self.off(p, 0.0) > gap);
         }
         let ends = match &self.curve {
@@ -231,12 +238,18 @@ impl CutLine {
         };
         let mut left = vec![[ends.0, ends.1]];
         while let Some([a, b]) = left.pop() {
-            work.pay(spans(&self.curve, a, b))?;
+            let mid = 0.5 * (a + b);
+            let spans = spans(&self.curve, a, b);
+            if spans > BLOCK && a < mid && mid < b {
+                work.step()?;
+                left.extend([[a, mid], [mid, b]]);
+                continue;
+            }
+            work.pay(spans)?;
             let on = self.curve.enclose_over(a, b);
             if away(&on, p) > gap {
                 continue;
             }
-            let mid = 0.5 * (a + b);
             let near = self.curve.point(mid).distance(p) <= gap;
             if near || reach(&on) <= 0.25 * gap || mid <= a || mid >= b {
                 return Ok(false);
@@ -247,7 +260,7 @@ impl CutLine {
     }
 }
 
-fn sides(of: &Point3<Ivl>) -> [Ivl; 3] {
+pub(super) fn sides(of: &Point3<Ivl>) -> [Ivl; 3] {
     [of.x, of.y, of.z]
 }
 

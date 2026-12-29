@@ -21,8 +21,11 @@
 //! that run along such a line leave (modulo the half period), the first of the widest: the
 //! same lines each time the body is written. The gap is one of the parameter, so the lines are then
 //! measured in space, as the file has them: the face is not cut ([`Uncut::NoClearLine`]) where a
-//! vertex or a turning stretch is within the file's uncertainty of one, or where a line is
-//! farther than that from the surface or from a vertex put on it ([`line`]).
+//! vertex or a turning stretch is within the file's uncertainty of one, or where a line may be
+//! farther than that from the surface as it is written or is from a vertex put on it. That is a
+//! bound over the whole of each stretch, not a look at some points of it: of a line or a circle in exact
+//! arithmetic from two or three points ([`line`]), of a spline from the poles of the net, with what the
+//! nets of the pieces lose when their seam is moved ([`loss`]).
 //!
 //! **The cuts.** Every edge a line crosses is written in parts, the same curve between new
 //! vertices on it, and by the same parts for both of its faces. Crossings are proved single by
@@ -50,6 +53,7 @@ use scx_curve::{Curve, Curve2};
 use scx_mass::MassError;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::ParamAxis;
@@ -60,6 +64,7 @@ use super::super::error::BodyCause;
 use super::{Fault, Named, point, spindle};
 
 mod line;
+mod loss;
 
 /// Halvings of an edge before a stretch of it counts as one that turns along the cut.
 const HALVINGS: u32 = 40;
@@ -71,6 +76,10 @@ const LINES: usize = 2;
 /// cut: one that needs more runs beside it for thousands of times their distance.
 const BESIDE: u32 = 1 << 12;
 
+/// The knot spans one enclosure goes over, at most, and the entries one pass takes before the stop is
+/// looked at again.
+const BLOCK: u64 = 1 << 8;
+
 /// Why a face that winds round its surface is written whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -78,7 +87,8 @@ pub enum Uncut {
     /// The part's PMI, an identifier or a net is on the face's seam, which the pieces do not have.
     SeamNamed,
     /// The lines to cut along are not clear of the face's vertices and of the places where its edges
-    /// turn by the file's uncertainty, or do not meet the edges they cross within it.
+    /// turn by the file's uncertainty, do not meet the edges they cross within it, or may be farther than
+    /// it from the surface as it is written.
     NoClearLine,
     /// A record kept from a file that was read ([`KeptNets`](super::super::KeptNets)) is on the face, or
     /// on an edge that would be cut. It names one item, and the pieces are several.
@@ -211,6 +221,14 @@ impl Work<'_> {
     fn step(&mut self) -> Look<()> {
         self.pay(1)
     }
+
+    /// Looks at the stop at each [`BLOCK`]th of the entries `k` of a pass that is paid for.
+    fn poll(&self, k: usize) -> Look<()> {
+        if (k as u64).is_multiple_of(BLOCK) {
+            self.stop.check().map_err(|_| Ended::Stopped)?;
+        }
+        Ok(())
+    }
 }
 
 /// The knots of `all` in `[a, b]`, and one: what an enclosure over it goes through.
@@ -229,8 +247,60 @@ fn spans(c: &Curve, a: f64, b: f64) -> u64 {
 fn spans2(c: &Curve2, a: f64, b: f64) -> u64 {
     match c {
         Curve2::Nurbs(n) => knots_in(n.knots(), a, b),
+        // read from the curve in space
+        Curve2::OnChart(c) => c.spans_over(a, b) as u64,
         _ => 1,
     }
+}
+
+/// Encloses a curve over `[a, b]`: in halves of halves where it has more than [`BLOCK`] spans there.
+fn in_blocks<B>(
+    [a, b]: [f64; 2],
+    spans: impl Fn(f64, f64) -> u64,
+    over: impl Fn(f64, f64) -> B,
+    hull: impl Fn(B, B) -> B,
+    work: &mut Work<'_>,
+) -> Look<B> {
+    let mut left = vec![[a, b]];
+    let mut out: Option<B> = None;
+    while let Some([a, b]) = left.pop() {
+        let (n, mid) = (spans(a, b), 0.5 * (a + b));
+        if n > BLOCK && a < mid && mid < b {
+            work.step()?;
+            left.extend([[mid, b], [a, mid]]);
+            continue;
+        }
+        work.pay(n)?;
+        let here = over(a, b);
+        out = Some(match out {
+            Some(all) => hull(all, here),
+            None => here,
+        });
+    }
+    out.ok_or(UNDECIDED)
+}
+
+fn enclosed(c: &Curve, a: f64, b: f64, work: &mut Work<'_>) -> Look<Point3<Ivl>> {
+    let hull =
+        |p: Point3<Ivl>, q: Point3<Ivl>| Point3::new(p.x.hull(q.x), p.y.hull(q.y), p.z.hull(q.z));
+    in_blocks(
+        [a, b],
+        |a, b| spans(c, a, b),
+        |a, b| c.enclose_over(a, b),
+        hull,
+        work,
+    )
+}
+
+fn enclosed2(c: &Curve2, a: f64, b: f64, work: &mut Work<'_>) -> Look<Point2<Ivl>> {
+    let hull = |p: Point2<Ivl>, q: Point2<Ivl>| Point2::new(p.x.hull(q.x), p.y.hull(q.y));
+    in_blocks(
+        [a, b],
+        |a, b| spans2(c, a, b),
+        |a, b| c.enclose_over(a, b),
+        hull,
+        work,
+    )
 }
 
 /// The image of an arc in the face's uv.
@@ -330,16 +400,17 @@ impl Arc<'_> {
     }
 
     /// Between which values the coordinate stays over `t`.
-    fn over(&self, axis: ParamAxis, [a, b]: [f64; 2]) -> [f64; 2] {
+    fn over(&self, axis: ParamAxis, [a, b]: [f64; 2], work: &mut Work<'_>) -> Look<[f64; 2]> {
         let Image::Pcurve(c) = self.image else {
-            return [a, b].map(|t| self.x(axis, t));
+            work.step()?;
+            return Ok([a, b].map(|t| self.x(axis, t)));
         };
-        let at = c.enclose_over(a, b);
+        let at = enclosed2(c, a, b, work)?;
         let at = match axis {
             ParamAxis::U => at.x,
             ParamAxis::V => at.y,
         };
-        [at.lo, at.hi].map(|x| x + of_axis(self.lift, axis))
+        Ok([at.lo, at.hi].map(|x| x + of_axis(self.lift, axis)))
     }
 
     /// The arc in stretches that go one way in `axis`, in the order of its parameter, each
@@ -375,7 +446,14 @@ impl Arc<'_> {
         // perf: a few enclosures of the pcurve for each quarter turn of an edge, on the faces at
         // least a period wide only
         while let Some(([a, b], depth)) = left.pop().or_else(|| quarters.next()) {
-            work.pay(spans2(c, a, b))?;
+            let (spans, mid) = (spans2(c, a, b), 0.5 * (a + b));
+            if spans > BLOCK && a < mid && mid < b {
+                work.step()?;
+                left.push(([mid, b], depth + 1));
+                left.push(([a, mid], depth + 1));
+                continue;
+            }
+            work.pay(spans)?;
             let jet = c.enclose_jet_over(a, b);
             let (at, rate) = match axis {
                 ParamAxis::U => (jet.point.x, jet.d[0].x),
@@ -390,7 +468,6 @@ impl Arc<'_> {
                 });
                 continue;
             }
-            let mid = 0.5 * (a + b);
             let whole = at.hi - at.lo;
             if whole <= FINE * period || depth >= HALVINGS || mid <= a || mid >= b {
                 if whole.is_nan() || whole > period {
@@ -591,17 +668,27 @@ pub(super) fn cuts(
                 out.uncut.insert(face.id(), why);
             }
             Err(Ended::Stopped) => {
-                return Err(BodyCause::Sign(MassError::Cancelled).into());
+                return Err(cancelled());
             }
         }
     }
+    let work = Work { budget, stop };
+    let mut done = 0_usize;
     for (source, on) in splits {
-        let nodes = on.values().enumerate();
-        out.places
-            .extend(nodes.map(|(i, &(_, node))| ((source, node), i)));
-        out.splits.insert(source, on.into_values().collect());
+        let mut own = Vec::with_capacity(on.len());
+        for (_, (t, node)) in on {
+            work.poll(done).map_err(|_| cancelled())?;
+            done += 1;
+            out.places.insert((source, node), own.len());
+            own.push((t, node));
+        }
+        out.splits.insert(source, own);
     }
     Ok(out)
+}
+
+fn cancelled() -> Fault {
+    BodyCause::Sign(MassError::Cancelled).into()
 }
 
 /// Cuts `face`, if it winds round its surface.
@@ -623,7 +710,10 @@ fn cut<'b>(
     // each narrower than the period ends here
     let mut may = false;
     for lp in face.loops() {
-        may = may || may_wind(lp, periods, work)?;
+        may = may_wind(lp, periods, work)?;
+        if may {
+            break;
+        }
     }
     if !may {
         return Ok(());
@@ -724,7 +814,24 @@ fn cut<'b>(
     }
     let mut seam: Option<(ParamAxis, [f64; LINES])> = None;
     // a part of a spindle torus is written as the surface it is, which has periods
-    let own_form = matches!(face.surface(), Surface::Procedural(p) if spindle(face, p).is_some());
+    // (perf: read from the box of the face in uv, which is paid for here and read again where the
+    // surface is written)
+    let own_form = match face.surface() {
+        Surface::Procedural(p) => {
+            for u in face.loops().flat_map(scx_brep::Loop::uses) {
+                let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                    search.work.step()?;
+                    continue;
+                };
+                search
+                    .work
+                    .pay(spans2(curve, interval.min(), interval.max()))?;
+            }
+            face.uv_box_by(|n| search.work.pay(n))?;
+            spindle(face, p).is_some().then(|| p.bound())
+        }
+        _ => None,
+    };
     let nets = !face.surface().is_analytic();
     if nets && (first == ParamAxis::V || !periods.contains(&None)) {
         return Err(UNDECIDED);
@@ -762,19 +869,28 @@ fn cut<'b>(
     }
     let cut_rings = rings.iter().filter(|r| r.cut);
     let sides = cut_rings.map(|r| r.part % LINES).collect();
-    let nets = match seam.filter(|_| nets && !own_form) {
+    let mut off = own_form.unwrap_or(0.0);
+    let nets = match seam.filter(|_| nets && own_form.is_none()) {
         Some((axis, at)) => {
-            let [a, b] = at.map(|at| search.seam_at(axis, at));
-            Some([a?, b?])
+            let [(a, off_a), (b, off_b)] =
+                [search.seam_at(axis, at[0])?, search.seam_at(axis, at[1])?];
+            off = off_a.max(off_b);
+            Some([a, b])
         }
         None => None,
     };
+    // the lines were taken from the net the face has, and are written on one of these
+    let lines = search.lines.iter().map(CutLine::loss).fold(0.0, f64::max);
+    if (lines + off).is_nan() || lines + off > uncertainty {
+        return Err(Uncut::NoClearLine.into());
+    }
     search.commit(out, splits, &points, pieces, sides, nets)
 }
 
 impl Search<'_, '_> {
-    /// The face's net closed in `axis`, with its seam at `at`.
-    fn seam_at(&mut self, axis: ParamAxis, at: f64) -> Look<Surface> {
+    /// The face's net closed in `axis`, with its seam at `at`, and a bound of how far it is from the
+    /// net as it was, mm.
+    fn seam_at(&mut self, axis: ParamAxis, at: f64) -> Look<(Surface, f64)> {
         let net = self.face.surface().net().ok_or(UNDECIDED)?;
         let points = net.points();
         self.work
@@ -785,7 +901,9 @@ impl Search<'_, '_> {
             ParamAxis::V => (d.min().y, d.max().y - d.min().y),
         };
         let moved = net.seam_moved(axis, lo + (at - lo).rem_euclid(span));
-        Ok(Surface::Nurbs(Shared::new(moved.map_err(|_| UNDECIDED)?)))
+        let moved = moved.map_err(|_| UNDECIDED)?;
+        let off = loss::of_net(net, axis, &moved, &mut self.work)?;
+        Ok((Surface::Nurbs(Shared::new(moved)), off))
     }
 
     /// Puts the face's cut with those of the body, whole or not at all. A cut of an edge that
@@ -820,10 +938,12 @@ impl Search<'_, '_> {
         let base = out.nodes.len();
         let mut now: Vec<usize> = (0..nodes.len()).map(|k| base + k).collect();
         let mut new: Vec<(Source, f64, usize)> = Vec::new();
+        // every pass from here on is paid for, and looks at the stop
         for (&source, cuts) in &own {
             let there = splits.get(&source);
             let mut last = f64::NEG_INFINITY;
-            for &(t, node) in cuts.values() {
+            for (k, &(t, node)) in cuts.values().enumerate() {
+                work.poll(k)?;
                 let at = nodes.get(node).ok_or(UNDECIDED)?.at;
                 let mut near = None;
                 for (s, old) in there
@@ -876,29 +996,34 @@ impl Search<'_, '_> {
             Ok(())
         };
         for (k, (stretch, b)) in stretches.iter().zip(&laid).enumerate() {
+            work.poll(k)?;
             let line = lines.get(stretch.line).ok_or(UNDECIDED)?;
             for (end, &b) in stretch.ends.iter().zip(b) {
                 match end {
                     End::Node(n) => on_line(line, *n, b)?,
                     End::Vertex(v) => {
                         let p = points.iter().find(|p| p.0 == *v).ok_or(UNDECIDED)?;
-                        if line.off(p.1, b) > uncertainty {
+                        let by = line.off(p.1, b);
+                        if by.is_nan() || by > uncertainty {
                             return Err(UNCLEAR);
                         }
                     }
                 }
             }
             let across = own.get(&Source::Stretch(face.id(), k));
-            for &(t, node) in across.into_iter().flat_map(BTreeMap::values) {
+            for (k, &(t, node)) in across.into_iter().flat_map(BTreeMap::values).enumerate() {
+                work.poll(k)?;
                 on_line(line, node, t)?;
             }
         }
-        for end in stretches.iter_mut().flat_map(|s| &mut s.ends) {
+        for (k, end) in stretches.iter_mut().flat_map(|s| &mut s.ends).enumerate() {
+            work.poll(k)?;
             if let End::Node(n) = end {
                 *n = renamed(*n)?;
             }
         }
-        for run in pieces.iter_mut().flatten().flatten() {
+        for (k, run) in pieces.iter_mut().flatten().flatten().enumerate() {
+            work.poll(k)?;
             for node in run.nodes.iter_mut().flatten() {
                 *node = renamed(*node)?;
             }
@@ -907,14 +1032,16 @@ impl Search<'_, '_> {
                 return Err(UNCLEAR);
             }
         }
-        // nothing is refused from here on
+        // nothing is refused from here on, and a stop ends the write with all of it
         out.nodes.extend(nodes);
-        for (node, by) in off {
+        for (k, (node, by)) in off.into_iter().enumerate() {
+            work.poll(k)?;
             if let Some(node) = out.nodes.get_mut(node) {
                 node.off = node.off.max(by);
             }
         }
-        for (source, t, node) in new {
+        for (k, (source, t, node)) in new.into_iter().enumerate() {
+            work.poll(k)?;
             splits
                 .entry(source)
                 .or_default()
@@ -959,8 +1086,7 @@ fn negligible(
     if a == b {
         return Ok(true);
     }
-    work.pay(spans(curve, a, b))?;
-    let over = curve.enclose_over(a, b);
+    let over = enclosed(curve, a, b, work)?;
     Ok(middle(&over).distance(at) + reach(&over) <= gap)
 }
 
@@ -969,10 +1095,10 @@ fn may_wind(lp: scx_brep::Loop<'_>, periods: [Option<f64>; 2], work: &mut Work<'
     let mut left = periods.map(|p| p.map(|p| p * (1.0 - FINE)));
     for u in lp.uses() {
         let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            work.step()?;
             continue;
         };
-        work.pay(spans2(curve, interval.min(), interval.max()))?;
-        let at = curve.enclose_over(interval.min(), interval.max());
+        let at = enclosed2(curve, interval.min(), interval.max(), work)?;
         let width = [at.x.hi - at.x.lo, at.y.hi - at.y.lo];
         for (left, width) in left.iter_mut().zip(width) {
             if let Some(left) = left {
@@ -1023,9 +1149,9 @@ fn whole_loops<'b>(
     let mut rings = Vec::new();
     for lp in face.loops() {
         let mut arcs = Vec::new();
-        for u in lp.uses().filter(|u| !point(*u)) {
+        for u in lp.uses() {
             work.step()?;
-            arcs.extend(arc_of(u));
+            arcs.extend(Some(u).filter(|u| !point(*u)).and_then(arc_of));
         }
         rings.extend(ring_of(arcs));
     }
@@ -1106,7 +1232,11 @@ fn open_loops<'b>(
     let mut seen: BTreeMap<EdgeId, usize> = BTreeMap::new();
     let mut mate: Vec<Option<usize>> = vec![None; uses.len()];
     let mut seams = BTreeSet::new();
-    for (i, u) in uses.iter().enumerate().filter(|(_, u)| !point(**u)) {
+    for (i, u) in uses.iter().enumerate() {
+        work.poll(i)?;
+        if point(*u) {
+            continue;
+        }
         let edge = u.edge();
         let Some(j) = seen.insert(edge.id(), i) else {
             continue;
@@ -1164,7 +1294,11 @@ fn open_loops<'b>(
         rings.extend(ring_of(arcs));
     }
     let mut lost = BTreeSet::new();
-    for u in uses.iter().filter(|u| seams.contains(&u.edge().id())) {
+    for (i, u) in uses.iter().enumerate() {
+        work.poll(i)?;
+        if !seams.contains(&u.edge().id()) {
+            continue;
+        }
         lost.extend(u.edge().ends().into_iter().filter(|v| !left.contains(v)));
     }
     Ok(Opened {
@@ -1211,6 +1345,9 @@ impl<'b> Search<'b, '_> {
         for arc in &ring.arcs {
             for way in arc.ways(axis, period, &mut self.work)? {
                 for x in way.t.map(|t| arc.x(axis, t)) {
+                    if !x.is_finite() {
+                        return Err(UNDECIDED);
+                    }
                     lo = lo.min(x);
                     hi = hi.max(x);
                 }
@@ -1238,12 +1375,7 @@ impl<'b> Search<'b, '_> {
             lo = lo.min(x);
             hi = hi.max(x);
             for t in [[t0, mid], [mid, t1]] {
-                let spans = match arc.image {
-                    Image::Pcurve(c) => spans2(c, t[0], t[1]),
-                    Image::Line { .. } => 1,
-                };
-                self.work.pay(spans)?;
-                let x = arc.over(axis, t);
+                let x = arc.over(axis, t, &mut self.work)?;
                 turning.push((arc, Way { t, x, ..way }));
             }
         }
@@ -1348,7 +1480,14 @@ impl<'b> Search<'b, '_> {
         for &x in &at {
             let face = self.face;
             let on = |uv| point_at(face, uv);
-            let line = CutLine::new(face.surface(), axis, x, on, &mut self.work)?;
+            let line = CutLine::new(
+                face.surface(),
+                axis,
+                x,
+                on,
+                self.uncertainty,
+                &mut self.work,
+            )?;
             self.clear_of(&line, &arcs, &ways)?;
             self.lines.push(line);
         }
@@ -1760,8 +1899,7 @@ impl<'b> Search<'b, '_> {
                     if looks > BESIDE || mid <= a || mid >= b {
                         return Err(UNCLEAR);
                     }
-                    self.work.pay(spans(curve, a, b))?;
-                    let over = curve.enclose_over(a, b);
+                    let over = enclosed(curve, a, b, &mut self.work)?;
                     if line.clears(middle(&over), gap + reach(&over), &mut self.work)? {
                         continue;
                     }
