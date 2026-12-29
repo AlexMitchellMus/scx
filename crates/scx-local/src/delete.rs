@@ -909,10 +909,19 @@ fn closed_facing(
         .and_then(
             |plan| match apply(body, &gone, &plan, facing, work.budget, cx) {
                 Ok(made) => {
-                    let crossed = plan
-                        .apart
-                        .iter()
-                        .find(|&(&n, _)| !bounds_region(&made.0, n));
+                    let mut crossed = None;
+                    for (&n, by) in &plan.apart {
+                        if bounds_region(&mut work, &made.0, n)? != Some(true) {
+                            crossed = Some((n, *by, plan.bands.contains(&n)));
+                            break;
+                        }
+                    }
+                    for &n in plan.rings.iter().filter(|n| !plan.apart.contains_key(n)) {
+                        if crossed.is_none() && bounds_region(&mut work, &made.0, n)? == Some(false)
+                        {
+                            crossed = Some((n, None, true));
+                        }
+                    }
                     match crossed {
                         None => {
                             let grown = work.grown.take().unwrap_or_default();
@@ -920,19 +929,17 @@ fn closed_facing(
                             spread::held_to(&mut work, &grown, &plan.filled, &gone, built)?;
                             Ok(Ok(made))
                         }
-                        Some((_, &Some(face))) => {
+                        Some((_, Some(face), _)) => {
                             Err(DeleteRefusal::PatchIntersectsFace { face }.into())
                         }
                         // The band's new edges cross on the cap: no band closes the gap, the
                         // cause it has where none is found ([`close`]).
-                        Some((n, None)) if plan.bands.contains(n) => {
-                            Err(DeleteRefusal::GapDoesNotClose {
-                                faces: gone.iter().copied().collect(),
-                                why: NoClosure::NotEnclosed,
-                            }
-                            .into())
+                        Some((_, None, true)) => Err(DeleteRefusal::GapDoesNotClose {
+                            faces: gone.iter().copied().collect(),
+                            why: NoClosure::NotEnclosed,
                         }
-                        Some((_, None)) => Err(DeleteUnsupported::MixedLoops {
+                        .into()),
+                        Some((_, None, false)) => Err(DeleteUnsupported::MixedLoops {
                             faces: gone.iter().copied().collect(),
                         }
                         .into()),
@@ -1524,6 +1531,9 @@ struct Plan {
     apart: BTreeMap<FaceId, Option<FaceId>>,
     /// The caps of `apart` a band with a repeated side closed ([`band`]).
     bands: BTreeSet<FaceId>,
+    /// The flats that give way to a ring's circle ([`eats_flat`]), judged as `apart`'s caps are; one
+    /// whose loops cannot be read is left as it is.
+    rings: BTreeSet<FaceId>,
     /// Neighbours whose loops change shape.
     touched: BTreeSet<FaceId>,
     /// Gap edges kept: each becomes the seam between two neighbours on one surface.
@@ -2377,20 +2387,38 @@ fn clears(
 /// Whether face `f` of `made`, a plane's or a flat net's, is shown to bound a region: its edges are lines, circles,
 /// ellipse arcs and polynomial NURBS edges of degree at most 3 (read by their Bezier spans,
 /// [`crate::loops::plane_region_loops`]: a recorded body's straight edges are often such
-/// curves), and no loop crosses or touches itself or another.
-fn bounds_region(made: &Brep, f: FaceId) -> bool {
+/// curves), and no loop crosses or touches itself or another. `None` where it is no such face.
+///
+/// Paid on the deletion's grant before each loop, use and block of a spline, then for every piece
+/// the region is made of.
+///
+/// # Errors
+///
+/// The stop and the budget.
+fn bounds_region(
+    work: &mut Work<'_, '_>,
+    made: &Brep,
+    f: FaceId,
+) -> Result<Option<bool>, LocalError> {
     let tol = made.resolution().xsect().mm();
-    let Some(mut loops) = made
-        .face(f)
-        .and_then(|face| crate::loops::plane_region_loops(face, tol))
-    else {
-        return false;
+    let Some(face) = made.face(f) else {
+        return Ok(None);
+    };
+    let read = crate::loops::paid_region_loops(face, tol, &mut |units| pay(work, units))?;
+    let Some(mut loops) = read else {
+        return Ok(None);
     };
     if loops.is_empty() {
-        return false;
+        return Ok(None);
+    }
+    // perf: the region finds its contacts in one call that has no stop of its own
+    for lp in &loops {
+        pay(work, lp.len())?;
     }
     let outer = loops.remove(0);
-    scx_planar::Region::new(outer, loops, made.resolution()).is_ok()
+    Ok(Some(
+        scx_planar::Region::new(outer, loops, made.resolution()).is_ok(),
+    ))
 }
 
 /// Whether face `f` keeps out of every box of `reached` grown by `by` (a negative `by`, as
@@ -6011,6 +6039,9 @@ fn ring(
         .map(|x| x.face)
         .collect();
     let added = ring_added(work, (faces, &sides), (&curve, ivl), grown)?;
+    for (x, r) in b.iter().zip(rest) {
+        eats_flat(work, (x, r), &curve, plan)?;
+    }
     if let Some(q) = second {
         let tq = curve.invert(q, None)?.foot().at;
         let cut = [(b[0], rest[0], s0, p), (b[1], rest[1], s1, q)];
@@ -6036,7 +6067,6 @@ fn ring(
     }
     plan.points.insert(keep, p);
     let idx = plan.edges.len();
-    let new_edge = curve.clone();
     plan.edges.push((curve, ivl, [keep, keep]));
     if let Some(r) = &record {
         plan.records.insert(idx, Arc::clone(r));
@@ -6048,12 +6078,6 @@ fn ring(
             on,
             pcurve: Arc::new(pc),
         });
-    }
-    for (x, r) in b.iter().zip(rest) {
-        if r.is_empty() && eats_flat(work, x, &new_edge)? {
-            plan.apart.insert(x.face, None);
-            plan.bands.insert(x.face);
-        }
     }
     for ((x, r), sense) in b.iter().zip(rest).zip([s0, s1]) {
         plan.touched.insert(x.face);
@@ -6071,37 +6095,61 @@ fn ring(
     Ok(added)
 }
 
-/// Whether the flat face of `b` gives way to the new circle `curve`: a hole that widens or an
-/// outline that shrinks, so that it may run into the face's other loops, or out over them (a
-/// boss's chamfer run down past the sides of the plate it stands on, row `PF11984`). Only for a
-/// face whose loops can be read, as [`bounds_region`] reads them.
-fn eats_flat(work: &mut Work<'_, '_>, b: &Bound, curve: &Curve) -> Result<bool, LocalError> {
-    let rail = bound_use(work.body, b)?.edge;
-    let edge = work.body.edge(rail).ok_or_else(|| absent(rail.into()))?;
-    let (
-        Curve::Circle(new),
-        EdgeShape::Curve {
-            curve: Curve::Circle(old),
-            ..
-        },
-    ) = (curve, edge.shape())
-    else {
-        return Ok(false);
+/// Marks the flat face of the rail `b`, `rest` where it gives way to the new circle `curve`: a hole
+/// that widens or an outline that shrinks, so that it may run into the face's other loops, or out
+/// over them (a boss's chamfer run down past the sides of the plate it stands on, row `PF11984`).
+/// The region it bounds is read once the body is made ([`bounds_region`]).
+///
+/// The rail is one whole circle, in however many arcs: where a vertex cuts it says nothing of the
+/// face. It is the face's outline where it runs the way the plane's frame turns.
+fn eats_flat(
+    work: &mut Work<'_, '_>,
+    (b, rest): (&Bound, &[Bound]),
+    curve: &Curve,
+    plan: &mut Plan,
+) -> Result<(), LocalError> {
+    let body = work.body;
+    let face = body.face(b.face).ok_or_else(|| absent(b.face.into()))?;
+    let (Curve::Circle(new), Surface::Plane(plane)) = (curve, face.surface()) else {
+        return Ok(());
     };
-    let more = new.radius().mm() - old.radius().mm();
-    let face = work
-        .body
-        .face(b.face)
-        .ok_or_else(|| absent(b.face.into()))?;
-    if !matches!(face.surface(), Surface::Plane(_))
-        || more.abs() <= work.tol
-        || outer_loop(work.body, *b)? == (more > 0.0)
-    {
-        return Ok(false);
+    let up = plane.frame().z().as_vec();
+    let mut whole: Option<(Point3, f64, bool)> = None;
+    for x in std::iter::once(b).chain(rest) {
+        pay(work, 1)?;
+        let rail = face
+            .record()
+            .loops
+            .get(x.lp)
+            .and_then(|l| l.uses.get(x.pos))
+            .ok_or(LocalDefect::Boundary)?;
+        let edge = body
+            .edge(rail.edge)
+            .ok_or_else(|| absent(rail.edge.into()))?;
+        let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        } = edge.shape()
+        else {
+            return Ok(());
+        };
+        let turn = c.frame().z().as_vec().dot(up) * c.sense().sign() * rail.sense.sign() > 0.0;
+        let (centre, radius) = (c.frame().origin(), c.radius().mm());
+        match whole {
+            None => whole = Some((centre, radius, turn)),
+            Some((o, r, t)) if t == turn && o.distance(centre) + (r - radius).abs() <= work.tol => {
+            }
+            Some(_) => return Ok(()),
+        }
     }
-    // perf: the face's loops read here, and once more on the result ([`bounds_region`])
-    pay(work, face.record().loops.iter().map(|l| l.uses.len()).sum())?;
-    Ok(crate::loops::plane_region_loops(face, work.tol).is_some())
+    let Some((_, old, outline)) = whole else {
+        return Ok(());
+    };
+    let more = new.radius().mm() - old;
+    if more.abs() > work.tol && outline == (more < 0.0) {
+        plan.rings.insert(b.face);
+    }
+    Ok(())
 }
 
 /// A ring closed to `curve` (over one turn `ivl` from the first cycle's point) cut at its
@@ -6832,6 +6880,11 @@ fn ring_chain(
     }
     let sides: Vec<FaceId> = chain.rails.iter().flatten().map(|x| x.face).collect();
     let added = ring_added(work, (faces, &sides), (&curve, whole), grown)?;
+    for rail in &chain.rails {
+        if let Some((x, r)) = rail.split_first() {
+            eats_flat(work, (x, r), &curve, plan)?;
+        }
+    }
     for (k, j) in chain.joins.iter().enumerate() {
         let kv = *nth(&keep, k)?;
         for &v in j {
@@ -9115,6 +9168,14 @@ fn band(
         // (an outer loop's cause alone: a hole's is the mixed loops the gate names)
         if prism::lone_plane(body, &found.cap.1)? {
             plan.bands.insert(found.cap.0);
+        }
+    }
+    // A chamfer in halves runs down to the flat a boss stands on in a side each.
+    if cycles.len() == 2
+        && let Some((b, rest)) = found.cap.1.split_first()
+    {
+        for (_, curve, ..) in &found.sides {
+            eats_flat(work, (b, rest), curve, plan)?;
         }
     }
     let mut parts = Vec::new();

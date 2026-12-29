@@ -16,14 +16,19 @@ use common::{doc, mm, with_cx};
 use scx_bodyq::nurbs_twin_of;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
-use scx_brep::{Brep, FaceId};
+use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
-use scx_local::{DeleteRefusal, LocalError, LocalRefusal, NoClosure, delete_faces};
+use scx_curve::Curve;
+use scx_local::{
+    DeleteRefusal, DeleteUnsupported, LocalCause, LocalError, LocalRefusal, NoClosure, delete_faces,
+};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
@@ -206,16 +211,71 @@ fn a_hole_chamfered_at_both_ends_leaves_two_pits_or_a_waist() {
     }
 }
 
-/// A bore across the plate under the pit, clear of it or through its point: as cuts make it.
+/// The two points on either side of touching: a waist while the cones still meet, refused while
+/// the points are within the resolution of each other, then two pits.
 #[test]
-fn a_bore_in_the_way_is_left_where_it_is() {
+fn two_points_that_nearly_touch_are_a_waist_or_refused_or_two_pits() {
+    for (t, builds) in [
+        (21.99995, true),
+        (22.0, false),
+        (22.000021, true),
+        (22.125, true),
+    ] {
+        let outline = [
+            [0.0, -1.0],
+            [12.0, -1.0],
+            [10.0, 1.0],
+            [10.0, t - 1.0],
+            [12.0, t + 1.0],
+            [0.0, t + 1.0],
+        ];
+        for seam in [0.0, 153.0] {
+            let b = cut(t, &outline, At { seam, ..HERE });
+            let made = del(&b, &walls(&b, 10.0));
+            if builds {
+                // Each cone down to the middle or to its point, whichever comes first.
+                let want = 1200.0 * t - 2.0 * pit(t / 2.0, 11.0);
+                holds(&made.unwrap(), want, 1e-9, &format!("{t} {seam}"));
+            } else {
+                assert_eq!(why(&made.unwrap_err()), Some(NoClosure::NoMeet), "{t}");
+            }
+        }
+    }
+}
+
+/// A bore of radius one along the plate at `(y, z)`.
+fn bore(y: f64, z: f64) -> Brep {
+    let f = Frame::new(Point3::new(-21.0, y, z), Vec3::new(1.0, 0.0, 0.0), UP).unwrap();
+    scx_make::cylinder(&f, mm(1.0), mm(42.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// A bore across the plate that crosses the hole, through the point the cone would run on to,
+/// through the cone above it or through the wall below it: refused, not filled and not cut anew.
+#[test]
+fn a_bore_that_crosses_the_hole_is_refused() {
+    let whole = cut(20.0, &chamfered(20.0, 7.0, 1.0), HERE);
+    for z in [6.0, 12.0, 14.0] {
+        let b = both(&whole, &bore(0.0, z), BooleanOp::Subtract);
+        let e = del(&b, &walls(&b, 7.0)).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::MixedLoops { .. }))
+            ),
+            "{z}: {e:?}"
+        );
+    }
+}
+
+/// A bore along the plate beside the hole, clear of its mouth, stays as it is.
+#[test]
+fn a_bore_beside_the_hole_stays() {
     let whole = cut(20.0, &chamfered(20.0, 7.0, 1.0), HERE);
     let pit = del(&whole, &walls(&whole, 7.0)).unwrap();
     for (y, z) in [(10.0, 6.0), (10.0, 14.0)] {
-        let f = Frame::new(Point3::new(-21.0, y, z), Vec3::new(1.0, 0.0, 0.0), UP).unwrap();
-        let bore = scx_make::cylinder(&f, mm(1.0), mm(42.0), &mut PlainCx::new().cx(&doc()))
-            .unwrap()
-            .body;
+        let bore = bore(y, z);
         let b = both(&whole, &bore, BooleanOp::Subtract);
         let made = del(&b, &walls(&b, 7.0)).unwrap();
         let want = vol(&both(&pit, &bore, BooleanOp::Subtract));
@@ -277,8 +337,154 @@ fn a_boss_runs_on_to_the_plate_or_is_refused() {
         ],
         4.0,
     );
-    let cone = PI * (13.0_f64.powi(3) - 27.0) / 3.0;
-    holds(&fits.unwrap(), 24000.0 + cone, 1e-9, "fits");
+    holds(&fits.unwrap(), 24000.0 + skirt(4.0), 1e-9, "fits");
+}
+
+/// A plate with a boss of radius `r` on it, 10 high and chamfered 1.
+fn bossed(r: f64) -> Brep {
+    let outline = [
+        [0.0, 10.0],
+        [r, 10.0],
+        [r, 29.0],
+        [r - 1.0, 30.0],
+        [0.0, 30.0],
+    ];
+    both(
+        &plate(20.0, HERE),
+        &turned(&outline, HERE),
+        BooleanOp::Union,
+    )
+}
+
+/// What of that boss's chamfer stands on the plate once it has run down to it.
+fn skirt(r: f64) -> f64 {
+    PI * ((r + 9.0).powi(3) - (r - 1.0).powi(3)) / 3.0
+}
+
+/// `b` with its circles at the height `z` cut in `n` arcs.
+fn rims_cut(b: &Brep, z: f64, n: usize) -> Brep {
+    let rims: Vec<_> = b
+        .edges()
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                interval,
+            } if (c.frame().origin().z - z).abs() < 1e-9 => Some((e.id(), *interval)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rims.len(), 1);
+    let mut d = b.edit();
+    for (e, ivl) in rims {
+        let at: Vec<f64> = (1..n)
+            .map(|i| ivl.min() + ivl.length() * i as f64 / n as f64)
+            .collect();
+        d.split_edge_at(e, &at).unwrap();
+    }
+    d.finish(&doc()).unwrap().0
+}
+
+/// Vertices on the circle a boss stands on say nothing of its shape: with the circle whole or in
+/// arcs, and with the boss's sides in halves, the chamfer runs down to the plate where it has room
+/// and is refused where the plate ends first.
+#[test]
+fn a_boss_on_a_circle_in_arcs_is_the_boss_on_a_whole_one() {
+    let halves = |b: &Brep| {
+        let sides: Vec<FaceId> = b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(_) | Surface::Cone(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        let y = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap();
+        let across = Surface::Plane(scx_surface::Plane::new(y));
+        let tools = [scx_boolean::Tool::Surface(&across)];
+        with_cx(|cx| scx_boolean::split_faces(b, &sides, &tools, cx))
+            .unwrap()
+            .body
+    };
+    for r in [4.0, 10.0] {
+        let whole = bossed(r);
+        for (name, b) in [
+            ("whole", whole.clone()),
+            ("two arcs", rims_cut(&whole, 20.0, 2)),
+            ("three arcs", rims_cut(&whole, 20.0, 3)),
+            ("chamfer's circle", rims_cut(&whole, 29.0, 2)),
+            ("halves", halves(&whole)),
+        ] {
+            match del(&b, &walls(&b, r)) {
+                Ok(made) if r < 5.0 => holds(&made, 24000.0 + skirt(r), 1e-9, name),
+                Ok(made) => panic!("{name}: a body of {}", vol(&made)),
+                Err(e) => assert_eq!((r, why(&e)), (10.0, Some(NoClosure::NotEnclosed)), "{name}"),
+            }
+        }
+    }
+}
+
+/// `b` with the edge from the plate's top at its long side `y = -15` a straight spline of `n` spans.
+fn spline_side(b: &Brep, n: usize) -> Brep {
+    let on = |e: &scx_brep::Edge<'_>| {
+        e.ends().iter().all(|&v| {
+            let p = b.vertex(v).unwrap().point();
+            (p.y + 15.0).abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9
+        })
+    };
+    let e = b.edges().find(on).unwrap();
+    let [p, q] = e.ends().map(|v| b.vertex(v).unwrap().point());
+    let inner = (1..n).map(|i| i as f64 / n as f64);
+    let knots: Vec<f64> = [0.0; 4].into_iter().chain(inner).chain([1.0; 4]).collect();
+    // Each point where its three knots average, so the curve runs evenly.
+    let points: Vec<[f64; 3]> = knots
+        .windows(5)
+        .map(|k| {
+            let t = (k[1] + k[2] + k[3]) / 3.0;
+            [p.x + (q.x - p.x) * t, p.y, p.z]
+        })
+        .collect();
+    let curve = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+    let mut d = b.edit();
+    let interval = curve.domain();
+    d.edge_mut(e.id()).unwrap().shape = EdgeShape::Curve {
+        curve: Curve::Nurbs(curve.into()),
+        interval,
+    };
+    for f in e.fins() {
+        d.write_pcurves(f.face, &doc()).unwrap();
+    }
+    d.finish(&doc()).unwrap().0
+}
+
+/// The plate's top is read, span by span, on the deletion's own grant: a side twice the spans costs
+/// more at the same count of edges, and a grant short of any step runs out, also where the whole
+/// reading would find that the top bounds nothing.
+#[test]
+fn the_flat_a_boss_runs_out_over_is_read_on_the_grant() {
+    for r in [4.0, 10.0] {
+        let mut costs = Vec::new();
+        for n in [100, 200] {
+            let b = spline_side(&rims_cut(&bossed(r), 20.0, 2), n);
+            let gone = walls(&b, r);
+            let run = |limit: u64| {
+                let mut budget = Budget::new(limit);
+                let out = with_cx(|cx| cx.metered(&mut budget, |cx| delete_faces(&b, &gone, cx)));
+                (out.map(|d| d.body), budget.used())
+            };
+            let (out, full) = run(u64::MAX);
+            match out {
+                Ok(made) => assert!((vol(&made) - 24000.0 - skirt(r)).abs() < 1e-5, "{n}"),
+                Err(e) => assert_eq!((r, why(&e)), (10.0, Some(NoClosure::NotEnclosed)), "{n}"),
+            }
+            costs.push(full);
+            let near = full.saturating_sub(6 * n as u64);
+            for limit in (0..near).step_by(37).chain(near..full) {
+                let (out, used) = run(limit);
+                let e = out.unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {full}: {e}");
+                assert!(used > limit, "{limit} of {full}: {used}");
+            }
+        }
+        // Its points, its inner knots, its spans and the region's pieces.
+        assert!(costs[1] >= costs[0] + 400, "{r}: {costs:?}");
+    }
 }
 
 /// With exact NURBS images of its faces the hole heals to the same body, or is refused; it is never

@@ -35,9 +35,9 @@ use super::Held;
 use super::flat::Flat;
 use super::{
     Band, Distances, Plan, RING_PIECES, Stretch, Tube, anchored, arc_between, beside_plane,
-    changed_uses, held_toward, in_cone, in_tube, keeps_out, misses_boxes, nearest_run, net_apart,
-    net_held, net_keeps_off, off_rim, off_tube, on_seam, only_joints, outside_trim, planning,
-    read_as, surface_pieces, within,
+    bounds_region, changed_uses, held_toward, in_cone, in_tube, keeps_out, misses_boxes,
+    nearest_run, net_apart, net_held, net_keeps_off, off_rim, off_tube, on_seam, only_joints,
+    outside_trim, planning, read_as, surface_pieces, within,
 };
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::replace::{ReplaceRefusal, Work};
@@ -1192,6 +1192,39 @@ fn a_trim_scan_cut_short_is_exhausted_not_a_contact() {
     let (out, used) = run(uses);
     assert!(matches!(out, Ok(true)), "{out:?}");
     assert_eq!(used, uses);
+}
+
+/// The region a flat face of the made body bounds is read on the deletion's grant: its loop, its
+/// uses and the pieces, any shorter grant spent and a stop set by then told.
+#[test]
+fn the_region_a_flat_bounds_is_read_on_the_grant() {
+    let doc = Document::default();
+    let mut cx = PlainCx::new();
+    let body = scx_make::block(&Frame::WORLD, [Length::from_mm(4.0); 3], &mut cx.cx(&doc))
+        .unwrap()
+        .body;
+    let f = body.faces().next().unwrap().id();
+    let run = |limit, set: bool| {
+        let (mut budget, stop) = (Budget::new(limit), Stop::new());
+        if set {
+            stop.set();
+        }
+        let res = doc.resolution();
+        let at = (res, res.xsect().mm());
+        let mut work = planning(&body, at, &mut budget, &stop, Distances::Automatic);
+        let out = bounds_region(&mut work, &body, f);
+        (out, budget.used())
+    };
+    let (out, full) = run(u64::MAX, false);
+    assert!(matches!(out, Ok(Some(true))), "{out:?}");
+    assert_eq!(full, 1 + 4 + 4);
+    for limit in 0..full {
+        let (out, _) = run(limit, false);
+        assert!(ran_out(&out, limit), "{limit}: {out:?}");
+    }
+    let (out, used) = run(full, true);
+    assert!(matches!(out, Err(LocalError::Stopped)), "{out:?}");
+    assert_eq!(used, 0);
 }
 
 /// Whether `out` says that `limit` units of work ran out.

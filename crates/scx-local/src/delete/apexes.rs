@@ -93,6 +93,28 @@ fn tip(work: &Work<'_, '_>, c: &[Bound]) -> Result<Option<Tip>, LocalError> {
     }))
 }
 
+/// Whether the cycle `c` lies on a plane, the points of its spline edges paid for before
+/// [`hole_in_plane`] reads them.
+fn paid_uses(work: &mut Work<'_, '_>, c: &[Bound]) -> Result<bool, LocalError> {
+    for b in c {
+        let body = work.body;
+        let face = body.face(b.face).ok_or_else(|| absent(b.face.into()))?;
+        if !matches!(face.surface(), Surface::Plane(_)) {
+            return Ok(false);
+        }
+        let edge = bound_use(body, b)?.edge;
+        let edge = body.edge(edge).ok_or_else(|| absent(edge.into()))?;
+        if let EdgeShape::Curve {
+            curve: Curve::Nurbs(n),
+            ..
+        } = edge.shape()
+        {
+            super::pay(work, n.points().len())?;
+        }
+    }
+    Ok(true)
+}
+
 /// The plane whose whole hole loop the cycle `c` is: a point of it and its normal out of the
 /// material.
 fn hole_in_plane(work: &Work<'_, '_>, c: &[Bound]) -> Result<Option<(Point3, Vec3)>, LocalError> {
@@ -132,23 +154,31 @@ pub(super) fn close(
         super::pay(work, c.len())?;
         if let Some(t) = tip(work, c)? {
             tips.push((c, t));
+        } else if !paid_uses(work, c)? {
+            return Ok(None);
         } else if let Some(p) = hole_in_plane(work, c)? {
             planes.push((c, p));
         } else {
             return Ok(None);
         }
     }
-    super::pay(work, tips.len() * (tips.len() + planes.len()))?;
-    let tol = work.tol;
-    let clear = tips.iter().enumerate().all(|(i, (_, t))| {
-        planes.iter().all(|(_, (p, out))| t.past(*p, *out) < -tol)
-            && tips
-                .iter()
-                .skip(i + 1)
-                .all(|(_, o)| t.parts(o, tol) || o.parts(t, tol))
-    });
-    if tips.is_empty() || !clear {
+    if tips.is_empty() {
         return Ok(None);
+    }
+    let tol = work.tol;
+    for (i, (_, t)) in tips.iter().enumerate() {
+        for (_, (p, out)) in &planes {
+            super::pay(work, 1)?;
+            if t.past(*p, *out) >= -tol {
+                return Ok(None);
+            }
+        }
+        for (_, o) in tips.iter().skip(i + 1) {
+            super::pay(work, 1)?;
+            if !(t.parts(o, tol) || o.parts(t, tol)) {
+                return Ok(None);
+            }
+        }
     }
     let mut patch: Option<Extent3d> = None;
     for (k, (c, _)) in tips.iter().enumerate() {
