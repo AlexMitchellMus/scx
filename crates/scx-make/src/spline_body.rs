@@ -268,21 +268,37 @@ struct Runs {
 }
 
 /// A cavity's lining: its first face, its two sides, its corners, the solid pieces found to
-/// hold all of them, and those of them that hold the fewest linings ([`nearest`]).
+/// hold all of them, those of them that hold the fewest linings ([`nearest`]), and why it is not
+/// in one.
 struct Lining {
     face: usize,
     side: Side,
     corners: Vec<Point3>,
     around: Vec<usize>,
     near: Vec<usize>,
+    fault: Option<CavityCause>,
 }
 
-/// How many of some points a solid piece holds.
+/// How many of some points a solid piece holds, or why that is not told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Held {
     All,
     Some,
     None,
+    Untold(CavityCause),
+}
+
+/// Keeps the weightier of two faults of one lining, whichever is found first: touching a solid,
+/// then a query without an answer, then any other.
+fn weigh(kept: &mut Option<CavityCause>, found: CavityCause) {
+    let weight = |c: &CavityCause| match c {
+        CavityCause::Touching => 2,
+        CavityCause::Query(_) => 1,
+        _ => 0,
+    };
+    if kept.as_ref().is_none_or(|k| weight(k) < weight(&found)) {
+        *kept = Some(found);
+    }
 }
 
 /// The points edge `e` of `body` runs between (a collapsed edge's point twice).
@@ -303,6 +319,11 @@ fn edge_ends(body: &SplineBody, e: usize) -> Option<[usize; 2]> {
 ///
 /// Only corners are asked: a lining with all its corners in a solid may still leave it between
 /// them (through a notch, say). That is a body crossing itself, which the full check finds.
+///
+/// Where several cavities are at fault, the one listed first is named, whatever the order of the
+/// solids: one that has a solid's own corner before all others, else one not placed in a solid,
+/// else one whose solids don't tell which is innermost. Only a budget that runs out names the
+/// cavity it was spent on.
 fn nest_cavities(
     draft: &mut Draft,
     body: &SplineBody,
@@ -362,6 +383,7 @@ fn nest_cavities(
             corners: corners(body, own, face, budget, cx)?,
             around: Vec::new(),
             near: Vec::new(),
+            fault: None,
         });
     }
     let Some(first) = linings.first().map(|l| l.face) else {
@@ -378,10 +400,19 @@ fn nest_cavities(
             match held(&alone, side.region, &l.corners, l.face, budget, cx)? {
                 Held::All => l.around.push(o),
                 // A lining partly in a piece bounds no cavity.
-                Held::Some => return Err(misplaced(l.face, CavityCause::Outside)),
+                Held::Some => weigh(&mut l.fault, CavityCause::Outside),
                 Held::None => {}
+                Held::Untold(cause) => weigh(&mut l.fault, cause),
             }
         }
+    }
+    for l in &mut linings {
+        if l.around.is_empty() {
+            weigh(&mut l.fault, CavityCause::Outside);
+        }
+    }
+    if let Some((face, cause)) = first_fault(linings.iter().map(|l| (l.face, l.fault))) {
+        return Err(misplaced(face, cause));
     }
     nearest(&mut linings, laid.sides.len(), budget, cx)?;
     let within = nested(draft, body, laid, &runs, &linings, budget, cx)?;
@@ -389,15 +420,7 @@ fn nest_cavities(
         let region = innermost(l, &within, budget, cx)?
             .and_then(|o| laid.sides.get(o))
             .map(|s| s.region)
-            .ok_or_else(|| {
-                let none = l.around.is_empty();
-                let cause = if none {
-                    CavityCause::Outside
-                } else {
-                    CavityCause::Undecided
-                };
-                misplaced(l.face, cause)
-            })?;
+            .ok_or_else(|| misplaced(l.face, CavityCause::Undecided))?;
         let void = draft.add_region(false)?;
         if let Some(shell) = draft.shell_mut(l.side.inside) {
             shell.region = region;
@@ -408,6 +431,15 @@ fn nest_cavities(
         draft.remove_region(l.side.region);
     }
     Ok(())
+}
+
+/// The fault of the lining listed first, of `(face, fault)`.
+fn first_fault(
+    linings: impl Iterator<Item = (usize, Option<CavityCause>)>,
+) -> Option<(usize, CavityCause)> {
+    linings
+        .filter_map(|(face, fault)| Some((face, fault?)))
+        .min_by_key(|(face, _)| *face)
 }
 
 /// Charges `work` units for the lining of face `face`, after a look at the stop.
@@ -448,7 +480,7 @@ fn nearest(
 }
 
 /// What to ask of each solid piece: the pieces that may be in it, each with the face of a lining
-/// they share. Only the nearest solids of a lining are asked against the others around it.
+/// they share, the first listed. Only the nearest solids of a lining are asked against the others around it.
 fn questions(
     linings: &[Lining],
     budget: &mut Budget,
@@ -460,8 +492,10 @@ fn questions(
             for &a in &l.around {
                 pay(1, l.face, budget, cx)?;
                 if a != o {
-                    asked.entry(a).or_default().entry(o).or_insert(l.face);
-                    asked.entry(o).or_default().entry(a).or_insert(l.face);
+                    for (a, o) in [(a, o), (o, a)] {
+                        let face = asked.entry(a).or_default().entry(o).or_insert(l.face);
+                        *face = l.face.min(*face);
+                    }
                 }
             }
         }
@@ -484,6 +518,7 @@ fn nested(
 ) -> Result<BTreeSet<(usize, usize)>, MakeError> {
     let asked = questions(linings, budget, cx)?;
     let mut within = BTreeSet::new();
+    let mut faults: BTreeMap<usize, Option<CavityCause>> = BTreeMap::new();
     for (&a, others) in &asked {
         let (Some(side), Some(&face)) = (laid.sides.get(a), others.values().next()) else {
             continue;
@@ -492,12 +527,19 @@ fn nested(
         for (&o, &face) in others {
             let Some(own) = runs.get(o) else { continue };
             let points = corners(body, own, face, budget, cx)?;
-            if held(&alone, side.region, &points, face, budget, cx)? == Held::All {
-                within.insert((o, a));
+            match held(&alone, side.region, &points, face, budget, cx)? {
+                Held::All => {
+                    within.insert((o, a));
+                }
+                Held::Untold(cause) => weigh(faults.entry(face).or_default(), cause),
+                Held::Some | Held::None => {}
             }
         }
     }
-    Ok(within)
+    match first_fault(faults.into_iter()) {
+        Some((face, cause)) => Err(misplaced(face, cause)),
+        None => Ok(within),
+    }
 }
 
 /// The innermost solid piece around `lining` by the pairs `within`: each is in a cavity of the
@@ -539,8 +581,8 @@ fn corners(
     Ok(at)
 }
 
-/// How many of `points` lie in region `region` of `alone`, for the lining of face `face`; none
-/// may lie on its boundary.
+/// How many of `points` lie in region `region` of `alone`, for the lining of face `face`; not told
+/// where one lies on its boundary.
 fn held(
     alone: &Brep,
     region: RegionId,
@@ -550,19 +592,27 @@ fn held(
     cx: &Cx<'_>,
 ) -> Result<Held, MakeError> {
     let mut inside = 0;
+    let mut untold = None;
     for &at in points {
         cx.stop.check()?;
         match scx_bodyq::classify_point(alone, at, budget, cx.stop) {
             Ok(PointClass::In(r)) => inside += usize::from(r == region),
             // On the boundary (or any later answer): no region to put it in.
-            Ok(_) => return Err(misplaced(face, CavityCause::Touching)),
+            Ok(_) => return Ok(Held::Untold(CavityCause::Touching)),
             Err(e) => {
                 cx.stop.check()?;
-                return Err(misplaced(face, CavityCause::Query(e)));
+                let cause = CavityCause::Query(e);
+                if budget.used() > budget.limit() {
+                    return Err(misplaced(face, cause));
+                }
+                // A later point on the boundary weighs more.
+                weigh(&mut untold, cause);
             }
         }
     }
-    Ok(if inside == 0 {
+    Ok(if let Some(cause) = untold {
+        Held::Untold(cause)
+    } else if inside == 0 {
         Held::None
     } else if inside == points.len() {
         Held::All

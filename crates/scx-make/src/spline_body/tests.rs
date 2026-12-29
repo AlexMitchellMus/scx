@@ -305,6 +305,7 @@ fn found(n: usize, outside_first: bool) -> (Vec<Lining>, BTreeSet<(usize, usize)
             corners: Vec::new(),
             around,
             near: Vec::new(),
+            fault: None,
         }
     });
     let within = (0..n).flat_map(|o| (0..o).map(move |a| (id(o), id(a))));
@@ -392,5 +393,60 @@ fn of_solids_that_fill_each_other_the_inner_one_is_nearest() {
         two.solid(b.0, b.1);
         two.cavity(4.0, 1.0);
         nest(&two.0, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    }
+}
+
+/// Of several cavities at fault the first listed is named, with the same cause, whichever solid
+/// comes first: one out of a solid and one on another's side; and one that is on the side of one
+/// solid and partly in the next.
+#[test]
+fn the_cavity_named_does_not_depend_on_the_order_of_the_solids() {
+    type Put = fn(&mut Flats);
+    let solids: [Put; 3] = [
+        |b| b.solid(0.0, 10.0),
+        |b| b.solid(20.0, 10.0),
+        |b| b.cube([10.5, 0.0, 0.0], 5.0, Sense::Forward),
+    ];
+    let out: Put = |b| b.cavity(-0.5, 2.0);
+    let on: Put = |b| b.cube([20.0, 24.0, 24.0], 1.0, Sense::Reversed);
+    let both: Put = |b| b.cube([9.0, 1.0, 1.0], 1.5, Sense::Reversed);
+    let cases: [(&[Put], CavityCause); 4] = [
+        (&[out, on], CavityCause::Outside),
+        (&[on, out], CavityCause::Touching),
+        (&[both], CavityCause::Touching),
+        (&[both, out, on], CavityCause::Touching),
+    ];
+    for (cavities, want) in cases {
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            for solids_first in [true, false] {
+                let mut b = Flats::new();
+                let mut first = 0;
+                for cavity_turn in [!solids_first, solids_first] {
+                    if cavity_turn {
+                        first = b.0.faces.len();
+                        for put in cavities {
+                            put(&mut b);
+                        }
+                    } else {
+                        for k in order {
+                            solids[k](&mut b);
+                        }
+                    }
+                }
+                match nest(&b.0, &mut Budget::unlimited(), &Stop::new()).unwrap_err() {
+                    MakeError::SplineBody(SplineBodyFault::Cavity { face, cause }) => {
+                        assert_eq!((face, cause), (first, want), "{order:?}");
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+        }
     }
 }
