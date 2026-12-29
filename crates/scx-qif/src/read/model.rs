@@ -668,9 +668,17 @@ fn body<'t, 'a>(
                 .uncovered
                 .iter()
                 .find(|(f, i, _)| x.faces.get(f) == Some(face) && i == lp),
-            scx_step::BuildError::Unfinished(scx_brep::FinishCause::Structure(
-                scx_brep::StructureCause::LoopNotConnected { .. },
-            )) => x.uncovered.first(),
+            scx_step::BuildError::Unfinished {
+                face,
+                cause:
+                    scx_brep::FinishCause::Structure(scx_brep::StructureCause::LoopNotConnected {
+                        ..
+                    }),
+            } => x
+                .uncovered
+                .iter()
+                .find(|(f, ..)| face.is_some() && x.faces.get(f) == face.as_ref())
+                .or_else(|| x.uncovered.first()),
             _ => None,
         };
         if let Some((_, _, gap)) = open {
