@@ -2853,6 +2853,7 @@ fn walls_past(
 /// Before the band check refuses two chamfers, whether the same two sections
 /// that the crease trim would cut can return to the flat at any seam (#649).
 /// Only two whole convex rims qualify. Two bores have the same radial sign.
+/// Answers the two and their one distance, the pair that alone may go on ([`crate::plan::RimPair`]).
 ///
 /// # Errors
 ///
@@ -2863,17 +2864,18 @@ pub(crate) fn chamfer_rims_meet(
     face: FaceId,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<bool, InsertError> {
+) -> Result<Option<([EdgeId; 2], Length)>, InsertError> {
     let mut rounds = Vec::with_capacity(2);
+    let mut picked = Vec::with_capacity(2);
     let mut flats = Flats::default();
     for (i, ask) in asks.iter().enumerate() {
         let (Size::Chamfer(crate::Chamfer::Equal(d)), Section::Chord) = (&ask.size, ask.section)
         else {
-            return Ok(false);
+            return Ok(None);
         };
         for &edge in &ask.edges {
             let Some(e) = body.edge(edge) else {
-                return Ok(false);
+                return Ok(None);
             };
             if e.start().id() != e.end().id()
                 || !matches!(
@@ -2884,13 +2886,13 @@ pub(crate) fn chamfer_rims_meet(
                     }
                 )
             {
-                return Ok(false);
+                return Ok(None);
             }
             cx.stop.check()?;
             budget.charge(1)?;
             match crate::plan::convex(body, edge, d.mm(), budget, cx.stop) {
                 Ok(true) => {}
-                Ok(false) => return Ok(false),
+                Ok(false) => return Ok(None),
                 Err(PlanError::Stopped) => return Err(InsertError::Stopped),
                 Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
                 Err(e) => return Err(InsertError::Plan(e)),
@@ -2908,16 +2910,22 @@ pub(crate) fn chamfer_rims_meet(
                 cx,
             )?
             else {
-                return Ok(false);
+                return Ok(None);
             };
             // `off` is not asked of the section: wherever the rails start, two that
             // cross on the flat or beyond the opposite rim end the overlap in a ridge
             rounds.push(r);
+            picked.push((edge, *d));
         }
     }
     let zone = cx.doc.resolution().zone().mm();
-    Ok(returning_rims(body, &rounds, face, zone)
-        && walls_past(body, &rounds, face, zone, budget, cx.stop)?)
+    let &[(a, d), (b, e)] = picked.as_slice() else {
+        return Ok(None);
+    };
+    let meet = d == e
+        && returning_rims(body, &rounds, face, zone)
+        && walls_past(body, &rounds, face, zone, budget, cx.stop)?;
+    Ok(meet.then_some(([a, b], d)))
 }
 
 /// Every check of the crease trim's rounds and end cuts, entered by `overflow`: no region yet.
@@ -14647,7 +14655,8 @@ mod tests {
         for (size, clears) in [(0.5, true), (3.0, false)] {
             let asks = rims.map(|edge| chamfer(edge, size));
             let meets = |budget: &mut Budget| chamfer_rims_meet(&body, &asks, top, budget, &cx);
-            assert_eq!(meets(&mut Budget::unlimited()), Ok(clears));
+            let both = clears.then_some((rims, mm(size)));
+            assert_eq!(meets(&mut Budget::unlimited()), Ok(both));
             assert!(matches!(
                 meets(&mut Budget::new(0)),
                 Err(InsertError::Exhausted(_))
