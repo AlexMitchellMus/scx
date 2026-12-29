@@ -1564,6 +1564,7 @@ fn inside_end_faces(
             return Ok(false);
         };
         let net = matches!(face.surface(), Surface::Nurbs(_));
+        crate::flat::pay_wall(face, budget, stop)?;
         // the net's own normal: the plane's or cylinder's is only near it
         if net
             && !crate::flat::normal_at(face, v, budget, stop)?
@@ -1878,7 +1879,7 @@ fn end_reach(
 /// [`CLEAR_PIECES`] bounds the work.
 const CLEAR_HALVINGS: usize = 20;
 
-/// The most pieces [`section_clear`] encloses in all, whatever the number of the spine's breaks.
+/// The most pieces [`section_clear`] tries to enclose in all; the spine's breaks are listed before.
 const CLEAR_PIECES: usize = 256;
 
 /// How many steps from the end to the crossing [`section_clear`] reads under `Proofs::Sample`.
@@ -1898,9 +1899,9 @@ const CLEAR_STEPS: usize = 8;
 /// stations, piece by piece, and `false` where a piece is not enclosed after
 /// [`CLEAR_HALVINGS`] or the whole takes more than [`CLEAR_PIECES`]; under `Proofs::Sample` read at [`CLEAR_STEPS`] steps and at the crossing's
 /// middle, where the way into the run must be from the wall's near side too ([`near_side`]).
-// perf: PF11516: one unit a piece of the spine or a knot before they are read, and one a piece or a
-// step, at most `CLEAR_PIECES` pieces; only for a crossing past the end's plane that every
-// cheaper test has let through
+// perf: PF11516: one unit a section or a piece tried, before it is, at most `CLEAR_PIECES` pieces. The list of
+// the spine's breaks is made first, its pieces and knots counted in blocks as they are read; only for a
+// crossing past the end's plane that every cheaper test has let through
 fn section_clear(
     body: &Brep,
     run: &Run,
@@ -1917,7 +1918,7 @@ fn section_clear(
     let end = if l.end() == 1 { over[1] } else { over[0] };
     let [a, b] = l.t();
     let (lo, hi) = (a.min(b).min(end), a.max(b).max(end));
-    let mut paid = |n: usize| pay(n, budget, stop);
+    let mut paid = |n: usize| crate::flat::pay(n as u64, budget, stop);
     if ends_read(run.proofs()).is_some() {
         paid(1)?;
         let clear = station_at(blend, 0.5 * (a + b)).is_some_and(|mid| {
@@ -1948,14 +1949,6 @@ fn station_at(blend: &scx_surface::blend::Blend, t: f64) -> Option<scx_surface::
         .ok()
 }
 
-/// `n` units, and a look whether the call is stopped.
-fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), crate::flat::Halt> {
-    stop.check().map_err(|_| crate::flat::Halt::Stopped)?;
-    budget
-        .charge(n as u64)
-        .map_err(crate::flat::Halt::Exhausted)
-}
-
 /// Whether every section of `blend` over `[lo, hi]` is shown on the material's side of `wall` by
 /// more than `tol` ([`section_clear`]'s proof).
 fn clear_over(
@@ -1966,7 +1959,7 @@ fn clear_over(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, PlanError> {
-    let mut paid = |n: usize| pay(n, budget, stop);
+    let mut paid = |n: usize| crate::flat::pay(n as u64, budget, stop);
     // a stretch of one value is widened: the enclosure is over a stretch
     let (lo, hi) = if lo < hi {
         (lo, hi)

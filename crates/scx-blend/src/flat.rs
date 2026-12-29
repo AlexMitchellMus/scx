@@ -43,7 +43,7 @@ use scx_brep::{
     Brep, Changes, Edge, EdgeId, EdgeShape, Face, FaceId, FitCause, PcurveWriteError, UseGeom,
     VertexId,
 };
-use scx_curve::{Curve, Curve2, CurveError, Line};
+use scx_curve::{Curve, CurveError, Line};
 use scx_local::{LocalDefect, LocalError, LocalRefusal, ReplaceUnsupported};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Owed, Reads, Recorded};
@@ -153,21 +153,41 @@ pub(crate) fn proved_plane(
 /// image, or of the 3-D spline its image is a chart of.
 fn pay_boundary(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
     for u in f.uses() {
-        stop.check().map_err(|_| Halt::Stopped)?;
-        let poles = match u.geom() {
-            UseGeom::Pcurve { curve, .. } => match curve {
-                Curve2::Nurbs(n) => n.points().len(),
-                Curve2::OnChart(c) => match c.curve() {
-                    Curve::Nurbs(n) => n.points().len(),
-                    _ => 0,
-                },
-                _ => 0,
-            },
-            UseGeom::Point(_) => 0,
-        };
-        budget.charge(1 + poles as u64).map_err(Halt::Exhausted)?;
+        pay(1 + u.geom().stored_points(), budget, stop)?;
     }
     Ok(())
+}
+
+/// `n` units, the stop looked at first.
+pub(crate) fn pay(n: u64, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+    stop.check().map_err(|_| Halt::Stopped)?;
+    budget.charge(n).map_err(Halt::Exhausted)
+}
+
+/// Pays for the stored numbers [`normal_at`] and [`whole_wall`] read of a net's face, once for both and
+/// before either: [`pay_boundary`], and one unit for each pole of the net. Nothing for any other face.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn pay_wall(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+    let Surface::Nurbs(n) = f.surface() else {
+        return Ok(());
+    };
+    pay_boundary(f, budget, stop)?;
+    pay(n.points().points().len() as u64, budget, stop)
+}
+
+/// A box that holds all of `f` ([`Face::uv_reach_by`]), `paid` told of the refinement of its boundary
+/// ([`Face::uv_box_by`]) before what the reach reads of it.
+fn reach_paid(
+    f: Face<'_>,
+    mut paid: impl FnMut(u64) -> Result<(), Halt>,
+) -> Result<Option<Extent2d>, Halt> {
+    if f.uv_box_by(&mut paid)?.is_none() {
+        return Ok(None);
+    }
+    f.uv_reach_by(paid)
 }
 
 /// The normal of the plane `face`'s surface is, a net's proved within `acc` of it over the face's box
@@ -575,8 +595,9 @@ pub(crate) fn extruded_along(body: &Brep, face: FaceId) -> Option<Vec3> {
 /// # Errors
 ///
 /// [`Halt`] where the budget runs out or the call is stopped.
-// perf: PF11516: what is read of a net's face is paid for first ([`pay_boundary`], the box, one unit for each
-// pole of the net), whether or not anything is proved; an analytic face costs a clone
+// perf: PF11516: the caller has paid for the stored numbers ([`pay_wall`]); the refinement of the boundary is
+// paid part by part, the same whether it was read before, and the certificate pays for itself. An
+// analytic face costs a clone
 pub(crate) fn whole_wall(
     f: Face<'_>,
     acc: Accuracy,
@@ -589,12 +610,7 @@ pub(crate) fn whole_wall(
         Surface::Nurbs(n) => n,
         _ => return Ok(None),
     };
-    pay_boundary(f, budget, stop)?;
-    let reach = f.uv_reach_by(|n| {
-        stop.check().map_err(|_| Halt::Stopped)?;
-        budget.charge(n).map_err(Halt::Exhausted)
-    })?;
-    let Some(reach) = reach else {
+    let Some(reach) = reach_paid(f, |n| pay(n, budget, stop))? else {
         return Ok(None);
     };
     // the box of a face all round a closed net is the turn between its knots, which holds every copy
@@ -608,9 +624,6 @@ pub(crate) fn whole_wall(
     let Some(over) = clipped(s, reach) else {
         return Ok(None);
     };
-    budget
-        .charge(n.points().points().len() as u64)
-        .map_err(Halt::Exhausted)?;
     match recognize_kinds(s, &over, acc, RecognizeKinds::UpToCylinder, budget, stop) {
         Ok(Some(r))
             if r.owed.is_empty() && r.side_reaches_ends() && r.deviation <= acc.length() =>
@@ -624,7 +637,8 @@ pub(crate) fn whole_wall(
 }
 
 /// Every normal of the surface of `f` itself, a net's too, at the places its loops give its corner `v`.
-/// `None` where `v` is no corner of it, or the normal has no enclosure there.
+/// `None` where `v` is no corner of it, or the normal has no enclosure there. A net's stored numbers are
+/// paid for before ([`pay_wall`]).
 ///
 /// # Errors
 ///
@@ -2581,7 +2595,96 @@ mod tests {
         stop: &Stop,
     ) -> Result<Option<Surface>, Halt> {
         let acc = Accuracy::new(Length::from_mm(TOL)).unwrap();
-        whole_wall(b.face(f).unwrap(), acc, budget, stop)
+        let f = b.face(f).unwrap();
+        pay_wall(f, budget, stop)?;
+        whole_wall(f, acc, budget, stop)
+    }
+
+    /// PF11516 (t2 1382H): a flat net between a cubic wave and the same wave a hair above it. Its boundary is
+    /// refined for far more than its stored numbers come to: their price alone, one unit more, or a grant
+    /// that ends in the refinement, or a stop there, ends the read with nothing kept, and a boundary read
+    /// before is paid for as one read now.
+    #[test]
+    fn a_thin_walls_boundary_is_paid_for_to_its_end() {
+        let doc = Document::default();
+        let settings = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let (long, up) = (200.0, 4e-5);
+        let p = Point2::new;
+        let sides = vec![
+            Segment::cubic(
+                p(0.0, 0.0),
+                p(long, long),
+                p(2.0 * long, -long),
+                p(3.0 * long, 0.0),
+            ),
+            Segment::line(p(3.0 * long, 0.0), p(3.0 * long, up)),
+            Segment::cubic(
+                p(3.0 * long, up),
+                p(2.0 * long, up - long),
+                p(long, up + long),
+                p(0.0, up),
+            ),
+            Segment::line(p(0.0, up), p(0.0, 0.0)),
+        ];
+        let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let made = scx_make::face(&plane, &scx_make::Bound::Region(region), &mut cx).unwrap();
+        let id = made.faces;
+        let over = made.body.face(id).unwrap().uv_box().unwrap();
+        let net = Arc::new(plane.to_nurbs(&over).unwrap());
+        let cold = || {
+            let mut fresh = made.body.edit();
+            fresh.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::clone(&net));
+            let done = fresh.finish_unoriented(&doc);
+            done.map_err(|u| u.cause).unwrap().0
+        };
+        let kept = |b: &Brep| b.face(id).unwrap().uv_box_is_read();
+        let b = cold();
+        let mut stored = Budget::unlimited();
+        pay_wall(b.face(id).unwrap(), &mut stored, &stop).unwrap();
+        let stored = stored.used();
+        assert!(!kept(&b));
+        let mut parts = Vec::new();
+        reach_paid(b.face(id).unwrap(), |n| {
+            parts.push(n);
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+        let refined: u64 = parts.iter().sum();
+        assert!(refined > 10 * stored, "{refined} over {stored}");
+        for grant in [stored - 1, stored, stored + 1, stored + refined / 2] {
+            let b = cold();
+            let read = whole(&b, id, &mut Budget::new(grant), &stop);
+            assert!(matches!(read, Err(Halt::Exhausted(_))), "{grant}: {read:?}");
+            assert!(!kept(&b), "{grant}");
+        }
+        let (b, late) = (cold(), Stop::new());
+        let (mut told, budget) = (0, &mut Budget::unlimited());
+        let read = reach_paid(b.face(id).unwrap(), |n| {
+            told += 1;
+            if told == parts.len() / 2 {
+                late.set();
+            }
+            pay(n, budget, &late)
+        });
+        assert!(matches!(read, Err(Halt::Stopped)), "{read:?}");
+        assert_eq!(told, parts.len() / 2);
+        assert!(!kept(&b));
+        // cold, then warm
+        let b = cold();
+        let used = [false, true].map(|warm| {
+            assert_eq!(kept(&b), warm);
+            let mut budget = Budget::unlimited();
+            let read = whole(&b, id, &mut budget, &stop).unwrap();
+            assert!(matches!(read, Some(Surface::Plane(_))), "{read:?}");
+            budget.used()
+        });
+        assert_eq!(used[0], used[1]);
+        let short = whole(&b, id, &mut Budget::new(stored + refined - 1), &stop);
+        assert!(matches!(short, Err(Halt::Exhausted(_))), "{short:?}");
     }
 
     /// A net is the plane it is proved to be over the face, and no plane where it bows out of it. (A face
