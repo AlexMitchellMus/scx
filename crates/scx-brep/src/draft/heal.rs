@@ -40,6 +40,7 @@
 //! refusal writes nothing. The batch methods report each merge made and each near miss, in
 //! id order, and are deterministic.
 
+use core::convert::Infallible;
 use core::fmt;
 use core::ops::ControlFlow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -637,7 +638,7 @@ fn off_face(
             (surface, pc, curve, interval),
             Length::from_mm(zone),
             || {
-                Ok::<_, core::convert::Infallible>(searched_off(
+                Ok::<_, Infallible>(searched_off(
                     surface,
                     pc,
                     (curve, interval),
@@ -723,7 +724,7 @@ pub(crate) fn joined_bound(
             let mut budget = gap_budget(surface, pc, curve, interval);
             let gap = pcurve_edge_gap(surface, pc, curve, interval, aim, &mut budget, &Stop::new());
             // a search that ends short has proved its upper end all the same
-            Ok::<_, core::convert::Infallible>(
+            Ok::<_, Infallible>(
                 reached(gap)
                     .filter(|g| g.exceeds(allowed) != Some(true))
                     .map(|g| g.upper()),
@@ -1600,8 +1601,9 @@ impl Draft {
     /// [`Draft::join_edges_among`], where two uses' pcurves need not be one curve running on
     /// ([`Draft::join_edges_at_anew`]): each face of an edge joined gets its exact pcurves anew,
     /// once, after all the joins. Where one of them has none, only the joins that need no pcurve
-    /// anew are made. The edges are read once for all of `at`, and `pay` is asked before each
-    /// read, plan and writing with the edges and uses it takes.
+    /// anew are made. The edges are read once for all of `at`. `pay` is asked before each step of
+    /// that: for all the edges, then for each vertex, each edge met along a run and each loop
+    /// with its uses, on the second way through as on the first.
     ///
     /// # Errors
     ///
@@ -1614,25 +1616,27 @@ impl Draft {
     ) -> Result<Healed, E> {
         pay(self.t.edges.slots())?;
         let before = self.clone();
-        match self.joined_anew(at, *doc, &mut pay) {
-            Ok(Some(out)) => Ok(out),
-            Ok(None) => {
-                *self = before;
-                pay(self.t.edges.slots())?;
-                Ok(self.join_edges_among(at, doc))
-            }
-            Err(e) => {
-                *self = before;
-                Err(e)
-            }
+        let mut made = self.joined_anew(at, true, *doc, &mut pay);
+        if matches!(made, Ok(None)) {
+            *self = before.clone();
+            made = match pay(self.t.edges.slots()) {
+                Ok(()) => self.joined_anew(at, false, *doc, &mut pay),
+                Err(e) => Err(e),
+            };
         }
+        if made.is_err() {
+            *self = before;
+        }
+        made.map(Option::unwrap_or_default)
     }
 
     /// The joins of [`Draft::join_edges_among_anew`] and the faces' pcurves. `None` where a face
-    /// has no exact ones; the draft is then to be put back.
+    /// has no exact ones; the draft is then to be put back. Without `rewrite`, only the joins
+    /// that need no pcurve anew, which leave none to write.
     fn joined_anew<E>(
         &mut self,
         at: &BTreeSet<VertexId>,
+        rewrite: bool,
         doc: Document,
         pay: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Option<Healed>, E> {
@@ -1649,18 +1653,18 @@ impl Draft {
             let on = match self.pair_at(v, &stars) {
                 Ok(pair) if pair.same_fins => pair.faces,
                 _ => {
-                    self.join_one(v, &none, &mut stars, &mut out, true, doc);
+                    self.join_one(v, &none, &mut stars, &mut out, rewrite, doc);
                     continue;
                 }
             };
-            let chain = match self.walk_at(v, &none, Some(at), &stars) {
+            let chain = match self.walk_at(v, &none, Some(at), &stars, pay)? {
                 Walk::Chain(chain) => Some(chain),
                 // all of a ring but its last vertex, the one the single joins leave
                 Walk::Ring(verts) => {
                     pay(verts.len())?;
                     let last = verts.iter().max().copied();
                     let open = verts.into_iter().filter(|&w| Some(w) != last).collect();
-                    match self.walk_at(v, &none, Some(&open), &stars) {
+                    match self.walk_at(v, &none, Some(&open), &stars, pay)? {
                         Walk::Chain(chain) => Some(chain),
                         Walk::Ring(_) | Walk::One => None,
                     }
@@ -1669,9 +1673,10 @@ impl Draft {
             };
             let mut verts = vec![v];
             if let Some(chain) = chain {
-                pay(chain.edges.len() + self.uses_on(&on))?;
+                pay(chain.edges.len())?;
+                self.read_loops(&on, pay)?;
                 done.extend(chain.verts.iter().copied());
-                if let Some(plan) = self.plan_chain(&chain, true, doc) {
+                if let Some(plan) = self.plan_chain(&chain, rewrite, doc) {
                     faces.extend(&on);
                     let joins = self.apply_chain(plan, &chain, &mut stars);
                     out.edges.extend(joins);
@@ -1681,16 +1686,19 @@ impl Draft {
                 verts.sort_unstable();
             }
             for w in verts {
-                pay(self.uses_on(&on))?;
+                self.read_loops(&on, pay)?;
                 let made = out.edges.len();
-                self.join_one(w, &none, &mut stars, &mut out, true, doc);
+                self.join_one(w, &none, &mut stars, &mut out, rewrite, doc);
                 if out.edges.len() > made {
                     faces.extend(&on);
                 }
             }
         }
+        if !rewrite {
+            return Ok(Some(out));
+        }
         for f in faces {
-            pay(self.uses_on(&[f]))?;
+            self.read_loops(&[f], pay)?;
             if self.write_pcurves(f, &doc).is_err() {
                 return Ok(None);
             }
@@ -1698,14 +1706,17 @@ impl Draft {
         Ok(Some(out))
     }
 
-    /// The loops of `faces` and their uses.
-    fn uses_on(&self, faces: &[FaceId]) -> usize {
-        faces
-            .iter()
-            .filter_map(|&f| self.t.faces.get(f))
-            .flat_map(|rec| &rec.loops)
-            .map(|l| 1 + l.uses.len())
-            .sum()
+    /// Asks `pay` for each loop of `faces` and its uses, one after the other.
+    fn read_loops<E>(
+        &self,
+        faces: &[FaceId],
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let records = faces.iter().filter_map(|&f| self.t.faces.get(f));
+        for l in records.flat_map(|rec| &rec.loops) {
+            pay(1 + l.uses.len())?;
+        }
+        Ok(())
     }
 
     /// [`Self::join_edges`] at every vertex but those `kept`, and at none but `only`.
@@ -2627,35 +2638,42 @@ impl Draft {
         only: Option<&BTreeSet<VertexId>>,
         stars: &Stars,
     ) -> Option<Chain> {
-        match self.walk_at(v, protected, only, stars) {
+        let Ok(walk) = self.walk_at(v, protected, only, stars, &mut |_| Ok::<_, Infallible>(()));
+        match walk {
             Walk::Chain(chain) => Some(chain),
             Walk::Ring(_) | Walk::One => None,
         }
     }
 
-    /// The joinable pairs met along the edges through `v`, either way ([`Self::chain_at`]).
-    fn walk_at(
+    /// The joinable pairs met along the edges through `v`, either way ([`Self::chain_at`]), each
+    /// paid as it is met.
+    fn walk_at<E>(
         &self,
         v: VertexId,
         protected: &BTreeSet<EdgeId>,
         only: Option<&BTreeSet<VertexId>>,
         stars: &Stars,
-    ) -> Walk {
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Walk, E> {
         let open = |v: &VertexId| only.is_none_or(|o| o.contains(v));
         let Ok(start) = self.link(v, protected, stars) else {
-            return Walk::One;
+            return Ok(Walk::One);
         };
         let mut edges: VecDeque<EdgeId> = VecDeque::from([start.first, start.second]);
         let mut verts: VecDeque<VertexId> = VecDeque::from([v]);
         let mut seen: BTreeSet<VertexId> = BTreeSet::from([v]);
         let mut at = start.ends[1];
         let mut last = start.second;
-        while open(&at)
-            && let Ok(l) = self.link(at, protected, stars)
-            && l.first == last
-        {
+        while open(&at) {
+            pay(1)?;
+            let Ok(l) = self.link(at, protected, stars) else {
+                break;
+            };
+            if l.first != last {
+                break;
+            }
             if !seen.insert(at) {
-                return Walk::Ring(verts.into());
+                return Ok(Walk::Ring(verts.into()));
             }
             verts.push_back(at);
             edges.push_back(l.second);
@@ -2664,12 +2682,16 @@ impl Draft {
         }
         let mut at = start.ends[0];
         let mut head = start.first;
-        while open(&at)
-            && let Ok(l) = self.link(at, protected, stars)
-            && l.second == head
-        {
+        while open(&at) {
+            pay(1)?;
+            let Ok(l) = self.link(at, protected, stars) else {
+                break;
+            };
+            if l.second != head {
+                break;
+            }
             if !seen.insert(at) {
-                return Walk::Ring(verts.into());
+                return Ok(Walk::Ring(verts.into()));
             }
             verts.push_front(at);
             edges.push_front(l.first);
@@ -2677,12 +2699,12 @@ impl Draft {
             head = l.first;
         }
         if verts.len() < 2 {
-            return Walk::One;
+            return Ok(Walk::One);
         }
-        Walk::Chain(Chain {
+        Ok(Walk::Chain(Chain {
             edges: edges.into(),
             verts: verts.into(),
-        })
+        }))
     }
 
     /// Plans the join of a whole chain at once: every loop of every face on it is rebuilt

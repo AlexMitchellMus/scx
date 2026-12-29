@@ -1104,6 +1104,94 @@ fn joins_among_some_vertices_written_anew_equal_the_single_ones() {
     assert!(joins > 100, "{joins}");
 }
 
+/// A run and a ring are paid as they are met, edge by edge: a grant or a stop that ends on the way
+/// ends the reading there, and the draft is as it was.
+#[test]
+fn a_run_joined_anew_is_paid_as_it_is_met() {
+    let long = |n: usize| lattice([30.0, 5.0, 4.0], [n, 1, 1]).draft;
+    let ring = |n: usize| generate(Kind::Cylinder, 3, n).unwrap().draft;
+    for n in [16, 32] {
+        for (what, mut start) in [("run", long(n)), ("ring", ring(n))] {
+            start.merge_faces(&none(), &doc()).unwrap();
+            // the free vertices alone, so the first one already lies on a run
+            let free = |v: &VertexId| start.clone().join_edges_at_anew(*v, &doc()).is_ok();
+            let at: BTreeSet<_> = vertex_ids(&start).into_iter().filter(free).collect();
+            assert!(at.len() >= 2 * (n - 1), "{what} {n}: {}", at.len());
+            let asks_until = |last: usize| {
+                let (mut d, mut asks) = (start.clone(), Vec::new());
+                let made = d.join_edges_among_anew(&at, &doc(), |units| {
+                    asks.push(units);
+                    if asks.len() > last { Err(()) } else { Ok(()) }
+                });
+                if made.is_err() {
+                    assert_eq!(dump(&d), dump(&start), "{what} {n}: {last}");
+                }
+                (made.is_ok(), asks)
+            };
+            let (done, asks) = asks_until(usize::MAX);
+            assert!(done);
+            // the first vertex, then one ask for each edge along its run, all before the first
+            // ask for the run as a whole
+            let met = asks[1..].iter().take_while(|&&units| units == 1).count();
+            assert!(met >= n - 1, "{what} {n}: {met} of {asks:?}");
+            for last in 0..asks.len() {
+                let (done, short) = asks_until(last);
+                assert!(!done, "{what} {n}: {last}");
+                assert_eq!(short, asks[..=last], "{what} {n}: {last}");
+            }
+        }
+    }
+}
+
+/// Where a face has no exact pcurves for its edges, here one whose plane is not theirs, the joins
+/// that need none anew are made, paid like the first way through: for each vertex, also one that
+/// is gone.
+#[test]
+fn the_joins_left_where_a_face_has_no_pcurves_are_paid_too() {
+    for n in [16, 32] {
+        let mut start = lattice([30.0, 5.0, 4.0], [n, 1, 1]).draft;
+        let mut at: BTreeSet<VertexId> = vertex_ids(&start).into_iter().collect();
+        start.merge_faces(&none(), &doc()).unwrap();
+        let faces: Vec<_> = start.faces().map(scx_brep::Face::id).collect();
+        for f in faces {
+            let face = start.face_mut(f).unwrap();
+            let Surface::Plane(p) = &face.surface else {
+                panic!("a plane")
+            };
+            let frame = *p.frame();
+            let off = frame.origin() + frame.z().as_vec();
+            let off = Frame::new(off, frame.z().into(), frame.x().into()).unwrap();
+            face.surface = Surface::Plane(Plane::new(off));
+        }
+        // vertices that are gone, as many again
+        let live = at.len();
+        let mut more = lattice([30.0, 5.0, 4.0], [2 * n, 1, 1]).draft;
+        more.merge_faces(&none(), &doc()).unwrap();
+        at.extend(vertex_ids(&more));
+        assert!(at.len() > live + n);
+        let run = |last: usize| {
+            let (mut d, mut asks) = (start.clone(), 0);
+            let made = d.join_edges_among_anew(&at, &doc(), |_| {
+                asks += 1;
+                if asks > last { Err(()) } else { Ok(()) }
+            });
+            (d, made, asks)
+        };
+        let (joined, made, asks) = run(usize::MAX);
+        let mut plain = start.clone();
+        let want = plain.join_edges_among(&at, &doc());
+        assert_eq!(made.unwrap().edges.len(), want.edges.len(), "{n}");
+        assert!(want.edges.len() >= 4 * (n - 1), "{n}: {want:?}");
+        assert_eq!(bare(&joined), bare(&plain), "{n}");
+        assert!(asks >= 2 * at.len(), "{n}: {asks}");
+        for last in 0..asks {
+            let (d, made, seen) = run(last);
+            assert!(made.is_err() && seen == last + 1, "{n}: {last} of {asks}");
+            assert_eq!(dump(&d), dump(&start), "{n}: {last} of {asks}");
+        }
+    }
+}
+
 /// Twice the pieces of a long edge are at most twice the reading, on a box whose other edges are
 /// many and stay: those are read once, not again for each join. A ring of arcs is no other.
 #[test]
