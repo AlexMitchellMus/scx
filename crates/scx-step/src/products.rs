@@ -128,7 +128,7 @@ pub struct Instance {
     pub parent: Option<usize>,
     /// Where it is in the file's world frame.
     pub world: World,
-    /// How far its place in its parent may be off by the digits the file writes.
+    /// How far its place in its parent may be off by the digits the file writes and by rounding.
     pub written: Written,
 }
 
@@ -2365,7 +2365,8 @@ impl Walk<'_> {
             };
             let map = match &link.transformation {
                 Some(Transformation::Frame(f)) => {
-                    (frame(f).ok_or_else(degenerate)?, Written::of(f, None))
+                    let to = Made::frame(f).ok_or_else(degenerate)?;
+                    (*to.map(), Written::of(&to, None))
                 }
                 Some(Transformation::Items {
                     item_1,
@@ -2378,10 +2379,10 @@ impl Walk<'_> {
                         (item_2, item_1)
                     };
                     let bad = || Unplaced::Degenerate { entity: *entity };
-                    let written = Written::of(to, Some(from));
-                    let from = frame(from).ok_or_else(bad)?;
-                    let to = frame(to).ok_or_else(bad)?;
-                    (to * from.inverse().ok_or_else(bad)?, written)
+                    let from = Made::frame(from).ok_or_else(bad)?;
+                    let to = Made::frame(to).ok_or_else(bad)?;
+                    let back = from.map().inverse().ok_or_else(bad)?;
+                    (*to.map() * back, Written::of(&to, Some(&from)))
                 }
                 None => continue,
             };

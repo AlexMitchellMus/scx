@@ -29,9 +29,8 @@ use scx_testkit::bodies::Kind as Shape;
 mod validation_files;
 
 use validation_files::{
-    Opened, at, block, block_at, cells, cube_with_a_flap, described, file, frame, gaps_inside, open,
-    open_as,
-    plate, round_in_a_cube, run, sheet, stood_off,
+    Opened, at, block, block_at, cells, cube_with_a_flap, described, file, frame, gaps_inside,
+    open, open_as, plate, round_in_a_cube, run, sheet, stood_off,
 };
 
 /// A cube of 20 mm with a corner at its origin (its centre at (10, 10, 10)), placed at each of
@@ -2032,4 +2031,94 @@ fn a_centre_that_a_few_digits_leave_open_is_not_compared() {
         why.to_string(),
         "the axes of its placements are written with too few digits"
     );
+}
+
+/// A wrong centre is no less wrong for the digits. At the part's origin they allow next to nothing:
+/// the cube's centre 0.04 mm off differs, as it does with all of them, and one 0.02 mm off matches
+/// with either. Far out, one off by twice what they allow differs: 0.35 mm at 1000000 mm. And where
+/// they allow more than the cube is large, five decimals at 10000000 mm, the right centre is not
+/// compared, and one 300 mm off differs.
+#[test]
+fn a_wrong_centre_differs_whatever_the_digits() {
+    let near_by = [[
+        2.562_115_114_600_967_3,
+        6.920_570_308_521_82,
+        4.532_248_089_451_797,
+    ]; 2];
+    for digits in [Digits::All, Digits::Decimals(7), Digits::Significant(7)] {
+        let text = far_cube(TURN, [0.0; 3], digits, false);
+        assert_eq!(stated_off(&text, near_by, 0.02), [Outcome::Matches; 2]);
+        assert!(differ(stated_off(&text, near_by, 0.04)));
+        assert!(differ(stated_off(&text, near_by, 1.0)));
+    }
+    let cube = |far, n| far_cube(TURN, [far, 0.0, 0.0], Digits::Decimals(n), false);
+    let far_out = [[
+        573_140.417_564_101_5,
+        740_355.761_031_090_5,
+        -351_273.979_875_427_5,
+    ]; 2];
+    assert!(differ(stated_off(&cube(1e6, 7), far_out, 0.35)));
+    let farther = [[
+        5_731_381.116_604_984,
+        7_403_495.325_178_128,
+        -3_512_780.588_987_08,
+    ]; 2];
+    let why = Why::FewDigits;
+    let text = cube(1e7, 5);
+    assert_eq!(
+        stated_off(&text, farther, 0.0),
+        [Outcome::NotChecked { why }; 2]
+    );
+    assert!(differ(stated_off(&text, farther, 300.0)));
+}
+
+/// A notional solids centroid is moved by the digits too, where a part is placed from a point far
+/// from its own origin: from (1000000, 0, 0), turned by 1 radian about (1, 2, 3) and written with
+/// seven decimals, back to where the part's origin is the assembly's. That takes the notional solid
+/// at (10, 10, 10) to (9.6221, 4.8454, 13.5623), and the centroid of it and one that is not moved is
+/// 0.03 length units off, past the 0.0001 mm it may be. One off by twice what the digits allow
+/// differs; with three decimals the right one is not compared. The exact values are worked
+/// out with 60 digits.
+#[test]
+fn the_digits_of_a_far_placement_make_no_difference_to_the_notional_centroid() {
+    for (unit, mm) in [(MM, 1.0), (INCH, 25.4)] {
+        let outcome = |decimals: usize, by: f64| {
+            let to = [
+                573_137.855_448_986_9,
+                -609_006.642_137_393_4,
+                548_291.809_608_599_9,
+            ];
+            let [toward_z, toward_x] = TURN.map(|v| {
+                let [a, b, c] = v.map(|x| format!("{x:.decimals$}"));
+                format!("({a},{b},{c})")
+            });
+            // 10 mm in either unit.
+            let [x, y, z] = [
+                9.811_040_918_931_26,
+                7.422_718_699_861_236,
+                11.781_173_893_782_089,
+            ]
+            .map(|x| x / mm);
+            let placed = format!(
+                "#60=AXIS2_PLACEMENT_3D('',#62,#63,#64);\n#61=AXIS2_PLACEMENT_3D('',#65,$,$);\n\
+                 #62=CARTESIAN_POINT('',(1000000.,0.,0.));\n\
+                 #63=DIRECTION('',{toward_z});\n\
+                 #64=DIRECTION('',{toward_x});\n\
+                 #65=CARTESIAN_POINT('',({:?},{:?},{:?}));\n",
+                to[0], to[1], to[2]
+            );
+            let item = format!("CARTESIAN_POINT('centre point',({:?},{y:?},{z:?}))", x + by);
+            let text = pair(unit, "0.", &(placed + &stating(ASSEMBLY, 13, &item)));
+            let text = replaced(&text, "'',#30,#31)", "'',#60,#61)");
+            let text = replaced(&text, "'',(#30),#5)", "'',(#30,#60),#5)");
+            stated(&replaced(&text, "'',(#30,#31),#5)", "'',(#30,#31,#61),#5)")).2
+        };
+        assert_eq!(outcome(7, 0.0), Outcome::Matches, "{unit}");
+        let wrong = outcome(7, 0.25);
+        assert!(matches!(wrong, Outcome::Differs { .. }), "{wrong:?}");
+        let why = Why::FewDigits;
+        assert_eq!(outcome(3, 0.0), Outcome::NotChecked { why }, "{unit}");
+        let wrong = outcome(3, 1e4);
+        assert!(matches!(wrong, Outcome::Differs { .. }), "{wrong:?}");
+    }
 }

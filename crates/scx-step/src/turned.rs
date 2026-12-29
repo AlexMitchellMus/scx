@@ -12,13 +12,12 @@
 //! all ways alike.
 //!
 //! Beside the rounding of the numbers read there is that of the numbers written: a direction with
-//! seven decimals may be off by half of the last ([`Written`]). What a file means by a direction
-//! that is exact as it stands cannot be told: a tiny turn that was rounded to (0, 0, 1) looks like
-//! none, and nothing is allowed for it. Nor can it where a zero left a remainder that is written
-//! with all its 16 digits, as 6.123233995736766E-17 beside components of seven: the direction looks
-//! as if all three had 16.
+//! seven decimals may be off by half of the last ([`rounded`]). [`Made`] keeps the two apart, and
+//! [`Written`] is both, for the place of an occurrence. What a file means by a direction that is
+//! exact as it stands cannot be told: a tiny turn that was rounded to (0, 0, 1) looks like none, and
+//! nothing is allowed for it.
 
-use scx_num::fmath::powi;
+use scx_num::fmath::{asin, cos, powi, sin};
 use scx_num::math::Affine;
 use scx_num::vector3d::Vec3;
 use scx_p21::part42::geom::Placement;
@@ -41,9 +40,15 @@ const NOISE: f64 = 4.0 * TURN;
 /// uncertain, and is not.
 const CHARGED: f64 = 1024.0 * TURN;
 
+/// What is left of a zero in a direction: its digits say nothing of how the others are written.
+const LEFT: f64 = 8.0 * f64::EPSILON;
+
 /// The map of a placement or an operator, and how far it may be off.
 pub(crate) struct Made {
     map: Affine,
+    /// How far its axes may be turned, in radians, by the digits its directions are written with
+    /// ([`digits`]). Not in `turn` or `shear`.
+    written: f64,
     /// The turn of its axes, as a part of their length.
     turn: f64,
     /// What of that their lengths and the angles between them are off by, or are taken to be.
@@ -101,7 +106,10 @@ fn flat(o: &Operator) -> bool {
 /// - by decimals half of the last place on each axis, the root of three for all. The last place is
 ///   the finest of the three, as a writer may leave out the zeros at the end of a number.
 /// - by [`significant`] digits.
+///
+/// What is left of a zero, as 6.123233995736766E-17, has no say in either.
 fn rounded(v: [f64; 3]) -> f64 {
+    let v = v.map(|x| if x.abs() <= LEFT { 0.0 } else { x });
     // The shortest number that reads as `x`, with no exponent: 1.E-7 has seven decimals.
     let decimals = |x: &f64| format!("{x}").split_once('.').map_or(0, |(_, d)| d.len());
     let places = v.iter().map(decimals).max().unwrap_or(0);
@@ -112,7 +120,7 @@ fn rounded(v: [f64; 3]) -> f64 {
     let by_places = 3.0_f64.sqrt() * half;
     let (by_digits, turned) = significant(v);
     let off = (norm(v) - 1.0).abs();
-    if off > 8.0 * f64::EPSILON && off <= by_places.max(by_digits) {
+    if off > LEFT && off <= by_places.max(by_digits) {
         by_places.max(turned)
     } else {
         0.0
@@ -148,24 +156,32 @@ fn significant(v: [f64; 3]) -> (f64, f64) {
     (all, turned.min(all))
 }
 
-/// How far the axes of `f` may be turned, in radians, by the digits its directions are written with
-/// ([`rounded`]): Z by its own, and X about it by both, as it is made square to Z.
-fn written(f: &Frame) -> f64 {
-    let (z, x) = match f {
-        Frame::Placement(p) => (p.axis, p.ref_direction),
-        Frame::Operator(o) => (o.axis3, o.axis1),
-    };
-    let [of_z, of_x] = [z, x].map(|v| v.map_or(0.0, rounded));
-    if of_z + of_x == 0.0 {
-        return 0.0;
-    }
-    let sine = sine(z, x).unwrap_or(0.0).min(1.0);
-    let cosine = (1.0 - sine * sine).sqrt();
-    norm([of_z, (of_x + of_z * cosine) / sine, 0.0]).min(UNKNOWN)
+/// The angle a direction may be off by the digits it is written with. [`rounded`] is what of the
+/// error is square to it, and the exact one has the length 1: that is the angle's sine.
+fn angle(v: Option<[f64; 3]>) -> f64 {
+    v.map_or(0.0, |v| asin(rounded(v).min(1.0)))
 }
 
-/// How far a place an occurrence gives may be off by the digits the directions of its axes are
-/// written with. It is made of one placement or of two, what is in the first put on the second. An
+/// How far axes with the directions `z` and `x` may be turned, in radians, by the digits these are
+/// written with: Z by its own `a`, and X about it by both, as it is made square to Z. Of an `x` at
+/// the angle `t` to Z that is (b + a |cos t|) / sin t, `b` being its own. On the way from the exact
+/// directions to those written `t` is within `a` + `b` of what it is here, and the least sine and
+/// the largest cosine there count. At most [`UNKNOWN`].
+fn digits(z: Option<[f64; 3]>, x: Option<[f64; 3]>) -> f64 {
+    let (a, b) = (angle(z), angle(x));
+    if a + b <= 0.0 {
+        return 0.0;
+    }
+    let t = asin(sine(z, x).unwrap_or(0.0).min(1.0)) - (a + b);
+    if t > 0.0 {
+        norm([a, (b + a * cos(t)) / sin(t), 0.0]).min(UNKNOWN)
+    } else {
+        UNKNOWN
+    }
+}
+
+/// How far a place an occurrence gives may be off by the directions of its axes: by the digits they
+/// are written with, and by the rounding of what is worked out from them. It is made of one placement or of two, what is in the first put on the second. An
 /// error of either turns what is placed about the origin of the first: that is where the two meet,
 /// so what is placed is as far from the one as from the other.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -178,13 +194,11 @@ pub struct Written {
 
 impl Written {
     /// The place that puts what is in `from`, or in the frame it is in, on `to`.
-    pub(crate) fn of(to: &Frame, from: Option<&Frame>) -> Self {
+    pub(crate) fn of(to: &Made, from: Option<&Made>) -> Self {
+        let turn = |made: &Made| made.turn + made.written;
         Self {
-            turn: written(to) + from.map_or(0.0, written),
-            about: from.map_or([0.0; 3], |f| match f {
-                Frame::Placement(p) => p.origin,
-                Frame::Operator(o) => o.origin,
-            }),
+            turn: (turn(to) + from.map_or(0.0, turn)).min(UNKNOWN),
+            about: from.map_or([0.0; 3], |f| f.map.translation_part().to_array()),
         }
     }
 
@@ -193,7 +207,7 @@ impl Written {
     pub(crate) fn moved(&self, sum: [f64; 3], w: f64) -> f64 {
         if self.turn > 0.0 {
             let ([x, y, z], [ax, ay, az]) = (sum, self.about);
-            self.turn * norm([x - ax * w, y - ay * w, z - az * w])
+            known(self.turn * norm([x - ax * w, y - ay * w, z - az * w]))
         } else {
             0.0
         }
@@ -207,6 +221,7 @@ impl Made {
         let turn = by_sine(sine(p.axis, p.ref_direction).unwrap_or(0.0));
         Some(Self {
             map: crate::products::placement(p)?,
+            written: digits(p.axis, p.ref_direction),
             turn,
             shear: turn.min(CHARGED),
             even: true,
@@ -221,6 +236,15 @@ impl Made {
         // Of `axis2` to the plane of the others, on the side of their product.
         let second = o.axis2.map_or(Vec3::Y, vec).length_and_unit();
         let second = second.map_or(0.0, |(_, v)| v.dot(z.cross(x)));
+        // `axis2` says no more than on which side of the plane of the others Y is. Its digits, and
+        // theirs, leave that open where it is as near to that plane as they allow it to be off.
+        let written = digits(o.axis3, o.axis1);
+        let either = written + angle(o.axis2);
+        let written = if either > 0.0 && !product && second.abs() <= either {
+            UNKNOWN
+        } else {
+            written
+        };
         let turn = if !product {
             by_sine(first * second.abs())
         } else if first * second > NOISE || flat(o) {
@@ -231,6 +255,7 @@ impl Made {
         };
         Some(Self {
             map,
+            written,
             turn,
             // The product is square to the others whichever way it is.
             shear: if product { by_sine(first) } else { turn },
@@ -362,9 +387,130 @@ impl Turned {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use scx_base::hash::Rng;
     use scx_num::vector3d::Point3;
 
     use super::*;
+
+    /// Numbers as a file writes them.
+    #[derive(Clone, Copy, Debug)]
+    enum Digits {
+        Decimals(usize),
+        Significant(usize),
+    }
+
+    impl Digits {
+        fn of(self, x: f64) -> f64 {
+            let text = match self {
+                Self::Decimals(n) => format!("{x:.n$}"),
+                Self::Significant(n) => format!("{x:.*e}", n - 1),
+            };
+            text.parse().unwrap()
+        }
+    }
+
+    fn axes(z: [f64; 3], x: [f64; 3]) -> Made {
+        Made::placement(&Placement {
+            origin: [0.0; 3],
+            axis: Some(z),
+            ref_direction: Some(x),
+        })
+        .unwrap()
+    }
+
+    /// The angle of the turn between the axes of the two.
+    fn between(a: &Made, b: &Made) -> f64 {
+        let of = |m: &Made| [m.map.x_axis(), m.map.y_axis(), m.map.z_axis()];
+        let apart = of(a).into_iter().zip(of(b)).map(|(a, b)| (a - b).length());
+        let apart: Vec<f64> = apart.collect();
+        2.0 * asin((norm([apart[0], apart[1], apart[2]]) / 8.0_f64.sqrt()).min(1.0))
+    }
+
+    /// Exact axes against those of their directions written with some number of digits: they are
+    /// turned by no more than is said, and by more than half of it at the worst. 50,000 turns in each
+    /// format: any way round; within a hundredth to a millionth of an axis; about an axis, where a
+    /// zero is written as such or as what is left of one; and with the second direction not square to
+    /// the first, down to a hundredth of a radian from it.
+    #[test]
+    fn axes_are_turned_by_no_more_than_their_digits_say() {
+        for digits in [
+            Digits::Significant(6),
+            Digits::Significant(7),
+            Digits::Significant(15),
+            Digits::Decimals(5),
+            Digits::Decimals(7),
+        ] {
+            let mut draw = Rng::new(1111);
+            let mut worst = 0.0_f64;
+            for k in 0..50_000 {
+                let mut one = || draw.next_signed_unit();
+                let mut z = [one(), one(), one()];
+                let other = [one(), one(), one()];
+                if k % 4 == 1 {
+                    // 1e-2 to 1e-6.
+                    let small = powi(0.1, 2 + (k / 4) % 5);
+                    (z[0], z[1]) = (z[0] * small, z[1] * small);
+                } else if k % 4 == 2 {
+                    z[k as usize / 4 % 3] = 0.0;
+                }
+                let [Some(z), Some(other)] = [z, other].map(|v| vec(v).normalized().map(|u| *u))
+                else {
+                    continue;
+                };
+                let square = *(other - z * other.dot(z)).normalized().unwrap();
+                let x = if k % 4 == 3 {
+                    *(z + square * powi(0.5, k / 4 % 7)).normalized().unwrap()
+                } else {
+                    square
+                };
+                let (z, x) = (z.to_array(), x.to_array());
+                let left = [0.0, 6.1e-17, 6.123_233_995_736_766e-17, 1e-20][k as usize / 16 % 4];
+                let written = |v: [f64; 3]| v.map(|x| if x == 0.0 { left } else { digits.of(x) });
+                let (wz, wx) = (written(z), written(x));
+                // What is written as an axis itself says nothing of a turn that was rounded away.
+                let axis = |v: [f64; 3]| v.iter().filter(|x| x.abs() > LEFT).count() < 2;
+                if axis(wz) || axis(wx) {
+                    continue;
+                }
+                let made = axes(wz, wx);
+                let (off, said) = (between(&axes(z, x), &made), made.turn + made.written);
+                // 1e-12: what the exact axes and the angle are worked out to.
+                assert!(
+                    off <= said + 1e-12,
+                    "{digits:?} {k}: {off:e} {said:e} {wz:?} {wx:?}"
+                );
+                if made.written > 1e-9 {
+                    worst = worst.max(off / said);
+                }
+            }
+            let fine = matches!(digits, Digits::Significant(15));
+            assert!(fine || worst > 0.5, "{digits:?} {worst}");
+        }
+    }
+
+    /// Two directions as near to each other as their digits are coarse leave the turn about the
+    /// first open, and an operator's `axis2` as near to the plane of the other two leaves open on
+    /// which side of it Y is: such axes may be turned round. Off that plane its digits do not count.
+    #[test]
+    fn directions_nearer_than_their_digits_leave_the_turn_open() {
+        let near = axes([0.267, 0.535, 0.802], [0.268, 0.535, 0.801]);
+        assert!(near.written >= UNKNOWN, "{}", near.written);
+        let turn = |y: [f64; 3]| {
+            let operator = Operator {
+                axis1: Some([0.8, 0.6, 0.0]),
+                axis2: Some(y),
+                origin: [0.0; 3],
+                scale: None,
+                axis3: Some([0.0, 0.0, 1.0]),
+                scale2: None,
+                scale3: None,
+            };
+            Made::frame(&Frame::Operator(operator)).unwrap().written
+        };
+        assert!(turn([0.801, 0.6, 0.0]) >= UNKNOWN);
+        assert!(turn([-0.601, 0.8, 0.0]) <= 0.0);
+        assert!(turn([-0.6, 0.8, 0.0]) <= 0.0);
+    }
 
     /// The exact direction is within what is said of the one written with fewer digits, and what is
     /// said is no more than the root of three halves of the last place. One that is what it says has
@@ -431,7 +577,8 @@ mod tests {
             (
                 [6.1e-17, 0.642_787_6, 0.766_044_4],
                 [0.0, 0.642_787_609_686_539_3, 0.766_044_443_118_978],
-                7.071_068e-8,
+                // Seven decimals as well: the root of three halves of the last.
+                8.660_254e-8,
             ),
         ] {
             let off = norm([0, 1, 2].map(|i: usize| written[i] - exact[i]));
@@ -465,11 +612,13 @@ mod tests {
             (exact, (exact.0, [0.6, 0.801, 0.0]), 1.0),
             (exact, (short.0, [0.0, 1.0, 0.0]), 1.0),
         ] {
-            let written = Written::of(&at(to, second), Some(&at(from, first)));
+            let [to, from] = [at(to, second), at(from, first)].map(|f| Made::frame(&f).unwrap());
+            let written = Written::of(&to, Some(&from));
             // A weight of 2 at (1000, 0, 0).
             let off = written.moved([2000.0, 0.0, 0.0], 2.0) / 2.0;
             assert!(
-                (off - 100.0 * one * directions).abs() < 1e-3 * one,
+                // No less than the errors are to the first order, and little more.
+                (-1e-9..one).contains(&(off - 100.0 * one * directions)),
                 "{off} {directions}"
             );
         }

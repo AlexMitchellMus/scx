@@ -296,6 +296,11 @@ impl<'a> Placed<'a> {
             let local = self.local(c)?;
             let [origin, axes] = self.rounding(c).ok_or(Why::NotRead)?;
             notional.n += 1.0;
+            let written = self.tree.instances.get(c).map(|i| i.written);
+            let written = written.unwrap_or_default();
+            let [turned, moved] = &mut notional.written;
+            *turned += written.turn;
+            *moved += written.moved([0.0; 3], 1.0);
             let diagonal = local.apply_vec(Vec3::new(1.0, 1.0, 1.0));
             for (sums, of, error) in [
                 (&mut notional.origins, local.translation_part(), origin),
@@ -552,6 +557,9 @@ fn relating(e: &Instance) -> Option<u64> {
 struct Notional {
     origins: [Total; 3],
     diagonals: [Total; 3],
+    /// The sums of how far the axes of their places may be turned by the digits these are written
+    /// with, and of that by how far from the child's own origin the place turns it (mm).
+    written: [f64; 2],
     /// How many children there are.
     n: f64,
 }
@@ -569,19 +577,30 @@ impl Notional {
         }
         (at, norm(error))
     }
+
+    /// How far the centroid of solids whose centre is at `centre` on each axis may be off by the
+    /// digits the places are written with.
+    fn digits(&self, centre: f64) -> f64 {
+        let [turned, moved] = self.written;
+        (turned * norm([centre; 3]) + moved) / self.n
+    }
 }
 
 /// A notional solids centroid against the children's. The practice gives the notional solid no
 /// unit: a file in inches may mean ten of them, or 10 mm, and the centroid is right when it is
-/// so for either. Where rounding could take it over the limit nothing is said of it.
+/// so for either. Where rounding could take it over the limit nothing is said of it. What the digits
+/// allow of the places the file writes is added to the limit, and where that is more than the solid is
+/// large, being within it says nothing.
 fn judged_notional(stated: [f64; 3], unit: f64, notional: &Notional, limits: &Limits) -> Judged {
-    let (mut uncertain, mut nearest) = (false, None::<([f64; 3], Compared)>);
+    let (mut uncertain, mut nearest) = (None, None::<([f64; 3], Compared)>);
     for centre in [CENTRE, CENTRE * unit] {
         let (found, error) = notional.centroid(centre);
         let off = apart(stated, found);
         let Some(limit) = limits.notional.of(norm(found)).filter(|_| off.is_finite()) else {
             return Judged::Skipped(Why::TooLarge);
         };
+        let digits = notional.digits(centre);
+        let limit = limit + digits;
         let compared = Compared { off, limit };
         // Nothing is within a limit that is none, or below 0, however uncertain.
         if !limit.is_nan() {
@@ -591,21 +610,93 @@ fn judged_notional(stated: [f64; 3], unit: f64, notional: &Notional, limits: &Li
             if ![limit, error].iter().all(|x| x.is_finite()) {
                 return Judged::Skipped(Why::TooLarge);
             }
-            if off + error <= limit {
+            let few = digits > 2.0 * centre.abs();
+            if off + error <= limit && !few {
                 return Judged::Matches(Some(compared));
             }
-            uncertain |= off - error <= limit;
+            if off - error <= limit {
+                uncertain = uncertain.or(Some(if few { Why::FewDigits } else { Why::Uncertain }));
+            }
         }
         if nearest.is_none_or(|(_, nearest)| off < nearest.off) {
             nearest = Some((found, compared));
         }
     }
-    let Some((found, compared)) = nearest.filter(|_| !uncertain) else {
-        return Judged::Skipped(Why::Uncertain);
+    let Some((found, compared)) = nearest.filter(|_| uncertain.is_none()) else {
+        return Judged::Skipped(uncertain.unwrap_or(Why::Uncertain));
     };
     Judged::Off {
         stated: Value::Point(stated),
         found: Value::Point(found),
         compared: Some(compared),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_base::hash::Rng;
+    use scx_num::vector3d::Point3;
+    use scx_p21::part42::geom::Placement;
+    use scx_p21::product::Frame;
+
+    use super::*;
+    use crate::turned::Made;
+
+    /// Places in places, up to eight deep, each of a pair of placements with origins up to 1e6 mm out
+    /// and directions of six decimals: what is in the innermost is no further from where the exact
+    /// directions put it than is said, and at the worst by more than a tenth of that.
+    #[test]
+    fn what_the_digits_allow_holds_for_places_in_places() {
+        let mut draw = Rng::new(9347);
+        let mut worst = 0.0_f64;
+        for k in 0..5_000 {
+            let mut three = |far: f64| [0; 3].map(|_| far * draw.next_signed_unit());
+            let (volume, at) = (8.0, three(1e3));
+            let mut exact = Point3::new(at[0], at[1], at[2]);
+            let mut sum = Sum {
+                volume,
+                area: 24.0,
+                by_volume: at.map(|x| x * volume),
+                by_area: at.map(|x| x * 24.0),
+                any: true,
+                ..Sum::NONE
+            };
+            for _ in 0..=k % 8 {
+                let mut made = || {
+                    let origin = three(1e6);
+                    let [z, x] = [three(1.0), three(1.0)].map(|[x, y, z]| {
+                        let v = Vec3::new(x, y, z).normalized();
+                        v.unwrap().to_array()
+                    });
+                    let of = |write: &dyn Fn(f64) -> f64| {
+                        Made::frame(&Frame::Placement(Placement {
+                            origin,
+                            axis: Some(z.map(write)),
+                            ref_direction: Some(x.map(write)),
+                        }))
+                    };
+                    let written = of(&|x| format!("{x:.6}").parse().unwrap());
+                    (of(&|x| x).unwrap(), written.unwrap())
+                };
+                let ((to, to_written), (from, from_written)) = (made(), made());
+                exact = (*to.map() * from.map().inverse().unwrap()).apply(exact);
+                let map = *to_written.map() * from_written.map().inverse().unwrap();
+                let written = Written::of(&to_written, Some(&from_written));
+                sum = sum.moved(&map, written).unwrap();
+            }
+            for (by, w, written) in [
+                (sum.by_volume, sum.volume, sum.written[0]),
+                (sum.by_area, sum.area, sum.written[1]),
+            ] {
+                let off = apart(by.map(|x| x / w), exact.to_array());
+                let said = written / w;
+                // 1e-6: the rounding of coordinates of some 1e7 mm.
+                assert!(off <= said + 1e-6, "{k}: {off} {said}");
+                worst = worst.max(off / said);
+            }
+        }
+        assert!(worst > 0.1, "{worst}");
     }
 }
