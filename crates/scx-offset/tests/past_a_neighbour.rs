@@ -614,3 +614,56 @@ fn an_underside_goes_in_past_the_top_of_a_rib_over_a_leaning_wall() {
         }
     }
 }
+
+/// A bevel of 1 along a cap, and beside the cap a notch in the block's side whose roof ends on the bevel, half way
+/// in. Past the roof's end and short of the bevel's the tip of the roof would be left in front of the cap's new
+/// plane: the moves refuse it by name, on planes and on nets. Up to the roof's end the cap moves, and on planes
+/// the direct move goes on from the bevel's end, where the tip is cut off. (Offset Face on planes leaves the tip and
+/// says so; that is older than this rule and not asked here.)
+#[test]
+fn a_cap_that_would_leave_the_tip_of_a_notchs_roof_is_refused_by_name() {
+    let side = Frame::new(Point3::new(0., 0., 0.), -Vec3::Y, Vec3::X).unwrap();
+    let bevelled = [[-10., -10.], [10., -10.], [10., 9.], [9., 10.], [-10., 10.]];
+    let whole = prism_on(&bevelled, &side, [-10., 10.]);
+    let notch = block([8.5, 5., 7.], [20., 15., 9.5]);
+    let b = run(Proofs::Prove, |cx| {
+        boolean(&whole, &notch, BooleanOp::Subtract, cx)
+    })
+    .unwrap()
+    .body;
+    let cap = facing(&b, Vec3::X, 10.);
+    let twin = nurbs_twin(&b, &[]).unwrap().body;
+    // The slab less the notch, 5 wide and 2.5 high, and less the bevel, which cuts the notch above 9 - d.
+    let short = |d: f64| {
+        let bevel = 20. * (1. - d) * (1. - d) / 2. - 5. * (0.5 - d) * (0.5 - d) / 2.;
+        400. * (20. - d) - 12.5 * (1.5 - d) - bevel
+    };
+    for (what, b) in [("planes", &b), ("nets", &twin)] {
+        for (how, made) in each(b, cap, -0.4) {
+            let got = volume(&made.unwrap_or_else(|e| panic!("{what} {how}: {e:?}")));
+            assert!((got - short(0.4)).abs() < 1e-5, "{what} {how}: {got}");
+        }
+        for d in [0.6, 0.75, 0.9, 0.999] {
+            for (how, made) in each(b, cap, -d) {
+                if what == "planes" && how.starts_with("offset") {
+                    continue;
+                }
+                let named = matches!(
+                    &made,
+                    Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                        MoveRefusal::PassesEnd { faces }
+                    )))) if *faces == [cap]
+                );
+                assert!(named, "{what} {how} {d}: {:?}", made.map(|m| volume(&m)));
+            }
+        }
+    }
+    for (d, want) in [(1., 7593.75), (1.001, 7593.3625), (1.4, 7438.75)] {
+        for (how, made) in each(&b, cap, -d) {
+            if how.starts_with("direct") {
+                let got = volume(&made.unwrap_or_else(|e| panic!("{how} {d}: {e:?}")));
+                assert!((got - want).abs() < 1e-5, "{how} {d}: {got} for {want}");
+            }
+        }
+    }
+}
