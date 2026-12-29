@@ -1,9 +1,9 @@
 // Written for solidcorex. Apache-2.0.
-//! Whether a rail's crossing with a straight edge's line lies past the edge's end, and the rail
-//! crosses the edge nowhere on it ([`only_past`], reviews 1382A and 1383A of row `PF11549`). A
-//! search that samples the rail says neither: two crossings between two samples leave no sign, and
-//! a root it closed on is a parameter beside the crossing, up to a step between two doubles away,
-//! which on knots far from 0 is longer than the resolution.
+//! Whether a rail crosses a straight edge's line at the edge's end, on either side of it but for the
+//! resolution, and the edge nowhere else ([`only_past`], reviews 1382A, 1383A and 1386H of row
+//! `PF11549`). A search that samples the rail says neither: two crossings between two samples leave
+//! no sign, and a root it closed on is a parameter beside the crossing, up to a step between two
+//! doubles away, which on knots far from 0 or on a fast rail is longer than the resolution.
 
 use scx_curve::{Curve, Line, enclosure_units};
 use scx_num::budget::{Budget, Stop};
@@ -36,19 +36,27 @@ struct Beside<'a> {
 /// A rail's points or derivatives along the three axes of [`Beside`].
 type Read = [Ivl; 3];
 
+/// What is read of a rail over a piece.
+struct Piece {
+    /// Its derivative, as a vector and along the axes.
+    velocity: Vec3<Ivl>,
+    slope: Read,
+    /// Its points from the edge's origin, along the axes.
+    points: Read,
+}
+
 impl Beside<'_> {
     fn split(&self, v: Vec3<Ivl>) -> Read {
         self.axes.map(|a| v.dot(a))
     }
 
-    /// The rail's derivative over `[a, b]`, `a < b`, and its points there; `None`, unread, where
-    /// that is more than [`SPANS`] knot spans.
+    /// The rail over `[a, b]`, `a < b`; `None`, unread, where that is more than [`SPANS`] knot spans.
     fn read(
         &self,
         [a, b]: [f64; 2],
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<(Read, Read)>, InsertError> {
+    ) -> Result<Option<Piece>, InsertError> {
         look(stop)?;
         budget.charge(1)?;
         let spans = match self.rail {
@@ -67,17 +75,21 @@ impl Beside<'_> {
         // the spans and the middle's point
         budget.charge(enclosure_units(self.rail) * (spans as u64 + 1))?;
         let jet = self.rail.enclose_jet_over(a, b);
-        let [d] = jet.d;
-        let d = self.split(d);
+        let [velocity] = jet.d;
+        let slope = self.split(velocity);
         let whole = self.split(jet.point - self.from.map(Ivl::from));
         let m = 0.5 * (a + b);
         let half = Ivl::new(a, b) - Ivl::from(m);
         let mid = self.point(m);
         let mut points = whole;
-        for ((p, m), d) in points.iter_mut().zip(mid).zip(d) {
+        for ((p, m), d) in points.iter_mut().zip(mid).zip(slope) {
             *p = p.narrowed(m + d * half);
         }
-        Ok(Some((d, points)))
+        Ok(Some(Piece {
+            velocity,
+            slope,
+            points,
+        }))
     }
 
     /// The rail's point at `t`, enclosed.
@@ -86,9 +98,10 @@ impl Beside<'_> {
     }
 }
 
-/// Whether `rail` over `run` is proved to cross the line of `edge` within `reach` of an end of
-/// `interval` at `cut`, a parameter beside that crossing, and the edge nowhere else. `known` are the parameters found beside such crossings, `cut` among them, and `normal`
-/// the support's normal along the edge.
+/// Whether `rail` over `run` is proved to cross the line of `edge` at `cut`, a parameter beside that
+/// crossing, by the end `end` of `interval`, and the edge nowhere else. `known` are the parameters
+/// found beside such crossings, `cut` among them, `end` the edge's parameter at the foot of the
+/// rail's point at `cut`, and `normal` the support's normal along the edge.
 ///
 /// The edge is a line of its support, a plane, a cylinder or a cone, whose normal is one all along
 /// it. The rail's signed offset across the edge is then zero, near the edge, just where the rail
@@ -98,11 +111,13 @@ impl Beside<'_> {
 /// About each known crossing the height is proved to rise or fall all the way, so at most one is
 /// there. It lies at `t - h / h'`, `h` the height at the known parameter `t` and `h'` any slope of
 /// the stretch: an interval about `t`, kept as a difference from `t` since the doubles there may
-/// lie farther apart. Over all of that interval the rail must be past the edge's end. For `cut` the
-/// interval must lie inside the stretch, so that the crossing is there, and the rail over all of it
-/// within reach of the end, on either side: an edge that was ended on the rail has its end there but
-/// for a rounding, which no enclosure puts on one side, and the cut is `cut` on both. Each piece of the rest is proved off the plane, or
-/// farther than `reach` from the edge along the normal, or past the edge's ends, else halved.
+/// lie farther apart. Over all of the interval of a crossing other than `cut` the rail must be past
+/// the edge's ends. That of `cut` must lie inside the stretch, so that the crossing is there, and
+/// over all of it the rail must be within `reach` of `end`, on either side, and within `reach` of its
+/// point at `cut` as evaluated, which is where it is cut. An edge that was ended on the rail has its
+/// end there but for a rounding, which no enclosure puts on one side. Each piece of the rest is
+/// proved off the plane, or farther than `reach` from the edge along the normal, or past the edge's
+/// ends, else halved.
 ///
 /// `false` says only that it was not proved.
 ///
@@ -115,7 +130,7 @@ pub(super) fn only_past(
     (rail, run): (&Curve, Extent1d),
     normal: Vec3,
     reach: f64,
-    (cut, known): (f64, &[f64]),
+    (cut, end, known): (f64, f64, &[f64]),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, InsertError> {
@@ -125,8 +140,8 @@ pub(super) fn only_past(
         from: edge.origin(),
         axes: [along, along.cross(normal), normal],
     };
-    let [first, last] =
-        [interval.min(), interval.max()].map(|t| Ivl::from(t) * along.norm_squared());
+    let [first, last, end] =
+        [interval.min(), interval.max(), end].map(|t| Ivl::from(t) * along.norm_squared());
     let past = |at: Ivl| at.hi < first.lo || at.lo > last.hi;
     let far = Ivl::from(reach) * normal.norm();
     let mut known = known.to_vec();
@@ -141,17 +156,23 @@ pub(super) fn only_past(
             half *= 0.5;
             let [a, b] = [(t - half).max(run.min()), (t + half).min(run.max())];
             if a < b
-                && let Some((d, _)) = beside.read([a, b], budget, stop)?
-                && d[1].mig() > 0.0
+                && let Some(piece) = beside.read([a, b], budget, stop)?
+                && piece.slope[1].mig() > 0.0
             {
-                own = Some(([a, b], d));
+                own = Some(([a, b], piece));
                 break;
             }
         }
-        let Some(([a, b], d)) = own else {
+        let Some((
+            [a, b],
+            Piece {
+                velocity, slope: d, ..
+            },
+        )) = own
+        else {
             return Ok(false);
         };
-        budget.charge(enclosure_units(rail))?;
+        budget.charge(2 * enclosure_units(rail))?;
         let p = beside.point(t);
         let step = (Ivl::from(0.0) - p[1]) / d[1];
         let [low, high] = [a, b].map(|end| Ivl::difference(end, t));
@@ -163,11 +184,12 @@ pub(super) fn only_past(
         if t.total_cmp(&cut).is_eq() {
             let there = low.hi <= step.lo && step.hi <= high.lo;
             let off = (p[2] + d[2] * within) / normal.norm();
-            let near = |end: Ivl| {
-                let gap = (at - end) / along.norm();
-                (gap.square() + off.square()).sqrt().hi <= reach
-            };
-            if !(there && (near(first) || near(last))) {
+            let gap = (at - end) / along.norm();
+            let near = (gap.square() + off.square()).sqrt().hi <= reach;
+            // the crossing from the point the rail is cut at, that point's own rounding included
+            let rounding = rail.point_about(Ivl::from(t), rail.point(t));
+            let moved = (rounding + velocity.map(|v| v * within)).norm();
+            if !(there && near && moved.hi <= reach) {
                 return Ok(false);
             }
         } else if !past(at) {
@@ -188,7 +210,8 @@ pub(super) fn only_past(
         if pieces > PIECES || !(a < mid && mid < b) {
             return Ok(false);
         }
-        if let Some((_, [at, height, off])) = beside.read([a, b], budget, stop)?
+        if let Some(piece) = beside.read([a, b], budget, stop)?
+            && let [at, height, off] = piece.points
             && (height.mig() > 0.0 || off.mig() > far.hi || past(at))
         {
             continue;
@@ -224,7 +247,7 @@ mod tests {
             (&Curve::Nurbs(rail.into()), unit),
             Vec3::new(0.0, 0.0, 1.0),
             1e-5,
-            (0.5, &[0.5]),
+            (0.5, 0.0, &[0.5]),
             budget,
             stop,
         )

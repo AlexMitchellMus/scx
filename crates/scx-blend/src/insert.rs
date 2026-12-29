@@ -42048,13 +42048,13 @@ pub(crate) fn crossing(
     let over = r.over();
     let at = |k: u32| over.min() + over.length() * f64::from(k) / f64::from(CROSS_GRID);
     // the kept root, its distance from the curve and its rank (the distance, or how far its
-    // foot lies from `from` along the curve)
-    let mut best: Option<(f64, f64, f64)> = None;
+    // foot lies from `from` along the curve) and its foot on the curve
+    let mut best: Option<(f64, f64, f64, f64)> = None;
     // the same of a root whose foot is past the curve's end, read as that end: the curve may end on
     // the rail, a rounding short of it (row PF11549: a wall's seam the other rim's round cut, which
     // this one's rail crosses). Taken only where the rail is proved to cross the curve nowhere on it
     // ([`lone_cross::only_past`])
-    let mut past: Option<(f64, f64, f64)> = None;
+    let mut past: Option<(f64, f64, f64, f64)> = None;
     let mut pasts: Vec<f64> = Vec::new();
     let mut prev: Option<f64> = None;
     for k in 0..=CROSS_GRID {
@@ -42112,14 +42112,14 @@ pub(crate) fn crossing(
                 }
                 let kept = if inside { &mut best } else { &mut past };
                 if kept.is_none_or(|b| rank < b.2) {
-                    *kept = Some((t, foot.distance, rank));
+                    *kept = Some((t, foot.distance, rank, foot.at));
                 }
             }
         }
         prev = Some(g);
     }
     if best.is_none()
-        && let Some((t, gap, _)) = past
+        && let Some((t, gap, _, end)) = past
         && let Curve::Line(line) = curve
         && matches!(
             support,
@@ -42131,7 +42131,7 @@ pub(crate) fn crossing(
             (r.curve(), over),
             n.into(),
             reach,
-            (t, &pasts),
+            (t, end, &pasts),
             budget,
             stop,
         )?
@@ -46569,6 +46569,40 @@ mod tests {
                         let root = 0.25 + m * d / 3.0;
                         let step = if k == 0.0 { 1e-12 } else { d / 2.0 };
                         assert!((t - k - root).abs() <= step, "{m} d on {k:e}: {t}");
+                    }
+                }
+            }
+            // review 1386H: a straight rail at `x = A (s - 1/4) - e`, `e = 2^-18`, that crosses the
+            // axis at `s = 1/4 + 2^-14`. From `2^40` on it is read at 1/4 alone, `e` before the
+            // edge: a cut for the crossing within the reach of that point (`x = e` for 1/8), not
+            // for one farther (`2 e` for 3/16, `3 e` for 1/4) nor at the other end (`1 - e`)
+            for k in [0.0, 1_099_511_627_776.0] {
+                for (fast, found) in [
+                    (0.125, true),
+                    (0.1875, false),
+                    (0.25, false),
+                    (16_384.0, false),
+                ] {
+                    let pole = |s: f64| {
+                        let x = fast * (s - 0.25) - 1.0 / 262_144.0;
+                        let p = at(x, (s - 0.25 - 1.0 / 16_384.0) / 32.0);
+                        [p.x, p.y, p.z]
+                    };
+                    let knots = KnotVector::new(1, vec![k, k, k + 1.0, k + 1.0]).unwrap();
+                    let poles = vec![pole(0.0), pole(1.0)];
+                    let rail: Curve =
+                        Curve::Nurbs(NurbsCurve::new(knots, poles, None).unwrap().into());
+                    let over = Extent1d::new(k, k + 1.0).unwrap();
+                    for asked in [from, 1.0 - from] {
+                        let got = cut_over(rail.clone(), over, asked).map(|(t, _)| t - k);
+                        let what =
+                            format!("{fast} on {k:e} from {asked}, mirrored {mirror}: {got:?}");
+                        if k == 0.0 {
+                            let root = 0.25 + 1.0 / 16_384.0;
+                            assert!(got.is_some_and(|t| (t - root).abs() <= 1e-12), "{what}");
+                        } else {
+                            assert_eq!(got, found.then_some(0.25), "{what}");
+                        }
                     }
                 }
             }
