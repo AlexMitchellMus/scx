@@ -5,7 +5,7 @@
 //! body came back too small or too large with a clean check. Such a move is right or refused by name.
 //!
 //! Right is the integral over x of the height times the width: every face keeps its plane.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
