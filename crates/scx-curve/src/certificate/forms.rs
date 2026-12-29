@@ -2,6 +2,11 @@
 //! The homogeneous forms the certificates bound: a NURBS curve's Bezier spans in a frame, and
 //! nets of them as [`Bounded`] Bernstein forms with their quotients and restrictions. The
 //! curve certificates ([`super`]) and `scx-surface`'s are built on them.
+//!
+//! Every function takes any input without a panic. A net that does not fit its degrees is a
+//! [`CertificateError::Defect`], a span the curve doesn't have is left out, and a form made
+//! outside its premise has an error that is not a number, of which [`max_ratio`] gives no bound.
+//! What is the caller's to see to is that an error handed in is a bound.
 
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -18,7 +23,7 @@ use scx_nurbs::bezier_net::{Hb, spans, up};
 use super::CertificateError;
 
 /// The rounding unit of the bounds: a double's spacing at 1.
-pub const EPS: f64 = f64::EPSILON;
+pub(super) const EPS: f64 = f64::EPSILON;
 const DEFECT_BERNSTEIN: &str = "a certificate's Bernstein form could not be built";
 
 /// `net`'s coordinate `k` as a Bernstein form of degrees `(du, dv)`, its error the largest of
@@ -29,12 +34,25 @@ fn form(net: &[Hb], (du, dv): (usize, usize), k: usize) -> Result<Bounded, Certi
         .map(|(h, _)| h.get(k).copied().unwrap_or(f64::NAN))
         .collect();
     let err = net.iter().fold(0.0, |m: f64, (_, e)| {
-        m.max(e.get(k).copied().unwrap_or(f64::NAN))
+        // `max` would lose an error that is not a number.
+        let e = e.get(k).copied().unwrap_or(f64::NAN);
+        if e.is_nan() {
+            e
+        } else if m.is_nan() {
+            m
+        } else {
+            m.max(e)
+        }
     });
     defect(Bernstein2::new(du, dv, c)).map(|f| Bounded { f, err })
 }
 
-/// The four forms `(X, Y, Z, w)` of `net`.
+/// The four forms `(X, Y, Z, w)` of `net`, of the degrees `(du, dv)`.
+///
+/// # Errors
+///
+/// [`CertificateError::Defect`] where the net does not hold `(du + 1) (dv + 1)` points or a
+/// degree is past the forms' largest.
 pub fn forms(net: &[Hb], degrees: (usize, usize)) -> Result<[Bounded; 4], CertificateError> {
     Ok([
         form(net, degrees, 0)?,
@@ -143,7 +161,8 @@ pub fn curve_spans(c: &NurbsCurve<3>, origin: Point3, axes: [Vec3; 3]) -> Vec<(f
 }
 
 /// [`curve_spans`] of the knot spans `at` alone, each by the index of its first knot: the same
-/// points to the bit, in work that does not grow with the curve.
+/// points to the bit, in work that does not grow with the curve. None where `at` is empty, begins
+/// under the degree or ends past the last control point.
 pub fn curve_spans_at(
     c: &NurbsCurve<3>,
     at: RangeInclusive<usize>,
@@ -151,7 +170,10 @@ pub fn curve_spans_at(
     axes: [Vec3; 3],
 ) -> Vec<(f64, f64, Vec<Hb>)> {
     let p = c.degree();
-    let first = at.start().saturating_sub(p);
+    if at.is_empty() || *at.start() < p || *at.end() >= c.points().len() {
+        return Vec::new();
+    }
+    let first = at.start() - p;
     let (Some(knots), Some(hom)) = (
         c.knots().get(first..=at.end() + p + 1),
         homogeneous(c, first..=*at.end()),
@@ -245,9 +267,10 @@ pub fn level(net: &mut [Hb]) {
 }
 
 /// `max_k (|N_k| + err_N) / (D_k - err_D)`, rounded up: a bound of `|N / D|` for forms of
-/// one degree whose `D` coefficients are all positive; `None` where one is not.
+/// one degree whose `D` coefficients are all positive; `None` where one is not, or the two
+/// degrees differ.
 pub fn max_ratio(num: &Bounded, den: &Bounded) -> Option<f64> {
-    if !(num.is_finite() && den.is_finite()) {
+    if num.f.degrees() != den.f.degrees() || !(num.is_finite() && den.is_finite()) {
         return None;
     }
     let mut m = 0.0_f64;
@@ -263,8 +286,16 @@ pub fn max_ratio(num: &Bounded, den: &Bounded) -> Option<f64> {
 
 /// `f` restricted to `[u0, u1] x [v0, v1]` of its square, with the error the splits add: at
 /// most two de Casteljau splits each way, each within `gamma_(du + dv + 2)` of the largest
-/// coefficient (solidcore's `restricted`).
+/// coefficient (solidcore's `restricted`). A range reaching past the square is taken up to its
+/// edge; of one that goes down, or lies beside the square, the form's error is NaN.
 pub fn restricted(f: &Bounded, (u0, u1): (f64, f64), (v0, v1): (f64, f64)) -> Bounded {
+    let meets = |a: f64, b: f64| a <= b && a <= 1.0 && b >= 0.0;
+    if !(meets(u0, u1) && meets(v0, v1)) {
+        return Bounded {
+            f: f.f.clone(),
+            err: f64::NAN,
+        };
+    }
     if u0 <= 0.0 && u1 >= 1.0 && v0 <= 0.0 && v1 >= 1.0 {
         return f.clone();
     }
@@ -288,16 +319,20 @@ pub fn defect<T, E>(r: Result<T, E>) -> Result<T, CertificateError> {
     })
 }
 
-/// `f` with its error raised by `extra`.
+/// `f` with its error raised by `extra`, no less than 0: NaN where it is not.
 pub fn widen(mut f: Bounded, extra: f64) -> Bounded {
-    f.err = up(f.err + extra);
+    f.err = if extra >= 0.0 {
+        up(f.err + extra)
+    } else {
+        f64::NAN
+    };
     f
 }
 
 /// The point of the homogeneous forms `h` at `(u, v)` and a bound of its distance from the
 /// exact point there (the forms' errors, de Casteljau's roundings and the division's), or
 /// `None` where the weight there is not proved positive.
-pub fn point_at(h: &[Bounded; 4], u: f64, v: f64) -> Option<(Vec3, f64)> {
+pub(super) fn point_at(h: &[Bounded; 4], u: f64, v: f64) -> Option<(Vec3, f64)> {
     let [x, y, z, w] = h;
     let (du, dv) = w.f.degrees();
     let largest = h

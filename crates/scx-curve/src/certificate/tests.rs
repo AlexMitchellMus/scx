@@ -10,6 +10,7 @@
     clippy::float_cmp
 )]
 
+use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -18,6 +19,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
+use super::forms::{curve_spans, curve_spans_at, forms, max_ratio, restricted, widen};
 use super::*;
 use crate::Circle;
 
@@ -320,4 +322,94 @@ fn a_curve_that_turns_back_or_stands_still_is_not_proved() {
         &[0.0, 0.0, 1.0, 1.0],
     );
     assert_eq!(turn(&radial, interval(0.0, 1.0)), Turn::Undecided);
+}
+
+// ---------------------------------------------------------------- the forms
+
+/// The spans of a line asked for by knot: its one, and none for a range it does not have.
+#[test]
+#[allow(clippy::reversed_empty_ranges)]
+fn a_range_of_knots_the_curve_does_not_have_has_no_spans() {
+    let c = curve(
+        &[[0.0, 0.0, 0.0, 1.0], [4.0, 0.0, 0.0, 1.0]],
+        1,
+        &[0.0, 0.0, 1.0, 1.0],
+    );
+    let world = [Vec3::X, Vec3::Y, Vec3::Z];
+    let o = Point3::new(0.0, 0.0, 0.0);
+    let at = |r| curve_spans_at(&c, r, o, world);
+    assert_eq!(at(1..=1), curve_spans(&c, o, world));
+    assert_eq!(at(1..=1).len(), 1);
+    let max = usize::MAX;
+    for r in [
+        1..=max,
+        max..=max,
+        0..=1,
+        0..=0,
+        1..=2,
+        2..=2,
+        1..=0,
+        0..=max,
+    ] {
+        assert!(at(r.clone()).is_empty(), "{r:?}");
+    }
+}
+
+fn form(du: usize, c: &[f64], err: f64) -> Bounded {
+    Bounded {
+        f: Bernstein2::new(du, 0, c.to_vec()).unwrap(),
+        err,
+    }
+}
+
+/// No quotient is bounded from forms of two degrees, nor from one whose error is lost.
+#[test]
+fn a_form_outside_its_premise_bounds_nothing() {
+    let (num, one) = (form(2, &[1.0, 2.0, 8.0], 0.0), form(2, &[1.0; 3], 0.0));
+    let whole = max_ratio(&num, &one).unwrap();
+    assert!((8.0..8.0 + 1e-12).contains(&whole));
+    assert_eq!(max_ratio(&num, &form(1, &[1.0; 2], 0.0)), None);
+    assert_eq!(max_ratio(&form(1, &[1.0; 2], 0.0), &one), None);
+    let all = (0.0, 1.0);
+    let half = max_ratio(&restricted(&num, (0.0, 0.5), all), &one).unwrap();
+    // The first half's last coefficient: `(1 + 2 * 2 + 8) / 4`.
+    assert!((half - 3.25).abs() < 1e-12);
+    assert_eq!(
+        max_ratio(&restricted(&num, (-1.0, 2.0), all), &one),
+        Some(whole)
+    );
+    for r in [(0.7, 0.2), (1.5, 2.0), (-2.0, -1.0), (f64::NAN, 1.0)] {
+        assert_eq!(max_ratio(&restricted(&num, r, all), &one), None, "{r:?}");
+        assert_eq!(max_ratio(&restricted(&num, all, r), &one), None, "{r:?}");
+    }
+    assert!(max_ratio(&widen(num.clone(), 1.0), &one).unwrap() >= 9.0);
+    for extra in [-1.0, f64::NAN] {
+        assert_eq!(max_ratio(&widen(num.clone(), extra), &one), None);
+    }
+}
+
+/// A net that does not fit its degrees has no forms, and an error that is not a number stays.
+#[test]
+fn a_net_that_does_not_fit_has_no_forms() {
+    let p = |x: f64, e: f64| ([x, 0.0, 0.0, 1.0], [e; 4]);
+    let net = [p(0.0, 0.0), p(4.0, 1e-9)];
+    let [x, ..] = forms(&net, (1, 0)).unwrap();
+    assert_eq!((x.f.coefficients(), x.err), (&[0.0, 4.0][..], 1e-9));
+    for d in [
+        (0, 0),
+        (1, 1),
+        (usize::MAX, 0),
+        (0, usize::MAX),
+        (usize::MAX, usize::MAX),
+    ] {
+        let defect = |r| matches!(r, Err(CertificateError::Defect { .. }));
+        assert!(defect(forms(&net, d)), "{d:?}");
+        assert!(defect(forms(&[], d)), "{d:?}");
+    }
+    for net in [
+        [p(0.0, f64::NAN), p(4.0, 1.0)],
+        [p(0.0, 1.0), p(4.0, f64::NAN)],
+    ] {
+        assert!(forms(&net, (1, 0)).unwrap().iter().all(|f| f.err.is_nan()));
+    }
 }

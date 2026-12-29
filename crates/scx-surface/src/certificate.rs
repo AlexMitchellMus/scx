@@ -21,7 +21,8 @@
 //! The verdicts are typed ([`Proof`]): proved with its bound, refuted with a witness and a
 //! proved lower bound of its distance, or undecided with the bound reached. Each piece a
 //! certificate bounds is one unit of the budget and polls the stop; each has a fixed limit of
-//! pieces and halvings (research 75 R6), past which it is undecided, never a refusal.
+//! pieces and halvings (research 75 R6), past which it is undecided, never a refusal. Reading
+//! the spans or patches off comes before the pieces and is not charged.
 
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -41,7 +42,9 @@ pub use span::{Node, SpanBound, SpanCertificate, line_bound, span_bound};
 pub(crate) use tilt::{most_tilt, offset_excess};
 
 // The forms the curve certificates bound, the surface ones' too.
-use scx_curve::certificate::forms::{EPS, defect, forms, local_net, restricted, sq, widen};
+use scx_curve::certificate::forms::{defect, forms, local_net, restricted, sq, widen};
+
+const EPS: f64 = f64::EPSILON;
 pub(crate) use scx_curve::certificate::forms::{
     curve_spans, curve_spans_at, curve_spans_sharp, level, local_point, max_ratio, ordinary,
 };

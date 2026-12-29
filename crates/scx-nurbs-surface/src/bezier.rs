@@ -16,8 +16,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 
 // The spans of a curve, a net's row or column, are `scx-nurbs`'s own, shared with the curves.
+use scx_nurbs::bezier_net::blossoms;
 pub use scx_nurbs::bezier_net::{H, Hb, SMALL_SHARE, at, lerp, mid, spans, up};
-use scx_nurbs::bezier_net::{blossoms, knot};
 
 use crate::{NurbsSurface, ParamAxis};
 
@@ -241,20 +241,13 @@ pub fn patch_deriv_on(
     } else {
         (tv, tu, (lo.y, hi.y), (lo.x, hi.x))
     };
+    let knot = |i: usize| t.get(i).copied().unwrap_or(f64::NAN);
     let mut buf: Vec<Hb> = Vec::with_capacity(p.max(q) + 1);
     // Along `axis`, each line of the window: its hodograph, then blossomed at a and b.
     let lines: Vec<Vec<Hb>> = (0..=other)
         .map(|l| {
             let hodo: Vec<Hb> = (1..=deg)
-                .map(|k| {
-                    hodograph(
-                        &point(k - 1, l),
-                        &point(k, l),
-                        deg,
-                        knot(t, k),
-                        knot(t, k + deg),
-                    )
-                })
+                .map(|k| hodograph(&point(k - 1, l), &point(k, l), deg, knot(k), knot(k + deg)))
                 .collect();
             blossoms(t, deg - 1, &hodo, deg, (a, b), &mut buf)
         })

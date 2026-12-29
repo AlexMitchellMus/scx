@@ -59,6 +59,9 @@ pub fn on_circle(
     let axes = [f.x().as_vec(), f.y().as_vec(), f.z().as_vec()];
     let d = c.degree();
     let spans = curve_spans(c, f.origin(), axes);
+    if spans.is_empty() {
+        return Ok(Proof::Undecided { bound: None });
+    }
     let mut reach = 0.0_f64;
     for (_, _, net) in &spans {
         for (h, _) in net {
@@ -243,7 +246,7 @@ pub enum Turn {
 }
 
 /// Which way the NURBS curve `c` turns about the axis through `origin` along `axis`, over
-/// the parameters `over`: the sign of `axis . (P - origin) x P'` throughout, proved
+/// the parameters `over` that its domain holds: the sign of `axis . (P - origin) x P'` throughout, proved
 /// ([`Turn::Positive`] or [`Turn::Negative`]), or [`Turn::Undecided`] (solidcore's
 /// `turn_about_axis`, research 75 §6.5).
 ///

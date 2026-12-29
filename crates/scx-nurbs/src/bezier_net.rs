@@ -11,6 +11,13 @@
 //! (`scx_nurbs_surface::bezier`, with the inversion and the certificates of `scx-surface` on
 //! them) read the same spans.
 
+//!
+//! Every function takes any input without a panic, and reserves no more than the net it is
+//! given needs. A call whose sizes, knots or parameters do not fit each other gets no points
+//! ([`spans`], [`blossoms`], [`halved`], [`halved_by`], [`split_at`]) or points that are not
+//! numbers ([`lerp`]), never a bound. What is the caller's to see to is that a bound handed in
+//! ([`Hb`]) is one.
+
 use core::cmp::Ordering;
 
 /// A homogeneous point `(w x, w y, w z, w)`.
@@ -24,8 +31,7 @@ pub fn up(x: f64) -> f64 {
     x * (1.0 + 4.0 * f64::EPSILON) + 4.0 * f64::MIN_POSITIVE
 }
 
-/// The knot `i` of `t`.
-pub fn knot(t: &[f64], i: usize) -> f64 {
+fn knot(t: &[f64], i: usize) -> f64 {
     t.get(i).copied().unwrap_or(f64::NAN)
 }
 
@@ -57,7 +63,18 @@ pub const SMALL_SHARE: f64 = 2.0 * f64::MIN_POSITIVE;
 /// [`SMALL_SHARE`] of its own value, and what that much of the step and of the inputs' errors
 /// comes to is added: nothing beside like ends, and past a tiny weight beside a huge one, so
 /// that such a cut certifies nothing.
+///
+/// Outside its premise (`tj < tk` and `x` between them) the point and its error are NaN.
 pub fn lerp(a: &Hb, b: &Hb, x: f64, tj: f64, tk: f64) -> Hb {
+    if tj < tk && tj <= x && x <= tk {
+        step(a, b, x, tj, tk)
+    } else {
+        ([f64::NAN; 4], [f64::NAN; 4])
+    }
+}
+
+/// [`lerp`] where its premise holds.
+fn step(a: &Hb, b: &Hb, x: f64, tj: f64, tk: f64) -> Hb {
     let shares = |x: f64, tj: f64, tk: f64| ((x - tj) / (tk - tj), (tk - x) / (tk - tj));
     let (s, r) = if (tk - tj).is_finite() {
         shares(x, tj, tk)
@@ -103,9 +120,14 @@ pub fn mid(a: &Hb, b: &Hb) -> Hb {
 }
 
 /// The Bezier points of each span of the B-spline of degree `p` on knots `t` with points
-/// `c`: `(a, b, points)` for every span `[a, b]` of positive length, in order.
+/// `c`: `(a, b, points)` for every span `[a, b]` of positive length, in order. None where `c`
+/// has no `p + 1` points, or the knots do not reach the last span or go down somewhere.
 pub fn spans(t: &[f64], p: usize, c: &[Hb]) -> Vec<(f64, f64, Vec<Hb>)> {
     let mut out = Vec::new();
+    // The knots read: up to `t[n - 1 + p]`, and the last span's end.
+    if p >= c.len() || !t.get(..c.len() + p.max(1)).is_some_and(rising) {
+        return out;
+    }
     // De Boor's levels, one buffer for every blossom.
     let mut d: Vec<Hb> = Vec::with_capacity(p + 1);
     for s in p..c.len() {
@@ -116,7 +138,7 @@ pub fn spans(t: &[f64], p: usize, c: &[Hb]) -> Vec<(f64, f64, Vec<Hb>)> {
         let Some(window) = c.get(s - p..=s) else {
             continue;
         };
-        out.push((a, b, blossoms(t, p, window, s, (a, b), &mut d)));
+        out.push((a, b, blossomed(t, p, window, s, (a, b), &mut d)));
     }
     out
 }
@@ -125,8 +147,42 @@ pub fn spans(t: &[f64], p: usize, c: &[Hb]) -> Vec<(f64, f64, Vec<Hb>)> {
 /// B-spline of degree `p` on knots `t`, its points `window` (`c[s - p..=s]`): the blossoms
 /// `f(a^(p - k), b^k)`, by de Boor's levels, sharing those at `a`. Each step is [`lerp`]'s, its
 /// fraction's rounding counted, so the points are those of the exact polynomial over the
-/// exact `[a, b]`, each within its bound.
+/// exact `[a, b]`, each within its bound. `d` is room for the levels, its content of no
+/// matter.
+///
+/// `s` is an index into `t` alone: a derivative's window of `p + 1` points sits on the knots of
+/// the curve it comes from at `s = p + 1`. No points where the window is not `p + 1` of them,
+/// `s` is under `p`, `t` ends before `t[s + p]` or goes down from `t[s - p]` to there, or
+/// `[a, b]` is not in the span.
 pub fn blossoms(
+    t: &[f64],
+    p: usize,
+    window: &[Hb],
+    s: usize,
+    (a, b): (f64, f64),
+    d: &mut Vec<Hb>,
+) -> Vec<Hb> {
+    let fits = || {
+        if window.len().checked_sub(1)? != p {
+            return None;
+        }
+        let read = t.get(s.checked_sub(p)?..=s.checked_add(p.max(1))?)?;
+        let (from, to) = (*t.get(s)?, *t.get(s + 1)?);
+        (rising(read) && from <= a && a < b && b <= to).then_some(())
+    };
+    if fits().is_none() {
+        return Vec::new();
+    }
+    blossomed(t, p, window, s, (a, b), d)
+}
+
+/// Whether no knot is below the one before it, or not a number.
+fn rising(t: &[f64]) -> bool {
+    t.windows(2).all(|w| matches!(w, [a, b] if a <= b))
+}
+
+/// [`blossoms`] of a window, span and `[a, b]` that fit.
+fn blossomed(
     t: &[f64],
     p: usize,
     window: &[Hb],
@@ -151,7 +207,7 @@ pub fn blossoms(
                 *left = if x == tk {
                     right
                 } else {
-                    lerp(left, &right, x, tj, tk)
+                    step(left, &right, x, tj, tk)
                 };
             }
         }
@@ -176,24 +232,35 @@ pub fn blossoms(
     out
 }
 
-/// A net of degrees `(du, dv)` halved in `u` (`along_u`) or in `v`.
+/// A net of degrees `(du, dv)`, `(du + 1) x (dv + 1)` points, row `i` along `u`, halved in `u`
+/// (`along_u`) or in `v`. Both parts are empty where the net has another number of points.
 pub fn halved(net: &[Hb], degrees: (usize, usize), along_u: bool) -> (Vec<Hb>, Vec<Hb>) {
     halved_by(net, degrees, along_u, mid)
 }
 
-/// A net split in `u` (`along_u`) or in `v`, `step` making each level's points.
+/// A net split in `u` (`along_u`) or in `v`, `step` making each level's points. Both parts are
+/// empty as [`halved`]'s.
 pub fn halved_by(
     net: &[Hb],
     degrees: (usize, usize),
     along_u: bool,
     step: impl Fn(&Hb, &Hb) -> Hb,
 ) -> (Vec<Hb>, Vec<Hb>) {
+    if !whole(net, degrees) {
+        return (Vec::new(), Vec::new());
+    }
     if degrees == (3, 3)
         && let Ok(net) = <&[Hb; 16]>::try_from(net)
     {
         return halved_bicubic(net, along_u, step);
     }
     split_net(net, degrees, along_u, step)
+}
+
+/// Whether `net` holds the `(du + 1) x (dv + 1)` points of its degrees.
+fn whole(net: &[Hb], (du, dv): (usize, usize)) -> bool {
+    let sides = du.checked_add(1).zip(dv.checked_add(1));
+    sides.and_then(|(u, v)| u.checked_mul(v)) == Some(net.len())
 }
 
 /// [`halved_by`] of a bicubic net: each line's de Casteljau levels written out, the same
@@ -236,7 +303,8 @@ fn halved_bicubic(
 /// parameter `t` between them: each part's net is the surface over the exact `lo..t` and
 /// `t..hi`, its error included. The step takes its fraction from the parameters ([`lerp`]),
 /// so the fraction's rounding is charged; a fraction rounded before it is not, where the
-/// step is taken from the far end (row PF8274).
+/// step is taken from the far end (row PF8274). Both parts are empty as [`halved`]'s, and where
+/// `t` is not between `lo < hi`.
 pub fn split_at(
     net: &[Hb],
     degrees: (usize, usize),
@@ -244,14 +312,17 @@ pub fn split_at(
     t: f64,
     (lo, hi): (f64, f64),
 ) -> (Vec<Hb>, Vec<Hb>) {
-    split_net(net, degrees, along_u, |a, b| lerp(a, b, t, lo, hi))
+    if !(whole(net, degrees) && lo < hi && lo <= t && t <= hi) {
+        return (Vec::new(), Vec::new());
+    }
+    split_net(net, degrees, along_u, |a, b| step(a, b, t, lo, hi))
 }
 
 /// A net of degrees `(du, dv)` split in `u` (`along_u`) or in `v`, each line by de
 /// Casteljau's levels, each level's points made by `step` from the level before. The levels
 /// are made in place in one buffer for every line (row SD157: a vector per level and per
 /// line was a tenth of a NURBS inversion's work); the parts are the first and the last point
-/// of each level, the same points as a level made whole.
+/// of each level, the same points as a level made whole. The net is [`whole`].
 fn split_net(
     net: &[Hb],
     (du, dv): (usize, usize),
@@ -301,52 +372,178 @@ fn split_net(
     (lower, upper)
 }
 
-/// Compare every homogeneous coordinate and its rounding bound with a fresh de Boor
-/// triangle per point, including the shifted knot index of a derivative patch.
-#[test]
-#[allow(clippy::indexing_slicing)]
-fn shared_levels_match_separate_blossoms() {
-    for degree in [0_u16, 1, 2, 3, 4, 11, 12] {
-        let p = usize::from(degree);
-        let window: Vec<Hb> = (0..=degree)
-            .map(|i| {
-                let x = f64::from(i) - 3.5;
-                (
-                    [x, x * x, -0.0, 1.0 / (x.abs() + 1.0)],
-                    [x.abs() * f64::EPSILON; 4],
-                )
-            })
-            .collect();
-        let mut d = Vec::new();
-        for s in [p, p + 1] {
-            for step in [0.0, 0.25] {
-                let offsets = (0..=degree + 1).take(s + 1).map(|i| step * f64::from(i));
-                let mut t: Vec<_> = offsets.clone().rev().map(|x| -2.0 - x).collect();
-                t.extend(offsets.map(|x| 4.0 + x));
-                for (a, b) in [(-2.0, 4.0), (-2.0, 0.1), (0.2, 4.0), (-0.3, 0.7)] {
-                    let got = blossoms(&t, p, &window, s, (a, b), &mut d);
-                    assert_eq!(got.len(), p + 1);
-                    for (k, (point, error)) in got.iter().enumerate() {
-                        let mut row = window.clone();
-                        for r in 1..=p {
-                            let x = if r <= p - k { a } else { b };
-                            for j in (s - p + r..=s).rev() {
-                                let i = j - (s - p);
-                                let (lo, hi) = (t[j], t[j + p + 1 - r]);
-                                row[i] = if x == lo || hi <= lo {
-                                    row[i - 1]
-                                } else if x == hi {
-                                    row[i]
-                                } else {
-                                    lerp(&row[i - 1], &row[i], x, lo, hi)
-                                };
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::indexing_slicing, clippy::float_cmp)]
+
+    use super::*;
+
+    /// Compare every homogeneous coordinate and its rounding bound with a fresh de Boor
+    /// triangle per point, including the shifted knot index of a derivative patch.
+    #[test]
+    fn shared_levels_match_separate_blossoms() {
+        for degree in [0_u16, 1, 2, 3, 4, 11, 12] {
+            let p = usize::from(degree);
+            let window: Vec<Hb> = (0..=degree)
+                .map(|i| {
+                    let x = f64::from(i) - 3.5;
+                    (
+                        [x, x * x, -0.0, 1.0 / (x.abs() + 1.0)],
+                        [x.abs() * f64::EPSILON; 4],
+                    )
+                })
+                .collect();
+            let mut d = Vec::new();
+            for s in [p, p + 1] {
+                for step in [0.0, 0.25] {
+                    let offsets = (0..=degree + 1).take(s + 1).map(|i| step * f64::from(i));
+                    let mut t: Vec<_> = offsets.clone().rev().map(|x| -2.0 - x).collect();
+                    t.extend(offsets.map(|x| 4.0 + x));
+                    for (a, b) in [(-2.0, 4.0), (-2.0, 0.1), (0.2, 4.0), (-0.3, 0.7)] {
+                        let got = blossoms(&t, p, &window, s, (a, b), &mut d);
+                        assert_eq!(got.len(), p + 1);
+                        for (k, (point, error)) in got.iter().enumerate() {
+                            let mut row = window.clone();
+                            for r in 1..=p {
+                                let x = if r <= p - k { a } else { b };
+                                for j in (s - p + r..=s).rev() {
+                                    let i = j - (s - p);
+                                    let (lo, hi) = (t[j], t[j + p + 1 - r]);
+                                    row[i] = if x == lo || hi <= lo {
+                                        row[i - 1]
+                                    } else if x == hi {
+                                        row[i]
+                                    } else {
+                                        lerp(&row[i - 1], &row[i], x, lo, hi)
+                                    };
+                                }
                             }
+                            assert_eq!(point.map(f64::to_bits), row[p].0.map(f64::to_bits));
+                            assert_eq!(error.map(f64::to_bits), row[p].1.map(f64::to_bits));
                         }
-                        assert_eq!(point.map(f64::to_bits), row[p].0.map(f64::to_bits));
-                        assert_eq!(error.map(f64::to_bits), row[p].1.map(f64::to_bits));
                     }
                 }
             }
+        }
+    }
+
+    const NONE: (Vec<Hb>, Vec<Hb>) = (Vec::new(), Vec::new());
+
+    /// The line from `(0, 0, 0)` to `(4, 0, 0)`, its points exact.
+    fn line() -> Vec<Hb> {
+        [0.0, 4.0].map(|x| ([x, 0.0, 0.0, 1.0], [0.0; 4])).to_vec()
+    }
+
+    /// A window, degree, span or interval that do not fit give no points, and the line's own do.
+    #[test]
+    fn a_window_that_does_not_fit_has_no_blossoms() {
+        let (t, c, mut d) = ([0.0, 0.0, 1.0, 1.0], line(), Vec::new());
+        let mut read = |t: &[f64], p, c: &[Hb], s, on| blossoms(t, p, c, s, on, &mut d);
+        assert_eq!(read(&t, 1, &c, 1, (0.0, 1.0)), c);
+        let half = read(&t, 1, &c, 1, (0.0, 0.5));
+        assert_eq!(
+            half.iter().map(|(h, _)| h[0]).collect::<Vec<_>>(),
+            [0.0, 2.0]
+        );
+        // A derivative's one point on its curve's knots.
+        assert_eq!(read(&t, 0, &c[..1], 1, (0.0, 1.0)), c[..1]);
+        for (p, s) in [
+            (1, 0),
+            (1, 2),
+            (1, 3),
+            (1, usize::MAX),
+            (0, 1),
+            (2, 2),
+            (usize::MAX, 1),
+        ] {
+            assert!(read(&t, p, &c, s, (0.0, 1.0)).is_empty(), "{p} {s}");
+        }
+        for on in [
+            (-0.1, 1.0),
+            (0.0, 1.1),
+            (0.5, 0.5),
+            (1.0, 0.0),
+            (f64::NAN, 1.0),
+        ] {
+            assert!(read(&t, 1, &c, 1, on).is_empty(), "{on:?}");
+        }
+        assert!(
+            read(&[0.0, 0.0, 1.0, 0.5], 1, &c, 1, (0.0, 1.0)).len() == 2,
+            "t[3] is not read"
+        );
+        assert!(read(&[0.5, 0.0, 1.0, 1.0], 1, &c, 1, (0.0, 1.0)).is_empty());
+        assert!(read(&t, usize::MAX, &[], usize::MAX, (0.0, 1.0)).is_empty());
+    }
+
+    /// Spans of a degree the points or knots do not carry are none, and no room is taken for them.
+    #[test]
+    fn points_and_knots_that_do_not_fit_have_no_spans() {
+        let (t, c) = ([0.0, 0.0, 1.0, 1.0], line());
+        assert_eq!(spans(&t, 1, &c), [(0.0, 1.0, c.clone())]);
+        for p in [2, usize::MAX] {
+            assert!(spans(&t, p, &c).is_empty());
+            assert!(spans(&t, p, &[]).is_empty());
+        }
+        assert!(spans(&t[..2], 1, &c).is_empty());
+        assert!(spans(&[], 0, &c).is_empty());
+        assert!(spans(&[1.0, 0.0, 1.0, 1.0], 1, &c).is_empty());
+        assert!(spans(&[0.0, 0.0, f64::NAN, 1.0], 1, &c).is_empty());
+    }
+
+    /// A net of another number of points than its degrees say is not split, by any of the three.
+    #[test]
+    fn a_net_that_does_not_fit_its_degrees_is_not_split() {
+        let c = line();
+        let middle = ([2.0, 0.0, 0.0, 1.0], [0.0; 4]);
+        for (along_u, degrees) in [(true, (1, 0)), (false, (0, 1))] {
+            let (a, b) = halved(&c, degrees, along_u);
+            assert_eq!((a[0], b[1]), (c[0], c[1]));
+            assert_eq!((a[1].0, b[0].0), (middle.0, middle.0));
+            assert_eq!(halved_by(&c, degrees, along_u, mid), (a, b));
+            let (a, b) = split_at(&c, degrees, along_u, 3.0, (2.0, 6.0));
+            assert_eq!((a[1].0[0], b[0].0[0]), (1.0, 1.0));
+        }
+        let max = usize::MAX;
+        for along_u in [true, false] {
+            for degrees in [
+                (max, 0),
+                (0, max),
+                (max, max),
+                (max - 1, 1),
+                (1 << 40, 0),
+                (3, 3),
+                (1, 0),
+            ] {
+                for net in [&[][..], &c[..1]] {
+                    assert_eq!(halved(net, degrees, along_u), NONE, "{degrees:?}");
+                    assert_eq!(halved_by(net, degrees, along_u, mid), NONE);
+                    assert_eq!(split_at(net, degrees, along_u, 0.5, (0.0, 1.0)), NONE);
+                }
+            }
+            for (t, on) in [
+                (-0.1, (0.0, 1.0)),
+                (1.1, (0.0, 1.0)),
+                (0.5, (0.5, 0.5)),
+                (f64::NAN, (0.0, 1.0)),
+            ] {
+                assert_eq!(split_at(&c, (1, 0), along_u, t, on), NONE);
+            }
+        }
+    }
+
+    /// A step outside its two knots is no point.
+    #[test]
+    fn a_step_outside_its_knots_is_not_a_number() {
+        let c = line();
+        assert_eq!(lerp(&c[0], &c[1], 0.25, 0.0, 1.0).0[0], 1.0);
+        for (x, tj, tk) in [
+            (1.5, 0.0, 1.0),
+            (-0.5, 0.0, 1.0),
+            (0.0, 0.0, 0.0),
+            (0.5, 1.0, 0.0),
+        ] {
+            let (h, e) = lerp(&c[0], &c[1], x, tj, tk);
+            assert!(h.iter().chain(&e).all(|v| v.is_nan()));
         }
     }
 }

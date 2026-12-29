@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: NURBS as plain data over `scx-num`.
 
-**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 409 (409 with a doc comment)
+**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 408 (408 with a doc comment)
 
 ### Entry-point functions
 
@@ -23,9 +23,8 @@
 | `scx_nurbs::bezier_chain::chains` | `fn chains(pieces: &[Vec<[f64; 2]>], tol: f64) -> Vec<Vec<Member>>` | [bezier_chain.rs](../../crates/scx-nurbs/src/bezier_chain.rs) | Bézier `pieces` (each its control points, in a plane) sorted into chains that each run on smoothly: a piece follows another where its start or end lies within `tol` of the other's end and leaves it the way the other arrives (their tangents within about a microradian, so never round a corner), turned round where it runs the other way. |
 | `scx_nurbs::bezier_net::at` | `fn at(h: &H, k: usize) -> f64` | [bezier_net.rs](../../crates/scx-nurbs/src/bezier_net.rs) | The coordinate `k` of a homogeneous point. |
 | `scx_nurbs::bezier_net::blossoms` | `fn blossoms(t: &[f64], p: usize, window: &[Hb], s: usize, (a, b): (f64, f64), d: &mut Vec<Hb>) -> Vec<Hb>` | [bezier_net.rs](../../crates/scx-nurbs/src/bezier_net.rs) | The Bezier points over `[a, b]` of the span `s` (`t[s] <= a < b <= t[s + 1]`) of the B-spline of degree `p` on knots `t`, its points `window` (`c[s - p..=s]`): the blossoms `f(a^(p - k), b^k)`, by de Boor's levels, sharing those at `a`. |
-| `scx_nurbs::bezier_net::halved` | `fn halved(net: &[Hb], degrees: (usize, usize), along_u: bool) -> (Vec<Hb>, Vec<Hb>)` | [bezier_net.rs](../../crates/scx-nurbs/src/bezier_net.rs) | A net of degrees `(du, dv)` halved in `u` (`along_u`) or in `v`. |
-| `scx_nurbs::bezier_net::halved_by` | `fn halved_by(net: &[Hb], degrees: (usize, usize), along_u: bool, step: impl Fn(&Hb, &Hb) -> Hb) -> (Vec<Hb>, Vec<Hb>)` | [bezier_net.rs](../../crates/scx-nurbs/src/bezier_net.rs) | A net split in `u` (`along_u`) or in `v`, `step` making each level's points. |
-| `scx_nurbs::bezier_net::knot` | `fn knot(t: &[f64], i: usize) -> f64` | [bezier_net.rs](../../crates/scx-nurbs/src/bezier_net.rs) | The knot `i` of `t`. |
+| `scx_nurbs::bezier_net::halved` | `fn halved(net: &[Hb], degrees: (usize, usize), along_u: bool) -> (Vec<Hb>, Vec<Hb>)` | [bezier_net.rs](../../crates/scx-nurbs/src/bezier_net.rs) | A net of degrees `(du, dv)`, `(du + 1) x (dv + 1)` points, row `i` along `u`, halved in `u` (`along_u`) or in `v`. Both parts are empty where the net has another number of points. |
+| `scx_nurbs::bezier_net::halved_by` | `fn halved_by(net: &[Hb], degrees: (usize, usize), along_u: bool, step: impl Fn(&Hb, &Hb) -> Hb) -> (Vec<Hb>, Vec<Hb>)` | [bezier_net.rs](../../crates/scx-nurbs/src/bezier_net.rs) | A net split in `u` (`along_u`) or in `v`, `step` making each level's points. Both parts are empty as `halved`'s. |
 | `scx_nurbs::bezier_net::lerp` | `fn lerp(a: &Hb, b: &Hb, x: f64, tj: f64, tk: f64) -> Hb` | [bezier_net.rs](../../crates/scx-nurbs/src/bezier_net.rs) | The blossom step at `x` between the knots `tj < tk`: `(1 - s) a + s b` with `s = (x - tj) / (tk - tj)`, and its error. |
 | `scx_nurbs::bezier_net::mid` | `fn mid(a: &Hb, b: &Hb) -> Hb` | [bezier_net.rs](../../crates/scx-nurbs/src/bezier_net.rs) | The midpoint `(a + b) / 2` and its error: the mean of the errors and one rounding of the sum (the halving is exact), as `eps \|m\|`, rounded up. |
 | `scx_nurbs::bezier_net::spans` | `fn spans(t: &[f64], p: usize, c: &[Hb]) -> Vec<(f64, f64, Vec<Hb>)>` | [bezier_net.rs](../../crates/scx-nurbs/src/bezier_net.rs) | The Bezier points of each span of the B-spline of degree `p` on knots `t` with points `c`: `(a, b, points)` for every span `[a, b]` of positive length, in order. |

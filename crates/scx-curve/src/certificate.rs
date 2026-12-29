@@ -13,7 +13,9 @@
 //! The verdicts are typed ([`Proof`]): proved with its bound, refuted with a witness and a
 //! proved lower bound of its distance, or undecided with the bound reached. Each piece a
 //! certificate bounds is one unit of the budget and polls the stop; each has a fixed limit of
-//! pieces and halvings (research 75 R6), past which it is undecided, never a refusal.
+//! pieces and halvings (research 75 R6), past which it is undecided, never a refusal. Reading
+//! the curve's spans off, and [`turn_about_axis`]'s one pass over them, come before the pieces
+//! and are not charged: their work grows with the curve.
 
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
