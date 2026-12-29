@@ -4343,46 +4343,110 @@ mod tests {
     /// call's own, so the tests running beside it read as they are.
     static INJECT: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
 
-    /// A step to fail: the stop (by address) of its call, its kind and how many of that kind go
-    /// first.
-    type Fail = (usize, &'static str, usize);
+    /// The steps to fail: for the stop (by address) of a call and a kind of step, how many of that kind
+    /// go first. One entry a call and kind, so that tests running beside each other keep their own.
+    static FAILS: std::sync::Mutex<BTreeMap<(usize, &'static str), usize>> =
+        std::sync::Mutex::new(BTreeMap::new());
 
-    /// The metered step past a column that fails with a defect (row PF10879).
-    static FAILS: std::sync::Mutex<Option<Fail>> = std::sync::Mutex::new(None);
-
-    /// Has the step of kind `what` after `after` more of the call with `stop` fail.
-    pub(super) fn fail_after(stop: &Stop, (what, after): (&'static str, usize)) {
-        *FAILS.lock().unwrap() = Some((key(stop), what, after));
+    /// A step asked to fail ([`fail_after`]). It holds the call's stop, so no other call has its address
+    /// meanwhile, and dropping it asks no more.
+    #[must_use]
+    pub(super) struct Failing<'a> {
+        stop: &'a Stop,
+        what: &'static str,
     }
 
-    /// Whether the step asked for by [`fail_after`] was not reached; nothing fails after.
-    pub(super) fn none_failed() -> bool {
-        FAILS.lock().unwrap().take().is_some()
+    impl Failing<'_> {
+        /// How many steps would still go first, `None` where the step has failed.
+        fn left(&self) -> Option<usize> {
+            let fails = FAILS.lock().unwrap();
+            fails.get(&(key(self.stop), self.what)).copied()
+        }
+
+        /// Whether the step was not reached.
+        pub(super) fn waits(&self) -> bool {
+            self.left().is_some()
+        }
+    }
+
+    impl Drop for Failing<'_> {
+        fn drop(&mut self) {
+            if let Ok(mut fails) = FAILS.lock() {
+                fails.remove(&(key(self.stop), self.what));
+            }
+        }
+    }
+
+    /// Has the step of kind `what` after `after` more of the call with `stop` fail.
+    pub(super) fn fail_after<'a>(
+        stop: &'a Stop,
+        (what, after): (&'static str, usize),
+    ) -> Failing<'a> {
+        let before = FAILS.lock().unwrap().insert((key(stop), what), after);
+        assert_eq!(before, None, "{what} is asked to fail already in this call");
+        Failing { stop, what }
     }
 
     /// How many steps of kind `what` the call `f` with `stop` takes.
     pub(super) fn steps(stop: &Stop, what: &'static str, f: impl FnOnce()) -> usize {
-        fail_after(stop, (what, usize::MAX));
+        let count = fail_after(stop, (what, usize::MAX));
         f();
-        let left = FAILS.lock().unwrap().take().map_or(0, |(_, _, left)| left);
-        usize::MAX - left
+        // a count that is gone is this test's failure, not none left
+        usize::MAX - count.left().unwrap()
     }
 
     /// Whether this step of kind `what` is the one to fail.
-    pub(super) fn fails_here(stop: &Stop, what: &str) -> bool {
+    pub(super) fn fails_here(stop: &Stop, what: &'static str) -> bool {
         let mut fails = FAILS.lock().unwrap();
-        let Some((k, kind, left)) = &mut *fails else {
-            return false;
-        };
-        if *k != key(stop) || *kind != what {
-            return false;
+        let at = (key(stop), what);
+        match fails.get_mut(&at) {
+            None => false,
+            Some(0) => fails.remove(&at).is_some(),
+            Some(left) => {
+                *left -= 1;
+                false
+            }
         }
-        if *left > 0 {
-            *left -= 1;
-            return false;
-        }
-        *fails = None;
-        true
+    }
+
+    /// Two calls that count and fail the same kind of step at once each see their own, whichever comes
+    /// first, on one thread and on several (t2's review 1393I).
+    #[test]
+    fn calls_that_overlap_count_and_fail_their_own_steps() {
+        let (a, b) = (Stop::new(), Stop::new());
+        let counted = steps(&a, "pay", || {
+            assert!(!fails_here(&a, "pay"));
+            let other = fail_after(&b, ("pay", 1));
+            assert!(!fails_here(&a, "pay") && !fails_here(&b, "pay"));
+            assert!(other.waits());
+            assert!(fails_here(&b, "pay") && !other.waits());
+            assert!(!fails_here(&a, "pay") && !fails_here(&a, "make"));
+        });
+        assert_eq!(counted, 3);
+        // asked no more once dropped, reached or not
+        drop(fail_after(&b, ("pay", 0)));
+        assert!(!fails_here(&b, "pay"));
+        let together = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            for n in 1..=8 {
+                let together = &together;
+                s.spawn(move || {
+                    let stop = Stop::new();
+                    for _ in 0..200 {
+                        together.wait();
+                        let counted = steps(&stop, "pay", || {
+                            for _ in 0..n {
+                                assert!(!fails_here(&stop, "pay"));
+                            }
+                        });
+                        assert_eq!(counted, n);
+                        let step = fail_after(&stop, ("pay", n));
+                        assert!((0..n).all(|_| !fails_here(&stop, "pay")));
+                        assert!(fails_here(&stop, "pay") && !step.waits());
+                    }
+                });
+            }
+        });
     }
 
     pub(super) fn boolean_defect(body: &Brep) -> scx_boolean::BooleanError {
