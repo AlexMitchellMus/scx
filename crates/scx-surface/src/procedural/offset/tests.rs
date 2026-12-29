@@ -3475,7 +3475,13 @@ fn first_partials_are_read_from_the_bases_second() {
     let far = Affine::translation(Vec3::new(1e5, -1e5, 1e5));
     let bent = boxed(0.05, 0.05, 0.95, 0.95);
     let torus = Surface::Torus(
-        Torus::new(tilted(), Length::from_mm(9.0), Length::from_mm(2.0)).unwrap(),
+        Torus::new(
+            tilted(),
+            Length::from_mm(9.0),
+            Length::from_mm(2.0),
+            Sense::Forward,
+        )
+        .unwrap(),
     );
     let weighted = rational(
         2,
@@ -3494,12 +3500,16 @@ fn first_partials_are_read_from_the_bases_second() {
         let made = offset(&base, 0.25, over);
         let turned = made.reversed(ParamAxis::U).0;
         let both = turned.reversed(ParamAxis::V).0;
-        let moved = made.transformed(&far).unwrap();
+        let moved = made.transformed(&far).unwrap().0;
         for p in [made, turned, both, moved] {
             let Definition::Offset(o) = p.definition() else {
                 panic!("an offset");
             };
-            let size = if *o.place() == Affine::IDENTITY { 10.0 } else { 1e5 };
+            let size = if *o.place() == Affine::IDENTITY {
+                10.0
+            } else {
+                1e5
+            };
             let on = o.over();
             let surface = Surface::Procedural(Arc::new(p.clone()));
             let mut kept = surface.jets::<1>();
@@ -3511,7 +3521,10 @@ fn first_partials_are_read_from_the_bases_second() {
                     let held = o.partials_enclosed(uv, side);
                     for (i, k) in [(0, 0), (1, 0), (0, 1)] {
                         let (a, b) = (j.get(i, k).unwrap(), series.get(i, k).unwrap());
-                        assert!((a - b).length() <= 4e-15 * size, "{uv:?} {i}{k}: {a:?} {b:?}");
+                        assert!(
+                            (a - b).length() <= 4e-15 * size,
+                            "{uv:?} {i}{k}: {a:?} {b:?}"
+                        );
                         for (x, e) in [a.x, a.y, a.z].into_iter().zip(held.get(i, k).unwrap()) {
                             let off = (e.lo - x).max(x - e.hi);
                             assert!(off <= 1e-15 * size, "{uv:?} {i}{k}: {x} in {e:?}");
