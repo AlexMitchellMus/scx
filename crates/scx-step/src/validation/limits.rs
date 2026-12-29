@@ -23,8 +23,9 @@ pub struct Limits {
     /// Of a length, as a fraction of the file's: 0.005 (0.5 %).
     pub length: f64,
     /// Of a centre, by the size of what it is the centre of: 0.02 mm and 0.001 (0.1 %) of it. A
-    /// placed part's may be off by what the digits of the placements' axes allow as well, or is not
-    /// compared where that is more than the size ([`Why::FewDigits`](super::Why::FewDigits)).
+    /// placed part's may be further off where the digits of one placement's axes allow it to be
+    /// where it is stated, and is not compared where they leave that open
+    /// ([`Why::FewDigits`](super::Why::FewDigits)).
     pub centre: Near,
     /// Of a corner of a bounding box, by the box's space diagonal: 0.005 (0.5 %) of it, and
     /// 0.0001 mm for the digits a file writes and for the zone (0.00001 mm by default) that the

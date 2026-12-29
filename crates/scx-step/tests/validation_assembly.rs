@@ -1876,6 +1876,11 @@ fn far_cube([z, x]: [[f64; 3]; 2], corner: [f64; 3], digits: Digits, twice: bool
 /// The outcomes for the cube in the assembly and the assembly in the root, whose centres the file
 /// states at `centres`; each stated `by` mm further along x.
 fn stated_off(text: &str, centres: [[f64; 3]; 2], by: f64) -> [Outcome; 2] {
+    stated_by(text, centres, [by, 0.0, 0.0])
+}
+
+/// [`stated_off`] with each centre stated `by` further along the three axes.
+fn stated_by(text: &str, centres: [[f64; 3]; 2], by: [f64; 3]) -> [Outcome; 2] {
     let ex = scx_p21::parse(text).unwrap().exchange;
     let stated = points(&ex, "centroid");
     let mut moved = text.to_owned();
@@ -1889,11 +1894,12 @@ fn stated_off(text: &str, centres: [[f64; 3]; 2], by: f64) -> [Outcome; 2] {
         let of_it = stated.iter().filter(|c| near(**c, centre, 1e-6));
         assert!(of_it.clone().count() > 0, "{centre:?}: {stated:?}");
         // Two that differ in the last digit alone are two in the file.
-        for [x, y, z] in of_it.filter(|_| by > 0.0) {
-            let point = |x: f64| format!("({},{},{})", real(x), real(*y), real(*z));
-            if !moved.contains(&point(x + by)) {
-                assert!(moved.contains(&point(*x)), "{}", point(*x));
-                moved = moved.replace(&point(*x), &point(x + by));
+        for c in of_it.filter(|_| by != [0.0; 3]) {
+            let point = |[x, y, z]: [f64; 3]| format!("({},{},{})", real(x), real(y), real(z));
+            let to = point([c[0] + by[0], c[1] + by[1], c[2] + by[2]]);
+            if !moved.contains(&to) {
+                assert!(moved.contains(&point(*c)), "{}", point(*c));
+                moved = moved.replace(&point(*c), &to);
             }
         }
     }
@@ -1974,7 +1980,9 @@ fn the_significant_digits_of_a_placements_axes_make_no_difference() {
 /// What the digits allow adds up from one assembly to the next. Turned by 1 radian about (1, 0, 1)
 /// a cube at (5, 1000005, 5) is 0.109 mm off with seven decimals, and turned so once more 0.219 mm:
 /// more than the 0.160 mm that one of the two places allows with the 0.037 mm of the cube. The
-/// centres are worked out with 50 digits; a millimetre off both differ.
+/// centres are worked out with 50 digits; a millimetre off both differ. One turn could take the cube
+/// to where it is stated, and it matches. Of two turns only how far they go at most is known: the
+/// digits leave the centre open, and it is not compared.
 #[test]
 fn the_digits_of_an_assembly_in_an_assembly_add_up() {
     let turn = [
@@ -2000,14 +2008,61 @@ fn the_digits_of_an_assembly_in_an_assembly_add_up() {
         642_978.591_475_801,
     ];
     let text = far_cube(turn, [0.0, 1e6, 0.0], Digits::Decimals(7), true);
-    assert_eq!(stated_off(&text, [once, twice], 0.0), [Outcome::Matches; 2]);
+    let why = Why::FewDigits;
+    assert_eq!(
+        stated_off(&text, [once, twice], 0.0),
+        [Outcome::Matches, Outcome::NotChecked { why }]
+    );
     assert!(differ(stated_off(&text, [once, twice], 1.0)));
 }
 
+/// What takes `at` round the z axis to where it is `by` from there.
+fn round_z([x, y, _]: [f64; 3], by: f64) -> [f64; 3] {
+    // The sine of half the angle: `by` is the chord.
+    let half = 0.5 * by / (x * x + y * y).sqrt();
+    let (s, c) = (
+        2.0 * half * (1.0 - half * half).sqrt(),
+        1.0 - 2.0 * half * half,
+    );
+    [x * c - y * s - x, x * s + y * c - y, 0.0]
+}
+
+/// The digits turn a part about the origin of its place, and do nothing else to it. An X axis
+/// written (0.7, 0.7, 0) allows a cube 100 mm out to be 9.2 mm off, and 5 mm round the axis its
+/// centre matches, as it does where it is. 5 mm further along x it is 3.4 mm further from the origin,
+/// and differs: no turn does that. So it does 20 mm round the axis, and with all digits 5 mm round it.
+/// 3 mm higher at the same distance only a Z that leans would take it, and 10 mm round the axis X needs
+/// one that does. (0, 0, 1) may be such a one with one decimal, or be exact, so there it is not
+/// compared.
+#[test]
+fn a_centre_no_turn_takes_there_differs() {
+    let r = std::f64::consts::FRAC_1_SQRT_2;
+    let eighth = [[0.0, 0.0, 1.0], [r, r, 0.0]];
+    let cube = |digits| far_cube(eighth, [100.0, 0.0, 0.0], digits, false);
+    let centre = [100.0 * r, 110.0 * r, 5.0];
+    // (105, 5) from the axis and 5 up: as far from the origin 3 up from there.
+    let nearer = ((11_050.0_f64 + 25.0 - 64.0) / 11_050.0).sqrt() - 1.0;
+    let higher = [centre[0] * nearer, centre[1] * nearer, 3.0];
+    let of = |digits, by| stated_by(&cube(digits), [centre; 2], by);
+    let short = Digits::Decimals(1);
+    assert_eq!(of(short, [0.0; 3]), [Outcome::Matches; 2]);
+    assert_eq!(of(short, round_z(centre, 5.0)), [Outcome::Matches; 2]);
+    assert!(differ(of(short, [5.0, 0.0, 0.0])));
+    let why = Why::FewDigits;
+    assert_eq!(of(short, higher), [Outcome::NotChecked { why }; 2]);
+    assert_eq!(
+        of(short, round_z(centre, 10.0)),
+        [Outcome::NotChecked { why }; 2]
+    );
+    assert!(differ(of(short, round_z(centre, 20.0))));
+    assert!(differ(of(Digits::All, round_z(centre, 5.0))));
+}
+
 /// An X axis written (0.7, 0.7, 0.0) may be off by 0.087, half of the last place on each axis. For a
-/// cube of 10 mm 1000 mm out that is 87 mm, more than the cube is large, so that a centre there is
-/// right says nothing: it is not compared. 200 mm off it differs all the same. At the origin the
-/// centre may be off by 0.8 mm, and matches. An eighth of a turn about z takes (x, y, z) to
+/// cube of 10 mm 1000 mm out that is 87 mm, more than the cube is large, so that a centre 20 mm round
+/// the axis from it could be the right one says nothing: it is not compared. 200 mm off it differs
+/// all the same, and so it does 20 mm further from the axis, where no turn takes it. The centre of
+/// the axes as they are written matches. An eighth of a turn about z takes (x, y, z) to
 /// ((x - y), (x + y)) / root 2 and z.
 #[test]
 fn a_centre_that_a_few_digits_leave_open_is_not_compared() {
@@ -2017,11 +2072,13 @@ fn a_centre_that_a_few_digits_leave_open_is_not_compared() {
     let far_out = [[1000.0 * r, 1010.0 * r, 5.0]; 2];
     let why = Why::FewDigits;
     let text = cube(1000.0);
+    assert_eq!(stated_off(&text, far_out, 0.0), [Outcome::Matches; 2]);
     assert_eq!(
-        stated_off(&text, far_out, 0.0),
+        stated_by(&text, far_out, round_z(far_out[0], 20.0)),
         [Outcome::NotChecked { why }; 2]
     );
     assert!(differ(stated_off(&text, far_out, 200.0)));
+    assert!(differ(stated_by(&text, far_out, [20.0 * r, 20.0 * r, 0.0])));
     let at_the_origin = [[0.0, 10.0 * r, 5.0]; 2];
     assert_eq!(
         stated_off(&cube(0.0), at_the_origin, 0.0),
@@ -2076,13 +2133,13 @@ fn a_wrong_centre_differs_whatever_the_digits() {
 /// from its own origin: from (1000000, 0, 0), turned by 1 radian about (1, 2, 3) and written with
 /// seven decimals, back to where the part's origin is the assembly's. That takes the notional solid
 /// at (10, 10, 10) to (9.6221, 4.8454, 13.5623), and the centroid of it and one that is not moved is
-/// 0.03 length units off, past the 0.0001 mm it may be. One off by twice what the digits allow
-/// differs; with three decimals the right one is not compared. The exact values are worked
-/// out with 60 digits.
+/// 0.03 length units off, past the 0.0001 mm it may be. The digits allow that, and do not say that
+/// it is so: it is not compared, with three decimals neither. The one the axes make as they are
+/// written matches, and one off by twice what the digits allow differs. The exact values are worked out with 60 digits.
 #[test]
-fn the_digits_of_a_far_placement_make_no_difference_to_the_notional_centroid() {
+fn a_notional_centroid_that_the_digits_leave_open_is_not_compared() {
     for (unit, mm) in [(MM, 1.0), (INCH, 25.4)] {
-        let outcome = |decimals: usize, by: f64| {
+        let ask = |decimals: usize, [x, y, z]: [f64; 3]| {
             let to = [
                 573_137.855_448_986_9,
                 -609_006.642_137_393_4,
@@ -2092,13 +2149,6 @@ fn the_digits_of_a_far_placement_make_no_difference_to_the_notional_centroid() {
                 let [a, b, c] = v.map(|x| format!("{x:.decimals$}"));
                 format!("({a},{b},{c})")
             });
-            // 10 mm in either unit.
-            let [x, y, z] = [
-                9.811_040_918_931_26,
-                7.422_718_699_861_236,
-                11.781_173_893_782_089,
-            ]
-            .map(|x| x / mm);
             let placed = format!(
                 "#60=AXIS2_PLACEMENT_3D('',#62,#63,#64);\n#61=AXIS2_PLACEMENT_3D('',#65,$,$);\n\
                  #62=CARTESIAN_POINT('',(1000000.,0.,0.));\n\
@@ -2107,18 +2157,34 @@ fn the_digits_of_a_far_placement_make_no_difference_to_the_notional_centroid() {
                  #65=CARTESIAN_POINT('',({:?},{:?},{:?}));\n",
                 to[0], to[1], to[2]
             );
-            let item = format!("CARTESIAN_POINT('centre point',({:?},{y:?},{z:?}))", x + by);
+            let item = format!("CARTESIAN_POINT('centre point',({x:?},{y:?},{z:?}))");
             let text = pair(unit, "0.", &(placed + &stating(ASSEMBLY, 13, &item)));
             let text = replaced(&text, "'',#30,#31)", "'',#60,#61)");
             let text = replaced(&text, "'',(#30),#5)", "'',(#30,#60),#5)");
             stated(&replaced(&text, "'',(#30,#31),#5)", "'',(#30,#31,#61),#5)")).2
         };
-        assert_eq!(outcome(7, 0.0), Outcome::Matches, "{unit}");
-        let wrong = outcome(7, 0.25);
-        assert!(matches!(wrong, Outcome::Differs { .. }), "{wrong:?}");
+        // 10 mm in either unit.
+        let exact = [
+            9.811_040_918_931_26,
+            7.422_718_699_861_236,
+            11.781_173_893_782_089,
+        ]
+        .map(|x| x / mm);
         let why = Why::FewDigits;
-        assert_eq!(outcome(3, 0.0), Outcome::NotChecked { why }, "{unit}");
-        let wrong = outcome(3, 1e4);
-        assert!(matches!(wrong, Outcome::Differs { .. }), "{wrong:?}");
+        for (decimals, far) in [(7, 0.25), (3, 1e4)] {
+            let right = ask(decimals, exact);
+            assert_eq!(right, Outcome::NotChecked { why }, "{unit} {decimals}");
+            let wrong = ask(decimals, [exact[0] + far, exact[1], exact[2]]);
+            let Outcome::Differs {
+                found: Value::Point(found),
+                ..
+            } = wrong
+            else {
+                panic!("{unit} {decimals}: {wrong:?}");
+            };
+            // What the axes make of it as they are written is within the limit itself.
+            let as_written = ask(decimals, found.map(|x| x / mm));
+            assert_eq!(as_written, Outcome::Matches, "{unit} {decimals}");
+        }
     }
 }
