@@ -381,12 +381,13 @@ impl Affine {
     /// not finite has a length not finite.
     #[must_use]
     pub fn axis_lengths(&self) -> [f64; 3] {
+        let squares = self.axes.map(|a| a.x * a.x + a.y * a.y + a.z * a.z);
+        // no short circuit: the three tests cost less together
+        let [x, y, z] = squares.map(crate::dense::squares_hold);
+        if x & y & z {
+            return squares.map(f64::sqrt);
+        }
         self.axes.map(|a| {
-            // perf: the test costs some 14 instructions an axis over the plain root
-            let squares = a.x * a.x + a.y * a.y + a.z * a.z;
-            if crate::dense::in_plain_range(squares) {
-                return squares.sqrt();
-            }
             // by a power of two, so that no square that counts leaves the range
             let scale = crate::dense::unit_scale(a.x.abs().max(a.y.abs()).max(a.z.abs()));
             let a = a * scale;
