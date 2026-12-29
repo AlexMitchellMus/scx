@@ -204,10 +204,14 @@ fn a_side_turns_about_its_line_on_the_neutral_plane() {
     // No face apart from the four neighbours stands near the new side: the break-through
     // check computes nothing beyond the replacement's own sections. A cube is a prism, so whether
     // the side reaches its other end is read first: a unit for the loop, each of its 4 sides, the
-    // 6 faces and the 4 corners of the other end.
+    // 6 faces and the 4 corners of the other end. Whether it is a block's top on a plate is read
+    // next: a unit for each of its 4 sides and the 4 of each wall across them.
     let replaced =
         with_cx(|cx| scx_local::replace_faces(&b.body, &[(side, Surface::Plane(p))], cx)).unwrap();
-    assert_eq!(done.report.work, replaced.report.work + 1 + 4 + 6 + 4);
+    assert_eq!(
+        done.report.work,
+        replaced.report.work + (1 + 4 + 6 + 4) + (4 + 4 * 4)
+    );
 }
 
 /// #96: a second draft sets the angle from the pull, keeping the hinge.

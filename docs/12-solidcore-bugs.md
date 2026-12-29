@@ -10562,8 +10562,9 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: a block 10 x 10 x 10, its top turned (`transform_face`) or drafted (`draft`) about its edge at x = 0 by 45.01, 60 and 80 degrees; the same about a diagonal through one corner, and a hexagon 10 high of radius 5.
 - Truth: the area under the sloping line times the width, 500 cot(angle): 499.825 at 45.01 degrees, 288.675 at 60.
 - solidcore (pin 58b1877ee3, every fix on, run): right at 44.99 and at 45 degrees, `EdgeVanishes` from 45.01 on. About the diagonal it is right at 30 degrees, where no wall is reached, and ends in `Unsound` or `EdgeVanishes` from 40 on. The hexagon is right until a corner is reached and at the first exact touch, then `Unsound` or status 1001.
-- scx: builds all of them, Full clean, and names the walls used up.
-- Evidence: crates/scx-offset/tests/direct/steep.rs. Row: PF10840.
+- The same block on a plate 30 x 24 x 4 (pin 97225bb2a3, run): right up to the exact touch, `EdgeVanishes` past it, turned or drafted.
+- scx: builds all of them, Full clean, and names the walls used up. On the plate the caller says whether the slope stops there or cuts in.
+- Evidence: crates/scx-offset/tests/direct/steep.rs, steep/boss.rs. Rows: PF10840, PF11756.
 
 ### `pin-ring-blend-straight-up`
 

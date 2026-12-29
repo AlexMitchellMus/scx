@@ -4,10 +4,9 @@
 //! the foot: extending the cut to the plate's outside would cut the plate.
 
 use super::{
-    BTreeMap, BTreeSet, Brep, CLOSE, EdgeShape, Level, LocalError, Plan, Point3, corners_on,
-    out_side, past, wall_of,
+    BTreeMap, BTreeSet, Brep, EdgeShape, Level, LocalError, Plan, Point3, corners_on, out_side,
+    past, wall_of,
 };
-use crate::MoveRefusal;
 use scx_brep::{Face, Loop};
 use scx_curve::Curve;
 use scx_surface::{Plane, Surface};
@@ -86,6 +85,15 @@ pub(super) fn plan(
         }
         rims.insert(u.edge().id());
     }
+    // A plate's wall that rises over its own face could stand in the way of a side that rises.
+    for v in body.vertices() {
+        tick()?;
+        if past(q.frame().origin(), axis, v.point()).hi > zone
+            && !top.uses().any(|u| u.start().id() == v.id())
+        {
+            return Ok(None);
+        }
+    }
     let mut edges = BTreeSet::new();
     let mut along = false;
     for u in foot.uses() {
@@ -139,28 +147,8 @@ pub(super) fn plan(
         return Ok(None);
     }
     if !read.under {
-        // A line on the deck alone cannot bound the foot. A plane
-        // strictly beyond it would take material from the plate.
-        for u in foot.uses() {
-            tick()?;
-            if [u.start(), u.end()]
-                .iter()
-                .all(|v| level.off(v.point()).mag() <= CLOSE * zone)
-            {
-                return Err(MoveRefusal::Touches {
-                    faces: vec![top.id()],
-                }
-                .into());
-            }
-        }
-        // A thin but positive remnant is not a cut through the plate.
-        if !read.on.is_empty() {
-            return Ok(None);
-        }
-        return Err(MoveRefusal::PassesThrough {
-            faces: [top.id(), base.id()],
-        }
-        .into());
+        // Nothing of the foot is left but a hair: the caller takes a block that is all gone.
+        return Ok(None);
     }
     Ok(Some(Plan {
         boss: Some(edges),

@@ -13,21 +13,31 @@ along.
 - Editing the control points of a NURBS face, with its neighbours' seams kept shut.
 - Splitting edges and faces, and projecting curves onto a body to trim it.
 
-## Turning or drafting a boss on a plate
+## Tilting the top of a boss on a plate
 
-For a single rectangular boss standing inside a wider rectangular plate, pick its flat top
-with `move_faces` or `draft_faces`. With the hinge parallel to a top edge, the cut stops at
-the plate. The inner loop of the plate's upper face follows the remaining footprint. The
-outside of the plate stays fixed. When the far wall disappears, `FaceUsedUp` names it.
+Turn or draft the flat top of a boss far enough and it reaches the plate the boss stands on.
+`AtPlate` says what happens there, wherever the hinge is.
 
-For example, turn the top of a 10 mm cube about one edge. At 45° the boss adds 500 mm³
-to the plate and still covers 100 mm². At 60° it adds 500/√3 mm³ and covers 100/√3 mm².
-The new sloping face and the plate meet along a single edge.
+- `AtPlate::CutIn`: the slope goes on into the plate, and out of the other side if it gets
+  there.
+- `AtPlate::Stop`: the slope ends at the plate's face and the plate stays whole.
+  `draft_faces` does this.
+- `AtPlate::AsBefore`: for a move saved before there was a choice, and what `move_faces` does.
+  It cuts in, except that a turn that takes no more than a corner off the foot stops. Where it
+  cuts in for a move that was refused before, `CutIntoPlate` says so.
 
-If only a line of the foot would remain, the edit returns `MoveRefusal::Touches`. If the
-entire lid would go below the deck, `MoveRefusal::PassesThrough` names the lid and deck.
-This case requires straight walls and a clear plate around the foot. Pockets and rounded
-corners are outside its scope.
+`move_faces_with` and `draft_faces_with` take the choice. Save it with the feature. A top
+pushed straight down is no tilt, and the choice has no say in it.
+
+For example, take a 10 mm cube on a plate 30 x 24 x 4 mm and turn its top by 60° about one
+edge. With `Stop` the boss adds 500/√3 mm³ to the plate and covers 100/√3 mm² of it. With
+`CutIn` the slope goes through the plate and takes another 122.872 mm³ out of it. A wall
+that disappears is named by `FaceUsedUp`.
+
+`Stop` clips a rectangular boss that stands alone inside a rectangular plate, tilted about a
+line parallel to one of its sides, or one that loses only a corner of its foot. If the whole
+top ends up below the plate's face, a boss of any section goes and its hole in the plate
+closes. Everything else is refused with `MoveUnsupported::StopAtPlate`, never cut in.
 
 ## Main entry points
 

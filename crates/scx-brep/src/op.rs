@@ -1802,6 +1802,13 @@ pub enum WarningKind {
     /// wall, four faces at the corner), or the reading's own small grant ran out. Then the moved faces after it
     /// in the order asked were not read either.
     EndRunsOnUnread,
+    /// The flat top of a block was turned below the face of the plate the block stands on and cut into the
+    /// plate, where the caller did not say whether it should or should stop there (row `PF11756`, Brett's
+    /// D199). Both bodies are right. The entity is the top, an id of the body given.
+    CutIntoPlate {
+        /// The plate's face, an id of the body given.
+        plate: FaceId,
+    },
 }
 
 /// What ends short ([`WarningKind::EndedShort`]).

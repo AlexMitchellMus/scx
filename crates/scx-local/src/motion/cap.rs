@@ -36,7 +36,7 @@ struct Plan {
 
 /// What is done where the plane passes a corner of a straight-sided section closely.
 #[derive(Clone, Copy, PartialEq)]
-enum Near {
+pub(super) enum Near {
     /// Its caller has another way of cutting there.
     Left,
     /// The corner is on the plane where what is left beside it is thinner than the resolution
@@ -73,7 +73,7 @@ enum Corner {
 /// How far `p` is past the plane through `o` square to the unit `n`: the exact sum of the exact
 /// products of the stored numbers, rounded outward once. Its sign is that of the sum, and it is
 /// `[0, 0]` for a zero alone; how far off `o` is along the plane is no part of it.
-fn past(o: Point3, n: Vec3, p: Point3) -> Ivl {
+pub(super) fn past(o: Point3, n: Vec3, p: Point3) -> Ivl {
     dot3(&difference3(p, o), &vec3(n)).enclosure()
 }
 
@@ -1299,7 +1299,7 @@ pub fn clip_end(
     clipped(body, cap, plane, Near::Left, cx, budget)
 }
 
-fn clipped(
+pub(super) fn clipped(
     body: &Brep,
     cap: FaceId,
     plane: &Surface,
@@ -1366,7 +1366,7 @@ fn clipped(
 
 /// The walls `gone` from between the end `cap` and the fixed end `base`, as closures: one for
 /// each run of them round a loop of `base`. A turn has no travel distance in mm.
-fn used_up(
+pub(super) fn used_up(
     base: scx_brep::Face<'_>,
     cap: FaceId,
     gone: &[FaceId],
@@ -1462,8 +1462,7 @@ fn sliver(
 /// work is noted as unreported.
 ///
 /// perf: any other move or draft of one plane face pays one unit for each loop of the face, and a
-/// prism's one for each of its faces and corners. A possible boss on a plate also pays for
-/// the walk of its walls and the plate's loops.
+/// prism's one for each of its faces and corners.
 pub(crate) fn closing_end(
     body: &Brep,
     with: &[(FaceId, Surface)],
@@ -1475,7 +1474,7 @@ pub(crate) fn closing_end(
     };
     let before = budget.used();
     let made = match prism_way(body, *cap, target, cx, budget) {
-        Ok(Some(near)) => clipped(body, *cap, target, near, cx, budget),
+        Ok(Some(axis)) => clipped(body, *cap, target, Near::Taken(axis), cx, budget),
         Ok(None) => Ok(None),
         Err(e) => Err(e),
     };
@@ -1497,16 +1496,16 @@ pub(crate) fn closing_end(
     Ok(Some(done))
 }
 
-/// A possible boss on a plate, or the way of the rulings from a prism's other end to `cap`
-/// where `target` comes within the resolution of a corner of that end, or the section has
-/// an arc, which can reach past its ends. `None` for any other body or plane.
+/// The way of the rulings of the prism `body` from its other end to its end `cap`, where `target`
+/// comes within the resolution of a corner of that other end, or the section has an arc, which can
+/// reach past its ends. `None` for any other body or plane.
 fn prism_way(
     body: &Brep,
     cap: FaceId,
     target: &Surface,
     cx: &Cx<'_>,
     budget: &mut Budget,
-) -> Result<Option<Near>, LocalError> {
+) -> Result<Option<Vec3>, LocalError> {
     let mut tick = || {
         cx.stop.check().map_err(|_| LocalError::Stopped)?;
         budget
@@ -1526,11 +1525,6 @@ fn prism_way(
     for lp in top.loops() {
         tick()?;
         sides += lp.uses().len();
-    }
-    // Six plate faces, four walls and a lid. The count only selects the
-    // reader: it must find the same four walls on the lid and the plate.
-    if sides == 4 && body.faces().len() == 11 {
-        return Ok(Some(Near::Boss));
     }
     if sides + 2 != body.faces().len() {
         return Ok(None);
@@ -1583,7 +1577,7 @@ fn prism_way(
         }
         reached |= (past(q.frame().origin(), n, u.start().point()) * Ivl::from(sign)).hi >= -zone;
     }
-    Ok(reached.then(|| Near::Taken(end.frame().z().as_vec() * -under)))
+    Ok(reached.then(|| end.frame().z().as_vec() * -under))
 }
 
 #[cfg(test)]

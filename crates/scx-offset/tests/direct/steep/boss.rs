@@ -2,6 +2,7 @@
 //! #741: the top runs out on the deck of a plate, not on the bottom of the solid.
 
 use super::*;
+use scx_local::{AtPlate, draft_faces_with, move_faces_with};
 
 const PLATE: f64 = 30. * 24. * 4.;
 
@@ -77,7 +78,7 @@ fn the_turned_or_drafted_lid_stops_on_the_plate() {
             let foot = if clipped { 10. / slope } else { 10. };
             let far = if clipped { 0. } else { 10. - slope * foot };
             let added = 10. * foot * (10. + far) / 2.;
-            let turned = move_faces(&b, &[lid], turn(0., angle), cx).unwrap();
+            let turned = move_faces_with(&b, &[lid], turn(0., angle), AtPlate::Stop, cx).unwrap();
             let drafted = draft_faces(&b, &[lid], &neutral, UnitVec3::X, angle, cx).unwrap();
             for done in [turned, drafted.kind()] {
                 let out = &done.body;
@@ -157,7 +158,7 @@ fn the_limit_follows_the_boss_and_not_the_plate() {
                 axis: (-x).normalized().unwrap(),
                 angle,
             };
-            let turned = move_faces(&b, &[lid], by, cx).unwrap();
+            let turned = move_faces_with(&b, &[lid], by, AtPlate::Stop, cx).unwrap();
             let draft =
                 draft_faces(&b, &[lid], &plane, y.normalized().unwrap(), angle, cx).unwrap();
             let length = (8. / slope).min(6.);
@@ -175,29 +176,313 @@ fn the_limit_follows_the_boss_and_not_the_plate() {
     });
 }
 
-/// At x = -10 the high edge alone meets the plate. One more mm
-/// and even the highest point lies inside the plate.
+/// Both ways of tilting `lid` about the line through `at` along Y, by `angle`, each as `mode` says.
+fn tilt(
+    b: &Brep,
+    lid: FaceId,
+    (at, angle): (Point3, f64),
+    mode: AtPlate,
+    cx: &mut Cx<'_>,
+) -> [Result<Done<Moved>, LocalError>; 2] {
+    let by = Motion::Rotate {
+        point: at,
+        axis: UnitVec3::Y,
+        angle,
+    };
+    let neutral = Plane::new(Frame::new(at, Vec3::X, Vec3::Y).unwrap());
+    let drafted = draft_faces_with(b, &[lid], &neutral, (UnitVec3::X, angle), mode, cx);
+    [
+        move_faces_with(b, &[lid], by, mode, cx),
+        drafted.map(Done::kind),
+    ]
+}
+
+/// What a tilt at `slope` over the foot from 0 to 10 leaves over the plate's face and takes out from
+/// under it, the plate 4 thick, where the plane is `top` over the face at x = 0. Per mm of width.
+fn areas(top: f64, slope: f64) -> [f64; 2] {
+    let over = |h: f64, long: f64| {
+        let far = h - slope * long;
+        if h <= 0. {
+            0.
+        } else if far >= 0. {
+            0.5 * (h + far) * long
+        } else {
+            0.5 * h * h / slope
+        }
+    };
+    // Kept of the column from 4 below the face up.
+    [over(top, 10.), 40. - (over(top + 4., 10.) - over(top, 10.))]
+}
+
+/// The hinge on the block's edge, a hair and 3 mm beside it, over its middle: one meaning each.
 #[test]
-fn a_line_or_a_cut_into_the_plate_is_refused_by_name() {
+fn each_choice_means_one_thing_wherever_the_hinge_is() {
+    both(|cube, _, cx| {
+        let (b, lid, deck) = on_plate(cube, cx);
+        for (x, degrees) in [
+            (0., 60_f64),
+            (-1e-9, 60.),
+            (-1e-6, 60.),
+            (-1e-3, 60.),
+            (1e-6, 60.),
+            (0., 50.),
+            (5., 70.),
+            (-3., 45.),
+        ] {
+            let angle = degrees.to_radians();
+            let slope = fmath::tan(angle);
+            let [added, cut] = areas(10. + slope * x, slope);
+            let at = (Point3::new(x, 0., 10.), angle);
+            for done in tilt(&b, lid, at, AtPlate::Stop, cx) {
+                let out = done.unwrap().body;
+                close(valid(&out, cx), PLATE + 10. * added);
+                assert_eq!(out.faces().len(), 10);
+                assert_eq!(out.face(deck).unwrap().loops().len(), 2);
+            }
+            for done in tilt(&b, lid, at, AtPlate::CutIn, cx) {
+                let done = done.unwrap();
+                close(valid(&done.body, cx), PLATE + 10. * (added - cut));
+                // The top can be followed, as one face.
+                let [top] = done.changes.faces.kept(lid)[..] else {
+                    panic!("{x}: {:?}", done.changes.faces)
+                };
+                assert!(done.body.face(top).is_some());
+            }
+        }
+        let volume = |done: Done<Moved>, cx: &mut Cx<'_>| valid(&done.body, cx);
+        let of = |x: f64, degrees: f64| (Point3::new(x, 0., 10.), degrees.to_radians());
+        for (at, cut, stop) in [
+            (of(0., 60.), 3_045.803, 3_168.675),
+            (of(-3., 45.), 3_080., 3_125.),
+        ] {
+            for (mode, want) in [(AtPlate::CutIn, cut), (AtPlate::Stop, stop)] {
+                for done in tilt(&b, lid, at, mode, cx) {
+                    assert!((volume(done.unwrap(), cx) - want).abs() < 1e-3);
+                }
+            }
+            // A move starts with cutting in, a draft with stopping.
+            let by = turn(at.0.x, at.1);
+            let moved = move_faces(&b, &[lid], by, cx).unwrap();
+            assert!((volume(moved, cx) - cut).abs() < 1e-3);
+            let neutral = Plane::new(Frame::new(at.0, Vec3::X, Vec3::Y).unwrap());
+            let drafted = draft_faces(&b, &[lid], &neutral, UnitVec3::X, at.1, cx).unwrap();
+            assert!((valid(&drafted.body, cx) - stop).abs() < 1e-3);
+        }
+        // Straight down is no tilt: it cuts in.
+        let by = Motion::Translate(Vec3::Z * -12.);
+        let done = direct::move_faces(&b, &[lid], by, cx).unwrap();
+        close(volume(done, cx), 2_680.);
+    });
+}
+
+/// Turned over and far from the origin, the answers are the same.
+#[test]
+fn a_turned_body_far_off_is_cut_or_stopped_alike() {
+    both(|cube, _, cx| {
+        let (b, lid, _) = on_plate(cube, cx);
+        let map = Affine::translation(Vec3::new(1e3, -700., 300.))
+            * Affine::rotation(Point3::ORIGIN, Vec3::new(3., -5., 8.), 1.9).unwrap();
+        let mut d = b.edit();
+        d.transform(&map, cx.doc).unwrap();
+        let b = d.finish(cx.doc).map_err(|u| u.cause).unwrap().0;
+        // Down along X, and the other way about.
+        for (x, axis, angle) in [
+            (0., Vec3::Y, 60_f64),
+            (10., -Vec3::Y, 60.),
+            (13., -Vec3::Y, 45.),
+        ] {
+            let by = Motion::Rotate {
+                point: map.apply(Point3::new(x, 0., 10.)),
+                axis: map.apply_vec(axis).normalized().unwrap(),
+                angle: angle.to_radians(),
+            };
+            let slope = fmath::tan(angle.to_radians());
+            let beside = if x > 10. { x - 10. } else { 0. };
+            let [added, cut] = areas(10. - slope * beside, slope);
+            for (mode, area) in [(AtPlate::Stop, added), (AtPlate::CutIn, added - cut)] {
+                let done = move_faces_with(&b, &[lid], by, mode, cx).unwrap();
+                let got = valid(&done.body, cx);
+                assert!(
+                    (got - PLATE - 10. * area).abs() < 1e-6,
+                    "{x} {mode:?} {got}"
+                );
+            }
+        }
+    });
+}
+
+/// The block's end over the plate, its foot closed: only the plate is left, as it was before.
+fn plate_alone(done: &Done<Moved>, walls: usize, volume: f64, deck: FaceId, cx: &mut Cx<'_>) {
+    assert!((valid(&done.body, cx) - volume).abs() < 1e-3);
+    assert_eq!(done.changes.faces.removed.len(), walls + 1);
+    assert_eq!(done.changes.faces.kept(deck), [deck]);
+    let used = |w: &&Warning| matches!(w.kind, WarningKind::FaceUsedUp { .. });
+    assert!(done.report.warnings.iter().any(|w| used(&w)));
+}
+
+/// At 45 degrees about x = -10 the near edge alone meets the plate, and past it the whole top is
+/// below. The block goes and the plate is whole. A sliver thinner than the resolution goes too.
+#[test]
+fn a_block_with_nothing_left_goes_and_the_plate_is_whole() {
     both(|cube, _, cx| {
         let (b, lid, deck) = on_plate(cube, cx);
         let angle = 45_f64.to_radians();
-        for (x, line) in [(-10., true), (-11., false)] {
-            let neutral = Plane::new(Frame::new(Point3::new(x, 0., 0.), Vec3::X, Vec3::Y).unwrap());
-            let turned = move_faces(&b, &[lid], turn(x, angle), cx).unwrap_err();
-            let drafted = draft_faces(&b, &[lid], &neutral, UnitVec3::X, angle, cx).unwrap_err();
-            for e in [turned, drafted] {
-                let LocalError::Refused(LocalRefusal::Move(why)) = e else {
-                    panic!("{e:?}")
-                };
-                let expected = if line {
-                    MoveRefusal::Touches { faces: vec![lid] }
-                } else {
-                    MoveRefusal::PassesThrough { faces: [lid, deck] }
-                };
-                assert_eq!(why, expected);
+        for x in [-10., -11., -50.] {
+            for done in tilt(&b, lid, (Point3::new(x, 0., 10.), angle), AtPlate::Stop, cx) {
+                let done = done.unwrap();
+                plate_alone(&done, 4, PLATE, deck, cx);
+                assert_eq!(done.body.faces().len(), 6);
+                assert_eq!(done.body.edges().len(), 12);
+                assert_eq!(done.body.vertices().len(), 8);
             }
         }
+        for (left, gone) in [(1e-6, true), (9e-6, true), (1e-3, false)] {
+            let at = Point3::new(left - 10., 0., 10.);
+            for done in tilt(&b, lid, (at, angle), AtPlate::Stop, cx) {
+                let done = done.unwrap();
+                assert_eq!(done.body.faces().len(), if gone { 6 } else { 10 });
+                let said = |w: &Warning| matches!(w.kind, WarningKind::FeatureRemoved { .. });
+                assert_eq!(done.report.warnings.iter().any(said), gone);
+            }
+        }
+    });
+}
+
+fn prism(at: &[[f64; 2]], z: [f64; 2], cx: &mut Cx<'_>) -> Brep {
+    let from = at.iter().map(|&[x, y]| Point2::new(x, y));
+    let sides = from
+        .clone()
+        .zip(from.cycle().skip(1))
+        .map(|(a, b)| Segment::line(a, b))
+        .collect();
+    let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+    let span = scx_make::Span::new(mm(z[0]), mm(z[1]));
+    scx_make::extrude(&region, &Frame::WORLD, span, cx)
+        .unwrap()
+        .body
+}
+
+/// Blocks and plates the clip does not take: a block with three walls, a hole in the plate, a
+/// block flush with the plate's side. Stopping is refused by name, never cut in, and the refusal
+/// does not hang on the hinge's place. Only the flush one cannot be cut in either.
+#[test]
+fn what_stopping_does_not_take_is_refused_by_name() {
+    use scx_boolean::{BooleanOp::Subtract, BooleanOp::Union, boolean};
+    both(|cube, _, cx| {
+        let square = [[-8., -6.], [22., -6.], [22., 18.], [-8., 18.]];
+        let plate = prism(&square, [-4., 0.], cx);
+        let three = prism(&[[10., 0.], [10., 10.], [0., 5.]], [0., 10.], cx);
+        let hole = prism(&[[15., 0.], [18., 0.], [18., 3.], [15., 3.]], [-9., 9.], cx);
+        let short = prism(
+            &[[-8., -6.], [10., -6.], [10., 18.], [-8., 18.]],
+            [-4., 0.],
+            cx,
+        );
+        let holed = boolean(&plate, &hole, Subtract, cx).unwrap().body;
+        for (plate, block, walls, flush) in [
+            (&plate, &three, 3, false),
+            (&holed, cube, 4, false),
+            (&short, cube, 0, true),
+        ] {
+            let bare = valid(plate, cx);
+            let b = boolean(plate, block, Union, cx).unwrap().body;
+            let high = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z > 9.);
+            let lid = b.faces().find(high).unwrap().id();
+            for x in [0., -1e-6, -3.] {
+                let at = (Point3::new(x, 0., 10.), 60_f64.to_radians());
+                for done in tilt(&b, lid, at, AtPlate::Stop, cx) {
+                    let named = LocalCause::Move(MoveUnsupported::StopAtPlate { face: lid });
+                    assert_eq!(done.err(), Some(LocalError::Unsupported(named)));
+                }
+                for done in tilt(&b, lid, at, AtPlate::CutIn, cx) {
+                    match done {
+                        Ok(done) => assert!(!flush && valid(&done.body, cx) < bare + 334.),
+                        Err(e) => assert!(flush, "{e:?}"),
+                    }
+                }
+            }
+            // With nothing left of it any block goes that stands on the plate alone.
+            if !flush {
+                let deck = b.faces().find(|f| {
+                    f.loops().len() > 1 && { f.uses().all(|u| u.start().point().z.abs() < 1e-9) }
+                });
+                let deck = deck.unwrap().id();
+                let at = (Point3::new(-11., 0., 10.), 45_f64.to_radians());
+                for done in tilt(&b, lid, at, AtPlate::Stop, cx) {
+                    plate_alone(&done.unwrap(), walls, bare, deck, cx);
+                }
+            }
+        }
+    });
+}
+
+/// A plate whose own wall leans out over the boss: the lid's rising side could meet it.
+#[test]
+fn a_plate_that_rises_over_its_face_is_not_clipped() {
+    both(|cube, _, cx| {
+        let at = [[-10., 0.], [30., -20.], [8., 24.], [16., 0.]].map(|[x, y]| Point2::new(x, y));
+        let sides = (0..4)
+            .map(|i| Segment::line(at[i], at[(i + 1) % 4]))
+            .collect();
+        let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+        let side = Frame::new(Point3::new(0., 20., 0.), -Vec3::Y, Vec3::X).unwrap();
+        let plate =
+            scx_make::extrude(&region, &side, scx_make::Span::new(mm(0.), mm(40.)), cx).unwrap();
+        let b = scx_boolean::boolean(&plate.body, cube, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+        let lid = b
+            .faces()
+            .find(|f| f.uses().all(|u| (u.start().point().z - 10.).abs() < 1e-9))
+            .unwrap()
+            .id();
+        // About x = 5 the lid runs out at x = 1.7 and rises to 25 at x = 10, where the wall is at 18.
+        let by = turn(5., fmath::atan(-3.));
+        for mode in [AtPlate::Stop, AtPlate::CutIn] {
+            assert!(move_faces_with(&b, &[lid], by, mode, cx).is_err());
+        }
+    });
+}
+
+/// Turned about a line through a corner, askew to the sides, so that the far corner of the foot alone
+/// goes below the plate's face. A move did this before there was a choice, and stopped at the plate:
+/// one without a choice still does. The volumes are integrals over the foot, of the height left over
+/// the face and of the depth under it.
+#[test]
+fn a_corner_below_the_plate_is_cut_only_where_that_is_asked() {
+    both(|cube, _, cx| {
+        let (b, lid, deck) = on_plate(cube, cx);
+        // The plane is 10 - (0.8 x + 0.4 y) over the face: 2, 6 and -2 at the other corners.
+        let slope = Vec3::new(0.8, 0.4, 0.);
+        let by = Motion::Rotate {
+            point: Point3::new(0., 0., 10.),
+            axis: Vec3::new(-0.4, 0.8, 0.).normalized().unwrap(),
+            angle: fmath::atan(slope.length()),
+        };
+        // Its mean over the foot is 4. The corner under the face is 2.5 by 5, and 2 deep.
+        let cut = PLATE + 400.;
+        let stop = cut + 0.5 * 2.5 * 5. * 2. / 3.;
+        for (mode, want) in [
+            (AtPlate::Stop, stop),
+            (AtPlate::AsBefore, stop),
+            (AtPlate::CutIn, cut),
+        ] {
+            let done = move_faces_with(&b, &[lid], by, mode, cx).unwrap();
+            close(valid(&done.body, cx), want);
+            assert_eq!(done.body.face(deck).unwrap().loops().len(), 2);
+        }
+        let named = |done: &Done<Moved>| {
+            let kind = WarningKind::CutIntoPlate { plate: deck };
+            done.report.warnings.iter().any(|w| w.kind == kind)
+        };
+        let done = move_faces(&b, &[lid], by, cx).unwrap();
+        close(valid(&done.body, cx), stop);
+        assert!(!named(&done));
+        // One always refused, a side of the foot gone, says that it cuts in.
+        let by = turn(0., 60_f64.to_radians());
+        assert!(named(&move_faces(&b, &[lid], by, cx).unwrap()));
+        let asked = move_faces_with(&b, &[lid], by, AtPlate::CutIn, cx).unwrap();
+        assert!(!named(&asked));
     });
 }
 
@@ -208,14 +493,20 @@ fn the_boss_read_obeys_the_callers_limits() {
         let (b, lid, _) = on_plate(cube, cx);
         let by = turn(0., 60_f64.to_radians());
         let mut low = PlainCx::with_budget(16);
-        let limited = move_faces(&b, &[lid], by, &mut low.cx(cx.doc));
+        let limited = move_faces_with(&b, &[lid], by, AtPlate::Stop, &mut low.cx(cx.doc));
         assert!(
             matches!(limited, Err(LocalError::Unsupported(LocalCause::Move(MoveUnsupported::ClipBudget { face }))) if face == lid)
         );
         let stop = Stop::new();
         stop.set();
         let mut plain = PlainCx::default();
-        let cancelled = move_faces(&b, &[lid], by, &mut plain.cx_stopping(cx.doc, &stop));
+        let cancelled = move_faces_with(
+            &b,
+            &[lid],
+            by,
+            AtPlate::Stop,
+            &mut plain.cx_stopping(cx.doc, &stop),
+        );
         assert_eq!(cancelled.err(), Some(LocalError::Stopped));
     });
 }

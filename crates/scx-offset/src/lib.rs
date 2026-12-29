@@ -99,7 +99,7 @@ pub mod under;
 mod unsplit;
 mod used_up;
 
-pub use draft::draft_faces;
+pub use draft::{draft_faces, draft_faces_with};
 pub use error::{
     BlendWhy, HoleWhy, JoinWhy, KindWhy, NetWhy, OffsetDefect, OffsetError, OffsetFacesError,
     OffsetSurfaceError, OffsetUnsupported, Part, SharedWhy, SheetWhy, ShellWhy, TopologyCause,
