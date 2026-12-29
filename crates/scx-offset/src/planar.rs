@@ -88,6 +88,7 @@ use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::{Ivl, norm3_upper};
+use scx_num::predicates::orient2d;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -169,7 +170,7 @@ const ZERO: Vec3 = Vec3::new(0.0, 0.0, 0.0);
 /// Two unit normals within this of each other (componentwise) are one direction.
 const SAME_DIR: f64 = 1e-12;
 /// A normal this far from square to a plane is taken as square to it (its polygon adds
-/// nothing to a winding seen along the plane's normal).
+/// nothing to a winding seen along the plane's normal, but for a strip: [`Walls`]).
 const SQUARE: f64 = 1e-9;
 
 fn get<T: Copy>(v: &[T], i: usize, or: T) -> T {
@@ -1526,6 +1527,7 @@ impl Soup {
         let mut cop = Flats::default();
         let mut cop_was = Flats::default();
         let mut above: Vec<Cover> = Vec::new();
+        let mut walls = Walls::default();
         let mut segs: Vec<[Point2; 2]> = Vec::new();
         let mut moved = Moved {
             by: 0.0,
@@ -1560,7 +1562,8 @@ impl Soup {
             // By its plane, not its area: one that crosses itself, a wall whose upper part the move
             // turned over, may have none in all and still wind about its parts (PF8813).
             let on = self.on.get(i).and_then(|&key| self.planes.get(key));
-            let square = on.is_none_or(|pl| pl.n.dot(g.m).abs() < SQUARE);
+            let n = on.map_or(ZERO, |pl| pl.n);
+            let square = n.dot(g.m).abs() < SQUARE;
             for keep_above in [true, false] {
                 let (clipped, on_plane) = clip(&poly.pts, &pts, &side, keep_above);
                 if !on_plane.is_empty() && !moved.beside.contains(&i) {
@@ -1573,9 +1576,14 @@ impl Soup {
                     }
                     segs.push([flat(a), flat(b)]);
                 }
-                if keep_above && !square && clipped.len() >= 3 {
+                if keep_above && clipped.len() >= 3 {
                     let pts = clipped.iter().map(|&p| flat(p)).collect();
-                    above.push(Cover::of(pts, poly.of, false));
+                    let cover = Cover::of(pts, poly.of, false);
+                    if square {
+                        walls.add(cover, Vec2::new(n.dot(x), n.dot(y)));
+                    } else {
+                        above.push(cover);
+                    }
                 }
             }
         }
@@ -1599,9 +1607,14 @@ impl Soup {
             for keep_above in [true, false] {
                 let (clipped, on_plane) = clip(&ring.ids, &ring.pts, &side, keep_above);
                 segs.extend(on_plane.iter().map(|&[a, b]| [flat(a), flat(b)]));
-                if keep_above && ring.n.dot(g.m).abs() >= SQUARE && clipped.len() >= 3 {
+                if keep_above && clipped.len() >= 3 {
                     let pts = clipped.iter().map(|&p| flat(p)).collect();
-                    above.push(Cover::of(pts, ring.of, true));
+                    let cover = Cover::of(pts, ring.of, true);
+                    if ring.n.dot(g.m).abs() < SQUARE {
+                        walls.add(cover, Vec2::new(ring.n.dot(x), ring.n.dot(y)));
+                    } else {
+                        above.push(cover);
+                    }
                 }
             }
         }
@@ -1613,12 +1626,14 @@ impl Soup {
         // Each solid of the input is counted by its own faces alone, and what any of them fills is
         // stock: a hole that has left its solid takes nothing from another one (row PF9262).
         read(budget, above.len() + cop.loops() + cop_was.loops(), stop)?;
-        let solids = Solid::all(&above, &cop, &cop_was);
+        let solids = Solid::all(&above, &[], &cop, &cop_was);
+        // The same with the walls, made for the first sample that may lie in the strip of one.
+        let mut whole: Option<Vec<Solid<'_>>> = None;
         // Whether there is stock just above the plane at a point, and just below it, and whether the
         // body as given made it so.
-        let stock = |q: Point2, wide: bool, budget: &mut Budget| {
+        let stock = |solids: &[Solid<'_>], q: Point2, wide: bool, budget: &mut Budget| {
             let (mut up, mut down, mut cut) = (false, false, false);
-            for s in &solids {
+            for s in solids {
                 let plus = around(s.above.iter().copied(), q, budget, stop)?;
                 let minus = plus + around(s.on.iter().copied(), q, budget, stop)?;
                 let (mut here, mut under) = (plus >= 1, minus >= 1);
@@ -1643,9 +1658,23 @@ impl Soup {
         // The ends of the pieces beside which the body as given made a difference.
         let mut cuts: Vec<Point2> = Vec::new();
         for (k, &[a, b]) in pieces.iter().enumerate() {
-            let (l, r) = sampled(&pieces, k, [a, b], &above, budget, stop)?;
-            let wide = |q: Point2| from_segment(q, a, b).length() * 4.0 > APART * tol;
-            let (left, right) = (stock(l, wide(l), budget)?, stock(r, wide(r), budget)?);
+            let ((l, r), room) = sampled(&pieces, k, [a, b], &above, budget, stop)?;
+            let off = |q: Point2| from_segment(q, a, b).length();
+            let wide = |q: Point2| off(q) * 4.0 > APART * tol;
+            // perf: the walls are read only where a sample may lie in the strip of one ([`Walls`]).
+            let bare = walls.width < room && walls.width + moved.by < off(l).min(off(r));
+            let read_by = if bare || walls.covers.is_empty() {
+                &solids
+            } else {
+                if whole.is_none() {
+                    read(budget, above.len() + walls.covers.len(), stop)?;
+                }
+                whole.get_or_insert_with(|| Solid::all(&above, &walls.covers, &cop, &cop_was))
+            };
+            let (left, right) = (
+                stock(read_by, l, wide(l), budget)?,
+                stock(read_by, r, wide(r), budget)?,
+            );
             if left.1 || right.1 {
                 cuts.extend([a, b]);
             }
@@ -1863,9 +1892,9 @@ struct Solid<'a> {
 }
 
 impl<'a> Solid<'a> {
-    fn all(above: &'a [Cover], on: &'a Flats, on_was: &'a Flats) -> Vec<Self> {
+    fn all(above: &'a [Cover], walls: &'a [Cover], on: &'a Flats, on_was: &'a Flats) -> Vec<Self> {
         let mut solids: BTreeMap<RegionId, Self> = BTreeMap::new();
-        for c in above {
+        for c in above.iter().chain(walls) {
             let own = solids.entry(c.of).or_default();
             if c.given {
                 own.above_was.push(c);
@@ -2533,7 +2562,8 @@ pub(crate) fn spend(budget: &mut Budget, stop: &Stop, work: usize) -> Result<(),
 /// counted by both or neither. The winding just above the plane does not change across
 /// such an edge (the raw offset is closed, so it changes only where the surface meets the
 /// plane, along the pieces), so any point of the side near the piece reads it. Where none
-/// is clear, the clearest is taken.
+/// is clear, the clearest is taken. With them, how far from those edges both surely stand:
+/// the polygons do not tell of the strips of the walls left out ([`Walls`]).
 ///
 /// Each place is charged the pieces, and each point there the polygons, and the corners of those near
 /// it, before they are read.
@@ -2548,7 +2578,7 @@ fn sampled(
     above: &[Cover],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Point2, Point2), OffsetError> {
+) -> Result<((Point2, Point2), f64), OffsetError> {
     let len = (b - a).length();
     let left = Vec2::new(-(b.y - a.y), b.x - a.x) * (1.0 / len);
     // how far `q` stands from the nearest projected edge of a polygon above, where that is
@@ -2592,14 +2622,48 @@ fn sampled(
             let cap = 0.5 * delta;
             let c = clear(l, cap, budget)?.min(clear(r, cap, budget)?);
             if c > cap {
-                return Ok((l, r));
+                return Ok(((l, r), cap));
             }
             if c > best.0 {
                 best = (c, (l, r));
             }
         }
     }
-    Ok(best.1)
+    Ok((best.1, best.0))
+}
+
+/// The polygons above a plane and square to it to [`SQUARE`], projected. One that leans less than that is
+/// still seen as a strip, and by the others alone the winding there is wrong: a tall one's may be wide, and
+/// [`sampled`] may find no place but in it (row `PF11837`).
+///
+/// A sample farther than `width` from every edge of the others and from the cut of the plane is read
+/// right without these. In the disc of that radius `w` round it neither the winding of the others nor that of
+/// all changes, for all of them together close but for the cut. The strips cover at most `2 w^2` of its `pi w^2`,
+/// so somewhere in it is none of them, and there the two are the same.
+#[derive(Default)]
+struct Walls {
+    covers: Vec<Cover>,
+    /// The widths of all their strips together, rounded up.
+    width: f64,
+}
+
+impl Walls {
+    /// With `cover`, whose plane's normal is `n` as projected.
+    fn add(&mut self, cover: Cover, n: Vec2) {
+        let (mut lo, mut hi, mut size) = (f64::INFINITY, f64::NEG_INFINITY, 0.0_f64);
+        for p in &cover.pts {
+            let s = n.x * p.x + n.y * p.y;
+            (lo, hi) = (lo.min(s), hi.max(s));
+            size = size.max(p.x.abs() + p.y.abs());
+        }
+        // One without a plane may cover anything.
+        self.width += if n.length() > 0.5 {
+            (hi - lo) / n.length() + 16.0 * f64::EPSILON * size
+        } else {
+            f64::INFINITY
+        };
+        self.covers.push(cover);
+    }
 }
 
 /// A polygon above the plane, projected, or on it, with its bounding box.
@@ -2663,13 +2727,13 @@ fn wind(poly: &[Point2], q: Point2) -> i32 {
         .sum()
 }
 
-/// What the side `a b` of a loop adds to its winding number about `q` ([`wind`]).
+/// What the side `a b` of a loop adds to its winding number about `q` ([`wind`]). The side `q` is on is
+/// exact, so what one loop counts there another with the side `b a` takes back, however near it is.
 fn crossing(a: Point2, b: Point2, q: Point2) -> i32 {
-    let side = cross2(b - a, q - a);
     if a.y <= q.y {
-        i32::from(b.y > q.y && side > 0.0)
+        i32::from(b.y > q.y && orient2d(a, b, q).is_gt())
     } else {
-        -i32::from(b.y <= q.y && side < 0.0)
+        -i32::from(b.y <= q.y && orient2d(a, b, q).is_lt())
     }
 }
 
@@ -3518,7 +3582,8 @@ mod tests {
     /// Where the piece `k` is read, on no budget.
     fn read_at(pieces: &[[Point2; 2]], k: usize, above: &[Cover]) -> (Point2, Point2) {
         let (mut all, stop) = (Budget::unlimited(), Stop::new());
-        sampled(pieces, k, pieces[k], above, &mut all, &stop).unwrap()
+        let made = sampled(pieces, k, pieces[k], above, &mut all, &stop);
+        made.unwrap().0
     }
 
     /// A grid of `n` horizontal and `n` vertical unit-spaced segments across `[0, n]^2`.

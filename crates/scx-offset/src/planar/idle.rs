@@ -40,23 +40,18 @@
 //! rounding can do to each angle is summed with it; where that leaves the number open, or the polygons do
 //! not close, the plane is read in full too.
 //!
-//! - **Walls left out.** The full reading leaves out what a polygon square to the plane to [`SQUARE`] covers of
-//!   it. A tall one that leans less than that covers a strip, and there the full reading may miss stock, find a
-//!   face or refuse, though no polygon is near the plane (t2 1392D). Where the polygons it leaves
-//!   out may cover more than [`ON`] of a zone in all, the plane is read in full, wherever they are.
+//! Walls square to the plane to [`super::SQUARE`] need nothing here: tall ones that lean a hair cover a strip of
+//! it, and the full reading counts them where a sample may lie in one ([`super::Walls`]; t2 1392D, 1393B).
 //!
-//! What is left out is what this reasoning tells, not all that the full reading may do. Two limits are known. It joins
-//! points up to a zone apart: a line moved by more than 63 of 64 parts of that could bring a sample into
-//! the thin strip of a touch. And where it finds no place for a sample clear of the projected edges it takes
-//! the clearest, which may be in a strip as thin of a wall left out. No example of either is known.
-
-use std::cmp::Ordering;
+//! What is left out is what this reasoning tells, not all that the full reading may do. One limit is known: it
+//! joins points up to a zone apart, and a line moved by more than 63 of 64 parts of that could bring a sample
+//! into the thin strip of a touch. No example of it is known.
 
 use scx_base::union_find;
 
 use super::{
     APART, BTreeMap, BTreeSet, Budget, CORNERS, Given, ON, OffsetError, Pl, Poly, RegionId, Ring,
-    SAME_DIR, SQUARE, Soup, Stop, Vec3, ZERO, canonical, get, read,
+    SAME_DIR, Soup, Stop, Vec3, ZERO, canonical, get, read,
 };
 
 /// The box of some corners.
@@ -95,19 +90,6 @@ struct Sheet<'a> {
     reach: Reach,
     pl: Pl,
     off: f64,
-}
-
-impl Sheet<'_> {
-    /// How wide a strip of `on` the polygon may cover where [`Soup::faces_on`] leaves it out as square to that, by the
-    /// same test; none where it does not. It is no longer along `on`'s normal than its box is across.
-    fn left_out(&self, on: &Pl) -> f64 {
-        let lean = self.pl.n.dot(on.n).abs();
-        if lean >= SQUARE {
-            return 0.0;
-        }
-        let across = (self.reach.hi - self.reach.lo).length();
-        across * (lean + 4.0 * f64::EPSILON) + 2.0 * self.off
-    }
 }
 
 /// How a loop stands to the raw offset.
@@ -291,21 +273,11 @@ impl Soup {
                 off,
             });
         }
-        let mut blind: Vec<bool> = Vec::with_capacity(planes.len());
-        for pl in planes {
-            let mut covered = 0.0;
-            walk(sheets.iter(), budget, stop, |s| covered += s.left_out(pl))?;
-            // Not the other way round: what is no number is too much.
-            blind.push(!matches!(
-                covered.partial_cmp(&(ON * tol)),
-                Some(Ordering::Less)
-            ));
-        }
         let open = self.open(budget, stop)?;
         let mut stands: Vec<Stands> = Vec::with_capacity(laid.len());
         for &Laid { ring, on } in laid {
             let pl = get(planes, on, Pl { n: ZERO, c: 0.0 });
-            stands.push(if get(&blind, on, true) || open.contains(&ring.of) {
+            stands.push(if open.contains(&ring.of) {
                 read(budget, 1, stop)?;
                 Stands::Cut
             } else {
@@ -637,11 +609,11 @@ mod tests {
                 told(rings, &mut all, &stop).unwrap();
                 all.used()
             };
-            // The block's 24 corners by box and by edge, its 12 edges, its 6 sides for the one plane; then for each
+            // The block's 24 corners by box and by edge, its 12 edges; then for each
             // loop a unit, two and its corners to lay it, its box, the 6 sides, a unit and its corners and a unit;
             // and one reading of the 6 sides for the two.
             let laying = 2 + 4;
-            let (block, each, reading) = (24 + 24 + 12 + 6, 1 + laying + 4 + 6 + 1 + 4 + 1, 6 + 24);
+            let (block, each, reading) = (24 + 24 + 12, 1 + laying + 4 + 6 + 1 + 4 + 1, 6 + 24);
             assert_eq!(used(&of[..1]), block + each + reading);
             // The second looks for its plane among one.
             assert_eq!(used(&of[..2]), block + 2 * each + 1 + reading);
@@ -1061,13 +1033,20 @@ mod tests {
         }
     }
 
-    /// A wall as tall as `h` that leans by `k` over a small box well inside the block (t2 1392D). Leaning less than
-    /// [`SQUARE`] it is left out by the full reading, which over the strip it covers finds no stock: a face,
-    /// or it refuses. No polygon is near, yet the plane is read. Upright, or leaning enough to be read, the wall
-    /// does nothing, and the plane is left out.
-    #[test]
-    fn a_tall_wall_that_leans_a_hair_is_not_left_to_the_boxes() {
+    /// Whether [`Soup::groups`] has the level plane at 0, and how many faces the full reading finds there.
+    fn at_the_level(soup: &Soup, what: &str) -> (bool, Option<usize>) {
         let level = Pl { n: Vec3::Z, c: 0.0 };
+        let (kept, _) = against_full(soup, what);
+        let there = kept.iter().any(|p| p.n == level.n && p.c.abs() < 1e-9);
+        (there, faces_there(soup, level))
+    }
+
+    /// A wall as tall as `h` that leans by `k` over a small box well inside the block (t2 1392D). Leaning less than
+    /// 1e-9 it covers a strip that is wide of the box's side: read without it that was no stock, a face or a
+    /// refusal. It is counted there, so the full reading finds nothing, as it does under a wall upright or
+    /// leaning enough to be read, and the plane is left out but where the box is two zones from the wall.
+    #[test]
+    fn a_tall_wall_that_leans_a_hair_covers_what_is_under_it() {
         for h in [1e5, 2e5, 1e6, 1e7] {
             for k in [0.0, 8e-10, 9.99e-10, 1.001e-9, 1.2e-9] {
                 let raw = [(-10.0 * k, -10.0), (10.0, -10.0), (10.0, h), (k * h, h)];
@@ -1076,19 +1055,145 @@ mod tests {
                 let mut soup = stock(&raw);
                 let rings = drawn(&small, [2.0, 8.0], &[0, 1, 2, 3], &BTreeMap::new());
                 soup.given = Some(Given { out: true, rings });
-                let leans = k > 0.0 && k < SQUARE;
-                let faces = if !leans || h < 2e5 {
-                    Some(0)
-                } else if h < 5e5 {
-                    None
-                } else {
-                    Some(1)
-                };
-                assert_eq!(faces_there(&soup, level), faces, "{h} {k}");
-                let (kept, _) = against_full(&soup, &format!("{h} {k}"));
-                let there = kept.iter().any(|p| p.n == level.n && p.c.abs() < 1e-9);
-                assert_eq!(there, leans || h < 2e5, "{h} {k}");
+                let what = format!("{h} {k}");
+                assert_eq!(at_the_level(&soup, &what), (h < 2e5, Some(0)), "{what}");
+                // The faces going in, the box is all that is left, and its top is a face. The lower ones' boxes
+                // are 4 and 8 zones wide, too narrow to be told from the raw offset ([`APART`]) under any wall.
+                if h >= 1e6 {
+                    soup.given.as_mut().unwrap().out = false;
+                    assert_eq!(at_the_level(&soup, &what), (true, Some(1)), "{what}");
+                }
             }
+        }
+    }
+
+    /// The square brick about Z from `z` to `z2`, `half` as wide at its foot, its sides leaning out by `k`.
+    fn flared(half: f64, [z, z2]: [f64; 2], k: f64) -> Soup {
+        let mut s = brick(Vec3::new(-half, -half, z), Vec3::new(half, half, z2));
+        let top = half + (z2 - z) * k;
+        for p in s.points.iter_mut().filter(|p| p.z == z2) {
+            *p = Vec3::new(top.copysign(p.x), top.copysign(p.y), z2);
+        }
+        for pl in s.planes.iter_mut().skip(2) {
+            pl.n.z = -k;
+            pl.c -= k * z;
+        }
+        s
+    }
+
+    /// `s` with the polygons of `more` beside its own.
+    fn beside(mut s: Soup, more: Soup) -> Soup {
+        let (points, planes) = (s.points.len(), s.planes.len());
+        s.points.extend(more.points);
+        s.planes.extend(more.planes);
+        s.on.extend(more.on.iter().map(|k| k + planes));
+        for mut p in more.polys {
+            for id in &mut p.pts {
+                *id += points;
+            }
+            s.polys.push(p);
+        }
+        s
+    }
+
+    /// Half as wide as the bricks over the box in [`over_a_box`]: a side of each is over one of the places the box's
+    /// top is read at, but for the first.
+    const OVER: [f64; 5] = [0.4375, 0.425, 0.4625, 0.45, 0.475];
+
+    /// A box under a brick of `half` that leans by `k`, and upright ones over it, `halves` wide (t2 1393B).
+    fn over_a_box(half: f64, k: f64, halves: &[f64], out: bool) -> Soup {
+        let mut soup = flared(half, [1.0, 31.0], k);
+        for (z, &half) in (0_u32..).map(|i| f64::from(33 + 2 * i)).zip(halves) {
+            soup = beside(soup, flared(half, [z, z + 1.0], 0.0));
+        }
+        let low = brick(Vec3::new(-0.5, -0.5, -2.0), Vec3::new(0.5, 0.5, 0.0));
+        let rings = low.polys.iter().zip(&low.planes).map(|(p, pl)| Ring {
+            ids: p.pts.clone(),
+            ..ring(p.pts.iter().map(|&i| low.points[i]).collect(), pl.n)
+        });
+        let rings = rings.collect();
+        soup.given = Some(Given { out, rings });
+        soup
+    }
+
+    /// The only place clear of all the projected sides is in the strip of the leaning ones, 1e-8 from their
+    /// edges: read without them that was stock, and a face of a body where the box and the bricks have
+    /// nothing in common (t2 1393B). Upright, leaning enough to be read or without the bricks above, never.
+    /// The faces going out, the box's top is a face, all of them.
+    #[test]
+    fn a_place_in_the_strip_of_a_leaning_wall_is_read_with_it() {
+        for k in [0.0, 4e-10, 8e-10, 9.99e-10, 1.001e-9, 1.2e-9] {
+            for halves in [&OVER[..], &[]] {
+                let what = format!("{k} {}", halves.len());
+                let made = |out: bool| over_a_box(0.375 - 1e-8, k, halves, out);
+                assert_eq!(
+                    at_the_level(&made(false), &what),
+                    (false, Some(0)),
+                    "{what}"
+                );
+                assert_eq!(at_the_level(&made(true), &what), (true, Some(1)), "{what}");
+            }
+        }
+    }
+
+    /// One leaning side of one block over a quarter of the box's top: a piece of its outline was read as stock on
+    /// one side alone, and the reading refused (t2 1393B). With the block's other side a hair on it did not.
+    #[test]
+    fn a_strip_over_one_side_of_a_box_is_no_refusal() {
+        let x = -0.25 + 4e-8;
+        for k in [0.0, 8e-10, 9.99e-10, 1.001e-9, 1.2e-9] {
+            for by in [0.125, 0.10] {
+                let l = x + by;
+                let mut soup = stock(&[(l, 1.0), (0.0, 1.0), (100.0 * k, 101.0), (l, 101.0)]);
+                let low = [(x, -2.0), (x + 1.0, -2.0), (x + 1.0, 0.0), (x, 0.0)];
+                let rings = drawn(&low, [2.0, 8.0], &[0, 1, 2, 3], &BTreeMap::new());
+                soup.given = Some(Given { out: false, rings });
+                let what = format!("{k} {by}");
+                assert_eq!(at_the_level(&soup, &what), (false, Some(0)), "{what}");
+                soup.given.as_mut().unwrap().out = true;
+                assert_eq!(at_the_level(&soup, &what), (true, Some(1)), "{what}");
+            }
+        }
+    }
+
+    /// How many boxes under leaning bricks are drawn.
+    const LEANING: u32 = 1_000;
+
+    /// Such boxes and bricks drawn at random and turned: the leaning one's foot a hair to either side of a place the
+    /// top is read at, the others' sides over the other places to a hair or not at all. By what the bodies are the
+    /// box's top is one face where the faces go out, and none where they go in.
+    #[test]
+    fn a_box_under_leaning_bricks_has_the_top_it_has() {
+        let mut draw = scx_base::hash::Rng::new(1393);
+        let mut some = move || draw.next_f64();
+        let places = [0.375, 0.4375, 0.425, 0.4625, 0.45, 0.475];
+        for i in 0..LEANING {
+            let k = some() * 1.1e-9;
+            let mut hair = || {
+                let size = scx_num::fmath::powf(10.0, -17.0 + 9.5 * some());
+                if some() < 0.5 { size } else { -size }
+            };
+            let first = places[i as usize % 6];
+            let half = first - 15.0 * k + hair();
+            let halves: Vec<f64> = places
+                .iter()
+                .filter(|&&p| p != first)
+                .map(|p| if i % 3 == 0 { *p } else { p + hair() })
+                .collect();
+            let mut soup = over_a_box(half, k, &halves, i % 2 == 0);
+            let turn = if i % 4 < 2 { 0.0 } else { some() * 6.0 };
+            let (s, c) = scx_num::fmath::sin_cos(turn);
+            let round = |v: Vec3| Vec3::new(c * v.x - s * v.y, s * v.x + c * v.y, v.z);
+            soup.points.iter_mut().for_each(|p| *p = round(*p));
+            soup.planes.iter_mut().for_each(|p| p.n = round(p.n));
+            for r in &mut soup.given.as_mut().unwrap().rings {
+                r.n = round(r.n);
+                r.pts.iter_mut().for_each(|p| *p = round(*p));
+            }
+            let what = format!("{i} {k:e} {half} {turn}");
+            let want = i % 2 == 0;
+            let made = at_the_level(&soup, &what);
+            assert_eq!(made, (want, Some(usize::from(want))), "{what}");
         }
     }
 
