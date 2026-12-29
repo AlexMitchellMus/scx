@@ -487,3 +487,105 @@ fn a_curved_centre_line_builds_a_bounded_face_between_parallel_cuts() {
         assert!(checked.trace.stations.iter().any(|s| s.beyond_end[2]));
     }
 }
+
+/// A rib 10 wide with a crowned top: the ball of radius 5 touches both walls 15 up. Their foot is
+/// one arc of 40 whose crest is off the stations of the trace. Above the contact there is too
+/// little wall, though the trace finds wall wherever it stands.
+#[test]
+fn a_flat_wall_that_ends_between_two_stations_is_too_short() {
+    let section = vec![
+        Segment::line(p2(-5., 0.), p2(5., 0.)),
+        Segment::line(p2(5., 0.), p2(5., 17.)),
+        // 3 up over 5: radius (25 + 9) / 6
+        Segment::arc(
+            p2(0., 20. - 17. / 3.),
+            p2(5., 17.),
+            p2(-5., 17.),
+            scx_planar::Sense::Forward,
+        ),
+        Segment::line(p2(-5., 17.), p2(-5., 0.)),
+    ];
+    let rib = extruded(section, &frame(p3(0., 0., 0.), Vec3::X, Vec3::Y), -20., 20.);
+    let whole = {
+        let ask = request(at_rims(&rib, [-5., 5.].map(|y| p3(0., y, 17.))));
+        let out = with_cx(|cx| blend_full(&rib, &[ask], cx)).unwrap();
+        vol(&rib) - vol(out.body())
+    };
+    for (crest, builds) in [
+        (14.9, true),
+        (15.0, true),
+        (15.001, false),
+        (15.1, false),
+        (16.0, false),
+    ] {
+        let rod = crate::sc::b3::cylinder([-10., -30., crest - 40.], [0., 1., 0.], 40., 60.);
+        let b = combine(&rib, &rod, BooleanOp::Subtract);
+        let [a, c, m] = at_rims(&b, [-5., 5.].map(|y| p3(0., y, 17.)));
+        for ids in [[a, c, m], [c, a, m]] {
+            match with_cx(|cx| blend_full(&b, &[request(ids)], cx)) {
+                Ok(out) if builds => {
+                    full_clean(out.body(), "arched foot");
+                    assert!((vol(&b) - vol(out.body()) - whole).abs() < 1e-6);
+                }
+                Err(FullError::TooShort {
+                    face,
+                    reaches,
+                    needed,
+                    radius,
+                }) if !builds => {
+                    assert_eq!(face, ids[0]);
+                    assert!((reaches.mm() - (17. - crest)).abs() < 1e-6, "{reaches:?}");
+                    // from the edge at 17 down to 15
+                    assert!((needed.mm() - 2.).abs() < 1e-6, "{needed:?}");
+                    close(radius.mm(), 5.);
+                }
+                other => panic!("{crest}: {:?}", other.map(|o| vol(o.body()))),
+            }
+        }
+    }
+}
+
+/// The same on a bent strip: the ball touches the plane sides on a circle of 100, and the foot
+/// of the plate is an arc of 2.7 whose crest passes that circle by `up`, halfway between two
+/// stations a 32nd apart. Up to there the same is taken off as over a straight foot.
+#[test]
+fn a_bent_wall_that_ends_between_two_stations_is_too_short() {
+    let plate = |foot: Vec<Segment>, [left, right]: [Point2; 2]| {
+        let top = |x: f64| p2(x, (102.0_f64 * 102.0 - x * x).sqrt());
+        let mut section = foot;
+        section.extend([
+            Segment::line(right, top(2.)),
+            Segment::arc(p2(0., 0.), top(2.), top(-2.), scx_planar::Sense::Forward),
+            Segment::line(top(-2.), left),
+        ]);
+        extruded(section, &Frame::WORLD, 0., 4.)
+    };
+    let taken = |b: &Brep, ids| {
+        with_cx(|cx| blend_full(b, &[request(ids)], cx)).map(|out| {
+            full_clean(out.body(), "plate");
+            vol(b) - vol(out.body())
+        })
+    };
+    let rims = |b: &Brep| at_rims(b, [0., 4.].map(|z| p3(0., 102., z)));
+    let level = [p2(-2., 90.), p2(2., 90.)];
+    let straight = plate(vec![Segment::line(level[0], level[1])], level);
+    let whole = taken(&straight, rims(&straight)).unwrap();
+    for (up, builds) in [(-1e-3, true), (0.0, true), (2e-5, false), (4e-5, false)] {
+        let (r, x) = (2.7, -0.578_125);
+        let q = (100. + up - r) / 100.;
+        let at = p2(x * q, (1e4 - x * x).sqrt() * q);
+        let foot = |x: f64| p2(x, at.y + (r * r - (x - at.x) * (x - at.x)).sqrt());
+        let ends = [foot(-2.), foot(2.)];
+        let arc = Segment::arc(at, ends[0], ends[1], scx_planar::Sense::Reversed);
+        let b = plate(vec![arc], ends);
+        let ids = rims(&b);
+        match taken(&b, ids) {
+            Ok(got) if builds => assert!((got - whole).abs() < 1e-5, "{got} for {whole}"),
+            Err(FullError::TooShort { face, reaches, .. }) if !builds => {
+                assert_eq!(face, ids[0]);
+                assert!((reaches.mm() - (2. - up)).abs() < 1e-8, "{reaches:?}");
+            }
+            other => panic!("{up}: {other:?}"),
+        }
+    }
+}
