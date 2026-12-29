@@ -68,6 +68,13 @@ them.
 - `read`, then `build`: the same in two steps.
 - `ReadOptions`: units to assume, gaps to close, healing and proof accuracy.
 - `ProductTree`: the assembly as placed instances.
+- `ListedMesh::scanners` and `ImportedMesh::scanners`: the devices a `SCAN_3D_MODEL`
+  names in its `scanner_info` set. Each `SCANNER_BASIC_PROPERTIES` record gives the
+  device identification and its frame at acquisition. The origin and optional
+  uncertainty are in millimetres. To place the samples, apply only the transform from
+  `ProductTree::placements_of_mesh`. A property that cannot be read or belongs to
+  no single scan stays in the unused records under its own entity id. The points
+  can still be read.
 - `write::write_bodies` and `write::write`: bodies, or a tree of parts, to a file.
   `write::write_files` splits an assembly over several files.
 - `pmi`, `material`, `presentation`, `ids`, `validation`, `tessellated`, `external`: the modules for
