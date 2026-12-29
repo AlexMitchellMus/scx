@@ -178102,3 +178102,23 @@ A shaft of 15 between flats at x = 6 and x = -3, the edge at x = 6 chamfered 1.8
 - **A half-space cut skewed by rounding.** The plane cut of a region took its direction in the wall from the edge crossed with the wall's normal. For a wall square to the edge that is nothing but rounding on a body turned in space. It is taken across the foot there. No wall came that way before this row.
 - **Left:** upright walls past the edge (the swept corner is not cut by the plate); a NURBS floor (PF9922, PF10854); a floor that turns in within the band's reach.
 - Tests: `sharp_foot_past_sides.rs`; `overflow.rs` holds the single band to its volume; the lab's `named.rs` the chamfer past a ledge; `foot_over_drawn_lines.rs` now builds the user's triangle at 2.5 with its drawn lines. Lab: foot_over_split_lines has the triangle's volume past the edges. sampled: none new. retries: none new.
+
+## PF11837 as built (12-29): a tread raised over a many-sided post, slower since PF10982
+
+- **The fault.** A step's tread raised by 6 past a post of n sides standing on it, the riser used up: 3 to 6 times slower than before PF10982, at 100, 400 and 1,600 sides. The post's top goes along, its sides close and are out of the raw offset, which then lies on 8 planes. The riser turns round, so the body as given is read together with the raw offset (`planar::Given`), and each plane of the body as given that the raw offset has nothing on was read in full as well: n + 2 more planes, each cutting every loop of both. A tread lowered past a many-sided pit, with the ledge beside it, did the same. `offset_faces`, `move_faces` and `replace_faces` all go through it.
+- **The rule** (`planar/idle.rs`). On such a plane only a loop of the body as given can part what is left, and it changes nothing where the raw offset is stock on both sides of it and the faces go out, or none and they go in. The raw offset is the same all over the hull of a loop's corners where each of its polygons stands apart from the loop's box or keeps the corners on one side. Loops that nothing touches and that share a corner are in one part of space, so one winding number (solid angles) does for all of them. A loop that may be cut, or whose winding number is not plain, has its plane read in full as before.
+- **Work and time**, `offset_faces`, Prove, median of 7, one CI runner each (the last one about 8 % slower than the others by the rows with nothing changed), before PF10982 | with it | now:
+
+| body | before | with PF10982 | now |
+|---|---|---|---|
+| post of 6 | 7,188; 0.57 ms | 45,140; 1.12 ms | 19,644; 0.88 ms |
+| post of 100 | 164,638; 3.03 ms | 1,635,336; 10.1 ms | 239,894; 3.99 ms |
+| post of 400 | 2,321,938; 17.8 ms | 21,171,484; 84.4 ms | 3,056,370; 21.3 ms |
+| post of 1,600 | 36,151,138; 189 ms | 319,924,422; 1,097 ms | 46,632,626; 208 ms |
+| pit of 6 | 7,764; 0.58 ms | 43,457; 1.11 ms | 21,311; 0.87 ms |
+| pit of 100 | 169,538; 3.15 ms | 1,533,665; 9.73 ms | 327,101; 4.51 ms |
+| pit of 400 | 2,340,638; 19.0 ms | 19,752,103; 78.9 ms | 4,337,897; 29.7 ms |
+| pit of 1,600 | 36,225,038; 210 ms | 297,566,033; 1,011 ms | 66,937,817; 341 ms |
+
+- **What is left over the time before.** With the riser staying the work is 46.3 million at 1,600 sides against 36.2, in the same time: polygons read for each sample were not charged before, and what is left of a face that may close is now read. With the riser used up the body as given is cut by the raw offset's own 8 planes, which is most of the rest on a small body. Over a pit its floor and the tread's old hole stand above the new tread, and each piece there is read against both outlines: up to half as much time again at 1,600 sides. That is what PF10982's rule needs, by the way a loop is read here, corner by corner.
+- Tests: `swallowed_post.rs` (volumes by hand, all three operations, both modes; the work with the riser used up against that with it staying), `planar/idle.rs` (the verdicts, every short grant, the stop). sampled: none. retries: none.

@@ -1159,7 +1159,8 @@ impl Soup {
             on.push(s);
         }
         // perf: only where an edge turned: the loops of the body as given are cut by every plane as the raw
-        // offset's are, so at most twice the segments there; without it the body is wrong.
+        // offset's are, so at most twice the segments there, and read on planes of their own only where they
+        // may change something ([`idle`]); without it the body is wrong.
         // Where both ends of one that turns are beside each other, it is a corner of four but for the
         // resolution, and the body as given and the raw offset lie too close to be read together.
         let mut fine = false;
