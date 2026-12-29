@@ -418,7 +418,15 @@ impl<O: SolutionObject> Solution<O> {
     /// Whether two nodes-only solutions name the same nodes. The nodes of a point or a range
     /// only say where it was found, and are not compared.
     fn same_nodes(&self, other: &Self) -> bool {
-        self.kind != SolutionKind::Nodes || self.nodes == other.nodes
+        // perf: out of line, so that a point or a range pays for the test of its kind alone
+        #[inline(never)]
+        fn named_alike(
+            a: &[Option<NodeId>; MAX_OBJECTS],
+            b: &[Option<NodeId>; MAX_OBJECTS],
+        ) -> bool {
+            a == b
+        }
+        self.kind != SolutionKind::Nodes || named_alike(&self.nodes, &other.nodes)
     }
 
     /// Where `other`'s start (or, for [`End::End`] and a range `other`, its end) lies against
