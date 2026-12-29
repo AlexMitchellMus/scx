@@ -32,8 +32,8 @@ pub enum ResourceError {
     Missing(u32),
     /// The number identifies something other than the required kind.
     WrongKind(u32),
-    /// The number has a target of the required kind, and another element of this document,
-    /// of any kind and in any section, has the same number. None was chosen.
+    /// The number has a target of the required kind, and a second QIF element of this
+    /// document, of any kind and anywhere, has the same number. None was chosen.
     Ambiguous(u32),
     /// The reference names another document. No local lookup was made.
     External {
@@ -105,7 +105,7 @@ pub(super) fn is_exact(parent: &str, name: &str) -> bool {
     }
 }
 
-/// How many elements of the document have each number that a link asks for: one, or two for
+/// How many QIF elements of the document have each number that a link asks for: one, or two for
 /// any more.
 pub(super) struct Numbers(BTreeMap<u32, u8>);
 
@@ -126,9 +126,10 @@ impl Numbers {
             let xml::Event::Start(e) = event else {
                 continue;
             };
-            if !e.ours {
-                reader.skip_element()?;
-            } else if let Some((_, value)) = e.given.iter().find(|(name, _)| name == "id")
+            // An element of another namespace has no number of the document, but one of the
+            // document's may stand inside it.
+            if e.ours
+                && let Some((_, value)) = e.given.iter().find(|(name, _)| name == "id")
                 && let Some(number) = id(value.trim_matches(xml_space))
                 && let Some(count) = found.get_mut(&number)
             {
@@ -195,7 +196,8 @@ impl Reader<'_, '_> {
             });
         }
         match (targets.contains(&number), self.resources.numbers.of(number)) {
-            (true, 0 | 1) => Ok(number),
+            // The target itself is always counted.
+            (true, 1) => Ok(number),
             (true, _) => Err(ResourceError::Ambiguous(number)),
             (false, 0) => Err(ResourceError::Missing(number)),
             (false, _) => Err(ResourceError::WrongKind(number)),

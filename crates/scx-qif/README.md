@@ -94,7 +94,8 @@ when the item permits only one device, the reader never infers its use.
 
 `Skipped::Resource` gives the set, measurement, role and reason for each problem.
 A number with the wrong kind of target and one with no target are distinct. So is a
-number that any second element of the document has, read here or not: such a link is
+number that any second QIF element of the document has, read here or not and also inside
+an element of another namespace: such a link is
 left out. External references are reported without following them. Only XML's white
 space may stand round a number. A bad entry leaves the other local links, value and
 verdict intact. Readings that share an item each get its list: past the limit on

@@ -489,6 +489,35 @@ fn a_number_used_again_anywhere_leaves_the_link_out() {
     }
 }
 
+/// A QIF element inside one of another namespace still has its number. The other element's own
+/// `id` is no number of the document.
+#[test]
+fn a_number_is_used_again_inside_an_element_of_another_namespace() {
+    use ResourceRole::{ManufacturingProcess, PermittedDevice, UsedDevice};
+    let end = "</QIFDocument>";
+    let good = document(FIRST, &[reading(61, SECOND, PROCESS)]);
+    assert_eq!(good.matches(end).count(), 1);
+    let with = |more: &str| {
+        let xml = good.replace(end, &format!("{more}{end}"));
+        let r = results(xml.as_bytes()).unwrap();
+        diameter(&r);
+        r.skipped
+    };
+    for (role, number) in [
+        (PermittedDevice, 41),
+        (UsedDevice, 42),
+        (ManufacturingProcess, 71),
+    ] {
+        let again = [problem(role, ResourceError::Ambiguous(number))];
+        let inner = format!(r#"<MeasurementDevice id="{number}"/>"#);
+        assert_eq!(with(&inner), again);
+        let wrapped = format!(r#"<x:box xmlns:x="urn:ext"><x:in>{inner}</x:in></x:box>"#);
+        assert_eq!(with(&wrapped), again);
+        let other = format!(r#"<x:box xmlns:x="urn:ext" id="{number}"><x:in/></x:box>"#);
+        assert_eq!(with(&other), []);
+    }
+}
+
 /// A no-break space is data to XML, so a number with one is none, in a link, in its target and
 /// where numbers are counted. The rest of the reading is read as before.
 #[test]
