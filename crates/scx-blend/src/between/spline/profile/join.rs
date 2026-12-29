@@ -11,7 +11,7 @@ use scx_brep::{
     UseGeom, VertexId,
 };
 use scx_curve::{Circle, Curve, Curve2, Line, Line2};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{
@@ -24,7 +24,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_surface::blend::{Blend, Section, Side, Size, Support};
 use scx_surface::{Aim, Cylinder, GapError, Short, Surface, pcurve_edge_gap};
 
-use super::{BetweenError, Definition, Filled, Round, WallFace, contact};
+use super::{BetweenError, Definition, Filled, Round, WallFace, contact, paid, poles};
 use crate::MadeBlend;
 use crate::between::{MadeBetween, sheet};
 use crate::insert::use_bound;
@@ -140,7 +140,11 @@ fn cut(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Cut, BetweenError> {
-    let mut split = |e| {
+    let mut split = |e, end| {
+        // the edge's uses are sought in every loop of the plane it bounds
+        for l in draft.face(end).ok_or(Definition)?.loops() {
+            paid(1 + l.uses().len(), budget, cx.stop)?;
+        }
         let v = draft
             .split_edge_at(e, &params)
             .map_err(|_| BetweenError::WallCut { edge: e })?;
@@ -150,8 +154,9 @@ fn cut(
         Ok((a, middle, b))
     };
     let [bottom, top] = w.edges;
-    let (a, lo, b) = split(bottom)?;
-    let (c, hi, d) = split(top)?;
+    let [floor, cap] = w.ends;
+    let (a, lo, b) = split(bottom, floor)?;
+    let (c, hi, d) = split(top, cap)?;
     let [u, v] = params;
     let (first, up) = rail(draft, w, [a, c], (u, Forward), budget, cx)?;
     let (last, down) = rail(draft, w, [b, d], (v, Reversed), budget, cx)?;
@@ -280,20 +285,21 @@ type Path = Vec<(EdgeId, Sense)>;
 fn opened(
     draft: &Draft,
     id: FaceId,
-    middle: EdgeId,
-    sense: Sense,
+    (middle, sense): (EdgeId, Sense),
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(usize, Path), BetweenError> {
     let face = draft.face(id).ok_or(Definition)?;
     for (i, l) in face.loops().enumerate() {
-        let mut path: Path = l
-            .uses()
-            .map(|u| (u.record().edge, u.record().sense))
-            .collect();
-        if let Some(at) = path.iter().position(|&e| e == (middle, sense)) {
-            path.rotate_left(at + 1);
-            path.pop();
-            return Ok((i, path));
-        }
+        paid(1 + l.uses().len(), budget, stop)?;
+        let uses = l.uses().map(|u| (u.record().edge, u.record().sense));
+        let Some(at) = uses.clone().position(|e| e == (middle, sense)) else {
+            continue;
+        };
+        // the loop once more, from past the piece of rim round to it
+        paid(l.uses().len(), budget, stop)?;
+        let path = uses.clone().skip(at + 1).chain(uses.take(at)).collect();
+        return Ok((i, path));
     }
     Err(BetweenError::WallCut { edge: middle })
 }
@@ -305,14 +311,15 @@ fn join(
     faces: [FaceId; 2],
     middle: [EdgeId; 2],
     arcs: [EdgeId; 2],
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<(), BetweenError> {
     let [a, b] = faces;
     let [ma, mb] = middle;
     let floor = a == b;
     let sense = if floor { Forward } else { Reversed };
-    let (i, mut path) = opened(draft, a, ma, sense.reversed())?;
-    let (j, tail) = opened(draft, b, mb, sense.reversed())?;
+    let (i, mut path) = opened(draft, a, (ma, sense.reversed()), budget, cx.stop)?;
+    let (j, tail) = opened(draft, b, (mb, sense.reversed()), budget, cx.stop)?;
     if (floor && (i == j || i == 0 || j == 0))
         || (!floor
             && (i != 0
@@ -327,6 +334,11 @@ fn join(
     path.push((first, sense));
     path.extend(tail);
     path.push((last, sense));
+    // each edge's image on the plane
+    for (e, _) in &path {
+        let edge = draft.edge(*e).ok_or(Definition)?;
+        paid(1 + edge.shape().map_or(0, poles), budget, cx.stop)?;
+    }
     let surface = draft.face(a).ok_or(Definition)?.surface();
     let mut loops = draft
         .exact_loops(surface, &[path], cx.doc)
@@ -377,6 +389,7 @@ pub(super) fn close(
         [floor, other],
         [ca.middle[0], cb.middle[0]],
         [f.rims[0], r.rims[0]],
+        budget,
         cx,
     )?;
     join(
@@ -384,6 +397,7 @@ pub(super) fn close(
         [top, cap],
         [ca.middle[1], cb.middle[1]],
         [r.rims[1], f.rims[1]],
+        budget,
         cx,
     )?;
     cx.stop.check()?;
@@ -443,5 +457,62 @@ mod tests {
             ),
             Err(BetweenError::Contact { face, limit })
         );
+    }
+
+    /// A plate with `n` round holes, and the piece of rim a hole's loop starts with.
+    #[test]
+    fn the_loops_before_the_sought_one_are_paid_for_and_poll_the_stop() {
+        use scx_planar::{Region, Segment};
+        let mut works = Vec::new();
+        for n in [32_u32, 64, 128] {
+            let doc = Document::default();
+            let ring = |at: Point2, r: f64| -> Vec<Segment> {
+                let corners = [[r, 0.0], [0.0, r], [-r, 0.0], [0.0, -r]];
+                let corner = |k: usize| {
+                    let [x, y] = corners[k % 4];
+                    at + Vec2::new(x, y)
+                };
+                (0..4)
+                    .map(|k| Segment::line(corner(k), corner(k + 1)))
+                    .collect()
+            };
+            let holes = (0..n)
+                .map(|k| ring(Point2::new(4.0 * f64::from(k), 0.0), 1.0))
+                .collect();
+            let middle = Point2::new(2.0 * f64::from(n), 0.0);
+            let outer = ring(middle, 4.0 * f64::from(n) + 10.0);
+            let region = Region::new(outer, holes, doc.resolution()).unwrap();
+            let span = scx_make::Span::new(Length::ZERO, Length::from_mm(5.0));
+            let mut plain = PlainCx::new();
+            let body = scx_make::extrude(&region, &Frame::WORLD, span, &mut plain.cx(&doc))
+                .unwrap()
+                .body;
+            let floor = body
+                .faces()
+                .find(|f| f.loops().len() == n as usize + 1)
+                .unwrap();
+            let last = floor.loops().last().unwrap().uses().next().unwrap();
+            let sought = (last.edge().id(), last.sense());
+            let draft = body.edit();
+            let find = |limit: u64, stop: &Stop| {
+                let mut budget = Budget::new(limit);
+                let found = opened(&draft, floor.id(), sought, &mut budget, stop);
+                (found, budget.used())
+            };
+            let (found, used) = find(u64::MAX, &Stop::new());
+            let (i, path) = found.unwrap();
+            assert_eq!((i, path.len()), (n as usize, 3));
+            // a loop and its four uses each, and the found one again
+            assert_eq!(used, 5 * (u64::from(n) + 1) + 4);
+            let (short, _) = find(used - 5, &Stop::new());
+            assert!(matches!(short, Err(BetweenError::Exhausted(_))));
+            let stop = Stop::new();
+            stop.set();
+            let (stopped, paid) = find(u64::MAX, &stop);
+            assert!(matches!(stopped, Err(BetweenError::Stopped)));
+            assert_eq!(paid, 0);
+            works.push(used);
+        }
+        assert_eq!(works[2] - works[1], 2 * (works[1] - works[0]));
     }
 }
