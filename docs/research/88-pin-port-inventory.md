@@ -177876,3 +177876,20 @@ A sheet of several faces round one axis could be extended past the room its othe
 - **Measured**, union, common and difference in both orders and both modes, volumes against closed forms and a Full check: spindle grooves in sectors 576 of 576, a leaning ball mill's cuts 216 of 216.
 - **Left, refused by name:** the halves of a domed rod whose seam lies inside one of them (the second part). And row PF11683: a sector of 350 degrees joined with the 10 left, the seam opposite the side between them, under Prove; some overlapping sectors in one mode or the other; a piece cut out over the seam of a turned rod and put back, under Sample; some halves of a rod turned in one with its dome, under Prove. There the net's certified search ends without an answer.
 - Tests: `seam_walls.rs` in `scx-local`, `eval_tp.rs` in `scx-surface`. sampled: none new. retries: none.
+
+## PF7243 as built (2026-12-29): a floor and its rib thickened as one piece
+
+`scx_offset::thicken` takes a sheet with an edge of three or more faces (ruling D194), where the wall is the same on both
+sides. The module docs of `crates/scx-offset/src/shared_edge.rs` hold the rule, why no gap is left at the edge and why the
+order of the parts does not matter.
+
+- **Parts.** The faces that run on smoothly through the edge are one part; the rule is `scx_bodyq::partners`, taken out of the
+  stitch's `runs_on.rs` (PF7242) so that both read such an edge alike. Every other face there starts a part of its own.
+- **Body.** Each part is taken out with the sheet's ids (`Draft::remove_faces`), thickened as it would be alone, and joined by one
+  union. The history is one edit of the sheet (`Changes::reunite`).
+- **Refused, naming the edge** (`SheetWhy::Shared`): no two faces run on (`NoneRunsOn`), it is not clear which do (`Unclear`), a part
+  comes back to the edge (`OnItself`), the wall is not the same on both sides (`SideNotSaid`).
+- **Said:** `PartInsideWall`, a rib no higher than the wall reaches: it leaves no face on the body.
+- **The pin** has no such sheet: its stitch joins two of the faces and leaves the third beside them (docs/12
+  `three-sheets-on-one-edge-joins-two`).
+- **Open:** one-sided walls, with a side said for each part.

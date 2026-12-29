@@ -42,6 +42,9 @@
 //! face and another is met on their nets by the general intersector, its image's pcurves
 //! fitted.
 //!
+//! A sheet with an edge of three or more faces, a floor with a rib on it, is thickened as one
+//! piece where the wall is the same on both sides (row `PF7243`, `crate::shared_edge`).
+//!
 //! **Not built** (research 74 §91 Open): a crease whose offsets meet past a spline face's
 //! net (the convex side of a crease beside a spline face: the net is not extended); a spline
 //! face's smooth edge or seam off its iso lines; a crease sharp over part of its length only
@@ -251,6 +254,10 @@ pub fn thicken(
 ) -> Result<Done<Thickened>, OffsetError> {
     // The arguments are checked on the sheet as given, before it is read again.
     arguments(sheet_body, how, join, *cx.doc)?;
+    // Three or more faces on an edge: the sheet is thickened part by part and joined.
+    if crate::shared_edge::any(sheet_body) {
+        return crate::shared_edge::thickened(sheet_body, how, join, cx);
+    }
     // One budget for the whole operation: the reading, the thicken and its gate draw on it.
     // The operation's own charges are noted on the scratch once, however it ends, for a
     // caller metering its budget across it ([`Cx::metered`]); the gate's, metered inside,

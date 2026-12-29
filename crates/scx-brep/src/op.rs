@@ -1738,6 +1738,14 @@ pub enum WarningKind {
         /// shell at a thinner one.
         largest: Mm,
     },
+    /// A part of a sheet standing on another, a rib on a floor, is no higher than the floor's
+    /// thickness reaches: thickened, it lies wholly inside the floor and leaves no face on the body
+    /// (row `PF7243`). The body is right. The entity is a face of the part, of the sheet given, the
+    /// one with the lowest id. A part of which something still stands out is not named.
+    PartInsideWall {
+        /// How far to each side of the sheet the wall reaches.
+        reach: Mm,
+    },
     /// Both edges of a step lower than its two rounds are blended, and the flat at its foot is
     /// too narrow for the round there to stand where the top's round, left in its own place, puts
     /// it (row `PF9073`, ruling D165). So the foot's round kept its place instead, resting on the

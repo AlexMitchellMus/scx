@@ -188,6 +188,7 @@ mod recognize;
 mod rise;
 mod round_face;
 mod round_joint;
+mod runs_on;
 mod seam;
 mod section_nearest;
 mod section_rates;
@@ -344,6 +345,7 @@ pub use round_joint::{
     along_axis_to_plane, area_left, band_coverage, circle_joint_bands, circle_off_plane,
     circle_on_plane, ellipse_in_frame, join_on_circles, onto_cylinder, plane_meets_cylinder,
 };
+pub use runs_on::{AtEdge, Partner, partners};
 pub use section_nearest::{
     SectionNearest, SurfacePair, faces_nearest_in_section, nearest_in_plane,
 };
