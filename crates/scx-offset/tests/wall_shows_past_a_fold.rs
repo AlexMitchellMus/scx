@@ -38,6 +38,8 @@ const NOTCH: Folds = &[(-1.5, -0.2), (-1.49, 0.3)];
 /// The second fold at the corner of the two walls.
 /// Two folds up, the second less steep: the first run of the roof lies above the last one gone on.
 const LESS: Folds = &[(-2.0, 0.5), (-1.0, 0.25)];
+/// Down from the corner of the two walls on, and up again.
+const GUTTER: Folds = &[(0.0, -0.2), (2.0, 0.3)];
 const CROWN: Folds = &[(-1.0, 0.2), (0.0, -0.2)];
 const SHORT_CROWN: Folds = &[(-0.01, 0.2), (0.0, -0.2)];
 const SHORT: Folds = &[(-0.01, 0.2), (0.0, 0.4)];
@@ -383,6 +385,55 @@ fn a_wall_moves_past_a_short_ramp_as_the_end_wall_moves_in() {
                 assert_eq!(right, roof == RAMP, "{it:?}, {way:?}: {got:?} for {want}");
                 assert_eq!(got.is_some(), right, "{it:?}, {way:?}: {got:?} for {want}");
             }
+        }
+    }
+}
+
+/// The wall moves in along the next one, past the fold at 2: the edge that turns is the next wall's with the
+/// roof, and a wedge of roof was left standing over the bar, of up to 112 mm3.
+#[test]
+fn a_wall_moves_in_past_a_fold_beside_the_next_wall_or_is_refused() {
+    for pocket in [false, true] {
+        for by in [-1.0, -2.0, -6.0, -6.5, -7.0, -7.9] {
+            assert!(moved((pocket, -15.0, 0.12, GUTTER, by), 0.0).is_none());
+        }
+        for by in [-0.2, -0.1, 0.3] {
+            let it = (pocket, -15.0, 0.12, GUTTER, by);
+            let (got, want) = (moved(it, 0.0).unwrap(), by_hand(it));
+            assert!((got - want).abs() < 1e-6, "{it:?}: {got} for {want}");
+        }
+    }
+}
+
+/// The same where the next wall leans out and the wall moves out.
+#[test]
+fn a_wall_moves_out_past_a_fold_beside_the_next_wall_or_is_refused() {
+    const UP: Folds = &[(1.0, 1.2), (2.0, 0.0)];
+    const HAIR: Folds = &[(0.0, -0.2), (0.003, 0.3)];
+    for pocket in [false, true] {
+        for (fall, roof, by) in [(-0.25, UP, 0.675), (-0.3, HAIR, 2.5)] {
+            assert!(moved((pocket, -12.0, fall, roof, by), 0.0).is_none());
+        }
+    }
+}
+
+/// What is left past the fold is as thick as the wall's way less the next wall's fall up to there. Thinner
+/// than the resolution it is no piece of the body, and the move is made; thicker, the move is refused, however
+/// short it is.
+#[test]
+fn a_piece_thinner_than_the_resolution_refuses_no_move() {
+    const LATE: Folds = &[(0.0, -0.2), (4.0, 0.5)];
+    const SOON: Folds = &[(0.0, -0.2), (1.0, 0.3)];
+    for pocket in [false, true] {
+        // Side view first, walls that lean so little are refused for another reason.
+        for (fall, by) in [(1e-6, -1.2e-5), (2e-6, -1.2e-5), (2e-6, -1.6e-5)] {
+            let it = (pocket, -15.0, fall, LATE, by);
+            let got = moved_from(&body(it, Way::PlanFirst), it, 0.0, 0.0).unwrap();
+            let want = by_hand(it);
+            assert!((got - want).abs() < 1e-4, "{it:?}: {got} for {want}");
+        }
+        for by in [-2e-5, -3e-5, -4e-5] {
+            assert!(moved((pocket, -15.0, 5e-6, SOON, by), 0.0).is_none());
         }
     }
 }

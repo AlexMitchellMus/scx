@@ -1237,7 +1237,11 @@ impl Soup {
         }
         let passed: Vec<_> = backs
             .values()
-            .filter_map(|x| x.passed(&soup.planes))
+            .filter_map(|x| {
+                x.passed(&soup.planes, tol, |face, wall| {
+                    soup.has_edge_with(body, face, wall)
+                })
+            })
             .collect();
         if soup.shows(&passed, tol, budget, stop)? {
             return Err(topology(asks));
@@ -1388,9 +1392,16 @@ impl Soup {
         stop: &Stop,
     ) -> Result<bool, OffsetError> {
         for it in passed {
-            if let Some((src, out)) = it.alone {
-                if self.left_past(it, (src, out), tol, budget, stop)? {
-                    return Ok(true);
+            let asked = it.asked.iter().flatten();
+            if asked.clone().next().is_some() {
+                let mut left = 0;
+                for face in asked {
+                    if self.left_past(it, face, tol, budget, stop)? {
+                        left += 1;
+                        if face.enough || left == 2 {
+                            return Ok(true);
+                        }
+                    }
                 }
                 continue;
             }
@@ -1420,19 +1431,32 @@ impl Soup {
         Ok(false)
     }
 
-    /// Whether the face `src`, the only one at the edge `it` that moves, is left with a piece of itself along
-    /// that edge ([`shown`]).
+    /// Whether `face` had an edge with a face of the plane `wall` in the body as given.
+    fn has_edge_with(&self, body: &Brep, face: FaceId, wall: Key) -> bool {
+        let walls: BTreeSet<Src> = (self.polys.iter().zip(&self.on))
+            .filter(|&(_, &on)| on == wall)
+            .map(|(p, _)| p.src)
+            .collect();
+        body.face(face).is_some_and(|f| {
+            let edges = f.loops().flat_map(|l| l.uses().map(|u| u.edge()));
+            edges
+                .flat_map(|e| e.fins().map(|x| x.face))
+                .any(|o| o != face && walls.contains(&Src::Face(o)))
+        })
+    }
+
+    /// Whether `face` at the edge `it` is left with a piece of itself along that edge ([`shown`]).
     fn left_past(
         &self,
         it: &shown::Turned,
-        (src, out): (Src, Vec3),
+        face: &shown::Asked,
         tol: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, OffsetError> {
-        let mine = || self.polys.iter().filter(|p| p.src == src);
+        let mine = || self.polys.iter().filter(|p| p.src == face.src);
         read(budget, self.polys.len(), stop)?;
-        let Some(line) = shown::Line::new(it.to, out) else {
+        let Some(line) = shown::Line::new(it.to, face.out) else {
             return Ok(false);
         };
         let mut cuts = line.ends();
@@ -2055,24 +2079,55 @@ struct Round {
 }
 
 impl Round {
-    /// Read for the piece beside it ([`shown`]): an edge of a moved face between two that stay.
-    fn passed(&self, planes: &[Pl]) -> Option<shown::Turned> {
-        let [Some((a, true)), Some((z, true))] = self.ends else {
-            return None;
+    /// Read for the piece beside it ([`shown`]): an edge of a moved face between two that stay, and one of two
+    /// faces that stay where a face at its end moves past it.
+    /// `edge_with` tells whether a face had an edge with a plane's in the body as given.
+    fn passed(
+        &self,
+        planes: &[Pl],
+        tol: f64,
+        edge_with: impl Fn(FaceId, Key) -> bool,
+    ) -> Option<shown::Turned> {
+        let stay = self.ends.map(|end| end.map(|(_, stays)| stays));
+        let ask = |i: usize, enough: bool| {
+            let f = get(&self.faces, i, None)?;
+            Some(shown::Asked {
+                src: Src::Face(f.id),
+                out: f.n,
+                enough,
+            })
         };
-        let [on, over] = self.sides;
         let plane = |key| get(planes, key, Pl { n: ZERO, c: 0.0 });
-        self.moves.contains(&true).then(|| shown::Turned {
-            sides: [on, over].map(plane),
-            ends: [a, z].map(plane),
+        // The wall, the edge's two faces and the one at its other end bound the piece. That end is its only corner
+        // off the wall, so the piece is no thicker than it is far from the wall. A fold between the two only
+        // cuts it down.
+        let thin = |i: usize, other: Vec3| match get(&self.ends, i, None) {
+            Some((wall, false)) => {
+                let wall = plane(wall);
+                (wall.n.dot(other) - wall.c).abs() < tol
+            }
+            _ => false,
+        };
+        let asked = match self.moves {
+            [false, false] if thin(0, self.to[1]) || thin(1, self.to[0]) => return None,
+            [false, false] if stay.contains(&Some(false)) => {
+                let walls = || self.ends.iter().flatten().filter(|(_, stays)| !stays);
+                let new = |f: In| walls().all(|&(wall, _)| !edge_with(f.id, wall));
+                let [a, b] = self.faces.map(|f| f.is_some_and(new));
+                [ask(0, b), ask(1, a)]
+            }
+            _ if stay != [Some(true); 2] => return None,
+            [false, false] => return None,
+            [true, false] => [ask(0, true), None],
+            [false, true] => [None, ask(1, true)],
+            [true, true] => [None; 2],
+        };
+        Some(shown::Turned {
+            sides: self.sides.map(plane),
+            ends: self.ends.map(|end| end.map(|(key, _)| plane(key))),
             to: self.to,
             back: self.back,
-            alone: match (self.moves, self.faces) {
-                ([true, false], [Some(f), _]) | ([false, true], [_, Some(f)]) => {
-                    Some((Src::Face(f.id), f.n))
-                }
-                _ => None,
-            },
+            asked,
         })
     }
 }

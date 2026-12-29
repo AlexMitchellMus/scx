@@ -16,9 +16,14 @@
 //! not be there. It is asked beside every stretch of the edge between two corners or crossings of the outline,
 //! so no such piece lies between two places. The tetrahedron is asked only where both faces move.
 //!
-//! Only an edge of the moved face is looked at, between faces that stay at its two ends. Where a face at the
-//! end moves past the edge, the same piece may be what is asked (a tread raised past the next one), and
-//! this does not tell the two apart.
+//! An edge between two faces that stay turns too, where the moved wall that ends it passes its other end: the
+//! next wall's edge with the roof, where the wall moves in along it past a fold. There both faces are asked
+//! by their own outlines. A piece left of one of them may be what was asked: a tread raised past the next one
+//! turns its riser over and leaves a piece of the side beside it. The tread had an edge with the riser. So one
+//! piece is enough only where the wall had no edge with the other face, the one that turns over: it touched it
+//! at a corner of four at most, and nothing asked for that face the other way round. Two pieces always are:
+//! nothing turns over there, both go on past where they end. An edge of a moved face with another moved face
+//! at its end is not looked at.
 //!
 //! The piece is read at five places. Where it shows at one of them the body is wrong there. They vouch for
 //! no body: a piece that shows at none, or where the number lies too near a half to be told, leaves the
@@ -29,19 +34,29 @@ use scx_num::vector3d::Vec3;
 
 use super::{Pl, Src, meet3};
 
+/// A face at an edge that turned, asked whether a piece of it is left there.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Asked {
+    pub src: Src,
+    /// The way it looks.
+    pub out: Vec3,
+    /// Whether its piece alone tells that the body would be wrong; else both faces must have one.
+    pub enough: bool,
+}
+
 /// An edge of the raw offset that comes out the other way round.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Turned {
     /// The planes of the two faces at it: the one whose loop is read, and the one across.
     pub sides: [Pl; 2],
-    /// The planes at its start and at its end.
-    pub ends: [Pl; 2],
+    /// The planes at its start and at its end, where they are known.
+    pub ends: [Option<Pl>; 2],
     /// Where those are, in the loop's order.
     pub to: [Vec3; 2],
     /// Whether the loop runs the other way round the face's outward normal.
     pub back: bool,
-    /// The one of its two faces that moves, where the other stays, and the way it looks.
-    pub alone: Option<(Src, Vec3)>,
+    /// Which of its two faces are asked by their outlines; the tetrahedron is, where none.
+    pub asked: [Option<Asked>; 2],
 }
 
 /// The plane of a face with an edge of it that comes out the other way round: the edge along the first axis,
@@ -110,7 +125,9 @@ pub(super) struct Piece {
 impl Turned {
     /// `None` where three of the planes meet in no point, and where the piece is no thicker than `tol`.
     pub(super) fn piece(&self, tol: f64) -> Option<Piece> {
-        let ([on, over], [c, d], [p, q]) = (self.sides, self.ends, self.to);
+        let ([on, over], [Some(c), Some(d)], [p, q]) = (self.sides, self.ends, self.to) else {
+            return None;
+        };
         let end = |a: Pl| meet3((a.n, a.c), (c.n, c.c), (d.n, d.c));
         let (r, s) = (end(on)?, end(over)?);
         let six = (p - r).cross(q - r).dot(s - r);
@@ -151,10 +168,10 @@ mod tests {
         };
         Turned {
             sides: [pl(0.0, 0.0, 1.0, 0.0), pl(0.0, 1.0, 0.0, 0.0)],
-            ends: [pl(1.0, 0.0, 0.0, 0.0), pl(1.0, 1.0, 1.0, 3.0)],
+            ends: [pl(1.0, 0.0, 0.0, 0.0), pl(1.0, 1.0, 1.0, 3.0)].map(Some),
             to: [Vec3::new(0.0, 0.0, 0.0), Vec3::new(3.0, 0.0, 0.0)],
             back,
-            alone: None,
+            asked: [None; 2],
         }
     }
 
