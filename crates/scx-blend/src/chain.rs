@@ -2276,7 +2276,7 @@ pub(crate) fn read_units(curve: &Curve) -> u64 {
 }
 
 /// A share of `interval`, from its start or its `last` end, over which all of `curve` is proved within
-/// `reach` of that end ([`Curve::stays_within`]), a curve that leaves and comes back too: at least
+/// `reach` of `at` ([`Curve::stays_within`]), a curve that leaves and comes back too: at least
 /// 63/64 of the longest whose end is, for a curve that only leaves; 0 where none is proved. Each
 /// proof is paid by `pay` before it is tried.
 ///
@@ -2287,16 +2287,15 @@ pub(crate) fn proved_by<E>(
     curve: &Curve,
     interval: Extent1d,
     last: bool,
-    reach: f64,
+    (at, reach): (Point3, f64),
     pay: &mut impl FnMut(u64) -> Result<(), E>,
 ) -> Result<f64, E> {
     let place = |s: f64| interval.evaluate(if last { 1.0 - s } else { s });
-    let from = curve.point(place(0.0));
     let units = read_units(curve);
     let mut within = |s: f64| {
         pay(units)?;
-        Ok(curve.point(place(s)).distance(from) <= reach
-            && curve.stays_within(place(0.0), place(s), from, reach))
+        Ok(curve.point(place(s)).distance(at) <= reach
+            && curve.stays_within(place(0.0), place(s), at, reach))
     };
     let mut hi = 1.0;
     if within(hi)? {

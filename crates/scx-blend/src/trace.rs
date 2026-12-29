@@ -18947,7 +18947,8 @@ impl<'a> Tracer<'a> {
             CurveError::Stopped => Err(TraceError::Stopped),
             _ => Ok(false),
         };
-        let within = self.tol + c.accuracy - off;
+        // as a foot is held, by the stored rail
+        let within = self.tol + c.accuracy;
         // the places it comes to the edge at, along the rail and along the edge
         let mut places: Vec<(f64, f64)> = [0.0, 1.0]
             .into_iter()
@@ -18956,6 +18957,12 @@ impl<'a> Tracer<'a> {
             .collect();
         for (t, (_, v)) in c.interval.into_iter().zip(c.ends) {
             budget.charge(1)?;
+            // a foot at the edge's very end reads past it by rounding, and so does the end's
+            for (s, at) in [0.0, 1.0].into_iter().zip(way.ends) {
+                if at.distance(v) <= within {
+                    places.push((s, t));
+                }
+            }
             match rail.invert_within(v, Some(&whole), budget, stop) {
                 Ok(Inversion::Inside(f)) if f.distance <= within => places.push((f.at, t)),
                 Ok(_) => {}
@@ -18973,63 +18980,85 @@ impl<'a> Tracer<'a> {
             }
             _ => return Ok(None),
         };
-        if rail.point(first.0).distance(rail.point(until.0)) > within {
-            let (from, to) = (first.1, until.1);
-            // round a whole circle or ellipse the shorter way may lead over where it closes
-            let turn = match c.curve {
-                Curve::Circle(_) | Curve::Ellipse(_) if c.ends[0].0 == c.ends[1].0 => over.length(),
-                _ => 0.0,
-            };
-            let to = if to - from > 0.5 * turn {
-                to - turn
-            } else if from - to > 0.5 * turn {
-                to + turn
+        // round a whole circle or ellipse the shorter way may lead over where it closes
+        let turn = match c.curve {
+            Curve::Circle(_) | Curve::Ellipse(_) if c.ends[0].0 == c.ends[1].0 => over.length(),
+            _ => 0.0,
+        };
+        // whether the two run paired within the tolerance from one place to another
+        let along = |from: (f64, f64), to: (f64, f64), budget: &mut Budget| {
+            let t = if to.1 - from.1 > 0.5 * turn {
+                to.1 - turn
+            } else if from.1 - to.1 > 0.5 * turn {
+                to.1 + turn
             } else {
-                to
+                to.1
             };
             budget.charge(read_units(rail) + read_units(c.curve))?;
-            let along = rail.proved_along(
-                c.curve,
-                [first.0, from],
-                [until.0, to],
-                within,
-                budget,
-                stop,
-            );
-            if !along.or_else(failed)? {
-                return Ok(None);
-            }
+            (rail.proved_along(c.curve, [from.0, from.1], [to.0, t], within, budget, stop))
+                .or_else(failed)
+        };
+        if rail.point(first.0).distance(rail.point(until.0)) > within
+            && !along(first, until, budget)?
+        {
+            return Ok(None);
         }
-        // before the first and after the last: held by it, then apart
-        let mut on = [first.0, until.0];
-        for (at, t, before) in [(first.0, first.1, true), (until.0, until.1, false)] {
-            let ends = if before { (0.0, at) } else { (at, 1.0) };
-            let Some(rest) = Extent1d::new(ends.0, ends.1).filter(|r| r.length() > 0.0) else {
+        let (mut from, mut to) = (first.0, until.0);
+        for (place, before, on) in [(first, true, &mut from), (until, false, &mut to)] {
+            let end = if before { 0.0 } else { 1.0 };
+            let part = |a: f64, b: f64| Extent1d::new(a.min(b), a.max(b));
+            let Some(rest) = part(place.0, end).filter(|r| r.length() > 0.0) else {
                 continue;
             };
-            let room = within - rail.point(at).distance(c.curve.point(t));
-            let held = proved_by(rail, rest, before, room, &mut |n| {
+            // about the edge's own point: a rail that crosses it there is held on either side
+            let by = (c.curve.point(place.1), within);
+            let held = proved_by(rail, rest, before, by, &mut |n| {
                 stop.check().map_err(|_| TraceError::Stopped)?;
                 Ok::<_, TraceError>(budget.charge(n)?)
             })?;
-            let from = rest.evaluate(if before { 1.0 - held } else { held });
-            if before {
-                on[0] = from;
-            } else {
-                on[1] = from;
-            }
+            *on = rest.evaluate(if before { 1.0 - held } else { held });
             if held >= 1.0 {
                 continue;
             }
-            let ends = if before { (0.0, from) } else { (from, 1.0) };
-            let Some(rest) = Extent1d::new(ends.0, ends.1) else {
+            let rest = part(*on, end);
+            if let Some(rest) = rest
+                && apart(rail, rest, c, (over, *off), budget, stop)?
+            {
+                continue;
+            }
+            // one that crosses at a slant or grazes is held for longer than about one point: as far
+            // as its feet are near, less a tenth
+            let (mut near, mut far) = (None, end);
+            for _ in 0..8 {
+                let s = 0.5 * (near.map_or(*on, |x: (f64, f64)| x.0) + far);
+                stop.check().map_err(|_| TraceError::Stopped)?;
+                budget.charge(1)?;
+                match (c.curve).invert_within(rail.point(s), Some(&over), budget, stop) {
+                    Ok(Inversion::Inside(f)) if f.distance <= 0.9 * within => {
+                        near = Some((s, f.at));
+                    }
+                    Ok(_) => far = s,
+                    Err(e) => {
+                        failed(e)?;
+                        far = s;
+                    }
+                }
+            }
+            let Some(last) = near else {
+                return Ok(None);
+            };
+            if !along(place, last, budget)? {
+                return Ok(None);
+            }
+            *on = last.0;
+            let Some(rest) = part(last.0, end) else {
                 return Ok(None);
             };
             if !apart(rail, rest, c, (over, *off), budget, stop)? {
                 return Ok(None);
             }
         }
-        Ok(Some(on))
+        Ok(Some([from, to]))
     }
 
     /// Whether a leg's limit is no end of the rail: the edge is closed and the leg ends at

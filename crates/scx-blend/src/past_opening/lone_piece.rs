@@ -344,8 +344,9 @@ fn parts(
     let mut left = [[0.0; 2]; 2];
     for (k, left) in left.iter_mut().enumerate() {
         if carry.get(k) == Some(&true) {
+            let end = curve.point(interval.evaluate(if k == 1 { 1.0 } else { 0.0 }));
             for (left, reach) in left.iter_mut().zip([reach, BY_A_RAIL * reach]) {
-                *left = crate::chain::proved_by(curve, interval, k == 1, reach, pay)?;
+                *left = crate::chain::proved_by(curve, interval, k == 1, (end, reach), pay)?;
             }
         }
     }
