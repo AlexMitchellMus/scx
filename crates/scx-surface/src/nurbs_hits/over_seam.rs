@@ -11,12 +11,14 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
-use super::{Gate, distance_squared, end_reach, float_foot, seam_home, slid_along};
+use super::{
+    Gate, distance_squared, end_reach, float_foot, paid, seam_home, slid_along, span_blocks,
+};
 use crate::error::SurfaceError;
 use crate::nurbs_invert;
-use crate::patch::Patch;
+use crate::patch::{Jet1, Patch};
 use crate::surface::Surface;
 
 /// The most times a run is halved: a stretch of it a millionth of the run long that is still not
@@ -121,13 +123,24 @@ pub(super) fn run_holds(
         ]
     };
     let [a, b] = ends.map(onto);
+    let mut gaps = [None; 2];
     let mut left = vec![((run.min(), a), (run.max(), b), 0_u32)];
     while let Some(((t0, a), (t1, b), cut)) = left.pop() {
         stop.check().map_err(|_| SurfaceError::Stopped)?;
         budget.charge(1).map_err(SurfaceError::Exhausted)?;
         let tm = 0.5 * (t0 + t1);
         let middle = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
-        if stretch_holds(c, s, n, [t0, tm, t1], [a, b], reach, budget)? {
+        if stretch_holds(
+            c,
+            s,
+            n,
+            [t0, tm, t1],
+            [a, b],
+            reach,
+            &mut gaps,
+            budget,
+            stop,
+        )? {
             continue;
         }
         if cut == HALVINGS || !(t0 < tm && tm < t1) {
@@ -227,11 +240,43 @@ fn tail_held(
     run_holds(c, s, n, se, parts, tail, tol, budget, stop)
 }
 
+/// The point and the first partials of `n` over `uv`, a box on its own knots, on the spans it lies
+/// on there alone. `None` where they have no bound. `pay` is asked for each block of spans before it
+/// is read ([`span_blocks`]).
+///
+/// # Errors
+///
+/// The first error of `pay`.
+fn jet_in_place<E>(
+    n: &NurbsSurface<3>,
+    [u, v]: [Ivl; 2],
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<Jet1>, E> {
+    let mut all: Option<Jet1> = None;
+    for (u, us) in span_blocks(n, ParamAxis::U, u) {
+        for (v, vs) in span_blocks(n, ParamAxis::V, v) {
+            pay(us * vs)?;
+            let Ok(jet) = n.partials_over_continued::<1>([u, v], 0, About::Middle) else {
+                return Ok(None);
+            };
+            let at = |i, j| jet.get(i, j).map(|[x, y, z]| Vec3 { x, y, z });
+            let (Some(p), Some(su), Some(sv)) = (at(0, 0), at(1, 0), at(0, 1)) else {
+                return Ok(None);
+            };
+            let here = Jet1 { p, su, sv };
+            all = Some(all.map_or(here, |all| all.hull(&here)));
+        }
+    }
+    Ok(all)
+}
+
 /// Whether the curve over `[t0, t1]` is proved within `reach` of the surface along the straight
 /// path from `a` at `t0` to `b` at `t1` ([`run_holds`]); `tm` is a parameter between, or an end.
 ///
 /// The path is the segment itself, `a + (b - a) (t - t0) / (t1 - t0)`: its slope and its place at
 /// `tm` are enclosed, and it never leaves the box of `a` and `b`, so never the face they are on.
+/// `gaps` keeps the net's steps at its cuts, each read once, and paid for.
+#[allow(clippy::too_many_arguments)]
 fn stretch_holds(
     c: &Curve,
     s: &Surface,
@@ -239,7 +284,9 @@ fn stretch_holds(
     [t0, tm, t1]: [f64; 3],
     [a, b]: [[f64; 2]; 2],
     reach: Ivl,
+    gaps: &mut [Option<f64>; 2],
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, SurfaceError> {
     if !(t0 <= tm && tm <= t1) {
         return Ok(false);
@@ -263,8 +310,19 @@ fn stretch_holds(
     let (Some([u, du, um]), Some([v, dv, vm])) = (along(a0, b0), along(a1, b1)) else {
         return Ok(false);
     };
-    let mut over =
-        |u: Ivl, v: Ivl| Patch::jet1_over_pieces(s, u, v, budget).map_err(SurfaceError::Exhausted);
+    // Where a period does not meet the knots, the next copy lies over the knots' last spans: a box on
+    // the knots is read there on its own spans, not on that copy's.
+    let own = [(ParamAxis::U, u), (ParamAxis::V, v)].map(|(axis, x)| {
+        let (a, b) = n.knot_vector(axis).ends();
+        (a <= x.lo && x.hi <= b, n.period_meets_knots(axis))
+    });
+    let in_place = own.iter().all(|&(on, _)| on) && own.iter().any(|&(_, meets)| !meets);
+    let mut over = |u: Ivl, v: Ivl| {
+        if in_place {
+            return jet_in_place(n, [u, v], &mut paid(budget, stop));
+        }
+        Patch::jet1_over_pieces(s, u, v, budget).map_err(SurfaceError::Exhausted)
+    };
     let (Some(over), Some(at)) = (over(u, v)?, over(um, vm)?) else {
         return Ok(false);
     };
@@ -279,18 +337,24 @@ fn stretch_holds(
         gap(point.z, at.p.z, way.z, over.su.z, over.sv.z),
     ];
     let mut most = reach;
-    for (axis, x) in [(ParamAxis::U, u), (ParamAxis::V, v)] {
-        let Some(period) = n.period(axis) else {
+    for ((axis, x), kept) in [(ParamAxis::U, u), (ParamAxis::V, v)].into_iter().zip(gaps) {
+        let Some(period) = n.period(axis).filter(|_| !in_place) else {
             continue;
         };
         let d = n.knot_vector(axis).domain();
         // the copies' ends the box may hold, one of them at least where it holds any
         let turns = |x: f64| (x - d.min()) / period;
         if turns(x.lo).floor() != turns(x.hi).floor() || turns(x.lo).fract() == 0.0 {
-            let Some(jump) = n.cut_gap(axis) else {
-                return Ok(false);
+            let gap = if let Some(gap) = *kept {
+                gap
+            } else {
+                let gap = n.cut_gap_paid(axis, paid(budget, stop))?;
+                *kept.insert(gap.unwrap_or(f64::INFINITY))
             };
-            most = most - Ivl::from(jump);
+            if !gap.is_finite() {
+                return Ok(false);
+            }
+            most = most - Ivl::from(gap);
         }
     }
     let far = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
@@ -421,7 +485,18 @@ mod tests {
         let s = Surface::from(n.clone());
         let reach = Ivl::from(end_reach(TOL));
         let holds = |c: &Curve, t: [f64; 3], feet: [[f64; 2]; 2]| {
-            stretch_holds(c, &s, &n, t, feet, reach, &mut Budget::new(1_000)).unwrap()
+            stretch_holds(
+                c,
+                &s,
+                &n,
+                t,
+                feet,
+                reach,
+                &mut [None; 2],
+                &mut Budget::new(1_000),
+                &Stop::new(),
+            )
+            .unwrap()
         };
         for (past, on) in [(1.3, false), (0.9, true)] {
             let (c, run) = up_the_seam(5, past, false);

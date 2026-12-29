@@ -353,14 +353,61 @@ fn a_box_too_far_out_to_place_answers_only_with_what_it_holds() {
             "{t:e}"
         );
     }
-    // a period wide, the box holds the whole net wherever it is: a run on it is one of the box
-    for t in [1.0, told + 2.0, -(told + 2.0)] {
-        let got = ask([t, t + 1.0], run.0, run.1).unwrap();
+    // a period wide or two, the box holds the whole net wherever it is: a run on it is one of the box
+    for (t, wide) in [1.0, told + 2.0, -(told + 2.0)]
+        .into_iter()
+        .flat_map(|t| [(t, 1.0), (t, 2.0)])
+    {
+        let got = ask([t, t + wide], run.0, run.1).unwrap();
         assert!(
             matches!(got[..], [CurveSurfaceHit::Overlap { .. }]),
             "{t:e}: {got:?}"
         );
     }
+}
+
+/// The period of [`spiked`] ends before its last spans, so no other copy holds them, however many
+/// periods a box is wide: a line up the wall at `1.5 H` lies on a box that holds that place of the
+/// knots as they are, and is not told of another (t2 1385D).
+#[test]
+fn a_run_on_the_spans_past_a_rounded_period_is_one_only_of_a_box_on_the_knots() {
+    let s = Surface::Nurbs(Arc::new(spiked()));
+    let l = Line::new(Point3::new(1.5, 2.5, 0.1), Vec3::Z)
+        .unwrap()
+        .into();
+    let ce = Extent1d::new(0.0, 0.5).unwrap();
+    let zone = Resolution::new(Length::from_mm(1e-6)).unwrap();
+    let ask = |r: [f64; 2]| {
+        let uv = Extent2d::from_bounds(r[0], 0.0, r[1], 1.0).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        intersect_curve(&l, &ce, &s, &uv, zone, &mut budget, &stop)
+    };
+    let run = [CurveSurfaceHit::Overlap { t: ce }];
+    let mut wrong = Vec::new();
+    for (r, want) in [
+        ([-FAR, 4.0 * H], Some(&run[..])),
+        ([H, 3.0 * H], Some(&run[..])),
+        ([H, 1.0], Some(&run[..])),
+        ([-3.0 * FAR, FAR], Some(&run[..])),
+        ([-FAR - 1.0, 5.0 * H], Some(&run[..])),
+        ([5.0 * H, 1.0], Some(&[])),
+        ([FAR, 2.0 * FAR], None),
+        ([FAR, 3.0 * FAR], None),
+        ([-3.0 * FAR, -FAR], None),
+        ([FAR, 9.0 * FAR], None),
+        ([-9.0 * FAR, -FAR], None),
+    ] {
+        let got = ask(r);
+        let right = match (&got, want) {
+            (Ok(hits), Some(want)) => hits == want,
+            (Err(SurfaceError::Undecided { .. }), None) => true,
+            _ => false,
+        };
+        if !right {
+            wrong.push(format!("{r:?}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The line `y = 2.5` half way up a wall crosses [`spiked`] at `1.5 H` and `2.5 H`, and is found on

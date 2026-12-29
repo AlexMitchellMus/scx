@@ -466,7 +466,8 @@ fn intersect_core(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
-    let Some(SeamParts { parts, past }) = seam_parts(n, se, tol, &mut paid(budget, stop))? else {
+    let Some(SeamParts { parts, past, proof }) = seam_parts(n, se, tol, &mut paid(budget, stop))?
+    else {
         let whole = [false; 2];
         return intersect_in(c, ce, s, n, (se, whole), tol, fine, ranged, budget, stop)
             .map(|(hits, told)| (hits, told == Told::Ranged));
@@ -505,37 +506,41 @@ fn intersect_core(
         })
         .collect();
     // A run lies on the parts, which may reach past `se`: it is one of `se` where they reach no
-    // way in space, else only where it is proved on `se` itself, which a copy not told cannot be.
+    // way in space, else only where it is proved on what is known to be `se`'s. Where a part's were
+    // told by a search the check refused before (`to_prove`), a run is always proved.
     // perf: the partials over each span of the parts, only where a run was found on them.
-    if let (Some(run), None) = (runs.first(), &to_prove) {
-        let Some(past) = past else {
-            return Err(SurfaceError::Undecided { t: run.min() });
-        };
-        if !past_little(n, &parts, past, tol, budget, stop)? {
-            for &run in &runs {
-                if !over_seam::run_holds(c, s, n, se, &parts, run, tol, budget, stop)? {
-                    return Err(SurfaceError::Undecided { t: run.mid() });
-                }
-            }
+    let close = match past {
+        _ if runs.is_empty() => true,
+        Some(past) if to_prove.is_none() => {
+            past_little(n, &parts, past, tol, &mut paid(budget, stop))?
         }
-    }
-    // perf: the runs joined, only where a part's were told by a search the check refused before.
-    if let Some(open) = to_prove {
-        if let (Some(run), None) = (runs.first(), past) {
-            return Err(SurfaceError::Undecided { t: run.min() });
-        }
+        _ => false,
+    };
+    if !close || to_prove.is_some() {
         for &run in &runs {
-            if !over_seam::run_holds(c, s, n, se, &parts, run, tol, budget, stop)? {
+            let held = match &proof {
+                Some((se, parts)) => {
+                    over_seam::run_holds(c, s, n, se, parts, run, tol, budget, stop)?
+                }
+                None => false,
+            };
+            if !held {
                 return Err(SurfaceError::Undecided { t: run.mid() });
             }
         }
-        // A run that ends at the cut goes on in the next part, and neither part's reading of its
-        // own piece is one of the whole: a piece told as points is asked nothing above. Only a
-        // proved run that holds it answers for it.
-        for piece in open {
-            if !over_seam::piece_held(c, s, n, se, &parts, &runs, piece, tol, budget, stop)? {
-                return Err(SurfaceError::Undecided { t: piece.mid() });
+    }
+    // A run that ends at the cut goes on in the next part, and neither part's reading of its
+    // own piece is one of the whole: a piece told as points is asked nothing above. Only a
+    // proved run that holds it answers for it.
+    for piece in to_prove.into_iter().flatten() {
+        let held = match &proof {
+            Some((se, parts)) => {
+                over_seam::piece_held(c, s, n, se, parts, &runs, piece, tol, budget, stop)?
             }
+            None => false,
+        };
+        if !held {
+            return Err(SurfaceError::Undecided { t: piece.mid() });
         }
     }
     Ok((out, any_ranged))
@@ -801,28 +806,73 @@ fn reaches_little<E>(
     tol: f64,
     pay: &mut impl FnMut(u64) -> Result<(), E>,
 ) -> Result<bool, E> {
-    let Some(step) = n.cut_gap_paid(axis, pay)?.filter(|&g| g <= 0.5 * tol) else {
-        return Ok(false);
-    };
-    let (uv, order) = match axis {
-        ParamAxis::U => ([past, other], (1, 0)),
-        ParamAxis::V => ([other, past], (0, 1)),
-    };
-    let Ok(jet) = n.partials_over_lifted::<1>(uv, About::Middle) else {
+    let gap = n.cut_gap_paid(axis, &mut *pay)?;
+    let Some(step) = gap.filter(|&g| g <= 0.5 * tol) else {
         return Ok(false);
     };
     let wide = Ivl::from(past.hi) - Ivl::from(past.lo);
-    Ok((jet.get(order.0, order.1))
-        .is_some_and(|d| (dot(d, d).sqrt() * wide + Ivl::from(step)).hi <= 0.5 * tol))
+    let across = axis.opposite();
+    let own = n.own_parts(across, other).unwrap_or_else(|| vec![other]);
+    for (over, spans) in own.into_iter().flat_map(|t| span_blocks(n, across, t)) {
+        pay(spans)?;
+        let (uv, order) = match axis {
+            ParamAxis::U => ([past, over], (1, 0)),
+            ParamAxis::V => ([over, past], (0, 1)),
+        };
+        let Ok(jet) = n.partials_over_lifted::<1>(uv, About::Middle) else {
+            return Ok(false);
+        };
+        let little = (jet.get(order.0, order.1))
+            .is_some_and(|d| (dot(d, d).sqrt() * wide + Ivl::from(step)).hi <= 0.5 * tol);
+        if !little {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The most spans of one direction a bound is taken over at once, between two looks at the budget
+/// and the stop ([`span_blocks`]).
+const SPANS_AT_ONCE: usize = 8;
+
+/// `t`, a range of `n`'s own knots along `axis`, cut at its lines into ranges of at most
+/// [`SPANS_AT_ONCE`] spans, each with how many it holds. The first line is found by halving, so the
+/// knots outside `t` cost nothing.
+fn span_blocks(
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    t: Ivl,
+) -> impl Iterator<Item = (Ivl, u64)> + '_ {
+    let mut from = Some(t.lo);
+    core::iter::from_fn(move || {
+        let lo = from?;
+        let lines = (n.knot_vector(axis).breakpoints_from(lo))
+            .map(|(at, _)| at)
+            .filter(|&at| lo < at)
+            .take_while(|&at| at < t.hi)
+            .take(SPANS_AT_ONCE);
+        let (count, last) = lines.fold((0, lo), |(k, _), at| (k + 1, at));
+        if count == SPANS_AT_ONCE {
+            from = Some(last);
+            return Some((Ivl::new(lo, last), count as u64));
+        }
+        from = None;
+        Some((Ivl::new(lo, t.hi), count as u64 + 1))
+    })
 }
 
 /// The parts of a net's own domain a box is searched on ([`seam_parts`]).
 pub(crate) struct SeamParts {
     /// The parts: together they hold all the box holds, and may hold more.
     pub(crate) parts: Vec<Extent2d>,
-    /// How much further than the box they reach in `u` and in `v`, rounded up. `None` where the box's
-    /// copy cannot be told, and a part is the whole of the knots for that alone.
+    /// How much further than the box they reach in `u` and in `v`, rounded up. `None` where that is
+    /// not told by their width: the box's copy cannot be told, or its copies are not the knots', as
+    /// where the period does not meet them ([`NurbsSurface::period_meets_knots`]) and the last spans
+    /// are on no other copy, however wide the box is.
     past: Option<[f64; 2]>,
+    /// The box a run is proved on, and its parts: the one asked for, but along a direction whose
+    /// copies are not told only what of it lies on the knots as they are. `None` where nothing does.
+    proof: Option<(Extent2d, Vec<Extent2d>)>,
 }
 
 /// What a search pays for work done before it: `budget`, and `stop` asked first.
@@ -840,31 +890,35 @@ pub(crate) fn paid(
 /// space, by the partials over them. What lies on them is then on the box, within the tolerance of
 /// its sides.
 ///
+/// `pay` is asked for the spans of each block of the parts before they are read ([`span_blocks`]).
+///
 /// # Errors
 ///
-/// [`SurfaceError::Exhausted`] and [`SurfaceError::Stopped`].
-fn past_little(
+/// The first error of `pay`.
+fn past_little<E>(
     n: &NurbsSurface<3>,
     parts: &[Extent2d],
     past: [f64; 2],
     tol: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, SurfaceError> {
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<bool, E> {
     if past == [0.0; 2] {
         return Ok(true);
     }
     for part in parts {
-        let met = |axis: ParamAxis, r: Extent1d| {
-            let inside = |&(at, _): &(f64, usize)| r.min() < at && at < r.max();
-            1 + n.knot_vector(axis).breakpoints().filter(inside).count() as u64
-        };
-        let spans = met(ParamAxis::U, part.x_interval()) * met(ParamAxis::V, part.y_interval());
-        paid(budget, stop)(spans)?;
-        // a quarter of `tol` along each axis, by its own partial
-        let least = no_width::slack_uv(n, part, 0.25 * tol);
-        if past.iter().zip(least).any(|(&by, least)| by > least) {
-            return Ok(false);
+        let [u, v] = [part.x_interval(), part.y_interval()].map(|r| Ivl::new(r.min(), r.max()));
+        for (u, us) in span_blocks(n, ParamAxis::U, u) {
+            for (v, vs) in span_blocks(n, ParamAxis::V, v) {
+                pay(us * vs)?;
+                let Some(block) = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi) else {
+                    return Ok(false);
+                };
+                // a quarter of `tol` along each axis, by its own partial
+                let least = no_width::slack_uv(n, &block, 0.25 * tol);
+                if past.iter().zip(least).any(|(&by, least)| by > least) {
+                    return Ok(false);
+                }
+            }
         }
     }
     Ok(true)
@@ -889,9 +943,8 @@ pub(crate) fn seam_parts<E>(
     tol: f64,
     pay: &mut impl FnMut(u64) -> Result<(), E>,
 ) -> Result<Option<SeamParts>, E> {
-    // the parts along one axis, and how much further than the box they reach
-    type Along = (Vec<(f64, f64)>, Option<f64>);
     let mut part = |axis: ParamAxis, lo: f64, hi: f64| -> Result<Option<Along>, E> {
+        let asked = (lo, hi);
         if n.read_in_place(axis, lo, hi) {
             return Ok(None);
         }
@@ -918,17 +971,25 @@ pub(crate) fn seam_parts<E>(
         if n.read_in_place(axis, lo, hi) {
             return Ok(None);
         }
-        let wide = Ivl::from(hi) - Ivl::from(lo);
+        let width = |lo: f64, hi: f64| Ivl::from(hi) - Ivl::from(lo);
+        let period = n.period(axis).unwrap_or(0.0);
         // So far out that its copy is not told, on all of the knots: a search says nothing of
-        // what it does not look at. They are the box's own only where it is a period wide.
+        // what it does not look at.
         let own = n.parts_read(axis, Ivl::new(lo, hi));
-        let whole = n.period(axis).is_some_and(|p| hi - lo >= p);
-        let told = own.is_some() || whole;
+        // The width of the parts tells what they hold besides the box only where its copies are the
+        // knots over again, and are told or all there: what a period leaves of the knots or runs past
+        // them, less than a rounding of their ends, counts as well.
+        let copied = n.period_meets_knots(axis) && (own.is_some() || hi - lo >= period);
         let mut parts = own.unwrap_or_else(|| vec![Ivl::new(a, b)]);
-        let long = (parts.iter()).fold(Ivl::from(0.0), |sum, t| {
-            sum + (Ivl::from(t.hi) - Ivl::from(t.lo))
-        });
-        let past = told.then(|| (long - wide).hi.max(0.0));
+        let past = if lo <= a && b <= hi {
+            Some(0.0)
+        } else {
+            copied.then(|| {
+                let long = (parts.iter()).fold(Ivl::from(0.0), |sum, t| sum + width(t.lo, t.hi));
+                let off = Ivl::from((width(a, b) - Ivl::from(period)).mag());
+                (Ivl::from((long - width(lo, hi)).hi.max(0.0)) + off).hi
+            })
+        };
         // A range that comes to the cut from one side alone is read at the knots' other end too. That
         // end is within half of `tol` of the one searched where the two rows are, and is then
         // answered there.
@@ -943,27 +1004,64 @@ pub(crate) fn seam_parts<E>(
             let first = parts.iter().any(|t| !lone(t) && at(t, a));
             parts.retain(|t| !lone(t) || if t.lo == a { !last } else { !first });
         }
-        let parts = parts.into_iter().map(|t| (t.lo, t.hi)).collect::<Vec<_>>();
-        Ok(Some((parts, past)))
+        let ranges = parts.into_iter().map(|t| (t.lo, t.hi)).collect::<Vec<_>>();
+        let proof = if copied {
+            Some((asked, ranges.clone()))
+        } else {
+            let on = (lo.max(a), hi.min(b));
+            (on.0 <= on.1).then(|| (on, vec![on]))
+        };
+        Ok(Some(Along {
+            ranges,
+            past,
+            proof,
+        }))
     };
     let us = part(ParamAxis::U, se.min().x, se.max().x)?;
     let vs = part(ParamAxis::V, se.min().y, se.max().y)?;
     if us.is_none() && vs.is_none() {
         return Ok(None);
     }
-    let (us, past_u) = us.unwrap_or_else(|| (vec![(se.min().x, se.max().x)], Some(0.0)));
-    let (vs, past_v) = vs.unwrap_or_else(|| (vec![(se.min().y, se.max().y)], Some(0.0)));
-    let parts = us
-        .iter()
-        .flat_map(|&(u0, u1)| {
-            vs.iter()
-                .filter_map(move |&(v0, v1)| Extent2d::from_bounds(u0, v0, u1, v1))
-        })
-        .collect();
+    let [us, vs] = [
+        us.unwrap_or_else(|| Along::as_is(se.min().x, se.max().x)),
+        vs.unwrap_or_else(|| Along::as_is(se.min().y, se.max().y)),
+    ];
+    let boxes = |us: &[(f64, f64)], vs: &[(f64, f64)]| {
+        (us.iter())
+            .flat_map(|&(u0, u1)| {
+                vs.iter()
+                    .filter_map(move |&(v0, v1)| Extent2d::from_bounds(u0, v0, u1, v1))
+            })
+            .collect::<Vec<_>>()
+    };
+    let proof = (us.proof.as_ref().zip(vs.proof.as_ref()))
+        .and_then(|((u, us), (v, vs))| Some((boxes(&[*u], &[*v]).pop()?, boxes(us, vs))));
     Ok(Some(SeamParts {
-        parts,
-        past: past_u.zip(past_v).map(|(u, v)| [u, v]),
+        parts: boxes(&us.ranges, &vs.ranges),
+        past: us.past.zip(vs.past).map(|(u, v)| [u, v]),
+        proof,
     }))
+}
+
+/// The two ends of a range of a parameter.
+type Range = (f64, f64);
+
+/// What [`seam_parts`] tells along one direction, as [`SeamParts`] has it for both.
+struct Along {
+    ranges: Vec<Range>,
+    past: Option<f64>,
+    proof: Option<(Range, Vec<Range>)>,
+}
+
+impl Along {
+    /// Of a range read as it is.
+    fn as_is(lo: f64, hi: f64) -> Self {
+        Self {
+            ranges: vec![(lo, hi)],
+            past: Some(0.0),
+            proof: Some(((lo, hi), vec![(lo, hi)])),
+        }
+    }
 }
 
 /// [`intersect_core`] over a box `se` that needs no taking into the domain; `cut` is the
@@ -6835,14 +6933,12 @@ impl BranchSolver<Item, NoObject, 1> for Search<'_> {
 mod tests {
     use super::*;
 
-    /// A box that comes to a cut from above alone has the net's two end rows compared, and a search
-    /// pays for them as it reads them: it ends at the block a stop comes at, however late, and at the
-    /// first one a short budget does not hold. Paid for in full, rows that are the same leave the
-    /// one part.
-    #[test]
+    /// How many rings [`tall`] has.
+    const ROWS: usize = 10_001;
+
+    /// A square tube closed in u, of [`ROWS`] rings a millimetre apart along v.
     #[allow(clippy::unwrap_used)]
-    fn the_rows_at_a_cut_are_paid_for_as_they_are_read() {
-        const ROWS: usize = 10_001;
+    fn tall() -> NurbsSurface<3> {
         let round = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [0.0, 0.0]];
         let points = (round.iter())
             .flat_map(|&[x, y]| (0..ROWS).map(move |i| [x, y, i as f64]))
@@ -6857,7 +6953,65 @@ mod tests {
             scx_nurbs_surface::Net::new(5, ROWS, points).unwrap(),
             None,
         );
-        let n = n.unwrap().with_period(ParamAxis::U).unwrap();
+        n.unwrap().with_period(ParamAxis::U).unwrap()
+    }
+
+    /// The bounds over a net's spans, of what a search's parts reach past its box and of a strip past
+    /// a cut, are paid for by the spans they are over alone, a few at a time: one cell among
+    /// thousands of knots costs one unit, and a stop ends a long range at the block it comes at.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn spans_are_paid_for_as_they_are_read_and_no_others() {
+        let n = tall();
+        let all = (ROWS - 1) as u64;
+        let (rows, blocks) = (ROWS.div_ceil(64) as u64, all.div_ceil(SPANS_AT_ONCE as u64));
+        let cell = [(all - 1) as f64 + 0.25, (all - 1) as f64 + 0.75].map(|z| z / all as f64);
+        // `last` the call a stop comes at: what came of it, the calls and the units paid
+        let asked = |long: bool, strip: bool, last: u64| {
+            let [v0, v1] = if long { [0.0, 1.0] } else { cell };
+            let (mut calls, mut units) = (0, 0);
+            let mut pay = |k: u64| {
+                calls += 1;
+                if calls == last {
+                    return Err(());
+                }
+                units += k;
+                Ok(())
+            };
+            let told = if strip {
+                let se = Extent2d::from_bounds(0.5, v0, 1.0 + f64::EPSILON, v1).unwrap();
+                seam_parts(&n, &se, 1e-6, &mut pay).map(|parts| parts.is_none())
+            } else {
+                let part = Extent2d::from_bounds(0.0, v0, 0.25, v1).unwrap();
+                past_little(&n, &[part], [1e-15, 0.0], 1e-6, &mut pay)
+            };
+            (told, calls, units)
+        };
+        let never = u64::MAX;
+        assert_eq!(asked(false, false, never), (Ok(true), 1, 1));
+        assert_eq!(asked(true, false, never), (Ok(true), blocks, all));
+        assert_eq!(asked(false, true, never), (Ok(true), rows + 1, rows + 1));
+        assert_eq!(
+            asked(true, true, never),
+            (Ok(true), rows + blocks, rows + all)
+        );
+        let late = blocks / 2;
+        let paid = (late - 1) * SPANS_AT_ONCE as u64;
+        assert_eq!(asked(true, false, late), (Err(()), late, paid));
+        assert_eq!(
+            asked(true, true, rows + late),
+            (Err(()), rows + late, rows + paid)
+        );
+    }
+
+    /// A box that comes to a cut from above alone has the net's two end rows compared, and a search
+    /// pays for them as it reads them: it ends at the block a stop comes at, however late, and at the
+    /// first one a short budget does not hold. Paid for in full, rows that are the same leave the
+    /// one part.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_rows_at_a_cut_are_paid_for_as_they_are_read() {
+        let n = tall();
         let se = Extent2d::from_bounds(1.0, 0.0, 1.25, 1.0).unwrap();
         let asked = ROWS.div_ceil(64) as u64;
         for last in [1, asked / 2, asked] {
