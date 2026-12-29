@@ -1226,6 +1226,41 @@ impl Curve {
         _budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, CurveError> {
+        self.path_within(other, from, to, radius, &mut || Ok(stop.check()?))
+    }
+
+    /// [`Self::proved_along`] with every piece paid before it is bounded: one enclosure of each
+    /// curve ([`enclosure_units`](crate::enclosure_units)). For a caller whose budget must end it;
+    /// the answer is the same.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] and [`CurveError::Stopped`] between pieces.
+    pub fn proved_along_paid(
+        &self,
+        other: &Self,
+        from: [f64; 2],
+        to: [f64; 2],
+        radius: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, CurveError> {
+        let units = enclosure_units(self) + enclosure_units(other);
+        self.path_within(other, from, to, radius, &mut || {
+            stop.check()?;
+            Ok(budget.charge(units)?)
+        })
+    }
+
+    /// The proof of [`Self::proved_along`], `each` asked before every piece.
+    fn path_within(
+        &self,
+        other: &Self,
+        from: [f64; 2],
+        to: [f64; 2],
+        radius: f64,
+        each: &mut impl FnMut() -> Result<(), CurveError>,
+    ) -> Result<bool, CurveError> {
         let [s0, s1] = from;
         let [e0, e1] = to;
         if !([s0, s1, e0, e1, radius].iter().all(|v| v.is_finite()) && radius >= 0.0) {
@@ -1265,7 +1300,7 @@ impl Curve {
         let mut stack = vec![(node(0.0, from), node(1.0, to))];
         let mut pieces = 0_usize;
         while let Some((n0, n1)) = stack.pop() {
-            stop.check()?;
+            each()?;
             if !(n0.below <= radius && n1.below <= radius) {
                 return Ok(false);
             }

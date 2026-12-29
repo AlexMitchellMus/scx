@@ -13651,6 +13651,13 @@ fn clear_of_walls(
         mine.insert(m.face(), m);
     }
     let index = ByChain::of(plan, &made.made, &mut pay)?;
+    // the first read of the box tree builds it, of a box for each face made of its edges'
+    for f in out.faces() {
+        pay()?;
+        for _ in f.uses() {
+            pay()?;
+        }
+    }
     let mut pairs: BTreeSet<(FaceId, FaceId)> = BTreeSet::new();
     for (i, one, walls, whole) in asked {
         // the blend's own supports meet it along its rails
@@ -52304,6 +52311,68 @@ mod beside_tests {
         let (every, steps) = at_every_step(|mut pay| on_every_link(&body, chain, &mut pay));
         assert!(every.contains(&top) && every.len() == 2);
         assert_eq!(steps, 3 * edges);
+    }
+
+    /// A post of radius 10 on nets, its rim rounded by 1 across a slot 0.001 wide: narrower than the
+    /// exit search's last cells, whose feet are on either side of it, so the trace leaves both of the
+    /// slot's sides to the finished body (row PF11161). The blend is refused by name at the slot's
+    /// outer end, 0.7 from the rim, and is never built across it.
+    #[test]
+    fn a_slot_no_cell_shows_is_asked_of_the_finished_body() {
+        let doc = Document::default();
+        let settings = Settings::new().with_geometry_promotion_disabled(true);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mm = Length::from_mm;
+        let post = scx_make::cylinder(&Frame::WORLD, mm(10.0), mm(10.0), &mut cx).unwrap();
+        let (s, c) = scx_num::fmath::sin_cos(10.3_f64.to_radians());
+        let half = 0.0005;
+        let out = Vec3::new(c, s, 0.0);
+        let at = Point3::new(8.5 * c + half * s, 8.5 * s - half * c, 7.0);
+        let axis = Frame::new(at, Vec3::Z, out).unwrap();
+        let slot = scx_make::block(&axis, [0.8, 2.0 * half, 9.0].map(mm), &mut cx).unwrap();
+        let drawn = boolean(&post.body, &slot.body, BooleanOp::Subtract, &mut cx).unwrap();
+        let all: Vec<_> = drawn.body.faces().map(scx_brep::Face::id).collect();
+        let body = scx_bodyq::nurbs_twin_of(&drawn.body, &all).unwrap().body;
+        let bx = |e: &scx_brep::Edge<'_>| e.bounding_box().unwrap();
+        let rim = body
+            .edges()
+            .filter(|e| bx(e).min().z > 9.99 && bx(e).max().x > 9.99);
+        let asks = [BlendAsk {
+            edges: rim.map(scx_brep::Edge::id).collect(),
+            size: crate::Size::Radius(mm(1.0)),
+            section: scx_surface::blend::Section::Circle,
+        }];
+        let tol = body.resolution().approx();
+        let plan = crate::plan::plan(&body, &asks, tol, &mut Budget::unlimited(), &stop).unwrap();
+        let runs = plan.chains()[0].trace().unwrap().runs();
+        let held: BTreeSet<_> = runs.iter().flat_map(crate::Run::held).copied().collect();
+        // the slot's two sides: square to its width, 0.8 long
+        let sides: BTreeSet<_> = (drawn.body.faces())
+            .filter(|f| {
+                let ends = f.uses().flat_map(|u| u.edge().ends());
+                let at = ends.map(|v| drawn.body.vertex(v).unwrap().point());
+                let at: Vec<_> = at.map(|p| (p.x * c + p.y * s, p.x * s - p.y * c)).collect();
+                let (along, across) = at[0];
+                at.iter()
+                    .all(|p| (p.1 - across).abs() < 1e-7 && across.abs() < 2.0 * half)
+                    && at.iter().any(|p| (p.0 - along).abs() > 0.7)
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!((held.len(), &held), (2, &sides));
+        match blend_with(&body, &asks, &BlendOptions::default(), &mut cx) {
+            Err(InsertError::TooLarge {
+                fits,
+                site: Some(site),
+                ..
+            }) => {
+                assert!((fits - 0.7).abs() < 0.02, "{fits}");
+                let p = site.at.unwrap();
+                assert!((p.x * s - p.y * c).abs() < 2.0 * half, "{p:?}");
+            }
+            other => panic!("{:?}", other.map(|b| b.done.body.faces().len())),
+        }
     }
 
     /// The faces a box meets are those [`Brep::faces_meeting`] lists; one far from all costs one

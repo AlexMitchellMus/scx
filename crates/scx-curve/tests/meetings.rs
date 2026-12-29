@@ -463,6 +463,44 @@ fn a_reach_that_is_no_length_and_a_budget_that_ends_are_refused() {
     assert!(matches!(ask(REACH, 3), Err(CurveError::Exhausted(_))));
 }
 
+/// The paid proof answers as the unpaid one does, pays more for a harder pair, and ends at any grant
+/// short of what it takes and at a stop.
+#[test]
+fn a_paired_path_is_paid_piece_by_piece() {
+    let f = Frame::WORLD;
+    let (c, n) = (circle(&f, [0.0, 0.0], 10.0), nurbs_circle(&f, 10.0));
+    let mut spent = Vec::new();
+    for (radius, held) in [(1e-2, true), (1e-6, true)] {
+        let ask = |budget: &mut Budget, stop: &Stop| {
+            c.proved_along_paid(&n, [0.0, 0.0], [FRAC_PI_2, 1.0], radius, budget, stop)
+        };
+        let mut all = Budget::unlimited();
+        assert_eq!(ask(&mut all, &Stop::new()).unwrap(), held);
+        let plain = c.proved_along(
+            &n,
+            [0.0, 0.0],
+            [FRAC_PI_2, 1.0],
+            radius,
+            &mut Budget::new(0),
+            &Stop::new(),
+        );
+        assert_eq!(plain.unwrap(), held);
+        for grant in [0, 1, all.used() / 2, all.used() - 1] {
+            let short = ask(&mut Budget::new(grant), &Stop::new());
+            assert!(matches!(short, Err(CurveError::Exhausted(_))), "{grant}");
+        }
+        assert!(ask(&mut Budget::new(all.used()), &Stop::new()).unwrap());
+        let set = Stop::new();
+        set.set();
+        assert!(matches!(
+            ask(&mut Budget::unlimited(), &set),
+            Err(CurveError::Stopped)
+        ));
+        spent.push(all.used());
+    }
+    assert!(spent[0] < spent[1], "{spent:?}");
+}
+
 #[test]
 fn overlaps_found_are_proved_along_their_paired_ends() {
     for f in homes() {

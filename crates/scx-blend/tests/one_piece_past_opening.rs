@@ -1360,3 +1360,53 @@ fn a_hole_whose_rim_passes_through_two_feet_is_seen() {
         }
     }
 }
+
+/// A rail that crosses a slot 0.004 wide, less than the exit search's cells before it goes deeper: a
+/// post of radius 10, its rim blended by 1 over a slot from 8.5 to 9.3 of the axis. On planes, and with
+/// every face a net, where it was refused as too large. The volume is the post's less the slot's and
+/// the integral of the section over the ring outside the slot.
+#[test]
+fn a_rim_blended_across_a_slot_a_few_microns_wide_is_built_on_nets_too() {
+    let post = with_cx(|cx| {
+        let axis = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        scx_make::cylinder(&axis, mm(10.0), mm(10.0), cx)
+            .unwrap()
+            .body
+    });
+    let half = 0.002;
+    let (s, c) = fmath::sin_cos(37.7_f64.to_radians());
+    let slot = with_cx(|cx| {
+        let at = [8.5 * c + half * s, 8.5 * s - half * c, 7.0];
+        let axis = frame(at, [0.0, 0.0, 1.0], [c, s, 0.0]);
+        scx_make::block(&axis, [mm(0.8), mm(2.0 * half), mm(9.0)], cx)
+            .unwrap()
+            .body
+    });
+    let drawn = cut(&post, &slot);
+    let all: Vec<FaceId> = drawn.faces().map(scx_brep::Face::id).collect();
+    let nets = scx_bodyq::nurbs_twin_of(&drawn, &all).unwrap().body;
+    let rim = edge_at(&drawn, [-10.0, 0.0, 10.0]);
+    for proofs in MODES {
+        for (net, b) in [(false, &drawn), (true, &nets)] {
+            let settings = Settings::new()
+                .with_proofs(proofs)
+                .with_geometry_promotion_disabled(net);
+            for (ask, truth) in [
+                (round_ask(vec![rim], 1.0), 3_128.400_426),
+                (chamfer_ask(vec![rim], 1.0), 3_111.214_505),
+            ] {
+                let doc = Document::default();
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let case = format!("{proofs:?} net {net} {:?}", ask.section);
+                let done = scx_blend::blend_with(b, &[ask], &BlendOptions::default(), &mut cx)
+                    .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                sound(&case, &done.done.body);
+                let is = vol(&done.done.body);
+                // the blend's own surface on nets is fitted to the resolution
+                let near = if net { 1e-4 } else { 2e-6 };
+                assert!((is - truth).abs() < near, "{case}: {is}, not {truth}");
+            }
+        }
+    }
+}
