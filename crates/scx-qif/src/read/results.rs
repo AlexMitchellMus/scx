@@ -15,10 +15,11 @@
 //!
 //! Device and process references are checked against this document's tables. The reader
 //! leaves out resource details, the model, plans, addresses of other documents, the number
-//! of digits a value claims and elements of other namespaces. It names statistics and keeps
-//! white space round a text only for report numbers.
+//! of digits a value claims and elements of other namespaces. For a simple study it reads
+//! the reported status, sample count and links to this document's result sets.
 
 mod resources;
+mod studies;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,6 +32,7 @@ use crate::uuid::Uuid;
 
 pub use super::units::Quantity;
 pub use resources::{DeviceId, ProcessId, ResourceError, ResourceRole};
+pub use studies::{SimpleStudy, StudyInput, StudyInputs};
 
 /// A part that was measured (`ActualComponent`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +57,8 @@ pub struct Results {
     pub document: Uuid,
     /// Its result sets (`MeasurementResults`), such as one for each part measured.
     pub sets: Vec<ResultSet>,
+    /// Simple statistical studies, in document order, even if a report is missing.
+    pub studies: Vec<SimpleStudy>,
     /// The parts measured, those the document names.
     pub components: Vec<Component>,
     /// What of them is not read.
@@ -149,9 +153,9 @@ pub struct Measurement {
     pub requirement: Requirement,
 }
 
-/// The verdict on a characteristic (`CharacteristicStatusEnumType`), an inspection or a part
-/// (`InspectionStatusEnumType`). The two lists differ: `Indeterminate`, `NotAnalyzed` and `Basic`
-/// are only of the first, `Unknown`, `NotCalculated` and `NotMeasured` only of the second.
+/// The verdict on a characteristic, an inspection or part, or a statistical study.
+/// Each has its own vocabulary. A study can report `Pass`, `Fail`, `Informational`,
+/// `Undefined` or its own text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(missing_docs)]
 #[non_exhaustive]
@@ -165,10 +169,12 @@ pub enum Status {
     /// A basic or theoretically exact dimension, which has no verdict.
     Basic,
     Undefined,
+    /// A statistical evaluation given for information only.
+    Informational,
     Unknown,
     NotCalculated,
     NotMeasured,
-    /// The document's own word (`OtherCharacteristicStatus`, `OtherInspectionStatus`).
+    /// The document's own word, including `OtherStatsEvalStatus` on a study.
     Other(String),
 }
 
@@ -231,11 +237,11 @@ pub enum Skipped {
         /// Its name (`MeasuredFeatures`), after the element it is in where that is read as a
         /// part of the same thing (`InspectionTraceability/InspectionEnd`, `Value/meanError`).
         name: String,
-        /// The measurements or, outside of a set, the parts measured that have it, by their
+        /// The measurements or, outside of a set, the parts or studies that have it, by their
         /// numbers; none for what the set or the results have themselves.
         of: Vec<u32>,
     },
-    /// A verdict that is none of the schema's, on a result set or a part measured, by the
+    /// A verdict that is none of the schema's, on a result set, part or study, by the
     /// number of either.
     Status {
         /// The number.
@@ -392,7 +398,7 @@ const LENGTHS: [&str; 38] = [
 ];
 
 /// Elements that are not read and may be large: their names are, and what is in them is passed over.
-const PASSED_OVER: [&str; 9] = [
+const PASSED_OVER: &[&str] = &[
     "ActualTransforms",
     "Attributes",
     "CharacteristicGroupStatuses",
@@ -401,7 +407,13 @@ const PASSED_OVER: [&str; 9] = [
     "MeasuredFeatures",
     "MeasuredPointSets",
     "PointDeviations",
-    "Statistics",
+    "StatisticalStudyPlans",
+    "CorrectiveActionPlans",
+    "ResultsQPIds",
+    "ResultsFiles",
+    "AverageFeatures",
+    "CharacteristicsStats",
+    "StudyIssues",
 ];
 
 /// What is read of a measured characteristic.
@@ -431,7 +443,16 @@ const MEASUREMENT: [&str; 9] = [
 /// with the XML there, text beside elements in a table and a limit are.
 pub fn results(bytes: &[u8], options: &ReadOptions) -> Result<Results, ReadError> {
     let text = super::xml::decode(bytes, options.limits.bytes)?;
-    let keep = |parent: &str, name: &str| match parent {
+    let blank = char::is_whitespace;
+    let tree = Tree::read_exact(&text, &options.limits, blank, resources::is_exact, keep)?;
+    let numbers = resources::Numbers::count(&tree, options.limits.nodes)?;
+    let mut out = read(&tree, numbers, options).map_err(|w| tree.place(w))?;
+    studies::resolve(&text, options.limits.nodes, &mut out)?;
+    Ok(out)
+}
+
+fn keep(parent: &str, name: &str) -> bool {
+    match parent {
         "QIFDocument" => matches!(
             name,
             "QPId"
@@ -448,12 +469,10 @@ pub fn results(bytes: &[u8], options: &ReadOptions) -> Result<Results, ReadError
         "ManufacturingProcessTraceability" => false,
         device if resources::is_device(device) => false,
         "Characteristics" => matches!(name, "CharacteristicNominals" | "CharacteristicItems"),
+        "SimpleStudyResults" => true,
+        _ if parent.ends_with("StudyResults") || parent.ends_with("StatsSummaries") => false,
         _ => !PASSED_OVER.contains(&parent),
-    };
-    let blank = char::is_whitespace;
-    let tree = Tree::read_exact(&text, &options.limits, blank, resources::is_exact, keep)?;
-    let numbers = resources::Numbers::count(&tree, options.limits.nodes)?;
-    read(&tree, numbers, options).map_err(|w| tree.place(w))
+    }
 }
 
 fn read(
@@ -468,6 +487,7 @@ fn read(
             .ok_or_else(|| root.wrong(Malformed::Missing("QPId")))?
             .uuid()?,
         sets: Vec::new(),
+        studies: Vec::new(),
         components: Vec::new(),
         skipped: Vec::new(),
     };
@@ -480,8 +500,8 @@ fn read(
         work: Work::new(options.limits.work),
     };
     let mut unread = Unread::default();
-    if root.child("Statistics").is_some() {
-        unread.add(None, "Statistics", None);
+    if let Some(stats) = root.only("Statistics")? {
+        out.studies = studies::read(stats, &mut unread, &mut out.skipped)?;
     }
     let Some(results) = root.only("Results")? else {
         unread.name(None, &mut out.skipped);

@@ -94,11 +94,13 @@ pub(super) fn is_device(name: &str) -> bool {
     )
 }
 
-/// Whether the element `name` in `parent` is one of the three links or a target of theirs. A
-/// no-break space is part of what these say, so with one a number is none.
+/// Whether the element `name` in `parent` is one of the three links or a target of theirs, or
+/// what is read of a study. A no-break space is part of what these say, so with one a number is
+/// none.
 pub(super) fn is_exact(parent: &str, name: &str) -> bool {
     match parent {
-        "MeasurementDeviceIds" => name == "Id",
+        "MeasurementDeviceIds" | "ResultsIds" => name == "Id",
+        "StatisticalStudiesResults" | "SimpleStudyResults" => true,
         "MeasurementDevices" => is_device(name),
         "ManufacturingProcessTraceabilities" => name == "ManufacturingProcessTraceability",
         _ => name == "ManufacturingProcessId",

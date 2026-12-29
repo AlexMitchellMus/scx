@@ -106,6 +106,24 @@ repeated number in a table that no link asks for, and a list's `n`, are not chec
 Malformed XML, text beside elements and the reader's limits still end the read. The
 application decides suitability.
 
+## Reports named by a simple study
+
+`read::results` returns the `SimpleStudyResults` in `Results::studies`. For example,
+a study with `ResultsIds` 91 then 90 names the sets with those `ResultSet::id` values
+in that order, even when report 90 comes first in the file. If report 91 is removed,
+the first entry becomes `StudyInput::Missing(91)`, the second still names report 90,
+and a reported `PASS` stays `Status::Pass`.
+
+`study.inputs.is_complete()` checks only that a nonempty list names its declared
+number of distinct local reports. Repeated entries keep their places. The study's
+`number_of_samples` is independent. A list with no entries is invalid in QIF 3.0
+and distinct from `StudyInputs::Omitted`. A number can be missing, belong to the
+wrong kind of element or be ambiguous because a skipped section also uses it.
+
+An `Id` with `xId`, a list of persistent identifiers or a file reference stays
+unresolved. No other document is opened. The reader performs no statistical
+evaluation.
+
 ## How it fits
 
 - Builds on [scx-num](../scx-num/README.md), [scx-p21](../scx-p21/README.md),
