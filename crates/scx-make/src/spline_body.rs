@@ -44,8 +44,8 @@ use scx_bodyq::PointClass;
 use scx_boolean::{BooleanError, order_fins};
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, FinishCause, Given,
-    PcurveWriteError, RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, FinishCause, Finished,
+    Given, PcurveWriteError, RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::Budget;
@@ -321,9 +321,10 @@ fn edge_ends(body: &SplineBody, e: usize) -> Option<[usize; 2]> {
 /// Only corners are asked: a lining with all its corners in a solid may still leave it between
 /// them (through a notch, say). That is a body crossing itself, which the full check finds.
 ///
-/// Where several cavities are at fault, the one listed first is named, whatever the order of the
-/// solids: one that has a solid's own corner before all others, else one not placed in a solid,
-/// else one whose solids don't tell which is innermost. Only a budget that runs out names the
+/// The search has three stages, and the first with a cavity at fault ends it: a cavity that has a
+/// solid's own corner, then one not placed in a solid, then one whose solids don't tell which is
+/// innermost. Within a stage the cavity listed first is named, whatever the order of the solids;
+/// one listed before it can have a fault of a later stage. Only a budget that runs out names the
 /// cavity it was spent on.
 fn nest_cavities(
     draft: &mut Draft,
@@ -334,9 +335,10 @@ fn nest_cavities(
 ) -> Result<(), MakeError> {
     // perf: a solid of several pieces measures each piece's orientation once more here
     // (`finish` measures it again). One with a cavity also finishes all its solid pieces as one
-    // body, for their boxes ([`solid_boxes`]), and each solid piece alone whose box a corner of a
-    // cavity lies in, each time from a copy of the draft, and classifies the corners in the box
-    // against it: work by the pieces copied times all the faces, on the budget before each copy.
+    // body, for their boxes ([`solid_boxes`], paid for by what they read), and each solid piece
+    // alone whose box a corner of a cavity lies in, each time from a copy of the draft, and
+    // classifies the corners in the box against it: work by the pieces copied times all the
+    // faces, on the budget before each copy.
     // A solid piece that shares a cavity with another is copied once more. One copy is held at a
     // time. Which solid is innermost is asked of the nearest of each lining only, so a valid
     // body's solids are paired once for each lining they hold, on the budget too. A solid of one
@@ -606,8 +608,13 @@ fn corners(
     Ok(at)
 }
 
+/// The most stored numbers read for one face's box, which is read without a look at the stop. A face
+/// with more leaves its piece without a box.
+const READ_AT_MOST: usize = 4096;
+
 /// The box around each solid piece, by piece, from one body of them all: `None` where there is
-/// no box to go by, as for the only solid, whose own copy tells as much.
+/// no box to go by, as for the only solid, whose own copy tells as much, or for a piece with a face
+/// of more than [`READ_AT_MOST`] numbers.
 fn solid_boxes(
     draft: &Draft,
     laid: &Laid,
@@ -632,16 +639,60 @@ fn solid_boxes(
     let mut boxes: Vec<Option<Option<Extent3d>>> = vec![None; cavity.len()];
     for (&p, &id) in laid.piece.iter().zip(&laid.faces) {
         cx.stop.check()?;
-        if let Some(slot) = boxes.get_mut(p).filter(|_| solid(p)) {
-            let one = all.face(id).and_then(scx_brep::Face::box_with_rim);
-            // a face without a box leaves its piece without one
-            *slot = Some(match *slot {
-                None => one,
-                Some(so_far) => so_far.zip(one).map(|(a, b)| a.union(b)),
-            });
-        }
+        // a face without a box leaves its piece without one, and the rest of it is not read
+        let Some(slot) = boxes.get_mut(p).filter(|b| solid(p) && **b != Some(None)) else {
+            continue;
+        };
+        let one = match all.face(id) {
+            Some(f) => paid_box(f, face, budget, cx)?,
+            None => None,
+        };
+        *slot = Some(match *slot {
+            None => one,
+            Some(so_far) => so_far.zip(one).map(|(a, b)| a.union(b)),
+        });
     }
     Ok(boxes.into_iter().map(Option::flatten).collect())
+}
+
+/// The box of `f` with its rim. The stored numbers that it reads are on `budget` before it is asked
+/// for, whether an earlier read has filled it or not: those of each edge, its pcurve and the
+/// surface, and what the uv box tells. `None`, and no box read, for more than [`READ_AT_MOST`].
+fn paid_box(
+    f: scx_brep::Face<'_, Finished>,
+    face: usize,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Extent3d>, MakeError> {
+    let mut left = READ_AT_MOST;
+    for u in f.uses() {
+        let curve = match u.edge().shape() {
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(n),
+                ..
+            } => n.knots().len() + n.points().len(),
+            _ => 0,
+        };
+        let pcurve = usize::try_from(u.geom().stored_points()).unwrap_or(usize::MAX);
+        let work = curve.saturating_add(pcurve).saturating_add(1);
+        let Some(rest) = left.checked_sub(work) else {
+            return Ok(None);
+        };
+        left = rest;
+        pay(work, face, budget, cx)?;
+    }
+    let told = |n: u64| pay(usize::try_from(n).unwrap_or(usize::MAX), face, budget, cx);
+    let Some(uv) = f.uv_box_by(told)? else {
+        return Ok(None);
+    };
+    let work = f.surface().box_work(uv);
+    if work > left {
+        return Ok(None);
+    }
+    pay(work, face, budget, cx)?;
+    #[cfg(test)]
+    tests::box_read();
+    Ok(f.box_with_rim())
 }
 
 /// Whether `at` may be in what `within` bounds: anywhere, where there is no box.

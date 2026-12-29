@@ -168,6 +168,108 @@ fn only_a_solid_whose_box_holds_a_corner_is_copied() {
     }
 }
 
+/// The threads that read a face's box, once for each.
+static BOXES: std::sync::Mutex<Vec<std::thread::ThreadId>> = std::sync::Mutex::new(vec![]);
+
+/// Notes one face whose box is read.
+pub(super) fn box_read() {
+    BOXES.lock().unwrap().push(std::thread::current().id());
+}
+
+/// How many boxes of faces `nest` reads on `budget`, and how it ends.
+fn boxes_read(body: &SplineBody, budget: &mut Budget) -> (usize, Result<(), MakeError>) {
+    let me = std::thread::current().id();
+    let read = || BOXES.lock().unwrap().iter().filter(|t| **t == me).count();
+    let before = read();
+    let end = nest(body, budget, &Stop::new()).map(|_| ());
+    (read() - before, end)
+}
+
+/// [`beside`] one box, with an edge of that box in `spans` equal pieces of its line.
+fn dense(spans: usize) -> SplineBody {
+    let mut body = beside(1);
+    let e = &mut body.edges[24];
+    let [p, q] = e.ends.map(|k| body.points[k]);
+    let at = |i: usize| i as f64 / spans as f64;
+    let mut knots = vec![0.0];
+    knots.extend((0..=spans).map(at));
+    knots.push(1.0);
+    let points = (0..=spans)
+        .map(|i| p + (q - p) * at(i))
+        .map(|x| [x.x, x.y, x.z]);
+    let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+    let line = scx_nurbs::NurbsCurve::new(knots, points.collect(), None).unwrap();
+    e.curve = Curve::Nurbs(Arc::new(line));
+    body
+}
+
+/// The box of a face is paid for by the numbers it reads, before it is read: a budget that ends
+/// there reads none past its end. A face of more than [`READ_AT_MOST`] is not read, and its solid is
+/// asked by itself.
+#[test]
+fn a_dense_box_is_paid_for_before_it_is_read() {
+    // the lining's corners and the copy of both solids: nothing is left for a box
+    let copy = |body: &SplineBody| 8 + copies(body, 1);
+    for spans in [8, 128, 4096] {
+        let body = dense(spans);
+        let mut budget = Budget::new(copy(&body));
+        let (read, end) = boxes_read(&body, &mut budget);
+        assert_eq!(end.unwrap_err().kind(), ErrorKind::Exhausted, "{spans}");
+        assert_eq!(read, 0, "{spans}");
+    }
+    // the dense edge is on two of the second solid's faces
+    let plain = beside(1);
+    let mut all = Budget::unlimited();
+    let (read, end) = boxes_read(&plain, &mut all);
+    end.unwrap();
+    assert_eq!(read, 12);
+    let few = dense(128);
+    let mut budget = Budget::unlimited();
+    let (read, end) = boxes_read(&few, &mut budget);
+    end.unwrap();
+    assert_eq!(read, 12);
+    // twice the knots and points of the edge at the least
+    assert!(
+        budget.used() >= all.used() + 2 * (131 + 129),
+        "{}",
+        budget.used()
+    );
+    // enough for the first solid's six faces of four plain edges, and 200 more: the edge has 260
+    let mut short = Budget::new(copy(&few) + 6 * 4 + 200);
+    let (read, end) = boxes_read(&few, &mut short);
+    assert_eq!(end.unwrap_err().kind(), ErrorKind::Exhausted);
+    assert!((1..=6).contains(&read), "{read}");
+
+    let many = dense(4096);
+    let mut budget = Budget::unlimited();
+    let (read, end) = boxes_read(&many, &mut budget);
+    end.unwrap();
+    assert!((6..12).contains(&read), "{read}");
+    // the solid without a box is copied, and the cavity still goes in the other
+    assert!(budget.used() > copies(&many, 3));
+}
+
+/// Two solids that cross round one cavity leave it undecided; a second cavity in no solid is named
+/// before it, though it is listed after it.
+#[test]
+fn an_earlier_stage_names_its_cavity_first() {
+    for turned in [false, true] {
+        let mut b = Flats::new();
+        let (p, q) = if turned { (3.0, 0.0) } else { (0.0, 3.0) };
+        b.solid(p, 10.0);
+        b.solid(q, 10.0);
+        b.cavity(6.0, 1.0);
+        let fault =
+            |b: &Flats| match nest(&b.0, &mut Budget::unlimited(), &Stop::new()).unwrap_err() {
+                MakeError::SplineBody(SplineBodyFault::Cavity { face, cause }) => (face, cause),
+                other => panic!("{other:?}"),
+            };
+        assert_eq!(fault(&b), (12, CavityCause::Undecided));
+        b.cavity(20.0, 1.0);
+        assert_eq!(fault(&b), (18, CavityCause::Outside));
+    }
+}
+
 /// A budget that ends before the first copy: nothing but that copy is asked for, and the refusal
 /// is an exhausted budget, through [`spline_body`] too.
 #[test]
