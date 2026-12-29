@@ -501,6 +501,129 @@ fn sections_meeting_at_a_joint_split_the_sheet() {
     assert_eq!(traced(&m, 2), [[0, 2, 4], [1, 3, 5]]);
 }
 
+/// The seam follows the first circle, including when the sheet runs down
+/// the axis. Reversing the travel reverses the normal and keeps the first circle's winding.
+#[test]
+fn circular_sheet_keeps_its_seam_side_and_sources() {
+    for (start, radial) in [(0.0, Vec3::X), (FRAC_PI_2, Vec3::Y), (PI, -Vec3::X)] {
+        for h in [16.0, -16.0] {
+            let sections = [
+                vec![arc(20.0, 0.0, start, start + TAU)],
+                vec![arc(8.0, h, 0.0, TAU)],
+            ];
+            let m = held(&sections, 1, ([1, 3, 2], 2), 0, 560.0 * PI);
+            assert_eq!(traced(&m, 1), [[0, 1]]);
+            assert_eq!(m.faces.certificate.wires, 2);
+            let through = m.faces.certificate.through;
+            assert!(through > 0.0 && through <= m.body.resolution().zone().mm());
+            let face = m.body.face(m.faces.faces[0].face).unwrap();
+            let Surface::Cone(cone) = face.surface() else {
+                panic!("expected a cone");
+            };
+            for (v, r, z) in [(0.0, 20.0, 0.0), (16.0, 8.0, h)] {
+                let at = Point2::new(0.0, v);
+                let want = Point3::new(0.0, 0.0, z) + radial * r;
+                assert!(cone.point(at).distance(want) <= through);
+                assert!(cone.normal(at).unwrap().dot(radial) * h > 0.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_sheet_needs_two_whole_coaxial_circles_for_a_cone() {
+    use scx_brep::op::{Cx, NoTrace, Settings};
+    use scx_make::loft::Leave;
+
+    let rings = [
+        whole_circle(0.0, 0.0, 20.0, false),
+        whole_circle(0.0, 16.0, 8.0, false),
+    ];
+    let tilted = Frame::new(
+        Point3::new(0.0, 0.0, 16.0),
+        Vec3::new(0.0, 0.01, 1.0),
+        Vec3::X,
+    )
+    .unwrap();
+    let circle = Circle::new(tilted, Length::from_mm(8.0), Sense::Forward).unwrap();
+    let spline = |b: &Brep| {
+        assert_eq!(b.faces().len(), 1);
+        assert!(matches!(
+            b.faces().next().unwrap().surface(),
+            Surface::Nurbs(_)
+        ));
+    };
+    for sections in [
+        [vec![arc(20.0, 0.0, 0.0, PI)], vec![arc(8.0, 16.0, 0.0, PI)]],
+        // The arc form closes these within its angle tolerance. Neither input
+        // interval is one whole turn.
+        [
+            vec![arc(20.0, 0.0, 0.0, TAU - 1e-10)],
+            vec![arc(8.0, 16.0, 0.0, TAU - 1e-10)],
+        ],
+        [
+            vec![arc(20.0, 0.0, 0.0, 2.0 * TAU)],
+            vec![arc(8.0, 16.0, 0.0, 2.0 * TAU)],
+        ],
+        [rings[0].clone(), whole_circle(0.001, 16.0, 8.0, false)],
+        [rings[0].clone(), whole_circle(1e-7, 16.0, 8.0, false)],
+        [
+            rings[0].clone(),
+            whole_circle(0.0, 16.0, 20.0 - 1e-6, false),
+        ],
+        [
+            rings[0].clone(),
+            vec![PatchSide::new(
+                Curve::Circle(circle),
+                Extent1d::new(0.0, TAU).unwrap(),
+            )],
+        ],
+        [rings[0].clone(), whole_circle(0.0, 16.0, 8.0, true)],
+    ] {
+        spline(&made(&sections, 1, Scope::Full).body);
+    }
+    let settings = Settings::new().with_geometry_promotion_disabled(true);
+    let doc = Document::default();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    spline(
+        &loft_sheet(&rings, 1, [Leave::default(); 2], &mut cx)
+            .unwrap()
+            .body,
+    );
+}
+
+/// The pre-#2453 spline frustum from sc-calls, combine_sheet_rule-55061613cafd
+/// (operand b, SCXB v18). The reader must keep the original net and trims.
+#[test]
+fn a_saved_spline_frustum_still_opens() {
+    use scx_record::{Limits, decode, encode};
+
+    let saved = include_bytes!(concat!(
+        "../../scx-difftest/tests/data/sc-calls/bodies/",
+        "73dd2085d5119a52724a24bf0760c6f839c56f17731b41069ac1cc77aa2c84b2.scxb"
+    ));
+    let open = |bytes: &[u8]| decode(bytes, &Document::default(), Limits::default()).unwrap();
+    let old = open(saved);
+    let bytes = encode(&old).unwrap();
+    let again = open(&bytes);
+    assert_eq!(encode(&again).unwrap(), bytes);
+    for b in [&old, &again] {
+        clean(b, Scope::Full);
+        assert_eq!(counts(b), ([1, 3, 2], 2));
+        assert!(matches!(
+            b.faces().next().unwrap().surface(),
+            Surface::Nurbs(_)
+        ));
+        near(
+            area_of(b),
+            PI * (6.0 + 10.0) * fmath::hypot(100.0, 4.0),
+            1e-9,
+        );
+    }
+}
+
 /// Sections of arcs: cones and cylinders, whatever the arcs they are drawn in.
 #[test]
 fn sheets_through_circles_are_cones() {

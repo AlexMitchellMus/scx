@@ -339,9 +339,11 @@ mod circular_sections {
     use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
     use scx_brep::{Brep, Document, EdgeShape};
     use scx_check::{Class, Scope};
-    use scx_curve::Curve;
-    use scx_make::loft::{Loft, Section, loft_uncapped};
+    use scx_curve::{Circle, Curve};
+    use scx_make::PatchSide;
+    use scx_make::loft::{Leave, Loft, Section, loft_sheet, loft_uncapped};
     use scx_num::budget::Stop;
+    use scx_num::extent1d::Extent1d;
     use scx_num::frame::Sense;
     use scx_num::units::Length;
     use scx_num::vector2d::{Point2, UnitVec2};
@@ -364,10 +366,12 @@ mod circular_sections {
     }
 
     fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+        with_proofs(Proofs::Sample, f)
+    }
+
+    fn with_proofs<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
         let doc = Document::default();
-        let settings = Settings::new()
-            .with_budget(1 << 30)
-            .with_proofs(Proofs::Sample);
+        let settings = Settings::new().with_budget(1 << 30).with_proofs(proofs);
         f(&mut Cx::new(
             &doc,
             &settings,
@@ -381,6 +385,68 @@ mod circular_sections {
         with_cx(|cx| loft_uncapped(sections, &Loft::default(), cx))
             .unwrap()
             .body
+    }
+
+    /// All seven rows of #2453. The meridian is a rectangle of length
+    /// `slant` whose centre moves radially by ±t h / (2 slant) (Pappus).
+    #[test]
+    fn both_circular_lofts_thicken_to_the_closed_form() {
+        use core::f64::consts::{PI, TAU};
+
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            for (r, s, h, t) in [
+                (20.0, 8.0, 16.0, 2.0),
+                (8.0, 20.0, 16.0, 2.0),
+                (20.0, 19.99, 16.0, 2.0),
+                (20.0, 8.0, 16.0, 0.1),
+                (0.2, 0.08, 0.16, 0.02),
+                (20000.0, 8000.0, 16000.0, 2000.0),
+                (10.0, 10.0, 16.0, 2.0),
+            ] {
+                let sections = [circle(0.0, r), circle(h, s)];
+                let sides = |section: &Section, radius| {
+                    let c = Circle::new(section.frame, Length::from_mm(radius), Sense::Forward)
+                        .unwrap();
+                    vec![PatchSide::new(
+                        Curve::Circle(c),
+                        Extent1d::new(0.0, TAU).unwrap(),
+                    )]
+                };
+                let rings = [sides(&sections[0], r), sides(&sections[1], s)];
+                let uncapped =
+                    with_proofs(proofs, |cx| loft_uncapped(&sections, &Loft::default(), cx))
+                        .unwrap();
+                let sheet = with_proofs(proofs, |cx| {
+                    loft_sheet(&rings, 1, [Leave::default(); 2], cx)
+                })
+                .unwrap();
+                let slant = scx_num::fmath::hypot(h, r - s);
+                let d = Length::from_mm(t);
+                for (route, wall) in [("uncapped", uncapped.body), ("sheet", sheet.body)] {
+                    assert_eq!(wall.faces().len(), 1);
+                    let surface = wall.faces().next().unwrap().surface();
+                    if r == s {
+                        assert!(matches!(surface, Surface::Nurbs(_)));
+                    } else {
+                        assert!(matches!(surface, Surface::Cone(_)));
+                    }
+                    for (how, sign) in [(Thicken::Out(d), 1.0), (Thicken::In(d), -1.0)] {
+                        let what = format!("{route} {proofs:?} {r} to {s} over {h}, {how:?}");
+                        let body = with_proofs(proofs, |cx| thicken(&wall, how, Join::Extend, cx))
+                            .unwrap_or_else(|e| panic!("{what}: {e}"))
+                            .body;
+                        assert_eq!(body.faces().len(), 4, "{what}");
+                        let report =
+                            with_proofs(proofs, |cx| scx_check::check(&body, cx, Scope::Full))
+                                .unwrap();
+                        assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
+                        let want = PI * t * ((r + s) * slant + sign * t * h);
+                        let got = vol(&body);
+                        assert!((got - want).abs() <= 1e-9 * want, "{what}: {got} vs {want}");
+                    }
+                }
+            }
+        }
     }
 
     fn check_shell(sheet: &Brep, k: f64, sign: f64, cylinder: bool) {
