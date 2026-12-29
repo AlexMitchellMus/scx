@@ -16,12 +16,14 @@
 //!
 //! **The work is the budget's.** The pin refused past 4,000,000 comparisons and 20,000
 //! faces; here each comparison charges one unit of the caller's budget, and running out is
-//! [`BodyqError::Exhausted`]. A grid of cells about as wide as two axes on one line can part
-//! keeps a design of many parallel holes to comparing neighbours.
+//! [`BodyqError::Exhausted`]. The holes of one direction are looked for in a grid of
+//! cells little wider than `axis_tolerance`, so a design of many parallel holes, however shallow,
+//! compares neighbours only.
 //!
 //! **Deterministic.** Bores are visited in `(body, bore)` order, cells in key order, groups
 //! in root order; stacks are sorted by their start points.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_num::budget::{Budget, Stop};
@@ -265,24 +267,19 @@ pub fn stack_bores(
             _ => slots.push(i),
         }
     }
-    // Round holes join through buckets of their lines' feet ([`Foot`]): two on one line have
-    // feet no farther apart than the lesser of their drifts, so in the buckets as wide as the
-    // greater one's they are the same or neighbours, and only those are compared, exactly.
-    // A line too far out for a foot is compared with every other.
+    // Round holes join through their lines' feet ([`Lines`]), one direction with another, and only
+    // those that may be on one line are compared, exactly. A line too far out for a foot is
+    // compared with every other.
     let centre = middle(&points);
-    let mut cells: BTreeMap<(u32, [i64; 3]), Vec<usize>> = BTreeMap::new();
-    let mut widths: BTreeMap<u32, f64> = BTreeMap::new();
-    let mut feet: Vec<(usize, Foot)> = Vec::new();
+    let mut near: Vec<(usize, &Bore)> = Vec::new();
     let mut footless: Vec<usize> = Vec::new();
     for &r in &rounds {
         meter.tick()?;
         let Some(b) = bore(r).filter(|b| finite(b)) else {
             continue;
         };
-        if let Some(f) = Foot::of(b, centre, o.axis_tolerance) {
-            cells.entry((f.level, f.cell(f.width))).or_default().push(r);
-            widths.insert(f.level, f.width);
-            feet.push((r, f));
+        if has_foot(b, centre) {
+            near.push((r, b));
         } else {
             footless.push(r);
         }
@@ -292,23 +289,20 @@ pub fn stack_bores(
             axes_parallel(a, b, o.axis_tolerance) && within(a, b, o.axis_tolerance)
         })
     };
-    for &(i, foot) in &feet {
-        for (&level, &width) in widths.range(foot.level..) {
-            // the buckets looked in, a fixed number at each width, whether they hold any or not
-            meter.tick()?;
-            for near in around(foot.cell(width)) {
-                let members = cells.get(&(level, near)).map_or(&[][..], Vec::as_slice);
-                // Each pair once, over both buckets: a bucket lists its bores in rising order.
-                let from = if level == foot.level {
-                    members.partition_point(|&j| j <= i)
-                } else {
-                    0
-                };
-                for &j in members.get(from..).unwrap_or_default() {
-                    meter.tick()?;
-                    if on_one_line(i, j) {
-                        union_find::join(&mut parent, i, j);
-                    }
+    let mut lines = Lines::of(&near, centre, o.axis_tolerance, &mut meter)?;
+    for (few, many) in std::mem::take(&mut lines.pairs) {
+        for at in 0..lines.ways.get(few).map_or(0, |w| w.members.len()) {
+            let Some((i, met)) = lines.met(few, at, many, &mut meter)? else {
+                continue;
+            };
+            for j in met {
+                // each pair of one direction once
+                if few == many && j <= i {
+                    continue;
+                }
+                meter.tick()?;
+                if on_one_line(i, j) {
+                    union_find::join(&mut parent, i, j);
                 }
             }
         }
@@ -564,51 +558,237 @@ fn axes_parallel(a: &Bore, b: &Bore, tol: f64) -> bool {
     parallel(*a.axis, *b.axis, reach(a).max(reach(b)), tol)
 }
 
-/// Where a round bore's line is looked for: its nearest point to the middle of all the bores,
-/// and the buckets it falls in.
+/// Where round bores' lines are looked for: at their feet, their nearest points to the middle of
+/// all the bores, one direction at a time.
 ///
 /// Two bores on one line need not be parallel to the last digit, and the feet of lines at a small
-/// angle part by that angle times the bores' distance from the middle. A bore's `drift` bounds
-/// that. With `p` an end of the bore and `q` the other line's nearest point to it, no farther off
-/// than `axis_tolerance`, the feet differ by the difference of `p` and `q` across one line, and by
-/// the sine of the angle times `q`'s distance from the middle; over the longer bore's extent the
-/// sine takes no more than `axis_tolerance` ([`parallel`]), so over this one's neither.
-#[derive(Clone, Copy)]
-struct Foot {
-    at: Vec3,
-    /// The least of `axis_tolerance` times a power of two, `2^level`, that the drift is within.
-    width: f64,
-    level: u32,
+/// angle part by that angle times their distance from the middle. How far two may lean by what
+/// [`parallel`] allows says little: over a thin plate that is a wide angle, though its holes are
+/// all upright. So the bores are gathered in [`Way`]s, of one direction within `slack`. If a bore
+/// is on one line with one of a way, its end `p` is within `axis_tolerance` of that one's line, and
+/// `p`'s nearest point to the middle along the way's axis is off that one's foot by no more than
+/// the tolerance and `slack` times `p`'s distance: only the feet that near are met. Between two
+/// ways the bores of the smaller look for those of the larger.
+struct Lines<'a> {
+    ways: Vec<Way<'a>>,
+    /// The ways that may share a line, the one with fewer bores first, and each with itself.
+    pairs: Vec<(usize, usize)>,
+    centre: Vec3,
+    tol: f64,
+    slack: f64,
 }
 
-impl Foot {
-    /// `None` where the foot is past the largest number.
-    fn of(b: &Bore, centre: Vec3, tol: f64) -> Option<Self> {
-        let q = b.point.to_vec() - centre;
-        let at = q - *b.axis * q.dot(*b.axis);
-        let end = q + *b.axis * b.t[0];
-        // Past a right angle there is no more to part by; the last term is for rounding.
-        let long = reach(b);
-        let sine = if long > tol { tol / long } else { 1.0 };
-        // Each share is taken before the lengths are, which may be past the largest number where
-        // the shares are not. A drift that is still past it has one bucket for all.
-        let drift = tol + norm(end * sine) + sine * tol + norm(q * 1e-12) + norm(centre * 1e-12);
-        if !at.is_finite() || drift.is_nan() {
-            return None;
+/// Bores of about one direction, either way round.
+struct Way<'a> {
+    axis: Vec3,
+    /// The greatest sine that [`parallel`] allows one of them against another bore.
+    sine: f64,
+    members: Vec<(usize, &'a Bore)>,
+    /// The members' feet.
+    feet: Near,
+}
+
+impl<'a> Lines<'a> {
+    /// The finest grain of directions is the one that parts feet by about the tolerance. Where
+    /// so many directions differ that comparing them outgrows the bores, a coarser one is taken.
+    fn of(
+        bores: &[(usize, &'a Bore)],
+        centre: Vec3,
+        tol: f64,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, BodyqError> {
+        let mut far: Vec<f64> = bores
+            .iter()
+            .map(|(_, b)| norm(b.point.to_vec() - centre))
+            .collect();
+        let half = far.len() / 2;
+        let usual = if half < far.len() {
+            *far.select_nth_unstable_by(half, f64::total_cmp).1
+        } else {
+            0.0
+        };
+        let mut grain = 0.0625;
+        while grain * usual > tol && grain > 1e-12 {
+            grain *= 0.5;
         }
-        let (mut width, mut level) = (tol, 0);
-        while width < drift {
+        loop {
+            // in a cell of this grain, about its middle
+            let slack = 3.0_f64.sqrt() * grain;
+            let ways = Self::ways(bores, centre, tol, grain, meter)?;
+            let most = (grain < 0.25).then_some(2 * bores.len());
+            if let Some(pairs) = Self::pairs(&ways, grain, slack, most, meter)? {
+                return Ok(Self {
+                    ways,
+                    pairs,
+                    centre,
+                    tol,
+                    slack,
+                });
+            }
+            grain *= 2.0;
+        }
+    }
+
+    fn ways(
+        bores: &[(usize, &'a Bore)],
+        centre: Vec3,
+        tol: f64,
+        grain: f64,
+        meter: &mut Meter<'_>,
+    ) -> Result<Vec<Way<'a>>, BodyqError> {
+        let mut by: BTreeMap<[i64; 3], Vec<(usize, &'a Bore)>> = BTreeMap::new();
+        for (n, &(i, b)) in bores.iter().enumerate() {
+            if n.is_multiple_of(16) {
+                meter.tick()?;
+            }
+            // An axis of the frame is in the middle of a cell, so noise in it parts nothing.
+            let Vec3 { x, y, z } = canonical(*b.axis) * (1.0 / grain);
+            let cell = [x, y, z].map(|x| x.round() as i64);
+            by.entry(cell).or_default().push((i, b));
+        }
+        let way = |members: Vec<(usize, &'a Bore)>| {
+            let axis = canonical(*members.first()?.1.axis);
+            // past a right angle there is no more to part by
+            let sine = |b: &Bore| {
+                let long = reach(b);
+                if long > tol { tol / long } else { 1.0 }
+            };
+            let foot = |b: &Bore| across(b.point.to_vec() - centre, *b.axis);
+            Some(Way {
+                axis,
+                sine: members.iter().map(|(_, b)| sine(b)).fold(0.0, f64::max),
+                feet: Near::new(members.iter().map(|&(i, b)| (i, foot(b))).collect(), tol),
+                members,
+            })
+        };
+        Ok(by.into_values().filter_map(way).collect())
+    }
+
+    /// The pairs of `ways` that may share a line, or `None` where there are more than `most` to
+    /// compare.
+    fn pairs(
+        ways: &[Way<'_>],
+        grain: f64,
+        slack: f64,
+        most: Option<usize>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<Vec<(usize, usize)>>, BodyqError> {
+        let mut axes = Near::new(ways.iter().map(|w| w.axis).enumerate().collect(), grain);
+        let (mut pairs, mut seen) = (Vec::new(), 0);
+        for (i, a) in ways.iter().enumerate() {
+            pairs.push((i, i));
+            // Two unit vectors differ by no more than 1.42 times the sine between their lines.
+            let apart = |sine: f64| 1.5 * sine + 2.0 * slack;
+            let mut met = BTreeSet::new();
+            for axis in [a.axis, -a.axis] {
+                met.extend(axes.around(axis, apart(a.sine), meter)?);
+            }
+            for j in met.into_iter().filter(|&j| j > i) {
+                meter.tick()?;
+                seen += 1;
+                if most.is_some_and(|most| seen > most) {
+                    return Ok(None);
+                }
+                let Some(b) = ways.get(j) else { continue };
+                let off = norm(a.axis - b.axis).min(norm(a.axis + b.axis));
+                if off <= apart(a.sine.min(b.sine)) {
+                    let fewer = a.members.len() <= b.members.len();
+                    pairs.push(if fewer { (i, j) } else { (j, i) });
+                }
+            }
+        }
+        Ok(Some(pairs))
+    }
+
+    /// The bore at `at` of the way `of`, and those of the way `to` that may be on its line.
+    fn met(
+        &mut self,
+        of: usize,
+        at: usize,
+        to: usize,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<(usize, Vec<usize>)>, BodyqError> {
+        let Some(&(i, b)) = self.ways.get(of).and_then(|w| w.members.get(at)) else {
+            return Ok(None);
+        };
+        let Some(way) = self.ways.get_mut(to) else {
+            return Ok(None);
+        };
+        let end = end_of(b, self.centre);
+        // the last term is for rounding
+        let within = self.tol
+            + self.slack * (norm(end) + self.tol)
+            + norm(end * 1e-12)
+            + norm(self.centre * 1e-12);
+        let met = way.feet.around(across(end, way.axis), within, meter)?;
+        Ok(Some((i, met)))
+    }
+}
+
+/// Places by the buckets they fall in, of the widths asked for: `unit` times powers of two.
+struct Near {
+    places: Vec<(usize, Vec3)>,
+    unit: f64,
+    by_width: BTreeMap<u32, BTreeMap<[i64; 3], Vec<usize>>>,
+}
+
+impl Near {
+    fn new(places: Vec<(usize, Vec3)>, unit: f64) -> Self {
+        Self {
+            places,
+            unit,
+            by_width: BTreeMap::new(),
+        }
+    }
+
+    /// Those in the buckets around `at` that hold every place within `reach` of it. A width is
+    /// paid for when it is first asked for, a unit for every 16 places.
+    fn around(
+        &mut self,
+        at: Vec3,
+        reach: f64,
+        meter: &mut Meter<'_>,
+    ) -> Result<Vec<usize>, BodyqError> {
+        let (mut width, mut level) = (self.unit, 0);
+        while width < reach {
             width *= 2.0;
             level += 1;
         }
-        Some(Self { at, width, level })
+        let cell = |v: Vec3| [v.x, v.y, v.z].map(|x| bucket(x, width));
+        let buckets = match self.by_width.entry(level) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => {
+                let mut buckets: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
+                for (n, &(i, v)) in self.places.iter().enumerate() {
+                    if n.is_multiple_of(16) {
+                        meter.tick()?;
+                    }
+                    buckets.entry(cell(v)).or_default().push(i);
+                }
+                e.insert(buckets)
+            }
+        };
+        meter.tick()?;
+        let met = around(cell(at)).filter_map(|c| buckets.get(&c));
+        Ok(met.flatten().copied().collect())
     }
+}
 
-    /// Its bucket among those `width` wide.
-    fn cell(&self, width: f64) -> [i64; 3] {
-        let Vec3 { x, y, z } = self.at;
-        [bucket(x, width), bucket(y, width), bucket(z, width)]
-    }
+/// What of `v` is square to the unit `axis`.
+fn across(v: Vec3, axis: Vec3) -> Vec3 {
+    v - axis * v.dot(axis)
+}
+
+/// The end of a bore its extent starts at, from `centre`.
+fn end_of(b: &Bore, centre: Vec3) -> Vec3 {
+    b.point.to_vec() - centre + *b.axis * b.t[0]
+}
+
+/// Whether a bore's line is near enough to `centre` to work out its foot, and its end's along
+/// any axis, in numbers.
+fn has_foot(b: &Bore, centre: Vec3) -> bool {
+    let near = |v: Vec3| norm(v) <= 0.25 * f64::MAX;
+    near(b.point.to_vec() - centre) && near(end_of(b, centre))
 }
 
 /// The length of `v`, also where its square is past the largest number.

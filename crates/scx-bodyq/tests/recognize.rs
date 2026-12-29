@@ -1325,34 +1325,116 @@ fn a_small_search_for_stacks_polls_and_pays_from_the_start() {
 }
 
 /// A plate of many holes over another takes about as many comparisons as it has holes, far from
-/// the origin as well.
+/// the origin as well, and however thin the plates are.
 #[test]
 fn many_parallel_holes_are_compared_with_their_neighbours_only() {
     // alone, and with holes elsewhere
     let far = |i: i32| hole([1000.0, 1000.0 + 10.0 * f64::from(i), 1e4], [0.0, 5.0], 4.0);
     for (x, others) in [(0.0, 0), (5000.0, 0), (0.0, 1), (5000.0, 1), (0.0, 100)] {
-        let others: Vec<Bore> = (0..others).map(far).collect();
-        let plate = |z: f64| -> Vec<Bore> {
-            (0..2500)
-                .map(|i| {
-                    let at = [x + 10.0 * f64::from(i % 50), 10.0 * f64::from(i / 50), z];
-                    hole(at, [0.0, 5.0], 4.0)
-                })
-                .collect()
-        };
-        let (a, b) = (plate(0.0), plate(5.0));
-        let mut budget = Budget::new(40_000);
-        let s = stack_bores(&[&a, &b, &others], &opts(), &mut budget, &Stop::new()).unwrap();
-        assert_eq!(
-            (s.stacks.len(), s.lone.len()),
-            (2500, others.len()),
-            "at {x}"
-        );
+        for thick in [5.0, 0.5, 0.05] {
+            let others: Vec<Bore> = (0..others).map(far).collect();
+            let (a, b) = (plate(x, 0.0, thick), plate(x, thick, thick));
+            let mut budget = Budget::new(20_000);
+            let s = stack_bores(&[&a, &b, &others], &opts(), &mut budget, &Stop::new()).unwrap();
+            assert_eq!(
+                (s.stacks.len(), s.lone.len()),
+                (2500, others.len()),
+                "at {x}, {thick} thick"
+            );
+        }
     }
 }
 
-/// Holes of many lengths fall in buckets of many widths, and each width looked in is paid for,
-/// whether or not it holds another bore.
+/// 50 by 50 upright holes 10 apart from `x`, `thick` deep from `z`.
+fn plate(x: f64, z: f64, thick: f64) -> Vec<Bore> {
+    (0..2500)
+        .map(|i| {
+            let at = [x + 10.0 * f64::from(i % 50), 10.0 * f64::from(i / 50), z];
+            hole(at, [0.0, thick], 4.0)
+        })
+        .collect()
+}
+
+/// Holes that lean stack with upright ones as far as the tolerance lets them, and cost the
+/// upright ones nothing: a few among them, a whole plate one way, and each its own way.
+#[test]
+fn many_leaning_holes_are_found_and_compared_with_few() {
+    let mut rng = scx_base::hash::Rng::new(9);
+    let mut some = |to: f64| to * rng.next_signed_unit();
+    let a = plate(0.0, 0.0, 0.5);
+    let leaning = |lean: &mut dyn FnMut(usize) -> [f64; 2]| -> Vec<Bore> {
+        let upright = plate(0.0, 0.5, 0.5);
+        let lean = |(i, b): (usize, Bore)| Bore {
+            axis: tilted([0.0; 3], [0.0, 1.0], lean(i)).axis,
+            ..b
+        };
+        upright.into_iter().enumerate().map(lean).collect()
+    };
+    let few = leaning(&mut |i| [if i % 250 == 7 { 0.1 } else { 0.0 }, 0.0]);
+    let whole = leaning(&mut |_| [0.1, 0.0]);
+    let each = leaning(&mut |_| [some(0.02), some(0.02)]);
+    for (what, b, most) in [
+        ("few", few, 20_000),
+        ("whole", whole, 25_000),
+        ("each", each, 250_000),
+    ] {
+        let mut budget = Budget::new(most);
+        let s = stack_bores(&[&a, &b], &opts(), &mut budget, &Stop::new()).unwrap();
+        assert_eq!((s.stacks.len(), s.lone.len()), (2500, 0), "{what}");
+    }
+}
+
+/// Two bores of any length, way and lean that stack by themselves stack among forty others too,
+/// however the search gathers their directions and wherever the middle of all comes to lie.
+#[test]
+fn a_crowd_of_other_holes_hides_no_stack() {
+    let mut rng = scx_base::hash::Rng::new(11);
+    let mut some = |to: f64| to * rng.next_signed_unit();
+    let mut stacked = 0;
+    for round in 0..2000 {
+        let mut one = |near: Vec3, by: f64, start: Vec3, long: f64| {
+            let lean = Vec3::new(some(by), some(by), some(by));
+            let axis = (near + lean).normalized().unwrap_or_else(up);
+            let (axis, t) = if some(1.0) < 0.0 {
+                (axis, [0.0, long])
+            } else {
+                ((-*axis).normalized().unwrap(), [-long, 0.0])
+            };
+            Bore {
+                point: start.to_point(),
+                axis,
+                ..hole([0.0; 3], t, 5.0)
+            }
+        };
+        let long: f64 = [0.05, 0.5, 5.0, 50.0][round % 4];
+        let zero = Vec3::new(0.0, 0.0, 0.0);
+        let line = *one(up().as_vec(), 3.0, zero, 1.0).axis;
+        let at = *one(zero, 1.0, zero, 1.0).axis * [1.0, 1e3, 1e5][round % 3];
+        let lean = (0.06 / long).min(0.5);
+        let a = one(line, 0.0, at, long);
+        let b = one(line, lean, at + line * long, long);
+        // the bodies are apart where the second runs back over the first
+        if stacks(&[&[a], &[b]], &opts()).stacks.len() != 1 {
+            continue;
+        }
+        stacked += 1;
+        let by = [0.0, 0.01, 0.3, 3.0][round / 4 % 4];
+        let crowd: Vec<Bore> = (0..40)
+            .map(|_| {
+                let out = *one(zero, 1.0, zero, 1.0).axis;
+                one(line, by, at + out * 500.0, long)
+            })
+            .collect();
+        let s = stacks(&[&crowd, &[a], &[b]], &opts());
+        let both =
+            |s: &scx_bodyq::Stack| [1, 2].iter().all(|&k| s.layers.iter().any(|l| l.body == k));
+        assert!(s.stacks.iter().any(both), "round {round}: {a:?} and {b:?}");
+    }
+    assert!(stacked > 500, "{stacked} of 2000 stack");
+}
+
+/// Holes at many distances are looked for in buckets of many widths, and each width and each look
+/// is paid for, whether or not another bore is met.
 #[test]
 fn each_width_of_bucket_looked_in_is_paid_for() {
     let row: Vec<Bore> = (0..12)
