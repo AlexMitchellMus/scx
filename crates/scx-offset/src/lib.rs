@@ -27,6 +27,7 @@ mod breakthrough;
 mod by_shell;
 mod capped;
 mod caps;
+mod closed;
 mod closes;
 mod coincident;
 mod consumed;

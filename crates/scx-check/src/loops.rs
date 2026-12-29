@@ -123,7 +123,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom, VertexId};
-use scx_curve::{Circle, Curve, Curve2};
+use scx_curve::{Circle, Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -2308,6 +2308,9 @@ fn two<'a>(
 /// some tens of units, and a pair not told in this many is left to the check.
 const CROSSED: u64 = 1 << 10;
 
+/// The work [`loops_touching`] gives one pair of edges.
+const TOUCHING: u64 = 1 << 16;
+
 /// The sine of the turn between the normals on a closed face's two sides past which they are read as a sharp edge
 /// ([`chart_seam`]).
 const SHARP: f64 = 1e-3;
@@ -2372,6 +2375,93 @@ pub fn loops_crossed(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<[EdgeId; 2]>, CheckError> {
+    pairs_met(body, face, CROSSED, budget, stop, |pair, met, _| {
+        Ok(match met {
+            Met::Along | Met::Crossed => Some([pair.a.id, pair.b.id]),
+            Met::Near(_) | Met::Apart => None,
+        })
+    })
+}
+
+/// How two edges of a face with no vertex in common meet ([`loops_touching`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopTouch {
+    /// They are proved to cross.
+    Crossing,
+    /// They come within the resolution of each other at a point, and are not proved to cross.
+    AtPoint,
+    /// They run along each other.
+    Along,
+}
+
+/// Two edges of `face` with no vertex in common that cross, lie along each other, or come within the
+/// resolution of each other, the lower first: where a search for a crossing ends undecided it leaves the
+/// place, and two points of the edges there that near are the proof. `None` proves nothing.
+///
+/// As [`loops_crossed`], with more work for each pair ([`TOUCHING`]), as an undecided one is searched to
+/// the end.
+///
+/// # Errors
+///
+/// [`loops_crossed`]'s.
+pub fn loops_touching(
+    body: &Brep,
+    face: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<([EdgeId; 2], LoopTouch)>, CheckError> {
+    let zone = body.resolution().zone().mm();
+    pairs_met(body, face, TOUCHING, budget, stop, |pair, met, budget| {
+        let how = match met {
+            Met::Along => LoopTouch::Along,
+            Met::Crossed => LoopTouch::Crossing,
+            Met::Apart => return Ok(None),
+            Met::Near(at) => {
+                let mut foot = |e: &Bound<'_>, p: Point3| {
+                    let Some(over) = Extent1d::new(e.lo, e.hi) else {
+                        return Ok(None);
+                    };
+                    match e.curve.invert_within(p, Some(&over), budget, stop) {
+                        Ok(i) => Ok(Some(i.foot().point)),
+                        Err(CurveError::Stopped) => Err(CheckError::Cancelled),
+                        Err(CurveError::Exhausted(e)) => {
+                            Err(CheckError::Exhausted { limit: e.limit })
+                        }
+                        Err(_) => Ok(None),
+                    }
+                };
+                let Some(p) = foot(pair.a, at)? else {
+                    return Ok(None);
+                };
+                if !foot(pair.b, p)?.is_some_and(|q| p.distance(q) <= zone) {
+                    return Ok(None);
+                }
+                LoopTouch::AtPoint
+            }
+        };
+        Ok(Some(([pair.a.id, pair.b.id], how)))
+    })
+}
+
+/// How a pair of edges came out of its search ([`pairs_met`]).
+enum Met {
+    Along,
+    Crossed,
+    /// Undecided, with the place.
+    Near(Point3),
+    Apart,
+}
+
+/// What `told` first answers of the pairs of edges of `face` with no vertex in common, each searched on
+/// `share` units at most ([`loops_crossed`]).
+fn pairs_met<T>(
+    body: &Brep,
+    face: Face<'_>,
+    share_of: u64,
+    budget: &mut Budget,
+    stop: &Stop,
+    mut told: impl FnMut(&Pair<'_, '_>, Met, &mut Budget) -> Result<Option<T>, CheckError>,
+) -> Result<Option<T>, CheckError> {
     let step = |budget: &mut Budget, work: u64| {
         stop.check().map_err(|_| CheckError::Cancelled)?;
         (budget.charge(work)).map_err(|e| CheckError::Exhausted { limit: e.limit })
@@ -2418,22 +2508,24 @@ pub fn loops_crossed(
                 end: allowed,
                 slack: Some(round_up(a.stated + b.stated)),
             };
-            let mut share = Budget::new(CROSSED.min(budget.remaining()));
-            let told = match pair.overlap(&mut share, stop) {
-                Ok(Lies::Along(run)) => !run.joints,
+            let mut share = Budget::new(share_of.min(budget.remaining()));
+            let met = match pair.overlap(&mut share, stop) {
+                Ok(Lies::Along(run)) if run.joints => Met::Apart,
+                Ok(Lies::Along(_)) => Met::Along,
                 // only now: two edges may lie along each other in planes a hair apart
-                Ok(Lies::Off) if planes_part(a.curve, b.curve) => false,
-                Ok(_) => {
-                    let (crossings, _) = pair.search(&(a.whole(), b.whole()), &mut share);
-                    !crossings.is_empty()
-                }
+                Ok(Lies::Off) if planes_part(a.curve, b.curve) => Met::Apart,
+                Ok(_) => match pair.search(&(a.whole(), b.whole()), &mut share) {
+                    (crossings, _) if !crossings.is_empty() => Met::Crossed,
+                    (_, Some((near, _))) => Met::Near(near),
+                    (_, None) => Met::Apart,
+                },
                 Err(CheckError::Cancelled) => return Err(CheckError::Cancelled),
-                Err(_) => false,
+                Err(_) => Met::Apart,
             };
             // a share cut short by the caller's own limit ends here
             step(budget, share.used())?;
-            if told {
-                return Ok(Some([a.id, b.id]));
+            if let Some(said) = told(&pair, met, budget)? {
+                return Ok(Some(said));
             }
         }
     }

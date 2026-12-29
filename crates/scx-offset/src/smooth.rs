@@ -77,6 +77,14 @@ const SAMPLES: usize = 9;
 /// tangency-labs/smlib@2e1bb8c), row `PF2212`.
 pub(crate) const TANGENT_SECTOR: f64 = 0.5 * core::f64::consts::PI / 180.0;
 
+/// How far apart two images of a point moved by `by` may be, and be one: `tol`, and no more than
+/// normals within [`TANGENT_SECTOR`] of each other part them. A move of the resolution or less puts a
+/// corner's own images within the resolution of each other, whatever the angle there (row `PF11450`).
+fn one_image(by: f64, tol: f64) -> f64 {
+    let chord = 2.0 * scx_num::fmath::sin(0.5 * TANGENT_SECTOR);
+    if by > 0.0 { tol.min(chord * by) } else { tol }
+}
+
 /// Whether two faces' moves `wa` and `wb` at one station of their edge (each its distance
 /// times its outward unit normal) are a near-tangent carry (module docs, row `PF2212`): the
 /// same distance, to `tol`, along normals within [`TANGENT_SECTOR`] of each other. Moves
@@ -561,8 +569,8 @@ fn held_point(curve: &Curve, t: f64) -> Option<Point3> {
 /// near-tangent ones recorded (row `PF2212`, [`carried_near_tangent`]) and the lines and
 /// circles [`moved_edges`] carries (`moved`, gap 0). Each end of a carried edge
 /// that its moved curve's domain holds ([`held_point`]) goes to that edge's moved end, where every carried edge there agrees on it to the zone and
-/// it lies on every face's new surface there (`new`, else the face's own) to the zone or the
-/// carried edges' recorded gap. Such an end is where a quadric meets a net nearly tangent: an
+/// it lies on every face's new surface there (`new`, else the face's own) as near as one image does
+/// ([`one_image`]), or to the carried edges' recorded gap. Such an end is where a quadric meets a net nearly tangent: an
 /// edge of the quadric's crossing the net's offset there meets it at next to no angle, and
 /// the crossing slides along that edge by the offset's fit error over the angle (0.05 mm off
 /// the moved end at a 1.25 shell under a G2 corner fill), while the moved end is exact. So too
@@ -628,13 +636,14 @@ pub(crate) fn carried_end_images(
                 }
             }
         }
+        let near = one_image((p - vx.point()).length(), tol).max(gap);
         let on_all = faces.iter().all(|&f| {
             let Some(face) = body.face(f) else {
                 return false;
             };
             let s = new.get(&f).copied().unwrap_or_else(|| face.surface());
             s.invert(p, None, None, budget, stop)
-                .is_ok_and(|i| i.foot().distance <= tol.max(gap))
+                .is_ok_and(|i| i.foot().distance <= near)
         });
         if on_all {
             images.insert(v, p);
@@ -731,8 +740,8 @@ fn one_surface(body: &Brep, fa: FaceId, fb: FaceId, sa: &Surface, sb: &Surface) 
 /// `smooth_vertex` in `offset_geometry_creation.rs`): a vertex with edges, none of them a
 /// lamina, between two faces or more, every one of them moved by a distance other than zero
 /// (no face the offset leaves where it is, such as a shell's opening), and every face's own
-/// image of it, `V + d n(V)` with that face's normal at its use's end, within the zone of the
-/// first face's. Every face there then has one tangent plane (images apart by less than the
+/// image of it, `V + d n(V)` with that face's normal at its use's end, as near the first face's as one
+/// image is ([`one_image`]: the zone, but for a move of 1e-3 or less). Every face there then has one tangent plane (images apart by less than the
 /// zone at a distance `d` are tangent to within `zone / |d|`, tighter than the pin's
 /// tangent-sector angle), so every face's offset passes through that image, and an offset
 /// edge's end found by crossing a neighbour's offset there would be a grazing one, as wide as
@@ -784,7 +793,9 @@ pub(crate) fn vertex_images(
                     let image = old + n.as_vec() * d;
                     match first {
                         None => first = Some(image),
-                        Some(p) if (p - image).length() > tol => continue 'vertices,
+                        Some(p) if (p - image).length() > one_image(d.abs(), tol) => {
+                            continue 'vertices;
+                        }
                         Some(_) => {}
                     }
                 }

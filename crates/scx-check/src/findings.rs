@@ -1219,6 +1219,41 @@ pub fn pairs_since(body: &Brep, base: &Brep) -> Vec<(FaceId, FaceId)> {
     split_since(body, body.changed_since(base).as_ref(), false).0
 }
 
+/// Those of [`pairs_since`]'s pairs `keep` answers for, for a caller that pays and may stop: no list of
+/// the others is made. `keep` is asked in either order of the two faces, and twice of two faces the edit
+/// both moved.
+///
+/// `pay` is told how many units are read next, before they are: what the compare of the two bodies' records
+/// reads ([`Brep::changed_since_by`]), then, where a face could have moved, the boxes of the body
+/// ([`Brep::read_boxes_by`]), each such face with its uses, each box its search comes to, and so each pair,
+/// before `keep` is asked of it. The sum is the same whether or not earlier reads have filled any of it.
+///
+/// # Errors
+///
+/// The one `pay` gives, which ends the search.
+pub fn pairs_since_by<E>(
+    body: &Brep,
+    base: &Brep,
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+    keep: impl FnMut(scx_brep::Face<'_>, scx_brep::Face<'_>) -> bool,
+) -> Result<Vec<(FaceId, FaceId)>, E> {
+    match body.changed_since_by(base, &mut pay)? {
+        None => {
+            body.read_boxes_by(&mut pay)?;
+            cross::pairs_at_by(body, body.faces(), pay, keep)
+        }
+        Some(since) => {
+            let moved = crate::touched_faces_by(body, &since, &mut pay)?;
+            if moved.is_empty() {
+                return Ok(Vec::new());
+            }
+            body.read_boxes_by(&mut pay)?;
+            let faces = moved.into_iter().filter_map(|id| body.face(id));
+            cross::pairs_at_by(body, faces, pay, keep)
+        }
+    }
+}
+
 /// The faces of `body` the edit from `base` could have moved, in id order: a face that
 /// differs ([`Brep::changed_since`]), or one at an edge or at the edges of a vertex that
 /// differs. Every other face is `base`'s, its loops and the records round them bit for bit.
@@ -1534,6 +1569,48 @@ pub fn faces_cross_pairs_marched(
     pairs_asked(body, pairs, Touching::Unasked, march, budget, stop)
 }
 
+/// [`faces_touch_pairs`] with no pair granted over `cap` units: a pair that would take more is
+/// left undecided ([`Why::Ceiling`]), whatever is left of `budget`. For a caller that has the body
+/// either way and says what was left open.
+///
+/// Each pair given costs a unit before any is asked, one naming a face the body lacks too, and `stop` is
+/// polled at each: the list is read through once for its faces.
+///
+/// # Errors
+///
+/// As [`faces_cross_pairs`]; [`CheckError::Exhausted`] where `budget` does not pay for the list.
+pub fn faces_touch_pairs_within(
+    body: &Brep,
+    pairs: &[(FaceId, FaceId)],
+    cap: u64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError> {
+    stop.check().map_err(|_| CheckError::Cancelled)?;
+    let (touch, march, lifts) = (Touching::Any, March::PROVED, gaps::Lifts::SEARCHED);
+    let cap = cap.min(cross::PAIR_WORK);
+    let mut asked = Vec::new();
+    for &(a, b) in pairs {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        budget
+            .charge(1)
+            .map_err(|e| CheckError::Exhausted { limit: e.limit })?;
+        if body.face(a).is_some() && body.face(b).is_some() {
+            asked.push((a, b));
+        }
+    }
+    let found = cross::run_pairs_capped(body, &asked, touch, march, lifts, cap, budget, stop)?;
+    Ok(in_order(found))
+}
+
+/// The findings and the undecided of `found`, each in [`faces_cross`]'s order.
+fn in_order(found: Found) -> (Vec<Finding>, Vec<Undecided>) {
+    let (mut list, mut undecided) = (found.list, found.undecided);
+    list.sort_by_key(gaps::finding_key);
+    undecided.sort_by_key(gaps::undecided_key);
+    (list, undecided)
+}
+
 /// The findings and the undecided of the given pairs, each in [`faces_cross`]'s order.
 fn pairs_asked(
     body: &Brep,
@@ -1545,10 +1622,7 @@ fn pairs_asked(
 ) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError> {
     stop.check().map_err(|_| CheckError::Cancelled)?;
     let crossed = cross::run_pairs_marched(body, pairs, touch, march, budget, stop)?;
-    let (mut list, mut undecided) = (crossed.list, crossed.undecided);
-    list.sort_by_key(gaps::finding_key);
-    undecided.sort_by_key(gaps::undecided_key);
-    Ok((list, undecided))
+    Ok(in_order(crossed))
 }
 
 /// [`faces_cross_pairs`], and of each pair that shares no edge and does not cross, whether it

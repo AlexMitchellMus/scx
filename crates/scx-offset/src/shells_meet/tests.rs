@@ -311,3 +311,97 @@ fn a_joined_corner_is_checked_on_one_balance() {
 fn flat_at(b: &Brep, x: f64) -> FaceId {
     flat(b, Vec3::X, x).id()
 }
+
+/// A comb of `n` slanted teeth, its foot at height `z`: 2 `n` long walls whose boxes all meet, of one shell.
+fn slanted_comb(n: u32, z: f64) -> Brep {
+    let p = Point2::new;
+    let (wide, long) = (f64::from(n), 2. * f64::from(n));
+    let mut ring = vec![p(0., -1.), p(wide, -1.), p(wide, 0.)];
+    for k in (0..n).rev().map(f64::from) {
+        let far = [p(k + 0.5 + long, long), p(k + long, long)];
+        ring.extend([p(k + 0.5, 0.), far[0], far[1], p(k, 0.)]);
+    }
+    prism(&ring, [z, z + 1.])
+}
+
+/// The polygon `ring` between two heights.
+fn prism(ring: &[Point2], over: [f64; 2]) -> Brep {
+    let next = ring.iter().cycle().skip(1);
+    let sides = ring.iter().zip(next);
+    let outer = sides.map(|(&a, &b)| Segment::Line { start: a, end: b });
+    let region = Region::new(outer.collect(), vec![], Document::default().resolution()).unwrap();
+    let [low, high] = over.map(Length::from_mm);
+    with(|cx| scx_make::extrude(&region, &Frame::WORLD, Span::new(low, high), cx))
+        .unwrap()
+        .body
+}
+
+/// Review 1383X: every pair of the walls of a moved comb is come to, and none is of two shells. Each look is paid for
+/// before it is taken, so the search ends one unit past any limit, and a stop is heard before the first.
+#[test]
+fn pairs_that_all_fall_away_are_paid_for_one_by_one() {
+    let n = 40;
+    let (body, made) = (slanted_comb(n, 0.), slanted_comb(n, 0.25));
+    let run = |limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        (near_pairs(&body, &made, &mut budget, stop), budget.used())
+    };
+    let (pairs, whole) = run(u64::MAX, &Stop::new());
+    assert_eq!(pairs, Ok(Vec::new()));
+    let walls = u64::from(2 * n);
+    assert!(whole >= walls * (walls - 1), "{whole}");
+    for limit in [0, 1, 100, whole / 10, whole / 2, whole - 1] {
+        let short = run(limit, &Stop::new());
+        assert_eq!(short, (Err(OffsetError::Exhausted), limit + 1), "{whole}");
+    }
+    assert_eq!(run(whole, &Stop::new()), (Ok(Vec::new()), whole));
+    let stop = Stop::new();
+    stop.set();
+    assert_eq!(run(u64::MAX, &stop), (Err(OffsetError::Stopped), 0));
+    // one that comes while the pairs are gathered ends it at the next look
+    let (stop, mut budget, mut seen) = (Stop::new(), Budget::unlimited(), 0);
+    let pay = |n| step(&mut budget, &stop, n);
+    let found = scx_check::pairs_since_by(&made, &body, pay, |f, g| {
+        seen += 1;
+        if seen == 50 {
+            stop.set();
+        }
+        of_two_shells(f, g)
+    });
+    assert_eq!((found, seen), (Err(OffsetError::Stopped), 50));
+}
+
+/// Two shells: the walls of a hollow and those of the prism round it, all shown clear. A rim's reach is
+/// read once, however many pairs its face is in, and every scan of a rim is paid for as it goes.
+#[test]
+fn rims_are_paid_for_as_they_are_read() {
+    // both slant, so the box of a wall holds what is behind it
+    let made = |by: f64| {
+        let slant = |x: [f64; 2], y: [f64; 2]| {
+            let p = |x, y| Point2::new(x + y, y);
+            [p(x[0], y[0]), p(x[1], y[0]), p(x[1], y[1]), p(x[0], y[1])]
+        };
+        let hollow = prism(&slant([4., 8.], [4., 16.]), [2. + by, 8. + by]);
+        cut(
+            &prism(&slant([0., 20.], [0., 20.]), [by, 10. + by]),
+            &hollow,
+        )
+    };
+    let (body, made) = (made(0.), made(0.25));
+    let run = |limit: u64| {
+        let mut budget = Budget::new(limit);
+        let found = near_pairs(&body, &made, &mut budget, &Stop::new());
+        (found, budget.used())
+    };
+    let (pairs, whole) = run(u64::MAX);
+    assert_eq!(pairs, Ok(Vec::new()));
+    let mut search = Budget::unlimited();
+    let pay = |n| step(&mut search, &Stop::new(), n);
+    let near = scx_check::pairs_since_by(&made, &body, pay, of_two_shells).unwrap();
+    assert!(!near.is_empty());
+    assert!(whole > search.used() + near.len() as u64);
+    for limit in search.used()..whole {
+        assert_eq!(run(limit), (Err(OffsetError::Exhausted), limit + 1));
+    }
+    assert_eq!(run(whole), (pairs, whole));
+}

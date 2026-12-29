@@ -816,6 +816,7 @@
 
 use core::cell::OnceCell;
 use core::cmp::Ordering;
+use core::convert::Infallible;
 use core::f64::consts::{FRAC_PI_2, PI};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
@@ -1163,11 +1164,11 @@ pub(crate) fn run_pairs_capped(
     // Each face's surface as the general intersector is asked it ([`as_asked`]), made at its
     // first pair that asks and kept for the rest (row PF3955): the same net in every pair, so
     // `cells` keeps a net's cells for its other pairs as it keeps a face's own surface's.
-    let asked: AskedNets<'_> = pairs
-        .iter()
-        .flat_map(|&(a, b)| [a, b])
-        .map(|f| (f, OnceCell::new()))
-        .collect();
+    let mut asked = AskedNets::new();
+    for &(a, b) in pairs {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        asked.extend([a, b].map(|f| (f, OnceCell::new())));
+    }
     // Each face's speeds over its box, worked out at its first pair and kept for the rest
     // (`band::AxisSpeeds`): a face is asked as the same surface over the same box in every
     // pair it is in, and its bands read the same surface in every pair (its definition or
@@ -1497,22 +1498,51 @@ pub(crate) fn pairs_at<'b>(
     body: &'b Brep,
     faces: impl Iterator<Item = Face<'b>>,
 ) -> Vec<(FaceId, FaceId)> {
+    let free = |_| Ok::<_, Infallible>(());
+    let Ok(all) = pairs_at_by(body, faces, free, |_, _| true);
+    all
+}
+
+/// [`pairs_at`] for a caller that pays, of the pairs `keep` answers for alone. `pay` is told how many
+/// faces or boxes are looked at next, before they are: each face of `faces` and its uses, each box its search
+/// comes to, and so each pair, kept or not, before it is asked of `keep` and before it is listed. A pair of
+/// two faces of `faces` is come to from both. A first building of the body's boxes is not told
+/// ([`Brep::read_boxes_by`]).
+///
+/// # Errors
+///
+/// The one `pay` gives, which ends the search.
+pub(crate) fn pairs_at_by<'b, E>(
+    body: &'b Brep,
+    faces: impl Iterator<Item = Face<'b>>,
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+    mut keep: impl FnMut(Face<'_>, Face<'_>) -> bool,
+) -> Result<Vec<(FaceId, FaceId)>, E> {
     let mut set = BTreeSet::new();
+    let mut live: Option<Vec<Face<'b>>> = None;
     for a in faces {
+        pay(1)?;
+        for l in a.loops() {
+            pay(1 + l.uses().len())?;
+        }
         let x = a.id();
         let mut add = |b: Face<'_>| {
             let y = b.id();
-            if x != y {
+            if x != y && keep(a, b) {
                 set.insert((x.min(y), x.max(y)));
             }
         };
         if let Some(bx) = a.bounding_box() {
-            body.faces_meeting(bx).for_each(&mut add);
+            body.walk_faces_meeting(bx, &mut pay, add)?;
         } else {
-            body.faces().for_each(&mut add);
+            // listed once: a walk of the table steps over the freed slots too
+            for b in live.get_or_insert_with(|| body.faces().collect()) {
+                pay(1)?;
+                add(*b);
+            }
         }
     }
-    set.into_iter().collect()
+    Ok(set.into_iter().collect())
 }
 
 /// Each face's bounds over the narrow ends it tries ([`narrow::Reads`]), for the face's
