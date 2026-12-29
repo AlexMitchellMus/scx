@@ -257,6 +257,7 @@ pub(super) fn section(
         Surface::Cone(k) => cone_touch(k, se, (plane, pe), &clip, &mut found)
             .or_else(|| cone(k, se, n, p0, tol, &mut found))
             .and_then(|()| cone_kept(k, se, (plane, pe), &clip, &mut found))
+            .filter(|()| cone_touches_held(k, se, (n, p0), &found.raws, tol))
             .map(|()| {
                 for raw in &mut found.raws {
                     if let Shape::Conic { circle, .. } = raw.shape {
@@ -1164,17 +1165,21 @@ fn cone_touch(
             .fold(0.0, f64::max)
     };
     let turns = ends.iter().any(|&(rho, _)| s * rho > tol);
-    // The gap is the difference of two lengths, each as long as the cone: what they may both have
-    // been rounded by counts, as in [`cone`].
-    let long = face[0].abs().max(face[1].abs());
-    let rounded = den_rounding(kk) * long + ROUNDINGS * f64::EPSILON * (r.abs() + d.abs());
-    if !one_side || !turns || gap(1.0) + rounded > tol {
+    if !one_side || !turns || gap(1.0) > tol {
         return None;
     }
     let deepest = scale(e_r, ends[0].1.signum());
-    let dir = touched_end(sweep, deepest, gap, tol).unwrap_or(deepest);
     let apex = axes.point([0.0, 0.0, -r / kk]);
-    let along = *axes.vec(add(scale(dir, kk), Z)).normalized()?;
+    // The gap is a difference of lengths that may have lost it: the generators themselves are held
+    // to the plane, the deepest and the one given.
+    let sure = |dir: [f64; 3]| {
+        let along = *axes.vec(add(scale(dir, kk), Z)).normalized()?;
+        touches_plane(&axes, (r, kk), (apex, along), (n, p0), face, tol).then_some(along)
+    };
+    let mut along = sure(deepest)?;
+    if let Some(end) = touched_end(sweep, deepest, gap, tol) {
+        along = sure(end)?;
+    }
     let runs = clip.runs(apex, along);
     let &[run] = runs.as_slice() else {
         return None;
@@ -1273,12 +1278,21 @@ pub(super) fn cone(
     let nz = nl[2];
     let za = -r / kk;
     let apex = axes.point([0.0, 0.0, za]);
+    // A plane given by a point so far off that rounding alone may put it a tolerance away says
+    // neither touch nor miss here.
+    if ROUNDINGS * f64::EPSILON * (p0 - axes.o).length() > tol {
+        return None;
+    }
     let delta = n.dot(p0 - apex);
     let (_, [v0, v1]) = step_bounds(|p| k.to_step(p), se);
     let d = n.dot(p0 - axes.o);
     if apart(d, nz, s, [(v0, r + kk * v0), (v1, r + kk * v1)], tol) {
         return Some(());
     }
+    // The generator toward `dir` as the touch: [`cone_kept`] and [`touches_plane`] judge it.
+    let touch = |dir: [f64; 3], found: &mut Found| {
+        found.line(apex, axes.vec(add(scale(dir, kk), Z)), Tangent)
+    };
     let den = nz.abs() - s * kk.abs();
     if den > 0.0 && s != 0.0 {
         // Less steep than the generators (`den > 0`, so `e > 0`), but by a hair: the generator
@@ -1288,9 +1302,7 @@ pub(super) fn cone(
         // plane meant to be tangent which of them is the rounding of `nz` and `s kk`.
         let off = delta.abs() + (v0 - za).abs().max((v1 - za).abs()) * den;
         if off <= tol {
-            let along = axes.vec(add(scale(e_r, -(nz * kk).signum() * kk), Z));
-            found.line(apex, along, Tangent)?;
-            return Some(());
+            return touch(scale(e_r, -(nz * kk).signum()), found);
         }
     }
     if nz != 0.0 && den > 0.0 {
@@ -1315,24 +1327,9 @@ pub(super) fn cone(
     // below, but an ellipse of no size, which left the apex alone (row `PF12068`).
     //
     // Within its rounding `den` has no sign, and neither has the kind. Then the plane, through the
-    // apex as far as is known, is tangent along the generator nearest it where that generator
-    // leaves it by no more than the tolerance over the heights, the roundings of `den` and `delta`
-    // counted in. Where they can make it more, no closed form is sure.
-    let unsure = den_rounding(kk);
-    if delta.abs() <= tol && den.abs() <= unsure {
-        let reach = (v0 - za).abs().max((v1 - za).abs());
-        let far = [axes.o, p0]
-            .iter()
-            .map(|p| p.to_vec().length())
-            .sum::<f64>()
-            + za.abs();
-        let off = delta.abs() + ROUNDINGS * f64::EPSILON * far + reach * (den.abs() + unsure);
-        if off > tol {
-            return None;
-        }
-        let along = axes.vec(add(scale(e_r, -(nz * kk).signum() * kk), Z));
-        found.line(apex, along, Tangent)?;
-        return Some(());
+    // apex as far as is known, is tangent along the generator nearest it, or no closed form is sure.
+    if delta.abs() <= tol && den.abs() <= ROUNDINGS * f64::EPSILON * (1.0 + kk.abs()) {
+        return touch(scale(e_r, -(nz * kk).signum()), found);
     }
     let ellipse = den > 0.0;
     if delta.abs() > tol || ellipse && !parabolic((kk, za), (nz, s), delta, [v0, v1], tol) {
@@ -1347,8 +1344,7 @@ pub(super) fn cone(
     // Between the generators the cone leaves the plane by at most `s rho (1 - |cos|)` (at
     // the thin sector's middle); within the tolerance they are one tangent generator there.
     if s * rho * sin * sin / (1.0 + cos.abs()) <= tol {
-        let along = axes.vec(add(scale(e_r, cos.signum() * kk), Z));
-        found.line(apex, along, Tangent)?;
+        touch(scale(e_r, cos.signum()), found)?;
     } else {
         for dir in dirs {
             found.line(apex, dir, Transversal)?;
@@ -1362,11 +1358,54 @@ pub(super) fn cone(
 /// product more.
 const ROUNDINGS: f64 = 8.0;
 
-/// How far rounding may put `|nz| - s |k|` from its value, the normal and the axes unit vectors
-/// rounded: `nz` and `s` are out by units of 1, however small they are themselves, and `k` by units
-/// of its own.
-fn den_rounding(kk: f64) -> f64 {
-    ROUNDINGS * f64::EPSILON * (1.0 + kk.abs())
+/// Whether every tangent line in `raws`, a section ([`cone`]) of the cone `k` over `se` by the plane through `p0`
+/// square to `n`, is one for sure ([`touches_plane`]).
+pub(super) fn cone_touches_held(
+    k: &Cone,
+    se: &Extent2d,
+    at: (Vec3, Point3),
+    raws: &[Raw],
+    tol: f64,
+) -> bool {
+    let axes = Axes::new(k.frame(), k.sense());
+    let shape = (k.radius().mm(), fmath::tan(k.half_angle()));
+    let (_, face) = step_bounds(|p| k.to_step(p), se);
+    raws.iter().all(|raw| match raw.shape {
+        Shape::Line { o, d } if raw.contact == Tangent => {
+            touches_plane(&axes, shape, (o, d), at, face, tol)
+        }
+        _ => true,
+    })
+}
+
+/// Whether the generator `(apex, along)` of the cone of radius `r` and slope `kk` about `axes` is
+/// within `tol` of the plane through `p0` square to `n` at both `heights`, and so between them.
+///
+/// Every tangent line of the closed forms passes here in the end ([`cone_touches_held`]), whatever it
+/// was found by: a small difference that says "touching" may be nothing but the rounding of what it is taken from, the plane's place far
+/// off or a slope times the cone's length (row `PF12068`). So the line as given is measured from the
+/// plane as stored, the offset enclosed from their exact differences and products, and what rounding
+/// may put between that line and the cone counts in full.
+fn touches_plane(
+    axes: &Axes,
+    (r, kk): (f64, f64),
+    (apex, along): (Point3, Vec3),
+    (n, p0): (Vec3, Point3),
+    heights: [f64; 2],
+    tol: f64,
+) -> bool {
+    let za = -r / kk;
+    let still = [axes.o, apex]
+        .map(|p| p.to_vec().length())
+        .iter()
+        .sum::<f64>()
+        + za.abs();
+    heights.iter().all(|v| {
+        let t = (v - za) / along.dot(axes.z);
+        let rounded = ROUNDINGS * f64::EPSILON * (still + t.abs() * (1.0 + kk.abs()));
+        let off = Exact::height(p0, n, apex + along * t);
+        off.lo >= rounded - tol && off.hi <= tol - rounded
+    })
 }
 
 /// A plane's normal in a kind's axes ([`lean`]).

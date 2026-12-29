@@ -1000,6 +1000,45 @@ fn a_tangent_plane_s_rounding_counts_over_the_cone_s_length() {
     }
 }
 
+/// Two planes that a rounded difference says touch a cone of radius 3 and that stand off it by more
+/// than the tolerance: one tangent within a unit of the last place over a cone five million
+/// kilometres long (the generator is 1.34e-5 off at its end), and one whose origin lies 2^40 up its
+/// slope, so that its stored normal puts it 1.247e-5 off over the whole 10 mm. Neither gets a line.
+/// The same planes over a short cone, their origin near it, touch it.
+#[test]
+fn a_tangent_line_is_held_to_the_plane_as_stored() {
+    let section = |half: f64, up: f64, long: f64| {
+        let (sh, ch) = fmath::sin_cos(half);
+        let k = cone(world(), 3.0, half, Sense::Forward, TURN, [0.0, long]);
+        let at = p(3.0 + up * fmath::tan(half), 0.0, up);
+        let at = frame(at, v(ch, 0.0, -sh), v(0.0, 1.0, 0.0));
+        let wide = 2.0 * (long + up);
+        let wall = plane_side(at, [-wide, wide], [-wide, wide]);
+        let Surface::Plane(plane) = &wall.surface else {
+            unreachable!()
+        };
+        let res = Resolution::new(Length::from_mm(TOL)).unwrap();
+        analytic::section_by_plane(&k.surface, &k.extent, plane, &wall.extent, res)
+    };
+    let far_up = fmath::exp2(40.0);
+    for (half, up, long) in [(0.009, 0.0, 5_418_731_071_652.181), (0.107, far_up, 10.0)] {
+        let got = section(half, up, long);
+        assert!(got.is_general(), "{half} {up} {long}: {got:?}");
+    }
+    // Nor does an origin that far up say that the plane misses the cone.
+    for tenths in 1..=300 {
+        let half = f64::from(tenths) / 10.0 * (PI / 180.0);
+        assert!(section(half, far_up, 10.0).is_general(), "{half}");
+    }
+    let line = vec![(Class::Line, Contact::Tangent)];
+    for half in [0.009, 0.107] {
+        for (up, long) in [(0.0, 10.0), (4.0, 10.0), (0.0, 1.0e3), (1.0e6, 10.0)] {
+            let got = section(half, up, long);
+            assert_eq!(kinds(&got), line, "{half} {up} {long}: {got:?}");
+        }
+    }
+}
+
 #[test]
 fn torus_sections() {
     for sense in [Sense::Forward, Sense::Reversed] {
