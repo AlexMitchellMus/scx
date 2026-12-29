@@ -38,6 +38,11 @@ them.
   `write::Written::into_point_files` writes such a pair in memory. The application chooses
   and limits the files, and gives `bind_points` a budget and a stop. A point takes its units from the representation using it.
 - Tessellated shapes, kept as meshes beside the bodies.
+- Named sets of free curves. In AP242 editions 2 and 3, each use has its own trim and
+  direction. Two uses can share a line. Removing one leaves any gap open and keeps the
+  other use intact. A set expresses neither path connectivity nor a length constraint.
+  A construction axis along the line belongs to `Part::construction`. It shares the
+  line's origin and direction and has no end points or edges of its own.
 - Colours, layers, materials, persistent identifiers, geometric validation properties, and semantic
   PMI (dimensions, tolerances and datums).
 - What no reader takes: named in the report, and given on request as records that a caller can keep,
