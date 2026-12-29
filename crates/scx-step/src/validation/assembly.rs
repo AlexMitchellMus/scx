@@ -527,8 +527,8 @@ impl Sum {
         );
         let [area_off, area_open] = off([of_area, open_area], self.by_area, self.area, by_area);
         let turns = match self.turns {
-            Turns::None if written.rounded => Turns::One(Turn::of(&written, map)?),
-            Turns::One(turn) if !written.rounded => Turns::One(turn.moved(map)?),
+            Turns::None if written.rounded => Turns::One(Turn::of(written, *map)),
+            Turns::One(turn) if !written.rounded => Turns::One(turn.moved(map)),
             Turns::None => Turns::None,
             Turns::One(_) | Turns::Several => Turns::Several,
         };
@@ -671,7 +671,7 @@ mod tests {
 
     use super::*;
     use crate::turned::Made;
-    use crate::validation::centre;
+    use crate::validation::{Near, centre};
 
     /// Places in places, up to eight deep, each of a pair of placements with origins up to 1e6 mm out
     /// and directions of six decimals: what is in the innermost is no further from where the exact
@@ -780,8 +780,8 @@ mod tests {
 
     /// The right centre never differs, by volume or by area, where one place of up to three is
     /// written with one to six decimals: the turn the exact directions make of it is one that
-    /// [`Turn::takes`] allows, or one that directions such as (0.6, 0.8, 0), which seem exact, leave
-    /// open. But for a place whose directions are all of whole numbers: that is exact.
+    /// [`Turn::takes`] finds, or one that the digits leave open. But for a place whose directions are
+    /// all of whole numbers: that is exact.
     #[test]
     fn a_right_centre_never_differs_for_the_digits_of_one_place() {
         let mut draw = Rng::new(1111);
@@ -826,6 +826,41 @@ mod tests {
         assert!(matched > 10_000 && open > 1_000, "{matched} {open}");
     }
 
+    /// A right centre over its limit behind one placement with two to five decimals is found in nine of ten
+    /// (the turns looked for keep the angle between the two directions as it is written), and else
+    /// left open.
+    #[test]
+    fn most_right_centres_are_found_from_the_digits() {
+        let mut draw = Rng::new(2390);
+        let (mut found, mut open) = (0, 0);
+        for k in 0..4_000 {
+            let mut three = |far: f64| [0; 3].map(|_| far * draw.next_signed_unit());
+            let (at, n) = (three(1e5), 2 + k % 4);
+            let axes = [three(1.0), three(1.0)]
+                .map(|[x, y, z]| Vec3::new(x, y, z).normalized().unwrap().to_array());
+            let short = |x: f64| format!("{x:.n$}").parse().unwrap();
+            let exact = place([0.0; 3], axes).unwrap();
+            let Some(to) = place([0.0; 3], axes.map(|v| v.map(short))) else {
+                continue;
+            };
+            let sum = body(at).moved(to.map(), Written::of(&to, None)).unwrap();
+            let right = exact.map().apply(Point3::new(at[0], at[1], at[2]));
+            let off = apart(right.to_array(), sum.by_volume.map(|x| x / sum.volume));
+            if off <= 0.03 {
+                continue;
+            }
+            for by_area in [false, true] {
+                // To 0.03 mm, of something larger than the digits allow.
+                match centre(right.to_array(), &sum, by_area, 1e9, Near::new(0.03, 0.0)) {
+                    Judged::Matches(_) => found += 1,
+                    Judged::Skipped(Why::FewDigits) => open += 1,
+                    _ => panic!("{k}, {by_area}"),
+                }
+            }
+        }
+        assert!(found > 9 * open && open > 0, "{found} {open}");
+    }
+
     /// With X written (0.7, 0.7, 0) a centre 105 mm out may be 5 mm round the axis, and not 5 mm
     /// further along x, by volume and by area. Where only one of two bodies stands in such a place,
     /// or they stand in two, the digits leave both open, and far enough off both differ.
@@ -847,6 +882,8 @@ mod tests {
             let off = |j: Judged| matches!(j, Judged::Off { .. });
             assert!(matches!(says(&placed, 0.05, 0.0), Judged::Matches(_)));
             assert!(off(says(&placed, 0.0, 5.0)));
+            // X would be written (0.6, 0.8, 0) there.
+            assert!(open(says(&placed, 0.086, 0.0)));
             for sum in [
                 placed.and(&body([105.0, 5.0, 5.0])),
                 placed.and(&placed),

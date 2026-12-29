@@ -2058,6 +2058,61 @@ fn a_centre_no_turn_takes_there_differs() {
     assert!(differ(of(Digits::All, round_z(centre, 5.0))));
 }
 
+/// What bounds the turn does not say which are made. The centre of a cube at (100, 0, 1) under an X axis
+/// written (0.7, 0.7, 0) is within the 8.7 mm that half of each last digit allows at the most when it
+/// is 8.6 mm round the axis. But X would be (0.644, 0.765, 0) there, and that is written (0.6, 0.8,
+/// 0). So it is not compared; 5 mm round, with X at (0.671, 0.742, 0), it matches.
+#[test]
+fn a_centre_that_no_written_axes_take_there_is_not_compared() {
+    let r = std::f64::consts::FRAC_1_SQRT_2;
+    let eighth = [[0.0, 0.0, 1.0], [r, r, 0.0]];
+    let centre = [100.0 * r, 100.0 * r, 1.0];
+    let of = |digits, by| {
+        let text = far_cube(eighth, [95.0, -5.0, -4.0], digits, false);
+        stated_by(&text, [centre; 2], round_z(centre, by))
+    };
+    let why = Why::FewDigits;
+    let short = Digits::Decimals(1);
+    assert_eq!(of(short, 0.0), [Outcome::Matches; 2]);
+    assert_eq!(of(short, 5.0), [Outcome::Matches; 2]);
+    assert_eq!(of(short, 8.6), [Outcome::NotChecked { why }; 2]);
+    assert!(differ(of(short, 20.0)));
+    assert!(differ(of(Digits::All, 8.6)));
+    // The frame it is placed from has no directions of its own in the file: X and Z are the axes.
+    let bare = |by| {
+        let text = far_cube(eighth, [95.0, -5.0, -4.0], short, false);
+        let mut bare = 0;
+        let lines = text.lines().map(|line| {
+            let whole = line
+                .split_once("=AXIS2_PLACEMENT_3D(")
+                .and_then(|(id, rest)| {
+                    let refs: Vec<&str> = rest.strip_suffix(");")?.split(',').collect();
+                    let [name, origin, z, x] = refs[..] else {
+                        return None;
+                    };
+                    let is = |r: &str, v: [f64; 3]| {
+                        let written = format!("{r}=DIRECTION('',(");
+                        let rest = text.lines().find_map(|l| l.strip_prefix(&written));
+                        let read = rest.and_then(|rest| rest.strip_suffix("));"));
+                        read.is_some_and(|read| {
+                            read.split(',').map(|c| c.parse().ok()).eq(v.map(Some))
+                        })
+                    };
+                    (is(z, [0.0, 0.0, 1.0]) && is(x, [1.0, 0.0, 0.0])).then(|| {
+                        bare += 1;
+                        format!("{id}=AXIS2_PLACEMENT_3D({name},{origin},$,$);")
+                    })
+                });
+            whole.unwrap_or_else(|| line.to_owned()) + "\n"
+        });
+        let text: String = lines.collect();
+        assert!(bare > 0);
+        stated_by(&text, [centre; 2], round_z(centre, by))
+    };
+    assert_eq!(bare(5.0), [Outcome::Matches; 2]);
+    assert_eq!(bare(8.6), [Outcome::NotChecked { why }; 2]);
+}
+
 /// An X axis written (0.7, 0.7, 0.0) may be off by 0.087, half of the last place on each axis. For a
 /// cube of 10 mm 1000 mm out that is 87 mm, more than the cube is large, so that a centre 20 mm round
 /// the axis from it could be the right one says nothing: it is not compared. 200 mm off it differs

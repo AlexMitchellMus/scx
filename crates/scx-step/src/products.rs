@@ -1034,6 +1034,7 @@ enum Upper {
 
 /// The place that higher usages give what they name.
 #[derive(Clone, Copy, Default)]
+#[allow(clippy::large_enum_variant)] // a plain `Copy` value, one a usage that is asked for
 enum OwnPlace {
     #[default]
     NotAskedFor,

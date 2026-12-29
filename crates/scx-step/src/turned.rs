@@ -19,7 +19,7 @@
 //! beside it show, and only beyond that is a point said to be elsewhere. Where all directions of a place
 //! are of whole numbers there are none to go by, and they are exact.
 
-use scx_num::fmath::{asin, cos, powi, sin};
+use scx_num::fmath::{asin, atan2, cos, powi, sin};
 use scx_num::math::Affine;
 use scx_num::vector3d::Vec3;
 use scx_p21::part42::geom::Placement;
@@ -51,8 +51,6 @@ pub(crate) struct Made {
     /// How far its axes may be turned, in radians, by the digits its directions are written with
     /// ([`digits`]). Not in `turn` or `shear`.
     written: f64,
-    /// How far Z alone may be turned by the digits of its own direction, in radians.
-    tilt: f64,
     /// Its directions for Z, X and Y, as the file has them.
     directions: [Option<[f64; 3]>; 3],
     /// For an operator, the sine that says on which side of the plane of the others Y is.
@@ -258,8 +256,10 @@ pub struct Written {
     /// The same if the directions that seem exact, as (0.6, 0.8, 0), were rounded as well, to the
     /// digits the others show. No less than `turn`.
     ///
-    /// The file does not say whether such a direction is exact, so a centre that is off by more than
-    /// `turn` allows and by no more than this is not checked
+    /// Both are the most a point can go, and do not say that it goes to a certain place. A centre that is
+    /// over its limit matches only where directions are found that are written with the same numbers
+    /// and take it there. The file does not say either whether a direction such as (0.6, 0.8, 0) is
+    /// exact. So one that is off by no more than this, and for which none are found, is not checked
     /// ([`Why::FewDigits`](crate::validation::Why::FewDigits)): to say that it differs could be false.
     /// The price is that a wrong centre as far from `about` as the right one is not found there. At
     /// another distance it differs, as no turn changes that. Where all directions of a placement are
@@ -268,9 +268,8 @@ pub struct Written {
     pub open: f64,
     /// The origin of the first, in the frame of what is placed (mm).
     pub about: [f64; 3],
-    /// The Z axis of the first there, and how far the digits may have turned that, in radians.
-    pub(crate) axis: [f64; 3],
-    pub(crate) tilt: f64,
+    /// The directions of the second, and of the first if there is one.
+    pub(crate) hands: [Hand; 2],
     /// Whether the digits count for more of `open` than the rounding of numbers.
     pub(crate) rounded: bool,
 }
@@ -288,8 +287,7 @@ impl Written {
             turn: both(&|made| made.turn + made.written).min(UNKNOWN),
             open: (both(&|made| made.turn) + open).min(UNKNOWN),
             about: from.map_or([0.0; 3], |f| f.map.translation_part().to_array()),
-            axis: from.map_or(Vec3::Z, |f| f.map.z_axis()).to_array(),
-            tilt: both(&|made| made.tilt),
+            hands: [to.hand(), from.map_or_else(Hand::default, Made::hand)],
             rounded: open > TURN,
         }
     }
@@ -303,67 +301,214 @@ impl Written {
     }
 }
 
-/// The one place whose axes the digits may have turned, of all that some bodies stand in, in the
-/// frame they are in now. The bodies are turned about its origin as one, so their centre keeps its
-/// distance from it whatever the digits were, and its height along Z but for what Z is turned.
+/// The directions of one placement for Z, X and Y as the file has them, for the question whether others
+/// would have been written so.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Hand {
+    directions: [Option<[f64; 3]>; 3],
+    /// Whether the digits leave open how the axes are made of them.
+    unsure: bool,
+}
+
+/// How a program writes the numbers of a direction.
+#[derive(Clone, Copy, Debug)]
+enum Format {
+    /// So many decimals.
+    Decimals,
+    /// So many significant digits.
+    Significant,
+}
+
+/// A direction as it is written, the unit vector the reader makes of it, and how far each component
+/// of the one that was rounded may be from it: nowhere where it is taken as exact.
+#[derive(Clone, Copy, Debug)]
+struct Direction {
+    written: Vec3,
+    unit: Vec3,
+    off: Option<[f64; 3]>,
+}
+
+impl Direction {
+    fn of(v: [f64; 3], by: Format) -> Option<Self> {
+        let unit = *vec(v).normalized()?;
+        if rounded(v) <= 0.0 {
+            return Some(Self {
+                written: unit,
+                unit,
+                off: None,
+            });
+        }
+        let v = without_left(v);
+        let shown = Shown::of(v);
+        let off = v.map(read).map(|(x, _, power)| match by {
+            Format::Decimals => 0.5 * powi(10.0, -shown.places),
+            Format::Significant if x > 0.0 => 0.5 * powi(10.0, power.min(-1) + 1 - shown.digits),
+            Format::Significant => 0.0,
+        });
+        Some(Self {
+            written: vec(v),
+            unit,
+            off: Some(off),
+        })
+    }
+
+    /// Whether the unit vector `v` is written as this is.
+    fn is(&self, v: Vec3) -> bool {
+        let off = self.off.unwrap_or_default();
+        let by = (v - self.written).to_array();
+        // What is left of a zero, and the rounding of `v`.
+        by.into_iter()
+            .zip(off)
+            .all(|(by, off)| by.abs() <= off + LEFT)
+    }
+}
+
+/// `v` turned by the angle `by` round the unit vector `axis`.
+fn round(v: Vec3, axis: Vec3, by: f64) -> Vec3 {
+    let along = axis * axis.dot(v);
+    let across = v - along;
+    along + across * cos(by) + axis.cross(across) * sin(by)
+}
+
+/// The angle round the unit vector `axis` that takes `a` to the side `b` is on.
+fn angle_round(axis: Vec3, a: Vec3, b: Vec3) -> f64 {
+    let across = a - axis * axis.dot(a);
+    atan2(axis.dot(across.cross(b)), across.dot(b))
+}
+
+impl Hand {
+    /// Z, X and the Y that is given, the first two exact where the file gives none; `None` where axes
+    /// turned with the directions would not be made of them: where it is unsure, or X is the reader's
+    /// choice for a Z that was rounded.
+    fn read(&self, by: Format) -> Option<[Option<Direction>; 3]> {
+        let [z, x, y] = self.directions;
+        let z = Direction::of(z.unwrap_or([0.0, 0.0, 1.0]), by)?;
+        if self.unsure || (x.is_none() && z.off.is_some()) {
+            return None;
+        }
+        let of = |v: Option<[f64; 3]>| match v {
+            Some(v) => Direction::of(v, by).map(Some),
+            None => Some(None),
+        };
+        let x = x.unwrap_or_else(|| crate::geom::default_ref(z.unit).to_array());
+        Some([Some(z), of(Some(x))?, of(y)?])
+    }
+}
+
+/// Whether there is a turn that takes `a` to within `slack` of `b`, and each direction of `hand` to
+/// one that is written as it is. It is worked out and then tried: `false` says that this one is none.
+fn reaches(hand: &[Option<Direction>; 3], a: Vec3, b: Vec3, slack: f64) -> bool {
+    let given = || hand.iter().flatten();
+    // Halfway into what is allowed, as the digits may just not reach `b` itself.
+    let off = (a - b).length();
+    let goal = b + (a - b) * (0.5 * slack / off).min(1.0);
+    let ends = |end: Vec3| (end - b).length() <= slack;
+    // A direction that is exact stays, and the turn is round it.
+    if let Some(axis) = given().find(|d| d.off.is_none()).map(|d| d.unit) {
+        let by = angle_round(axis, a, goal);
+        return ends(round(a, axis, by)) && given().all(|d| d.is(round(d.unit, axis, by)));
+    }
+    // The least turn there, and one round where it ends.
+    let Some(end) = goal.normalized().map(|v| *v) else {
+        return false;
+    };
+    let least = |v: Vec3| {
+        let axis = a.cross(goal).normalized();
+        axis.map_or(v, |axis| round(v, *axis, angle_round(*axis, a, goal)))
+    };
+    // Each component of each direction goes by the second as by a line, near enough to find it.
+    let (mut low, mut high) = (f64::NEG_INFINITY, f64::INFINITY);
+    for d in given() {
+        let at = least(d.unit);
+        let by = (d.written - at).to_array().into_iter();
+        let rate = end.cross(at).to_array();
+        for ((by, rate), off) in by.zip(rate).zip(d.off.unwrap_or_default()) {
+            if rate != 0.0 {
+                let (one, other) = ((by - off) / rate, (by + off) / rate);
+                low = low.max(one.min(other));
+                high = high.min(one.max(other));
+            }
+        }
+    }
+    let by = 0.5 * (low + high);
+    by.is_finite()
+        && ends(round(least(a), end, by))
+        && given().all(|d| d.is(round(least(d.unit), end, by)))
+}
+
+/// The one place whose axes the digits may have turned, of all that some bodies stand in. The bodies
+/// are turned about its origin as one, so their centre keeps its distance from it whatever the digits
+/// were.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Turn {
-    about: Vec3,
-    /// Its Z axis, unit.
-    axis: Vec3,
-    tilt: f64,
-    /// How far all axes may be turned, in radians.
-    all: f64,
+    written: Written,
+    /// The place itself.
+    map: Affine,
+    /// Those around it.
+    out: Affine,
 }
 
 impl Turn {
-    /// That of a place that puts things by `map`; `None` where its Z has no length there.
-    pub(crate) fn of(written: &Written, map: &Affine) -> Option<Self> {
+    /// That of a place that puts things by `map`.
+    pub(crate) const fn of(written: Written, map: Affine) -> Self {
         Self {
-            about: vec(written.about),
-            axis: vec(written.axis),
-            tilt: written.tilt,
-            all: written.turn,
+            written,
+            map,
+            out: Affine::IDENTITY,
         }
-        .moved(map)
     }
 
     /// This in the frame `map` puts it in.
-    pub(crate) fn moved(&self, map: &Affine) -> Option<Self> {
-        Some(Self {
-            about: map.apply_vec(self.about) + map.translation_part(),
-            axis: *map.apply_vec(self.axis).normalized()?,
+    pub(crate) fn moved(&self, map: &Affine) -> Self {
+        Self {
+            out: *map * self.out,
             ..*self
-        })
+        }
+    }
+
+    /// The origin it turns about, in the frame around it.
+    fn about(&self) -> Vec3 {
+        self.map.apply_vec(vec(self.written.about)) + self.map.translation_part()
     }
 
     /// Whether `stated` is as far from the origin of the place as `found`, to `slack` mm. Whatever its
     /// directions were, no turn takes a point nearer to it or further from it.
     pub(crate) fn keeps(&self, found: [f64; 3], stated: [f64; 3], slack: f64) -> bool {
-        let (p, q) = (vec(found) - self.about, vec(stated) - self.about);
-        (q.length() - p.length()).abs() <= self.slack(p, slack)
+        let about = self.out.apply_vec(self.about()) + self.out.translation_part();
+        let (p, q) = (vec(found) - about, vec(stated) - about);
+        let slack = slack + TURN * (p.length() + about.length());
+        (q.length() - p.length()).abs() <= slack
     }
 
-    /// Whether the digits, read as [`rounded`] does, allow a turn that takes what is at `found` to
-    /// `stated`, which is as far from the origin ([`Self::keeps`]), to `slack` mm. The height along Z
-    /// goes by no more than `tilt` of that distance; and beside what Z takes it, it goes round Z by
-    /// no more than `all` of its distance from Z.
-    ///
-    /// Where it is not so nothing is proved: a direction that is taken as exact here, as (0, 0, 1),
-    /// may have been rounded to that ([`Written::open`]).
+    /// Whether directions are known that are written as those of the place are, and that take what is
+    /// at `found` to within `slack` mm of `stated`. They are looked for in one placement of a pair,
+    /// with the other as it is read. `false` says that none was found, and not that there is none:
+    /// a direction that is taken as exact here, as (0, 0, 1), may have been rounded to that
+    /// ([`Written::open`]), and both placements may have been.
     pub(crate) fn takes(&self, found: [f64; 3], stated: [f64; 3], slack: f64) -> bool {
-        let (p, q) = (vec(found) - self.about, vec(stated) - self.about);
-        let slack = self.slack(p, slack);
-        let height = p.dot(self.axis);
-        let tilted = self.tilt * p.length();
-        let round = (p - self.axis * height).length() + tilted;
-        (q.dot(self.axis) - height).abs() <= tilted + slack
-            && (q - p).length() <= tilted + self.all * round + slack
-    }
-
-    /// `slack` and the rounding of what is at `p` from the origin.
-    fn slack(&self, p: Vec3, slack: f64) -> f64 {
-        slack + TURN * (p.length() + self.about.length())
+        let (Some(back), Some(within)) = (self.out.inverse(), self.map.inverse()) else {
+            return false;
+        };
+        let into = |at| back.apply_vec(vec(at)) + back.translation_part() - self.about();
+        let (p, q) = (into(found), into(stated));
+        // In the frame of the first placement of a pair the bodies stay, and the place goes the other
+        // way.
+        let (first_p, first_q) = (within.apply_vec(p), within.apply_vec(q));
+        let off = (vec(found) - vec(stated)).length();
+        // `slack` where `off` is as long as `there`.
+        let slack = |there: Vec3| slack * (there.length() / off);
+        let [to, from] = self.written.hands;
+        [Format::Decimals, Format::Significant]
+            .into_iter()
+            .any(|by| {
+                let (Some(to), Some(from)) = (to.read(by), from.read(by)) else {
+                    return false;
+                };
+                let as_read =
+                    |hand: &[Option<Direction>; 3]| hand.iter().flatten().all(|d| d.is(d.unit));
+                (as_read(&from) && reaches(&to, p, q, slack(p - q)))
+                    || (as_read(&to) && reaches(&from, first_q, first_p, slack(first_p - first_q)))
+            })
     }
 }
 
@@ -375,7 +520,6 @@ impl Made {
         Some(Self {
             map: crate::products::placement(p)?,
             written: digits(p.axis, p.ref_direction),
-            tilt: angle(p.axis),
             directions: [p.axis, p.ref_direction, None],
             side: None,
             turn,
@@ -412,7 +556,6 @@ impl Made {
         Some(Self {
             map,
             written,
-            tilt: angle(o.axis3),
             directions: [o.axis3, o.axis1, o.axis2],
             side: (!product).then_some(second.abs()),
             turn,
@@ -441,6 +584,14 @@ impl Made {
     fn shown(&self) -> Shown {
         let each = self.directions.iter().flatten().map(|&v| Shown::of(v));
         each.fold(Shown::default(), Shown::and)
+    }
+
+    /// Its directions.
+    fn hand(&self) -> Hand {
+        Hand {
+            directions: self.directions,
+            unsure: self.written >= UNKNOWN,
+        }
     }
 
     /// How far its axes may be turned if each of its directions was rounded to the digits `shown`; not

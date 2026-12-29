@@ -616,6 +616,7 @@ pub enum Unchecked {
 
 /// What bodies of one kind (solids, or sheets) add up to.
 #[derive(Clone, Copy, Debug)]
+#[allow(clippy::large_enum_variant)] // a plain `Copy` value, and nearly every one is `Known`
 enum Totals {
     /// They cannot be added up, and why.
     Unknown(Why),
@@ -625,6 +626,7 @@ enum Totals {
 
 /// Which of the places some bodies stand in may be turned by the digits its axes are written with.
 #[derive(Clone, Copy, Debug)]
+#[allow(clippy::large_enum_variant)] // a plain `Copy` value, held inline in each `Sum`
 enum Turns {
     /// None.
     None,
@@ -969,9 +971,10 @@ fn judged_box(stated: [[f64; 3]; 2], found: Extent3d, limit: Near) -> Judged {
 /// Where it is further off, the digits the file writes the places with may still allow it. How far
 /// they do is a bound on the way a point goes, not a proof that it goes there. Beyond the widest, that
 /// of [`Written::open`](crate::turned::Written::open), it differs. Within that the centre matches
-/// only where all the bodies are turned by one place and the digits allow a turn that takes them
-/// there ([`Turn::takes`]), and it differs where no turn does ([`Turn::keeps`]). Else the digits
-/// leave it open: where several places are turned, and where they allow more than the `size`.
+/// only where all the bodies are turned by one place and directions are found for it that are written
+/// with the same digits and take them there ([`Turn::takes`]), and it differs where no turn does
+/// ([`Turn::keeps`]). Else the digits leave it open: where none are found, where several places are
+/// turned, and where they allow more than the `size`.
 fn centre(stated: [f64; 3], sum: &Sum, by_area: bool, size: f64, limit: Near) -> Judged {
     let (weighted, w, [written, open, others]) = if by_area {
         let digits = [sum.written, sum.open, sum.others].map(|[_, by_area]| by_area);
@@ -1002,7 +1005,8 @@ fn centre(stated: [f64; 3], sum: &Sum, by_area: bool, size: f64, limit: Near) ->
             let slack = limit + others;
             if !turn.keeps(measured, stated, slack) {
                 judged
-            } else if digits > size || !turn.takes(measured, stated, slack) {
+            } else if off > limit + digits || digits > size || !turn.takes(measured, stated, slack)
+            {
                 Judged::Skipped(Why::FewDigits)
             } else {
                 let limit = limit + digits;

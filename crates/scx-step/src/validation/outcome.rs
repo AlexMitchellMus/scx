@@ -316,8 +316,8 @@ pub enum Why {
     /// It is over its limit, and by no more than they, and the rounding of the axes, may move it. That
     /// is the most they can; whether they do is known only of bodies that all stand in one place
     /// with rounded axes. So it is said of a centre behind several such places, of a notional
-    /// solids centroid, where they allow more than what is placed is large, and where only a
-    /// direction that seems exact, as (0, 0, 1), would have to be rounded too. A centre within its
+    /// solids centroid, where they allow more than what is placed is large, and where no directions
+    /// are found that are written with the same digits and take the centre there. A centre within its
     /// limit matches whatever the digits, and one that they cannot explain differs.
     FewDigits,
     /// The part is no assembly: it places nothing to have a notional solids centroid of.
