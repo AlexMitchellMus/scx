@@ -535,3 +535,60 @@ fn the_reading_and_the_move_share_one_budget() {
         assert!(lost > 0);
     }
 }
+
+/// A floor with the rib's round at one end and, at the other, a wall to a ledge lower or higher than it. Moved past
+/// the ledge the floor passes that whole wall (row PF11257) and still takes its round along; the ledge stays. The
+/// body gains the floor's own strip whichever way the wall then stands. On planes and with nets.
+#[test]
+fn a_floor_takes_its_round_along_past_the_whole_wall_at_its_other_end() {
+    let p = Point2::new;
+    let (mut good, mut refused, mut bad) = (0, Vec::new(), Vec::new());
+    for ledge in [12.0, 24.0] {
+        let was = Profile(vec![
+            (p(-20.0, 0.0), 0.0),
+            (p(70.0, 0.0), 0.0),
+            (p(70.0, 20.0), 0.0),
+            (p(38.0, 20.0), 0.0),
+            (p(38.0, 32.0), 0.0),
+            (p(30.0, 32.0), 0.0),
+            (p(30.0, 20.0), 2.0),
+            (p(0.0, 20.0), 0.0),
+            (p(0.0, ledge), 0.0),
+            (p(-20.0, ledge), 0.0),
+        ]);
+        let (b, sides) = was.solid();
+        let to = ledge - 20.0;
+        for (nets, on) in [&sides[..0], &sides[6..7], &sides[7..8], &sides[..]]
+            .iter()
+            .zip(["planes", "floor", "wall", "all"])
+        {
+            let twin = nets.iter().fold(b.clone(), |b, &f| with_nurbs_image(&b, f));
+            for part in [
+                -0.25,
+                0.25,
+                0.75,
+                1.0 - 1e-4,
+                1.0,
+                1.0 + 1e-4,
+                1.25,
+                1.5,
+                2.0,
+            ] {
+                let d = to * part;
+                let want = was.volume() + 30.0 * LONG * d;
+                match mv(&twin, sides[6], Vec2::new(0.0, d)) {
+                    Ok(done) if right(&done.body, want) => good += 1,
+                    Ok(done) => bad.push(format!(
+                        "{on}, ledge {ledge} by {d}: {} not {want}",
+                        vol(&done.body)
+                    )),
+                    Err(e) => refused.push(format!("{on}, ledge {ledge} by {d}: {e:?}")),
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty() && refused.is_empty(),
+        "{good} right, wrong {bad:#?}, refused {refused:#?}"
+    );
+}
