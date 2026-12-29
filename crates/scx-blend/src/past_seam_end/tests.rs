@@ -410,26 +410,273 @@ fn cornered(at: Option<f64>) -> Brep {
 /// The chamfer of 2 of [`cornered`]'s rim on the flat, through one of the two public entries.
 fn on_flat(at: Option<f64>, step: bool) -> Result<Blended, InsertError> {
     let body = cornered(at);
-    // the corner is 2 across from the place the line is crossed at
-    let across = Vec3::new(0.920_386, -0.391, 0.0);
-    let run = Vec3::new(0.391, 0.920_386, 0.0);
-    let corner = Point3::new(45.0, 30.0, 20.0) - run * at.unwrap_or(0.0) - across * 2.0;
-    let e = edge(&body, |q| {
-        (q - corner).dot(across).abs() < 1e-3 && (q.z - 20.0).abs() < 1e-6
-    });
-    let ask = [BlendAsk {
-        edges: vec![e],
-        size: crate::Size::Chamfer(Chamfer::Equal(Length::from_mm(2.0))),
-        section: Section::Chord,
-    }];
-    let doc = Document::default();
-    let mut cx = PlainCx::new();
     let blend = if step {
         crate::blend_step
     } else {
         crate::blend_with
     };
+    let ask = [rim_ask(&body, at, Chamfer::Equal(Length::from_mm(2.0)))];
+    let doc = Document::default();
+    let mut cx = PlainCx::new();
     blend(&body, &ask, &BlendOptions::default(), &mut cx.cx(&doc))
+}
+
+/// [`cornered`]'s rim on the flat, asked as `size`.
+fn rim_ask(body: &Brep, at: Option<f64>, size: Chamfer) -> BlendAsk {
+    // the corner is 2 across from the place the line is crossed at
+    let across = Vec3::new(0.920_386, -0.391, 0.0);
+    let run = Vec3::new(0.391, 0.920_386, 0.0);
+    let corner = Point3::new(45.0, 30.0, 20.0) - run * at.unwrap_or(0.0) - across * 2.0;
+    let e = edge(body, |q| {
+        (q - corner).dot(across).abs() < 1e-3 && (q.z - 20.0).abs() < 1e-6
+    });
+    BlendAsk {
+        edges: vec![e],
+        size: crate::Size::Chamfer(size),
+        section: Section::Chord,
+    }
+}
+
+/// The chamfer of 2 of `body`, [`cornered`] at `at`, before it is checked.
+fn unchecked(body: &Brep, at: f64) -> Blended {
+    let ask = [rim_ask(
+        body,
+        Some(at),
+        Chamfer::Equal(Length::from_mm(2.0)),
+    )];
+    let doc = Document::default();
+    let mut cx = PlainCx::new();
+    crate::insert::step_within(body, &ask, &BlendOptions::default(), &mut cx.cx(&doc)).unwrap()
+}
+
+/// `made` with each line of its one face written as a net of degree one that goes on by `h` past both its
+/// ends. The edges, their intervals and the body are the same.
+fn lines_as_nets(made: &mut Blended, h: f64) {
+    let face = made.made[0].face;
+    let body = &made.done.body;
+    let lines: Vec<_> = (body.face(face).unwrap().uses())
+        .filter_map(|u| match u.edge().shape() {
+            EdgeShape::Curve {
+                curve: curve @ Curve::Line(_),
+                interval,
+            } => Some((u.edge().id(), curve.clone(), *interval)),
+            _ => None,
+        })
+        .collect();
+    assert!(lines.len() > 2);
+    let mut draft = body.edit();
+    for (e, line, interval) in lines {
+        let (a, b) = (interval.min() - h, interval.max() + h);
+        let knots = scx_nurbs::KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        let points = [a, b].map(|t| {
+            let p = line.point(t);
+            [p.x, p.y, p.z]
+        });
+        let net = scx_nurbs::NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+        draft.edge_mut(e).unwrap().shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(net.into()),
+            interval,
+        };
+    }
+    made.done.body = draft.finish(&Document::default()).unwrap().0;
+}
+
+/// t2's 1394Q: what a net's points reach is no station the foot stands at. With the foot's line written
+/// as a net that goes on 0.25 past the part, over the place it comes to the seam's line, the read is as it
+/// is of the line itself: refused, marked, clear.
+#[test]
+fn a_foots_net_that_goes_on_past_the_part_covers_nothing_there() {
+    for at in [0.05, 0.1, 0.2] {
+        let body = cornered(Some(at));
+        for h in [None, Some(0.0), Some(0.25)] {
+            let mut made = unchecked(&body, at);
+            if let Some(h) = h {
+                lines_as_nets(&mut made, h);
+            }
+            let read = each_face(&body, &made, &mut Budget::unlimited(), &Stop::new());
+            if at == 0.05 {
+                assert!(
+                    matches!(read, Err(InsertError::PastSeamEnd { off, .. }) if (off - 2.55282e-5).abs() < 1e-9),
+                    "{h:?}: {read:?}"
+                );
+            } else {
+                let owes = if at == 0.1 {
+                    vec![made.made[0].face]
+                } else {
+                    vec![]
+                };
+                assert_eq!(read.unwrap(), owes, "{at} {h:?}");
+            }
+        }
+    }
+}
+
+/// A use taken for one along a foot by its ends and its middle alone is a sample: a bow between them is
+/// not seen. One whose whole reach is along the foot is none.
+#[test]
+fn a_use_told_to_run_along_a_foot_by_three_places_is_a_sample() {
+    let body = cornered(Some(0.2));
+    let made = unchecked(&body, 0.2);
+    let sheet = flat_sheet(&made);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let whole = sheet.reaches(&mut budget, &stop).unwrap().unwrap();
+    let seam = seam(Vec3::X);
+    for k in 0..2 {
+        let mut read = |reach: &[Option<Reach>]| {
+            let covered = covered_by(reach, k, &stop).unwrap();
+            let flat = Some((reach, &covered[..]));
+            sheet
+                .on_wall(&seam, k, ZONE, flat, &mut budget, &stop)
+                .unwrap()
+        };
+        let (clear, covered, guessed) = read(&whole);
+        assert!(!guessed && covered.len() == 1);
+        for foot in 0..2 {
+            let mut bowed = whole.clone();
+            let r = (bowed.iter_mut().flatten())
+                .find(|r| r.along(foot))
+                .unwrap();
+            r.v = [r.v[0].min(0.9), r.v[1].max(0.1)];
+            let (as_before, on, guessed) = read(&bowed);
+            assert!(guessed, "{k} {foot}");
+            assert_eq!(as_before, clear);
+            // the same stations, read off the face
+            assert!((on[0][0] - covered[0][0]).abs() + (on[0][1] - covered[0][1]).abs() < 1e-9);
+        }
+    }
+}
+
+/// A trim that turns back comes to every station between its ends and to no other that is sure: the
+/// stretches are joined where their ends touch within their rounding, and rounded inward.
+#[test]
+fn only_the_stations_between_a_trims_ends_are_covered() {
+    let foot = |station, ends| {
+        Some(Reach {
+            station,
+            v: [1.0, 1.0],
+            ends,
+            slack: 1e-12,
+        })
+    };
+    let reach = [
+        foot([-1.0, 3.0], [0.0, 1.0]),
+        foot([1.0, 2.0], [1.0 + 1e-13, 2.0]),
+        None,
+        foot([2.0, 4.0], [2.0 + 1e-9, 3.0]),
+        // of no length but its rounding
+        foot([5.0, 6.0], [5.0, 5.0]),
+    ];
+    let covered = covered_by(&reach, 1, &Stop::new()).unwrap();
+    let want = [[1e-12, 2.0 - 1e-12], [2.0 + 1e-9 + 1e-12, 3.0 - 1e-12]];
+    assert_eq!(covered, want);
+    assert!(covered_by(&reach, 0, &Stop::new()).unwrap().is_empty());
+    let stop = Stop::new();
+    stop.set();
+    assert!(matches!(
+        covered_by(&reach, 1, &stop),
+        Err(InsertError::Stopped)
+    ));
+}
+
+/// A foot in `n` pieces and as many stretches beside them, one of them past the line where the foot is
+/// not: each stretch is one unit, the crossing is told once, and every shorter grant ends the read.
+#[test]
+fn a_foot_in_many_pieces_is_read_in_line_with_their_number() {
+    let made = on_flat(Some(0.2), false).unwrap();
+    let mut sheet = flat_sheet(&made);
+    sheet.chart = along_x();
+    let seam = diagonal(1.0);
+    let read = |n: u32, grant: u64| {
+        let at = |i: u32| -1.0 - f64::from(n - i);
+        let mut reach: Vec<Option<Reach>> = Vec::new();
+        let piece = |a: f64, v: [f64; 2]| {
+            Some(Reach {
+                station: [a, a + 0.5],
+                v,
+                ends: [a, a + 0.5],
+                slack: 0.0,
+            })
+        };
+        for i in 0..n {
+            reach.push(piece(at(i), [1.0, 1.0]));
+            reach.push(piece(at(i) + 0.5, [0.4, 0.6]));
+        }
+        reach.push(piece(1e-3, [0.4, 0.6]));
+        let stop = Stop::new();
+        let covered = covered_by(&reach, 1, &stop).unwrap();
+        assert_eq!(covered.len(), n as usize);
+        let mut budget = Budget::new(grant);
+        let shown = sheet.shown((&reach, &covered), (&seam, 1, ZONE), &mut budget, &stop);
+        (shown, budget.used())
+    };
+    let mut work = Vec::new();
+    for n in [40, 80] {
+        let (shown, used) = read(n, u64::MAX);
+        let shown = shown.unwrap();
+        assert!(shown[..shown.len() - 1].iter().all(|&x| x) && !shown[shown.len() - 1]);
+        assert_eq!(used, 2 * u64::from(n) + 1);
+        for grant in [0, used / 2, used - 1] {
+            assert!(matches!(read(n, grant).0, Err(InsertError::Exhausted(_))));
+        }
+        work.push(used);
+    }
+    assert_eq!(work[1] - work[0], 80);
+}
+
+/// The chamfer of 2 at 45 degrees, from either face, is the equal one's body and is told as it is, though
+/// the foot the angle leads to is held at no distance.
+#[test]
+fn an_angled_flat_chamfer_is_told_as_the_equal_one() {
+    for at in [0.05, 0.1, 0.2] {
+        let body = cornered(Some(at));
+        let rim = rim_ask(&body, Some(at), Chamfer::Equal(Length::from_mm(2.0))).edges[0];
+        let sides: Vec<FaceId> = body.edge(rim).unwrap().fins().map(|f| f.face).collect();
+        for along in sides {
+            let ask = [rim_ask(
+                &body,
+                Some(at),
+                Chamfer::DistanceAngle {
+                    distance: Length::from_mm(2.0),
+                    angle: core::f64::consts::FRAC_PI_4,
+                    along,
+                },
+            )];
+            let doc = Document::default();
+            let mut cx = PlainCx::new();
+            let opts = BlendOptions::default();
+            let made = crate::blend_with(&body, &ask, &opts, &mut cx.cx(&doc));
+            if at == 0.05 {
+                assert!(
+                    matches!(made, Err(InsertError::PastSeamEnd { off, .. }) if (off - 2.55282e-5).abs() < 1e-9),
+                    "{:?}",
+                    made.err()
+                );
+            } else {
+                assert_eq!(marked(&made.unwrap()), at == 0.1, "{at}");
+            }
+        }
+    }
+}
+
+/// The edge along x through the origin, its feet one off along z and along y.
+fn along_x() -> Chart<'static> {
+    Chart::Flat(Flat {
+        t: 0.0,
+        on: Point3::ORIGIN,
+        run: Vec3::X,
+        feet: [Vec3::Z, Vec3::Y],
+    })
+}
+
+/// The seam on the line y = 1 - x, from (-3, 4) on, `length` long.
+fn diagonal(length: f64) -> Seam {
+    let h = 0.5_f64.sqrt();
+    Seam {
+        line: Line::new(Point3::new(-3.0, 4.0, 0.0), Vec3::new(h, -h, 0.0)).unwrap(),
+        into: Vec3::new(-h, -h, 0.0),
+        length,
+        ..seam(Vec3::X)
+    }
 }
 
 /// The sheet of the one face of `made`, which is a plane.
@@ -510,25 +757,17 @@ fn a_flat_chamfer_owes_what_samples_decide() {
 fn a_trim_past_the_line_between_two_places_is_not_clear() {
     let made = on_flat(Some(0.2), false).unwrap();
     let mut sheet = flat_sheet(&made);
-    sheet.chart = Chart::Flat(Flat {
-        t: 0.0,
-        on: Point3::ORIGIN,
-        run: Vec3::X,
-        feet: [Vec3::Z, Vec3::Y],
-    });
-    // the line y = 1 - x, its edge ended before this stretch
-    let h = 0.5_f64.sqrt();
-    let seam = Seam {
-        line: Line::new(Point3::new(-3.0, 4.0, 0.0), Vec3::new(h, -h, 0.0)).unwrap(),
-        into: Vec3::new(-h, -h, 0.0),
-        ..seam(Vec3::X)
-    };
+    sheet.chart = along_x();
+    // its edge ended before this stretch
+    let seam = diagonal(1.0);
     for (most, clear) in [(1e-4, false), (-1e-4, true)] {
         let x = |t: f64| most - 0.5 * (t - 1.0 / 32.0) * (t - 1.0 / 32.0);
         assert!((0..=PARTS).all(|i| x(f64::from(i) / f64::from(PARTS)) < 0.0));
         let reach = Reach {
             station: [x(1.0), most],
             v: [0.4, 0.6],
+            ends: [x(1.0), x(0.0)],
+            slack: 0.0,
         };
         assert_eq!(sheet.cleared(Some(&reach), (&seam, 1, ZONE), &[]), clear);
         // where the foot is on the part as far as past the line there is nothing to read
@@ -537,25 +776,27 @@ fn a_trim_past_the_line_between_two_places_is_not_clear() {
     }
     // a stretch whose reach is not known is not clear
     assert!(!sheet.cleared(None, (&seam, 1, ZONE), &[]));
-    // the edge now ends just past the foot's crossing at station 0: clear where the foot stands on the
-    // part there, not where only the foot carried on comes to it
-    let seam = Seam {
-        length: 3.0 / h + 5e-5,
-        ..seam
-    };
+    // the edge now ends just past the foot's crossing at station 0, and a later stretch is well past it:
+    // clear where the foot stands on the part there, not where only the foot carried on comes to it,
+    // however near the part ends
+    let seam = diagonal(3.0 * 2.0_f64.sqrt() + 5e-5);
     let reach = Reach {
-        station: [5e-5, 1e-4],
+        station: [0.02, 0.12],
         v: [0.4, 0.6],
+        ends: [0.02, 0.12],
+        slack: 0.0,
     };
     for (covered, clear) in [
         (vec![[-1.0, 0.0]], true),
-        (vec![[-1.0, -0.9 * ZONE]], true),
+        (vec![[-1.0, -1e-12]], false),
+        (vec![[-1.0, -0.9 * ZONE]], false),
         (vec![[-1.0, -1.1 * ZONE]], false),
         (vec![], false),
     ] {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let of = (&seam, 1, ZONE);
-        assert_eq!(sheet.cleared(Some(&reach), of, &covered), clear);
-        assert_eq!(sheet.cleared(None, of, &covered), clear);
+        let shown = sheet.shown((&[Some(reach), None], &covered), of, &mut budget, &stop);
+        assert_eq!(shown.unwrap(), [clear; 2], "{covered:?}");
     }
 }
 
