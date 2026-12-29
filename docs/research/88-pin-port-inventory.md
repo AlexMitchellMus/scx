@@ -178123,5 +178123,14 @@ A bead's shaped end is a net whose rim edges are recorded to 0.01. It stands up 
 against its own volume from the section and the ends' laws (within 1e-3 of it), the three together against the bead (within 1e-6
 of the bead).
 
-Left: passes under an arc in the same wide corner, and passes that end a hair past the bead's tip, are refused by name
-("edge on surface"): the curve-net search ends at a box as wide as the pair's 0.01.
+- **A search ended at the coincidence's width.** The curve-net search cuts its boxes to the tolerance it is asked at, 0.01 here,
+  and a box that wide beside the net's side was neither clear of the curve nor had its feet proved: "edge on surface". A box
+  that would end the call is now first read by its distance in space (`F` was read along the axes) and by whether the patch comes
+  nearer all over it towards another box, no crease between; else it is cut on to the default resolution, at most 256 such
+  boxes in a call (these passes ask for 6). Every box is charged. A box still open there, or past the 256, ends the call
+  undecided as before. No box that was decided before is read differently, and at the default resolution nothing is cut
+  further.
+
+Left: passes that end a hair past the bead's tip stay refused by name ("edge on surface"): their edges pass over the net's
+pole, where a line asks for thousands of such boxes. Behind it the pass's end plane against the net at the tip is a crossing
+the general intersector cannot trace.

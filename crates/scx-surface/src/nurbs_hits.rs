@@ -80,9 +80,10 @@
 //!   within `tol`, else at the floor; past [`ALONG_PIECES`] such pieces in one call it is
 //!   undecided, not walked to the budget's end. A box whose `(U, V, T)` lies in one already
 //!   proved is skipped.
-//! - **Undecided.** A box whose image is down to `tol` and is neither dropped, proved nor
-//!   grazing-proved ends the call with [`SurfaceError::Undecided`] at its `t`: the caller
-//!   reads it as unclean (a ray tries its next direction), never as an empty answer.
+//! - **Undecided.** A box whose image is down to `tol`, or to the default resolution where `tol`
+//!   is wider, and is neither dropped, proved nor grazing-proved ends the call with
+//!   [`SurfaceError::Undecided`] at its `t`, as does the box past [`FINE_BOXES`] at the floor:
+//!   the caller reads it as unclean (a ray tries its next direction), never as an empty answer.
 //! - **At a pole.** On a side of the surface that is one point `P` the normal is zero, and no
 //!   box there is proved by the steps above. A curve through `P` across the sheet is proved by
 //!   the sheet's polar form instead ([`Search::at_pole`]); one that touches it there is
@@ -189,6 +190,12 @@ const FOOT_PATH_FLOORS: f64 = 1e4;
 /// length (an edge along a loft's end took 4.3M units, 13 s). Past it the call is
 /// [`SurfaceError::Undecided`], read as unclean.
 const ALONG_PIECES: u32 = 1 << 15;
+
+/// The most boxes, in one call, cut on past the floor to [`Search::finest`]: a tolerance far
+/// wider than the resolution (a pick's aperture) or a patch as small as it (PF10217) leaves
+/// more open boxes than any budget. A weld's passes ask for 6 at most. Past it the call is
+/// [`SurfaceError::Undecided`], as it was at the first such box.
+const FINE_BOXES: u32 = 256;
 
 /// The most bisections that place a crossing or a turning point by sign.
 const BISECTIONS: u32 = 64;
@@ -1158,6 +1165,7 @@ fn searched(
     };
     search.joined = joined_seams(n, search.seams, search.clip, cut);
     search.floor = FLOOR_TOLS * fine.min(tol);
+    search.finest = search.floor.min(Resolution::DEFAULT.zone().mm());
     // The pin answers a line by its line intersector before any coincidence check, so a line
     // lying on the surface keeps its overlap answer from the search.
     let mid = ranged.map_or(MidFoot::Certified, |r| r.0);
@@ -2256,6 +2264,10 @@ struct Search<'a> {
     /// The image size a box, and the curve length a piece, is cut to before it is undecided
     /// or a possible turning point: [`FLOOR_TOLS`] tolerances, or finer ([`intersect_fine`]).
     floor: f64,
+    /// The image size a box at the floor that nothing decides is cut on to before the call is
+    /// undecided: the default resolution where the tolerance is wider, as at an edge recorded to
+    /// 0.01, else the floor.
+    finest: f64,
     stop: &'a Stop,
     /// The units one step charges: the control points of one piece of the surface.
     step_cost: u64,
@@ -2306,6 +2318,8 @@ struct Search<'a> {
     unsure: Vec<(Ivl, [f64; 2])>,
     /// The pieces kept so far whose feet left their patch ([`ALONG_PIECES`]).
     along: u32,
+    /// The boxes at the floor so far that nothing there decided ([`FINE_BOXES`]).
+    fine: u32,
     /// The coincidence in the uv over each job's clip, `[u, v]` ([`Search::band`]): a foot
     /// within it of a side of the extent is on that side ([`Search::on_clip`]). Taken when
     /// first asked.
@@ -2369,6 +2383,7 @@ impl<'a> Search<'a> {
             tol,
             slack,
             floor: FLOOR_TOLS * tol,
+            finest: FLOOR_TOLS * tol,
             stop,
             step_cost: [ParamAxis::U, ParamAxis::V]
                 .map(|a| n.degree(a) as u64 + 1)
@@ -2390,6 +2405,7 @@ impl<'a> Search<'a> {
             signs: Vec::new(),
             unsure: Vec::new(),
             along: 0,
+            fine: 0,
             curves: Memo::default(),
             images: Memo::default(),
             newtons: Memo::default(),
@@ -3520,6 +3536,24 @@ impl<'a> Search<'a> {
                 }
             }
             if at_floor {
+                self.fine += 1;
+                if self.fine > FINE_BOXES {
+                    return Err(Halt::Undecided(t.mid()));
+                }
+                // `F` was read along the axes alone, where a point is up to `sqrt(3)` as far.
+                // perf: one enclosure of the second partials of a box that ended the call
+                // undecided before.
+                if dot(e.f, e.f).lo > self.tol_squared().hi || self.comes_nearer(job, &x) {
+                    continue;
+                }
+            }
+            // A tolerance wider than the resolution bounds what is one place, not how finely the
+            // search may look: beside a face's side a box as wide as such a tolerance may be
+            // neither clear of the curve nor have its feet proved, and its parts be both
+            // (PF11658: a line 0.0106 from a box of a net read at 0.01).
+            // perf: more cuts only of a box that ended the call undecided before, at most
+            // [`FINE_BOXES`] of them.
+            if at_floor && weighed.iter().all(|&r| r <= self.finest) {
                 return Err(Halt::Undecided(t.mid()));
             }
             // Cut across the widest image, each side's measured against the image its feet
@@ -3809,6 +3843,30 @@ impl<'a> Search<'a> {
             left: [None; 2],
         });
         true
+    }
+
+    /// Whether the curve over its `t` is nearest the surface at no point of the box `x`: along one
+    /// of the partials the patch comes nearer all over the box (`(S - C) . S_u` or
+    /// `(S - C) . S_v` keeps one sign), and the box does not end that way at the side of the
+    /// extent nor at a crease ([`Self::at_crease`]). The nearest points are then in another box,
+    /// however near this one is. At a crease the surface may turn away: on a ridge towards the
+    /// curve the patches on both sides come nearer up to it, and the ridge is nearest.
+    fn comes_nearer(&self, job: &Job, x: &[Ivl; 3]) -> bool {
+        let [u, v, t] = *x;
+        let Some(([gu, gv], _)) = self.foot_system(job, [u, v], t, self.origin(t.mid())) else {
+            return false;
+        };
+        let [wu, wv] = self.clip;
+        let goes_on = |g: Ivl, i: Ivl, whole: Ivl, crease: &dyn Fn(f64) -> bool| {
+            (g.hi < 0.0 && i.hi < whole.hi && !crease(i.hi))
+                || (g.lo > 0.0 && i.lo > whole.lo && !crease(i.lo))
+        };
+        // the other direction's side is no crease, so each asks of its own knots alone
+        goes_on(gu, u, wu, &|x| {
+            self.at_crease([Ivl::from(x), Ivl::from(wv.lo)])
+        }) || goes_on(gv, v, wv, &|x| {
+            self.at_crease([Ivl::from(wu.lo), Ivl::from(x)])
+        })
     }
 
     /// A line touching the sheet at a pole `P` along the meridians' common tangent there, the

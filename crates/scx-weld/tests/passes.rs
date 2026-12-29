@@ -473,6 +473,19 @@ fn a_concave_bead_in_a_wide_corner_in_flush_passes() {
     );
 }
 
+/// An edge of the root pass goes past the side of the bead's rounded end, a net, by a little
+/// over the 0.01 that the end's edges are recorded to.
+#[test]
+fn a_concave_bead_in_a_wide_corner_in_flush_passes_under_an_arc() {
+    laid(
+        section(120.0, 5.0, -0.5, Lid::Arc, 0.0),
+        40.0,
+        BOTH,
+        5.0,
+        false,
+    );
+}
+
 #[test]
 fn passes_with_their_round_walls_as_nets() {
     laid(
