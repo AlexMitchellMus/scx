@@ -242,6 +242,57 @@ fn an_end_can_keep_the_rule_before_beside_one_that_stops() {
     }
 }
 
+/// The order of the list of ends tells nothing. A pocket 20 by 20 open at z = 0, two walls across from each
+/// other chamfered by 1 and by a half, then the edge between them by 2: an end by the rule before goes on
+/// below the first chamfer of `c` there and takes `(2 - c)^3 / 6` more than one that stops on its plane.
+#[test]
+fn the_styles_of_two_ends_stand_in_any_order() {
+    let hole = block([10.0, 10.0, -10.0], [20.0, 20.0, 11.0]);
+    let mut b = cut(&block([0.0, 0.0, -20.0], [40.0, 40.0, 20.0]), &hole);
+    let plain = BlendOptions::default();
+    for (x, c) in [(10.0, 1.0), (30.0, 0.5)] {
+        (b, _) = go(&b, [x, 20.0, 0.0], (false, c), &plain, Proofs::Prove).unwrap();
+    }
+    let top = [20.0, 10.0, 0.0];
+    let edge = edge_at(&b, top);
+    let end = |x: f64| {
+        let mut ends = b.edge(edge).unwrap().ends().into_iter();
+        ends.find(|&v| (b.vertex(v).unwrap().point().x - x).abs() < 1e-9)
+            .unwrap()
+    };
+    let [one, half] = [9.0, 30.5].map(end);
+    let more = |c: f64| (2.0 - c) * (2.0 - c) * (2.0 - c) / 6.0;
+    // int_0^2 (2 - s)(21.5 - 2 s) ds
+    let stop = 121.0 / 3.0;
+    let (old, new) = (EndStyle::AsBefore, EndStyle::Square);
+    for (styles, want) in [
+        ([new, new], stop),
+        ([old, new], stop + more(1.0)),
+        ([new, old], stop + more(0.5)),
+        ([old, old], stop + more(1.0) + more(0.5)),
+    ] {
+        let list = [(one, styles[0]), (half, styles[1])];
+        let mut end_at: Vec<EndAt> = (list.into_iter())
+            .map(|(vertex, style)| EndAt {
+                edge,
+                vertex,
+                style,
+            })
+            .collect();
+        for _ in 0..2 {
+            end_at.reverse();
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let opts = BlendOptions {
+                    end_at: end_at.clone(),
+                    ..styled(EndStyle::Square, WallFoot::Stop)
+                };
+                let (_, (off, _)) = go(&b, top, (false, 2.0), &opts, proofs).unwrap();
+                assert!((off - want).abs() < 1e-7, "{off} {want} {end_at:?}");
+            }
+        }
+    }
+}
+
 /// The order of blends tells in a result that stops: the sides' own chamfers first make the fold the top
 /// edge's chamfer then stops on, and that is said; made last there is nothing to say.
 #[test]

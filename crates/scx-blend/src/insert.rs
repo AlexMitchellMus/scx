@@ -3586,7 +3586,10 @@ fn step_read(
             .collect(),
         ..opts.clone()
     };
-    own.end_at.sort_unstable_by_key(|x| (x.edge, x.vertex));
+    let ordered = counted((since, &mut *read), cx, |b, cx| {
+        Ok(crate::ends::in_order(&own.end_at, b, cx.stop)?.into_owned())
+    })?;
+    own.end_at = ordered;
     if own.ends.stops() && !cx.promotes() {
         counted((since, &mut *read), cx, |b, cx| {
             crate::ends::refuse_wide_on_nets(body, asks, opts, b, cx.stop)
@@ -3883,6 +3886,7 @@ pub(crate) fn blend_unplaced(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    debug_assert!(crate::ends::is_in_order(&opts.end_at), "{:?}", opts.end_at);
     // a line or circle picked in pieces, past a face's far edge: one edge, before anything counts
     // the picks (rows PF9244, PF9245). The read of the far edges is on one allowance with the blend;
     // the proofs that a split's two faces are one surface have their own, as in the other joins

@@ -3418,7 +3418,7 @@ pub struct Reads<'a> {
     /// What a blend does at the foot of a wall ([`crate::BlendOptions::wall_foot`]).
     pub wall_foot: crate::WallFoot,
     /// The ends where the opening widens that don't stop square under [`Reads::ends`]
-    /// ([`crate::BlendOptions::end_at`]).
+    /// ([`crate::BlendOptions::end_at`]), in any order; of an end listed again the first style stands.
     pub end_at: &'a [crate::EndAt],
 }
 
@@ -3485,6 +3485,11 @@ pub fn plan_under(
     stop: &Stop,
     reads: Reads<'_>,
 ) -> Result<Plan, PlanError> {
+    let end_at = crate::ends::in_order(reads.end_at, budget, stop)?;
+    let reads = Reads {
+        end_at: &end_at,
+        ..reads
+    };
     plan_ends(
         body,
         asks,
@@ -3934,6 +3939,7 @@ fn plan_body(
         wall_foot,
         end_at: own_styles,
     } = reads;
+    debug_assert!(crate::ends::is_in_order(own_styles), "{own_styles:?}");
     let earlier = Earlier {
         stops: style.stops(),
         ..earlier

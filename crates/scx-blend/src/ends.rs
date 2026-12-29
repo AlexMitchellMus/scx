@@ -20,6 +20,7 @@
 //! parts the edge in two stored pieces that are one edge of the part. A blend of either piece
 //! covers both, in every style, and its ends are those of the two together ([`past_seams`]).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Warning, WarningKind};
@@ -33,7 +34,9 @@ use scx_num::math::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
 
+use crate::flat::Halt;
 use crate::insert::InsertError;
+use crate::opening::pay;
 use crate::plan::{Bend, BlendAsk, Character, Earlier, Reach};
 use crate::{BlendOptions, EdgeOverflow, PlanError, RollWhy, Size};
 
@@ -1218,11 +1221,55 @@ fn not_read(e: EdgeId, cause: crate::TraceError) -> PlanError {
     }
 }
 
-/// The style `own` has for an end of its own, its edge and its vertex: `own` in their order, as the options a
-/// blend is built by have it, so that many such ends are not each looked for among all.
+/// `own` in the order [`own_style`] looks in, by edge and vertex, each end once: of an end listed again the first
+/// style stands. Asked once wherever a list comes in from outside or is made, before anything looks in it; a
+/// list in order already is only read.
+///
+/// # Errors
+///
+/// A spent budget or a stop: a unit for each end read, and for each a sort may move, once for each halving.
+pub(crate) fn in_order<'a>(
+    own: &'a [EndAt],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Cow<'a, [EndAt]>, Halt> {
+    let mut last = None;
+    let mut ordered = true;
+    for x in own {
+        pay(budget, stop)?;
+        ordered = last.is_none_or(|was| was < end_key(x));
+        if !ordered {
+            break;
+        }
+        last = Some(end_key(x));
+    }
+    if ordered {
+        return Ok(Cow::Borrowed(own));
+    }
+    let n = own.len() as u64;
+    let moves = n.saturating_mul(u64::from(n.ilog2()) + 1);
+    stop.check().map_err(|_| Halt::Stopped)?;
+    budget.charge(moves).map_err(Halt::Exhausted)?;
+    let mut out = own.to_vec();
+    // stable: the first of an end's styles stays the first
+    out.sort_by_key(end_key);
+    out.dedup_by_key(|x| end_key(x));
+    Ok(Cow::Owned(out))
+}
+
+const fn end_key(x: &EndAt) -> (EdgeId, VertexId) {
+    (x.edge, x.vertex)
+}
+
+/// Whether `own` is as [`in_order`] leaves it.
+pub(crate) fn is_in_order(own: &[EndAt]) -> bool {
+    own.is_sorted_by(|a, b| end_key(a) < end_key(b))
+}
+
+/// The style `own` has for an end of its own, its edge and its vertex: `own` as [`in_order`] leaves it, so that
+/// many such ends are not each looked for among all.
 pub(crate) fn own_style(own: &[EndAt], at: (EdgeId, VertexId)) -> Option<EndStyle> {
-    debug_assert!(own.is_sorted_by_key(|x| (x.edge, x.vertex)));
-    let i = own.binary_search_by_key(&at, |x| (x.edge, x.vertex)).ok()?;
+    let i = own.binary_search_by_key(&at, end_key).ok()?;
     own.get(i).map(|x| x.style)
 }
 

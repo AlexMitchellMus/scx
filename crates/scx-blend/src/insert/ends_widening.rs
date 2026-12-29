@@ -9,8 +9,10 @@
     clippy::indexing_slicing
 )]
 
+use std::borrow::Cow;
+
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, LoopRecord, UseGeom};
 use scx_brep::{VertexId, VertexRecord};
 use scx_curve::{Curve, Curve2, Line2};
@@ -26,6 +28,8 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use super::{InsertError, step_read, step_within, widening};
+use crate::ends::in_order;
+use crate::flat::Halt;
 use crate::{BlendAsk, BlendEnd, BlendOptions, Chamfer, EndAt, EndStyle, Size};
 
 const fn mm(x: f64) -> Length {
@@ -383,4 +387,115 @@ fn a_refusal_after_the_ends_are_read_tells_their_work() {
     assert!(made.is_err());
     assert!(read >= asked + wide, "{read}, {asked} and {wide}");
     assert!(outer.used() >= read, "{} of {read}", outer.used());
+}
+
+/// A pocket 20 by 20 open at z = 0, the top edges of two walls across from each other chamfered by 1 (at
+/// x = 10) and by a half (at x = 30), and the top edge of the wall between, y = 10, with its ends there in that
+/// order. A chamfer of 2 on that edge reaches below both first chamfers.
+fn between_two() -> (Brep, EdgeId, [VertexId; 2]) {
+    let ring = |a: f64, b: f64| [[a, a], [b, a], [b, b], [a, b]];
+    let b = cut(
+        &prism(&ring(0.0, 40.0), [-20.0, 0.0]),
+        &prism(&ring(10.0, 30.0), [-10.0, 1.0]),
+    );
+    let first = [
+        chamfer(vec![edge_on(&b, [10.0, 20.0, 0.0])], 1.0),
+        chamfer(vec![edge_on(&b, [30.0, 20.0, 0.0])], 0.5),
+    ];
+    let b = with(|cx| crate::blend(&b, &first, cx)).unwrap().done.body;
+    let edge = edge_on(&b, [20.0, 10.0, 0.0]);
+    let ends = [[9.0, 10.0, 0.0], [30.5, 10.0, 0.0]].map(|p| vertex_at(&b, p));
+    (b, edge, ends)
+}
+
+/// Each end of a plan has the style listed for it, whatever the order of the list, and the first where an end is
+/// listed again: an end by the rule before is cut by both faces there, one that stops is not.
+#[test]
+fn a_plan_takes_the_styles_of_its_ends_in_any_order() {
+    let (b, edge, ends) = between_two();
+    let asks = [chamfer(vec![edge], 2.0)];
+    let at = |k: usize, style: EndStyle| EndAt {
+        edge,
+        vertex: ends[k],
+        style,
+    };
+    let (old, new) = (EndStyle::AsBefore, EndStyle::Square);
+    let cases = [
+        (vec![], [new, new]),
+        (vec![at(0, old), at(1, new)], [old, new]),
+        (vec![at(1, new), at(0, old)], [old, new]),
+        (vec![at(0, new), at(1, old)], [new, old]),
+        (vec![at(1, old), at(0, new)], [new, old]),
+        (vec![at(0, old), at(1, old)], [old, old]),
+        (vec![at(1, old), at(0, old)], [old, old]),
+        // an end listed again, against its first style
+        (
+            vec![at(1, old), at(0, new), at(1, new), at(0, old)],
+            [new, old],
+        ),
+        (
+            vec![at(0, old), at(1, new), at(1, old), at(0, new)],
+            [old, new],
+        ),
+    ];
+    for (end_at, want) in cases {
+        let reads = crate::Reads {
+            ends: EndStyle::Square,
+            end_at: &end_at,
+            ..Proofs::Prove.into()
+        };
+        let plan = crate::plan_under(
+            &b,
+            &asks,
+            Document::default().resolution().approx(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+            reads,
+        )
+        .unwrap();
+        for (v, style) in ends.into_iter().zip(want) {
+            assert_eq!(plan.stops_at(edge, v), style == new, "{end_at:?}");
+            let both = plan.past_first(edge, v).is_some();
+            assert_eq!(both, style == old, "{end_at:?}");
+        }
+    }
+}
+
+/// The one ordering of a list: one in order is only read, a unit an end; one that is not is sorted, paid before
+/// it is copied. A short grant and a stop end it.
+#[test]
+fn putting_the_ends_in_order_is_paid() {
+    let (_, edge, [a, b]) = between_two();
+    let at = |vertex: VertexId, style: EndStyle| EndAt {
+        edge,
+        vertex,
+        style,
+    };
+    let (old, new) = (EndStyle::AsBefore, EndStyle::Square);
+    let (low, high) = (a.min(b), a.max(b));
+    let sorted = [at(low, old), at(high, new)];
+    let turned = [at(high, new), at(low, old), at(high, old)];
+    let go = Stop::new();
+    let cost = |list: &[EndAt]| {
+        let mut budget = Budget::unlimited();
+        let made = in_order(list, &mut budget, &go).unwrap();
+        assert_eq!(&made[..], if list.is_empty() { list } else { &sorted[..] });
+        (matches!(made, Cow::Borrowed(_)), budget.used())
+    };
+    assert_eq!(cost(&[]), (true, 0));
+    assert_eq!(cost(&sorted), (true, 2));
+    let (borrowed, all) = cost(&turned);
+    // the two read, then three ends at two halvings
+    assert_eq!((borrowed, all), (false, 8));
+    for limit in 0..all {
+        let mut budget = Budget::new(limit);
+        let made = in_order(&turned, &mut budget, &go);
+        assert!(matches!(made, Err(Halt::Exhausted(_))), "{limit}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    let mut budget = Budget::unlimited();
+    let made = in_order(&turned, &mut budget, &stop);
+    assert!(matches!(made, Err(Halt::Stopped)));
+    assert_eq!(budget.used(), 0);
 }
