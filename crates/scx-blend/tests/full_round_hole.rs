@@ -17,6 +17,8 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -114,4 +116,68 @@ fn the_middle_and_quarters_can_all_be_in_holes() {
     drilled(&[0.0, 3.0], 1.0, pair, Proofs::Prove);
     let three = [1_530.104_091_908, 1_530.104_041_163, 1_530.103_888_925];
     drilled(&[-3.0, 0.0, 3.0], 1.0, three, Proofs::Sample);
+}
+
+/// The first lug again, leaning and far from the origin, where the walls' directions and the
+/// width carry a rounding, and at sizes that overlap by less than the trace's tolerance.
+#[test]
+fn a_lug_that_leans_keeps_its_full_round() {
+    let places = [
+        ([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        ([12.3, -45.6, 33.1], [0.3, -0.5, 0.8], [1.0, 0.2, 0.1]),
+        ([212.3, -145.6, 133.1], [-0.7, 0.1, 0.2], [0.1, 1.0, 0.3]),
+    ];
+    for (at, z, x) in places {
+        let place = sc::frame(at, z, x);
+        let [x, y, z] = [place.x(), place.y(), place.z()].map(Vec3::from);
+        let on = |[a, b, c]: [f64; 3]| place.origin() + x * a + y * b + z * c;
+        let made = |f: &Frame, h: Option<f64>| {
+            sc::with_cx(|cx| match h {
+                Some(h) => {
+                    scx_make::cylinder(f, sc::mm(h), sc::mm(17.0), cx)
+                        .unwrap()
+                        .body
+                }
+                None => {
+                    scx_make::block(f, [15.0, 12.0, 10.0].map(sc::mm), cx)
+                        .unwrap()
+                        .body
+                }
+            })
+        };
+        let block = made(&Frame::new(on([-5.0, -6.0, 10.0]), z, x).unwrap(), None);
+        let bore = Frame::new(on([-6.0, 0.0, 15.0]), x, y).unwrap();
+        let lug = sc::cut(&block, &made(&bore, Some(2.5)));
+        let edges = [20.0, 10.0].map(|c| sc::edge_at(&lug, on([-5.0, -5.0, c]).to_array()));
+        for order in [edges, [edges[1], edges[0]]] {
+            for (r, want) in [
+                (4.999_999, 1_379.886_905_712),
+                (5.0, 1_379.886_857_928),
+                (5.000_001, 1_379.886_810_145),
+                (5.000_003, 1_379.886_714_578),
+            ] {
+                let case = format!("r={r} at {at:?}, {order:?}");
+                let got = sc::round(&lug, &order, r).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                sc::sound(&case, &got);
+                let v = sc::vol(&got);
+                assert!((v - want).abs() < 1e-4, "{case}: {v} for {want}");
+            }
+        }
+    }
+}
+
+/// Two bars with a round along the top, end to end, the second a hair higher: one round and one
+/// top, however small the hair. Nothing but the ends' circles parts them.
+#[test]
+fn bars_end_to_end_keep_one_round() {
+    let bar = |x: f64, up: f64| {
+        let b = sc::block([x, 0.0, up], [10.0; 3]);
+        let edge = sc::edge_at(&b, [x + 5.0, 0.0, 10.0 + up]);
+        sc::round(&b, &[edge], 2.0).unwrap()
+    };
+    for up in [0.0, 1e-12, 1e-9, 1e-6] {
+        let both = sc::union(&bar(0.0, 0.0), &bar(10.0, up));
+        sc::sound("bars", &both);
+        assert_eq!(both.faces().count(), 7, "{up}");
+    }
 }

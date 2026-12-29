@@ -2986,7 +2986,7 @@ fn merge(
 ) -> Result<(Absorbed, Vec<Joined>), BooleanError> {
     let mut set = Joins::new(kept.keys().copied());
     let facing = facing_partings(ops, m, kept, crossings, budget, stop)?;
-    let mut same_surface: BTreeMap<(Side, FaceId, Side, FaceId), bool> = BTreeMap::new();
+    let mut same_surface: BTreeMap<(Side, FaceId, Side, FaceId, bool), bool> = BTreeMap::new();
     // Pairs of flat nets that meet, and the surface each group they joined goes on.
     let mut nets: Vec<[FaceId; 2]> = Vec::new();
     let mut grown: BTreeMap<FaceId, Surface> = BTreeMap::new();
@@ -3123,13 +3123,15 @@ fn merge(
                 && !matches!(s0, Surface::Procedural(_)) =>
             {
                 one_side() && {
-                    let key = (k0.side, k0.of, k1.side, k1.of);
+                    let rail = matches!(view.shape(), Some(EdgeShape::Curve { curve, .. })
+                        if curve.as_line().is_some());
+                    let key = (k0.side, k0.of, k1.side, k1.of, rail);
                     if let Some(&on) = same_surface.get(&key) {
                         on
                     } else {
                         stop.check()?;
                         budget.charge(1)?;
-                        let on = coincide(ops, k0, k1)?;
+                        let on = coincide(ops, k0, k1, rail)?;
                         same_surface.insert(key, on);
                         on
                     }
@@ -4092,7 +4094,9 @@ fn joined_of(m: &Imprint, faces: &[FaceId], survivor: FaceId) -> Joined {
 /// angle are one over a short face's box and apart over a long one's (PF2592, a sweep's run
 /// carried 0.008 mm past a corner of 2.3e-5 rad beside the next run's 30 mm wall, 6.9e-4 mm
 /// off at its far end), and one merged face would be written on the survivor's plane and
-/// miss the other's far edge. Two cylinders must keep their plane tangencies (#1983).
+/// miss the other's far edge. Two cylinders that meet along a line (`rail`) must keep their
+/// plane tangencies (#1983). Where they meet across the axis they run on from each other over
+/// one turn, and one face stands for both as for any two copies a hair apart.
 /// Every kind but planes is asked both ways round and both must answer
 /// coincident (PF2605 made the cone pair's one-cone test independent of the order), so for
 /// them the second ask only confirms.
@@ -4100,7 +4104,7 @@ fn joined_of(m: &Imprint, faces: &[FaceId], survivor: FaceId) -> Joined {
 /// # Errors
 ///
 /// [`Operands::closed_form`]'s: a coincidence reach that is no accuracy (PF1657).
-fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> Result<bool, BooleanError> {
+fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept, rail: bool) -> Result<bool, BooleanError> {
     let (Some(f0), Some(f1)) = (ops.of(k0.side).face(k0.of), ops.of(k1.side).face(k1.of)) else {
         return Ok(false);
     };
@@ -4138,7 +4142,8 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> Result<bool, BooleanError>
     // A strip between two rounds can go, leaving them one rail, without putting both on
     // one cylinder. Moving either axis onto the other would break the tangency at its far
     // rail. At exactly the full round the axes agree and the two faces still merge (PF4667).
-    if let (Surface::Cylinder(c), Surface::Cylinder(d)) = (s0, s1)
+    if rail
+        && let (Surface::Cylinder(c), Surface::Cylinder(d)) = (s0, s1)
         && (c.radius().mm() - d.radius().mm()).abs()
             <= rounding_of_copies(c.radius().mm().max(d.radius().mm())).mm()
         && c.frame().z().cross(*d.frame().z()).length() <= FRAMES_ROUNDING
@@ -7583,7 +7588,7 @@ mod corner_tests {
         };
         let ask = |a, b, of: [FaceId; 2]| {
             let ops = Operands { a, b };
-            coincide(ops, kept(Side::A, of[0]), kept(Side::B, of[1])).unwrap()
+            coincide(ops, kept(Side::A, of[0]), kept(Side::B, of[1]), true).unwrap()
         };
         [ask(&a, &b, [f, g]), ask(&b, &a, [g, f])]
     }

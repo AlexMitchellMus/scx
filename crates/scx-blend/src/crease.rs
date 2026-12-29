@@ -10760,9 +10760,10 @@ fn all_apart(
 /// equally. In the direction of the foot on the wall each cut extends one
 /// radius from its edge. Equality leaves just the common generator. Use the
 /// radius itself, as the setback computed through tan(pi/4) can round up.
-/// The test is for the whole straight sweeps, independent of the end cuts.
+/// The test is for the whole straight sweeps, independent of the end cuts, and
+/// to the rounding of where the body stands ([`crate::trace::PLACED`]).
 fn opposite_rounds(r: &Round, o: &Round) -> bool {
-    use scx_num::expansion::{dot3, vec3};
+    use crate::trace::PLACED;
 
     let (Some((_, a)), Some((_, b))) = (r.circle, o.circle) else {
         return false;
@@ -10782,12 +10783,11 @@ fn opposite_rounds(r: &Round, o: &Round) -> bool {
         return false;
     };
     // Both axes and both outer feet must be parallel to the separating plane.
-    across == -back
-        && side == other
-        && [r.dir, o.dir, side]
-            .into_iter()
-            .all(|v| dot3(&vec3(v), &vec3(across)).sign() == 0)
-        && crate::trace::holds_diameter(r.start, o.start, across, a)
+    let square = |v: Vec3| v.dot(across).abs() <= PLACED * v.length() * across.length();
+    (across + back).length() <= PLACED * a
+        && (side - other).length() <= PLACED * a
+        && [r.dir, o.dir, side].into_iter().all(square)
+        && crate::trace::holds_diameter(r.start, o.start, across, a, 0.0)
 }
 
 /// Whether the regions of two straight rounds, each between its end cuts, are proved apart:
@@ -15323,7 +15323,8 @@ mod tests {
         r.faces = [wall, low];
         r.circle = Some((r.feet[0] + r.feet[1], 1.0));
         for (width, expected) in [
-            (2.0_f64.next_down(), false),
+            (2.0 - 1e-12, false),
+            (2.0_f64.next_down(), true),
             (2.0, true),
             (2.0_f64.next_up(), true),
         ] {

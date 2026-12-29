@@ -4155,22 +4155,23 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
     }
 }
 
-/// Whether the distance from `a` to `b` along `across` holds two radii. Compare the
-/// signed projection before squaring. A positive overlap, even below resolution,
-/// belongs to the crossing rounds, so include equality without rounding the gap.
-pub(crate) fn holds_diameter(a: Point3, b: Point3, across: Vec3, radius: f64) -> bool {
-    use scx_num::expansion::{Expansion, difference3, dot3, vec3};
+/// The rounding of a direction, and of a length to the size of the coordinates it was read
+/// from, on a body that stands anywhere and leans any way (#1983).
+pub(crate) const PLACED: f64 = 64.0 * f64::EPSILON;
 
-    let n = vec3(across);
-    let h = dot3(&difference3(b, a), &n);
-    let r = Expansion::of(radius);
-    let d = r.add(&r);
-    h.sign() > 0 && h.mul(&h).sub(&d.mul(&d).mul(&dot3(&n, &n))).sign() >= 0
+/// Whether the distance from `a` to `b` along `across` holds two radii, to `within` and the
+/// rounding of the two points ([`PLACED`]).
+pub(crate) fn holds_diameter(a: Point3, b: Point3, across: Vec3, radius: f64, within: f64) -> bool {
+    let long = across.length();
+    let size = a.to_vec().length().max(b.to_vec().length()).max(radius);
+    long > 0.0 && (b - a).dot(across) >= (2.0 * radius - within - PLACED * size) * long
 }
 
 /// #1983: two equal circular rounds at opposite square edges of a plane wall,
 /// up to and including the full round. Return the rail direction and the
-/// direction across the wall. Past the full round keep the crossing-band route.
+/// direction across the wall. Rounds that overlap by no more than the tolerance the feet
+/// are read to are a full round, as where the middle is on the wall. Past that keep the
+/// crossing-band route.
 fn across_wall(ask: &LinkAsk<'_, '_>, face: FaceId) -> Option<(Vec3, Vec3)> {
     let (LinkEdge::One(edge), Size::Radius(r), Section::Circle, [a, b]) =
         (&ask.e, &ask.size, ask.section, ask.rims.asked_edges())
@@ -4205,10 +4206,10 @@ fn across_wall(ask: &LinkAsk<'_, '_>, face: FaceId) -> Option<(Vec3, Vec3)> {
     let (one, n) = side(*edge)?;
     let (two, m) = side(other)?;
     let dir = one.direction();
-    (n == -m
-        && n.dot(wall) == 0.0
-        && dir.cross(two.direction()) == Vec3::ZERO
-        && holds_diameter(one.origin(), two.origin(), m, r.mm()))
+    ((n + m).length() <= PLACED
+        && n.dot(wall).abs() <= PLACED
+        && dir.cross(two.direction()).length() <= PLACED * dir.length() * two.direction().length()
+        && holds_diameter(one.origin(), two.origin(), m, r.mm(), ask.tol))
     .then_some((dir, m))
 }
 
