@@ -1836,7 +1836,7 @@ fn in_turn<K>(
     let mut mouth = false;
     let mut so_far: Option<Brep> = None;
     let mut size = largest_coordinate(body.bounding_box());
-    // One grant for every wall read near a space, over all the turns.
+    // One grant for every wall read near a space and every outline still to move, over all the turns.
     let mut read = cx.budget();
     for (i, (f, to)) in with.iter().enumerate() {
         let on = so_far.as_ref().unwrap_or(body);
@@ -1883,6 +1883,13 @@ fn in_turn<K>(
         match replace_step(on, &[(*f, to.clone())], cx) {
             Ok(done) => {
                 cx.scratch.note_unreported(done.report.work);
+                let later = with.iter().skip(i + 1).map(|w| w.0);
+                let before = read.used();
+                let hair = left_a_hair(on, later, &done, &mut read, cx.stop);
+                cx.scratch.note_unreported(read.used() - before);
+                if hair? {
+                    return Ok(Swept::Unread);
+                }
                 so_far = Some(done.body);
             }
             Err(e) if matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => {
@@ -1909,6 +1916,43 @@ fn in_turn<K>(
         return Ok(Swept::Unread);
     }
     sound(body, made, stands.past(), with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
+}
+
+/// Whether the step `done` leaves an edge of one of the faces `later` of `on` no longer than the section
+/// tolerance: of a face still to move the step leaves a hair there, and the space swept from that is not the one
+/// the two moves sweep together (row PF11477). The step's changes are read once; a unit for each entry of theirs,
+/// each edge of an outline and each edge it went to, found short or not.
+///
+/// # Errors
+///
+/// The stop, or the budget spent.
+fn left_a_hair<K>(
+    on: &Brep,
+    later: impl IntoIterator<Item = FaceId>,
+    done: &Done<K>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    let tol = on.resolution().xsect().mm();
+    let long = |e: Edge<'_>| e.start().point().distance(e.end().point()) > tol;
+    let went = (done.changes.edges).kept_index(|_| crate::seams::turn(budget, stop))?;
+    for u in later
+        .into_iter()
+        .filter_map(|g| on.face(g))
+        .flat_map(Face::uses)
+    {
+        crate::seams::turn(budget, stop)?;
+        if !long(u.edge()) {
+            continue;
+        }
+        for e in went.of(u.edge().id()) {
+            crate::seams::turn(budget, stop)?;
+            if done.body.edge(e).is_some_and(|e| !long(e)) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The faces of `body` that `near` takes and that the `space` in the box `room`, swept by the face
