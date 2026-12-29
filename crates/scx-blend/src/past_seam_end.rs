@@ -102,6 +102,11 @@ struct Seam {
 }
 
 impl Seam {
+    /// What the coordinates of its points add up to at most, for their rounding.
+    fn size(&self) -> f64 {
+        added(self.line.origin() - Point3::ORIGIN) + 2.0 * self.length
+    }
+
     /// How far `q` stands from the line on the wall's side, negative past it.
     fn behind(&self, q: Point3) -> f64 {
         (q - self.line.origin()).dot(self.into)
@@ -691,19 +696,23 @@ impl<'a> Sheet<'a> {
         let Some(held) = f.feet.get(k) else {
             return Ok(false);
         };
-        let [a, b] = [0.0, 1.0].map(|t| seam.behind(f.from(t) + *held));
-        let over = a / (a - b);
-        let turn = seam.line.direction().dot(f.run);
-        let at = (f.from(over) - seam.line.origin()).dot(f.run) / turn;
-        if !(0.0..=seam.length).contains(&at) {
+        let rate = -f.run.dot(seam.into);
+        let over = f.t + seam.behind(f.on + *held) / rate;
+        if !over.is_finite() {
             return Ok(false);
         }
         let crossing = f.from(over) + *held;
         // the crossing's own rounding, more the flatter the foot comes to the line
-        let line = added(seam.line.origin() - Point3::ORIGIN);
-        let size = added(crossing - Point3::ORIGIN) + line;
-        let flat = (a - b).abs() / f.run.length();
-        let off = f.blur(size) * (1.0 + 1.0 / flat) * (1.0 + over.abs());
+        let size = added(crossing - Point3::ORIGIN) + seam.size();
+        let flat = rate.abs() / f.run.length();
+        let off = f.blur(size) * (1.0 + 1.0 / flat);
+        // where it is along the seam: read of itself, not of the section it is in, which may run nearly
+        // along the line. One not surely between the ends is on no seam here
+        let at = (crossing - seam.line.origin()).dot(seam.line.direction());
+        let sure = 2.0 * off + SETTLED * (1.0 + 1.0 / flat);
+        if !(at >= sure && at <= seam.length - sure) {
+            return Ok(false);
+        }
         let round = off / f.run.length();
         let i = covered.partition_point(|c| c[0] <= over - round);
         let last = i.checked_sub(1).and_then(|i| covered.get(i));
@@ -778,8 +787,12 @@ impl<'a> Sheet<'a> {
         };
         let dir = seam.line.direction();
         let turn = dir.dot(f.run);
-        if turn == 0.0 {
-            // no section comes to the line, however far it is carried on
+        // how far a place is off by its rounding, and by it the seam's direction
+        let blur = f.blur(seam.size());
+        let lean = turn.abs() / f.run.length();
+        if lean <= blur / seam.length && lean * held.length() <= ON {
+            // square to the edge as far as it can be told: no section comes to the line, however far it is
+            // carried on
             return true;
         }
         let at = |t: f64| (f.from(t) - seam.line.origin()).dot(f.run) / turn;
@@ -796,12 +809,14 @@ impl<'a> Sheet<'a> {
         let Some(ends) = past else {
             return true;
         };
-        if ends.iter().all(|&t| (0.0..=seam.length).contains(&at(t))) {
+        // a section nearly along the line comes to it at no sure place
+        let sure = |t: f64| (blur + f.blur(added(f.from(t) - Point3::ORIGIN))) * (1.0 + 1.0 / lean);
+        if (ends.iter()).all(|&t| at(t) >= sure(t) && at(t) <= seam.length - sure(t)) {
             return true;
         }
         let left = |t: f64| {
             let x = seam.line.origin() + dir * at(t);
-            held.length() - f.from(t).distance(x)
+            held.length() - f.from(t).distance(x) + sure(t)
         };
         // the foot an angle leads to turns with this one, by no length known here
         matches!(self.blend.size(), Size::Chords(_))

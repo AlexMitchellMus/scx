@@ -644,6 +644,58 @@ fn a_boundary_that_leaves_a_foot_is_told_by_its_distance() {
     }
 }
 
+/// t2's 1396S: a seam nearly square to the edge, from 3 off a foot to two zones short of it or past it.
+/// Where the crossing is on the seam is read along the seam, so it is told at any lean; the section there
+/// runs nearly along the line, and says nothing. Either way round, and moved. A seam that is square is
+/// told alike, and with it nothing is to be read either way: no section comes to its line.
+#[test]
+fn a_seam_nearly_square_to_the_edge_is_told_by_its_own_ends() {
+    let made = on_flat(Some(0.2), false).unwrap();
+    let mut sheet = flat_sheet(&made);
+    let lean = |n: u64| 1.0 / (1_u64 << n) as f64;
+    for (k, d) in [
+        (1.0, 0.0),
+        (1.0, lean(18)),
+        (1.0, lean(37)),
+        (1.0, lean(39)),
+        (1.0, -lean(37)),
+        (65_536.0, 0.0),
+        (65_536.0, lean(18)),
+        (1_048_576.0, lean(12)),
+        (1_048_576.0, lean(18)),
+    ] {
+        for moved in [Vec3::ZERO, Vec3::new(16.0, -32.0, 64.0)] {
+            sheet.chart = Chart::Flat(Flat {
+                t: 0.0,
+                on: Point3::ORIGIN + moved,
+                run: Vec3::X,
+                feet: [Vec3::Z, Vec3::Y],
+            });
+            for (e, reaches) in [(2e-5, false), (-2e-5, true)] {
+                let ends =
+                    [[k, 4.0], [k + d, 1.0 + e]].map(|[x, y]| Point3::new(x, y, 0.0) + moved);
+                for [a, b] in [ends, [ends[1], ends[0]]] {
+                    let dir = (b - a).normalized().unwrap().as_vec();
+                    let seam = Seam {
+                        line: Line::new(a, dir).unwrap(),
+                        into: Vec3::new(dir.y, -dir.x, 0.0),
+                        length: a.distance(b),
+                        ..seam(Vec3::X)
+                    };
+                    let covered = [[k - 0.1, k + 1.1]];
+                    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                    let what = format!("{k} {d:e} {e} {moved:?}");
+                    let inside = sheet.passes_inside((&seam, 1), &covered, &mut budget, &stop);
+                    assert_eq!(inside.unwrap(), reaches, "{what}");
+                    let of = (&seam, 1, ZONE);
+                    let shown = sheet.shown((&[None], &covered), of, &mut budget, &stop);
+                    assert_eq!(shown.unwrap(), [reaches || d == 0.0], "{what}");
+                }
+            }
+        }
+    }
+}
+
 /// A trim that turns back comes to every station between its ends and to no other that is sure: the
 /// stretches are joined where their ends touch within their rounding, and rounded inward.
 #[test]
