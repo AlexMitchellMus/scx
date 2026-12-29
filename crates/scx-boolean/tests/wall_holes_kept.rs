@@ -3,7 +3,8 @@
 //! it is, moved by whole periods to lie beside its piece's outline. Two rings of five holes in the
 //! wall of a cylinder, a cone (cut off and to its point), a sphere (whole and drilled through its
 //! poles) and a torus, then cut so that the rings go to two pieces, the wall goes round no more, and a
-//! hole is crossed. Each result is a Full clean solid with the holes it should have, and what a cut
+//! hole is crossed. And walls of each kind cut through their rim, which moves the outline the holes are
+//! drawn beside, and a plate's side (walls along a spline: scx-make, `rim_cut_spline_walls`). Each result is a Full clean solid with the holes it should have, and what a cut
 //! takes away is what the tool and the body have in common.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -207,4 +208,125 @@ fn the_holes_of_a_drilled_ball_stay_through_the_cuts_beside_them() {
 #[test]
 fn the_holes_of_a_ring_stay_through_the_cuts_beside_them() {
     rings_stay("ring");
+}
+
+/// A body with holes in the wall whose rim is cut.
+struct Rimmed {
+    name: &'static str,
+    body: Brep,
+    holes: Vec<(Point3, Vec3)>,
+    /// A cut in the rim, another round the rim from it, and a hole clear of both, as `[lo, size]`.
+    notches: [[[f64; 3]; 2]; 2],
+    wall: fn(&Surface) -> bool,
+}
+
+/// The turned bodies with a rim made where they have none; and a plate.
+fn rimmed(doc: Document) -> Vec<Rimmed> {
+    let block = |[lo, size]: [[f64; 3]; 2]| {
+        let [x, y, z] = lo;
+        let f = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        made::block(&f, size.map(mm), &doc).unwrap().body
+    };
+    let mut out: Vec<Rimmed> = bodies(doc)
+        .into_iter()
+        .map(|t| {
+            // where the wall is cut off, and the rim's radius and height
+            let (off, r, z) = match t.name {
+                "cylinder" => (None, 20.0, 0.0),
+                "cone" | "pointed cone" => (None, 24.0, 0.0),
+                "ball" | "drilled ball" => (Some(16.0), 12.0, 16.0),
+                _ => (Some(7.0), 27.9, 7.0),
+            };
+            let mut body = t.body;
+            if let Some(z) = off {
+                let end = block([[-50.0, -50.0, z], [100.0, 100.0, 50.0]]);
+                body = made_of(&body, &end, BooleanOp::Subtract, Proofs::Prove, doc);
+            }
+            let hole = |k: u32| (t.hole)((30.0 + 72.0 * f64::from(k % 5)).to_radians(), k >= 5);
+            Rimmed {
+                name: t.name,
+                body,
+                holes: (0..11)
+                    .map(|k| {
+                        if k < 10 {
+                            hole(k)
+                        } else {
+                            (t.hole)(2.2, false)
+                        }
+                    })
+                    .collect(),
+                notches: [
+                    [[r - 2.0, -1.0, z - 1.0], [4.0, 2.0, 2.0]],
+                    [[-1.0, r - 2.0, z - 1.0], [2.0, 4.0, 2.0]],
+                ],
+                wall: t.wall,
+            }
+        })
+        .collect();
+    out.push(Rimmed {
+        name: "plate",
+        body: block([[0.0; 3], [40.0, 40.0, 10.0]]),
+        holes: (0..11_u32)
+            .map(|k| (6.0 + 7.0 * f64::from(k % 5), 10.0 + 9.0 * f64::from(k / 5)))
+            .map(|(x, y)| (Point3::new(x, y, 5.0), Vec3::Z))
+            .collect(),
+        notches: [
+            [[18.0, -1.0, 7.0], [2.0, 2.0, 5.0]],
+            [[39.0, 18.0, 7.0], [2.0, 2.0, 5.0]],
+        ],
+        wall: |s| matches!(s, Surface::Plane(_)),
+    });
+    out
+}
+
+/// Ten holes in the wall, its rim cut twice, then one more hole: the holes stay through each.
+fn holes_stay_as_the_rim_is_cut(names: &[&str]) {
+    let doc = Document::default();
+    for t in rimmed(doc).into_iter().filter(|t| names.contains(&t.name)) {
+        for proofs in PROOFS {
+            let name = format!("{} {proofs:?}", t.name);
+            let tools: Vec<Brep> = t
+                .holes
+                .iter()
+                .map(|&(foot, out)| rod(foot, out, 1.2, 30.0, doc))
+                .collect();
+            let (last, first) = tools.split_last().unwrap();
+            let mut body = t.body.clone();
+            for tool in first {
+                body = made_of(&body, tool, BooleanOp::Subtract, proofs, doc);
+            }
+            assert_eq!(holes(&body, t.wall), [10], "{name}");
+            for [lo, size] in t.notches {
+                let [x, y, z] = lo;
+                let f = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+                let notch = made::block(&f, size.map(mm), &doc).unwrap().body;
+                let faces = body.faces().count();
+                body = less(&name, &body, &notch, proofs, doc);
+                assert_eq!(holes(&body, t.wall), [10], "{name}");
+                assert!(body.faces().count() > faces, "{name}");
+            }
+            let cut = less(&name, &body, last, proofs, doc);
+            assert_eq!(holes(&cut, t.wall), [11], "{name}");
+        }
+    }
+}
+
+#[test]
+fn the_holes_of_a_cylinder_and_a_cone_stay_as_the_rim_is_cut() {
+    holes_stay_as_the_rim_is_cut(&["cylinder", "cone"]);
+}
+
+#[test]
+fn the_holes_of_a_pointed_cone_and_a_ring_stay_as_the_rim_is_cut() {
+    holes_stay_as_the_rim_is_cut(&["pointed cone", "ring"]);
+}
+
+#[test]
+fn the_holes_of_a_ball_stay_as_the_rim_is_cut() {
+    holes_stay_as_the_rim_is_cut(&["ball", "drilled ball"]);
+}
+
+#[test]
+fn the_holes_of_a_plate_stay_as_its_rim_is_cut() {
+    holes_stay_as_the_rim_is_cut(&["plate"]);
 }

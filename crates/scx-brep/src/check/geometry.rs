@@ -21,7 +21,9 @@
 //! the two are within the sum. A reach is the recorded accuracy, or the resolution's zone
 //! where none is recorded (`None` means within the resolution, 01 §4.1).
 
+use core::cmp::Ordering;
 use std::cell::OnceCell;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_curve::Curve2;
@@ -1495,14 +1497,16 @@ fn overlaps(rings: &[Vec<Point2>], k: usize, period: f64) -> Overlaps {
     };
     let mut every: Vec<Twice> = Vec::new();
     let mut left = CROSSINGS;
-    for w in rows.windows(2) {
+    let mut sweep = Sweep::new(&rows, sides.iter().map(|((_, pb), (_, qb))| [*pb, *qb]));
+    for (gap, w) in rows.windows(2).enumerate() {
         let &[lo, hi] = w else { continue };
-        let mid = lo + 0.5 * (hi - lo);
         // The sides across the gap, at its ends, and whether the face starts there.
-        let across: Vec<Side> = sides
-            .iter()
-            .filter(|((_, pb), (_, qb))| (*pb <= mid) != (*qb <= mid))
+        let across: Vec<Side> = sweep
+            .across(gap)
+            .filter_map(|i| sides.get(i))
             .map(|&((pa, pb), (qa, qb))| {
+                #[cfg(test)]
+                tests::look();
                 let at = |c: f64| pa + (c - pb) / (qb - pb) * (qa - pa);
                 Side {
                     at: [at(lo), at(hi)],
@@ -1512,10 +1516,10 @@ fn overlaps(rings: &[Vec<Point2>], k: usize, period: f64) -> Overlaps {
             .collect();
         let mut reads = vec![0.0, 1.0];
         let read = across.iter().flat_map(|s| s.at).all(f64::is_finite)
-            && across.iter().enumerate().all(|(i, a)| {
-                let mut rest = across.iter().skip(i + 1);
-                rest.all(|b| crossings(a, b, period, &mut reads, &mut left))
-            });
+            && may_cross(&across, period)
+                .into_iter()
+                .filter_map(|(i, j)| across.get(i).zip(across.get(j)))
+                .all(|(a, b)| crossings(a, b, period, &mut reads, &mut left));
         if !read {
             return Overlaps {
                 widest: Twice {
@@ -1546,6 +1550,108 @@ fn overlaps(rings: &[Vec<Point2>], k: usize, period: f64) -> Overlaps {
     }
 }
 
+/// The sides across each gap between two rows, the gaps asked in order.
+/// perf: each side is taken up at the first gap it is across and put down past the last, so a gap
+/// costs what is across it. A face of many holes was read whole for each of its rows (#2478).
+struct Sweep {
+    /// By gap, the sides first across it, and those no longer across it, the last first.
+    up: Vec<(usize, usize)>,
+    down: Vec<(usize, usize)>,
+    across: BTreeSet<usize>,
+}
+
+impl Sweep {
+    /// Of the sides between the rows `ends`, against the gaps of `rows`, which are in order. A side
+    /// is across a gap where one of its ends alone is at or below the gap's middle.
+    fn new(rows: &[f64], ends: impl Iterator<Item = [f64; 2]>) -> Self {
+        let mids: Vec<f64> = rows
+            .windows(2)
+            .filter_map(|w| match w {
+                [lo, hi] => Some(lo + 0.5 * (hi - lo)),
+                _ => None,
+            })
+            .collect();
+        // Nothing is across a gap with no middle: rows not finite, first and last of all.
+        let first = mids.iter().take_while(|m| m.is_nan()).count();
+        let told = mids.get(first..).unwrap_or_default();
+        let told = told.split(|m| m.is_nan()).next().unwrap_or_default();
+        // The first gap whose middle `row` is at or below; past the last for a NaN.
+        let from = |row: f64| {
+            let below =
+                |m: &f64| !matches!(row.partial_cmp(m), Some(Ordering::Less | Ordering::Equal));
+            first + told.partition_point(below)
+        };
+        let (mut up, mut down) = (Vec::new(), Vec::new());
+        for (i, [p, q]) in ends.enumerate() {
+            let (p, q) = (from(p), from(q));
+            if p != q {
+                up.push((p.min(q), i));
+                down.push((p.max(q), i));
+            }
+        }
+        for by_gap in [&mut up, &mut down] {
+            by_gap.sort_unstable_by(|a, b| b.cmp(a));
+        }
+        Self {
+            up,
+            down,
+            across: BTreeSet::new(),
+        }
+    }
+
+    /// The sides across `gap`, in their own order.
+    fn across(&mut self, gap: usize) -> impl Iterator<Item = usize> + '_ {
+        while let Some((_, i)) = self.up.pop_if(|(at, _)| *at <= gap) {
+            self.across.insert(i);
+        }
+        while let Some((_, i)) = self.down.pop_if(|(at, _)| *at <= gap) {
+            self.across.remove(&i);
+        }
+        self.across.iter().copied()
+    }
+}
+
+/// The pairs of `sides` that may stand at one place in the gap, whole periods apart, in order: all
+/// for which [`crossings`] does anything.
+/// perf: a side stays between its places at the gap's two rows, so two whose spans round the period
+/// are apart cross nowhere. A row through many holes asked each of its sides about every other
+/// (#2478).
+fn may_cross(sides: &[Side], period: f64) -> Vec<(usize, usize)> {
+    // Each span as its start in the period and its length, grown by far more than the rounding of
+    // the places and of the turns between them.
+    let mut spans: Vec<(f64, f64, usize)> = sides
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let [a, b] = s.at;
+            let grain = (a.abs().max(b.abs()) + period) * SPAN_GRAIN;
+            let (lo, hi) = (a.min(b) - grain, a.max(b) + grain);
+            (lo.rem_euclid(period), hi - lo, i)
+        })
+        .collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out = Vec::new();
+    for (k, &(start, length, i)) in spans.iter().enumerate() {
+        let (before, after) = spans.split_at(k);
+        let ahead = after.iter().skip(1).map(|x| (x.0, x.2));
+        let round = before.iter().map(|x| (x.0 + period, x.2));
+        // A span that is no number is asked about every other.
+        out.extend(
+            ahead
+                .chain(round)
+                .take_while(|(at, _)| at.partial_cmp(&(start + length)) != Some(Ordering::Greater))
+                .map(|(_, j)| (i.min(j), i.max(j))),
+        );
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// How much a span of [`may_cross`] is grown by, as a share of its place and the period: 2^-40,
+/// 4,096 roundings.
+const SPAN_GRAIN: f64 = f64::EPSILON * 4096.0;
+
 /// A loop's side across the gap between two rows.
 struct Side {
     /// Where it stands at the gap's first and last row.
@@ -1572,6 +1678,8 @@ const CROSSINGS: usize = 1 << 18;
 /// many periods apart that one turn more is no longer another number, or nowhere finite.
 #[must_use]
 fn crossings(a: &Side, b: &Side, period: f64, out: &mut Vec<f64>, left: &mut usize) -> bool {
+    #[cfg(test)]
+    tests::look();
     let (d0, d1) = (a.at[0] - b.at[0], a.at[1] - b.at[1]);
     // Asked first: `min` and `max` pass over a NaN.
     if !(d0.is_finite() && d1.is_finite()) {
@@ -2767,6 +2875,171 @@ mod tests {
 
     fn p(u: f64, v: f64) -> Point2 {
         Point2::new(u, v)
+    }
+
+    /// The threads that took a side across a gap of rows or asked two of them where they cross, once
+    /// for each.
+    static LOOKED: std::sync::Mutex<Vec<std::thread::ThreadId>> = std::sync::Mutex::new(vec![]);
+
+    /// Notes one look.
+    pub(super) fn look() {
+        LOOKED.lock().unwrap().push(std::thread::current().id());
+    }
+
+    /// How many looks this thread has made.
+    fn looks() -> usize {
+        let me = std::thread::current().id();
+        LOOKED.lock().unwrap().iter().filter(|t| **t == me).count()
+    }
+
+    /// [`overlaps`] as it reads with every side asked at every gap, and every two of them.
+    fn overlaps_of_all(rings: &[Vec<Point2>], k: usize, period: f64) -> Overlaps {
+        let split = |p: &Point2| if k == 0 { (p.x, p.y) } else { (p.y, p.x) };
+        let mut rows: Vec<f64> = rings.iter().flatten().map(|p| split(p).1).collect();
+        rows.sort_by(f64::total_cmp);
+        let tol = (rows[rows.len() - 1] - rows[0]) * 1e-9;
+        rows.dedup_by(|b, a| *b - *a <= tol);
+        let twice = |width, from, row| Twice { width, from, row };
+        let (mut widest, mut every) = (twice(0.0, 0.0, rows[0]), Vec::new());
+        let mut left = CROSSINGS;
+        for w in rows.windows(2) {
+            let (lo, hi) = (w[0], w[1]);
+            let mid = lo + 0.5 * (hi - lo);
+            let mut across = Vec::new();
+            for ring in rings {
+                for (i, p) in ring.iter().enumerate() {
+                    let ((pa, pb), (qa, qb)) = (split(p), split(&ring[(i + 1) % ring.len()]));
+                    if (pb <= mid) != (qb <= mid) {
+                        let at = |c: f64| pa + (c - pb) / (qb - pb) * (qa - pa);
+                        let (at, start) = ([at(lo), at(hi)], qb < pb);
+                        across.push(Side { at, start });
+                    }
+                }
+            }
+            let mut reads = vec![0.0, 1.0];
+            let mut read = across.iter().flat_map(|s| s.at).all(f64::is_finite);
+            for (i, a) in across.iter().enumerate() {
+                for b in &across[i + 1..] {
+                    read = read && crossings(a, b, period, &mut reads, &mut left);
+                }
+            }
+            if !read {
+                let (widest, reads) = (twice(f64::INFINITY, 0.0, lo), Vec::new());
+                return Overlaps { widest, reads, tol };
+            }
+            for s in reads {
+                let row = lo + s * (hi - lo);
+                for (width, from) in overlap_at(&across, s, period) {
+                    if width > widest.width {
+                        widest = twice(width, from, row);
+                    }
+                    every.push(twice(width, from, row));
+                }
+            }
+        }
+        every.sort_by(|a, b| a.row.total_cmp(&b.row));
+        let reads = every;
+        Overlaps { widest, reads, tol }
+    }
+
+    /// A round hole of 16 sides about `(x, y)`, clockwise.
+    fn round_hole(x: f64, y: f64, r: f64) -> Vec<Point2> {
+        (0..16)
+            .map(|i| scx_num::fmath::sin_cos(-core::f64::consts::TAU * f64::from(i) / 16.0))
+            .map(|(s, c)| p(x + r * c, y + r * s))
+            .collect()
+    }
+
+    /// The sides taken by gap, and only those near one another asked where they cross, give what
+    /// every side and every two of them do, bit for bit: over random rings that cross themselves, one
+    /// another and the period many times, along either parameter, over the sheared strips and holes
+    /// drawn turns away, and where a sample is no number.
+    #[test]
+    fn the_stretches_covered_twice_are_those_every_pair_of_sides_gives() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        let (mut covered, mut crossed) = (0, 0);
+        for case in 0..600 {
+            let period = [1.0, core::f64::consts::TAU, 1e-3][case % 3];
+            // Places on a coarse grid meet in ties; others anywhere.
+            let grid = case % 2 == 0;
+            let wide = [0.6, 2.5, 40.0][case / 3 % 3] * period;
+            let far = [0.0, 1e6][case / 9 % 2] * period;
+            let mut rings: Vec<Vec<Point2>> = (0..=case % 5)
+                .map(|_| {
+                    (0..3 + case % 7)
+                        .map(|_| {
+                            let (a, b) = (next(), next());
+                            let snap = |x: f64| if grid { (x * 8.0).round() / 8.0 } else { x };
+                            p(far + wide * snap(a), 3.0 * snap(b))
+                        })
+                        .collect()
+                })
+                .collect();
+            for i in 0..case % 4 {
+                let x = far + period * (next() + f64::from(i as u32) - 1.0);
+                rings.push(round_hole(x, 3.0 * next(), 0.1 * period));
+            }
+            if case % 50 == 49 {
+                let bad = [f64::NAN, -f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+                let bad = bad[case / 50 % 4];
+                rings[0][1] = if case % 100 == 99 {
+                    p(bad, 1.0)
+                } else {
+                    p(0.0, bad)
+                };
+            }
+            let turned: Vec<Vec<Point2>> = rings
+                .iter()
+                .map(|r| r.iter().map(|q| p(q.y, q.x)).collect())
+                .collect();
+            for (k, rings) in [(0, &rings), (1, &turned)] {
+                let got = overlaps(rings, k, period);
+                let want = overlaps_of_all(rings, k, period);
+                assert_eq!(format!("{got:?}"), format!("{want:?}"), "{case} {k}");
+                covered += usize::from(got.widest.width > 0.0);
+                crossed += got.reads.len();
+            }
+        }
+        assert!(covered > 600 && crossed > 10_000, "{covered} {crossed}");
+    }
+
+    /// A wall a period wide with a grid of holes, some drawn a turn away: twice the rows of holes, and
+    /// holes at twice as many heights, take twice the looks, not four times (#2478).
+    #[test]
+    fn a_wall_of_many_holes_is_read_by_what_crosses_each_row() {
+        let looked = |rows: u32, columns: u32, step: f64| {
+            let height = f64::from(rows);
+            let mut rings = vec![vec![
+                p(0.0, 0.0),
+                p(1.0, 0.0),
+                p(1.0, height),
+                p(0.0, height),
+            ]];
+            for (r, c) in (0..rows).flat_map(|r| (0..columns).map(move |c| (r, c))) {
+                let x = (f64::from(c) + 0.5) / f64::from(columns);
+                let y = f64::from(r) + 0.2 + step * f64::from(c) / f64::from(columns);
+                let turn = if c % 3 == 0 { -1.0 } else { 0.0 };
+                rings.push(round_hole(x + turn, y, 0.3 / f64::from(columns)));
+            }
+            let before = looks();
+            let w = overlaps(&rings, 0, 1.0).widest.width;
+            assert!(w < 1e-12, "{w}");
+            looks() - before
+        };
+        // Holes in line, and each at its own height.
+        for step in [0.0, 0.6] {
+            let (few, tall) = (looked(8, 20, step), looked(16, 20, step));
+            assert!(tall < 2 * few + few / 4, "{step}: {few} {tall}");
+        }
+        // In line, a row through twice the holes.
+        let (few, wide) = (looked(8, 20, 0.0), looked(8, 40, 0.0));
+        assert!(wide < 2 * few + few / 4, "{few} {wide}");
     }
 
     #[test]
