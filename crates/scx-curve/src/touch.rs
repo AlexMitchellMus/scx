@@ -43,7 +43,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath::{atan2, hypot};
 use scx_num::frame::{Frame, Frame2};
 use scx_num::interval::Ivl;
-use scx_num::predicates::orient2d;
+use scx_num::predicates::{orient2d, orient3d};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
@@ -700,7 +700,8 @@ impl Search<'_> {
     /// Which way the piece from `t` to the next break runs, by its control points alone: where they
     /// are exactly on one straight line and every weight is above 0, all of it runs that line's way
     /// wherever it moves, on or back, and so also about a stop. One that does not move at all is no
-    /// step across.
+    /// step across. Of a rational curve the homogeneous points are read, as they are the curve's own:
+    /// divided by their weights two apart may round to one.
     fn straight(&self, t: f64) -> Way {
         let (Curve2::Nurbs(n), Partner::Line { along, .. }) = (self.curve, self.partner) else {
             return Way::Open;
@@ -711,31 +712,58 @@ impl Search<'_> {
         let Some(from) = span.checked_sub(n.degree()) else {
             return Way::Open;
         };
-        let positive = n.weights().is_none_or(|w| {
-            w.get(from..=span)
-                .is_some_and(|w| w.iter().all(|&w| w > 0.0))
-        });
-        let (Some(points), true) = (n.points().get(from..=span), positive) else {
+        let of = n
+            .weighted_points()
+            .unwrap_or_else(|| n.points())
+            .get(from..=span);
+        let weights = n.weights().map(|w| w.get(from..=span).unwrap_or_default());
+        let Some(points) = of else {
             return Way::Open;
         };
-        let mut points = points.iter().map(|p| Point2::new(p[0], p[1]));
+        let weight = |i: usize| weights.map_or(1.0, |w| w.get(i).copied().unwrap_or(0.0));
+        if (0..points.len()).any(|i| weight(i) <= 0.0) {
+            return Way::Open;
+        }
+        let mut points = points
+            .iter()
+            .enumerate()
+            .map(|(i, p)| Point3::new(p[0], p[1], weight(i)));
         let Some(first) = points.next() else {
             return Way::Open;
         };
-        let far = points.clone().fold(first, |far, p| {
-            if p.distance(first) > far.distance(first) {
-                p
-            } else {
-                far
-            }
+        // from the first to `p`, times both their weights
+        let to = |p: Point3| {
+            let part =
+                |a: f64, b: f64| Ivl::from(b) * Ivl::from(first.z) - Ivl::from(a) * Ivl::from(p.z);
+            [part(first.x, p.x), part(first.y, p.y)]
+        };
+        let apart = |p: &Point3| {
+            let differ = |a: f64, b: f64| {
+                let (a, b) = (Point2::new(a, first.z), Point2::new(b, p.z));
+                orient2d(a, b, Point2::new(0.0, 0.0)) != Ordering::Equal
+            };
+            differ(first.x, p.x) || differ(first.y, p.y)
+        };
+        let far = points.clone().filter(apart).max_by(|p, q| {
+            let size = |p: Point3| to(p).map(|d| d.mag() / p.z);
+            let [p, q] = [size(*p), size(*q)].map(|[x, y]| x.max(y));
+            p.total_cmp(&q)
         });
-        if points.any(|p| orient2d(first, far, p) != Ordering::Equal) {
+        let Some(far) = far else {
+            return Way::Level;
+        };
+        if points.any(|p| orient3d(first, far, p, Point3::ORIGIN) != Ordering::Equal) {
             return Way::Open;
         }
-        match (far - first).normalized() {
-            Some(u) if along.cross(*u).abs() > self.level => Way::Across,
-            None if far != first => Way::Open,
-            _ => Way::Level,
+        let [x, y] = to(far);
+        let size = (x.square() + y.square()).sqrt();
+        let across = Ivl::from(along.x) * y - Ivl::from(along.y) * x;
+        if size.lo > 0.0 && across.mag() <= self.level * size.lo {
+            Way::Level
+        } else if across.mig() > self.level * size.hi {
+            Way::Across
+        } else {
+            Way::Open
         }
     }
 
@@ -892,7 +920,11 @@ impl Search<'_> {
                 let [a, b] = [z.start(), z.end()];
                 match z {
                     Zero::At(t) => found.push(self.touch(t, [t, t], true)),
-                    Zero::Along(_) => found.push(self.touch(0.5 * a + 0.5 * b, [a, b], false)),
+                    Zero::Along(_) => {
+                        for [a, b] in self.but_steps([a, b], budget, stop)? {
+                            found.push(self.touch(0.5 * a + 0.5 * b, [a, b], false));
+                        }
+                    }
                     Zero::Near(t) => {
                         let sides = [Approach::Below, Approach::Above];
                         if sides
@@ -981,6 +1013,25 @@ impl Search<'_> {
         Ok((runs.into_iter().map(|r| r.touch).collect(), doubts))
     }
 
+    /// A stretch found on the curve less a point near it, without the pieces that are exactly straight
+    /// across the partner: that curve's points are rounded, and a step smaller than their rounding
+    /// may run another way there.
+    fn but_steps(&self, ends: [f64; 2], budget: &mut Budget, stop: &Stop) -> Result<Vec<[f64; 2]>> {
+        let units = enclosure_units(&self.up);
+        let mut parts: Vec<[f64; 2]> = Vec::new();
+        for [a, b] in self.at_breaks(ends) {
+            charge_units(budget, stop, units)?;
+            if matches!(self.straight(a), Way::Across) {
+                continue;
+            }
+            match parts.last_mut() {
+                Some(last) if last[1] == a => last[1] = b,
+                _ => parts.push([a, b]),
+            }
+        }
+        Ok(parts)
+    }
+
     /// Whether `t`, the next along the curve, is one with `o`, and then `o` with it taken in.
     ///
     /// Two plain places are one where the curve is no longer than the length tolerance from the first
@@ -991,7 +1042,9 @@ impl Search<'_> {
     fn takes_in(&self, o: &mut Run, t: &Run, budget: &mut Budget, stop: &Stop) -> Result<bool> {
         let over = [o.over[0].min(t.over[0]), o.over[1].max(t.over[1])];
         if o.is_stretch() || t.is_stretch() {
-            if !self.runs_level([o.touch.over[1], t.over[0]], budget, stop)? {
+            // several plain places may be taken in already: from the first of them on
+            let from = if o.is_stretch() { o.over[1] } else { o.over[0] };
+            if !self.runs_level([from, t.over[0]], budget, stop)? {
                 return Ok(false);
             }
             if over != o.touch.over {
@@ -1020,6 +1073,9 @@ impl Search<'_> {
         let units = enclosure_units(&self.up);
         for [a, b] in self.at_breaks(ends) {
             charge_units(budget, stop, units)?;
+            if matches!(self.straight(a), Way::Across) {
+                return Ok(false);
+            }
             let over = Ivl::new(a, b);
             let [d] = self.up.enclose_derivs_over::<1>(over).d;
             let speed = (d.x.square() + d.y.square()).sqrt().lo;

@@ -1518,3 +1518,109 @@ fn a_side_with_a_round_corner_after_it_is_one_touch_wherever_it_lies() {
         }
     }
 }
+
+/// Homogeneous points a rounding apart in height that divide to one number: the curve comes to a
+/// stop at 1/2 and turns there, across the line it runs along on both sides.
+#[test]
+fn a_turn_that_only_the_homogeneous_points_show_parts_a_stretch() {
+    let a = f64::from(1 << 20) * 3.000_000_000_000_000_4;
+    for (a, b) in [(a, a.next_up()), (a.next_up(), a), (a, a)] {
+        assert_eq!(a / 3.0, b / 3.0);
+        let points = vec![[0.0, a], [3.0, b], [0.0, b], [3.0, b], [0.0, a]];
+        let mut knots = vec![0.0; 5];
+        knots.extend([1.0; 5]);
+        let knots = KnotVector::new(4, knots).unwrap();
+        let c: Curve2 = NurbsCurve::from_homogeneous(knots, points, vec![3.0; 5])
+            .unwrap()
+            .into();
+        let partner = line(0.0, a / 3.0, 0.0);
+        let over = ext(0.0, 1.0);
+        let found = all(&c, over, partner);
+        let least = pick_over(&c, over, partner, TouchPick::LeastGap).unwrap();
+        let guess = c.point(0.5);
+        let near = pick_over(&c, over, partner, TouchPick::Near { guess, reach: 0.0 });
+        if a == b {
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].over, [0.0, 1.0]);
+            assert!(least.tied.is_empty() && near.is_ok(), "{near:?}");
+            continue;
+        }
+        let picked = near
+            .iter()
+            .flat_map(|n| [n.touch].into_iter().chain(n.tied.clone()));
+        let picked = picked.chain([least.touch]).chain(least.tied);
+        for t in found.iter().copied().chain(picked) {
+            let [from, to] = t.over;
+            assert!(
+                from == to || to < 0.5 - 1e-3 || from > 0.5 + 1e-3,
+                "{t:?} of {found:?}"
+            );
+        }
+        assert!(matches!(near, Err(NoTouch::Unsettled { .. })), "{near:?}");
+    }
+}
+
+#[test]
+fn a_step_lost_in_the_rounding_of_the_search_parts_the_runs() {
+    // from a point a thousand away along the axis, on for a slanting step of 1e-13 by 1e-14, and on
+    for rise in [1e-14, -1e-14] {
+        let points = [
+            [-1000.0, -1000.0],
+            [-1.0, 0.0],
+            [0.0, 0.0],
+            [1e-13, rise],
+            [1.0, rise],
+        ];
+        let knots = [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0];
+        let c = spline(1, &knots, &points, None);
+        let found = all(&c, ext(0.0, 4.0), line(0.0, 0.0, 0.0));
+        let runs: Vec<_> = found.iter().map(|t| t.over).collect();
+        assert_eq!(runs, [[1.0, 2.0], [3.0, 4.0]], "{found:?}");
+    }
+}
+
+/// Two turns less than the tolerance apart with a slope between them, then a level side. The side is
+/// a stretch, and nothing of the way before it is, wherever rounding puts the last turn.
+#[test]
+fn a_stretch_does_not_take_in_the_way_between_turns_before_it() {
+    let mut seed = 0x9b05_688c_2b3e_6c1f_u64;
+    let mut random = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1_u64 << 53) as f64
+    };
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 3.0];
+    for i in 0..300 {
+        let out = [0.0, 1.0, 1e3][i % 3];
+        let o = pt((2.0 * random() - 1.0) * out, (2.0 * random() - 1.0) * out);
+        let turn = TAU * random();
+        let u = Vec2::new(turn.cos(), turn.sin());
+        let q = |x: f64, y: f64| {
+            let p = o + u * x + u.perp() * y;
+            [p.x, p.y]
+        };
+        let e = 1e-6;
+        // an arch, a trough that ends level, the side
+        let points = [
+            q(0.0, 0.0),
+            q(0.2 * e, 0.1 * e),
+            q(0.4 * e, 0.0),
+            q(0.5 * e, -0.05 * e),
+            q(0.6 * e, -0.05 * e),
+            q(0.5, -0.05 * e),
+            q(1.0, -0.05 * e),
+        ];
+        let c = spline(2, &knots, &points, None);
+        let partner = Partner::Line {
+            at: o,
+            along: u.normalized().unwrap(),
+        };
+        for t in all(&c, ext(0.0, 3.0), partner) {
+            assert!(
+                t.over[0] == t.over[1] || t.over[0] > 1.9,
+                "{o:?} {turn}: {t:?}"
+            );
+        }
+    }
+}
