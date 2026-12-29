@@ -1657,7 +1657,7 @@ fn a_bad_associated_item_is_named_and_costs_the_curve_nothing() {
                 "{bad}"
             );
         }
-        assert_eq!(reader.unread_associated(), &[12].into());
+        assert_eq!(reader.unread_associated(), [12].into());
         // The curve in space is what the edge is.
         for none in ["", "#10=CIRCLE('',#4,-5.);"] {
             assert!(curve_err(&text(none), 15, MM).is_err(), "{bad}");

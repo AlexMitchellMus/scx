@@ -1,12 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! What reading walks, counted in points read: a curve or surface that does not read is walked
-//! once, however many entities lie on it, and one that was nested too deep is still read from
-//! where it is not (row PF12146).
+//! once, however many entities lie on it, what is kept of it does not grow with them, and one
+//! that was nested too deep is still read from where it is not (row PF12146).
 
 use std::fmt::Write as _;
 
 use super::super::geom::{Associated, Curve};
 use super::{MAX_GEOM_DEPTH, Reader};
+use crate::error::{Limit, P21Error};
 use crate::exchange::Exchange;
 use crate::units::Units;
 
@@ -187,4 +188,162 @@ fn what_was_nested_too_deep_reads_from_less_deep() {
         "{associated:?}"
     );
     assert!(reader.unread_associated().is_empty());
+}
+
+/// The frames of an error, and the bytes of the file's text in it.
+fn size(mut e: &P21Error) -> (usize, usize) {
+    let text = super::name_in(&mut e.clone()).map_or(0, |(_, name)| name.len());
+    let mut frames = 1;
+    while let P21Error::Within { source, .. } = e {
+        frames += 1;
+        e = source;
+    }
+    (frames, text)
+}
+
+/// How many failures `reader` keeps, their frames, and the bytes of the file's text in them.
+fn kept(reader: &Reader<'_>) -> (usize, usize, usize) {
+    assert!(reader.curves.partial.is_empty() && reader.surfaces.partial.is_empty());
+    let curves = reader
+        .curves
+        .whole
+        .values()
+        .filter_map(|c| c.as_ref().err());
+    let surfaces = reader.surfaces.whole.values();
+    curves
+        .chain(surfaces.filter_map(|s| s.as_ref().err()))
+        .map(size)
+        .fold((0, 0, 0), |(n, f, t), (frames, text)| {
+            (n + 1, f + frames, t + text)
+        })
+}
+
+/// A long chain on something missing gives each entity the failure a reader of its own gives it,
+/// whichever is read first: the way to what is missing, or the entity at the nesting limit. The
+/// one failure kept is of what is missing.
+#[test]
+fn a_chain_keeps_one_failure_and_tells_the_same_in_every_order() {
+    const LENGTH: usize = 192;
+    let mut surfaces = String::new();
+    for k in 0..LENGTH {
+        let basis = if k + 1 == LENGTH { 98 } else { 2001 + k };
+        write!(
+            surfaces,
+            "#{}=OFFSET_SURFACE('',#{basis},1.,.F.);",
+            2000 + k
+        )
+        .unwrap();
+    }
+    let ex = file(&format!("{}{surfaces}", chain(LENGTH, 98)));
+    let read = |reader: &mut Reader<'_>, k: usize| {
+        let k = k as u64;
+        let curve = reader.curve(1000 + k).unwrap_err();
+        (curve, reader.surface(2000 + k).unwrap_err())
+    };
+    let alone: Vec<_> = (0..LENGTH)
+        .map(|k| read(&mut Reader::new(&ex, MM), k))
+        .collect();
+    for (k, (curve, surface)) in alone.iter().enumerate() {
+        // The missing one is nested `below` deep under this one.
+        let below = LENGTH - k;
+        let steps = below.min(MAX_GEOM_DEPTH + 1);
+        for (e, first) in [(curve, 1000), (surface, 2000)] {
+            assert_eq!(size(e).0, steps + 1, "{k}");
+            let limit = MAX_GEOM_DEPTH;
+            let at = k + steps;
+            let id = if at == LENGTH {
+                98
+            } else {
+                (first + at) as u64
+            };
+            let deep = P21Error::Exhausted(Limit::TooDeep { id, limit });
+            assert_eq!(*e.innermost() == deep, below > MAX_GEOM_DEPTH, "{k}: {e:?}");
+        }
+    }
+    let outermost_first: Vec<usize> = (0..LENGTH).collect();
+    let innermost_first: Vec<usize> = (0..LENGTH).rev().collect();
+    for order in [outermost_first, innermost_first] {
+        let mut reader = Reader::new(&ex, MM);
+        for _ in 0..2 {
+            for &k in &order {
+                assert_eq!(read(&mut reader, k), alone[k], "{k}");
+            }
+        }
+        assert_eq!(kept(&reader), (2, 2, 0));
+    }
+}
+
+/// A name out of the file is in the error a caller gets, and in none that is kept, also where
+/// each entity is itself at fault for what it names.
+#[test]
+fn no_name_out_of_the_file_is_kept() {
+    let name = "A".repeat(4096);
+    let mut more = format!("#99={name}('');");
+    for k in 0..100 {
+        write!(
+            more,
+            "#{}=TRIMMED_CURVE('',#99,(0.),(1.),.T.,.PARAMETER.);\
+             #{}=CIRCLE('',#99,1.);#{}=OFFSET_SURFACE('',#99,1.,.F.);#{}=PLANE('',#99);\
+             #{}=SURFACE_CURVE('',#6,(#99,#{}),.CURVE_3D.);",
+            1000 + k,
+            2000 + k,
+            3000 + k,
+            4000 + k,
+            5000 + k,
+            4000 + k
+        )
+        .unwrap();
+    }
+    let ex = file(&more);
+    let mut reader = Reader::new(&ex, MM);
+    for k in 0..100 {
+        for e in [
+            reader.curve(1000 + k).unwrap_err(),
+            reader.curve(2000 + k).unwrap_err(),
+            reader.surface(3000 + k).unwrap_err(),
+            reader.surface(4000 + k).unwrap_err(),
+        ] {
+            assert_eq!(size(&e), (2, 4096), "{k}");
+        }
+        assert!(reader.curve(5000 + k).is_ok());
+    }
+    // #99 as a curve and as a surface, and each circle and plane.
+    assert_eq!(kept(&reader), (202, 402, 0));
+}
+
+/// What a chain lost at the nesting limit it has again once what was lost has been read, and the
+/// reader's list says what a request made now would lose.
+#[test]
+fn a_poorer_answer_is_not_given_again() {
+    fn at_the_end(reader: &mut Reader<'_>) -> Associated {
+        let mut c = reader.curve(1000).unwrap();
+        while let Curve::Trimmed { basis, .. } = &*c {
+            c = basis.clone();
+        }
+        let Curve::SurfaceCurve { associated, .. } = &*c else {
+            panic!("{c:?}")
+        };
+        associated[0].clone()
+    }
+    let ex = file(&format!(
+        "{}#20=SURFACE_CURVE('',#6,(#21),.CURVE_3D.);\
+         #21=OFFSET_SURFACE('',#22,1.,.F.);#22=OFFSET_SURFACE('',#5,1.,.F.);",
+        chain(MAX_GEOM_DEPTH - 1, 20)
+    ));
+    // Read in between: the curve itself, the surface, or what the surface lies on.
+    for between in [20, 21, 22] {
+        let mut reader = Reader::new(&ex, MM);
+        for _ in 0..2 {
+            assert_eq!(at_the_end(&mut reader), Associated::Unread(21));
+            assert_eq!(reader.unread_associated(), [21].into());
+        }
+        if between == 20 {
+            assert!(reader.curve(between).is_ok());
+        } else {
+            assert!(reader.surface(between).is_ok());
+        }
+        assert!(reader.unread_associated().is_empty(), "{between}");
+        assert!(matches!(at_the_end(&mut reader), Associated::Surface(_)));
+        assert!(reader.unread_associated().is_empty());
+    }
 }

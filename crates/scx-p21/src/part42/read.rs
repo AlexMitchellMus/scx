@@ -39,8 +39,9 @@
 // used too (`Knots`, new), and `Reader::unused_points` (new) says what was left out.
 // `Reader::associated` names an item that does not read instead of refusing the curve, as the
 // pin's topology reads an edge from the curve in space alone (`Builder::edge_geometry`);
-// `Reader::unread_associated` (new) says which. A curve or surface that does not read is
-// remembered as one that does (`Seen`, new; the pin reads it again for each entity on it).
+// `Reader::unread_associated` (new) says which. A curve or surface that is itself at
+// fault is remembered as one that reads is (`Kept`, new; the pin reads it again for each
+// entity on it).
 //! ISO 10303-42 geometry entities read into the plain data of [`super::geom`], from a parsed
 //! [`Exchange`] in one representation context's [`Units`].
 //!
@@ -83,7 +84,7 @@ use super::geom::{
     Pcurve, Placement, PreferredRep, Surface, SurfaceCurveKind, SurfaceForm, Trim, TrimPreference,
     Vector,
 };
-use crate::error::{Counted, EntityCause, InvalidValue, Limit, P21Error, Unsupported};
+use crate::error::{Counted, EntityCause, InvalidValue, Limit, P21Error, Refusal, Unsupported};
 use crate::exchange::{Exchange, Instance, Param};
 use crate::units::Units;
 
@@ -175,41 +176,87 @@ impl Space {
 pub struct Reader<'a> {
     ex: &'a Exchange,
     units: Units,
-    /// Every curve read, or found not to read: in space by its number alone, one in the plane
-    /// with the scales it was read in too.
-    curves: BTreeMap<(u64, Option<[u64; 2]>), Seen<Curve>>,
-    surfaces: BTreeMap<u64, Seen<Surface>>,
+    /// The curves: in space by number alone, in the plane with the scales they are read in too.
+    curves: Kept<(u64, Option<[u64; 2]>), Curve>,
+    surfaces: Kept<u64, Surface>,
     unused_points: BTreeMap<u64, usize>,
-    unread_associated: BTreeSet<u64>,
-    /// Whether the read under way met the nesting limit, so that its result is of its depth.
+    /// The items of associated geometry that do not read, from wherever they are met.
+    unread: BTreeSet<u64>,
+    /// Those that met the nesting limit, each with the deepest it was met at.
+    lost: BTreeMap<u64, usize>,
+    /// Whether the read under way lost an item to the nesting limit, so that its result is of its
+    /// depth.
     cut: bool,
+    /// Whether the last failure is not of the entity being read: it is of one nested in it, or of
+    /// its depth.
+    below: bool,
     /// How many points were read, each time counted.
     #[cfg(test)]
     points_read: std::sync::atomic::AtomicUsize,
 }
 
-/// What reading a curve or a surface gave. A failure is kept as a result is: a large list with
-/// a fault at its end is not walked again for each entity that uses it. Only a failure of depth
-/// is not kept: read from less deep, or once what it lies on has been read, it may be none.
-struct Seen<T> {
-    got: Result<Arc<T>>,
-    /// The nesting it was read at, where the limit was met below it: read from less deep it may
-    /// give more. `None` where the result is the same from everywhere.
-    cut_at: Option<usize>,
+/// The curves or the surfaces read.
+struct Kept<K, T> {
+    /// What is the same wherever it is read from: a result, or a failure of the entity itself,
+    /// so that a large list with a fault at its end is walked once. A failure of what is nested
+    /// in it is not here. What is nested is read before the rest of an entity, so reading it
+    /// again goes down to the one at fault in no more steps than the nesting limit allows, and
+    /// tells of the depth and the way there as they are from where it is read. A failure here
+    /// holds no text out of the file ([`bare`]).
+    whole: BTreeMap<K, Result<Arc<T>>>,
+    /// The results that lost an item to the nesting limit, with the depth each was read at. They
+    /// are of the request under way alone: a later one may give more.
+    partial: BTreeMap<K, (usize, Arc<T>)>,
 }
 
-impl<T> Seen<T> {
-    /// Whether a read at `depth` can give no more than this one did.
-    fn answers(&self, depth: usize) -> bool {
-        self.cut_at.is_none_or(|d| d <= depth)
+impl<K: Ord, T> Kept<K, T> {
+    const fn new() -> Self {
+        Kept {
+            whole: BTreeMap::new(),
+            partial: BTreeMap::new(),
+        }
     }
 
-    /// Whether it is kept: not where the nesting was too deep. What is nested is read before
-    /// the rest of an entity, so such a read costs no more than the way down to the limit.
-    fn stands(&self) -> bool {
-        !matches!(&self.got, Err(e)
-            if matches!(e.innermost(), P21Error::Exhausted(Limit::TooDeep { .. })))
+    /// What is known of `key`, read at `depth`, and whether it lost an item to the limit.
+    fn get(&self, key: &K, depth: usize) -> Option<(Result<Arc<T>>, bool)> {
+        if let Some(got) = self.whole.get(key) {
+            // Past the limit it is not read: that is its failure there.
+            let told = got.is_ok() || depth <= MAX_GEOM_DEPTH;
+            return told.then(|| (got.clone(), false));
+        }
+        let (at, got) = self.partial.get(key)?;
+        (*at <= depth).then(|| (Ok(got.clone()), true))
     }
+}
+
+/// The text out of the file in the cause of `e`, the name of the entity it is of.
+fn name_in(e: &mut P21Error) -> Option<(u64, &mut String)> {
+    match e {
+        P21Error::Within { source, .. } => name_in(source),
+        P21Error::Refused(Refusal::Entity {
+            id,
+            cause: EntityCause::WrongType { found: name, .. },
+        })
+        | P21Error::Unsupported(Unsupported::Entity { id, name }) => Some((*id, name)),
+        _ => None,
+    }
+}
+
+/// `e` without the name of the entity at fault, where that is the file's: the file has it, and a
+/// long one is not copied for each entity that uses this one. [`Reader::named`] gives it back.
+fn bare(ex: &Exchange, mut e: P21Error) -> P21Error {
+    if let Some((id, name)) = name_in(&mut e)
+        && ex.get(id).is_some_and(|x| x.name() == name)
+    {
+        *name = String::new();
+    }
+    e
+}
+
+/// `#id` is not `expected`. What it is, [`Reader::named`] says.
+fn wrong_type<T>(id: u64, expected: &'static str) -> Result<T> {
+    let found = String::new();
+    refuse(id, EntityCause::WrongType { expected, found })
 }
 
 /// `cause`, at `#id`.
@@ -616,7 +663,7 @@ fn bspline_params<'a>(
     with_knots: &str,
 ) -> Result<(Fields<'a>, Option<Fields<'a>>)> {
     if e.is_complex() {
-        let b = e.record(base).ok_or_else(|| unsupported(id, e.name()))?;
+        let b = e.record(base).ok_or_else(|| unsupported(id, ""))?;
         let b = Fields {
             id,
             params: b,
@@ -644,11 +691,13 @@ impl<'a> Reader<'a> {
         Reader {
             ex,
             units,
-            curves: BTreeMap::new(),
-            surfaces: BTreeMap::new(),
+            curves: Kept::new(),
+            surfaces: Kept::new(),
             unused_points: BTreeMap::new(),
-            unread_associated: BTreeSet::new(),
+            unread: BTreeSet::new(),
+            lost: BTreeMap::new(),
             cut: false,
+            below: false,
             #[cfg(test)]
             points_read: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -662,12 +711,41 @@ impl<'a> Reader<'a> {
         &self.unused_points
     }
 
-    /// The items of associated geometry (entity ids) that did not read in the curves read so
-    /// far, each a pcurve or a surface: the curves in space stand without them. One on a locally
-    /// refined spline surface is not among them: this module has no form for it, and nothing is
-    /// known to be wrong with it.
-    pub fn unread_associated(&self) -> &BTreeSet<u64> {
-        &self.unread_associated
+    /// The items of associated geometry (entity ids) of the curves read so far that do not read,
+    /// each a pcurve or a surface: the curves in space stand without them. One that was nested
+    /// too deep is tried again from there, and is here if a request made now would lose it too:
+    /// it is not once what it lies on has been read. One on a locally refined spline surface is
+    /// not here: this module has no form for it, and nothing is known to be wrong with it.
+    pub fn unread_associated(&mut self) -> BTreeSet<u64> {
+        let lost: Vec<_> = self.lost.iter().map(|(&id, &depth)| (id, depth)).collect();
+        let mut out = self.unread.clone();
+        for (id, depth) in lost {
+            if self.request(|r| r.associated(id, depth)) == Associated::Unread(id) {
+                out.insert(id);
+            }
+        }
+        out
+    }
+
+    /// What `read` gives, as one request: what it kept for itself alone is let go.
+    fn request<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        let got = read(self);
+        self.curves.partial.clear();
+        self.surfaces.partial.clear();
+        got
+    }
+
+    /// `got`, with the name of the entity at fault, which is not held inside the reader.
+    fn named<T>(&self, got: Result<T>) -> Result<T> {
+        got.map_err(|mut e| {
+            if let Some((id, name)) = name_in(&mut e)
+                && name.is_empty()
+                && let Some(x) = self.ex.get(id)
+            {
+                x.name().clone_into(name);
+            }
+            e
+        })
     }
 
     /// The units the reader converts from.
@@ -690,13 +768,7 @@ impl<'a> Reader<'a> {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let e = entity(self.ex, id)?;
         if e.name() != "CARTESIAN_POINT" {
-            return refuse(
-                id,
-                EntityCause::WrongType {
-                    expected: "CARTESIAN_POINT",
-                    found: e.name().to_owned(),
-                },
-            );
+            return wrong_type(id, "CARTESIAN_POINT");
         }
         let f = Fields::of(id, e);
         let c = f.list(1, "a list of coordinates")?;
@@ -730,7 +802,7 @@ impl<'a> Reader<'a> {
 
     /// A `CARTESIAN_POINT` in millimetres.
     pub fn point(&self, id: u64) -> Result<P3> {
-        self.point_in(id, Space::model(self.units.len, Dim::Three))
+        self.named(self.point_in(id, self.space()))
     }
 
     /// A `CARTESIAN_POINT` of a drawing in the plane, of one or two coordinates: in millimetres,
@@ -739,7 +811,7 @@ impl<'a> Reader<'a> {
     /// # Errors
     /// The point's fault.
     pub fn plane_point(&self, id: u64) -> Result<P3> {
-        self.point_in(id, Space::model(self.units.len, Dim::Two))
+        self.named(self.point_in(id, Space::model(self.units.len, Dim::Two)))
     }
 
     /// The curve `#id` of a drawing in the plane, its points and placements of two coordinates:
@@ -748,7 +820,9 @@ impl<'a> Reader<'a> {
     /// # Errors
     /// The curve's fault.
     pub fn plane_curve(&mut self, id: u64) -> Result<Arc<Curve>> {
-        self.curve_at(id, Space::model(self.units.len, Dim::Two), 0)
+        let sp = Space::model(self.units.len, Dim::Two);
+        let got = self.request(|r| r.curve_at(id, sp, 0));
+        self.named(got)
     }
 
     /// The ratios of a `DIRECTION`, each times `s`. Refused when every ratio is exactly zero:
@@ -756,13 +830,7 @@ impl<'a> Reader<'a> {
     fn ratios(&self, id: u64, s: [f64; 3], dim: Dim) -> Result<P3> {
         let e = entity(self.ex, id)?;
         if e.name() != "DIRECTION" {
-            return refuse(
-                id,
-                EntityCause::WrongType {
-                    expected: "DIRECTION",
-                    found: e.name().to_owned(),
-                },
-            );
+            return wrong_type(id, "DIRECTION");
         }
         let f = Fields::of(id, e);
         let c = f.list(1, "a list of direction ratios")?;
@@ -800,7 +868,16 @@ impl<'a> Reader<'a> {
 
     /// A `DIRECTION` in model space: its ratios as written (not normalised).
     pub fn direction(&self, id: u64) -> Result<P3> {
+        self.named(self.direction_in(id))
+    }
+
+    fn direction_in(&self, id: u64) -> Result<P3> {
         self.ratios(id, [1.0; 3], Dim::Three)
+    }
+
+    /// Model space, in millimetres.
+    fn space(&self) -> Space {
+        Space::model(self.units.len, Dim::Three)
     }
 
     /// `AXIS2_PLACEMENT_3D` in 3D, or `AXIS2_PLACEMENT_2D` (no axis) in 2D.
@@ -815,13 +892,7 @@ impl<'a> Reader<'a> {
             Dim::Two => "AXIS2_PLACEMENT_2D",
         };
         if e.name() != expected {
-            return refuse(
-                id,
-                EntityCause::WrongType {
-                    expected,
-                    found: e.name().to_owned(),
-                },
-            );
+            return wrong_type(id, expected);
         }
         let f = Fields::of(id, e);
         let origin = self.point_in(f.reference(1)?, sp)?;
@@ -848,7 +919,7 @@ impl<'a> Reader<'a> {
 
     /// An `AXIS2_PLACEMENT_3D` in millimetres.
     pub fn placement(&self, id: u64) -> Result<Placement> {
-        self.placement_in(id, Space::model(self.units.len, Dim::Three))
+        self.named(self.placement_in(id, self.space()))
     }
 
     /// A placement in 3D space (an assembly's or a mapped item's): `AXIS2_PLACEMENT_3D`, or an
@@ -859,29 +930,27 @@ impl<'a> Reader<'a> {
         } else {
             Dim::Three
         };
-        self.placement_in(id, Space::model(self.units.len, dim))
+        self.named(self.placement_in(id, Space::model(self.units.len, dim)))
     }
 
     /// An `AXIS1_PLACEMENT` in millimetres.
     pub fn axis1(&self, id: u64) -> Result<Axis1> {
+        self.named(self.axis1_in(id))
+    }
+
+    fn axis1_in(&self, id: u64) -> Result<Axis1> {
         self.read_axis1(id).map_err(|e| e.within(id))
     }
 
     fn read_axis1(&self, id: u64) -> Result<Axis1> {
         let e = entity(self.ex, id)?;
         if e.name() != "AXIS1_PLACEMENT" {
-            return refuse(
-                id,
-                EntityCause::WrongType {
-                    expected: "AXIS1_PLACEMENT",
-                    found: e.name().to_owned(),
-                },
-            );
+            return wrong_type(id, "AXIS1_PLACEMENT");
         }
         let f = Fields::of(id, e);
-        let origin = self.point(f.reference(1)?)?;
+        let origin = self.point_in(f.reference(1)?, self.space())?;
         let direction = match f.opt_ref(2) {
-            Some(d) => Some(self.direction(d)?),
+            Some(d) => Some(self.direction_in(d)?),
             None => None,
         };
         Ok(Axis1 { origin, direction })
@@ -896,13 +965,7 @@ impl<'a> Reader<'a> {
     fn read_vector(&self, id: u64, sp: Space) -> Result<Vector> {
         let e = entity(self.ex, id)?;
         if e.name() != "VECTOR" {
-            return refuse(
-                id,
-                EntityCause::WrongType {
-                    expected: "VECTOR",
-                    found: e.name().to_owned(),
-                },
-            );
+            return wrong_type(id, "VECTOR");
         }
         let f = Fields::of(id, e);
         let orientation = self.ratios(f.reference(1)?, [1.0; 3], sp.dim)?;
@@ -922,47 +985,67 @@ impl<'a> Reader<'a> {
 
     /// A 3D curve entity.
     pub fn curve(&mut self, id: u64) -> Result<Arc<Curve>> {
-        self.curve_in(id, 0)
+        let got = self.request(|r| r.curve_in(id, 0));
+        self.named(got)
     }
 
     fn curve_in(&mut self, id: u64, depth: usize) -> Result<Arc<Curve>> {
-        self.curve_at(id, Space::model(self.units.len, Dim::Three), depth)
+        self.curve_at(id, self.space(), depth)
     }
 
-    /// A curve in `sp`, read once per id and space, whether it reads or not.
+    /// A curve in `sp`. One that reads, or that is itself at fault, is read once per id and space.
     fn curve_at(&mut self, id: u64, sp: Space, depth: usize) -> Result<Arc<Curve>> {
         let [sx, sy, _] = sp.pts;
         let scales = (sp.dim == Dim::Two).then(|| [sx.to_bits(), sy.to_bits()]);
         let key = (id, scales);
-        if let Some(seen) = self.curves.get(&key).filter(|s| s.answers(depth)) {
-            self.cut |= seen.cut_at.is_some();
-            return seen.got.clone();
+        if let Some(known) = self.curves.get(&key, depth) {
+            return self.again(known);
         }
-        let seen = self.seen(id, depth, |r| r.read_curve(id, sp, depth));
-        let got = seen.got.clone();
-        if seen.stands() {
-            self.curves.insert(key, seen);
-        }
+        self.kept(
+            |r| &mut r.curves,
+            (key, id, depth),
+            |r| r.read_curve(id, sp, depth),
+        )
+    }
+
+    /// What was read before, as the read under way meets it.
+    fn again<T>(&mut self, (got, cut): (Result<Arc<T>>, bool)) -> Result<Arc<T>> {
+        self.cut |= cut;
+        self.below = got.is_err();
         got
     }
 
-    /// What `read` gives for `#id` at `depth`, and whether the nesting limit was met in it.
-    fn seen<T>(
+    /// What `read` gives for `#id` at `depth`, kept under `key` as far as it holds elsewhere.
+    fn kept<K: Ord, T>(
         &mut self,
-        id: u64,
-        depth: usize,
+        of: impl FnOnce(&mut Self) -> &mut Kept<K, T>,
+        (key, id, depth): (K, u64, usize),
         read: impl FnOnce(&mut Self) -> Result<T>,
-    ) -> Seen<T> {
+    ) -> Result<Arc<T>> {
         let before = std::mem::replace(&mut self.cut, false);
-        let got = read(self).map(Arc::new).map_err(|e| e.within(id));
-        let cut_at = self.cut.then_some(depth);
+        self.below = false;
+        let got = read(self).map(Arc::new);
+        let got = got.map_err(|e| bare(self.ex, e.within(id)));
+        let (cut, below) = (self.cut, self.below);
         self.cut |= before;
-        Seen { got, cut_at }
+        self.below = got.is_err();
+        let kept = of(self);
+        match &got {
+            Ok(whole) if cut => {
+                kept.partial.insert(key, (depth, whole.clone()));
+            }
+            Err(_) if below => {}
+            _ => {
+                kept.whole.insert(key, got.clone());
+            }
+        }
+        got
     }
 
     /// The refusal of `#id`, nested deeper than is read.
     fn too_deep(&mut self, id: u64) -> P21Error {
         self.cut = true;
+        self.below = true;
         let limit = MAX_GEOM_DEPTH;
         Limit::TooDeep { id, limit }.into()
     }
@@ -986,13 +1069,13 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The factor of the radii of conic `#id` (called `name`): its space's, which must be the
+    /// The factor of the radii of conic `#id` : its space's, which must be the
     /// same on both axes (a conic in a parameter space with an angle on one axis and a length
     /// on the other is not a conic in millimetres and radians).
-    fn conic_scale(id: u64, name: &str, sp: Space) -> Result<f64> {
+    fn conic_scale(id: u64, sp: Space) -> Result<f64> {
         let [sx, sy, _] = sp.pts;
         if sx != sy {
-            return Err(unsupported(id, name));
+            return Err(unsupported(id, ""));
         }
         Ok(sx)
     }
@@ -1014,7 +1097,7 @@ impl<'a> Reader<'a> {
                 Ok(Curve::Line { origin, vector })
             }
             "CIRCLE" => {
-                let k = Self::conic_scale(id, name, sp)?;
+                let k = Self::conic_scale(id, sp)?;
                 let position = self.placement_in(f.reference(1)?, sp)?;
                 Ok(Curve::Circle {
                     position,
@@ -1022,7 +1105,7 @@ impl<'a> Reader<'a> {
                 })
             }
             "ELLIPSE" => {
-                let k = Self::conic_scale(id, name, sp)?;
+                let k = Self::conic_scale(id, sp)?;
                 let position = self.placement_in(f.reference(1)?, sp)?;
                 let what = InvalidValue::EllipseSemiAxis;
                 Ok(Curve::Ellipse {
@@ -1032,7 +1115,7 @@ impl<'a> Reader<'a> {
                 })
             }
             "HYPERBOLA" => {
-                let k = Self::conic_scale(id, name, sp)?;
+                let k = Self::conic_scale(id, sp)?;
                 let position = self.placement_in(f.reference(1)?, sp)?;
                 let what = InvalidValue::HyperbolaSemiAxis;
                 Ok(Curve::Hyperbola {
@@ -1042,7 +1125,7 @@ impl<'a> Reader<'a> {
                 })
             }
             "PARABOLA" => {
-                let k = Self::conic_scale(id, name, sp)?;
+                let k = Self::conic_scale(id, sp)?;
                 let position = self.placement_in(f.reference(1)?, sp)?;
                 let focal_dist = f.scaled(2, k)?;
                 if focal_dist == 0.0 {
@@ -1130,7 +1213,7 @@ impl<'a> Reader<'a> {
                 let basis = self.curve_in(f.reference(1)?, depth + 1)?;
                 let distance = self.length(f, 2)?;
                 let self_intersect = f.logical(3)?;
-                let ref_direction = self.direction(f.reference(4)?)?;
+                let ref_direction = self.direction_in(f.reference(4)?)?;
                 Ok(Curve::OffsetCurve3d {
                     basis,
                     distance,
@@ -1147,7 +1230,7 @@ impl<'a> Reader<'a> {
                     transformation,
                 })
             }
-            n => Err(unsupported(id, n)),
+            _ => Err(unsupported(id, "")),
         }
     }
 
@@ -1179,7 +1262,8 @@ impl<'a> Reader<'a> {
     /// A `PCURVE`: its surface, and the one 2D curve of its `DEFINITIONAL_REPRESENTATION` in
     /// the surface's parameter units.
     pub fn pcurve(&mut self, id: u64) -> Result<Pcurve> {
-        self.pcurve_in(id, 0)
+        let got = self.request(|r| r.pcurve_in(id, 0));
+        self.named(got)
     }
 
     fn pcurve_in(&mut self, id: u64, depth: usize) -> Result<Pcurve> {
@@ -1189,26 +1273,14 @@ impl<'a> Reader<'a> {
     fn read_pcurve(&mut self, id: u64, depth: usize) -> Result<Pcurve> {
         let e = entity(self.ex, id)?;
         if e.name() != "PCURVE" {
-            return refuse(
-                id,
-                EntityCause::WrongType {
-                    expected: "PCURVE",
-                    found: e.name().to_owned(),
-                },
-            );
+            return wrong_type(id, "PCURVE");
         }
         let f = Fields::of(id, e);
         let surface = self.surface_in(f.reference(1)?, depth)?;
         let rep_id = f.reference(2)?;
         let rep = entity(self.ex, rep_id)?;
         if rep.name() != "DEFINITIONAL_REPRESENTATION" {
-            return refuse(
-                rep_id,
-                EntityCause::WrongType {
-                    expected: "DEFINITIONAL_REPRESENTATION",
-                    found: rep.name().to_owned(),
-                },
-            );
+            return wrong_type(rep_id, "DEFINITIONAL_REPRESENTATION");
         }
         let rf = Fields::of(rep_id, rep);
         let items = rf.list(1, "a list of representation items")?;
@@ -1237,14 +1309,17 @@ impl<'a> Reader<'a> {
         } else {
             self.surface_in(id, depth).map(Associated::Surface)
         };
-        if let Ok(item) = read {
-            // It may have been met before, nested too deep.
-            self.unread_associated.remove(&id);
-            item
-        } else {
-            self.unread_associated.insert(id);
+        // Its fault ends here.
+        self.below = false;
+        read.unwrap_or_else(|e| {
+            if matches!(e.innermost(), P21Error::Exhausted(Limit::TooDeep { .. })) {
+                let at = self.lost.entry(id).or_insert(depth);
+                *at = depth.max(*at);
+            } else {
+                self.unread.insert(id);
+            }
             Associated::Unread(id)
-        }
+        })
     }
 
     /// Whether `#id` is a locally refined spline surface, or a `PCURVE` on one.
@@ -1333,23 +1408,22 @@ impl<'a> Reader<'a> {
 
     /// A surface entity.
     pub fn surface(&mut self, id: u64) -> Result<Arc<Surface>> {
-        self.surface_in(id, 0)
+        let got = self.request(|r| r.surface_in(id, 0));
+        self.named(got)
     }
 
     fn surface_in(&mut self, id: u64, depth: usize) -> Result<Arc<Surface>> {
-        if let Some(seen) = self.surfaces.get(&id).filter(|s| s.answers(depth)) {
-            self.cut |= seen.cut_at.is_some();
-            return seen.got.clone();
+        if let Some(known) = self.surfaces.get(&id, depth) {
+            return self.again(known);
         }
         if depth > MAX_GEOM_DEPTH {
             return Err(self.too_deep(id));
         }
-        let seen = self.seen(id, depth, |r| r.read_surface(id, depth));
-        let got = seen.got.clone();
-        if seen.stands() {
-            self.surfaces.insert(id, seen);
-        }
-        got
+        self.kept(
+            |r| &mut r.surfaces,
+            (id, id, depth),
+            |r| r.read_surface(id, depth),
+        )
     }
 
     fn read_surface(&mut self, id: u64, depth: usize) -> Result<Surface> {
@@ -1358,7 +1432,7 @@ impl<'a> Reader<'a> {
             return self.bspline_surface(id, e);
         }
         let f = Fields::of(id, e);
-        let position = |r: &Self| r.placement(f.reference(1)?);
+        let position = |r: &Self| r.placement_in(f.reference(1)?, r.space());
         match e.name() {
             "PLANE" => Ok(Surface::Plane {
                 position: position(self)?,
@@ -1419,7 +1493,7 @@ impl<'a> Reader<'a> {
             | "QUASI_UNIFORM_SURFACE" => self.bspline_surface(id, e),
             "SURFACE_OF_REVOLUTION" => {
                 let profile = self.curve_in(f.reference(1)?, depth + 1)?;
-                let axis = self.axis1(f.reference(2)?)?;
+                let axis = self.axis1_in(f.reference(2)?)?;
                 Ok(Surface::Revolution { profile, axis })
             }
             "SURFACE_OF_LINEAR_EXTRUSION" => {
@@ -1461,7 +1535,7 @@ impl<'a> Reader<'a> {
                     transformation,
                 })
             }
-            n => Err(unsupported(id, n)),
+            _ => Err(unsupported(id, "")),
         }
     }
 
@@ -1491,7 +1565,7 @@ impl<'a> Reader<'a> {
                         let p = c
                             .as_ref_id()
                             .ok_or_else(|| base.bad(3, "control point references"))?;
-                        self.point(p)
+                        self.point_in(p, self.space())
                     })
                     .collect::<Result<_>>()?,
             );

@@ -1157,7 +1157,7 @@ fn run_under(
         for (&entity, &count) in b.reader.unused_points() {
             b.asm.note(Note::UnusedControlPoints { entity, count });
         }
-        for &entity in b.reader.unread_associated() {
+        for entity in b.reader.unread_associated() {
             b.asm.note(Note::AssociatedUnread { entity });
         }
         spline = b.asm.has_spline_face();
