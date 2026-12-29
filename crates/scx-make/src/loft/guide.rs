@@ -88,7 +88,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Accuracy;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::skin::{Skinned, skin_turned};
@@ -655,20 +655,25 @@ impl Step {
 }
 
 /// How far a path `long` that turns one way in a plane, by `turn` in all, is at most from the corner its
-/// legs drawn on meet in, and each point of either from the other.
+/// legs drawn on meet in ([`Setback`]).
 ///
-/// The path is in the triangle of its ends and that corner, whose two sides there are `long / cos(turn /
-/// 2)` together at most; the corner is then highest over the third side where they are equal.
+/// The path is in the triangle of its ends and that corner. Over the side between the ends, `long` at most,
+/// the corner is highest where the other two are equal.
 fn setback(long: f64, turn: f64) -> f64 {
     0.5 * long * fmath::tan(0.5 * turn)
 }
 
-/// How far a step of a rail is from the corner its legs meet in: that of the two ways, laid in one plane.
+/// How far a step of a rail is from the corner its legs drawn on meet in.
+///
+/// The corner is that of the two lines the rail comes in and leaves by, seen along the normal of the plane
+/// they turn in, and halfway between them along it. The step's ends and the corner are where they are: a
+/// line moved a little can meet the other far off, by one over the sine of the turn (PF11335).
 #[derive(Clone, Copy, Debug)]
 struct Setback {
-    /// The rail is proved within this of it.
+    /// The rail is proved within this of the two legs drawn on to the corner, each point of either going
+    /// along with one of the other.
     most: f64,
-    /// The corner is proved this far from the rail, or it says nothing: 0 or less.
+    /// The corner is proved this far from every point of the rail. 0 or less says nothing.
     least: f64,
 }
 
@@ -676,21 +681,22 @@ impl Setback {
     /// The step of `rail` between its joints `run`. `None` where the rail stands still beside it, goes
     /// straight on or turns straight back.
     ///
-    /// The step's control polygon is laid in the plane of the ways in and out, each leg as long as it is, at
-    /// an angle between theirs. No control point is farther from its own on the laid path than the ways the
-    /// legs were moved by add up to, so the step is not either, nor is the line it leaves by: twice that is
-    /// owed for not being such a path. So nothing is taken for granted of a step that turns back, or out of
-    /// the plane (PF11335; a net turn and a largest one do not tell a zigzag from a bend). Three layings each
-    /// give a bound, and the least holds:
+    /// In the plane, with `P` the corner, `A` and `B` the step's ends, `F` the point of `AB` nearest to `P`
+    /// and `h` how far that is:
     ///
-    /// - each leg at the angle nearest its own that does not turn back from the one before it: a path that
-    ///   turns one way, [`setback`] from its corner at most;
-    /// - the same from the other end. One alone would tell a rail from the same one drawn backwards;
-    /// - all at the angle of the step's chord: a straight step, whose corner is as far from it as in the
-    ///   triangle they make. The rail goes to the corner and on as the chord goes to its point nearest it
-    ///   and on. It bounds the distance from below too. And all at the angle of the way in, or out, where
-    ///   the corner is at the step's end: a step square to the plane has no angle of its own.
-    // perf: the control points of the step, twice for each laying, charged.
+    /// - **The triangle.** Every point goes along `FP` to the legs `A P B`, which are `h` over `AB` at most.
+    ///   So a step that goes on along `AB` all the way, below the legs and not below `AB`, is within `h`. That
+    ///   holds for its control points if it does for them: each of those is convex. By how far they are
+    ///   below `AB` counts on top, by how far over the legs instead, and by how far they go back along `AB`
+    ///   on top of either, read from one end or the other. A step that turns one way in the plane has none
+    ///   of the three. Only where neither line is met behind the step's end.
+    /// - **The disk.** All of the step is as near to `P` as its farthest control point, and so are the legs
+    ///   from its ends to there.
+    ///
+    /// The lesser holds, with the way out of the plane square to it. From below, no point of the step is
+    /// nearer to `P` than `h` less how far a control point is from `F` towards `P`, and the legs go away from
+    /// there. The rail drawn backwards gives the same.
+    // perf: the control points of the step, twice, each charged.
     fn of(
         rail: &NurbsCurve<3>,
         run: [f64; 2],
@@ -713,59 +719,127 @@ impl Setback {
             return Ok(None);
         };
         let (mid, side) = (mid.as_vec(), side.as_vec());
-        // The ways in and out are at `-half` and `half`.
-        let half = fmath::atan2(across.length(), sum.length());
-        let angle = |leg: Vec3| fmath::atan2(leg.dot(side), leg.dot(mid));
+        let normal = mid.cross(side);
         let first = control_at(rail, run[0], true).ok_or(bad)?;
         let last = control_at(rail, run[1], false).ok_or(bad)?;
-        let mut between = |i: usize, j: usize| -> Result<Vec3, LoftError> {
-            pay(2, budget, stop)?;
-            let place = |i: usize| rail.points().get(i).copied().ok_or(bad);
-            Ok(Point3::from_array(place(j)?) - Point3::from_array(place(i)?))
+        let point = |i: usize| {
+            let p = rail.points().get(i).ok_or(bad)?;
+            Ok::<_, LoftError>(Point3::from_array(*p))
         };
-        // How far `leg` is from itself laid at the angle `at`.
-        let moved = |leg: Vec3, at: f64| {
-            (leg - (mid * fmath::cos(at) + side * fmath::sin(at)) * leg.length()).length()
+        read(budget, stop)?;
+        let from = point(first)?;
+        // A control point from the first, in the plane and out of it.
+        let mut place = |i: usize| -> Result<(Vec2, f64), LoftError> {
+            read(budget, stop)?;
+            let p = point(i)? - from;
+            Ok((Vec2::new(p.dot(mid), p.dot(side)), p.dot(normal)))
         };
-        let (mut long, mut up, mut at) = (0.0, 0.0, -half);
-        for i in first..last {
-            let leg = between(i, i + 1)?;
-            at = angle(leg).min(half).max(at);
-            up += moved(leg, at);
-            long += leg.length();
-        }
-        let (mut down, mut at) = (0.0, half);
-        for i in (first..last).rev() {
-            let leg = between(i, i + 1)?;
-            at = angle(leg).max(-half).min(at);
-            down += moved(leg, at);
-        }
-        let chord = angle(between(first, last)?).max(-half).min(half);
-        let mut one = [0.0; 3];
-        for i in first..last {
-            let leg = between(i, i + 1)?;
-            for (sum, at) in one.iter_mut().zip([chord, -half, half]) {
-                *sum += moved(leg, at);
+        let (end, out) = place(last)?;
+        // The legs from the ends to the corner: `end` is the one along the way in and the other along the way
+        // out, which are at the same angle either side of `mid`.
+        let (cos, sin) = (0.5 * sum.length(), 0.5 * across.length());
+        let (along, aside) = (end.x / cos, end.y / sin);
+        let ahead = [0.5 * (along - aside), 0.5 * (along + aside)];
+        let corner = Vec2::new(ahead[0] * cos, -ahead[0] * sin);
+        let long = end.length();
+        let foot = if long > 0.0 {
+            end * (corner.dot(end) / (long * long)).clamp(0.0, 1.0)
+        } else {
+            Vec2::new(0.0, 0.0)
+        };
+        let high = (corner - foot).length();
+        let triangle = (high > 0.0 && ahead.iter().all(|&l| l >= 0.0)).then(|| Triangle {
+            along: end * (1.0 / long),
+            up: (corner - foot) * (1.0 / high),
+            long,
+            foot: foot.length(),
+            high,
+        });
+        let (mut disk, mut aside, mut towards) = (0.0_f64, 0.0_f64, 0.0_f64);
+        let mut up = Off::default();
+        let mut reached = 0.0_f64;
+        for i in first..=last {
+            let (p, z) = place(i)?;
+            disk = disk.max((p - corner).length());
+            aside = aside.max((z - 0.5 * out).abs());
+            if let Some(t) = &triangle {
+                towards = towards.max((p - foot).dot(t.up));
+                let [x, y] = t.place(p);
+                reached = reached.max(x).min(long);
+                up.add(t, [x, y], reached);
             }
         }
-        // The angles between the chord and the legs drawn on, and the sides opposite.
-        let (a, b) = (half + chord, half - chord);
-        let right = core::f64::consts::FRAC_PI_2;
-        let [to_a, to_b] = [a, b].map(|x| long * fmath::sin(x) / fmath::sin(2.0 * half));
-        let height = if a >= right {
-            to_b
-        } else if b >= right {
-            to_a
-        } else {
-            to_b * fmath::sin(a)
-        };
-        let [own, along_in, along_out] = one;
+        let mut most = disk;
+        if let Some(t) = &triangle {
+            let mut down = Off::default();
+            let mut reached = long;
+            for i in (first..=last).rev() {
+                let [x, y] = t.place(place(i)?.0);
+                reached = reached.min(x).max(0.0);
+                down.add(t, [x, y], reached);
+            }
+            most = most.min(up.most(t)).min(down.most(t));
+        }
         Ok(Some(Self {
-            most: (setback(long, 2.0 * half) + 2.0 * up.min(down))
-                .min(height + 2.0 * own)
-                .min(2.0 * along_in.min(along_out)),
-            least: height - 2.0 * own,
+            most: Vec2::new(most, aside).length(),
+            least: triangle.map_or(0.0, |t| t.high - towards),
         }))
+    }
+}
+
+/// The triangle of a step's ends and its corner, over the side between the ends ([`Setback::of`]).
+#[derive(Clone, Copy, Debug)]
+struct Triangle {
+    /// The way from the first end to the last, and that from the foot to the corner.
+    along: Vec2,
+    up: Vec2,
+    /// The length of the side, how far along it the foot is, and how far the corner is from there.
+    long: f64,
+    foot: f64,
+    high: f64,
+}
+
+impl Triangle {
+    /// `p`, from the first end, as so far along the side and so far on towards the corner's side.
+    fn place(&self, p: Vec2) -> [f64; 2] {
+        let over = self.along.cross(self.up);
+        [p.cross(self.up) / over, self.along.cross(p) / over]
+    }
+
+    /// How high the legs are `x` along the side.
+    fn legs(&self, x: f64) -> f64 {
+        let rest = self.long - self.foot;
+        let mut part = 1.0_f64;
+        if self.foot > 0.0 {
+            part = part.min(x / self.foot);
+        }
+        if rest > 0.0 {
+            part = part.min((self.long - x) / rest);
+        }
+        self.high * part
+    }
+}
+
+/// How far the control points of a step leave its [`Triangle`], at most.
+#[derive(Clone, Copy, Debug, Default)]
+struct Off {
+    /// Below the side, over the legs, and back along the side.
+    below: f64,
+    over: f64,
+    back: f64,
+}
+
+impl Off {
+    /// The control point at `[x, y]` of `t`, which counts as at `reached` along the side.
+    fn add(&mut self, t: &Triangle, [x, y]: [f64; 2], reached: f64) {
+        self.below = self.below.max(-y);
+        self.over = self.over.max(y - t.legs(reached));
+        self.back = self.back.max((x - reached).abs());
+    }
+
+    /// How far the step is from the legs at most.
+    fn most(&self, t: &Triangle) -> f64 {
+        (t.high + self.below).max(self.over) + self.back
     }
 }
 
@@ -2221,8 +2295,7 @@ mod tests {
         // and 5.7e-3 from the lines of the legs.
         let zigzag = legs(&[(30.0, 0.0), (0.012, -40.0), (0.001, 10.0), (30.0, 60.0)]);
         assert_eq!(ask(&zigzag, 1.0 + 7.0 / 12.0, 4e-3), 0.0);
-        // Back by 30 degrees on a chord of 0.001 only: 2.89e-3 and 1.04e-3 for moving it. From the other end
-        // the longer chord would be moved, by 9.3e-3, so the lesser counts whichever way it is drawn.
+        // Back by 30 degrees on a chord of 0.001 only: 3.13e-3, whichever way it is drawn.
         let short = legs(&[(30.0, 0.0), (9e-3, 40.0), (1e-3, 10.0), (30.0, 60.0)]);
         assert!((ask(&short, 1.5, 4e-3) - 60_f64.to_radians()).abs() < 1e-9);
         // 5.8e-3 if it turned anywhere, but it does so near its end: 0.02 sin 5 sin 55 / sin 60 = 1.65e-3
@@ -2235,57 +2308,63 @@ mod tests {
         assert_eq!(ask(&points, 1.5, 4.9e-3), 0.0);
     }
 
-    /// A step out of the plane of its legs is a corner only where the tolerance hides that as well: the
-    /// chord along the third axis, laid along either leg, is moved by its length's `sqrt(2)`, and twice that is
-    /// owed.
+    /// `points` in the plane `y = 0`.
+    fn upright(points: &[[f64; 2]]) -> Vec<[f64; 3]> {
+        points.iter().map(|&[x, z]| [x, 0.0, z]).collect()
+    }
+
+    /// The most and the least a step of the rail along `points` between its joints 1 and the last but one is
+    /// from its corner, the same drawn either way.
+    fn from_corner(points: &[[f64; 3]]) -> super::Setback {
+        let mut points = points.to_vec();
+        let mut both = Vec::new();
+        for _ in 0..2 {
+            let last = points.len() - 1;
+            let mut knots = vec![0.0];
+            knots.extend((0..=last).map(|i| i as f64));
+            knots.push(last as f64);
+            let knots = KnotVector::new(1, knots).expect("knots");
+            let rail = NurbsCurve::new(knots, points.clone(), None).expect("a rail");
+            let run = [1.0, (last - 1) as f64];
+            let off = super::Setback::of(&rail, run, &mut Budget::unlimited(), &Stop::new());
+            both.push(off.expect("read").expect("ways"));
+            points.reverse();
+        }
+        let (a, b) = (both[0], both[1]);
+        assert!((a.most - b.most).abs() < 1e-9 * a.most, "{a:?} {b:?}");
+        assert!((a.least - b.least).abs() < 1e-9 * a.most, "{a:?} {b:?}");
+        assert!(a.least <= a.most * (1.0 + 1e-12), "{a:?}");
+        a
+    }
+
+    /// Legs that pass each other `long` apart, square to both, have their corner halfway: each is moved by half
+    /// of that, and nothing is proved from below.
     #[test]
-    fn a_step_out_of_the_legs_plane_is_hidden_with_what_it_owes() {
-        for (long, corner) in [(1e-3, true), (3e-3, false)] {
-            let points = vec![
+    fn a_step_out_of_the_legs_plane_is_half_of_it_from_the_corner() {
+        for long in [1e-3, 3e-3] {
+            let points = [
                 [0.0, 0.0, -30.0],
                 [0.0, 0.0, 0.0],
                 [0.0, long, 0.0],
                 [30.0, long, 0.0],
             ];
-            let mut each = Vec::new();
-            for back in [false, true] {
-                let mut points = points.clone();
-                if back {
-                    points.reverse();
-                }
-                let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).expect("knots");
-                let rail = NurbsCurve::new(knots, points, None).expect("a rail");
-                let budget = &mut Budget::unlimited();
-                let off = super::Setback::of(&rail, [1.0, 2.0], budget, &Stop::new());
-                let off = off.expect("read").expect("ways");
-                let owed = 2.0 * core::f64::consts::SQRT_2 * long;
-                assert!((off.most - owed).abs() < 1e-12, "{off:?}");
-                assert!(off.least < 0.0, "{off:?}");
-                each.push(off.most <= 4e-3);
-            }
-            assert_eq!(each, [corner; 2], "{long}");
+            let off = from_corner(&points);
+            assert!((off.most - 0.5 * long).abs() < 1e-12, "{off:?}");
+            assert!(off.least <= 0.0, "{off:?}");
         }
     }
 
-    /// The corner's distance is the triangle's for a straight step, in one chord or more, and is proved from
-    /// below too: with the foot on the step and, at an angle over a right one, past its end.
+    /// The corner's distance is the triangle's for a straight step, in one chord or more, from below too: with
+    /// the foot on the step and, at an angle over a right one, past its end. Near a half turn the corner is far
+    /// off, though the step is all but along the way in.
     #[test]
     fn a_straight_step_has_its_own_distance_from_the_corner() {
         let sin = |degrees: f64| scx_num::fmath::sin(degrees.to_radians());
-        for (points, turn, chord, foot) in [
-            (vec![(30.0, 0.0), (2.0, 5.0), (30.0, 60.0)], 60.0, 5.0, true),
-            (
-                vec![(30.0, 0.0), (0.5, 20.0), (1.5, 20.0), (30.0, 60.0)],
-                60.0,
-                20.0,
-                true,
-            ),
-            (
-                vec![(30.0, 0.0), (2.0, 10.0), (30.0, 120.0)],
-                120.0,
-                10.0,
-                false,
-            ),
+        for (chords, turn, chord, foot) in [
+            (vec![2.0], 60.0, 5.0, true),
+            (vec![0.5, 1.5], 60.0, 20.0, true),
+            (vec![2.0], 120.0, 10.0, false),
+            (vec![2.0], 170.0, 5.0, false),
         ] {
             let to_last = 2.0 * sin(chord) / sin(turn);
             let right = if foot {
@@ -2293,19 +2372,41 @@ mod tests {
             } else {
                 to_last
             };
-            let mut points = legs(&points);
-            for back in [false, true] {
-                if back {
-                    points.reverse();
-                }
-                let rail = polyline(&points).expect("a polyline");
-                let run = [1.0, (points.len() - 2) as f64];
-                let off = super::Setback::of(&rail, run, &mut Budget::unlimited(), &Stop::new());
-                let off = off.expect("read").expect("ways");
-                assert!((off.most - right).abs() < 1e-9, "{off:?} for {right}");
-                assert!((off.least - right).abs() < 1e-9, "{off:?} for {right}");
-            }
+            let mut way = vec![(30.0, 0.0)];
+            way.extend(chords.iter().map(|&long| (long, chord)));
+            way.push((30.0, turn));
+            let off = from_corner(&upright(&legs(&way)));
+            assert!((off.most - right).abs() < 1e-9, "{off:?} for {right}");
+            assert!((off.least - right).abs() < 1e-9, "{off:?} for {right}");
         }
+    }
+
+    /// Steps in chords, where the corner is far off for the turn: the true distances are between the bounds.
+    /// `near` is the corner's from the nearest point of the step.
+    #[test]
+    fn a_step_in_chords_is_between_its_bounds() {
+        let tan = |degrees: f64| scx_num::fmath::tan(degrees.to_radians());
+        let half = 0.01 * core::f64::consts::FRAC_1_SQRT_2;
+        // Two chords square to each other: their middle joint is `half` off the line between the ends, towards
+        // the corner, which is `half tan(89.5)` off it.
+        let square = legs(&[(30.0, 0.0), (0.01, 44.5), (0.01, 134.5), (30.0, 179.0)]);
+        let off = from_corner(&upright(&square));
+        assert!((off.most - half * tan(89.5)).abs() < 1e-9, "{off:?}");
+        assert!(
+            (off.least - half * (tan(89.5) - 1.0)).abs() < 1e-9,
+            "{off:?}"
+        );
+        // Back by 30 degrees on the shorter chord: 0.45e-3 past the line between the ends, which is 2.68e-3
+        // from the corner.
+        let short = legs(&[(30.0, 0.0), (9e-3, 40.0), (1e-3, 10.0), (30.0, 60.0)]);
+        let off = from_corner(&upright(&short));
+        assert!((off.most - 3.133e-3).abs() < 1e-6, "{off:?}");
+        assert!((off.least - 2.678e-3).abs() < 1e-6, "{off:?}");
+        // The way out is met behind the step, so only the disk holds.
+        let zigzag = legs(&[(30.0, 0.0), (0.012, -40.0), (0.001, 10.0), (30.0, 60.0)]);
+        let off = from_corner(&upright(&zigzag));
+        assert!((off.most - 1.4530e-2).abs() < 1e-6, "{off:?}");
+        assert!(off.least <= 0.0, "{off:?}");
     }
 
     /// The middle of a loft and its planes both go round with the rail, in its plane, by half its turn at
@@ -2377,6 +2478,8 @@ mod tests {
         let late = legs(&[(30.0, 0.0), (0.02, 5.0), (30.0, 60.0)]);
         let zigzag = legs(&[(30.0, 0.0), (0.012, -40.0), (0.001, 10.0), (30.0, 60.0)]);
         let on_zigzag = 1.0 + 7.0 / 12.0;
+        // The same 0.02 at 5 degrees where the rail all but turns back: the corner is 0.01003820 from its end.
+        let sharp_late = legs(&[(30.0, 0.0), (0.02, 5.0), (30.0, 170.0)]);
         for (points, t, to, tol, want) in [
             (&step, 1.5, 60.0, 4e-3, Some((1.0, true))),
             (&step, 1.2, 60.0, 4e-3, Some((1.0, true))),
@@ -2387,6 +2490,7 @@ mod tests {
             (&sharp, 1.5, 120.0, 4e-3, Some((7e-3, true))),
             (&late, 1.5, 60.0, 4e-3, None),
             (&late, 1.5, 60.0, 1.6e-3, Some((0.02, true))),
+            (&sharp_late, 1.5, 170.0, 4e-3, Some((0.02, true))),
             (&zigzag, on_zigzag, 60.0, 4e-3, Some((0.013, false))),
             (&zigzag, on_zigzag, 0.0, 4e-3, None),
         ] {
