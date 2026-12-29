@@ -36,6 +36,11 @@
 //! - A face crossing twelve or more of its surface's `v` breaks is taken in bands between them
 //!   ([`crate::bands`]): `base` is then the floor of the piece's own band, and each band's full
 //!   height under the trims is integrated once along `u`, not at every sample above it.
+//! - A trim beside a pole turns `u` half a round in about its distance from it, and its own `u`
+//!   there is known no better than the coordinates' rounding over that distance. `G` from a base
+//!   far off is a whole meridian's flux, so it carries that rounding into the integral, however
+//!   fine the steps. Where that is over the accuracy asked, `G` is taken from the pole ([`poles`]):
+//!   it goes to nothing with the distance, and the turn no longer counts (PF11784).
 
 use scx_brep::pcurve::gap_work;
 use scx_brep::{EdgeShape, Entity, Face, FaceId, UseGeom};
@@ -52,7 +57,7 @@ use scx_num::jet::CurveJet;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Boundary as Side, NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Definition, GapError, IsoU, NetProof, Surface, SurfaceJets, pcurve_edge_gap,
 };
@@ -76,6 +81,13 @@ use crate::turn::{self, End, One, Watch};
 
 /// The samples a piece is read at to find its crossings, its extent and its length.
 const SAMPLES: u32 = 16;
+
+/// The most golden sections a trim is looked at by about a sample for how near it passes a pole: past
+/// a double's digits the two ends are one.
+const SECTIONS: u32 = 75;
+
+/// The part of a range a golden section keeps.
+const GOLDEN: f64 = 0.618_033_988_749_894_9;
 
 /// A face's integral about its reference: [`Set`]-ordered values and error estimates.
 #[derive(Debug, Clone, Copy)]
@@ -282,6 +294,107 @@ fn reduce(x: f64, period: Option<f64>) -> f64 {
         Some(p) => x - (x / p).round() * p,
         None => x,
     }
+}
+
+/// The surface's poles, the lower and the upper in `v`, that a trim passes so close by that the
+/// rounding of its own `u` there is over the accuracy `held`: `u` is an angle about the pole read from
+/// coordinates of the size `far`, so it rounds at theirs over the distance. A trim through a pole is
+/// not beside it: the loop ends there and starts anew.
+///
+/// Which poles are named moves only where the work falls ([`crate::bands`]).
+// perf: a surface point at each of a curved trim's samples, on a surface with a pole alone, and
+// more only where a trim may come near one between two of them.
+fn poles(
+    surface: &Surface,
+    pieces: &[Piece<'_>],
+    sampled: &[(Vec<(f64, Point2)>, f64)],
+    far: f64,
+    held: f64,
+    meter: &mut Meter<'_>,
+) -> Result<[Option<f64>; 2], Fail> {
+    let mut out = [None; 2];
+    let near = gamma(PCURVE_ROUNDINGS) * far / held;
+    for pole in pole_points(surface).into_iter().flatten() {
+        let (v, point) = pole;
+        for (p, (pts, _)) in pieces.iter().zip(sampled) {
+            if p.straight() || !beside_pole(surface, p, pts, point, near, meter)? {
+                continue;
+            }
+            let over = pts.iter().all(|(_, q)| q.y <= v);
+            let side = usize::from(over);
+            if let Some(o) = out.get_mut(side) {
+                *o = Some(v);
+            }
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// The `v` and the place of each of the surface's collapsed `v` lines.
+fn pole_points(surface: &Surface) -> [Option<(f64, Point3)>; 2] {
+    if let Some(net) = net_of(surface) {
+        let (lo, hi) = ends_of(net, ParamAxis::V);
+        let (u, _) = ends_of(net, ParamAxis::U);
+        return [(Side::VMin, lo), (Side::VMax, hi)].map(|(side, v)| {
+            (surface.collapsed_side(side)).then(|| (v, surface.point(Point2::new(u, v))))
+        });
+    }
+    surface.pole_lines().map(|p| p.map(|p| (p.v, p.point)))
+}
+
+/// Whether the piece `p`, read at `pts`, comes within `near` of the `pole` without running into it.
+/// About each sample nearer than its neighbours it is looked at between them too.
+fn beside_pole(
+    surface: &Surface,
+    p: &Piece<'_>,
+    pts: &[(f64, Point2)],
+    pole: Point3,
+    near: f64,
+    meter: &mut Meter<'_>,
+) -> Result<bool, Fail> {
+    let away = |t: f64| surface.point(p.point(t)).distance(pole);
+    let reads: Vec<(f64, f64)> = (pts.iter())
+        .map(|(t, q)| (*t, surface.point(*q).distance(pole)))
+        .collect();
+    let within = |d: f64| 0.0 < d && d <= near;
+    if reads.iter().any(|(_, d)| within(*d)) {
+        return Ok(true);
+    }
+    for (i, &(at, d)) in reads.iter().enumerate() {
+        let beside = [i.checked_sub(1), Some(i + 1)].map(|j| j.and_then(|j| reads.get(j)).copied());
+        let [below, above] = beside.map(|x| x.unwrap_or((at, d)));
+        if [below.1, d, above.1].contains(&0.0) || below.1 < d || above.1 < d {
+            continue;
+        }
+        // The least distance about a sample nearer than its neighbours, by golden sections.
+        let (mut a, mut b) = (below.0, above.0);
+        let place = |a: f64, b: f64, part: f64| a + (b - a) * part;
+        let (mut s, mut t) = (place(a, b, 1.0 - GOLDEN), place(a, b, GOLDEN));
+        let (mut ds, mut dt) = (away(s), away(t));
+        meter.charge_aside(2)?;
+        for _ in 0..SECTIONS {
+            if within(ds) || within(dt) {
+                return Ok(true);
+            }
+            // The trim runs no farther than twice its chord between the two, so comes no nearer.
+            let (p, q) = (surface.point(p.point(a)), surface.point(p.point(b)));
+            if p.distance(pole) + q.distance(pole) - 2.0 * p.distance(q) > 2.0 * near {
+                break;
+            }
+            meter.charge_aside(3)?;
+            if ds < dt {
+                (b, t, dt) = (t, s, ds);
+                s = place(a, b, 1.0 - GOLDEN);
+                ds = away(s);
+            } else {
+                (a, s, ds) = (s, t, dt);
+                t = place(a, b, GOLDEN);
+                dt = away(t);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The path that closes a loop from `from` (where a piece ends) to `to` (where the next
@@ -3555,6 +3668,13 @@ fn attempt(
         .map(|(pts, _)| Extent::of(pts.iter().map(|(_, q)| *q)))
         .collect();
     let base = base_v(surface, &extents);
+    let far = reachable_far(bbox.min(), bbox.max());
+    let [under, over] =
+        poles(surface, &pieces, &sampled, far, held, meter).map_err(|f| fail(at, f))?;
+    let base = under.unwrap_or(base);
+    // The inner integrals run from the poles, so the face's range does.
+    let v_lo = under.map_or(v_lo, |v| v_lo.min(v));
+    let v_hi = over.map_or(v_hi, |v| v_hi.max(v));
     let (size, reference, sides) = if let Some((s, d)) = native {
         local_scale(s, d, [(u_lo, u_hi), (v_lo.min(base), v_hi.max(base))])
     } else {
@@ -3669,7 +3789,11 @@ fn attempt(
     let mut jets = evaluated.jets::<1>();
     let u_lines = surface_breaks(surface, Dir::U, u_lo, u_hi);
     let cell_lines = cell_lines(surface, Dir::U, u_lo, u_hi);
-    let mut bands = Bands::new(base, &inner.v_breaks);
+    let bands = Bands::new(base, &inner.v_breaks);
+    let mut bands = match over {
+        Some(v) => bands.with_pole(v),
+        None => bands,
+    };
     let n = set.len();
     let total = if total > 0.0 { total } else { 1.0 };
     let shift = reference - Point3::new(0.0, 0.0, 0.0);
@@ -3713,6 +3837,10 @@ fn attempt(
                 .iter()
                 .map(|c| c.at),
         );
+        if let Some(split) = bands.split() {
+            let found = crossings(&vs, &[split], |t| p.point(t).y);
+            ends.extend(found.iter().map(|c| c.at));
+        }
         // perf: SD139. The excursion pass looks at every sample pair against its nearest
         // lines and finds nothing on most trims: +2.9% on a trim of 8,192 spans
         // (`a_trim_of_tiny_spans_measures_as_one_of_few`), against the coil wire's 1e-8 run
