@@ -55,7 +55,7 @@ use std::collections::BTreeMap;
 use scx_brep::seam::{SeamError, SeamRoom, Turned, lift_seam_fitting, or_left, seam_room_in_draft};
 use scx_brep::{Document, Draft, EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_curve::Curve;
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
@@ -86,10 +86,22 @@ struct Plan {
 /// read in one pass over the edge table.
 struct Ends(Vec<(VertexId, EdgeId)>);
 
+/// The slots of the edge table read between two looks at the stop.
+const BLOCK: usize = 4096;
+
 impl Ends {
-    fn read(draft: &Draft) -> Self {
+    /// Reads the table slot by slot, the empty ones of deleted edges too, and asks `poll`
+    /// before each [`BLOCK`] of them.
+    fn read(draft: &Draft, poll: &mut dyn FnMut() -> Result<(), Stopped>) -> Result<Self, Stopped> {
         let mut ends = Vec::with_capacity(2 * draft.edges().len());
-        for e in draft.edges() {
+        for slot in 0..draft.edge_slots() {
+            if slot.is_multiple_of(BLOCK) {
+                poll()?;
+            }
+            let id = u32::try_from(slot).ok().map(EdgeId::from_raw);
+            let Some(e) = id.and_then(|id| draft.edge(id)) else {
+                continue;
+            };
             let [a, b] = e.ends();
             ends.push((a, e.id()));
             if a != b {
@@ -97,7 +109,7 @@ impl Ends {
             }
         }
         ends.sort_unstable();
-        Self(ends)
+        Ok(Self(ends))
     }
 
     /// The edges that start or end at `v`, each once, in id order.
@@ -114,8 +126,8 @@ impl Ends {
 ///
 /// # Errors
 ///
-/// [`BooleanError::Exhausted`] / [`BooleanError::Cancelled`] before a pass over the edges and
-/// from a turn's fits.
+/// [`BooleanError::Exhausted`] before a pass over the edges, [`BooleanError::Cancelled`] before
+/// and in it, and both from a turn's fits.
 pub(super) fn turn_off_curves(
     m: &mut Imprint,
     doc: Document,
@@ -125,16 +137,9 @@ pub(super) fn turn_off_curves(
     stop: &Stop,
     trace: &dyn Trace,
 ) -> Result<Vec<FaceId>, BooleanError> {
-    turn_reading(
-        m,
-        doc,
-        warnings,
-        raised,
-        budget,
-        stop,
-        trace,
-        &mut Ends::read,
-    )
+    turn_reading(m, doc, warnings, raised, budget, stop, trace, &mut |d| {
+        Ends::read(d, &mut || stop.check())
+    })
 }
 
 /// [`turn_off_curves`], the ends of the draft's edges read by `read`.
@@ -149,7 +154,7 @@ fn turn_reading(
     budget: &mut Budget,
     stop: &Stop,
     trace: &dyn Trace,
-    read: &mut dyn FnMut(&Draft) -> Ends,
+    read: &mut dyn FnMut(&Draft) -> Result<Ends, Stopped>,
 ) -> Result<Vec<FaceId>, BooleanError> {
     let named: Vec<Entity> = warnings
         .iter()
@@ -169,9 +174,9 @@ fn turn_reading(
         // Planned on the draft as it stands: an earlier turn may have moved this face's
         // neighbours.
         if ends.is_none() {
-            // paid before the pass: a unit for each 64 edges, an edge being two looks at its ends
-            budget.charge(units(m.draft.edges().len() / 64))?;
-            ends = Some(read(&m.draft));
+            // paid before the pass: a unit for each 64 slots it walks, empty or not
+            budget.charge(units(m.draft.edge_slots() / 64))?;
+            ends = Some(read(&m.draft)?);
         }
         let Some(p) = ends.as_ref().and_then(|at| plan(m, f, &named, at)) else {
             continue;
@@ -490,8 +495,8 @@ fn holds(m: &Imprint, p: &Plan, t: &Turned) -> bool {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
-    use scx_brep::Brep;
     use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+    use scx_brep::{Brep, EntityKind};
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_num::vector3d::Point3;
@@ -569,13 +574,13 @@ mod tests {
             &NoTrace,
             &mut |d| {
                 // as every plan would find them by a scan
-                let ends = Ends::read(d);
+                let ends = Ends::read(d, &mut || Ok(()))?;
                 for v in d.vertices() {
                     let scan = v.edges().map(scx_brep::Edge::id);
                     assert!(ends.at(v.id()).eq(scan), "{:?}", v.id());
                 }
                 looked.push(d.edges().len());
-                ends
+                Ok(ends)
             },
         )
         .unwrap();
@@ -608,7 +613,7 @@ mod tests {
         }
     }
 
-    /// The pass over the edges is paid for before it is made, a unit for each 64 edges, and not
+    /// The pass over the edges is paid for before it is made, a unit for each 64 slots, and not
     /// made once the stop is set.
     #[test]
     fn the_pass_over_the_edges_is_paid_first_and_stops() {
@@ -624,11 +629,12 @@ mod tests {
         let mut m = less(&plate, &post([97.5, 5.0, -1.0], 1.0, 7.0, doc), doc);
         // the plate's 12, three for each post and for the hole
         assert_eq!(m.draft.edges().len(), 129);
+        assert_eq!(m.draft.edge_slots() / 64, 2);
         let mut read = 0;
         let mut turn = |budget: &mut Budget, stop: &Stop| {
             let mut count = |d: &Draft| {
                 read += 1;
-                Ends::read(d)
+                Ends::read(d, &mut || Ok(()))
             };
             let done = turn_reading(&mut m, doc, &[], &[], budget, stop, &NoTrace, &mut count);
             (done, read)
@@ -644,6 +650,54 @@ mod tests {
         let (done, read) = turn(&mut Budget::unlimited(), &stop);
         assert!(matches!(done, Err(BooleanError::Cancelled)));
         assert_eq!(read, 1);
+    }
+
+    /// A post alone in a table of many deleted edges: the empty slots the pass walks are paid
+    /// for too, before it, and the stop is seen among them.
+    #[test]
+    fn the_empty_slots_of_deleted_edges_are_paid_for_and_polled() {
+        let doc = Document::default();
+        let mut m = less(
+            &post([0.0; 3], 4.0, 20.0, doc),
+            &post([50.0, 0.0, 0.0], 4.0, 20.0, doc),
+            doc,
+        );
+        assert_eq!(m.draft.edges().len(), 3);
+        let blocks = 3;
+        let empty = u32::try_from(blocks * BLOCK - m.draft.edge_slots()).unwrap();
+        m.draft.skip(EntityKind::Edge, empty).unwrap();
+        assert_eq!(m.draft.edge_slots(), blocks * BLOCK);
+        let price = (blocks * BLOCK / 64) as u64;
+
+        let (mut polls, mut read) = (0, 0);
+        let mut turn = |budget: &mut Budget, stop_at: usize| {
+            let stop = Stop::new();
+            (polls, read) = (0, 0);
+            let mut count = |d: &Draft| {
+                read += 1;
+                Ends::read(d, &mut || {
+                    polls += 1;
+                    if polls == stop_at {
+                        stop.set();
+                    }
+                    stop.check()
+                })
+            };
+            let done = turn_reading(&mut m, doc, &[], &[], budget, &stop, &NoTrace, &mut count);
+            (done, read, polls)
+        };
+        let mut enough = Budget::new(price);
+        let (done, read, polls) = turn(&mut enough, 0);
+        assert_eq!((done.unwrap(), read, polls), (Vec::new(), 1, blocks));
+        assert_eq!(enough.used(), price);
+        // a grant that covers the three edges but not the slots: nothing is read
+        let (done, read, _) = turn(&mut Budget::new(price - 1), 0);
+        assert!(matches!(done, Err(BooleanError::Exhausted { .. })));
+        assert_eq!(read, 0);
+        // set in the pass, the stop is seen at the next block
+        let (done, read, polls) = turn(&mut Budget::unlimited(), 2);
+        assert!(matches!(done, Err(BooleanError::Cancelled)));
+        assert_eq!((read, polls), (1, 2));
     }
 
     /// After a turn the ends are read again, for the walls that follow and for no other reason: a
