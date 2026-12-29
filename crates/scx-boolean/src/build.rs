@@ -4380,6 +4380,32 @@ fn splice(
     } else {
         group.seam(m, faces, survivor, frame, zone, budget, stop)?
     };
+    // Where the pieces' one seam runs on along its own line, that is the seam, as the pin's is
+    // ([`run_on`]); along other edges only where it does not.
+    if !group.closes()
+        && seam.is_some()
+        && let run_on::Route::Cut(cut) =
+            run_on::plan(m, faces, survivor, group.inside(), zone, doc)?
+    {
+        budget.charge(1)?;
+        let cut = cut.map_err(refused)?;
+        let slits = cut.edges.iter().copied().collect();
+        return spliced(
+            ops,
+            m,
+            faces,
+            survivor,
+            kept,
+            frame,
+            doc,
+            Seams::Kept,
+            &slits,
+            Some(&cut),
+            budget,
+            stop,
+        )?
+        .map_err(refused);
+    }
     let chosen = match seam {
         Some(run) => Some((Seams::Cut, run)),
         None if group.closes() || on_net => Some((Seams::KeptOnNet, BTreeSet::new())),
