@@ -102,6 +102,7 @@ mod behind_front;
 mod bend_corner;
 mod between;
 mod blended_fans;
+mod by_radius;
 mod capped_foot;
 mod carried;
 mod carried_down;

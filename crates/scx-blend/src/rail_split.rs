@@ -30,7 +30,7 @@ use scx_num::vector2d::Point2;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
-use scx_surface::blend::Spine;
+use scx_surface::blend::{Section, Spine};
 use scx_surface::one_to_one::Halted;
 
 use crate::chain::Chain;
@@ -89,6 +89,16 @@ const BATCH: usize = 64;
 
 /// The units a line of a net is charged: the surface read at five places on its two sides.
 const READ: u64 = 10;
+
+/// [`TURN`] for `section`. A chord turns with its feet, and a net may crease by half that angle
+/// ([`scx_surface::crease`]), so a chamfer's rails are held to half of it (row PF11637).
+pub(crate) fn turn_of(section: Section) -> f64 {
+    match section {
+        // half the angle: a quarter of what the cosine lacks of one
+        Section::Chord => 1.0 - 0.25 * (1.0 - TURN),
+        _ => TURN,
+    }
+}
 
 /// The cosine a rail's turn is held to: the check's own angle, less a thousandth of it for how the
 /// rail bends between the two places its direction is read at.
@@ -210,9 +220,9 @@ fn turns(
         if over[0] >= over[1] {
             continue;
         }
-        let corners = r
-            .blend()
-            .rail_corners(over, TURN, tolerance.mm(), budget, stop);
+        let corners =
+            r.blend()
+                .rail_corners(over, turn_of(ask.section), tolerance.mm(), budget, stop);
         for t in corners.map_err(halted)? {
             if on_edge {
                 out.push(t);

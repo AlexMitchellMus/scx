@@ -1108,6 +1108,9 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                     Section::Chord,
                     edges.clone(),
                 ),
+                (BlendKind::ChamferByRadius, _) => {
+                    (Size::Radius(mm(*size)), Section::Chord, edges.clone())
+                }
             };
             let ask = BlendAsk {
                 edges: asked,

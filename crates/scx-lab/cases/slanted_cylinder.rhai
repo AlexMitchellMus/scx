@@ -13,6 +13,11 @@
 //
 // Truth: each round takes the material past its ball, an integral over the normal planes of the
 // ball's centre curve (the wall's edge: the ellipse where wall and plane, moved in by r, meet).
+//
+// `chamfer_by_radius` (row PF11637, scx's option) has the round's own edges: r is the ball's
+// radius, and in each normal plane the chamfer is the chord between the ball's two feet, so it is
+// wide where the cut leaves a sharp wedge and narrow where it leaves a blunt one. An equal chamfer
+// keeps r back from the edge all round.
 
 describe("slanted_cylinder", "A cylinder cut by a slanted plane, clear of its base, across it or through its flat top; the edges the cut leaves rounded or chamfered");
 
@@ -21,7 +26,7 @@ let t     = param("t", 0.3, #{ min: 0.0, max: 1.0 });                 // its fal
 let r     = param("r", 0.5, #{ min: 0.05, max: 12.0, unit: "mm" });
 let seam  = param("seam", 0.0, #{ min: 0.0, max: 360.0, unit: "deg" });
 let edges = choice("edges", "both", ["both", "wall", "base", "rim"]);
-let blend = choice("blend", "round", ["none", "round", "chamfer"]);
+let blend = choice("blend", "round", ["none", "round", "chamfer", "chamfer_by_radius"]);
 
 let up = [0.0, 0.0, 1.0];
 // the post starts 5 below and is cut off at z = 0 by its own box, so the base is not a face of the
@@ -43,7 +48,11 @@ if blend != "none" {
         "base" => [between(below, above)],
         _ => if h < t * 10.0 { [between(post, above), between(below, above)] } else { [between(post, above)] },
     };
-    let out = if blend == "round" { round(body, edge, r) } else { chamfer(body, edge, r) };
+    let out = switch blend {
+        "round" => round(body, edge, r),
+        "chamfer" => chamfer(body, edge, r),
+        _ => chamfer(body, edge, r, #{ size: "radius" }),
+    };
     expect(out, #{ check: "clean" });
     show(out);
 }

@@ -186,6 +186,47 @@ fn try_chamfer(b: &Brep, d: f64) -> Result<Brep, InsertError> {
     with_cx(|cx| blend(b, &[ask], cx)).map(|d| d.done.body)
 }
 
+/// The section area the chamfer by the radius `r` adds at C: the ball's foot on y = -65 stands under
+/// its centre, `18 + r` from the boss's, and its foot on the boss on the line between the two.
+fn boss_ball_chamfer_area(r: f64) -> f64 {
+    let (bx, by, rb) = (-54.0, -90.0, 18.0);
+    let up = -65.0 - r - by;
+    let across = ((rb + r) * (rb + r) - up * up).sqrt();
+    let (a, foot) = (fmath::atan2(-up, across), bx + across);
+    let on = |s: f64| (bx + rb * fmath::cos(s), by - rb * fmath::sin(s));
+    let line = |a: (f64, f64), b: (f64, f64)| 0.5 * (a.0 * b.1 - b.0 * a.1);
+    let (c, far) = ((-36.0, -65.0), (foot, -65.0));
+    let arc = 0.5 * (rb * rb * a + bx * rb * fmath::sin(a) + by * rb * (fmath::cos(a) - 1.0));
+    (line(c, far) + line(far, on(a)) + arc + line(on(0.0), c)).abs()
+}
+
+/// Row `PF11637`: a chamfer by a radius at C has its foot where the ball touches the boss it rolled
+/// onto, not its distance along the side and on round it: at each size a sound solid of the closed
+/// form's volume, past 36 too, where the equal distance finds no foot.
+#[test]
+fn a_chamfer_by_a_radius_stands_where_the_ball_touches_the_boss() {
+    let b = arm_and_boss();
+    let before = vol(&b);
+    for r in [20.0, 26.0, 30.0, 35.0, 36.0, 36.5, 37.0] {
+        let ask = BlendAsk {
+            edges: vec![edge_at(&b, [-36.0, -65.0, 2.5])],
+            size: Size::Radius(mm(r)),
+            section: Section::Chord,
+        };
+        let got = with_cx(|cx| blend(&b, &[ask], cx)).unwrap_or_else(|e| panic!("r {r}: {e:?}"));
+        let got = got.done.body;
+        let class = with_cx(|cx| scx_check::check(&got, cx, Scope::Import).unwrap().class);
+        assert_eq!(class, Class::Solid, "r {r}");
+        let added = if r <= 25.0 {
+            0.5 * r * r
+        } else {
+            boss_ball_chamfer_area(r)
+        };
+        let (v, want) = (vol(&got) - before, 5.0 * added);
+        assert!((v - want).abs() < 1e-6, "r {r}: {v} against {want}");
+    }
+}
+
 /// The section area the chamfer held `d` along each face adds at C: `d` along y = -65, and down the
 /// side (25 long) then `d - 25` round the boss, by Green's theorem.
 fn boss_chamfer_area(d: f64) -> f64 {

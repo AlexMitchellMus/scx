@@ -721,6 +721,10 @@ undecided flat_disc_corner round_2_set_back_4
 undecided flat_disc_corner set_back
 undecided groove_tip_in_sphere chamfer_both_nurbs
 undecided groove_tip_in_sphere chamfer_one_nurbs
+undecided leaning_bar by_radius_40_and_140
+undecided leaning_bar by_radius_40_and_140_nurbs
+undecided leaning_bar by_radius_60_and_120
+undecided leaning_bar by_radius_60_and_120_nurbs
 undecided ramp_pinched_round r6
 undecided ramp_pinched_round r6_nurbs
 undecided six_edge_vertex all_in
@@ -741,6 +745,10 @@ undecided six_edge_vertex wing_y_in
 undecided six_edge_vertex wing_y_in_nurbs
 undecided six_edge_vertex wing_y_out
 undecided six_edge_vertex wing_y_out_nurbs
+undecided slanted_cylinder by_radius_3
+undecided slanted_cylinder by_radius_3_nurbs
+undecided slanted_cylinder by_radius_3_on_a_45_degree_cut
+undecided slanted_cylinder by_radius_3_on_a_45_degree_cut_nurbs
 undecided sphere_box small_square_corner_nurbs
 undecided tapered_stadium fillet1_raised_3e_4_nurbs
 undecided three_cylinders all_linear_1_2

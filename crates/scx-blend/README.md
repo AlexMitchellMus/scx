@@ -5,6 +5,8 @@ Fillets and chamfers on the edges of a body, and rounds between walls that stand
 ## What it handles
 
 - Rounds of constant or varying size, rounds held to a chord width, and chamfers by distance.
+- Chamfers by a radius, with the same edges as a round of that radius: `Size::Radius` with
+  `Section::Chord`.
 - Sections that are circular, conic, flat, or smooth in curvature.
 - Chains of tangent edges, given as one ask or several, and convex and concave edges together.
 - Corners where blends meet: mitres, balls, and setback corners closed by a fill.

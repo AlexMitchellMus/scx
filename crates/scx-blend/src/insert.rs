@@ -3397,6 +3397,41 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    let (read, spent) = by_distance(body, asks, cx)?;
+    let Some(read) = read else {
+        return after_spending(spent, cx, |cx| blend_said(body, asks, opts, cx));
+    };
+    after_spending(spent, cx, |cx| blend_said(body, &read.asks, opts, cx))
+        .map(|made| read.made(made, cx))
+        .map_err(|e| read.refused(e))
+}
+
+/// `asks` with its chamfers by a radius read as the equal distances they are, where they are
+/// ([`crate::by_radius`]), and the work of it, for [`after_spending`].
+fn by_distance(
+    body: &Brep,
+    asks: &[BlendAsk],
+    cx: &mut Cx<'_>,
+) -> Result<(Option<crate::by_radius::Read>, u64), InsertError> {
+    let mut budget = cx.budget();
+    let read = crate::by_radius::read(body, asks, &mut budget, cx);
+    let spent = budget.used();
+    match read {
+        Ok(read) => Ok((read, spent)),
+        Err(e) => {
+            cx.scratch.note_unreported(spent);
+            Err(e)
+        }
+    }
+}
+
+/// [`blend_with`] of asks read as they are built.
+fn blend_said(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let resolved = opts.ends_resolved(body, asks)?;
     let opts = resolved.as_ref().unwrap_or(opts);
     let before = cx.scratch.charged();
@@ -3444,7 +3479,14 @@ pub fn blend_step(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let resolved = opts.ends_resolved(body, asks)?;
-    step_within(body, asks, resolved.as_ref().unwrap_or(opts), cx)
+    let opts = resolved.as_ref().unwrap_or(opts);
+    let (read, spent) = by_distance(body, asks, cx)?;
+    let Some(read) = read else {
+        return after_spending(spent, cx, |cx| step_within(body, asks, opts, cx));
+    };
+    after_spending(spent, cx, |cx| step_within(body, &read.asks, opts, cx))
+        .map(|made| read.made(made, cx))
+        .map_err(|e| read.refused(e))
 }
 
 /// The request as given, checked before any route is chosen and whatever style its ends have: each corner
@@ -13740,7 +13782,7 @@ fn images(
 /// `see` for each face of `out` whose box meets `bx`, and each with no box
 /// ([`Brep::faces_meeting`]); for every face where `bx` is `None`. A step is paid a node of the box
 /// tree and a face looked at, before it is.
-fn each_meeting<P: FnMut() -> Result<(), InsertError>>(
+pub(crate) fn each_meeting<P: FnMut() -> Result<(), InsertError>>(
     out: &Brep,
     bx: Option<Extent3d>,
     pay: &mut P,

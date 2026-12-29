@@ -15,6 +15,8 @@
 //! narrowest along its links ([`narrowest_station`], pin #25530), not at its links' middles,
 //! which a closed face's seam places.
 
+use core::cell::OnceCell;
+use core::convert::Infallible;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
@@ -703,6 +705,8 @@ pub(crate) struct Sides<'a> {
     /// also the cosine at its start widened by it, not only the one from its faces' normals
     /// over the piece's box. Every other pair reads its boxes alone, as before row PF4182.
     spread: Option<f64>,
+    /// The box of each pcurve's poles ([`pole_box`]), read once.
+    hulls: [OnceCell<Option<[Ivl; 2]>>; 2],
 }
 
 /// The most [`spread`] a pair of faces may have for [`Sides::cos_over`] to read it: a cosine
@@ -772,7 +776,46 @@ impl<'a> Sides<'a> {
             sign: if e0 == e1 { 1.0 } else { -1.0 },
             t: [t0.min(t1), t0.max(t1)],
             spread: spread(s0, s1).filter(|w| *w <= CONSTANT_SPREAD),
+            hulls: Default::default(),
         })
+    }
+
+    /// Two faces given by hand, whose uses run against each other over `0..1`.
+    #[cfg(test)]
+    pub(crate) fn on(faces: [(&'a Surface, &'a Curve2); 2]) -> Self {
+        Self {
+            faces,
+            runs: [Sense::Forward, Sense::Reversed],
+            sign: -1.0,
+            t: [0.0, 1.0],
+            spread: None,
+            hulls: Default::default(),
+        }
+    }
+
+    /// The two faces' surfaces, each with the edge's pcurve on it.
+    pub(crate) const fn faces(&self) -> [(&'a Surface, &'a Curve2); 2] {
+        self.faces
+    }
+
+    /// Reads what the enclosures of the normals keep of the pcurves on procedural faces, the box of
+    /// their poles, for a caller that pays: `pay` is told how many numbers are read next, before they
+    /// are. Nothing where that is read.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives; that box is not kept then.
+    pub(crate) fn read_hulls<E>(
+        &self,
+        mut pay: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        for ((s, p), kept) in self.faces.iter().zip(&self.hulls) {
+            if matches!(s, Surface::Procedural(_)) && kept.get().is_none() {
+                let hull = pole_box(p, &mut pay)?;
+                kept.get_or_init(|| hull);
+            }
+        }
+        Ok(())
     }
 
     /// `of` the two faces, each with the edge's pcurve on it.
@@ -906,7 +949,7 @@ impl<'a> Sides<'a> {
     /// The faces' natural normals over the box their pcurves reach over the edge's parameters
     /// `[a, z]` (at `a` alone where `z <= a`); `None` where one is not enclosed.
     fn normals_over(&self, a: f64, z: f64) -> Option<[Vec3<Ivl>; 2]> {
-        let normal = |s: &Surface, p: &Curve2| {
+        let normal = |(s, p): (&Surface, &Curve2), hull: &OnceCell<Option<[Ivl; 2]>>| {
             let uv = if a < z {
                 p.enclose_over(a, z)
             } else {
@@ -914,13 +957,19 @@ impl<'a> Sides<'a> {
             };
             let box_of = |x: Ivl| Extent1d::new(x.lo, x.hi);
             let uv = match s {
-                Surface::Procedural(_) => on_poles(p, uv),
+                Surface::Procedural(_) => {
+                    let hull = hull.get_or_init(|| {
+                        let Ok(hull) = pole_box(p, &mut |_| Ok::<_, Infallible>(()));
+                        hull
+                    });
+                    hull.map_or(uv, |hull| on_poles(hull, uv))
+                }
                 _ => uv,
             };
             s.normal_direction_over(Extent2d::from_intervals(box_of(uv.x)?, box_of(uv.y)?))
         };
-        let [(s0, p0), (s1, p1)] = self.faces;
-        Some([normal(s0, p0)?, normal(s1, p1)?])
+        let ([a, b], [on_a, on_b]) = (self.faces, &self.hulls);
+        Some([normal(a, on_a)?, normal(b, on_b)?])
     }
 }
 
@@ -1887,25 +1936,46 @@ fn golden(
     Ok(least)
 }
 
-/// `uv`, an enclosure of values of `p`, cut to the box of its poles, which holds them all where
-/// the weights are positive: along a side of its surface's box the enclosure rounds past it,
-/// and an offset has its normal from its base only over the box.
-fn on_poles(p: &Curve2, uv: Point2<Ivl>) -> Point2<Ivl> {
+/// The most numbers of a pcurve read on one payment ([`pole_box`]).
+const POLES_AT_ONCE: usize = 512;
+
+/// The box of the poles of `p`, which holds the curve where the weights are positive; `None` where one is
+/// not, and for a curve with no poles of its own. `pay` is told how many numbers are read next.
+fn pole_box<E>(
+    p: &Curve2,
+    pay: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<Option<[Ivl; 2]>, E> {
     let Curve2::Nurbs(c) = p else {
-        return uv;
+        return Ok(None);
     };
-    if c.weights().is_some_and(|w| !w.iter().all(|&w| w > 0.0)) {
-        return uv;
+    for some in c.weights().unwrap_or_default().chunks(POLES_AT_ONCE) {
+        pay(some.len())?;
+        if !some.iter().all(|&w| w > 0.0) {
+            return Ok(None);
+        }
     }
-    let cut = |x: Ivl, k: usize| {
-        let poles = c.points().iter().filter_map(|q| q.get(k));
-        let (lo, hi) = poles.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &q| {
-            (l.min(q), h.max(q))
-        });
-        let (a, b) = (x.lo.max(lo), x.hi.min(hi));
+    let mut spans = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+    for some in c.points().chunks(POLES_AT_ONCE / 2) {
+        pay(2 * some.len())?;
+        for q in some {
+            for ([lo, hi], x) in spans.iter_mut().zip(q) {
+                (*lo, *hi) = (lo.min(*x), hi.max(*x));
+            }
+        }
+    }
+    Ok(Some(spans.map(|[lo, hi]| Ivl::new(lo, hi))))
+}
+
+/// `uv`, an enclosure of values of a pcurve, cut to the box of its poles ([`pole_box`]): along a side
+/// of its surface's box the enclosure rounds past it, and an offset has its normal from its base only
+/// over the box.
+fn on_poles(hull: [Ivl; 2], uv: Point2<Ivl>) -> Point2<Ivl> {
+    let cut = |x: Ivl, hull: Ivl| {
+        let (a, b) = (x.lo.max(hull.lo), x.hi.min(hull.hi));
         if a <= b { Ivl::new(a, b) } else { x }
     };
-    Point2::new(cut(uv.x, 0), cut(uv.y, 1))
+    let [u, v] = hull;
+    Point2::new(cut(uv.x, u), cut(uv.y, v))
 }
 
 /// The length of `n`, enclosed: each component's square never below zero (`x * x` takes its
@@ -2105,6 +2175,7 @@ mod tests {
             sign: 1.0,
             t: [0.0, 1.0],
             spread: None,
+            hulls: Default::default(),
         };
         let curve = Curve::Line(Line::new(o, Vec3::X * length).unwrap());
         see(&sides, &curve)

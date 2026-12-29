@@ -586,6 +586,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Looked at and not bugs** (application API gap, no kernel comparison)
 
+- [`no-chamfer-by-a-radius`](#no-chamfer-by-a-radius): solidcore has no chamfer sized by the radius of the ball whose round has the same edges.
 - [`no-round-with-a-law-for-each-chain`](#no-round-with-a-law-for-each-chain): solidcore's application operations have no call that rounds several edges or chains in one feature, each by a law of its own.
 
 ## Wrong solids
@@ -10690,3 +10691,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (6589c047a1, every fix on, run): refuses all three. It builds them where the slope falls along or square to the bar, and at 25 degrees up to 3.2.
 - scx: builds them, clean, within 1e-5 of the integral.
 - Row: PF11593. Evidence: scx-blend `tests/slope_joins.rs`, `an_ellipse_beside_an_ellipse_and_in_a_ring`.
+
+### `no-chamfer-by-a-radius`
+
+**solidcore has no chamfer sized by the radius of the ball whose round has the same edges.** A missing call, not a wrong answer: no body of solidcore's is judged here.
+
+- Input (case lab `leaning_bar`, `slanted_cylinder`): a bar 40 long, its wall leaning, both long edges of its top chamfered by one radius; a cylinder of radius 10 cut by a slanted plane, the cut's edge chamfered by the radius 3.
+- Truth: across each section the flat runs between the two feet of the ball. By hand for the bar: 22556.624327 (60 and 120 degrees, radius 5), 19161.426314 (40 and 140, radius 7); by integrals with no kernel in them for the cylinder: 3493.269574, and 5833.343410 cut at 45 degrees.
+- solidcore (pin 6589c047a1, read): a chamfer's size is a distance, two distances, or a distance and an angle, one for the whole edge. Along an edge whose angle changes no distance gives this chamfer. The lab records its own `lab_no_call_chamfer_by_radius`.
+- scx (PF11637): `Size::Radius` with `Section::Chord` builds them, Full clean.
+- Row: none. Evidence: scx-blend `tests/chamfer_by_radius.rs`.
