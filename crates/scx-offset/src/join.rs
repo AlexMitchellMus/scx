@@ -3357,18 +3357,17 @@ fn flat_net_loops_hold(
     let Surface::Nurbs(net) = face.surface() else {
         return Ok(Loops::Hold);
     };
-    let spent = |_| OffsetError::Exhausted;
     let zone = body.resolution().zone().mm();
     let over = net.domain();
     let (low, high) = (over.min(), over.max());
     let s = face.surface();
     let mid = over.mid();
+    crate::between::read(budget, 5, stop)?;
     let at = s.point(mid);
     let Some(n) = s.normal(mid, [Approach::Above; 2]) else {
         return Ok(Loops::Hold);
     };
     let n = n.as_vec();
-    crate::between::read(budget, 5, stop)?;
     let corners = [
         low,
         high,
@@ -3383,8 +3382,11 @@ fn flat_net_loops_hold(
         return Ok(Loops::Hold);
     }
     let whole = [Ivl::new(low.x, high.x), Ivl::new(low.y, high.y)];
-    let flat =
-        scx_surface::net_on_plane_by(s, whole, (at, n), zone, |n| budget.charge(n).map_err(spent))?;
+    // (a block of control points, 1024 at most, at a time)
+    let flat = scx_surface::net_on_plane_by(s, whole, (at, n), zone, |n| {
+        stop.check().map_err(|_| OffsetError::Stopped)?;
+        budget.charge(n).map_err(|_| OffsetError::Exhausted)
+    })?;
     if !flat {
         return Ok(Loops::Hold);
     }

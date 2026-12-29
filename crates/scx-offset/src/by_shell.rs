@@ -84,8 +84,8 @@ pub(crate) fn cavities(body: &Brep, cx: &mut Cx<'_>) -> Result<Vec<Cavity>, Offs
 }
 
 /// The cavities of `body` when it is one lump with voids this takes (module docs); empty
-/// otherwise. A body with no void pays one look at its regions; any other a unit for each shell and
-/// face, and the stop is polled at each.
+/// otherwise. A body with no void pays nothing for one look at its regions; any other a unit for each void,
+/// shell and face, before it is listed, and the stop is polled at each.
 ///
 /// # Errors
 ///
@@ -105,6 +105,7 @@ pub(crate) fn cavities_on(
         if r.is_solid() {
             material += 1;
         } else {
+            read(budget, 1, stop)?;
             voids.push(r.id());
         }
     }

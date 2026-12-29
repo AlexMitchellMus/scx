@@ -15,6 +15,7 @@
 //! edit left alone and computes the rest (research 63 §6.14). The tree over them is one
 //! function of the faces' boxes, so a seeded build and a fresh one are the same.
 
+use core::convert::Infallible;
 use core::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -335,20 +336,43 @@ impl Boxes {
 
     /// The faces whose box meets `b`, and those with no box, in id order.
     pub(crate) fn faces_meeting(&self, b: Extent3d) -> Vec<FaceId> {
-        let mut out = self.tree.unboxed.clone();
-        if !self.tree.nodes.is_empty() {
-            self.collect(0, b, &mut out);
-        }
+        let mut out = Vec::new();
+        let Ok(()) = self.walk_meeting(b, &mut |_| Ok::<_, Infallible>(()), &mut |f| out.push(f));
         out.sort_unstable();
         out
     }
 
-    fn collect(&self, node: usize, b: Extent3d, out: &mut Vec<FaceId>) {
+    /// [`Self::faces_meeting`], each face given to `found` in the tree's order, those with no box
+    /// first. `pay` is told how many boxes or faces are looked at next, before they are.
+    pub(crate) fn walk_meeting<E>(
+        &self,
+        b: Extent3d,
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+        found: &mut impl FnMut(FaceId),
+    ) -> Result<(), E> {
+        for &f in &self.tree.unboxed {
+            pay(1)?;
+            found(f);
+        }
+        if self.tree.nodes.is_empty() {
+            return Ok(());
+        }
+        self.descend(0, b, pay, found)
+    }
+
+    fn descend<E>(
+        &self,
+        node: usize,
+        b: Extent3d,
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+        found: &mut impl FnMut(FaceId),
+    ) -> Result<(), E> {
         let Some(n) = self.tree.nodes.get(node) else {
-            return;
+            return Ok(());
         };
+        pay(1)?;
         if !meets(n.bx, b) {
-            return;
+            return Ok(());
         }
         if n.right == 0 {
             let leaf = self
@@ -356,10 +380,16 @@ impl Boxes {
                 .faces
                 .get(n.first as usize..n.end as usize)
                 .unwrap_or(&[]);
-            out.extend(leaf.iter().filter(|(_, fb)| meets(*fb, b)).map(|&(f, _)| f));
+            for &(f, fb) in leaf {
+                pay(1)?;
+                if meets(fb, b) {
+                    found(f);
+                }
+            }
+            Ok(())
         } else {
-            self.collect(node + 1, b, out);
-            self.collect(n.right as usize, b, out);
+            self.descend(node + 1, b, pay, found)?;
+            self.descend(n.right as usize, b, pay, found)
         }
     }
 

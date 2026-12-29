@@ -599,6 +599,25 @@ impl Brep {
             .map(move |f| Finished::look(at.face(f)))
     }
 
+    /// [`faces_meeting`](Self::faces_meeting) for a caller that pays: each face is given to `found` as it is
+    /// come to, in no order to rely on, and no list is made. `pay` is told how many boxes or faces are
+    /// looked at next, before they are, those that turn out not to meet `b` too. The tree, where this is
+    /// its first read, is built before the first of them.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives, which ends the walk.
+    pub fn walk_faces_meeting<E>(
+        &self,
+        b: Extent3d,
+        mut pay: impl FnMut(usize) -> Result<(), E>,
+        mut found: impl FnMut(Face<'_>),
+    ) -> Result<(), E> {
+        let at = self.at();
+        let boxes = self.cells.boxes(&self.t, self.resolution);
+        boxes.walk_meeting(b, &mut pay, &mut |f| found(Finished::look(at.face(f))))
+    }
+
     /// The face box tree [`faces_meeting`](Self::faces_meeting) walks, read-only: for a
     /// query that descends two bodies' trees together (research 74 §48). Built on first
     /// read.
