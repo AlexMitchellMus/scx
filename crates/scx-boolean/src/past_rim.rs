@@ -3,21 +3,28 @@
 //! face beyond the rim to a touch of it (PF8744): a longer boss's seam on the shorter one's wall,
 //! over a curvature-continuous foot. The foot leaves the wall so slowly that the touch the
 //! edge-face test finds is a point inside the foot, 0.025 past the rim, and nothing names the
-//! crossing of the rim itself. [`Places::touch_past`] finds that touch and
-//! [`runs_on`] proves the way to it.
+//! crossing of the rim itself. The crossing is named only where three things hold:
+//! - the touch is the edge's next place past the span ([`Places::touch_past`]);
+//! - the edge stays within coincidence of the face's surface up to it ([`runs_on`]);
+//! - it stays inside the face's trim up to it ([`stays_in`]). That nothing is recorded on the way is
+//!   no proof of this: stage 2 is still making such contacts when these are read.
 
 use std::collections::BTreeMap;
 
-use scx_brep::{EdgeId, FaceId};
+use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
-use scx_num::vector3d::Point3;
-use scx_surface::Surface;
+use scx_num::interval::{Ivl, round_up};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{Aim, Surface, point_curve_gap};
 
+use crate::contact::lifts;
 use crate::contact::{Contact, On, Scanned, Span};
 use crate::error::BooleanError;
-use crate::geom::Side;
+use crate::faceface::top_speed;
+use crate::geom::{Operands, Side, recorded};
+use crate::returning::{rims_clear, unproved};
 
 /// The entries read between two looks at the stop.
 const BLOCK: usize = 64;
@@ -29,8 +36,8 @@ pub(crate) struct Places {
     /// Each edge's contacts inside it: the parameter, and the contact's place among stage 2's,
     /// in rising order.
     contacts: BTreeMap<(Side, EdgeId), Vec<(f64, usize)>>,
-    /// Each edge's spans on each face, but those only sampled ([`Span::ranged`]).
-    spans: BTreeMap<(Side, EdgeId, FaceId), Vec<Extent1d>>,
+    /// Each edge's spans: the face, the parameters, and whether only sampled ([`Span::ranged`]).
+    spans: BTreeMap<(Side, EdgeId), Vec<(FaceId, Extent1d, bool)>>,
 }
 
 impl Places {
@@ -66,10 +73,8 @@ impl Places {
                 stop.check()?;
             }
             scanned.pass(1, budget)?;
-            if !s.ranged {
-                let own = out.spans.entry((s.side, s.edge, s.face)).or_default();
-                own.push(s.t);
-            }
+            let own = out.spans.entry((s.side, s.edge)).or_default();
+            own.push((s.face, s.t, s.ranged));
         }
         for places in out.contacts.values_mut() {
             stop.check()?;
@@ -81,8 +86,8 @@ impl Places {
         Ok(out)
     }
 
-    /// Whether `side`'s edge along `curve` lies on `face` at its parameter `t`: a span holds it, or
-    /// ends within `reach` of its point `at`.
+    /// Whether `side`'s edge along `curve` lies on `face` at its parameter `t`: a span not only
+    /// sampled holds it, or ends within `reach` of its point `at`.
     pub(crate) fn lies(
         &self,
         (side, edge, face): (Side, EdgeId, FaceId),
@@ -92,15 +97,15 @@ impl Places {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, BooleanError> {
-        let own = self.spans.get(&(side, edge, face));
+        let own = self.spans.get(&(side, edge));
         for block in own.map_or(&[][..], Vec::as_slice).chunks(BLOCK) {
             stop.check()?;
             scanned.pass(block.len(), budget)?;
-            if block.iter().any(|x| {
-                (x.min() <= t && t <= x.max())
-                    || [x.min(), x.max()]
-                        .into_iter()
-                        .any(|x| curve.point(x).distance(at) <= reach)
+            if block.iter().any(|&(on, x, ranged)| {
+                let near = |x: f64| curve.point(x).distance(at) <= reach;
+                on == face
+                    && !ranged
+                    && ((x.min() <= t && t <= x.max()) || near(x.min()) || near(x.max()))
             }) {
                 return Ok(true);
             }
@@ -108,39 +113,103 @@ impl Places {
         Ok(false)
     }
 
-    /// The touch the edge of `s` comes to on `face` past the end of `s` at `end`: its next place
-    /// on the way out of the span, whatever it is of, where that is a touch inside `face`. A touch
-    /// on the span's own side of `end` is none, however near, and nor is one with another place
-    /// before it. Its parameter, and its place in `contacts`.
+    /// The touch the edge of `s`, along `curve` over `interval`, comes to on `face` past the end of `s`
+    /// at `end`: its next place on the way out of the span, whatever it is of, where that is a touch
+    /// inside `face`. Its parameter, and its place in `contacts`.
     ///
-    /// The parameters are the edge's own: at a span read whole periods from the edge's interval,
-    /// and across a closed edge's vertex, no touch is found.
+    /// None where
+    /// - the span or the way is not inside `interval`: a span may be read whole periods from it
+    ///   ([`Span::t`]), and the way must pass no end of the edge, a closed edge's vertex too;
+    /// - another place stands within `reach` of the touch, before it or behind: which of them the edge
+    ///   comes to first, and on which face, is not told;
+    /// - a span of the edge, on any face, sampled or not, runs along part of the way: its ends are
+    ///   places too, and need not be contacts.
+    #[expect(clippy::too_many_arguments, reason = "one end of one span")]
     pub(crate) fn touch_past(
         &self,
         contacts: &[Contact],
         s: &Span,
+        (curve, interval): (&Curve, Extent1d),
         end: f64,
         face: FaceId,
-    ) -> Option<(f64, usize)> {
-        let places = self.contacts.get(&(s.side, s.edge))?;
+        reach: f64,
+        scanned: &mut Scanned,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(f64, usize)>, BooleanError> {
         let (first, last) = (s.t.min(), s.t.max());
-        let next = if first < last && end == last {
-            places.get(places.partition_point(|x| x.0 <= end))
-        } else if first < last && end == first {
+        if first < interval.min() || interval.max() < last || first >= last {
+            return Ok(None);
+        }
+        let places = self.contacts.get(&(s.side, s.edge));
+        let places = places.map_or(&[][..], Vec::as_slice);
+        let mut next = if end == last {
+            let past = places.partition_point(|x| x.0 <= end);
+            places.get(past..).unwrap_or_default().iter().take(2)
+        } else if end == first {
+            // the two nearest below: the pair's order says nothing, as both are asked
             let before = places.partition_point(|x| x.0 < end);
-            places.get(before.checked_sub(1)?)
+            let from = before.saturating_sub(2);
+            places.get(from..before).unwrap_or_default().iter().take(2)
         } else {
-            None
+            return Ok(None);
         };
-        let &(t, k) = next?;
-        let c = contacts.get(k)?;
+        let (Some(&x), y) = (next.next(), next.next()) else {
+            return Ok(None);
+        };
+        let away = |x: (f64, usize)| (x.0 - end).abs();
+        let ((t, k), other) = match y {
+            Some(&y) if away(y) < away(x) => (y, Some(x)),
+            y => (x, y.copied()),
+        };
+        if other.is_some_and(|o| curve.point(o.0).distance(curve.point(t)) <= reach) {
+            return Ok(None);
+        }
+        let Some(c) = contacts.get(k) else {
+            return Ok(None);
+        };
         let theirs = match s.side {
             Side::A => c.members[1].on,
             Side::B => c.members[0].on,
         };
         let touches = c.tangent && matches!(theirs, On::Face { face: f, .. } if f == face);
-        touches.then_some((t, k))
+        if !touches || !(interval.min() <= t && t <= interval.max()) {
+            return Ok(None);
+        }
+        let Some(way) = Extent1d::new(end.min(t), end.max(t)) else {
+            return Ok(None);
+        };
+        // the span itself, and one that starts or ends with the way, may reach in by the reach
+        let slack = reach / top_speed(curve, way);
+        if !slack.is_finite() {
+            return Ok(None);
+        }
+        let own = self.spans.get(&(s.side, s.edge));
+        for block in own.map_or(&[][..], Vec::as_slice).chunks(BLOCK) {
+            stop.check()?;
+            scanned.pass(block.len(), budget)?;
+            if block.iter().any(|x| overlap(curve, x.1, way, slack)) {
+                return Ok(None);
+            }
+        }
+        Ok(Some((t, k)))
     }
+}
+
+/// Whether `span`, or a turn of it on a periodic curve, holds more than `slack` of `way`, or lies in it
+/// whole.
+fn overlap(curve: &Curve, span: Extent1d, way: Extent1d, slack: f64) -> bool {
+    let at = |lo: f64| {
+        let hi = lo + span.length();
+        let common = hi.min(way.max()) - lo.max(way.min());
+        common > slack || (way.min() < lo && hi < way.max())
+    };
+    let turned = |period: f64| {
+        // every turn that reaches the way starts in it, or before it by no more than the span
+        let from = Extent1d::new(way.min() - span.length(), way.max());
+        from.is_none_or(|from| lifts(period, from, 0.0, span.min()).any(at))
+    };
+    at(span.min()) || curve.domain().period().is_some_and(turned)
 }
 
 /// Whether `curve` is proved within `reach` of `surface` all the way from its parameter `end` to `t`.
@@ -161,6 +230,116 @@ pub(crate) fn runs_on(
         return Ok(false);
     };
     crate::returning::proved(curve, way, surface, reach, budget, stop)
+}
+
+/// Whether an edge along `curve` is proved to stay inside the trim of `face` from the touch inside it at
+/// its parameter `t` back to `end`, its point `p` within `reach` of `foot`, the place of the face's
+/// boundary edge `g` at `t2`. The way itself is within `within` of the face's surface ([`runs_on`]).
+///
+/// The edge's foot on the face starts inside it, at the touch, and goes out only over a boundary edge.
+/// It meets none but at `end`:
+/// - The ball about `p` that holds the way, wider by the coincidence, holds no other boundary edge and
+///   no vertex of the face, seams aside ([`rims_clear`]). So a window cut around the way, or beside it,
+///   is no way on.
+/// - It holds of `g` only the piece about `t2`: the rest is proved clear of it.
+/// - From `p` the edge goes by a chord along a mean `d` of its derivatives, and from `foot` the piece of
+///   `g` by one along a mean `e` of its own. Every such pair is proved 30 degrees or more apart. So a
+///   point of the edge that has gone the distance `x` from `p` is `x / 2 - reach` or more from the
+///   piece. The foot is on `g` only where that is no more than `within`: within `2 (reach + within)` of
+///   `p`, which is the place at `end` itself. The touch must be farther.
+///
+/// Doubt is no proof.
+///
+/// # Errors
+///
+/// [`BooleanError::Cancelled`] and [`BooleanError::Exhausted`].
+// perf: one pass over the face's boundary edges with two distances and a box each, a search for each
+// whose box comes near, and two for `g`.
+#[expect(clippy::too_many_arguments, reason = "one place of one edge")]
+pub(crate) fn stays_in(
+    ops: Operands<'_>,
+    (side, face): (Side, Face<'_>),
+    (curve, [end, t]): (&Curve, [f64; 2]),
+    (g, t2, foot): (Edge<'_>, f64, Point3),
+    [reach, within]: [f64; 2],
+    scanned: &mut Scanned,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let EdgeShape::Curve {
+        curve: rim,
+        interval,
+    } = g.shape()
+    else {
+        return Ok(false);
+    };
+    let Some(way) = Extent1d::new(end.min(t), end.max(t)) else {
+        return Ok(false);
+    };
+    if g.fins().filter(|f| f.face == face.id()).count() != 1 {
+        return Ok(false);
+    }
+    let p = curve.point(end);
+    let near = round_up(reach + within);
+    let ball = round_up(round_up(top_speed(curve, way) * round_up(way.length())) + near);
+    if !ball.is_finite() {
+        return Ok(false);
+    }
+    scanned.pass(face.uses().count(), budget)?;
+    if !rims_clear(ops, (side, face), Some(g.id()), (p, ball), budget, stop)? {
+        return Ok(false);
+    }
+
+    // of `g`: its end vertices, then all but the piece about `t2`
+    let clear = round_up(ball + recorded(g.accuracy()).map_or(0.0, |a| a.length().mm()));
+    for v in g.ends() {
+        let off = ops.of(side).vertex(v).map(|v| {
+            let own = recorded(v.accuracy()).map_or(0.0, |a| a.length().mm());
+            chord(v.point(), p).lo > round_up(ball + own)
+        });
+        if off != Some(true) {
+            return Ok(false);
+        }
+    }
+    let half = 2.0 * (clear + near) / top_speed(rim, *interval);
+    let about = Extent1d::new(
+        (t2 - half).max(interval.min()),
+        (t2 + half).min(interval.max()),
+    );
+    let Some(about) = about.filter(|a| a.min() < a.max()) else {
+        return Ok(false);
+    };
+    for [lo, hi] in [[interval.min(), about.min()], [about.max(), interval.max()]] {
+        let Some(rest) = Extent1d::new(lo, hi).filter(|r| r.min() < r.max()) else {
+            continue;
+        };
+        match point_curve_gap(p, rim, &rest, Aim::near(clear), budget, stop) {
+            Ok(gap) if gap.exceeds(clear) == Some(true) => {}
+            Ok(_) => return Ok(false),
+            Err(e) => return unproved(&e).map(|()| false),
+        }
+    }
+
+    let [d] = curve.enclose_jet_over(way.min(), way.max()).d;
+    let [e] = rim.enclose_jet_over(about.min(), about.max()).d;
+    let square = |v: Vec3<Ivl>| v.x.square() + v.y.square() + v.z.square();
+    let across = Vec3::new(
+        d.y * e.z - d.z * e.y,
+        d.z * e.x - d.x * e.z,
+        d.x * e.y - d.y * e.x,
+    );
+    let apart = (square(across) * Ivl::from(4.0)).lo;
+    let turned = apart >= (square(d) * square(e)).hi;
+    // `foot` is the caller's, within `reach` of `p`; asked again, as the bound rests on it
+    let starts = chord(foot, p).hi <= round_up(reach);
+    let past = chord(curve.point(t), p).lo > round_up(2.0 * near);
+    Ok(turned && starts && past)
+}
+
+/// The distance between two points.
+fn chord(a: Point3, b: Point3) -> Ivl {
+    let sq = |x: f64, y: f64| (Ivl::from(x) - Ivl::from(y)).square();
+    (sq(a.x, b.x) + sq(a.y, b.y) + sq(a.z, b.z)).sqrt()
 }
 
 #[cfg(test)]

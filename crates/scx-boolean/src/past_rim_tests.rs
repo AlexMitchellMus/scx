@@ -168,11 +168,34 @@ fn on(face: FaceId) -> On {
     On::Face { face, uv }
 }
 
-fn found(contacts: &[Contact], s: &Span, end: f64) -> Option<(f64, usize)> {
+/// The way on past `end` of `spans[0]`, of an edge along `curve` over `interval`.
+fn found_on(
+    (curve, interval): (&Curve, [f64; 2]),
+    contacts: &[Contact],
+    spans: &[Span],
+    end: f64,
+) -> Option<(f64, usize)> {
     let (mut scanned, mut budget) = (Scanned::default(), Budget::unlimited());
-    Places::of(contacts, [s], &mut scanned, &mut budget, &Stop::new())
+    let stop = Stop::new();
+    let interval = Extent1d::new(interval[0], interval[1]).unwrap();
+    Places::of(contacts, spans, &mut scanned, &mut budget, &stop)
         .unwrap()
-        .touch_past(contacts, s, end, FOOT)
+        .touch_past(
+            contacts,
+            &spans[0],
+            (curve, interval),
+            end,
+            FOOT,
+            T,
+            &mut scanned,
+            &mut budget,
+            &stop,
+        )
+        .unwrap()
+}
+
+fn found(contacts: &[Contact], s: &Span, end: f64) -> Option<(f64, usize)> {
+    found_on((&seams()[0].0, [-5.0, 5.0]), contacts, &[*s], end)
 }
 
 /// The span ends at 0, and the foot is touched 0.02 past it: that touch is found, not one of the same
@@ -209,6 +232,254 @@ fn another_place_before_the_touch_ends_the_way() {
         let after = place(Side::B, SEAM, 0.03, other, tangent);
         assert_eq!(found(&[after, touch], &s, 0.0), Some((0.02, 1)));
     }
+}
+
+/// A circle from its vertex once round, the wall's span ending a quarter before the vertex and the foot
+/// touched an eighth past it. The vertex stands between them, whether the span is read inside the edge's
+/// interval or a turn off it. A span and touch with no vertex between are found, both ways round.
+#[test]
+fn no_way_on_passes_an_end_of_the_edge() {
+    use core::f64::consts::TAU;
+    let radius = scx_num::units::Length::from_mm(1.0);
+    let circle = scx_curve::Circle::new(
+        scx_num::frame::Frame::WORLD,
+        radius,
+        scx_num::frame::Sense::Forward,
+    );
+    let circle = Curve::Circle(circle.unwrap());
+    let on_edge = |t: [f64; 2], touch: f64, end: f64| {
+        let touch = place(Side::A, SEAM, touch, on(FOOT), true);
+        found_on((&circle, [0.0, TAU]), &[touch], &[span(Side::A, t)], end)
+    };
+    assert_eq!(on_edge([-0.5, -0.25], 0.125, -0.25), None);
+    assert_eq!(on_edge([TAU - 0.5, TAU - 0.25], 0.125, TAU - 0.25), None);
+    assert_eq!(on_edge([0.25, 0.5], TAU - 0.125, 0.25), None);
+    assert_eq!(on_edge([0.25, 0.5], 0.625, 0.5), Some((0.625, 0)));
+    assert_eq!(on_edge([0.25, 0.5], 0.125, 0.25), Some((0.125, 0)));
+    // a line's edge has an end between them too
+    let touch = [place(Side::A, SEAM, 0.02, on(FOOT), true)];
+    let s = [span(Side::A, [-1.0, 0.0])];
+    let line = &seams()[0].0;
+    assert_eq!(found_on((line, [-5.0, 0.01]), &touch, &s, 0.0), None);
+}
+
+/// Another face's place at the touch's parameter, or within the reach of it on either side, leaves the
+/// end unnamed, in both orders of the records and both senses of the edge.
+#[test]
+fn a_touch_tied_with_another_place_is_no_way_on() {
+    let other = on(FaceId::from_raw(2));
+    for (t, way) in [([-1.0, 0.0], 1.0), ([0.0, 1.0], -1.0)] {
+        let s = span(Side::A, t);
+        let touch = place(Side::A, SEAM, 0.02 * way, on(FOOT), true);
+        for (off, tangent) in [(0.0, true), (0.0, false), (0.5 * T, true), (-0.5 * T, true)] {
+            let tied = place(Side::A, SEAM, (0.02 + off) * way, other, tangent);
+            assert_eq!(found(&[touch, tied], &s, 0.0), None);
+            assert_eq!(found(&[tied, touch], &s, 0.0), None);
+        }
+        let clear = place(Side::A, SEAM, (0.02 + 2.0 * T) * way, other, true);
+        assert_eq!(found(&[clear, touch], &s, 0.0), Some((0.02 * way, 1)));
+    }
+}
+
+/// A span of the edge on another face between the rim and the touch, its ends no contacts, leaves the
+/// end unnamed, a sampled one too, and one read a turn away. One that ends at the rim, or starts at the
+/// touch, does not.
+#[test]
+fn a_span_on_another_face_along_the_way_ends_it() {
+    let line = &seams()[0].0;
+    let third = FaceId::from_raw(2);
+    for (t, way) in [([-1.0, 0.0], 1.0), ([0.0, 1.0], -1.0)] {
+        let touch = [place(Side::A, SEAM, way, on(FOOT), true)];
+        let ask = |between: [f64; 2], ranged: bool| {
+            let mut ends = between.map(|x| x * way);
+            ends.sort_by(f64::total_cmp);
+            let other = Span {
+                face: third,
+                ranged,
+                ..span(Side::A, ends)
+            };
+            let spans = [span(Side::A, t), other];
+            found_on((line, [-5.0, 5.0]), &touch, &spans, 0.0)
+        };
+        for ranged in [false, true] {
+            assert_eq!(ask([0.375, 0.625], ranged), None);
+            assert_eq!(ask([-0.5, 0.25], ranged), None);
+            assert_eq!(ask([0.5, 0.5 + 0.5 * T], ranged), None);
+            assert_eq!(ask([-0.5, 0.0], ranged), Some((way, 0)));
+            assert_eq!(ask([1.0, 2.0], ranged), Some((way, 0)));
+        }
+    }
+    use core::f64::consts::TAU;
+    let circle = scx_curve::Circle::new(
+        scx_num::frame::Frame::WORLD,
+        scx_num::units::Length::from_mm(1.0),
+        scx_num::frame::Sense::Forward,
+    );
+    let circle = Curve::Circle(circle.unwrap());
+    let touch = [place(Side::A, SEAM, 2.0, on(FOOT), true)];
+    for turn in [-TAU, 0.0, TAU] {
+        let other = Span {
+            face: third,
+            ..span(Side::A, [1.25 + turn, 1.5 + turn])
+        };
+        let spans = [span(Side::A, [0.5, 1.0]), other];
+        assert_eq!(found_on((&circle, [0.0, TAU]), &touch, &spans, 1.0), None);
+    }
+}
+
+/// The face of z = 0 over x in [0, 2] and y in [-1.5, 1.5], and where `window`, less 3/8 < x < 5/8,
+/// |y| < 1/8. Its edge on x = 0 is first: straight, or `rim`, from y = -1.5 to 1.5.
+fn floor(window: bool, rim: Option<Curve>) -> scx_brep::Brep {
+    use scx_brep::{Document, Draft, EdgeGeom, FaceRecord, RegionId, ShellRecord, VertexRecord};
+    use scx_num::frame::{Frame, Sense};
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let mut ring = |corners: [(f64, f64); 4], first: Option<Curve>| {
+        let at = corners.map(|(x, y)| Point3::new(x, y, 0.0));
+        let v = at.map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+        let mut first = first;
+        (0..4)
+            .map(|i| {
+                let j = (i + 1) % 4;
+                let line = || Curve::Line(scx_curve::Line::new(at[i], at[j] - at[i]).unwrap());
+                let shape = EdgeShape::Curve {
+                    curve: first.take().unwrap_or_else(line),
+                    interval: Extent1d::new(0.0, 1.0).unwrap(),
+                };
+                let e = d.add_edge(EdgeGeom::new(shape, [v[i], v[j]])).unwrap();
+                (e, Sense::Forward)
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut rings = vec![ring(
+        [(0.0, -1.5), (0.0, 1.5), (2.0, 1.5), (2.0, -1.5)],
+        rim,
+    )];
+    if window {
+        let (a, b, c) = (0.375, 0.625, 0.125);
+        rings.push(ring([(a, -c), (b, -c), (b, c), (a, c)], None));
+    }
+    let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+    let loops = d.exact_loops(&plane, &rings, &doc).unwrap();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    d.add_face(FaceRecord::new(plane, [outside, outside], loops))
+        .unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// Whether the seam along the x axis over [0, 1], from the first edge of `face` at `t2`, is proved in it,
+/// both ways round; the surface holds it all the way each time.
+fn in_floor(
+    face: &scx_brep::Brep,
+    t2: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let ops = Operands { a: face, b: face };
+    let fc = face.faces().next().unwrap();
+    let g = face.edges().next().unwrap();
+    let mut got = Vec::new();
+    for (curve, way) in seams() {
+        assert!(
+            runs_on(
+                &curve,
+                way,
+                fc.surface(),
+                T,
+                &mut Budget::unlimited(),
+                &Stop::new()
+            )
+            .unwrap()
+        );
+        let rim = (g, t2, Point3::new(0.0, 0.0, 0.0));
+        got.push(stays_in(
+            ops,
+            (Side::A, fc),
+            (&curve, way),
+            rim,
+            [T, T],
+            &mut Scanned::default(),
+            budget,
+            stop,
+        )?);
+    }
+    assert_eq!(got[0], got[1]);
+    Ok(got[0])
+}
+
+/// A window around the seam leaves the rim, the touch and the surface as they are. The edge leaves the
+/// face at 3/8 and comes back at 5/8, so it is no way on; the uncut face is one.
+#[test]
+fn a_window_on_the_way_is_no_way_on() {
+    let (mut b, stop) = (Budget::unlimited(), Stop::new());
+    assert!(in_floor(&floor(false, None), 0.5, &mut b, &stop).unwrap());
+    assert!(!in_floor(&floor(true, None), 0.5, &mut b, &stop).unwrap());
+}
+
+/// The rim itself comes back over the seam on the way, twice. A rim of the same kind that does not is no
+/// hindrance.
+#[test]
+fn a_rim_that_comes_back_is_no_way_on() {
+    let rim = |points: Vec<[f64; 3]>| {
+        let n = points.len();
+        let knots = KnotVector::new(n - 1, [vec![0.0; n], vec![1.0; n]].concat()).unwrap();
+        Curve::Nurbs(Arc::new(
+            scx_nurbs::NurbsCurve::new(knots, points, None).unwrap(),
+        ))
+    };
+    let back = rim(vec![
+        [0.0, -1.5, 0.0],
+        [0.0, 3.0, 0.0],
+        [1.5, -3.0, 0.0],
+        [0.0, 1.5, 0.0],
+    ]);
+    let y = |t: f64| back.point(t).y;
+    let crossings: Vec<f64> = (0..1000)
+        .map(|k| f64::from(k) / 1000.0)
+        .filter(|t| (y(*t) < 0.0) != (y(*t + 1e-3) < 0.0))
+        .collect();
+    assert_eq!(crossings.len(), 3, "{crossings:?}");
+    let t2 = crossings[0];
+    let x = back.point(t2).x;
+    assert!(crossings[1..].iter().all(|t| back.point(*t).x - x < 1.0));
+    let (mut b, stop) = (Budget::unlimited(), Stop::new());
+    // the seam is moved to the rim's first crossing, which the reach must hold
+    let face = floor(false, Some(back));
+    let ops = Operands { a: &face, b: &face };
+    let at = Point3::new(x, 0.0, 0.0);
+    let line = Curve::Line(scx_curve::Line::new(at, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let own = stays_in(
+        ops,
+        (Side::A, face.faces().next().unwrap()),
+        (&line, [0.0, 1.0]),
+        (face.edges().next().unwrap(), t2, at),
+        [1e-2, 1e-2],
+        &mut Scanned::default(),
+        &mut b,
+        &stop,
+    );
+    assert!(!own.unwrap());
+
+    let flat = rim(vec![[0.0, -1.5, 0.0], [0.0, 0.0, 0.0], [0.0, 1.5, 0.0]]);
+    assert!(in_floor(&floor(false, Some(flat)), 0.5, &mut b, &stop).unwrap());
+}
+
+/// The proof of the trim is paid for and stopped.
+#[test]
+fn the_trim_is_paid_for_and_stopped() {
+    let face = floor(false, None);
+    let mut spent = Budget::unlimited();
+    assert!(in_floor(&face, 0.5, &mut spent, &Stop::new()).unwrap());
+    assert!(spent.used() > 1);
+    let ended = in_floor(&face, 0.5, &mut Budget::new(1), &Stop::new());
+    assert!(
+        matches!(ended, Err(BooleanError::Exhausted { .. })),
+        "{ended:?}"
+    );
+    let stop = Stop::new();
+    stop.set();
+    let ended = in_floor(&face, 0.5, &mut Budget::unlimited(), &stop);
+    assert!(matches!(ended, Err(BooleanError::Cancelled)), "{ended:?}");
 }
 
 /// The crossing named owes what the touch does, and keeps the debt of its own foot on the rim.

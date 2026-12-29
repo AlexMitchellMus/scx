@@ -16,7 +16,7 @@
 //! The face's box does not tell the two apart: a hole or an edge may lie inside it. A seam is no end of
 //! the face.
 
-use scx_brep::{Edge, EdgeShape, Face};
+use scx_brep::{Edge, EdgeId, EdgeShape, Face};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
@@ -225,16 +225,38 @@ fn lies_on(
     if !ball.is_finite() {
         return Ok(false);
     }
+    if !rims_clear(ops, (side, fc), None, (p, ball), budget, stop)? {
+        return Ok(false);
+    }
+    proved(curve, run, fc.surface(), reach, budget, stop)
+}
+
+/// Whether every boundary edge of the face `fc` of `side` but `but`, seams aside, is proved clear of the
+/// ball about a point ([`clear_of`]).
+///
+/// # Errors
+///
+/// As [`unproved`].
+pub(crate) fn rims_clear(
+    ops: Operands<'_>,
+    (side, fc): (Side, Face<'_>),
+    but: Option<EdgeId>,
+    ball: (Point3, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
     let id = fc.id();
     for u in fc.uses() {
+        stop.check()?;
         let rim = u.edge();
-        if rim.fins().filter(|f| f.face == id).count() < 2
-            && !clear_of(ops, side, rim, (p, ball), budget, stop)?
+        if Some(rim.id()) != but
+            && rim.fins().filter(|f| f.face == id).count() < 2
+            && !clear_of(ops, side, rim, ball, budget, stop)?
         {
             return Ok(false);
         }
     }
-    proved(curve, run, fc.surface(), reach, budget, stop)
+    Ok(true)
 }
 
 /// Whether the edge `rim` of `side` and its end vertices are proved farther than `ball` from `p`, each

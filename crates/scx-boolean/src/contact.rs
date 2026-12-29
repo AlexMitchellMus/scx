@@ -2051,12 +2051,13 @@ fn touches_on_lying(
 /// The touch past `g` of the edge of the span `s`, which ends at its parameter `end` (the point `p`)
 /// inside the boundary edge `g`, `foot` at `g`'s parameter: where the edge goes on over `g` along the
 /// one face of `g` that holds no span of it, proved within the touch's own coincidence of that face
-/// all the way to the touch ([`crate::past_rim`]). The touch's place in `found`. `None` leaves the end as
+/// and inside its trim all the way to the touch ([`crate::past_rim`]). The touch's place in `found`. `None` leaves the end as
 /// it was: where the span is only sampled, where another face of `g` holds none either, where the
 /// edge's next place is anything but such a touch, and where the way is not proved.
 // perf: read for the ends of spans near a boundary edge the other operand holds one side of: the
 // index once a call of [`unnamed_crossings`], then a search in the edge's own contacts, its own spans
-// on the faces of the two edges, and one gap search where a touch is found.
+// on the faces of the two edges, and one gap search and one pass over the face's rim where a touch is
+// found.
 #[expect(clippy::too_many_arguments, reason = "one place of one span")]
 fn touch_past_rim(
     ops: Operands<'_>,
@@ -2074,7 +2075,7 @@ fn touch_past_rim(
     let (Some(ed), Some(gd)) = (ops.of(s.side).edge(s.edge), ops.of(fside).edge(g)) else {
         return Ok(None);
     };
-    let (EdgeShape::Curve { curve, .. }, EdgeShape::Curve { curve: rim, .. }) =
+    let (EdgeShape::Curve { curve, interval }, EdgeShape::Curve { curve: rim, .. }) =
         (ed.shape(), gd.shape())
     else {
         return Ok(None);
@@ -2096,7 +2097,19 @@ fn touch_past_rim(
     let Some(beyond) = beyond else {
         return Ok(None);
     };
-    let Some((t, k)) = places.touch_past(&found.contacts, s, end, beyond) else {
+    let way = (curve, *interval);
+    let touch = places.touch_past(
+        &found.contacts,
+        s,
+        way,
+        end,
+        beyond,
+        reach,
+        scanned,
+        budget,
+        stop,
+    )?;
+    let Some((t, k)) = touch else {
         return Ok(None);
     };
     let (Some(face), Some(touch)) = (ops.of(fside).face(beyond), found.contacts.get(k)) else {
@@ -2108,8 +2121,20 @@ fn touch_past_rim(
             return Ok(None);
         }
     }
-    let way = crate::past_rim::runs_on(curve, [end, t], face.surface(), touch.reach, budget, stop)?;
-    Ok(way.then_some(k))
+    let way = [end, t];
+    let within = touch.reach;
+    let on = crate::past_rim::runs_on(curve, way, face.surface(), within, budget, stop)?
+        && crate::past_rim::stays_in(
+            ops,
+            (fside, face),
+            (curve, way),
+            (gd, t2, foot),
+            [reach, within],
+            scanned,
+            budget,
+            stop,
+        )?;
+    Ok(on.then_some(k))
 }
 
 /// The crossings no edge-face hit names (PF1876): an edge `e` lying on a face `f` of the other
