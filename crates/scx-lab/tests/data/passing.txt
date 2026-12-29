@@ -352,6 +352,7 @@ scx hole_tangent_wall round_2
 scx hole_tangent_wall three_walls_chamfer_2
 scx hole_tangent_wall three_walls_gaps_round
 scx hole_tangent_wall three_walls_round_2
+scx leaning_side_rounds twice_r
 scx pad_corner_rounds corner_5_kept
 scx pad_corner_rounds corner_5_rolled
 scx pad_corner_rounds tops_5_kept

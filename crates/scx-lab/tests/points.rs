@@ -63,6 +63,7 @@ const TWIN_A_ROUTE: [&str; 18] = [
     "eccentric_seal_groove",
     "edge_of_one_face",
     "foot_over_split_lines",
+    "leaning_side_rounds",
     "pad_corner_rounds",
     "post_in_walls",
     "ramp_foot_edges",

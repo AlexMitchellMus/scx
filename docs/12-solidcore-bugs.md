@@ -576,6 +576,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`cap-past-a-cut-bevel-refused`](#cap-past-a-cut-bevel-refused): a face moved in past the far edge of a bevel is refused where a ball's bite or a bore cuts the bevel.
 
+- [`round-over-the-last-of-a-top-edge-refused`](#round-over-the-last-of-a-top-edge-refused): the rounds of an upright edge and of a leaning one beside it are refused once they meet over the top edge between them.
+
 **Looked at and not bugs** (application API gap, no kernel comparison)
 
 - [`no-round-with-a-law-for-each-chain`](#no-round-with-a-law-for-each-chain): solidcore's application operations have no call that rounds several edges or chains in one feature, each by a law of its own.
@@ -10521,6 +10523,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 58b1877ee3, every fix on, run): 39 of these 120 are built, right; the rest are refused ("an edge of its offset closes to nothing", or "the face can't be moved by this amount"). Over 30, 90 and 270 degrees it builds every one it was asked for, right.
 - scx (PF10718, #974): builds all of them, Full clean.
 - Row: none (scx right). Evidence: scx-offset `tests/direct/rim.rs`, `the_two_stops_go_with_the_chamfer_on_an_arc`.
+
+### `round-over-the-last-of-a-top-edge-refused`
+
+**The rounds of an upright edge and of a leaning one across from it are refused as soon as they use up the top edge between them.**
+
+- Input (case lab `leaning_side_rounds`, #1309, pin 97225bb2a3, Sample): a block 20 deep and 10 high, `w` wide at its foot, its side at `x = w` leaning in 45 degrees; the upright edge across from that side and the leaning edge beside it rounded 5, in either order or in one blend. The rounds meet at the top where `w` is under 10 + 5 + 5 √2 = 22.071.
+- Truth: the rounds trim each other, as two rounds of one wall do. By integration without a kernel: 2870.502717 at `w` 20 (point `twice_r`), 3270.476334 at 22.
+- solidcore (run): `TooLarge` at `w` 20 in all three orders, on NURBS faces too, and at 22 with the upright edge first. At 22.1 and 26, where a piece of the top edge stays, all three orders are right.
+- scx (PF11635): right at 20 and 22 with the upright edge first, and at 20 in one blend. Open: the leaning edge first is refused at 20 (PF11671), and so is the NURBS twin (PF11674).
+- Row: none (scx right). Evidence: scx-blend `tests/leaning_round_past_upright.rs`.
 
 ### `wall-beside-a-round-on-an-edge`
 
