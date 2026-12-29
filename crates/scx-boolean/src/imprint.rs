@@ -464,7 +464,41 @@ type Shared = BTreeMap<(EdgeId, usize), (EdgeId, bool)>;
 
 /// A traced cycle: its loop as written alone, whether it runs counter-clockwise in uv
 /// (proved), and it alone as a face (for its point test).
-type Ring = (ExactLoop, bool, FaceRecord);
+type Ring = (Cycle, bool, FaceRecord);
+
+/// A cycle of a face, written alone.
+enum Cycle {
+    /// Traced, and its pcurves written afresh.
+    Traced(ExactLoop),
+    /// A hole of a plane face that nothing reached ([`Build::kept_holes`]): its record as the
+    /// operand has it.
+    Kept(LoopRecord),
+}
+
+impl Cycle {
+    const fn record(&self) -> &LoopRecord {
+        match self {
+            Self::Traced(l) => l.record(),
+            Self::Kept(l) => l,
+        }
+    }
+
+    fn into_record(self) -> LoopRecord {
+        match self {
+            Self::Traced(l) => l.into_record(),
+            Self::Kept(l) => l,
+        }
+    }
+}
+
+/// A face's boundary in the draft, as [`Build::trace`] takes it.
+struct Boundary {
+    /// The uses to trace, in the loops' order, each with its loop's index in the face.
+    uses: Vec<(EdgeId, Sense)>,
+    of: Vec<usize>,
+    /// The loops kept as they are, by index, ascending.
+    kept: Vec<(usize, LoopRecord)>,
+}
 
 /// One piece of an operand edge in the draft.
 #[derive(Debug, Clone, Copy)]
@@ -3498,8 +3532,18 @@ impl Build<'_> {
             // passes twice itself (two bores' rims touching inside, the wider one's seam on the
             // touch line), the walk is back at its start with pinches still open, and
             // [`pinched_cycles`] leaves them unsplit.
-            let mut boundary: Vec<(EdgeId, Sense)> = Vec::new();
-            for l in &loops {
+            let kept = self.kept_holes(view.surface(), &loops, &cut_at, &pinches);
+            let mut boundary = Boundary {
+                uses: Vec::new(),
+                of: Vec::new(),
+                kept: Vec::new(),
+            };
+            for (i, l) in loops.iter().enumerate() {
+                if kept.contains(&i) {
+                    let uses = l.iter().map(|(p, s, u)| restricted(p, *s, u)).collect();
+                    boundary.kept.push((i, LoopRecord::new(uses)));
+                    continue;
+                }
                 let mut uses: Vec<(EdgeId, Sense)> = l
                     .iter()
                     .filter(|(p, _, _)| p.t.is_some())
@@ -3511,11 +3555,12 @@ impl Build<'_> {
                 }) {
                     uses.rotate_left(k);
                 }
-                boundary.extend(uses);
+                boundary.of.resize(boundary.uses.len() + uses.len(), i);
+                boundary.uses.extend(uses);
             }
             self.trace(
                 view.surface(),
-                &boundary,
+                boundary,
                 &cuts,
                 &pinches,
                 &poles,
@@ -3716,14 +3761,65 @@ impl Build<'_> {
             .reduce(f64::max)
     }
 
+    /// The holes of a face on `surface`, by the index of their loop in `loops`, that the cuts do not
+    /// reach (#2478): a loop after the first, the outer one, whose edges are whole, each once and its own,
+    /// not one of the other operand's, and at whose vertices no cut ends (`cut_at`), no other loop
+    /// passes and no pinch stands. The walk could only go round it as it runs, so the operand's
+    /// record of it stands, as it does on a face with no cut, and it is a hole still. Which piece it
+    /// is a hole of is asked as of any other ([`Build::trace`]).
+    ///
+    /// Of a plane alone: on a surface with a period a loop may be moved by one to lie beside the
+    /// piece it goes to, and one that runs round the surface is no hole.
+    // perf: a map of the boundary's vertices; what it saves is each such loop's pcurves, its signed
+    // area and its walk.
+    fn kept_holes(
+        &self,
+        surface: &Surface,
+        loops: &[Vec<(Piece, Sense, &EdgeUse)>],
+        cut_at: &BTreeSet<VertexId>,
+        pinches: &BTreeSet<VertexId>,
+    ) -> BTreeSet<usize> {
+        if !matches!(surface, Surface::Plane(_)) || loops.len() < 2 {
+            return BTreeSet::new();
+        }
+        let ends = |p: &Piece, s: Sense| {
+            let g = self.geometry(p.edge)?;
+            Some([g.start(s), g.end(s)])
+        };
+        let mut passes: BTreeMap<VertexId, usize> = BTreeMap::new();
+        for (p, s, _) in loops.iter().flatten() {
+            if let Some([from, _]) = ends(p, *s) {
+                *passes.entry(from).or_default() += 1;
+            }
+        }
+        let alone = |v: VertexId| {
+            passes.get(&v) == Some(&1) && !cut_at.contains(&v) && !pinches.contains(&v)
+        };
+        let whole = |(p, _, u): &(Piece, Sense, &EdgeUse)| {
+            !p.shared
+                && matches!((&u.geom, p.t), (UseGeom::Pcurve { interval, .. }, Some(t)) if *interval == t)
+        };
+        let round = |l: &[(Piece, Sense, &EdgeUse)]| {
+            let next = l.iter().cycle().skip(1);
+            l.iter().zip(next).all(|((p, s, _), (q, t, _))| {
+                matches!((ends(p, *s), ends(q, *t)), (Some([a, b]), Some([c, _])) if b == c && alone(a))
+            })
+        };
+        (loops.iter().enumerate().skip(1))
+            .filter(|(_, l)| !l.is_empty() && l.iter().all(whole) && round(l))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     /// The pieces of a face on `surface` whose boundary runs through `boundary`'s uses
     /// (the first the face's first) and whose cuts are `cuts`, each with whether it holds
-    /// the first boundary use.
+    /// the first boundary use. The loops `boundary` keeps are holes as they are, in the order the
+    /// face has them among the traced ones.
     #[expect(clippy::too_many_arguments, reason = "the face's read-only context")]
     fn trace(
         &mut self,
         surface: &Surface,
-        boundary: &[(EdgeId, Sense)],
+        boundary: Boundary,
         cuts: &[EdgeId],
         pinches: &BTreeSet<VertexId>,
         poles: &Poles,
@@ -3734,6 +3830,8 @@ impl Build<'_> {
         stop: &Stop,
     ) -> Result<Vec<(Vec<LoopRecord>, bool)>, BooleanError> {
         let trace_err = || BooleanError::Defect(BooleanDefect::Trace { operand, face: f });
+        let Boundary { uses, of, kept } = boundary;
+        let boundary = uses.as_slice();
         // Cuts that dangle (an end no other half-edge reaches) bound nothing: dropped, or on
         // `a`'s faces kept as slits where asked ([`Dangling::Slits`]): the walk turns back at
         // a dangling end (its twin, the only half-edge leaving there: [`next`]), so the
@@ -3829,8 +3927,11 @@ impl Build<'_> {
         // area turns where a chord's sag outweighs a thin loop's area), and the point test
         // of a piece, filled on first read.
         let sides = [ShellId::from_raw(0); 2]; // unread by the area and the uv test
-        let mut rings: Vec<Ring> = Vec::with_capacity(alone.len());
-        for lr in alone {
+        // Each ring by the loop it starts on and where in the boundary; a cut's own come last.
+        let mut placed: Vec<((usize, usize), Ring)> = Vec::with_capacity(alone.len() + kept.len());
+        for (lr, cycle) in alone.into_iter().zip(&cycles) {
+            let start = *cycle.first().ok_or_else(trace_err)?;
+            let place = (of.get(start).copied().unwrap_or(usize::MAX), start);
             let rec = FaceRecord::new(surface.clone(), sides, vec![lr.record().clone()]);
             // A slit (PF3945): a cycle that runs out along its edges and back, each edge used
             // both ways (a tangent contact kept inside a piece, `build::slit`, BO31b),
@@ -3843,8 +3944,14 @@ impl Build<'_> {
                     BooleanUnsupported::LoopSense { operand, face: f },
                 ))?
             };
-            rings.push((lr, outer, rec));
+            placed.push((place, (Cycle::Traced(lr), outer, rec)));
         }
+        for (i, l) in kept {
+            let rec = FaceRecord::new(surface.clone(), sides, vec![l.clone()]);
+            placed.push(((i, 0), (Cycle::Kept(l), false, rec)));
+        }
+        placed.sort_by_key(|(place, _)| *place);
+        let rings: Vec<Ring> = placed.into_iter().map(|(_, ring)| ring).collect();
         // Pieces: the counter-clockwise cycles; each clockwise one is a hole of the
         // innermost piece holding a point on its own exact curve (as the pin nests a loop by
         // a point on it), judged against the piece's exact pcurves: a sampled polygon, or a
@@ -3931,7 +4038,7 @@ impl Build<'_> {
             holes.entry(around).or_default().push(i);
         }
         // Each cycle is in one piece, as its outer loop or a hole: each loop is taken once.
-        let mut loops: Vec<Option<ExactLoop>> = rings.into_iter().map(|r| Some(r.0)).collect();
+        let mut loops: Vec<Option<Cycle>> = rings.into_iter().map(|r| Some(r.0)).collect();
         let mut take = |i: usize| {
             loops
                 .get_mut(i)
@@ -3947,12 +4054,22 @@ impl Build<'_> {
                 continue;
             }
             // Each cycle was written alone above; the piece's loops are those, placed.
-            let seq: Vec<ExactLoop> = core::iter::once(outer)
+            let seq: Vec<Cycle> = core::iter::once(outer)
                 .chain(inner)
                 .map(&mut take)
                 .collect::<Result<_, _>>()?;
-            let lr =
-                scx_brep::pcurve::placed(surface, seq).map_err(|e| loops_error(&e, operand, f))?;
+            // A plane has no period to move a loop by, and only a plane's loops are kept.
+            let lr = if matches!(surface, Surface::Plane(_)) {
+                seq.into_iter().map(Cycle::into_record).collect()
+            } else {
+                let traced = seq.into_iter().map(|c| match c {
+                    Cycle::Traced(l) => Ok(l),
+                    Cycle::Kept(_) => Err(trace_err()),
+                });
+                let traced = traced.collect::<Result<_, _>>()?;
+                scx_brep::pcurve::placed(surface, traced)
+                    .map_err(|e| loops_error(&e, operand, f))?
+            };
             pieces.push((lr, keeps));
         }
         Ok(pieces)

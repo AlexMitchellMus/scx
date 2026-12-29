@@ -2,6 +2,7 @@
 //! The operands as sides, coincidence, and the two feet every test uses.
 
 use core::convert::Infallible;
+use std::collections::BTreeSet;
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, Face, Operand, UvSide};
 use scx_curve::{Curve, CurveError};
@@ -396,18 +397,30 @@ pub(crate) fn facing([a, b]: [Face<'_>; 2]) -> bool {
 /// built and the plain crossing stands: a route decided up front from what is proved, not a
 /// retry (nothing is tried again).
 ///
-/// perf: two face readings and one planar subtraction of their few loops, only for plane
-/// pairs under the band's angle bar crossing in both faces. The work is bounded by the faces'
-/// loops, so it runs on a budget of its own, not the caller's.
+/// A hole of `outer` whose box is clear of `inner` takes nothing from it, and is not read
+/// ([`near_loops`], #2478): a plate's face may have thousands, and a tool's end one place.
+///
+/// perf: two face readings and one planar subtraction of their loops, `outer`'s only those near
+/// `inner`, found by a box test each; for plane pairs under the band's angle bar crossing in both
+/// faces, and none where `inner` has a hole. The work is bounded by the faces' loops, so it runs
+/// on a budget of its own, not the caller's.
 fn held_in(inner: Face<'_>, outer: Face<'_>, res: Resolution) -> bool {
-    use crate::planar::{Reads, face_region_reading};
+    use crate::planar::{Reads, face_region_keeping, face_region_reading};
+    // A second loop is a hole, or the face is no region: not held either way.
+    if inner.loops().len() > 1 {
+        return false;
+    }
     let (Surface::Plane(pi), Surface::Plane(po)) = (inner.surface(), outer.surface()) else {
         return false;
     };
     let (fi, fo) = (pi.frame(), po.frame());
-    let read =
-        |f: Face<'_>, frame| face_region_reading(f, Side::A, frame, res, Reads::WithEllipses).ok();
-    let (Some(ri), Some(ro)) = (read(inner, fi), read(outer, fo)) else {
+    let near = near_loops(inner, outer, fo, res);
+    let keeps = |l: scx_brep::Loop<'_>| near.contains(&l.index());
+    let reads = Reads::WithEllipses;
+    let (Ok(ri), Ok(ro)) = (
+        face_region_reading(inner, Side::A, fi, res, reads),
+        face_region_keeping(outer, Side::A, fo, res, reads, &keeps),
+    ) else {
         return false;
     };
     if !ri.holes().is_empty() {
@@ -425,6 +438,40 @@ fn held_in(inner: Face<'_>, outer: Face<'_>, res: Resolution) -> bool {
         &Stop::new(),
     )
     .is_ok_and(|left| left.is_empty())
+}
+
+/// The loops of `outer`, a face of the plane `frame`, by index, that may bound it where `inner` is
+/// once carried onto that plane along its normal: the first, its outer loop, and each whose box on the
+/// plane is not clear of `inner`'s. A loop round `inner` has it in its box. One with no box is kept.
+fn near_loops(inner: Face<'_>, outer: Face<'_>, frame: &Frame, res: Resolution) -> BTreeSet<usize> {
+    let on_plane = |l: scx_brep::Loop<'_>| {
+        let mut b = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+        for u in l.uses() {
+            for c in u.edge().bounding_box()?.corners() {
+                let p = crate::planar::local(frame, c).0;
+                b = [
+                    [b[0][0].min(p.x), b[0][1].min(p.y)],
+                    [b[1][0].max(p.x), b[1][1].max(p.y)],
+                ];
+            }
+        }
+        b.iter().flatten().all(|x| x.is_finite()).then_some(b)
+    };
+    let mine = inner.loops().next().and_then(on_plane);
+    // Past what the subtraction reads as touching, and the rounding of a place on the plane.
+    let clear = |a: f64, b: f64| b - a > 16.0 * res.zone().mm() + 1e-12 * (a.abs() + b.abs());
+    let apart = |l| {
+        mine.zip(on_plane(l)).is_some_and(|([lo, hi], [from, to])| {
+            clear(hi[0], from[0])
+                || clear(hi[1], from[1])
+                || clear(to[0], lo[0])
+                || clear(to[1], lo[1])
+        })
+    };
+    (outer.loops())
+        .filter(|&l| l.index() == 0 || !apart(l))
+        .map(scx_brep::Loop::index)
+        .collect()
 }
 
 /// The region `r` of the plane `from` carried onto the plane `to` by the foot along `to`'s
@@ -566,8 +613,8 @@ pub(crate) fn accuracy_near_paid<E>(
             worst = Some(r.acc);
         }
     };
-    let mut edges = std::collections::BTreeSet::new();
-    let mut vertices = std::collections::BTreeSet::new();
+    let mut edges = BTreeSet::new();
+    let mut vertices = BTreeSet::new();
     for u in face.uses() {
         pay()?;
         let e = u.edge();
@@ -1023,7 +1070,10 @@ mod tests {
 
     use scx_num::budget::{Budget, Stop};
 
-    use super::{Operands, branches_within, hull_beyond, nearest_two, passes_within, pay};
+    use super::{
+        Operands, branches_within, held_in, hull_beyond, near_loops, nearest_two, passes_within,
+        pay,
+    };
     use crate::error::BooleanError;
 
     /// A curve of degree one through `points`, its knots one apart.
@@ -1341,6 +1391,94 @@ mod tests {
                 matches!(short, Err(BooleanError::Exhausted { .. })),
                 "{short:?}"
             );
+        }
+    }
+
+    /// A plate's face with 25 holes and a disc over it (#2478): the holes whose boxes are clear of
+    /// the disc are not read, however many there are, and whether the disc is held in the face is
+    /// what it is with all of them read. So also for a disc over a hole's rim, one in a hole, one
+    /// that takes a hole in, one past the plate's edge and one leaning by less than the band's bar.
+    #[test]
+    fn a_disc_over_a_plate_reads_the_holes_near_it() {
+        use crate::planar::{Reads, face_region_reading};
+        use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+        use scx_surface::Surface;
+        use scx_testkit::bodies::made::cylinder;
+
+        let doc = Document::default();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let rod = |[x, y, z]: [f64; 3], up: Vec3, r: f64| {
+            let at = Frame::new(Point3::new(x, y, z), up, Vec3::X).unwrap();
+            let [r, h] = [r, 9.0].map(Length::from_mm);
+            cylinder(&at, r, h, &doc).unwrap().body
+        };
+        let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let mut plate = block(&at, [50.0, 50.0, 5.0].map(Length::from_mm), &doc)
+            .unwrap()
+            .body;
+        for k in 0..25 {
+            let [x, y] = [k % 5, k / 5].map(|i| 5.0 + 10.0 * f64::from(i));
+            let mut own = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut own, &stop, &NoTrace);
+            plate = crate::boolean(
+                &plate,
+                &rod([x, y, -2.0], Vec3::Z, 2.0),
+                crate::BooleanOp::Subtract,
+                &mut cx,
+            )
+            .unwrap()
+            .body;
+        }
+        // the end of least height: a rod's foot, the plate's bottom
+        let foot = |b: &Brep| {
+            let low = |f: &scx_brep::Face<'_>| match f.surface() {
+                Surface::Plane(p) if p.frame().z().as_vec().z.abs() > 0.9 => p.frame().origin().z,
+                _ => f64::INFINITY,
+            };
+            (b.faces().min_by(|a, b| low(a).total_cmp(&low(b))))
+                .unwrap()
+                .id()
+        };
+        let res = doc.resolution();
+        let under = plate.face(foot(&plate)).unwrap();
+        assert_eq!(under.loops().len(), 26);
+        let Surface::Plane(wall) = under.surface() else {
+            panic!("a plane")
+        };
+        let lean = Vec3::new(1e-4, 0.0, 1.0);
+        for (name, at, up, r, held, near) in [
+            ("between four holes", [10.0, 10.0], Vec3::Z, 2.0, true, 1),
+            ("leaning", [10.0, 10.0], lean, 2.0, true, 1),
+            ("near four, boxes met", [10.0, 10.0], Vec3::Z, 4.0, true, 5),
+            ("over a rim", [7.0, 5.0], Vec3::Z, 1.0, false, 2),
+            ("in a hole", [5.0, 5.0], Vec3::Z, 1.0, false, 2),
+            ("a hole in it", [25.0, 25.0], Vec3::Z, 2.5, false, 2),
+            ("past the edge", [50.0, 10.0], Vec3::Z, 1.5, false, 1),
+        ] {
+            let tool = rod([at[0], at[1], 0.0], up, r);
+            let disc = tool.face(foot(&tool)).unwrap();
+            let read = near_loops(disc, under, wall.frame(), res);
+            assert_eq!(read.len(), near, "{name}: {read:?}");
+            assert_eq!(held_in(disc, under, res), held, "{name}");
+            // a face with holes is held in none
+            assert!(!held_in(under, disc, res), "{name}");
+            // every hole read, as the answer was made before
+            let all = |f: scx_brep::Face<'_>, on: &Frame| {
+                face_region_reading(f, super::Side::A, on, res, Reads::WithEllipses).unwrap()
+            };
+            let Surface::Plane(own) = disc.surface() else {
+                panic!("a plane")
+            };
+            let mine = super::carried(&all(disc, own.frame()), own.frame(), wall.frame(), res);
+            let left = scx_planar::boolean(
+                &[&mine.unwrap()],
+                &[&all(under, wall.frame())],
+                scx_planar::RegionOp::Subtract,
+                res,
+                &mut Budget::unlimited(),
+                &stop,
+            );
+            assert_eq!(left.is_ok_and(|l| l.is_empty()), held, "{name}");
         }
     }
 }

@@ -305,6 +305,19 @@ pub(crate) fn face_region_reading(
     face_region_edges(face, side, frame, res, reads).map(|(region, _)| region)
 }
 
+/// [`face_region_reading`] of the face's loops that `keeps` names alone: the face's region with
+/// the holes left out filled in. A caller asks it for a place those holes do not reach.
+pub(crate) fn face_region_keeping(
+    face: scx_brep::Face<'_>,
+    side: Side,
+    frame: &Frame,
+    res: Resolution,
+    reads: Reads,
+    keeps: &dyn Fn(scx_brep::Loop<'_>) -> bool,
+) -> Result<Region, BooleanError> {
+    face_loops_edges(face, side, frame, res, reads, keeps).map(|(region, _)| region)
+}
+
 /// A face read as a region: the region, and each use's edge with the segment it reads as.
 type FaceReading = (Region, Vec<(EdgeId, Segment)>);
 
@@ -315,6 +328,18 @@ fn face_region_edges(
     frame: &Frame,
     res: Resolution,
     reads: Reads,
+) -> Result<FaceReading, BooleanError> {
+    face_loops_edges(face, side, frame, res, reads, &|_| true)
+}
+
+/// [`face_region_edges`] of the loops that `keeps` names.
+fn face_loops_edges(
+    face: scx_brep::Face<'_>,
+    side: Side,
+    frame: &Frame,
+    res: Resolution,
+    reads: Reads,
+    keeps: &dyn Fn(scx_brep::Loop<'_>) -> bool,
 ) -> Result<FaceReading, BooleanError> {
     let zone = res.zone().mm();
     let id = face.id();
@@ -329,7 +354,7 @@ fn face_region_edges(
     }
     let mut loops: Vec<Vec<Segment>> = Vec::new();
     let mut edges: Vec<(EdgeId, Segment)> = Vec::new();
-    for lp in face.loops() {
+    for lp in face.loops().filter(|&lp| keeps(lp)) {
         let mut segs = Vec::with_capacity(lp.len());
         for u in lp.uses() {
             let (s, h) = local(frame, u.start().point());

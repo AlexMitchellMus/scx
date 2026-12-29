@@ -695,3 +695,43 @@ fn a_crossing_lost_from_both_solids_is_refused() {
     let ended = imprinted(&sheet, 6, Dangling::Refused).unwrap();
     assert_eq!(counts(&ended, Side::A), [1; 6]);
 }
+
+/// A plate `n` holes by `n`, 5 apart, and one more hole between four of them (#2478): the holes it
+/// does not reach keep their records as they are, pcurves and what those owe, and are not walked,
+/// so the imprint's work is the same beside 4 holes and beside 36.
+#[test]
+fn the_work_of_a_hole_does_not_grow_with_the_holes_beside_it() {
+    let doc = Document::default();
+    let mut works = Vec::new();
+    for n in [2_u32, 6] {
+        let wide = 5.0 * f64::from(n);
+        let mut plate = cuboid([0.0; 3], [wide, wide, 5.0], doc);
+        let (settings, stop) = (scx_brep::op::Settings::new(), Stop::new());
+        for k in 0..n * n {
+            let [x, y] = [k % n, k / n].map(|i| 2.5 + 5.0 * f64::from(i));
+            let mut own = Scratch::new();
+            let trace = scx_brep::op::NoTrace;
+            let mut cx = scx_brep::op::Cx::new(&doc, &settings, &mut own, &stop, &trace);
+            let hole = cyl([x, y, -1.0], Z, X, 1.0, 7.0, doc);
+            plate = crate::boolean(&plate, &hole, crate::BooleanOp::Subtract, &mut cx)
+                .unwrap()
+                .body;
+        }
+        let (m, work) = imp(&plate, &cyl([5.0, 5.0, -1.0], Z, X, 1.0, 7.0, doc)).unwrap();
+        works.push(work);
+        for f in plate.faces().filter(|f| f.loops().len() > 1) {
+            if !matches!(f.surface(), Surface::Plane(_)) {
+                continue;
+            }
+            let was = &f.record().loops;
+            assert_eq!(was.len() as u32, 1 + n * n);
+            let pieces = &m.pieces[&(Side::A, f.id())];
+            assert_eq!(pieces.len(), 2, "the face less the hole, and the disc");
+            // the holes, and the new one last
+            let now = &m.draft.face(f.id()).unwrap().record().loops;
+            assert_eq!(now.len(), was.len() + 1);
+            assert_eq!(now[1..was.len()], was[1..]);
+        }
+    }
+    assert_eq!(works[0], works[1], "{works:?}");
+}

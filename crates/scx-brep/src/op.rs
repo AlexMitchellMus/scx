@@ -2511,14 +2511,18 @@ pub fn afresh(
 /// loops on a face itself. A writer of a face the draft holds ([`Draft::write_pcurves`](
 /// crate::Draft::write_pcurves) and its kin) does so on its own.
 pub fn carry_debts(was: &[(EdgeId, Sense, Arc<Recorded>)], loops: &mut [LoopRecord]) {
-    let owing: Vec<_> = (was.iter())
-        .filter(|(_, _, r)| r.basis.owes().is_some())
-        .collect();
+    let of = |edge: EdgeId, sense: Sense| (edge, sense == Sense::Forward);
+    let mut owing: BTreeMap<_, Vec<&Arc<Recorded>>> = BTreeMap::new();
+    for (e, s, r) in was {
+        if r.basis.owes().is_some() {
+            owing.entry(of(*e, *s)).or_default().push(r);
+        }
+    }
     if owing.is_empty() {
         return;
     }
     for w in loops.iter_mut().flat_map(|l| &mut l.uses) {
-        for (_, _, r) in owing.iter().filter(|o| (o.0, o.1) == (w.edge, w.sense)) {
+        for r in owing.get(&of(w.edge, w.sense)).into_iter().flatten() {
             w.bound = afresh(Some(r), w.bound.take(), of_pcurve_gap);
         }
     }
