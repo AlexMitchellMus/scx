@@ -16,7 +16,9 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, CornerChoice, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, CornerAt, CornerChoice, Size, TurnChoice, blend_with,
+};
 use scx_bodyq::{ContinuityTolerances, Order, continuity, face_surface};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -594,4 +596,45 @@ fn step_mixed_corner_g2_rolling_ball() {
         got.done.body.faces().count(),
         vol(&got.done.body)
     );
+}
+
+#[test]
+fn five_edge_tower_mitre_turn_plus_mixed_g2_rolling_ball() {
+    let body = tower_body();
+    let v_turn = body
+        .vertices()
+        .find(|v| (v.point() - p(-20.0, 20.0, 20.0)).length() < 1e-6)
+        .unwrap()
+        .id();
+    let edges = [
+        edge_at(&body, p(0.0, 20.0, 20.0)),
+        edge_at(&body, p(-20.0, 20.0, 0.0)),
+        edge_at(&body, p(-10.0, 10.0, 28.3)),
+        edge_at(&body, p(0.0, 10.0, 20.0)),
+        edge_at(&body, p(-10.0, 0.0, 20.0)),
+    ];
+    let asks = vec![BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Radius(mm(2.0)),
+        section: G2_UNI,
+    }];
+    let opts = BlendOptions {
+        corner: CornerChoice::RollingBall,
+        corner_at: vec![CornerAt {
+            vertex: v_turn,
+            corner: CornerChoice::Auto,
+        }],
+        turn: TurnChoice::Mitre,
+        ..BlendOptions::default()
+    };
+    let doc = Document::with_resolution(body.resolution());
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let got = blend_with(&body, &asks, &opts, &mut cx)
+        .expect("5-edge tower with G2 mitre turn + G2 mixed rolling ball");
+    let b = &got.done.body;
+    let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
+    assert!(b.faces().len() >= 17, "faces={}", b.faces().len());
 }
