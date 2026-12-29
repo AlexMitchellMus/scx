@@ -2,8 +2,8 @@
 //! The faces that a moved flat face runs on past (row `PF10599`, Brett's D188).
 //!
 //! A slope pushed up beside a step draws back along the step's wall. Where the wall ends, at a
-//! corner with the step's top, the slope could go on over the top or stop flush with it. Both are
-//! right bodies, and nothing in the body says which was meant. It goes on: it keeps meeting
+//! corner with the step's top, the slope could go on over the top or stop flush with it. Nothing
+//! in the body says which was meant. It goes on: it keeps meeting
 //! its neighbours on their continued planes, and a lip stands out past the top. That is said
 //! ([`WarningKind::EndRunsOn`]). So it is for the end of a chamfer or of a step pushed out past the
 //! side of the block, and for each of them the other way about, as a pocket.
@@ -56,6 +56,7 @@
 //! rows PF11338 and PF11339). Round the edge of a wall it runs on past one face, and that is said too. Round the
 //! next edge of that face, past another, it is refused, and the three faces are named.
 mod gone_round;
+mod over_holes;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -168,7 +169,8 @@ pub fn say_runs_on<K>(
 
 /// `made` with those of `new` that it does not say yet.
 fn with_warnings<K>(mut made: Done<K>, mut new: Vec<Warning>) -> Done<K> {
-    new.retain(|w| !made.report.warnings.contains(w));
+    let known: BTreeSet<Warning> = made.report.warnings.iter().copied().collect();
+    new.retain(|w| !known.contains(w));
     if !new.is_empty() {
         made.report.warnings.extend(new);
         made.report.warnings.sort();
@@ -242,7 +244,7 @@ fn refuse_spent<K>(
             };
             if !body.face(*x).is_none_or(stays) {
                 let of = End::of(body, *x, to, meter)?;
-                others.push(of.map_or(Sweep::Any, |o| Sweep::Flat(o.at, o.ahead, o.travel)));
+                others.push(of.map_or(Sweep::Any, |o| Sweep::Flat(*x, o.at, o.ahead, o.travel)));
             }
         }
         let round = end.gone_round(picks, &made.body, read, &others, proofs, meter)?;
