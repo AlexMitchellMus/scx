@@ -213,7 +213,8 @@ fn wedges_of_a_ball_that_close_it_join_into_it() {
         [(0.0, 90.0), (90.0, 270.0)],
         [(-60.0, 120.0), (60.0, 240.0)],
         [(37.0, 350.0), (27.0, 10.0)],
-        // lying over each other, on one side and on both
+        // lying over each other, on one side and on both; solidcore loses the last
+        // (`bug:pin-wide-ball-wedges-united-hold-nothing`)
         [(0.0, 200.0), (170.0, 190.0)],
         [(0.0, 200.0), (180.0, 200.0)],
         [(-90.0, 350.0), (90.0, 350.0)],

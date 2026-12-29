@@ -178102,3 +178102,13 @@ A shaft of 15 between flats at x = 6 and x = -3, the edge at x = 6 chamfered 1.8
 - **A half-space cut skewed by rounding.** The plane cut of a region took its direction in the wall from the edge crossed with the wall's normal. For a wall square to the edge that is nothing but rounding on a body turned in space. It is taken across the foot there. No wall came that way before this row.
 - **Left:** upright walls past the edge (the swept corner is not cut by the plate); a NURBS floor (PF9922, PF10854); a floor that turns in within the band's reach.
 - Tests: `sharp_foot_past_sides.rs`; `overflow.rs` holds the single band to its volume; the lab's `named.rs` the chamfer past a ledge; `foot_over_drawn_lines.rs` now builds the user's triangle at 2.5 with its drawn lines. Lab: foot_over_split_lines has the triangle's volume past the edges. sampled: none new. retries: none new.
+
+## PF11801 as built (12-29): wedges of one ball, each its own turn, close into the ball
+
+- **Case.** Two half balls, each its own `revolve`, united: refused `pcurve_loop_winds`. So were every two wedges that close a ball between them, a wedge joined with a whole ball whose seam lies elsewhere, and three or four wedges at the last join.
+- **Cause.** Each turn starts its sphere's angle at its own first side, so the pieces share no uv. A group that covers its whole surface keeps for its seam an edge whose two uses lie a period apart (`Seams::KeptOnNet`), which is read only of pieces in one frame. Of these no edge was kept, and only passes of the poles were left of the loops. Wedges cut from one ball share its frame and joined.
+- **solidcore's route.** `SmMerge::boolean_post_process` (`boolean/merge/p1.rs`) merges the two faces of an edge and calls `complete_merged_face_seam` (`topology/face/p1.rs`: `has_seam_problem_in_brep_mut`, then `split_at_seam_notified`), which cuts the merged face along its surface's own seam where that is missing.
+- **As built.** `build::whole::slits`, asked before the walk where a group covers its whole surface and its pieces are not in one frame: the shortest run of the group's own edges from one pole to the other, one on the surface's seam line first. The walk keeps the run as slits and the exact writer places its two uses a period apart, as for a group with a handle (`build::handles`). Where no piece ends on the seam line the ball's seam lies where the pieces met. The edges are exact and no face is cut; solidcore's own seam there would be a new edge.
+- **Difference.** solidcore leaves the ball in two faces with the edges they met at; scx gives the ball's one face with one seam.
+- Tests: `turned_wedges.rs` in `scx-local`. sampled: none. retries: none.
+- solidcore bug: `bug:pin-wide-ball-wedges-united-hold-nothing`.

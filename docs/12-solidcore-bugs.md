@@ -50,6 +50,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-torus-box-corner-folded-round`](#pin-torus-box-corner-folded-round): every edge of a torus cut by a box rounded past the size where the ball folds at the corner gives corner rounds that cross themselves, passed as sound.
 - [`pin-torus-box-one-curve-folded-patch`](#pin-torus-box-one-curve-folded-patch): one upright edge and one cut curve of a torus cut by a box, rounded 0.75 or 1 in one blend, meet in a corner patch that turns over against both rounds, passed as sound.
 - [`oblong-pyramid-apex-filled`](#oblong-pyramid-apex-filled): four equal rounds at the apex of a pyramid on an oblong base get a fill, not the two balls and the ridge's round a rolling ball leaves.
+- [`pin-wide-ball-wedges-united-hold-nothing`](#pin-wide-ball-wedges-united-hold-nothing): two wedges of a ball, 350 degrees each and half a turn apart, united, give a body of volume 0 for the whole ball.
 - [`leant-ball-parts-united-lose-the-ball`](#leant-ball-parts-united-lose-the-ball): two parts of one ball made in frames whose poles stand apart, united back into the ball, give volume 0 to 469 of 523.6.
 - [`rod-sunk-just-under-the-zone-two-lumps`](#rod-sunk-just-under-the-zone-two-lumps): a rod lying on a box, sunk into it by the resolution to within rounding, united, gives two solids whose faces cross.
 - [`rejoined-bore-rims-left-in-pieces`](#rejoined-bore-rims-left-in-pieces): a block cut at a partition across a bore and united again keeps four vertices on the bore's rims, at every place, and one pick on a rim blends a piece of it.
@@ -686,6 +687,16 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: 631.765288105, 12 faces, on planes (row BL29c) and on a twin put on its planes (row PF7984). On the nets themselves, geometry promotion off, Auto gives solidcore's fill (row PF7985).
 - Evidence: crates/scx-blend/tests/line_turn_twins.rs `an_oblong_pyramids_apex_on_its_twin_is_the_planes_ridge`.
 - Seen: pin c72e97cac7.
+
+### `pin-wide-ball-wedges-united-hold-nothing`
+
+**Two wedges of one ball that lie over each other on both sides, each its own turn, are united into a body of volume 0.**
+- Input: the half disc of radius 5 beside the z axis turned 350 degrees about it from the angle `s`, united with the same turned 350 degrees from `s + 180`; `s` = -180, -120, -60, 0, 60, 120, both orders.
+- Truth: the whole ball, `500 pi / 3` = 523.5987755983. Each wedge lacks 10 degrees, and the other covers them.
+- solidcore (pin 97225bb2a3, every upstream fix on): volume 0 in all twelve, and its own check fails each; one face with one edge in some, two faces with three edges in one. Radius 4 the same at 18 starts. Wedges of 200 degrees half a turn apart are right in volume, as are wedges that only touch.
+- scx (PF11801): the ball, one face with one seam, Full clean.
+- Evidence: scx-local `tests/turned_wedges.rs`, `wedges_of_a_ball_that_close_it_join_into_it`.
+- Row: PF11801. Seen: pin 97225bb2a3.
 
 ### `leant-ball-parts-united-lose-the-ball`
 
