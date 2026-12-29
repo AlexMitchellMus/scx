@@ -934,7 +934,7 @@ impl Soup {
         // without one nothing has closed.
         let mut turns: BTreeSet<EdgeId> = BTreeSet::new();
         // Those of them between faces that stay ([`shown`]).
-        let mut passed: Vec<shown::Turned> = Vec::new();
+        let mut backs: BTreeMap<EdgeId, Round> = BTreeMap::new();
         // Each use's corners at its start and end, by (edge, face).
         let mut ends: BTreeMap<(EdgeId, FaceId), (usize, usize)> = BTreeMap::new();
         // Each corner of four faces read once, so every face round it takes one split.
@@ -1093,27 +1093,31 @@ impl Soup {
                     let along = u.end().point() - u.start().point();
                     let to = get(&b.points, end, ZERO) - get(&b.points, second, ZERO);
                     if to.dot(along) < -APART * tol * along.length() {
-                        let new = turns.insert(u.edge().id());
+                        turns.insert(u.edge().id());
                         let (i0, i1) = ((i + k - 1) % k, (i + 1) % k);
                         let still = |j: usize| !get(&goes, j, true);
-                        let one = |j: usize| {
-                            let (a, b) = get(&at_start, j, (0, 1));
-                            a == b
+                        // What ends it here, where this face has one corner there. Where a corner of four
+                        // parts, one of the edge's two faces has two and the other one tells.
+                        let ended = |corner: usize, j: usize| {
+                            let (a, b) = get(&at_start, corner, (0, 1));
+                            (a == b).then(|| (get(&across, j, 0), still(j)))
                         };
-                        if new
-                            && (me.d != 0.0 || !still(i))
-                            && still(i0)
-                            && still(i1)
-                            && one(i)
-                            && one(i1)
-                        {
-                            let plane = |key| get(&b.planes, key, Pl { n: ZERO, c: 0.0 });
-                            passed.push(shown::Turned {
-                                sides: [plane(fk), plane(get(&across, i, 0))],
-                                ends: [i0, i1].map(|j| plane(get(&across, j, 0))),
-                                to: [second, end].map(|p| get(&b.points, p, ZERO)),
-                                back: turned,
-                            });
+                        let [a, z] = [ended(i, i0), ended(i1, i1)];
+                        let it = backs.entry(u.edge().id()).or_insert_with(|| Round {
+                            start: u.start().id(),
+                            sides: [fk, get(&across, i, 0)],
+                            moves: [me.d != 0.0, !still(i)],
+                            ends: [None; 2],
+                            to: [second, end].map(|p| get(&b.points, p, ZERO)),
+                            back: turned,
+                        });
+                        let mine = if it.start == u.start().id() {
+                            [a, z]
+                        } else {
+                            [z, a]
+                        };
+                        for (end, mine) in it.ends.iter_mut().zip(mine) {
+                            *end = end.or(mine);
                         }
                     }
                 }
@@ -1223,6 +1227,10 @@ impl Soup {
         if !soup.closed() {
             return Err(topology(asks));
         }
+        let passed: Vec<_> = backs
+            .values()
+            .filter_map(|x| x.passed(&soup.planes))
+            .collect();
         if soup.shows(&passed, tol, budget, stop)? {
             return Err(topology(asks));
         }
@@ -1978,6 +1986,38 @@ fn canonical(pl: Pl) -> (Vec3, f64) {
         }
     }
     (pl.n * sign, pl.c * sign)
+}
+
+/// An edge that comes out the other way round, as its two faces tell of it.
+struct Round {
+    /// Where the use it was first read from starts.
+    start: VertexId,
+    /// The planes of its two faces, that use's first, and whether each moves.
+    sides: [Key; 2],
+    moves: [bool; 2],
+    /// The plane that ends it at either end, and whether that one stays.
+    ends: [Option<(Key, bool)>; 2],
+    /// Where its ends come to.
+    to: [Vec3; 2],
+    /// Whether that use runs the other way round its face's outward normal.
+    back: bool,
+}
+
+impl Round {
+    /// Read for the piece beside it ([`shown`]): an edge of a moved face between two that stay.
+    fn passed(&self, planes: &[Pl]) -> Option<shown::Turned> {
+        let [Some((a, true)), Some((z, true))] = self.ends else {
+            return None;
+        };
+        let [on, over] = self.sides;
+        let plane = |key| get(planes, key, Pl { n: ZERO, c: 0.0 });
+        self.moves.contains(&true).then(|| shown::Turned {
+            sides: [on, over].map(plane),
+            ends: [a, z].map(plane),
+            to: self.to,
+            back: self.back,
+        })
+    }
 }
 
 /// How a corner of the body parts in the raw offset.
