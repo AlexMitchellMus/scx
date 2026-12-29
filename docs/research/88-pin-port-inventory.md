@@ -178400,3 +178400,34 @@ Offset Face on the wall of a pocket or bar whose roof folds, the next wall leani
 - **Measured** on 14,370 moves at the origin, against 0.2.0: no right one is lost and none is newly wrong. Of the 37 that 0.1.0 refused and 0.2.0 gave wrong, 36 are refused; the other is a bar 8 wide made thinner by 7.9, the edge of the kind left alone, and it carries the warning. 1,278 moves wrong in both versions stay wrong. The 84 of PF11885 stay refused.
 - **Right moves it refuses:** past two folds another face ends the edge, and the piece the test reads is not the one in the raw offset. SolidCraft's tables hold 155 right moves that 0.2.0 built and this refuses by name: 73 of 1,540 shapes with two and three folds, 82 of 3,600 with folds 0.003 to 1 mm apart. The tables above have none of that kind. Accepted for 0.3.0; PF11636 and PF11885 stay open.
 - Tests: `wall_shows_past_a_fold.rs`, the unit tests in `shown.rs`. sampled: none new. retries: none. slow-downs: only where such an edge turns round, up to five winding numbers of the raw offset and of the body for each.
+
+## PF12207 as built (12-29, loft-shell-1): a curved joint's image runs on along the walls, not along its tangent
+
+- **Row.** PF12207 (tier B): a loft through three sections, its walls tangent to each other along
+  their joints, shelled with an end open, was a defect: `Pcurves(LoopOpen)`, a wall's loop open in
+  `(u, v)` by an amount in proportion to the wall. Closed it was built, and through two sections too.
+- **Cause.** Past an end whose vertex has no image, `stations::creases` runs a carried edge on
+  (PF2722) where the source edge's end tangent lies on both walls' continued surfaces. A joint
+  through two sections is a ruling and lies there. One through three is curved along the loft, and a
+  spline wall is continued as its own polynomial, so the tangent leaves both walls at once, nothing
+  was run on, and the image ended short of the opening.
+- **Rule** (`crates/scx-offset/src/stations.rs`, `creases`, `RunOn`, `smooth_image`). Where both uses
+  of the edge are lines in `(u, v)`, the run-on is those lines run on, evaluated on the two continued
+  faces: the pin runs on the edge's UV curve and lifts it to the extended surface
+  (`extend_trim_edges`). The two points must be one to the zone at every station, and the moves agree
+  to the tangent sector as before; how far is as before (PF2722, PF8954). The end tangent stays for a
+  use that is not a line in `(u, v)`.
+- **Results.** Slots 6 x 8, 7.5 x 10 and 6 x 8 (half length by radius) through 18, wall 0.3, 1 and 2:
+  599.883, 1914.392 and 3591.994 open at one end, 1583.774 at wall 1 open at both, each clean under
+  the Full check and within 5e-7 of an integral that reads nothing of the kernel. The same far out
+  (1e5), tilted, upside down, with the section started at any of its corners, at a hundredth of the
+  size, and for lofts through unlike sections. At a thousand times the size, wall 1000, it is built
+  under Sample and still refused under Prove (`TopologyChanges`), as before. Every loft that was
+  built before has the same volume to all printed digits. Past the opening a wall is continued as its
+  own polynomial and the pin's along its tangent, so where the walls lean in, volumes are a little
+  over the pin's: for these slots by 0.003, 0.11 and 0.80 at walls 0.3, 1 and 2, by the same integral
+  with the walls run on straight.
+- **Tests** (`crates/scx-offset/tests/loft_curved_joint_shell.rs`):
+  `a_loft_curved_along_its_joints_shells_open_to_its_integrated_volume`.
+- sampled: the run-on's stations are the image's own (`Owed::CreaseStations`), as before; no new
+  site. retries: none. slow-downs: none: two surface evaluations a check in place of two inversions.
