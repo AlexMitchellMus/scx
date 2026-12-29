@@ -17,7 +17,8 @@
 //! coefficients there, each the polar form of the stored control points at `a` and `b`, in
 //! intervals: nothing is carried from one halving to the next. An edge on a part of a longer
 //! spline is read the same way, its end spans from the edge's own parameters on: a cut
-//! spline's control points are rounded, and that rounding would be lost ([`Flat`]). The points
+//! spline's control points are rounded, and that rounding would be lost ([`Flat`]). A conic's
+//! poles and weights are intervals from the start ([`super::conic_spans`]). The points
 //! are taken less the first one, so a short curve far from the axis keeps its chord, and
 //! crossed with the axis, which takes off their height. With `X / W` the curve so, `C` the
 //! axis, `Y = X - W C` and `V = X' W - X W'` (`X'` and `W'` by the derivative's own control
@@ -45,6 +46,7 @@ use crate::MakeError;
 use crate::sweep_solid::SweepSolidError;
 
 use super::AxisSide;
+use super::conic_spans::ConicSpans;
 
 /// How closely a stretch's distances are read, as a part of the zone.
 const SLACK: f64 = 1.0 / 1024.0;
@@ -94,7 +96,7 @@ impl<'a> Work<'a> {
     }
 }
 
-type Triple = [Ivl; 3];
+pub(super) type Triple = [Ivl; 3];
 
 fn dot(a: &Triple, b: &Triple) -> Ivl {
     a.iter()
@@ -116,16 +118,27 @@ fn crossed(&[x, y, z]: &Triple, a: Vec3) -> Triple {
     ]
 }
 
-/// An edge's curve in a plane square to the axis, as it is stored.
-pub(super) struct Flat<'a> {
-    pub(super) form: &'a NurbsCurve<3>,
-    /// The part of the form's domain the edge runs over.
-    pub(super) range: [f64; 2],
-    /// The control points are given about this point.
-    pub(super) from: Point3,
-    /// How far each coordinate of a control point may be off, and each weight as a part of
-    /// itself: 0 for a stored spline, whose control points are the curve.
-    pub(super) loose: [f64; 2],
+/// An edge's curve in a plane square to the axis.
+pub(super) enum Flat<'a> {
+    /// A spline as it is stored, and the part of its domain the edge runs over: its control
+    /// points and weights are the curve.
+    Stored {
+        form: &'a NurbsCurve<3>,
+        range: [f64; 2],
+    },
+    /// The edge's arc of a conic, enclosed.
+    Conic(ConicSpans),
+}
+
+/// The spans an edge runs over, each control point about `from + base`.
+struct Spans {
+    degree: usize,
+    knots: Vec<f64>,
+    range: [f64; 2],
+    from: Point3,
+    base: [f64; 3],
+    points: Vec<(Triple, Ivl)>,
+    twins: Vec<bool>,
 }
 
 /// The spans of the curve the edge runs over, about their first control point, crossed with
@@ -218,23 +231,9 @@ fn product<A, B>(a: &[A], b: &[B], by: &[Vec<Ivl>], of: impl Fn(&A, &B) -> Ivl) 
     out
 }
 
-impl Spline {
-    /// Pays for the control points first. `None` for a curve of degree 0, with a weight not
-    /// positive in a span the edge runs over, of so high a degree that a binomial coefficient
-    /// is not exact, or for a range past the curve's domain.
-    pub(super) fn new(
-        flat: &Flat<'_>,
-        origin: Point3,
-        axis: Vec3,
-        zone: f64,
-        work: &mut Work<'_>,
-    ) -> Result<Option<Self>, SweepSolidError> {
-        work.read(flat.form.points().len())?;
-        Ok(Self::read(flat, origin, axis, zone))
-    }
-
-    fn read(flat: &Flat<'_>, origin: Point3, axis: Vec3, zone: f64) -> Option<Self> {
-        let (form, [lo, hi], from) = (flat.form, flat.range, flat.from);
+impl Spans {
+    /// `None` for a spline of degree 0 or a range past its domain.
+    fn stored(form: &NurbsCurve<3>, [lo, hi]: [f64; 2]) -> Option<Self> {
         let p = form.degree();
         let count = form.points().len();
         let u = form.knots();
@@ -251,13 +250,9 @@ impl Spline {
             .filter(spans)
             .find(|&k| u.get(k + 1).is_some_and(|&b| hi <= b))?;
         let stored = form.points().get(first - p..=last)?;
-        let knots = u.get(first - p..=last + p + 1)?.to_vec();
         let base = *stored.first()?;
-        let [off, part] = flat.loose;
-        let about = |x: Ivl, e: f64| {
-            if e > 0.0 { x + Ivl::new(-e, e) } else { x }
-        };
-        let points: Vec<(Triple, Ivl)> = stored
+        let [bx, by, bz] = base;
+        let points = stored
             .iter()
             .zip(first - p..)
             .map(|(&[x, y, z], i)| {
@@ -265,24 +260,89 @@ impl Spline {
                     .weights()
                     .and_then(|w| w.get(i).copied())
                     .unwrap_or(1.0);
-                let w = about(Ivl::from(w), part * w.abs());
-                let [bx, by, bz] = base;
                 let d = [
-                    about(Ivl::difference(x, bx), off),
-                    about(Ivl::difference(y, by), off),
-                    about(Ivl::difference(z, bz), off),
+                    Ivl::difference(x, bx),
+                    Ivl::difference(y, by),
+                    Ivl::difference(z, bz),
                 ];
-                (crossed(&d, axis).map(|x| x * w), w)
+                (d, Ivl::from(w))
             })
+            .collect();
+        Some(Self {
+            degree: p,
+            knots: u.get(first - p..=last + p + 1)?.to_vec(),
+            range: [lo, hi],
+            from: Point3::ORIGIN,
+            base,
+            points,
+            twins: stored
+                .iter()
+                .zip(stored.iter().skip(1))
+                .map(|(p, q)| p == q)
+                .collect(),
+        })
+    }
+
+    /// The arc's spans, about the middle of what holds its first pole.
+    fn conic(c: &ConicSpans) -> Option<Self> {
+        let base = c.poles.first()?.0.map(Ivl::mid);
+        let [bx, by, bz] = base.map(Ivl::from);
+        Some(Self {
+            degree: 2,
+            knots: c.knots.clone(),
+            range: [*c.knots.first()?, *c.knots.last()?],
+            from: c.from,
+            base,
+            points: c
+                .poles
+                .iter()
+                .map(|&([x, y, z], w)| ([x - bx, y - by, z - bz], w))
+                .collect(),
+            // a conic moves all along
+            twins: vec![false; c.poles.len() - 1],
+        })
+    }
+}
+
+impl Spline {
+    /// Pays for the control points first. `None` for a curve of degree 0, with a weight not
+    /// positive in a span the edge runs over, of so high a degree that a binomial coefficient
+    /// is not exact, or for a range past the curve's domain.
+    pub(super) fn new(
+        flat: &Flat<'_>,
+        origin: Point3,
+        axis: Vec3,
+        zone: f64,
+        work: &mut Work<'_>,
+    ) -> Result<Option<Self>, SweepSolidError> {
+        work.read(match flat {
+            Flat::Stored { form, .. } => form.points().len(),
+            Flat::Conic(c) => c.poles.len(),
+        })?;
+        let spans = match flat {
+            Flat::Stored { form, range } => Spans::stored(form, *range),
+            Flat::Conic(c) => Spans::conic(c),
+        };
+        Ok(spans.and_then(|s| Self::read(s, origin, axis, zone)))
+    }
+
+    fn read(spans: Spans, origin: Point3, axis: Vec3, zone: f64) -> Option<Self> {
+        let Spans {
+            degree: p,
+            knots,
+            range,
+            from,
+            base,
+            points,
+            twins,
+        } = spans;
+        let points: Vec<(Triple, Ivl)> = points
+            .iter()
+            .map(|&(d, w)| (crossed(&d, axis).map(|x| x * w), w))
             .collect();
         if !points.iter().all(|(_, w)| w.lo > 0.0) {
             return None;
         }
-        let twins: Vec<bool> = stored
-            .iter()
-            .zip(stored.iter().skip(1))
-            .map(|(p, q)| p == q)
-            .collect();
         // `(origin - from) - base`
         let away = |o: f64, f: f64, b: f64| Ivl::difference(o, f) - Ivl::from(b);
         let [bx, by, bz] = base;
@@ -298,7 +358,7 @@ impl Spline {
         Some(Self {
             degree: p,
             knots,
-            range: [lo, hi],
+            range,
             points,
             twins,
             centre,

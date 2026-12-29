@@ -80,9 +80,11 @@ use scx_surface::{
     Torus,
 };
 
+mod conic_spans;
 mod meridian;
 mod one_way;
 
+use conic_spans::ConicSpans;
 use one_way::{Flat, Spline, Work, clear_of_turn_axis, one_way};
 
 use crate::MakeError;
@@ -1335,26 +1337,14 @@ fn revolved(
                 return Err(off());
             }
             // A stored spline is read as it is stored, over the edge's own range: the form cut to
-            // it is rounded. A conic is read about its own origin: far out its control points are
-            // rounded, and a short arc's chord would lean.
-            let conic = match curve {
-                Curve::Nurbs(_) => None,
-                _ => Some(conic_about_itself(curve, interval)?.ok_or_else(off)?),
-            };
-            let flat = match (curve, &conic) {
-                (Curve::Nurbs(c), _) => Flat {
-                    form: c,
-                    range: [interval.min(), interval.max()],
-                    from: Point3::ORIGIN,
-                    loose: [0.0; 2],
-                },
-                (_, Some((form, from, loose))) => Flat {
+            // it is rounded. A conic is read from its own numbers, about its own origin: its
+            // form's poles and weights are rounded.
+            let flat = match curve {
+                Curve::Nurbs(form) => Flat::Stored {
                     form,
-                    range: [form.domain().min(), form.domain().max()],
-                    from: *from,
-                    loose: *loose,
+                    range: [interval.min(), interval.max()],
                 },
-                (_, None) => return Err(off()),
+                _ => Flat::Conic(ConicSpans::new(curve, interval).ok_or_else(off)?),
             };
             let Some(spline) = Spline::new(&flat, origin, axis, zone, &mut work)? else {
                 return Err(off());
@@ -1561,45 +1551,6 @@ fn square_level(
         .iter()
         .all(|c| (height(c) - h).abs() <= zone)
         .then_some(h)
-}
-
-/// The form of the conic `curve` over `interval` about its own origin, that origin, and how far
-/// its control points and weights may be off ([`Flat::loose`]). `None` where it has no form.
-fn conic_about_itself(
-    curve: &Curve,
-    interval: Extent1d,
-) -> Result<Option<(scx_nurbs::NurbsCurve<3>, Point3, [f64; 2])>, SweepSolidError> {
-    // A conic's size where its control points are rounded relative to it and not to themselves,
-    // with the angles they are taken at.
-    let turn = 1.0 + interval.min().abs().max(interval.max().abs());
-    let (from, size) = match curve {
-        Curve::Circle(c) => (c.frame().origin(), 2.0 * c.radius().mm() * turn),
-        Curve::Ellipse(c) => (
-            c.frame().origin(),
-            (c.semi_x().mm() + c.semi_y().mm()) * turn,
-        ),
-        Curve::Parabola(c) => (c.frame().origin(), 0.0),
-        Curve::Hyperbola(c) => (c.frame().origin(), 0.0),
-        _ => return Ok(None),
-    };
-    let (moved, shift) = curve
-        .transformed(&Affine::translation(Point3::ORIGIN - from))
-        .map_err(MakeError::from)?;
-    let Some(form) = shift
-        .extent(interval)
-        .and_then(|over| moved.nurbs_over(over).ok())
-    else {
-        return Ok(None);
-    };
-    let size = form
-        .points()
-        .iter()
-        .map(|&[x, y, z]| Vec3::new(x, y, z).length())
-        .fold(size, f64::max);
-    // A control point is two products of a size, a function of the parameter and a unit
-    // direction, a weight one such function: each within 64 roundings with room to spare.
-    let part = scx_num::certified::gamma(64);
-    Ok(Some((form, from, [part * size, part])))
 }
 
 /// Whether a point lies inside an edge, farther than the zone from both ends: `depth` is how
@@ -3274,12 +3225,7 @@ mod tests {
         at: [f64; 2],
         work: &mut Work<'_>,
     ) -> Result<Spline, SweepSolidError> {
-        let flat = Flat {
-            form,
-            range,
-            from: Point3::ORIGIN,
-            loose: [0.0; 2],
-        };
+        let flat = Flat::Stored { form, range };
         let origin = Point3::new(at[0], at[1], 0.0);
         Ok(Spline::new(&flat, origin, Vec3::Z, 1e-5, work)?.unwrap())
     }
@@ -3470,9 +3416,14 @@ mod tests {
         }
     }
 
-    /// Whether the wall of the spline's part `range`, turned about the upright line through
+    /// Whether the wall of the spline's part `range` is refused as an edge that turns back.
+    fn turns_back(form: &scx_nurbs::NurbsCurve<3>, range: [f64; 2], at: [f64; 2]) -> bool {
+        wall_turns_back(&Curve::Nurbs(Arc::new(form.clone())), range, at)
+    }
+
+    /// Whether the wall of the curve's part `range`, turned about the upright line through
     /// `at`, is refused as an edge that turns back.
-    fn turns_back(form: &scx_nurbs::NurbsCurve<3>, [a, b]: [f64; 2], at: [f64; 2]) -> bool {
+    fn wall_turns_back(curve: &Curve, [a, b]: [f64; 2], at: [f64; 2]) -> bool {
         use scx_brep::op::{NoTrace, Scratch, Settings};
         let doc = scx_brep::Document::default();
         let (mut scratch, stop, settings) = (
@@ -3485,11 +3436,10 @@ mod tests {
         let some = crate::block(&frame, [Length::from_mm(1.0); 3], &mut cx).unwrap();
         // named in a refusal only
         let edge = some.body.edges().next().unwrap().id();
-        let curve = Curve::Nurbs(Arc::new(form.clone()));
         let ends = [curve.point(a), curve.point(b)];
         let made = turned_surface(
             edge,
-            &curve,
+            curve,
             Extent1d::new(a, b).unwrap(),
             ends,
             Point3::new(at[0], at[1], 0.0),
@@ -3501,6 +3451,38 @@ mod tests {
             Ok(made) => made.turns_back,
             Err(SweepSolidError::Unsupported(SweepSolidUnsupported::TurnedEdge { .. })) => true,
             Err(e) => panic!("{e:?}"),
+        }
+    }
+
+    /// An ellipse's arc about its centre runs one way between its vertices, whole turns along
+    /// too, and folds where it passes one; likewise a hyperbola's branch and a parabola.
+    #[test]
+    fn a_conics_arc_is_judged_from_its_own_numbers() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let ellipse = Ellipse::new(frame, mm(2.0), mm(1.0), Sense::Forward).unwrap();
+        let hyperbola = scx_curve::Hyperbola::new(frame, mm(1.0), mm(1.0), Sense::Forward).unwrap();
+        let parabola = scx_curve::Parabola::new(frame, mm(1.0), Sense::Forward).unwrap();
+        let ellipse = Curve::from(ellipse);
+        for (range, folds) in [
+            ([0.0, 0.875], false),
+            ([4097.0, 4097.875], false),
+            ([4097.0, 4098.5], true),
+            ([4096.0, 4096.5], false),
+            ([4096.0, 4097.0], true),
+        ] {
+            let said = wall_turns_back(&ellipse, range, [0.0, 0.0]);
+            assert_eq!(said, folds, "{range:?}");
+        }
+        for curve in [Curve::from(hyperbola), Curve::from(parabola)] {
+            for (range, folds) in [
+                ([0.5, 2.0], false),
+                ([-2.0, -0.5], false),
+                ([-1.0, 2.0], true),
+            ] {
+                let said = wall_turns_back(&curve, range, [-1.0, 0.0]);
+                assert_eq!(said, folds, "{curve:?} {range:?}");
+            }
         }
     }
 
