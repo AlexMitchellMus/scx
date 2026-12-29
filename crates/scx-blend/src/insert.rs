@@ -4810,6 +4810,12 @@ impl NamedSize {
         };
         let own = match refused {
             InsertError::Plan(PlanError::Trace { ask, .. }) => Some(*ask),
+            // the end of one edge (row PF11160)
+            InsertError::BesideOpening {
+                edge,
+                why: crate::BesideWhy::WallEnds { .. },
+                ..
+            } => asks.iter().position(|a| a.edges.contains(edge)),
             _ => None,
         };
         let (fit_in, asked) = match own {
@@ -5009,6 +5015,11 @@ fn named_fit(refused: &InsertError, fit_in: FitIn, asked: f64) -> Option<f64> {
         InsertError::Geom { cause, .. } => radius_fit(cause)
             .filter(|_| not_chord)
             .map(|(_, fits)| fits),
+        // its own ask's, whatever it is given in (row PF11160)
+        InsertError::BesideOpening {
+            why: crate::BesideWhy::WallEnds { fits },
+            ..
+        } => Some(fits.mm()),
         _ => None,
     }
 }
@@ -5065,6 +5076,15 @@ fn unnamed(refused: InsertError) -> InsertError {
                 strip,
                 fits: None,
             },
+        },
+        InsertError::BesideOpening {
+            edge,
+            wall,
+            why: crate::BesideWhy::WallEnds { .. },
+        } => InsertError::BesideOpening {
+            edge,
+            wall,
+            why: crate::BesideWhy::WallEnds { fits: Length::ZERO },
         },
         refused => refused,
     }

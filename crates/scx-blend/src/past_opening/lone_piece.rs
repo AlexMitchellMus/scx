@@ -30,13 +30,15 @@
 //! reaches it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_bodyq::{OpeningWall, PastEnd};
 use scx_brep::op::{Cx, Done, Warning, WarningKind};
 use scx_brep::{Brep, Changes, EdgeId, Entity, Face, FaceId, Origin, Origins, VertexId};
 use scx_curve::Curve;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -46,6 +48,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
+use scx_surface::blend::Section;
 
 use super::{
     Columns, FIND, MARGIN, Made, Meter, Opened, PastOpening, Quadric, Support, alike, built,
@@ -69,10 +72,10 @@ pub enum BesideWhy {
     /// The flat end would lie past the piece beyond the opening, or before the picked one.
     PastThePart,
     /// The blend reaches past the wall's own end: a floor there, or another wall that the same
-    /// plane does not halve. The largest size (a radius, a chord or a chamfer's distance) that
-    /// stays on the wall.
+    /// plane does not halve. A blend that reaches just to that end stays on the wall.
     WallEnds {
-        /// That size.
+        /// The largest size (a radius, a chord or a chamfer's distance) that stays on it, where one is
+        /// shown to build ([`crate::NamedFit`]); else 0.
         fits: Length,
     },
     /// Something of the part stands in the opening.
@@ -98,6 +101,9 @@ impl std::fmt::Display for BesideWhy {
             Self::TwoWalls => "the opening's two ends lie on different walls",
             Self::AlongTheEdge => "the opening's axis runs too near the edge's direction",
             Self::PastThePart => "the flat end would lie past the pieces of the edge",
+            Self::WallEnds { fits } if fits.mm() <= 0.0 => {
+                "the blend reaches past the end of the opening's wall"
+            }
             Self::WallEnds { fits } => {
                 return write!(
                     f,
@@ -138,6 +144,9 @@ pub(crate) struct LoneEnd {
     plane: (Point3, Vec3),
     /// The corners of a polygon about the blend's section, from the edge.
     about: Vec<Vec3>,
+    /// The centre and radius of the arc the blend's own section is, where it is one; its chord, or a
+    /// curve between the chord and the edge, else.
+    ball: Option<(Vec3, f64)>,
     /// The far end of the piece past the opening, along `onward` from `at`.
     far: f64,
     /// The edge's two faces cut square to it, and its bend.
@@ -176,8 +185,8 @@ pub(super) struct Notch {
     span: [f64; 2],
     /// Where the edge's line meets the end's plane, and the plane's normal.
     end: (Point3, Vec3),
-    /// A circle on the plane that holds the blend's section: its centre and radius.
-    about: (Point3, f64),
+    /// The blend's section on the plane.
+    section: Outline,
     /// The opening's wall, and the pick.
     pub(super) wall: FaceId,
     pub(super) edge: EdgeId,
@@ -203,10 +212,15 @@ impl Notch {
     }
 
     /// Whether nothing of the filled part `cut`, less the notch, but the opening's own rim and the
-    /// picked edge's two faces lies on the end's plane as far as the blend's section reaches: no
-    /// other opening, boss, rib or thin wall. `flat` are the faces to look at, those of the
-    /// notch and, for a flat wall, the wall; `sides` the edge's two faces and `rim` the wall's own
-    /// edges, as they are on `cut`.
+    /// picked edge's two faces comes to the blend's section on the end's plane, or nearer to it than
+    /// the resolution: no other opening, boss, rib or thin wall. `flat` are the faces to look at,
+    /// those of the notch and, for a flat wall, the wall; `sides` the edge's two faces and `rim` the
+    /// wall's own edges, as they are on `cut`.
+    ///
+    /// The section is the blend's own outline ([`Outline`]), and each edge there is proved apart
+    /// from it over its whole length (row `PF11160`). What carries one of the two faces on where a
+    /// rail lies at that face's very end starts on the outline: it is proved apart from twice the
+    /// resolution on.
     ///
     /// # Errors
     ///
@@ -220,6 +234,9 @@ impl Notch {
         cx: &mut Cx<'_>,
     ) -> Result<bool, InsertError> {
         let before = m.budget.used();
+        let zone = cx.doc.resolution().zone().max(cut.resolution().zone());
+        // a wall exactly as thin as the resolution stays, whatever its coordinates round to
+        let gap = (2.0 * zone.mm() - self.fine).max(0.0);
         let mut free = false;
         'faces: for &f in flat.iter().filter(|f| self.holds(cut, **f)) {
             let Some(face) = cut.face(f) else { continue };
@@ -233,18 +250,36 @@ impl Notch {
                 {
                     continue;
                 }
-                let on = [e.id()];
-                free = match scx_bodyq::closest_to_point(
-                    cut,
-                    &[],
-                    &on,
-                    self.about.0,
-                    &mut m.budget,
-                    cx.stop,
-                ) {
-                    Ok(Some(c)) => c.distance.mm() > self.about.1 + self.fine,
+                let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                    free = false;
+                    break 'faces;
+                };
+                // its ends at a rail, where one of the edge's faces ends
+                let carries = e.ends().map(|v| {
+                    faces_at(cut, v).iter().any(|f| sides.contains(f))
+                        && cut
+                            .vertex(v)
+                            .is_some_and(|v| self.section.at_a_rail(v.point(), self.fine))
+                });
+                let (over, gap) = if carries.contains(&true) {
+                    if let Some(over) = past_ends(curve, *interval, carries, 2.0 * self.fine) {
+                        (over, 0.0)
+                    } else {
+                        // an edge no longer than that at the rail is not told from what comes after it
+                        free = false;
+                        break 'faces;
+                    }
+                } else {
+                    (*interval, gap)
+                };
+                let gap = Length::from_mm(gap);
+                free = match self
+                    .section
+                    .clear_of(curve, over, gap, &mut m.budget, cx.stop)
+                {
+                    Ok(clear) => clear,
                     Err(x) if stops(x.kind()) => return Err(stopped(x.kind(), cx)),
-                    Ok(None) | Err(_) => false,
+                    Err(_) => false,
                 };
                 if !free {
                     break 'faces;
@@ -259,6 +294,139 @@ impl Notch {
     /// Its solid.
     pub(super) fn solid(&self, m: &mut Meter, cx: &mut Cx<'_>) -> super::Step<Brep> {
         m.prism(&self.frame, self.sides.clone(), Vec::new(), self.span, cx)
+    }
+}
+
+/// `interval` of `curve` less what lies within `reach` of its ends that `carry` a face on: all of it
+/// where a piece left out is not shown to stay there.
+fn past_ends(curve: &Curve, interval: Extent1d, carry: [bool; 2], reach: f64) -> Option<Extent1d> {
+    let mut ends = [0.0, 1.0];
+    let carried = ends.iter_mut().zip(carry).enumerate();
+    for (k, (end, _)) in carried.filter(|(_, (_, carry))| *carry) {
+        let place = |s: f64| interval.evaluate(if k == 0 { s } else { 1.0 - s });
+        let from = curve.point(place(0.0));
+        let near = |s: f64| curve.point(place(s)).distance(from) <= reach;
+        // halved until within reach, then the place it leaves
+        let mut hi = 1.0;
+        while hi > f64::EPSILON && !near(0.5 * hi) {
+            hi *= 0.5;
+        }
+        let mut lo = 0.5 * hi;
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            if near(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        // a curve that leaves and comes back is not cut short: its box holds all of it
+        let (a, b) = (place(0.0).min(place(lo)), place(0.0).max(place(lo)));
+        if a < b {
+            let held = curve.enclose_over(a, b);
+            let off = [(held.x, from.x), (held.y, from.y), (held.z, from.z)];
+            let far = |(x, at): (Ivl, f64)| (x.lo - at).abs().max((x.hi - at).abs());
+            if off
+                .into_iter()
+                .map(far)
+                .any(|d| d.is_nan() || d > 2.0 * reach)
+            {
+                continue;
+            }
+        }
+        *end = if k == 0 { hi } else { 1.0 - hi };
+    }
+    let [a, b] = ends;
+    Extent1d::new(interval.evaluate(a), interval.evaluate(b)).filter(|_| a < b)
+}
+
+/// The outline of a blend's section on a plane across the edge: along one face from the edge to its
+/// rail, along the blend to the other rail, and back.
+#[derive(Debug, Clone)]
+struct Outline {
+    /// The edge and the two rails.
+    corners: [Point3; 3],
+    /// The three parts, in that order.
+    parts: [Part; 3],
+}
+
+/// One part of an [`Outline`]: a segment, or a conic arc less than half round.
+#[derive(Debug, Clone, Copy)]
+struct Part {
+    ends: [Point3; 2],
+    /// Where an arc's tangents at its ends meet, and the cosine of half its turn.
+    bow: Option<(Point3, f64)>,
+}
+
+impl Part {
+    /// The part and the range of it.
+    fn curve(&self) -> Option<(Curve, Extent1d)> {
+        let [a, b] = self.ends;
+        let Some((top, weight)) = self.bow else {
+            let line = scx_curve::Line::through(a, b).ok()?;
+            return Some((Curve::Line(line), Extent1d::new(0.0, 1.0)?));
+        };
+        let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).ok()?;
+        let points = [a, top, b].map(|p| [p.x, p.y, p.z]).to_vec();
+        let weights = vec![1.0, weight, 1.0];
+        let arc = scx_nurbs::NurbsCurve::new(knots, points, Some(weights)).ok()?;
+        Some((Curve::Nurbs(Arc::new(arc)), Extent1d::new(0.0, 1.0)?))
+    }
+
+    /// Whether `p`, on the plane, lies between the arc and its chord.
+    fn bows_over(&self, p: Point3) -> bool {
+        let ([a, b], Some((top, w))) = (self.ends, self.bow) else {
+            return false;
+        };
+        // on the arc `top_share^2 = 4 w^2 a_share b_share`, and more past it
+        shares([a, top, b], p).is_some_and(|[x, y, z]| {
+            x >= 0.0 && y >= 0.0 && z >= 0.0 && y * y <= 4.0 * w * w * x * z
+        })
+    }
+}
+
+/// `p` as shares of the corners of a triangle on its plane; `None` for one with no area.
+fn shares([a, b, c]: [Point3; 3], p: Point3) -> Option<[f64; 3]> {
+    let n = (b - a).cross(c - a);
+    let area = n.dot(n);
+    (area > 0.0).then(|| [(b, c), (c, a), (a, b)].map(|(q, r)| (q - p).cross(r - p).dot(n) / area))
+}
+
+impl Outline {
+    /// Whether `p` is within `near` of a rail.
+    fn at_a_rail(&self, p: Point3, near: f64) -> bool {
+        let [_, r0, r1] = self.corners;
+        r0.distance(p).min(r1.distance(p)) <= near
+    }
+
+    /// Whether `p`, on the plane and not on the outline, lies inside: the triangle of the corners,
+    /// changed by each arc's bow.
+    fn holds(&self, p: Point3) -> bool {
+        let within = shares(self.corners, p).is_some_and(|s| s.iter().all(|x| *x >= 0.0));
+        self.parts
+            .iter()
+            .fold(within, |within, part| within != part.bows_over(p))
+    }
+
+    /// Whether `curve` over `interval`, on the plane, is proved to stay outside and `gap` away.
+    fn clear_of(
+        &self,
+        curve: &Curve,
+        interval: Extent1d,
+        gap: Length,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, scx_curve::CurveError> {
+        for part in &self.parts {
+            let Some((own, over)) = part.curve() else {
+                return Ok(false);
+            };
+            if !own.proved_apart_within(over, curve, interval, gap, budget, stop)? {
+                return Ok(false);
+            }
+        }
+        // apart from the outline it is all inside or all outside
+        Ok(!self.holds(curve.point(interval.evaluate(0.5))))
     }
 }
 
@@ -376,17 +544,19 @@ pub(super) fn about(
     let mut out = vec![Vec3::ZERO];
     for (s, rail) in sides.iter().zip(rails) {
         if let Side::Arc(c, r, _) = *s {
-            // the tangents at the edge and the rail meet over the chord's middle
-            let mid = rail * 0.5 - c;
-            let over = mid.length();
-            if over.is_nan() || over <= 0.5 * r {
-                return None;
-            }
-            out.push(c + mid * (r * r / (over * over)));
+            out.push(bow([Vec3::ZERO, rail], c, r)?.0);
         }
         out.push(rail);
     }
     Some(out)
+}
+
+/// Where the tangents at the `ends` of an arc of radius `r` about `c` meet, over the chord's middle,
+/// and the cosine of half its turn. `None` for an arc of near half a turn or more.
+fn bow([a, b]: [Vec3; 2], c: Vec3, r: f64) -> Option<(Vec3, f64)> {
+    let mid = (a + b) * 0.5 - c;
+    let over = mid.length();
+    (over > 0.5 * r).then(|| (c + mid * (r * r / (over * over)), over / r))
 }
 
 /// The plane that halves the wall `q`'s gap on every line along `e` (the module docs), and the
@@ -525,10 +695,14 @@ fn read_ends(
     let mut out = Vec::new();
     let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     // each edge's own size: what else the call asks does not matter to its end
-    let sizes: BTreeMap<EdgeId, (&Size, f64)> = asks
+    let sizes: BTreeMap<EdgeId, (&Size, f64, &Section)> = asks
         .iter()
         .filter_map(|a| Some((a, constant(&a.size)?)))
-        .flat_map(|(a, reach)| a.edges.iter().map(move |e| (*e, (&a.size, reach))))
+        .flat_map(|(a, reach)| {
+            a.edges
+                .iter()
+                .map(move |e| (*e, (&a.size, reach, &a.section)))
+        })
         .collect();
     // an end on one wall besides the edge's two faces, round it or not: read off the topology, so
     // that a blend with no such end pays nothing more
@@ -558,7 +732,7 @@ fn read_ends(
         Err(_) => return Ok(out),
     };
     for (e, v, faces, wall) in ends {
-        let Some(&(size, reach)) = sizes.get(&e) else {
+        let Some(&(size, reach, section)) = sizes.get(&e) else {
             continue;
         };
         let Some(past) = past
@@ -672,6 +846,12 @@ fn read_ends(
         let Some(about) = about(&sides, onward, (size, reach), bend) else {
             continue;
         };
+        let ball = match size {
+            Size::Radius(_) if *section == Section::Circle => {
+                ball(&sides, onward, reach, bend).map(|c| (c, reach))
+            }
+            _ => None,
+        };
         let far = body.vertex(leaves).map(|v| (v.point() - at).dot(onward));
         let back = edge.ends().map(|v| body.vertex(v)).into_iter().flatten();
         let back = back.map(|v| (v.point() - at).dot(onward));
@@ -762,6 +942,7 @@ fn read_ends(
                     onward,
                     plane: (at, normal * across.signum()),
                     about,
+                    ball,
                     far,
                     sides,
                     bend,
@@ -841,6 +1022,7 @@ fn read_ends(
             onward,
             plane,
             about,
+            ball,
             far,
             sides,
             bend,
@@ -1343,7 +1525,7 @@ impl Beyond {
         }
         // on the face's surface over a stretch of the box of its (u, v): whether on the face there is not
         // asked, and no sample could rule it out
-        let along = |t: &scx_num::extent1d::Extent1d| t.min().max(lo) < t.max().min(hi);
+        let along = |t: &Extent1d| t.min().max(lo) < t.max().min(hi);
         if found.along.iter().any(along) {
             met = Meets::Unread;
         }
@@ -1531,9 +1713,12 @@ impl LoneEnd {
         let first = self
             .plan(body, self.wall, need, reach, cx)
             .ok_or(BesideWhy::NotBuilt)?;
-        let stays =
-            |reach: f64| at(reach).is_some_and(|[lo, hi]| lo > first.kept[0] && hi < first.kept[1]);
-        if stays(reach) {
+        // to the wall's end and no farther, `over` it at most
+        let [least, most] = first.kept;
+        let stays = |reach: f64, over: f64| {
+            at(reach).is_some_and(|[lo, hi]| lo >= least - over && hi <= most + over)
+        };
+        if stays(reach, self.fine) {
             return Ok(vec![first.plan]);
         }
         let square = axis.dot(self.onward).abs() <= FIND;
@@ -1553,14 +1738,16 @@ impl LoneEnd {
                 let (mut lo, mut hi) = (0.0, reach);
                 for _ in 0..40 {
                     let mid = 0.5 * (lo + hi);
-                    if stays(mid) {
+                    if stays(mid, 0.0) {
                         lo = mid;
                     } else {
                         hi = mid;
                     }
                 }
+                // down to what is typed, past what the halving leaves
+                let typed = ((lo + 1e-9) * 1e6).floor() / 1e6;
                 return Err(BesideWhy::WallEnds {
-                    fits: Length::from_mm(lo),
+                    fits: Length::from_mm(if typed > 0.0 { typed } else { lo }),
                 });
             };
             next.extend(deeper.inner.iter().copied());
@@ -1568,6 +1755,45 @@ impl LoneEnd {
         }
         out.insert(0, first.plan);
         Ok(out)
+    }
+
+    /// The blend's section carried along the edge onto a plane by `on`; an arc's tangents go with it,
+    /// and the share its bow has of them.
+    fn outline(&self, on: impl Fn(Vec3) -> Point3) -> Option<Outline> {
+        let rails: Vec<Vec3> = {
+            let mut at = self.about.iter().skip(1);
+            let mut rail = |s: &Side| match s {
+                Side::Flat(_) => at.next(),
+                // after the tangents' meeting
+                Side::Arc(..) => at.nth(1),
+            };
+            self.sides.iter().filter_map(|s| rail(s).copied()).collect()
+        };
+        let [r0, r1] = <[Vec3; 2]>::try_from(rails).ok()?;
+        let part = |ends: [Vec3; 2], about: Option<(Vec3, f64)>| {
+            let bow = match about {
+                Some((c, r)) => Some(bow(ends, c, r)?),
+                None => None,
+            };
+            Some(Part {
+                ends: ends.map(&on),
+                bow: bow.map(|(top, w)| (on(top), w)),
+            })
+        };
+        let side = |s: &Side| match *s {
+            Side::Flat(_) => None,
+            Side::Arc(c, r, _) => Some((c, r)),
+        };
+        let [s0, s1] = &self.sides;
+        Some(Outline {
+            corners: [Vec3::ZERO, r0, r1].map(&on),
+            parts: [
+                part([Vec3::ZERO, r0], side(s0))?,
+                // near half a turn the chord stands for the arc: it lies past it from the edge
+                part([r0, r1], self.ball).or_else(|| part([r0, r1], None))?,
+                part([r1, Vec3::ZERO], side(s1))?,
+            ],
+        })
     }
 
     /// The notch whose near side is the end's plane ([`Notch`]); `None` where the plane leaves
@@ -1619,27 +1845,14 @@ impl LoneEnd {
             .map(|(a, b)| Segment::line(*a, *b))
             .collect();
         let end = self.at + e * to(Vec3::ZERO);
-        // about the middle of the section's two farthest corners
-        let corners: Vec<Point3> = self
-            .about
-            .iter()
-            .map(|c| self.at + *c + e * to(*c))
-            .collect();
-        let middle = corners
-            .iter()
-            .flat_map(|p| corners.iter().map(move |q| (p, q)))
-            .max_by(|(a, b), (c, d)| a.distance(**b).total_cmp(&c.distance(**d)))
-            .map(|(p, q)| *p + (*q - *p) * 0.5)?;
-        let within = corners
-            .iter()
-            .map(|c| c.distance(middle))
-            .fold(0.0, f64::max);
+        let on = |c: Vec3| self.at + c + e * to(c);
+        let section = self.outline(on)?;
         Some(Notch {
             frame,
             sides,
             span: [-half, half],
             end: (end, m),
-            about: (middle, within),
+            section,
             wall: self.wall,
             edge: self.edge,
             near: self.near,
@@ -2255,6 +2468,94 @@ mod tests {
     use super::*;
     use crate::past_opening::tests::{bitten_disc, in_cx};
 
+    /// What a section on the end's plane is clear of: the section is a triangle under a chamfer, less
+    /// its bow under a round, on a plane square to the edge or leaning along it. A hole behind the
+    /// chamfer, one between the round and its chord, one inside, one across and one that touches.
+    #[test]
+    fn a_section_is_clear_of_what_stands_off_its_own_outline() {
+        let (d, corner) = (10.0, Point3::new(3.0, 6.0, 20.0));
+        let hole = |y: f64, z: f64, r: f64| (y, z, r);
+        for lean in [0.0, 0.7] {
+            let on = |y: f64, z: f64| corner + Vec3::new(lean * z, y, z);
+            let [e, r0, r1] = [on(0.0, 0.0), on(0.0, -d), on(-d, 0.0)];
+            let side = |ends| Part { ends, bow: None };
+            let outline = |bow| Outline {
+                corners: [e, r0, r1],
+                parts: [
+                    side([e, r0]),
+                    Part {
+                        ends: [r0, r1],
+                        bow,
+                    },
+                    side([r1, e]),
+                ],
+            };
+            let chamfer = outline(None);
+            let round = outline(Some((e, 0.5_f64.sqrt())));
+            // the plane's own circles, as conics of four arcs
+            let clear = |o: &Outline, (y, z, r): (f64, f64, f64)| {
+                let mut budget = Budget::unlimited();
+                let at = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, 0.0)];
+                let by = |k: usize| on(y + r * at[k].0, z + r * at[k].1);
+                (0..4).all(|k| {
+                    let top = on(
+                        y + r * (at[k].0 + at[k + 1].0),
+                        z + r * (at[k].1 + at[k + 1].1),
+                    );
+                    let arc = Part {
+                        ends: [by(k), by(k + 1)],
+                        bow: Some((top, 0.5_f64.sqrt())),
+                    };
+                    let (c, over) = arc.curve().unwrap();
+                    let gap = Length::from_mm(1e-5);
+                    o.clear_of(&c, over, gap, &mut budget, &Stop::new())
+                        .unwrap()
+                })
+            };
+            // the chord's middle is 7.07 from the edge, the round's 4.14
+            for (what, h, of_chamfer, of_round) in [
+                ("behind both", hole(-6.0, -6.0, 1.0), true, true),
+                (
+                    "under the round, over the chamfer",
+                    hole(-4.0, -4.0, 1.0),
+                    false,
+                    true,
+                ),
+                ("within both", hole(-1.0, -1.0, 0.3), false, false),
+                ("across the round", hole(-3.0, -3.0, 1.0), false, false),
+                ("about both", hole(-4.0, -4.0, 40.0), true, true),
+                ("a side's end", hole(-11.0, -1.0, 1.0), true, true),
+                (
+                    "nearer than the resolution",
+                    hole(
+                        -5.0 - 0.5_f64.sqrt() - 5e-6,
+                        -5.0 - 0.5_f64.sqrt() - 5e-6,
+                        1.0,
+                    ),
+                    false,
+                    true,
+                ),
+                (
+                    "just past the resolution",
+                    hole(
+                        -5.0 - 0.5_f64.sqrt() - 8e-6,
+                        -5.0 - 0.5_f64.sqrt() - 8e-6,
+                        1.0,
+                    ),
+                    true,
+                    true,
+                ),
+            ] {
+                assert_eq!(
+                    clear(&chamfer, h),
+                    of_chamfer,
+                    "{what}, chamfer, lean {lean}"
+                );
+                assert_eq!(clear(&round, h), of_round, "{what}, round, lean {lean}");
+            }
+        }
+    }
+
     /// No body is known whose one opening parts edges of both bends; the reading refuses one all
     /// the same, whichever comes first.
     #[test]
@@ -2582,7 +2883,7 @@ mod tests {
             [BlendAsk {
                 edges,
                 size: Size::Chamfer(crate::Chamfer::Equal(mm(1.0))),
-                section: scx_surface::blend::Section::Chord,
+                section: Section::Chord,
             }]
         };
         let blend = |x: f64, cx: &mut Cx<'_>| {

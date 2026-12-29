@@ -1209,3 +1209,65 @@ fn the_route_is_paid_from_one_balance() {
         }
     }
 }
+
+/// A block `deep` by 15 by 10 on a wider slab, bored (radius 2.125) from the slab's top up through its
+/// front face, so that the bore cuts the front's top edge in two (public issue 1917).
+fn bored_block(deep: f64) -> Brep {
+    let slab = block([-20.0, -15.0, 0.0], [40.0, 30.0, 10.0]);
+    let post = block([-5.0, 6.0 - deep, 10.0], [15.0, deep, 10.0]);
+    let bore = with_cx(|cx| {
+        scx_make::cylinder(
+            &frame([0.0, 5.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            mm(2.125),
+            mm(20.0),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    cut(&union(&slab, &post), &bore)
+}
+
+/// A blend that uses the wall up to within the resolution, or just reaches its end, or lies nearer the
+/// block's back than a circle about its section does, is built (row `PF11160`). The volumes are the
+/// block's less the section's integral of the way along the edge to the bore's wall, or to the plane
+/// through its axis, by a program apart from the kernel; the issue gives the same.
+#[test]
+fn a_piece_whose_blend_just_reaches_the_walls_end_is_built() {
+    let body = bored_block(12.0);
+    let (left, right) = ([-3.0, 6.0, 20.0], [5.0, 6.0, 20.0]);
+    for (at, round, size, truth) in [
+        (left, false, 9.94, 13_488.965_068),
+        (left, false, 9.95, 13_488.523_721),
+        (left, false, 10.0, 13_486.309_485),
+        (right, false, 10.0, 13_236.309_485),
+        (left, true, 10.0, 13_610.194_248),
+        (right, true, 10.0, 13_502.893_330),
+    ] {
+        for proofs in MODES {
+            let case = format!("{at:?} {round} {size} {proofs:?}");
+            let done = blended(&body, &[at], round, size, proofs)
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &done.done.body);
+            let is = vol(&done.done.body);
+            assert!((is - truth).abs() < 2e-6, "{case}: {is}, not {truth}");
+        }
+    }
+    // every face a net, read as the plane or cylinder it is
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    for proofs in MODES {
+        let done = blended(&twin, &[left], false, 10.0, proofs).unwrap();
+        let is = vol(&done.done.body);
+        assert!((is - 13_486.309_485).abs() < 1e-4, "nets, {proofs:?}: {is}");
+    }
+    // past the wall's end the refusal names the wall's height, and that size builds
+    let named = blended(&body, &[left], false, 10.5, Proofs::Prove);
+    let Err(InsertError::BesideOpening {
+        why: BesideWhy::WallEnds { fits },
+        ..
+    }) = named
+    else {
+        panic!("past the end: {:?}", named.map(|_| ()));
+    };
+    assert_eq!(fits.mm(), 10.0);
+}
