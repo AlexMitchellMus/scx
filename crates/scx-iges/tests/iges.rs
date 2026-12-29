@@ -2442,6 +2442,124 @@ fn the_last_of_many_voids_is_read_too() {
     assert!(!left, "a solid without its last void");
 }
 
+/// A cube of 10 with a cell of 2 in it, as written.
+fn hollow_cube() -> Iges {
+    let [cube, cell] = [10.0, 2.0].map(|side| {
+        run(|cx| scx_make::block(&at([-0.5 * side; 3]), [mm(side); 3], cx))
+            .unwrap()
+            .body
+    });
+    let hollow = run(|cx| scx_boolean::boolean(&cube, &cell, scx_boolean::BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    entities_of(&write(&hollow, "Hollow"))
+}
+
+/// The parameters of entity `de`, its type first.
+fn fields(f: &Iges, de: usize) -> Vec<String> {
+    let params = f.ents[(de - 1) / 2].3.trim_end_matches(';');
+    params.split(',').map(str::to_owned).collect()
+}
+
+/// The solid of [`hollow_cube`], its void, and the void's first face.
+fn hollow_parts(f: &Iges) -> [usize; 3] {
+    let solid = 2 * f.ents.iter().position(|e| e.0 == 186).unwrap() + 1;
+    let void: usize = fields(f, solid)[4].parse().unwrap();
+    [solid, void, fields(f, void)[2].parse().unwrap()]
+}
+
+/// What the file of `f` is refused by, where nothing of it is read: no solid, and no shell of a
+/// refused solid as a body of its own.
+fn refused_whole(f: &Iges, what: &str) -> Vec<IgesError> {
+    match read(&f.text(), 1 << 30).and_then(|g| to_step(&g)) {
+        Ok(tr) => {
+            let text = scx_p21::write(&tr.exchange).unwrap();
+            for of in ["SOLID_BREP", "BREP_WITH_VOIDS", "SURFACE_MODEL"] {
+                assert!(!text.contains(of), "{what}: {of} is left");
+            }
+            tr.skipped
+        }
+        Err(e) => vec![e],
+    }
+}
+
+/// A solid whose count of voids counts none, or whose list ends before it, is refused by name, and
+/// its void is not a body beside it.
+#[test]
+fn a_solid_whose_list_of_voids_is_broken_is_refused() {
+    for (count, name) in [
+        ("-1", "iges_count"),
+        ("4294967297", "iges_count"),
+        ("1.5", "iges_number"),
+        ("2", "iges_missing"),
+    ] {
+        let mut f = hollow_cube();
+        let [solid, ..] = hollow_parts(&f);
+        let mut own = fields(&f, solid);
+        // its outer shell and one void, and no property after them
+        own.truncate(6);
+        own[3] = count.to_owned();
+        f.ents[(solid - 1) / 2].3 = own.join(",") + ";";
+        let said = refused_whole(&f, count);
+        let of = format!("de: {solid},");
+        let named = |e: &IgesError| e.name() == name && format!("{e:?}").contains(&of);
+        assert!(said.iter().any(named), "{count}: {said:?}");
+    }
+}
+
+/// A face of a void with a loop that is none, or whose lists are broken, costs the solid: beside
+/// its other loops it had been passed over.
+#[test]
+fn a_void_with_a_loop_of_another_kind_costs_its_solid() {
+    for broken in ["another kind", "no count", "no kind"] {
+        let mut f = hollow_cube();
+        let [_, _, face] = hollow_parts(&f);
+        let mut own = fields(&f, face);
+        let ring: usize = own[4].parse().unwrap();
+        let mut edges = fields(&f, ring);
+        let (at, name) = match broken {
+            "another kind" => {
+                // the edge list of its loop as one loop more
+                own[2] = "2".to_owned();
+                own.insert(5, edges[3].clone());
+                f.ents[(face - 1) / 2].3 = own.join(",") + ";";
+                (edges[3].clone(), "iges_wrong_type")
+            }
+            "no count" => {
+                edges[1] = "-4".to_owned();
+                (ring.to_string(), "iges_count")
+            }
+            _ => {
+                edges[2] = "7".to_owned();
+                (ring.to_string(), "iges_wrong_type")
+            }
+        };
+        if broken != "another kind" {
+            f.ents[(ring - 1) / 2].3 = edges.join(",") + ";";
+        }
+        let said = refused_whole(&f, broken);
+        let of = format!("de: {at},");
+        let named = |e: &IgesError| e.name() == name && format!("{e:?}").contains(&of);
+        assert!(said.iter().any(named), "{broken}: {said:?}");
+    }
+}
+
+/// A void of one face twice, its sides opposite, is read whole and encloses nothing: the solid
+/// comes in without it, and with a note.
+#[test]
+fn a_flat_void_is_left_out_with_a_note() {
+    let mut f = hollow_cube();
+    let [_, void, face] = hollow_parts(&f);
+    f.ents[(void - 1) / 2].3 = format!("514,2,{face},1,{face},0;");
+    let (imp, tr) = import_all(&f.text());
+    assert!(tr.skipped.is_empty(), "{:?}", tr.skipped);
+    assert_eq!(imp.built.len(), 1);
+    close(vol(&imp.built[0].body), 1000.0, 1e-9);
+    let notes = &imp.built[0].notes;
+    let left = |n: &scx_step::Note| matches!(n, scx_step::Note::FlatVoidLeftOut { .. });
+    assert!(notes.iter().any(left), "{notes:?}");
+}
+
 /// The face on `surface` within the curves `sides`, all placed by the entity `xf` already.
 fn face_within(f: &mut Iges, surface: i64, sides: &[i64]) {
     let mut ring = vec![sides.len().to_string()];
@@ -2592,6 +2710,11 @@ fn slanted(d: V, angle: f64, stretch: V) -> [V; 3] {
     })
 }
 
+/// `m` after a shear by `u` above the diagonal.
+fn sheared(m: [V; 3], u: f64) -> [V; 3] {
+    m.map(|[a, b, c]| [a, b + u * a, c + u * (a + b)])
+}
+
 /// How a file writes its reals.
 #[derive(Clone, Copy, Debug)]
 enum Digits {
@@ -2665,6 +2788,48 @@ fn a_matrix_of_few_digits_is_the_motion_it_was_rounded_from() {
     }
     cases.push((vec![turn], Digits::After(4), Some(1.0)));
     cases.push((vec![turn], Digits::After(3), Some(1.0)));
+    // A shear by one last digit: every entry, and every pair of rows, is within its digits of a
+    // rotation's, but no one rotation is all nine. It is 0.05 mm off one at a metre.
+    for n in [3, 4, 5, 6] {
+        let u = [1e-3, 1e-4, 1e-5, 1e-6][n - 3];
+        let up = [[1.0, u, u], [0.0, 1.0, u], [0.0, 0.0, 1.0]];
+        let down = [[1.0, 0.0, 0.0], [u, 1.0, 0.0], [u, u, 1.0]];
+        for how in [Digits::After(n), Digits::Short(n), Digits::InAll(n + 1)] {
+            cases.push((vec![up], how, None));
+            cases.push((vec![down], how, None));
+        }
+    }
+    // the same shear on a turn
+    cases.push((vec![sheared(turn, 1e-4)], Digits::After(6), None));
+    // ones that a writer has as the last number under 1, cut off
+    let quarter = slanted([0.0, 0.0, 1.0], 0.5 * PI, [1.0 - 1e-15; 3]);
+    for n in [4, 6] {
+        cases.push((vec![quarter], Digits::Cut(n), Some(1.0)));
+    }
+    // two ones short are a turn by a hair about the third axis; one alone is a stretch
+    let hair = slanted([0.0, 0.0, 1.0], 2e-5, [1.0; 3]);
+    let flat = slanted(d, 0.0, [0.9999, 1.0, 1.0]);
+    for (m, scale) in [(hair, Some(1.0)), (flat, None)] {
+        cases.push((vec![m], Digits::Cut(4), scale));
+    }
+    // rotations about every axis, by a hair and by nearly half a turn
+    for i in 0..24 {
+        let (s, c) = fmath::sin_cos(2.4 * f64::from(i));
+        let z = (f64::from(i) - 11.5) / 12.0;
+        let flat = (1.0 - z * z).sqrt();
+        let angle = [2e-5, 3e-3, 0.4, 2.9][i as usize % 4];
+        let m = slanted([flat * c, flat * s, z], angle, [1.0; 3]);
+        for how in [
+            Digits::After(4),
+            Digits::After(7),
+            Digits::InAll(5),
+            Digits::Cut(4),
+            Digits::Cut(6),
+            Digits::Single,
+        ] {
+            cases.push((vec![m], how, Some(1.0)));
+        }
+    }
     for (chain, how, scale) in cases {
         let what = format!("{chain:?} {how:?}");
         let mut f = Iges::default();

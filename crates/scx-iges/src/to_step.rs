@@ -534,8 +534,10 @@ impl<'f> Tr<'f> {
     fn i(&self, seq: i64, i: usize) -> R<i64> {
         self.de(seq)?.int(i)
     }
+    /// How many entries a list has; a number that counts nothing is refused, not taken for an empty
+    /// list.
     fn count(&self, seq: i64, i: usize) -> R<usize> {
-        Ok(self.i(seq, i)?.clamp(0, MAX_LIST as i64) as usize)
+        self.de(seq)?.count(i, MAX_LIST)
     }
     fn bad(&self, seq: i64, what: Malformed) -> IgesError {
         match self.de(seq) {
@@ -1657,13 +1659,13 @@ fn brep(t: &mut Tr<'_>, w: &mut Writer, seq: i64, name: &str) -> R<Item> {
     let xf = t.own_xf(seq)?;
     let shell = t.i(seq, 1)?;
     let sof = t.i(seq, 2)? != 0;
-    // As many as the file says: a list that ends before is refused at its first missing number.
-    let nv = usize::try_from(t.i(seq, 3)?).unwrap_or(0);
+    // The whole list before any shell of it: as many as the file says, or the solid is refused.
+    let listed: Vec<(i64, bool)> = (0..t.count(seq, 3)?)
+        .map(|k| Ok((t.i(seq, 4 + 2 * k)?, t.i(seq, 5 + 2 * k)? != 0)))
+        .collect::<R<_>>()?;
     let (s0, _) = brep_shell(t, w, shell, sof, &xf)?;
     let mut voids = Vec::new();
-    for k in 0..nv {
-        let v = t.i(seq, 4 + 2 * k)?;
-        let vof = t.i(seq, 5 + 2 * k)? != 0;
+    for (v, vof) in listed {
         match brep_shell(t, w, v, vof, &xf)? {
             (s, None) => voids.push(s),
             (_, Some(e)) => return Err(e),
@@ -1687,13 +1689,15 @@ fn brep(t: &mut Tr<'_>, w: &mut Writer, seq: i64, name: &str) -> R<Item> {
 }
 
 /// The shells (514) the manifold solid B-reps (186) of the file hold, as their outer shell or
-/// a void: every other shell stands alone ([`free_shell`]).
+/// a void: every other shell stands alone ([`free_shell`]). Of a solid whose count of voids is none,
+/// every shell where a void is listed is its own: such a solid is refused, and a shell of it is not
+/// a body instead.
 fn held_shells(t: &Tr<'_>) -> BTreeSet<usize> {
     let mut held = BTreeSet::new();
     for e in t.f.entities().filter(|e| e.typ == 186) {
         let seq = e.de as i64;
-        let nv = t.i(seq, 3).map_or(0, |n| usize::try_from(n).unwrap_or(0));
-        let nv = nv.min(e.params.len());
+        let listed = e.params.len().saturating_sub(4).div_ceil(2);
+        let nv = t.count(seq, 3).map_or(listed, |n| n.min(listed));
         for field in std::iter::once(1).chain((0..nv).map(|k| 4 + 2 * k)) {
             if let Some(s) = t.i(seq, field).ok().and_then(|s| usize::try_from(s).ok()) {
                 held.insert(s);
@@ -1780,7 +1784,7 @@ fn brep_face(
     for k in 0..nl {
         let lseq = t.i(seq, 4 + k)?;
         if t.de(lseq)?.typ != 508 {
-            continue;
+            return Err(t.bad(lseq, Malformed::WrongType));
         }
         let ne = t.count(lseq, 1)?;
         let mut idx = 2;
@@ -1790,10 +1794,11 @@ fn brep_face(
             let list = t.i(lseq, idx + 1)?;
             let ndx = t.i(lseq, idx + 2)?;
             let of = t.i(lseq, idx + 3)? != 0;
-            let kp = t.i(lseq, idx + 4)?.clamp(0, 1024) as usize;
-            idx += 5 + 2 * kp;
-            if typ != 0 {
-                continue; // a vertex (a pole): no edge
+            idx += 5 + 2 * t.count(lseq, idx + 4)?;
+            match typ {
+                0 => {}
+                1 => continue, // a vertex (a pole): no edge
+                _ => return Err(t.bad(lseq, Malformed::WrongType)),
             }
             let (e, fwd) = if let Some(x) = done.get(&(list, ndx)) {
                 *x
@@ -1998,8 +2003,7 @@ fn boundary_141(t: &mut Tr<'_>, seq: i64, xf: &Xf) -> R<Vec<Seg>> {
     for _ in 0..n {
         let c = t.i(seq, idx)?;
         let sense = t.i(seq, idx + 1)?;
-        let k = t.i(seq, idx + 2)?.clamp(0, 1024) as usize;
-        idx += 3 + k;
+        idx += 3 + t.count(seq, idx + 2)?;
         let mut segs = t.curve(c, &x, 0)?;
         if sense == 2 {
             segs = segs.into_iter().rev().map(Seg::reversed).collect();
