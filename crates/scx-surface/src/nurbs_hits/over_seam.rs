@@ -396,7 +396,9 @@ mod tests {
     fn a_run_of_few_steps_never_goes_on_past_the_face() {
         let (n, se) = tube();
         let s = Surface::from(n.clone());
-        let parts = super::super::seam_parts(&n, &se, TOL).unwrap();
+        let mut free = |_| Ok::<_, ()>(());
+        let parts = super::super::seam_parts(&n, &se, TOL, &mut free);
+        let parts = parts.unwrap().unwrap().parts;
         for ulps in [1, 2, 5, 9, 101, 1001] {
             for cubic in [true, false] {
                 for (past, on) in [(1.3, false), (-0.2, true), (0.9, true)] {

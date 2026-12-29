@@ -24,7 +24,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::trace_refit::image_speed;
-use scx_surface::{CurveSurfaceHit, Surface, intersect_curve};
+use scx_surface::{CurveSurfaceHit, Surface, SurfaceError, intersect_curve};
 
 /// `2^40`, and a span `2^-16` long: the period, `FAR + 4 H`, rounds to `FAR`.
 const FAR: f64 = 1_099_511_627_776.0;
@@ -269,12 +269,97 @@ fn a_line_through_the_other_end_of_the_cut_is_not_told_to_miss() {
                 let (mut budget, stop) = (Budget::unlimited(), Stop::new());
                 intersect_curve(&l.into(), &ce, &s, &uv.unwrap(), zone, &mut budget, &stop)
             };
-            assert!(
-                !told(1.00005).is_ok_and(|h| h.is_empty()),
-                "{swapped} {to:e}"
-            );
+            let uv = uv.unwrap();
+            let l = Line::new(Point3::new(1.0e6, -1.0, 1.00005), Vec3::Y).unwrap();
+            // found where the box and the net both say it is, by the side of the cut it is on
+            let met = |h: &CurveSurfaceHit| match *h {
+                CurveSurfaceHit::Point {
+                    t, uv: at, point, ..
+                } => {
+                    (point - l.point(t)).length() < 1e-9
+                        && uv.min().x <= at.x
+                        && at.x <= uv.max().x
+                        && uv.min().y <= at.y
+                        && at.y <= uv.max().y
+                        && (s.point(at) - point).length() < 1.1e-6
+                }
+                CurveSurfaceHit::Overlap { .. } => false,
+            };
+            let got = told(1.00005);
+            let right = match &got {
+                Ok(hits) => !hits.is_empty() && hits.iter().all(met),
+                Err(e) => matches!(e, SurfaceError::Undecided { .. }),
+            };
+            assert!(right, "{swapped} {to:e}: {got:?}");
             assert!(told(2.0).unwrap().is_empty(), "{swapped} {to:e}");
         }
+    }
+}
+
+/// A box so many periods out that its copy is not told is searched on the whole net, and only what
+/// lies in the box is an answer of it: a crossing or a run elsewhere leaves the call undecided. One
+/// told on its copy misses both. A crossing inside is found there, and a line past the whole net
+/// misses (t2 1382S).
+#[test]
+fn a_box_too_far_out_to_place_answers_only_with_what_it_holds() {
+    let net = tube(
+        &[0.0, 0.0, 0.125, 0.375, 0.625, 0.875, 1.0, 1.0],
+        &[
+            [0.0, 0.0, 1.0],
+            [2.0, 0.0, 1.0],
+            [2.0, 2.0, 1.0],
+            [0.0, 2.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ],
+    );
+    let s = Surface::Nurbs(Arc::new(net));
+    let told = (1_u64 << 50) as f64;
+    let ask = |r: [f64; 2], from: [f64; 3], d: Vec3| {
+        let l = Line::new(Point3::from(from), d).unwrap().into();
+        let zone = Resolution::new(Length::from_mm(1e-6)).unwrap();
+        let ce = Extent1d::new(0.0, 1.0).unwrap();
+        let uv = Extent2d::from_bounds(r[0], 0.0, r[1], 1.0).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        intersect_curve(&l, &ce, &s, &uv, zone, &mut budget, &stop)
+    };
+    // the box holds the wall at x = 2 up to y = 1, and the one at y = 0
+    let crossing = ([1.0, 1.5, 0.5], Vec3::Y);
+    let run = ([1.0, 2.0, 0.0], Vec3::Z);
+    for t in [1.0, told, told + 2.0, -told, -(told + 2.0)] {
+        for (from, d) in [crossing, run] {
+            let got = ask([t, t + 0.25], from, d);
+            if t.abs() <= told {
+                assert_eq!(got, Ok(vec![]), "{t:e} {from:?}");
+            } else {
+                assert!(
+                    matches!(got, Err(SurfaceError::Undecided { .. })),
+                    "{t:e} {from:?}: {got:?}"
+                );
+            }
+        }
+        assert_eq!(
+            ask([t, t + 0.25], [0.5, 0.5, 0.5], Vec3::Y),
+            Ok(vec![]),
+            "{t:e}"
+        );
+        let within = ask([t, t + 0.5], [1.5, 1.0, 0.5], Vec3::X).unwrap();
+        let [CurveSurfaceHit::Point { uv, point, .. }] = within[..] else {
+            panic!("{t:e}: {within:?}");
+        };
+        assert_eq!(uv.x, t + 0.25, "{t:e}");
+        assert!(
+            (point - Point3::new(2.0, 1.0, 0.5)).length() < 1e-6,
+            "{t:e}"
+        );
+    }
+    // a period wide, the box holds the whole net wherever it is: a run on it is one of the box
+    for t in [1.0, told + 2.0, -(told + 2.0)] {
+        let got = ask([t, t + 1.0], run.0, run.1).unwrap();
+        assert!(
+            matches!(got[..], [CurveSurfaceHit::Overlap { .. }]),
+            "{t:e}: {got:?}"
+        );
     }
 }
 

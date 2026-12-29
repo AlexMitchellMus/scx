@@ -45,6 +45,7 @@
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Licence;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -58,8 +59,9 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::error::SurfaceError;
 use crate::intersect::{Contact, CurveSurfaceHit};
-use crate::nurbs_hits::Halt;
 use crate::nurbs_hits::seeded::{Cell, Local};
+use crate::nurbs_hits::{self, Halt};
+use crate::surface::Surface;
 
 mod across;
 
@@ -88,7 +90,7 @@ struct Ray<'a> {
 }
 
 /// The meetings of the ray `o + t d` (`d` a unit vector), `t` in `[0, len]`, with the NURBS
-/// surface `n` inside `se`, within `tol`, as the pin's ray fire finds them (module doc), sorted
+/// surface `n`, which is `s`, inside `se`, within `tol`, as the pin's ray fire finds them (module doc), sorted
 /// by `t`. Each is a [`CurveSurfaceHit::Point`] whose `t` is the distance along the ray. Only a
 /// decision site's sampled arm calls it: it takes that arm's `licence`.
 ///
@@ -99,13 +101,13 @@ struct Ray<'a> {
 /// # Errors
 ///
 /// [`SurfaceError::Exhausted`] when `budget` runs out, [`SurfaceError::Stopped`] when `stop` is
-/// set, and [`SurfaceError::Undecided`] for a meeting whose parameter in `se` is not at its point
-/// and where the halving leaves a part of a patch undecided (a ray in the surface, touching it, or
+/// set, and [`SurfaceError::Undecided`] for a meeting not shown to be in `se`, one at an end of the
+/// knots that `se` only comes to, and where the halving leaves a part of a patch undecided (a ray in the surface, touching it, or
 /// through a pole); none returns a partial answer.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ray_hits_sampled(
     _licence: &Licence<'_>,
-    n: &NurbsSurface<3>,
+    (s, n): (&Surface, &NurbsSurface<3>),
     o: Point3,
     d: Vec3,
     len: f64,
@@ -123,13 +125,29 @@ pub(crate) fn ray_hits_sampled(
     // each hit's parameters moved back into `se`; a crossing at the seam found from both
     // parts is one (the run below).
     // perf: one walk per part, only for a box across a closed net's seam.
-    let parts = crate::nurbs_hits::seam_parts(n, se, tol);
+    let parts = nurbs_hits::seam_parts(n, se, tol, &mut nurbs_hits::paid(budget, stop))?;
     let tree = n.patch_tree();
     let mut hits: Vec<Hit> = Vec::new();
     for part in parts
-        .as_deref()
-        .unwrap_or_else(|| core::slice::from_ref(se))
+        .as_ref()
+        .map_or_else(|| core::slice::from_ref(se), |p| p.parts.as_slice())
     {
+        // An end of the knots the box is read at alone has no width for the walk, and a ray that
+        // meets it is not told to miss: the certified search says whether one does.
+        // perf: only for a net whose two rows at the cut are apart, or not told to be together.
+        let thin =
+            |of: fn(&Extent2d) -> Extent1d| of(part).length() == 0.0 && of(se).length() > 0.0;
+        if parts.is_some() && (thin(Extent2d::x_interval) || thin(Extent2d::y_interval)) {
+            let Some(ce) = Extent1d::new(0.0, len) else {
+                return Err(SurfaceError::Undecided { t: 0.0 });
+            };
+            let c = Curve::Line(line);
+            let met = nurbs_hits::intersect_fine(&c, &ce, s, n, part, tol, tol, budget, stop)?;
+            if let Some(h) = met.first() {
+                return Err(SurfaceError::Undecided { t: h.order_t() });
+            }
+            continue;
+        }
         let Some(within) = part.intersect(n.domain()) else {
             continue;
         };
@@ -147,10 +165,8 @@ pub(crate) fn ray_hits_sampled(
         ray.walk(tree, &mut hits, budget)?;
         if parts.is_some() {
             for h in hits.iter_mut().skip(from) {
-                h.1 = crate::nurbs_hits::seam_home(n, se, h.1);
-                if !crate::nurbs_hits::stands_at(n, h.1, h.2, tol) {
-                    return Err(SurfaceError::Undecided { t: h.0 });
-                }
+                h.1 = nurbs_hits::lifted(n, se, h.1, h.2, tol)
+                    .ok_or(SurfaceError::Undecided { t: h.0 })?;
             }
         }
     }
@@ -471,15 +487,92 @@ mod tests {
     use scx_curve::{Curve, Line};
     use scx_num::budget::Exhausted;
     use scx_num::cert::{DecisionSite, Proofs};
-    use scx_num::extent1d::Extent1d;
-    use scx_num::fmath;
     use scx_num::units::Resolution;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
 
     use super::*;
     use crate::intersect::{intersect_curve, intersect_line_sampled};
-    use crate::surface::Surface;
+
+    /// The straight walls through `rows`, corners in the plane with the height of each, closed in u.
+    fn walls(knots: &[f64], rows: &[[f64; 3]]) -> Surface {
+        let points = (rows.iter())
+            .flat_map(|&[x, y, z]| [[x, y, 0.0], [x, y, z]])
+            .collect();
+        let n = NurbsSurface::new(
+            KnotVector::new(1, knots.to_vec()).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(rows.len(), 2, points).unwrap(),
+            None,
+        );
+        Surface::Nurbs(Arc::new(n.unwrap().with_period(ParamAxis::U).unwrap()))
+    }
+
+    /// A box so many periods out that its copy is not told is walked on the whole net, and only a
+    /// meeting inside the box is one of it: another leaves the ray undecided (t2 1382S).
+    #[test]
+    fn a_ray_meets_a_box_too_far_out_to_place_only_inside_it() {
+        let s = walls(
+            &[0.0, 0.0, 0.125, 0.375, 0.625, 0.875, 1.0, 1.0],
+            &[
+                [0.0, 0.0, 1.0],
+                [2.0, 0.0, 1.0],
+                [2.0, 2.0, 1.0],
+                [0.0, 2.0, 1.0],
+                [0.0, 1.0, 1.0],
+                [0.0, 0.0, 1.0],
+            ],
+        );
+        let far = (1_u64 << 50) as f64 + 2.0;
+        for t in [far, -far] {
+            let ask = |wide: f64, o: [f64; 2], d: Vec3| {
+                let line = Line::new(Point3::new(o[0], o[1], 0.5), d).unwrap().into();
+                let se = Extent2d::from_bounds(t, 0.0, t + wide, 1.0).unwrap();
+                let ce = Extent1d::new(0.0, 1.0).unwrap();
+                tried(&line, &ce, &s, &se, &mut Budget::unlimited())
+            };
+            let past = ask(0.25, [1.0, 1.5], Vec3::Y);
+            assert!(
+                matches!(past, Err(SurfaceError::Undecided { .. })),
+                "{past:?}"
+            );
+            let within = ask(0.5, [1.5, 1.0], Vec3::X).unwrap();
+            assert!(
+                matches!(within[..], [CurveSurfaceHit::Point { uv, .. }] if uv.x == t + 0.25),
+                "{within:?}"
+            );
+            assert_eq!(ask(0.25, [0.5, 0.5], Vec3::Y), Ok(vec![]));
+        }
+    }
+
+    /// A box that only comes to a cut where the net's rows are apart holds the row on the other side
+    /// too: a ray through that row alone is left undecided, and one past both misses.
+    #[test]
+    fn a_ray_through_the_other_end_of_a_cut_is_not_told_to_miss() {
+        let m = 1.0e6;
+        let s = walls(
+            &[-1.0, -1.0, -0.75, -0.5, -0.375, 0.0, 0.0],
+            &[
+                [m, 0.0, 1.0001],
+                [m + 10.0, 0.0, 1.0],
+                [m + 10.0, 1.0, 1.0],
+                [m, 1.0, 1.0],
+                [m, 0.0, 1.0],
+            ],
+        );
+        let se = Extent2d::from_bounds(0.75, 0.0, 1.0, 1.0).unwrap();
+        let ask = |z: f64| {
+            let line = Line::new(Point3::new(m, -1.0, z), Vec3::Y).unwrap().into();
+            let ce = Extent1d::new(0.0, 1.5).unwrap();
+            tried(&line, &ce, &s, &se, &mut Budget::unlimited())
+        };
+        let got = ask(1.00005);
+        assert!(
+            matches!(got, Err(SurfaceError::Undecided { .. })),
+            "{got:?}"
+        );
+        assert_eq!(ask(2.0), Ok(vec![]));
+    }
 
     /// A rational bicubic over `m x m` spans, rolling twice across its square: a line square
     /// to it may cross it twice inside one patch.

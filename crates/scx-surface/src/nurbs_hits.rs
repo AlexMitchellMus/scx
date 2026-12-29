@@ -466,7 +466,7 @@ fn intersect_core(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
-    let Some(parts) = seam_parts(n, se, tol) else {
+    let Some(SeamParts { parts, past }) = seam_parts(n, se, tol, &mut paid(budget, stop))? else {
         let whole = [false; 2];
         return intersect_in(c, ce, s, n, (se, whole), tol, fine, ranged, budget, stop)
             .map(|(hits, told)| (hits, told == Told::Ranged));
@@ -476,7 +476,6 @@ fn intersect_core(
         let other = |x: fn(&Extent2d) -> f64| parts.iter().any(|p| x(p) != x(a));
         [other(|p| p.min().x), other(|p| p.min().y)]
     });
-    let back = |uv: Point2| seam_home(n, se, uv);
     // each hit with its part and, a point, its parameter there
     let mut found: Vec<(usize, CurveSurfaceHit, Option<Point2>)> = Vec::new();
     let mut any_ranged = false;
@@ -492,24 +491,39 @@ fn intersect_core(
             let mut there = None;
             if let CurveSurfaceHit::Point { t, uv, point, .. } = &mut h {
                 there = Some(*uv);
-                *uv = back(*uv);
-                if !stands_at(n, *uv, *point, tol) {
-                    return Err(SurfaceError::Undecided { t: *t });
-                }
+                *uv = lifted(n, se, *uv, *point, tol).ok_or(SurfaceError::Undecided { t: *t })?;
             }
             found.push((k, h, there));
         }
     }
     found.sort_by(|a, b| start(&a.1).total_cmp(&start(&b.1)));
     let out = across_parts(c, ce, (s, n), (&parts, cut), found, tol, budget, stop)?;
+    let runs: Vec<Extent1d> = (out.iter())
+        .filter_map(|h| match h {
+            CurveSurfaceHit::Overlap { t } => Some(*t),
+            CurveSurfaceHit::Point { .. } => None,
+        })
+        .collect();
+    // A run lies on the parts, which may reach past `se`: it is one of `se` where they reach no
+    // way in space, else only where it is proved on `se` itself, which a copy not told cannot be.
+    // perf: the partials over each span of the parts, only where a run was found on them.
+    if let (Some(run), None) = (runs.first(), &to_prove) {
+        let Some(past) = past else {
+            return Err(SurfaceError::Undecided { t: run.min() });
+        };
+        if !past_little(n, &parts, past, tol, budget, stop)? {
+            for &run in &runs {
+                if !over_seam::run_holds(c, s, n, se, &parts, run, tol, budget, stop)? {
+                    return Err(SurfaceError::Undecided { t: run.mid() });
+                }
+            }
+        }
+    }
     // perf: the runs joined, only where a part's were told by a search the check refused before.
     if let Some(open) = to_prove {
-        let runs: Vec<Extent1d> = (out.iter())
-            .filter_map(|h| match h {
-                CurveSurfaceHit::Overlap { t } => Some(*t),
-                CurveSurfaceHit::Point { .. } => None,
-            })
-            .collect();
+        if let (Some(run), None) = (runs.first(), past) {
+            return Err(SurfaceError::Undecided { t: run.min() });
+        }
         for &run in &runs {
             if !over_seam::run_holds(c, s, n, se, &parts, run, tol, budget, stop)? {
                 return Err(SurfaceError::Undecided { t: run.mid() });
@@ -744,9 +758,28 @@ pub(crate) fn seam_home(n: &NurbsSurface<3>, se: &Extent2d, uv: Point2) -> Point
     )
 }
 
+/// The parameter in `se` of a hit at `uv`, a parameter of one of [`seam_parts`]' parts, and `point`:
+/// [`seam_home`]'s, or where that is past a side of `se`, the parts reaching further than it, the one
+/// beside it on that side. `None` where the net at it is not at `point` ([`stands_at`]): the hit is
+/// not shown to be one of `se`.
+pub(crate) fn lifted(
+    n: &NurbsSurface<3>,
+    se: &Extent2d,
+    uv: Point2,
+    point: Point3,
+    tol: f64,
+) -> Option<Point2> {
+    let at = seam_home(n, se, uv);
+    let at = Point2::new(
+        at.x.clamp(se.min().x, se.max().x),
+        at.y.clamp(se.min().y, se.max().y),
+    );
+    stands_at(n, at, point, tol).then_some(at)
+}
+
 /// Whether `n` at `uv` is within [`end_reach`] of `point`: asked of a hit's parameter once it is
 /// moved home, where a period, or a copy told by it alone, may have put it elsewhere (row `PF9314`).
-pub(crate) fn stands_at(n: &NurbsSurface<3>, uv: Point2, point: Point3, tol: f64) -> bool {
+fn stands_at(n: &NurbsSurface<3>, uv: Point2, point: Point3, tol: f64) -> bool {
     n.point([uv.x, uv.y], [Approach::Above; 2])
         .is_ok_and(|q| point.distance(Point3::from(q)) <= end_reach(tol))
 }
@@ -759,21 +792,82 @@ pub(crate) fn stands_at(n: &NurbsSurface<3>, uv: Point2, point: Point3, tol: f64
 ///
 /// The step is counted, not asked to be nothing: a net closed to a last place would else have its
 /// other end searched for every box that is a rounding too wide.
-// perf: the two end rows, then the partials over the strip only where the step leaves room.
-fn reaches_little(n: &NurbsSurface<3>, axis: ParamAxis, past: Ivl, other: Ivl, tol: f64) -> bool {
-    let Some(step) = n.cut_gap(axis).filter(|&g| g <= 0.5 * tol) else {
-        return false;
+// perf: the two end rows, paid for, then the partials over the strip only where the step leaves room.
+fn reaches_little<E>(
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    past: Ivl,
+    other: Ivl,
+    tol: f64,
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<bool, E> {
+    let Some(step) = n.cut_gap_paid(axis, pay)?.filter(|&g| g <= 0.5 * tol) else {
+        return Ok(false);
     };
     let (uv, order) = match axis {
         ParamAxis::U => ([past, other], (1, 0)),
         ParamAxis::V => ([other, past], (0, 1)),
     };
     let Ok(jet) = n.partials_over_lifted::<1>(uv, About::Middle) else {
-        return false;
+        return Ok(false);
     };
     let wide = Ivl::from(past.hi) - Ivl::from(past.lo);
-    (jet.get(order.0, order.1))
-        .is_some_and(|d| (dot(d, d).sqrt() * wide + Ivl::from(step)).hi <= 0.5 * tol)
+    Ok((jet.get(order.0, order.1))
+        .is_some_and(|d| (dot(d, d).sqrt() * wide + Ivl::from(step)).hi <= 0.5 * tol))
+}
+
+/// The parts of a net's own domain a box is searched on ([`seam_parts`]).
+pub(crate) struct SeamParts {
+    /// The parts: together they hold all the box holds, and may hold more.
+    pub(crate) parts: Vec<Extent2d>,
+    /// How much further than the box they reach in `u` and in `v`, rounded up. `None` where the box's
+    /// copy cannot be told, and a part is the whole of the knots for that alone.
+    past: Option<[f64; 2]>,
+}
+
+/// What a search pays for work done before it: `budget`, and `stop` asked first.
+pub(crate) fn paid(
+    budget: &mut Budget,
+    stop: &Stop,
+) -> impl FnMut(u64) -> Result<(), SurfaceError> {
+    move |units| {
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        budget.charge(units).map_err(SurfaceError::Exhausted)
+    }
+}
+
+/// Whether what the `parts` reach `past` their box ([`SeamParts`]) is within half of `tol` of it in
+/// space, by the partials over them. What lies on them is then on the box, within the tolerance of
+/// its sides.
+///
+/// # Errors
+///
+/// [`SurfaceError::Exhausted`] and [`SurfaceError::Stopped`].
+fn past_little(
+    n: &NurbsSurface<3>,
+    parts: &[Extent2d],
+    past: [f64; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SurfaceError> {
+    if past == [0.0; 2] {
+        return Ok(true);
+    }
+    for part in parts {
+        let met = |axis: ParamAxis, r: Extent1d| {
+            let inside = |&(at, _): &(f64, usize)| r.min() < at && at < r.max();
+            1 + n.knot_vector(axis).breakpoints().filter(inside).count() as u64
+        };
+        let spans = met(ParamAxis::U, part.x_interval()) * met(ParamAxis::V, part.y_interval());
+        paid(budget, stop)(spans)?;
+        // a quarter of `tol` along each axis, by its own partial
+        let least = no_width::slack_uv(n, part, 0.25 * tol);
+        if past.iter().zip(least).any(|(&by, least)| by > least) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The parts of `se` taken by whole periods into `n`'s domain in each direction `n` repeats
@@ -782,10 +876,24 @@ fn reaches_little(n: &NurbsSurface<3>, axis: ParamAxis, past: Ivl, other: Ivl, t
 /// `tol` of it in space too ([`reaches_little`]): a box read off a whole closed net ends there, and a
 /// sliver part past it would read the net's other end again. A few steps of a parameter far out can
 /// be many tolerances long, and are searched (row `PF9314`).
-pub(crate) fn seam_parts(n: &NurbsSurface<3>, se: &Extent2d, tol: f64) -> Option<Vec<Extent2d>> {
-    let part = |axis: ParamAxis, lo: f64, hi: f64| {
+///
+/// `pay` is asked for each block of the net's end rows before it is read
+/// ([`NurbsSurface::cut_gap_paid`]).
+///
+/// # Errors
+///
+/// The first error of `pay`.
+pub(crate) fn seam_parts<E>(
+    n: &NurbsSurface<3>,
+    se: &Extent2d,
+    tol: f64,
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<SeamParts>, E> {
+    // the parts along one axis, and how much further than the box they reach
+    type Along = (Vec<(f64, f64)>, Option<f64>);
+    let mut part = |axis: ParamAxis, lo: f64, hi: f64| -> Result<Option<Along>, E> {
         if n.read_in_place(axis, lo, hi) {
-            return None;
+            return Ok(None);
         }
         // The cut at the knots' own ends, which the period need not meet to the bit.
         let (a, b) = n.knot_vector(axis).ends();
@@ -795,26 +903,32 @@ pub(crate) fn seam_parts(n: &NurbsSurface<3>, se: &Extent2d, tol: f64) -> Option
             ParamAxis::V => Ivl::new(se.min().x, se.max().x),
         };
         // perf: the partials over a strip, only for a box that passes a cut by a rounding.
-        let none = |past: Ivl| reaches_little(n, axis, past, other, tol);
+        let mut none = |past: Ivl| reaches_little(n, axis, past, other, tol, pay);
         // One that lies past the cut altogether keeps its own places: nothing up to the cut answers it.
-        let lo = if a - near(a) <= lo && lo < a && a <= hi && none(Ivl::new(lo, a)) {
+        let lo = if a - near(a) <= lo && lo < a && a <= hi && none(Ivl::new(lo, a))? {
             a
         } else {
             lo
         };
-        let hi = if b < hi && hi <= b + near(b) && lo <= b && none(Ivl::new(b, hi)) {
+        let hi = if b < hi && hi <= b + near(b) && lo <= b && none(Ivl::new(b, hi))? {
             b
         } else {
             hi
         };
         if n.read_in_place(axis, lo, hi) {
-            return None;
+            return Ok(None);
         }
+        let wide = Ivl::from(hi) - Ivl::from(lo);
         // So far out that its copy is not told, on all of the knots: a search says nothing of
-        // what it does not look at.
-        let Some(mut parts) = n.parts_read(axis, Ivl::new(lo, hi)) else {
-            return Some(vec![(a, b)]);
-        };
+        // what it does not look at. They are the box's own only where it is a period wide.
+        let own = n.parts_read(axis, Ivl::new(lo, hi));
+        let whole = n.period(axis).is_some_and(|p| hi - lo >= p);
+        let told = own.is_some() || whole;
+        let mut parts = own.unwrap_or_else(|| vec![Ivl::new(a, b)]);
+        let long = (parts.iter()).fold(Ivl::from(0.0), |sum, t| {
+            sum + (Ivl::from(t.hi) - Ivl::from(t.lo))
+        });
+        let past = told.then(|| (long - wide).hi.max(0.0));
         // A range that comes to the cut from one side alone is read at the knots' other end too. That
         // end is within half of `tol` of the one searched where the two rows are, and is then
         // answered there.
@@ -822,29 +936,34 @@ pub(crate) fn seam_parts(n: &NurbsSurface<3>, se: &Extent2d, tol: f64) -> Option
         let lone = |t: &Ivl| t.lo == t.hi && (t.lo == a || t.lo == b);
         if parts.len() > 1
             && parts.iter().any(lone)
-            && (n.cut_gap_over(axis, (other.lo, other.hi))).is_some_and(|step| step <= 0.5 * tol)
+            && (n.cut_gap_over_paid(axis, (other.lo, other.hi), &mut *pay)?)
+                .is_some_and(|step| step <= 0.5 * tol)
         {
             let last = parts.iter().any(|t| at(t, b));
             let first = parts.iter().any(|t| !lone(t) && at(t, a));
             parts.retain(|t| !lone(t) || if t.lo == a { !last } else { !first });
         }
-        Some(parts.into_iter().map(|t| (t.lo, t.hi)).collect::<Vec<_>>())
+        let parts = parts.into_iter().map(|t| (t.lo, t.hi)).collect::<Vec<_>>();
+        Ok(Some((parts, past)))
     };
-    let us = part(ParamAxis::U, se.min().x, se.max().x);
-    let vs = part(ParamAxis::V, se.min().y, se.max().y);
+    let us = part(ParamAxis::U, se.min().x, se.max().x)?;
+    let vs = part(ParamAxis::V, se.min().y, se.max().y)?;
     if us.is_none() && vs.is_none() {
-        return None;
+        return Ok(None);
     }
-    let us = us.unwrap_or_else(|| vec![(se.min().x, se.max().x)]);
-    let vs = vs.unwrap_or_else(|| vec![(se.min().y, se.max().y)]);
-    Some(
-        us.iter()
-            .flat_map(|&(u0, u1)| {
-                vs.iter()
-                    .filter_map(move |&(v0, v1)| Extent2d::from_bounds(u0, v0, u1, v1))
-            })
-            .collect(),
-    )
+    let (us, past_u) = us.unwrap_or_else(|| (vec![(se.min().x, se.max().x)], Some(0.0)));
+    let (vs, past_v) = vs.unwrap_or_else(|| (vec![(se.min().y, se.max().y)], Some(0.0)));
+    let parts = us
+        .iter()
+        .flat_map(|&(u0, u1)| {
+            vs.iter()
+                .filter_map(move |&(v0, v1)| Extent2d::from_bounds(u0, v0, u1, v1))
+        })
+        .collect();
+    Ok(Some(SeamParts {
+        parts,
+        past: past_u.zip(past_v).map(|(u, v)| [u, v]),
+    }))
 }
 
 /// [`intersect_core`] over a box `se` that needs no taking into the domain; `cut` is the
@@ -6715,6 +6834,63 @@ impl BranchSolver<Item, NoObject, 1> for Search<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A box that comes to a cut from above alone has the net's two end rows compared, and a search
+    /// pays for them as it reads them: it ends at the block a stop comes at, however late, and at the
+    /// first one a short budget does not hold. Paid for in full, rows that are the same leave the
+    /// one part.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_rows_at_a_cut_are_paid_for_as_they_are_read() {
+        const ROWS: usize = 10_001;
+        let round = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [0.0, 0.0]];
+        let points = (round.iter())
+            .flat_map(|&[x, y]| (0..ROWS).map(move |i| [x, y, i as f64]))
+            .collect();
+        let mut up = vec![0.0];
+        up.extend((0..ROWS).map(|i| i as f64 / (ROWS - 1) as f64));
+        up.push(1.0);
+        let around = vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0];
+        let n = NurbsSurface::new(
+            scx_nurbs::KnotVector::new(1, around).unwrap(),
+            scx_nurbs::KnotVector::new(1, up).unwrap(),
+            scx_nurbs_surface::Net::new(5, ROWS, points).unwrap(),
+            None,
+        );
+        let n = n.unwrap().with_period(ParamAxis::U).unwrap();
+        let se = Extent2d::from_bounds(1.0, 0.0, 1.25, 1.0).unwrap();
+        let asked = ROWS.div_ceil(64) as u64;
+        for last in [1, asked / 2, asked] {
+            let (stop, mut budget, mut calls) = (Stop::new(), Budget::unlimited(), 0);
+            let mut pay = |units| {
+                calls += 1;
+                if calls == last {
+                    stop.set();
+                }
+                paid(&mut budget, &stop)(units)
+            };
+            let got = seam_parts(&n, &se, 1e-6, &mut pay);
+            assert!(matches!(got, Err(SurfaceError::Stopped)));
+            assert_eq!((calls, budget.used()), (last, last - 1));
+        }
+        let mut short = Budget::new(asked - 1);
+        let got = seam_parts(&n, &se, 1e-6, &mut paid(&mut short, &Stop::new()));
+        assert!(matches!(got, Err(SurfaceError::Exhausted(_))));
+        let mut room = Budget::new(asked);
+        let got = seam_parts(&n, &se, 1e-6, &mut paid(&mut room, &Stop::new()));
+        let parts = got.unwrap().unwrap().parts;
+        let home = Extent2d::from_bounds(0.0, 0.0, 0.25, 1.0).unwrap();
+        assert_eq!((parts, room.used()), (vec![home], asked));
+        // the search itself asks for them of its caller's budget, before anything else
+        let s = Surface::Nurbs(Arc::new(n.clone()));
+        let c = Curve::Line(scx_curve::Line::new(Point3::new(0.5, -1.0, 0.5), Vec3::Y).unwrap());
+        let ce = Extent1d::new(0.0, 0.5).unwrap();
+        let (mut few, stop) = (Budget::new(20), Stop::new());
+        let res = Resolution::DEFAULT;
+        let got = intersect(&c, &ce, &s, &n, &se, res, &mut few, &stop);
+        assert!(matches!(got, Err(SurfaceError::Exhausted(_))), "{got:?}");
+        assert_eq!(few.used(), 21);
+    }
 
     /// A foot box proved over a box wider than `y` answers only inside `y` (rf2 ruling
     /// condition 3, [`Search::foot_at`]'s hull box): met with `y` where it overlaps, refused
