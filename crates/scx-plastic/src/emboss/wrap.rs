@@ -909,31 +909,12 @@ fn check_params(e: &CylinderEmboss<'_>) -> Result<(), EmbossError> {
     Ok(())
 }
 
-/// Pays for the box of `body` before it is asked for: a unit for each face, loop, use and edge, and one for each
-/// point of a net or a spline.
-// perf: PF11810: the price of a box never read before, asked each time: one read before costs nothing to give again
+/// Pays for the box of `body` before it is asked for: for all that a first reading of it reads
+/// ([`Brep::read_boxes_by`]), read before or not.
 fn pay_box(body: &Brep, pay: &mut Pay<'_>) -> Result<(), BodyqError> {
     // a look at the stop before anything is read of the body, and a body of nothing is not free
     pay(1)?;
-    for f in body.faces() {
-        pay(match f.surface() {
-            Surface::Nurbs(n) => n.points().points().len() as u64,
-            _ => 1,
-        })?;
-        for l in f.loops() {
-            pay(1 + l.uses().len() as u64)?;
-        }
-    }
-    for e in body.edges() {
-        pay(match e.shape() {
-            EdgeShape::Curve {
-                curve: scx_curve::Curve::Nurbs(n),
-                ..
-            } => n.points().len() as u64,
-            _ => 1,
-        })?;
-    }
-    Ok(())
+    body.read_boxes_by(|units| pay(units as u64))
 }
 
 /// The coincidence and its reach for `body`, whose box is paid for first.
@@ -1317,9 +1298,13 @@ pub fn has_cylinder_emboss_wall(body: &Brep) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
-    use scx_brep::Document;
     use scx_brep::op::PlainCx;
+    use scx_brep::{Document, UseGeom};
+    use scx_curve::Curve2;
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_testkit::bodies::made;
 
     const R: f64 = 10.0;
@@ -1496,6 +1481,119 @@ mod tests {
         let (without, with) = (used(None), used(pick));
         // the pick's own walks over the one outline left: no second reading of it, nor of a profile
         assert!(with - without < 40, "{without} {with}");
+    }
+
+    /// A block with no round wall, one of its straight edges trimmed on one side by a line of `spans` pieces. Its
+    /// edges, its surfaces and its box are those of the block, whatever the pieces.
+    fn finely_trimmed(spans: u32) -> Brep {
+        let doc = Document::default();
+        let side = Length::from_mm(20.0);
+        let block = made::block(&Frame::WORLD, [side; 3], &doc).unwrap().body;
+        let face = block.faces().next().unwrap().id();
+        let mut draft = block.edit();
+        let geom = &mut draft.face_mut(face).unwrap().loops[0].uses[0].geom;
+        let UseGeom::Pcurve { curve, interval } = geom else {
+            panic!("no trim");
+        };
+        let at = |k: u32| match k {
+            0 => interval.min(),
+            k if k == spans => interval.max(),
+            k => interval.min() + interval.length() * f64::from(k) / f64::from(spans),
+        };
+        let points = (0..=spans).map(|k| curve.point(at(k))).map(|p| [p.x, p.y]);
+        let mut knots = vec![at(0)];
+        knots.extend((0..=spans).map(at));
+        knots.push(at(spans));
+        let line = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points.collect(), None);
+        *curve = Curve2::Nurbs(Arc::new(line.unwrap()));
+        draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+    }
+
+    /// The body's box is the first thing either call reads, and it reads each trim: a trim of many pieces costs
+    /// more, the same on a body whose box was never read as on one read before. A grant that is enough for few
+    /// pieces is too small for many, and a stop set on the way through is heard at the next step.
+    #[test]
+    fn the_box_of_a_finely_trimmed_body_is_paid_for_before_it_is_read() {
+        const FEW: u32 = 64;
+        const MANY: u32 = 10_000;
+        let doc = Document::default();
+        let on = squares(0.0);
+        let e = emboss(&on, None);
+        // whether it says that there is no wall; else it has to say that the grant was too small
+        let answers = |body: &Brep, infer: bool, limit: u64| {
+            let mut plain = PlainCx::with_budget(limit);
+            let mut cx = plain.cx(&doc);
+            let got = if infer {
+                infer_cylinder_emboss(body, &e, &cx).map(|at| assert_eq!(at, None))
+            } else {
+                emboss_cylinder(body, &e, &mut cx).map(|_| panic!("a wall"))
+            };
+            let why = got.err().map(|e| match e {
+                crate::FeatureError::Op { cause, .. } => cause,
+                other => panic!("{other:?}"),
+            });
+            if why == Some(EmbossCause::Fit(BodyqError::Exhausted { limit })) {
+                return false;
+            }
+            assert_eq!(why, (!infer).then_some(EmbossCause::NoWall), "{limit}");
+            true
+        };
+        for infer in [false, true] {
+            // the least grant that is enough, on a body read before
+            let price = |spans| {
+                let body = finely_trimmed(spans);
+                let (mut short, mut enough) = (0, 1 << 20);
+                assert!(answers(&body, infer, enough) && !answers(&body, infer, short));
+                while enough - short > 1 {
+                    let mid = u64::midpoint(short, enough);
+                    if answers(&body, infer, mid) {
+                        enough = mid;
+                    } else {
+                        short = mid;
+                    }
+                }
+                enough
+            };
+            let (few, many) = (price(FEW), price(MANY));
+            // the points and knots stored, at sixteen a unit
+            assert!(many - few > u64::from(MANY - FEW) / 8, "{few} {many}");
+            // a body never read before costs the same
+            for (spans, least) in [(FEW, few), (MANY, many)] {
+                assert!(answers(&finely_trimmed(spans), infer, least));
+                assert!(!answers(&finely_trimmed(spans), infer, least - 1));
+            }
+            assert!(!answers(&finely_trimmed(MANY), infer, few));
+        }
+        // the first step of both calls, its stop set once it paid `after` times
+        let paid = |after: usize| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut paid = paying(&mut budget, &stop);
+            let mut asked = 0;
+            let got = tolerance(
+                &finely_trimmed(MANY),
+                &PlainCx::new().cx(&doc),
+                &mut |units| {
+                    asked += 1;
+                    paid(units)?;
+                    if asked == after {
+                        stop.set();
+                    }
+                    Ok(())
+                },
+            );
+            let why = got.err().map(|e| match e {
+                crate::FeatureError::Op { cause, .. } => cause,
+                other => panic!("{other:?}"),
+            });
+            (why, asked)
+        };
+        let (None, whole) = paid(usize::MAX) else {
+            panic!("not read");
+        };
+        for after in [1, whole / 4, whole / 2, whole - 1] {
+            let cancelled = EmbossCause::Fit(BodyqError::Cancelled);
+            assert_eq!(paid(after), (Some(cancelled), after + 1), "of {whole}");
+        }
     }
 
     /// Out of work or stopped while it looks for where a profile off the wall lies, the wrap says which

@@ -166,6 +166,23 @@ impl Words for Check<'_> {
     }
 }
 
+/// How a compare asks its caller to pay: told how many units are read next, before they are.
+pub(crate) type Pay<'p, E> = dyn FnMut(usize) -> Result<(), E> + 'p;
+
+/// The most of a list read on one payment: words of a record, or items of a run of ids.
+const BLOCK: usize = 1024;
+
+/// Pays for `n` units, [`BLOCK`] at a time at most, so that a stop is heard on the way.
+pub(crate) fn in_blocks<E>(n: usize, pay: &mut Pay<'_, E>) -> Result<(), E> {
+    let mut left = n;
+    while left > 0 {
+        let block = left.min(BLOCK);
+        pay(block)?;
+        left -= block;
+    }
+    Ok(())
+}
+
 /// Whether `put` writes the same words for `a` and `b`. All of `a` is walked, and `b` up to the
 /// first word that differs: the work is that of `a`, whatever `b` is.
 fn same_words<T: ?Sized>(a: &T, b: &T, put: impl Fn(&mut dyn Words, &T)) -> bool {

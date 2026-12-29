@@ -82,6 +82,12 @@ impl<I: Id, T> Table<I, T> {
         self.slots.get(id.slot())?.as_ref()
     }
 
+    /// The record in `slot`, live or none: for a walk that counts the freed slots it steps over.
+    pub(crate) fn at(&self, slot: usize) -> Option<(I, &T)> {
+        let record = self.slots.get(slot)?.as_ref()?;
+        Some((I::from_slot(slot as u32), record))
+    }
+
     /// How many live records.
     #[cfg(test)]
     pub(crate) const fn len(&self) -> usize {

@@ -599,6 +599,21 @@ impl Brep {
             .map(move |f| Finished::look(at.face(f)))
     }
 
+    /// Pays for the body's boxes and builds them, so that the searches after it only walk them: `pay` is
+    /// told, before each is read, of every slot of a face, edge or vertex (a freed one too), every loop and
+    /// use, the region and the surface of each face, the points of each edge's curve, and the tree. A net's
+    /// box is one read, told whole before it; the rest comes in steps. The sum is the same whether or not an
+    /// earlier read has built them.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives, which ends the reading.
+    pub fn read_boxes_by<E>(&self, mut pay: impl FnMut(usize) -> Result<(), E>) -> Result<(), E> {
+        crate::query::read_boxes_by(&self.t, &mut pay)?;
+        self.cells.boxes(&self.t, self.resolution);
+        Ok(())
+    }
+
     /// The face box tree [`faces_meeting`](Self::faces_meeting) walks, read-only: for a
     /// query that descends two bodies' trees together (research 74 §48). Built on first
     /// read.
