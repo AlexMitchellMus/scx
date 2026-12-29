@@ -40,12 +40,13 @@
 //! rounding can do to each angle is summed with it; where that leaves the number open, or the polygons do
 //! not close, the plane is read in full too.
 //!
-//! Walls square to the plane to [`super::SQUARE`] need nothing here: tall ones that lean a hair cover a strip of
-//! it, and the full reading counts them where a sample may lie in one ([`super::Walls`]; t2 1392D, 1393B).
+//! Nothing is asked here of what does not come near the loop: the full reading tells what stands above a plane by its
+//! cut with the plane alone, and a tall wall that leans a hair, far over it, changes nothing on it
+//! ([`super::cells`]; t2 1392D, 1393B, 1394W).
 //!
 //! What is left out is what this reasoning tells, not all that the full reading may do. One limit is known: it
-//! joins points up to a zone apart, and a line moved by more than 63 of 64 parts of that could bring a sample
-//! into the thin strip of a touch. No example of it is known.
+//! joins points up to a zone apart, and a line moved by more than 63 of 64 parts of that could widen the
+//! thin strip of a touch. No example of it is known.
 
 use scx_base::union_find;
 
@@ -1043,8 +1044,7 @@ mod tests {
 
     /// A wall as tall as `h` that leans by `k` over a small box well inside the block (t2 1392D). Leaning less than
     /// 1e-9 it covers a strip that is wide of the box's side: read without it that was no stock, a face or a
-    /// refusal. It is counted there, so the full reading finds nothing, as it does under a wall upright or
-    /// leaning enough to be read, and the plane is left out but where the box is two zones from the wall.
+    /// refusal. The block's cut with the plane tells that it stands there, whatever the wall does, and the plane is left out but where the box is two zones from the wall.
     #[test]
     fn a_tall_wall_that_leans_a_hair_covers_what_is_under_it() {
         for h in [1e5, 2e5, 1e6, 1e7] {
@@ -1057,12 +1057,9 @@ mod tests {
                 soup.given = Some(Given { out: true, rings });
                 let what = format!("{h} {k}");
                 assert_eq!(at_the_level(&soup, &what), (h < 2e5, Some(0)), "{what}");
-                // The faces going in, the box is all that is left, and its top is a face. The lower ones' boxes
-                // are 4 and 8 zones wide, too narrow to be told from the raw offset ([`APART`]) under any wall.
-                if h >= 1e6 {
-                    soup.given.as_mut().unwrap().out = false;
-                    assert_eq!(at_the_level(&soup, &what), (true, Some(1)), "{what}");
-                }
+                // The faces going in, the box is all that is left, and its top is a face, 4 zones wide or more.
+                soup.given.as_mut().unwrap().out = false;
+                assert_eq!(at_the_level(&soup, &what), (true, Some(1)), "{what}");
             }
         }
     }
@@ -1116,7 +1113,7 @@ mod tests {
         soup
     }
 
-    /// The only place clear of all the projected sides is in the strip of the leaning ones, 1e-8 from their
+    /// Seen from above the only place clear of all the sides is in the strip of the leaning ones, 1e-8 from their
     /// edges: read without them that was stock, and a face of a body where the box and the bricks have
     /// nothing in common (t2 1393B). Upright, leaning enough to be read or without the bricks above, never.
     /// The faces going out, the box's top is a face, all of them.
@@ -1152,6 +1149,164 @@ mod tests {
                 assert_eq!(at_the_level(&soup, &what), (false, Some(0)), "{what}");
                 soup.given.as_mut().unwrap().out = true;
                 assert_eq!(at_the_level(&soup, &what), (true, Some(1)), "{what}");
+            }
+        }
+    }
+
+    /// The faces the full reading finds on the level plane at 0, each by how many loops it has.
+    fn loops_there(soup: &Soup, what: &str) -> Vec<usize> {
+        let group = super::super::Group {
+            m: Vec3::Z,
+            c: 0.0,
+            polys: Vec::new(),
+            gap: 0.0,
+        };
+        let mut all = Budget::unlimited();
+        let made = soup.faces_on(&group, 1e-5, &[], &mut all, &Stop::new());
+        let Ok(made) = made else {
+            panic!("{what}: refused")
+        };
+        made.faces.iter().map(|f| f.loops.len()).collect()
+    }
+
+    /// A pyramid of `n` sides about the upright line through `(x, y)`, as far under the level as over it, where it is
+    /// `r` wide from that line to a corner.
+    fn pyramid([x, y]: [f64; 2], r: f64, h: f64, n: usize) -> Soup {
+        let k = r / h;
+        let at = |i: f64| scx_num::fmath::sin_cos(std::f64::consts::TAU * i / n as f64);
+        let mut s = cube();
+        s.points = (0..n)
+            .map(|i| at(i as f64))
+            .map(|(s, c)| Vec3::new(x + 2.0 * r * c, y + 2.0 * r * s, -h))
+            .collect();
+        let apex = Vec3::new(x, y, h);
+        s.points.push(apex);
+        let flat = scx_num::fmath::cos(std::f64::consts::PI / n as f64);
+        s.planes = vec![Pl { n: -Vec3::Z, c: h }];
+        s.planes.extend((0..n).map(|i| {
+            let (s, c) = at(i as f64 + 0.5);
+            let n = Vec3::new(c, s, k * flat);
+            Pl { n, c: n.dot(apex) }
+        }));
+        let sides = (0..n).map(|i| vec![i, (i + 1) % n, n]);
+        let polys = [(0..n).rev().collect()].into_iter().chain(sides);
+        s.polys = (1..)
+            .zip(polys)
+            .map(|(i, pts)| Poly {
+                pts,
+                src: Src::Face(FaceId::from_raw(i)),
+                of: RegionId::OUTSIDE,
+            })
+            .collect();
+        s.on = (0..=n).collect();
+        s
+    }
+
+    /// A box `half` wide about Z under the level, and `raw` with it, the faces going in, then out.
+    fn in_and_out(raw: &mut Soup, half: f64, what: &str) -> [Vec<usize>; 2] {
+        raw.given = over_a_box(half, 0.0, &[], true).given;
+        for r in &mut raw.given.as_mut().unwrap().rings {
+            for p in &mut r.pts {
+                (p.x, p.y) = (p.x * 2.0 * half, p.y * 2.0 * half);
+            }
+        }
+        let out = loops_there(raw, what);
+        raw.given.as_mut().unwrap().out = false;
+        [loops_there(raw, what), out]
+    }
+
+    /// Pyramids whose cut with the box's top is a ring of sides under the zone, 18 and 4 zones across (t2 1394W). Going
+    /// in, each leaves its own patch of the top, and going out a hole in it. The ring was dropped side by side, and
+    /// the box's top was read from a place in it or beside it, as a brick far above that adds nothing had
+    /// it: no patch and no hole, a refusal, or the whole top given to the patches.
+    #[test]
+    fn a_ring_of_sides_under_the_zone_is_there_with_a_brick_far_above_or_none() {
+        let quarter = |[x, y]: [f64; 2]| [[x, y], [-y, x], [-x, -y], [y, -x]];
+        // The box, how far out the pyramids stand, their size, their sides, those of a control, and the brick.
+        for (half, by, r, n, fewer, brick) in [
+            (0.5, 0.375, 9e-5, 64, 32, [2e5, 3.02e7]),
+            (0.02, 0.015, 2e-5, 16, 8, [3e4, 1.23e6]),
+        ] {
+            for (n, k, aside) in [
+                (n, 8e-10, 0.0),
+                (fewer, 8e-10, 0.0),
+                (n, 1.1e-9, 0.0),
+                (n, 8e-10, 4e-4),
+            ] {
+                for count in [1, 4] {
+                    let places = quarter([by, aside]).into_iter().take(count);
+                    let each = places.map(|at| pyramid(at, r, r / k, n));
+                    let mut soup = each.reduce(beside).unwrap();
+                    for far in [false, true] {
+                        if far {
+                            soup = beside(soup, flared(1.5, brick, 8e-10));
+                        }
+                        let what = format!("{n} {k} {aside} {count} {far}");
+                        let made = in_and_out(&mut soup, half, &what);
+                        assert_eq!(made, [vec![1; count], vec![1 + count]], "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// How many rings are drawn.
+    const RINGS: u32 = 1_000;
+
+    /// Rings of 3 to 200 sides drawn at random, 6 to 200 zones across, turned, in the box's top or over its side:
+    /// read alike with a brick far above that covers nothing, leaning or not. One in the top is a patch, and
+    /// a hole of the same.
+    #[test]
+    fn a_ring_drawn_at_random_is_there_whatever_is_above() {
+        let mut draw = scx_base::hash::Rng::new(1394);
+        let mut some = move || draw.next_f64();
+        for i in 0..RINGS {
+            let r = 3e-5 * scx_num::fmath::powf(30.0, some());
+            let n = 3 + (some() * some() * 197.0) as usize;
+            let inside = some() < 0.7;
+            let x = if inside {
+                (some() - 0.5) * 0.9
+            } else {
+                0.5 + (some() - 0.5) * 2.0 * r
+            };
+            let at = [x, (some() - 0.5) * 0.9];
+            let mut soup = pyramid(at, r, r / (some() * 1.1e-9), n);
+            let turn = some();
+            let (s, c) = scx_num::fmath::sin_cos(turn);
+            let round = |v: Vec3| {
+                let (x, y) = (v.x - at[0], v.y - at[1]);
+                Vec3::new(at[0] + c * x - s * y, at[1] + s * x + c * y, v.z)
+            };
+            soup.points.iter_mut().for_each(|p| *p = round(*p));
+            for (pl, poly) in soup.planes.iter_mut().zip(&soup.polys) {
+                pl.n = round(pl.n + Vec3::new(at[0], at[1], 0.0)) - Vec3::new(at[0], at[1], 0.0);
+                pl.c = pl.n.dot(soup.points[poly.pts[0]]);
+            }
+            let what = format!("{i} {r:e} {n} {at:?} {turn}");
+            let alone = in_and_out(&mut soup, 0.5, &what);
+            if inside {
+                assert_eq!(alone, [vec![1], vec![2]], "{what}");
+            }
+            let mut soup = beside(soup, flared(1.5, [1e12, 1e12 + 3e7], some() * 1e-9));
+            assert_eq!(in_and_out(&mut soup, 0.5, &what), alone, "{what}");
+        }
+    }
+
+    /// A polygon joined to a plane it is a hair over the zone off, by rounding: its corners are on the plane for the
+    /// walls beside it as well, and the cut closes.
+    #[test]
+    fn the_corners_of_a_joined_polygon_are_on_the_plane_for_its_neighbours() {
+        for off in [0.0, 1e-5, 1.1e-5] {
+            for off in [off, -off] {
+                let top = super::super::Group {
+                    m: Vec3::Z,
+                    c: 10.0 + off,
+                    polys: vec![1],
+                    gap: 0.0,
+                };
+                let mut all = Budget::unlimited();
+                let made = cube().faces_on(&top, 1e-5, &[], &mut all, &Stop::new());
+                assert_eq!(made.ok().map(|l| l.faces.len()), Some(1), "{off}");
             }
         }
     }
