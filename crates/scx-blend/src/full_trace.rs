@@ -406,6 +406,10 @@ impl<'a> Strip<'a> {
         let at = start + (end - start) * t;
         let mut p = seed + axis * (at - seed).dot(axis);
         let [a, b, c] = self.sides;
+        // The last step is short but not nothing, and the radius is asked of the edge builder:
+        // it is taken too, and the feet are read once more there.
+        // perf: one more reading of the three feet at each station
+        let mut last = false;
         for _ in 0..32 {
             work.step()?;
             let feet = [
@@ -427,7 +431,8 @@ impl<'a> Strip<'a> {
             if !step.is_finite() {
                 return Err(Failure::Ambiguous);
             }
-            if step.length() <= self.zone * 0.01 {
+            let short = step.length() <= self.zone * 0.01;
+            if short && (last || step == Vec3::ZERO) {
                 let r = z.distance.abs();
                 if !r.is_finite() || !radius_supported(r, self.zone) {
                     return Err(Failure::Ambiguous);
@@ -470,6 +475,7 @@ impl<'a> Strip<'a> {
                     beyond_end,
                 });
             }
+            last = short;
             p += step;
             if !p.is_finite() {
                 return Err(Failure::Ambiguous);
