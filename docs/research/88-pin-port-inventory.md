@@ -177802,3 +177802,12 @@ A sheet of several faces round one axis could be extended past the room its othe
 - **Not in this part.** Turns at which the walk loses its way where all four spindles pass through one point (`nurbs`, 160 and 200).
 - The difference touches itself at two of the four points all the spindles pass through, and the check names both (`VertexNotManifold`): its volume is right and it is no valid body. The pin calls it valid.
 - Tests: `near_spindles.rs`. sampled: none new (`BandNode` as before). retries: none.
+
+## PF11523, second part, as built (12-29): four spindles through one point
+
+- **The case.** Case `spindles`, `crossed`, a copy turned about z, tilt 0.5. Refused `nurbs` at turns 160 and 200, and at others by luck. The pin builds them.
+- **Four walls through one point.** The pair and its copy mirror each other in the plane halfway between them, so all four spindles pass through one point, four times over, at every turn and tilt. Each valley's edge, a fitted curve some 7e-7 mm off its walls' section, crosses the other two walls there at a shallow angle, and the crossing slid along it by up to 1.4e-5 mm. Past the resolution the one point was three, and the imprint's walk lost its way among the pieces.
+- **The place, proved.** `three_spindles::placed` puts such a crossing where the three walls meet, under both modes alike, and only where all of it is proved. The three walls share a point in a small box: Krawczyk's test on the signed distances from the three tori, with twice what each wall may stand off its torus in the values, and each wall's generator proved to run past the box on both sides round the tube (lemon parts only). The edge passes there within the reach. The piece of edge between the two places, enclosed part by part, lies within the reach of the third wall, which runs past every part. No other crossing, moved or not, comes to that place or lies on the way. Else the crossing stays where it was found. What is proved is of the walls, whole surfaces; that the place is on the third face is asked of its foot there.
+- **Not cured.** The NURBS twins, refused as before (PF11700): the walls are read as tori, not as nets. Proved, turns near 0 (PF11701). The common part has 16 faces where the geometry has 12 (PF11702).
+- Tests: `near_spindles.rs`, `three_spindles.rs`. sampled: `Owed::NurbsEdgeFoot` on the contacts whose crossing was moved, as for any point placed on a fitted edge by its foot. retries: none.
+- `geom::edge_foot_by_span` pays for the hull test of the foot span by span; `edge_foot` is as it was.
