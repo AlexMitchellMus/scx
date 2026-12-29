@@ -5,11 +5,12 @@
   pack_release.py SUMS [--main]   run in a clean checkout. Packs every published crate, checks the packages (size,
          licence files, the manifest inside) and builds a program that uses every crate from its package. Only when all
          of that is right it writes SUMS: a line "<commit>  commit", then "<sha256>  <file>" for each package, which
-         cargo leaves in <target>/package.
+         cargo leaves in <target>/package. PUBLISHED, beside it, has crates.io's own sums of the crates left out.
 
-A crate whose version is on crates.io with the same contents is not packed again: the program takes it from there. One
-that is there with other contents is a fault: its version has to be raised. With --main it is none: a push to main that
-came through no gate (a README, say) is no release, and the script stops there without SUMS. Standard library only.
+A crate whose version is on crates.io with the same contents is not packed again: the program takes it from there. When
+that is so for every crate, there is nothing to release and no SUMS. One that is there with other contents is a fault:
+its version has to be raised. With --main it is none: a push to main that came through no gate (a README, say) is no
+release, and the script stops there without SUMS. Standard library only.
 """
 import hashlib
 import http.client
@@ -90,20 +91,23 @@ def published_sum(name, version):
     return versions(name).get(version)
 
 
-def contents(crate):
-    """The files of a package but the one that names the commit it was packed from, and the manifest as
-    written: the one cargo made of it is there too, without the comments."""
+def contents(crate, name, version):
+    """The files of a package but the two cargo adds at its root: the one that names the commit it was packed from,
+    and the manifest as written (the one cargo made of it is there too, without the comments)."""
+    added = {f"{name}-{version}/{f}" for f in (".cargo_vcs_info.json", "Cargo.toml.orig")}
     with tarfile.open(fileobj=io.BytesIO(crate), mode="r:gz") as t:
-        return {m.name: t.extractfile(m).read() for m in t if m.isfile()
-                and not m.name.endswith(("/.cargo_vcs_info.json", "/Cargo.toml.orig"))}
+        return {m.name: t.extractfile(m).read() for m in t if m.isfile() and m.name not in added}
 
 
-def same_as_published(name, version, target):
+def same_as_published(name, version, sha256, target):
     url = f"https://static.crates.io/crates/{name}/{name}-{version}.crate"
     there = fetch(url)
     if there is None:
         sys.exit(f"{name} {version} is in crates.io's index, but its package is not there")
-    return contents(there) == contents((target / "package" / f"{name}-{version}.crate").read_bytes())
+    if hashlib.sha256(there).hexdigest() != sha256:
+        sys.exit(f"{name} {version}: the package on crates.io has another checksum than its index")
+    here = (target / "package" / f"{name}-{version}.crate").read_bytes()
+    return contents(there, name, version) == contents(here, name, version)
 
 
 def commit():
@@ -134,18 +138,20 @@ def wrong_manifest(name, version, manifest, all_versions):
 
 
 def missing(todo, target):
-    """The crates of `todo` that still have to be uploaded. One that is on crates.io with the same contents
-    is left out, so that the others are packed against the published one."""
-    out = []
+    """The crates of `todo` that still have to be uploaded, and the sums of the others, by file. One that is on
+    crates.io with the same contents is left out, so that the rest is packed against the published one."""
+    out, there = [], {}
     for n, v in todo:
-        if published_sum(n, v) is None:
+        sha256 = published_sum(n, v)
+        if sha256 is None:
             out.append((n, v))
             continue
         pack([(n, v)], target)
-        if not same_as_published(n, v, target):
+        if not same_as_published(n, v, sha256, target):
             raise Changed(f"{n} {v} is on crates.io with other contents: raise the version")
         print(f"{n} {v} is there already", flush=True)
-    return out
+        there[f"{n}-{v}.crate"] = sha256
+    return out, there
 
 
 def check(todo, every, target):
@@ -177,7 +183,12 @@ def check(todo, every, target):
     print(f"{len(todo)} packages build, with {len(every) - len(todo)} from crates.io")
 
 
+def lines(sums):
+    return "".join(f"{s}  {f}\n" for f, s in sums.items())
+
+
 def pack(todo, target):
+    assert todo, "cargo would pack the whole workspace"
     args = [a for n, _ in todo for a in ("-p", n)]
     subprocess.run(["cargo", "package", "--no-verify", "--locked", *args], check=True)
     return {
@@ -190,19 +201,25 @@ def main():
     if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["--main"]):
         sys.exit(__doc__)
     sums_file = Path(sys.argv[1])
-    sums_file.unlink(missing_ok=True)
+    there_file = sums_file.with_name("PUBLISHED")
+    for f in (sums_file, there_file):
+        f.unlink(missing_ok=True)
     sha = commit()
     every, target = crates()
     try:
-        todo = missing(every, target)
+        todo, there = missing(every, target)
     except Changed as e:
         if "--main" not in sys.argv:
             raise
         print(f"no release: {e}")
         return
+    if not todo:
+        print("no release: every crate is on crates.io in this version already")
+        return
     sums = pack(todo, target)
     check(todo, every, target)
-    sums_file.write_text(f"{sha}  commit\n" + "".join(f"{s}  {f}\n" for f, s in sums.items()))
+    there_file.write_text(lines(there))
+    sums_file.write_text(f"{sha}  commit\n" + lines(sums))
 
 
 if __name__ == "__main__":

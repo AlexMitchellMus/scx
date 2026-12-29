@@ -1,5 +1,6 @@
 # Written for solidcorex. Apache-2.0.
 # pack_release.py: what it refuses in a packed manifest, and when a version counts as published already.
+import hashlib
 import io
 import tarfile
 import tempfile
@@ -53,35 +54,79 @@ class Manifests(unittest.TestCase):
 
 
 class Published(unittest.TestCase):
-    def test_the_commit_and_the_comments_do_not_count(self):
-        a = crate(**{"src/lib.rs": b"x", "Cargo.toml": b"m", "Cargo.toml.orig": b"# a", ".cargo_vcs_info.json": b"1"})
-        b = crate(**{"src/lib.rs": b"x", "Cargo.toml": b"m", "Cargo.toml.orig": b"# b", ".cargo_vcs_info.json": b"2"})
-        c = crate(**{"src/lib.rs": b"y", "Cargo.toml": b"m"})
-        self.assertEqual(pack_release.contents(a), pack_release.contents(b))
-        self.assertNotEqual(pack_release.contents(a), pack_release.contents(c))
+    def contents(self, **files):
+        return pack_release.contents(crate(**files), "scx-num", "0.1.1")
 
-    def test_what_is_left_to_upload(self):
-        todo = [("scx-base", "0.1.1"), ("scx-cadir-model", "0.1.0")]
-        there = {"scx-cadir-model": "sum"}
-        with mock.patch.object(pack_release, "published_sum", lambda n, v: there.get(n)), mock.patch.object(pack_release, "pack"):
-            with mock.patch.object(pack_release, "same_as_published", return_value=True):
-                self.assertEqual(pack_release.missing(todo, None), todo[:1])
-            with mock.patch.object(pack_release, "same_as_published", return_value=False):
-                with self.assertRaisesRegex(SystemExit, "raise the version"):
-                    pack_release.missing(todo, None)
+    def test_the_commit_and_the_comments_do_not_count(self):
+        a = self.contents(**{"src/lib.rs": b"x", "Cargo.toml": b"m", "Cargo.toml.orig": b"# a", ".cargo_vcs_info.json": b"1"})
+        b = self.contents(**{"src/lib.rs": b"x", "Cargo.toml": b"m", "Cargo.toml.orig": b"# b", ".cargo_vcs_info.json": b"2"})
+        self.assertEqual(a, b)
+        self.assertNotEqual(a, self.contents(**{"src/lib.rs": b"y", "Cargo.toml": b"m"}))
+
+    def test_files_of_those_names_further_down_count(self):
+        for name in ("src/Cargo.toml.orig", "src/.cargo_vcs_info.json"):
+            self.assertNotEqual(self.contents(**{name: b"1"}), self.contents(**{name: b"2"}), name)
+
+    def test_the_download_has_the_sum_of_the_index(self):
+        there = crate(**{"src/lib.rs": b"x"})
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(pack_release, "fetch", return_value=there):
+            (Path(d) / "package").mkdir()
+            (Path(d) / "package/scx-num-0.1.1.crate").write_bytes(there)
+            good = hashlib.sha256(there).hexdigest()
+            self.assertTrue(pack_release.same_as_published("scx-num", "0.1.1", good, Path(d)))
+            with self.assertRaisesRegex(SystemExit, "another checksum"):
+                pack_release.same_as_published("scx-num", "0.1.1", "0" * 64, Path(d))
+
+    def test_nothing_is_never_packed(self):
+        with mock.patch("subprocess.run") as cargo, self.assertRaises(AssertionError):
+            pack_release.pack([], None)
+        cargo.assert_not_called()
+
+
+class Whole(unittest.TestCase):
+    """`main` with cargo and crates.io stubbed: what it packs together, and the two files it leaves."""
+
+    EVERY = [("scx-base", "0.1.1"), ("scx-cadir-model", "0.1.0")]
+
+    def leaves(self, there, same, *flag):
+        """(SUMS, PUBLISHED, the crates checked)"""
+        def pack(todo, _):
+            self.assertTrue(todo)
+            return {f"{n}-{v}.crate": "new" for n, v in todo}
+
+        with tempfile.TemporaryDirectory() as d:
+            files = [Path(d) / "SUMS", Path(d) / "PUBLISHED"]
+            for f in files:
+                f.write_text("of an earlier run")
+            with (mock.patch.object(pack_release, "commit", return_value="c"),
+                  mock.patch.object(pack_release, "crates", return_value=(self.EVERY, None)),
+                  mock.patch.object(pack_release, "published_sum", lambda n, v: "old" if n in there else None),
+                  mock.patch.object(pack_release, "same_as_published", return_value=same),
+                  mock.patch.object(pack_release, "pack", pack),
+                  mock.patch.object(pack_release, "check") as check,
+                  mock.patch("sys.argv", ["p", str(files[0]), *flag])):
+                try:
+                    pack_release.main()
+                finally:
+                    left = [f.read_text() if f.exists() else None for f in files]
+                    if None in left:
+                        self.assertEqual(left, [None, None])
+                        check.assert_not_called()
+            return (*left, [n for n, _ in check.call_args[0][0]] if check.called else [])
+
+    def test_on_a_gate_and_on_main(self):
+        base, model = (n for n, _ in self.EVERY)
+        for flag in ([], ["--main"]):
+            self.assertEqual(self.leaves([], True, *flag),
+                             ("c  commit\nnew  scx-base-0.1.1.crate\nnew  scx-cadir-model-0.1.0.crate\n", "", [base, model]))
+            self.assertEqual(self.leaves([model], True, *flag),
+                             ("c  commit\nnew  scx-base-0.1.1.crate\n", "old  scx-cadir-model-0.1.0.crate\n", [base]))
+            self.assertEqual(self.leaves([base, model], True, *flag), (None, None, []))
 
     def test_a_changed_crate_is_a_fault_but_on_main(self):
-        with tempfile.TemporaryDirectory() as d:
-            sums = Path(d) / "SUMS"
-            sums.write_text("old")
-            with (mock.patch.object(pack_release, "commit", return_value="c"),
-                  mock.patch.object(pack_release, "crates", return_value=([], None)),
-                  mock.patch.object(pack_release, "missing", side_effect=pack_release.Changed("x"))):
-                with mock.patch("sys.argv", ["p", str(sums), "--main"]):
-                    pack_release.main()
-                self.assertFalse(sums.exists())
-                with mock.patch("sys.argv", ["p", str(sums)]), self.assertRaises(pack_release.Changed):
-                    pack_release.main()
+        self.assertEqual(self.leaves(["scx-base"], False, "--main"), (None, None, []))
+        with self.assertRaisesRegex(pack_release.Changed, "raise the version"):
+            self.leaves(["scx-base"], False)
 
 
 class Fetch(unittest.TestCase):

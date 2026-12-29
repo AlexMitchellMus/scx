@@ -813,6 +813,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: pack
@@ -826,7 +828,7 @@ jobs:
         if: steps.pack.outputs.release == 'true'
         run: |
           mkdir "$RUNNER_TEMP/packages"
-          cp "$RUNNER_TEMP/SUMS" "$RUNNER_TEMP/packages/"
+          cp "$RUNNER_TEMP/SUMS" "$RUNNER_TEMP/PUBLISHED" "$RUNNER_TEMP/packages/"
           tail -n +2 "$RUNNER_TEMP/SUMS" | while read -r _ file; do cp "target/package/$file" "$RUNNER_TEMP/packages/"; done
           cd "$RUNNER_TEMP/packages" && tail -n +2 SUMS | sha256sum --check --quiet && du -sh .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
