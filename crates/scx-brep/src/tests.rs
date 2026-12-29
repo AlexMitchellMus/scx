@@ -701,10 +701,8 @@ fn compact_renumbers_densely_in_order() {
     );
 }
 
-/// A face of more uses than a search walks keeps where each one is: every edge finds its own use,
-/// also after an edit and in a compacted body, whose edges have other ids.
-#[test]
-fn a_large_faces_uses_are_found_after_an_edit_and_a_compaction() {
+/// A plane face of 200 loops, each one point where its collapsed edge stands, with its edges.
+fn many_points() -> (Brep, FaceId, Vec<EdgeId>) {
     let mut d = Draft::new();
     let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
     let mut point = |x: f64| {
@@ -722,20 +720,26 @@ fn a_large_faces_uses_are_found_after_an_edit_and_a_compaction() {
     let f = d
         .add_face(FaceRecord::new(plane(), [shell, shell], loops.collect()))
         .unwrap();
-    let (body, _) = d.finish(&Document::default()).unwrap();
-    let all_found = |b: &Brep, n: usize| {
-        let mut seen = 0;
-        for e in b.edges() {
-            let uses: Vec<_> = e.uses().collect();
-            assert_eq!(uses.len(), 1);
-            assert_eq!(uses[0].edge().id(), e.id());
-            assert_eq!(uses[0].start_uv().x, uses[0].start().point().x);
-            seen += 1;
-        }
-        assert_eq!(seen, n);
-    };
-    all_found(&body, 200);
+    (d.finish(&Document::default()).unwrap().0, f, edges)
+}
 
+/// Every one of the `n` edges of [`many_points`] finds its own use.
+fn all_found(b: &Brep, n: usize) {
+    for e in b.edges() {
+        let uses: Vec<_> = e.uses().collect();
+        assert_eq!(uses.len(), 1);
+        assert_eq!(uses[0].edge().id(), e.id());
+        assert_eq!(uses[0].start_uv().x, uses[0].start().point().x);
+    }
+    assert_eq!(b.edges().count(), n);
+}
+
+/// A face of more uses than a search walks keeps where each one is: every edge finds its own use,
+/// also after an edit and in a compacted body, whose edges have other ids.
+#[test]
+fn a_large_faces_uses_are_found_after_an_edit_and_a_compaction() {
+    let (body, f, edges) = many_points();
+    all_found(&body, 200);
     let mut d = body.into_draft();
     d.edit_face(f, |rec| rec.loops.remove(0)).unwrap();
     d.remove_edge(edges[0]).unwrap();
@@ -747,16 +751,75 @@ fn a_large_faces_uses_are_found_after_an_edit_and_a_compaction() {
     all_found(&compact, 199);
 }
 
+/// The whole record of a face whose uses were asked for, copied and put back with its loops in
+/// another order, before or after, or one short: every edge finds its use as the loops are now, and
+/// the body it came from as they were.
+#[test]
+fn a_large_faces_uses_follow_a_record_put_back() {
+    let (body, f, edges) = many_points();
+    all_found(&body, 200);
+    let rec = body.face(f).unwrap().record().clone();
+    let put_back = |rec: FaceRecord, then: &dyn Fn(&mut FaceRecord)| {
+        let mut d = body.clone().into_draft();
+        let r = d.face_mut(f).unwrap();
+        *r = rec;
+        then(r);
+        d
+    };
+    let finished = |d: Draft| d.finish(&Document::default()).unwrap().0;
+    all_found(
+        &finished(put_back(rec.clone(), &|r| r.loops.swap(130, 131))),
+        200,
+    );
+    let mut turned = rec.clone();
+    turned.loops.rotate_left(70);
+    all_found(&finished(put_back(turned, &|_| {})), 200);
+
+    let mut d = put_back(rec.clone(), &|r| drop(r.loops.remove(100)));
+    d.adjacency_mut(edges[100]).unwrap().fins.clear();
+    d.remove_edge(edges[100]).unwrap();
+    d.remove_vertex(VertexId::from_raw(100)).unwrap();
+    all_found(&finished(d), 199);
+
+    // moved out of one draft, used, and moved into another
+    let mut d = body.clone().into_draft();
+    let empty = FaceRecord::new(plane(), rec.sides, Vec::new());
+    let mut moved = core::mem::replace(d.face_mut(f).unwrap(), empty);
+    moved.loops.swap(80, 190);
+    all_found(&finished(put_back(moved, &|r| r.loops.swap(81, 82))), 200);
+    all_found(&body, 200);
+}
+
+/// An edge that a large face uses twice in one sense, past the uses a search walks: both fins find
+/// the first of the two, as a walk does.
+#[test]
+fn the_first_of_a_large_faces_repeated_uses_is_found() {
+    let (body, f, _) = many_points();
+    let mut d = body.into_draft();
+    d.edit_face(f, |r| {
+        let again = r.loops[120].clone();
+        r.loops.insert(180, again);
+    })
+    .unwrap();
+    // `finish` may refuse the edge's turns, so the table is asked beside the tables it is made of
+    let t = d.tables();
+    let cells = body::BodyCells::default();
+    let e = t.faces.get(f).unwrap().loops[180].uses[0].edge;
+    let found = cells.uses_of(t, f).unwrap();
+    assert_eq!(found.first(e, Sense::Forward), Some([120, 0]));
+    assert_eq!(found.first(e, Sense::Reversed), None);
+}
+
 #[test]
 fn record_sizes_stay_small() {
     use core::mem::size_of;
     // A face record is its surface by value plus sides and loops; a use its pcurve plus
     // 16 bytes; a vertex its point plus 8.
     // The cells add a once-flag and a pointer per cell: 16 bytes each (research 63 §6.9;
-    // four now: boundary, surface box, uv extent, uses by edge), and a pointer to an edit's
-    // seed: 8. The content hash's cell (research 84 RB5) is a once-flag and a u64: 16 more on a face and
+    // three now: boundary, surface box, uv extent), and a pointer to an edit's seed: 8. The
+    // content hash's cell (research 84 RB5) is a once-flag and a u64: 16 more on a face and
     // on an edge. Where the face was made (`made_over`, PF4971) is one optional pointer: 8.
-    assert!(size_of::<FaceRecord>() <= size_of::<Surface>() + 32 + 64 + 8 + 16 + 8);
+    assert!(size_of::<FaceRecord>() <= size_of::<Surface>() + 32 + 48 + 8 + 16 + 8);
     assert!(size_of::<EdgeUse>() <= size_of::<UseGeom>() + 24);
     assert!(size_of::<VertexRecord>() <= 32);
     assert!(size_of::<EdgeGeom>() <= size_of::<EdgeShape>() + 24 + 16 + 16);

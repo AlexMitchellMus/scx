@@ -178789,4 +178789,4 @@ solidcore reads a face of up to 100,000 bounds since #41387 (10,000 before), as 
 - **What took the square of the number of bounds:**
   - `nest_loops`: #2468 (0.4.0) asks a loop only of the holes whose uv box holds its sample, but on a surface with a period it still asked every pair. There the sample is now looked for at each of its lifts by whole periods that the boxes can hold; past 64 lifts along a direction every pair is asked, as before.
   - The seam's points where loops have shrunk to a point were put on their face one edit at a time (`assemble/seam/tips.rs`): one edit now.
-  - An edge found its use on a face by a walk over the face's loops (`At::fin_use`). A face of more than 64 uses now keeps a sorted table of them in its cells. It is the only cell that names edges, so `compact`, which gives edges new ids, empties it.
+  - An edge found its use on a face by a walk over the face's loops (`At::fin_use`). A finished body now keeps a sorted table of the uses of a face of more than 64, among its own cells and not with the face's record: a record can be copied, written and put back whole, and would bring an old table along. A draft walks.

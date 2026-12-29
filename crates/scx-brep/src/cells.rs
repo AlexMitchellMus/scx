@@ -26,8 +26,7 @@
 //!   record shared by `Arc` with the body a draft came from can be filled by that body
 //!   after the draft's reset, and the draft would see it.)
 //! - A record enters a table only through an `add_*`, which resets its cells, or as a copy
-//!   of a record already there (a copy-on-write, `compact`), whose fields the copy keeps but
-//!   for `compact`'s new ids: it empties the one cell that names edges ([`UsesByEdge`]). So
+//!   of a record already there (a copy-on-write, `compact`), whose fields the copy keeps. So
 //!   a clone keeps the cells filled: a user's clone whose fields are written goes back in
 //!   through an `add_*`, and a table copied for a write keeps every cell it can.
 //!
@@ -44,13 +43,11 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
-use scx_num::frame::Sense;
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
 use crate::boundary::{Boundary, Seed};
-use crate::id::EdgeId;
 use crate::record::{EdgeGeom, EdgeShape, FaceRecord};
 
 /// A cell of one face: a value derived from its record alone, kept in
@@ -74,7 +71,6 @@ pub(crate) struct FaceCells {
     boundary: OnceLock<Box<Boundary>>,
     surface_box: OnceLock<Box<SurfaceBox>>,
     uv_extent: OnceLock<Box<UvExtent>>,
-    uses: OnceLock<Box<UsesByEdge>>,
     /// The content hash (`content`, research 84 RB5).
     content: OnceLock<u64>,
     /// What an edit kept of the face before it, for the first reads to fill from.
@@ -93,7 +89,6 @@ impl FaceCells {
         self.boundary.get().is_none()
             && self.surface_box.get().is_none()
             && self.uv_extent.get().is_none()
-            && self.uses.get().is_none()
             && self.content.get().is_none()
             && self.seed.is_none()
     }
@@ -106,11 +101,6 @@ impl FaceCells {
     /// Empties every cell.
     pub(crate) fn reset(&mut self) {
         *self = Self::default();
-    }
-
-    /// Empties the one cell that names edges, for a copy of the record under other ids.
-    pub(crate) fn forget_ids(&mut self) {
-        self.uses = OnceLock::new();
     }
 
     /// Whether the boundary cell is filled or seeded: [`FaceCells::seeded`] has something
@@ -222,44 +212,6 @@ impl FaceCell for UvExtent {
             .ok()
             .flatten();
         Self(extent, budget.used())
-    }
-}
-
-/// Where each edge's use in each sense stands first in the face's loops, sorted by edge: for a
-/// face of many uses, whose every edge asked for by a walk over the loops takes the square of
-/// their number ([`At::fin_use`](crate::view::At)).
-#[derive(Debug, Clone)]
-pub(crate) struct UsesByEdge(Box<[(EdgeId, bool, [usize; 2])]>);
-
-impl UsesByEdge {
-    /// The loop and the place in it of the first use of `edge` in `sense`.
-    pub(crate) fn first(&self, edge: EdgeId, sense: Sense) -> Option<[usize; 2]> {
-        let key = (edge, sense == Sense::Forward);
-        let at = self.0.partition_point(|&(e, s, _)| (e, s) < key);
-        self.0
-            .get(at)
-            .filter(|&&(e, s, _)| (e, s) == key)
-            .map(|&(.., at)| at)
-    }
-}
-
-impl FaceCell for UsesByEdge {
-    fn slot(cells: &FaceCells) -> &OnceLock<Box<Self>> {
-        &cells.uses
-    }
-
-    fn fill(rec: &FaceRecord) -> Self {
-        let mut all: Vec<_> = rec
-            .loops
-            .iter()
-            .enumerate()
-            .flat_map(|(l, lp)| {
-                let uses = lp.uses.iter().enumerate();
-                uses.map(move |(k, u)| (u.edge, u.sense == Sense::Forward, [l, k]))
-            })
-            .collect();
-        all.sort_unstable();
-        Self(all.into())
     }
 }
 
