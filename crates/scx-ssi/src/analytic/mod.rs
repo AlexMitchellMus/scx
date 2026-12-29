@@ -35,6 +35,8 @@
 //!   the generator (`generator.rs`, row PF1996);
 //! - a sphere and a cylinder or ring torus off its axis, where they touch or stand apart:
 //!   the touch point or nothing (the off-axis pairs below, BO22);
+//! - a ring torus and a cylinder outside it, touching or apart: the touch points, or nothing
+//!   (`ring_rod.rs`, row PF5039);
 //! - a ring torus and a cylinder with parallel axes, their extents on opposite sides of the
 //!   plane through both axes: the points where the cylinder's rulings meet the torus's
 //!   meridians on that plane (`mirrored.rs`, row PF1586);
@@ -187,6 +189,7 @@ mod overlap;
 mod paired;
 mod polygon;
 mod quadric;
+mod ring_rod;
 mod sampled;
 mod screw;
 mod screw_corner;
@@ -1533,7 +1536,9 @@ fn lens_by(
         | (Surface::Cylinder(_), Surface::Torus(_)) => bend::meridian(a, ae, b, be, tol.mm())
             .or_else(|| linked::touching(a, ae, b, be, tol.mm()))
             .or_else(|| level::section(a, ae, b, be, tol.mm()))
-            .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol, res.zone().mm())),
+            .unwrap_or_else(|| {
+                coaxial::coaxial_lens(a, ae, b, be, tol, res.zone().mm(), (lens, places))
+            }),
         // A cone and the extrusion of one of its circles (PF2021: a cone's wall slid aslant).
         // perf: a definition match and a few dot products per pair of these kinds.
         // A screw sweep's wall of a line and a cone on its axis: the section on the net, as

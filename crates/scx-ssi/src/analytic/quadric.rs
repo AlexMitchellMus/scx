@@ -115,6 +115,9 @@ pub(super) fn pair(
     if let Some(answer) = super::touch::touch(ra, rb, clip, tol) {
         return answer;
     }
+    if let Some(answer) = super::ring_rod::touch(ra, rb, clip, tol, zone, lens) {
+        return answer;
+    }
     if let Some(answer) = super::mirrored::opposite(ra, rb, clip, tol) {
         return answer;
     }

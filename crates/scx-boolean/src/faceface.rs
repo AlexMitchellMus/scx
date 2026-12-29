@@ -9449,7 +9449,7 @@ fn pairs<'o>(
                 let over = touched.over_seams(ops, [face_a, face_b], reach);
                 readings.intersect(
                     ops,
-                    ([face_a, face_b], over.beyond()),
+                    ([face_a, face_b], over.beyond(), lens),
                     [&ua, &ub],
                     [pa_acc, pb_acc],
                     budget,

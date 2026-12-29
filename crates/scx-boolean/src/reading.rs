@@ -382,7 +382,10 @@ impl Readings {
     /// Where the faces meet, in closed form, a NURBS face read as the plane or cylinder it
     /// is. `None` where neither is a NURBS face, one is neither, the pair has no closed form,
     /// or the overlap of the surfaces read has no polygon in a net's uv (see [`own_uv`]): the
-    /// general intersector is then asked. `beyond` as the closed form takes it.
+    /// general intersector is then asked. `beyond` as the closed form takes it, and `lens`
+    /// for a ring torus against a cylinder (PF5039): a union keeps a thin lens between them
+    /// as their crossing, on nets as on exact faces. Two cylinders read off nets take it as
+    /// one touch.
     ///
     /// # Errors
     ///
@@ -390,7 +393,11 @@ impl Readings {
     pub(crate) fn intersect(
         &mut self,
         ops: Operands<'_>,
-        (faces, beyond): ([Face<'_>; 2], scx_ssi::analytic::Beyond<'_>),
+        (faces, beyond, lens): (
+            [Face<'_>; 2],
+            scx_ssi::analytic::Beyond<'_>,
+            scx_ssi::analytic::ThinLens,
+        ),
         [ua, ub]: [&Extent2d; 2],
         acc: [Option<Accuracy>; 2],
         budget: &mut Budget,
@@ -415,6 +422,14 @@ impl Readings {
             widened(acc_a, ga)?.unwrap_or(Accuracy::ZERO),
             widened(acc_b, gb)?.unwrap_or(Accuracy::ZERO),
         ];
+        let ring = [a.surface, b.surface]
+            .iter()
+            .any(|s| matches!(s, Surface::Torus(_)));
+        let lens = if ring {
+            lens
+        } else {
+            scx_ssi::analytic::ThinLens::Touch
+        };
         let Closed::Solved(met) = ops.closed_form_lens(
             [a.surface, b.surface],
             [a.over, b.over],
@@ -422,7 +437,7 @@ impl Readings {
             Some(wide[1]),
             // A read surface (a net read as a plane) has no rim of its own here.
             scx_ssi::analytic::Rims::default(),
-            scx_ssi::analytic::ThinLens::Touch,
+            lens,
             beyond,
         )?
         else {
