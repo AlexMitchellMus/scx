@@ -11,12 +11,14 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
-use super::{Gate, distance_squared, end_reach, float_foot, seam_home, slid_along};
+use super::{
+    Gate, distance_squared, end_reach, float_foot, paid, seam_home, slid_along, span_blocks,
+};
 use crate::error::SurfaceError;
 use crate::nurbs_invert;
-use crate::patch::Patch;
+use crate::patch::{Jet1, Patch};
 use crate::surface::Surface;
 
 /// The most times a run is halved: a stretch of it a millionth of the run long that is still not
@@ -240,6 +242,36 @@ fn tail_held(
     run_holds(c, s, n, se, parts, tail, end_reach(tol), budget, stop)
 }
 
+/// The point and the first partials of `n` over `uv`, a box on its own knots, on the spans it lies
+/// on there alone. `None` where they have no bound. `pay` is asked for each block of spans before it
+/// is read ([`span_blocks`]).
+///
+/// # Errors
+///
+/// The first error of `pay`.
+fn jet_in_place<E>(
+    n: &NurbsSurface<3>,
+    [u, v]: [Ivl; 2],
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<Jet1>, E> {
+    let mut all: Option<Jet1> = None;
+    for (u, us) in span_blocks(n, ParamAxis::U, u) {
+        for (v, vs) in span_blocks(n, ParamAxis::V, v) {
+            pay(us * vs)?;
+            let Ok(jet) = n.partials_over_continued::<1>([u, v], 0, About::Middle) else {
+                return Ok(None);
+            };
+            let at = |i, j| jet.get(i, j).map(|[x, y, z]| Vec3 { x, y, z });
+            let (Some(p), Some(su), Some(sv)) = (at(0, 0), at(1, 0), at(0, 1)) else {
+                return Ok(None);
+            };
+            let here = Jet1 { p, su, sv };
+            all = Some(all.map_or(here, |all| all.hull(&here)));
+        }
+    }
+    Ok(all)
+}
+
 /// Whether the curve over `[t0, t1]` is proved within `reach` of the surface along the straight
 /// path from `a` at `t0` to `b` at `t1` ([`run_holds`]); `tm` is a parameter between, or an end.
 ///
@@ -288,8 +320,19 @@ fn stretch_holds(
     let (Some([u, du, um]), Some([v, dv, vm])) = (along(a0, b0), along(a1, b1)) else {
         return Ok(false);
     };
-    let mut over =
-        |u: Ivl, v: Ivl| Patch::jet1_over_pieces(s, u, v, budget).map_err(SurfaceError::Exhausted);
+    // Where a period does not meet the knots, the next copy lies over the knots' last spans: a box on
+    // the knots is read there on its own spans, not on that copy's.
+    let own = [(ParamAxis::U, u), (ParamAxis::V, v)].map(|(axis, x)| {
+        let (a, b) = n.knot_vector(axis).ends();
+        (a <= x.lo && x.hi <= b, n.period_meets_knots(axis))
+    });
+    let in_place = own.iter().all(|&(on, _)| on) && own.iter().any(|&(_, meets)| !meets);
+    let mut over = |u: Ivl, v: Ivl| {
+        if in_place {
+            return jet_in_place(n, [u, v], &mut paid(budget, stop));
+        }
+        Patch::jet1_over_pieces(s, u, v, budget).map_err(SurfaceError::Exhausted)
+    };
     let (Some(over), Some(at)) = (over(u, v)?, over(um, vm)?) else {
         return Ok(false);
     };
@@ -317,17 +360,14 @@ fn stretch_holds(
         .into_iter()
         .zip(steps)
     {
-        let Some(period) = n.period(axis) else {
+        let Some(period) = n.period(axis).filter(|_| !in_place) else {
             continue;
         };
         let d = n.knot_vector(axis).domain();
         // the copies' ends the box may hold, one of them at least where it holds any
         let turns = |x: f64| (x - d.min()) / period;
         if turns(x.lo).floor() != turns(x.hi).floor() || turns(x.lo).fract() == 0.0 {
-            let jump = cut_step(n, axis, step, |units| {
-                stop.check().map_err(|_| SurfaceError::Stopped)?;
-                budget.charge(units).map_err(SurfaceError::Exhausted)
-            })?;
+            let jump = cut_step(n, axis, step, paid(budget, stop))?;
             if !jump.is_finite() {
                 return Ok(false);
             }
@@ -456,7 +496,9 @@ mod tests {
     fn a_run_of_few_steps_never_goes_on_past_the_face() {
         let (n, se) = tube();
         let s = Surface::from(n.clone());
-        let parts = super::super::seam_parts(&n, &se, TOL).unwrap();
+        let mut free = |_| Ok::<_, ()>(());
+        let parts = super::super::seam_parts(&n, &se, TOL, &mut free);
+        let parts = parts.unwrap().unwrap().parts;
         for ulps in [1, 2, 5, 9, 101, 1001] {
             for cubic in [true, false] {
                 for (past, on) in [(1.3, false), (-0.2, true), (0.9, true)] {

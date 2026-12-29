@@ -1964,6 +1964,120 @@ fn a_lifted_box_holds_the_pieces_of_every_copy_it_meets() {
     }
 }
 
+/// A net of degree 1 closed along u on the knots `[a, x, y, z, b]`.
+fn closed_on([a, x, y, z, b]: [f64; 5]) -> NurbsSurface<3> {
+    let u = KnotVector::new(1, vec![a, a, x, y, z, b, b]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let ring = [
+        [5.0, 0.0],
+        [-1.0, 4.0],
+        [-5.0, -3.0],
+        [2.0, -6.0],
+        [5.0, 0.0],
+    ];
+    let points = ring
+        .iter()
+        .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]))
+        .collect();
+    let net = NurbsSurface::new(u, v, Net::new(5, 2, points).unwrap(), None).unwrap();
+    net.with_period(ParamAxis::U).unwrap()
+}
+
+/// The parts a range is read at hold what `home` reads at its ends and inside, from both sides: a few periods out and far out, over the cut, and with a period
+/// that does not meet the last knot.
+#[test]
+fn the_parts_read_hold_the_places_of_home() {
+    let nets = [
+        [-1.0 / 3.0, 0.1, 0.7, 1.9, 2.6],
+        [1000.3, 1000.9, 1001.7, 1003.3, 1006.583185307179],
+        [-2.0427810260254615, -1.5, -0.5, 0.25, 0.5076369681463155],
+    ];
+    let mut rng = Mix(11);
+    let mut met = [0_usize; 2];
+    for net in nets.map(closed_on) {
+        let axis = ParamAxis::U;
+        met[usize::from(net.period_meets_knots(axis))] += 1;
+        let (a, b) = net.knot_vector(axis).ends();
+        let p = net.period(axis).unwrap();
+        for turns in [1.0, -1.0, 7.0, -94.0, 65_537.0, 1e12] {
+            for _ in 0..400 {
+                let lo = rng.range(a, b) + turns * p;
+                let t = Ivl::new(lo, lo + rng.range(0.0, p));
+                let parts = net.parts_read(axis, t).unwrap();
+                let held = |x: f64| parts.iter().any(|w| w.lo <= x && x <= w.hi);
+                for x in [t.lo, t.hi, rng.range(t.lo, t.hi).clamp(t.lo, t.hi)] {
+                    for side in [Approach::Below, Approach::Above] {
+                        let at = net.home(axis, x, side).0;
+                        assert!(held(at), "{x}: {at} {parts:?}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(met.iter().all(|&n| n > 0), "{met:?}");
+}
+
+/// A range over half a period long that ends a rounding past the cut, where its exact copy ends on
+/// it, is read on both sides of the cut and not on what it leaves out between them.
+#[test]
+fn a_long_range_that_just_passes_the_cut_is_not_read_on_the_whole_domain() {
+    let (a, b) = (-1.7143395778990655, 4.688630741349644);
+    let net = closed_on([a, 0.0, 1.0, 2.0, b]);
+    let axis = ParamAxis::U;
+    let t = Ivl::new(-4.993509666021013, a.next_up());
+    assert!(t.hi - t.lo > 0.5 * net.period(axis).unwrap());
+    assert_eq!(net.own_parts(axis, t).unwrap().len(), 1);
+    let parts = net.parts_read(axis, t).unwrap();
+    let read: f64 = parts.iter().map(|w| w.hi - w.lo).sum();
+    assert!(read - (t.hi - t.lo) < 1e-14, "{parts:?}");
+    assert!(parts.iter().any(|w| w.lo == a && w.hi >= t.hi), "{parts:?}");
+}
+
+/// `1.next_down()` stands inside the copy of `[-1, 0]` that ends at 1, but rounds onto the cut: from above it
+/// is read at -1, from below at 0. A range up to it is read at both, and not between them.
+#[test]
+fn a_range_that_rounds_onto_the_cut_is_read_at_both_ends() {
+    let net = closed_on([-1.0, -0.75, -0.5, -0.375, 0.0]);
+    let axis = ParamAxis::U;
+    let last = 1.0_f64.next_down();
+    let home = |x: f64, side| net.home(axis, x, side).0;
+    assert_eq!(
+        [home(last, Approach::Below), home(last, Approach::Above)],
+        [0.0, -1.0]
+    );
+    let read = |lo: f64, hi: f64| {
+        let parts = net.parts_read(axis, Ivl::new(lo, hi)).unwrap();
+        parts.iter().map(|w| [w.lo, w.hi]).collect::<Vec<_>>()
+    };
+    for hi in [last, 1.0] {
+        assert_eq!(read(0.75, hi), [[-0.25, 0.0], [-1.0, -1.0]]);
+    }
+    let inside = last.next_down();
+    assert_eq!(read(0.75, inside), [[-0.25, inside - 1.0]]);
+    assert_eq!(read(1.0, 1.25), [[-1.0, -0.75], [0.0, 0.0]]);
+    let mut alone = read(1.0, 1.0);
+    alone.sort_by(|v, w| v[0].total_cmp(&w[0]));
+    assert_eq!(alone, [[-1.0, -1.0], [0.0, 0.0]]);
+}
+
+/// A range on the cut alone, on another copy, is read beside the cut and not on the whole domain.
+#[test]
+fn a_range_on_the_cut_alone_is_read_beside_it() {
+    let net = closed_on([-1.0 / 3.0, 0.1, 0.7, 1.9, 2.6]);
+    let axis = ParamAxis::U;
+    let (a, p) = (net.knot_vector(axis).ends().0, net.period(axis).unwrap());
+    for turns in (-50..50).filter(|&k| k != 0 && k != 1) {
+        let cut = a + f64::from(turns) * p;
+        for t in [Ivl::from(cut), Ivl::new(cut.next_down(), cut.next_up())] {
+            let parts = net.parts_read(axis, t).unwrap();
+            assert!(
+                parts.iter().all(|w| w.hi - w.lo < 1e-12),
+                "{turns}: {parts:?}"
+            );
+        }
+    }
+}
+
 /// Row `PF9189`: knots from `-2^40` to `4h`: the period rounds, so the last knots are not a
 /// period past the first, and a box off the knots has no copy it can be put on. On the knots the
 /// net is read as it is, to the last of them.

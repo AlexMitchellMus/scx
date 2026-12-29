@@ -462,14 +462,18 @@ mod tests {
 
     /// Between two doubles next to each other on a far copy there is nothing to cut at: up to a batch
     /// of spans is enclosed, more are declined, and so is a copy too far out to be told. Nothing is
-    /// paid for what is declined, and a stop comes before it.
+    /// paid for what is declined, and a stop comes before it. One of the two on the cut is read at the
+    /// knots' other end too, which is a span more, and counted.
     #[test]
     fn two_doubles_side_by_side_are_no_more_than_a_batch() {
         let net = ring();
-        let mut told = Vec::new();
+        let (mut told, mut at_cut) = (Vec::new(), Vec::new());
         for turns in [49, 50, 60] {
-            let lo = fmath::powi(2.0, turns);
+            let cut = fmath::powi(2.0, turns);
+            let lo = cut.next_up();
             let uv = Extent2d::from_bounds(lo, 0.0, lo.next_up(), 1.0).unwrap();
+            let on_cut = Extent2d::from_bounds(cut, 0.0, lo, 1.0).unwrap();
+            at_cut.push(spans(&net, on_cut).map(|(n, parts)| (n, parts.is_some())));
             told.push(spans(&net, uv).map(|(n, parts)| (n, parts.is_some())));
             let open =
                 |budget: &mut Budget, stop: &Stop| Allowance::new().open(&net, uv, budget, stop);
@@ -492,6 +496,7 @@ mod tests {
             assert!(matches!(stopped, Err(OffsetError::Stopped)), "{turns}");
         }
         assert_eq!(told, [Some((64, false)), Some((128, false)), None]);
+        assert_eq!(at_cut, [Some((65, false)), Some((129, false)), None]);
     }
 
     /// The rim of [`ring`] from `lo` to `hi`, held to its plane.
