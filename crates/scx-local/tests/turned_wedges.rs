@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Wedges of one turned body that close it, each made by its own `revolve`, joined (rows `PF11801`,
-//! `PF11845`).
+//! `PF11845`, `PF11846`).
 //! Each turn starts its surfaces' angle at its own first side, so the pieces of one ball share no
 //! uv. Where they covered the whole ball the joined face was left without a seam and refused,
 //! `pcurve_loop_winds`.
@@ -481,6 +481,27 @@ fn five_pieces_of_a_ball_join() {
                 let body = joined(&what, &order.map(|i| &parts[i]), proofs);
                 assert_body(&what, &body, 500.0 * PI / 3.0);
                 assert_eq!(counts(&body)[..2], [1, 1], "{what}");
+            }
+        }
+    }
+}
+
+/// PF11846: a cone from four wedges, opposite ones first. They meet along the axis alone, and
+/// their walls at the tip alone (`were not intersected`).
+#[test]
+fn opposite_wedges_of_a_cone_join_first() {
+    let section = cone();
+    let leaning = Vec3::new(1.0, 2.0, 2.0) / 3.0;
+    let across = Vec3::new(2.0, 1.0, -2.0) / 3.0;
+    let far = Place(Point3::new(1000.0, 700.0, -300.0), leaning, across);
+    for on in [UPRIGHT, far] {
+        let parts = [0.0, 90.0, 180.0, 270.0].map(|from| wedge(&section, on, (from, 90.0), false));
+        for order in [[0, 2, 1, 3], [1, 3, 2, 0], [2, 0, 3, 1]] {
+            for proofs in BOTH {
+                let what = format!("cone {order:?} {proofs:?}");
+                let body = joined(&what, &order.map(|i| &parts[i]), proofs);
+                assert_body(&what, &body, 18.0 * PI);
+                assert_eq!(counts(&body)[..2], [1, 2], "{what}");
             }
         }
     }

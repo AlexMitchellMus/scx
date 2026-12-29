@@ -692,6 +692,11 @@ const SIDE_PARTS: u32 = 1024;
 /// counts, and far past it [`lifts`] could not step from one turn to the next.
 const MOST_ANGLE: f64 = 64.0;
 
+/// The rounding of a distance read between two surfaces on one axis.
+fn rounding(a: &Revolution, b: &Revolution) -> f64 {
+    64.0 * f64::EPSILON * ((b.axes.o - a.axes.o).length() + a.reach + b.reach)
+}
+
 /// The pieces of no width of two coincident patches on one axis, judged by the distance in
 /// space that the axes' snap, the meridians' difference and the gaps in both coordinates make
 /// together.
@@ -719,14 +724,13 @@ impl<'a> Sides<'a> {
             },
             turns: matches!(a.form, Form::Torus { .. }),
         };
-        let size = (b.axes.o - a.axes.o).length() + a.reach + b.reach;
         Self {
             a,
             b,
             maps: [around(a, b), along],
             tol,
             delta,
-            rounding: 64.0 * f64::EPSILON * size,
+            rounding: rounding(a, b),
         }
     }
 
@@ -1156,7 +1160,7 @@ const POLAR_VISITS: u32 = 512;
 /// the distance where the chord is the tolerance stays undecided, and once its ends are a
 /// rounding apart it is read at its least distance ([`Reading::Last`]): within the
 /// tolerance there, to the rounding of its distances. Only for a `rho` that tightens as the
-/// piece narrows (a sphere's, `overlap`'s `by_pieces`). A pair whose slack is wider (frames
+/// piece narrows (a sphere's or a cone's, `overlap`'s `by_pieces`). A pair whose slack is wider (frames
 /// apart by `delta`) can stay undecided there, and any piece still undecided at
 /// [`POLAR_DEPTH`], or past [`POLAR_VISITS`] pieces read in all, leaves the pair undecided:
 /// `None`, the general method's, as before (PF6263 review zzPZ: a torus's `rho`, the same
@@ -1328,7 +1332,25 @@ fn revolved(
                 }
                 (lo, hi)
             };
-            overlap([(a, ra), (b, rb)], vs, rho, tol, slack, false)
+            // Up to its apex a cone's angle tells no touch from a gap over all of its heights, as
+            // a ball's does not up to its pole: read piece by piece ([`polar`]) for one cone, so
+            // that points of one height on the two are one point (PF11846: opposite wedges of a
+            // cone meet at its axis alone). One to the rounding every distance here has: wedges
+            // turned each from a side of its own come by their axis through products of their own.
+            // Halving keeps it, heights and radii running straight between a piece's ends.
+            let rounding = rounding(ra, rb);
+            let one = matches!((ra.form, rb.form), (Form::Cone { .. }, Form::Cone { .. }))
+                && delta <= rounding
+                && vs.as_ref().is_some_and(|vs| {
+                    vs.iter()
+                        .flat_map(|v| v.a.into_iter().zip(v.b))
+                        .all(|(v, w)| {
+                            let ([p, up], [q, on]) = (profile(ra, v), profile(rb, w));
+                            (p - q).abs() <= rounding && (h + dir * on - up).abs() <= rounding
+                        })
+                });
+            let slack = if one { tol } else { slack };
+            overlap([(a, ra), (b, rb)], vs, rho, tol, slack, one)
         }
         _ => Closed::General,
     }
