@@ -324,7 +324,8 @@ pub(super) fn end_ball(
 
 /// A station proves contact with supporting surfaces. At the change of
 /// support each foot must also belong to the trimmed face, including its
-/// boundary where the plane and cylinder meet along a ruling.
+/// boundary where the plane and cylinder meet along a ruling. A foot on a periodic chart is
+/// read on the turn the face lies on ([`super::side_told`]).
 fn touches_faces(
     body: &Brep,
     run: &Run,
@@ -334,10 +335,13 @@ fn touches_faces(
     stop: &Stop,
 ) -> Result<bool, TraceError> {
     for ((id, uv), foot) in run.faces().into_iter().zip(ball.uv()).zip(ball.feet()) {
+        // paid and polled before the face's region is read, also where the foot is off it
+        budget.charge(1)?;
+        stop.check()?;
         let Some(face) = body.face(id) else {
             return Ok(false);
         };
-        if face.contains_uv(uv) != Some(UvSide::Inside)
+        if super::side_told(face, uv) != Some(UvSide::Inside)
             && !super::foot_on_boundary(body, id, foot, tol, budget, stop)?
         {
             return Ok(false);
@@ -676,5 +680,16 @@ fn a_ball_on_the_extended_planes_is_not_a_join() {
             touches_faces(&body, run, &ball, tol.mm(), &mut budget, &stop).unwrap(),
             want
         );
+        // each face is paid for and the stop polled before its region is read, on a miss too
+        assert!(matches!(
+            touches_faces(&body, run, &ball, tol.mm(), &mut Budget::new(0), &stop),
+            Err(TraceError::Exhausted(_))
+        ));
+        let stopped = Stop::new();
+        stopped.set();
+        assert!(matches!(
+            touches_faces(&body, run, &ball, tol.mm(), &mut budget, &stopped),
+            Err(TraceError::Stopped)
+        ));
     }
 }

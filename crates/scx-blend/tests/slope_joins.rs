@@ -223,3 +223,113 @@ fn ridge_line_ellipse_mitre() {
         ]
     });
 }
+
+/// A wedge 20 long under a slope of `angle` degrees turned `skew` about z, its wall leaning
+/// `lean` degrees to the floor, the corner between the two rounded by `r`: the body and a point
+/// of each of its slope's edges round that corner.
+fn leaning([angle, skew, lean]: [f64; 3], r: f64) -> (Brep, [Point3; 3]) {
+    let [(sa, ca), (sk, ck), (sl, cl)] = [angle, skew, lean].map(|d| d.to_radians().sin_cos());
+    let n = Vec3::new(sa * sk, sa * ck, ca);
+    // the point of the slope over (x, z)
+    let on = |x: f64, z: f64| Point3::new(x, 20.0 - (x * n.x + z * n.z) / n.y, z);
+    // what stands over the plane through `at` with the outward normal `n` goes
+    let less = |body: &Brep, at: Point3, n: Vec3, cx: &mut Cx<'_>| {
+        let x = Vec3::X - n * n.x;
+        let x = x * (1.0 / x.length());
+        let from = at - x * 200.0 - n.cross(x) * 200.0;
+        let over = Frame::new(from, n, x).unwrap();
+        let tool = block(&over, [mm(400.0); 3], cx).unwrap().body;
+        boolean(body, &tool, BooleanOp::Subtract, cx).unwrap().body
+    };
+    let body = under(Proofs::Prove, |cx| {
+        let at = Frame::new(Point3::new(-80.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let slab = block(&at, [mm(100.0), mm(90.0), mm(90.0)], cx)
+            .unwrap()
+            .body;
+        let slab = less(&slab, Point3::ORIGIN, Vec3::new(-sl, 0.0, cl), cx);
+        less(&slab, Point3::new(0.0, 20.0, 0.0), n, cx)
+    });
+    let corner = near(&body, Point3::new(0.0, 10.0, 0.0));
+    let body = rounded(&body, &[corner], r, Proofs::Prove);
+    let half = (0.5 * lean).to_radians();
+    let (flat, over) = (r / half.tan(), r / half.sin() - r);
+    let up = 0.5 * (flat + 20.0 * n.y / (cl * n.x + sl * n.z));
+    let at = [
+        on(up * cl, up * sl),
+        on(over * half.cos(), over * half.sin()),
+        on(0.5 * (flat + 20.0), 0.0),
+    ];
+    (body, at)
+}
+
+/// The edge through `q`.
+fn near(body: &Brep, q: Point3) -> EdgeId {
+    let far = |e: scx_brep::Edge<'_>| match e.shape() {
+        EdgeShape::Curve { curve, interval } => (0..=2000)
+            .map(|i| interval.min() + interval.length() * f64::from(i) / 2000.0)
+            .map(|t| curve.point(t).distance(q))
+            .fold(f64::INFINITY, f64::min),
+        _ => f64::INFINITY,
+    };
+    body.edges()
+        .min_by(|a, b| far(*a).total_cmp(&far(*b)))
+        .unwrap()
+        .id()
+}
+
+/// Slopes of other angles, turned, and walls that lean in and out: the line's end is where the
+/// trimmed wall ends at each. The volumes are solidcore's on the same bodies; the ball's own
+/// integral, apart from both kernels, agrees with them.
+#[test]
+fn other_slopes_and_leaning_walls() {
+    for (part, r, want) in [
+        ([30.0, 0.0, 60.0], 3.6, 1333.588943),
+        ([60.0, 0.0, 60.0], 3.6, 4203.888398),
+        ([45.0, 0.0, 130.0], 3.6, 4576.953772),
+        ([60.0, 30.0, 90.0], 2.4, 2942.571119),
+    ] {
+        let (body, at) = leaning(part, 4.0);
+        let edges = at.map(|q| near(&body, q));
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            clean(
+                &rounded(&body, &edges, r, proofs),
+                want,
+                proofs,
+                &format!("{part:?}"),
+            );
+        }
+    }
+}
+
+/// Solidcore has no room for this one either: on a slope of 20 degrees a round of 4 round a
+/// corner of 5 stays refused.
+#[test]
+fn a_low_slope_with_no_room_is_refused() {
+    let (body, at) = leaning([20.0, 0.0, 90.0], 5.0);
+    let ask = BlendAsk {
+        edges: at.map(|q| near(&body, q)).to_vec(),
+        size: Size::Radius(mm(4.0)),
+        section: Section::Circle,
+    };
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let got = under(proofs, |cx| blend(&body, std::slice::from_ref(&ask), cx));
+        assert!(got.is_err(), "{proofs:?}");
+    }
+}
+
+/// `body` is one solid with a clean full check and the volume `want`.
+fn clean(body: &Brep, want: f64, proofs: Proofs, what: &str) {
+    let report = under(proofs, |cx| scx_check::check(body, cx, Scope::Full)).unwrap();
+    assert_eq!(report.class, Class::Solid, "{what} {proofs:?}: {report:?}");
+    assert!(report.is_clean(), "{what} {proofs:?}: {report:?}");
+    let v = volume(
+        body,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((v - want).abs() <= 1e-4, "{what} {proofs:?}: {v} vs {want}");
+}
