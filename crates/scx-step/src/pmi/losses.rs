@@ -14,7 +14,7 @@ use scx_p21::exchange::{InIdOrder, Instance, Param};
 
 use super::dimensions::{ENTITIES, HeldValues, grouped, kept_text, note};
 use super::filter::Filters;
-use super::held::{held_modifiers, projection_params, toleranced};
+use super::held::{ModifierWord, held_modifiers, projection_params, toleranced};
 use super::held_zone::{HeldZones, zone_system};
 use super::{
     Bound, COMPOSITES, FileLimits, Format, Principle, Qualifier, Read, Reader, Skip, Skipped,
@@ -37,6 +37,18 @@ pub enum Loss {
         /// Its word in RP 4.1 Table 15 (`TRANSLATION`), or the kind of a modifier with a value.
         word: String,
         /// The value of a `DATUM_REFERENCE_MODIFIER_WITH_VALUE`.
+        value_mm: Option<f64>,
+    },
+    /// An enumeration given with the wrong type for this modifier.
+    ModifierType {
+        /// `None` on the tolerance. On a datum reference, its letters or an empty string
+        /// for a common datum's own modifier.
+        datum: Option<String>,
+        /// The enumeration word inside the typed parameter.
+        word: String,
+        /// The type name the file gave the word.
+        supplied: String,
+        /// The length of a modifier with a value, where readable.
         value_mm: Option<f64>,
     },
     /// A zone form that is not the one the record holds, by its name: that of another zone of the
@@ -458,9 +470,10 @@ pub(super) fn modifiers(e: &Instance) -> &[Param] {
     })
 }
 
-/// The word of a tolerance's or a datum reference's modifier; none for one that is not a word.
-pub(super) fn word(modifier: &Param) -> Option<&str> {
-    match modifier {
+/// The enumeration as given, even in a type the reader cannot use. The modifier and filter
+/// readers check the enclosing type before giving the word a meaning.
+pub(super) fn word(p: &Param) -> Option<&str> {
+    match p {
         Param::Typed { value, .. } => value.as_enum(),
         p => p.as_enum(),
     }
@@ -576,8 +589,15 @@ impl Reader<'_> {
         let mut held = held_modifiers(e);
         held.retain(|m| read || m.material().is_some());
         for m in modifiers(e) {
-            let word = word(m).unwrap_or("");
-            if !held.contains(&ToleranceModifier::of(word)) {
+            let ModifierWord { word, wrong_type } = ModifierWord::tolerance(m);
+            if let Some(name) = wrong_type {
+                lost.push(Loss::ModifierType {
+                    datum: None,
+                    word: clip(word),
+                    supplied: clip(name),
+                    value_mm: None,
+                });
+            } else if !held.contains(&ToleranceModifier::of(word)) {
                 lost.push(Loss::Modifier(clip(word)));
             }
             if lost.full() {
@@ -727,18 +747,23 @@ impl Reader<'_> {
             if self.datum_modifier(m).is_some_and(|m| held.contains(&m)) {
                 continue;
             }
-            let valued = m.as_ref_id().and_then(|m| self.find(m));
-            let (word, value_mm) = match valued {
-                Some(v) => (
-                    v.params().first().and_then(Param::as_enum),
-                    self.length(v.params().get(1)),
-                ),
-                None => (word(m), None),
+            let (modifier, value_mm) = match self.valued_modifier(m) {
+                Some(v) => (ModifierWord::valued(v), self.length(v.params().get(1))),
+                None => (ModifierWord::datum(m), None),
             };
-            lost.push(Loss::DatumModifier {
-                letters: letters.clone(),
-                word: clip(word.unwrap_or("")),
-                value_mm,
+            let word = clip(modifier.word);
+            lost.push(match modifier.wrong_type {
+                Some(name) => Loss::ModifierType {
+                    datum: Some(letters.clone()),
+                    word,
+                    supplied: clip(name),
+                    value_mm,
+                },
+                None => Loss::DatumModifier {
+                    letters: letters.clone(),
+                    word,
+                    value_mm,
+                },
             });
             if lost.full() {
                 return;

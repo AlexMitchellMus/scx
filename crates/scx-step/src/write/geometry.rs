@@ -144,7 +144,7 @@ fn rewritten(
 }
 
 /// `n` with the control points and weights it is written with ([`rewritten`]).
-fn curve_written(n: &NurbsCurve<3>) -> Result<Cow<'_, NurbsCurve<3>>, Unwritable> {
+pub(crate) fn curve_written(n: &NurbsCurve<3>) -> Result<Cow<'_, NurbsCurve<3>>, Unwritable> {
     let own = n.weighted_points().zip(n.weights());
     let Some((points, weights)) = own.and_then(|(h, w)| rewritten(n.points(), h, w)) else {
         return Ok(Cow::Borrowed(n));
@@ -154,7 +154,7 @@ fn curve_written(n: &NurbsCurve<3>) -> Result<Cow<'_, NurbsCurve<3>>, Unwritable
 }
 
 /// As [`curve_written`], of a surface.
-fn surface_written(n: &NurbsSurface<3>) -> Result<Cow<'_, NurbsSurface<3>>, Unwritable> {
+pub(crate) fn surface_written(n: &NurbsSurface<3>) -> Result<Cow<'_, NurbsSurface<3>>, Unwritable> {
     let net = n.points();
     let own = n.weighted_points().zip(n.weights());
     let new = own.and_then(|(h, w)| rewritten(net.points(), h.points(), w.points()));

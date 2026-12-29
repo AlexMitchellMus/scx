@@ -30,6 +30,7 @@ use scx_p21::{P21Error, Writer};
 
 use super::scan::{BLOCK, go_on};
 use super::style::{Colour, style};
+use super::topology::Named;
 use super::{Body, OnUnwritable, Part, WriteError, r, refs, s};
 use crate::presentation::Style;
 use crate::tessellated::{
@@ -621,6 +622,9 @@ pub(super) struct Anchors<'a> {
     pub edges: &'a [Vec<(EdgeId, u64)>],
     /// [`Stop::is_set`](scx_num::budget::Stop::is_set), asked before each block of a long list.
     pub stopped: &'a dyn Fn() -> bool,
+    /// The surface of each face written in pieces, by its first piece: a mesh of the face has one
+    /// link, and the pieces have that in common.
+    pub surfaces: &'a BTreeMap<u64, u64>,
 }
 
 /// What the meshes of a part wrote.
@@ -680,6 +684,36 @@ pub(super) fn write<'a>(
     ))?;
     out.rep = Some(rep);
     Ok(out)
+}
+
+/// The meshes that have edges, by the part and body they are of.
+pub(super) fn with_edges(meshes: &[Mesh]) -> BTreeMap<(usize, usize), Vec<&Mesh>> {
+    let mut by_body: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for m in meshes.iter().filter(|m| !m.edges.is_empty()) {
+        if let Some(body) = m.body {
+            by_body.entry((m.part, body)).or_default().push(m);
+        }
+    }
+    by_body
+}
+
+/// Adds the edges that the edges of `meshes`, all of one body, are linked to, or to whose line, to
+/// `named`: such a link takes one entity, so the cuts of a face leave these edges whole.
+pub(super) fn name_edges(
+    meshes: &[&Mesh],
+    named: &mut Named,
+    stopped: &dyn Fn() -> bool,
+) -> Result<(), WriteError> {
+    for m in meshes {
+        each(&m.edges, stopped, |e| {
+            if let Some(id) = e.edge.or(e.line) {
+                named.edges.insert(id);
+                named.single_edges.insert(id);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 /// What one body of the part has in the file, for all meshes of it: each list is gone through once,
@@ -824,7 +858,7 @@ fn one(
                 r(if f.plane.is_some() {
                     geometry(w, k, entity, at, 2, "PLANE")?
                 } else {
-                    entity
+                    anchors.surfaces.get(&entity).copied().unwrap_or(entity)
                 })
             }
         };
