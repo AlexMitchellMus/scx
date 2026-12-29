@@ -1012,14 +1012,16 @@ impl Soup {
                     budget.charge(1).map_err(exhausted)?;
                     let a = get(&across, (i + k - 1) % k, 0);
                     let bk = get(&across, i, 0);
-                    let through = (every && b.parallel(a, bk))
+                    let through = ((every && b.parallel(a, bk)) || a == bk)
                         .then(|| over(u.start(), face.id()).and_then(face_in))
                         .flatten();
                     let pair = if let Some(g) = through {
                         // Four faces, this one's neighbours on level planes: a floor and the
                         // underside beside it that touch at the corner alone. As they part, this
                         // face and the one across run on between them along an edge of their own.
-                        // Where the two go on as one plane it has no length.
+                        // Where the two go on as one plane it has no length. So it is where a slope
+                        // cut the end's rim on one side: the wall and the back of the part beyond it
+                        // stand on one plane, and the corner runs along the slope.
                         let gk = b.plane(Pl {
                             n: g.n,
                             c: g.h + g.d,
