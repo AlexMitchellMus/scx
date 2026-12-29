@@ -16,6 +16,8 @@
 //!   edge lies inside it. It answers too for a point that no other face moved has passed. With several faces
 //!   moved, what another one covered may lead on to an edge, but it is not said of this end, nor is it refused for
 //!   it. An end used up on its way lies over nothing.
+//! - What the end climbs is not gone round: an edge that stands over a hole of the old end.
+//! - A face that went along with a moved one, as a round at its foot does, is no face gone past.
 //! - Not read: an end that the back cuts short of the open side of a step and that spreads over that side level with
 //!   the step's wall. No old edge is covered there.
 //! - Faces on one surface that share an edge are one face here, in how many pieces it may be.
@@ -160,8 +162,14 @@ impl<'a> End<'a> {
         let mut said = BTreeSet::new();
         let mut from = bounds;
         for &w in walls.keys() {
+            if self.carried(w, made, went, meter)? {
+                continue;
+            }
             for (f, e) in self.across_edges(w, picks, meter)? {
-                if walls.contains_key(&f) || self.bends_away(e, meter)? != Some(true) {
+                if walls.contains_key(&f)
+                    || self.carried(f, made, went, meter)?
+                    || self.bends_away(e, meter)? != Some(true)
+                {
                     continue;
                 }
                 match self.covered(e, &mut finished, meter)? {
@@ -194,9 +202,13 @@ impl<'a> End<'a> {
                 if f != a {
                     out.first.remove(&f);
                 }
+                if self.carried(f, made, went, meter)? {
+                    continue;
+                }
                 for (b, e) in self.across_edges(f, picks, meter)? {
                     if whole.contains(&b)
                         || walls.contains_key(&b)
+                        || self.carried(b, made, went, meter)?
                         || self.bends_away(e, meter)? != Some(true)
                     {
                         continue;
@@ -284,6 +296,62 @@ impl<'a> End<'a> {
         Ok(out)
     }
 
+    /// Whether `f` went along with a moved face, as a round at its foot does: it is still there, and no piece of it on its old
+    /// surface. Its old edges say nothing of what the end has gone round.
+    fn carried(
+        &self,
+        f: FaceId,
+        made: &Brep,
+        went: &Went<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<bool, LocalError> {
+        let Some((old, over)) = self.body.face(f).zip(self.body.bounding_box()) else {
+            return Ok(false);
+        };
+        let mut there = false;
+        for new in went.pieces(f).filter_map(|x| made.face(x)) {
+            meter.spend(1)?;
+            if same_surface(old.surface(), new.surface(), &over, self.body.resolution())
+                || self.outline_on(self.body, f, made, new.id(), meter)?
+                || self.outline_on(made, new.id(), self.body, f, meter)?
+            {
+                return Ok(false);
+            }
+            there = true;
+        }
+        Ok(there)
+    }
+
+    /// Whether the outline of `f` lies on the surface of `g` in `on`, by the start and the middle of each edge. A
+    /// freeform wall that was only made longer is no equal record, but its old outline lies on it.
+    fn outline_on(
+        &self,
+        body: &Brep,
+        f: FaceId,
+        on: &Brep,
+        g: FaceId,
+        meter: &mut Meter<'_>,
+    ) -> Result<bool, LocalError> {
+        for e in body.face(f).into_iter().flat_map(Face::uses).map(Use::edge) {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            let middle = curve.point(0.5 * (interval.min() + interval.max()));
+            for p in [e.start().point(), middle] {
+                meter.spend(1)?;
+                match scx_bodyq::face_uv(on, g, p, meter.budget, meter.stop) {
+                    Ok(x) if x.gap.mm() <= self.zone => {}
+                    Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+                    Err(BodyqError::Exhausted { limit }) => {
+                        return Err(CurveError::Exhausted(Exhausted { limit }).into());
+                    }
+                    _ => return Ok(false),
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// The other faces across the edges of `f`, but the end and those picked.
     fn across_edges(
         &self,
@@ -349,6 +417,48 @@ impl<'a> End<'a> {
         Ok(told)
     }
 
+    /// Whether the end has climbed over `p`: the way back from it leads into a hole of the old end, where a boss
+    /// stood that a raised plate takes in. What stands there is not beside the end.
+    fn climbed(&self, p: Point3, meter: &mut Meter<'_>) -> Result<bool, LocalError> {
+        let (body, end) = (self.body, self.face.id());
+        let foot = p - self.ahead * self.before(p);
+        let told = |e: BodyqError| match e {
+            BodyqError::Cancelled => Err(LocalError::Stopped),
+            BodyqError::Exhausted { limit } => {
+                Err(CurveError::Exhausted(Exhausted { limit }).into())
+            }
+            // Not known to be climbed: it is asked as any other point.
+            _ => Ok(false),
+        };
+        let tol = body.resolution().zone();
+        meter.spend(1)?;
+        match scx_bodyq::point_within_face_outline(body, end, foot, tol, meter.budget, meter.stop) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(false),
+            Err(e) => return told(e),
+        }
+        match scx_bodyq::face_interior(body, end, foot, meter.budget, meter.stop) {
+            Ok(true) => return Ok(false),
+            Ok(false) => {}
+            Err(e) => return told(e),
+        }
+        for u in self
+            .face
+            .loops()
+            .next()
+            .into_iter()
+            .flat_map(scx_brep::Loop::uses)
+        {
+            meter.spend(1)?;
+            match scx_bodyq::edge_distance(body, u.edge().id(), foot, meter.budget, meter.stop) {
+                Ok(d) if d.mm() <= self.zone => return Ok(false),
+                Ok(_) => {}
+                Err(e) => return told(e),
+            }
+        }
+        Ok(true)
+    }
+
     fn ask(
         &self,
         e: Edge<'a>,
@@ -403,6 +513,9 @@ impl<'a> End<'a> {
                 let at = a + s * (b - a);
                 let p = curve.point(at);
                 if self.before(p) >= self.travel - self.zone {
+                    continue;
+                }
+                if self.climbed(p, meter)? {
                     continue;
                 }
                 match finished.solid_at(p, meter)? {

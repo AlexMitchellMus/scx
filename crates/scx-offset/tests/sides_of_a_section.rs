@@ -86,11 +86,19 @@ fn area(ring: &[[f64; 2]]) -> f64 {
 /// The body made, and each side said to run on past another.
 type Moved = Result<(Brep, Vec<(FaceId, FaceId)>), LocalError>;
 
-/// The sides `picks` moved out by `by`, by both operations, in either order, in both modes.
+/// The sides `picks` moved out by `by`, by both operations, in either order, in both modes, with flat
+/// faces and with their NURBS images.
 fn moved(ring: &[[f64; 2]], picks: &[usize], by: f64, each: impl Fn(&str, &[FaceId], Moved)) {
-    let (body, sides) = prism(ring);
+    let (flat, sides) = prism(ring);
+    let nets = scx_bodyq::nurbs_twin(&flat, &[]).unwrap().body;
     let by = Length::from_mm(by);
-    for proofs in [Proofs::Prove, Proofs::Sample] {
+    for (proofs, net) in [
+        (Proofs::Prove, false),
+        (Proofs::Sample, false),
+        (Proofs::Prove, true),
+        (Proofs::Sample, true),
+    ] {
+        let body = if net { &nets } else { &flat };
         for back in [false, true] {
             let mut ids: Vec<FaceId> = picks.iter().map(|&i| sides[i]).collect();
             if back {
@@ -99,15 +107,17 @@ fn moved(ring: &[[f64; 2]], picks: &[usize], by: f64, each: impl Fn(&str, &[Face
             for direct in [false, true] {
                 let made = with_cx(proofs, |cx| {
                     if direct {
-                        direct::move_faces(&body, &ids, Motion::Offset(by), cx)
+                        direct::move_faces(body, &ids, Motion::Offset(by), cx)
                             .map(|d| (d.body, d.report.warnings))
                     } else {
                         let asks: Vec<_> = ids.iter().map(|&i| (i, by)).collect();
-                        offset_faces(&body, &asks, Join::Extend, cx)
+                        offset_faces(body, &asks, Join::Extend, cx)
                             .map(|d| (d.body, d.report.warnings))
                     }
                 });
-                let what = format!("{picks:?} by {by:?}, {proofs:?}, back {back}, direct {direct}");
+                let what = format!(
+                    "{picks:?} by {by:?}, {proofs:?}, nets {net}, back {back}, direct {direct}"
+                );
                 let made = match made {
                     Ok((made, warnings)) => {
                         let mut said = Vec::new();
