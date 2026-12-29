@@ -13,6 +13,13 @@
 //! `PF9428`): the two crossings lie either side of the round's axis as it stands now, not of
 //! the old ruling, which a round moved along its wall leaves behind.
 //!
+//! Nor need the round's axis keep its direction. Going round the cylinder square to its axis, the
+//! height over the wall changes by the wall's normal along the way, which has one sign on one side of
+//! the plane through the axis and that normal and the other sign beyond it: the round goes out through
+//! the wall on the one side and would come back in on the other, along an oblique cut (one ellipse) as
+//! along two rulings (row `PF11219`: a round turned about its lid's normal and lifted took the crossing
+//! where it comes back in, and stood out of the wall as a bulge).
+//!
 //! A plane that crosses the round there meets it in a second ruling already, and runs on from its
 //! own: such a cut keeps the ordinary order. The two are told apart by how deep the plane stands in
 //! the round between those rulings ([`touches`]), never by how long they are.
@@ -688,7 +695,7 @@ pub(super) fn touches(bend: f64, turn: f64, tol: f64) -> bool {
 
 impl Work<'_, '_> {
     /// For each ruling at the vertex `v` between a cylinder or cone and a plane tangent to it
-    /// there, where either has moved with the round's axis kept in direction: the side of the axis
+    /// there, where either has moved (a cone's axis kept in direction): the side of the axis
     /// the round's face lies on, along the wall. So too beside any other wall tangent to a
     /// cylinder along a ruling, where one of the two has moved.
     ///
@@ -749,14 +756,16 @@ impl Work<'_, '_> {
         // axis as it stands now.
         let (bend, frame) = match (face.surface(), to(face, round)) {
             // A net's radius is its new surface's; the axis still runs along the ruling.
-            (was, Surface::Cylinder(c))
-                if c.frame().z().as_vec().cross(run).length() <= self.tol =>
-            {
-                let bend = match was {
-                    Surface::Cylinder(was) => was.radius(),
-                    _ => c.radius(),
+            // A cylinder may have turned since: the edge is a ruling of the one it was.
+            (was, Surface::Cylinder(c)) => {
+                let was = match was {
+                    Surface::Cylinder(was) => was,
+                    _ => &c,
                 };
-                (bend.mm(), *c.frame())
+                if was.frame().z().as_vec().cross(run).length() > self.tol {
+                    return None;
+                }
+                (was.radius().mm(), *c.frame())
             }
             (Surface::Cone(was), Surface::Cone(c)) => {
                 let (o, axis) = (was.frame().origin(), was.frame().z().as_vec());
