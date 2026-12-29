@@ -167,7 +167,8 @@ pub(super) fn dist(a: Point3, b: Point3) -> f64 {
 /// `out_of_time`, its constraints not said to conflict. So is what the placing reads, where
 /// any point moves, and up to four readings of the curves are kept back from the solves for it.
 /// Where that runs out every point stays where it was, `out_of_time`; the constraints found to
-/// fail until then are named.
+/// fail until then are named. What was spent is charged also where it ran out: a solve ends
+/// after the step that passes its share, so that may be more than there was.
 ///
 /// # Errors
 ///
@@ -199,6 +200,8 @@ pub(super) fn solve_in(
     // rest.
     let kept = (JUDGING * first_reading(sys)).min(limit);
     let limit = limit - kept;
+    // What the solves and counts may reach: nothing any more once one of them ran out.
+    let mut reach = limit;
     let mut rep = WireReport::new();
     // What fails and what stays where it was with it: the rest still move.
     let mut rolled = Rollback::default();
@@ -446,13 +449,13 @@ pub(super) fn solve_in(
         let hold_var = held_class.and_then(|c| var_of.get(&c).copied());
         let mut x = Lm::Diverged;
         if let Some(h) = hold_var {
-            x = lm(&blocks, n, &x0, Some(h), limit, work, stop)?;
+            x = lm(&blocks, n, &x0, Some(h), reach, work, stop)?;
             if matches!(&x, Lm::Done(x) if !blocks.iter().all(|b| b.holds(x))) {
                 x = Lm::Diverged;
             }
         }
         if matches!(x, Lm::Diverged) {
-            x = lm(&blocks, n, &x0, None, limit, work, stop)?;
+            x = lm(&blocks, n, &x0, None, reach, work, stop)?;
         }
         match x {
             Lm::Done(x) if blocks.iter().all(|b| b.holds(&x)) => {
@@ -483,12 +486,12 @@ pub(super) fn solve_in(
             Lm::OutOfTime => {
                 rep.out_of_time = true;
                 rolled.put_back(vars);
-                *work = f64::INFINITY;
+                reach = f64::NEG_INFINITY;
             }
         }
     }
     for (blocks, n, rows, x) in &to_count {
-        match group_rank(blocks, *n, *rows, x, limit, work) {
+        match group_rank(blocks, *n, *rows, x, reach, work) {
             Some(r) => rank = rank.saturating_add(r),
             None => rep.uncounted = true,
         }

@@ -587,6 +587,49 @@ fn a_group_out_of_work_stays_where_it_was() {
     assert_eq!((s.points[b], s.points[d]), (sys.points[b], at));
 }
 
+/// Where what is kept back for the placing ends the solves, the work charged is what was done:
+/// the solve's step and the placing's reading, each once. The fix is placed all the same.
+#[test]
+fn work_that_ends_a_solve_is_charged_as_spent() {
+    let n = 9;
+    let run = |group: bool, fixed: bool, count: bool, grant: u64| {
+        let mut sys = dots(&[]);
+        sys.points = (0..n).map(|i| p(4.0 * i as f64, 0.0, 0.0)).collect();
+        if group {
+            con(&mut sys, WireKind::Distance { value: 1.0 }, &[0, 1]);
+        }
+        let at = p(4.0, 7.0, 0.0);
+        if fixed {
+            con(&mut sys, WireKind::Fix { at }, &[n - 1]);
+        }
+        let mut budget = Budget::new(grant);
+        let s = solve_wires(&sys, None, count, &mut budget, &Stop::default()).expect("runs");
+        let still = s.points[..n - 1] == sys.points[..n - 1];
+        (s.report, still, s.points[n - 1] == at, budget.used())
+    };
+    let kept = 4 * n as u64;
+    for count in [false, true] {
+        let (rep, still, put, all) = run(true, true, count, super::WIRE_WORK);
+        assert!(rep.ok && !still && put, "{rep:?}");
+        for grant in n as u64..=kept {
+            let (rep, still, put, both) = run(true, true, count, grant);
+            assert!(
+                rep.out_of_time && rep.failing.is_empty(),
+                "{grant}: {rep:?}"
+            );
+            assert!(still && put, "{grant}");
+            let (.., solve) = run(true, false, count, grant);
+            let (.., placing) = run(false, true, count, grant);
+            assert!(
+                solve > 0 && placing == n as u64,
+                "{grant}: {solve}, {placing}"
+            );
+            assert_eq!(both, solve + placing, "{grant}");
+            assert!(both < all, "{grant}: {both} of {all}");
+        }
+    }
+}
+
 /// A curve that names more points than there are is left alone, however many it names.
 #[test]
 fn a_curve_past_the_last_point_is_left_out() {

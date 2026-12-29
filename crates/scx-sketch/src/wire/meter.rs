@@ -1,10 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 //! What the placing of a wire solve may read: units paid for before the read, and the caller's
-//! stop asked at least once for each block of them.
+//! stop asked as they are paid.
 
 use scx_num::budget::Stopped;
 
-/// Most units between two looks at the stop, and most points read for one payment.
+/// How many units are paid before the stop is asked again, at the next payment's edge. A payment
+/// is no larger, but for the point two blocks of a curve share.
 pub(super) const BLOCK: usize = 1024;
 
 /// Why the placing ended early.
