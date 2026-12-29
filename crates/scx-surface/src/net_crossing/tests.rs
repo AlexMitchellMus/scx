@@ -431,4 +431,15 @@ fn a_crossing_at_an_end_has_the_end_s_distance_where_the_two_run_beside_each_oth
     let got = net_crossing(&line, interval, &flat, 1e-3, uv, reach).unwrap();
     assert_eq!((got.t, got.point), (0.0, line.point(0.0)));
     assert!(got.bound <= reach, "{}", got.bound);
+    // no reach, or one under the end's own distance: the root's bound stands, not the end's
+    let own = net_root(&line, &flat, 1e-3, uv).unwrap();
+    let own = own.over(&line, interval).unwrap();
+    assert!(own.bound > reach, "{}", own.bound);
+    for small in [0.0, 0.5 * got.bound] {
+        let kept = net_crossing(&line, interval, &flat, 1e-3, uv, small).unwrap();
+        assert_eq!((kept.t, kept.bound), (own.t, own.bound), "{small}");
+    }
+    // just enough of one admits it
+    let at = net_crossing(&line, interval, &flat, 1e-3, uv, got.bound).unwrap();
+    assert_eq!(at.bound, got.bound);
 }
