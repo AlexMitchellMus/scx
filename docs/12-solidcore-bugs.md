@@ -444,6 +444,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`chamfer-corner-together-fill`](#chamfer-corner-together-fill): a peg's front edge and concave arc chamfered in one call: solidcore fills the corner with one patch, scx chamfers the front edge first.
 - [`check-passes-non-manifold-vertex`](#check-passes-non-manifold-vertex): solidcore's full check passes a body whose faces round a vertex fall into two pieces; scx's check names the vertex.
 - [`three-sheets-on-one-edge-joins-two`](#three-sheets-on-one-edge-joins-two): three sheets meeting along one edge are sewn as two, the last two given, with the third's edge lying on theirs; scx joins all three on one edge.
+- [`leaning-rib-thickened-loses-the-floor`](#leaning-rib-thickened-loses-the-floor): a stitched floor and leaning rib thickened to one side come out as 1028.6 mm^3, less than one face alone would give; scx refuses the one-sided wall by name and builds the symmetric one.
 - [`check-passes-a-slit`](#check-passes-a-slit): a block read from STEP whose top face runs out along a line edge and straight back (a slit) is read and passes solidcore's checks; scx reads it as written and its check names the slit.
 - [`delete-reach-from-old-face`](#delete-reach-from-old-face): a deleted feature's neighbour given a reach: solidcore extends the neighbour's surface by it past its sides, scx measures the growth in space from the face as it stood.
 - [`strip-refused-above-resolution`](#strip-refused-above-resolution): a blend leaving a strip of the body 2e-5 to 7e-5 high, over the resolution, is refused in solidcore and built in scx.
@@ -4164,6 +4165,16 @@ A ring slid by just the width of its hole is another (row PF7805): a ring of rad
 - Why: `glue_edges_at_vertex` under `making_manifold_solid` joins only lamina edges, so an edge two faces have takes no third; `close_onto_shared_edges` keeps a third face only where it closes a space.
 - Facing (pin 6fc7c8262c, PF7242): `glue_edges_at_vertex` (`heal/stitch/p2.rs`) joins the first two open edges it meets about the vertex, and `orient_body` (`topology/brep/p3.rs`) then turns the later given of those two to face with the other, a floor half with the rib as readily as with the other half. Over 384 cases (every order, side and edge direction of one tee's sheets) the third sheet given was joined to the second in 352 and to the first in 32, by the way the edges run; turning the whole tee in space changes the pair. So the sides a tee's sheets end with follow no property of the tee. scx turns the two floor halves to face as the first given and leaves the rib (research 88, "PF7242 as built").
 - scx: one shell, 10 edges (13 for the cross), the shared edge's faces in radial order, the same for every order, its full check clean. Test: `crates/scx-stitch/tests/tee.rs` (research 88, "PF6623 as built").
+
+### `leaning-rib-thickened-loses-the-floor`
+
+**solidcore thickens a stitched floor and leaning rib to one side into a solid that is missing most of the material.**
+
+- Input: sheets 20 x 30 either side of `x = 0` at `z = 0` and one 20 x 30 standing on `x = 0`, leaning 20 degrees toward +x, given in that order; gathered, stitched at 1e-6, thickened by 2 along the normals.
+- Truth: each sheet is 600 mm^2, so its wall alone is 1200 mm^3 and any union of the three is at least that. With the floor grown up and the rib joined it is 3472.298667 mm^3 (2400 + 60 (20 - 2 / cos 20)).
+- solidcore (pin 97225bb2a3, `solidcore_ops::offset::thicken`, every fix on): `Ok`, 1028.622239 mm^3, 16 faces. The other way and symmetric it refuses (`NotSolid`, status 1001). The upright rib and the cross of four are refused all three ways.
+- Why: its stitch joins the rib to one half of the floor and leaves the other half beside them ([`three-sheets-on-one-edge-joins-two`](#three-sheets-on-one-edge-joins-two)); what the thicken then does with the two shells was not traced.
+- scx: symmetric, one solid of 3536.149334 mm^3; one-sided, refused naming the edge (`SharedWhy::SideNotSaid`). Test: `crates/scx-offset/tests/thicken_shared_edge.rs` (row PF7243).
 
 ### `check-passes-a-slit`
 

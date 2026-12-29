@@ -178251,3 +178251,33 @@ An upright edge of a block rounded 2.5001, then the two top edges beside it 2.5 
 - **Two flats of one bar moved together** (#1403): whether one moved flat passes the other was read at the corners of its box along the world's axes. On a turned bar the box is far wider than the flat, and a pad was left standing where the flat ends past the bar (4604.831805 for 4598.815954); on a bar along an axis the move was refused. The heights of the other plane are now read over the flat's own edges, straight and curved (`over_face`), with the slope between the two planes enclosed: what it rounds by over the whole face is in the answer, so a gap that may be under the distance asked is not told clear. Offset Face refuses it by name everywhere (`PastSide`, its rule for one such flat too); the direct move makes it everywhere.
 - **Left for slice 2**: walls beside a fold in the top or the floor.
 - Tests: scx-offset `past_a_neighbour.rs`, volumes by hand, planes and nets, both proof modes, the three entries. sampled: none. retries: none. slow-downs: a body with a net at or beside a moved face is read for planes once more (`perf:` at `squeezed` and at the offset's `swept`); the edges of the flat walls beside a moved flat face are read, once a move and each wall up to its first edge that is not passed (a box face moved out reports 44 units of work for 26, in 49 for 35; a small move that passes nothing, planes: 2 to 3 % more instructions in the plain move, about 1 % in Offset Face; nets: 4 to 6 %; in step with the sides of a prism of 16, 32 and 64).
+
+## PF7243 as built (2026-12-29): a floor and its rib thickened as one piece
+
+`scx_offset::thicken` takes a sheet with an edge of three or more faces (ruling D194), where the wall is the same on both
+sides. The module docs of `crates/scx-offset/src/shared_edge.rs` hold the rule, why no gap is left at the edge (at a smooth
+place of the floor) and what the order of the parts can change.
+
+- **Parts.** The faces that run on smoothly through the edge are one part; the rule is `scx_bodyq::partners`, taken out of the
+  stitch's `runs_on.rs` (PF7242) so that both read such an edge alike. Every other face there starts a part of its own.
+  The rule is per use: a face that comes to the edge twice, at a seam, has two. A spent share of the budget ends the reading of
+  pairs, and what is unread is unclear.
+- **Body.** The first part is the sheet without its other faces, every other one a body of its own records at the sheet's ids.
+  Each is thickened as it would be alone, and joined by one union. The history is one edit of the sheet (`Changes::reunite`).
+- **Ordinary sheets** take the same way as before: the walk over the edges that refused such a sheet (`one_way`) names the edge,
+  and only then is it taken part by part.
+- **Refused, naming the edge** (`SheetWhy::Shared`): no two faces run on (`NoneRunsOn`), it is not clear which do (`Unclear`), a part
+  comes back to the edge (`OnItself`), the wall is not the same on both sides (`SideNotSaid`).
+- **Said:** `PartInsideWall`, no face of the body comes from the rib: it lies in the floor's wall, or stands out by no more than the
+  resolution.
+- **A rib nearer the floor's border than the wall reaches** stands out over it, as the parts thickened by hand and joined do: the
+  body is that union, at any distance.
+- **A bracket in halves.** A crease that runs on straight through a vertex, floor and wall each in two halves of one plane, was
+  refused (`SheetWhy::Corner`): `corner` took a face in the crease's own plane for one that ends it. Where such a face gives no
+  place it is passed over, and the vertex goes where the images of the joints there cross the crease's, all of them and all within
+  the zone along it (`crossing`). A rib between a floor and a wall
+  needs it.
+- **A film** thinner than the resolution goes in the union, as in any Boolean.
+- **The pin** has no such sheet: its stitch joins two of the faces and leaves the third beside them (docs/12
+  `three-sheets-on-one-edge-joins-two`).
+- **Open:** one-sided walls, with a side said for each part.
