@@ -443,3 +443,122 @@ fn the_permitted_devices_of_many_readings_end_and_the_readings_do_not() {
     let r = read(75, None);
     assert_eq!((limits(&r), r.skipped.len()), (0, 20_000));
 }
+
+/// The device or process has its number to itself in the two tables. That another element has it
+/// too shows only in a section the results are not read from, before the tables or after them.
+#[test]
+fn a_number_used_again_anywhere_leaves_the_link_out() {
+    use ResourceError::{Ambiguous, WrongKind};
+    use ResourceRole::{ManufacturingProcess, PermittedDevice, UsedDevice};
+    let good = document(FIRST, &[reading(61, SECOND, PROCESS)]);
+    let before = r#"<Standard id="800">"#;
+    let after = r#"<DiameterCharacteristicDefinition id="21">"#;
+    for (role, number) in [
+        (PermittedDevice, 41),
+        (UsedDevice, 42),
+        (ManufacturingProcess, 71),
+    ] {
+        for (tag, own) in [(before, "800"), (after, "21")] {
+            assert_eq!(good.matches(tag).count(), 1);
+            let xml = good.replace(tag, &tag.replace(own, &number.to_string()));
+            let r = results(xml.as_bytes()).unwrap();
+            let m = diameter(&r);
+            assert_eq!(r.skipped, [problem(role, Ambiguous(number))], "{tag}");
+            let devices = |of, id| {
+                Some(if role == of {
+                    vec![]
+                } else {
+                    vec![DeviceId(id)]
+                })
+            };
+            assert_eq!(
+                m.requirement.permitted_devices,
+                devices(PermittedDevice, 41)
+            );
+            assert_eq!(m.used_devices, devices(UsedDevice, 42));
+            let process = (role != ManufacturingProcess).then_some(ProcessId(71));
+            assert_eq!(m.manufacturing_process, process);
+        }
+    }
+    // A number of one element alone, of a wrong kind, in either place.
+    for number in [800, 21] {
+        let used = SECOND.replace("42", &number.to_string());
+        let r = results(document("", &[reading(61, &used, "")]).as_bytes()).unwrap();
+        diameter(&r);
+        assert_eq!(r.skipped, [problem(UsedDevice, WrongKind(number))]);
+    }
+}
+
+/// A no-break space is data to XML, so a number with one is none, in a link, in its target and
+/// where numbers are counted. The rest of the reading is read as before.
+#[test]
+fn only_the_white_space_of_xml_stands_round_a_number() {
+    use ResourceError::{Invalid, Missing};
+    use ResourceRole::{ManufacturingProcess, UsedDevice};
+    let good = document("", &[reading(61, SECOND, PROCESS)]);
+    let read = |from: &str, to: &str| {
+        assert_eq!(good.matches(from).count(), 1, "{from}");
+        let r = results(good.replace(from, to).as_bytes()).unwrap();
+        let m = diameter(&r);
+        (
+            m.used_devices.clone().unwrap(),
+            m.manufacturing_process,
+            r.skipped,
+        )
+    };
+    let both = (vec![DeviceId(42)], Some(ProcessId(71)), vec![]);
+    for (link, own) in [("<Id>42</Id>", "42"), (PROCESS, "71")] {
+        for space in [" \t\r\n", "&#x20;&#x9;"] {
+            assert_eq!(
+                read(link, &link.replace(own, &format!("{space}{own}{space}"))),
+                both
+            );
+        }
+        for space in ["\u{A0}", "&#xA0;", "\u{2003}"] {
+            for wrong in [format!("{space}{own}"), format!("{own}{space}")] {
+                let (used, process, skipped) = read(link, &link.replace(own, &wrong));
+                let device = own == "42";
+                let role = if device {
+                    UsedDevice
+                } else {
+                    ManufacturingProcess
+                };
+                assert_eq!(skipped, [problem(role, Invalid)], "{wrong:?}");
+                assert_eq!(used.is_empty(), device);
+                assert_eq!(process.is_none(), !device);
+            }
+        }
+    }
+    for space in ["\u{A0}", "&#xA0;"] {
+        // The target's own number.
+        let (used, _, skipped) = read(r#"id="42""#, &format!(r#"id="{space}42""#));
+        assert_eq!(
+            (used, skipped),
+            (vec![], vec![problem(UsedDevice, Missing(42))])
+        );
+        let (_, process, skipped) = read(r#"id="71""#, &format!(r#"id="{space}71""#));
+        assert_eq!(process, None);
+        assert_eq!(skipped, [problem(ManufacturingProcess, Missing(71))]);
+        // The number in another document.
+        let to = format!(r#"<Id xId="{space}7">42</Id>"#);
+        assert_eq!(read("<Id>42</Id>", &to).2, [problem(UsedDevice, Invalid)]);
+        // Another element whose number is none.
+        assert_eq!(read(r#"id="21""#, &format!(r#"id="{space}42""#)), both);
+        // Between the entries of a list, and round a value.
+        assert_eq!(
+            read("<Id>42</Id>", &format!("{space}<Id>42</Id>{space}")),
+            both
+        );
+        assert_eq!(read("8.01", &format!("{space}8.01")), both);
+    }
+    assert_eq!(read(r#"id="42""#, "id=\" 42&#x9;\""), both);
+    // Counted with its padding.
+    let (used, _, skipped) = read(r#"id="21""#, "id=\" 42\"");
+    assert_eq!(
+        (used, skipped),
+        (
+            vec![],
+            vec![problem(UsedDevice, ResourceError::Ambiguous(42))]
+        )
+    );
+}

@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The three independent resource references of a reading (QIF 3.0, issue 2426).
 
-use super::{At, BTreeSet, ReadError, Reader, Skipped, Work, id};
+use super::{At, BTreeMap, BTreeSet, ReadError, Reader, Skipped, Tree, Work, id};
+use crate::read::tree::xml_space;
 use crate::read::xml;
 
 /// A device in this document's `MeasurementResources/MeasurementDevices`.
@@ -31,8 +32,8 @@ pub enum ResourceError {
     Missing(u32),
     /// The number identifies something other than the required kind.
     WrongKind(u32),
-    /// The number has a target of the required kind, and another device, process,
-    /// characteristic or part of the results has the same number. None was chosen.
+    /// The number has a target of the required kind, and another element of this document,
+    /// of any kind and in any section, has the same number. None was chosen.
     Ambiguous(u32),
     /// The reference names another document. No local lookup was made.
     External {
@@ -93,52 +94,89 @@ pub(super) fn is_device(name: &str) -> bool {
     )
 }
 
+/// Whether the element `name` in `parent` is one of the three links or a target of theirs. A
+/// no-break space is part of what these say, so with one a number is none.
+pub(super) fn is_exact(parent: &str, name: &str) -> bool {
+    match parent {
+        "MeasurementDeviceIds" => name == "Id",
+        "MeasurementDevices" => is_device(name),
+        "ManufacturingProcessTraceabilities" => name == "ManufacturingProcessTraceability",
+        _ => name == "ManufacturingProcessId",
+    }
+}
+
+/// How many elements of the document have each number that a link asks for: one, or two for
+/// any more.
+pub(super) struct Numbers(BTreeMap<u32, u8>);
+
+impl Numbers {
+    /// Counts them in one more pass over the text, for the tree holds only what the results are
+    /// read from. A document without links takes none.
+    pub(super) fn count(tree: &Tree<'_>, nodes: usize) -> Result<Self, ReadError> {
+        let links = tree.exact().filter(|e| {
+            matches!(e.name(), "Id" | "ManufacturingProcessId") && e.given("xId").is_none()
+        });
+        let mut found: BTreeMap<_, _> = links.filter_map(|e| Some((id(e.text())?, 0))).collect();
+        if found.is_empty() {
+            return Ok(Self(found));
+        }
+        // perf: a second look at the whole text, as the number of a device may stand anywhere.
+        let mut reader = xml::Reader::new(tree.text(), nodes);
+        while let Some(event) = reader.next_event()? {
+            let xml::Event::Start(e) = event else {
+                continue;
+            };
+            if !e.ours {
+                reader.skip_element()?;
+            } else if let Some((_, value)) = e.given.iter().find(|(name, _)| name == "id")
+                && let Some(number) = id(value.trim_matches(xml_space))
+                && let Some(count) = found.get_mut(&number)
+            {
+                *count = (*count + 1).min(2);
+            }
+        }
+        Ok(Self(found))
+    }
+
+    fn of(&self, number: u32) -> u8 {
+        self.0.get(&number).copied().unwrap_or(0)
+    }
+}
+
 /// Only direct members of the two tables are targets. An element's name alone
 /// says nothing about where in the document it was found.
 pub(super) struct Tables {
     devices: BTreeSet<u32>,
     processes: BTreeSet<u32>,
-    /// The numbers that two of them have.
-    twice: BTreeSet<u32>,
+    numbers: Numbers,
     /// The bytes of the copies of permitted devices, counted apart from the reader's work so
     /// that they take no reading.
     copies: Work,
 }
 
 impl Tables {
-    pub(super) fn read(root: At<'_, '_>, most: usize) -> Self {
+    pub(super) fn read(root: At<'_, '_>, numbers: Numbers, most: usize) -> Self {
         let section = |name: &'static str| {
             root.children()
                 .filter(move |e| e.name() == name)
                 .flat_map(At::children)
         };
         let [resources, traceabilities] = SECTIONS;
-        let mut out = Self {
-            devices: BTreeSet::new(),
-            processes: BTreeSet::new(),
-            twice: BTreeSet::new(),
-            copies: Work::new(most),
-        };
         // Of the resources only `MeasurementDevices` is kept.
         let devices = section(resources).flat_map(At::children);
-        for number in devices
-            .filter(|e| is_device(e.name()))
-            .filter_map(At::number)
-        {
-            if !out.devices.insert(number) {
-                out.twice.insert(number);
-            }
+        let processes = section(traceabilities);
+        Self {
+            devices: devices
+                .filter(|e| is_device(e.name()))
+                .filter_map(At::number)
+                .collect(),
+            processes: processes
+                .filter(|e| e.name() == "ManufacturingProcessTraceability")
+                .filter_map(At::number)
+                .collect(),
+            numbers,
+            copies: Work::new(most),
         }
-        for number in section(traceabilities)
-            .filter(|e| e.name() == "ManufacturingProcessTraceability")
-            .filter_map(At::number)
-        {
-            if out.devices.contains(&number) || !out.processes.insert(number) {
-                out.twice.insert(number);
-                out.processes.insert(number);
-            }
-        }
-        out
     }
 }
 
@@ -156,21 +194,11 @@ impl Reader<'_, '_> {
                 ResourceError::UnlistedDocument(number)
             });
         }
-        let tables = &self.resources;
-        let elsewhere = self.by_id.contains_key(&number);
-        if targets.contains(&number) {
-            if elsewhere || tables.twice.contains(&number) {
-                Err(ResourceError::Ambiguous(number))
-            } else {
-                Ok(number)
-            }
-        } else if elsewhere
-            || tables.devices.contains(&number)
-            || tables.processes.contains(&number)
-        {
-            Err(ResourceError::WrongKind(number))
-        } else {
-            Err(ResourceError::Missing(number))
+        match (targets.contains(&number), self.resources.numbers.of(number)) {
+            (true, 0 | 1) => Ok(number),
+            (true, _) => Err(ResourceError::Ambiguous(number)),
+            (false, 0) => Err(ResourceError::Missing(number)),
+            (false, _) => Err(ResourceError::WrongKind(number)),
         }
     }
 
@@ -244,52 +272,4 @@ impl Reader<'_, '_> {
             .map_err(report)
             .ok()
     }
-}
-
-/// A number absent from the results tree may belong to a section we passed over,
-/// such as the model. Only on that error path, check all such numbers in one
-/// bounded scan, without keeping the rest of the document in memory.
-pub(super) fn check_missing(
-    text: &str,
-    nodes: usize,
-    skipped: &mut [Skipped],
-) -> Result<(), ReadError> {
-    let mut missing: BTreeSet<_> = skipped
-        .iter()
-        .filter_map(|s| match s {
-            Skipped::Resource {
-                why: ResourceError::Missing(n),
-                ..
-            } => Some(*n),
-            _ => None,
-        })
-        .collect();
-    if missing.is_empty() {
-        return Ok(());
-    }
-    let mut reader = xml::Reader::new(text, nodes);
-    while let Some(event) = reader.next_event()? {
-        let xml::Event::Start(e) = event else {
-            continue;
-        };
-        if !e.ours {
-            reader.skip_element()?;
-        } else if let Some((_, value)) = e.given.iter().find(|(name, _)| name == "id")
-            && let Some(number) = id(value.trim())
-        {
-            missing.remove(&number);
-            if missing.is_empty() {
-                break;
-            }
-        }
-    }
-    for entry in skipped {
-        if let Skipped::Resource { why, .. } = entry
-            && let ResourceError::Missing(number) = *why
-            && !missing.contains(&number)
-        {
-            *why = ResourceError::WrongKind(number);
-        }
-    }
-    Ok(())
 }

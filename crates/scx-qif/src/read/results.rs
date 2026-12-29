@@ -426,10 +426,12 @@ const MEASUREMENT: [&str; 9] = [
 ///
 /// [`ReadError`] for bytes that are no QIF 3 document, one beyond a limit, or one whose
 /// numbers, identifiers, units or structure are wrong, so that no reference in it could be
-/// trusted.
+/// trusted. A wrong or repeated number in the tables of devices and processes is no such
+/// error: it is told of the links that ask for it, in [`Skipped::Resource`]. What is wrong
+/// with the XML there, text beside elements in a table and a limit are.
 pub fn results(bytes: &[u8], options: &ReadOptions) -> Result<Results, ReadError> {
     let text = super::xml::decode(bytes, options.limits.bytes)?;
-    let tree = Tree::read(&text, &options.limits, |parent, name| match parent {
+    let keep = |parent: &str, name: &str| match parent {
         "QIFDocument" => matches!(
             name,
             "QPId"
@@ -447,13 +449,18 @@ pub fn results(bytes: &[u8], options: &ReadOptions) -> Result<Results, ReadError
         device if resources::is_device(device) => false,
         "Characteristics" => matches!(name, "CharacteristicNominals" | "CharacteristicItems"),
         _ => !PASSED_OVER.contains(&parent),
-    })?;
-    let mut out = read(&tree, options).map_err(|w| tree.place(w))?;
-    resources::check_missing(&text, options.limits.nodes, &mut out.skipped)?;
-    Ok(out)
+    };
+    let blank = char::is_whitespace;
+    let tree = Tree::read_exact(&text, &options.limits, blank, resources::is_exact, keep)?;
+    let numbers = resources::Numbers::count(&tree, options.limits.nodes)?;
+    read(&tree, numbers, options).map_err(|w| tree.place(w))
 }
 
-fn read(tree: &Tree<'_>, options: &ReadOptions) -> Result<Results, Wrong> {
+fn read(
+    tree: &Tree<'_>,
+    numbers: resources::Numbers,
+    options: &ReadOptions,
+) -> Result<Results, Wrong> {
     let root = tree.root();
     let mut out = Results {
         document: root
@@ -467,7 +474,7 @@ fn read(tree: &Tree<'_>, options: &ReadOptions) -> Result<Results, Wrong> {
     let mut reader = Reader {
         units: Units::read(root, options.assume_units)?,
         by_id: tree.by_id_but(&resources::SECTIONS)?,
-        resources: resources::Tables::read(root, options.limits.work),
+        resources: resources::Tables::read(root, numbers, options.limits.work),
         others: others(root)?,
         components: BTreeSet::new(),
         work: Work::new(options.limits.work),

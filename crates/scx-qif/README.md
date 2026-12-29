@@ -93,12 +93,17 @@ requires at least one entry in a present list. Neither identifies a device. Even
 when the item permits only one device, the reader never infers its use.
 
 `Skipped::Resource` gives the set, measurement, role and reason for each problem.
-A number with the wrong kind of target and one with no target are distinct.
-So is a number that two elements have. External references are reported without
-following them. A bad entry leaves the other local links, value and verdict intact,
-and so does a device or process table with wrong or repeated numbers. Readings that
-share an item each get its list: past the limit on these copies, a reading has none
-and says so (`ResourceError::Limit`). The application decides suitability.
+A number with the wrong kind of target and one with no target are distinct. So is a
+number that any second element of the document has, read here or not: such a link is
+left out. External references are reported without following them. Only XML's white
+space may stand round a number. A bad entry leaves the other local links, value and
+verdict intact. Readings that share an item each get its list: past the limit on
+these copies, a reading has none and says so (`ResourceError::Limit`).
+
+These reasons are given for links that a reading or its item asks for. A wrong or
+repeated number in a table that no link asks for, and a list's `n`, are not checked.
+Malformed XML, text beside elements and the reader's limits still end the read. The
+application decides suitability.
 
 ## How it fits
 
