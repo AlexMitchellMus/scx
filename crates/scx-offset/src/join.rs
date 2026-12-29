@@ -62,7 +62,7 @@ use scx_check::{Finding, Placed, Undecided};
 use scx_curve::Curve;
 use scx_local::{
     LocalCause, LocalDefect, LocalError, LocalRefusal, MoveRefusal, Offsetting, ReplaceRefusal,
-    ReplaceUnsupported, touching_loops_hold,
+    ReplaceUnsupported, least_apart_on, touching_loops_hold,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, DecisionSite, Owed, Proofs};
@@ -3367,7 +3367,11 @@ fn plane_loops_hold(body: &Brep, f: FaceId) -> Loops {
     if one && crate::polygons::convex_ring(&outer, res.zone().mm()) {
         return Loops::Hold;
     }
-    let read = bounds_region(outer, holes, res);
+    let least = |n| {
+        let face = body.face(f);
+        face.map_or_else(|| res.zone(), |face| least_apart_on(body, face, n))
+    };
+    let read = bounds_region(outer, holes, res, least);
     if read.is_ok() || touching_loops_hold(body, f) == Some(true) {
         return Loops::Hold;
     }

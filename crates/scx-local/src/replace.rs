@@ -198,8 +198,8 @@ use shared_corner::{Choice, CornerEdge};
 
 use crate::feet::Feet;
 use crate::loops::{
-    BoxVerdict, Lobes, UvLoops, loops_apart, plane_held_loops, plane_loops, uv_boxes_apart,
-    uv_loops,
+    BoxVerdict, Lobes, UvLoops, least_apart_on, loops_apart, plane_held_loops, plane_loops,
+    uv_boxes_apart, uv_loops,
 };
 use crate::turns::past;
 
@@ -2302,7 +2302,7 @@ fn judged(
             }
             continue;
         }
-        if !plane_holds(face, crossings, made.resolution())? {
+        if !plane_holds(made, face, crossings)? {
             unsure(f)?;
         }
         if crossings == Crossings::Refused && turned_over(body, face, &mut finite, stop)? {
@@ -2318,8 +2318,8 @@ fn judged(
 /// # Errors
 ///
 /// The refusal, where they are found to cross or touch.
-fn plane_holds(face: Face<'_>, crossings: Crossings, res: Resolution) -> Result<bool, LocalError> {
-    let f = face.id();
+fn plane_holds(body: &Brep, face: Face<'_>, crossings: Crossings) -> Result<bool, LocalError> {
+    let (f, res) = (face.id(), body.resolution());
     let Some(mut loops) = plane_held_loops(face) else {
         return Ok(false);
     };
@@ -2331,7 +2331,7 @@ fn plane_holds(face: Face<'_>, crossings: Crossings, res: Resolution) -> Result<
         return Ok(true);
     }
     let outer = loops.remove(0);
-    match bounds_region(outer, loops, res) {
+    match bounds_region(outer, loops, res, |n| least_apart_on(body, face, n)) {
         Err(PlanarError::Crossing { a, b } | PlanarError::Touching { a, b })
             if a.in_loop == b.in_loop =>
         {
@@ -6119,7 +6119,9 @@ impl Work<'_, '_> {
         // The corner's edges, where four or more faces meet ([`shared_corner`]).
         // A corner of planes that parts from the line it touched is no longer one ([`touch_corner`]).
         let was = |f: FaceId| body.face(f).map(Face::surface);
-        let many = faces.len() > 3 && !touch_corner::parts(vx, was, |f| self.surface(f), self.tol);
+        let zone = self.res.zone().mm();
+        let parts = || touch_corner::parts(vx, was, |f| self.surface(f), zone);
+        let many = faces.len() > 3 && !parts();
         let mut edges: Vec<CornerEdge> = Vec::new();
         for e in round {
             let id = e.id();

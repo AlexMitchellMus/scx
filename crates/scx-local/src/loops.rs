@@ -9,7 +9,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use core::ops::RangeInclusive;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Drafting, EdgeId, EdgeShape, Face, FaceSide, Stage, Use, UseGeom, VertexId};
+use scx_brep::{Brep, Drafting, EdgeId, EdgeShape, Face, FaceSide, Stage, Use, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Stop, Stopped};
 use scx_num::eft::two_prod;
@@ -18,6 +18,8 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
+use scx_num::tol::least_apart_along;
+use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
@@ -227,6 +229,25 @@ fn net_height(net: &NurbsSurface<3>, trim: Extent2d, o: Point3, n: Vec3) -> Opti
         most = most.max(h);
     }
     Some(most)
+}
+
+/// The least gap that stays between two places of `body` on its plane face `face`, parted along `n` of the
+/// plane's own coordinates: the resolution, less what the rounding of the body's places may take off it
+/// (D190, [`least_apart_along`]); the resolution itself where that is not told. Every vertex is read.
+#[must_use]
+pub fn least_apart_on(body: &Brep, face: Face<'_>, n: Vec2) -> Length {
+    let res = body.resolution();
+    let Some(frame) = plane_frame(face) else {
+        return res.zone();
+    };
+    let mut at = [0.0_f64; 3];
+    for v in body.vertices() {
+        for (a, c) in at.iter_mut().zip(v.point().to_array()) {
+            *a = a.max(c.abs());
+        }
+    }
+    let way = frame.x().as_vec() * n.x + frame.y().as_vec() * n.y;
+    least_apart_along(res, way, at).unwrap_or_else(|| res.zone())
 }
 
 /// [`plane_loops`] for a region check ([`crate::replace::judge_loops`]): each use's ends read

@@ -6,13 +6,13 @@
 use scx_algo::box_tree::BoxTree;
 use scx_num::certified::Verdict;
 use scx_num::extent2d::Extent2d;
-use scx_num::units::Resolution;
-use scx_num::vector2d::Point2;
+use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::{Point2, Vec2};
 
 use crate::cert::{IP, Iv, greater};
-use crate::contact::{Contact, Shape, contact, joint_reach, point_apart};
+use crate::contact::{Contact, Shape, contact, corner_at, joint_reach, point_apart};
 use crate::error::{Degenerate, LoopId, PlanarError, SegmentRef};
-use crate::segment::{Moved, Segment, SegmentKind};
+use crate::segment::{Moved, Segment};
 use crate::sources::SourceMap;
 use crate::winding::{orientation, signed_area, winding};
 
@@ -431,17 +431,7 @@ impl Region {
         pinched: bool,
         may_lobe: &[bool],
     ) -> Result<Parts, PlanarError> {
-        let mut loops: Vec<Pending> = core::iter::once(Pending {
-            id: LoopId::Outer,
-            segments: outer,
-            open: false,
-        })
-        .chain(holes.into_iter().enumerate().map(|(i, segments)| Pending {
-            id: LoopId::Hole(i),
-            segments,
-            open: false,
-        }))
-        .collect();
+        let mut loops = pending(outer, holes);
         let r = res.zone().mm();
         for l in &loops {
             check_numbers(l, true)?;
@@ -1211,15 +1201,16 @@ fn candidate_pairs_until<E>(
     }
 }
 
-/// The share of the resolution that rounding may take off a gap of exactly the resolution: a few
-/// steps of a coordinate of 1e5 mm.
-const LAST_DIGITS: f64 = 4.0e-6;
-
-/// Whether `outer` and `holes` bound a region ([`Region::new`]), where one corner of a loop exactly the
-/// resolution off a straight side of another is apart from it, whichever way the last digits of their
-/// places fell: only what is nearer than the resolution touches. Loops that come so near along a
-/// stretch, at an arc or with two corners are judged as [`Region::new`] judges them: a body with two
-/// vertices within the resolution of each other is no good one.
+/// Whether `outer` and `holes` bound a region ([`Region::new`]), where one corner of a loop exactly
+/// the resolution off a straight side of another loop is apart from it: only what is nearer touches.
+/// That is asked of one corner beside one side alone: loops that come so near at a second corner,
+/// along a stretch or at an arc are judged as [`Region::new`] judges them (a body with two vertices
+/// within the resolution of each other is no good one), and so is every other pair.
+///
+/// The gap is compared exactly, as the places are given, with `least` of the direction it lies along:
+/// `res` where the places are meant to the last digit, and for places read off a body
+/// [`scx_num::tol::least_apart_along`], which knows how they were rounded. It is asked only where a
+/// corner is that near.
 ///
 /// # Errors
 ///
@@ -1228,59 +1219,82 @@ pub fn bounds_region(
     outer: Vec<Segment>,
     holes: Vec<Vec<Segment>>,
     res: Resolution,
+    least: impl Fn(Vec2) -> Length,
 ) -> Result<(), PlanarError> {
-    let kept = (!holes.is_empty()).then(|| (outer.clone(), holes.clone()));
-    let touch = match Region::new(outer, holes, res) {
-        Err(e @ PlanarError::Touching { a, b }) if a.in_loop != b.in_loop => e,
-        read => return read.map(|_| ()),
-    };
-    let (Some((outer, holes)), Some(under)) =
-        (kept, Resolution::new(res.zone() * (1.0 - LAST_DIGITS)))
-    else {
-        return Err(touch);
-    };
-    if !one_corner_near(&outer, &holes, res)? {
-        return Err(touch);
+    let mut loops = pending(outer, holes);
+    let r = res.zone().mm();
+    for l in &loops {
+        check_numbers(l, true)?;
     }
-    Region::new(outer, holes, under)
-        .map(|_| ())
-        .map_err(|_| touch)
+    let mut from = Vec::with_capacity(loops.len());
+    for l in &mut loops {
+        from.push(close(l, r)?);
+        exact_forms(l, r);
+    }
+    let read = || {
+        for l in &loops {
+            check_degenerate(l, r)?;
+        }
+        let near = contacts(&loops, r, &[]);
+        if !one_corner_at(&loops, &near, r, &|n| least(n).mm()) {
+            worst_of(near)?;
+        }
+        check_nesting(&loops, &[], &[])?;
+        for l in &loops {
+            orientation(&l.segments).ok_or(PlanarError::Undecided { in_loop: l.id })?;
+        }
+        Ok(())
+    };
+    read().map_err(|e| as_given(e, &loops, &from))
 }
 
-/// Whether the loops touch at one corner of one of them alone, between straight sides.
-fn one_corner_near(
-    outer: &[Segment],
-    holes: &[Vec<Segment>],
-    res: Resolution,
-) -> Result<bool, PlanarError> {
-    let near = res.zone().mm() * (1.0 + LAST_DIGITS);
-    let segment = |r: SegmentRef| match r.in_loop {
-        LoopId::Outer => outer.get(r.segment),
-        LoopId::Hole(i) => holes.get(i).and_then(|l| l.get(r.segment)),
+/// The loops of a region as they are read.
+fn pending(outer: Vec<Segment>, holes: Vec<Vec<Segment>>) -> Vec<Pending> {
+    let hole = |(i, segments)| Pending {
+        id: LoopId::Hole(i),
+        segments,
+        open: false,
     };
-    let mut corner: Option<Point2> = None;
-    for (a, b) in touching_pairs(outer.to_vec(), holes.to_vec(), res)? {
-        let (Some(x), Some(y)) = (segment(a), segment(b)) else {
-            return Ok(false);
+    core::iter::once(Pending {
+        id: LoopId::Outer,
+        segments: outer,
+        open: false,
+    })
+    .chain(holes.into_iter().enumerate().map(hole))
+    .collect()
+}
+
+/// Whether all of `near` is one corner of a loop beside one straight side of another, no nearer than
+/// `least` ([`corner_at`]).
+fn one_corner_at(
+    loops: &[Pending],
+    near: &[(Contact, SegmentRef, SegmentRef)],
+    res: f64,
+    least: &impl Fn(Vec2) -> f64,
+) -> bool {
+    // A corner is on two sides of its loop: a third pair is another contact.
+    if near.is_empty() || near.len() > 2 {
+        return false;
+    }
+    let segment = |r: SegmentRef| {
+        let l = loops.iter().find(|l| l.id == r.in_loop)?;
+        l.segments.get(r.segment)
+    };
+    let mut only: Option<(Point2, SegmentRef)> = None;
+    near.iter().all(|&(c, a, b)| {
+        let (Contact::Touching, true) = (c, a.in_loop != b.in_loop) else {
+            return false;
         };
-        let straight = |s: &Segment| matches!(s.kind(), SegmentKind::Line);
-        if a.in_loop == b.in_loop || !straight(x) || !straight(y) {
-            return Ok(false);
-        }
-        for (p, on) in [(x.start(), y), (x.end(), y), (y.start(), x), (y.end(), x)] {
-            if off_line(p, on) <= near && *corner.get_or_insert(p) != p {
-                return Ok(false);
-            }
-        }
-    }
-    Ok(corner.is_some())
-}
-
-/// How far `p` is from the straight segment `on`.
-fn off_line(p: Point2, on: &Segment) -> f64 {
-    let (from, along) = (on.start(), on.end() - on.start());
-    let t = ((p - from).dot(along) / along.dot(along)).clamp(0.0, 1.0);
-    (from + along * t).distance(p)
+        let (Some(x), Some(y)) = (segment(a), segment(b)) else {
+            return false;
+        };
+        let at = match corner_at(x, y, res, least) {
+            Some((p, true)) => (p, b),
+            Some((p, false)) => (p, a),
+            None => return false,
+        };
+        *only.get_or_insert(at) == at
+    })
 }
 
 /// The pairs of segments of `outer` and `holes` that touch without crossing
@@ -1298,17 +1312,7 @@ pub fn touching_pairs(
     holes: Vec<Vec<Segment>>,
     res: Resolution,
 ) -> Result<Vec<(SegmentRef, SegmentRef)>, PlanarError> {
-    let mut loops: Vec<Pending> = core::iter::once(Pending {
-        id: LoopId::Outer,
-        segments: outer,
-        open: false,
-    })
-    .chain(holes.into_iter().enumerate().map(|(i, segments)| Pending {
-        id: LoopId::Hole(i),
-        segments,
-        open: false,
-    }))
-    .collect();
+    let mut loops = pending(outer, holes);
     let r = res.zone().mm();
     for l in &loops {
         check_numbers(l, true)?;
@@ -1441,8 +1445,13 @@ fn sliver(l: &Pending, res: f64) -> bool {
 }
 
 fn check_contacts(loops: &[Pending], res: f64, pinches: &[Point2]) -> Result<(), PlanarError> {
+    worst_of(contacts(loops, res, pinches))
+}
+
+/// The error of the contacts `near`: a crossing before a touch, each the least pair.
+fn worst_of(near: Vec<(Contact, SegmentRef, SegmentRef)>) -> Result<(), PlanarError> {
     let mut worst: Option<(Contact, SegmentRef, SegmentRef)> = None;
-    for (c, a, b) in contacts(loops, res, pinches) {
+    for (c, a, b) in near {
         let better = match worst {
             None => true,
             Some((wc, wa, wb)) => c > wc || (c == wc && (a, b) < (wa, wb)),

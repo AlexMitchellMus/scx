@@ -8,12 +8,13 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::Scope;
+use scx_local::Motion;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, offset_faces};
+use scx_offset::{Join, direct, offset_faces};
 
 const WIDE: f64 = 20.0;
 /// The bar's section, and how far it stands out of the wall.
@@ -39,14 +40,14 @@ fn block(at: Point3, x: Vec3, z: Vec3, size: [f64; 3], cx: &mut Cx<'_>) -> Brep 
         .body
 }
 
-/// The block at `at`, its bar rising `slope` radians.
-fn body(at: [f64; 3], slope: f64, cx: &mut Cx<'_>) -> Brep {
+/// The block at `at`, its bar rising `slope` radians from `low` over the floor.
+fn body(at: [f64; 3], slope: f64, low: f64, cx: &mut Cx<'_>) -> Brep {
     let o = Point3::new(at[0], at[1], at[2]);
     let (sin, cos) = (scx_num::fmath::sin(slope), scx_num::fmath::cos(slope));
     let along = Vec3::new(cos, 0.0, sin);
     let up = Vec3::new(-sin, 0.0, cos);
     let base = block(o, Vec3::X, Vec3::Z, [WIDE; 3], cx);
-    let foot = o + Vec3::new(9.0, 9.0, LOW);
+    let foot = o + Vec3::new(9.0, 9.0, low);
     let bar = block(foot, along, up, [BAR[0], WIDE + OUT - 9.0, BAR[1]], cx);
     boolean(&base, &bar, BooleanOp::Union, cx).unwrap().body
 }
@@ -68,7 +69,7 @@ fn floor(body: &Brep) -> FaceId {
 fn walked(at: [f64; 3], slope: f64, heights: &[f64], proofs: Proofs) -> [usize; 3] {
     let name = format!("{at:?} {slope} {heights:?} {proofs:?}");
     with_cx(proofs, |cx| {
-        let mut b = body(at, slope, cx);
+        let mut b = body(at, slope, LOW, cx);
         let mut was = -LOW;
         for &h in heights {
             let by = Length::from_mm(was - h * ZONE);
@@ -124,6 +125,36 @@ fn the_floor_goes_on_from_the_corner_by_the_resolution() {
     for proofs in MODES {
         for at in [HOME, FAR] {
             walked(at, 0.2, &[0.0, 1.0], proofs);
+        }
+    }
+}
+
+/// The floor moved at once to the resolution under the corner: read in the wall's own coordinates that gap
+/// is the resolution up to the last digits. A thousandth shorter it is no gap, and the move is refused.
+#[test]
+fn the_floor_goes_to_the_resolution_under_the_corner_and_no_nearer() {
+    let low = 0.5;
+    for proofs in MODES {
+        for slope in [0.2, 0.8] {
+            let moved = |gap: f64| {
+                with_cx(proofs, |cx| {
+                    let b = body(HOME, slope, low, cx);
+                    let by = Motion::Offset(Length::from_mm(gap - low));
+                    let made = direct::move_faces(&b, &[floor(&b)], by, cx)
+                        .ok()?
+                        .body
+                        .clone();
+                    let found = scx_check::check(&made, cx, Scope::Full).unwrap();
+                    assert!(found.is_clean(), "{slope} {gap:e}: {found:?}");
+                    Some([
+                        made.faces().len(),
+                        made.edges().len(),
+                        made.vertices().len(),
+                    ])
+                })
+            };
+            assert_eq!(moved(ZONE), Some([11, 24, 16]), "{slope}");
+            assert_eq!(moved(ZONE * 0.999), None, "{slope}");
         }
     }
 }
