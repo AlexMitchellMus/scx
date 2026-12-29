@@ -526,6 +526,60 @@ fn each_channel_subset_has_one_dataset_and_no_invented_values() {
     }
 }
 
+/// Each of the seven combinations on a scan placed twice, in one file and split into two: the
+/// readings come back with their points, large and tiny ones too, and a channel that was not
+/// given stays absent.
+#[test]
+fn every_channel_subset_comes_back_from_shared_places_and_split_files() {
+    let body = block([0.; 3], [2., 3., 5.]);
+    let parts = assembly(&body, &[at([20., 0., 0.]), at([30., 0., 0.])]);
+    let names = FileNames::of_parts("assembly.stp", &parts);
+    let mut all = measured(1);
+    all.normals = Some(vec![
+        Vec3::ZERO,
+        Vec3::new(3e200, 0., -4e200),
+        Vec3::new(0., 1e-300, 0.),
+    ]);
+    all.intensities = Some(vec![0., -1e300, 1e-300]);
+    let normals = [Vec3::ZERO, Vec3::new(0.6, 0., -0.8), Vec3::Y];
+    for subset in 1..8_usize {
+        let mut scan = all.clone();
+        scan.normals = scan.normals.filter(|_| subset & 1 != 0);
+        scan.colours = scan.colours.filter(|_| subset & 2 != 0);
+        scan.intensities = scan.intensities.filter(|_| subset & 4 != 0);
+        let limit = 3 * (1 + subset.count_ones() as usize);
+        let opts = WriteOptions::default().with_scans([scan.clone()], limit);
+        let whole = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+        let split = run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap();
+        for text in [
+            whole.into_parts().0.text,
+            split.structure.into_parts().0.text,
+        ] {
+            let ex = parse(&text).unwrap().exchange;
+            let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+            let [cloud] = &imp.meshes[..] else {
+                panic!("{subset}: {:?}", imp.meshes)
+            };
+            let places = imp.read.products.placements_of_mesh(cloud.entity);
+            assert_eq!(places.count(), 2, "{subset}");
+            let mesh = cloud.mesh.as_ref().unwrap();
+            assert_eq!(mesh.positions, points(), "{subset}");
+            let [group] = &mesh.points[..] else {
+                panic!("{subset}: {:?}", mesh.points)
+            };
+            let want = if subset & 1 != 0 { &normals[..] } else { &[] };
+            assert_eq!(group.normals.len(), want.len(), "{subset}");
+            for (n, want) in group.normals.iter().zip(want) {
+                assert!((*n - *want).length() < 1e-15, "{subset}: {n:?}");
+            }
+            let colours = scan.colours.as_deref().unwrap_or_default();
+            assert_eq!(group.colours, colours, "{subset}");
+            let intensities = scan.intensities.as_deref().unwrap_or_default();
+            assert_eq!(group.intensities, intensities, "{subset}");
+        }
+    }
+}
+
 fn refused_channel(scan: Scan, cause: ScanCause) {
     let parts = [Part::default()];
     let names = FileNames::of_parts("survey.stp", &parts);
