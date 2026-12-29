@@ -130,12 +130,18 @@ fn halves(
         super::cornered::cut_flat(&made.body, flat, &mut made.faces.warnings);
         return Ok(made);
     }
-    let cut = super::cornered::takes_region(profile, plane, path, res)?;
-    if cut || closed || path.corners().next().is_some() {
-        let mut budget = cx.budget();
-        let mut asks = Asks::new(&mut budget);
-        let made = legs(profile, joins, plane, (path, cut), &mut asks, cx);
-        cx.scratch.note_charged(budget.used().min(budget.limit()));
+    let mut budget = cx.budget();
+    let mut asks = Asks::new(&mut budget);
+    let mut pay = |n: usize| charge(&mut asks, n as u64, cx.stop);
+    let made = match super::cornered::takes_region(profile, plane, path, res, &mut pay) {
+        Ok(cut) if cut || closed || path.corners().next().is_some() => {
+            Some(legs(profile, joins, plane, (path, cut), &mut asks, cx))
+        }
+        Ok(_) => None,
+        Err(e) => Some(Err(e)),
+    };
+    cx.scratch.note_charged(budget.used().min(budget.limit()));
+    if let Some(made) = made {
         return made;
     }
     let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();

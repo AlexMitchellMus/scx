@@ -1133,6 +1133,68 @@ fn an_end_face_a_corner_leaves_in_two_is_named_by_both() {
     }
 }
 
+/// A closed path folded out of its plane, two of its corners' turns pointing away from each other,
+/// swept from each corner. A bar that reaches past where the mitres of a line meet is refused from
+/// each. (Two of the four once built it clean at 4.891 mm³, where the four lines cut by their
+/// mitres hold 3.894.) One the mitres leave whole builds from each, each line as long as at the
+/// bar's centroid.
+#[test]
+fn a_folded_ring_is_one_answer_from_every_corner() {
+    let corners = [
+        [-3.0, 0.0, 1.5],
+        [0.0, -1.0, 0.0],
+        [3.0, 0.0, 1.5],
+        [0.0, 1.0, 0.0],
+    ];
+    for placed in &placements() {
+        let at = |k: usize| placed.point(corners[k % 4]);
+        let way = |k: usize| (at(k + 1) - at(k)).normalized().unwrap().as_vec();
+        // the plane that halves the corner `k`, by its normal
+        let mitre = |k: usize| way(k + 3) + way(k);
+        for (lo, hi, builds) in [(-1.0, 0.2, false), (-0.2, 1.0, true)] {
+            let c = [[lo, -0.2], [hi, -0.2], [hi, 0.2], [lo, 0.2]].map(Point2::from);
+            let side = |i: usize| Segment::line(c[i], c[(i + 1) % 4]);
+            let bar = Region::new((0..4).map(side).collect(), vec![], doc().resolution()).unwrap();
+            let middle = 0.5 * (lo + hi);
+            // the section's `x` along each line, carried round the corners
+            let mut across = vec![way(0).cross(placed.axes[2]).normalized().unwrap().as_vec()];
+            for k in 1..4 {
+                let turn = way(k - 1).cross(way(k));
+                let angle = fmath::atan2(turn.length(), way(k - 1).dot(way(k)));
+                let about = Rotation::about(turn.normalized().unwrap(), angle);
+                across.push(about.apply(across[k - 1]));
+            }
+            let length = |k: usize| {
+                let from = at(k) + across[k] * middle;
+                let to = |j: usize| (at(j) - from).dot(mitre(j)) / way(k).dot(mitre(j));
+                to(k + 1) - to(k)
+            };
+            let want: f64 = (0..4).map(|k| 0.4 * (hi - lo) * length(k)).sum();
+            for (start, &x) in across.iter().enumerate() {
+                let what = format!("{}, {lo}..{hi}, from {start}", placed.name);
+                let lines: Vec<Piece> = (start..start + 4)
+                    .map(|k| Piece::Line {
+                        from: at(k),
+                        to: at(k + 1),
+                    })
+                    .collect();
+                let path = Path::new(&lines, doc().resolution()).unwrap();
+                let plane = Frame::new(at(start), way(start), x).unwrap();
+                let made = under(Proofs::Sample, |cx| sweep(&bar, &plane, &path, &PLAIN, cx));
+                match made {
+                    Ok(made) if builds => {
+                        let v = measured(&made.body);
+                        assert!((v - want).abs() <= 1e-8 * want, "{what}: {v} for {want}");
+                    }
+                    Err(MakeError::Refused(Refusal::MitresMeet { .. })) if !builds => {}
+                    Ok(made) => panic!("{what}: built, {}", measured(&made.body)),
+                    Err(e) => panic!("{what}: {e:?}"),
+                }
+            }
+        }
+    }
+}
+
 /// The piece walked the other way.
 fn reversed(piece: &Piece) -> Piece {
     match *piece {

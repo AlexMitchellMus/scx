@@ -682,6 +682,7 @@ fn bent_runs(
     path: &Path,
     res: Resolution,
     mirror: bool,
+    pay: &mut dyn FnMut(usize) -> Result<(), MakeError>,
 ) -> Result<Taken, MakeError> {
     if !path.is_closed(res) {
         return Ok(Taken::No);
@@ -692,16 +693,13 @@ fn bent_runs(
     }
     // a section not mirrored about the path: round a closed path turning one way, reaching
     // the path at each of its heights on the inner side ([`bent::reaches_in`], PF4274)
-    Ok(
-        if mirror
-            || turns_one_way(path)
-                .is_some_and(|turn| bent::reaches_in(profile, plane, path, turn, res.zone().mm()))
-        {
-            Taken::Sure
-        } else {
-            Taken::IfMitred
-        },
-    )
+    let zone = res.zone().mm();
+    let inside = |turn| bent::reaches_in(profile, plane, path, turn, zone);
+    Ok(if mirror || turns_one_way(path, pay)?.is_some_and(inside) {
+        Taken::Sure
+    } else {
+        Taken::IfMitred
+    })
 }
 
 /// Whether a route ([`bent_runs`], [`meets_cut`]) is taken: not, surely, or only where every
@@ -716,7 +714,10 @@ enum Taken {
 /// The way closed `path` turns where it turns one way all round, the first turn's vector:
 /// every corner (the closing one too, unless smooth) and every arc piece turning about the
 /// same side (PF4274). `None` otherwise, or for a path with no turn.
-fn turns_one_way(path: &Path) -> Option<Vec3> {
+fn turns_one_way(
+    path: &Path,
+    pay: &mut dyn FnMut(usize) -> Result<(), MakeError>,
+) -> Result<Option<Vec3>, MakeError> {
     let mut turns: Vec<Vec3> = Vec::new();
     for (p, _, c) in path.joints() {
         if let Some(c) = c {
@@ -733,19 +734,42 @@ fn turns_one_way(path: &Path) -> Option<Vec3> {
             pieces.first().and_then(Piece::tangents),
         ) {
             (Some((_, t1)), Some((t0, _))) => turns.push(t1.as_vec().cross(t0.as_vec())),
-            _ => return None,
+            _ => return Ok(None),
         }
     }
-    one_side(&turns)
+    one_side(&turns, pay)
 }
 
 /// The first of `turns` where every two of them turn about the same side. Every two, not each
 /// with the first: turns that do not lie in one plane can each agree with one of them while two
 /// of the others do not, and the answer would hang on which comes first.
-fn one_side(turns: &[Vec3]) -> Option<Vec3> {
-    let agrees = |(i, a): (usize, &Vec3)| turns.iter().skip(i).all(|b| a.dot(*b) > 0.0);
-    let first = *turns.first()?;
-    turns.iter().enumerate().all(agrees).then_some(first)
+///
+/// Two turns that each stand within half a right angle of the first agree with each other, so only
+/// one farther from it is compared with all, its row paid for by `pay` before it is read: round a
+/// path in one plane there is none.
+fn one_side(
+    turns: &[Vec3],
+    pay: &mut dyn FnMut(usize) -> Result<(), MakeError>,
+) -> Result<Option<Vec3>, MakeError> {
+    let Some(&first) = turns.first() else {
+        return Ok(None);
+    };
+    if !turns.iter().all(|t| t.dot(first) > 0.0) {
+        return Ok(None);
+    }
+    // the cosine of half a right angle, squared, and room for rounding
+    let near = 0.5 + 1e-9;
+    for t in turns {
+        let along = t.dot(first);
+        if along * along > near * t.dot(*t) * first.dot(first) {
+            continue;
+        }
+        pay(turns.len())?;
+        if !turns.iter().all(|other| t.dot(*other) > 0.0) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(first))
 }
 
 /// Whether the plain sweep of `profile` placed in `plane` along `path` goes this way: a
@@ -767,6 +791,7 @@ pub(super) fn takes_region(
     plane: &Frame,
     path: &Path,
     res: Resolution,
+    pay: &mut dyn FnMut(usize) -> Result<(), MakeError>,
 ) -> Result<bool, MakeError> {
     // neither route without a corner on an open path: no section test there
     let arcs = takes(path, res);
@@ -774,13 +799,13 @@ pub(super) fn takes_region(
         return Ok(arcs);
     }
     let mirror = bent::mirror_symmetric(profile, plane, path, res.zone().mm());
-    if bent_runs(profile, plane, path, res, mirror)? != Taken::No {
+    if bent_runs(profile, plane, path, res, mirror, pay)? != Taken::No {
         return Ok(true);
     }
     if path.corners().next().is_none() {
         return Ok(false);
     }
-    let (meet, _) = meets_cut(profile, plane, path, res, mirror)?;
+    let (meet, _) = meets_cut(profile, plane, path, res, mirror, pay)?;
     Ok(cuts(path, res, &meet, false).is_some())
 }
 
@@ -811,6 +836,7 @@ fn meets_cut(
     path: &Path,
     res: Resolution,
     mirror: bool,
+    pay: &mut dyn FnMut(usize) -> Result<(), MakeError>,
 ) -> Result<(Vec<bool>, Taken), MakeError> {
     // a closed path of lines whose sweep passes through itself (PF4042): every corner cut,
     // each line its own run, the runs united, so the body is the swept set mitred at every
@@ -852,7 +878,7 @@ fn meets_cut(
     };
     let turns: Vec<Vec3> = (0..joints.len()).filter_map(turn).collect();
     let lines = joints.iter().all(|(p, _)| matches!(p, Piece::Line { .. }));
-    let convex = one_side(&turns).is_some();
+    let convex = one_side(&turns, pay)?.is_some();
     // every corner cut: a line whose mitres meet on one side of it or the other (a line
     // split without a corner is one line, its halves alike in `meet`); a line between two
     // cut corners whose own mitres do not meet is its own run (PF4041)
@@ -3396,6 +3422,7 @@ fn swept(
         Profile::Region(r) => bent::mirror_symmetric(r, plane, path, zone),
         Profile::Chain(_) => false,
     };
+    let mut pay = |n: usize| crossing::charge(asks, n as u64, cx.stop);
     let (mut meet, meet_taken) = match profile {
         Profile::Region(_) if part => {
             // each line is its own run, so a path of lines has every corner cut by its mitre
@@ -3410,12 +3437,12 @@ fn swept(
             (vec![true; path.joints().count()], taken)
         }
         Profile::Region(r) if path.corners().next().is_some() => {
-            meets_cut(r, plane, path, res, mirror)?
+            meets_cut(r, plane, path, res, mirror, &mut pay)?
         }
         _ => (Vec::new(), Taken::No),
     };
     let bent_taken = match profile {
-        Profile::Region(r) => bent_runs(r, plane, path, res, mirror)?,
+        Profile::Region(r) => bent_runs(r, plane, path, res, mirror, &mut pay)?,
         Profile::Chain(_) => Taken::No,
     };
     let every = bent_taken != Taken::No;
@@ -7004,6 +7031,56 @@ mod tests {
         }
     }
 
+    /// [`one_side`] answers as every two turns compared do, and is paid for a turn only where that
+    /// one stands more than half a right angle from the first: for turns about one normal, however
+    /// many, nothing.
+    #[test]
+    fn turns_are_compared_with_all_only_away_from_the_first() {
+        let asked = |turns: &[Vec3]| {
+            let mut paid = 0;
+            let mut pay = |n: usize| {
+                paid += n;
+                Ok(())
+            };
+            (one_side(turns, &mut pay).unwrap().is_some(), paid)
+        };
+        let ring: Vec<Vec3> = (1..=5000).map(|k| Vec3::Z * f64::from(k)).collect();
+        assert_eq!(asked(&ring), (true, 0));
+        let mut dart = ring;
+        dart[4000] = -Vec3::Z;
+        assert_eq!(asked(&dart), (false, 0));
+        // leaning `lean` from `z` all round it, `z` itself first: two of them opposite are
+        // `2 lean` apart
+        let cone = |lean: f64| {
+            let (s, c) = fmath::sin_cos(lean);
+            let round = (0..12).map(move |k| {
+                let (y, x) = fmath::sin_cos(f64::from(k) * core::f64::consts::TAU / 12.0);
+                Vec3::new(s * x, s * y, c)
+            });
+            core::iter::once(Vec3::Z).chain(round).collect::<Vec<_>>()
+        };
+        let half = core::f64::consts::FRAC_PI_4;
+        for lean in [
+            0.1,
+            half - 1e-3,
+            half - 1e-10,
+            half + 1e-10,
+            half + 1e-3,
+            1.5,
+        ] {
+            let turns = cone(lean);
+            let every = turns.iter().all(|a| turns.iter().all(|b| a.dot(*b) > 0.0));
+            let (one_way, paid) = asked(&turns);
+            assert_eq!(one_way, every, "{lean}");
+            assert_eq!(paid == 0, lean < half - 1e-9, "{lean}: {paid}");
+        }
+        // unpaid, unread
+        let refused = one_side(&cone(1.0), &mut |_| {
+            Err(MakeError::Defect(Defect::Interval))
+        });
+        assert!(matches!(refused, Err(MakeError::Defect(Defect::Interval))));
+    }
+
     /// Whether a closed path turns one way is the same from every corner it is started at. In one
     /// plane it can't differ. In space three corners' turns can each lie to one side of the
     /// fourth's while two of them, `(0, -9, 6)` and `(0, 9, 6)` here, point away from each other.
@@ -7028,7 +7105,7 @@ mod tests {
                     to: at(k + 1),
                 });
                 let path = Path::new(&sides, res).unwrap();
-                let turn = turns_one_way(&path);
+                let turn = turns_one_way(&path, &mut |_| Ok(())).unwrap();
                 assert_eq!(turn.is_some(), one_way, "from corner {start}: {turn:?}");
             }
         }
