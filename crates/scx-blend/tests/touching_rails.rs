@@ -628,14 +628,49 @@ fn two_post_feet_touch_even_when_both_seams_start_at_the_contact() {
     }
 }
 
+/// Past the touch the two rounds meet in the line where they cross, sharp, as two feet do at every size up to
+/// it (row `PF10873`). Such a pair was refused before, with the radius that fits, which this test then asked
+/// for. The material added is both rings together, each counted where it is the higher one, on its own post's
+/// side.
 #[test]
-fn overlapping_post_feet_name_the_radius_that_fits() {
-    let gap = 1.9998;
-    let seams = [0.0, 180.0];
-    let Err(scx_blend::InsertError::TooLarge { fits, .. }) = post_feet(gap, seams, 1.0) else {
-        panic!("overlapping rounds should report the size that fits");
+fn overlapping_post_feet_meet_in_a_sharp_line() {
+    let ring = |gap: f64, r: f64| {
+        let n = 40_000_u32;
+        let mut sum = 0.0;
+        for i in 0..n {
+            // rho = 5 + r sin^2 u takes the root at the contact smooth
+            let u = 0.5 * PI * (f64::from(i) + 0.5) / f64::from(n);
+            let (s, c) = (fmath::sin(u), fmath::cos(u));
+            let rho = 5.0 + r * s * s;
+            let in_from_rail = r - r * s * s;
+            let height = r - (r * r - in_from_rail * in_from_rail).max(0.0).sqrt();
+            let past = fmath::acos(((5.0 + 0.5 * gap) / rho).min(1.0));
+            sum += 2.0 * (PI - past) * rho * height * r * 2.0 * s * c * 0.5 * PI / f64::from(n);
+        }
+        sum
     };
-    assert!((fits - gap / 2.0).abs() < 1e-9, "fits {fits}");
+    for (gap, r) in [(1.9998, 1.0), (1.9, 1.0), (3.0, 2.0)] {
+        let want = 8000.0 + 400.0 * PI + 2.0 * ring(gap, r);
+        for seams in [[0.0, 180.0], [37.0, 37.0]] {
+            let case = format!("gap {gap}, r {r}, seams {seams:?}");
+            let b = post_feet(gap, seams, r).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            assert_eq!(b.regions().filter(|v| v.is_solid()).count(), 1, "{case}");
+            let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+            assert!(report.is_clean(), "{case}: {report:?}");
+            let got = vol(&b);
+            assert!((got - want).abs() < 1e-6, "{case}: {got} vs {want}");
+        }
+    }
+}
+
+/// Rounds higher than their posts (8) are refused, and a radius that fits is named.
+#[test]
+fn overlapping_post_feet_higher_than_the_posts_name_a_radius_that_fits() {
+    let (gap, seams) = (1.9998, [0.0, 180.0]);
+    let Err(scx_blend::InsertError::TooLarge { fits, .. }) = post_feet(gap, seams, 8.5) else {
+        panic!("rounds higher than the posts should report a size that fits");
+    };
+    assert!(fits > 0.9 * gap && fits < 8.0, "fits {fits}");
     post_feet(gap, seams, fits).unwrap();
 }
 

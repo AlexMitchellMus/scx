@@ -10608,3 +10608,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 97225bb2a3, every fix on, run): a body of 6 faces, the flat among them. Removed: 103.659500 mm3, which is each rim's round by hand, added up. Its check at the level `All` reports no failure. The same with 1.2 and 2.3, with G2 rounds and with chamfers, from 5e-6 to 1e-3 too much.
 - scx: refused by name past 2e-5 (`TooLarge`, `BandsCross`); up to there plain rounds end on one circle.
 - Row: PF11386. Evidence: scx-blend `tests/rim_full_width.rs`, `rounds_that_need_more_than_the_wall_holds_are_refused`.
+
+### `foot-rounds-that-overlap-refused`
+
+**Two bosses on one floor, their foot rounds so wide that they overlap: refused.**
+
+- Input: a plate 80 x 80 x 10, straight bosses of radius 10 and 7.5, 20 high, 30 apart; the first foot rounded 5, the second 9, one after the other or in one call. Also on a plate 24 wide, and with the first boss leaning in 6.5 degrees.
+- Truth: the two rounds meet in the line where their surfaces cross, as at every size up to the touch (7.5): 75230.838145 on the wide plate, 30380.081277 on the narrow one, the higher of the two rings integrated over the plate, written twice in different ways.
+- solidcore (58b1877ee3, every fix on, run): refuses, `TooLarge` with `RailLeavesFace`, or `NoRoom` and `BandsOverlap` in one call. At 5 and 7 it builds and is right.
+- scx (PF10873): builds, in either order and in one call.
+- Evidence: crates/scx-blend/tests/feet_that_overlap.rs, crates/scx-lab/cases/two_bosses_on_plate.points (`over_first_foot`).

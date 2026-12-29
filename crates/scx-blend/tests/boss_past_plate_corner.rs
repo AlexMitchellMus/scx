@@ -195,7 +195,9 @@ fn a_foot_blend_over_a_plates_rounded_corners_is_kept_within_its_outline() {
 
 /// Two bosses on one plate (64 x 24, corners 10), their feet rounded 5 and 7 one after the other,
 /// each over the long sides, 1 mm of floor left between the bands: the second band's floor is
-/// bounded by the first round's contact, on a torus, which it stays clear of. The two add up.
+/// bounded by the first round's contact, on a torus, which it stays clear of. The two add up. At 9 the
+/// second band runs onto the first (row `PF10873`): the two meet in a sharp line, and what they
+/// add is the higher one of the two rings within the outline.
 #[test]
 fn a_second_foot_beside_a_rounded_one_adds_its_own_volume() {
     let doc = Document::default();
@@ -230,30 +232,14 @@ fn a_second_foot_beside_a_rounded_one_adds_its_own_volume() {
     assert_eq!(class, Class::Solid);
     let (got, want) = (vol(&both), vol(&base) + alone[0] + alone[1]);
     assert!((got - want).abs() < 1e-6, "{got} for {want}");
-    // past 8 the second band would run into the first: refused, and the size named is one that
-    // builds
-    let (first, (x, radius, _)) = (rounded(&base, a), b);
-    let foot = edges(&first, |c, m| {
-        matches!(c, Curve::Circle(c) if (c.radius().mm() - radius).abs() < 1e-9
-            && (c.frame().origin().x - x).abs() < 1e-9)
-            && (m.z - 10.0).abs() < 1e-9
+    let onto = rounded(&rounded(&base, a), (b.0, b.1, 9.0));
+    let class = with_cx(Proofs::Prove, |cx| {
+        scx_check::check(&onto, cx, Scope::Full).unwrap().class
     });
-    let ask = BlendAsk {
-        edges: foot,
-        size: Size::Radius(mm(9.0)),
-        section: Section::Circle,
-    };
-    let refused = with_cx(Proofs::Prove, |cx| {
-        blend_with(&first, &[ask], &BlendOptions::default(), cx)
-    })
-    .unwrap_err();
-    let InsertError::TooLarge { fits, .. } = refused else {
-        panic!("{refused}");
-    };
-    println!("named {fits}");
-    if fits > 0.0 {
-        rounded(&first, (x, radius, fits));
-    }
+    assert_eq!(class, Class::Solid);
+    // two integrations of the rings' heights, over the radius and over the height, agree on it
+    let (got, want) = (vol(&onto), 24_990.570_793_13);
+    assert!((got - want).abs() < 1e-5, "{got} for {want}");
 }
 
 /// The plate with an opening through it, `x` from `-18` to `near` and `|y| <= half`, beside the

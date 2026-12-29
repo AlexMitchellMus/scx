@@ -73,6 +73,11 @@ pub(crate) enum Rim {
     Apart,
 }
 
+/// Whether a place told over lengths of `size` is rounded by an eighth of the resolution `tol` or more.
+pub(crate) fn is_rough(size: f64, tol: f64) -> bool {
+    32.0 * f64::EPSILON * size >= 0.125 * tol
+}
+
 impl Swath {
     /// The part between the circles about `axis` through `edge` and through `rail`, both in one
     /// plane square to it, turned right-handed from `edge`'s direction through `sweep` (`None`:
@@ -197,6 +202,33 @@ impl Swath {
         Self { span: None, ..self }
     }
 
+    /// The axis' point it is read from.
+    pub(crate) const fn centre(&self) -> Point3 {
+        self.centre
+    }
+
+    /// How far it is grown every way.
+    pub(crate) const fn tol(&self) -> f64 {
+        self.tol
+    }
+
+    /// Whether all that lies between `points` stays outside its whole ring, seen along the axis: by the
+    /// least rectangle that holds them.
+    pub(crate) fn misses(&self, points: &[Point3]) -> bool {
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for p in points {
+            let at = self.flat(*p);
+            lo = [lo[0].min(at.x), lo[1].min(at.y)];
+            hi = [hi[0].max(at.x), hi[1].max(at.y)];
+        }
+        let least = [(lo[0], hi[0]), (lo[1], hi[1])].map(|(lo, hi)| lo.max(-hi).max(0.0));
+        let most = [(lo[0], hi[0]), (lo[1], hi[1])].map(|(lo, hi)| hi.max(-lo));
+        // what a side of the rectangle is rounded by, a corner far off on it too
+        let off = 16.0 * f64::EPSILON * most[0].max(most[1]);
+        fmath::hypot(least[0], least[1]) - off > self.far
+            || fmath::hypot(most[0], most[1]) + off < self.near
+    }
+
     fn flat(&self, p: Point3) -> Point2 {
         let w = p - self.centre;
         Point2::new(w.dot(self.ex), w.dot(self.ey))
@@ -231,6 +263,31 @@ impl Swath {
             dy: w.y / len,
             len,
         })
+    }
+
+    /// The straight rim on the line that passes the centre `h` along the unit `out`, over `[from, to]` along the
+    /// unit `way` square to it, both told from the centre: as much of it as is near the ring, so that every
+    /// place on it is as good as the ring's own, however far it runs. `None` where none of it is.
+    pub(crate) fn run(
+        &self,
+        (out, h): (Vec3, f64),
+        way: Vec3,
+        [from, to]: [f64; 2],
+    ) -> Option<Trace> {
+        let wide = 2.0 * self.far;
+        let (from, to) = (from.max(-wide), to.min(wide));
+        let at = out * h + way * from;
+        (from < to).then(|| Trace::Line {
+            at: Point2::new(at.dot(self.ex), at.dot(self.ey)),
+            dx: way.dot(self.ex),
+            dy: way.dot(self.ey),
+            len: to - from,
+        })
+    }
+
+    /// Whether it, or a circle of `radius`, is so wide that a place on it is not settled ([`is_rough`]).
+    pub(crate) fn is_rough(&self, radius: f64) -> bool {
+        is_rough(self.far.max(radius), self.tol)
     }
 
     /// The rim round the circle of `radius` about `centre`, from `a` through `mid` to `b`; the
@@ -282,10 +339,22 @@ impl Swath {
                 Trace::Circle {
                     centre: q,
                     radius: r,
+                    from,
+                    turn,
                     ..
                 } => {
-                    let q2 = q.x * q.x + q.y * q.y;
-                    out.extend(trace.angles(q.x, q.y, (rho * rho - q2 - r * r) / (2.0 * r)));
+                    // the half angle between the two about the way to the swath's centre, by its sine: the
+                    // squares of a wide circle's radius and centre would leave nothing of `rho`
+                    let m = fmath::hypot(q.x, q.y);
+                    let past = m - r;
+                    let sine = (rho - past) * (rho + past) / (4.0 * m * r);
+                    if (0.0..=1.0).contains(&sine) {
+                        let mid = fmath::atan2(-q.y, -q.x);
+                        let half = 2.0 * fmath::asin(sine.sqrt());
+                        out.extend(
+                            [mid - half, mid + half].map(|t| ((t - from) * turn).rem_euclid(TAU)),
+                        );
+                    }
                 }
             }
         }
@@ -312,6 +381,38 @@ impl Swath {
             }
         }
         out
+    }
+
+    /// Whether the rim runs on inside the swath over more than `least`, its pieces there taken together
+    /// where no more than the resolution between them lies outside, round the start of a whole circle too.
+    pub(crate) fn enters(&self, trace: &Trace, least: f64) -> bool {
+        let (len, scale, closed) = match *trace {
+            Trace::Line { len, .. } => (len, 1.0, false),
+            Trace::Circle { radius, len, .. } => (len, radius, len >= TAU),
+        };
+        let mut cuts = self.rings(trace);
+        cuts.extend(self.rays(trace));
+        cuts.retain(|t| *t > 0.0 && *t < len);
+        cuts.extend([0.0, len]);
+        cuts.sort_unstable_by(f64::total_cmp);
+        let turns = if closed { 2 } else { 1 };
+        let (mut run, mut out) = (0.0, 0.0);
+        for (a, b) in (0..turns).flat_map(|_| cuts.iter().zip(cuts.iter().skip(1))) {
+            let long = (b - a) * scale;
+            if self.holds(trace.at(0.5 * (a + b))) {
+                run += out + long;
+                out = 0.0;
+                if run > least {
+                    return true;
+                }
+            } else if run > 0.0 {
+                out += long;
+                if out > self.tol {
+                    (run, out) = (0.0, 0.0);
+                }
+            }
+        }
+        false
     }
 
     /// Where the rim enters the swath, and how far its line or circle runs on inside past the
@@ -478,6 +579,43 @@ mod tests {
             TOL,
         )
         .unwrap()
+    }
+
+    /// Where a circle comes into the ring is as good on a wide one: by the ring's edge, just inside and just
+    /// outside it, from either end and from either side.
+    #[test]
+    fn a_wide_circle_comes_into_the_ring_where_a_narrow_one_does() {
+        let place = |x: f64| at(x, 0.0);
+        let ring = Swath::new(place(0.0), Vec3::X, (place(5.0), place(20.0)), None, 5e-6).unwrap();
+        for radius in [1e2, 1e4, 1e6, 1e7, 8e7_f64] {
+            for side in [1.0, -1.0] {
+                // through 12 off the centre, its own centre beyond the ring's
+                let on = |z: f64| {
+                    let sag = z * z / (radius + (radius * radius - z * z).sqrt());
+                    at(side * (12.0 - sag), z)
+                };
+                let centre = at(side * (12.0 - radius), 0.0);
+                // how far along it leaves the circle of 20: once more from the sag it has there
+                let mut leaves = 16.0_f64;
+                for _ in 0..60 {
+                    let y = on(leaves).y;
+                    leaves = (400.0 - y * y).sqrt();
+                }
+                for up in [1.0, -1.0] {
+                    for (by, enters) in [(-1.5e-5, true), (2.5e-5, false)] {
+                        let ends = [leaves + by, 25.0, 30.0].map(|z| on(up * z));
+                        for ends in [ends, [ends[2], ends[1], ends[0]]] {
+                            let trace = ring.circle((centre, radius), ends, false);
+                            assert_eq!(
+                                ring.enters(&trace, 5e-6),
+                                enters,
+                                "{radius} {side} {up} {by}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn straight(s: &Swath, a: Point3, b: Point3) -> Rim {

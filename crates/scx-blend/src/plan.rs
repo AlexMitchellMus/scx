@@ -71,6 +71,7 @@ use scx_nurbs::Approach;
 use scx_surface::{StandIn, Surface};
 
 use crate::chain::{curve_of, read, rolls_on, runs_on};
+use crate::foot_on_foot::Beside;
 use crate::retried::Retried;
 use crate::trace::{
     Crossing, Toward, roll_on_chained, roll_on_next, trace_on_rims, trace_tried, traced_past,
@@ -3215,6 +3216,8 @@ fn joins_read(
 #[allow(clippy::struct_excessive_bools)] // independent readings of one blend
 pub struct Plan {
     chains: Vec<Planned>,
+    /// Row `PF10873`: for each chain that blends a boss's foot, the other feet's blends it meets.
+    feet: Vec<Option<Beside>>,
     corners: Vec<Corner>,
     overflows: Vec<Overflow>,
     /// Row `BL23`: the leaves (chain, run, leave) past their end face
@@ -3598,6 +3601,12 @@ impl Plan {
         v: VertexId,
     ) -> Option<crate::past_first::PastFirst> {
         self.past_firsts.get(&(e, v)).copied()
+    }
+
+    /// What the foot `chain` blends meets; `None` for a chain that blends no boss's foot (row
+    /// `PF10873`).
+    pub(crate) fn foot(&self, chain: usize) -> Option<&Beside> {
+        self.feet.get(chain)?.as_ref()
     }
 
     /// The overflows, in chain order and then run order.
@@ -4581,8 +4590,15 @@ fn plan_body(
         Some(s) => (s.surface().clone(), s.within().length().mm()),
         None => (own.clone(), 0.0),
     };
-    let too_wide = crate::groove_rim::too_wide(body, &of, read, tolerance.mm(), budget, stop)
+    let mut too_wide = crate::groove_rim::too_wide(body, &of, read, tolerance.mm(), budget, stop)
         .map_err(|cause| PlanError::trace(0, cause))?;
+    // a foot's blend that runs onto another foot's is the crease trim's, no rail of it traced (row
+    // PF10873)
+    let feet = crate::foot_on_foot::feet(body, &of, tolerance.mm(), budget, stop)
+        .map_err(|cause| PlanError::trace(0, cause))?;
+    for (wide, foot) in too_wide.iter_mut().zip(&feet) {
+        *wide = wide.or(foot.as_ref().filter(|f| f.meets()).map(Beside::at));
+    }
     for ((first, edges, mut chain), wide) in built.into_iter().zip(too_wide) {
         let ask = ask_of.get(&first).copied().unwrap_or(0);
         let index = chains.len();
@@ -5671,6 +5687,7 @@ fn plan_body(
     }
     let mut plan = Plan {
         chains,
+        feet,
         corners,
         overflows,
         beyond,

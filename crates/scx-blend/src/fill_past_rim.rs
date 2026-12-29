@@ -37,17 +37,21 @@
 //! the outer loop is the largest, and [`Region::new`] orients it counter-clockwise and the
 //! holes clockwise, as the pin does by their signed areas.
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide};
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_planar::{Polycurve, Region, Segment};
 use scx_surface::Surface;
+
+use crate::floor_section::CarriedOn;
 
 /// How far from 0 the cosine between two directions may be for them to be square to each
 /// other (a wall's normal and the walls' direction), or from 1 for them to be parallel (two
@@ -564,7 +568,7 @@ pub(crate) fn floor_profile(
 pub(crate) fn faces_profile(body: &Brep, faces: &[FaceId], frame: &Frame) -> Option<Region> {
     let d: Vec3 = frame.z().into();
     let zone = body.resolution().zone().mm();
-    let mut left: Vec<(scx_brep::VertexId, scx_brep::VertexId, Side)> = Vec::new();
+    let mut left: Vec<(VertexId, VertexId, Side)> = Vec::new();
     for &floor in faces {
         let f = body.face(floor)?;
         for u in f.loops().flat_map(scx_brep::Loop::uses) {
@@ -635,23 +639,36 @@ pub(crate) fn faces_profile(body: &Brep, faces: &[FaceId], frame: &Frame) -> Opt
 /// edge's line or circle where that is one, so what stands on a rim the caller does not ask of
 /// may lean, and with the loop's holes left out; and the edges the loop runs along. `None` where `rim` is not between `faces` and a
 /// face not among them, a side of its loop is neither a line, a circle nor on a wall that holds the
-/// direction, or the loop bounds no region.
+/// direction, or the loop bounds no region. `up`: the rims across which the floor runs on up
+/// into another blend, none of which ends it; the sides beside them are carried on under that
+/// blend as far as `reach` from the frame's origin ([`carried_under`]). `step` pays for each rim before it
+/// is read or walked, `None` where that is halted.
 pub(crate) fn outline_at(
     body: &Brep,
     faces: &[FaceId],
     rim: EdgeId,
     frame: &Frame,
-) -> Option<(Region, Vec<EdgeId>)> {
+    (up, reach): (&BTreeSet<EdgeId>, f64),
+    step: &mut dyn FnMut() -> Option<()>,
+) -> Option<(Region, Vec<EdgeId>, Vec<CarriedOn>)> {
     let d: Vec3 = frame.z().into();
     let zone = body.resolution().zone().mm();
     let mut left = Vec::new();
+    // the uses not walked yet that start at each vertex, and the one the walk begins with
+    let mut starts: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
+    let mut first = None;
     for &floor in faces {
         for u in body.face(floor)?.loops().flat_map(scx_brep::Loop::uses) {
+            step()?;
             let edge = u.edge();
             let mut beside = edge.uses().map(|x| x.face().id());
             if beside.clone().all(|g| faces.contains(&g)) {
                 continue;
             }
+            if first.is_none() && edge.id() == rim {
+                first = Some(left.len());
+            }
+            starts.entry(u.start().id()).or_default().push(left.len());
             left.push((
                 u.start().id(),
                 u.end().id(),
@@ -660,12 +677,18 @@ pub(crate) fn outline_at(
             ));
         }
     }
-    let first = left.iter().position(|(_, _, u, _)| u.edge().id() == rim)?;
+    let first = first?;
     let (mut sides, mut along) = (Vec::new(), Vec::new());
+    let mut stands = Vec::new();
+    let mut over = false;
     let mut next = Some(first);
     let from = left.get(first)?.0;
     while let Some(i) = next {
-        let (_, end, u, wall) = left.swap_remove(i);
+        step()?;
+        let (start, end, u, wall) = *left.get(i)?;
+        if let Some(on) = starts.get_mut(&start) {
+            on.retain(|k| *k != i);
+        }
         let edge = u.edge();
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             return None;
@@ -701,19 +724,148 @@ pub(crate) fn outline_at(
         }
         sides.push(side);
         along.push(edge.id());
+        over |= up.contains(&edge.id());
+        // a side carried on under another blend is its wall's: that wall stands square
+        stands.push(match body.face(wall)?.surface() {
+            Surface::Plane(p) => Vec3::from(p.frame().z()).dot(d).abs() <= SQUARE,
+            _ => false,
+        });
         next = if end == from {
             None
         } else {
-            let mut on = left.iter().enumerate().filter(|(_, s)| s.0 == end);
-            let (i, _) = on.next()?;
-            if on.next().is_some() {
-                return None;
+            match starts.get(&end)?.as_slice() {
+                [i] => Some(*i),
+                _ => return None,
             }
-            Some(i)
         };
     }
+    let mut on: Vec<CarriedOn> = Vec::new();
+    if over {
+        let mut told = Vec::with_capacity(sides.len());
+        for ((side, e), stands) in sides.into_iter().zip(&along).zip(stands) {
+            // for this step, and the one that carries the side on
+            step()?;
+            step()?;
+            told.push((side, up.contains(e), stands));
+        }
+        let (all, lines) = carried_under(told, reach)?;
+        sides = all;
+        let at = |p: Point2| frame.origin() + frame.x() * p.x + frame.y() * p.y;
+        for (k, line) in lines {
+            on.push((*along.get(k)?, line.map(at)));
+        }
+    }
     let region = Region::new(loop_segments(&sides)?, Vec::new(), body.resolution()).ok()?;
-    Some((region, along))
+    Some((region, along, on))
+}
+
+/// The place of a side in a loop, and the piece of its line it is carried on over.
+type Added = (usize, [Point2; 2]);
+
+/// The sides of a floor's outline where some of them end nothing (row `PF10873`: another boss's
+/// foot, across whose contact line the floor runs on up): each run of those is left out, and the two
+/// sides beside it are carried on along their own lines, to each other where they are one line or
+/// meet, else as far as `reach` from the frame's origin, where a line past everything the caller
+/// asks of joins them. `sides` in the loop's order, each with whether it ends nothing and
+/// whether its wall is a plane square to the floor. `None` where a side to carry on is no such plane's,
+/// or the join comes within `reach`. And each side carried on, by its place in `sides`, with the piece added
+/// to it: whether the body has a wall there is the caller's to read ([`crate::floor_section`]).
+fn carried_under(sides: Vec<(Side, bool, bool)>, reach: f64) -> Option<(Vec<Side>, Vec<Added>)> {
+    let first = sides.iter().position(|(_, up, _)| !up)?;
+    let mut left: Vec<_> = sides.into_iter().enumerate().collect();
+    let mut on: Vec<Added> = Vec::new();
+    let mut place = first;
+    left.rotate_left(first);
+    let mut out: Vec<Side> = Vec::with_capacity(left.len() + 1);
+    // the side before a run left out, by whether it may be carried on
+    let mut before = false;
+    let mut gap = false;
+    let mut opens = false;
+    for (k, (side, up, stands)) in left {
+        if up {
+            gap = true;
+            continue;
+        }
+        if gap {
+            let from = out.last_mut()?;
+            let ends = (from.end, side.start);
+            let (to, join) = joined(from, side, before && stands, reach)?;
+            on.extend([(place, [ends.0, from.end]), (k, [to.start, ends.1])]);
+            out.extend(join);
+            out.push(to);
+        } else {
+            if out.is_empty() {
+                opens = stands;
+            }
+            out.push(side);
+        }
+        (before, gap, place) = (stands, false, k);
+    }
+    // the run left out that closes the loop
+    if gap {
+        if out.len() < 2 {
+            return None;
+        }
+        let to = out.remove(0);
+        let from = out.last_mut()?;
+        let ends = (from.end, to.start);
+        let (to, join) = joined(from, to, before && opens, reach)?;
+        on.extend([(place, [ends.0, from.end]), (first, [to.start, ends.1])]);
+        out.extend(join);
+        out.push(to);
+    }
+    Some((out, on))
+}
+
+/// `from`'s end and `to`'s start carried on along their lines to each other ([`carried_under`]):
+/// `to` as it then starts, and the side between them where they do not meet.
+fn joined(from: &mut Side, mut to: Side, stand: bool, reach: f64) -> Option<(Side, Option<Side>)> {
+    let along = |s: &Side| (s.end - s.start).normalized().map(UnitVec2::as_vec);
+    if !stand
+        || !matches!(from.trace, Trace::Line { .. })
+        || !matches!(to.trace, Trace::Line { .. })
+    {
+        return None;
+    }
+    // on past the end of the one, and back before the start of the other
+    let (on, back) = (along(from)?, along(&to)? * -1.0);
+    let gap = to.start - from.end;
+    let turn = on.x * back.y - on.y * back.x;
+    let allow = from.allow + to.allow;
+    if turn.abs() <= SQUARE {
+        let apart = (on.x * gap.y - on.y * gap.x).abs();
+        if on.dot(back) < 0.0 && gap.dot(on) > 0.0 && apart <= allow {
+            // one line, cut by the other blend: carried on through
+            from.end = to.start;
+            return Some((to, None));
+        }
+    } else {
+        let s = (gap.x * back.y - gap.y * back.x) / turn;
+        let t = (gap.x * on.y - gap.y * on.x) / turn;
+        if s > 0.0 && t > 0.0 {
+            let at = from.end + on * s;
+            (from.end, to.start) = (at, at);
+            return Some((to, None));
+        }
+    }
+    let origin = Point2::new(0.0, 0.0);
+    let far = 2.0 * (reach + from.end.distance(origin) + to.start.distance(origin));
+    let (a, b) = (from.end + on * far, to.start + back * far);
+    let u = (b - a).normalized()?.as_vec();
+    let normal = Vec2::new(-u.y, u.x);
+    if (a - origin).dot(normal).abs() <= reach {
+        return None;
+    }
+    (from.end, to.start) = (a, b);
+    let join = Side {
+        trace: Trace::Line { at: a, normal },
+        start: a,
+        end: b,
+        middle: a + (b - a) * 0.5,
+        allow,
+        closed: false,
+    };
+    Some((to, Some(join)))
 }
 
 /// A loop's segments from its sides in order: a whole circle for a lone closed circular
@@ -1368,6 +1520,79 @@ mod tests {
             axis,
             radius: 1.0,
         }
+    }
+
+    /// Straight sides through `points`, in order: each with whether it ends nothing, and that its
+    /// wall stands square.
+    fn sides(points: &[(f64, f64)], up: &[usize]) -> Vec<(Side, bool, bool)> {
+        let at = |k: usize| {
+            let (x, y) = points[k % points.len()];
+            Point2::new(x, y)
+        };
+        (0..points.len())
+            .map(|k| {
+                let (start, end) = (at(k), at(k + 1));
+                let u = (end - start).normalized().unwrap().as_vec();
+                let side = Side {
+                    trace: Trace::Line {
+                        at: start,
+                        normal: Vec2::new(-u.y, u.x),
+                    },
+                    start,
+                    end,
+                    middle: start + (end - start) * 0.5,
+                    allow: 1e-7,
+                    closed: false,
+                };
+                (side, up.contains(&k), true)
+            })
+            .collect()
+    }
+
+    fn corners(of: Option<(Vec<Side>, Vec<Added>)>) -> Vec<(f64, f64)> {
+        let round = |x: f64| (x * 1e9).round() / 1e9;
+        (of.unwrap().0.iter())
+            .map(|s| (round(s.start.x), round(s.start.y)))
+            .collect()
+    }
+
+    /// Row `PF10873`: sides on both sides of another blend's contact line go on under it, through,
+    /// to their corner, or past the reach, wherever the loop starts.
+    #[test]
+    fn a_floors_sides_go_on_under_another_blend() {
+        // a notch the blend cuts out of the lower side: one line again
+        let notch = [
+            (0.0, 0.0),
+            (4.0, 0.0),
+            (5.0, 1.0),
+            (6.0, 0.0),
+            (9.0, 0.0),
+            (9.0, 9.0),
+            (0.0, 9.0),
+        ];
+        let through = corners(carried_under(sides(&notch, &[1, 2]), 5.0));
+        assert_eq!(through.len(), 5);
+        assert!(!through.contains(&(5.0, 1.0)));
+        // a corner under the blend, met inside the list and where the loop closes
+        let corner = [(0.0, 0.0), (9.0, 0.0), (9.0, 6.0), (6.0, 9.0), (0.0, 9.0)];
+        for turn in 0..5 {
+            let mut points = corner;
+            points.rotate_left(turn);
+            let up = (2 + 5 - turn) % 5;
+            let met = corners(carried_under(sides(&points, &[up]), 5.0));
+            assert_eq!(met.len(), 4, "{turn}");
+            assert!(met.contains(&(9.0, 9.0)), "{turn}: {met:?}");
+        }
+        // the end of a strip: its two sides run on past the reach, and are joined there
+        let strip = [(0.0, 0.0), (9.0, 0.0), (9.0, 4.0), (0.0, 4.0)];
+        let on = corners(carried_under(sides(&strip, &[1]), 20.0));
+        assert_eq!(on.len(), 4);
+        assert_eq!(on.iter().filter(|p| p.0 > 20.0).count(), 2, "{on:?}");
+        // a leaning wall is not carried on, nor a loop with no side left
+        let mut leaning = sides(&strip, &[1]);
+        leaning[0].2 = false;
+        assert!(carried_under(leaning, 20.0).is_none());
+        assert!(carried_under(sides(&strip, &[0, 1, 2, 3]), 20.0).is_none());
     }
 
     /// The pin's `the_walls_direction_is_their_common_line`.
