@@ -830,6 +830,22 @@ fn support(body: &Brep, f: FaceId, p: Point3, corners: &[Point3], reach: f64) ->
     })
 }
 
+/// Pays for `work` units before they are read, and hears the caller's stop.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] past the limit, and a stop.
+fn pay(work: u64, budget: &mut Budget, cx: &Cx<'_>) -> Result<(), InsertError> {
+    budget.charge(work).map_err(InsertError::Exhausted)?;
+    #[cfg(test)]
+    if tests::fails_here(cx.stop, "pay") {
+        cx.stop.set();
+    }
+    cx.stop
+        .check()
+        .map_err(|_| stopped(scx_num::error::ErrorKind::Cancelled, cx))
+}
+
 /// Edge `e`'s end at its vertex `v`: the vertex's point, the unit direction on past it along
 /// the edge's chord from a hundredth of the way back, and the edge curve's own end point (the
 /// pin's `plan_at`).
@@ -1693,13 +1709,16 @@ pub(crate) fn parted_picks(
 /// who answers: that each filling is empty is proved by a Boolean ([`columns`]), and one that is
 /// not is a refusal by name. `level` leaves out the edges square to the axis: a floor's, whole or
 /// cut by the part's side, or a narrower wall's farther in. What stands there has others.
+///
+/// Every edge is paid from `budget` before it is read, one left out by its level too.
 fn looks_clear(
     body: &Brep,
     (origin, axis, radius, tan): (Point3, Vec3, f64, f64),
     [a, b]: [Point3; 2],
     (reach, near): (f64, f64),
     level: bool,
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
     let gap = b - a;
     let mid = a + gap * 0.5;
@@ -1710,9 +1729,9 @@ fn looks_clear(
         let (off, along) = about(p);
         p.distance(mid) <= within && off < radius + tan * along - near
     };
-    let mut budget = cx.budget();
-    let mut clear = Ok(true);
     for e in body.edges() {
+        // its two ends and its middle
+        pay(3, budget, cx)?;
         let read: Vec<Point3> = e
             .ends()
             .into_iter()
@@ -1727,25 +1746,17 @@ fn looks_clear(
             continue;
         }
         if read.into_iter().any(stands) {
-            clear = Ok(false);
-            break;
+            return Ok(false);
         }
-        match closest_to_point(body, &[], &[e.id()], mid, &mut budget, cx.stop) {
+        match closest_to_point(body, &[], &[e.id()], mid, budget, cx.stop) {
             Ok(Some(n)) if !stands(n.point) => {}
-            Err(x) if stops(x.kind()) => {
-                clear = Err(stopped(x.kind(), cx));
-                break;
-            }
+            Err(x) if stops(x.kind()) => return Err(stopped(x.kind(), cx)),
             // a pole's edge has no curve; its end is read above
             Ok(None) => {}
-            Ok(Some(_)) | Err(_) => {
-                clear = Ok(false);
-                break;
-            }
+            Ok(Some(_)) | Err(_) => return Ok(false),
         }
     }
-    cx.scratch.note_charged(budget.used());
-    clear
+    Ok(true)
 }
 
 /// An end of a picked edge on the wall of a round opening ([`parted_picks`]).
@@ -4351,6 +4362,14 @@ mod tests {
     /// Whether the step asked for by [`fail_after`] was not reached; nothing fails after.
     pub(super) fn none_failed() -> bool {
         FAILS.lock().unwrap().take().is_some()
+    }
+
+    /// How many steps of kind `what` the call `f` with `stop` takes.
+    pub(super) fn steps(stop: &Stop, what: &'static str, f: impl FnOnce()) -> usize {
+        fail_after(stop, (what, usize::MAX));
+        f();
+        let left = FAILS.lock().unwrap().take().map_or(0, |(_, _, left)| left);
+        usize::MAX - left
     }
 
     /// Whether this step of kind `what` is the one to fail.
