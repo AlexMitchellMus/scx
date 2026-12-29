@@ -19777,10 +19777,13 @@ fn past_end(
         body, past.edge, past.face, ask, size, &mut flats, budget, cx,
     )?;
     if let Some(band) = read.value {
+        // a blend that stops needs its contact on the face up to the plane only: the edge's end may lie behind
+        // that (row PF11166)
+        let stops = opts.style_at(past.edge, past.vertex) == crate::EndStyle::Square;
         // along the edge's whole length and up to the plane, which a side that is not square to the
         // edge meets short of its end or past it
         if to == PastTo::Material
-            && !band.off_at(body, past.face, past.vertex, budget, cx)?
+            && (stops || !band.off_at(body, past.face, past.vertex, budget, cx)?)
             && !not_on(scx_bodyq::face_contains(
                 body, past.face, past.at, budget, cx.stop,
             ))?

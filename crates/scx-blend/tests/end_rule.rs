@@ -294,23 +294,83 @@ fn a_blend_in_a_notch_stops_on_the_plane_of_the_chamfer_before_it() {
             [(1.0, true), (2.0, false)],
             [(1.0, true), (0.5, true)],
             [(1.0, true), (1.4, true)],
+            [(1.0, true), (1.01, true)],
+            [(1.0, true), (1.2, true)],
+            [(1.0, true), (1.1, false)],
+            [(2.0, true), (4.0, true)],
         ] {
-            let style = (Proofs::Sample, EndStyle::Square);
+            let square = |foot| (Proofs::Sample, EndStyle::Square, foot);
+            let style = square(WallFoot::Stop);
             let first = notch::blended_as(&b, notch::top_edge(&b, e[0]), cuts[0], style);
             let (first, _) = first.unwrap();
             let want = notch::taken_by(e, cuts, Some(0));
-            let free = notch::taken_by(e, cuts, None);
-            match notch::blended_as(&first, notch::top_edge(&first, e[1]), cuts[1], style) {
-                Ok((body, said)) => {
-                    let got = notch::volume_of(&b) - notch::volume_of(&body);
-                    let widens = (want - free).abs() > 1e-9;
-                    if (got - want).abs() > 3e-8 || (said == 1) != widens {
-                        wrong.push(format!("{lean:?} {cuts:?}: {got} {want} {free} {said}"));
+            for style in FEET.map(square) {
+                match notch::blended_as(&first, notch::top_edge(&first, e[1]), cuts[1], style) {
+                    Ok((body, said)) => {
+                        let got = notch::volume_of(&b) - notch::volume_of(&body);
+                        let widens = notch::depth(e[1], cuts[1]) > notch::depth(e[0], cuts[0]);
+                        if (got - want).abs() > 3e-8 || (said == 1) != widens {
+                            wrong.push(format!("{lean:?} {cuts:?} {style:?}: {got} {want} {said}"));
+                        }
                     }
+                    Err(e) => wrong.push(format!("{lean:?} {cuts:?} {style:?}: {want}: {e}")),
                 }
-                Err(e) => wrong.push(format!("{lean:?} {cuts:?}: {want} {free}: {e}")),
             }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The five notches of rows PF11166 and PF11376, each a chamfer and a second blend that reaches past it. The
+/// one that reaches less far first: the other stops on its plane, a wedge of the wall stays, and that is said.
+/// The other way round nothing stands in front, both come out whole, and there is nothing to say.
+#[test]
+fn the_five_notches_give_what_stop_means_in_either_order() {
+    let mut wrong = Vec::new();
+    for (lean, side, back) in [
+        ([15.0, 10.0, -20.0], (0.3, true), (1.0, false)),
+        ([15.0, 10.0, -20.0], (0.5, true), (3.0, false)),
+        ([15.0, 10.0, -20.0], (0.5, true), (3.0, true)),
+        ([12.0, -18.0, 5.0], (0.5, true), (3.0, true)),
+        ([-20.0, 15.0, 30.0], (4.0, true), (1.0, true)),
+    ] {
+        // the notch lies at x > 0, y < 0 of its own axes
+        let [x, y, z] = notch::axes(lean);
+        let e = [y * -1.0, x, z];
+        let (b, cuts) = (notch::block(e), [side, back]);
+        let short = usize::from(side.0 > back.0);
+        for (first, stops_at) in [(short, 1), (1 - short, 0)] {
+            let want = notch::taken_by(e, cuts, (stops_at == 1).then_some(first));
+            let (mut body, mut said) = (b.clone(), 0);
+            for k in [first, 1 - first] {
+                let edge = notch::top_edge(&body, e[k]);
+                let style = (Proofs::Sample, EndStyle::Square, WallFoot::Stop);
+                match notch::blended_as(&body, edge, cuts[k], style) {
+                    Ok((next, n)) => (body, said) = (next, said + n),
+                    Err(e) => wrong.push(format!("{lean:?} {cuts:?} {first}: {e}")),
+                }
+            }
+            let got = notch::volume_of(&b) - notch::volume_of(&body);
+            if (got - want).abs() > 3e-8 || said != stops_at {
+                wrong.push(format!("{lean:?} {cuts:?} {first}: {got} {want}, {said}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Every face on a net: a blend deeper than the wall is thick ends there too. (One that fits is refused by
+/// name beside an opening on nets, in every style.)
+#[test]
+fn a_deep_blend_that_stops_does_so_on_nets_too() {
+    for (b, span) in [(recess(5.0), (30.0, 0.0)), (fold(), (30.0, K))] {
+        let nets = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        for cut @ (round, d) in [(false, 3.1), (true, 3.1)] {
+            let want = stopped(round, d, span);
+            let opts = styled(EndStyle::Square, WallFoot::Stop);
+            let (_, (off, said)) = go(&nets, TOP, cut, &opts, Proofs::Sample).unwrap();
+            assert!((off - want).abs() < 1e-6, "{cut:?}: {off} {want}");
+            assert!(!stops(&nets, TOP, &said).is_empty(), "{cut:?}");
+        }
+    }
 }

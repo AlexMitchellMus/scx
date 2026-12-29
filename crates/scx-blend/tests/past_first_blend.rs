@@ -18,7 +18,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, EndStyle, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, EndStyle, Size, WallFoot, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId};
@@ -84,7 +84,7 @@ pub(crate) fn top_edge(b: &Brep, n: Vec3) -> EdgeId {
 
 /// `b` with one edge blended, checked in full with nothing found; or the refusal's text.
 fn blended(b: &Brep, e: EdgeId, cut: Cut, proofs: Proofs) -> Result<Brep, String> {
-    blended_as(b, e, cut, (proofs, EndStyle::AsBefore)).map(|(body, _)| body)
+    blended_as(b, e, cut, (proofs, EndStyle::AsBefore, WallFoot::Stop)).map(|(body, _)| body)
 }
 
 /// The same under an end style, with the ends it says it stopped at though the opening widens there.
@@ -92,7 +92,7 @@ pub(crate) fn blended_as(
     b: &Brep,
     e: EdgeId,
     (size, flat): Cut,
-    (proofs, ends): (Proofs, EndStyle),
+    (proofs, ends, wall_foot): (Proofs, EndStyle, WallFoot),
 ) -> Result<(Brep, usize), String> {
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
@@ -114,6 +114,7 @@ pub(crate) fn blended_as(
     };
     let opts = BlendOptions {
         ends,
+        wall_foot,
         ..BlendOptions::default()
     };
     let made = blend_with(b, &[ask], &opts, &mut cx).map_err(|e| e.to_string())?;
@@ -135,7 +136,7 @@ pub(crate) fn volume_of(b: &Brep) -> f64 {
 }
 
 /// How deep the blend reaches down its wall, whose normal is `n`.
-fn depth(n: Vec3, (size, flat): Cut) -> f64 {
+pub(crate) fn depth(n: Vec3, (size, flat): Cut) -> f64 {
     if flat {
         size * fmath::hypot(n.x, n.y)
     } else {
