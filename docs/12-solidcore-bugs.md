@@ -291,6 +291,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`part21-grammar-accepted-or-garbled`](#part21-grammar-accepted-or-garbled): the STEP text reader accepts text the grammar forbids, and garbles some it allows.
 - [`part21-short-parameters-refused`](#part21-short-parameters-refused): the STEP text reader refuses a valid file dense with short parameters.
 - [`iges-surface-altered-on-read`](#iges-surface-altered-on-read): reading an IGES spline surface can change its shape.
+- [`iges-spline-range-not-read`](#iges-spline-range-not-read): an IGES edge that is a part of a longer spline is read as the whole spline.
 - [`iges-unknown-unit-read-as-millimetres`](#iges-unknown-unit-read-as-millimetres): an IGES file in an unknown unit is imported as if it were in millimetres.
 - [`iges-empty-header-string-0h`](#iges-empty-header-string-0h): the IGES writer writes an empty author or organization as `0H`, which is not an IGES string.
 - [`faceted-import-short-vectors`](#faceted-import-short-vectors): small parts in a faceted import get wrong sweeps, arcs and half spaces.
@@ -2876,6 +2877,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: keeps the surface, or refuses.
 - Evidence: `pin_defects::iges_128_surface`; research 63 §2.7 (NS5).
 - Seen: current pin.
+
+### `iges-spline-range-not-read`
+
+**An IGES edge that is a part of a longer spline is read as the whole spline.**
+
+- Input: a face bounded by a B-spline curve (126) whose start and end parameters, V0 and V1, lie inside its knots.
+- Truth: the curve is the part from V0 to V1.
+- solidcore: `nurbs_curve_in` (crates/kernel-solidcore `iges_in.rs`) reads the knots, weights and points and never V0 and V1. The pieces of a trim loop then don't meet, and a swept surface (122) is swept from the wrong point. `iges_126_curve` in solidcore-kernel does clamp to the range, but the file reader doesn't call it.
+- scx: takes the part where it fits the face, else the whole spline: some files state 0 to 1 over knots that run further.
+- Row: PF12263 (PR #2411). Evidence: scx-iges `tests/iges.rs`, `a_spline_curve_runs_from_its_start_to_its_end_parameter`, `a_stated_range_that_does_not_fit_the_face_is_not_its_curves`, `a_swept_surface_starts_at_its_curves_start_parameter`.
+- Seen: current pin (source read).
 
 ### `iges-unknown-unit-read-as-millimetres`
 

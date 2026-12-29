@@ -178400,3 +178400,16 @@ Offset Face on the wall of a pocket or bar whose roof folds, the next wall leani
 - **Measured** on 14,370 moves at the origin, against 0.2.0: no right one is lost and none is newly wrong. Of the 37 that 0.1.0 refused and 0.2.0 gave wrong, 36 are refused; the other is a bar 8 wide made thinner by 7.9, the edge of the kind left alone, and it carries the warning. 1,278 moves wrong in both versions stay wrong. The 84 of PF11885 stay refused.
 - **Right moves it refuses:** past two folds another face ends the edge, and the piece the test reads is not the one in the raw offset. SolidCraft's tables hold 155 right moves that 0.2.0 built and this refuses by name: 73 of 1,540 shapes with two and three folds, 82 of 3,600 with folds 0.003 to 1 mm apart. The tables above have none of that kind. Accepted for 0.3.0; PF11636 and PF11885 stay open.
 - Tests: `wall_shows_past_a_fold.rs`, the unit tests in `shown.rs`. sampled: none new. retries: none. slow-downs: only where such an edge turns round, up to five winding numbers of the raw offset and of the body for each.
+
+## PF12263 as built (2026-12-29), PR #2411 (donmahallem): an IGES spline curve's start and end parameter
+
+An IGES B-spline curve (126) is the part of its spline from V0 to V1. `scx-iges` read the whole spline, as the pin does (`bug:iges-spline-range-not-read`).
+
+- **The part** is cut with `NurbsCurve::trimmed`. An end within a billionth of the knots' range of a knot is that knot, one past the knots is their end. A range that is absent, equal, reversed or all of it leaves the spline whole, and so do knots that can't be cut.
+- **A range that is not the curve's.** Files may state 0 and 1 for every spline over knots 0 to 5. Those faces read well before and must still.
+  - A trim loop (142, 141, or a bare curve) is read with the stated parts. If some piece ends don't meet, it is read again with whole splines, and those are taken unless they leave more ends open. It is all or none for one loop.
+  - An edge (504) takes the part if it ends at the edge's vertices, else the whole spline, which the vertices bound.
+  - Meeting is what the sewing calls it: within the file's tolerance, or at most 0.1 mm and 5 percent of the shorter piece.
+- **Swept and revolved surfaces** (122, 120) keep the whole curve, since the face bounds them. The direction of 122 is from the stated start to the point given.
+- **Not read:** a trim piece on a closed spline that runs on past the spline's own start (V0 = 3, V1 = 5 on knots 0 to 4). It is the whole spline, as before, and its loop stays open. As an edge between vertices the whole spline is right.
+- Tests: `crates/scx-iges/tests/iges.rs`. sampled: none. retries: none, but a loop whose stated parts don't meet is read twice. slow-downs: none measured.
