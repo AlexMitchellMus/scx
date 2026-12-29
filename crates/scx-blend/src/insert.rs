@@ -8461,11 +8461,13 @@ fn intersect_turns(
                 },
             })?;
         let tool = scx_brep::Operand::from_raw(1);
-        let of_first = crate::stepped_line::still_said(body, &first.done, None, &cut);
-        let of_pass = crate::stepped_line::still_said(body, &pass.done, Some(tool), &cut);
-        let mut of_cut = cut.report.clone().kind::<NoItems>();
-        (of_cut.warnings).retain(|w| !matches!(w.kind, WarningKind::Sampled { .. }));
-        said = of_first.then(of_pass).then(of_cut);
+        // the reading of what the reports still say is on the one allowance, whatever it answers
+        let since = budget.used();
+        let reports = [(&first.done, None), (&pass.done, Some(tool))];
+        let mut walk = crate::kept_first::Walk::new(budget, cx.stop);
+        let still = crate::stepped_line::still_said(body, reports, &cut, &mut walk);
+        cx.scratch.note_charged(budget.used().saturating_sub(since));
+        said = still?;
         // Each pass was built on the original stock. An earlier cut can
         // consume the entire picked edge without consuming the face that
         // the independent pass makes from it.

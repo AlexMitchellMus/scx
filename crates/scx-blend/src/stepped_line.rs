@@ -16,17 +16,23 @@
 //! sharp one the two are one chain on smooth sides; without a face between, their side faces bend and the
 //! two meet on a mitre ([`crate::turn::crossed`]).
 //!
-//! **Which pass an edge goes in** does not depend on the order of the picks. Asked edges that meet in any
-//! other way go in one pass, and so do two whose bands are not shown apart on a face they share: they are
-//! blended as they are without the step. Bands on a plane along parallel lines are apart where the strips
-//! they take of it are ([`strips`]); any other two on one face are not shown so. Where such a run holds
-//! both pieces of a step the blend is left as it was. The rest is one rule over the edges' ids.
+//! **Which pass an edge goes in** depends on neither the order of the picks nor the numbers the part's
+//! edges have. Asked edges that meet in any other way go in one pass, and so do two whose bands are not
+//! shown apart on a face they share: they are blended as they are without the step. Each run that holds
+//! a piece of a step has a pass of its own, and the picks left over one between them, so that nothing is
+//! to be chosen. Bands on a plane are apart where the strips they take of it are, all over the face
+//! ([`Band::clear_of`]), read along either edge; any other two on one face are not shown so. Where a run
+//! holds both pieces of a step the blend is left as it was.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_base::union_find::{join, root};
-use scx_brep::op::{Done, Report, Warning, WarningKind, carried};
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Operand, VertexId};
+use scx_brep::op::{Done, Raise, Report, Warning, WarningKind};
+use scx_brep::{
+    Brep, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, Operand, Origin, RegionId, Tracked,
+    UseGeom, VertexId,
+};
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
@@ -35,7 +41,7 @@ use scx_surface::blend::Section;
 use crate::insert::{InsertError, NoItems};
 use crate::kept_first::Walk;
 use crate::plan::{BlendAsk, Character, character, convex};
-use crate::{Chamfer, Size};
+use crate::{Chamfer, PlanError, Size};
 
 /// An asked edge and its ask.
 struct Pick<'a> {
@@ -104,49 +110,52 @@ pub(crate) fn passes(
     if steps.is_empty() {
         return Ok(None);
     }
-    // a concave edge's blend adds material, which an intersection would take off again
+    // a concave edge's blend adds material, which an intersection would take off again; all are read, so
+    // that one that does not read is the answer only where none is concave, whichever has the lower number
+    let (mut concave, mut unread) = (false, None);
     for p in &picks {
         let (budget, stop) = walk.parts();
         let size = p.ask.size.scale().mm();
-        if !convex(body, p.edge, size, budget, stop).map_err(InsertError::Plan)? {
-            return Ok(None);
+        match convex(body, p.edge, size, budget, stop) {
+            Ok(yes) => concave |= !yes,
+            Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
+                return Err(InsertError::Plan(e));
+            }
+            Err(e) => unread = unread.or(Some(e)),
         }
     }
+    if concave {
+        return Ok(None);
+    }
+    if let Some(e) = unread {
+        return Err(InsertError::Plan(e));
+    }
     join_near(body, &picks, &steps, &mut run, tol, &mut walk)?;
-    // the runs each run shares a step with
-    let mut beside: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    // the runs that hold a piece of a step
+    let mut stepped: BTreeSet<usize> = BTreeSet::new();
     for pair in &steps {
         walk.step()?;
         let [a, b] = pair.map(|i| root(&mut run, i));
         if a == b {
             return Ok(None);
         }
-        beside.entry(a).or_default().push(b);
-        beside.entry(b).or_default().push(a);
+        stepped.extend([a, b]);
     }
-    // each run in the first pass that holds no run it shares a step with
-    let mut pass_of: BTreeMap<usize, usize> = BTreeMap::new();
+    // perf: PF11986: a pass, and so a blend and a Boolean, for each such run, where two would hold the
+    // pieces of any line: which would go with which is a choice no geometry makes
+    let mut pass_of: BTreeMap<Option<usize>, usize> = BTreeMap::new();
     let mut in_pass: BTreeMap<EdgeId, usize> = BTreeMap::new();
     for (i, p) in picks.iter().enumerate() {
         walk.step()?;
         let own = root(&mut run, i);
-        let pass = if let Some(&known) = pass_of.get(&own) {
-            known
-        } else {
-            let mut taken = BTreeSet::new();
-            for other in beside.get(&own).into_iter().flatten() {
-                walk.step()?;
-                taken.extend(pass_of.get(other).copied());
-            }
-            let first = (0..=taken.len()).find(|k| !taken.contains(k));
-            let first = first.unwrap_or(taken.len());
-            pass_of.insert(own, first);
-            first
-        };
+        let next = pass_of.len();
+        let pass = *pass_of
+            .entry(stepped.contains(&own).then_some(own))
+            .or_insert(next);
         in_pass.insert(p.edge, pass);
     }
     let mut turns: Vec<Vec<BlendAsk>> = Vec::new();
-    turns.resize_with(pass_of.values().max().map_or(0, |k| k + 1), Vec::new);
+    turns.resize_with(pass_of.len(), Vec::new);
     for ask in asks {
         let mut parts: BTreeMap<usize, Vec<EdgeId>> = BTreeMap::new();
         for e in &ask.edges {
@@ -262,7 +271,8 @@ fn in_line(
 
 /// Joins in `run` the picks whose bands are not shown apart on a face they share, but for the pieces of
 /// one line that `steps` part.
-// perf: PF11986: read at a step only; a face with picks of one line alone is not looked at
+// perf: PF11986: read at a step only; on a face with picks of more than one line, each two of them,
+// each paid for
 fn join_near(
     body: &Brep,
     picks: &[Pick<'_>],
@@ -271,54 +281,55 @@ fn join_near(
     tol: f64,
     walk: &mut Walk<'_>,
 ) -> Result<(), InsertError> {
-    let mut line: Vec<usize> = (0..picks.len()).collect();
+    let mut joined: Vec<usize> = (0..picks.len()).collect();
     for &[i, j] in steps {
         walk.step()?;
-        join(&mut line, i, j);
+        join(&mut joined, i, j);
     }
     let mut on: BTreeMap<FaceId, Vec<usize>> = BTreeMap::new();
+    let mut line: Vec<usize> = Vec::new();
     for (i, p) in picks.iter().enumerate() {
+        line.push(root(&mut joined, i));
         for f in faces(body, p.edge, walk)? {
             on.entry(f).or_default().push(i);
         }
     }
     let mut outward: Outward = BTreeMap::new();
+    let mut bands: BTreeMap<usize, Option<Band>> = BTreeMap::new();
     for (&face, here) in &on {
-        // the picks of each line
-        let mut lines: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        let mut one_line = true;
+        for w in here.windows(2) {
+            walk.step()?;
+            one_line &= matches!(*w, [i, j] if line.get(i) == line.get(j));
+        }
+        if one_line {
+            continue;
+        }
         for &i in here {
             walk.step()?;
-            lines.entry(root(&mut line, i)).or_default().push(i);
+            if let (None, Some(p)) = (bands.get(&i), picks.get(i)) {
+                bands.insert(i, band(body, p, tol, &mut outward, walk)?);
+            }
         }
-        if lines.len() < 2 {
-            continue;
-        }
-        let Some(mut strips) = strips(body, face, picks, &lines, tol, &mut outward, walk)? else {
-            for w in here.windows(2) {
+        let plane = match normal_of(body, face, tol, &mut outward, walk)? {
+            Some(normal) => corners(body, face, walk)?.map(|c| (normal, c)),
+            None => None,
+        };
+        for (k, &i) in here.iter().enumerate() {
+            for &j in here.iter().skip(k + 1) {
                 walk.step()?;
-                if let [i, j] = *w {
+                if line.get(i) == line.get(j) {
+                    continue;
+                }
+                let clear = match (&plane, bands.get(&i), bands.get(&j)) {
+                    (Some((normal, over)), Some(Some(a)), Some(Some(b))) => {
+                        a.clear_of(b, *normal, over, tol) || b.clear_of(a, *normal, over, tol)
+                    }
+                    _ => false,
+                };
+                if !clear {
                     join(run, i, j);
                 }
-            }
-            continue;
-        };
-        walk.steps(strips.len())?;
-        strips.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]).then(a.1.cmp(&b.1)));
-        // the farthest any strip so far reaches, and the line it is of
-        let mut far: Option<(f64, usize)> = None;
-        for ([lo, hi], l) in strips {
-            if let Some((reach, last)) = far
-                && lo <= reach + tol
-            {
-                let both = [last, l].map(|k| lines.get(&k).map_or(&[][..], Vec::as_slice));
-                let mut one: Option<usize> = None;
-                for &i in both.into_iter().flatten() {
-                    walk.step()?;
-                    join(run, *one.get_or_insert(i), i);
-                }
-            }
-            if far.is_none_or(|(reach, _)| hi > reach) {
-                far = Some((hi, l));
             }
         }
     }
@@ -328,54 +339,87 @@ fn join_near(
 /// The outward normals of the faces read, `None` for one that is not proved a plane.
 type Outward = BTreeMap<FaceId, Option<Vec3>>;
 
-/// From and to across the face, and the line's key.
-type Strip = ([f64; 2], usize);
+/// What the blend of a straight edge between two planes takes of either: as far as `wide` from the
+/// line through `ends`, which stand in the order of their coordinates, whichever way the edge runs.
+struct Band {
+    ends: [Point3; 2],
+    wide: f64,
+}
 
-/// The strip each of `lines` takes of `face`, from and to across the first of them, with the line's key:
-/// as wide as its widest pick's setback either side of it. `None` where the face is not proved a plane,
-/// the picks are not parallel lines within `tol`, or a setback is not known.
-fn strips(
+impl Band {
+    /// Whether the strips this band and `other` take of the plane with the unit `normal` leave a gap
+    /// between them wherever the plane's face is, all of it between `over`: across this edge,
+    /// `other`'s line stands off by more than both reach at both ends of that stretch, on one side. Each
+    /// edge lies within `tol` of its line. The two need not be parallel.
+    fn clear_of(&self, other: &Self, normal: Vec3, over: &[Point3; 8], tol: f64) -> bool {
+        let [from, to] = self.ends;
+        let along = (to - from) / (to - from).length();
+        let across = normal.cross(along);
+        let way = other.ends[1] - other.ends[0];
+        let slope = way.dot(across) / way.dot(along);
+        let start = other.ends[0] - from;
+        let off = |t: f64| start.dot(across) + slope * (t - start.dot(along));
+        let stretch = over
+            .iter()
+            .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], &c| {
+                let t = (c - from).dot(along);
+                [lo.min(t), hi.max(t)]
+            });
+        // the other's half width, read across this edge
+        let reach = self.wide + other.wide * (1.0 + slope * slope).sqrt() + 2.0 * tol;
+        let [a, b] = stretch.map(off);
+        // (an edge square to this one has no slope, and none of these holds)
+        reach.is_finite() && (a.min(b) > reach || a.max(b) < -reach)
+    }
+}
+
+/// The band of the pick `p`; `None` where the edge is no line within `tol`, a face of it is not proved a
+/// plane, or its size does not tell how far it reaches.
+fn band(
     body: &Brep,
-    face: FaceId,
-    picks: &[Pick<'_>],
-    lines: &BTreeMap<usize, Vec<usize>>,
+    p: &Pick<'_>,
     tol: f64,
     outward: &mut Outward,
     walk: &mut Walk<'_>,
-) -> Result<Option<Vec<Strip>>, InsertError> {
-    let Some(normal) = normal_of(body, face, tol, outward, walk)? else {
+) -> Result<Option<Band>, InsertError> {
+    let Some([(_, a), (_, b)]) = chord(body, p.edge, tol, walk)? else {
         return Ok(None);
     };
-    let mut across: Option<(Point3, Vec3, Vec3)> = None;
-    let mut out = Vec::new();
-    for (&l, of) in lines {
-        let mut strip = [f64::INFINITY, f64::NEG_INFINITY];
-        for p in of.iter().filter_map(|&i| picks.get(i)) {
-            let Some([(_, a), (_, b)]) = chord(body, p.edge, tol, walk)? else {
-                return Ok(None);
-            };
-            let way = b - a;
-            let (from, along, side) = match across {
-                Some(known) => known,
-                None if way.length() > 0.0 => {
-                    let along = way / way.length();
-                    *across.insert((a, along, normal.cross(along)))
-                }
-                None => return Ok(None),
-            };
-            if way.cross(along).length() > tol {
-                return Ok(None);
-            }
-            let Some(wide) = setback(body, p, tol, outward, walk)? else {
-                return Ok(None);
-            };
-            for x in [a, b].map(|x| (x - from).dot(side)) {
-                strip = [strip[0].min(x - wide), strip[1].max(x + wide)];
-            }
+    let order = (a.x.total_cmp(&b.x))
+        .then(a.y.total_cmp(&b.y))
+        .then(a.z.total_cmp(&b.z));
+    let ends = if order.is_le() { [a, b] } else { [b, a] };
+    let wide = setback(body, p, tol, outward, walk)?;
+    Ok(wide.map(|wide| Band { ends, wide }))
+}
+
+/// The corners of a box that holds `face`, its uses and the poles of their curves paid for.
+fn corners(
+    body: &Brep,
+    face: FaceId,
+    walk: &mut Walk<'_>,
+) -> Result<Option<[Point3; 8]>, InsertError> {
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
+    for u in f.uses() {
+        walk.step()?;
+        if let EdgeShape::Curve {
+            curve: Curve::Nurbs(n),
+            ..
+        } = u.edge().shape()
+        {
+            walk.steps(n.points().len())?;
         }
-        out.push((strip, l));
+        if let UseGeom::Pcurve {
+            curve: Curve2::Nurbs(n),
+            ..
+        } = u.geom()
+        {
+            walk.steps(n.points().len())?;
+        }
     }
-    Ok(Some(out))
+    Ok(f.bounding_box().map(|b| b.corners()))
 }
 
 /// How far from the edge the blend of `p` ends on either face, where both are proved planes.
@@ -435,39 +479,235 @@ fn normal_of(
     Ok(normal)
 }
 
-/// What the report of `pass`, a blend of `asked`'s body, still says of `cut`, the intersection it is
-/// operand `from` of (`None`, the first): each warning and raise on what its entity became. One that
-/// names an entity of the body asked which the pass used up, a pick, stands as it is; one whose entity
-/// the intersection took off goes with it. Sampled warnings are left out: they are read off the
-/// result's own records ([`crate::insert::reported`]).
+/// What the reports of `passes`, two blends of `asked` with the operand each is of `cut`, their
+/// intersection (`None`, the first), and `cut`'s own still say of the result, each entity standing for
+/// what it became. A warning that names an entity of the body asked which its pass used up, a pick,
+/// stands as it is; what is said of an entity that is gone goes with it. Of an entity whose accuracy
+/// grew there is one raise, from the least it had before any step to what the result records; where that
+/// is no more than it had there is none, nor its warning. Sampled warnings are left out: they are read off
+/// the result's own records ([`crate::insert::reported`]).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
 pub(crate) fn still_said<C>(
     asked: &Brep,
-    pass: &Done<NoItems>,
-    from: Option<Operand>,
+    passes: [(&Done<NoItems>, Option<Operand>); 2],
     cut: &Done<C>,
-) -> Report<NoItems> {
-    let became = |entity: Entity, kind: WarningKind| -> Vec<Warning> {
-        let one = Warning { entity, kind };
-        if holds(asked, entity) && !holds(&pass.body, entity) {
-            return vec![one];
-        }
-        carried(&[one], from, &cut.changes, &cut.body)
-    };
+    walk: &mut Walk<'_>,
+) -> Result<Report<NoItems>, InsertError> {
     let mut out = Report::empty(0);
-    for w in &pass.report.warnings {
-        if !matches!(w.kind, WarningKind::Sampled { .. }) {
-            out.warnings.extend(became(w.entity, w.kind));
+    // the least accuracy each entity raised had
+    let mut before: BTreeMap<Entity, Accuracy> = BTreeMap::new();
+    let mut raise = |entity: Entity, was: Accuracy| {
+        let least = before.entry(entity).or_insert(was);
+        if was < *least {
+            *least = was;
+        }
+    };
+    for (pass, from) in passes {
+        let report = &pass.report;
+        walk.steps(report.warnings.len() + report.raised.len() + report.closed.len())?;
+        out.closed.extend(report.closed.iter().cloned());
+        let raised: BTreeSet<Entity> = report.raised.iter().map(|r| r.entity).collect();
+        // (the warning beside a raise is made again with it)
+        let said: Vec<Warning> = (report.warnings.iter().copied())
+            .filter(|w| {
+                let paired = w.kind == WarningKind::AccuracyRaised && raised.contains(&w.entity);
+                !paired && !matches!(w.kind, WarningKind::Sampled { .. })
+            })
+            .collect();
+        if said.is_empty() && report.raised.is_empty() {
+            continue;
+        }
+        let became = Became::of(cut, from, walk)?;
+        for w in said {
+            if holds(asked, w.entity) && !holds(&pass.body, w.entity) {
+                walk.step()?;
+                out.warnings.push(w);
+                continue;
+            }
+            for entity in became.what(w.entity, &cut.body) {
+                walk.step()?;
+                out.warnings.push(Warning { entity, ..w });
+            }
+        }
+        for r in &report.raised {
+            for entity in became.what(r.entity, &cut.body) {
+                walk.step()?;
+                raise(entity, r.before);
+            }
         }
     }
-    for r in &pass.report.raised {
-        let on = became(r.entity, WarningKind::AccuracyRaised);
-        out.raised.extend(on.into_iter().map(|w| {
-            let entity = w.entity;
-            scx_brep::op::Raise { entity, ..*r }
-        }));
+    let own = &cut.report;
+    walk.steps(own.warnings.len() + own.raised.len() + own.closed.len())?;
+    out.closed.extend(own.closed.iter().cloned());
+    let raised: BTreeSet<Entity> = cut.report.raised.iter().map(|r| r.entity).collect();
+    for r in &cut.report.raised {
+        raise(r.entity, r.before);
     }
-    out.closed.clone_from(&pass.report.closed);
-    out
+    out.warnings
+        .extend(cut.report.warnings.iter().copied().filter(|w| {
+            let paired = w.kind == WarningKind::AccuracyRaised && raised.contains(&w.entity);
+            !paired && !matches!(w.kind, WarningKind::Sampled { .. })
+        }));
+    for (entity, before) in before {
+        let Some(after) = accuracy(&cut.body, entity, walk)?.filter(|a| *a > before) else {
+            continue;
+        };
+        out.raised.push(Raise {
+            entity,
+            before,
+            after,
+        });
+        out.warnings.push(Warning {
+            entity,
+            kind: WarningKind::AccuracyRaised,
+        });
+    }
+    walk.steps(out.warnings.len())?;
+    out.warnings.sort();
+    out.warnings.dedup();
+    Ok(out)
+}
+
+/// The accuracy `body` records of `x`, none being zero, a face's uses paid for; `None` for an entity it
+/// does not have, or one that has no accuracy.
+fn accuracy(body: &Brep, x: Entity, walk: &mut Walk<'_>) -> Result<Option<Accuracy>, InsertError> {
+    walk.step()?;
+    let or_none = |r: Option<Accuracy>| r.unwrap_or(Accuracy::ZERO);
+    Ok(match x {
+        Entity::Edge(e) => body.edge(e).map(|e| or_none(e.accuracy().map(|r| r.acc))),
+        Entity::Vertex(v) => body.vertex(v).map(|v| or_none(v.accuracy().map(|r| r.acc))),
+        Entity::Face(f) => match body.face(f) {
+            Some(f) => {
+                walk.steps(f.uses().count())?;
+                Some(or_none(f.accuracy()))
+            }
+            None => None,
+        },
+        Entity::Region(_) | Entity::Shell(_) => None,
+    })
+}
+
+/// What the entities of one operand of a Boolean became: [`scx_brep::op::carried`]'s answer for many,
+/// the records read once.
+struct Became {
+    /// The first operand, whose ids the result carries on.
+    first: bool,
+    /// Its entities that are gone.
+    gone: BTreeSet<Entity>,
+    to: BTreeMap<Entity, BTreeSet<Entity>>,
+}
+
+impl Became {
+    /// Of operand `from` of `cut`, `None` the first.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop, before the entry it falls on is read.
+    fn of<C>(
+        cut: &Done<C>,
+        from: Option<Operand>,
+        walk: &mut Walk<'_>,
+    ) -> Result<Self, InsertError> {
+        let mut out = Self {
+            first: from.is_none(),
+            gone: BTreeSet::new(),
+            to: BTreeMap::new(),
+        };
+        out.read(&cut.changes.faces, from, walk)?;
+        out.read(&cut.changes.edges, from, walk)?;
+        out.read(&cut.changes.vertices, from, walk)?;
+        Ok(out)
+    }
+
+    fn read<I: Tracked>(
+        &mut self,
+        k: &EntityChanges<I>,
+        from: Option<Operand>,
+        walk: &mut Walk<'_>,
+    ) -> Result<(), InsertError> {
+        // the operand's own entity an origin names
+        let own = |o: Origin| match (o, from) {
+            (Origin::Operand(op, x), Some(from)) if op == from => Some(x),
+            (Origin::Face(f), None) => Some(Entity::Face(f)),
+            (Origin::Edge(e), None) => Some(Entity::Edge(e)),
+            (Origin::Vertex(v), None) => Some(Entity::Vertex(v)),
+            _ => None,
+        };
+        // (one that went to an entity of another kind is not that entity: a face an edge gave rise to)
+        let alike =
+            |x: Entity, y: Entity| core::mem::discriminant(&x) == core::mem::discriminant(&y);
+        let mut goes = |x: Option<Entity>, y: I| {
+            if let Some(x) = x.filter(|&x| alike(x, y.into())) {
+                self.to.entry(x).or_default().insert(y.into());
+            }
+        };
+        for (y, origins) in &k.created {
+            for &o in origins {
+                walk.step()?;
+                goes(own(o), *y);
+            }
+        }
+        for m in &k.merged {
+            walk.step()?;
+            for &o in &m.taken {
+                walk.step()?;
+                goes(own(o), m.survivor);
+            }
+            for &x in &m.absorbed {
+                walk.step()?;
+                if from.is_none() {
+                    goes(Some(x.into()), m.survivor);
+                    self.gone.insert(x.into());
+                }
+            }
+        }
+        for s in &k.split {
+            for &y in &s.pieces {
+                walk.step()?;
+                if from.is_none() {
+                    goes(Some(s.from.into()), y);
+                }
+            }
+        }
+        for &x in &k.removed {
+            walk.step()?;
+            if from.is_none() {
+                self.gone.insert(x.into());
+            }
+        }
+        for c in &k.coincident {
+            walk.step()?;
+            if Some(c.operand) == from {
+                goes(Some(c.entity.into()), c.onto);
+            }
+        }
+        Ok(())
+    }
+
+    /// What `x` became in `out`, the result: nothing for one that is gone; the outside region for a
+    /// region or shell the result does not have under that id.
+    fn what(&self, x: Entity, out: &Brep) -> BTreeSet<Entity> {
+        let mut on = self.to.get(&x).cloned().unwrap_or_default();
+        match x {
+            Entity::Region(_) | Entity::Shell(_) => {
+                let kept = self.first && holds(out, x);
+                on.insert(if kept {
+                    x
+                } else {
+                    Entity::Region(RegionId::OUTSIDE)
+                });
+            }
+            _ if self.first && !self.gone.contains(&x) => {
+                on.insert(x);
+            }
+            _ => {}
+        }
+        on.retain(|&y| holds(out, y));
+        on
+    }
 }
 
 /// Whether `body` has the entity `x`.
