@@ -1433,7 +1433,8 @@ pub enum InsertError {
         edge: EdgeId,
     },
     /// Whether the feet of two seams on a ring the blend uses up are one point or two is not told by
-    /// their stored places, so far from the origin that rounding hides the resolution (row `PF11782`).
+    /// their stored places: they are the resolution apart, as near as rounding lets it be read, or no
+    /// farther than their accuracies (row `PF11782`).
     SeamFeet {
         /// The face the ring is, or the rims lie on.
         face: FaceId,
@@ -2908,7 +2909,7 @@ impl fmt::Display for InsertError {
             ),
             Self::SeamFeet { .. } => write!(
                 f,
-                "whether two seams end at one point or at two on the ring the blend uses up is not told so far from the origin (row PF11782)"
+                "whether two seams end at one point or at two on the ring the blend uses up is not told: they are apart by the resolution, as near as their stored places say (row PF11782)"
             ),
             Self::SeamUndecided { .. } => write!(
                 f,
@@ -32529,7 +32530,8 @@ impl Insert<'_> {
                     (n.at != at && Some(on) == face).then_some([Some(way), Some(its)])
                 });
                 let one = other.map_or(Some(true), |ways| {
-                    ring::one_foot([p, n.point], ways, whole, self.res)
+                    let allowed = ring::allowance(self.draft, [n.id; 2], self.res);
+                    ring::one_foot([p, n.point], ways, whole, allowed, self.res)
                 });
                 if one.is_none() {
                     untold.get_or_init(|| ());
@@ -39369,7 +39371,8 @@ impl Insert<'_> {
                     }
                     _ => None,
                 });
-                let one = ring::one_foot([pa, pb], ways, self.reach + more, self.res)
+                let allowed = ring::allowance(self.draft, [a, b], self.res);
+                let one = ring::one_foot([pa, pb], ways, self.reach + more, allowed, self.res)
                     .ok_or(InsertError::SeamFeet { face })?;
                 if !one {
                     self.arc_ring(face, corners, touched, new_edges, &mut made, budget)?;

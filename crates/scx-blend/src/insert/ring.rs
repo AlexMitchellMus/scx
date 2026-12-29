@@ -8,10 +8,13 @@
 use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Draft, EdgeId, EdgeShape, FaceId, FaceRecord, LoopRecord, VertexId};
+use scx_brep::{
+    Draft, EdgeId, EdgeShape, FaceId, FaceRecord, LoopRecord, VertexId, edge_too_short,
+};
 use scx_curve::circle_gap::circle_on_arc;
 use scx_curve::{Circle, Curve, Inversion};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Recorded;
 use scx_num::certified::gamma;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
@@ -164,6 +167,8 @@ struct Stretch<'a> {
     over: Extent1d,
     /// In order of their ids.
     ends: [VertexId; 2],
+    /// Whether it is a part of its edge, cut from it here.
+    cut: bool,
 }
 
 impl<'a> RingReader<'a> {
@@ -175,7 +180,8 @@ impl<'a> RingReader<'a> {
     /// # Errors
     ///
     /// Arcs of one circle whose pieces do not match one for one: [`InsertError::Ring`]. Other curves
-    /// not decided to be one: [`InsertError::OneCurve`].
+    /// not decided to be one: [`InsertError::OneCurve`]. Two feet not told to be one point or two, or a
+    /// piece between two that is not told to be longer than its accuracy: [`InsertError::SeamFeet`].
     // perf: a projection per vertex left inside the other side, a curve-to-surface gap per piece and
     // face it goes on, and a curve-to-curve gap per piece each way beside a rail that is no circle
     pub(super) fn read(
@@ -231,6 +237,10 @@ impl<'a> RingReader<'a> {
         }
         if open {
             return Err(InsertError::OneCurve { face: self.face });
+        }
+        self.pay(pairs.len(), budget)?;
+        if !pairs.iter().all(|(_, o)| !o.cut || self.stands(o)) {
+            return Err(InsertError::SeamFeet { face: self.face });
         }
         let pairs = pairs.iter().map(|(n, o)| [n.piece, o.piece]).collect();
         let cuts = a
@@ -414,9 +424,10 @@ impl<'a> RingReader<'a> {
                 self.pay(1, budget)?;
                 let ways =
                     [(&news_way, v), (&olds_way, w)].map(|(x, v)| x.get(&v).copied().flatten());
-                let said = self
-                    .point(w)
-                    .map_or(Some(false), |p| one_foot([at, p], ways, within, self.res));
+                let allowed = allowance(self.draft, [v, w], self.res);
+                let said = self.point(w).map_or(Some(false), |p| {
+                    one_foot([at, p], ways, within, allowed, self.res)
+                });
                 if said == Some(true) {
                     one = Some(w);
                     break;
@@ -604,6 +615,21 @@ impl<'a> RingReader<'a> {
         Ok(held.unwrap_or_else(|| pcurve_of(o.curve, surface, o.over, self.res).is_ok()))
     }
 
+    /// Whether the piece `o` cut from an old edge is told to be an edge: its ends two places and itself
+    /// longer than its accuracy, as the finish and the Full check measure both.
+    fn stands(&self, o: &Stretch<'_>) -> bool {
+        let [v, w] = o.ends;
+        let two = v == w
+            || matches!((self.point(v), self.point(w)), (Some(p), Some(q))
+                if surely_apart([p, q], allowance(self.draft, o.ends, self.res)));
+        let own = self
+            .draft
+            .edge(o.piece.edge)
+            .and_then(scx_brep::Edge::accuracy);
+        two && edge_too_short(o.curve, o.over, self.res).is_none()
+            && surely_longer(o.curve, o.over, reach_of(own, self.res))
+    }
+
     fn point(&self, v: VertexId) -> Option<Point3> {
         self.draft.vertex(v).map(scx_brep::Vertex::point)
     }
@@ -683,6 +709,47 @@ pub(super) fn ways_of(
     ways
 }
 
+/// How near a place is taken for the one a record stands at: its accuracy, at least the resolution.
+fn reach_of(recorded: Option<&Recorded>, res: Resolution) -> f64 {
+    let zone = res.zone().mm();
+    recorded.map_or(zone, |r| r.acc.length().mm().max(zone))
+}
+
+/// How near each other two vertices are one place, as the Full check reads them: the wider of their
+/// reaches. One the draft does not hold has none of its own.
+pub(super) fn allowance(draft: &Draft, of: [VertexId; 2], res: Resolution) -> f64 {
+    of.into_iter()
+        .map(|v| reach_of(draft.vertex(v).and_then(scx_brep::Vertex::accuracy), res))
+        .fold(0.0, f64::max)
+}
+
+/// Whether two stored points are farther apart than `allowed`, proved: by the enclosure of their
+/// distance.
+fn surely_apart([p, q]: [Point3; 2], allowed: f64) -> bool {
+    over([p, q].map(|p| [p.x, p.y, p.z].map(Ivl::from)), allowed)
+}
+
+/// Whether two enclosed points are farther apart than `allowed` wherever they lie.
+fn over([p, q]: [[Ivl; 3]; 2], allowed: f64) -> bool {
+    let [x, y, z] = [(p[0], q[0]), (p[1], q[1]), (p[2], q[2])].map(|(a, b)| (a - b) * (a - b));
+    (x + y + z).sqrt().lo > allowed
+}
+
+/// Whether `curve` spans more than `allowed` over the run `run`, proved: exactly where its span has a
+/// closed form, else by the enclosures of its ends and its middle.
+fn surely_longer(curve: &Curve, run: Extent1d, allowed: f64) -> bool {
+    if let Some(span) = curve.exact_span(&run) {
+        return !span.within(allowed);
+    }
+    let [a, m, b] = [0.0, 0.5, 1.0].map(|s| {
+        let p = curve.point_over(Ivl::from(run.min() + (run.max() - run.min()) * s));
+        [p.x, p.y, p.z]
+    });
+    [[a, m], [a, b], [m, b]]
+        .into_iter()
+        .any(|x| over(x, allowed))
+}
+
 /// Whether the feet `at` of two seams on a ring's two rims are one point of the one rim that is left
 /// (row `PF11782`), `ways` how each rim runs on there ([`ways_of`]), the rims one `within` that. `None`
 /// where the stored points do not say.
@@ -695,12 +762,15 @@ pub(super) fn ways_of(
 ///
 /// How far apart they are along the rim is the difference of the two points, which is near exact, and
 /// is off by what each was rounded by along the rim ([`off_along`]): how far out the feet are square to
-/// the rim says nothing. A distance that is the resolution as far as that tells is the resolution, and
-/// two; where it tells no better than [`NOT_TOLD`] of the resolution, there is no answer.
+/// the rim says nothing. One where it is less than the resolution for certain. Else two, but only where
+/// the points as they are stored are farther apart than `allowed` for certain ([`allowance`]): a
+/// distance that is the resolution as far as its rounding tells may be stored on either side of it.
+/// Where it tells no better than [`NOT_TOLD`] of the resolution, there is no answer either.
 pub(super) fn one_foot(
     at: [Point3; 2],
     ways: [Option<Way>; 2],
     within: f64,
+    allowed: f64,
     res: Resolution,
 ) -> Option<bool> {
     let [p, q] = at;
@@ -725,7 +795,7 @@ pub(super) fn one_foot(
     });
     if said.contains(&Some(true)) {
         Some(true)
-    } else if said.contains(&None) {
+    } else if said.contains(&None) || !surely_apart(at, allowed) {
         None
     } else {
         Some(false)
@@ -764,6 +834,7 @@ fn stretches<'a>(side: &[Arc<'a>]) -> Option<Vec<Stretch<'a>>> {
             ends.sort_unstable();
             out.push(Stretch {
                 piece: Piece { edge: x.edge, nth },
+                cut: !x.cuts.is_empty(),
                 curve: x.curve,
                 over: Extent1d::new(from.0, to.0).filter(|i| i.length() > 0.0)?,
                 ends,
@@ -1066,9 +1137,9 @@ pub(super) mod tests {
         }
     }
 
-    /// Row `PF11782`: along the rim two feet are two from the resolution on, the resolution itself and
-    /// what rounding takes off it included; across it the ring's width says nothing. At a corner there is
-    /// no along.
+    /// Row `PF11782`: along the rim two feet are one nearer than the resolution and two farther; across it
+    /// the ring's width says nothing. The resolution itself is told only where the points as stored are
+    /// farther apart than that for certain. At a corner there is no along.
     #[test]
     fn two_feet_are_told_apart_along_the_rim_alone() {
         // powers of two: 268 km, 4 295 km and up
@@ -1085,13 +1156,12 @@ pub(super) mod tests {
         let one = |p: [f64; 3], along: f64, across: f64, ways| {
             let [x, y, z] = p;
             let q = Point3::new(x + along, y + across, z);
-            one_foot([Point3::new(x, y, z), q], ways, 2e-5, res)
+            one_foot([Point3::new(x, y, z), q], ways, 2e-5, res.zone().mm(), res)
         };
         let gaps = [
             (0.0, true),
             (9.5e-6, true),
             (9.9e-6, true),
-            (1e-5, false),
             (1.1e-5, false),
             (2e-5, false),
         ];
@@ -1115,13 +1185,31 @@ pub(super) mod tests {
                         Some(is_one),
                         "{what}"
                     );
-                    // steps of 6e-8 tell all but the resolution itself, and what is as near to it
+                    // steps of 6e-8 tell all but what is as near to the resolution
                     let said = one([P28, 0.0, 0.0], along, 0.0, ways);
                     let near = (along.abs() - 1e-5).abs() < 2e-7;
                     assert_eq!(said, (!near).then_some(is_one), "{what}");
                 }
                 assert_eq!(one([0.0; 3], along, 0.0, [x(1.0, 0.0), None]), Some(true));
             }
+        }
+        // the resolution and a rounding either side of it, on a circle of 10 m: not told by points a
+        // rounding from it, told by those the ring's width apart as well
+        let round = [x(1.0, 1e4), x(-1.0, 1e4)];
+        for d in [1e-5, 1e-5 + 1e-14, 1e-5 - 1e-14] {
+            for d in [d, -d] {
+                for far in [0.0, P28, -P40] {
+                    let said = one([0.0, 0.0, far], d, 0.0, round);
+                    assert_eq!(said, (d.abs() > 1e-5).then_some(false), "{d:e} {far}");
+                    assert_eq!(one([0.0, 0.0, far], d, 1.9e-5, round), Some(false));
+                }
+                assert_eq!(one([P28, 0.0, 0.0], d, 0.0, round), None, "{d:e}");
+            }
+        }
+        // no farther apart than one of them is accurate: not two, and not one either
+        let feet = [Point3::ORIGIN, Point3::new(1.5e-5, 0.0, 0.0)];
+        for (allowed, said) in [(1.4e-5, Some(false)), (1.5e-5, None), (1e-4, None)] {
+            assert_eq!(one_foot(feet, round, 2e-5, allowed, res), said, "{allowed}");
         }
         // steps of 1e-6: the same point is one, half as much again as the resolution is two, and
         // neither side of it near by is told; of 1.5e-5, not even the same point
@@ -1132,6 +1220,40 @@ pub(super) mod tests {
             assert_eq!(along(P32, d), None);
         }
         assert_eq!(along(P36, 0.0), None);
+    }
+
+    /// The piece of an old rim between two feet is told to be an edge only where it is longer than the
+    /// resolution and than its own accuracy for certain; its enclosure near the resolution holds that.
+    #[test]
+    fn a_piece_as_long_as_the_resolution_is_not_told_to_be_an_edge() {
+        let res = Resolution::default();
+        for up_by in [0.0, 268_435_456.0] {
+            let rim = Curve::Circle(Circle::new(up(up_by), mm(11.0), Sense::Forward).unwrap());
+            let run = |d: f64| Extent1d::new(0.0, d / 11.0).unwrap();
+            for (d, allowed, longer) in [
+                (9.5e-6, 1e-5, false),
+                (1e-5 - 1e-14, 1e-5, false),
+                (1e-5, 1e-5, false),
+                (1.1e-5, 1e-5, true),
+                (1.1e-5, 1.2e-5, false),
+                // all but closed: its ends are near, its middle is not
+                (11.0 * TAU - 1e-6, 1e-5, true),
+                (11.0 * PI * 0.9, 1e-5, true),
+            ] {
+                assert_eq!(
+                    surely_longer(&rim, run(d), allowed),
+                    longer,
+                    "{up_by} {d:e}"
+                );
+            }
+            assert!(edge_too_short(&rim, run(9.5e-6), res).is_some());
+        }
+        // a line is decided to the last bit
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        for (d, longer) in [(1e-5, false), (1e-5_f64.next_up(), true)] {
+            let run = Extent1d::new(0.0, d).unwrap();
+            assert_eq!(surely_longer(&line, run, 1e-5), longer);
+        }
     }
 
     /// Two edges that run on through a vertex, whichever way each is stored, give the rim its way

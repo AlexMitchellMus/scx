@@ -1174,8 +1174,8 @@ fn blended(
 /// apart for one point, while a wall closes on its own ruling to the resolution alone: each spacing
 /// from 1e-5 to 2e-5 was refused. Nearer than the resolution the feet are one vertex, farther apart
 /// two, and the volume is the one of seams that agree. One rim is chamfered first and the other then
-/// takes the ring that is left. (A spacing of the resolution itself leaves an edge exactly that long,
-/// which the check refuses still: row `PF10945`.)
+/// takes the ring that is left. (A spacing of the resolution itself is
+/// [`feet_the_resolution_apart_are_refused_by_name`]'s.)
 #[test]
 fn a_ring_goes_however_near_the_two_seams_are() {
     for k in [0.01, 1., 1000.] {
@@ -1254,6 +1254,40 @@ fn how_near_the_two_seams_are_is_told_far_up_the_axis_too() {
                 close(vol(&b), want);
                 let feet = rim(&b, 11., up + 20.).len();
                 assert_eq!(feet, if gap.abs() < 1e-5 { 1 } else { 2 }, "{what}");
+            }
+        }
+    }
+}
+
+/// Reviews 1387S and 1392R: feet the resolution apart, and a rounding less or more. Two feet are two only
+/// where the vertices and the edge between them are stored farther apart than the resolution for certain:
+/// a body with two vertices nearer than that was built far up the axis, where the check found them. A pair
+/// that is not told is refused by its own name, at the origin as well; every one that is told builds, and
+/// is clean ([`blended`] asks the Full check).
+#[test]
+fn feet_the_resolution_apart_are_refused_by_name() {
+    let want = 1920. * PI - off_rim(10., 1., 1., true) - off_rim(14., -1., 3., false);
+    for up in [0., 268_435_456.] {
+        for gap in [9.5e-6, 1e-5 - 1e-14, 1e-5, 1e-5 + 1e-14, 1.1e-5] {
+            for gap in [gap, -gap] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let what = format!("{up} {gap:e} {proofs:?}");
+                    let body = bored_boss(1., gap / 11., up);
+                    let body = blended(&body, up + 20., 1., 10., (1., true), proofs).unwrap();
+                    let got = blended(&body, up + 20., 1., 14., (3., false), proofs);
+                    // a rounding more is told at the origin, where the places are stored finely enough
+                    let near = (gap.abs() - 1e-5).abs() < 1e-13;
+                    if near && (up > 0. || gap.abs() <= 1e-5) {
+                        let e = got.unwrap_err();
+                        assert!(matches!(e, InsertError::SeamFeet { .. }), "{what}: {e:?}");
+                        continue;
+                    }
+                    let b = got.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert_eq!(b.faces().len(), 5, "{what}");
+                    close(vol(&b), want);
+                    let feet = rim(&b, 11., up + 20.).len();
+                    assert_eq!(feet, if gap.abs() < 1e-5 { 1 } else { 2 }, "{what}");
+                }
             }
         }
     }
