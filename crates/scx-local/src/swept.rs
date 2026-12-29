@@ -59,6 +59,9 @@
 //! ([`ends_beside`]): what stands there is the tip of the part the face cuts back, and the move is refused.
 //! Nor along the roof or the floor of a pocket that folds beside the wall ([`folds_on`]).
 //!
+//! **An edge in line with a wall's.** Where the face has come to an edge along which something goes out through a
+//! wall, it borders on that along the wall's own line. Its side stays on the wall there ([`runs_out`]).
+//!
 //! **A mouth in a wall beside the face.** A bore through a pocket's wall changes nothing of its own
 //! where the floor is raised past it: the space ends on the wall, and closes the bore there. But the
 //! wall is then two faces, what is left of it over the floor and the bore's end, which looks the
@@ -335,6 +338,7 @@ fn space(
     f: FaceId,
     to: &Surface,
     land: Option<&Landing>,
+    held: &Held,
     walls: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Space>, LocalError> {
@@ -404,6 +408,9 @@ fn space(
             let (Some(n), None) = (across.next(), across.next()) else {
                 return Ok(None);
             };
+            // Beside a wall the face ends on, its side stays on that wall.
+            let stays = held.get(&edge.id());
+            let n = stays.copied().unwrap_or(n);
             let Some(next) = body.face(n).map(Face::surface) else {
                 return Ok(None);
             };
@@ -412,7 +419,7 @@ fn space(
                 continue;
             }
             lies.insert(side, n);
-            if runs_along(part, edge.id(), add) {
+            if stays.is_none() && runs_along(part, edge.id(), add) {
                 if i > 0 || !add {
                     gaps.insert(side);
                     if i == 0 {
@@ -463,7 +470,7 @@ fn space(
             let Some((area, thick)) = web_bound(&body, q.frame(), past.frame(), way, zone) else {
                 // The walls carry the way to where the web may be none, or a whole zone: it ends
                 // where it was asked.
-                return space(part, f, to, None, walls, cx);
+                return space(part, f, to, None, held, walls, cx);
             };
             let how = if add {
                 Removal::Closed
@@ -740,6 +747,110 @@ fn folds_on(
         }
     }
     Ok(on)
+}
+
+/// The edges of a moved face over which its side stays on a wall beside it, and that wall ([`runs_out`]).
+type Held = BTreeMap<EdgeId, FaceId>;
+
+/// The edges of the flat face `f` in line with one it has on a wall, where the face across falls away past that
+/// wall: a block's underside that has come to where a leaning bar goes out through the block's side. The plane
+/// `to`, parallel to `from`, would run on along the bar, out past the wall the face ends on; what is there stands
+/// on the wall and is no part of what the face sweeps (ruling D129, row PF11966).
+///
+/// # Errors
+///
+/// [`MoveRefusal::PassesEnd`], where the face stopped short of that place by the resolution, so that an edge of it
+/// is left aslant. Forward or back, the side then follows what goes out.
+///
+/// The outline is read and paid for in [`walls_passed`], which goes before; an edge in line with a wall's costs a
+/// unit here for each of them it is asked with.
+fn runs_out(
+    body: &Brep,
+    f: FaceId,
+    [from, to]: [&Plane; 2],
+    meter: &mut Meter<'_>,
+) -> Result<Held, LocalError> {
+    let mut held = Held::new();
+    let z = from.frame().z().as_vec();
+    let ways = ways(from, to);
+    let (Some(face), [up], true) = (
+        body.face(f),
+        &ways[..],
+        same_way(z, to.frame().z().as_vec()),
+    ) else {
+        return Ok(held);
+    };
+    let Some(out) = outward(body, f)? else {
+        return Ok(held);
+    };
+    let way = if *up { z } else { -z };
+    let zone = body.resolution().zone().mm();
+    // The end of a step this short is the place itself.
+    if (to.frame().origin() - from.frame().origin()).dot(z).abs() <= 2.0 * zone {
+        return Ok(held);
+    }
+    let (corner, side) = if out.dot(way) > 0.0 {
+        (Convexity::Concave, -1.0)
+    } else {
+        (Convexity::Convex, 1.0)
+    };
+    let bends = |e: Edge<'_>| convex_mid(body, e.id(), EFF_ZERO_RAD).is_ok_and(|c| c == corner);
+    for lp in face.loops() {
+        let edges: Vec<Edge<'_>> = lp.uses().map(Use::edge).collect();
+        let n = edges.len();
+        for (i, &e) in edges.iter().enumerate() {
+            // An edge aslant to the face, within the resolution: the face stopped that short of what goes out
+            // beside it, and over the whole of a side there may be no wall left to stay on. Forward it would run on
+            // along that, and back it would follow it into the block.
+            let along = e.end().point() - e.start().point();
+            if along.dot(z).abs() > SMOOTH * along.length() {
+                for &x in [i + 1, i + n - 1].iter().filter_map(|&j| edges.get(j % n)) {
+                    meter.spend(looks(x))?;
+                    let Some(g) = behind(x, f) else { continue };
+                    let opens = outward(body, g)?.is_some_and(|m| m.dot(out) > EFF_ZERO_RAD);
+                    if opens {
+                        return Err(MoveRefusal::PassesEnd { faces: vec![f] }.into());
+                    }
+                }
+            }
+            let Some(w) = behind(e, f) else { continue };
+            let (Some(wall), Some(off)) = (flat(body, w), outward(body, w)?) else {
+                continue;
+            };
+            let on = |p: Point3| (p - wall.frame().origin()).dot(off).abs() <= zone;
+            // Along the outline both ways, for as long as it stays on the wall's plane.
+            for step in [1, n - 1] {
+                let mut at = i;
+                for _ in 1..n {
+                    at = (at + step) % n;
+                    let Some(&x) = edges.get(at) else { break };
+                    let line = match x.shape() {
+                        EdgeShape::Curve { curve, .. } => {
+                            matches!(curve, scx_curve::Curve::Line(_))
+                        }
+                        EdgeShape::Collapsed => false,
+                    };
+                    if !line || !on(x.start().point()) || !on(x.end().point()) {
+                        break;
+                    }
+                    meter.spend(looks(x))?;
+                    let Some(g) = behind(x, f).filter(|&g| g != w) else {
+                        continue;
+                    };
+                    let Some(leans) = outward(body, g)? else {
+                        continue;
+                    };
+                    // Down the face across, from the edge on the way of the move.
+                    let down = leans.cross(x.end().point() - x.start().point());
+                    let down = down * down.dot(way);
+                    if down.dot(off) * side > EFF_ZERO_RAD * down.length() && bends(x) && bends(e) {
+                        held.insert(x.id(), w);
+                    }
+                }
+            }
+        }
+    }
+    Ok(held)
 }
 
 /// Whether an edge of the heights `gone` over the face and `left` over the new plane surely starts between
@@ -1439,7 +1550,7 @@ fn in_turn<K>(
     let mut read = cx.budget();
     for (i, (f, to)) in with.iter().enumerate() {
         let on = so_far.as_ref().unwrap_or(body);
-        let Some(mut s) = space(on, *f, to, None, &mut search.budget, cx)? else {
+        let Some(mut s) = space(on, *f, to, None, &Held::new(), &mut search.budget, cx)? else {
             return Ok(Swept::Unread);
         };
         let Some(room) = s.body.bounding_box() else {
@@ -1715,6 +1826,7 @@ fn through<K>(
     // The cheap reading first: a face past the moved one's plane, before its new one.
     let mut near: Vec<BTreeSet<FaceId>> = Vec::with_capacity(with.len());
     let mut land: Vec<Option<Landing>> = Vec::with_capacity(with.len());
+    let mut held: Vec<Held> = Vec::with_capacity(with.len());
     let mut mouth = false;
     let mut ways: BTreeMap<FaceId, Extent3d> = BTreeMap::new();
     let mut size = largest_coordinate(body.bounding_box());
@@ -1808,6 +1920,13 @@ fn through<K>(
         }
         let turned = search.turned((body, *f, q), &moved, cx.stop)?;
         met.extend(turned);
+        let mut meter = Meter::new(&mut search.budget, cx.stop);
+        let stay = runs_out(body, *f, [p, q], &mut meter)?;
+        for e in stay.keys().filter_map(|&e| body.edge(e)) {
+            meter.spend(looks(e))?;
+            met.extend(e.fins().map(|x| x.face).filter(|g| g != f));
+        }
+        held.push(stay);
         near.push(met);
         land.push(onto);
     }
@@ -1833,13 +1952,17 @@ fn through<K>(
     }
     open.sort_unstable();
     open.dedup();
+    let free = held.iter().all(BTreeMap::is_empty);
     if open.is_empty() && !mouth && near.iter().all(BTreeSet::is_empty) {
         return Ok(Swept::Clear);
     }
     let mut spaces = Vec::with_capacity(with.len());
     let mut passed = BTreeSet::new();
-    for (((f, to), near), land) in with.iter().zip(near).zip(&land) {
-        let Some(s) = space(body, *f, to, land.as_ref(), &mut search.budget, cx)? else {
+    for ((((f, to), near), land), held) in with.iter().zip(near).zip(&land).zip(&held) {
+        let Some(s) = space(body, *f, to, land.as_ref(), held, &mut search.budget, cx)? else {
+            if !held.is_empty() {
+                return Err(MoveRefusal::PassesEnd { faces: vec![*f] }.into());
+            }
             return Ok(Swept::Unread);
         };
         let Some(room) = s.body.bounding_box() else {
@@ -1863,7 +1986,7 @@ fn through<K>(
             passed.extend([f.0, g.0]);
         }
     }
-    if !mouth && passed.is_empty() {
+    if free && !mouth && passed.is_empty() {
         return Ok(Swept::Clear);
     }
     off_loose_lumps(body, &moved, &mut spaces, cx)?;
@@ -1883,11 +2006,15 @@ fn through<K>(
         return Ok(Swept::Clear);
     };
     let Some((made, stands)) = summed::<K>(body, &spaces, order, cx)? else {
+        if !free {
+            let faces = moved.into_iter().collect();
+            return Err(MoveRefusal::PassesEnd { faces }.into());
+        }
         return Ok(Swept::Clear);
     };
     // The sweep runs through what is loose too: where it changes that, its body is the one.
     passed.extend(&loose);
-    if !touches(&made.changes.faces, &passed) && (!mouth || stands.none()) {
+    if free && !touches(&made.changes.faces, &passed) && (!mouth || stands.none()) {
         cx.scratch.note_unreported(made.report.work);
         return Ok(Swept::Clear);
     }
