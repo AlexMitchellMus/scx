@@ -186,7 +186,8 @@ fn a_post_a_hair_through_a_balls_wall_meets_it_alike_at_every_seam() {
 }
 
 /// The pair turned aslant to the axes of space: each coordinate then carries a rounding, which the
-/// ball's chart magnifies beside its pole. The volume is found there too.
+/// ball's chart magnifies beside its pole. The volume is found there to what its numbers are stored to:
+/// it was off by hundreds of times that while the flux there was taken from the far pole (PF11784).
 #[test]
 fn a_turned_pair_a_hair_off_touching_has_its_volume() {
     for (gap, common, faces) in [
@@ -205,9 +206,7 @@ fn a_turned_pair_a_hair_off_touching_has_its_volume() {
             let ops = [BooleanOp::Intersect, BooleanOp::Union];
             worst = worst.max(pair.holds(&ops, [0.0, seam], (common, 1e-6), faces));
         }
-        // The stated error is what covers these: turned, a volume is off by hundreds of times what
-        // its numbers are stored to, and an estimate of zero would fail in `holds`.
-        assert!(worst > 10.0, "gap {gap:e}: {worst}");
+        assert!(worst < 1.0, "gap {gap:e}: {worst}");
     }
 }
 

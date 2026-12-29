@@ -338,7 +338,10 @@ fn on_the_pole<'a>(surface: &Surface, p: &Piece<'a>) -> Option<Piece<'a>> {
     if s.y != e.y || s.x == e.x {
         return None;
     }
-    let poles = pole_points(surface).into_iter().flatten().map(|(v, _)| v);
+    // on a horn torus the one pole comes again with each turn of `v`
+    let turn = surface.domain().v.period();
+    let poles =
+        (pole_points(surface).into_iter().flatten()).map(|(v, _)| s.y - reduce(s.y - v, turn));
     let v = poles.min_by(|a, b| (a - s.y).abs().total_cmp(&(b - s.y).abs()))?;
     (v != s.y).then_some(Piece {
         path: Path::Segment {
