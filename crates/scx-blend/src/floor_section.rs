@@ -31,7 +31,7 @@ use scx_surface::{Definition, Generator, Surface};
 use crate::chain::outward;
 use crate::fill_past_rim::{SQUARE, any_square_to};
 use crate::foot_on_foot::Paced;
-use crate::swath::{Swath, Trace};
+use crate::swath::{Swath, Trace, is_rough};
 
 /// A piece of a plane wall where it meets the floor's plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,6 +68,11 @@ impl Far {
     fn less(self, other: Self) -> f64 {
         let (hi, lo) = two_sum(self.0, -other.0);
         hi + (lo + (self.1 - other.1))
+    }
+
+    /// It, rounded once.
+    fn whole(self) -> f64 {
+        self.0 + self.1
     }
 
     fn order(&self, other: &Self) -> Ordering {
@@ -143,6 +148,38 @@ impl Line {
     }
 }
 
+/// Whether the piece of a line runs on in `swath` over more than `least`: the line that passes the centre at any
+/// of `heights` along `out`, over `span` along `way`. All of them are told from the centre and rounded only
+/// then, so that none is less good for how far off the line starts.
+fn runs_in(
+    swath: &Swath,
+    (out, heights): (Vec3, [f64; 2]),
+    (way, span): (Vec3, [Far; 2]),
+    least: f64,
+) -> bool {
+    let span = span.map(Far::whole);
+    (heights.iter())
+        .filter_map(|h| swath.run((out, *h), way, span))
+        .any(|t| swath.enters(&t, least))
+}
+
+/// Whether the wall `w` may run in `swath`, read along its own two ends. One no longer than the resolution is
+/// not told from them.
+fn reaches(w: &Flat, (swath, up): (&Swath, Vec3)) -> bool {
+    let centre = swath.centre();
+    let [a, b] = w.ends;
+    let along = (b - a) - up * (b - a).dot(up);
+    let long = along.length();
+    if swath.is_rough(0.0) || long.is_nan() || long <= swath.tol() {
+        return true;
+    }
+    let way = along * (1.0 / long);
+    let out = way.cross(up);
+    let heights = w.ends.map(|p| Far::along(out, p, centre).whole());
+    let span = w.ends.map(|p| Far::along(way, p, centre));
+    runs_in(swath, (out, heights), (way, span), 0.0)
+}
+
 /// A piece of a cylinder or a cone about the floor's normal where it meets the floor's plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Bent {
@@ -194,9 +231,15 @@ fn heights(points: &[Point3], (on, up): (Point3, Vec3)) -> [f64; 2] {
         })
 }
 
-/// The heights a box takes in, every height where there is none.
+/// The heights a box takes in, and what those are rounded by; every height where there is none.
 fn held(of: Option<Extent3d>, floor: (Point3, Vec3)) -> [f64; 2] {
-    of.map_or(ANY, |b| heights(&b.corners(), floor))
+    of.map_or(ANY, |b| {
+        let corners = b.corners();
+        let size = (corners.iter()).fold(0.0_f64, |m, p| m.max((*p - floor.0).length()));
+        let off = 16.0 * f64::EPSILON * size;
+        let [lo, hi] = heights(&corners, floor);
+        [lo - off, hi + off]
+    })
 }
 
 /// The box of two points.
@@ -234,8 +277,12 @@ fn edge_reach<E: From<Exhausted> + From<Stopped>>(
     let round = |f: &scx_num::frame::Frame, [a, b]: [f64; 2]| {
         let up = floor.1;
         let wide = fmath::hypot(a * Vec3::from(f.x()).dot(up), b * Vec3::from(f.y()).dot(up));
-        let at = (f.origin() - floor.0).dot(up);
-        [at - wide, at + wide]
+        let from = f.origin() - floor.0;
+        let (at, off) = (
+            from.dot(up),
+            16.0 * f64::EPSILON * (from.length() + a.max(b)),
+        );
+        [at - wide - off, at + wide + off]
     };
     let whole = match curve {
         Curve::Line(_) => return Ok((heights(&ends, floor), box_of(ends))),
@@ -348,7 +395,9 @@ fn whole_reach(s: &Surface, (on, up): (Point3, Vec3)) -> Option<Reach> {
         _ => return None,
     };
     let half = Vec3::new(far(Vec3::X), far(Vec3::Y), far(Vec3::Z));
-    let (at, h) = ((centre - on).dot(up), far(up));
+    let from = centre - on;
+    let h = far(up) + 16.0 * f64::EPSILON * (from.length() + far(up));
+    let at = from.dot(up);
     Some(([at - h, at + h], box_of([centre - half, centre + half])))
 }
 
@@ -428,13 +477,15 @@ enum Wall {
 }
 
 impl Wall {
-    fn of(body: &Brep, f: Face<'_, Finished>, (on, up): (Point3, Vec3)) -> Self {
+    fn of(body: &Brep, f: Face<'_, Finished>, (on, up): (Point3, Vec3), tol: f64) -> Self {
         let bent = |frame: &scx_num::frame::Frame, radius: f64, slope: f64, sense: f64| {
             let z = Vec3::from(frame.z());
-            if !along(z, up) {
+            let from = frame.origin() - on;
+            // over so long a way neither its axis nor its radius is settled at the floor
+            if !along(z, up) || is_rough(from.length(), tol) {
                 return Self::Ruled;
             }
-            let h = (frame.origin() - on).dot(up);
+            let h = from.dot(up);
             let radius = radius - slope * h * z.dot(up);
             // the side the natural normal is on, seen along the frame's x
             match outward(body, f.id(), Vec3::X * sense) {
@@ -678,21 +729,26 @@ fn flat_told<E: From<Exhausted> + From<Stopped>>(
             b
         }
     };
-    let rough = swath.is_rough(0.0);
-    let mut supports: BTreeMap<Support, Point3> = BTreeMap::new();
+    // for each line a place on it, and the least and the most its walls' ends are off the centre along its way
+    // out: that way is itself rounded, which over a long wall is seen at its far end
+    let mut supports: BTreeMap<Support, (Point3, [f64; 2])> = BTreeMap::new();
     for w in of {
         paced.pay::<E>(1, budget, stop)?;
-        let [at, end] = w.ends;
-        if !rough && swath.line(at, end).is_some_and(|t| !swath.enters(&t, 0.0)) {
+        if !reaches(w, (swath, up)) {
             continue;
         }
+        let at = w.ends[0];
         if !(Line { out: w.out, at }).gathers(w, 2.0 * tol) {
             return Ok(false);
         }
-        let from = supports.entry(Support::of(w)).or_insert(at);
+        let [a, b] = w.ends.map(|p| Far::along(w.out, p, centre).whole());
+        let own = [a.min(b), a.max(b)];
+        let (from, off) = supports.entry(Support::of(w)).or_insert((at, own));
         *from = first(*from, at);
+        *off = [off[0].min(own[0]), off[1].max(own[1])];
     }
-    for (Support { out, .. }, at) in supports {
+    let rough = swath.is_rough(0.0);
+    for (Support { out, .. }, (at, heights)) in supports {
         let line = Line { out, at };
         let within = (up, centre, 2.0 * tol);
         let on = walls.beside::<E>(line, within, paced, budget, stop)?;
@@ -700,8 +756,8 @@ fn flat_told<E: From<Exhausted> + From<Stopped>>(
         let way = up.cross(out);
         for [from, to] in uncovered::<E>(on, covers, tol, paced, budget, stop)? {
             paced.pay::<E>(1, budget, stop)?;
-            let long = to.less(from);
-            if long > tol && (rough || swath.enters(&swath.run(at + way * from.0, way, long), tol))
+            if to.less(from) > tol
+                && (rough || runs_in(swath, (out, heights), (way, [from, to]), tol))
             {
                 return Ok(false);
             }
@@ -713,7 +769,7 @@ fn flat_told<E: From<Exhausted> + From<Stopped>>(
 impl Section {
     /// The section of `body` under the floor through `on`, whose normal out of the material is `up`, at the
     /// level that lies nearest under it and at no edge's end ([`Level`]). Each wall is read where it meets the
-    /// floor's plane.
+    /// floor's plane. A body that runs so far from `on` that its heights are not settled there is not read.
     ///
     /// # Errors
     ///
@@ -727,24 +783,32 @@ impl Section {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, E> {
+        let mut out = Self::default();
         let mut edges: BTreeMap<EdgeId, Reach> = BTreeMap::new();
         let mut level = Level::new(tol);
         for e in body.edges() {
             paced.pay::<E>(1, budget, stop)?;
+            // a height or a place told over so long a way is not settled
+            if [e.start(), e.end()]
+                .iter()
+                .any(|v| is_rough((v.point() - floor.0).length(), tol))
+            {
+                out.unread = true;
+                return Ok(out);
+            }
             let reach = edge_reach::<E>(e, floor, paced, budget, stop)?;
             for h in reach.0 {
                 level.add(h);
             }
             edges.insert(e.id(), reach);
         }
-        let mut out = Self::default();
         let Some(level) = level.at() else {
             out.unread = true;
             return Ok(out);
         };
         for f in body.faces() {
             paced.pay::<E>(1, budget, stop)?;
-            out.cut::<E>(body, f, (floor, level), &edges, paced, budget, stop)?;
+            out.cut::<E>(body, f, (floor, level, tol), &edges, paced, budget, stop)?;
         }
         Ok(out)
     }
@@ -754,7 +818,7 @@ impl Section {
         &mut self,
         body: &Brep,
         f: Face<'_, Finished>,
-        (floor, level): ((Point3, Vec3), f64),
+        (floor, level, tol): ((Point3, Vec3), f64, f64),
         edges: &BTreeMap<EdgeId, Reach>,
         paced: &mut Paced,
         budget: &mut Budget,
@@ -762,7 +826,7 @@ impl Section {
     ) -> Result<(), E> {
         let (on, up) = floor;
         let cuts = |[lo, hi]: [f64; 2]| lo <= level && level <= hi;
-        let wall = Wall::of(body, f, floor);
+        let wall = Wall::of(body, f, floor, tol);
         if matches!(wall, Wall::Other) {
             let (span, bx) = face_reach::<E>(f, floor, paced, budget, stop)?;
             if cuts(span) {
@@ -884,7 +948,7 @@ impl Section {
                 let Some(g) = body.face(g).filter(|_| g != f) else {
                     continue;
                 };
-                match (Wall::of(body, g, floor), e.shape()) {
+                match (Wall::of(body, g, floor, swath.tol()), e.shape()) {
                     (
                         Wall::Flat(out),
                         EdgeShape::Curve {
@@ -971,8 +1035,8 @@ impl Lines {
         self.at.entry(Self::cell(far)).or_default().push(piece);
     }
 
-    /// Where the pieces on `line` within `tol`, their material on the same side, run along it from its own
-    /// place, towards `up x out`.
+    /// Where the pieces on `line` within `tol`, their material on the same side, run along it, told from
+    /// `centre`, towards `up x out`.
     fn beside<E: From<Exhausted> + From<Stopped>>(
         &self,
         line: Line,
@@ -992,7 +1056,7 @@ impl Lines {
         for o in self.at.range(cells).flat_map(|(_, pieces)| pieces) {
             paced.pay::<E>(1, budget, stop)?;
             if line.gathers(o, tol) {
-                let [a, b] = o.ends.map(|p| Far::along(way, p, line.at));
+                let [a, b] = o.ends.map(|p| Far::along(way, p, centre));
                 on.push(if a.order(&b).is_le() { [a, b] } else { [b, a] });
             }
         }
@@ -1525,6 +1589,107 @@ mod tests {
                     assert_eq!(told(&parts, &rims), one, "{start} {gap}");
                 }
             }
+        }
+    }
+
+    /// Where a gap lies does not depend on how far off its wall starts: by the ring's edge, just inside it and just
+    /// outside, the material on either side, the ring anywhere and the line at a slant.
+    #[test]
+    fn a_gap_by_the_edge_of_the_ring_is_where_it_is_however_long_the_wall() {
+        let across = |x: f64, y: f64| Vec3::new(x, y, 0.0);
+        for by in [across(0.0, 0.0), across(1000.5, -300.25)] {
+            // a unit way square to the line, and along it a step without rounding
+            for (square, step) in [
+                (Vec3::Y, across(1.0, 0.0)),
+                (across(0.6, 0.8), across(-0.8, 0.6)),
+                (across(-0.8, 0.6), across(-0.6, -0.8)),
+            ] {
+                let c = Point3::new(0.0, 0.0, 10.0) + by;
+                let ring = Swath::new(
+                    c,
+                    Vec3::Z,
+                    (c + Vec3::X * 5.0, c + Vec3::X * 20.0),
+                    None,
+                    5e-6,
+                )
+                .unwrap();
+                let told = |walls: &[Flat], rims: &[Flat]| {
+                    let (mut paced, mut budget) = (Paced::default(), Budget::unlimited());
+                    let at = (&ring, Vec3::Z);
+                    flat_told::<TraceError>(walls, rims, at, &mut paced, &mut budget, &Stop::new())
+                        .unwrap()
+                };
+                // the line passes the centre at 12, so it leaves the ring 16 along
+                let p = |t: f64| c + square * 12.0 + step * t;
+                for start in [-30.0, -34_359_738_368.0 * 5.0, -8_589_934_592.0 * 5.0] {
+                    for out in [square, -square] {
+                        let line = |a: f64, b: f64| Flat {
+                            out,
+                            ends: [p(a), p(b)],
+                        };
+                        let case = format!("{by:?} {square:?} {start} {out:?}");
+                        for (from, to, covered) in [
+                            (15.999_989, 16.000_016, false),
+                            (16.000_020, 16.000_050, true),
+                            (-3.0, -3.0 + 1.2e-5, false),
+                        ] {
+                            let rims = [line(start, from), line(to, 30.0)];
+                            for wall in [line(start, 30.0), line(30.0, start)] {
+                                assert_eq!(told(&[wall], &rims), covered, "{case} {from}");
+                            }
+                        }
+                        // a wall that only just comes in, and one that only just does not
+                        for (end, clear) in [(-15.999_985, false), (-16.000_020, true)] {
+                            for ends in [[p(start), p(end)], [p(end), p(start)]] {
+                                assert_eq!(told(&[Flat { out, ends }], &[]), clear, "{case} {end}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // the ring's own edge between two places that a start at 2^37 does not tell apart
+        let p = |x: f64| Point3::new(x, 12.0, 10.0);
+        for start in [-30.0, -68_719_476_736.0, -137_438_953_472.0] {
+            for out in [Vec3::Y, -Vec3::Y] {
+                let line = |a: f64, b: f64| Flat {
+                    out,
+                    ends: [p(a), p(b)],
+                };
+                for (from, to, covered) in [
+                    (15.999_989, 16.000_016, false),
+                    (16.000_010, 16.000_040, true),
+                ] {
+                    let rims = [line(start, from), line(to, 30.0)];
+                    for wall in [line(start, 30.0), line(30.0, start)] {
+                        let (mut paced, mut budget) = (Paced::default(), Budget::unlimited());
+                        let at = (&ring(), Vec3::Z);
+                        let got = flat_told::<TraceError>(
+                            &[wall],
+                            &rims,
+                            at,
+                            &mut paced,
+                            &mut budget,
+                            &Stop::new(),
+                        );
+                        assert_eq!(got.unwrap(), covered, "{start} {out:?} {from}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A body that runs too far from the floor's place for its heights to be told there has no section.
+    #[test]
+    fn a_body_too_long_to_be_settled_is_not_read() {
+        let doc = Document::default();
+        for (long, unread) in [(1.7e8, false), (1.8e8, true)] {
+            let on = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            let body = made::block(&on, [long, 4.0, 10.0].map(mm), &doc)
+                .unwrap()
+                .body;
+            let got = read(&body, 10.0, u64::MAX, &Stop::new()).0.unwrap();
+            assert_eq!(got.unread, unread, "{long}");
         }
     }
 

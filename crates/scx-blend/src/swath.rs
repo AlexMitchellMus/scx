@@ -73,6 +73,11 @@ pub(crate) enum Rim {
     Apart,
 }
 
+/// Whether a place told over lengths of `size` is rounded by an eighth of the resolution `tol` or more.
+pub(crate) fn is_rough(size: f64, tol: f64) -> bool {
+    32.0 * f64::EPSILON * size >= 0.125 * tol
+}
+
 impl Swath {
     /// The part between the circles about `axis` through `edge` and through `rail`, both in one
     /// plane square to it, turned right-handed from `edge`'s direction through `sweep` (`None`:
@@ -218,7 +223,10 @@ impl Swath {
         }
         let least = [(lo[0], hi[0]), (lo[1], hi[1])].map(|(lo, hi)| lo.max(-hi).max(0.0));
         let most = [(lo[0], hi[0]), (lo[1], hi[1])].map(|(lo, hi)| hi.max(-lo));
-        fmath::hypot(least[0], least[1]) > self.far || fmath::hypot(most[0], most[1]) < self.near
+        // what a side of the rectangle is rounded by, a corner far off on it too
+        let off = 16.0 * f64::EPSILON * most[0].max(most[1]);
+        fmath::hypot(least[0], least[1]) - off > self.far
+            || fmath::hypot(most[0], most[1]) + off < self.near
     }
 
     fn flat(&self, p: Point3) -> Point2 {
@@ -257,21 +265,29 @@ impl Swath {
         })
     }
 
-    /// The straight rim from `a` along the unit `way`, `len` long: its length is not read from its ends' places
-    /// about the centre, which round by more the farther off that is.
-    pub(crate) fn run(&self, a: Point3, way: Vec3, len: f64) -> Trace {
-        Trace::Line {
-            at: self.flat(a),
+    /// The straight rim on the line that passes the centre `h` along the unit `out`, over `[from, to]` along the
+    /// unit `way` square to it, both told from the centre: as much of it as is near the ring, so that every
+    /// place on it is as good as the ring's own, however far it runs. `None` where none of it is.
+    pub(crate) fn run(
+        &self,
+        (out, h): (Vec3, f64),
+        way: Vec3,
+        [from, to]: [f64; 2],
+    ) -> Option<Trace> {
+        let wide = 2.0 * self.far;
+        let (from, to) = (from.max(-wide), to.min(wide));
+        let at = out * h + way * from;
+        (from < to).then(|| Trace::Line {
+            at: Point2::new(at.dot(self.ex), at.dot(self.ey)),
             dx: way.dot(self.ex),
             dy: way.dot(self.ey),
-            len,
-        }
+            len: to - from,
+        })
     }
 
-    /// Whether it, or a circle of `radius`, is so wide that a place on it is rounded by an eighth of the
-    /// resolution or more.
+    /// Whether it, or a circle of `radius`, is so wide that a place on it is not settled ([`is_rough`]).
     pub(crate) fn is_rough(&self, radius: f64) -> bool {
-        32.0 * f64::EPSILON * self.far.max(radius) >= 0.125 * self.tol
+        is_rough(self.far.max(radius), self.tol)
     }
 
     /// The rim round the circle of `radius` about `centre`, from `a` through `mid` to `b`; the
