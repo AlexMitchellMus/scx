@@ -70,6 +70,7 @@
 //! Anything else is `None` (not this path's input) or a typed refusal.
 
 mod ends;
+mod idle;
 mod stages;
 
 pub(crate) use stages::BETWEEN;
@@ -1363,7 +1364,8 @@ impl Soup {
     }
 
     /// The distinct planes the polygons lie on, each with its polygons, in key order, then those of the
-    /// body as given that none lies on, each of its loops charged the planes it is looked for among.
+    /// body as given that none lies on and that a loop of it may change something on ([`idle`]). Each of
+    /// its loops is charged the planes it is looked for among.
     ///
     /// # Errors
     ///
@@ -1402,12 +1404,27 @@ impl Soup {
         }
         // A piece that the body as given cuts off may end on a plane no face is on any more: there it
         // closes, and the slabs then take it out whole.
-        for ring in self.given.iter().flat_map(|w| &w.rings) {
-            read(budget, groups.len() + 1, stop)?;
+        let Some(given) = &self.given else {
+            return Ok(groups);
+        };
+        let on = |ring: &Ring, groups: &[Group]| {
             let c = get(&ring.pts, 0, ZERO).dot(ring.n);
             let (m, c) = canonical(Pl { n: ring.n, c });
             let same = |g: &Group| (g.m - m).max_dimension() <= SAME_DIR && (g.c - c).abs() <= tol;
-            if !groups.iter().any(same) {
+            (!groups.iter().any(same)).then_some((m, c))
+        };
+        let mut alone: Vec<&Ring> = Vec::new();
+        for ring in &given.rings {
+            read(budget, groups.len() + 1, stop)?;
+            if on(ring, &groups).is_some() {
+                alone.push(ring);
+            }
+        }
+        // Most of them change nothing there, and their planes are not read.
+        let idle = self.idle(given, &alone, tol, budget, stop)?;
+        for (ring, _) in alone.iter().zip(idle).filter(|r| !r.1) {
+            read(budget, groups.len() + 1, stop)?;
+            if let Some((m, c)) = on(ring, &groups) {
                 groups.push(Group {
                     m,
                     c,
