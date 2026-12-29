@@ -177688,3 +177688,32 @@ the other end or passes it, the prism is clipped by the plane asked for (`clip_e
 - `shell::a_hole_leaves`: where the gate has no proof for the rim, the mouth's loop is walked against the open face, up to the first point proved outside it (`hole_leaves_its_face`: the point enclosed, with the resolution's number round it in uv). Such a shell goes to the Boolean, which cuts the mouth at the wall. The walk is paid for and polled.
 - 91 shells of the 655 were such bodies; all are clean now, at the same volume.
 - Tests: scx-offset `shell_overlapping_mouths.rs`. sampled: none new. retries: the Boolean after such a mouth, owed as `ScxRetry`. slow-downs: one walk of the mouths of a shell whose rim has no proof.
+
+## PF11429 as built (2026-12-28), PR #2361 (donmahallem): one way to rewrite the origins of an edit
+
+- `Changes::map_origins` and `map_operand_origins` (scx-brep `changes.rs`) rewrite the origins of what an edit created and of what its survivors took in (`Merge::taken`), and drop the coincidences. A merge keeps the form `Draft::finish` and `Changes::then` give it: no `Free`, not the survivor itself nor what it absorbed, and no merge that says nothing. What was taken is held against what was absorbed in one pass over the two sorted lists, plain ids only: an offset of an absorbed face stays. Eight walkers are gone: carry on, crease, crease sheet, keep features (scx-blend), extend, wedge (scx-local), shell, standing (scx-offset).
+- **What differs.** Main's walkers run beside it, on main cb5f373b86 and before that one pass, over the whole suite, the corpora and the case lab, each test stopped at its first difference: the origins of created entities, the splits, the removed and the replaced are equal in every call compared. `Merge` differs in three ways.
+  - An operand's entity named in `taken`, the fault: shell (direct moves, shells) and crease sheet. It is now what the caller says it stands for, an offset of the body's face where a cavity is cut, and dropped where it is nothing of the body's. Direct moves handed it to the caller (15 of the direct tests show it on main); the crease sheet's did not reach the blend's result in the chamfers asked.
+  - `Free`, or the survivor itself, in `taken`: dropped (carry on, crease, keep features, wedge).
+  - A merge with nothing absorbed and nothing taken: dropped (standing, and after the two above).
+- No walker was charged on main and none is now: one pass over the origins of the edit. New: a short list allocated for each origin.
+- Splits are not found again after a rewrite, as before; `then` finds them.
+- Tests: scx-brep `changes/tests.rs`, the comparisons counted; scx-blend `crease_sheet.rs`; scx-offset `shell.rs`; the one-body assertions of scx-offset `direct.rs` and `shell_gist_1207.rs` read `taken` too. sampled: none. retries: none. slow-downs: the allocation above, not measured.
+
+## PF11438 as built (2026-12-28), PRs #2366 and #2381 (donmahallem): NaN and negative tolerances of the wall reads
+
+- `on_face_within` refuses a tolerance that is not finite or is negative (`BadOption`); before, a NaN said that a point 98 mm off lies on the face. `ball_clear_of` answers no for a radius or margin that is not finite or a negative margin; before, a NaN proved the ball clear. `sheet_offset_bound` refuses a bad depth or budget before it asks which side the material is on.
+- No caller passes one: the wall reads take their tolerances from `WallLimits`, checked at the door, or refuse them there; `shells_meet`'s reach is a sum of recorded accuracies and the resolution. Nor did any call in the suite, the corpora or the case lab.
+- Tests: scx-bodyq `tests/wall_read.rs`. sampled: none. retries: none. slow-downs: none.
+
+## PF11443 as built (2026-12-28), PR #2367 (donmahallem): the rounding of the gradients in a hairpin's sign
+
+- `hairpin::forms` takes the first-order term with the rounding of the two gradients, as `one_sign` and `piece` did: one `linear_term` for the three.
+- No wedge changes in this table: 1,224 near-tangent corners, `1e-1` to `1e-17` off the tangent, at the origin and 100 mm out, three surfaces against three saddles and tilts, two reaches: 1,766 wedges, of them 11 proved, 1,324 sampled and 431 left open, each the same before and after. It is no proof that none can: the wider term is added to the second-order one, which can nearly cancel it, and a sign lost there can change what the lobe is read as.
+- Tests: scx-ssi `corner/hairpin.rs`. sampled: none. retries: none. slow-downs: none.
+
+## PF11449 as built (2026-12-28), PR #2368 (donmahallem): one `uv_whole`, one list of the pcurves a face keeps
+
+- scx-blend `flat::whole` is gone; `carried_end` and `own_plane` ask `Face::uv_whole`, uncharged both. They differ in one thing: a side past an open end of the surface enclosed an angle line over its whole interval, and `uv_whole` takes the hull of its two ends where the line is on a turn. Both coordinates are monotone there, so the tighter box holds the face too. It can be smaller where a side has to be extended, and so could change a blend; no test, corpus body or lab case did.
+- `FaceRecord::given_where` takes the place of four loops (scx-boolean `lens`, `wafer`; scx-local `cvs`; scx-offset `open_lens`): the pcurve uses whose edge the predicate keeps, in the order of the loops, the uses at a point left out. Each site passes "not one of the edges changed", as its loop asked.
+- Tests: scx-brep `pcurve.rs`. sampled: none. retries: none. slow-downs: none.

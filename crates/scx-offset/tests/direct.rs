@@ -115,6 +115,17 @@ fn no_tool(changes: &Changes) {
             "{os:?}"
         );
     }
+    let (faces, edges, vertices) = (&changes.faces, &changes.edges, &changes.vertices);
+    let mut taken = (faces.merged.iter().flat_map(|m| &m.taken))
+        .chain(edges.merged.iter().flat_map(|m| &m.taken))
+        .chain(vertices.merged.iter().flat_map(|m| &m.taken));
+    assert!(
+        !taken.any(|o| matches!(o, Origin::Operand(..))),
+        "{:?} {:?} {:?}",
+        faces.merged,
+        edges.merged,
+        vertices.merged
+    );
     assert!(changes.faces.coincident.is_empty());
     assert!(changes.edges.coincident.is_empty());
     assert!(changes.vertices.coincident.is_empty());

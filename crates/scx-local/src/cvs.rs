@@ -1501,23 +1501,7 @@ fn prove_followed(
     };
     let held = |edge: EdgeId| -> LocalError { NetRefusal::HeldEdge { edge, neighbour: n }.into() };
     let view = draft.face(n).ok_or(LocalRefusal::NoFace(n))?;
-    let given: Vec<Given> = view
-        .record()
-        .loops
-        .iter()
-        .flat_map(|l| &l.uses)
-        .filter(|u| !edges.contains(&u.edge))
-        .filter_map(|u| match &u.geom {
-            UseGeom::Pcurve { curve, interval } => Some(Given {
-                edge: u.edge,
-                sense: u.sense,
-                pcurve: curve.clone(),
-                interval: *interval,
-                bound: u.bound.clone(),
-            }),
-            UseGeom::Point(_) => None,
-        })
-        .collect();
+    let given = view.record().given_where(|e| !edges.contains(&e));
     let fits = match draft.write_pcurves_fitting_given(
         n,
         &given,
