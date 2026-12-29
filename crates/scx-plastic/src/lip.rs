@@ -22,8 +22,8 @@
 //!   overhang, facing the other way). A far edge along the other loop everywhere
 //!   ([`LipCause::BandFillsRim`]) or meeting it in places only
 //!   ([`LipCause::BandCrossesRim`]) leaves no sound face beside the band: refused.
-//! - **The result** is a proved body: [`exit_since`](crate::exit_since) runs the contract on
-//!   it, so a wrong placement is a refused body, never an unproved one. Nothing is owed.
+//! - **The result** is a proved body: the contract runs on it, on what the check of the far
+//!   edge left of the budget, so a wrong placement is a refused body, never an unproved one. Nothing is owed.
 //!
 //! [`rim_band`] gives the same band's footprint as a planar region (the band's loop and its
 //! far edge `free` beyond the loop's outside, so a groove cutter crosses the wall): lines and
@@ -49,7 +49,7 @@ use scx_brep::{
 };
 use scx_check::Contacts;
 use scx_curve::{Circle, Curve, Line};
-use scx_num::budget::{Exhausted, Stopped};
+use scx_num::budget::{Budget, Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -61,7 +61,7 @@ use scx_surface::{Cylinder, Plane, Surface};
 
 use crate::error::Feature;
 use crate::error::{Caused, FeatureError, Stage, StepName};
-use crate::exit::{Featured, exit_since};
+use crate::exit::{Featured, exit_spending};
 
 /// Which of the rim face's two loops the band runs along.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -788,7 +788,23 @@ fn plane_loops(
 /// whose far edge crosses itself, as wide as the rim or crossing its other loop in part at
 /// [`Stage::Select`]; the draft's
 /// refusals at [`Stage::Make`]. [`FeatureError::Contract`] when the result fails the contract.
+///
+/// The check of the far edge and the contract spend one budget, which the report states and a
+/// caller that meters its own ([`Cx::metered`]) is charged, also where the band is refused.
 pub fn raise_band(body: &Brep, lip: &Lip, cx: &mut Cx<'_>) -> Result<Featured<NoItems>, Failure> {
+    let mut budget = cx.budget();
+    let made = band_on(body, lip, &mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`raise_band`] on `budget`.
+fn band_on(
+    body: &Brep,
+    lip: &Lip,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Featured<NoItems>, Failure> {
     let (width, height) = (lip.width, lip.height);
     if !(width > 1e-6 && height > 1e-6 && width.is_finite() && height.is_finite()) {
         return Err(fail(Stage::Params, LipCause::Size));
@@ -812,7 +828,6 @@ pub fn raise_band(body: &Brep, lip: &Lip, cx: &mut Cx<'_>) -> Result<Featured<No
         (r.inner.clone(), r.outer.clone())
     };
     // A unit for each edge before it is moved and copied, then as the check below goes.
-    let mut budget = cx.budget();
     let mut go_on = || -> Result<(), LipCause> {
         cx.stop.check()?;
         Ok(budget.charge(1)?)
@@ -826,10 +841,13 @@ pub fn raise_band(body: &Brep, lip: &Lip, cx: &mut Cx<'_>) -> Result<Featured<No
     // lines and arcs, loops within `tol` (from the body's size) meeting.
     let plane = Frame::new(lip.at, n, r.x).ok_or_else(|| sel(LipCause::NoFace))?;
     let (far, other_loop) = (profile(&plane, &moved), profile(&plane, &other_pieces));
-    // A far edge that crosses or touches itself bounds no band (across a neck, say). A hair under
-    // the resolution, for a region has no side of just the resolution and a band may.
-    let hair = Resolution::new(Length::from_mm(least * (1.0 - 1e-6)))
-        .ok_or_else(|| sel(LipCause::Profile))?;
+    // A far edge that crosses or touches itself bounds no band (across a neck, say). A region has
+    // no side and no gap of just the resolution and a band may: they are asked for less by what
+    // the corners' coordinates round to, and no more.
+    let reach = moved.iter().map(|p| p.a.length()).fold(size, f64::max);
+    let grain = (64.0 * f64::EPSILON * reach).min(1e-6 * least);
+    let hair =
+        Resolution::new(Length::from_mm(least - grain)).ok_or_else(|| sel(LipCause::Profile))?;
     Region::new_until(far.clone(), Vec::new(), hair, go_on)
         .map_err(sel)?
         .map_err(|_| sel(LipCause::Profile))?;
@@ -962,5 +980,5 @@ pub fn raise_band(body: &Brep, lip: &Lip, cx: &mut Cx<'_>) -> Result<Featured<No
         .finish(&cx.doc.clone())
         .map_err(|un| make(LipCause::Finish(un.cause)))?;
     let done = Done::new(brep, changes, Report::empty(0));
-    exit_since(Feature::Lip, body, done, cx, Contacts::Refused)
+    exit_spending(Feature::Lip, body, done, cx, Contacts::Refused, budget)
 }

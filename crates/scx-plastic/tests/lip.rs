@@ -92,6 +92,13 @@ fn run<T>(f: impl Fn(&mut Cx<'_>) -> T) -> T {
     f(&mut cx)
 }
 
+/// `f` for a caller that has `parent` left and is charged what `f` spends.
+fn run_metered<T>(parent: &mut Budget, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = doc();
+    let mut plain = PlainCx::new();
+    plain.cx(&doc).metered(parent, f)
+}
+
 fn lip(at: (f64, f64, f64), width: f64, height: f64, rim: Rim) -> Lip {
     Lip {
         at: Point3::new(at.0, at.1, at.2),
@@ -691,4 +698,78 @@ fn the_check_of_the_far_edge_is_paid_for_and_stops() {
         let stopped = Err((Stage::Select, "cancelled"));
         assert_eq!(go(&body, u64::MAX, true), stopped, "{what}");
     }
+}
+
+/// Necks that no two neighbouring edges make: the far edge's sides across a tooth of a comb stay
+/// `left` apart. Just the resolution between them is a neck, five parts in ten million less is
+/// none. The outline has only right angles, so the band's foot is its perimeter times the width
+/// less four corners.
+#[test]
+fn a_neck_of_just_the_resolution_stays_and_a_thinner_one_is_refused() {
+    let hole = polygon(&[(9.0, 6.0), (9.0, 14.0), (12.0, 14.0), (12.0, 6.0)]);
+    let width = 1.6;
+    for (off, stays) in [(-5e-12, false), (0.0, true), (5e-12, true)] {
+        let outline = comb(4, 2.0 * width + 1e-5 + off);
+        let body = rim(polygon(&outline), hole.clone(), 4.0);
+        let got = raised(&body, &lip((2.0, 2.0, 4.0), width, 3.0, Rim::Outer));
+        if stays {
+            let round: f64 = (0..outline.len())
+                .map(|i| {
+                    let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
+                    (b.0 - a.0).abs() + (b.1 - a.1).abs()
+                })
+                .sum();
+            let foot = round * width - 4.0 * width * width;
+            let added = (volume(&got.unwrap()) - volume(&body)) / 3.0;
+            near(added, foot, &format!("{off:e}"));
+        } else {
+            assert_eq!(cause(got.unwrap_err()), LipCause::Profile, "{off:e}");
+        }
+    }
+}
+
+/// The check of the far edge and the contract at the end are one operation's work: a budget that is
+/// enough for either and not for both runs out in the contract. The report and a caller that
+/// meters its own budget have the sum, once, and the caller has it of a refused band as well.
+#[test]
+fn the_far_edge_and_the_contract_share_one_budget() {
+    let hole = polygon(&[(9.0, 6.0), (9.0, 14.0), (12.0, 14.0), (12.0, 6.0)]);
+    let on = |neck: f64| rim(polygon(&comb(60, neck)), hole.clone(), 4.0);
+    // the outcome on a grant, and what the caller is charged
+    let go = |body: &Brep, grant: u64| {
+        let mut parent = Budget::new(grant);
+        let l = lip((2.0, 2.0, 4.0), 1.6, 3.0, Rim::Outer);
+        let got = run_metered(&mut parent, |cx| raise_band(body, &l, cx));
+        (got, parent.used())
+    };
+    let enough = 1 << 40;
+    let clear = on(6.0);
+    let (made, spent) = go(&clear, enough);
+    let made = made.unwrap();
+    assert_eq!(made.report.work, spent);
+
+    let alone = {
+        let mut budget = Budget::new(enough);
+        let (doc, mut plain) = (doc(), PlainCx::new());
+        let (cx, contacts) = (&mut plain.cx(&doc), scx_check::Contacts::Refused);
+        scx_check::contract_since_with_budget(made.body.body(), &clear, cx, contacts, &mut budget)
+            .unwrap();
+        budget.used()
+    };
+    let before = spent - alone;
+    assert!(before > 0 && alone > 0, "{before} and {alone}");
+    let stage = |grant: u64| go(&clear, grant).0.map(|_| ()).map_err(|e| e.step().stage);
+    assert_eq!(stage(before - 1), Err(Stage::Select));
+    for grant in [before.max(alone), spent - 1] {
+        assert_eq!(stage(grant), Err(Stage::Contract), "{grant} of {spent}");
+    }
+    assert_eq!(stage(spent), Ok(()));
+
+    // refused by its last tooth, once the edges are read and the pairs looked for
+    let (refused, spent) = go(&on(3.0), enough);
+    assert_eq!(cause(refused.unwrap_err()), LipCause::Profile);
+    assert!(spent > before / 2, "{spent} for {before}");
+    let (short, spent) = go(&on(3.0), spent - 1);
+    assert!(matches!(cause(short.unwrap_err()), LipCause::Exhausted(_)));
+    assert!(spent > 0);
 }

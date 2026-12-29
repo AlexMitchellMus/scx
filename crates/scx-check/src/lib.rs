@@ -386,19 +386,35 @@ pub fn contract_since(
     cx: &mut Cx<'_>,
     contacts: Contacts,
 ) -> Result<Proved, ContractError> {
+    let mut budget = cx.budget();
+    contract_since_with_budget(body, base, cx, contacts, &mut budget)
+}
+
+/// As [`contract_since`], spending the caller's remaining work across this check
+/// and any earlier steps of the same operation.
+///
+/// # Errors
+///
+/// As [`contract`].
+pub fn contract_since_with_budget(
+    body: &Brep,
+    base: &Brep,
+    cx: &mut Cx<'_>,
+    contacts: Contacts,
+    budget: &mut Budget,
+) -> Result<Proved, ContractError> {
     let Some(cert) = base.contract_proof().filter(|c| c.contacts == contacts) else {
-        return contract(body, cx, contacts);
+        return contract_with_budget(body, cx, contacts, budget);
     };
     let Some(since) = body.changed_since(base) else {
-        return contract(body, cx, contacts);
+        return contract_with_budget(body, cx, contacts, budget);
     };
     let reach = Reach::of(body, &since, contacts);
-    let mut budget = cx.budget();
-    structure(body, &reach, contacts, &mut budget)?;
+    structure(body, &reach, contacts, budget)?;
     bounded(body, Some(&reach.bounded))?;
-    let known = outward(body, Some((base, cert)), cx.scratch, &mut budget, cx.stop)
-        .map_err(contract_mass)?;
-    nest::nested(body, &known, reach.nest.as_ref(), &mut budget, cx.stop)?;
+    let known =
+        outward(body, Some((base, cert)), cx.scratch, budget, cx.stop).map_err(contract_mass)?;
+    nest::nested(body, &known, reach.nest.as_ref(), budget, cx.stop)?;
     keep(body, contacts, &known);
     Ok(Proved {
         body: body.clone(),
