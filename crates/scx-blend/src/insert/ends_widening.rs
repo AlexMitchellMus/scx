@@ -27,8 +27,8 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use super::{InsertError, step_read, step_within, widening};
-use crate::ends::in_order;
+use super::{InsertError, feet_behind, step_read, step_within, widening};
+use crate::ends::{Openings, in_order};
 use crate::flat::Halt;
 use crate::{BlendAsk, BlendEnd, BlendOptions, Chamfer, EndAt, EndStyle, Size};
 
@@ -221,7 +221,7 @@ fn read(
     with(|cx| {
         let mut budget = Budget::unlimited();
         let ends: Vec<(BlendEnd, EndStyle)> =
-            crate::ends::asked(b, asks, opts, &mut budget, cx.stop)?;
+            crate::ends::asked(b, asks, opts, Openings::Read, &mut budget, cx)?;
         let first = budget.used();
         let mut budget = Budget::new(limit);
         let wide = widening(b, asks, &ends, &mut budget, cx);
@@ -276,6 +276,37 @@ fn an_end_past_a_seam_is_read_on_its_piece_and_said_of_the_pick() {
         let was = |p: Point3| b.vertices().any(|v| v.point().distance(p) < 1e-9);
         let mut new = made.done.body.vertices().map(scx_brep::Vertex::point);
         assert!(new.all(|p| p.y <= 15.0 + 1e-9 || was(p)));
+    }
+}
+
+/// Run on past a seam is not built over the opening: it is refused by name at that end, not stopped in silence, asked
+/// for the end or for the whole blend.
+#[test]
+fn a_run_on_past_a_seam_is_refused_by_name() {
+    let b = slit();
+    let pick = edge_on(&b, [0.0, -7.0, 30.0]);
+    let end = vertex_at(&b, [0.0, 15.0, 30.0]);
+    let asks = [chamfer(vec![pick], 2.0)];
+    let whole = BlendOptions {
+        ends: EndStyle::RunOn,
+        ..BlendOptions::default()
+    };
+    let one = BlendOptions {
+        end_at: vec![EndAt {
+            edge: pick,
+            vertex: end,
+            style: EndStyle::RunOn,
+        }],
+        ..square()
+    };
+    for opts in [whole, one] {
+        let made = with(|cx| step_within(&b, &asks, &opts, cx));
+        let Err(InsertError::EndStyle { vertex, why, .. }) = made else {
+            panic!("{made:?}");
+        };
+        assert_eq!(vertex, end);
+        let not = crate::EndAtWhy::NoChoice(crate::NoChoice::NotFollowed);
+        assert!(why == not, "{why:?}");
     }
 }
 
@@ -340,7 +371,7 @@ fn a_short_grant_and_a_stop_end_the_reading_of_the_ends() {
     let mut scratch = Scratch::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let mut budget = Budget::unlimited();
-    let ends = crate::ends::asked(&b, &asks, &square(), &mut budget, &stop).unwrap();
+    let ends = crate::ends::asked(&b, &asks, &square(), Openings::Read, &mut budget, &cx).unwrap();
     for limit in [0, 1, 5, all / 4, all / 2, all - 1] {
         let mut budget = Budget::new(limit);
         let made = widening(&b, &asks, &ends, &mut budget, &mut cx);
@@ -353,6 +384,52 @@ fn a_short_grant_and_a_stop_end_the_reading_of_the_ends() {
     stop.set();
     let mut budget = Budget::unlimited();
     let made = widening(&b, &asks, &ends, &mut budget, &mut cx);
+    assert!(matches!(made, Err(InsertError::Stopped)));
+    assert_eq!(budget.used(), 0);
+}
+
+/// The feet a blend runs on to are read in step with the number of ends, and on any less than that takes the
+/// reading runs out by name; a stop ends it before anything is read.
+#[test]
+fn a_short_grant_and_a_stop_end_the_reading_of_the_feet_behind() {
+    let run_on = |n: u32| {
+        let (b, picks) = comb(n);
+        let ends = picks.iter().flat_map(|&edge| {
+            let e = b.edge(edge).unwrap();
+            [e.start().id(), e.end().id()].map(|vertex| EndAt {
+                edge,
+                vertex,
+                style: EndStyle::RunOn,
+            })
+        });
+        let ends: Vec<EndAt> = ends.collect();
+        (b, [chamfer(picks, 2.0)], ends)
+    };
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::new();
+    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let work = [4, 8, 16].map(|n| {
+        let (b, asks, ends) = run_on(n);
+        let mut budget = Budget::unlimited();
+        let found = feet_behind(&b, &asks, &ends, &mut budget, &cx).unwrap();
+        assert_eq!(found.len(), 2 * n as usize);
+        budget.used()
+    });
+    assert!(work[1] <= 2 * work[0] + 50, "{work:?}");
+    assert!(work[2] <= 2 * work[1] + 50, "{work:?}");
+    let (b, asks, ends) = run_on(4);
+    let all = work[0];
+    for limit in [0, 1, 5, all / 4, all / 2, all - 1] {
+        let mut budget = Budget::new(limit);
+        let made = feet_behind(&b, &asks, &ends, &mut budget, &cx);
+        assert!(
+            matches!(made, Err(InsertError::Exhausted(_))),
+            "{limit} of {all}"
+        );
+    }
+    stop.set();
+    let mut budget = Budget::unlimited();
+    let made = feet_behind(&b, &asks, &ends, &mut budget, &cx);
     assert!(matches!(made, Err(InsertError::Stopped)));
     assert_eq!(budget.used(), 0);
 }
