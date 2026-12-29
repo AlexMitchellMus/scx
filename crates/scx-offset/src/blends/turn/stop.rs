@@ -690,6 +690,7 @@ pub(super) fn collect_ends(
     let mut ends = Vec::new();
     let mut known: BTreeSet<FaceId> = carried.iter().map(|c| c.face).collect();
     let mut read = BTreeMap::new();
+    let picks: BTreeSet<FaceId> = picks.iter().copied().collect();
     for round in carried.iter() {
         super::step(budget, stop)?;
         let Some(wall) = b.face(round.face) else {
@@ -700,7 +701,7 @@ pub(super) fn collect_ends(
         {
             continue;
         }
-        for bevel in tilted_bevels(b, round, picks, &mut read, (budget, stop))? {
+        for bevel in tilted_bevels(b, round, &picks, &mut read, (budget, stop))? {
             if known.insert(bevel.face) {
                 ends.push(bevel);
             }
@@ -708,6 +709,9 @@ pub(super) fn collect_ends(
         for u in wall.uses() {
             super::step(budget, stop)?;
             let edge = u.edge();
+            for _ in edge.fins() {
+                super::step(budget, stop)?;
+            }
             if !matches!(
                 edge.shape(),
                 EdgeShape::Curve {
@@ -745,8 +749,8 @@ pub(super) fn collect_ends(
 fn tilted_bevels(
     b: &Brep,
     round: &Carried,
-    picks: &[FaceId],
-    read: &mut BTreeMap<FaceId, Option<Walls>>,
+    picks: &BTreeSet<FaceId>,
+    read: &mut BTreeMap<FaceId, Option<(Walls, bool)>>,
     (budget, stop): (&mut Budget, &Stop),
 ) -> Result<Vec<Carried>, OffsetError> {
     let mut pay = |n: usize| {
@@ -776,15 +780,22 @@ fn tilted_bevels(
         if s.base().blend().section() != super::Section::Chord {
             continue;
         }
-        let walls = match read.entry(id) {
+        // with whether a flat is among them, told once for all the rounds it stands beside
+        let known = match read.entry(id) {
             Entry::Occupied(known) => known.into_mut(),
-            Entry::Vacant(new) => new.insert(beside(b, &own, (id, s), &mut pay)?),
+            Entry::Vacant(new) => {
+                let walls = beside(b, &own, (id, s), &mut pay)?;
+                new.insert(walls.map(|walls| {
+                    let capped = walls.iter().any(|w| w.keys().any(flat));
+                    (walls, capped)
+                }))
+            }
         };
         // before the sizes: the bevel of two other faces is not this rule's to refuse
-        let Some(walls) = walls.as_ref().filter(|walls| {
-            walls.iter().any(|w| w.contains_key(&round.face))
-                && walls.iter().any(|w| w.keys().any(flat))
-        }) else {
+        let Some((walls, _)) = known
+            .as_ref()
+            .filter(|(walls, capped)| *capped && walls.iter().any(|w| w.contains_key(&round.face)))
+        else {
             continue;
         };
         let Some(on) = one_each(id, walls)? else {
@@ -821,6 +832,15 @@ fn end_blend(
     id: FaceId,
     (budget, stop): (&mut Budget, &Stop),
 ) -> Result<Option<Carried>, OffsetError> {
+    // what `second_blend` takes alone: a cap is no such blend, and its ends would be sought all round it
+    let four = |f: scx_brep::Face<'_>| {
+        matches!(f.surface(), Surface::Cone(_) | Surface::Torus(_))
+            && f.loops().len() == 1
+            && f.uses().take(5).count() == 4
+    };
+    if !b.face(id).is_some_and(four) {
+        return Ok(None);
+    }
     let ends = scx_blend::square_ends_of(b, &[id], budget, stop).map_err(super::flat_end::spent)?;
     let square: Vec<FaceId> = ends
         .iter()
@@ -944,15 +964,20 @@ fn second_blend(b: &Brep, round: &Carried, id: FaceId, square: &[FaceId]) -> Opt
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::{Definition, Pay, paid_box, poles, ran_over};
     use super::*;
     use crate::direct::move_faces;
     use scx_blend::{BlendAsk, Chamfer, EdgeLaw};
     use scx_brep::Document;
+    use scx_brep::UseGeom;
     use scx_brep::op::{Cx, PlainCx};
+    use scx_curve::Curve2;
     use scx_local::Motion;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::BlendSurface;
     use scx_surface::blend::{LawRound, Measure, Section};
 
     fn mm(x: f64) -> Length {
@@ -1059,7 +1084,7 @@ mod tests {
                 .fins()
                 .any(|n| match b.face(n.face).unwrap().surface() {
                     Surface::Procedural(p) => match p.definition() {
-                        super::super::super::Definition::Blend(s) => {
+                        Definition::Blend(s) => {
                             super::super::super::stored(&b, &own, n.face, s).is_err()
                         }
                         _ => false,
@@ -1118,5 +1143,191 @@ mod tests {
             (&mut Budget::new(u64::MAX), &Stop::new()),
         );
         assert!(format!("{out:?}").contains("Size"), "{out:?}");
+    }
+
+    /// `b` with the straight trim of the face `on` that `pick` takes held as a spline of `n` spans along
+    /// the same line.
+    fn dense(b: &Brep, on: FaceId, edge: EdgeId, n: usize, doc: Document) -> Brep {
+        let mut draft = b.edit();
+        let rec = draft.face_mut(on).unwrap();
+        let mut uses = rec.loops.iter_mut().flat_map(|l| &mut l.uses);
+        let held = uses.find(|u| u.edge == edge).unwrap();
+        let UseGeom::Pcurve { curve, interval } = &held.geom else {
+            panic!()
+        };
+        assert!(matches!(curve, Curve2::Line(_)));
+        let (a, w) = (interval.min(), interval.max() - interval.min());
+        let at: Vec<f64> = (0..=n)
+            .map(|k| {
+                if k == n {
+                    interval.max()
+                } else {
+                    a + w * k as f64 / n as f64
+                }
+            })
+            .collect();
+        let points = at.iter().map(|&t| {
+            let p = curve.point(t);
+            [p.x, p.y]
+        });
+        let points = points.collect();
+        let knots = std::iter::once(a)
+            .chain(at)
+            .chain([interval.max()])
+            .collect();
+        let spline = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+        held.geom = UseGeom::Pcurve {
+            curve: Curve2::Nurbs(spline.into()),
+            interval: *interval,
+        };
+        draft.finish(&doc).unwrap().0
+    }
+
+    /// What `f` is asked to pay, step by step, and its result; `end` gives the error to end it with.
+    fn asked<T>(
+        f: impl FnOnce(&mut Pay<'_>) -> Result<T, OffsetError>,
+        mut end: impl FnMut(&[usize]) -> Option<OffsetError>,
+    ) -> (Result<T, OffsetError>, Vec<usize>) {
+        let mut steps = Vec::new();
+        let out = f(&mut |n| {
+            steps.push(n);
+            end(&steps).map_or(Ok(()), Err)
+        });
+        (out, steps)
+    }
+
+    fn definition(b: &Brep, id: FaceId) -> BlendSurface {
+        let Surface::Procedural(p) = b.face(id).unwrap().surface() else {
+            panic!()
+        };
+        let Definition::Blend(s) = p.definition() else {
+            panic!()
+        };
+        s.clone()
+    }
+
+    /// The bevel's lid, its flat neighbour with the most edges, and a straight edge of it away from the
+    /// bevel.
+    fn lid_of(b: &Brep, bevel: FaceId) -> (FaceId, EdgeId) {
+        let lid = b.face(bevel).unwrap().uses();
+        let lid = lid
+            .flat_map(|u| u.edge().fins().map(|n| b.face(n.face).unwrap()))
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+            .find(|f| f.uses().all(|u| u.edge().start().point().z > 5.))
+            .unwrap();
+        let far = |e: scx_brep::Edge<'_>| {
+            [e.start().point(), e.end().point()]
+                .iter()
+                .all(|p| p.x < 1.)
+        };
+        let edge = lid
+            .uses()
+            .map(scx_brep::Use::edge)
+            .find(|e| far(*e))
+            .unwrap();
+        (lid.id(), edge.id())
+    }
+
+    /// Four uses and a flat wall as before, one of the trims a spline of 10,000 spans: they are paid for
+    /// before the face is asked for its box. A face with a net under it pays for them again where each
+    /// trim is enclosed.
+    #[test]
+    fn a_dense_trim_beside_a_bevel_is_paid_before_it_is_read() {
+        const N: usize = 10_000;
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let (b, _) = stock(cx);
+        let (b, bevel) = chamfered(&b, Chamfer::Equal(mm(0.2)), cx);
+        let s = definition(&b, bevel);
+        let own = crate::read_nets::OwnSurfaces::new();
+        let (lid, edge) = lid_of(&b, bevel);
+        let read = |b: &Brep, end: &mut dyn FnMut(&[usize]) -> Option<OffsetError>| {
+            asked(|pay| beside(b, &own, (bevel, &s), pay), end)
+        };
+        let (plain, few) = read(&b, &mut |_| None);
+        let plain = plain.unwrap().unwrap();
+        assert!(one_each(bevel, &plain).unwrap().is_some());
+
+        let many = dense(&b, lid, edge, N, doc);
+        // out of money at the trim's points: they are the last asked for, before its box or its run
+        let (short, till) = read(&many, &mut |steps| {
+            (steps.last() > Some(&N)).then_some(OffsetError::Exhausted)
+        });
+        assert!(matches!(short, Err(OffsetError::Exhausted)));
+        assert_eq!(till.iter().filter(|&&n| n >= N).count(), 1);
+        let (first, paid) = read(&many, &mut |_| None);
+        assert_eq!(first.unwrap().unwrap(), plain);
+        let (all, less) = (paid.iter().sum::<usize>(), few.iter().sum::<usize>());
+        assert!(all >= less + N, "{all} {less}");
+
+        let face = many.face(lid).unwrap();
+        let (ran, twice) = asked(|pay| ran_over(face, pay), |_| None);
+        assert!(ran.unwrap().is_some());
+        // its control points in the outline, and its spans before it is enclosed
+        assert!(twice.iter().filter(|&&n| n >= N).count() >= 2, "{twice:?}");
+    }
+
+    /// Ended at any step, reading what is beside a bevel does no more: no step is asked for after it.
+    #[test]
+    fn a_stop_inside_the_look_beside_a_bevel_ends_it() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let (b, _) = stock(cx);
+        let (b, bevel) = chamfered(&b, Chamfer::Equal(mm(0.2)), cx);
+        let s = definition(&b, bevel);
+        let own = crate::read_nets::OwnSurfaces::new();
+        let look = |pay: &mut Pay<'_>| beside(&b, &own, (bevel, &s), pay);
+        let (_, steps) = asked(look, |_| None);
+        assert!(steps.len() > 10);
+        for k in 1..=steps.len() {
+            let (out, made) = asked(look, |s| (s.len() == k).then_some(OffsetError::Stopped));
+            assert!(matches!(out, Err(OffsetError::Stopped)), "{k}");
+            assert_eq!(made, steps[..k]);
+        }
+    }
+
+    /// A lid with many holes in it is paid for loop by loop: out of money at the third, the others are
+    /// not looked at.
+    #[test]
+    fn a_wall_of_many_loops_is_paid_loop_by_loop() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let (mut b, _) = stock(cx);
+        for k in 0..6 {
+            let foot = Point3::new(1.5 + f64::from(k), 5., -5.);
+            let at = Frame::new(foot, Vec3::Z, Vec3::X).unwrap();
+            let pin = scx_make::cylinder(&at, mm(0.3), mm(30.), cx).unwrap().body;
+            let cut = scx_boolean::boolean(&b, &pin, scx_boolean::BooleanOp::Subtract, cx);
+            b = cut.unwrap().body;
+        }
+        let (b, bevel) = chamfered(&b, Chamfer::Equal(mm(0.2)), cx);
+        let (lid, _) = lid_of(&b, bevel);
+        let lid = b.face(lid).unwrap();
+        assert_eq!(lid.loops().len(), 7);
+        // a loop's uses, then the control points of each trim of it
+        let outline: Vec<Vec<usize>> = (lid.loops())
+            .map(|l| {
+                let trims = l.uses().map(|u| match u.geom() {
+                    UseGeom::Pcurve { curve, .. } => poles(curve),
+                    UseGeom::Point(_) => panic!(),
+                });
+                std::iter::once(1 + l.len()).chain(trims).collect()
+            })
+            .collect();
+        let till = outline[..2].concat().len() + 1;
+        let (out, steps) = asked(
+            |pay| paid_box(lid, pay),
+            |steps| (steps.len() == till).then_some(OffsetError::Exhausted),
+        );
+        assert!(matches!(out, Err(OffsetError::Exhausted)));
+        assert_eq!(steps, outline.concat()[..till]);
+        assert_eq!(steps.last(), outline[2].first());
+        // and read whole, every loop is
+        let (whole, steps) = asked(|pay| paid_box(lid, pay), |_| None);
+        assert!(whole.unwrap().is_some());
+        assert!(steps.starts_with(&outline.concat()));
     }
 }
