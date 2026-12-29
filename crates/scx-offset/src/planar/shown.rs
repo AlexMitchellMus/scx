@@ -8,6 +8,14 @@
 //! counted less than nothing is air. Where it shows, the body would be off by that piece, and the move is
 //! refused.
 //!
+//! Where one of the edge's two faces moves alone, the ends are not taken for granted: the roof may fold
+//! again, and what ends the piece is then another face. The moved face's own outline tells. Past the edge's
+//! other end nothing of that face is left; the raw outline runs there along the edge that turned and back
+//! along the folds. Where it goes round what lies between the wrong way, that is less than nothing, and the
+//! clean-up drops it. Where it goes round it the right way, a piece of the wall is left that bounds what must
+//! not be there. It is asked beside every stretch of the edge between two corners or crossings of the outline,
+//! so no such piece lies between two places. The tetrahedron is asked only where both faces move.
+//!
 //! Only an edge of the moved face is looked at, between faces that stay at its two ends. Where a face at the
 //! end moves past the edge, the same piece may be what is asked (a tread raised past the next one), and
 //! this does not tell the two apart.
@@ -16,10 +24,10 @@
 //! no body: a piece that shows at none, or where the number lies too near a half to be told, leaves the
 //! move as it was.
 
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 
-use super::Pl;
-use super::meet3;
+use super::{Pl, Src, meet3};
 
 /// An edge of the raw offset that comes out the other way round.
 #[derive(Debug, Clone, Copy)]
@@ -32,6 +40,63 @@ pub(super) struct Turned {
     pub to: [Vec3; 2],
     /// Whether the loop runs the other way round the face's outward normal.
     pub back: bool,
+    /// The one of its two faces that moves, where the other stays.
+    pub alone: Option<Src>,
+}
+
+/// The plane of a face with an edge of it that comes out the other way round: the edge along the first axis,
+/// from 0, the face's outline anticlockwise.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Line {
+    from: Vec3,
+    along: Vec3,
+    up: Vec3,
+    long: f64,
+}
+
+impl Line {
+    /// `None` where the edge has no length. `out` is the way the face looks.
+    pub(super) fn new([from, to]: [Vec3; 2], out: Vec3) -> Option<Self> {
+        let along = (to - from).normalized()?.as_vec();
+        let up = out.cross(along).normalized()?.as_vec();
+        let long = (to - from).length();
+        Some(Self {
+            from,
+            along,
+            up,
+            long,
+        })
+    }
+
+    pub(super) fn at(&self, p: Vec3) -> Point2 {
+        let v = p - self.from;
+        Point2::new(v.dot(self.along), v.dot(self.up))
+    }
+
+    pub(super) fn ends(&self) -> Vec<f64> {
+        vec![0.0, self.long]
+    }
+
+    /// Adds where along the edge the outline `pts` turns or crosses the edge's line.
+    pub(super) fn cuts(&self, pts: &[Point2], cuts: &mut Vec<f64>) {
+        let next = pts.iter().cycle().skip(1);
+        for (a, b) in pts.iter().zip(next) {
+            cuts.push(a.x);
+            if (a.y < 0.0) != (b.y < 0.0) {
+                cuts.push(a.x + (b.x - a.x) * (a.y / (a.y - b.y)));
+            }
+        }
+        cuts.retain(|&x| (0.0..=self.long).contains(&x));
+    }
+
+    /// The places `by` off the edge on either side, one pair to each stretch between two `cuts` that is
+    /// longer than `by`. The outline runs straight there, so none thicker than twice `by` is missed.
+    pub(super) fn beside(mut cuts: Vec<f64>, by: f64) -> impl Iterator<Item = Point2> {
+        cuts.sort_by(f64::total_cmp);
+        let next = cuts.clone().into_iter().skip(1);
+        let runs = cuts.into_iter().zip(next).filter(move |(a, b)| b - a > by);
+        runs.flat_map(move |(a, b)| [by, -by].map(|y| Point2::new(0.5 * (a + b), y)))
+    }
 }
 
 /// The tetrahedron counted beside the body.
@@ -89,7 +154,20 @@ mod tests {
             ends: [pl(1.0, 0.0, 0.0, 0.0), pl(1.0, 1.0, 1.0, 3.0)],
             to: [Vec3::new(0.0, 0.0, 0.0), Vec3::new(3.0, 0.0, 0.0)],
             back,
+            alone: None,
         }
+    }
+
+    #[test]
+    fn an_outline_is_asked_between_its_corners_and_its_crossings() {
+        let line = Line::new([Vec3::ZERO, Vec3::X * 4.0], Vec3::Z).unwrap();
+        // Over the edge up to 1, under it from there to 3, over it again.
+        let pts = [[0.0, 1.0], [2.0, -1.0], [4.0, 1.0], [4.0, 3.0], [0.0, 3.0]];
+        let pts = pts.map(|[x, y]| line.at(Vec3::new(x, y, 0.0)));
+        let mut cuts = line.ends();
+        line.cuts(&pts, &mut cuts);
+        let xs: Vec<f64> = Line::beside(cuts, 0.01).map(|p| p.x).step_by(2).collect();
+        assert_eq!(xs, [0.5, 1.5, 2.5, 3.5]);
     }
 
     #[test]

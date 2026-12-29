@@ -1105,6 +1105,10 @@ impl Soup {
                         let [a, z] = [ended(i, i0), ended(i1, i1)];
                         let it = backs.entry(u.edge().id()).or_insert_with(|| Round {
                             start: u.start().id(),
+                            faces: [
+                                Some(face.id()),
+                                u.edge().fins().map(|f| f.face).find(|&f| f != face.id()),
+                            ],
                             sides: [fk, get(&across, i, 0)],
                             moves: [me.d != 0.0, !still(i)],
                             ends: [None; 2],
@@ -1379,7 +1383,16 @@ impl Soup {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, OffsetError> {
-        for piece in passed.iter().filter_map(|t| t.piece(tol)) {
+        for it in passed {
+            if let Some(src) = it.alone {
+                if self.left_past(it, src, tol, budget, stop)? {
+                    return Ok(true);
+                }
+                continue;
+            }
+            let Some(piece) = it.piece(tol) else {
+                continue;
+            };
             for q in piece.places() {
                 let raw = self.polys.iter().map(|p| {
                     let at = |&i: &usize| get(&self.points, i, ZERO);
@@ -1398,6 +1411,43 @@ impl Soup {
                 if given.keeps(true, was) != given.keeps(false, was) {
                     return Ok(true);
                 }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether the face `src`, the only one at the edge `it` that moves, is left with a piece of itself along
+    /// that edge ([`shown`]).
+    fn left_past(
+        &self,
+        it: &shown::Turned,
+        src: Src,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
+        let mine = || self.polys.iter().filter(|p| p.src == src);
+        read(budget, self.polys.len(), stop)?;
+        let Some(n) = mine().next().map(|p| self.area(p)) else {
+            return Ok(false);
+        };
+        let out = self.looks.get(&src).copied().unwrap_or(n);
+        let Some(line) = shown::Line::new(it.to, out) else {
+            return Ok(false);
+        };
+        let mut cuts = line.ends();
+        for poly in mine() {
+            read(budget, poly.pts.len(), stop)?;
+            let pts: Vec<Point2> = poly.pts.iter().map(|&i| line.at(self.point(i))).collect();
+            line.cuts(&pts, &mut cuts);
+        }
+        for q in shown::Line::beside(cuts, APART * tol) {
+            let mut round = 0;
+            for poly in mine() {
+                round += wind_paid(&poly.pts, |&i| line.at(self.point(i)), q, budget, stop)?;
+            }
+            if round > 0 {
+                return Ok(true);
             }
         }
         Ok(false)
@@ -1992,7 +2042,8 @@ fn canonical(pl: Pl) -> (Vec3, f64) {
 struct Round {
     /// Where the use it was first read from starts.
     start: VertexId,
-    /// The planes of its two faces, that use's first, and whether each moves.
+    /// Its two faces, that use's first, their planes, and whether each moves.
+    faces: [Option<FaceId>; 2],
     sides: [Key; 2],
     moves: [bool; 2],
     /// The plane that ends it at either end, and whether that one stays.
@@ -2016,6 +2067,10 @@ impl Round {
             ends: [a, z].map(plane),
             to: self.to,
             back: self.back,
+            alone: match (self.moves, self.faces) {
+                ([true, false], [Some(f), _]) | ([false, true], [_, Some(f)]) => Some(Src::Face(f)),
+                _ => None,
+            },
         })
     }
 }

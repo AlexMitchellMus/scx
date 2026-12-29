@@ -29,12 +29,15 @@ const BOTH: Folds = &[(-1.5, 0.2), (0.0, 0.4)];
 /// Folds a thousandth and a ten-thousandth of a millimetre before the corner.
 const NEAR: Folds = &[(-0.001, 0.2), (0.0, 0.4)];
 const NEARER: Folds = &[(-0.0001, 0.2), (0.0, 0.4)];
-/// A short ramp down, and level again.
+/// A short ramp up, or down, and level again.
+const RAMP: Folds = &[(-2.0, 0.5), (-1.0, 0.0)];
 const DIP: Folds = &[(-2.0, -0.5), (-1.0, 0.0)];
 /// Two folds close together: steeper up, and down and up.
 const STEEPER: Folds = &[(-1.5, 0.2), (-1.49, 0.4)];
 const NOTCH: Folds = &[(-1.5, -0.2), (-1.49, 0.3)];
 /// The second fold at the corner of the two walls.
+/// Two folds up, the second less steep: the first run of the roof lies above the last one gone on.
+const LESS: Folds = &[(-2.0, 0.5), (-1.0, 0.25)];
 const CROWN: Folds = &[(-1.0, 0.2), (0.0, -0.2)];
 const SHORT_CROWN: Folds = &[(-0.01, 0.2), (0.0, -0.2)];
 const SHORT: Folds = &[(-0.01, 0.2), (0.0, 0.4)];
@@ -280,6 +283,22 @@ fn a_wall_with_no_piece_that_shows_moves() {
     }
 }
 
+/// The edge turns back past the ramp's other end too. Its piece, taken with the ramp's plane alone, reaches
+/// under the level roof, where the ramp is not: nothing is wrong there, and the move is made.
+#[test]
+fn a_wall_moves_past_a_short_ramp() {
+    for pocket in [false, true] {
+        for by in [0.15, 0.4, 0.9] {
+            for at in [0.0, 100.0] {
+                let it = (pocket, -12.0, 0.25, RAMP, by);
+                let (got, want) = (moved(it, at).unwrap(), by_hand(it));
+                assert!((got - want).abs() < 1e-6, "{it:?}: {got} for {want}");
+            }
+        }
+    }
+}
+
+/// The other way round the piece at the same edge shows.
 #[test]
 fn a_wall_past_a_short_dip_is_right_or_refused() {
     for pocket in [false, true] {
@@ -329,6 +348,16 @@ fn a_pockets_wall_past_a_fold_at_its_corner_is_refused() {
     for pocket in [false, true] {
         for by in [0.3, 1.0] {
             assert!(moved((pocket, -12.0, 0.12, AT_CORNER, by), 0.0).is_none());
+        }
+    }
+}
+
+/// What is wrong past the second fold lies over the last run of the roof gone on, not under it.
+#[test]
+fn a_wall_past_a_roof_that_levels_off_is_right_or_refused() {
+    for pocket in [false, true] {
+        for (fall, by) in [(0.25, 0.9), (-0.25, -2.4)] {
+            right_or_refused((pocket, -12.0, fall, LESS, by), 0.0, 1e-6);
         }
     }
 }
