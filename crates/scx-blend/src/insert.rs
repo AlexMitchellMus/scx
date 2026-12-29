@@ -1432,6 +1432,12 @@ pub enum InsertError {
         /// The edge that meets it, or whose rail does (the piece itself where no one edge does).
         edge: EdgeId,
     },
+    /// Whether the feet of two seams on a ring the blend uses up are one point or two is not told by
+    /// their stored places, so far from the origin that rounding hides the resolution (row `PF11782`).
+    SeamFeet {
+        /// The face the ring is, or the rims lie on.
+        face: FaceId,
+    },
     /// Whether the step face at a round's end, a net, stays on the end cap's plane is not decided,
     /// so neither is whether the cap would cover it (row `PF7720`).
     StepFace {
@@ -2326,6 +2332,7 @@ impl InsertError {
             | Self::RunOn { .. }
             | Self::SeamUndecided { .. }
             | Self::StepFace { .. }
+            | Self::SeamFeet { .. }
             | Self::AtPole { .. } => ErrorKind::Unsupported,
             Self::RollRefused { why, .. } => why.kind(),
             Self::RestUnsettled { gap: Err(e), .. } => e.kind(),
@@ -2415,6 +2422,7 @@ impl InsertError {
             Self::SeamAcross { .. } => "blend_seam_across",
             Self::SeamUndecided { .. } => "blend_seam_undecided",
             Self::StepFace { .. } => "blend_step_face",
+            Self::SeamFeet { .. } => "blend_seam_feet",
             Self::RollRefused { .. } => "blend_roll_refused",
             Self::Touching { .. } => "blend_touching_faces",
             Self::RimCone { .. } => "blend_rim_cone",
@@ -2897,6 +2905,10 @@ impl fmt::Display for InsertError {
             Self::StepFace { .. } => write!(
                 f,
                 "whether the step face at the round's end stays on the end's plane is not decided (row PF7720)"
+            ),
+            Self::SeamFeet { .. } => write!(
+                f,
+                "whether two seams end at one point or at two on the ring the blend uses up is not told so far from the origin (row PF11782)"
             ),
             Self::SeamUndecided { .. } => write!(
                 f,
@@ -23004,7 +23016,7 @@ struct NotOne {
     other_end: Option<VertexId>,
     /// How a rail that is a whole rim runs on at its one vertex: another rim's, a foot of its own
     /// along it ([`ring::one_foot`], row PF11782).
-    rim: Option<Vec3>,
+    rim: Option<ring::Way>,
 }
 
 /// A vertex made at an old vertex's corner, and the supports of the rails that end at it.
@@ -23331,7 +23343,7 @@ struct Insert<'a> {
     exit_verts: BTreeSet<VertexId>,
     /// The vertices of the rails that are whole rims, each with its face and how the rim runs on there
     /// (row PF11782).
-    rims: BTreeMap<VertexId, (FaceId, Vec3)>,
+    rims: BTreeMap<VertexId, (FaceId, ring::Way)>,
     /// Row `PF10807`: the vertices an opened line parted ([`taken`]).
     opened: Partners,
     /// The retries the edges made took on the way: a spoke traced by the general intersector
@@ -26492,9 +26504,8 @@ impl Insert<'_> {
                 // row PF2639: each end and cut of the rail is told apart from other new
                 // vertices by its run's bound there, not by the worst span of any run
                 let rim = closed
-                    .then(|| r.curve().tangent_dir(over.min(), Approach::Above))
-                    .flatten()
-                    .map(Vec3::from);
+                    .then(|| ring::Way::of(r.curve(), over, over.min(), Approach::Above))
+                    .flatten();
                 let own = NotOne {
                     rim,
                     other_end: None,
@@ -32504,6 +32515,7 @@ impl Insert<'_> {
         // edge at a tangency (the drum's rim round whose rail meets the boss's rim there): the
         // point is held once, and `at` reaches it as its own
         let stop = self.stop;
+        let untold = std::sync::OnceLock::new();
         let found = taken(
             &self.verts,
             [at, across],
@@ -32516,9 +32528,13 @@ impl Insert<'_> {
                     let &(on, its) = self.rims.get(&n.id)?;
                     (n.at != at && Some(on) == face).then_some([Some(way), Some(its)])
                 });
-                other
-                    .is_none_or(|ways| ring::one_foot([p, n.point], ways, whole, self.res))
-                    .then_some(d)
+                let one = other.map_or(Some(true), |ways| {
+                    ring::one_foot([p, n.point], ways, whole, self.res)
+                });
+                if one.is_none() {
+                    untold.get_or_init(|| ());
+                }
+                (one == Some(true)).then_some(d)
             },
             |work| {
                 stop.check().map_err(|_| InsertError::Stopped)?;
@@ -32529,6 +32545,9 @@ impl Insert<'_> {
             Untaken::Pair(v) => self.two_at_one(v, p),
             Untaken::Cut(e) => e,
         })?;
+        if let (None, true, Some(face)) = (&found, untold.get().is_some(), face) {
+            return Err(InsertError::SeamFeet { face });
+        }
         if let Some((k, own)) = found
             && let Some(n) = self.verts.get_mut(k)
         {
@@ -39350,7 +39369,9 @@ impl Insert<'_> {
                     }
                     _ => None,
                 });
-                if !ring::one_foot([pa, pb], ways, self.reach + more, self.res) {
+                let one = ring::one_foot([pa, pb], ways, self.reach + more, self.res)
+                    .ok_or(InsertError::SeamFeet { face })?;
+                if !one {
                     self.arc_ring(face, corners, touched, new_edges, &mut made, budget)?;
                     // Already proved a ring of no width. If the pieces did not match,
                     // leaving the face standing is not an option.
@@ -42669,6 +42690,7 @@ impl scx_brep::Located for InsertError {
             | Self::StripInside { face }
             | Self::LoopSense { face }
             | Self::EndTurnsRound { face }
+            | Self::SeamFeet { face }
             | Self::EndFaceStops { face } => face.loci(),
             Self::Side { edge }
             | Self::RunOutDefect { edge, .. }
@@ -42791,6 +42813,7 @@ impl InsertError {
             | Self::StripInside { face }
             | Self::LoopSense { face }
             | Self::EndTurnsRound { face }
+            | Self::SeamFeet { face }
             | Self::EndFaceStops { face } => face.loci(),
             Self::Flatten { vertex, .. }
             | Self::Fans { vertex, .. }

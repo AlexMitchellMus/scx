@@ -12,6 +12,7 @@ use scx_brep::{Draft, EdgeId, EdgeShape, FaceId, FaceRecord, LoopRecord, VertexI
 use scx_curve::circle_gap::circle_on_arc;
 use scx_curve::{Circle, Curve, Inversion};
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
@@ -22,7 +23,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::pcurve_of;
 
-use super::{InsertError, along_within, inside, invert_on, not_told, round_holds, same_circle};
+use super::{
+    InsertError, NOT_TOLD, along_within, inside, invert_on, not_told, round_holds, same_circle,
+};
 
 /// Pays for `steps` places about to be looked at, and looks whether to stop: before every walk of a
 /// ring's lists, one that finds nothing too.
@@ -406,18 +409,22 @@ impl<'a> RingReader<'a> {
             let Some(at) = self.point(v) else {
                 return Ok(None);
             };
-            let mut one = None;
+            let (mut one, mut untold) = (None, false);
             for &w in &olds {
                 self.pay(1, budget)?;
                 let ways =
                     [(&news_way, v), (&olds_way, w)].map(|(x, v)| x.get(&v).copied().flatten());
-                if self
+                let said = self
                     .point(w)
-                    .is_some_and(|p| one_foot([at, p], ways, within, self.res))
-                {
+                    .map_or(Some(false), |p| one_foot([at, p], ways, within, self.res));
+                if said == Some(true) {
                     one = Some(w);
                     break;
                 }
+                untold |= said.is_none();
+            }
+            if one.is_none() && untold {
+                return Err(InsertError::SeamFeet { face: self.face });
             }
             let Some(w) = one else { continue };
             let [keep, gone] = (self.survivor)([w, v], budget)?;
@@ -620,20 +627,55 @@ fn one_axis(a: &Circle, b: &Circle) -> bool {
         && (p - q).cross(z).length() <= rounding_of_copies(far).mm()
 }
 
-/// Which way a rim runs on through each of its vertices, a unit vector; `None` where it turns there.
-/// The rim's edges are given by their curves, runs and ends.
+/// How a rim runs on through one of its vertices.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Way {
+    /// Which way, a unit vector.
+    dir: Vec3,
+    /// The size of what the curve's points are summed from, about its own middle: what their rounding
+    /// goes by beside that of the coordinates themselves.
+    size: f64,
+}
+
+impl Way {
+    /// How `curve` runs at `t`, read on the side `from`, over the run `over`.
+    pub(super) fn of(curve: &Curve, over: Extent1d, t: f64, from: Approach) -> Option<Self> {
+        let size = match curve {
+            Curve::Line(_) => 0.0,
+            Curve::Circle(c) => c.radius().mm(),
+            _ => {
+                let foot = curve.point(t);
+                [over.min(), over.mid(), over.max()]
+                    .map(|t| (curve.point(t) - foot).length())
+                    .into_iter()
+                    .fold(0.0, f64::max)
+            }
+        };
+        let dir = curve.tangent_dir(t, from).map(Vec3::from)?;
+        Some(Self { dir, size })
+    }
+}
+
+/// How a rim runs on through each of its vertices; `None` where it turns there. The rim's edges are
+/// given by their curves, runs and ends.
 pub(super) fn ways_of(
     side: &[(&Curve, Extent1d, [VertexId; 2])],
-) -> BTreeMap<VertexId, Option<Vec3>> {
-    let mut ways: BTreeMap<VertexId, Option<Vec3>> = BTreeMap::new();
+) -> BTreeMap<VertexId, Option<Way>> {
+    let mut ways: BTreeMap<VertexId, Option<Way>> = BTreeMap::new();
     for (curve, over, ends) in side {
         let at = [(over.min(), Approach::Above), (over.max(), Approach::Below)];
         for (&v, (t, from)) in ends.iter().zip(at) {
-            let way = curve.tangent_dir(t, from).map(Vec3::from);
+            let way = Way::of(curve, *over, t, from);
             ways.entry(v)
                 .and_modify(|had| {
-                    *had = had
-                        .filter(|a| way.is_some_and(|b| a.is_parallel_to(b, PARALLEL_ANGLE_RAD)));
+                    *had = had.zip(way).and_then(|(a, b)| {
+                        a.dir
+                            .is_parallel_to(b.dir, PARALLEL_ANGLE_RAD)
+                            .then(|| Way {
+                                size: a.size.max(b.size),
+                                ..a
+                            })
+                    });
                 })
                 .or_insert(way);
         }
@@ -642,33 +684,64 @@ pub(super) fn ways_of(
 }
 
 /// Whether the feet `at` of two seams on a ring's two rims are one point of the one rim that is left
-/// (row `PF11782`), `ways` how each rim runs on there ([`ways_of`]), the rims one `within` that.
+/// (row `PF11782`), `ways` how each rim runs on there ([`ways_of`]), the rims one `within` that. `None`
+/// where the stored points do not say.
 ///
 /// The rims are one within the reach, which is more than the resolution: across the rim the feet may be
 /// the ring's width apart and are one point still. Along it they are two places as any two are, the
 /// resolution or more apart, and only two nearer than that are one. One vertex for both ends a seam
-/// beside the ruling its wall closes on, and a wall closes on no more than the resolution. What the
-/// rounding of the stored coordinates may take off counts for two: an edge that much short of the
-/// resolution still stands. At a corner of either rim there is no along: one ball says.
+/// beside the ruling its wall closes on, and a wall closes on no more than the resolution. At a corner
+/// of either rim there is no along: one ball says.
+///
+/// How far apart they are along the rim is the difference of the two points, which is near exact, and
+/// is off by what each was rounded by along the rim ([`off_along`]): how far out the feet are square to
+/// the rim says nothing. A distance that is the resolution as far as that tells is the resolution, and
+/// two; where it tells no better than [`NOT_TOLD`] of the resolution, there is no answer.
 pub(super) fn one_foot(
     at: [Point3; 2],
-    ways: [Option<Vec3>; 2],
+    ways: [Option<Way>; 2],
     within: f64,
     res: Resolution,
-) -> bool {
+) -> Option<bool> {
     let [p, q] = at;
     let apart = q - p;
     let [Some(a), Some(b)] = ways else {
-        return apart.length() <= within;
+        return Some(apart.length() <= within);
     };
-    let far = [p.x, p.y, p.z, q.x, q.y, q.z]
+    let zone = res.zone().mm();
+    let said = [a, b].map(|way| {
+        let along = apart.dot(way.dir);
+        if (apart - way.dir * along).length() > within {
+            return Some(false);
+        }
+        let (along, off) = (along.abs(), off_along(at, way));
+        if along + off < zone {
+            Some(true)
+        } else if along - off >= zone || off <= NOT_TOLD * zone {
+            Some(false)
+        } else {
+            None
+        }
+    });
+    if said.contains(&Some(true)) {
+        Some(true)
+    } else if said.contains(&None) {
+        None
+    } else {
+        Some(false)
+    }
+}
+
+/// How far off the distance of the points `at` along `way` may be by their rounding: that of each
+/// coordinate, by its part of the way, and that of the sum about the rim's own middle each point is.
+fn off_along(at: [Point3; 2], way: Way) -> f64 {
+    let [p, q] = at;
+    let d = way.dir;
+    let places: f64 = [(d.x, p.x, q.x), (d.y, p.y, q.y), (d.z, p.z, q.z)]
         .into_iter()
-        .fold(0.0, |far: f64, x| far.max(x.abs()));
-    let least = res.zone().mm() - rounding_of_copies(far).mm();
-    [a, b].iter().any(|way| {
-        let along = apart.dot(*way);
-        along.abs() < least && (apart - *way * along).length() <= within
-    })
+        .map(|(d, p, q)| d.abs() * (p.abs() + q.abs()))
+        .sum();
+    gamma(4) * places + rounding_of_copies(way.size).mm()
 }
 
 /// The ends of `side`, each once.
@@ -998,28 +1071,67 @@ pub(super) mod tests {
     /// no along.
     #[test]
     fn two_feet_are_told_apart_along_the_rim_alone() {
+        // powers of two: 268 km, 4 295 km and up
+        const P28: f64 = 268_435_456.0;
+        const P32: f64 = 16.0 * P28;
+        const P36: f64 = 16.0 * P32;
+        const P40: f64 = 16.0 * P36;
         let res = Resolution::default();
-        let x = Some(Vec3::new(1.0, 0.0, 0.0));
-        let feet = |far: f64, along: f64, across: f64, ways| {
-            let p = Point3::new(far, 0.0, 0.0);
-            !one_foot([p, Point3::new(far + along, across, 0.0)], ways, 2e-5, res)
+        let x = |s: f64, size: f64| {
+            let dir = Vec3::new(s, 0.0, 0.0);
+            Some(Way { dir, size })
         };
-        for (along, two) in [
-            (0.0, false),
-            (9.9e-6, false),
-            (1e-5, true),
-            (1.1e-5, true),
-            (2e-5, true),
-        ] {
+        // the feet from `p`, the second `along` and `across` farther
+        let one = |p: [f64; 3], along: f64, across: f64, ways| {
+            let [x, y, z] = p;
+            let q = Point3::new(x + along, y + across, z);
+            one_foot([Point3::new(x, y, z), q], ways, 2e-5, res)
+        };
+        let gaps = [
+            (0.0, true),
+            (9.5e-6, true),
+            (9.9e-6, true),
+            (1e-5, false),
+            (1.1e-5, false),
+            (2e-5, false),
+        ];
+        for (along, is_one) in gaps {
             for along in [along, -along] {
-                for across in [0.0, 1.9e-5] {
-                    assert_eq!(feet(0.0, along, across, [x; 2]), two, "{along} {across}");
+                // both ways round, on lines and on circles of 10 m
+                for ways in [[x(1.0, 0.0); 2], [x(1.0, 1e4), x(-1.0, 1e4)]] {
+                    let what = format!("{along} {ways:?}");
+                    for across in [0.0, 1.9e-5] {
+                        assert_eq!(one([0.0; 3], along, across, ways), Some(is_one), "{what}");
+                    }
+                    // however far out square to the rim
+                    for far in [-1.0, P28, P32, -P40] {
+                        for p in [[0.0, far, 0.0], [0.0, 0.0, far], [0.0, far, far]] {
+                            assert_eq!(one(p, along, 0.0, ways), Some(is_one), "{what} {p:?}");
+                        }
+                    }
+                    // and so far along it that the points are rounded to steps of 1.5e-11
+                    assert_eq!(
+                        one([1e5, 0.0, 0.0], along, 0.0, ways),
+                        Some(is_one),
+                        "{what}"
+                    );
+                    // steps of 6e-8 tell all but the resolution itself, and what is as near to it
+                    let said = one([P28, 0.0, 0.0], along, 0.0, ways);
+                    let near = (along.abs() - 1e-5).abs() < 2e-7;
+                    assert_eq!(said, (!near).then_some(is_one), "{what}");
                 }
-                assert!(!feet(0.0, along, 0.0, [x, None]), "{along}");
-                // the sum there is rounded to steps of 1.5e-11
-                assert_eq!(feet(1e5, along, 0.0, [x; 2]), two, "{along} far out");
+                assert_eq!(one([0.0; 3], along, 0.0, [x(1.0, 0.0), None]), Some(true));
             }
         }
+        // steps of 1e-6: the same point is one, half as much again as the resolution is two, and
+        // neither side of it near by is told; of 1.5e-5, not even the same point
+        let along = |far: f64, d: f64| one([far, 0.0, 0.0], d, 0.0, [x(1.0, 0.0); 2]);
+        assert_eq!(along(P32, 0.0), Some(true));
+        assert_eq!(along(P32, 1.5e-5), Some(false));
+        for d in [9.5e-6, 1.1e-5] {
+            assert_eq!(along(P32, d), None);
+        }
+        assert_eq!(along(P36, 0.0), None);
     }
 
     /// Two edges that run on through a vertex, whichever way each is stored, give the rim its way
@@ -1053,7 +1165,7 @@ pub(super) mod tests {
             (&curves[2], over, [c, d]),
         ];
         let ways = ways_of(&side);
-        assert!(ways[&b].is_some_and(|w| w.x.abs() == 1.0));
+        assert!(ways[&b].is_some_and(|w| w.dir.x.abs() == 1.0));
         assert_eq!(ways[&c], None);
     }
 }

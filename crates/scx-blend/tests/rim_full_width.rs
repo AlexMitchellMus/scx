@@ -1113,11 +1113,16 @@ fn smooth_rounds_of_a_bore_and_the_side_beside_it_that_touch_say_what_they_owe()
 }
 
 /// A boss 14 x 20 less a hole of 10, `k` times the size, the seam of the hole's wall `turn` round from
-/// the boss's.
-fn bored_boss(k: f64, turn: f64) -> Brep {
+/// the boss's, its foot at the height `up`.
+fn bored_boss(k: f64, turn: f64, up: f64) -> Brep {
     let wall = |r: f64, z: f64, h: f64, seam: f64| {
         let (s, c) = scx_num::fmath::sin_cos(seam);
-        let at = Frame::new(Point3::new(0., 0., z * k), Vec3::Z, Vec3::new(c, s, 0.)).unwrap();
+        let at = Frame::new(
+            Point3::new(0., 0., up + z * k),
+            Vec3::Z,
+            Vec3::new(c, s, 0.),
+        )
+        .unwrap();
         cylinder(
             &at,
             mm(r * k),
@@ -1134,16 +1139,17 @@ fn bored_boss(k: f64, turn: f64) -> Brep {
     )
 }
 
-/// The top rim of radius `r k` of a [`bored_boss`] blended by `s k`.
+/// The rim of radius `r k` at the height `top` of a [`bored_boss`] blended by `s k`.
 fn blended(
     body: &Brep,
+    top: f64,
     k: f64,
     r: f64,
     (s, chamfer): (f64, bool),
     proofs: Proofs,
 ) -> Result<Brep, InsertError> {
     let (size, section) = size(s * k, chamfer);
-    let edges = rim(body, r * k, 20. * k);
+    let edges = rim(body, r * k, top);
     assert!(!edges.is_empty());
     let doc = Document::default();
     let (settings, mut scratch, stop) = (
@@ -1189,9 +1195,10 @@ fn a_ring_goes_however_near_the_two_seams_are() {
                         let turn = gap / (at * k);
                         for proofs in [Proofs::Prove, Proofs::Sample] {
                             let what = format!("{k} {other} {chamfer} {gap:e} {proofs:?}");
-                            let body = bored_boss(k, turn);
-                            let body = blended(&body, k, chamfered, (1., true), proofs).unwrap();
-                            let b = blended(&body, k, other, (3., chamfer), proofs)
+                            let body = bored_boss(k, turn, 0.);
+                            let body =
+                                blended(&body, 20. * k, k, chamfered, (1., true), proofs).unwrap();
+                            let b = blended(&body, 20. * k, k, other, (3., chamfer), proofs)
                                 .unwrap_or_else(|e| panic!("{what}: {e:?}"));
                             assert_eq!(b.faces().len(), 5, "{what}");
                             close(vol(&b) / (k * k * k), want);
@@ -1216,11 +1223,36 @@ fn two_rounds_meet_however_near_the_two_seams_are() {
         for gap in [gap, -gap] {
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let what = format!("{gap:e} {proofs:?}");
-                let b = both_rims(&bored_boss(1., gap / 12.), 20., 2., proofs)
+                let b = both_rims(&bored_boss(1., gap / 12., 0.), 20., 2., proofs)
                     .unwrap_or_else(|e| panic!("{what}: {e:?}"));
                 assert_eq!(b.faces().len(), 5, "{what}");
                 close(vol(&b), want);
                 let feet = rim(&b, 12., 20.).len();
+                assert_eq!(feet, if gap.abs() < 1e-5 { 1 } else { 2 }, "{what}");
+            }
+        }
+    }
+}
+
+/// The first of them moved 268 km up its axis, square to the rims: that takes nothing off how far apart
+/// the feet are along them, so the same spacings are one vertex or two as at the origin. An allowance
+/// for rounding that went by the height took feet 9.5e-6 apart for two there, and the edge between
+/// them, shorter than the resolution, was refused.
+#[test]
+fn how_near_the_two_seams_are_is_told_far_up_the_axis_too() {
+    let up = 268_435_456.;
+    let want = 1920. * PI - off_rim(10., 1., 1., true) - off_rim(14., -1., 3., false);
+    for gap in [0., 9.5e-6, 1.1e-5, 1.5e-5] {
+        for gap in [gap, -gap] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("{gap:e} {proofs:?}");
+                let body = bored_boss(1., gap / 11., up);
+                let body = blended(&body, up + 20., 1., 10., (1., true), proofs).unwrap();
+                let b = blended(&body, up + 20., 1., 14., (3., false), proofs)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert_eq!(b.faces().len(), 5, "{what}");
+                close(vol(&b), want);
+                let feet = rim(&b, 11., up + 20.).len();
                 assert_eq!(feet, if gap.abs() < 1e-5 { 1 } else { 2 }, "{what}");
             }
         }
