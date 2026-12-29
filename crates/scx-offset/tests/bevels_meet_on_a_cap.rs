@@ -10,6 +10,7 @@
 //! each such step has too.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use scx_blend::{BlendAsk, BlendOptions, Section, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
@@ -258,6 +259,60 @@ fn a_cap_passes_a_bevel_s_edge_on_a_tread_turned_and_back() {
             let back = 17.0 * 22.0 + 22.0 * past - past * past / 2.0;
             let volume = 200.0 * (18.9 + left) + 10.0 * back;
             assert_eq!(held(&on, volume, 1e-8, &format!("{left}")), [9, 21, 14]);
+        }
+    }
+}
+
+/// A block with a round of 3 along its edge at y = 10, z = 10 and a bevel along the cap's top edge, the cap and the
+/// bevel moved in together by the bevel's length less 1e-5. The cap alone would leave a hair of the bevel, and the
+/// space the bevel sweeps from there is not the one it sweeps with the cap.
+#[test]
+fn a_cap_and_its_bevel_move_together_past_the_hair_the_cap_alone_leaves() {
+    let (b, r) = (1.0, 3.0);
+    for a in [1.0, 3.0] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let long = fmath::hypot(a, b);
+            let n = Vec3::new(b, 0.0, a) * (1.0 / long);
+            let body = with(Proofs::Prove, |cx| {
+                let at = Frame::new(Point3::new(-10.0, -10.0, -10.0), Vec3::Z, Vec3::X).unwrap();
+                let made = scx_make::block(&at, [Length::from_mm(20.0); 3], cx);
+                let block = made.unwrap().body;
+                let on = |p: Point3| p.y > 9.9 && p.z > 9.9;
+                let along = |e: &scx_brep::Edge<'_>| on(e.start().point()) && on(e.end().point());
+                let ask = BlendAsk {
+                    edges: vec![block.edges().find(along).unwrap().id()],
+                    size: Size::Radius(Length::from_mm(r)),
+                    section: Section::Circle,
+                };
+                let round = blend_with(&block, &[ask], &BlendOptions::default(), cx).unwrap();
+                let tool = slab(Point3::new(10.0 - a, 0.0, 10.0), n, cx);
+                let made = boolean(&round.done.body, &tool, BooleanOp::Subtract, cx);
+                made.unwrap().body
+            });
+            let bevel = body
+                .faces()
+                .find(|f| f.outward_flat().is_some_and(|(_, m)| m.dot(n) > 0.999_999));
+            let ids = [cap(&body, &Affine::IDENTITY), bevel.unwrap().id()];
+            let by = a - 1e-5;
+            let made = with(proofs, |cx| {
+                let by = Motion::Offset(Length::from_mm(-by));
+                direct::move_faces(&body, &ids, by, cx).unwrap().body
+            });
+            // Whole up to `from`, where the bevel now starts; then the top sinks by `b / a` a millimetre over `run`.
+            // What the round takes off below a top sunk by `s` is `r w - int_0^w sqrt(r^2 - u^2) du`,
+            // `w = r - s`, and `taken` is its integral over `w`.
+            let from = 10.0 - a - by * long / b;
+            let run = 10.0 - a + 1e-5 - from;
+            let sunk = run * b / a;
+            let taken = |w: f64| {
+                let h = (r * r - w * w).max(0.0).sqrt();
+                r * w * w / 2.0 + h * h * h / 6.0 - r * r / 2.0 * (w * fmath::asin(w / r) + h)
+            };
+            let whole = 400.0 - r * r * (1.0 - core::f64::consts::FRAC_PI_4);
+            let volume = (from + 10.0) * whole + 400.0 * run
+                - 10.0 * sunk * run
+                - a / b * (taken(r) - taken((r - sunk).max(0.0)));
+            assert_eq!(held(&made, volume, 1e-8, &format!("{a}")), [8, 18, 12]);
         }
     }
 }
