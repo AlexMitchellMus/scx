@@ -88,7 +88,7 @@ use scx_num::vector3d::Vec3;
 use scx_surface::{Surface, Torus};
 
 use super::Traced;
-use super::closed_walk::{Bounds, Pt, RunPt, Seg, Walk, Way, traced, wrap, zip2, zip3};
+use super::closed_walk::{Bounds, Course, Pt, RunPt, Seg, Walk, Way, traced, wrap, zip2, zip3};
 use super::net::up;
 use super::ring_pair::Axes;
 use crate::SsiError;
@@ -579,6 +579,18 @@ impl Walk for Mirror<'_> {
         let bend = 0.125 * self.curvature(a.t, b.t) * du * du;
         let to = up(on[0].max(on[1]) + bend + a.fe.max(b.fe) + self.moved_over(a.t, b.t));
         Bounds { on, to, cross: to }
+    }
+
+    // By the curve's own second derivative in the mirror plane (module docs, "Bounds").
+    fn course(&self, a: &Pt, b: &Pt, _: bool) -> Course {
+        let du = b.t - a.t;
+        Course {
+            off: up(0.125 * self.curvature(a.t, b.t) * du * du + a.fe.max(b.fe)),
+            long: f64::INFINITY,
+            still: [[false; 2]; 2],
+            steady: [[false; 2]; 2],
+            ends: f64::INFINITY,
+        }
     }
 
     fn bar(&self) -> f64 {

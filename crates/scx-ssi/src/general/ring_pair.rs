@@ -107,7 +107,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Surface, Torus};
 
 use super::Traced;
-use super::closed_walk::{Bounds, Pt, RunPt, Seg, Walk, Way, traced, wrap, zip2, zip3};
+use super::closed_walk::{Bounds, Course, Pt, RunPt, Seg, Walk, Way, traced, wrap, zip2, zip3};
 use super::net::up;
 use crate::SsiError;
 
@@ -613,6 +613,20 @@ impl Walk for Ring<'_> {
             up(to + self.parted(self.least_sine(self.way(a, b), from, from + dv)))
         };
         Bounds { on, to, cross }
+    }
+
+    // By the curve's own second derivative (module docs, "Bounds"), whichever family it is on.
+    fn course(&self, a: &Pt, b: &Pt, _: bool) -> Course {
+        let from = self.place(a, b);
+        let dv = wrap(self.place(b, a) - from, TAU);
+        let curv = self.curvature(self.way(a, b), from, from + dv);
+        Course {
+            off: up(0.125 * curv * dv * dv + a.fe.max(b.fe)),
+            long: f64::INFINITY,
+            still: [[false; 2]; 2],
+            steady: [[false; 2]; 2],
+            ends: f64::INFINITY,
+        }
     }
 
     fn bar(&self) -> f64 {

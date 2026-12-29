@@ -52,16 +52,17 @@ const PART_HALVINGS: u32 = 8;
 pub(super) const MAX_WALK_VERTICES: usize = 1 << 20;
 
 /// The most the general method may spend on a pair the closed form can answer after it: three
-/// quarters of what a check gives a pair of faces, so the closed form has a quarter there, four
-/// units a vertex of the longest piece.
+/// quarters of what a check gives a pair of faces, so the closed form has a quarter there: four
+/// units a vertex of the longest piece, which takes two (its walk, and the passes over it after) and
+/// one for each step the walk tried in vain.
 pub(super) const GENERAL_FIRST: u64 = 12 * MAX_WALK_VERTICES as u64;
 
 /// Why a stretch was not walked ([`Walk::stretch`]).
 pub(super) enum Unwalked {
     /// Halving does not reach the bar: the pair is the general method's.
     Unreached,
-    /// The piece passed [`MAX_WALK_VERTICES`]: refused.
-    Overrun(SsiError),
+    /// The piece passed [`MAX_WALK_VERTICES`], or the budget or the stop ended it: refused.
+    Ended(SsiError),
 }
 
 /// Bisection steps for a crossing of an extent's side or seam.
@@ -129,6 +130,24 @@ pub(super) struct Bounds {
     pub(super) cross: f64,
 }
 
+/// Where a form's own curve runs between two of its points ([`Walk::course`]).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Course {
+    /// How far a point of the curve stands from the point at the same share of the chord at most,
+    /// the share its angle's; infinite where that is not bounded.
+    pub(super) off: f64,
+    /// The most any two points of the curve there are apart, where the form knows it better than by
+    /// the chord and `off` at both ends; else infinite.
+    pub(super) long: f64,
+    /// The coordinates of each surface's uv that are one number all along the curve.
+    pub(super) still: [[bool; 2]; 2],
+    /// Those that only rise or only fall along it.
+    pub(super) steady: [[bool; 2]; 2],
+    /// How far either point stands at most from one of the curve, with no other of the stretch
+    /// beyond that in a `steady` coordinate; infinite where the form knows no better than `off`.
+    pub(super) ends: f64,
+}
+
 /// A closed form walked along its curves: its points, its curves' way between two points, the
 /// points' uv on both surfaces (the walk's first surface first), their periods and a span's
 /// bounds.
@@ -143,6 +162,10 @@ pub(super) trait Walk {
     fn periods(&self) -> [[f64; 2]; 2];
     /// The bounds of the span from `a` to `b`.
     fn span(&self, a: &Pt, b: &Pt) -> Bounds;
+    /// Where the form's curve from `a` to `b` runs, from its own derivatives: the curve
+    /// [`Walk::at`] gives, not merely one of the two surfaces' crossings ([`Bounds::to`] says
+    /// nothing of which). Unless `fine`, a looser bound will do where it costs less.
+    fn course(&self, a: &Pt, b: &Pt, fine: bool) -> Course;
     /// The two surfaces' normals at `a` (any length, sign free), the walk's first surface
     /// first: their cross product is the curve's tangent off a node.
     fn normals(&self, a: &Pt) -> [Vec3; 2];
@@ -197,15 +220,26 @@ pub(super) trait Walk {
     /// the bar, none left over at the end: where a step would leave less than itself, the rest is
     /// halved, and one that fails is halved from what it tried. (A leftover span is as short as
     /// chance has it, and its direction is its points' rounding over its length: 2e-6 mm beside
-    /// a pipe's node, PF6806.) [`Unwalked::Unreached`] where halving does not reach it, and
-    /// [`Unwalked::Overrun`] where the piece's vertices in `out` reach [`MAX_WALK_VERTICES`].
-    fn stretch(&self, s: &Seg, from: &Pt, out: &mut Vec<Pt>) -> Result<(), Unwalked> {
+    /// a pipe's node, PF6806.) One unit of `budget` a step tried, before its point is read, and
+    /// `stop` with it. [`Unwalked::Unreached`] where halving does not reach the bar, and
+    /// [`Unwalked::Ended`] by the budget, the stop, or where the piece's vertices in `out` reach
+    /// [`MAX_WALK_VERTICES`].
+    fn stretch(
+        &self,
+        s: &Seg,
+        from: &Pt,
+        out: &mut Vec<Pt>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), Unwalked> {
         let total = s.d1 - s.d0;
         let mut step = total / 8.0;
         let min = total.abs() * fmath::exp2(-f64::from(MAX_HALVINGS)) + f64::EPSILON;
         let mut x = s.d0;
         let mut last = *from;
         while (s.d1 - x) * total.signum() > 0.0 {
+            stop.check().map_err(|e| Unwalked::Ended(e.into()))?;
+            budget.charge(1).map_err(|e| Unwalked::Ended(e.into()))?;
             let rest = s.d1 - x;
             let nx = if step.abs() >= rest.abs() {
                 s.d1
@@ -224,7 +258,7 @@ pub(super) trait Walk {
             ));
             if self.ok(&b) {
                 if out.len() >= MAX_WALK_VERTICES {
-                    return Err(Unwalked::Overrun(SsiError::Stalled {
+                    return Err(Unwalked::Ended(SsiError::Stalled {
                         at: last.p,
                         step: Length::from_mm(d.length()),
                     }));
@@ -411,9 +445,13 @@ enum Held {
     In,
     /// Past one of them all along.
     Out,
-    /// Neither is proved; how many sides its ends' own line passes, and where on it (of 1) the first
-    /// and the last.
-    Open { passes: usize, at: [f64; 2] },
+    /// Neither is proved: how many sides it may pass, whether all of one turn of the extent, and
+    /// from where to where on its ends' own line (of 1) it may be between them.
+    Open {
+        sides: usize,
+        one: bool,
+        at: [f64; 2],
+    },
 }
 
 impl Windows<'_> {
@@ -473,20 +511,31 @@ impl Windows<'_> {
     }
 
     /// Where the curve's coordinates are over the span from `a` to `b`, no point of the curve
-    /// farther than `by` from the point at the same place of the line between the ends' uv: `by`
-    /// in a coordinate is at most a quarter turn's arc to its chord over the coordinate's speed. The
-    /// extents' `sides` and the least `speeds` anywhere are the caller's, once for all its spans.
+    /// farther than `by` from the point at the same share of the line between the ends' uv, as far
+    /// as each coordinate goes: `by` in a coordinate is at most a quarter turn's arc to its chord
+    /// over the coordinate's speed. So the curve is between two sides only where the line is between
+    /// the two moved out by that. (The second number of `by` is for the coordinate's range alone:
+    /// how far past the ends' own values it may go.) A coordinate that is `still` is on one side of
+    /// each all along, as its ends are, and hides nothing. The extents' `sides` and the least
+    /// `speeds` anywhere are the caller's, once for all its spans.
     fn held(
         &self,
         (sides, speeds): (Sides, [[f64; 2]; 2]),
         [a, b]: [[Point2; 2]; 2],
-        by: f64,
+        by: [[[f64; 2]; 2]; 2],
+        still: [[bool; 2]; 2],
     ) -> [[Held; 2]; 2] {
-        let one = |side: Option<[f64; 2]>, x: f64, y: f64, per: f64, speed: f64| {
+        let one = |side: Option<[f64; 2]>,
+                   [x, y]: [f64; 2],
+                   per: f64,
+                   speed: f64,
+                   by: [f64; 2],
+                   still| {
             let Some([lo, hi]) = side else {
                 return Held::In;
             };
-            let (d, far, sl) = (wrap(y - x, per), up(FRAC_PI_2 * by / speed), slack(lo, hi));
+            let (d, sl) = (wrap(y - x, per), slack(lo, hi));
+            let [far, past] = by.map(|by| up(FRAC_PI_2 * by / speed));
             let turns = if per.is_finite() { per } else { 0.0 };
             // `x` in the turn from `lo`, and the extent's copies a turn either way
             let x = if per.is_finite() {
@@ -494,7 +543,7 @@ impl Windows<'_> {
             } else {
                 x
             };
-            let (least, most) = (x + d.min(0.0) - far, x + d.max(0.0) + far);
+            let (least, most) = (x + d.min(0.0) - past, x + d.max(0.0) + past);
             let copies = [-1.0, 0.0, 1.0].map(|k| [lo + k * turns, hi + k * turns]);
             if copies
                 .iter()
@@ -510,29 +559,51 @@ impl Windows<'_> {
             {
                 return Held::Out;
             }
-            let once = copies.get(if per.is_finite() { 0.. } else { 2.. });
-            let passed = once.into_iter().flatten().flatten();
-            let passed = passed
-                .filter(|&&s| (s - x) * (s - (x + d)) < 0.0)
-                .map(|s| (s - x) / d);
-            let (mut passes, mut at) = (0, [f64::INFINITY, f64::NEG_INFINITY]);
-            for t in passed {
-                passes += 1;
-                at = [at[0].min(t), at[1].max(t)];
+            if still {
+                return Held::In;
             }
-            Held::Open { passes, at }
+            let once = copies.get(if per.is_finite() { 0.. } else { 2.. });
+            let (mut sides, mut met, mut at) = (0, 0, [f64::INFINITY, f64::NEG_INFINITY]);
+            for [lo, hi] in once.into_iter().flatten() {
+                let reached = |s: &&f64| **s >= least - sl && **s <= most + sl;
+                let n = [lo, hi].iter().filter(|s| reached(s)).count();
+                (sides, met) = (sides + n, met + usize::from(n > 0));
+                // where the line is between the two sides, each moved out
+                let (lo, hi) = (lo - sl - far, hi + sl + far);
+                let [from, to] = if d == 0.0 {
+                    if x < lo || x > hi {
+                        continue;
+                    }
+                    [0.0, 1.0]
+                } else {
+                    let [p, q] = [(lo - x) / d, (hi - x) / d];
+                    [p.min(q).max(0.0), p.max(q).min(1.0)]
+                };
+                if from <= to {
+                    at = [at[0].min(from), at[1].max(to)];
+                }
+            }
+            Held::Open {
+                sides,
+                one: met <= 1,
+                at,
+            }
         };
-        let of = |side: [Option<[f64; 2]>; 2], x: Point2, y: Point2, per: [f64; 2], v: [f64; 2]| {
-            [
-                one(side[0], x.x, y.x, per[0], v[0]),
-                one(side[1], x.y, y.y, per[1], v[1]),
-            ]
+        let of = |i: usize| -> Option<[Held; 2]> {
+            let (side, x, y) = (sides.get(i)?, a.get(i)?, b.get(i)?);
+            let (per, v) = (self.periods.get(i)?, speeds.get(i)?);
+            let (by, still) = (by.get(i)?, still.get(i)?);
+            Some([
+                one(side[0], [x.x, y.x], per[0], v[0], by[0], still[0]),
+                one(side[1], [x.y, y.y], per[1], v[1], by[1], still[1]),
+            ])
         };
-        let ([s0, s1], [v0, v1]) = (sides, speeds);
-        [
-            of(s0, a[0], b[0], self.periods[0], v0),
-            of(s1, a[1], b[1], self.periods[1], v1),
-        ]
+        let open = Held::Open {
+            sides: usize::MAX,
+            one: false,
+            at: [0.0, 1.0],
+        };
+        [0, 1].map(|i| of(i).unwrap_or([open; 2]))
     }
 }
 
@@ -541,22 +612,33 @@ impl Windows<'_> {
 /// between them inside; over a gap in a turn both are inside; and a curve that turns beside a side
 /// can come back through it. The vertices as they are where no extent has a side.
 ///
-/// The curve over a span stands within its [`Bounds`] of the line between its ends' uv, so most
-/// spans are told from their ends ([`Windows::held`]). One that is not is halved on the closed form
-/// until each part is told, or what it may hide is small, by the part's own bounds `by`:
+/// The form's own derivatives say where its curve runs over a span ([`Walk::course`]): each of its
+/// points within `by` of the point at the same share of the line between the ends' uv. (Not
+/// [`Bounds::to`], which says how far the chord is from the surfaces' crossing and not where the
+/// curve goes on to.) So most spans are told from their ends ([`Windows::held`]). One that is not is
+/// halved on the closed form until each part is told, or what it may hide is small:
 ///
-/// - its line passes one side at most and `by` is within the bar: the curve goes past a side it
-///   comes back through by no more than an arc over a chord of `by`. (Asked for is [`SHALLOW`] of the
-///   bar; the bar itself only where two halvings have not halved `by`, as along a side by surfaces
-///   that all but touch there, or the part is the last.)
-/// - its line passes more, and from the first to the last, `by` and the line's own distance from
-///   the surfaces added at both ends, is no longer than two bars: so is all that it hides there.
+/// - Only one side is within reach of the curve, and the coordinate it is of only rises or only falls
+///   ([`Course::steady`]): the curve passes it once or not at all, and hides nothing.
+/// - Each coordinate not proved inside only rises or only falls and passes the sides of one turn of
+///   its extent: it is between them on one stretch, and so are all of them at once. Where that has
+///   one of the ends in it, the ends show it.
+/// - Only one side is within reach, and `by` within the bar: the curve goes past a side
+///   it comes back through by no more than an arc over a chord of `by`. (Asked for is [`SHALLOW`] of
+///   the bar; the bar itself only where two halvings have not halved `by`, which is then the points'
+///   own error, or the part is the last.)
+/// - More are, also ones it only runs beside: all the curve may have inside both extents is where the
+///   ends' line is between the sides moved out by `by`, all of them at once. That stretch of the
+///   chord, and the curve's way off it added at both ends, is no longer than two bars, or all of the
+///   part is not ([`Course::long`]). (Asked for is a quarter of that, on the same terms.)
 ///
 /// A part is the last at a quarter of the bar, or between two angles with no number between them.
-/// `None` where such a one's bounds tell neither: the pair is the general method's.
+/// `None` where such a one's course tells neither, or has no bound: the pair is the general
+/// method's.
 ///
-/// One unit of `budget` a span and a part, `stop` read at each. The places of the points put in
-/// come with the list, in order.
+/// One unit of `budget` a vertex, for this and for the passes over it after ([`runs`],
+/// [`branches`]), before any is read and also where no extent has a side; one more a part, and
+/// `stop` read at each. The places of the points put in come with the list, in order.
 #[expect(
     clippy::type_complexity,
     reason = "the list and the places, or neither"
@@ -569,24 +651,53 @@ fn shown<'p>(
     stop: &Stop,
 ) -> Result<Option<(Cow<'p, [Pt]>, Vec<usize>)>, SsiError> {
     let vs = &piece.verts;
+    stop.check()?;
+    budget.charge(vs.len() as u64)?;
     let sides = windows.sides();
     if sides.iter().flatten().all(Option::is_none) {
         return Ok(Some((Cow::Borrowed(vs), Vec::new())));
     }
     let both = |v: &Pt| matches!(cx.ins(v, windows.ext), [Some(_), Some(_)]);
     let about = (sides, windows.speeds());
-    let told = |ends: [[Point2; 2]; 2], by: f64| {
-        let held = windows.held(about, ends, by);
+    // whether a span is told, how many sides are within reach of it, and how much of its line may
+    // be inside both extents: the curve within `course` of the chord, and that within `on` of the
+    // line between the ends' uv on each surface
+    let told = |a: &Pt, b: &Pt, uv: [[Point2; 2]; 2], on: [f64; 2], course: &Course| {
+        let own_res = a.res.max(b.res);
+        let own = up(own_res + a.fe.max(b.fe));
+        let by = zip2(on, course.still, |on, still| {
+            still.map(|still| if still { own } else { up(on + course.off) })
+        });
+        // one that goes one way goes no farther than its ends
+        let by = zip2(by, course.steady, |by, steady| {
+            zip2(by, steady, |by, steady| {
+                let ends = up(course.ends + own_res);
+                [by, if steady { by.min(ends) } else { by }]
+            })
+        });
+        let held = windows.held(about, uv, by, course.still);
         let held = held.as_flattened();
-        let known = held.contains(&Held::Out) || held.iter().all(|h| *h == Held::In);
-        // how many sides the ends' line passes, and how much of it lies between the first and last
-        let (mut passes, mut from, mut to) = (0, f64::INFINITY, f64::NEG_INFINITY);
-        for h in held {
-            if let Held::Open { passes: n, at } = h {
-                (passes, from, to) = (passes + n, from.min(at[0]), to.max(at[1]));
+        let (mut sides, mut from, mut to) = (0_usize, 0.0_f64, 1.0_f64);
+        let (mut steady, mut one) = (true, true);
+        for (h, one_way) in held.iter().zip(course.steady.as_flattened()) {
+            if let Held::Open {
+                sides: n,
+                one: turn,
+                at,
+            } = h
+            {
+                sides = sides.saturating_add(*n);
+                steady &= one_way;
+                one &= turn;
+                (from, to) = (from.max(at[0]), to.min(at[1]));
             }
         }
-        (known, passes, (to - from).max(0.0))
+        let known = held.contains(&Held::Out)
+            || held.iter().all(|h| *h == Held::In)
+            || from > to
+            || (sides <= 1 && steady)
+            || (steady && one && (both(a) || both(b)));
+        (known, sides, to - from)
     };
     let mut out: Option<Vec<Pt>> = None;
     let mut new = Vec::new();
@@ -594,16 +705,18 @@ fn shown<'p>(
     let next = vs.iter().skip(1).chain(vs.first().filter(|_| piece.closed));
     for (i, (a, b)) in vs.iter().zip(next).enumerate() {
         stop.check()?;
-        budget.charge(1)?;
         if let Some(out) = &mut out {
             out.push(*a);
         }
         let uv_b = cx.uvs(b);
         let uv_a = uv_next.replace(uv_b).unwrap_or_else(|| cx.uvs(a));
-        // The walk held each span's bounds to the bar, but for a piece's end put on its node after.
+        // The walk held each span's uv to the bar, but for a piece's end put on its node after.
         let on_node = !piece.closed && (i == 0 || i + 2 == vs.len());
-        if !on_node && told([uv_a, uv_b], 2.0 * cx.bar()).0 {
-            continue;
+        if !on_node {
+            let course = cx.course(a, b, false);
+            if told(a, b, [uv_a, uv_b], [cx.bar(); 2], &course).0 {
+                continue;
+            }
         }
         let way = cx.way(a, b);
         // the last point of each part, in order
@@ -613,9 +726,10 @@ fn shown<'p>(
         while let Some((a, b, [last, before])) = rest.pop() {
             stop.check()?;
             budget.charge(1)?;
-            let bounds = cx.span(&a, &b);
-            let by = up(bounds.on[0].max(bounds.on[1]) + bounds.to);
-            let (told, passes, between) = told([cx.uvs(&a), cx.uvs(&b)], by);
+            let on = cx.span(&a, &b).on;
+            let course = cx.course(&a, &b, true);
+            let by = up(on[0].max(on[1]) + course.off);
+            let (told, sides, inside) = told(&a, &b, [cx.uvs(&a), cx.uvs(&b)], on, &course);
             let (bar, len) = (cx.bar(), (b.p - a.p).length());
             let from = cx.place(&a, &b);
             let to = from + wrap(cx.place(&b, &a) - from, TAU);
@@ -625,18 +739,14 @@ fn shown<'p>(
             let last_angle = mid == from || mid == to;
             let last_part = last_angle || len <= 0.25 * bar;
             let stays = by > 0.5 * before || last_part;
-            let on = bounds.on[0].max(bounds.on[1]);
-            let small = if passes <= 1 {
-                by <= SHALLOW * bar || (by <= bar && stays)
-            } else {
-                up(between * len + 2.0 * (by + on)) <= 2.0 * bar
-            };
+            let most = if stays { 2.0 * bar } else { 0.5 * bar };
+            let small = up(inside * len + 2.0 * course.off).min(course.long) <= most
+                || (sides <= 1 && (by <= SHALLOW * bar || (by <= bar && stays)));
             if told || small {
                 parts.push(b);
                 continue;
             }
-            // (also where a bound is no number)
-            if last_part || !by.is_finite() {
+            if last_part || by.is_nan() {
                 return Ok(None);
             }
             let q = cx.at(mid, way);
@@ -1087,7 +1197,8 @@ fn parted(
 /// ([`Certificate::walls`]). A run with no span that proves a crossing, or a closed one with only
 /// some, is one such branch whole.
 ///
-/// Parting a span the clip made ([`parted`]) is charged to `budget`; `stop` is read at every span.
+/// The spans are paid for with the clip ([`shown`]); parting one the clip made ([`parted`]) is
+/// charged to `budget`. `stop` is read at every span.
 fn branches(
     cx: &impl Walk,
     mut vs: Vec<RunPt>,
@@ -1388,10 +1499,10 @@ pub(super) fn traced(
             let Some(&from) = verts.last() else {
                 return Ok(None);
             };
-            match cx.stretch(s, &from, &mut verts) {
+            match cx.stretch(s, &from, &mut verts, budget, stop) {
                 Ok(()) => {}
                 Err(Unwalked::Unreached) => return Ok(None),
-                Err(Unwalked::Overrun(e)) => return Err(e),
+                Err(Unwalked::Ended(e)) => return Err(e),
             }
         }
         if let Some(e) = ends {
@@ -1546,6 +1657,15 @@ mod tests {
                 cross: to,
             }
         }
+        fn course(&self, a: &Pt, b: &Pt, _: bool) -> Course {
+            Course {
+                off: self.span(a, b).to,
+                long: f64::INFINITY,
+                still: [[false; 2]; 2],
+                steady: [[false; 2]; 2],
+                ends: f64::INFINITY,
+            }
+        }
         fn normals(&self, _: &Pt) -> [Vec3; 2] {
             [Vec3::Z, Vec3::Y]
         }
@@ -1620,6 +1740,170 @@ mod tests {
         assert!(matches!(made, Err(Unbuilt::Unmet)));
     }
 
+    /// In bars: a chord 20 long over the angles from -1 to 1, whose curve is inside each of two sides
+    /// by `side` ten times its angle, a parabola off the chord's own even way of at most `high`.
+    struct Graze {
+        side: [fn(f64) -> f64; 2],
+        high: f64,
+    }
+
+    impl Walk for Graze {
+        fn at(&self, t: f64, way: Way) -> Pt {
+            let [first, second] = self.side.map(|f| f(10.0 * t) * self.bar());
+            Pt {
+                t,
+                way,
+                w: 1.0,
+                p: Point3::new(10.0 * t * self.bar(), 0.0, 0.0),
+                st: [0.0, first],
+                sk: [0.0, second],
+                res: 0.0,
+                off: 0.0,
+                fe: 0.0,
+            }
+        }
+        fn way(&self, a: &Pt, _: &Pt) -> Way {
+            a.way
+        }
+        fn uvs(&self, a: &Pt) -> [Point2; 2] {
+            [Point2::from(a.st), Point2::from(a.sk)]
+        }
+        fn periods(&self) -> [[f64; 2]; 2] {
+            [[f64::INFINITY; 2]; 2]
+        }
+        fn span(&self, _: &Pt, _: &Pt) -> Bounds {
+            Bounds {
+                on: [0.0; 2],
+                to: 0.0,
+                cross: 0.0,
+            }
+        }
+        fn course(&self, a: &Pt, b: &Pt, _: bool) -> Course {
+            Course {
+                off: self.high * self.bar() * fmath::powi(0.5 * (b.t - a.t), 2),
+                long: f64::INFINITY,
+                still: [[false; 2]; 2],
+                steady: [[false; 2]; 2],
+                ends: f64::INFINITY,
+            }
+        }
+        fn normals(&self, _: &Pt) -> [Vec3; 2] {
+            [Vec3::Z, Vec3::Y]
+        }
+        fn bar(&self) -> f64 {
+            1e-5
+        }
+        fn base(&self) -> f64 {
+            0.0
+        }
+        fn swapped(&self) -> bool {
+            false
+        }
+        fn contact(&self, _: &[RunPt]) -> bool {
+            false
+        }
+    }
+
+    /// A curve that grazes two sides at once is inside both over a stretch its chord knows nothing
+    /// of: over eight bars where the chord is inside them in one point alone, however little it
+    /// leaves the chord, and over six where the chord passes one side and only runs beside the other.
+    #[test]
+    fn a_stretch_inside_two_grazed_sides_is_shown() {
+        let rod = Cylinder::new(Frame::WORLD, Length::from_mm(4.7), Sense::Forward).unwrap();
+        let rod = Surface::Cylinder(rod);
+        let ext = Extent2d::from_bounds(-1.0, 0.0, 1.0, 1.0).unwrap();
+        let bent: fn(f64) -> f64 = |s| 0.001 * s + 0.005 * (1.0 - s * s / 100.0);
+        let back: fn(f64) -> f64 = |s| -0.001 * s + 0.005 * (1.0 - s * s / 100.0);
+        let beside: fn(f64) -> f64 = |s| -0.003 + 0.005 * (1.0 - s * s / 100.0);
+        for (side, inside) in [([bent, back], [-4.0, 4.0]), ([beside, bent], [-4.0, 6.0])] {
+            let line = Graze { side, high: 0.005 };
+            let ends = [-1.0, 1.0].map(|t| line.at(t, Way::side(1.0)));
+            let windows = Windows {
+                ext: [&ext; 2],
+                surfaces: [&rod; 2],
+                periods: line.periods(),
+            };
+            let both = |v: &Pt| matches!(line.ins(v, windows.ext), [Some(_), Some(_)]);
+            assert!(!ends.iter().any(both));
+            for s in inside {
+                assert!(both(&line.at(0.099 * s, Way::side(1.0))), "{s}");
+            }
+            // a span between two others, so that it is told as the walk's own are
+            let verts = [-3.0, -1.0, 1.0, 3.0].map(|t| line.at(t, Way::side(1.0)));
+            let piece = Piece {
+                verts: verts.to_vec(),
+                closed: false,
+                nodes: [None; 2],
+            };
+            let (mut budget, stop) = (Budget::new(1_000), Stop::new());
+            let (vs, new) = shown(&line, &piece, &windows, &mut budget, &stop)
+                .unwrap()
+                .unwrap();
+            assert_eq!(new.len(), 1, "{inside:?}");
+            assert!(new.iter().all(|&i| vs.get(i).is_some_and(both)));
+        }
+    }
+
+    /// The walk is paid step by step, also those that fail and where neither window has a side, and
+    /// the passes after it a unit a vertex: what it takes pays, a unit less does not, and a stop set at
+    /// any of its points ends it there.
+    #[test]
+    fn a_walk_is_paid_and_stopped_at_its_steps() {
+        let rod = |x: Vec3| {
+            let f = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+            Surface::Cylinder(Cylinder::new(f, Length::from_mm(4.7), Sense::Forward).unwrap())
+        };
+        let (level, upright) = (rod(Vec3::X), rod(Vec3::Y));
+        let whole = Extent2d::from_bounds(-1e4, -1e4, 1e4, 1e4).unwrap();
+        let ask = |halt: Option<(usize, &Stop)>, grant: u64, stop: &Stop| {
+            let line = Line {
+                bad: 40.3,
+                least: 0.01,
+                read: AtomicUsize::new(0),
+                halt,
+            };
+            let seg = Seg {
+                side: 1.0,
+                way: Way::side(1.0),
+                d0: 0.0,
+                d1: 64.0,
+            };
+            let ends = [0.0, 64.0].map(|t| line.at(t, Way::side(1.0)));
+            let mut budget = Budget::new(grant);
+            let got = traced(
+                &line,
+                vec![(vec![seg], Some([0, 1]))],
+                &ends,
+                &[],
+                [&whole; 2],
+                [&upright, &level],
+                &mut budget,
+                stop,
+            );
+            (got, budget.used())
+        };
+        let (got, used) = ask(None, 10_000, &Stop::new());
+        let got = got.unwrap().unwrap();
+        assert_eq!(got.branches.len(), 1);
+        assert!(used > 20, "{used}");
+        assert_eq!(ask(None, used, &Stop::new()).1, used);
+        assert!(ask(None, used, &Stop::new()).0.unwrap().is_some());
+        for grant in [0, 1, used / 2, used - 1] {
+            let (got, _) = ask(None, grant, &Stop::new());
+            let Err(SsiError::Budget(e)) = got else {
+                panic!("{grant}: {got:?}");
+            };
+            assert_eq!(e.limit, grant);
+        }
+        // the first steps, and one that fails at the bad place
+        for at in [1, 2, 9, 12] {
+            let stop = Stop::new();
+            let (got, spent) = ask(Some((at, &stop)), 10_000, &stop);
+            assert!(matches!(got, Err(SsiError::Stopped)), "{at}: {got:?}");
+            assert_eq!(spent, at as u64);
+        }
+    }
+
     /// A side is told by the way to it on the surface: in the middle of a quarter turn the
     /// parameter goes a sixth faster than at its ends.
     #[test]
@@ -1683,7 +1967,7 @@ mod tests {
         let rod = Cylinder::new(Frame::WORLD, Length::from_mm(4.7), Sense::Forward).unwrap();
         let rod = Surface::Cylinder(rod);
         let ask = |side: f64| {
-            let ext = Extent2d::from_bounds(-100.0, -1.0, side, 1.0).unwrap();
+            let ext = Extent2d::from_bounds(-100.0, -3.0, side, 3.0).unwrap();
             let windows = Windows {
                 ext: [&ext; 2],
                 surfaces: [&rod; 2],
@@ -1694,6 +1978,7 @@ mod tests {
                 .unwrap()
                 .is_some()
         };
+        // (`v` stays clear of its own sides whatever the bad span's bounds)
         assert!(!ask(3.300_001));
         assert!(ask(50.0));
     }

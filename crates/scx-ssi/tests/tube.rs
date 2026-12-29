@@ -19,10 +19,10 @@ use core::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use common::{Side, TURN, cylinder, frame, p, torus, v, world};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
-use scx_num::fmath::{atan2, cos, hypot, sin};
+use scx_num::fmath::{acos, atan2, cos, hypot, sin};
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
@@ -1287,6 +1287,51 @@ fn a_crossing_away_from_the_nodes_is_no_contact() {
     }
 }
 
+/// A rod that touches the ring in its hole and is wide enough to come out through its outside: the
+/// curve turns back at the outside equator, where the angle's rounding moves its height most. A
+/// window there does not hold that place, and all but a hair of it is off the curve; the hair is
+/// shown, on either side of the place.
+#[test]
+fn a_hair_of_a_corner_shows_on_a_rod_out_through_the_ring() {
+    let zone = Resolution::DEFAULT.zone().mm();
+    let mut lost = Vec::new();
+    for (big, small, rk) in [
+        (12.0, 2.0, 3.6),
+        (100.0, 20.0, 34.9),
+        (1000.0, 100.0, 525.0),
+    ] {
+        let d = big - small + rk;
+        let ring = torus(world(), big, small, Sense::Forward, TURN, TURN);
+        for part in [-0.5, 0.2, 0.7] {
+            let rho = big + small * part;
+            let t = TAU - acos((rho * rho - d * d - rk * rk) / (2.0 * d * rk));
+            let high = small * (1.0 - part * part).sqrt();
+            let q = p(d + rk * cos(t), rk * sin(t), -high);
+            for width in [3e-5, 1e-4, 1e-3] {
+                let h = 0.25 * width;
+                for u in [[t - 0.6, t + h / rk], [t - h / rk, t + 0.6]] {
+                    let f = frame(p(d, 0.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+                    let rod = cylinder(f, rk, Sense::Forward, u, [-high - big, -high + h]);
+                    let Answer::Traced(got) = ask(&ring, &rod, zone) else {
+                        panic!("not traced");
+                    };
+                    let shown = got.branches.iter().any(|b| {
+                        let c = Curve::Nurbs(b.curve.clone());
+                        b.curve.knots().windows(2).any(|k| {
+                            let [e, f] = [k[0], k[1]].map(|k| c.point(k));
+                            seg_dist(q, e, f) <= zone
+                        })
+                    });
+                    if !shown {
+                        lost.push(format!("{width:e} at {part} of {big}, angles {u:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{} lost: {lost:?}", lost.len());
+}
+
 /// The curve cuts a corner of the rod's window by a hair, on a ring of a metre that the rod
 /// touches from inside: it comes in over the side of the window's azimuth and goes out over its
 /// top. (With the axes `7e-8` off the touch the general method answers, and at `3e-5` loses it.)
@@ -1390,6 +1435,68 @@ fn a_small_grant_is_refused_by_either_method() {
         let set = Stop::new();
         set.set();
         assert!(matches!(ask(2_000_000, &set).0, Err(SsiError::Stopped)));
+    }
+}
+
+/// Two equal rings side by side, both whole: neither window has a side, and what the closed form's
+/// walk takes is still paid for. A grant of nothing, or of one unit, is refused; what the pair takes
+/// pays, and a unit less does not.
+#[test]
+fn a_full_pair_of_rings_pays_for_its_walk() {
+    let res = Resolution::new(Length::from_mm(1e-4)).unwrap();
+    let acc = [Accuracy::new(Length::from_mm(1e-4)).unwrap(); 2];
+    let first = ring();
+    for (shift, branches) in [(2.0, 12), (6.0, 14)] {
+        let at = frame(p(shift, 0.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+        let second = torus(at, BIG, SMALL, Sense::Forward, [0.0, TAU], [0.0, TAU]);
+        let ask = |grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let got = intersect(
+                &first.surface,
+                &first.extent,
+                &second.surface,
+                &second.extent,
+                acc,
+                res,
+                res.approx(),
+                &mut budget,
+                stop,
+            );
+            (got, budget.used())
+        };
+        let (got, used) = ask(2_000_000, &Stop::new());
+        let Ok(Answer::Traced(got)) = got else {
+            panic!("{shift}: {got:?}");
+        };
+        assert_eq!(got.branches.len(), branches, "{shift}");
+        // the walk's step to each vertex, and the passes after
+        let spans: usize = got
+            .branches
+            .iter()
+            .map(|b| b.pcurves.iter().map(knots).max().unwrap_or(0))
+            .sum();
+        assert!(used >= 2 * spans as u64, "{shift}: {used}, {spans} spans");
+        for grant in [0, 1, used / 3, used - 1] {
+            let got = ask(grant, &Stop::new()).0;
+            let Err(SsiError::Budget(e)) = got else {
+                panic!("{shift}, {grant}: {got:?}");
+            };
+            assert_eq!(e.limit, grant, "{shift}");
+        }
+        let (got, again) = ask(used, &Stop::new());
+        assert!(matches!(got, Ok(Answer::Traced(_))), "{shift}: {got:?}");
+        assert_eq!(again, used, "{shift}");
+        let set = Stop::new();
+        set.set();
+        assert!(matches!(ask(2_000_000, &set).0, Err(SsiError::Stopped)));
+    }
+}
+
+/// How many spans a pcurve has.
+fn knots(c: &Curve2) -> usize {
+    match c {
+        Curve2::Nurbs(n) => n.knots().windows(2).filter(|k| k[0] < k[1]).count(),
+        _ => 0,
     }
 }
 
