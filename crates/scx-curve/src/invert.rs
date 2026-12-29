@@ -472,7 +472,7 @@ impl Curve {
             Self::Ellipse(c) => Ok(c.invert(p, domain)),
             Self::Parabola(c) => Ok(c.invert(p, domain)),
             Self::Hyperbola(c) => Ok(c.invert(p, domain)),
-            Self::Nurbs(n) => crate::nurbs_invert::invert_linear(n, p, domain),
+            Self::Nurbs(n) => crate::nurbs_invert::invert_linear(n, p, domain, &mut || Ok(())),
         }
     }
 }
@@ -484,8 +484,9 @@ impl Curve {
     /// is [`Inversion::Inside`]), else of the whole curve and [`Inversion::Outside`]. The
     /// foot's distance is the least over that range to a gap of `1e-12` of its size, no less
     /// than a few dozen ulps of the largest coordinate, and a tie (a circle queried at its
-    /// centre) gives any one of the tied feet. The analytic kinds take neither `budget` nor
-    /// `stop` and answer as [`Curve::invert`].
+    /// centre) gives any one of the tied feet. A NURBS curve of degree 1 is read segment by segment,
+    /// each 64 past the first 64 a unit of `budget` and a look at `stop`. The analytic kinds take
+    /// neither and answer as [`Curve::invert`].
     ///
     /// # Errors
     ///
