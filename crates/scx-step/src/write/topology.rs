@@ -576,6 +576,33 @@ fn split<'b>(
     Ok((*only, Vec::new()))
 }
 
+/// Write only the bounded profile of a sweep. A shell or a surface model
+/// around it would introduce an extra item in the file.
+pub(super) fn profile(
+    w: &mut Writer,
+    sheet: &Brep,
+    uncertainty: f64,
+    work: &mut Budget,
+    stop: &Stop,
+) -> Option<u64> {
+    let mut faces = sheet.faces();
+    let face = faces.next()?;
+    if faces.next().is_some() {
+        return None;
+    }
+    Item::new(
+        w,
+        sheet,
+        &|_| String::new(),
+        &Named::default(),
+        uncertainty,
+        (work, stop),
+        &mut Out::default(),
+    )
+    .face(face, FaceSide::Back)
+    .ok()
+}
+
 impl<'a> Item<'a> {
     fn new(
         w: &'a mut Writer,

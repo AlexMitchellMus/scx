@@ -148,6 +148,25 @@ impl<'a> Count<'a> {
         Self { met, of, build }
     }
 
+    /// Read a tree or a single sweep with the caller's budget and stop.
+    pub(super) fn for_build(
+        of: u64,
+        met: &'a mut Met,
+        stopped: &'a dyn Fn() -> bool,
+        work: &'a mut Budget,
+    ) -> Self {
+        Self {
+            met,
+            of,
+            build: Some(Again {
+                work,
+                stopped,
+                ahead: 0,
+                ended: None,
+            }),
+        }
+    }
+
     /// Charges a build for `entries` before they are read, and asks whether it is to stop.
     ///
     /// # Errors
@@ -257,16 +276,8 @@ pub(super) fn read_again(
     stopped: &dyn Fn() -> bool,
     work: &mut Budget,
 ) -> Result<Tree, BuildError> {
-    let mut count = Count {
-        met: &mut Met::default(),
-        of: body.entity,
-        build: Some(Again {
-            work,
-            stopped,
-            ahead: 0,
-            ended: None,
-        }),
-    };
+    let mut met = Met::default();
+    let mut count = Count::for_build(body.entity, &mut met, stopped, work);
     let tree = read(ex, body.entity, &body.context, &mut count);
     match count.build.and_then(|build| build.ended) {
         Some(why) => Err(why),

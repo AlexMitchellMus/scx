@@ -30,6 +30,16 @@ them.
   fails or other records need the boundary, the writer keeps the faces and reports
   `Omitted::Primitive`. Ask for it only where the reader is known to take such solids: another
   program can leave the body out and not say so, as Open CASCADE 7.8.1 and 8.0.1 do.
+- For a planar extrusion or revolution, ask for
+  `WriteOptions::with_sweep(part, body, Sweep { source, exchange, context })`.
+  Use the `SourceSolid` from the built body, an `Arc<Exchange>` shared by all requests from
+  its file and the matching `ImportedBody::context`. The profile and trims refer to that
+  file. The writer resolves them in their own units and writes one `EXTRUDED_FACE_SOLID`
+  or `REVOLVED_FACE_SOLID` in millimetres and radians, even for an input given as an area.
+  Ask only for readers that support those entities. The same boundary check applies here.
+  Converting a profile to a face can change rounding or edge order. When that changes the
+  rebuilt body, or the profile cannot be verified, the ordinary body goes out and
+  `Omitted::Sweep` gives the reason. No sweep is requested by default.
 - Assemblies: each part is built once, and the product tree places it. Parts in external files are
   joined from text the caller has read.
 - Part 21 point references. For a delivery whose REFERENCE entries name Cartesian points,
