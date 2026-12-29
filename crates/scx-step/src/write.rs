@@ -1391,7 +1391,9 @@ fn instances(
     let order: Vec<usize> = (0..parts.len())
         .filter(|&i| reach.get(i).copied().unwrap_or(false))
         .collect();
-    let drawn = mesh::check(&opts.meshes, parts, &reach, opts.unwritable)?;
+    let drawn = mesh::check(&opts.meshes, parts, &reach, opts.unwritable, &|| {
+        cx.stop.is_set()
+    })?;
     let scans = scan::check(opts, &reach, &|| cx.stop.is_set())?;
     let has_construction = order
         .iter()
@@ -1797,7 +1799,7 @@ fn instances(
             };
             let mut named = pmi::named(records, bi);
             ids.name_edges(pi, bi, &mut named);
-            drawn.name_edges(pi, bi, &mut named);
+            drawn.name_edges(pi, bi, &mut named, &|| cx.stop.is_set())?;
             if let Some(drawn) = pmi_drawn {
                 drawn.name(&mut named, bi);
             }

@@ -373,10 +373,18 @@ pub(super) struct Checked {
 
 impl Checked {
     /// A mesh may be the only reference keeping a sphere's seam in the file.
-    pub(super) fn name_edges(&self, part: usize, body: usize, named: &mut super::topology::Named) {
-        named
-            .edges
-            .extend(self.edges.get(&(part, body)).into_iter().flatten());
+    pub(super) fn name_edges(
+        &self,
+        part: usize,
+        body: usize,
+        named: &mut super::topology::Named,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<(), WriteError> {
+        let targets = self.edges.get(&(part, body)).into_iter().flatten();
+        each(targets, stopped, |&edge| {
+            named.edges.insert(edge);
+            Ok(())
+        })
     }
 }
 
@@ -387,19 +395,25 @@ impl Checked {
 /// A mesh of a body that meets a limit ([`MeshCause::is_limit`]) is left out, or refuses the file
 /// as `unwritable` says: the body still has the shape. One of no body can be all the shape its
 /// part has, so it refuses the file, and so does a fault in any mesh, one for no part included.
+///
+/// One [`Walk`] goes through all the meshes, so that a stop is heard however their points,
+/// strips and corners are shared out.
 pub(super) fn check(
     meshes: &[Mesh],
     parts: &[Part<'_>],
     reach: &[bool],
     unwritable: OnUnwritable,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<Checked, WriteError> {
     let mut out = Checked::default();
+    let mut walk = Walk::new(stopped);
     let mut taken = [0_usize; 4];
     for (k, m) in meshes.iter().enumerate() {
+        walk.step()?;
         let looked = match parts.get(m.part) {
-            None => Err(MeshCause::NotAPart),
+            None => Err(Halt::Cause(MeshCause::NotAPart)),
             Some(_) if reach.get(m.part) != Some(&true) => continue,
-            Some(part) => sound(m, part).and_then(|()| within(m, taken)),
+            Some(part) => sound(m, part, &mut walk).and_then(|()| within(m, taken, &mut walk)),
         };
         match looked {
             Ok(with) => {
@@ -414,82 +428,150 @@ pub(super) fn check(
                 taken = with;
                 out.kept.push(k);
                 if let Some(body) = m.body {
-                    for target in m.edges.iter().filter_map(|e| e.edge.or(e.line)) {
-                        out.edges.entry((m.part, body)).or_default().push(target);
+                    for e in &m.edges {
+                        walk.step()?;
+                        if let Some(target) = e.edge.or(e.line) {
+                            out.edges.entry((m.part, body)).or_default().push(target);
+                        }
                     }
                 }
             }
-            Err(cause)
+            Err(Halt::Stopped(e)) => return Err(e),
+            Err(Halt::Cause(cause))
                 if cause.is_limit() && m.body.is_some() && unwritable == OnUnwritable::LeaveOut =>
             {
                 out.left.push((k, cause));
             }
-            Err(cause) => return Err(WriteError::Mesh { mesh: k, cause }),
+            Err(Halt::Cause(cause)) => return Err(WriteError::Mesh { mesh: k, cause }),
         }
     }
     Ok(out)
 }
 
+/// Why the look at a mesh ended early.
+enum Halt {
+    /// What is wrong with the mesh.
+    Cause(MeshCause),
+    /// The caller asked to stop.
+    Stopped(WriteError),
+}
+
+impl From<MeshCause> for Halt {
+    fn from(cause: MeshCause) -> Self {
+        Self::Cause(cause)
+    }
+}
+
+impl From<WriteError> for Halt {
+    fn from(e: WriteError) -> Self {
+        Self::Stopped(e)
+    }
+}
+
+/// A walk over lists in lists that looks at the caller's stop before each [`BLOCK`] of steps,
+/// whether they are the corners of one strip or many strips of two.
+struct Walk<'a> {
+    stopped: &'a dyn Fn() -> bool,
+    steps: usize,
+}
+
+impl<'a> Walk<'a> {
+    fn new(stopped: &'a dyn Fn() -> bool) -> Self {
+        Self { stopped, steps: 0 }
+    }
+
+    fn step(&mut self) -> Result<(), WriteError> {
+        if self.steps.is_multiple_of(BLOCK) {
+            go_on(self.stopped)?;
+        }
+        self.steps = self.steps.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Whether all of `list` are `good`: up to the first that is not, a step for each.
+    fn all<T>(
+        &mut self,
+        list: impl IntoIterator<Item = T>,
+        good: impl Fn(T) -> bool,
+    ) -> Result<bool, WriteError> {
+        for x in list {
+            self.step()?;
+            if !good(x) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
 /// Refuses `m`, a mesh for `part`, where something in it is wrong.
-fn sound(m: &Mesh, part: &Part<'_>) -> Result<(), MeshCause> {
+fn sound(m: &Mesh, part: &Part<'_>, walk: &mut Walk<'_>) -> Result<(), Halt> {
     if m.body.is_some_and(|b| b >= part.bodies.len()) {
-        return Err(MeshCause::NotItsBody);
+        return Err(MeshCause::NotItsBody.into());
     }
     if (m.faces.is_empty() && m.edges.is_empty())
-        || m.faces.iter().any(|f| f.triangles.is_empty())
-        || m.edges.iter().any(|e| e.points.len() < 2)
+        || !walk.all(&m.faces, |f| !f.triangles.is_empty())?
+        || !walk.all(&m.edges, |e| e.points.len() >= 2)?
     {
-        return Err(MeshCause::Empty);
+        return Err(MeshCause::Empty.into());
     }
-    if !m.positions.iter().all(|p| p.is_finite()) {
-        return Err(MeshCause::Coordinate);
+    if !walk.all(&m.positions, |p| p.is_finite())? {
+        return Err(MeshCause::Coordinate.into());
     }
     let body = m.body.and_then(|b| part.bodies.get(b));
+    let has = |&i: &u32| (i as usize) < m.positions.len();
     for e in &m.edges {
+        walk.step()?;
         if e.edge.is_some() && e.line.is_some() {
-            return Err(MeshCause::TwoTargets);
+            return Err(MeshCause::TwoTargets.into());
         }
         if let Some(id) = e.edge.or(e.line)
             && body.is_none_or(|b| b.body.edge(id).is_none())
         {
-            return Err(MeshCause::NotItsEdge {
-                at: Entity::Edge(id),
-            });
+            let at = Entity::Edge(id);
+            return Err(MeshCause::NotItsEdge { at }.into());
         }
-        if e.points.iter().any(|&i| i as usize >= m.positions.len()) {
-            return Err(MeshCause::Index);
+        if !walk.all(&e.points, has)? {
+            return Err(MeshCause::Index.into());
         }
     }
     for f in &m.faces {
+        walk.step()?;
         if f.face.is_some() && f.plane.is_some() {
-            return Err(MeshCause::TwoTargets);
+            return Err(MeshCause::TwoTargets.into());
         }
         // Looked at here, so that no limit hides it. Whether the face is written shows in [`one`].
         if let Some(id) = f.face.or(f.plane)
             && body.is_none_or(|b| b.body.face(id).is_none())
         {
             let at = Entity::Face(id);
-            return Err(MeshCause::NotItsFace { at });
+            return Err(MeshCause::NotItsFace { at }.into());
         }
-        let mut corners = f.triangles.iter().flatten();
-        if corners.any(|&i| i as usize >= m.positions.len()) {
-            return Err(MeshCause::Index);
+        if !walk.all(f.triangles.iter().flatten(), has)? {
+            return Err(MeshCause::Index.into());
         }
         if !f.normals.is_empty() && f.normals.len() != f.triangles.len() {
-            return Err(MeshCause::NormalCount);
+            return Err(MeshCause::NormalCount.into());
         }
     }
     Ok(())
 }
 
 /// The points, triangles and faces of the file with `m`, sound, beside the `taken` ones.
-fn within(m: &Mesh, taken: [usize; 4]) -> Result<[usize; 4], MeshCause> {
+fn within(m: &Mesh, taken: [usize; 4], walk: &mut Walk<'_>) -> Result<[usize; 4], Halt> {
     let near = |p: &Point3| p.to_array().iter().all(|c| c.abs() < MAX_COORDINATE);
-    if !m.positions.iter().all(near) {
-        return Err(MeshCause::TooFar);
+    if !walk.all(&m.positions, near)? {
+        return Err(MeshCause::TooFar.into());
     }
-    let triangles = m.faces.iter().map(|f| f.triangles.len()).sum();
-    let corners = m.edges.iter().map(|e| e.points.len()).sum();
+    let (mut triangles, mut corners) = (0, 0);
+    for f in &m.faces {
+        walk.step()?;
+        triangles += f.triangles.len();
+    }
+    for e in &m.edges {
+        walk.step()?;
+        corners += e.points.len();
+    }
     let mut with = taken;
     for ((count, more), (what, limit)) in with
         .iter_mut()
@@ -508,7 +590,7 @@ fn within(m: &Mesh, taken: [usize; 4]) -> Result<[usize; 4], MeshCause> {
     {
         *count = count.saturating_add(more);
         if *count > limit {
-            return Err(MeshCause::TooMany(what));
+            return Err(MeshCause::TooMany(what).into());
         }
     }
     // perf: only a face with that many corners is numbered here too, and again as it is written.
@@ -518,7 +600,7 @@ fn within(m: &Mesh, taken: [usize; 4]) -> Result<[usize; 4], MeshCause> {
         .filter(many)
         .any(|f| Couples::of(m, f).points.len() > MAX_VERTICES)
     {
-        return Err(MeshCause::TooMany(Counted::Points));
+        return Err(MeshCause::TooMany(Counted::Points).into());
     }
     Ok(with)
 }
@@ -702,10 +784,9 @@ fn each<T>(
     stopped: &dyn Fn() -> bool,
     mut f: impl FnMut(T) -> Result<(), WriteError>,
 ) -> Result<(), WriteError> {
-    for (k, x) in all.into_iter().enumerate() {
-        if k % BLOCK == 0 {
-            go_on(stopped)?;
-        }
+    let mut walk = Walk::new(stopped);
+    for x in all {
+        walk.step()?;
         f(x)?;
     }
     Ok(())
@@ -754,7 +835,9 @@ fn one(
         faces.push(id);
         Ok(())
     })?;
-    each(&m.edges, anchors.stopped, |edge| {
+    let mut walk = Walk::new(anchors.stopped);
+    for edge in &m.edges {
+        walk.step()?;
         let link = match edge.edge.or(edge.line) {
             None => Param::Unset,
             Some(id) => {
@@ -779,18 +862,16 @@ fn one(
                 })
             }
         };
-        let strip = Param::List(
-            edge.points
-                .iter()
-                .map(|&i| Param::Int(i64::from(i) + 1))
-                .collect(),
-        );
+        let mut strip = Vec::with_capacity(edge.points.len());
+        for &i in &edge.points {
+            walk.step()?;
+            strip.push(Param::Int(i64::from(i) + 1));
+        }
         faces.push(w.add_distinct(Instance::simple(
             "TESSELLATED_EDGE",
-            vec![s(""), r(list), link, strip],
+            vec![s(""), r(list), link, Param::List(strip)],
         ))?);
-        Ok(())
-    })?;
+    }
     let bounds = !m.faces.is_empty() && m.outer != OuterLink::Set && bounds_solid(m, cx);
     // Only an outer link and the triangles of a solid ask what the body is written as.
     let linked = !matches!(m.outer, OuterLink::FacesOnly | OuterLink::Set) && !m.faces.is_empty();
@@ -981,8 +1062,8 @@ fn unit_normals(m: &Mesh, f: &MeshFace) -> Vec<[Vec3; 3]> {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use scx_brep::Document;
     use scx_brep::op::PlainCx;
+    use scx_brep::{Brep, Document};
 
     use super::*;
 
@@ -1165,9 +1246,10 @@ mod tests {
             } else {
                 MeshEdge::new(vec![0, 1])
             });
-            // A look before each of three blocks, and one for the body's edges at the link.
+            // Each strip and each of its two corners is a step: 24,579, so seven blocks. The
+            // body's edges take one look more, at the link.
             let strips = m.edges.len();
-            let looks_due = 3 + usize::from(link);
+            let looks_due = 7 + usize::from(link);
             for free in 0..=looks_due {
                 let (out, w, looks) = sheets(1).write_some(std::slice::from_ref(&m), free);
                 assert_eq!(looks, looks_due.min(free + 1));
@@ -1177,11 +1259,112 @@ mod tests {
                 } else {
                     assert_eq!(out.unwrap_err(), WriteError::Cancelled);
                     // The last look is asked at the linked strip, which is not made yet.
-                    (free * BLOCK).min(strips - 1)
+                    (free * BLOCK / 3).min(strips - 1)
                 };
                 assert_eq!(count(&w, "TESSELLATED_EDGE"), made, "{link} {free}");
             }
             m.edges.pop();
+        }
+    }
+
+    /// The corners of one long strip are gone through as so many short strips are.
+    #[test]
+    fn a_stop_is_heard_among_the_corners_of_one_strip() {
+        let mut m = wire(0);
+        m.edges = vec![MeshEdge::new(alternating(2 * BLOCK + 1))];
+        for free in 0..=3 {
+            let (out, w, looks) = sheets(1).write_some(std::slice::from_ref(&m), free);
+            assert_eq!(looks, 3.min(free + 1));
+            assert_eq!(out.err(), (free < 3).then_some(WriteError::Cancelled));
+            assert_eq!(count(&w, "TESSELLATED_EDGE"), usize::from(free == 3));
+        }
+    }
+
+    /// The indices of a strip that goes to and fro between two points.
+    fn alternating(corners: usize) -> Vec<u32> {
+        (0..corners).map(|k| u32::from(k % 2 == 1)).collect()
+    }
+
+    /// [`check`] of `m` for a part with `body`, with a stop that is set after `free` looks at it:
+    /// the answer, and how many looks it took.
+    fn checked(m: &Mesh, body: &Brep, free: usize) -> (Result<Checked, WriteError>, usize) {
+        let part = Part {
+            bodies: vec![Body::new("block", body)],
+            ..Part::default()
+        };
+        let looks = AtomicUsize::new(0);
+        let stopped = || looks.fetch_add(1, Ordering::Relaxed) >= free;
+        let meshes = std::slice::from_ref(m);
+        let out = check(meshes, &[part], &[true], OnUnwritable::Refuse, &stopped);
+        (out, looks.into_inner())
+    }
+
+    fn block() -> Brep {
+        let size = [8., 6., 5.].map(scx_num::units::Length::from_mm);
+        let doc = Document::default();
+        scx_make::block(
+            &scx_num::frame::Frame::WORLD,
+            size,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
+    }
+
+    /// The strips are looked at before anything is written, with the same looks at the stop: in
+    /// one long strip as among many, also where none is linked, and up to a fault at the very end.
+    /// The fault is still the answer where nobody stops.
+    #[test]
+    fn a_stop_is_heard_while_the_strips_are_checked() {
+        let body = block();
+        let n = 2 * BLOCK + 1;
+        let mut long = wire(0);
+        long.edges = vec![MeshEdge::new(alternating(n))];
+        let mut many = wire(0);
+        many.edges = vec![MeshEdge::new(vec![0, 1]); n];
+        // The steps to the last corner: the mesh, its strips' lengths, two points, then each
+        // strip and its corners. A sound mesh has its two points, its strips' corners and their
+        // links looked at after that.
+        for (good, to_fault, to_end) in [
+            (long, 1 + 1 + 2 + 1 + n, 2 + 1 + 1),
+            (many, 1 + n + 2 + 3 * n, 2 + n + n),
+        ] {
+            let mut bad = good.clone();
+            *bad.edges.last_mut().unwrap().points.last_mut().unwrap() = 2;
+            for (m, steps, fault) in [(&bad, to_fault, true), (&good, to_fault + to_end, false)] {
+                let due = steps.div_ceil(BLOCK);
+                for free in 0..=due {
+                    let (out, looks) = checked(m, &body, free);
+                    assert_eq!(looks, due.min(free + 1));
+                    let cause = MeshCause::Index;
+                    let expected = if free < due {
+                        Some(WriteError::Cancelled)
+                    } else {
+                        fault.then_some(WriteError::Mesh { mesh: 0, cause })
+                    };
+                    assert_eq!(out.err(), expected, "{steps} {free}");
+                }
+            }
+        }
+    }
+
+    /// Naming the edges that the kept meshes need hears the stop too.
+    #[test]
+    fn a_stop_is_heard_while_the_linked_edges_are_named() {
+        let body = block();
+        let edge = body.edges().next().unwrap().id();
+        let mut m = wire(0);
+        m.edges[0].edge = Some(edge);
+        m.edges = vec![m.edges[0].clone(); 2 * BLOCK + 1];
+        let all = checked(&m, &body, ALL).0.unwrap();
+        for free in 0..=3 {
+            let looks = AtomicUsize::new(0);
+            let stopped = || looks.fetch_add(1, Ordering::Relaxed) >= free;
+            let mut named = super::super::topology::Named::default();
+            let out = all.name_edges(0, 0, &mut named, &stopped);
+            assert_eq!(looks.into_inner(), 3.min(free + 1));
+            assert_eq!(out.err(), (free < 3).then_some(WriteError::Cancelled));
+            assert_eq!(named.edges.contains(&edge), free > 0);
         }
     }
 

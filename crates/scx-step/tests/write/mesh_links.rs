@@ -394,6 +394,43 @@ fn a_caller_can_write_an_unlinked_wire_without_importing_one() {
     assert_eq!(curves[0].link, None);
 }
 
+/// A stop that is set already is the answer of every public call, not the fault in a strip.
+#[test]
+fn a_stop_ends_the_check_of_a_wire() {
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let body = block([0.; 3], [8., 6., 5.]);
+    let points = vec![Point3::new(0., 0., 0.), Point3::new(8., 0., 0.)];
+    let mut mesh = Mesh::new("wire", points, Vec::new());
+    mesh.body = Some(0);
+    mesh.edges.push(MeshEdge::new(vec![0, 1, 2]));
+    let opts = WriteOptions::default().with_meshes([mesh]);
+    let parts = [Part {
+        bodies: vec![Body::new("S", &body)],
+        ..Part::default()
+    }];
+    let names = FileNames::of_parts("wire.stp", &parts);
+    for set in [false, true] {
+        if set {
+            stop.set();
+        }
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        for err in [
+            write(&parts, 0, &opts, &mut cx).unwrap_err(),
+            plan(&parts, 0, &opts, &mut cx).unwrap_err(),
+            write_files(&parts, 0, &names, &opts, &mut cx).unwrap_err(),
+        ] {
+            let cause = MeshCause::Index;
+            let expected = if set {
+                WriteError::Cancelled
+            } else {
+                WriteError::Mesh { mesh: 0, cause }
+            };
+            assert_eq!(err, expected);
+        }
+    }
+}
+
 #[test]
 fn only_the_sphere_named_by_the_mesh_keeps_its_seam() {
     let other = ball(&at([30., 0., 0.]), 5.);
