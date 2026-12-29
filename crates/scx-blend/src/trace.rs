@@ -23015,6 +23015,20 @@ mod tests {
             assert!(read(&step, [0.7, 1.1], exits));
             // along the side to its corner, then into the face: held, then apart
             assert!(!read(&[[2.0, 1.5], [0.7, y], [0.0, y]], [0.5, 0.9], exits));
+            // crossed within the tolerance of the far foot, at a slant and at a shallow angle, where
+            // it is held for ten times the tolerance; and two edges that only touch it there
+            let slant = [[2.0, 0.2], [1.59999, 0.2], [0.19999, 1.6], [0.0, 1.6]];
+            assert!(!read(&slant, [0.5, 0.9], exits));
+            assert!(!read(
+                &[[2.0, 0.789_998], [0.0, 0.989_998]],
+                [0.5, 0.9],
+                exits
+            ));
+            assert!(!read(
+                &[[2.0, 1.5], [0.9, y], [0.0, 1.5]],
+                [0.5, 0.9],
+                exits
+            ));
             // the far foot off the face past the slot
             assert!(read(&slot, [0.5, 0.7], exits));
         }
