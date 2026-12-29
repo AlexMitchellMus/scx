@@ -248,6 +248,9 @@ dependencies = [
 [[package]]
 name = "scx-num"
 version = "0.1.0"
+dependencies = [
+ "scx-base",
+]
 
 [[package]]
 name = "scx-nurbs"
@@ -399,7 +402,6 @@ dependencies = [
  "scx-base",
  "scx-brep",
  "scx-curve",
- "scx-interchange",
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",

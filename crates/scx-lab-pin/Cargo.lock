@@ -834,7 +834,6 @@ dependencies = [
  "scx-base",
  "scx-brep",
  "scx-curve",
- "scx-interchange",
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",
