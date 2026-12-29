@@ -215,12 +215,10 @@ fn a_wall_as_wide_as_the_resolution_stays() {
     }
 }
 
-/// The hole stands off to the far side of the balls' seams, so each rim is one edge.
+/// Off to the far side of the balls' seams each rim is one edge; on their side the seams cut it in
+/// two, and both rails cross the hole's own seam at one vertex.
 #[test]
 fn a_hole_beside_the_middle_of_a_balls_shell() {
-    let shell = shell(-4.0);
-    let on = |p: Point3| p.z > 0.0;
-    let done = round(&shell, rim(&shell, on), 1.0, Proofs::Sample);
     let n = 400_u32;
     let step = TAU / f64::from(n);
     let (mut length, mut angle) = (0.0, 0.0);
@@ -233,5 +231,11 @@ fn a_hole_beside_the_middle_of_a_balls_shell() {
         angle += step * (1.0 - z / 9.0) * (x * dy - y * dx) / (x * x + y * y);
     }
     let exact = 488.0 / 3.0 * (4.0 * PI - angle) + FRAC_PI_2 * length - 2.0 / 3.0 * (TAU - angle);
-    sound(&done, 4, exact, Proofs::Sample);
+    for (beside, edges) in [(-4.0, 2), (4.0, 4)] {
+        let shell = shell(beside);
+        let rims = rim(&shell, |p| p.z > 0.0);
+        assert_eq!(rims.len(), edges);
+        let done = round(&shell, rims, 1.0, Proofs::Sample);
+        sound(&done, 4, exact, Proofs::Sample);
+    }
 }

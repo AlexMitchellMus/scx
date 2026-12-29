@@ -10063,6 +10063,7 @@ mod ring;
 mod run_on_image;
 mod seam_exit;
 mod seam_foot;
+mod seam_run;
 
 /// The box `grown` an end face's surface `own` is continued over for a cut that uses the box
 /// `used` of it: `own`'s domain on each side the cut does not pass, and past a side it does, as
@@ -32001,7 +32002,7 @@ impl Insert<'_> {
                         .edge(seam)
                         .and_then(|e| e.ends().get(k).copied())
                         .ok_or(trim)?;
-                    self.carry_seam(seam, q)?;
+                    self.carry_seam(seam, q, budget)?;
                 }
                 self.pass_on(st.at, c.vertex);
                 self.draft.remove_vertex(st.at);
@@ -34690,7 +34691,7 @@ impl Insert<'_> {
                 .edge(seam)
                 .and_then(|e| e.ends().get(k).copied())
                 .ok_or(trim)?;
-            self.carry_seam(seam, q)?;
+            self.carry_seam(seam, q, budget)?;
         }
         self.reend(last.next, last.at, key, budget)?;
         for s in &steps {
@@ -34808,7 +34809,7 @@ impl Insert<'_> {
         if self.draft.edge(seam).and_then(|e| e.ends().get(k).copied()) != Some(vertex) {
             return Err(refused);
         }
-        self.carry_seam(seam, vertex)?;
+        self.carry_seam(seam, vertex, budget)?;
         if exit
             .as_ref()
             .is_some_and(|e| matches!(e.at, seam_exit::At::End(_)))
@@ -34848,7 +34849,13 @@ impl Insert<'_> {
     /// in its face's loop, the run from the seam's use that leaves `q` to the use that comes
     /// back to it is moved to follow the rail piece that ends at `q`, so the loop crosses the
     /// rail along the seam and back (the pin carries the seam across the rail).
-    fn carry_seam(&mut self, seam: EdgeId, q: VertexId) -> Result<(), InsertError> {
+    /// The order is [`seam_run::carried`]'s; the face's loops are paid for before they are copied.
+    fn carry_seam(
+        &mut self,
+        seam: EdgeId,
+        q: VertexId,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
         let Some(face) = self
             .draft
             .edge(seam)
@@ -34857,69 +34864,40 @@ impl Insert<'_> {
             return Ok(());
         };
         let bad = InsertError::Loop { face };
-        let rec = self
-            .draft
-            .face(face)
-            .ok_or_else(|| bad.clone())?
-            .record()
-            .clone();
-        let ends = self.use_ends(&rec);
-        let mut loops = rec.loops.clone();
-        for (l, l_ends) in loops.iter_mut().zip(&ends) {
-            let n = l.uses.len();
-            let span = |k: usize| l_ends.get(k % n).copied().flatten();
-            let Some(s0) = (0..n).find(|&k| {
-                l.uses.get(k).is_some_and(|u| u.edge == seam)
-                    && span(k).is_some_and(|[a, _]| a == q)
-            }) else {
-                continue;
+        let rec = self.draft.face(face).ok_or_else(|| bad.clone())?.record();
+        ring::pay(rec.loops.len(), budget, self.stop)?;
+        ring::pay(
+            rec.loops.iter().map(|l| l.uses.len()).sum(),
+            budget,
+            self.stop,
+        )?;
+        let ends = self.use_ends(rec);
+        let mut moved: Vec<(usize, Vec<EdgeUse>)> = Vec::new();
+        for (nth, (l, ends)) in rec.loops.iter().zip(&ends).enumerate() {
+            let order = match seam_run::carried(
+                l.uses.len(),
+                |k| l.uses.get(k).is_some_and(|u| u.edge == seam),
+                |k| ends.get(k).copied().flatten(),
+                q,
+                budget,
+                self.stop,
+            )? {
+                seam_run::Carried::Stays => continue,
+                seam_run::Carried::Unread => return Err(bad),
+                seam_run::Carried::Moved(order) => order,
             };
-            // the run from the seam's use leaving `q` to the first use back at `q`. Its joins
-            // are not read: another rail crossing the seam at its far end may not have
-            // re-ended it yet, so the seam's far end can still be the old vertex there while
-            // the use after it starts on that rail (PF3064, a notched half torus's rims)
-            let Some(len) = (0..n).find(|&k| span(s0 + k).is_none_or(|[_, b]| b == q)) else {
-                return Err(bad);
-            };
-            let len = len + 1;
-            let run: Vec<usize> = (s0..s0 + len).map(|k| k % n).collect();
-            // the one other use that comes to `q`: where two do, which of them the seam
-            // follows is not decided by the vertex (row PF7074)
-            let mut to_q =
-                (0..n).filter(|k| !run.contains(k) && span(*k).is_some_and(|[_, b]| b == q));
-            let (Some(p), None) = (to_q.next(), to_q.next()) else {
-                return Err(bad);
-            };
-            if (p + 1) % n == s0 {
-                continue;
-            }
-            let moved: Vec<EdgeUse> = run
-                .iter()
-                .map(|&k| l.uses.get(k).cloned().ok_or_else(|| bad.clone()))
-                .collect::<Result<_, _>>()?;
-            let rest: Vec<(usize, EdgeUse)> = (0..n)
-                .filter(|k| !run.contains(k))
-                .map(|k| {
-                    l.uses
-                        .get(k)
-                        .cloned()
-                        .map(|u| (k, u))
-                        .ok_or_else(|| bad.clone())
-                })
-                .collect::<Result<_, _>>()?;
-            let mut uses = Vec::with_capacity(n);
-            for (k, u) in rest {
-                uses.push(u);
-                if k == p {
-                    uses.extend(moved.iter().cloned());
-                }
-            }
-            l.uses = uses;
+            let uses = order.into_iter().map(|k| l.uses.get(k).cloned());
+            moved.push((nth, uses.collect::<Option<_>>().ok_or_else(|| bad.clone())?));
+        }
+        if moved.is_empty() {
+            return Ok(());
         }
         self.draft
             .edit_face(face, |rec| {
-                for (l, n) in rec.loops.iter_mut().zip(loops) {
-                    l.uses = n.uses;
+                for (nth, uses) in moved {
+                    if let Some(l) = rec.loops.get_mut(nth) {
+                        l.uses = uses;
+                    }
                 }
             })
             .ok_or(bad)
