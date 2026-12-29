@@ -1254,7 +1254,7 @@ impl Soup {
                 Ok(false)
             };
             for x in backs.values() {
-                passed.extend(x.passed(&soup.planes, tol, &mut edge_with)?);
+                passed.extend(x.passed(&soup.planes, &mut edge_with)?);
             }
         }
         if soup.shows(&passed, tol, budget, stop)? {
@@ -1466,20 +1466,37 @@ impl Soup {
         let Some(line) = shown::Line::new(it.to, face.out) else {
             return Ok(false);
         };
-        let mut cuts = line.ends();
+        let (mut sides, mut cuts) = (Vec::new(), line.ends());
         for poly in mine {
             read(budget, poly.pts.len(), stop)?;
             let pts: Vec<Point2> = poly.pts.iter().map(|&i| line.at(self.point(i))).collect();
-            line.cuts(&pts, &mut cuts);
+            line.sides(&pts, &mut sides, &mut cuts);
         }
-        // Sorted there.
+        // The sort.
         read(budget, cuts.len() * (cuts.len().ilog2() as usize + 1), stop)?;
-        for q in shown::Line::beside(cuts, APART * tol) {
-            let mut round = 0;
-            for poly in mine {
-                round += wind_paid(&poly.pts, |&i| line.at(self.point(i)), q, budget, stop)?;
+        cuts.sort_by(f64::total_cmp);
+        // What lies within the resolution from the moved wall lies between two planes closer than that.
+        let at_wall = |x: f64, y: f64| {
+            it.wall.is_some_and(|wall| {
+                let p = line.point(Point2::new(x, y));
+                let off = (wall.n.dot(p) - wall.c).abs();
+                off + 8.0 * f64::EPSILON * (p.length() + wall.c.abs()) < tol
+            })
+        };
+        let mut runs = shown::Runs::default();
+        for (&from, &to) in cuts.iter().zip(cuts.iter().skip(1)) {
+            if to <= from {
+                continue;
             }
-            if round > 0 {
+            read(budget, sides.len(), stop)?;
+            let beside = shown::round_beside(&sides, [from, to], tol);
+            let piece = beside.map(|high| {
+                high.is_some_and(|[a, b]| {
+                    let corners = [(from, 0.0), (to, 0.0), (from, a), (to, b)];
+                    !corners.into_iter().all(|(x, y)| at_wall(x, y))
+                })
+            });
+            if runs.reach([from, to], piece, tol) {
                 return Ok(true);
             }
         }
@@ -2094,7 +2111,6 @@ impl Round {
     fn passed(
         &self,
         planes: &[Pl],
-        tol: f64,
         mut edge_with: impl FnMut(FaceId, Key) -> Result<bool, OffsetError>,
     ) -> Result<Option<shown::Turned>, OffsetError> {
         let stay = self.ends.map(|end| end.map(|(_, stays)| stays));
@@ -2107,18 +2123,7 @@ impl Round {
             })
         };
         let plane = |key| get(planes, key, Pl { n: ZERO, c: 0.0 });
-        // The wall, the edge's two faces and the one at its other end bound the piece. That end is its only corner
-        // off the wall, so the piece is no thicker than it is far from the wall. A fold between the two only
-        // cuts it down.
-        let thin = |i: usize, other: Vec3| match get(&self.ends, i, None) {
-            Some((wall, false)) => {
-                let wall = plane(wall);
-                (wall.n.dot(other) - wall.c).abs() < tol
-            }
-            _ => false,
-        };
         let asked = match self.moves {
-            [false, false] if thin(0, self.to[1]) || thin(1, self.to[0]) => return Ok(None),
             [false, false] if stay.contains(&Some(false)) => {
                 let mut new = self.faces.map(|f| f.is_some());
                 for (new, f) in new.iter_mut().zip(self.faces) {
@@ -2141,6 +2146,14 @@ impl Round {
             to: self.to,
             back: self.back,
             asked,
+            wall: match self.ends {
+                [Some((wall, false)), Some((_, true))] | [Some((_, true)), Some((wall, false))]
+                    if self.moves == [false; 2] =>
+                {
+                    Some(plane(wall))
+                }
+                _ => None,
+            },
         }))
     }
 }

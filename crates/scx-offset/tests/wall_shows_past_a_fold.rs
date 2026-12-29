@@ -437,3 +437,22 @@ fn a_piece_thinner_than_the_resolution_refuses_no_move() {
         }
     }
 }
+
+/// A dip and a ramp a few hundredths of a micron high, from -2 to -1. The wall passes both ends: over the dip
+/// a strip of it would be left, `h` high, and the bar 2.165 `h` too heavy.
+#[test]
+fn a_wall_past_a_dip_as_shallow_as_the_resolution_is_right_or_refused() {
+    for h in [1.1e-5, 2e-5, 3.9e-5, 8.1e-5] {
+        for (h, pocket) in [(h, false), (-h, false), (h, true), (-h, true)] {
+            let roof: Folds = Box::leak(Box::new([(-2.0, -h), (-1.0, 0.0)]));
+            // Out along a wall that leans in, and in along one that leans out.
+            for (fall, by) in [(0.12, 0.9), (-0.12, -0.9)] {
+                let it = (pocket, -15.0, fall, roof, by);
+                right_or_refused(it, 0.0, 2e-6);
+                if by > 0.0 && !pocket {
+                    assert_eq!(moved(it, 0.0).is_some(), h < 0.0, "{h}");
+                }
+            }
+        }
+    }
+}

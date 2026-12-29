@@ -57,6 +57,8 @@ pub(super) struct Turned {
     pub back: bool,
     /// Which of its two faces are asked by their outlines; the tetrahedron is, where none.
     pub asked: [Option<Asked>; 2],
+    /// The moved wall that ends it, where one does and the face at its other end stays.
+    pub wall: Option<Pl>,
 }
 
 /// The plane of a face with an edge of it that comes out the other way round: the edge along the first axis,
@@ -83,6 +85,11 @@ impl Line {
         })
     }
 
+    /// The place `p` of its plane.
+    pub(super) fn point(&self, p: Point2) -> Vec3 {
+        self.from + self.along * p.x + self.up * p.y
+    }
+
     pub(super) fn at(&self, p: Vec3) -> Point2 {
         let v = p - self.from;
         Point2::new(v.dot(self.along), v.dot(self.up))
@@ -92,24 +99,90 @@ impl Line {
         vec![0.0, self.long]
     }
 
-    /// Adds where along the edge the outline `pts` turns or crosses the edge's line.
-    pub(super) fn cuts(&self, pts: &[Point2], cuts: &mut Vec<f64>) {
+    /// Adds the sides of the outline `pts`, and where along the edge it turns or crosses the edge's line.
+    pub(super) fn sides(&self, pts: &[Point2], sides: &mut Vec<[Point2; 2]>, cuts: &mut Vec<f64>) {
         let next = pts.iter().cycle().skip(1);
-        for (a, b) in pts.iter().zip(next) {
+        for (&a, &b) in pts.iter().zip(next) {
+            sides.push([a, b]);
             let over = (a.y < 0.0) != (b.y < 0.0);
             let over = over.then(|| a.x + (b.x - a.x) * (a.y / (a.y - b.y)));
             let on = |x: &f64| (0.0..=self.long).contains(x);
             cuts.extend([Some(a.x), over].into_iter().flatten().filter(on));
         }
     }
+}
 
-    /// The places `by` off the edge on either side, one pair to each stretch between two `cuts` that is
-    /// longer than `by`. The outline runs straight there, so none thicker than twice `by` is missed.
-    pub(super) fn beside(mut cuts: Vec<f64>, by: f64) -> impl Iterator<Item = Point2> {
-        cuts.sort_by(f64::total_cmp);
-        let next = cuts.clone().into_iter().skip(1);
-        let runs = cuts.into_iter().zip(next).filter(move |(a, b)| b - a > by);
-        runs.flat_map(move |(a, b)| [by, -by].map(|y| Point2::new(0.5 * (a + b), y)))
+/// What an outline goes round immediately beside the edge's line, over the stretch `from..to` between two of
+/// its corners and crossings, in which its `sides` run straight and none crosses the line: for the left of the
+/// line and for its right, how high what is gone round is at the two ends of the stretch, at most.
+///
+/// A band beside the line that is nowhere `tol` high is no piece: it is passed over, and what lies beyond it
+/// is asked. Such bands on both sides of the line are one, and asked where they come to `tol` together.
+pub(super) fn round_beside(
+    sides: &[[Point2; 2]],
+    [from, to]: [f64; 2],
+    tol: f64,
+) -> [Option<[f64; 2]>; 2] {
+    let mid = 0.5 * (from + to);
+    let mut low = Vec::new();
+    // The winding there, and the nearest side beyond, by its height amid the stretch.
+    let mut above = (0, None::<[f64; 2]>);
+    let mut below = (0, None::<[f64; 2]>);
+    let sum = |[a, b]: [f64; 2]| a + b;
+    for &[a, b] in sides {
+        if (a.x < mid) == (b.x < mid) {
+            continue;
+        }
+        // Anticlockwise, what lies under a side that runs back is within, and over one that runs on.
+        let way = if b.x < a.x { 1 } else { -1 };
+        let at = |x: f64| a.y + (b.y - a.y) * ((x - a.x) / (b.x - a.x));
+        let ends = [at(from), at(to)];
+        if ends.iter().all(|y| y.abs() < tol) {
+            low.push((ends, way));
+            continue;
+        }
+        let (near, way) = if sum(ends) > 0.0 {
+            (&mut above, way)
+        } else {
+            (&mut below, -way)
+        };
+        near.0 += way;
+        if near.1.is_none_or(|n| sum(ends).abs() < sum(n).abs()) {
+            near.1 = Some(ends);
+        }
+    }
+    low.sort_by(|(a, _), (b, _)| sum(*b).total_cmp(&sum(*a)));
+    let mut round = above.0;
+    let mut thick = false;
+    for (i, (top, way)) in low.iter().enumerate() {
+        round += way;
+        if let Some((next, _)) = low.get(i + 1) {
+            let high = (top[0] - next[0]).max(top[1] - next[1]);
+            thick |= round > 0 && high >= tol;
+        }
+    }
+    let gone = |(round, high): (i32, Option<[f64; 2]>)| {
+        if round > 0 {
+            Some(high.unwrap_or([f64::INFINITY; 2]))
+        } else {
+            thick.then_some([tol; 2])
+        }
+    };
+    [gone(above), gone(below)]
+}
+
+/// How long a piece has gone on beside the edge, on its left and on its right.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct Runs([f64; 2]);
+
+impl Runs {
+    /// Whether, with the stretch `from..to`, a piece has gone on for `tol`: stretches shorter than that add
+    /// up, and one with no piece ends it.
+    pub(super) fn reach(&mut self, [from, to]: [f64; 2], piece: [bool; 2], tol: f64) -> bool {
+        for (long, piece) in self.0.iter_mut().zip(piece) {
+            *long = if piece { *long + (to - from) } else { 0.0 };
+        }
+        self.0.iter().any(|&long| long >= tol)
     }
 }
 
@@ -171,19 +244,96 @@ mod tests {
             to: [Vec3::new(0.0, 0.0, 0.0), Vec3::new(3.0, 0.0, 0.0)],
             back,
             asked: [None; 2],
+            wall: None,
         }
+    }
+
+    type Beside = ([f64; 2], [Option<[f64; 2]>; 2]);
+
+    /// The stretches of an edge from 0 to 4, and what the outline `pts` goes round beside each.
+    fn beside(pts: &[[f64; 2]], tol: f64) -> Vec<Beside> {
+        let line = Line::new([Vec3::ZERO, Vec3::X * 4.0], Vec3::Z).unwrap();
+        let pts = pts.iter().map(|p| line.at(Vec3::new(p[0], p[1], 0.0)));
+        let pts: Vec<_> = pts.collect();
+        let (mut sides, mut cuts) = (Vec::new(), line.ends());
+        line.sides(&pts, &mut sides, &mut cuts);
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup();
+        let runs = cuts.iter().zip(cuts.iter().skip(1));
+        let runs = runs.map(|(&a, &b)| ([a, b], round_beside(&sides, [a, b], tol)));
+        runs.collect()
     }
 
     #[test]
     fn an_outline_is_asked_between_its_corners_and_its_crossings() {
-        let line = Line::new([Vec3::ZERO, Vec3::X * 4.0], Vec3::Z).unwrap();
         // Over the edge up to 1, under it from there to 3, over it again.
         let pts = [[0.0, 1.0], [2.0, -1.0], [4.0, 1.0], [4.0, 3.0], [0.0, 3.0]];
-        let pts = pts.map(|[x, y]| line.at(Vec3::new(x, y, 0.0)));
-        let mut cuts = line.ends();
-        line.cuts(&pts, &mut cuts);
-        let xs: Vec<f64> = Line::beside(cuts, 0.01).map(|p| p.x).step_by(2).collect();
-        assert_eq!(xs, [0.5, 1.5, 2.5, 3.5]);
+        let far = Some([3.0, 3.0]);
+        let want = [
+            ([0.0, 1.0], [None, None]),
+            ([1.0, 2.0], [far, Some([0.0, -1.0])]),
+            ([2.0, 3.0], [far, Some([-1.0, 0.0])]),
+            ([3.0, 4.0], [None, None]),
+        ];
+        assert_eq!(beside(&pts, 1e-5), want);
+    }
+
+    #[test]
+    fn a_strip_along_the_edge_is_seen_from_the_resolution_on() {
+        for (high, seen) in [(0.9e-5, false), (1.1e-5, true), (3.9e-5, true), (1.0, true)] {
+            for h in [high, -high] {
+                // Anticlockwise where it lies under the edge.
+                let mut pts = [[4.0, 0.0], [0.0, 0.0], [0.0, -h], [4.0, -h]];
+                for right in [h > 0.0, h < 0.0] {
+                    let any = beside(&pts, 1e-5)
+                        .iter()
+                        .any(|r| r.1.iter().any(Option::is_some));
+                    assert_eq!(any, seen && right, "{h} {right}");
+                    pts.reverse();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn short_stretches_of_a_piece_add_up() {
+        // `teeth` of a quarter of the resolution each, a unit high, on the edge from 1 on.
+        let q = 0.25 / 1024.0;
+        for (teeth, seen) in [(3_u8, false), (4, true), (5, true)] {
+            let end = 1.0 + q * f64::from(teeth);
+            let mut pts = vec![[1.0, 0.0]];
+            pts.extend((1..=teeth).map(|i| [1.0 + q * f64::from(i), 0.0]));
+            pts.extend(
+                (1..=teeth)
+                    .rev()
+                    .map(|i| [1.0 + q * f64::from(i), 1.0 + 0.1 * f64::from(i % 2)]),
+            );
+            pts.push([1.0, 1.0]);
+            let mut runs = Runs::default();
+            let mut last = 1.0;
+            let mut any = false;
+            for (run, gone) in beside(&pts, 4.0 * q) {
+                any |= runs.reach(run, gone.map(|g| g.is_some()), 4.0 * q);
+                if gone.iter().any(Option::is_some) {
+                    assert!(run[1] - run[0] == q && run[0] == last);
+                    last = run[1];
+                }
+            }
+            assert_eq!((any, last), (seen, end), "{teeth}");
+        }
+    }
+
+    #[test]
+    fn a_stretch_with_no_piece_parts_two() {
+        let mut runs = Runs::default();
+        for (run, piece, seen) in [
+            ([0.0, 0.75], [true, false], false),
+            ([0.75, 1.5], [false, true], false),
+            ([1.5, 1.625], [true, false], false),
+            ([1.625, 2.5], [true, false], true),
+        ] {
+            assert_eq!(runs.reach(run, piece, 1.0), seen, "{run:?}");
+        }
     }
 
     #[test]
