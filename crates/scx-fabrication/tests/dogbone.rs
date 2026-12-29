@@ -17,17 +17,19 @@ use core::f64::consts::PI;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use scx_bodyq::{PointClass, classify_point, outward_plane};
-use scx_boolean::{BooleanError, BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, Cut, boolean, imprint_curves};
 use scx_brep::op::{Cx, Event, NoTrace, Scratch, Settings, Trace};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_curve::{Curve, Line};
 use scx_fabrication::{
     Corner, Dogbone, DogboneCause, DogboneError, DogboneSkip, Fabricated, Pick, Side, Stage, Style,
     Why, decode, dogbone, encode,
 };
 use scx_make::{Span, cylinder, extrude};
 use scx_mass::{MassSpec, RelAccuracy, mass};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -899,8 +901,9 @@ fn two_corners_that_share_a_relief_both_have_it() {
     }
 }
 
-/// Sees the reliefs' own cuts begin, and stops them there if asked to.
+/// Sees a phase begin, and stops the operation there if asked to.
 struct Watch<'a> {
+    phase: &'static str,
     stop: &'a Stop,
     stops: bool,
     seen: AtomicBool,
@@ -908,7 +911,7 @@ struct Watch<'a> {
 
 impl Trace for Watch<'_> {
     fn event(&self, event: Event) {
-        if event == Event::Phase("dogbone.idle") {
+        if event == Event::Phase(self.phase) {
             self.seen.store(true, Ordering::Relaxed);
             if self.stops {
                 self.stop.set();
@@ -928,6 +931,7 @@ fn telling_idle_reliefs_is_paid_for_and_stops() {
         let (settings, mut scratch) = (Settings::new().with_budget(grant), Scratch::new());
         let stop = Stop::new();
         let watch = Watch {
+            phase: "dogbone.idle",
             stop: &stop,
             stops,
             seen: AtomicBool::new(false),
@@ -974,5 +978,117 @@ fn telling_idle_reliefs_is_paid_for_and_stops() {
         let stopped = DogboneCause::Boolean(BooleanError::Cancelled);
         assert_eq!(got, Err((Stage::Boolean, stopped)));
         assert!(lost > 0);
+    }
+}
+
+/// `body` with `n` lines drawn on each of its two ends, from the corner at (10, 10) over the
+/// material around it.
+fn fanned(body: &Brep, n: u32) -> Brep {
+    let mut body = body.clone();
+    for way in [1.0, -1.0] {
+        let ends: Vec<_> = body
+            .faces()
+            .filter_map(|f| Some((f.id(), outward_plane(&body, f.id()).ok()?.outward * way)))
+            .filter(|(_, out)| out.z > 0.1)
+            .collect();
+        let &[(end, out)] = ends.as_slice() else {
+            panic!("one end");
+        };
+        let edge = body.edge(upright(&body, 10.0, 10.0)).unwrap();
+        let [a, b] = [edge.start().point(), edge.end().point()];
+        let from = if (a.z > b.z) == (way > 0.0) { a } else { b };
+        let cuts: Vec<Cut> = (0..n)
+            .map(|i| {
+                let turn = 0.5 * PI + 1.5 * PI * (f64::from(i) + 0.37) / f64::from(n);
+                let (s, c) = fmath::sin_cos(turn);
+                let along = Vec3::new(c, s, -(c * out.x + s * out.y) / out.z);
+                let line = Line::new(from, along * (1.0 / along.length())).unwrap();
+                Cut::over(Curve::Line(line), Extent1d::new(0.0, 150.0).unwrap())
+            })
+            .collect();
+        if n > 0 {
+            body = run(|cx| imprint_curves(&body, end, &cuts, cx))
+                .unwrap()
+                .done
+                .body;
+        }
+    }
+    let ends = body.edge(upright(&body, 10.0, 10.0)).unwrap().ends();
+    for v in ends {
+        assert_eq!(body.vertex(v).unwrap().edges().count(), n as usize + 3);
+    }
+    body
+}
+
+/// The outline of a corner at (10, 10).
+const ELL: [[f64; 2]; 6] = [
+    [0.0, 0.0],
+    [40.0, 0.0],
+    [40.0, 10.0],
+    [10.0, 10.0],
+    [10.0, 30.0],
+    [0.0, 30.0],
+];
+
+/// Lines drawn on the ends of a corner change nothing of its relief: not where it cuts, nor where
+/// both ends fall away from the corner so fast that it takes nothing. What the reading of the ends
+/// costs grows with the faces there and not with their pairs; it runs out with the budget, stops
+/// when asked, and is stated of a refusal too.
+#[test]
+fn ends_of_many_faces_are_read_once_each_and_paid_for() {
+    let style = Style::Minimal { gap: 0.3 };
+    let flat = prism(&ELL, [0.0, 5.0]);
+    let on = |b: &Brep| params(vec![upright(b, 10.0, 10.0)], vec![], 1.0, style);
+    let (skips, want) = taken(&flat, &on(&flat));
+    assert_eq!(skips, []);
+    // the circle's two segments past the walls, 5 long
+    let h = 1.3 / 2.0_f64.sqrt();
+    near(want, 5.0 * segments(1.0, h), "a single panel");
+    let many = fanned(&flat, 12);
+    let (skips, got) = taken(&many, &on(&many));
+    assert_eq!(skips, []);
+    near(got, want, "with lines on both ends");
+
+    // 1 long at the corner and gone half a millimetre out; the circle meets the walls at 0.525
+    let tall = prism(&ELL, [-60.0, 60.0]);
+    let below = cut_above(&tall, [-10.5, 1.0, 1.0]);
+    let lens = less(&cut_above(&tall, [30.5, -1.0, -1.0]), &below);
+    // the outcome, and what no report carries
+    let go = |b: &Brep, grant: u64, stops: bool| {
+        let doc = Document::default();
+        let (settings, mut scratch) = (Settings::new().with_budget(grant), Scratch::new());
+        let stop = Stop::new();
+        let watch = Watch {
+            phase: "dogbone.ends",
+            stop: &stop,
+            stops,
+            seen: AtomicBool::new(false),
+        };
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &watch);
+        let err = dogbone(b, &on(b), &mut cx).unwrap_err();
+        assert_eq!(err.stage, Stage::Make, "{err}");
+        (err.cause, scratch.unreported())
+    };
+    let one = go(&lens, u64::MAX, false).1;
+    for n in [20, 60] {
+        let b = fanned(&lens, n);
+        let none = DogboneCause::NoRelief(vec![DogboneSkip {
+            pick: Pick::Edge(upright(&b, 10.0, 10.0)),
+            why: Why::Corner(Corner::Overhang),
+        }]);
+        let (cause, all) = go(&b, u64::MAX, false);
+        assert_eq!(cause, none);
+        // of each line, on either end: the two sides of its edge, and one face more
+        assert_eq!(all, one + 6 * u64::from(n));
+        assert_eq!(go(&b, all, false), (none, all));
+        for grant in [one, all / 2, all - 1] {
+            let (cause, spent) = go(&b, grant, false);
+            assert_eq!(cause, DogboneCause::Exhausted(Exhausted { limit: grant }));
+            assert!((grant..=all).contains(&spent), "{spent} of {grant}");
+        }
+        // stopped with the faces in hand, before their slopes
+        let (cause, spent) = go(&b, u64::MAX, true);
+        assert_eq!(cause, DogboneCause::Cancelled);
+        assert!(one < spent && spent < all, "{spent} of {all}");
     }
 }

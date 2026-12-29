@@ -34,6 +34,7 @@ use scx_record::{Magic, ReadError, Reader, Record, Sink, Source, WriteError, Wri
 
 mod dogbone;
 mod finger_joint;
+mod slopes;
 
 pub use dogbone::{
     AXIS_TOLERANCE, Corner, Dogbone, DogboneCause, DogboneError, DogboneSkip, MAX_PICKS, MAX_SIZE,
