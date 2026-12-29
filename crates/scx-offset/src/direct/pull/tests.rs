@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use super::*;
 use scx_boolean::{BooleanOp, boolean};
@@ -111,6 +111,100 @@ fn many_slanted_picks_are_read_at_one_cost_each() {
     }
 }
 
+/// The picks are looked over once, at a unit each, before anything is done with them: up to a face
+/// listed again last, with any grant short of that and with a stop at any unit. The first of them
+/// that is wrong is named.
+#[test]
+fn a_face_listed_again_last_costs_a_unit_a_pick() {
+    let twice = |n: u32| {
+        let (b, mut asks) = prism(n);
+        asks.push(asks[0]);
+        (b, asks)
+    };
+    let doc = Document::default();
+    let run = |(b, asks): &(Brep, Vec<(FaceId, Length)>), limit: u64| {
+        let settings = Settings::new().with_budget(limit);
+        let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
+        let trace = &scx_brep::op::NoTrace;
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, trace);
+        let made = offset_past_flush(b, asks, &mut cx).map(|m| m.is_some());
+        (made, scratch.charged(), scratch.unreported())
+    };
+    for n in [16, 32, 64] {
+        let ask = twice(n);
+        let picks = u64::from(n) + 2;
+        assert_eq!(u64::try_from(ask.1.len()).unwrap(), picks);
+        let (made, charged, unreported) = run(&ask, u64::MAX);
+        let again = ask.1[0].0;
+        assert!(
+            matches!(made, Err(OffsetError::Faces(OffsetFacesError::Repeated { face })) if face == again),
+            "{made:?}"
+        );
+        assert_eq!((charged, unreported), (picks, picks));
+        for limit in [0, 1, picks / 2, picks - 1] {
+            let (made, charged, unreported) = run(&ask, limit);
+            assert!(
+                matches!(made, Err(OffsetError::Exhausted)),
+                "{limit}: {made:?}"
+            );
+            assert_eq!((charged, unreported), (limit + 1, limit + 1));
+        }
+        for last in [1, picks / 2, picks] {
+            let (mut plain, mut budget) = (PlainCx::new(), Budget::unlimited());
+            let cx = &mut plain.cx(&doc);
+            let stop = cx.stop;
+            let mut asked = 0;
+            let got = super::super::end::scan(cx, &mut budget, |tick| {
+                asked_once(&ask.0, &ask.1, &mut || {
+                    asked += 1;
+                    if asked == last {
+                        stop.set();
+                    }
+                    tick()
+                })
+            });
+            assert!(matches!(got, Err(OffsetError::Stopped)), "{last}: {got:?}");
+            assert_eq!(budget.used(), last - 1);
+        }
+    }
+    let (b, asks) = prism(4);
+    let more = prism(16).1;
+    let none = *more.iter().find(|a| b.face(a.0).is_none()).unwrap();
+    let one = asks[0];
+    let first = |asks: &[_]| asked_once(&b, asks, &mut || Some(())).unwrap();
+    let missing = OffsetFacesError::NoFace { face: none.0 };
+    let again = OffsetFacesError::Repeated { face: one.0 };
+    assert_eq!(
+        format!("{:?}", first(&[one, none, one])),
+        format!("{:?}", Err::<(), _>(missing))
+    );
+    assert_eq!(
+        format!("{:?}", first(&[one, one, none])),
+        format!("{:?}", Err::<(), _>(again))
+    );
+}
+
+/// Every face of the body is paid for on the way back from the first step, a picked one too.
+#[test]
+fn the_look_for_what_a_top_came_from_pays_for_every_face() {
+    let count = |n: u32| {
+        let (b, asks) = prism(n);
+        let first: Done<Moved> =
+            Done::new(b.clone(), scx_brep::Changes::default(), Report::empty(0));
+        let mut asked = 0;
+        let left = still_to_go(&b, &first, &asks.iter().copied().collect(), &mut || {
+            asked += 1;
+            Some(())
+        });
+        assert_eq!(left.unwrap().unwrap().len(), asks.len());
+        // Each pick, each face, and what each face that was not picked is now: itself.
+        let faces = b.faces().count();
+        assert_eq!(asked, asks.len() + faces + (faces - asks.len()));
+    };
+    count(16);
+    count(32);
+}
+
 /// The whole rule on picks that come to nothing: the miss is charged, and a grant one unit short
 /// of it is told as spent.
 #[test]
@@ -119,7 +213,7 @@ fn a_miss_is_paid_for() {
     let doc = Document::default();
     let run = |limit: Option<u64>| {
         let settings = limit.map_or_else(Settings::new, |l| Settings::new().with_budget(l));
-        let (mut scratch, stop) = (scx_brep::op::Scratch::new(), scx_num::budget::Stop::new());
+        let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
         let trace = &scx_brep::op::NoTrace;
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, trace);
         let made = past_flush(&b, &asks, &mut cx).map(|m| m.is_some());

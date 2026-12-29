@@ -452,14 +452,15 @@ fn no_offset_reports_more_work_than_its_limit() {
     // unit for a face, for a side of an edge and for each neighbour looked at. That is 90 for the
     // floor's own level, 29 for picks that go along and 34 for rounds past the walls, 153, and
     // 66, 21 and 22 for a pocket, 109.
+    // An offset looks its picks over first, a unit for each: 1.
     let pinned = [
-        ("slot past a bore", "offset", 1013, 0),
+        ("slot past a bore", "offset", 1014, 0),
         ("slot past a bore", "move", 1352, 0),
-        ("pocket past a bore", "offset", 718, 2),
+        ("pocket past a bore", "offset", 719, 2),
         ("pocket past a bore", "move", 1014, 0),
-        ("slot over a bore", "offset", 715, 0),
+        ("slot over a bore", "offset", 716, 0),
         ("slot over a bore", "move", 883, 0),
-        ("slot", "offset", 796, 0),
+        ("slot", "offset", 797, 0),
         ("slot", "move", 579, 0),
     ];
     assert_eq!(costs, pinned);

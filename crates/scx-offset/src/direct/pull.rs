@@ -48,6 +48,7 @@ use super::shoulder::{
     pieces, prism,
 };
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
+use crate::error::OffsetFacesError;
 use crate::thin::outward_plane;
 use scx_brep::op::Report;
 use scx_brep::{EdgeShape, Face, Use};
@@ -721,13 +722,19 @@ pub(crate) fn offset_past_flush(
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
-    // A face asked for twice is refused as the general move refuses it, before the request is split:
-    // its two distances would be two steps, or one of them lost.
-    let mut seen = BTreeSet::new();
-    if !asks.iter().all(|a| seen.insert(a.0)) {
-        crate::faces::asked_faces(body, asks).map_err(OffsetError::Faces)?;
+    // Not all go in, so none does here.
+    if asks.first().is_none_or(|a| a.1.mm() >= 0.) {
+        return Ok(None);
     }
     let mut budget = cx.budget();
+    // Before the request is split: the two distances of a face asked for twice would be two steps,
+    // or one of them lost.
+    let asked = super::end::scan(cx, &mut budget, |tick| asked_once(body, asks, tick));
+    let asked = asked.and_then(|a| a.unwrap_or(Ok(())).map_err(OffsetError::Faces));
+    if let Err(e) = asked {
+        cx.scratch.note_unreported(budget.used());
+        return Err(e);
+    }
     let healed = match asks {
         // One distance, which a request can say.
         &[(_, d), ..] if d.mm() < 0. && asks.iter().all(|a| a.1 == d) => {
@@ -746,6 +753,23 @@ pub(crate) fn offset_past_flush(
         Some(healed) => healed.then(made),
         None => made,
     }))
+}
+
+/// The first of `asks` that the general move refuses as it is asked ([`crate::faces::asked_faces`]),
+/// each paid for before it is read.
+fn asked_once(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    tick: &mut Tick<'_>,
+) -> Option<Result<(), OffsetFacesError>> {
+    let mut seen = BTreeSet::new();
+    for &ask in asks {
+        tick()?;
+        if let Err(e) = crate::faces::asked_face(body, ask, &mut seen) {
+            return Some(Err(e));
+        }
+    }
+    Some(Ok(()))
 }
 
 /// A riser square to the low end but slanted across the wall (#1394). Sweeping its
@@ -876,8 +900,11 @@ fn still_to_go(
             return Some(Err([other, f].into()));
         }
     }
-    for f in b.faces().map(Face::id).filter(|f| !lows.contains_key(f)) {
+    for f in b.faces().map(Face::id) {
         tick()?;
+        if lows.contains_key(&f) {
+            continue;
+        }
         for at in to.of(f) {
             tick()?;
             if let Some(&(low, _)) = left.get(&at) {
@@ -1315,7 +1342,7 @@ fn hung<C>(
     made: &Done<C>,
     meter: &mut Meter<'_>,
 ) -> Result<BTreeSet<FaceId>, OffsetError> {
-    let mut by: std::collections::BTreeMap<FaceId, Vec<FaceId>> = std::collections::BTreeMap::new();
+    let mut by: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
     for &(id, d) in asks {
         let turned = scx_local::walls_turned(b, id, d, meter).map_err(OffsetError::of_move)?;
         let levels: BTreeSet<FaceId> = turned.into_values().flatten().collect();
