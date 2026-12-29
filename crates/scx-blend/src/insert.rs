@@ -6624,12 +6624,37 @@ fn blend_read(
     // two pieces of one line that goes up a step, each piece's blend ending on the ledge between them:
     // each on its own and the solids intersected, read from the part before the build (row PF11986,
     // [`crate::stepped_line`])
-    // perf: PF11986: topology only on a blend with no two asked edges at one vertex beside a face of
-    // neither; at a step, the convexity of the asked edges, then a blend for each pass and a Boolean for
-    // each after the first in place of a refusal
-    if let Some(made) = stepped_line_in_turns(body, asks, opts, cx)? {
-        return Ok(made);
-    }
+    // perf: PF11986: a paid read of the asked edges and those at their ends on a blend with no step; at a
+    // step, the convexity of the asked edges and the planes of the faces they share, then a blend for
+    // each pass and a Boolean for each after the first in place of a refusal
+    // one budget for this read and what is blended after it, whatever it answers
+    let mut left = cx.budget();
+    let turns = stepped_line_turns(body, asks, opts, &mut left, cx);
+    let read = left.used();
+    cx.scratch.note_charged(read);
+    let turns = turns?;
+    on_the_rest(left, read, cx, |cx| {
+        if let Some((turns, edge)) = turns {
+            let mut budget = cx.budget();
+            let made = intersect_turns(body, asks, &turns, None, edge, opts, &mut budget, cx)?;
+            if let Some(made) = made {
+                return Ok(made);
+            }
+        }
+        blend_unstepped(body, asks, clean, opts, earlier, cx)
+    })
+}
+
+/// The rest of [`blend_read`], with no line to blend that goes up a step: `clean` as
+/// [`blend_unsplit`] has it.
+fn blend_unstepped(
+    body: &Brep,
+    asks: &[BlendAsk],
+    clean: Option<crate::own_splits::Clean>,
+    opts: &BlendOptions,
+    earlier: Earlier<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // chamfers whose bands reach past each other across an edge not asked, in two passes:
     // decided from the geometry before the band check, which refuses them as overlapping
     // (the pin refuses there, then builds them in turns: `crossing_in_turns`, #19967)
@@ -8319,33 +8344,33 @@ fn crossing_ends_in_turns(
     )
 }
 
-/// The pieces of a line that goes up a step ([`crate::stepped_line::passes`]), each built on the part
-/// itself as [`blend_read`] builds it alone, and the solids intersected ([`intersect_turns`]): every one
-/// only takes material off. `None` where no two asked edges are such pieces, or a setback is asked.
+/// The asks of each pass, and an edge of the last.
+type Turns = (Vec<Vec<BlendAsk>>, EdgeId);
+
+/// The passes the pieces of a line that goes up a step are built in ([`crate::stepped_line::passes`]),
+/// each on the part itself as [`blend_read`] builds it alone, and the solids then intersected
+/// ([`intersect_turns`]), with the edge that is named where that does not finish: every one only takes
+/// material off. `None` where no two asked edges are such pieces, or a setback is asked.
 ///
 /// # Errors
 ///
-/// A convexity that cannot be read, and a turn's refusal, which is the answer.
-fn stepped_line_in_turns(
+/// A convexity that cannot be read, a spent budget or a stop.
+fn stepped_line_turns(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
-    cx: &mut Cx<'_>,
-) -> Result<Option<Blended>, InsertError> {
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Turns>, InsertError> {
     if !opts.setbacks.is_empty() || asks.iter().map(|a| a.edges.len()).sum::<usize>() < 2 {
         return Ok(None);
     }
-    let mut budget = cx.budget();
     let tol = cx.doc.resolution().approx().mm();
-    let turns = crate::stepped_line::passes(body, asks, tol, &mut budget, cx.stop);
-    let Some(turns) = turns.map_err(InsertError::Plan)? else {
-        cx.scratch.note_charged(budget.used());
-        return Ok(None);
-    };
-    let Some(edge) = turns.last().and_then(|t| t.first()?.edges.first()).copied() else {
-        return Ok(None);
-    };
-    intersect_turns(body, asks, &turns, None, edge, opts, &mut budget, cx)
+    let turns = crate::stepped_line::passes(body, asks, tol, budget, cx.stop)?;
+    Ok(turns.and_then(|turns| {
+        let edge = *turns.last()?.first()?.edges.first()?;
+        Some((turns, edge))
+    }))
 }
 
 /// `turns` of `asks`, two or more, each built on `body` itself and the solids intersected:
@@ -8353,7 +8378,7 @@ fn stepped_line_in_turns(
 /// edge `edge`. What they leave has no such edge to blend, though its chamfer still cuts the
 /// part below them. Each chamfer keeps its half-space of `body` near the corner, so the intersection is the
 /// joint chamfer. The changes and each [`MadeFace`] are as [`in_turns`] gives them. Without `meets`
-/// each turn has every route a request of its own has, as the pieces of [`stepped_line_in_turns`] do.
+/// each turn has every route a request of its own has, as the pieces of [`stepped_line_turns`] do.
 ///
 /// # Errors
 ///
@@ -8371,25 +8396,50 @@ fn intersect_turns(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
+    let before = budget.used();
     let mut built: Option<Blended> = None;
     let mut chains = 0;
+    // each asked edge's ask, and what the steps say besides what the result's own records do
+    let picks: usize = asks.iter().map(|a| a.edges.len()).sum();
+    let reads = picks.saturating_mul(1 + opts.edge_turns.len());
+    let index = crate::kept_first::Walk::new(budget, cx.stop).steps(reads);
+    cx.scratch
+        .note_charged(budget.used().saturating_sub(before));
+    index?;
+    let mut ask_of: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    for (i, a) in asks.iter().enumerate() {
+        for &e in &a.edges {
+            ask_of.entry(e).or_insert(i);
+        }
+    }
+    let mut said: Report<NoItems> = Report::empty(0);
     for turn in turns {
+        // the turn's asks' places in `asks`
+        let places: Vec<usize> = (turn.iter().enumerate())
+            .map(|(i, a)| {
+                a.edges
+                    .first()
+                    .and_then(|e| ask_of.get(e))
+                    .map_or(i, |&k| k)
+            })
+            .collect();
         let edges: Vec<EdgeId> = turn.iter().flat_map(|a| a.edges.clone()).collect();
         let own = BlendOptions {
             edge_turns: turn_rules(&edges, body, None, opts),
             ..opts.clone()
         };
-        let mut pass = cx.metered(budget, |cx| match meets {
+        let pass = cx.metered(budget, |cx| match meets {
             Some(meets) => blend_meeting(body, turn, &own, (&[], meets), cx),
             None => blend_read(body, turn, &own, Earlier::default(), cx),
-        })?;
+        });
+        // a refusal names the ask as the caller gave it
+        let mut pass = pass.map_err(|e| asks_as_given(e, &places))?;
         let mut next = chains;
         for m in &mut pass.made {
             m.chain += chains;
             next = next.max(m.chain + 1);
-            if let Some(i) = asks.iter().position(|a| a.edges.contains(&m.edge)) {
-                m.ask = i;
-            }
+            let asked = ask_of.get(&m.edge).or_else(|| places.get(m.ask));
+            m.ask = asked.copied().unwrap_or(m.ask);
         }
         chains = next;
         let Some(mut first) = built.take() else {
@@ -8411,6 +8461,11 @@ fn intersect_turns(
                 },
             })?;
         let tool = scx_brep::Operand::from_raw(1);
+        let of_first = crate::stepped_line::still_said(body, &first.done, None, &cut);
+        let of_pass = crate::stepped_line::still_said(body, &pass.done, Some(tool), &cut);
+        let mut of_cut = cut.report.clone().kind::<NoItems>();
+        (of_cut.warnings).retain(|w| !matches!(w.kind, WarningKind::Sampled { .. }));
+        said = of_first.then(of_pass).then(of_cut);
         // Each pass was built on the original stock. An earlier cut can
         // consume the entire picked edge without consuming the face that
         // the independent pass makes from it.
@@ -8423,12 +8478,15 @@ fn intersect_turns(
         }
         first.done.changes = first.done.changes.then(mapped, &cut.body, |o| o);
         first.done.body = cut.body;
+        // the next turn carries them on
+        first.done.report = said.clone();
         built = Some(first);
     }
     let Some(mut made) = built else {
         return Ok(None);
     };
-    made.done.report = reported(&made.done.body, budget.used());
+    said.work = 0;
+    made.done.report = reported(&made.done.body, budget.used()).then(said);
     Ok(Some(made))
 }
 
