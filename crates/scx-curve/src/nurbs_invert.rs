@@ -162,8 +162,7 @@ impl Piece {
 
 /// The two halves of a Bezier curve's coefficients, by de Casteljau at 1/2.
 fn halves(c: &[Ivl]) -> (Vec<Ivl>, Vec<Ivl>) {
-    let half = Ivl::from(0.5);
-    let [lower, upper] = scx_num::de_casteljau::split_by(c, |&a, &b| (a + b) * half);
+    let [lower, upper] = scx_num::de_casteljau::split_by(c, |&a, &b| (a + b) * Ivl::from(0.5));
     (lower, upper)
 }
 
