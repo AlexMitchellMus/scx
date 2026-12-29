@@ -739,6 +739,7 @@ fn a_large_faces_uses_are_found_after_an_edit_and_a_compaction() {
     let mut d = body.into_draft();
     d.edit_face(f, |rec| rec.loops.remove(0)).unwrap();
     d.remove_edge(edges[0]).unwrap();
+    d.remove_vertex(VertexId::from_raw(0)).unwrap();
     let (body, _) = d.finish(&Document::default()).unwrap();
     all_found(&body, 199);
     let (compact, map) = body.compact();
@@ -752,8 +753,8 @@ fn record_sizes_stay_small() {
     // A face record is its surface by value plus sides and loops; a use its pcurve plus
     // 16 bytes; a vertex its point plus 8.
     // The cells add a once-flag and a pointer per cell: 16 bytes each (research 63 §6.9;
-    // four now: boundary, surface box, uv extent, uses by edge), and a pointer to an edit's seed: 8. The
-    // content hash's cell (research 84 RB5) is a once-flag and a u64: 16 more on a face and
+    // four now: boundary, surface box, uv extent, uses by edge), and a pointer to an edit's
+    // seed: 8. The content hash's cell (research 84 RB5) is a once-flag and a u64: 16 more on a face and
     // on an edge. Where the face was made (`made_over`, PF4971) is one optional pointer: 8.
     assert!(size_of::<FaceRecord>() <= size_of::<Surface>() + 32 + 64 + 8 + 16 + 8);
     assert!(size_of::<EdgeUse>() <= size_of::<UseGeom>() + 24);

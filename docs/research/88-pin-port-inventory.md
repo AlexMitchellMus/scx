@@ -178780,3 +178780,13 @@ the general intersector cannot trace.
 - **A wall of exactly 1e-5** over a hollow is judged as the Full check judges it, which finds the faces crossing at 1e-5 today, on a solid with voids as well: read as a solid, named. It follows the check when that is cured (PF10945).
 - **Cost.** One closed shell: nothing. `perf:` two or more: their faces' boxes; for shells near another a tree of those and an outline, each once; a ray where a point of one is in the other's box; the walk of the two trees for each pair of which one may lie in the other or be a hollow. Every step is charged before it is made and asks the stop, also while pairs are gathered (`BoxTree::pairs_until`). At most half of what is left of the build's budget goes on it: the charge that fails is not taken from the caller. On a CI runner, one timing each: 1,000 hollows in one cube 0.40 s, 1,000 boxes beside each other 0.37 s; 1,000 boxes in each other (500,000 pairs) 17 s; 1,000 hollows that share walls with their neighbours 16 s, about 1 ms for each touching pair.
 - Tests: `tests/hollows.rs`, the pin's five among them, and `assemble/hollows/tests.rs`. sampled: none. retries: none.
+
+## PF11818 as built (12-29): a STEP face of up to 100,000 bounds
+
+solidcore reads a face of up to 100,000 bounds since #41387 (10,000 before), as many as a loop may have edges. `scx_step::MAX_BOUNDS` is now 100,000 too. A face past it is refused by name, as before.
+
+- **Who uses the number.** The build of a face and the writer's test for a ball without edges take the new one. How often one loop may be listed by a body (`build/uses.rs`, `ANY_BODY`) and how much a swept area may list (`solids/area.rs`) have numbers of their own now and stay at 10,000: they bound repeats and small lists, not holes.
+- **What took the square of the number of bounds:**
+  - `nest_loops`: #2468 (0.4.0) asks a loop only of the holes whose uv box holds its sample, but on a surface with a period it still asked every pair. There the sample is now looked for at each of its lifts by whole periods that the boxes can hold; past 64 lifts along a direction every pair is asked, as before.
+  - The seam's points where loops have shrunk to a point were put on their face one edit at a time (`assemble/seam/tips.rs`): one edit now.
+  - An edge found its use on a face by a walk over the face's loops (`At::fin_use`). A face of more than 64 uses now keeps a sorted table of them in its cells. It is the only cell that names edges, so `compact`, which gives edges new ids, empties it.

@@ -121,6 +121,15 @@ impl FaceRecord {
         Boundary::of(self).winding_hull()
     }
 
+    /// [`Self::winding_box`] on a periodic surface too: the box of the boundary where its pcurves
+    /// are written, not taken into the domain. A point has zero winding where no lift of it, moved
+    /// by whole periods, lies in the box.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn winding_box_of_lifts(&self) -> Option<Extent2d> {
+        Boundary::of(self).winding_hull()
+    }
+
     /// The extent the face's region actually reaches in uv, where its loops bound it from
     /// outside: the box of its loops' points and pcurves, each side a coordinate of a point
     /// on them, within a tolerance of `1e-12` times the uv box's largest coordinate (at
