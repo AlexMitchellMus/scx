@@ -41,6 +41,16 @@ them.
   in a plane that is turned against the part's axes. When that changes the
   rebuilt body, or the profile cannot be verified, the ordinary body goes out and
   `Omitted::Sweep` gives the reason. No sweep is requested by default.
+- A face that winds round its surface for more than a whole turn, such as the cylinder of a thread, is
+  written in pieces of at most half a turn, and the edges its cuts cross in parts. The body in memory
+  is not changed. A reader finds the pieces as faces of their own, and this crate's reader keeps them
+  so: the volume is the same, the number of faces is not. More than a turn is by more than the file's
+  uncertainty, so a face of just one turn is written whole, but not on a ball: its file has no seam,
+  and a face that takes up the whole turn leaves a reader no place for one. `Written::uncut` lists
+  such a face that was written whole, and why: a record kept from a file that was read is on it, for
+  one, which can name one item only. A mesh of a face in pieces is linked to the surface they are on,
+  as the link takes one item: it no longer says which part of the surface. An edge that a mesh is linked to is written whole, and so
+  is a face whose cuts would cross it. No `PCURVE` is written.
 - Assemblies: each part is built once, and the product tree places it. Parts in external files are
   joined from text the caller has read.
 - Part 21 references. Give `external::points::Delivery::new` the root key and a map of

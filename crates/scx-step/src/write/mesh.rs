@@ -30,6 +30,7 @@ use scx_p21::{P21Error, Writer};
 
 use super::scan::{BLOCK, go_on};
 use super::style::{Colour, style};
+use super::topology::Named;
 use super::{Body, OnUnwritable, Part, WriteError, r, refs, s};
 use crate::presentation::Style;
 use crate::tessellated::{
@@ -621,6 +622,9 @@ pub(super) struct Anchors<'a> {
     pub edges: &'a [Vec<(EdgeId, u64)>],
     /// [`Stop::is_set`](scx_num::budget::Stop::is_set), asked before each block of a long list.
     pub stopped: &'a dyn Fn() -> bool,
+    /// The surface of each face written in pieces, by its first piece: a mesh of the face has one
+    /// link, and the pieces have that in common.
+    pub surfaces: &'a BTreeMap<u64, u64>,
 }
 
 /// What the meshes of a part wrote.
@@ -680,6 +684,26 @@ pub(super) fn write<'a>(
     ))?;
     out.rep = Some(rep);
     Ok(out)
+}
+
+/// Adds the edges of the body `body` that the edges of `meshes` are linked to, or to whose line, to
+/// `named`: such a link takes one entity, so the cuts of a face leave these edges whole.
+pub(super) fn name_edges(
+    meshes: &[Mesh],
+    body: usize,
+    named: &mut Named,
+    stopped: &dyn Fn() -> bool,
+) -> Result<(), WriteError> {
+    for m in meshes.iter().filter(|m| m.body == Some(body)) {
+        each(&m.edges, stopped, |e| {
+            if let Some(id) = e.edge.or(e.line) {
+                named.edges.insert(id);
+                named.single_edges.insert(id);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 /// What one body of the part has in the file, for all meshes of it: each list is gone through once,
@@ -824,7 +848,7 @@ fn one(
                 r(if f.plane.is_some() {
                     geometry(w, k, entity, at, 2, "PLANE")?
                 } else {
-                    entity
+                    anchors.surfaces.get(&entity).copied().unwrap_or(entity)
                 })
             }
         };
