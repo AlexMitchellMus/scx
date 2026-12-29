@@ -513,22 +513,73 @@ pub(crate) fn alike(map: &Affine) -> Option<f64> {
     let [x, y, z] = [ax, ay, az].map(|a| norm(a.to_array()));
     let scale = (x + y + z) / 3.0;
     let even = |l: f64| (l - scale).abs() <= SIMILAR * scale;
-    let square = |a: Vec3, b: Vec3| a.dot(b).abs() <= SIMILAR * scale * scale;
+    // Of the axes as long as one or so: the product of two that are very small is lost.
+    let unit = |a: Vec3| vec(a.to_array().map(|x| x / scale));
+    let square = |a: Vec3, b: Vec3| unit(a).dot(unit(b)).abs() <= SIMILAR;
     let all = map.is_finite() && scale > 0.0 && even(x) && even(y) && even(z);
     (all && square(ax, ay) && square(ay, az) && square(az, ax)).then_some(scale)
 }
 
-/// At most how much longer `map` makes a vector. It is just that where the map scales all ways alike,
-/// and where the images of the axes are square to each other.
+/// The images of a map's axes.
+fn axes_of(map: &Affine) -> [Vec3; 3] {
+    [map.x_axis(), map.y_axis(), map.z_axis()]
+}
+
+/// The largest component of the three, and they in units of it: no product of two is lost then that
+/// says anything beside the largest. `None` where there is none, or one is no number.
+fn in_units([a, b, c]: [Vec3; 3]) -> Option<(f64, [Vec3; 3])> {
+    let largest = |v: Vec3| {
+        v.to_array()
+            .into_iter()
+            .fold(0.0, |m: f64, x| m.max(x.abs()))
+    };
+    let most = largest(a).max(largest(b)).max(largest(c));
+    let by = |v: Vec3| vec(v.to_array().map(|x| x / most));
+    let finite = a.is_finite() && b.is_finite() && c.is_finite();
+    (finite && most > 0.0).then(|| (most, [by(a), by(b), by(c)]))
+}
+
+/// At most how much longer a vector is by the matrix of these columns, or of these rows. It is that,
+/// but for rounding up, where they are square to each other.
+fn longest(axes: [Vec3; 3]) -> f64 {
+    let Some((most, axes)) = in_units(axes) else {
+        return if axes.iter().all(|a| *a == Vec3::ZERO) {
+            f64::MIN_POSITIVE
+        } else {
+            f64::INFINITY
+        };
+    };
+    // The most a row of the transpose times the matrix adds up to: no less than its largest
+    // eigenvalue, which is the square of what is asked.
+    let rows = axes.map(|a| axes.iter().map(|b| a.dot(*b).abs()).sum::<f64>());
+    let by = rows.into_iter().fold(0.0, f64::max).sqrt();
+    let by = by.min(norm(axes.map(|a| norm(a.to_array()))));
+    times(by * (1.0 + 16.0 * f64::EPSILON), most)
+}
+
+/// At most how much longer `map` makes a vector. The mean [`alike`] gives is not that: where the lengths
+/// are not quite one it is below the largest.
 fn stretch(map: &Affine) -> f64 {
-    alike(map).unwrap_or_else(|| {
-        let axes = [map.x_axis(), map.y_axis(), map.z_axis()];
-        // The most a row of the map's transpose times the map adds up to: no less than its largest
-        // eigenvalue, which is the square of what is asked.
-        let rows = axes.map(|a| known(axes.iter().map(|b| a.dot(*b).abs()).sum()));
-        let most = rows.into_iter().fold(0.0, f64::max).sqrt();
-        most.min(known(scale(map)))
-    })
+    longest(axes_of(map))
+}
+
+/// At most how much longer what undoes `map` makes a vector; all there is where it can't be told.
+fn stretch_back(map: &Affine) -> f64 {
+    let Some((most, [a, b, c])) = in_units(axes_of(map)) else {
+        return f64::INFINITY;
+    };
+    let across = b.cross(c);
+    let volume = a.dot(across);
+    let rows = [across, c.cross(a), a.cross(b)].map(|r| vec(r.to_array().map(|x| x / volume)));
+    // How far these times the map are from doing nothing: what truly undoes it is longer by no more
+    // than that leaves.
+    let [x, y, z] = rows.map(|r| vec([r.dot(a), r.dot(b), r.dot(c)]));
+    let off = norm([x - Vec3::X, y - Vec3::Y, z - Vec3::Z].map(|v| norm(v.to_array())));
+    if off < 0.5 {
+        known(longest(rows) / (1.0 - off) / most).max(f64::MIN_POSITIVE)
+    } else {
+        f64::INFINITY
+    }
 }
 
 /// The mapped items a body or a mesh is reached through, by what the digits of their placements leave
@@ -550,12 +601,16 @@ struct Level {
 }
 
 /// How much further than its image by `all` a vector may be after maps that stretch it by no more than
-/// `stretch`, one by one, and that `all` is the product of.
+/// `stretch`, one by one, and that `all` is the product of. That is no less than 1: less says that a number
+/// was lost. So does more than the rounding of the product leaves of it.
 fn carry(stretch: f64, all: &Affine) -> f64 {
-    let back = all
-        .inverse()
-        .map_or(f64::INFINITY, |back| self::stretch(&back));
-    known(stretch * back).max(1.0)
+    let by = stretch * stretch_back(all);
+    let rounding = 256.0 * f64::EPSILON * by;
+    if by > 0.5 && rounding < 0.5 {
+        (by / (1.0 - rounding)).max(1.0)
+    } else {
+        f64::INFINITY
+    }
 }
 
 impl Through {
@@ -655,9 +710,14 @@ impl<'a> Places<'a> {
     }
 }
 
-/// `by` times `far`, or all there is where that is no number; nothing by nothing, however far.
+/// `by` times `far`, or all there is where that is no number; nothing by nothing, however far. A product
+/// of two that are something is something, however small: what it is times next may be large.
 fn times(by: f64, far: f64) -> f64 {
-    if by > 0.0 { known(by * far) } else { 0.0 }
+    if by == 0.0 || far == 0.0 {
+        0.0
+    } else {
+        known(by * far).max(f64::MIN_POSITIVE)
+    }
 }
 
 /// How far the digits of [`Places`] leave open where something in them is.
@@ -776,9 +836,9 @@ impl Digits {
         let even = alike(map);
         let by = stretch(map).max(through.stretch());
         Self {
-            turn: known(self.turn * by),
-            open: known(self.open * by),
-            others: known(self.others * by),
+            turn: times(self.turn, by),
+            open: times(self.open, by),
+            others: times(self.others, by),
             turns: match self.turns {
                 Turns::One(turn) if even.is_some() => Turns::One(turn.moved(map)),
                 Turns::One(_) => Turns::Several,
@@ -1805,5 +1865,70 @@ mod tests {
             further += usize::from(off > alone.sum::<f64>());
         }
         assert!(looked_at > 10_000 && further > 100, "{looked_at} {further}");
+    }
+
+    /// The map of three columns.
+    fn columns(axes: [[f64; 3]; 3]) -> Affine {
+        let [x, y, z] = axes.map(vec);
+        Affine::from_axes(x, y, z, Point3::ORIGIN)
+    }
+
+    /// A bound is no less than what it bounds, however small or large the map is: products of its numbers
+    /// are lost from about 2^-538 on, and what undoes it has a volume that is from about 2^358 on.
+    #[test]
+    fn a_stretch_is_not_lost_in_very_small_or_large_maps() {
+        // Lengths of 1/1024, 1 and 1 in turned axes, and one that shears.
+        let turned = frame_of([0.36, 0.48, 0.8], [0.8, -0.6, 0.0]);
+        let narrow = turned.map(|a| [a[0] / 1024.0, a[1], a[2]]);
+        let sheared = [[1.0, 0.0, 0.0], [0.6, 0.8, 0.0], [0.0, 0.0, 1.0]];
+        for h in [
+            0, 1, 300, 357, 358, 500, 531, 537, 538, 539, 550, 600, 900, 1000,
+        ] {
+            for h in [powi(2.0, h), powi(2.0, -h)] {
+                for (axes, most, least) in [
+                    (narrow, 1.0, 1.0 / 1024.0),
+                    (sheared, 1.6_f64.sqrt(), 0.4_f64.sqrt()),
+                ] {
+                    let map = columns(axes.map(|a| a.map(|x| x * h)));
+                    let [by, back] = [stretch(&map) / h, stretch_back(&map) * h];
+                    assert!(by >= most && by < 1.5 * most, "{h:e}: {by}");
+                    assert!(back >= 1.0 / least && back < 1.8 / least, "{h:e}: {back}");
+                    let carry = carry(stretch(&map), &map);
+                    assert!(carry >= most / least && carry < 3.0 * most / least, "{h:e}");
+                    // Tiny or not, neither scales all ways alike.
+                    assert_eq!(alike(&map), None, "{h:e}");
+                }
+            }
+        }
+        // The largest length counts, not the mean that stands for an area.
+        let more = 1.0 + 1e-9;
+        let nearly = columns([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, more]]);
+        assert!(alike(&nearly).unwrap() < more);
+        assert!(stretch(&nearly) >= more && stretch(&nearly) < more + 1e-12);
+
+        // Nothing undoes a flat map, nor one with something that is no number.
+        for axes in [
+            [[0.0; 3]; 3],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0; 3]],
+            [[f64::NAN, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [[f64::INFINITY, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        ] {
+            let map = columns(axes);
+            assert_eq!(stretch_back(&map), f64::INFINITY);
+            assert_eq!(carry(stretch(&map), &map), f64::INFINITY);
+        }
+        // Two bounds whose product is lost are a bound still.
+        let tiny = powi(2.0, -600);
+        assert!(times(tiny, tiny) > 0.0);
+        assert!(times(times(tiny, tiny), powi(2.0, 1000)) > 0.0);
+        assert_eq!(
+            [times(0.0, f64::INFINITY), times(f64::INFINITY, 0.0)],
+            [0.0; 2]
+        );
+    }
+
+    /// X, Y and Z of the frame of these two, which are unit and square to each other.
+    fn frame_of(z: [f64; 3], x: [f64; 3]) -> [[f64; 3]; 3] {
+        [x, vec(z).cross(vec(x)).to_array(), z]
     }
 }

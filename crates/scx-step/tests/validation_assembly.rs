@@ -2496,6 +2496,74 @@ fn chain_puts(k: f64, [outer, inner]: [[f64; 3]; 2], p: [f64; 3]) -> [f64; 3] {
     [k * p.x, p.y, p.z]
 }
 
+/// A cube, or two, in mapped items in each other, the outermost and the third of which stretch along X,
+/// `k` times and 1/`k` times, and all ways `h` times and 1/`h` times. The outcomes for the centre and
+/// the box where the exact directions put them, `by` further along y.
+fn between_stretches(k: f64, h: f64, digits: Digits, copies: bool, by: f64) -> [Outcome; 2] {
+    let v = (1.0 - 0.04_f64 * 0.04).sqrt();
+    let (sin, cos) = (scx_num::fmath::sin(0.03), scx_num::fmath::cos(0.03));
+    let exact = [
+        [0.04, 0.6 * v, 0.8 * v],
+        [0.0, 0.6 * cos + 0.8 * sin, 0.8 * cos - 0.6 * sin],
+    ];
+    let write = |v: [f64; 3]| {
+        v.map(|x| digits.of(x).unwrap_or_else(|| format!("{x:?}")))
+            .join(",")
+    };
+    let mut data = "#9900=AXIS2_PLACEMENT_3D('',#9901,$,$);\n\
+         #9901=CARTESIAN_POINT('',(0.,0.,0.));\n#9902=DIRECTION('',(1.,0.,0.));\n\
+         #9903=CARTESIAN_POINT('',(0.,-60.,-80.));\n#9904=CARTESIAN_POINT('',(0.,50.,0.));\n"
+        .to_owned();
+    let stretch = |id: u32, at: u32, k: f64, h: f64| {
+        let [k, h] = [k * h, h].map(|x| format!("{x:?}").to_uppercase());
+        format!(
+            "#{id}=CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM('','',$,$,#{at},{k},$,{h},{h});\n"
+        )
+    };
+    let turned = |id: u32, at: u32, z: [f64; 3]| {
+        format!(
+            "#{id}=AXIS2_PLACEMENT_3D('',#{at},#{0},#9902);\n#{0}=DIRECTION('',({1}));\n",
+            id + 1,
+            write(z)
+        )
+    };
+    data += &stretch(9910, 9901, k, h);
+    data += &stretch(9912, 9904, k, h);
+    data += &turned(9920, 9901, exact[0]);
+    data += &stretch(9930, 9901, 1.0 / k, 1.0 / h);
+    data += &turned(9940, 9903, exact[1]);
+    // Each level lists the next, the last one the cube; the copy shares all but the first.
+    for (id, target) in [(9000, 9910), (9100, 9920), (9200, 9930), (9300, 9940)] {
+        let next = id + 100;
+        let next = if id == 9300 {
+            "SOLID".to_owned()
+        } else {
+            format!("#{next}")
+        };
+        write!(
+            data,
+            "#{id}=MAPPED_ITEM('',#{0},#{target});\n#{0}=REPRESENTATION_MAP(#9900,#{1});\n\
+             #{1}=SHAPE_REPRESENTATION('',({next}),CONTEXT);\n",
+            id + 1,
+            id + 2
+        )
+        .unwrap();
+    }
+    data += "#9050=MAPPED_ITEM('',#9001,#9912);\n";
+    let truth = |y: f64| {
+        move |p: [f64; 3]| {
+            let [px, py, pz] = chain_puts(k, exact, p);
+            [px, py + y, pz]
+        }
+    };
+    let (items, truth) = if copies {
+        ("#9000,#9050", vec![truth(0.0), truth(50.0)])
+    } else {
+        ("#9000", vec![truth(0.0)])
+    };
+    put_by_maps([-5.0, -5.0, 95.0], items, &data, &truth, |_| [0.0, by, 0.0])
+}
+
 /// Mapped items in each other, the outermost and the third of which stretch along X, `k` times and 1/`k`
 /// times. As the file has them the two undo each other. The exact directions, which are
 /// written so with one decimal, leave a turn between the two, and what is in it is off by 73 mm where
@@ -2503,69 +2571,7 @@ fn chain_puts(k: f64, [outer, inner]: [[f64; 3]; 2], p: [f64; 3]) -> [f64; 3] {
 /// differed. With all digits they match, and what is 3 mm off differs.
 #[test]
 fn stretches_that_cancel_leave_open_what_is_turned_between_them() {
-    let v = (1.0 - 0.04_f64 * 0.04).sqrt();
-    let (sin, cos) = (scx_num::fmath::sin(0.03), scx_num::fmath::cos(0.03));
-    let exact = [
-        [0.04, 0.6 * v, 0.8 * v],
-        [0.0, 0.6 * cos + 0.8 * sin, 0.8 * cos - 0.6 * sin],
-    ];
-    let of = |k: f64, digits: Digits, copies: bool, by: f64| {
-        let write = |v: [f64; 3]| {
-            v.map(|x| digits.of(x).unwrap_or_else(|| format!("{x:?}")))
-                .join(",")
-        };
-        let mut data = "#9900=AXIS2_PLACEMENT_3D('',#9901,$,$);\n\
-             #9901=CARTESIAN_POINT('',(0.,0.,0.));\n#9902=DIRECTION('',(1.,0.,0.));\n\
-             #9903=CARTESIAN_POINT('',(0.,-60.,-80.));\n#9904=CARTESIAN_POINT('',(0.,50.,0.));\n"
-            .to_owned();
-        let stretch = |id: u32, at: u32, k: f64| {
-            format!(
-                "#{id}=CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM('','',$,$,#{at},{k:?},$,1.,1.);\n"
-            )
-        };
-        let turned = |id: u32, at: u32, z: [f64; 3]| {
-            format!(
-                "#{id}=AXIS2_PLACEMENT_3D('',#{at},#{0},#9902);\n#{0}=DIRECTION('',({1}));\n",
-                id + 1,
-                write(z)
-            )
-        };
-        data += &stretch(9910, 9901, k);
-        data += &stretch(9912, 9904, k);
-        data += &turned(9920, 9901, exact[0]);
-        data += &stretch(9930, 9901, 1.0 / k);
-        data += &turned(9940, 9903, exact[1]);
-        // Each level lists the next, the last one the cube; the copy shares all but the first.
-        for (id, target) in [(9000, 9910), (9100, 9920), (9200, 9930), (9300, 9940)] {
-            let next = id + 100;
-            let next = if id == 9300 {
-                "SOLID".to_owned()
-            } else {
-                format!("#{next}")
-            };
-            write!(
-                data,
-                "#{id}=MAPPED_ITEM('',#{0},#{target});\n#{0}=REPRESENTATION_MAP(#9900,#{1});\n\
-                 #{1}=SHAPE_REPRESENTATION('',({next}),CONTEXT);\n",
-                id + 1,
-                id + 2
-            )
-            .unwrap();
-        }
-        data += "#9050=MAPPED_ITEM('',#9001,#9912);\n";
-        let truth = |y: f64| {
-            move |p: [f64; 3]| {
-                let [px, py, pz] = chain_puts(k, exact, p);
-                [px, py + y, pz]
-            }
-        };
-        let (items, truth) = if copies {
-            ("#9000,#9050", vec![truth(0.0), truth(50.0)])
-        } else {
-            ("#9000", vec![truth(0.0)])
-        };
-        put_by_maps([-5.0, -5.0, 95.0], items, &data, &truth, |_| [0.0, by, 0.0])
-    };
+    let of = |k, digits, copies, by| between_stretches(k, 1.0, digits, copies, by);
     let why = Why::FewDigits;
     for copies in [false, true] {
         for k in [1.0, 100.0, 1000.0, 10_000.0] {
@@ -2578,6 +2584,23 @@ fn stretches_that_cancel_leave_open_what_is_turned_between_them() {
         let all = |by| of(1.0, Digits::All, copies, by);
         assert_eq!(all(0.0), [Outcome::Matches; 2], "{copies}");
         assert!(differ(all(3.0)), "{copies}");
+    }
+}
+
+/// Two maps may scale all ways alike as well, as much as they undo of each other: by 2^538 the squares of
+/// the smaller one's numbers are no numbers any more. The digits leave as much open as before, of a body
+/// and of two copies.
+#[test]
+fn a_stretch_that_is_lost_in_its_square_leaves_as_much_open() {
+    let why = Why::FewDigits;
+    for h in [0, 500, 531, 537, 538, 550, 600] {
+        let h = scx_num::fmath::powi(2.0, h);
+        for k in [1.0, 1024.0] {
+            for copies in [false, true] {
+                let said = between_stretches(k, h, Digits::Decimals(1), copies, 0.0);
+                assert_eq!(said, [Outcome::NotChecked { why }; 2], "{h:e} {k} {copies}");
+            }
+        }
     }
 }
 
