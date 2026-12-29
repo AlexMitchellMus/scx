@@ -77,7 +77,10 @@ To facet the result, pass that number, the same order, a scale of 1 mm per
 unit and a distance limit to `tessellated::cubic_mesh`. Its deviation bound
 applies to the approximation. The file keeps the original control net.
 
-Edition 1 and out-of-range indices refuse the write. The ordinary import
+Edition 1 and out-of-range indices refuse the write. So do patches that can't
+be faceted together: a side drawn together to a point, two sides through the
+same points in the same direction, and patches that meet along two sides.
+Patches that cross are not looked for. The ordinary import
 still reports an unsupported face because it cannot infer a producer's
 order. No exact or hybrid solid is built.
 

@@ -327,3 +327,125 @@ fn the_writer_checks_the_entire_coordinate_list_and_honours_a_stop() {
     );
     assert_eq!(result.unwrap_err(), WriteError::Cancelled);
 }
+
+/// The mesh of a net does not know where the file kept its poles.
+#[test]
+fn every_slot_order_reads_back_the_same_in_each_edition() {
+    let net = points(0.9);
+    let want = written(&net, &PATCHES, AROUND, Edition::Second);
+    for edition in [Edition::Second, Edition::Third, Edition::Fourth] {
+        for shift in 0..10 {
+            let mut slots = SLOTS;
+            slots.rotate_left(shift);
+            for _ in 0..2 {
+                assert_eq!(written(&net, &PATCHES, slots, edition), want, "{slots:?}");
+                slots.reverse();
+            }
+        }
+    }
+}
+
+fn refusal(points: &[Point3], patches: &[[u32; 10]]) -> CubicCause {
+    match write(points, patches, SLOTS, Edition::Third).unwrap_err() {
+        WriteError::Cubic(cause) => {
+            assert_eq!(cause.kind(), ErrorKind::Refused);
+            cause
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `row` with its first two corners exchanged: the same patch from the other side.
+fn over([a, ab, ba, b, bc, cb, c, ca, ac, h]: [u32; 10]) -> [u32; 10] {
+    [b, ba, ab, a, ac, ca, c, cb, bc, h]
+}
+
+#[test]
+fn patches_that_run_a_side_the_same_way_are_refused() {
+    let net = points(0.9);
+    let [first, second] = PATCHES;
+    let same = |patch, side, other| CubicCause::SameDirection { patch, side, other };
+    // The neighbour faces the other way.
+    assert_eq!(refusal(&net, &[first, over(second)]), same(1, 0, 0));
+    // The same patch again, also from another corner.
+    assert_eq!(refusal(&net, &[first, second, first]), same(2, 0, 0));
+    let mut turned = first;
+    turned[..9].rotate_left(3);
+    assert_eq!(refusal(&net, &[first, turned]), same(1, 0, 0));
+    // A third patch at the shared side, under it.
+    let mut three = net.to_vec();
+    three.extend(
+        points(0.9)[10..]
+            .iter()
+            .map(|p| Point3::new(p.x, p.y, p.z - 1.)),
+    );
+    let third = second.map(|i| if i < 10 { i } else { i + 6 });
+    assert_eq!(refusal(&three, &[first, second, third]), same(2, 0, 1));
+    // The same places by other numbers, with a zero of the other sign.
+    let mut twins = net.to_vec();
+    twins.extend(net.map(|p| Point3::new(p.x, p.y, if p.z == 0. { -0. } else { p.z })));
+    let apart = [first, second.map(|i| i + 16)];
+    written(&twins, &apart, SLOTS, Edition::Third);
+    assert_eq!(refusal(&twins, &[first, over(apart[1])]), same(1, 0, 0));
+}
+
+#[test]
+fn patches_that_meet_along_two_sides_are_refused_and_a_folded_one_is_written() {
+    let mut net = points(0.9).to_vec();
+    net.push(Point3::new(1., 1., -0.9));
+    let two = |patch, other| CubicCause::TwoSides { patch, other };
+    // The patch turned over, and a pillow: the same border with another centre. The reader finds
+    // the triangles at the corners back to back.
+    let mut under = over(PATCHES[0]);
+    assert_eq!(refusal(&net, &[PATCHES[0], under]), two(1, 0));
+    under[9] = 16;
+    assert_eq!(refusal(&net, &[PATCHES[0], under]), two(1, 0));
+    // Its last side goes back over its first.
+    let joined = [0, 1, 2, 3, 4, 4, 3, 2, 1, 9];
+    assert_eq!(refusal(&net, &[joined]), two(0, 0));
+    // One side that goes out and comes back is no such thing.
+    let folded = [0, 1, 1, 0, 4, 5, 6, 7, 8, 9];
+    let got = written(&net, &[folded], SLOTS, Edition::Fourth);
+    assert!(got.deviation.mm() <= 0.01);
+}
+
+#[test]
+fn a_side_drawn_to_a_point_is_refused_and_a_pole_named_twice_is_written() {
+    let net = points(0.9);
+    let side = |from: usize| {
+        let mut row = PATCHES[1];
+        for k in 1..4 {
+            row[(from + k) % 9] = row[from];
+        }
+        row
+    };
+    for (k, from) in [0, 3, 6].into_iter().enumerate() {
+        assert_eq!(
+            refusal(&net, &[PATCHES[0], side(from)]),
+            CubicCause::Collapsed { patch: 1, side: k }
+        );
+    }
+    // Four numbers for one place.
+    let mut drawn = net;
+    for k in 4..7 {
+        drawn[k] = drawn[3];
+    }
+    assert_eq!(
+        refusal(&drawn, &PATCHES[..1]),
+        CubicCause::Collapsed { patch: 0, side: 1 }
+    );
+    let mut doubled = PATCHES[0];
+    doubled[5] = doubled[4];
+    let got = written(&net, &[doubled], SLOTS, Edition::Third);
+    assert!(got.deviation.mm() <= 0.01);
+}
+
+/// The reader counts three corners for a patch before it welds them.
+#[test]
+fn more_patches_than_the_reader_takes_are_refused() {
+    let rows = vec![PATCHES[0]; scx_step::tessellated::MAX_VERTICES / 3 + 1];
+    let err = write(&points(0.9), &rows, AROUND, Edition::Third).unwrap_err();
+    let many = CubicCause::TooMany(scx_step::tessellated::Counted::Triangles);
+    assert_eq!(err, WriteError::Cubic(many));
+    assert_eq!(err.kind(), ErrorKind::Exhausted);
+}
