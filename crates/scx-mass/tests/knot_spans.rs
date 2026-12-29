@@ -23,11 +23,12 @@ use scx_brep::op::Scratch;
 use scx_brep::record::{FaceRecord, UseGeom};
 use scx_brep::{Brep, Document, FaceId, FaceSide};
 use scx_curve::Curve2;
-use scx_mass::{MassSpec, RelAccuracy, area, face_area, mass, volume};
+use scx_mass::{MassDefect, MassError, MassSpec, RelAccuracy, area, face_area, mass, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -572,4 +573,105 @@ fn a_prism_has_its_volume_on_both_sides_of_a_translated_cut() {
         Below,
         3,
     );
+}
+
+/// `body` with inner knots in its closed net 1 to `near` floats from both ends of its range, the
+/// surface where it was, and then turned over about `x` where `over`, and moved off the origin.
+fn crowded(body: Brep, near: usize, over: bool) -> Brep {
+    use scx_nurbs_surface::ParamAxis;
+    let doc = Document::default();
+    let mut d = body.into_draft();
+    let id = d
+        .faces()
+        .find(|f| f.surface().net().is_some())
+        .map(|f| f.id())
+        .unwrap();
+    let rec = d.face_mut(id).unwrap();
+    let Surface::Nurbs(net) = &rec.surface else {
+        panic!("the top is a net");
+    };
+    let &[a, _, mid, _, b] = net.knots(ParamAxis::U) else {
+        panic!("one inner knot");
+    };
+    let row = |i: usize| net.points().row(i).unwrap().to_vec();
+    let (cut, turn) = (row(0), row(1));
+    let floats = |from: f64, step: fn(f64) -> f64| {
+        std::iter::successors(Some(step(from)), move |&x| Some(step(x))).take(near)
+    };
+    let mut lines: Vec<f64> = [a, a, mid, b, b].to_vec();
+    lines.extend(floats(a, f64::next_up).chain(floats(b, f64::next_down)));
+    lines.sort_by(f64::total_cmp);
+    let points: Vec<[f64; 3]> = lines[1..lines.len() - 1]
+        .iter()
+        .flat_map(|&u| {
+            let part = if u <= mid {
+                (u - a) / (mid - a)
+            } else {
+                (b - u) / (b - mid)
+            };
+            let at = |(p, q): (&[f64; 3], &[f64; 3])| {
+                [0, 1, 2].map(|k| p[k] * (1.0 - part) + q[k] * part)
+            };
+            cut.iter().zip(&turn).map(at).collect::<Vec<_>>()
+        })
+        .collect();
+    let points = Net::new(lines.len() - 2, 2, points).unwrap();
+    let u = KnotVector::new(1, lines).unwrap();
+    let v = net.knot_vector(ParamAxis::V).clone();
+    let net = NurbsSurface::new(u, v, points, None).unwrap();
+    rec.surface = Surface::Nurbs(Arc::new(net.with_period(ParamAxis::U).unwrap()));
+    let q = if over { -1.0 } else { 1.0 };
+    let map = Affine::from_axes(
+        Vec3::X,
+        Vec3::Y * q,
+        Vec3::Z * q,
+        Point3::new(-2.0, 7.0, 3.0),
+    );
+    d.transform(&map, &doc).unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The prism of 2.6 on the copies 0, 1, 3, 46 and below the net's own, its corner up to 7 floats
+/// short of the cut from either side, upright and turned over: the volume is within its stated
+/// error, and the enclosure holds it, to the width asked. With knots on the floats next to the cut
+/// too, no float is inside a span there, and the volume is within its error or refused by name.
+#[test]
+fn a_prism_beside_a_cut_has_its_volume_on_every_copy_or_none() {
+    let knots = [0.0, 0.15, 0.3];
+    for m in [0.0, 1.0, 3.0, 46.0, -1.0, -3.0, -46.0] {
+        for side in [Approach::Below, Approach::Above] {
+            for (near, ulps) in [(0, 3), (0, 6), (1, 0), (3, 7)] {
+                let body = prism_at_cut(knots, m * 0.3, side, ulps);
+                let body = crowded(body, near, ulps % 2 == 1);
+                let what = format!("copy {m} {side}, {near} knots, {ulps} floats short");
+                let v = volume(
+                    &body,
+                    RelAccuracy::new(1e-6).unwrap(),
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                match v {
+                    Ok(v) => assert!(
+                        (v.value - 2.6).abs() <= v.error.max(1e-12) && v.error <= 2.6e-5,
+                        "{what}: {v:?}"
+                    ),
+                    Err(MassError::Defect(
+                        MassDefect::StepControl { .. } | MassDefect::IntegrandNotFinite { .. },
+                    )) if near > 0 => {}
+                    Err(e) => panic!("{what}: {e:?}"),
+                }
+                if near == 0 {
+                    let held = scx_mass::enclose_volume(
+                        &body,
+                        1e-3,
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap();
+                    assert!(held.holds(2.6) && held.width() <= 1e-3, "{what}: {held:?}");
+                }
+            }
+        }
+    }
 }

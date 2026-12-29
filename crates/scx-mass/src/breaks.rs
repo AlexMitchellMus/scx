@@ -82,7 +82,8 @@ pub(crate) fn in_span(s: &Surface, axis: ParamAxis, t: f64, side: Approach) -> (
         return (t, side);
     };
     let (a, b) = net.knot_vector(axis).ends();
-    if net.period(axis).is_none() || (a <= t && t <= b) {
+    // An end read from outside is on the next copy, where the net's end span can have no width.
+    if net.period(axis).is_none() || (a < t && t < b) {
         return (t, side);
     }
     if let Some(on) = net.row_span(axis, t, side)
@@ -1417,6 +1418,76 @@ mod tests {
         }
     }
 
+    /// Beside each cut the knots stand on neighbouring floats, and two copies' lines on one. A line is
+    /// a parameter the surface reads from two spans ([`NurbsSurface::row_span`]): the lists of a cell
+    /// and of the splits inside it have all of these and no other, and the enclosure's has each one
+    /// inside, as its column's walk has.
+    #[test]
+    fn the_lines_beside_a_cut_are_where_the_net_changes_span() {
+        use Approach::{Above, Below};
+        let mut lines = 0;
+        for (a, mid, b) in [
+            (0.0, 0.15, 0.3),
+            (-1.0, -0.2, 0.1),
+            // the first knot moved by a period is some floats short of the last one
+            (-1.0, -0.2, 0.13),
+            (-3.345_983_226_087_408, -3.1, -2.979_011_146_220_043),
+            (-7.4156446462900885, -6.535920782797785, -5.594683628518089),
+        ] {
+            for near in 0..4 {
+                let mut inner = vec![mid];
+                inner.extend((0..near).map(|k| (0..=k).fold(a, |x: f64, _| x.next_up())));
+                inner.extend((0..near).map(|k| (0..=k).fold(b, |x: f64, _| x.next_down())));
+                inner.sort_by(f64::total_cmp);
+                let s = closed(a, &inner, b);
+                let net = s.net().unwrap();
+                for m in [-46.0, -6.0, -3.0, -1.0, 0.0, 1.0, 2.0, 3.0, 6.0, 46.0] {
+                    let cut = patch::copy_start(b - a, [a, b], m);
+                    let mut at = vec![(0..12).fold(cut, |x: f64, _| x.next_down())];
+                    for _ in 0..24 {
+                        at.push(at.last().unwrap().next_up());
+                    }
+                    let is_line = |t: f64| {
+                        let on = |side| net.row_span(ParamAxis::U, t, side).unwrap();
+                        on(Below) != on(Above)
+                    };
+                    let all: Vec<f64> = at.iter().copied().filter(|&t| is_line(t)).collect();
+                    assert!(all.contains(&cut), "{a} {near} {m}");
+                    lines += all.len();
+                    // A sample on either side of each float is read on the span between the lines.
+                    for &t in &at {
+                        for side in [Below, Above] {
+                            let on = net.row_span(ParamAxis::U, t, side).unwrap().span;
+                            let (x, from) = in_span(&s, ParamAxis::U, t, side);
+                            let what = format!("{a} near {near} copy {m}: {t} {side}");
+                            assert_eq!(net.home(ParamAxis::U, x, from), (x, from), "{what}");
+                            let read = net.knot_vector(ParamAxis::U).span(x, from).unwrap();
+                            assert_eq!(read, on, "{what}");
+                        }
+                    }
+                    for (i, &lo) in at.iter().enumerate() {
+                        for &hi in &at[i..] {
+                            let cell = |x: &&f64| lo <= **x && **x <= hi;
+                            let inside = |x: &&f64| lo < **x && **x < hi;
+                            let what = format!("{a} near {near} copy {m}: {lo} {hi}");
+                            let want: Vec<f64> = all.iter().filter(cell).copied().collect();
+                            assert_eq!(cell_lines(&s, Dir::U, lo, hi), want, "{what}");
+                            let want: Vec<f64> = all.iter().filter(inside).copied().collect();
+                            assert_eq!(surface_breaks(&s, Dir::U, lo, hi), want, "{what}");
+                            let most = usize::MAX;
+                            let got = net_lines(&s, Dir::U, (lo, hi), Lines::Inner, most).unwrap();
+                            assert!(want.iter().all(|x| got.contains(x)), "{what}: {got:?}");
+                            let walk =
+                                inner_lines_within(&s, Dir::U, (lo, hi), most, || Ok::<_, ()>(()));
+                            assert_eq!(walk, Ok(Some(got.clone())), "{what}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(lines > 200, "{lines}");
+    }
+
     /// At a translated inner knot, moving home can round past the knot in either
     /// direction. In the last case both neighbours round onto the knot (#2217).
     #[test]
@@ -1451,6 +1522,55 @@ mod tests {
                         if from == Below { dx > 0.0 } else { dx < 0.0 },
                         "{t} {side}"
                     );
+                }
+            }
+        }
+    }
+
+    /// The net's end knots read from outside: there the span beside the end can have no width on the
+    /// next copy, `1.next_up() + 3 == 4`, and was read all the same, with `2^52` for `-1/3`.
+    #[test]
+    fn an_end_of_the_net_is_read_on_the_span_that_the_next_copy_has_there() {
+        use Approach::{Above, Below};
+        let past = |a: f64, n: usize| (0..n).fold(a, |x, _| x.next_up());
+        let u = ParamAxis::U;
+        for (a, k, b) in [
+            (1.0, past(1.0, 1), 4.0),
+            (-1.0, past(-1.0, 1), 0.13),
+            // 16 floats of the first knot are one of the last
+            (0.125, past(0.125, 16), 8.0),
+            (1.0, 1.5, 4.0),
+        ] {
+            // `x` rises to 1 at `k` and falls to 0 at `b`; the mirrored net has it the other way.
+            let narrow = k != 1.5;
+            for (s, [from, to], sign) in [
+                (closed(a, &[k], b), [a, b], 1.0),
+                (closed(-b, &[-k], -a), [-a, -b], -1.0),
+            ] {
+                let (wide, short) = (-sign / (b - k), sign / (k - a));
+                let (inward, outward) = if sign > 0.0 {
+                    (Below, Above)
+                } else {
+                    (Above, Below)
+                };
+                let net = s.net().unwrap();
+                let swapped = Surface::Nurbs(std::sync::Arc::new(net.swapped()));
+                for (t, side, want) in [
+                    (to, inward, wide),
+                    (to, outward, if narrow { wide } else { short }),
+                    (from, inward, wide),
+                    (from, outward, short),
+                ] {
+                    let (x, at) = in_span(&s, u, t, side);
+                    assert_eq!(in_span(&swapped, ParamAxis::V, t, side), (x, at));
+                    let du = net.jet::<1>([x, 0.5], [at, Above]).unwrap();
+                    let dv = swapped.net().unwrap().jet::<1>([0.5, x], [Above, at]);
+                    for got in [du.get(1, 0).unwrap()[0], dv.unwrap().get(0, 1).unwrap()[0]] {
+                        assert!(
+                            (got - want).abs() <= 1e-12 * want.abs(),
+                            "{a} {k} {b}: {t} {side}: {got} for {want}"
+                        );
+                    }
                 }
             }
         }
