@@ -45,15 +45,15 @@
 use std::collections::BTreeSet;
 
 use scx_bodyq::BodyqError;
-use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, FaceId};
-use scx_local::{DraftAngle, Drafted, LocalDefect, LocalError};
+use scx_brep::op::{Cx, Done, WarningKind};
+use scx_brep::{Brep, Entity, FaceId};
+use scx_local::{DraftAngle, DraftPicks, Drafted, LocalDefect, LocalError};
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector3d::UnitVec3;
-use scx_surface::{Plane, Surface};
+use scx_surface::Plane;
 
 use crate::blends::turned_with_blends;
 use crate::blends::{turned_blends, turned_rounds};
@@ -100,7 +100,7 @@ pub fn draft_faces(
     });
     let picks = within(&budget, picks)?;
     let made = cx.metered(&mut budget, |cx| {
-        pocketed(body, &picks.kept, neutral, pull, angle, cx)
+        pocketed(body, &picks, neutral, pull, angle, cx)
     });
     within(&budget, made).map(|mut done| {
         done.settle(cx.scratch, mark);
@@ -163,28 +163,27 @@ fn drafted(
 /// (RD row to be assigned, `PF4578`).
 fn pocketed(
     body: &Brep,
-    faces: &[FaceId],
+    picks: &DraftPicks,
     neutral: &Plane,
     pull: UnitVec3,
     angle: DraftAngle,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, OffsetError> {
-    // A reset moves only the tilted planes and the cones among the validated picks, and a zero
-    // from where the faces stand none. Leave the other supports and their blends and pockets
-    // alone.
+    // A reset moves only the picks named as straightened, and a zero from where the faces stand
+    // none. Leave the other supports and their blends and pockets alone.
+    let faces = picks.kept.as_slice();
     let tilted;
     let faces = if angle.radians() == 0.0 {
-        let reset = |id| match body.face(id).map(scx_brep::Face::surface) {
-            Some(Surface::Plane(p)) => {
-                p.frame().z().as_vec().dot(pull.as_vec()).abs() > scx_local::PLANE_ACROSS_PULL
-            }
-            Some(Surface::Cone(_)) => true,
-            _ => false,
-        };
+        let reset: BTreeSet<Entity> = picks
+            .warnings
+            .iter()
+            .filter(|w| matches!(w.kind, WarningKind::DraftStraightened { .. }))
+            .map(|w| w.entity)
+            .collect();
         tilted = faces
             .iter()
             .copied()
-            .filter(|&id| matches!(angle, DraftAngle::FromPull(_)) && reset(id))
+            .filter(|&id| reset.contains(&Entity::Face(id)))
             .collect::<Vec<_>>();
         if tilted.is_empty() {
             return scx_local::draft_faces(body, faces, neutral, pull, angle, cx)

@@ -294,6 +294,76 @@ fn a_zero_moves_nothing_from_the_face_and_straightens_from_the_pull() {
     assert_eq!(named, asked);
 }
 
+/// A zero from the pull takes away a lean of any size, of either sign, and names it: on a side
+/// 800 high 8e-7 is 64 resolutions at the top. An upright side asked with them is not named, and
+/// a second zero moves nothing.
+#[test]
+fn a_zero_from_the_pull_straightens_the_smallest_lean() {
+    let (a, b, h) = (30.0, 14.0, 800.0);
+    let (block, walls) = raised(rectangle(a, b), vec![], [0.0; 3], h);
+    let [front, right, _, left] = walls[0][..] else {
+        panic!("four sides")
+    };
+    for tilt in [0.0_f64, 0.3] {
+        let foot = neutral([0.0; 3], [0.0, fmath::sin(tilt), fmath::cos(tilt)]);
+        for t in [8e-7, -8e-7, 3e-8, -3e-8, 1.1e-6, -1.1e-6] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let say = format!("{tilt} {t} {proofs:?}");
+                let of = |b: &Brep, faces: &[FaceId], angle| {
+                    draft(b, faces, &foot, angle, proofs).unwrap_or_else(|e| panic!("{say}: {e}"))
+                };
+                let one = of(&block, &[right], FromFace(t)).body;
+                assert!((lean(&one, right) - t).abs() < 1e-14, "{say}");
+                if tilt == 0.0 {
+                    holds(
+                        &one,
+                        a * b * h - b * h * h * fmath::tan(t) / 2.0,
+                        1e-12,
+                        &say,
+                    );
+                }
+                // the left side the other way, in steps past the old threshold and under it
+                let two = of(&one, &[left], FromFace(-2.0 * t)).body;
+                let done = of(&two, &[left, front, right], FromPull(0.0));
+                holds(&done.body, a * b * h, 1e-12, &say);
+                let mut named: Vec<(FaceId, f64)> = done
+                    .report
+                    .warnings
+                    .iter()
+                    .map(|w| match (w.entity, w.kind) {
+                        (Entity::Face(f), WarningKind::DraftStraightened { tilt }) => {
+                            (f, tilt.rad())
+                        }
+                        other => panic!("{say}: {other:?}"),
+                    })
+                    .collect();
+                named.sort_by_key(|n| n.0);
+                let mut want = [(right, t), (left, -2.0 * t)];
+                want.sort_by_key(|n| n.0);
+                assert_eq!(named.len(), 2, "{say}: {named:?}");
+                for (n, w) in named.iter().zip(want) {
+                    assert!(n.0 == w.0 && (n.1 - w.1).abs() < 1e-14, "{say}: {named:?}");
+                }
+                let again = of(&done.body, &[left, front, right], FromPull(0.0));
+                assert!(again.report.warnings.is_empty(), "{say}");
+                assert_eq!(
+                    scx_record::encode(&again.body).unwrap(),
+                    scx_record::encode(&done.body).unwrap(),
+                    "{say}"
+                );
+                // from where it stands a zero is still nothing
+                let still = of(&one, &[right], FromFace(0.0));
+                assert!(still.report.warnings.is_empty(), "{say}");
+                assert_eq!(
+                    scx_record::encode(&still.body).unwrap(),
+                    scx_record::encode(&one).unwrap(),
+                    "{say}"
+                );
+            }
+        }
+    }
+}
+
 /// About a plane leaning 60 degrees along the side, a side can lean by 30 at most. One at 20
 /// has 10 left one way and 50 the other, and one drafted past a quarter turn is no draft, though
 /// the sine of the sum is one a side can have.

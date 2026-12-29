@@ -10,9 +10,9 @@
 //!   The hinge is the face's trace on the neutral plane. Its existence is proved in interval
 //!   arithmetic (`m = N - n (n . N)` with `m . N` proved positive to [`HINGE_CONDITION`]),
 //!   as is the sign of `((n x N) x n) . p`. Orient the unit hinge direction `a` so that
-//!   `a x n` leans with the pull. A face holding the pull (`|n . p| <= PLANE_ACROSS_PULL`)
-//!   starts from `b = n`, an already tilted one from the plane through the hinge that holds the
-//!   pull, `b = unit(p x a)` (#96). With `l = a x b` and `sin alpha = l . p`, the new outward
+//!   `a x n` leans with the pull. A face holding the pull (`n . p` no more than
+//!   rounding) starts from `b = n`, a leaning one from the plane through the hinge that holds
+//!   the pull, `b = unit(p x a)` (#96). With `l = a x b` and `sin alpha = l . p`, the new outward
 //!   normal is `b cos phi + l sin phi` where `sin phi = sin lean / sin alpha`: its lean to the
 //!   pull, `sin lean = n . p`, is `theta` measured from the pull, and the face's own lean plus
 //!   `theta` measured from where it stands ([`DraftAngle`], row `PF12203`). A lean steeper than
@@ -248,7 +248,9 @@ impl DraftAngle {
 /// The round-off of a direction after a rigid placement.
 const ROUND_OFF: f64 = 64.0 * f64::EPSILON;
 
-/// The largest `|n . p|` of a planar face that holds the pull.
+/// The largest `|n . p|` of a planar face taken to hold the pull where its hinge is not proved.
+/// Where it is, every lean past rounding is drafted from, for a zero too; one over this has no
+/// break-through bound from the pull.
 pub const PLANE_ACROSS_PULL: f64 = 1e-6;
 /// The least `|p . N|` of a pull that leaves the neutral plane (and `|Z . N|` of an axis
 /// that crosses it).
@@ -1358,10 +1360,9 @@ fn plane_draft(
     let tilt = fmath::atan2(was.dot(p), was.cross(p).length());
     // From where it stands every lean counts, however small.
     let own = if standing { tilt } else { 0.0 };
-    // From the pull a lean too small to be named is still one: only rounding is not, and a zero
-    // leaves a side that holds the pull alone.
-    let off = angle != 0.0 && n.dot(p).abs() > ROUND_OFF;
-    let n = if tilted || own != 0.0 || (!standing && off) {
+    // From the pull every lean past rounding counts too, for a zero as for any other angle.
+    let off = !standing && n.dot(p).abs() > ROUND_OFF;
+    let n = if own != 0.0 || off {
         p.cross(axis).normalized().ok_or(across)?.as_vec()
     } else {
         n
@@ -1397,7 +1398,7 @@ fn plane_draft(
             rise: ni.dot(pi),
             sin_alpha: lean.map(Ivl::from).dot(pi),
         }
-    } else if tilted {
+    } else if tilted || (off && angle == 0.0) {
         Move::Tilted { tilt }
     } else {
         Move::Plane {

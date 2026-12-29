@@ -289,7 +289,7 @@
 | `scx_local::BEYOND_PIECES` | `const BEYOND_PIECES: usize` | [beyond.rs](../../crates/scx-local/src/beyond.rs) | The most pieces `beyond_surface` proves a quadric over before it gives up (the pin's `BEYOND_PIECES`). |
 | `scx_local::EDIT_MAX_SAMPLES` | `const EDIT_MAX_SAMPLES: usize` | [edit.rs](../../crates/scx-local/src/cvs/edit.rs) | The most sample points one `edit_faces` call fits, its faces together (each face at most `REBUILD_MAX_SAMPLES`; the pin's `EDIT_MAX_SAMPLES`). |
 | `scx_local::HINGE_CONDITION` | `const HINGE_CONDITION: f64` | [draft.rs](../../crates/scx-local/src/draft.rs) | The widest relative enclosure of `m . N` that proves a hinge: `2^-20`. |
-| `scx_local::PLANE_ACROSS_PULL` | `const PLANE_ACROSS_PULL: f64` | [draft.rs](../../crates/scx-local/src/draft.rs) | The largest `\|n . p\|` of a planar face that holds the pull. |
+| `scx_local::PLANE_ACROSS_PULL` | `const PLANE_ACROSS_PULL: f64` | [draft.rs](../../crates/scx-local/src/draft.rs) | The largest `\|n . p\|` of a planar face taken to hold the pull where its hinge is not proved. |
 | `scx_local::PULL_ACROSS_PLANE` | `const PULL_ACROSS_PLANE: f64` | [draft.rs](../../crates/scx-local/src/draft.rs) | The least `\|p . N\|` of a pull that leaves the neutral plane (and `\|Z . N\|` of an axis that crosses it). |
 | `scx_local::REBUILD_MAX_SAMPLES` | `const REBUILD_MAX_SAMPLES: usize` | [cvs.rs](../../crates/scx-local/src/cvs.rs) | The most samples `rebuild_face` takes (the pin's `REBUILD_MAX_SAMPLES`). |
 | `scx_local::TANGENT_ANGLE` | `const TANGENT_ANGLE: f64` | [motion.rs](../../crates/scx-local/src/motion.rs) | The most the normals of two faces across an edge may differ, radians, for the edge to be taken as a tangent joint of a blend. |

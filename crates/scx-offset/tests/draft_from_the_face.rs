@@ -6,10 +6,11 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_blend::{BlendAsk, Size};
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::op::{Cx, Done, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
+use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::DraftAngle::{self, FromFace, FromPull};
+use scx_local::Drafted;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -38,19 +39,20 @@ fn sound(b: &Brep, at: &str) -> f64 {
         .value
 }
 
-/// The block 24 x 14 x 10 at `o`, the edge over its side x = 24 rounded 2, and that side.
-fn rounded(o: Point3, proofs: Proofs) -> (Brep, FaceId) {
+/// The block 24 x 14 x `h` at `o`, the edge over its side x = 24 rounded 2, and its sides y = 0,
+/// x = 24, y = 14 and x = 0.
+fn rounded(o: Point3, h: f64, proofs: Proofs) -> (Brep, [FaceId; 4]) {
     let mm = Length::from_mm;
     run(proofs, |cx| {
         let frame = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
-        let block = scx_make::block(&frame, [mm(24.0), mm(14.0), mm(10.0)], cx).unwrap();
+        let block = scx_make::block(&frame, [mm(24.0), mm(14.0), mm(h)], cx).unwrap();
         let [e] = block
             .body
             .edges()
             .filter(|e| {
                 [e.start(), e.end()].iter().all(|v| {
                     let d = v.point() - o;
-                    (d.x - 24.0).abs() < 1e-6 && (d.z - 10.0).abs() < 1e-6
+                    (d.x - 24.0).abs() < 1e-6 && (d.z - h).abs() < 1e-6
                 })
             })
             .map(scx_brep::Edge::id)
@@ -64,7 +66,7 @@ fn rounded(o: Point3, proofs: Proofs) -> (Brep, FaceId) {
             section: Section::Circle,
         };
         let body = scx_blend::blend(&block.body, &[ask], cx).unwrap().done.body;
-        (body, block.faces.sides[1])
+        (body, block.faces.sides)
     })
 }
 
@@ -75,7 +77,7 @@ fn a_round_follows_a_side_drafted_twice() {
     let (a, b, h, r) = (24.0, 14.0, 10.0, 2.0);
     for o in [Point3::ORIGIN, Point3::new(1e4, -1e4, 0.0)] {
         for proofs in [Proofs::Prove, Proofs::Sample] {
-            let (body, side) = rounded(o, proofs);
+            let (body, [_, side, ..]) = rounded(o, h, proofs);
             let foot = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
             let draft = |body: &Brep, angle: DraftAngle| {
                 run(proofs, |cx| {
@@ -108,6 +110,48 @@ fn a_round_follows_a_side_drafted_twice() {
                 assert!((got - want).abs() < 1e-9 * want, "{first}: {got} != {want}");
                 assert!(upright.report.warnings.iter().any(|w| named(w.kind)));
             }
+        }
+    }
+}
+
+/// A zero from the pull takes away a lean of either sign too small to see by the angle, 8e-7 on a
+/// side 600 high, and the round follows; an upright side asked with it is not named. The other
+/// side leans too, by an angle no one would miss.
+#[test]
+fn a_zero_from_the_pull_straightens_the_smallest_lean() {
+    let (a, b, h, r) = (24.0, 14.0, 600.0, 2.0);
+    let foot = Frame::WORLD;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let (body, [front, side, _, other]) = rounded(Point3::ORIGIN, h, proofs);
+        for t in [8e-7, -8e-7, 3e-8] {
+            let say = format!("{proofs:?} {t}");
+            let draft = |body: &Brep, faces: &[FaceId], angle: DraftAngle| {
+                run(proofs, |cx| {
+                    scx_offset::draft_faces(body, faces, &Plane::new(foot), foot.z(), angle, cx)
+                })
+                .unwrap_or_else(|e| panic!("{say}: {e}"))
+            };
+            let named = |d: &Done<Drafted>| -> Vec<(Entity, f64)> {
+                let of = |w: &Warning| match w.kind {
+                    WarningKind::DraftStraightened { tilt } => Some((w.entity, tilt.rad())),
+                    _ => None,
+                };
+                d.report.warnings.iter().filter_map(of).collect()
+            };
+            let want = b * (a * h - r * r * (1.0 - PI / 4.0));
+            let one = draft(&body, &[side], FromFace(t)).body;
+            let done = draft(&one, &[front, side], FromPull(0.0));
+            let got = sound(&done.body, &say);
+            assert!((got - want).abs() < 1e-11 * want, "{say}: {got} != {want}");
+            let names = named(&done);
+            assert_eq!(names.len(), 1, "{say}: {names:?}");
+            assert!(names[0].0 == Entity::Face(side) && (names[0].1 - t).abs() < 1e-14);
+            // beside a side that leans by a degree
+            let both = draft(&one, &[other], FromFace(DEG)).body;
+            let done = draft(&both, &[other, front, side], FromPull(0.0));
+            let got = sound(&done.body, &say);
+            assert!((got - want).abs() < 1e-11 * want, "{say}: {got} != {want}");
+            assert_eq!(named(&done).len(), 2, "{say}");
         }
     }
 }
