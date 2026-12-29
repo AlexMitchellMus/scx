@@ -492,16 +492,30 @@ pub enum ThinLens {
     Closing,
 }
 
-/// Each surface's [`Rim`], where it is a planar face its caller read by its boundary.
+/// What a caller that has the two faces knows of them past their surfaces and extents.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Rims(pub [Option<Rim>; 2]);
+pub struct Rims {
+    /// Each surface's [`Rim`], where it is a planar face its caller read by its boundary.
+    pub planes: [Option<Rim>; 2],
+    /// Whether the two are round walls whose material lies on opposite sides, the one's towards its
+    /// axis and the other's away from it: a post in a hole. Whatever lies between two such walls that
+    /// stand within the tolerance of each other is a gap, a web or a step thinner than it, which an
+    /// operation leaves out; so they are one wall over the heights both reach, however far either
+    /// runs on alone (PF11682). Between walls that face the same way lies no such thing: where they
+    /// cross is an edge of the result, and they are read over all of both. `false` where the caller
+    /// does not say.
+    pub facing: bool,
+}
 
 impl Rims {
     /// The pair seen from the other surface.
     #[must_use]
     pub const fn swapped(self) -> Self {
-        let [a, b] = self.0;
-        Self([b, a])
+        let [a, b] = self.planes;
+        Self {
+            planes: [b, a],
+            facing: self.facing,
+        }
     }
 }
 
@@ -1314,7 +1328,7 @@ pub fn necks<E>(
     pay()?;
     let mut nodes = false;
     let how = (ThinLens::Touch, places);
-    let _ = coaxial::coaxial_told(a, ae, b, be, reach, zone, how, &mut nodes);
+    let _ = coaxial::coaxial_told(a, ae, b, be, reach, zone, how, false, &mut nodes);
     Ok(if nodes { Some(Necks::Nodes) } else { stored })
 }
 
@@ -1576,7 +1590,16 @@ fn lens_by(
             )
         }
         (Surface::Cylinder(_) | Surface::Cone(_), Surface::Cylinder(_) | Surface::Cone(_)) => {
-            coaxial::coaxial_lens(a, ae, b, be, tol, res.zone().mm(), (lens, places))
+            coaxial::coaxial_faced(
+                a,
+                ae,
+                b,
+                be,
+                tol,
+                res.zone().mm(),
+                (lens, places),
+                rims.facing,
+            )
         }
         _ => coaxial::coaxial_lens(
             a,

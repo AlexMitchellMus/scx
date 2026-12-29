@@ -291,7 +291,10 @@ impl<'a> Operands<'a> {
 /// where the pair may have a band, two planar region subtractions (each face's few loops).
 pub(crate) fn rims([a, b]: [Face<'_>; 2], res: Resolution) -> analytic::Rims {
     let (Surface::Plane(pa), Surface::Plane(pb)) = (a.surface(), b.surface()) else {
-        return analytic::Rims::default();
+        return analytic::Rims {
+            facing: facing([a, b]),
+            ..analytic::Rims::default()
+        };
     };
     let rim = |face: Face<'_>, own: &scx_surface::Plane, over: &scx_surface::Plane| {
         let f = over.frame();
@@ -321,7 +324,42 @@ pub(crate) fn rims([a, b]: [Face<'_>; 2], res: Resolution) -> analytic::Rims {
             r.within = held_in(b, a, res);
         }
     }
-    analytic::Rims([ra, rb])
+    analytic::Rims {
+        planes: [ra, rb],
+        facing: false,
+    }
+}
+
+/// Whether two faces are cylinders or cones whose material lies on opposite sides, one's towards its
+/// axis and the other's away from it ([`analytic::Rims::facing`]). `false` for any other pair, and for
+/// a face with material on both sides or neither.
+///
+/// perf: a point and a normal of each face, where both are round.
+fn facing([a, b]: [Face<'_>; 2]) -> bool {
+    let inward = |face: Face<'_>| {
+        let frame = match face.surface() {
+            Surface::Cylinder(c) => c.frame(),
+            Surface::Cone(c) => c.frame(),
+            _ => return None,
+        };
+        let solid = |side| face.shell(side).region().is_solid();
+        let back = solid(scx_brep::FaceSide::Back);
+        if back == solid(scx_brep::FaceSide::Front) {
+            return None;
+        }
+        let uv = face.uv_box()?.mid();
+        let normal = face.surface().normal(uv, [scx_nurbs::Approach::Above; 2])?;
+        let (out, z) = (
+            face.surface().point(uv) - frame.origin(),
+            frame.z().as_vec(),
+        );
+        let away = (out - z * out.dot(z)).dot(normal.as_vec()) > 0.0;
+        Some(away == back)
+    };
+    match (inward(a), inward(b)) {
+        (Some(p), Some(q)) => p != q,
+        _ => false,
+    }
 }
 
 /// Whether the planar face `inner`'s region, carried onto `outer`'s plane along that plane's

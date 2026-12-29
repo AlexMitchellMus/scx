@@ -82,7 +82,7 @@ pub(crate) fn walls(
         [ae, be],
         a.accuracy(),
         b.accuracy(),
-        analytic::Rims::default(),
+        crate::geom::rims([a, b], ops.a.resolution()),
         lens,
         analytic::Beyond::default(),
     )?;

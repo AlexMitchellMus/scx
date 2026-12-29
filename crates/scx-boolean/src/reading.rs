@@ -420,7 +420,9 @@ impl Readings {
             [a.over, b.over],
             Some(wide[0]),
             Some(wide[1]),
-            // A read surface (a net read as a plane) has no rim of its own here.
+            // A read surface (a net read as a plane) has no rim of its own here. Nor is it said that two
+            // read walls face each other: one wall of both has often no polygon in the nets' uv, and the
+            // general intersector finds no end to walls that run along each other.
             scx_ssi::analytic::Rims::default(),
             scx_ssi::analytic::ThinLens::Touch,
             beyond,
