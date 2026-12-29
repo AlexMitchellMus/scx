@@ -554,6 +554,74 @@ fn an_operands_face_goes_where_its_pieces_went() {
     assert_eq!(edges.next(), None);
 }
 
+/// A new face that took in a piece of the operand's face it is a piece of itself is one answer, not
+/// a new entity and a survivor: what a new face takes in joins its own origins, in one edit and in
+/// two joined. So with pieces that reach one face by several ways, and with a face of the body that
+/// took one in and then went into a new face.
+#[test]
+fn a_face_that_took_in_its_own_operand_s_piece_is_one_answer() {
+    fn made(d: &mut Draft, shell: ShellId, n: u32) -> FaceId {
+        let record = FaceRecord::new(plane(0.0), [shell, shell], Vec::new());
+        let f = d.add_face(record).unwrap();
+        let of = Entity::Face(FaceId::from_raw(n));
+        d.derive(f, Origin::Operand(Operand::from_raw(1), of))
+            .unwrap();
+        f
+    }
+    fn went(c: &Changes, n: u32) -> Vec<FaceId> {
+        let answers = c
+            .faces
+            .from_operand(Operand::from_raw(1), FaceId::from_raw(n));
+        answers.collect()
+    }
+    let (s, _) = edit_of(3);
+    let (own, shell, mut d) = (s.faces, s.shell, s.draft);
+    // 10 in two pieces, one into the other, which takes in 11 too
+    let new = made(&mut d, shell, 10);
+    for n in [10, 11] {
+        let piece = made(&mut d, shell, n);
+        d.merge_face(piece, new).unwrap();
+    }
+    // 12 in two pieces into one face of the body, one of them by way of a new face of 13
+    let way = made(&mut d, shell, 13);
+    for into in [way, own[0]] {
+        let piece = made(&mut d, shell, 12);
+        d.merge_face(piece, into).unwrap();
+    }
+    d.merge_face(way, own[0]).unwrap();
+    // 14 into the new face, and into a face of the body that then goes there as well
+    for into in [new, own[1]] {
+        let piece = made(&mut d, shell, 14);
+        d.merge_face(piece, into).unwrap();
+    }
+    d.merge_face(own[1], new).unwrap();
+    let (body, first) = done(d);
+    for n in [10, 11, 14] {
+        assert_eq!(went(&first, n), [new], "face {n}");
+    }
+    for n in [12, 13] {
+        assert_eq!(went(&first, n), [own[0]], "face {n}");
+    }
+
+    // The next edit started with `new`, so there it is a survivor. Joined, it is a new face again.
+    let mut d = body.edit();
+    let second = made(&mut d, shell, 10);
+    for (n, into) in [(10, new), (12, own[0]), (15, new)] {
+        let piece = made(&mut d, shell, n);
+        d.merge_face(piece, into).unwrap();
+    }
+    let (after, next) = done(d);
+    assert_eq!(went(&next, 10), [second, new]);
+    let both = first.then(next, &after, |k| k);
+    assert_eq!(went(&both, 10), [new, second]);
+    for n in [11, 14, 15] {
+        assert_eq!(went(&both, n), [new], "face {n}");
+    }
+    for n in [12, 13] {
+        assert_eq!(went(&both, n), [own[0]], "face {n}");
+    }
+}
+
 #[test]
 fn derive_refuses_what_it_cannot_name() {
     let (mut s, _) = edit_of(1);
