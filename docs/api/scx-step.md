@@ -5,7 +5,7 @@
 
 **Purpose:** STEP import and export of solids and sheets, on `scx_p21`.
 
-**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 877 (877 with a doc comment)
+**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 878 (878 with a doc comment)
 
 ### Entry-point functions
 
@@ -747,6 +747,7 @@
 | `scx_step::write::StyleFault` | `enum StyleFault` | [style.rs](../../crates/scx-step/src/write/style.rs) | Why an `OccurrenceStyle` cannot be written. |
 | `scx_step::write::Sweep` | `struct Sweep` | [sweep.rs](../../crates/scx-step/src/write/sweep.rs) | A sweep and the file that supplies its profile. Keep one shared exchange for all the bodies read from the same file. |
 | `scx_step::write::Target` | `enum Target` | [ids.rs](../../crates/scx-step/src/write/ids.rs) | What an identifier is handed in for. |
+| `scx_step::write::Uncut` | `enum Uncut` | [wound.rs](../../crates/scx-step/src/write/topology/wound.rs) | Why a face that winds round its surface is written whole. |
 | `scx_step::write::Unnamed` | `struct Unnamed` | [nets.rs](../../crates/scx-step/src/write/nets.rs) | A record written that something named where it was read, and does not here: that has entities of its own in the file, as a tolerance has a shape aspect of its own. |
 | `scx_step::write::UnresolvedMeshLink` | `struct UnresolvedMeshLink` | [links.rs](../../crates/scx-step/src/write/mesh/links.rs) | One relationship the converted mesh could not carry. Both numbers are from the input file. |
 | `scx_step::write::Unwritable` | `enum Unwritable` | [error.rs](../../crates/scx-step/src/write/error.rs) | A curve or surface kind that has no form in the file. |
@@ -1226,6 +1227,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::write::Sweep` | `Sweep` | [sweep.rs](../../crates/scx-step/src/write/sweep.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::SweepCause` | `SweepCause` | [sweep.rs](../../crates/scx-step/src/write/sweep.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Target` | `Target` | [ids.rs](../../crates/scx-step/src/write/ids.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
+| `scx_step::write::Uncut` | `Uncut` | [wound.rs](../../crates/scx-step/src/write/topology/wound.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Unnamed` | `Unnamed` | [nets.rs](../../crates/scx-step/src/write/nets.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Unreadable` | `Unreadable` | [provenance.rs](../../crates/scx-step/src/write/provenance.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::UnresolvedMeshLink` | `UnresolvedMeshLink` | [links.rs](../../crates/scx-step/src/write/mesh/links.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
