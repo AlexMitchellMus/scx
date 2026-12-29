@@ -7,8 +7,9 @@
 use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, FaceId};
-use scx_num::budget::{Budget, Exhausted};
+use scx_brep::{Brep, EdgeShape, Face, FaceId, UseGeom};
+use scx_curve::{Curve, Curve2};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_surface::Surface;
 
 use super::{Asked, BetweenAsk, BetweenError, Filled};
@@ -45,6 +46,47 @@ pub(super) fn fill(
     done
 }
 
+/// Pays `units` before a walk over as many control points, edges or fins, on the operation's
+/// one budget, and polls the stop.
+fn paid(units: usize, budget: &mut Budget, stop: &Stop) -> Result<(), BetweenError> {
+    stop.check()?;
+    budget.charge(units as u64).map_err(BetweenError::Exhausted)
+}
+
+/// The control points of an edge's curve.
+fn poles(shape: &EdgeShape) -> usize {
+    match shape {
+        EdgeShape::Curve {
+            curve: Curve::Nurbs(n),
+            ..
+        } => n.points().len(),
+        _ => 0,
+    }
+}
+
+/// Pays for one walk over a face: its surface's control points, and for each of its uses
+/// the edge, its fins and the control points of its curve and its image.
+fn face_paid(face: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), BetweenError> {
+    let net = match face.surface() {
+        Surface::Nurbs(net) => net.points().points().len(),
+        _ => 0,
+    };
+    paid(1 + net, budget, stop)?;
+    for u in face.uses() {
+        let edge = u.edge();
+        let image = match u.geom() {
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(n),
+                ..
+            } => n.points().len(),
+            _ => 0,
+        };
+        let units = 1 + edge.fins().len() + poles(edge.shape()) + image;
+        paid(units, budget, stop)?;
+    }
+    Ok(())
+}
+
 /// Put only proved cylinders and the planar ends across their edges on their
 /// analytic surfaces. A NURBS twin can have nets on the plate and caps too.
 fn cylinders(
@@ -53,12 +95,20 @@ fn cylinders(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<(Brep, scx_brep::Changes)>, BetweenError> {
+    // no copy is read as its cylinder then
+    if !cx.promotes() {
+        return Ok(None);
+    }
     let asked: BTreeSet<_> = sides.iter().flatten().copied().collect();
     let mut ends = BTreeSet::new();
     let mut with = Vec::new();
     let mut read = |face| {
-        cx.stop.check()?;
-        budget.charge(1).map_err(BetweenError::Exhausted)?;
+        // its cover, its fit, its edges' check and the faces across them
+        face_paid(
+            body.face(face).ok_or(BetweenError::NoFace { face })?,
+            budget,
+            cx.stop,
+        )?;
         let s = flat::straight_surface(body, face, budget, cx).map_err(|why| match why {
             flat::Halt::Exhausted(e) => BetweenError::Exhausted(e),
             flat::Halt::Stopped => BetweenError::Stopped,
@@ -89,5 +139,74 @@ fn cylinders(
             limit: budget.limit(),
         })),
         Err(_) => Err(BetweenError::Definition),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    use super::*;
+
+    /// A block with one curved wall. A stop that is set, or a grant of one unit, ends the call at
+    /// the wall's first payment, whether it is first tried as a copy of a cylinder or not.
+    #[test]
+    fn a_stop_or_a_short_grant_ends_either_reading_at_its_first_payment() {
+        let doc = Document::default();
+        let at = |x: f64, y: f64| Point2::new(x, y);
+        let rim = Segment::bezier(&[
+            at(9.0, -3.0),
+            at(0.0, -1.5),
+            at(-3.0, 0.0),
+            at(0.0, 1.5),
+            at(9.0, 3.0),
+        ])
+        .unwrap()
+        .reversed();
+        let outer = vec![
+            rim,
+            Segment::line(rim.end(), at(20.0, -3.0)),
+            Segment::line(at(20.0, -3.0), at(20.0, 3.0)),
+            Segment::line(at(20.0, 3.0), rim.start()),
+        ];
+        let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+        let span = scx_make::Span::new(Length::ZERO, Length::from_mm(5.0));
+        let clear = Stop::new();
+        let set = Stop::new();
+        set.set();
+        let mut scratch = Scratch::new();
+        let settings = Settings::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &clear, &NoTrace);
+        let body = scx_make::extrude(&region, &Frame::WORLD, span, &mut cx)
+            .unwrap()
+            .body;
+        let curved = |f: &Face<'_>| matches!(f.surface(), Surface::Nurbs(_));
+        let wall = body.faces().find(curved).unwrap().id();
+        let other = body.faces().find(|f| !curved(f)).unwrap().id();
+        for plain in [true, false] {
+            let settings = Settings::new().with_geometry_promotion_disabled(plain);
+            let mut read = |limit: u64, stop: &Stop| {
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+                let mut budget = Budget::new(limit);
+                let sides = [vec![wall], vec![other]];
+                let done = fill(&body, &sides, &[], &[], &mut budget, &mut cx);
+                (done.map(|_| ()), budget.used())
+            };
+            let (stopped, used) = read(u64::MAX, &set);
+            assert!(matches!(stopped, Err(BetweenError::Stopped)), "{plain}");
+            assert_eq!(used, 0);
+            // The wall and its ten control points. As a copy, the flat face comes first: itself,
+            // and then the rim, its two fins and its points.
+            let (short, used) = read(1, &clear);
+            assert!(matches!(short, Err(BetweenError::Exhausted(_))), "{plain}");
+            assert_eq!(used, if plain { 11 } else { 14 });
+        }
     }
 }

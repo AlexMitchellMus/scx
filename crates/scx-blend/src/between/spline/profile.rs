@@ -7,18 +7,18 @@
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId};
 use scx_curve::Curve;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Hull3d;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use super::super::{LEAST_ZONES, material, radius, rounds_asked};
-use super::{Asked, BetweenAsk, BetweenError, Filled};
+use super::{Asked, BetweenAsk, BetweenError, Filled, face_paid, paid, poles};
 use BetweenError::{Definition, Wall};
 
 mod join;
@@ -35,20 +35,42 @@ struct WallFace<'a> {
 }
 
 impl<'a> WallFace<'a> {
-    fn read(body: &'a Brep, id: FaceId) -> Option<Self> {
-        let face = body.face(id)?;
+    fn read(
+        body: &'a Brep,
+        id: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, BetweenError> {
+        let four = |f: &Face<'_>| f.loops().len() == 1 && f.loops().all(|l| l.uses().len() == 4);
+        let Some(face) = body.face(id).filter(four) else {
+            return Ok(None);
+        };
         let Surface::Nurbs(net) = face.surface() else {
-            return None;
+            return Ok(None);
         };
         if net.degree(ParamAxis::V) != 1
             || net.weights().is_some()
-            || face.loops().len() != 1
-            || face.uses().count() != 4
-            || material(body, id)?.0
+            || material(body, id).is_none_or(|(front, _)| front)
         {
-            return None;
+            return Ok(None);
         }
-        let up = net.extrusion_axis()?;
+        // the net for its axis, and the edges' curves
+        face_paid(face, budget, stop)?;
+        let Some(up) = net.extrusion_axis() else {
+            return Ok(None);
+        };
+        // both rims cut from it, and compared with the edges
+        paid(net.points().points().len(), budget, stop)?;
+        Ok(Self::between(body, (id, face), net, up))
+    }
+
+    /// The wall between two planes square to `up`.
+    fn between(
+        body: &'a Brep,
+        (id, face): (FaceId, Face<'a>),
+        net: &NurbsSurface<3>,
+        up: Vec3,
+    ) -> Option<Self> {
         let over = net.domain();
         let v = [over.y_min(), over.y_max()];
         let rim = net.iso(ParamAxis::V, v[0]).ok()?;
@@ -65,6 +87,9 @@ impl<'a> WallFace<'a> {
                         )
                 })?
                 .edge();
+            if e.fins().len() != 2 {
+                return None;
+            }
             let [other] = e
                 .fins()
                 .filter(|fin| fin.face != id)
@@ -107,18 +132,25 @@ impl<'a> WallFace<'a> {
 
     /// The control polygon advances along y and turns strictly left. Variation
     /// diminution gives the same convex graph on the curve. No knot is a crease.
-    fn convex(&self, y: Vec3, margin: f64) -> bool {
+    fn convex(
+        &self,
+        y: Vec3,
+        margin: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, BetweenError> {
+        paid(self.rim.points().len(), budget, stop)?;
         let mut last: Option<Vec3> = None;
         for &[a, b] in self.rim.points().array_windows() {
             let d = Point3::from_array(b) - Point3::from_array(a);
             if d.dot(y) <= margin
                 || last.is_some_and(|p| p.cross(d).dot(self.up) <= margin * p.length())
             {
-                return false;
+                return Ok(false);
             }
             last = Some(d);
         }
-        self.rim.c0_knots().is_empty() && self.rim.degree() >= 2
+        Ok(self.rim.c0_knots().is_empty() && self.rim.degree() >= 2)
     }
 
     /// Point of the offset and its derivative. With unit tangent T the
@@ -258,6 +290,7 @@ fn clear(
     };
     for (w, lo, hi) in [(a, ab, af), (b, bf, bb)] {
         let over = Extent1d::new(lo, hi).ok_or(BetweenError::NoBall)?;
+        paid(w.rim.points().len(), budget, cx.stop)?;
         for &p in w
             .rim
             .trimmed(over)
@@ -279,14 +312,14 @@ fn clear(
     let area = hull.finish().ok_or(Definition)?;
     let margin = body.resolution().zone().mm() * LEAST_ZONES;
     for face in body.faces() {
-        cx.stop.check()?;
-        budget.charge(1).map_err(BetweenError::Exhausted)?;
+        paid(1, budget, cx.stop)?;
         if walls
             .iter()
             .any(|w| w.face.id() == face.id() || w.ends.contains(&face.id()))
         {
             continue;
         }
+        face_paid(face, budget, cx.stop)?;
         if !face
             .bounding_box()
             .is_some_and(|other| area.are_disjoint(&other, margin))
@@ -305,12 +338,12 @@ pub(super) fn fill(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Filled, BetweenError> {
-    let read = |s: &[FaceId]| {
+    let mut read = |s: &[FaceId]| {
         let &face = s.first().ok_or(BetweenError::NoFaces)?;
         if s.len() != 1 {
             return Err(Wall { face });
         }
-        WallFace::read(body, face).ok_or(Wall { face })
+        WallFace::read(body, face, budget, cx.stop)?.ok_or(Wall { face })
     };
     let [left, right] = sides;
     let walls = [read(left)?, read(right)?];
@@ -329,6 +362,9 @@ pub(super) fn fill(
     let x = y.cross(a.up);
     let at = a.at(span.min());
     let along_x = |p: &[f64; 3]| (Point3::from_array(*p) - at).dot(x);
+    for w in &walls {
+        paid(w.rim.points().len(), budget, cx.stop)?;
+    }
     let gap_width = b
         .rim
         .points()
@@ -345,8 +381,8 @@ pub(super) fn fill(
         || a.face.record().sides != b.face.record().sides
         || a.rise().length() <= margin
         || (a.rise() - b.rise()).length() > zone * 0.01
-        || !a.convex(y, margin)
-        || !b.convex(-y, margin)
+        || !a.convex(y, margin, budget, cx.stop)?
+        || !b.convex(-y, margin, budget, cx.stop)?
         || gap_width <= margin
     {
         return Err(Wall { face: second });
