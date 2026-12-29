@@ -191,6 +191,35 @@ fn a_kept_vertex_reaches_the_edges_it_takes_on() {
     assert_eq!(charged, unreported);
 }
 
+/// The join is paid for edge by edge and use by use: at every grant short of the work it reports, it says so and
+/// gives no body, and a stop that is set is a stop.
+#[test]
+fn a_join_out_of_work_or_stopped_says_so() {
+    let (body, _) = compound(&[&cube(0.0), &cube(1.0)], &doc()).unwrap();
+    let corner = |v: &scx_brep::Vertex<'_>| v.point().distance(Point3::new(1.0, 1.0, 1.0)) < 1e-9;
+    let at: Vec<VertexId> = body
+        .vertices()
+        .filter(corner)
+        .map(scx_brep::Vertex::id)
+        .collect();
+    let [a, b] = at[..] else { panic!("{at:?}") };
+    // three edges, each looked at, measured with its two uses, and moved
+    let whole = with_cx(|cx| join_vertex_fans(&body, a, b, cx)).unwrap();
+    assert_eq!(whole.report.work, 3 * (1 + 1 + 2 + 1));
+    let d = doc();
+    for limit in 0..whole.report.work {
+        let got = join_vertex_fans(&body, a, b, &mut PlainCx::with_budget(limit).cx(&d));
+        let want = LocalError::Stitch(scx_stitch::StitchError::Exhausted { limit });
+        assert_eq!(got.err(), Some(want));
+    }
+    let enough = &mut PlainCx::with_budget(whole.report.work);
+    assert!(join_vertex_fans(&body, a, b, &mut enough.cx(&d)).is_ok());
+    let stop = Stop::new();
+    stop.set();
+    let got = join_vertex_fans(&body, a, b, &mut PlainCx::new().cx_stopping(&d, &stop));
+    assert_eq!(got.err(), Some(LocalError::Stopped));
+}
+
 #[test]
 fn a_block_corner_is_one_fan() {
     let body = cube(0.0);

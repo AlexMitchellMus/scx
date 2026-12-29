@@ -292,9 +292,11 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
             // by an accuracy the kept vertex does not have.
             far = far
                 .max(p0.distance(q))
-                .max(ends_off(taken, p0, &mut budget)?);
+                .max(ends_off(taken, p0, &mut budget, cx.stop)?);
             let edges: Vec<EdgeId> = taken.edges().map(scx_brep::Edge::id).collect();
             for e in edges {
+                budget.charge(UNIT)?;
+                cx.stop.check()?;
                 let g = draft
                     .edge_mut(e)
                     .ok_or(StitchError::Defect(StitchDefect::Draft))?;

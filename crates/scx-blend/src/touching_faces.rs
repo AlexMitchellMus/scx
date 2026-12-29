@@ -74,7 +74,7 @@ use std::sync::Arc;
 
 use crate::corner::{BlendOptions, EdgeTurn};
 use crate::flat::{Halt, proved_plane};
-use crate::insert::{blend_past_touching, reported};
+use crate::insert::{blend_past_touching, reported_again};
 use crate::keep_features::operand_origins;
 use crate::plan::{Bend, Character, character};
 use crate::{BlendAsk, Blended, InsertError, MadeFace, PlanError, Size, TraceError};
@@ -881,7 +881,7 @@ pub(crate) fn first(
     }
     let corners = crate::made_corner::traced(corners, &changes);
     let changes = changes.then(done.changes, &done.body, |o| o);
-    let report = reported(&done.body, work);
+    let report = reported_again(&done.body, &done.report, work);
     Ok(Some(Blended::new(
         Done::new(done.body, changes, report),
         made,

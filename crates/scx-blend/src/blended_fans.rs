@@ -29,7 +29,7 @@
 
 use std::collections::BTreeSet;
 
-use scx_brep::op::{Cx, Report};
+use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, FaceId, VertexId};
 use scx_num::cert::Recorded;
 use scx_num::vector3d::Point3;
@@ -171,10 +171,11 @@ pub(crate) fn join(
         ends: _,
     } = blended;
     let corners = crate::made_corner::traced(corners, &split);
+    // what the blend said and what the joins say, an accuracy raised and their work: each told of the body as it is
+    // after the next join, so that a vertex kept by one and taken in by another is the one left
+    let mut said = done.report;
     let mut body = done.body;
     let mut changes = split.then(done.changes, &body, |o| o);
-    // what the joins say: a vertex kept by one may reach further than it did
-    let mut said = Report::empty(0);
     let zone = body.resolution().zone().mm();
     let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
     for &at in points {
@@ -194,12 +195,15 @@ pub(crate) fn join(
                         cause,
                     }
                 })?;
+            said = crate::insert::retold(said, &joined.changes, &joined.body);
             said.extend(joined.report.kind());
             changes = changes.then(joined.changes, &joined.body, |o| o);
             body = joined.body;
         }
     }
-    let report = crate::insert::reported(&body, done.report.work).then(said);
+    // one raise of each entity, the joins' own among them
+    let said = crate::insert::retold(said, &Changes::default(), &body);
+    let report = crate::insert::reported(&body, 0).then(said);
     Ok(Blended::new(
         scx_brep::op::Done::new(body, changes, report),
         made,
@@ -211,7 +215,7 @@ pub(crate) fn join(
 mod tests {
     use std::sync::Arc;
 
-    use scx_brep::op::{Done, PlainCx, WarningKind};
+    use scx_brep::op::{Done, PlainCx, Report, WarningKind};
     use scx_brep::{Document, Entity, compound};
     use scx_num::frame::Frame;
     use scx_num::units::Length;

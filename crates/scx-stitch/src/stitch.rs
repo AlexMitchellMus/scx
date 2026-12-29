@@ -9,7 +9,7 @@ use scx_brep::{
     Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, RegionId, ShellId, UseGeom,
     VertexId,
 };
-use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Mark, Proofs, Recorded};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
@@ -998,7 +998,7 @@ impl Build<'_> {
                 let it = *self.item(m)?;
                 members.push((it.operand, it.vertex));
                 spread = spread.max(it.point.distance(p));
-                need = need.max(self.moved(it, p, budget)?);
+                need = need.max(self.moved(it, p, budget, stop)?);
             }
             need = need.max(spread);
             let before = self
@@ -1047,12 +1047,18 @@ impl Build<'_> {
     }
 
     /// How far from `p` the merge moves the ends of `it`'s edges and pcurves ([`ends_off`]).
-    fn moved(&self, it: Item, p: Point3, budget: &mut Budget) -> Result<f64, StitchError> {
+    fn moved(
+        &self,
+        it: Item,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, StitchError> {
         let vertex = self
             .sheet(it.operand.index())?
             .vertex(it.vertex)
             .ok_or(StitchError::Defect(StitchDefect::Draft))?;
-        Ok(ends_off(vertex, p, budget)?)
+        ends_off(vertex, p, budget, stop)
     }
 
     /// Every other sheet's regions, edges, shells and faces, copied in that order with its
@@ -1172,14 +1178,43 @@ impl Build<'_> {
 ///
 /// # Errors
 ///
-/// [`Exhausted`] past `budget`, a fixed charge for each use.
+/// [`StitchError::Exhausted`] past `budget`, a unit for each edge and each use of one, and
+/// [`StitchError::Cancelled`] once `stop` is set: both are asked before each is read, however many the
+/// vertex has.
 pub fn ends_off(
     vertex: scx_brep::Vertex<'_>,
     p: Point3,
     budget: &mut Budget,
-) -> Result<f64, Exhausted> {
+    stop: &Stop,
+) -> Result<f64, StitchError> {
+    ends_off_paid(vertex, p, &mut paying(budget, stop))
+}
+
+/// What takes the pay for the next steps of a walk: the caller's balance, and a look at its stop.
+type Pay<'p> = dyn FnMut(u64) -> Result<(), StitchError> + 'p;
+
+/// `budget` charged, then a look at `stop`.
+fn paying<'p>(
+    budget: &'p mut Budget,
+    stop: &'p Stop,
+) -> impl FnMut(u64) -> Result<(), StitchError> + 'p {
+    move |units| {
+        budget.charge(units)?;
+        stop.check()?;
+        Ok(())
+    }
+}
+
+/// [`ends_off`] by `pay`.
+// perf: a unit an edge at the vertex and one for each use of it
+fn ends_off_paid(
+    vertex: scx_brep::Vertex<'_>,
+    p: Point3,
+    pay: &mut Pay<'_>,
+) -> Result<f64, StitchError> {
     let mut far: f64 = 0.0;
     for e in vertex.edges() {
+        pay(UNIT)?;
         let g = e.geometry();
         // A pcurve runs over the edge's interval min to max, whatever its use's sense:
         // its min end is at `ends[0]`, its max end at `ends[1]`.
@@ -1192,7 +1227,7 @@ pub fn ends_off(
             }
         }
         for u in e.uses() {
-            budget.charge(UNIT)?;
+            pay(UNIT)?;
             let surface = u.face().surface();
             match u.geom() {
                 UseGeom::Point(uv) => {
@@ -1211,4 +1246,56 @@ pub fn ends_off(
         }
     }
     Ok(far)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_testkit::bodies::{Kind, generate};
+
+    /// The pole of a sphere of many lunes holds an edge for each side of each, used by both its faces, and
+    /// one of no length for each lune, which starts and ends there. Every edge and every use is paid for
+    /// before it is read: a short grant and a stop part of the way round end the walk at the next of them.
+    #[test]
+    fn a_vertex_of_many_edges_is_paid_for_and_can_be_left_half_read() {
+        let lunes = 300;
+        let draft = generate(Kind::Sphere, 0, lunes).unwrap().draft;
+        let body = draft.finish(&Document::default()).unwrap().0;
+        let pole = body.vertices().max_by_key(|v| v.edges().count()).unwrap();
+        let (edges, uses) = pole
+            .edges()
+            .fold((0, 0), |(e, u), edge| (e + 1, u + edge.uses().len()));
+        assert!(edges >= 2 * lunes && uses >= 3 * lunes, "{edges} {uses}");
+        let off = pole.point() + scx_num::vector3d::Vec3::new(0.0, 0.0, 0.25);
+        let ask = |limit: u64, after: usize| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let mut asked = 0;
+            let mut pay = paying(&mut budget, &stop);
+            let far = ends_off_paid(pole, off, &mut |units| {
+                asked += 1;
+                pay(units)?;
+                if asked == after {
+                    stop.set();
+                }
+                Ok(())
+            });
+            drop(pay);
+            (far, budget.used(), asked)
+        };
+        let (far, whole, _) = ask(u64::MAX, usize::MAX);
+        assert!((far.unwrap() - 0.25).abs() < 1e-9);
+        assert_eq!(whole, (edges + uses) as u64);
+        for limit in [0, 1, whole / 2, whole - 1] {
+            let (far, used, _) = ask(limit, usize::MAX);
+            assert_eq!(far, Err(StitchError::Exhausted { limit }));
+            assert_eq!(used, limit + 1);
+        }
+        assert!(ask(whole, usize::MAX).0.is_ok());
+        let paid = edges + uses;
+        for after in [1, 2, paid / 2, paid - 1] {
+            let (far, _, asked) = ask(u64::MAX, after);
+            assert_eq!((far, asked), (Err(StitchError::Cancelled), after + 1));
+        }
+    }
 }

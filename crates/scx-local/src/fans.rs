@@ -196,7 +196,8 @@ pub fn split_vertex_fans(
 ///
 /// - [`FanRefusal`] (as [`LocalRefusal::Fans`]): a vertex not in the body, the same vertex
 ///   twice, vertices apart or bounding one edge.
-/// - [`LocalError::Stitch`]: `cx`'s budget ran out measuring `other`'s edge ends.
+/// - [`LocalError::Stitch`] where `cx`'s budget ran out over `other`'s edges, [`LocalError::Stopped`] where its
+///   stop was set by then.
 /// - [`LocalDefect::Finish`]: the joined body did not finish.
 pub fn join_vertex_fans(
     body: &Brep,
@@ -231,12 +232,23 @@ fn joined(
     if a.point().distance(b.point()) > reach(a.accuracy()).max(reach(b.accuracy())) {
         return Err(FanRefusal::Apart.into());
     }
-    if b.edges().any(|e| e.geometry().ends.contains(&survivor)) {
-        return Err(FanRefusal::ShareEdge.into());
+    // perf: a unit an edge at `other` here, one for it and each of its uses as they are measured, and one as
+    // its end is moved
+    let pay = |budget: &mut Budget| {
+        budget.charge(1).map_err(|e| LocalError::Stitch(e.into()))?;
+        cx.stop.check().map_err(|_| LocalError::Stopped)
+    };
+    for e in b.edges() {
+        pay(budget)?;
+        if e.geometry().ends.contains(&survivor) {
+            return Err(FanRefusal::ShareEdge.into());
+        }
     }
-    let far =
-        ends_off(b, a.point(), budget).map_err(|e| LocalError::Stitch(StitchError::from(e)))?;
-    let mut report = Report::empty(budget.used());
+    let far = ends_off(b, a.point(), budget, cx.stop).map_err(|e| match e {
+        StitchError::Cancelled => LocalError::Stopped,
+        e => LocalError::Stitch(e),
+    })?;
+    let mut report = Report::empty(0);
     let mut draft = body.edit();
     if far > reach(a.accuracy())
         && let Some(after) = Recorded::measured(Length::from_mm(far))
@@ -255,6 +267,7 @@ fn joined(
         rewrite(&mut kept.accuracy, Some(Arc::new(after)));
     }
     for e in b.edges() {
+        pay(budget)?;
         let mut to = e.geometry().ends;
         for end in &mut to {
             if *end == other {
@@ -271,6 +284,7 @@ fn joined(
     let (out, changes) = draft
         .finish(cx.doc)
         .map_err(|u| LocalError::Defect(LocalDefect::Finish(u.cause)))?;
+    report.work = budget.used();
     Ok(Done::new(out, changes, report))
 }
 
