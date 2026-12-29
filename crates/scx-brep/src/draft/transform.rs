@@ -626,9 +626,10 @@ fn on_surfaces(rec: Arc<Recorded>) -> Arc<Recorded> {
 /// Whether the linear part's determinant is negative, for a map proved regular.
 ///
 /// The products of its entries leave the range of `f64` where the entries do not: at a scale below
-/// about 1e-108 the determinant was 0, and a mirror no mirror (#1460). So the image of each axis is
-/// first scaled by the power of two that takes its largest entry to 1 or more and below 2: exact
-/// but for entries far below that one, and no change of the sign.
+/// about 1e-108 all are 0, and above about 1e103 the difference of two can be of infinities, no
+/// number at all (#1460). So the image of each axis is first scaled by the power of two that takes
+/// its largest entry to 1 or more and below 2: exact but for entries far below that one, and no
+/// change of the sign.
 fn mirrors(a: &Affine) -> bool {
     let [x, y, z] = [a.x_axis(), a.y_axis(), a.z_axis()].map(|v| {
         let largest = v.to_array().iter().fold(0.0_f64, |m, c| m.max(c.abs()));
@@ -2572,6 +2573,19 @@ mod tests {
                 for (how, a) in [("", a), (" turned", turn * a)] {
                     if mirrors(&a) != (x < 0.0) {
                         wrong.push(format!("{what}{how} 1e{e}"));
+                    }
+                }
+            }
+            // two that lean, of determinant -3 and 3 times the size's cube
+            for (x, y, want) in [
+                ([1.0, 2.0], [2.0, 1.0], true),
+                ([2.0, 1.0], [1.0, 2.0], false),
+            ] {
+                let [x, y] = [x, y].map(|[a, b]| Vec3::new(a, b, 0.0) * k);
+                let a = Affine::from_axes(x, y, Vec3::Z * k, Point3::ORIGIN);
+                for (how, a) in [("", a), (" turned", turn * a)] {
+                    if mirrors(&a) != want {
+                        wrong.push(format!("leaning, {want}{how} 1e{e}"));
                     }
                 }
             }
