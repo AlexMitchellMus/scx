@@ -135,7 +135,7 @@ fn a_slice_of_a_ball_keeps_its_volume_scaled_unevenly_and_read_back() {
             BooleanOp::Subtract
         };
         let slice = run(|cx| boolean(&whole, &sector, op, cx)).unwrap().body;
-        let want = degrees / 360.0 * 4.0 / 3.0 * PI * 25.0_f64.powi(3);
+        let want = degrees / 360.0 * 4.0 / 3.0 * PI * 15_625.0;
         for by in [[1.0, 1.0, 3.0], [2.0, 2.0, 0.5]] {
             holds(&slice, want, by, &format!("{degrees} degrees by {by:?}"));
         }
@@ -148,7 +148,7 @@ fn a_block_with_half_a_ball_keeps_its_volume_scaled_unevenly_and_read_back() {
     let plain = run(|cx| block(&at([0.0; 3]), [90.0, 60.0, 36.0].map(Length::from_mm), cx))
         .unwrap()
         .body;
-    let half = 2.0 / 3.0 * PI * 12.0_f64.powi(3);
+    let half = 2.0 / 3.0 * PI * 1_728.0;
     for centre in [[90.0, 30.0, 18.0], [0.0, 30.0, 18.0]] {
         for (op, sign) in [(BooleanOp::Union, 1.0), (BooleanOp::Subtract, -1.0)] {
             let part = run(|cx| boolean(&plain, &ball(centre, 12.0), op, cx))
