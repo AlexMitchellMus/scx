@@ -217,6 +217,59 @@ fn the_middle_piece_and_a_copy_in_nets_are_chamfered_alone_too() {
     assert!((took - truth).abs() < 1e-4, "nets: {took}, not {truth}");
 }
 
+/// A block 15 x 12 x 10, a bore of radius 2.125 down at 5 along it and 1 inside the front, to `floor`:
+/// the volumes of a chamfer on the piece left of it, each the integral of its height over the length left,
+/// `5 - sqrt(2.125^2 - (s - 1)^2)`, worked out by hand and apart from any kernel.
+///
+/// 2.5 by 9 stays within the bore's width and runs past its floor, 6 deep: no filling is needed, and its
+/// end is the bore's cylinder carried down. Nothing is cut out under the bore.
+#[test]
+fn a_chamfer_within_the_bores_width_ends_on_the_wall_carried_down() {
+    let plain = block([0.0; 3], [15.0, 12.0, 10.0]);
+    for (floor, x, z, truth) in [
+        (4.0, 2.5, 9.0, 33.381_058_870),
+        (4.0, 2.5, 6.0, 22.254_039_247),
+        (-1.0, 5.0, 6.0, 50.803_301_035),
+    ] {
+        let at = frame([5.0, 1.0, floor], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let bore = with_cx(|cx| {
+            scx_make::cylinder(&at, mm(2.125), mm(20.0), cx)
+                .unwrap()
+                .body
+        });
+        let body = cut(&plain, &bore);
+        let edge = edge_at(&body, [1.0, 0.0, 10.0]);
+        let top = body.edge(edge).unwrap().fins().map(|f| f.face).find(|f| {
+            let uses = body
+                .face(*f)
+                .unwrap()
+                .loops()
+                .flat_map(scx_brep::Loop::uses);
+            uses.flat_map(|u| u.edge().ends())
+                .all(|v| (body.vertex(v).unwrap().point().z - 10.0).abs() < 1e-9)
+        });
+        for proofs in MODES {
+            let case = format!("{x} by {z}, floor {floor}, {proofs:?}");
+            let ask = BlendAsk {
+                edges: vec![edge],
+                size: Size::Chamfer(Chamfer::Distances {
+                    first: mm(x),
+                    second: mm(z),
+                    along: top.unwrap(),
+                }),
+                section: Section::Chord,
+            };
+            let settings = Settings::new().with_proofs(proofs);
+            let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = scx_blend::blend(&body, &[ask], &mut cx).unwrap();
+            sound(&case, &done.done.body);
+            let took = vol(&body) - vol(&done.done.body);
+            assert!((took - truth).abs() < 1e-6, "{case}: {took}, not {truth}");
+        }
+    }
+}
+
 /// Past the floor of a bore 9 deep the chamfer is refused, naming the larger of the two lengths that
 /// stays on the wall, the other in proportion: a hair under that pair builds.
 #[test]
