@@ -173,7 +173,7 @@ impl fmt::Display for ScanCause {
 impl std::error::Error for ScanCause {}
 
 /// How many samples are looked at or written between two looks at the caller's stop.
-const BLOCK: usize = 4096;
+pub(super) const BLOCK: usize = 4096;
 
 /// [`WriteError::Cancelled`] once the caller asks to stop. `stopped` is
 /// [`Stop::is_set`](scx_num::budget::Stop::is_set).

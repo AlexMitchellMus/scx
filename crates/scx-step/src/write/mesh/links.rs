@@ -14,6 +14,9 @@ use crate::tessellated::{ImportedMesh, MeshKind};
 /// The caller's correspondence between exact STEP entities and the bodies, faces and edges of
 /// one output part. Build it once for all the part's meshes. Give only the chosen successor
 /// of a split face. Two different successors leave the link unresolved, in either order.
+///
+/// The numbers are of one file, and mean other entities in another. Meshes from several files
+/// need a map for each file, also where they go into the same part.
 #[derive(Clone, Debug, Default)]
 pub struct MeshLinks {
     targets: BTreeMap<u64, Target>,

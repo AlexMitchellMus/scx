@@ -2012,6 +2012,7 @@ fn instances(
                 items: &written_items,
                 faces: out.faces.get(pi).map_or(&[][..], Vec::as_slice),
                 edges: out.edges.get(pi).map_or(&[][..], Vec::as_slice),
+                stopped: &|| cx.stop.is_set(),
             },
             cx,
         )?;

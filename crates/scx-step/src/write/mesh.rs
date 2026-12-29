@@ -28,6 +28,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::{P21Error, Writer};
 
+use super::scan::{BLOCK, go_on};
 use super::style::{Colour, style};
 use super::{Body, OnUnwritable, Part, WriteError, r, refs, s};
 use crate::presentation::Style;
@@ -534,7 +535,10 @@ pub(super) struct Anchors<'a> {
     pub items: &'a [Vec<u64>],
     /// The `ADVANCED_FACE`s of each.
     pub faces: &'a [Vec<(FaceId, u64)>],
+    /// The `EDGE_CURVE`s of each.
     pub edges: &'a [Vec<(EdgeId, u64)>],
+    /// [`Stop::is_set`](scx_num::budget::Stop::is_set), asked before each block of a long list.
+    pub stopped: &'a dyn Fn() -> bool,
 }
 
 /// What the meshes of a part wrote.
@@ -562,11 +566,22 @@ pub(super) fn write<'a>(
     cx: &Cx<'_>,
 ) -> Result<Out<'a>, WriteError> {
     let mut out = Out::default();
+    let mut bodies = BTreeMap::<usize, OfBody>::new();
     for (k, m) in kept.iter().filter_map(|&k| Some((k, meshes.get(k)?))) {
         if m.part != anchors.part {
             continue;
         }
-        let item = one(w, k, m, anchors, &mut out, cx)?;
+        // A mesh of no body has no links and no items: `none` stays empty.
+        let mut none = OfBody::default();
+        let of = match m.body {
+            Some(b) => {
+                let of = bodies.entry(b).or_default();
+                of.look(w, b, m, anchors)?;
+                of
+            }
+            None => &mut none,
+        };
+        let item = one(w, k, m, anchors, of, &mut out, cx)?;
         out.items.push((k, item));
         let layer = m.layer.trim();
         if !layer.is_empty() {
@@ -589,6 +604,92 @@ pub(super) fn write<'a>(
     Ok(out)
 }
 
+/// What one body of the part has in the file, for all meshes of it: each list is gone through once,
+/// when the first mesh needs it.
+#[derive(Default)]
+struct OfBody {
+    /// The `ADVANCED_FACE` of each face. One of two regions is written for each; the first has the
+    /// face's colour.
+    faces: Option<BTreeMap<FaceId, u64>>,
+    edges: Option<BTreeMap<EdgeId, EdgeTargets>>,
+    /// Its solids, and the shells of its surface models.
+    items: Option<(Vec<u64>, Vec<u64>)>,
+}
+
+impl OfBody {
+    /// Finds what the mesh `m` of the body `body` needs and no mesh before it did.
+    fn look(
+        &mut self,
+        w: &Writer,
+        body: usize,
+        m: &Mesh,
+        anchors: &Anchors<'_>,
+    ) -> Result<(), WriteError> {
+        if self.faces.is_none() && m.faces.iter().any(|f| f.face.or(f.plane).is_some()) {
+            let mut faces = BTreeMap::new();
+            let written = anchors.faces.get(body).into_iter().flatten();
+            each(written, anchors.stopped, |&(face, id)| {
+                faces.entry(face).or_insert(id);
+                Ok(())
+            })?;
+            self.faces = Some(faces);
+        }
+        if self.edges.is_none() && m.edges.iter().any(|e| e.edge.or(e.line).is_some()) {
+            let curve = |id| w.get(id)?.params().get(3)?.as_ref_id();
+            let mut edges = BTreeMap::<EdgeId, EdgeTargets>::new();
+            let written = anchors.edges.get(body).into_iter().flatten();
+            each(written, anchors.stopped, |&(edge, id)| {
+                edges
+                    .entry(edge)
+                    .and_modify(|targets| {
+                        targets.unique = None;
+                        targets.common_curve_owner = targets
+                            .common_curve_owner
+                            .filter(|&owner| curve(owner) == curve(id));
+                    })
+                    .or_insert(EdgeTargets {
+                        unique: Some(id),
+                        common_curve_owner: Some(id),
+                    });
+                Ok(())
+            })?;
+            self.edges = Some(edges);
+        }
+        if self.items.is_none() {
+            let (mut solids, mut shells) = (Vec::new(), Vec::new());
+            let written = anchors.items.get(body).into_iter().flatten();
+            each(written, anchors.stopped, |&item| {
+                match w.get(item) {
+                    Some(e) if e.name() == "SHELL_BASED_SURFACE_MODEL" => {
+                        let of = e.params().get(1).and_then(Param::as_list);
+                        shells.extend(of.into_iter().flatten().filter_map(Param::as_ref_id));
+                    }
+                    Some(_) => solids.push(item),
+                    None => {}
+                }
+                Ok(())
+            })?;
+            self.items = Some((solids, shells));
+        }
+        Ok(())
+    }
+}
+
+/// `f` of each of `all`, with a look at the caller's stop before each block of them.
+fn each<T>(
+    all: impl IntoIterator<Item = T>,
+    stopped: &dyn Fn() -> bool,
+    mut f: impl FnMut(T) -> Result<(), WriteError>,
+) -> Result<(), WriteError> {
+    for (k, x) in all.into_iter().enumerate() {
+        if k % BLOCK == 0 {
+            go_on(stopped)?;
+        }
+        f(x)?;
+    }
+    Ok(())
+}
+
 /// Several sectors can write distinct `EDGE_CURVE` entities on the same curve.
 struct EdgeTargets {
     /// The `EDGE_CURVE`, only if there is just one.
@@ -597,56 +698,29 @@ struct EdgeTargets {
     common_curve_owner: Option<u64>,
 }
 
-/// Writes the tessellated item of mesh `k`, `m`.
+/// Writes the tessellated item of mesh `k`, `m`, of the body that `written` is of.
 fn one(
     w: &mut Writer,
     k: usize,
     m: &Mesh,
     anchors: &Anchors<'_>,
+    written: &OfBody,
     out: &mut Out<'_>,
     cx: &Cx<'_>,
 ) -> Result<u64, WriteError> {
-    // A face of two regions is written for each; the first has the face's colour.
-    let mut exact: BTreeMap<FaceId, u64> = BTreeMap::new();
-    for &(f, id) in m
-        .body
-        .and_then(|b| anchors.faces.get(b))
-        .into_iter()
-        .flatten()
-    {
-        exact.entry(f).or_insert(id);
-    }
-    let mut edges = BTreeMap::<EdgeId, EdgeTargets>::new();
-    if !m.edges.is_empty()
-        && let Some(written) = m.body.and_then(|b| anchors.edges.get(b))
-    {
-        let curve = |id| w.get(id)?.params().get(3)?.as_ref_id();
-        for &(edge, id) in written {
-            edges
-                .entry(edge)
-                .and_modify(|targets| {
-                    targets.unique = None;
-                    targets.common_curve_owner = targets
-                        .common_curve_owner
-                        .filter(|&owner| curve(owner) == curve(id));
-                })
-                .or_insert(EdgeTargets {
-                    unique: Some(id),
-                    common_curve_owner: Some(id),
-                });
-        }
-    }
     let list = coordinates(w, m)?;
     let mut faces = Vec::with_capacity(m.faces.len());
-    for f in &m.faces {
+    each(&m.faces, anchors.stopped, |f| {
         let link = match f.face.or(f.plane) {
             None => Param::Unset,
             Some(id) => {
                 let at = Entity::Face(id);
-                let &entity = exact.get(&id).ok_or(WriteError::Mesh {
-                    mesh: k,
-                    cause: MeshCause::NotItsFace { at },
-                })?;
+                let &entity = written.faces.as_ref().and_then(|all| all.get(&id)).ok_or(
+                    WriteError::Mesh {
+                        mesh: k,
+                        cause: MeshCause::NotItsFace { at },
+                    },
+                )?;
                 r(if f.plane.is_some() {
                     geometry(w, k, entity, at, 2, "PLANE")?
                 } else {
@@ -659,16 +733,19 @@ fn one(
             out.styled.push(style(w, id, c)?);
         }
         faces.push(id);
-    }
-    for edge in &m.edges {
+        Ok(())
+    })?;
+    each(&m.edges, anchors.stopped, |edge| {
         let link = match edge.edge.or(edge.line) {
             None => Param::Unset,
             Some(id) => {
                 let at = Entity::Edge(id);
-                let targets = edges.get(&id).ok_or(WriteError::Mesh {
-                    mesh: k,
-                    cause: MeshCause::NotItsEdge { at },
-                })?;
+                let targets = written.edges.as_ref().and_then(|all| all.get(&id)).ok_or(
+                    WriteError::Mesh {
+                        mesh: k,
+                        cause: MeshCause::NotItsEdge { at },
+                    },
+                )?;
                 let entity = if edge.line.is_some() {
                     targets.common_curve_owner
                 } else {
@@ -695,17 +772,20 @@ fn one(
             "TESSELLATED_EDGE",
             vec![s(""), r(list), link, strip],
         ))?);
-    }
+        Ok(())
+    })?;
     let bounds = !m.faces.is_empty() && m.outer != OuterLink::Set && bounds_solid(m, cx);
-    let items = m.body.and_then(|b| anchors.items.get(b));
-    let (solids, shells) = items.map_or_else(Default::default, |items| written_as(w, items));
+    let (solids, shells) = match &written.items {
+        Some((solids, shells)) => (solids.as_slice(), shells.as_slice()),
+        None => Default::default(),
+    };
     // The mesh of a surface is a shell though it closes: the body has no material.
     let solid = bounds && (m.body.is_none() || !solids.is_empty());
     // A body's colour is on its solids and surface models. So a mesh tied to its solid has it
     // from there, and one tied to the shell of a surface model, or to nothing, does not.
     let body = m.body.and_then(|b| anchors.bodies.get(b));
     let colour = body.and_then(|b| b.colour);
-    let (link, colour) = match (solid, solids.as_slice(), shells.as_slice()) {
+    let (link, colour) = match (solid, solids, shells) {
         _ if matches!(m.outer, OuterLink::FacesOnly | OuterLink::Set) || m.faces.is_empty() => {
             (Param::Unset, colour)
         }
@@ -754,21 +834,6 @@ fn geometry(
             mesh,
             cause: MeshCause::WrongGeometry { at },
         })
-}
-
-/// The solids among `items`, a body's, and the shells of its surface models.
-fn written_as(w: &Writer, items: &[u64]) -> (Vec<u64>, Vec<u64>) {
-    let (mut solids, mut shells) = (Vec::new(), Vec::new());
-    for &item in items {
-        let Some(e) = w.get(item) else { continue };
-        if e.name() == "SHELL_BASED_SURFACE_MODEL" {
-            let of = e.params().get(1).and_then(Param::as_list);
-            shells.extend(of.into_iter().flatten().filter_map(Param::as_ref_id));
-        } else {
-            solids.push(item);
-        }
-    }
-    (solids, shells)
 }
 
 /// Writes the `COORDINATES_LIST` of `m`.
@@ -891,4 +956,189 @@ fn unit_normals(m: &Mesh, f: &MeshFace) -> Vec<[Vec3; 3]> {
     let each = f.normals.iter().zip(&f.triangles);
     each.map(|(n, t)| n.map(|n| unit(&n).or_else(|| own(t)).unwrap_or(first)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+
+    use super::*;
+
+    /// A sheet body of `n` separate rectangles, each with one face and four edges on lines of
+    /// their own, as the numbers a file would have for them.
+    struct Sheets {
+        w: Writer,
+        items: Vec<Vec<u64>>,
+        faces: Vec<Vec<(FaceId, u64)>>,
+        edges: Vec<Vec<(EdgeId, u64)>>,
+    }
+
+    fn sheets(n: u32) -> Sheets {
+        let mut w = Writer::new();
+        let mut add = |kind: &str, params| w.add_distinct(Instance::simple(kind, params)).unwrap();
+        let mut out = (Vec::new(), Vec::new());
+        for k in 0..n {
+            let plane = add("PLANE", vec![s(""), Param::Unset]);
+            let bounds = Param::List(Vec::new());
+            let face = vec![s(""), bounds, r(plane), Param::Enum("T".into())];
+            out.0
+                .push((FaceId::from_raw(k), add("ADVANCED_FACE", face)));
+            for side in 0..4 {
+                let line = add("LINE", vec![s(""), Param::Unset, Param::Unset]);
+                let sense = Param::Enum("T".into());
+                let edge = vec![s(""), Param::Unset, Param::Unset, r(line), sense];
+                let id = EdgeId::from_raw(4 * k + side);
+                out.1.push((id, add("EDGE_CURVE", edge)));
+            }
+        }
+        let shell = add("OPEN_SHELL", vec![s(""), Param::Unset]);
+        let model = vec![s(""), refs(&[shell])];
+        let model = add("SHELL_BASED_SURFACE_MODEL", model);
+        Sheets {
+            w,
+            items: vec![vec![model]],
+            faces: vec![out.0],
+            edges: vec![out.1],
+        }
+    }
+
+    impl Sheets {
+        /// Writes `meshes` with a stop that is set after `free` looks at it: the answer, and how
+        /// many looks it took.
+        fn write(self, meshes: &[Mesh], free: usize) -> (Result<Writer, WriteError>, usize) {
+            let (doc, mut plain) = (Document::default(), PlainCx::new());
+            let cx = plain.cx(&doc);
+            let looks = AtomicUsize::new(0);
+            let stopped = || looks.fetch_add(1, Ordering::Relaxed) >= free;
+            let anchors = Anchors {
+                part: 0,
+                name: "part",
+                shape: 1,
+                ctx: 1,
+                bodies: &[],
+                items: &self.items,
+                faces: &self.faces,
+                edges: &self.edges,
+                stopped: &stopped,
+            };
+            let kept: Vec<usize> = (0..meshes.len()).collect();
+            let mut w = self.w;
+            let out = write(&mut w, meshes, &kept, &anchors, &cx).map(|_| w);
+            (out, looks.into_inner())
+        }
+    }
+
+    fn wire(edge: u32) -> Mesh {
+        let mut m = Mesh::new(
+            "wire",
+            vec![Point3::ORIGIN, Point3::new(8., 0., 0.)],
+            vec![],
+        );
+        m.body = Some(0);
+        let mut strip = MeshEdge::new(vec![0, 1]);
+        strip.edge = Some(EdgeId::from_raw(edge));
+        m.edges = vec![strip];
+        m
+    }
+
+    fn triangle(face: u32) -> Mesh {
+        let corners = [[0., 0.], [8., 0.], [8., 6.]].map(|[x, y]| Point3::new(x, y, 0.));
+        let mut f = MeshFace::new(vec![[0, 1, 2]]);
+        f.face = Some(FaceId::from_raw(face));
+        let mut m = Mesh::new("sheet", corners.to_vec(), vec![f]);
+        m.body = Some(0);
+        m
+    }
+
+    const ALL: usize = usize::MAX;
+
+    /// The body's lists are gone through once, however many meshes name something of it: there is
+    /// one look at the stop for each mesh, and one for each block of a list.
+    #[test]
+    fn the_lists_of_a_body_are_gone_through_once_for_all_its_meshes() {
+        let block = BLOCK as u32;
+        for (sheets_n, meshes_n) in [(block, 8), (2 * block, 16)] {
+            let blocks = (sheets_n / block) as usize;
+            let wires: Vec<_> = (0..meshes_n).map(|_| wire(0)).collect();
+            let (out, looks) = sheets(sheets_n).write(&wires, ALL);
+            // Of four edges a sheet, and the one surface model. No list of faces: none is named.
+            assert_eq!(looks, 4 * blocks + 1 + wires.len());
+            let w = out.unwrap();
+            let link = |id: u64| {
+                let e = w.get(id).filter(|e| e.name() == "TESSELLATED_EDGE")?;
+                e.params().get(2)?.as_ref_id()
+            };
+            let links: Vec<u64> = (1..=w.len() as u64).filter_map(link).collect();
+            assert_eq!(links.len(), wires.len());
+            assert!(links.iter().all(|&id| id == links[0]));
+
+            let faces: Vec<_> = (0..meshes_n).map(triangle).collect();
+            let (out, looks) = sheets(sheets_n).write(&faces, ALL);
+            assert_eq!(looks, blocks + 1 + faces.len());
+            assert!(out.is_ok());
+
+            // What the body does not have is found out by the last mesh, at the same price.
+            let mut late = wires;
+            late.push(wire(4 * sheets_n));
+            let (out, looks) = sheets(sheets_n).write(&late, ALL);
+            assert_eq!(looks, 4 * blocks + 1 + late.len());
+            let cause = MeshCause::NotItsEdge {
+                at: Entity::Edge(EdgeId::from_raw(4 * sheets_n)),
+            };
+            let mesh = late.len() - 1;
+            assert_eq!(out.unwrap_err(), WriteError::Mesh { mesh, cause });
+        }
+    }
+
+    /// A stop is heard inside each list, and before each mesh.
+    #[test]
+    fn a_stop_is_heard_while_the_lists_are_gone_through() {
+        let block = BLOCK as u32;
+        let both = [wire(0), triangle(0)];
+        // Four blocks of edges, the model, the wire, the block of faces, the triangle.
+        for free in 0..=8 {
+            let (out, looks) = sheets(block).write(&both, free);
+            assert_eq!(looks, 8.min(free + 1));
+            match out {
+                Err(e) => assert_eq!((e, free < 8), (WriteError::Cancelled, true)),
+                Ok(_) => assert_eq!(free, 8),
+            }
+        }
+    }
+
+    /// An edge written for two solids keeps its answer of its own: no one of its entities can be
+    /// named, and its line only while both have the same.
+    #[test]
+    fn an_edge_of_two_owners_has_no_entity_and_one_line_at_most() {
+        for (same, line, good) in [
+            (true, false, false),
+            (true, true, true),
+            (false, true, false),
+        ] {
+            let mut body = sheets(2);
+            let first = body.edges[0][0];
+            let other = body.edges[0][5].1;
+            let twin = if same {
+                let twin = body.w.get(first.1).unwrap().clone();
+                body.w.add_distinct(twin).unwrap()
+            } else {
+                other
+            };
+            body.edges[0].push((first.0, twin));
+            let mut m = wire(0);
+            if line {
+                m.edges[0].line = m.edges[0].edge.take();
+            }
+            let at = Entity::Edge(first.0);
+            let (out, _) = body.write(&[wire(1), m], ALL);
+            let cause = MeshCause::AmbiguousEdge { at };
+            match out {
+                Ok(_) => assert!(good),
+                Err(e) => assert_eq!((e, good), (WriteError::Mesh { mesh: 1, cause }, false)),
+            }
+        }
+    }
 }
