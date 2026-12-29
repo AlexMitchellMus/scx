@@ -57,6 +57,7 @@
 //! uncovers it may stand where it is bounded by the wall's own far edge ([`far_edges`]), as over the
 //! foot of a boss. Not over the roof of a notch that ends on a bevel along the moved face
 //! ([`ends_beside`]): what stands there is the tip of the part the face cuts back, and the move is refused.
+//! Nor along the roof or the floor of a pocket that folds beside the wall ([`folds_on`]).
 //!
 //! **A mouth in a wall beside the face.** A bore through a pocket's wall changes nothing of its own
 //! where the floor is raised past it: the space ends on the wall, and closes the bore there. But the
@@ -118,7 +119,7 @@ use scx_bodyq::{
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done, Removal, Removed, StepBudget, Warning, WarningKind};
 use scx_brep::{
-    Brep, Edge, EdgeId, EdgeShape, Entity, EntityChanges, Face, FaceId, Loop, Origin, Vertex,
+    Brep, Edge, EdgeId, EdgeShape, Entity, EntityChanges, Face, FaceId, Loop, Origin, Use, Vertex,
     VertexId,
 };
 use scx_curve::{CurveError, HeightReach};
@@ -656,7 +657,9 @@ fn far_edges(
         return Ok(far);
     };
     let zone = body.resolution().zone().mm();
-    for e in pick.beyond(g, &mut Meter::new(walls, cx.stop))? {
+    let beyond = pick.beyond(g, &mut Meter::new(walls, cx.stop))?;
+    let mut before = BTreeSet::new();
+    for &e in &beyond {
         let read = ahead(
             body,
             e,
@@ -670,11 +673,73 @@ fn far_edges(
         }
         let starts = read.is_some_and(|r| starts_on_the_way(&r, zone));
         let mut meter = Meter::new(walls, cx.stop);
-        if short || starts && !ends_beside(body, pick, (wall, e), (at, up), &mut meter)? {
+        if short {
+            before.insert(e);
+        } else if starts && !ends_beside(body, pick, (wall, e), (at, up), &mut meter)? {
             far.insert(e);
         }
     }
+    // A run that folds on past the plane ends in an edge that starts on the way. Beside a wall that does not open
+    // on the way the cut's side stands on the wall itself, along what goes out through it too.
+    let z = pick.from.frame().z().as_vec();
+    let opens = match (pick.out, outward(body, wall)?) {
+        (Some(out), Some(off)) => out.dot(z) * off.dot(z) > EFF_ZERO_RAD,
+        _ => true,
+    };
+    if opens && !far.is_empty() {
+        let mut meter = Meter::new(walls, cx.stop);
+        let on = folds_on(body, g, [&beyond, &before], &mut meter)?;
+        far.retain(|e| !on.contains(e));
+        before.retain(|e| !on.contains(e));
+    }
+    far.append(&mut before);
     Ok(far)
+}
+
+/// The edges of `wall`, of those `beyond` the moved face, that run on from a corner of the face to its new plane
+/// or past it, hollow all along: a pocket's roof or floor that folds on its way along the wall. None is an end of
+/// the wall, and the side of the cut over them would stand off the fold. `before` are those that end short of the
+/// new plane; a run of these alone goes round the wall's own end. The wall's edges are paid for ([`Pick::beyond`]);
+/// each on a run costs a unit more.
+fn folds_on(
+    body: &Brep,
+    wall: Face<'_>,
+    [beyond, before]: [&BTreeSet<EdgeId>; 2],
+    meter: &mut Meter<'_>,
+) -> Result<BTreeSet<EdgeId>, LocalError> {
+    let mut at: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
+    let mut corners = BTreeSet::new();
+    for e in wall.uses().map(Use::edge) {
+        if beyond.contains(&e.id()) {
+            for v in e.ends() {
+                at.entry(v).or_default().push(e.id());
+            }
+        } else {
+            corners.extend(e.ends());
+        }
+    }
+    let mut on = BTreeSet::new();
+    for mut v in corners {
+        let mut run = BTreeSet::new();
+        while let Some(e) = at
+            .get(&v)
+            .and_then(|es| es.iter().find(|e| !run.contains(*e)))
+        {
+            meter.spend(1)?;
+            let hollow = convex_mid(body, *e, SMOOTH).is_ok_and(|c| c == Convexity::Concave);
+            let (true, Some(edge)) = (hollow, body.edge(*e)) else {
+                break;
+            };
+            run.insert(*e);
+            if !before.contains(e) {
+                on.append(&mut run);
+                break;
+            }
+            let [a, b] = edge.ends();
+            v = if a == v { b } else { a };
+        }
+    }
+    Ok(on)
 }
 
 /// Whether an edge of the heights `gone` over the face and `left` over the new plane surely starts between
