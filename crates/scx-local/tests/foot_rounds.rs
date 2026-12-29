@@ -1,0 +1,278 @@
+// Written for solidcorex. Apache-2.0.
+//! A flat face moved straight takes the rounds in its inside corners along (row PF11620): the wall
+//! of a rib and the floor beside it, in and out, up to and past where the round is used up. Each
+//! volume is the moved profile's own area, by the corners' coordinates and `r^2 (tan(a/2) - a/2)`
+//! for a round over a turn of `a`.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use crate::common;
+
+use common::{class, doc, mm, plain, with_cx, with_nurbs_image};
+use core::f64::consts::PI;
+use scx_brep::op::{Done, PlainCx};
+use scx_brep::{Brep, FaceId};
+use scx_check::Class;
+use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, Moved, move_faces};
+use scx_make::Span;
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::{atan2, tan};
+use scx_num::frame::Sense;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::Vec3;
+use scx_planar::{Region, Segment};
+
+const LONG: f64 = 24.0;
+
+fn vol(b: &Brep) -> f64 {
+    let (mut scratch, mut budget) = (scx_brep::op::Scratch::new(), Budget::unlimited());
+    let to = RelAccuracy::new(1e-12).unwrap();
+    volume(b, to, &mut scratch, &mut budget, &Stop::new())
+        .unwrap()
+        .value
+}
+
+/// A polygon, counterclockwise, each corner with the radius of its round (0 for a sharp one).
+#[derive(Clone)]
+struct Profile(Vec<(Point2, f64)>);
+
+impl Profile {
+    fn at(&self, i: usize) -> (Point2, f64) {
+        self.0[i % self.0.len()]
+    }
+
+    /// The turn at corner `i`, to the left positive, and how far its round reaches along each side.
+    fn corner(&self, i: usize) -> (f64, f64) {
+        let n = self.0.len();
+        let ((a, _), (b, r), (c, _)) = (self.at(i + n - 1), self.at(i), self.at(i + 1));
+        let (d, e) = (b - a, c - b);
+        let turn = atan2(d.x * e.y - d.y * e.x, d.x * e.x + d.y * e.y);
+        (turn, r * tan(turn.abs() / 2.0))
+    }
+
+    /// Whether every side still runs the way of `was`, with room for its rounds.
+    fn holds(&self, was: &Self) -> bool {
+        (0..self.0.len()).all(|i| {
+            let run = self.at(i + 1).0 - self.at(i).0;
+            let old = was.at(i + 1).0 - was.at(i).0;
+            run.dot(old) > 0.0 && run.length() > self.corner(i).1 + self.corner(i + 1).1 + 1e-6
+        })
+    }
+
+    fn volume(&self) -> f64 {
+        let area: f64 = (0..self.0.len())
+            .map(|i| {
+                let ((a, r), (b, _)) = (self.at(i), self.at(i + 1));
+                let turn = self.corner(i).0;
+                let cut = r * r * (tan(turn.abs() / 2.0) - turn.abs() / 2.0);
+                (a.x * b.y - a.y * b.x) / 2.0 - cut.copysign(turn)
+            })
+            .sum();
+        area * LONG
+    }
+
+    /// Side `i` moved by `t`, its neighbours on their own lines.
+    fn moved(&self, i: usize, t: Vec2) -> Self {
+        let n = self.0.len();
+        let meet = |p: Point2, d: Vec2, q: Point2, e: Vec2| {
+            let s = ((q - p).x * e.y - (q - p).y * e.x) / (d.x * e.y - d.y * e.x);
+            p + d * s
+        };
+        let (a, b) = (self.at(i).0, self.at(i + 1).0);
+        let (before, after) = (self.at(i + n - 1).0, self.at(i + 2).0);
+        let mut out = self.clone();
+        out.0[i].0 = meet(a + t, b - a, before, a - before);
+        out.0[(i + 1) % n].0 = meet(a + t, b - a, b, after - b);
+        out
+    }
+
+    /// The extrusion, and the face of each side.
+    fn solid(&self) -> (Brep, Vec<FaceId>) {
+        let (mut segments, mut sides) = (Vec::new(), Vec::new());
+        for i in 0..self.0.len() {
+            let ((a, _), (b, r)) = (self.at(i), self.at(i + 1));
+            let d = (b - a) * (1.0 / (b - a).length());
+            let (from, to) = (a + d * self.corner(i).1, b - d * self.corner(i + 1).1);
+            sides.push(segments.len());
+            segments.push(Segment::line(from, to));
+            if r > 0.0 {
+                let turn = self.corner(i + 1).0;
+                let c = self.at(i + 2).0;
+                let e = (c - b) * (1.0 / (c - b).length());
+                let end = b + e * self.corner(i + 1).1;
+                let centre = to + Vec2::new(-d.y, d.x) * r.copysign(turn);
+                let way = if turn > 0.0 {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                };
+                segments.push(Segment::arc(centre, to, end, way));
+            }
+        }
+        let region = Region::new(segments, vec![], doc().resolution()).unwrap();
+        let span = Span::new(mm(0.0), mm(LONG));
+        let made =
+            scx_make::extrude(&region, &plain(), span, &mut PlainCx::new().cx(&doc())).unwrap();
+        let faces = sides.iter().map(|&s| made.faces.walls[0][s]).collect();
+        (made.body, faces)
+    }
+}
+
+/// A plate 70 x 20 with a rib of width `w` and height `h` on it at x = 30, its walls leaning in by
+/// `lean`, rounded by `right` and `left` at its foot.
+/// Sides: 0 under, 1 the end, 2 the floor on the right, 3 the right wall, 4 the top, 5 the left wall,
+/// 6 the floor on the left, 7 the other end.
+fn rib((w, h): (f64, f64), lean: f64, [left, right]: [f64; 2]) -> Profile {
+    let p = Point2::new;
+    Profile(vec![
+        (p(0.0, 0.0), 0.0),
+        (p(70.0, 0.0), 0.0),
+        (p(70.0, 20.0), 0.0),
+        (p(30.0 + w, 20.0), right),
+        (p(30.0 + w - lean, 20.0 + h), 0.0),
+        (p(30.0 + lean, 20.0 + h), 0.0),
+        (p(30.0, 20.0), left),
+        (p(0.0, 20.0), 0.0),
+    ])
+}
+
+fn mv(b: &Brep, f: FaceId, t: Vec2) -> Result<Done<Moved>, LocalError> {
+    let by = Motion::Translate(Vec3::new(t.x, t.y, 0.0));
+    with_cx(|cx| move_faces(b, &[f], by, cx))
+}
+
+fn right(b: &Brep, want: f64) -> bool {
+    class(b) == Class::Solid && (vol(b) - want).abs() <= 1e-9 * want
+}
+
+#[test]
+fn the_round_at_a_ribs_foot_goes_with_its_wall_and_its_floor() {
+    let foot = (1.0 - PI / 4.0) * 4.0 * LONG;
+    let (b, sides) = rib((8.0, 12.0), 0.0, [2.0, 0.0]).solid();
+    let whole = 70.0 * 20.0 * LONG + 8.0 * 12.0 * LONG;
+    for (side, t, more) in [
+        (5, Vec2::new(-1.0, 0.0), 12.0 * LONG),
+        (6, Vec2::new(0.0, 1.0), 30.0 * LONG),
+        (5, Vec2::new(1.0, 0.0), -12.0 * LONG),
+        (5, Vec2::new(2.5, 0.0), -30.0 * LONG),
+        (6, Vec2::new(0.0, -1.0), -30.0 * LONG),
+    ] {
+        let done = mv(&b, sides[side], t).unwrap();
+        let want = whole + more + foot;
+        assert!(
+            right(&done.body, want),
+            "side {side} by {t:?}: {} not {want}",
+            vol(&done.body)
+        );
+        assert_eq!(done.body.faces().len(), b.faces().len());
+    }
+}
+
+/// Every rib of the table, each wall and floor in and out. Where the moved profile stands, the body
+/// is that profile's. Where a round or a side is used up on the way, a face with a round at its foot
+/// is refused.
+#[test]
+fn no_rib_is_given_back_with_its_round_left_behind() {
+    let (mut good, mut bad) = (0, Vec::new());
+    for size in [(3.0, 5.0), (8.0, 12.0), (20.0, 6.0)] {
+        for lean in [0.0, 0.7, -0.7] {
+            for r in [0.5, 1.0, 2.0, 3.0, 4.0] {
+                for rounds in [[r, 0.0], [r, r]] {
+                    let was = rib(size, lean, rounds);
+                    let (b, sides) = was.solid();
+                    for (side, out, foot) in [
+                        (2, Vec2::new(0.0, 1.0), rounds[1]),
+                        (6, Vec2::new(0.0, 1.0), rounds[0]),
+                        (3, Vec2::new(1.0, 0.0), rounds[1]),
+                        (5, Vec2::new(-1.0, 0.0), rounds[0]),
+                    ] {
+                        for d in [-12.0, -3.0, -1.0, -0.25, 0.25, 1.0, 3.0, 4.5, 12.0] {
+                            let to = was.moved(side, out * d);
+                            let name =
+                                format!("{size:?} lean {lean} rounds {rounds:?} {side} by {d}");
+                            match mv(&b, sides[side], out * d) {
+                                Ok(done) if to.holds(&was) => {
+                                    if right(&done.body, to.volume()) {
+                                        good += 1;
+                                    } else {
+                                        bad.push(format!("{name}: {}", vol(&done.body)));
+                                    }
+                                }
+                                Err(e) if to.holds(&was) => bad.push(format!("{name}: {e}")),
+                                Ok(done) if foot > 0.0 => {
+                                    bad.push(format!("{name}, used up: {}", vol(&done.body)));
+                                }
+                                Ok(_) | Err(_) => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} wrong: {:#?}",
+        bad.len(),
+        &bad[..bad.len().min(20)]
+    );
+    assert_eq!(good, 2786);
+}
+
+/// A slot 20 wide and 12 deep in a block 60 x 30, its walls leaning by `lean`, both its corners
+/// rounded by 2. Upright walls let the floor take both rounds along at once. Between walls that
+/// lean apart no one translation does, and the move is refused by name; one wall takes its own round.
+#[test]
+fn a_slots_floor_takes_both_its_rounds_along_or_none() {
+    for lean in [0.0, 1.5] {
+        let p = Point2::new;
+        let was = Profile(vec![
+            (p(0.0, 0.0), 0.0),
+            (p(60.0, 0.0), 0.0),
+            (p(60.0, 30.0), 0.0),
+            (p(40.0 + lean, 30.0), 0.0),
+            (p(40.0, 18.0), 2.0),
+            (p(20.0, 18.0), 2.0),
+            (p(20.0 - lean, 30.0), 0.0),
+            (p(0.0, 30.0), 0.0),
+        ]);
+        let (b, sides) = was.solid();
+        for d in [-6.0, -1.0, 0.5, 3.0] {
+            let (floor, wall) = (Vec2::new(0.0, d), Vec2::new(d, 0.0));
+            let done = mv(&b, sides[3], wall).unwrap();
+            assert!(
+                right(&done.body, was.moved(3, wall).volume()),
+                "wall by {d}"
+            );
+            match mv(&b, sides[4], floor) {
+                Ok(done) => {
+                    assert!(lean == 0.0 && right(&done.body, was.moved(4, floor).volume()));
+                }
+                Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::TouchesBlend {
+                    faces,
+                }))) => assert!(lean > 0.0 && faces.len() == 2, "{faces:?}"),
+                Err(e) => panic!("floor by {d}: {e}"),
+            }
+        }
+    }
+}
+
+/// The rib with its planes, or its round too, written as nets.
+#[test]
+fn a_rib_on_nets_takes_its_round_along() {
+    let was = rib((8.0, 12.0), 0.0, [2.0, 2.0]);
+    let (b, sides) = was.solid();
+    for nets in [&sides[5..6], &sides[4..7], &sides[..]] {
+        let twin = nets.iter().fold(b.clone(), |b, &f| with_nurbs_image(&b, f));
+        for (side, t) in [
+            (5, Vec2::new(-1.0, 0.0)),
+            (5, Vec2::new(1.0, 0.0)),
+            (6, Vec2::new(0.0, 1.0)),
+            (6, Vec2::new(0.0, -1.0)),
+        ] {
+            let done = mv(&twin, sides[side], t).unwrap();
+            let want = was.moved(side, t).volume();
+            assert!(right(&done.body, want), "{} not {want}", vol(&done.body));
+        }
+    }
+}

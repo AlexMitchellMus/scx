@@ -47,6 +47,11 @@
 //! - the plane is clear of the cylinder but turned: [`MoveRefusal::LooseTangentEdge`], with the
 //!   gap, the pin's `LooseTangentEdge` (nothing closes the gap).
 //!
+//! **A round in an inside corner (PF11620).** That is for a round on an outside edge. A round
+//! between a flat face moved straight and a wall that rises from it goes with the face, in and out
+//! ([`foot`]), as the pin's `transform_face` takes it since #37981 and #42585. A turned face still
+//! meets the round where it is.
+//!
 //! Anything else (an offset, a moved face that is not a plane, a round that is not an analytic
 //! cylinder or is a stored blend, a plane that turns off the ruling's direction, one tangent to
 //! the cylinder again) stays [`MoveRefusal::TouchesBlend`].
@@ -75,6 +80,7 @@
 
 mod cap;
 mod ends;
+mod foot;
 mod unread;
 pub use cap::clip_end;
 pub(crate) use cap::closing_end;
@@ -496,6 +502,133 @@ fn moved_by_route(
             None
         }
     };
+    // The rounds in the inside corners of a flat face moved straight go with it (row PF11620). A step
+    // of another operation has taken its rounds off or named them all.
+    let straight = match by {
+        Motion::Translate(t) => Some(t),
+        Motion::TurnThenShift {
+            angle: 0.0, shift, ..
+        } => Some(shift),
+        _ => None,
+    };
+    let mut read = 0;
+    let foot = match straight.filter(|_| sweep == Sweep::Asked) {
+        Some(t) => {
+            let mut budget = cx.budget();
+            let foot = foot::foot(body, &moved, t, &mut budget, cx);
+            read = budget.used();
+            cx.scratch.note_unreported(read);
+            foot?
+        }
+        None => None,
+    };
+    let mut done = match &foot {
+        Some(foot) => Some(with_foot(body, faces, (by, map), foot, cx)?),
+        None => by_passes(body, faces, (by, map), sweep, cx)?,
+    };
+    // What the reading cost goes into the move's report.
+    if let Some(done) = &mut done {
+        let since = cx.scratch.unreported().saturating_sub(read);
+        done.report.work += cx.scratch.take_unreported(since);
+    }
+    Ok(done)
+}
+
+/// The move `by` of `faces` with the rounds of `foot`.
+///
+/// What the faces pass on the way is asked first, the rounds left where they are: a face that closes or
+/// lands on the way can take its rounds with it, and the body is then the same whichever way they
+/// went. A pocket's floor that goes out through the far side leaves a through hole and what is left of
+/// its rounds, as before ([`foot::is_floor`]). Where else the faces pass something that does not go with
+/// them, the round would have to be made again, which is refused by name.
+///
+/// A body with nets is moved as its planes and cylinders, as one whose faces pass others is
+/// ([`swept`]): two loops that cross on a net are not seen. With promotion off ([`Cx::promotes`]) that
+/// is for its answer alone, and the nets are moved.
+fn with_foot(
+    body: &Brep,
+    faces: &[FaceId],
+    (by, map): (Motion, Option<Affine>),
+    foot: &foot::Foot,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, LocalError> {
+    let own = body;
+    let body = foot.read.as_ref().unwrap_or(own);
+    // perf: the move is made twice on a body with nets where they are to stay nets.
+    let twice = foot.read.is_some() && !cx.promotes();
+    let torn = || {
+        LocalError::from(MoveRefusal::TouchesBlend {
+            faces: foot.rounds.iter().copied().collect(),
+        })
+    };
+    let kept = |done: &Done<Moved>, f: FaceId| done.changes.faces.kept(f).len();
+    if let Some(asks) = level_asks(body, faces, by)?
+        && crate::passes::squeezed::<Moved>(body, &asks, cx)
+            .map_err(pass_error)?
+            .is_some()
+    {
+        let done = by_passes(body, faces, (by, map), Sweep::Asked, cx)?.ok_or_else(torn)?;
+        if foot.rounds.iter().any(|&f| kept(&done, f) > 0) {
+            return Err(torn());
+        }
+        return if twice {
+            by_passes(own, faces, (by, map), Sweep::Asked, cx)?.ok_or_else(torn)
+        } else {
+            Ok(done)
+        };
+    }
+    let mut with = Vec::with_capacity(faces.len());
+    if let Some(map) = &map {
+        for &f in faces {
+            let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+            with.push((f, face.surface().transformed(map)?.0));
+        }
+    }
+    let since = cx.scratch.unreported();
+    if let Swept::Made(done) = swept(body, &with, by, map.as_ref(), cx)? {
+        let mut through = !faces.iter().any(|&f| kept(&done, f) > 0);
+        for &f in faces {
+            through = through && foot::is_floor(body, f)?;
+        }
+        if through {
+            return Ok(*done);
+        }
+        // Only what goes with the faces may stand in their way: a corner's patch, or the next
+        // wall's round, which they meet at a point.
+        let along =
+            |f: FaceId| faces.contains(&f) || foot.rounds.contains(&f) || foot.still.contains(&f);
+        if body
+            .faces()
+            .any(|f| !along(f.id()) && kept(&done, f.id()) != 1)
+        {
+            return Err(torn());
+        }
+    }
+    let read = cx.scratch.take_unreported(since);
+    let all: Vec<FaceId> = faces.iter().chain(&foot.rounds).copied().collect();
+    let by = (
+        Motion::Translate(foot.by),
+        Some(Affine::translation(foot.by)),
+    );
+    let how = (Sweep::Asked, &foot.still);
+    let mut done = moved_as_given(body, &all, by, how, cx)?.ok_or_else(torn)?;
+    if twice {
+        let work = done.report.work;
+        done = moved_as_given(own, &all, by, how, cx)?.ok_or_else(torn)?;
+        done.report.work += work;
+    }
+    done.report.work += read;
+    Ok(done)
+}
+
+/// The move of `faces`, those that close on the way and the planes that land read first.
+fn by_passes(
+    body: &Brep,
+    faces: &[FaceId],
+    (by, map): (Motion, Option<Affine>),
+    sweep: Sweep,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, LocalError> {
     // The faces that close on the way and the planes that land are read first, as the offset
     // reads them (row PF3485, [`crate::passes`]): a move and an offset of the same planes by
     // the same distance make the same body. Chosen from the motion and the faces, up front.
@@ -514,13 +647,14 @@ fn moved_by_route(
                 if rest.is_empty() {
                     return Ok(Some(pre));
                 }
-                let done = moved_as_given(&pre.body, &rest, (by, map), sweep, cx)?;
+                let done =
+                    moved_as_given(&pre.body, &rest, (by, map), (sweep, &BTreeSet::new()), cx)?;
                 return Ok(done.map(|done| pre.then(done)));
             }
             None => {}
         }
     }
-    moved_as_given(body, faces, (by, map), sweep, cx)
+    moved_as_given(body, faces, (by, map), (sweep, &BTreeSet::new()), cx)
 }
 
 /// [`MoveRefusal::NoSolid`] naming `faces` where `made` has no face left.
@@ -665,13 +799,13 @@ fn swept(
 }
 
 /// [`move_faces`] on `faces` as given, after the passes: each face's moved surface given to
-/// the replacement, `map` the rigid motion's, `None` for an offset. `None` where `sweep` ends the
-/// move.
+/// the replacement, `map` the rigid motion's, `None` for an offset. `still` are the faces the map
+/// leaves in place beside the rounds it takes along ([`foot`]). `None` where `sweep` ends the move.
 fn moved_as_given(
     body: &Brep,
     faces: &[FaceId],
     (by, map): (Motion, Option<Affine>),
-    sweep: Sweep,
+    (sweep, still): (Sweep, &BTreeSet<FaceId>),
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, LocalError> {
     let mut budget = cx.budget();
@@ -740,7 +874,7 @@ fn moved_as_given(
         )));
     }
     let rigid = map.is_some();
-    let torn = touches_blend(body, &changed, (&with, rigid), &mut budget, cx)?;
+    let torn = touches_blend(body, (&changed, still), (&with, rigid), &mut budget, cx)?;
     if !torn.is_empty() {
         return Err(MoveRefusal::TouchesBlend { faces: torn }.into());
     }
@@ -756,11 +890,11 @@ fn moved_as_given(
     }
     let read = budget.used() - before;
     if read == 0 {
-        return met_around(body, rest, (by, map), sweep, cx);
+        return met_around(body, rest, (by, map), (sweep, still), cx);
     }
     // What the reading cost comes off the next method's budget and goes into its report.
     let mut made = cx.metered(&mut budget, |cx| {
-        met_around(body, rest, (by, map), sweep, cx)
+        met_around(body, rest, (by, map), (sweep, still), cx)
     });
     if let Ok(Some(done)) = &mut made {
         done.report.work = done.report.work.saturating_add(read);
@@ -776,7 +910,7 @@ fn met_around(
     body: &Brep,
     (faces, with, changed): (&[FaceId], Vec<(FaceId, Surface)>, BTreeSet<FaceId>),
     (by, map): (Motion, Option<Affine>),
-    sweep: Sweep,
+    (sweep, still): (Sweep, &BTreeSet<FaceId>),
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, LocalError> {
     let moved: BTreeSet<FaceId> = faces.iter().copied().collect();
@@ -819,6 +953,7 @@ fn met_around(
     let carry = map.map(|map| Carry {
         map,
         faces: moved,
+        still: still.clone(),
         promotes: cx.promotes(),
     });
     let mut done = match read_beside(body, &with, cx)? {
@@ -1075,7 +1210,7 @@ fn offset_cause(e: OffsetError, face: FaceId) -> LocalError {
 /// the curved analytic faces of the edges proved tangent.
 fn touches_blend(
     body: &Brep,
-    moved: &BTreeSet<FaceId>,
+    (moved, still): (&BTreeSet<FaceId>, &BTreeSet<FaceId>),
     (with, rigid): (&[(FaceId, Surface)], bool),
     budget: &mut scx_num::budget::Budget,
     cx: &Cx<'_>,
@@ -1091,7 +1226,7 @@ fn touches_blend(
         let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
         let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
         let [a, b] = fins[..] else { continue };
-        if moved.contains(&a) == moved.contains(&b) {
+        if moved.contains(&a) == moved.contains(&b) || still.contains(&a) || still.contains(&b) {
             continue;
         }
         let (Some(sa), Some(sb)) = (body.face(a), body.face(b)) else {

@@ -177876,3 +177876,16 @@ A sheet of several faces round one axis could be extended past the room its othe
 - **Measured**, union, common and difference in both orders and both modes, volumes against closed forms and a Full check: spindle grooves in sectors 576 of 576, a leaning ball mill's cuts 216 of 216.
 - **Left, refused by name:** the halves of a domed rod whose seam lies inside one of them (the second part). And row PF11683: a sector of 350 degrees joined with the 10 left, the seam opposite the side between them, under Prove; some overlapping sectors in one mode or the other; a piece cut out over the seam of a turned rod and put back, under Sample; some halves of a rod turned in one with its dome, under Prove. There the net's certified search ends without an answer.
 - Tests: `seam_walls.rs` in `scx-local`, `eval_tp.rs` in `scx-surface`. sampled: none new. retries: none.
+
+## PF11620 as built (2026-12-29): a round in an inside corner goes with the flat face moved straight
+
+`scx_local::move_faces` moved a rib's wall or the floor beside it and left the round at its foot: a ledge as high as the round on the way in, a cut round on the way out, and only `Decided` said. PF1430 had taken that from the pin's `transform_face` of the time.
+
+- **The pin**: since #37981 (out) and #42585 (in, in 6589c047a1, not in 97225bb2a3) `transform_face` takes the round off, moves the face and rolls it again (`moved_with_fillets`), with a slide of flat and round as one for a notched round (`slid_out_with_fillets`). Where either fails it moves the face alone and says nothing.
+- **Built** (scx-local `motion/foot.rs`): the round is slid, not rolled again. The shortest translation that takes each moved plane to its new place and leaves every wall a round rests on in its own surface moves the faces and the rounds, with what the rounds are tangent to and the map would move (a corner's ball, a patch with a pole, the next round). `Carry::still` names the walls, so the edge between a round and its wall is carried with no tangent meet. Chosen up front from the geometry.
+- **Refused by name** (`MoveRefusal::TouchesBlend`): walls that lean differently on both sides of the face, a wall that is a cone or a ball, a round used up on the way, anything else in the way of the face. The pin moves the face alone there.
+- **As before**: a round on an outside edge stays (PF1430, and the pin's own test); a turned face; a round that rests on a sharp edge; a slot's round end; a pocket's floor out through the underside keeps what is left of its rounds (#36367).
+- Bodies with nets are moved as their planes and cylinders, as `swept` does; with promotion off that is for its answer alone.
+- Two functions: `scx_offset::direct::move_faces` stands above scx-local and rolls rounds again, so scx-local cannot call it; it still asks scx-local for the move under its own rounds (`move_faces_unread`), which is unchanged.
+- Tests: scx-local `foot_rounds.rs` (2,786 rib moves by their profiles' areas, slots, nets), scx-offset `moved_with_rounds.rs` (pockets, bosses, a bore, features in the way, each on nets, against the part modelled at its final size).
+- sampled: none. retries: none. slow-downs: the tangency of each edge between a moved plane and a curved face; a body with nets there is read as its planes and cylinders.
