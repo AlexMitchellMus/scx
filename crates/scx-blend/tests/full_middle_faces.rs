@@ -13,7 +13,7 @@ use scx_num::budget::Stop;
 use scx_num::vector3d::Vec3;
 use scx_surface::{Plane, Surface};
 
-use crate::sc::b3::{block, cut, edge_at, frame, full_clean, p3, vol, with_cx};
+use crate::sc::b3::{block, cut, cylinder, edge_at, frame, full_clean, p3, vol, with_cx};
 
 fn shape(groove: bool) -> (Brep, FullAsk) {
     let (b, z) = if groove {
@@ -232,4 +232,58 @@ fn the_join_and_the_round_share_the_budget_and_stop() {
     let stopped = Stop::new();
     stopped.set();
     assert_eq!(within(u64::MAX, &stopped).unwrap_err(), FullError::Stopped);
+}
+
+/// A disc in the middle of the top, cut in two with it. The round would take the half that was
+/// not named along with the rest: it is no opening, so it is told. A hole beside it is one.
+#[test]
+fn a_patch_left_out_inside_the_strip_is_not_taken_unasked() {
+    let b = cut(
+        &block([0.0, -5.0, 0.0], [60.0, 5.0, 20.0]),
+        &cylinder([20.0, 0.0, -1.0], [0.0, 0.0, 1.0], 2.0, 30.0),
+    );
+    let rims = [-5.0, 5.0].map(|y| b.edge(edge_at(&b, p3(30.0, y, 20.0))).unwrap());
+    let on = |i: usize| rims[i].fins().map(|fin| fin.face);
+    let mid = on(0).find(|f| on(1).any(|g| g == *f)).unwrap();
+    let plain = FullAsk {
+        sides: [0, 1].map(|i| vec![on(i).find(|f| *f != mid).unwrap()]),
+        middle: vec![mid],
+    };
+    let rod = cylinder([40.0, 0.0, -50.0], [0.0, 0.0, 1.0], 1.5, 100.0);
+    let round = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+    let disc = rod.faces().find(round).unwrap().surface().clone();
+    let (s, ask) = split(&b, &plain, &[disc, across(40.0)]);
+    assert_eq!(ask.middle.len(), 4);
+    let whole = run(&s, &ask).unwrap();
+    let want = vol(&run(&b, &plain).unwrap().done.body);
+    full_clean(&whole.done.body, "all four");
+    assert!((vol(&whole.done.body) - want).abs() < 1e-6);
+    // the halves of the disc are the patches without an edge at a wall
+    let inner: Vec<FaceId> = ask
+        .middle
+        .iter()
+        .copied()
+        .filter(|&f| {
+            let mut across = s
+                .face(f)
+                .unwrap()
+                .uses()
+                .flat_map(|u| u.edge().fins().map(|x| x.face));
+            !across.any(|g| ask.sides.iter().any(|side| side.contains(&g)))
+        })
+        .collect();
+    assert_eq!(inner.len(), 2);
+    for face in inner {
+        let mut less = ask.clone();
+        less.middle.retain(|&f| f != face);
+        for _ in 0..2 {
+            match run(&s, &less) {
+                Err(FullError::MiddleStays { face: told }) => assert_eq!(told, face),
+                // the edge builder may turn the disc's edge down before
+                Err(FullError::Blend(_)) => {}
+                other => panic!("{face:?}: {:?}", other.map(|o| vol(&o.done.body))),
+            }
+            less.middle.reverse();
+        }
+    }
 }

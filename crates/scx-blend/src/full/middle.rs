@@ -12,8 +12,8 @@ use scx_stitch::StitchError;
 use scx_surface::Surface;
 
 use super::{
-    BlendedFull, Flat, Full, FullAsk, FullError, Named, across, build_on, extent, one_solid,
-    outlines, pay, shared,
+    BlendedFull, Flat, Full, FullAsk, FullError, Named, SMOOTH, across, build_on, extent,
+    one_solid, outlines, pay, shared,
 };
 
 /// The body the caller picked on. A wall edge can outlive the patch that bounded it.
@@ -88,9 +88,52 @@ pub(super) fn round(
     let changes = merged.changes.then(joins, &whole, |o| o);
     let faces = Named { sides, middle };
     let round = Full::read(&whole, faces, Some(&panels), budget, cx.stop)?;
+    let beside = left_out(&whole, faces, budget, cx.stop)?;
     let mut result = build_on(&whole, vec![round], None, Some(&panels), budget, cx)?;
+    // One left out inside the strip is no opening: the round would take it unasked.
+    for face in beside {
+        pay(1, budget, cx.stop)?;
+        if result.done.changes.faces.kept(face).is_empty() {
+            return Err(FullError::MiddleStays { face });
+        }
+    }
     result.done.changes = changes.then(result.done.changes, &result.done.body, |o| o);
     Ok(result)
+}
+
+/// The faces beside the joined middle that run on in its plane and were not named.
+fn left_out(
+    whole: &Brep,
+    faces: Named,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<FaceId>, FullError> {
+    let zone = whole.resolution().zone().mm();
+    let top = Flat::read(whole, faces.middle)?;
+    let mut out = BTreeSet::new();
+    for edge in outlines(whole, faces.middle, budget, stop)?
+        .into_iter()
+        .flatten()
+    {
+        let at = edge.start().point();
+        let Some(next) = across(&edge, faces.middle).filter(|f| !faces.sides.contains(f)) else {
+            continue;
+        };
+        pay(
+            whole.face(next).map_or(0, |f| f.uses().count()),
+            budget,
+            stop,
+        )?;
+        let [low, high] = extent(whole, next, |p| (p - at).dot(top.out));
+        if low >= -zone
+            && high <= zone
+            && Flat::read(whole, next)
+                .is_ok_and(|f| f.out.dot(top.out) > 0.0 && f.out.cross(top.out).length() <= SMOOTH)
+        {
+            out.insert(next);
+        }
+    }
+    Ok(out)
 }
 
 impl Panels<'_> {
