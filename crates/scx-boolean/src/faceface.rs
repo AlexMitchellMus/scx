@@ -9383,18 +9383,36 @@ fn pairs<'o>(
             // A procedural face, a round's, is read through its net (PF7660). A round against the
             // cylinder or cone it leaves, on the other body, meets it only along its rim too
             // (PF8516, `tangent_wall::stands_clear`): a rounded boss drawn longer.
-            let clear = |(own, uv): (&Surface, &Extent2d),
+            // The proof against a wall reads the two as one place from the rim to wherever they meet
+            // within the pair's coincidence. Where stage 2 has a crossing of an edge with the net
+            // off all of the net's edges, the walls part again there: a section ends at it, and
+            // left out, the loop had no way on (PF11658, a bead's shaped end 4e-4 over its crown,
+            // its edges recorded to 0.01).
+            // perf: the pair's merged points, only where nothing else cleared it; the pair traced,
+            // where one stands so.
+            let parts = |k: usize| {
+                ix.through(fa, fb).into_iter().any(|i| {
+                    merged([&found.points, added], i).is_some_and(|p| {
+                        !p.tangent
+                            && (p.on.get(k))
+                                .is_some_and(|on| on.iter().all(|o| matches!(o, On::Face { .. })))
+                    })
+                })
+            };
+            let clear = |k: usize,
+                         (own, uv): (&Surface, &Extent2d),
                          read: &(Cow<'_, Surface>, f64),
                          (other, other_uv): (&Surface, Extent2d)| {
                 let stated = rests_on_estimate(own, proofs);
                 crate::tangent_along::NetRead::of(own, uv, (&read.0, read.1), stated).is_some_and(
                     |net| {
                         crate::tangent_along::stands_clear(&net, other, other_uv, reach).is_some()
-                            || crate::tangent_wall::stands_clear(&net, (other, 0.0), reach)
+                            || !parts(k)
+                                && crate::tangent_wall::stands_clear(&net, (other, 0.0), reach)
                     },
                 )
             };
-            if clear((sa, &ua), &ta, (sb, ub)) || clear((sb, &ub), &tb, (sa, ua)) {
+            if clear(0, (sa, &ua), &ta, (sb, ub)) || clear(1, (sb, &ub), &tb, (sa, ua)) {
                 continue;
             }
             // Two walls either side of a plane that the rims of both lie on, as two runs of a sweep

@@ -461,6 +461,17 @@ fn a_concave_bead_in_a_sharp_corner_in_flush_passes() {
 }
 
 #[test]
+fn a_concave_bead_in_a_wide_corner_in_flush_passes() {
+    laid(
+        section(120.0, 5.0, -0.5, Lid::Flat, 0.0),
+        40.0,
+        BOTH,
+        5.0,
+        false,
+    );
+}
+
+#[test]
 fn passes_with_their_round_walls_as_nets() {
     laid(
         section(90.0, 5.0, 0.5, Lid::Ellipse, 0.0),
