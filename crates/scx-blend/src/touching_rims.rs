@@ -37,13 +37,15 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::chain;
 use crate::corner::{BlendOptions, CornerChoice};
 use crate::crease_sheet::{Arc1, Rim, Touch, Uncut, rims_trim};
 use crate::crease_trim::{Creased, Cut};
 use crate::insert::reported;
 use crate::plan::Overflow;
-use crate::touching_faces::{End, TANGENT, angle, ends_at};
+use crate::touching_faces::{End, TANGENT, angle};
 use crate::{BlendAsk, Blended, InsertError, PlanError, RollWhy, Size};
 
 /// A circle at a touch: its centre and radius, and the ends of its arcs there.
@@ -59,6 +61,8 @@ struct Side {
     centre: Point3,
     radius: f64,
     face: FaceId,
+    /// An arc of the circle at the touch.
+    edge: EdgeId,
 }
 
 /// Two rims that touch on a smooth wall ([`touch_at`]).
@@ -69,17 +73,49 @@ struct Touching {
     sides: [Side; 2],
 }
 
-/// The edges asked, each with its ask and its radius; `None` where an ask is not a circular round
-/// of one radius.
-fn picked(asks: &[BlendAsk]) -> Option<Vec<(EdgeId, usize, f64)>> {
-    let mut out = Vec::new();
+/// The edges asked, each with its ask and its radius.
+type Asked = BTreeMap<EdgeId, (usize, f64)>;
+
+/// The edges asked; `None` where an ask is not a circular round of one radius.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn picked(asks: &[BlendAsk], budget: &mut Budget, stop: &Stop) -> Result<Option<Asked>, PlanError> {
+    let mut out = Asked::new();
     for (k, a) in asks.iter().enumerate() {
+        stop.check().map_err(|_| PlanError::Stopped)?;
+        budget.charge(1).map_err(PlanError::Exhausted)?;
         let (Size::Radius(r), Section::Circle) = (&a.size, a.section) else {
-            return None;
+            return Ok(None);
         };
-        out.extend(a.edges.iter().map(|&e| (e, k, r.mm())));
+        for &e in &a.edges {
+            stop.check().map_err(|_| PlanError::Stopped)?;
+            budget.charge(1).map_err(PlanError::Exhausted)?;
+            out.entry(e).or_insert_with(|| (k, r.mm()));
+        }
     }
-    Some(out)
+    Ok(Some(out))
+}
+
+/// The four edge ends at `v`; `None` at a vertex of any other number, no more than a fifth read.
+fn four_ends(body: &Brep, v: VertexId, budget: &mut Budget) -> Result<Option<[End; 4]>, PlanError> {
+    let mut out = Vec::with_capacity(4);
+    for e in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
+        budget.charge(1).map_err(PlanError::Exhausted)?;
+        for (at, start) in [(e.start(), true), (e.end(), false)] {
+            if at.id() == v {
+                out.push(End {
+                    edge: e.id(),
+                    start,
+                });
+            }
+        }
+        if out.len() > 4 {
+            return Ok(None);
+        }
+    }
+    Ok(out.try_into().ok())
 }
 
 /// The two rims that touch at `v` on a smooth wall, at least one face there a net (module docs).
@@ -91,22 +127,21 @@ fn picked(asks: &[BlendAsk]) -> Option<Vec<(EdgeId, usize, f64)>> {
 fn touch_at(
     body: &Brep,
     v: VertexId,
-    asked: &[(EdgeId, usize, f64)],
+    asked: &Asked,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Touching>, PlanError> {
     let tol = body.resolution().approx().mm();
-    let ends = ends_at(body, v);
+    let Some(ends) = four_ends(body, v, budget)? else {
+        return Ok(None);
+    };
     let Some(at) = body.vertex(v).map(scx_brep::Vertex::point) else {
         return Ok(None);
     };
-    if ends.len() != 4 {
-        return Ok(None);
-    }
     let mut size = None;
     let mut circles: Vec<Circle> = Vec::with_capacity(2);
     for &end in &ends {
-        let Some(&(_, _, r)) = asked.iter().find(|a| a.0 == end.edge) else {
+        let Some(&(_, r)) = asked.get(&end.edge) else {
             return Ok(None);
         };
         let Some(c) = circle_of(body, end.edge) else {
@@ -127,6 +162,14 @@ fn touch_at(
     let [a, b] = circles.as_slice() else {
         return Ok(None);
     };
+    // before any normal is read: a body of no nets is not this module's
+    let net = (ends.iter().filter_map(|x| body.edge(x.edge)))
+        .flat_map(scx_brep::Edge::fins)
+        .filter_map(|f| body.face(f.face))
+        .any(|f| matches!(f.surface(), Surface::Nurbs(_)));
+    if !net {
+        return Ok(None);
+    }
     // each end's faces with their outward normals at the vertex
     let mut read: [Vec<[(FaceId, Vec3); 2]>; 2] = [Vec::new(), Vec::new()];
     for (c, out) in [a, b].into_iter().zip(&mut read) {
@@ -143,26 +186,24 @@ fn touch_at(
         return Ok(None);
     };
     let walls = || wa.iter().chain(&wb);
-    let net = (walls().map(|w| w.0).chain([fa, fb])).any(|f| {
-        matches!(
-            body.face(f).map(scx_brep::Face::surface),
-            Some(Surface::Nurbs(_))
-        )
-    });
     let smooth = walls().all(|w| walls().all(|x| angle(w.1, x.1) <= TANGENT));
     let inside = |c: Point3, n: Vec3| (c - at).dot(n) < -tol;
-    if !(net && smooth && inside(a.centre, nb) && inside(b.centre, na)) {
+    if !(smooth && inside(a.centre, nb) && inside(b.centre, na)) {
         return Ok(None);
     }
-    let side = |c: &Circle, face| Side {
-        centre: c.centre,
-        radius: c.radius,
-        face,
+    let side = |c: &Circle, face| {
+        Some(Side {
+            centre: c.centre,
+            radius: c.radius,
+            face,
+            edge: c.ends.first()?.edge,
+        })
     };
-    Ok(Some(Touching {
+    let sides = side(a, fa).zip(side(b, fb));
+    Ok(sides.map(|(a, b)| Touching {
         vertex: v,
         at,
-        sides: [side(a, fa), side(b, fb)],
+        sides: [a, b],
     }))
 }
 
@@ -225,28 +266,48 @@ fn own_face(
     Some((face, out, [across(p)?, across(q)?]))
 }
 
-/// The rim of `side`'s face through `v`, whole: each edge of that loop an asked arc of the one
-/// circle, all of one radius, in one ask or in several. `None` for any other loop.
-fn rim_of(body: &Brep, side: &Side, v: VertexId, asked: &[(EdgeId, usize, f64)]) -> Option<Rim> {
+/// The rim of `side`'s face through the touch, whole: each edge of that loop an asked arc of the
+/// one circle, all of one radius, in one ask or in several. `None` for any other loop.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn rim_of(
+    body: &Brep,
+    side: &Side,
+    asked: &Asked,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Rim>, PlanError> {
     let tol = body.resolution().approx().mm();
-    let face = body.face(side.face)?;
-    let found = face
-        .loops()
-        .find(|l| l.uses().any(|u| u.edge().ends().contains(&v)))?;
+    let mut found = None;
+    'loops: for l in (body.face(side.face).into_iter()).flat_map(scx_brep::Face::loops) {
+        stop.check().map_err(|_| PlanError::Stopped)?;
+        for u in l.uses() {
+            budget.charge(1).map_err(PlanError::Exhausted)?;
+            if u.edge().id() == side.edge {
+                found = Some(l);
+                break 'loops;
+            }
+        }
+    }
     let mut size = None;
     let mut arcs = Vec::new();
-    for u in found.uses() {
+    for u in found.into_iter().flat_map(scx_brep::Loop::uses) {
+        budget.charge(1).map_err(PlanError::Exhausted)?;
         let edge = u.edge().id();
-        let (centre, radius) = circle_of(body, edge)?;
-        let &(_, ask, r) = asked.iter().find(|a| a.0 == edge)?;
+        let (Some((centre, radius)), Some(&(ask, r))) = (circle_of(body, edge), asked.get(&edge))
+        else {
+            return Ok(None);
+        };
         let same = centre.distance(side.centre) <= tol && (radius - side.radius).abs() <= tol;
         if !same || *size.get_or_insert(r) != r {
-            return None;
+            return Ok(None);
         }
         let forward = u.record().sense == Sense::Forward;
         arcs.push(Arc1 { edge, ask, forward });
     }
-    Some(Rim { arcs })
+    Ok((!arcs.is_empty()).then_some(Rim { arcs }))
 }
 
 /// The rims to build, and where they touch.
@@ -257,55 +318,78 @@ struct Planned {
 
 /// The rims of `found` with the plane each two meet in; the touch that is not built where there
 /// is one (module docs, "Refused").
+///
+/// # Errors
+///
+/// A spent budget or a stop.
 fn planned(
     body: &Brep,
     found: &[Touching],
-    asked: &[(EdgeId, usize, f64)],
-) -> Result<Planned, VertexId> {
+    asked: &Asked,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<Planned, VertexId>, PlanError> {
     let tol = body.resolution().approx().mm();
     let mut rims: Vec<Rim> = Vec::new();
+    let mut rim_of_edge: BTreeMap<EdgeId, usize> = BTreeMap::new();
     let mut touches = Vec::with_capacity(found.len());
     for t in found {
-        let refused = || t.vertex;
         let [a, b] = &t.sides;
         if (a.radius - b.radius).abs() > tol {
-            return Err(t.vertex);
+            return Ok(Err(t.vertex));
         }
-        let mut place = |side: &Side| {
-            let rim = rim_of(body, side, t.vertex, asked)?;
-            let first = rim.arcs.first()?.edge;
-            let has = |r: &Rim| r.arcs.iter().any(|x| x.edge == first);
-            Some(rims.iter().position(has).unwrap_or_else(|| {
+        let mut at = [0; 2];
+        for (side, k) in t.sides.iter().zip(&mut at) {
+            *k = if let Some(&k) = rim_of_edge.get(&side.edge) {
+                k
+            } else {
+                let Some(rim) = rim_of(body, side, asked, budget, stop)? else {
+                    return Ok(Err(t.vertex));
+                };
+                rim_of_edge.extend(rim.arcs.iter().map(|x| (x.edge, rims.len())));
                 rims.push(rim);
                 rims.len() - 1
-            }))
+            };
+        }
+        let Some(normal) = (a.centre - b.centre).normalized() else {
+            return Ok(Err(t.vertex));
         };
-        let (i, j) = (place(a).ok_or_else(refused)?, place(b).ok_or_else(refused)?);
-        let normal = (a.centre - b.centre).normalized().ok_or_else(refused)?;
         touches.push(Touch {
-            rims: [i, j],
+            rims: at,
             plane: Cut {
                 at: t.at,
                 normal: normal.into(),
             },
         });
     }
+    let Some(first) = found.first() else {
+        return Ok(Ok(Planned { rims, touches }));
+    };
     // every edge asked is an arc of one of them, and where more edges than a rim's own two meet on
     // it, it touches another there
-    let of_a_rim = |e: EdgeId| rims.iter().any(|r| r.arcs.iter().any(|a| a.edge == e));
-    let ends = (rims.iter().flat_map(|r| &r.arcs))
-        .filter_map(|a| body.edge(a.edge))
-        .flat_map(scx_brep::Edge::ends);
-    let met = |v: VertexId| {
-        let picked = |e: &End| asked.iter().any(|a| a.0 == e.edge);
-        ends_at(body, v).iter().filter(|e| picked(e)).count() == 2
-            || found.iter().any(|t| t.vertex == v)
-    };
-    let whole = asked.iter().all(|a| of_a_rim(a.0)) && ends.into_iter().all(met);
-    match found.first() {
-        Some(t) if !whole => Err(t.vertex),
-        _ => Ok(Planned { rims, touches }),
+    if asked.len() != rim_of_edge.len() {
+        return Ok(Err(first.vertex));
     }
+    let mut met: BTreeSet<VertexId> = found.iter().map(|t| t.vertex).collect();
+    for &e in rim_of_edge.keys() {
+        stop.check().map_err(|_| PlanError::Stopped)?;
+        for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
+            if !met.insert(v) {
+                continue;
+            }
+            let mut ends = 0_usize;
+            for x in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
+                budget.charge(1).map_err(PlanError::Exhausted)?;
+                if asked.contains_key(&x.id()) {
+                    ends += x.ends().iter().filter(|at| **at == v).count();
+                }
+            }
+            if ends != 2 {
+                return Ok(Err(first.vertex));
+            }
+        }
+    }
+    Ok(Ok(Planned { rims, touches }))
 }
 
 /// `asks` with the rounds of rims that touch on a net wall meeting in a sharp line at each touch,
@@ -325,12 +409,9 @@ pub(crate) fn first(
     if cx.promotes() || !opts.setbacks.is_empty() || opts.any_swept() {
         return Ok(None);
     }
-    let Some(asked) = picked(asks) else {
-        return Ok(None);
-    };
     let mut budget = cx.budget();
     let before = cx.scratch.charged();
-    let made = built(body, asks, opts, &asked, &mut budget, cx);
+    let made = built(body, asks, opts, &mut budget, cx);
     // the splits and the stitch are noted as they are done; the rest here, built or not
     let noted = cx.scratch.charged().saturating_sub(before);
     cx.scratch.note_charged(budget.used().saturating_sub(noted));
@@ -345,16 +426,18 @@ pub(crate) fn first(
     )))
 }
 
-/// [`first`] on `budget`, for the edges `asked`.
+/// [`first`] on `budget`.
 fn built(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
-    asked: &[(EdgeId, usize, f64)],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Creased>, InsertError> {
-    let found = touches(body, asked, budget, cx.stop).map_err(InsertError::Plan)?;
+    let found = searched(body, asks, budget, cx.stop).map_err(InsertError::Plan)?;
+    let Some((asked, found)) = found else {
+        return Ok(None);
+    };
     let Some(any) = found.first().map(|t| t.vertex) else {
         return Ok(None);
     };
@@ -367,7 +450,9 @@ fn built(
     if let Some(t) = found.iter().find(styled) {
         return Err(uncut(t.vertex));
     }
-    let Planned { rims, touches } = planned(body, &found, asked).map_err(uncut)?;
+    let Planned { rims, touches } = planned(body, &found, &asked, budget, cx.stop)
+        .map_err(InsertError::Plan)?
+        .map_err(uncut)?;
     let reads = opts.reads(cx.settings.proofs);
     let made = rims_trim(body, asks, (&rims, &touches), reads, budget, cx)?;
     made.map(Some).map_err(|Uncut(at)| {
@@ -376,25 +461,30 @@ fn built(
     })
 }
 
-/// Every touch at an end of an `asked` edge, in the order they are reached.
-fn touches(
+/// The edges asked and every touch at an end of one, in the edges' order; `None` where an ask is
+/// not a circular round of one radius.
+// perf: runs ahead of every blend with promotion off; a unit an edge asked, and one for each edge
+// at an end of it, no more than five a vertex
+fn searched(
     body: &Brep,
-    asked: &[(EdgeId, usize, f64)],
+    asks: &[BlendAsk],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Touching>, PlanError> {
-    let mut seen: Vec<VertexId> = Vec::new();
+) -> Result<Option<(Asked, Vec<Touching>)>, PlanError> {
+    let Some(asked) = picked(asks, budget, stop)? else {
+        return Ok(None);
+    };
+    let mut seen: BTreeSet<VertexId> = BTreeSet::new();
     let mut found = Vec::new();
-    for &(e, _, _) in asked {
+    for &e in asked.keys() {
         stop.check().map_err(|_| PlanError::Stopped)?;
         for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
-            if !seen.contains(&v) {
-                seen.push(v);
-                found.extend(touch_at(body, v, asked, budget, stop)?);
+            if seen.insert(v) {
+                found.extend(touch_at(body, v, &asked, budget, stop)?);
             }
         }
     }
-    Ok(found)
+    Ok(Some((asked, found)))
 }
 
 #[cfg(test)]

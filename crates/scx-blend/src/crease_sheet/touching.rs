@@ -35,6 +35,7 @@ use super::{
 };
 use crate::balance::on_balance;
 use crate::{Trace, TraceError};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// An arc of a rim, its ask, and whether the rim runs it from its start to its end.
@@ -88,16 +89,28 @@ pub(crate) fn rims_trim(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Result<Creased, Uncut>, InsertError> {
+    let mut cuts: Vec<Vec<(usize, Cut)>> = vec![Vec::new(); rims.len()];
+    for (k, t) in touches.iter().enumerate() {
+        budget.charge(1)?;
+        let c = t.plane;
+        for (rim, normal) in t.rims.into_iter().zip([c.normal, -c.normal]) {
+            if let Some(cuts) = cuts.get_mut(rim) {
+                cuts.push((k, Cut { normal, ..c }));
+            }
+        }
+    }
     let mut rings: Vec<Ring> = Vec::with_capacity(rims.len());
-    for (k, rim) in rims.iter().enumerate() {
+    for (k, (rim, cuts)) in rims.iter().zip(&cuts).enumerate() {
         let Some(mut sheet) = ring(body, asks, rim, reads, budget, cx)? else {
             return Ok(Err(Uncut(None)));
         };
+        budget.charge(rim.arcs.len() as u64)?;
+        let ask_of: BTreeMap<EdgeId, usize> = rim.arcs.iter().map(|a| (a.edge, a.ask)).collect();
         for f in &mut sheet.faces {
-            let arc = rim.arcs.iter().find(|a| a.edge == f.edge);
-            (f.chain, f.ask) = (k, arc.map_or(f.ask, |a| a.ask));
+            budget.charge(1)?;
+            (f.chain, f.ask) = (k, ask_of.get(&f.edge).copied().unwrap_or(f.ask));
         }
-        let Some(ring) = cut_back(sheet, k, touches, budget, cx)? else {
+        let Some(ring) = cut_back(sheet, cuts, budget, cx)? else {
             return Ok(Err(Uncut(None)));
         };
         rings.push(ring);
@@ -194,26 +207,15 @@ fn ring(
     written(placed, Bend::Convex, true, tol, budget, cx)
 }
 
-/// The round `sheet` of the rim at `rim` cut by the plane of each of its `touches`, the pieces on
-/// the rim's own side of all of them kept. `None` where a cut is refused or a piece is not told
-/// to be on either side.
+/// The round `sheet` of a rim cut by the plane of each of its touches (`cuts`, each with its
+/// touch's place, its normal toward the rim), the pieces on the rim's own side of all of them kept.
+/// `None` where a cut is refused or a piece is not told to be on either side.
 fn cut_back(
     sheet: CreaseSheet,
-    rim: usize,
-    touches: &[Touch],
+    cuts: &[(usize, Cut)],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Ring>, InsertError> {
-    let mut cuts: Vec<(usize, Cut)> = Vec::new();
-    for (k, t) in touches.iter().enumerate() {
-        let c = t.plane;
-        if t.rims[0] == rim {
-            cuts.push((k, c));
-        } else if t.rims[1] == rim {
-            let normal = -c.normal;
-            cuts.push((k, Cut { normal, ..c }));
-        }
-    }
     if cuts.is_empty() {
         let cuts = Vec::new();
         return Ok(Some(Ring { sheet, cuts }));
@@ -239,8 +241,10 @@ fn cut_back(
         Err(_) => return Ok(None),
     };
     let zone = cx.doc.resolution().zone().mm();
-    let mut gone = Vec::new();
+    let mut gone: BTreeSet<FaceId> = BTreeSet::new();
     for f in done.body.faces() {
+        cx.stop.check()?;
+        budget.charge(1 + cuts.len() as u64)?;
         let Some(p) = f.inner_point() else {
             return Ok(None);
         };
@@ -249,7 +253,7 @@ fn cut_back(
             return Ok(None);
         }
         if sides().any(|d| d < 0.0) {
-            gone.push(f.id());
+            gone.insert(f.id());
         }
     }
     let (mut faces, mut blends) = (Vec::new(), Vec::new());
@@ -261,19 +265,30 @@ fn cut_back(
             blends.push(blend.clone());
         }
     }
+    let gone: Vec<FaceId> = gone.into_iter().collect();
     let Ok(body) = done.body.without_faces(&gone, cx.doc) else {
         return Ok(None);
     };
-    let made_by = |tool: usize| {
-        let of = |o: &Origin| matches!(o, Origin::Operand(op, Entity::Face(_)) if op.raw() as usize == tool + 1);
-        (done.changes.edges.created.iter())
-            .filter(|(e, os)| os.as_slice().iter().any(of) && body.edge(*e).is_some())
-            .map(|(e, _)| *e)
-            .collect()
-    };
-    let cuts = (cuts.iter().enumerate())
-        .map(|(tool, (k, _))| (*k, made_by(tool)))
-        .collect();
+    // the edges each plane left, the planes the operands after the sheet
+    let mut left: Vec<(usize, Vec<EdgeId>)> = cuts.iter().map(|c| (c.0, Vec::new())).collect();
+    for (e, os) in &done.changes.edges.created {
+        budget.charge(1 + os.as_slice().len() as u64)?;
+        if body.edge(*e).is_none() {
+            continue;
+        }
+        let by: BTreeSet<usize> = (os.as_slice().iter())
+            .filter_map(|o| match o {
+                Origin::Operand(op, Entity::Face(_)) => (op.raw() as usize).checked_sub(1),
+                _ => None,
+            })
+            .collect();
+        for tool in by {
+            if let Some((_, edges)) = left.get_mut(tool) {
+                edges.push(*e);
+            }
+        }
+    }
+    let cuts = left;
     let sheet = CreaseSheet {
         body,
         faces,
@@ -463,23 +478,25 @@ fn joined(
     if sewn.report.joined.len() != seams.len() {
         return Ok(None);
     }
-    let made = &sewn.done.changes.faces.created;
+    // where each face of a sheet after the first went
+    let mut made: BTreeMap<(usize, FaceId), FaceId> = BTreeMap::new();
+    for (g, os) in &sewn.done.changes.faces.created {
+        for o in os.as_slice() {
+            budget.charge(1)?;
+            if let Origin::Operand(op, Entity::Face(f)) = o {
+                made.entry((op.raw() as usize, *f)).or_insert(*g);
+            }
+        }
+    }
     let (mut faces, mut blends) = (Vec::new(), Vec::new());
     for (k, r) in rings.iter().enumerate() {
         for (f, blend) in r.sheet.faces.iter().zip(&r.sheet.blends) {
+            budget.charge(1)?;
             // the first sheet's faces keep their ids
-            let is = |os: &[Origin]| {
-                os.iter().any(|o| {
-                    matches!(o, Origin::Operand(op, Entity::Face(g))
-                        if op.raw() as usize == k && *g == f.face)
-                })
-            };
             let face = if k == 0 {
                 Some(f.face)
             } else {
-                (made.iter())
-                    .find(|(_, os)| is(os.as_slice()))
-                    .map(|(g, _)| *g)
+                made.get(&(k, f.face)).copied()
             };
             let Some(face) = face.filter(|g| sewn.done.body.face(*g).is_some()) else {
                 return Ok(None);

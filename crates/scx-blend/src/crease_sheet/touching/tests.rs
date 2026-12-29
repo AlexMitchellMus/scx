@@ -72,6 +72,16 @@ fn two_rims() -> (Brep, Vec<Rim>, [Touch; 1]) {
     (body, rims, [touch])
 }
 
+/// `alone` was noted once and is on `budget` once, with the few units of reading what it made.
+fn once(alone: u64, charged: u64, budget: &Budget, what: &str) {
+    assert_eq!(charged, alone, "{what}");
+    let used = budget.used();
+    assert!(
+        (alone..2 * alone).contains(&used),
+        "{what}: {used} of {alone}"
+    );
+}
+
 /// The splits and the stitch are charged to the budget once and noted in the scratch once, each by
 /// what the same split or stitch asked by itself reports.
 #[test]
@@ -95,20 +105,16 @@ fn the_splits_and_the_stitch_are_paid_once() {
         if k == 1 {
             plane.normal = -plane.normal;
         }
-        let plane = section_plane(plane).unwrap();
+        let tool = section_plane(plane).unwrap();
         let (alone, _) = noted(|cx| {
-            let tools = [Tool::Surface(&plane)];
+            let tools = [Tool::Surface(&tool)];
             let done = split_faces(&sheet.body, &faces, &tools, cx).unwrap();
             done.report.work
         });
         assert!(alone > 0);
         let mut budget = Budget::unlimited();
-        let (ring, charged) = noted(|cx| cut_back(sheet, k, &touches, &mut budget, cx));
-        assert_eq!(
-            (budget.used(), charged),
-            (alone, alone),
-            "the split of rim {k}"
-        );
+        let (ring, charged) = noted(|cx| cut_back(sheet, &[(0, plane)], &mut budget, cx));
+        once(alone, charged, &budget, &format!("the split of rim {k}"));
         rings.push(ring.unwrap().unwrap());
     }
     let (seams, _) = noted(|cx| met(&mut rings, 0, [0, 1], &mut Budget::unlimited(), cx));
@@ -123,5 +129,5 @@ fn the_splits_and_the_stitch_are_paid_once() {
     let mut budget = Budget::unlimited();
     let (sheet, charged) = noted(|cx| joined(rings, &seams, &mut budget, cx));
     assert!(sheet.unwrap().is_some());
-    assert_eq!((budget.used(), charged), (alone, alone), "the stitch");
+    once(alone, charged, &budget, "the stitch");
 }
