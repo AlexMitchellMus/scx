@@ -79,6 +79,38 @@ AP242 editions 2 to 4 hold any combination of these channels in one dataset. Edi
 1 leaves out the entire scan and reports it, or refuses the write in strict mode or
 if no geometry would remain. Acquisition device records are outside this interface.
 
+## Carrying exact links on an AP242 mesh
+
+Use `write::Mesh::of_import_for_edition` with the original exchange and the intended
+output edition. Give `WriteOptions::in_edition` the same edition. The older
+`Mesh::of_import` leaves out the links. `Mesh::of_import_with_links` continues to
+take a caller's face map within one edition.
+
+1. For a wire or a geometric set the ordinary import reads its linear edges. To
+   read the edges on shells and solids too, set `ReadOptions::tessellated_edges`
+   to `tessellated::MeshEdges::IncludeBoundaries`. Otherwise the checked conversion
+   reports their skipped links. For a staged read, pass the same options to
+   `read` and `tessellated::read_with_options`. The usual point and corner limits apply.
+2. Build one `write::MeshLinks` for the output part. Use `add_body` for the whole
+   solid or shell, `add_face` and `add_edge` for topology. For an unchanged body,
+   `Built::faces` and `Built::edges` pair input numbers with body IDs. After a
+   split give only the chosen successor. For a bare plane or line use `add_plane`
+   or `add_line` with the owner of the exact output geometry. The writer checks
+   its kind and uses its newly allocated number. If the body writes one edge
+   for several sectors, the writer refuses the ambiguous link.
+3. Check `Mesh::unresolved_links()`. Each entry gives the input item, target and
+   cause. An absent optional link stays absent without an entry. Planning and
+   writing list each loss in `Omitted::UnresolvedMeshLink`. Strict export refuses
+   the first. Repair the map and convert again before retrying.
+
+In editions 1 and 2 a plain face or edge can name an exact successor in the
+map. Editions 3 and 4 require a face with a surface or an edge with a curve.
+A plain target there is invalid even on downgrade. The caller establishes the
+correspondence. Checking the selection does not prove that the shapes coincide.
+Geometry links other than planes and lines, a wire's outer link, point sets and
+curved tessellation are outside this conversion. The [edition tests](tests/write/mesh_links.rs)
+give the four schema sources and exercise the written entity references.
+
 ## How it fits
 
 - Builds on [scx-num](../scx-num/README.md), [scx-nurbs](../scx-nurbs/README.md),
