@@ -1131,18 +1131,29 @@ identifies the original records that need to be preserved or replaced.
 The limit of 64 losses per record does not limit the frame's filters. The reader allows
 `16 × (entity count + 1024)` entries across the file and as many measures separately.
 Where a measure list does not fit, the entry keeps its references and kind with
-`truncated` set. A shorter list later can still fit. Past the entry limit each frame
-keeps one such marker for its first omitted reference. `FrameIds::filters_truncated()`
+`truncated` set. A shorter list later can still fit. Past the entry limit each
+specification keeps one such marker, for its first omitted reference, so a long list never
+hides the specification after it. `FrameIds::filters_truncated()`
 reports either limit on the affected frame, independently of `Loss::More` on the report.
 A filter or a measure that many name is read once for the file.
 
 **Writing the filters of a frame (issue 937).** Set `Tolerance::filtration` on each frame.
 For a new requirement the default is `Filtration::None`. After `on_bodies`, a frame with
-filters has `Filtration::FromFile` with its entity number and the distinct specification
-ids in `FrameIds::filters`. Several filters in one specification count only once.
+filters has `Filtration::FromFile` with the file (`FileId`, that of its nets), its entity
+number and the ids of all its specifications, also of those past the reader's limit.
+Several filters in one specification count only once.
 An unchanged specification can travel in a net mapped to that frame. If even one is
 missing, for instance after `KeptNets::only`, the writer reports the loss on that frame.
 The other nets still write unless strict export refuses the file.
+
+A frame takes the specifications it asks for and no others. The same numbers in another file
+are other records: a net of that file, one of another frame, or the same one handed in twice
+is left out and listed (`NetCause::OtherFilter`), and strict export refuses it.
+
+`FromFile` is of the frame and not of its value. A tolerance whose value alone is edited keeps
+asking for its filter, and so does a copy of a tolerance: the file's record goes to the
+frame it was on, and the copy is listed as having lost its filter. Set `Filtration::None` on the
+copy for a requirement without a filter, or `Filtration::Filters` for one of its own.
 
 For an edit, take the corresponding `FrameIds::filters`, change the ordered parameters and
 supply the whole list as `Filtration::Filters`. For example, replace the length at the
@@ -1172,8 +1183,11 @@ measure even among records no longer referenced.
 
 `gps_filter` WR1, the same in editions 2 to 4: on a tolerance with modifiers, one of them has
 to be a reference feature (eight words), total range, peak height, valley depth or standard
-deviation. A typed filter beside other modifiers alone is written and listed as
-`Omitted::Rule` (`PmiCause::FilterRule`), and strict export refuses it. A net is not looked at.
+deviation. A filter beside other modifiers alone is written and listed as
+`Omitted::Rule` (`PmiCause::FilterRule`), and strict export refuses it. The modifiers are those
+that go out, so this holds for a filter given by its values and for one that goes back in its
+net, also where only some of the frame's specifications do. The records of the net are not
+looked at.
 
 **Modifiers of a common datum (issue 423, after slice 4).** The modifiers on a
 `DATUM_REFERENCE_COMPARTMENT` whose base is a `COMMON_DATUM_LIST` belong to the whole

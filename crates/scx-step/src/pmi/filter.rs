@@ -7,6 +7,7 @@ use scx_p21::exchange::Param;
 
 use super::losses::{FILTRATION, Room, clip, members, word};
 use super::{FrameIds, On, Reader, Tolerance};
+use crate::nets::FileId;
 
 /// What to write with a tolerance frame. When editing an imported requirement, set
 /// [`Tolerance::filtration`] to [`Self::Filters`] with the
@@ -18,11 +19,21 @@ pub enum Filtration {
     None,
     /// [`on_bodies`](super::on_bodies) found specifications on this source frame. Its records
     /// can go back unchanged through [`nets`](crate::nets). The writer reports a loss
-    /// if any specification in [`FrameIds::filters`] is missing.
+    /// if any of `specifications` is missing, and takes no other in their place: a net of another
+    /// file, or of another frame, is left out and listed
+    /// ([`NetCause::OtherFilter`](crate::write::NetCause::OtherFilter)).
+    ///
+    /// This is of the frame and not of its value. A tolerance whose value is edited, or one made
+    /// as a copy, still asks for the same specifications: set [`Self::None`] for a requirement
+    /// without them, or [`Self::Filters`] for others.
     FromFile {
+        /// The file that the ids below are of ([`Read::file`](super::Read::file)): the same as
+        /// [`Nets::file`](crate::nets::Nets::file) of the nets that have the records.
+        file: FileId,
         /// The tolerance frame in the source file.
         entity: u64,
-        /// The distinct `GPS_FILTRATION_SPECIFICATION` ids in [`FrameIds::filters`].
+        /// The ids of every `GPS_FILTRATION_SPECIFICATION` of the frame, also of those whose
+        /// filters a reader limit left out.
         specifications: BTreeSet<u64>,
     },
     /// The complete ordered list for this frame. An empty list explicitly removes
@@ -33,11 +44,12 @@ pub enum Filtration {
 
 /// Keep just the source identities on the bound frame. Several filters can share
 /// a specification. The caller may have supplied typed values before binding.
-pub(super) fn mark_sources(frames: &mut [Tolerance<On>], ids: &[FrameIds]) {
+pub(super) fn mark_sources(frames: &mut [Tolerance<On>], ids: &[FrameIds], file: FileId) {
     let mut open: Vec<_> = frames.iter_mut().zip(ids).collect();
     while let Some((frame, source)) = open.pop() {
         if !source.filters.is_empty() && frame.filtration == Filtration::None {
             frame.filtration = Filtration::FromFile {
+                file,
                 entity: source.entity,
                 specifications: source.filters.iter().map(|f| f.specification).collect(),
             };
@@ -244,6 +256,9 @@ impl Reader<'_> {
 
     /// Each specification belongs to one target, but any number of them may name the
     /// same filter. Charge each occurrence and each copy of its measures separately.
+    ///
+    /// Every specification has an entry, also past the room: who writes the frame back has to know
+    /// of each. These are no more than the file has specifications.
     pub(super) fn frame_filters(&self, frame: &mut FrameIds, room: &mut Room) {
         let Some(specifications) = self.filters.get(&frame.entity) else {
             return;
@@ -268,9 +283,9 @@ impl Reader<'_> {
                     truncated: true,
                 };
                 let Some(left) = room.filter_entries.checked_sub(1) else {
-                    // Keep the first omitted reference, at most one extra per frame.
+                    // Its first omitted reference stands for the rest of its list.
                     frame.filters.push(entry);
-                    return;
+                    break;
                 };
                 room.filter_entries = left;
                 if let Some(left) = room.filter_values.checked_sub(count) {
@@ -414,5 +429,22 @@ ENDSEC;END-ISO-10303-21;",
         assert!(marker.truncated && marker.parameters.is_empty());
         assert_eq!(walked(&room, 82), Some(false));
         assert!(measures(&room).is_empty());
+    }
+
+    /// With no room at all each specification of the frame is still said, once.
+    #[test]
+    fn every_specification_past_the_room_is_told() {
+        let ex = file(1);
+        let reader = Reader::new(&ex);
+        for entries in 0..3 {
+            let mut room = Room::new(ex.len());
+            room.filter_entries = entries;
+            let mut first = frame(46);
+            reader.frame_filters(&mut first, &mut room);
+            let told: Vec<_> = first.filters.iter().map(|f| f.specification).collect();
+            assert_eq!(told, [61, 71]);
+            let cut = first.filters.iter().filter(|f| f.truncated).count();
+            assert_eq!(cut, 2 - entries);
+        }
     }
 }

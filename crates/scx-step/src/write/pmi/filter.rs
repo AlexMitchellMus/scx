@@ -118,6 +118,19 @@ impl Held<'_> {
         self.records.filters = taken.holds(FIRST);
         for (record, frame, t) in self.records.filtrations() {
             let key = (part, record, frame);
+            // The rule is of what goes out: the modifiers of `t`, beside a filter of either origin.
+            let written = match &t.filtration {
+                Filtration::None => false,
+                // One that stays is enough, also where another is lost.
+                Filtration::FromFile { .. } => {
+                    preserved.range((key, 0)..=(key, u64::MAX)).next().is_some()
+                }
+                Filtration::Filters(filters) => self.records.filters && check(filters).is_ok(),
+            };
+            if written && !keeps_rule(t) {
+                let cause = PmiCause::FilterRule { frame };
+                self.filter_rules.push((record, cause));
+            }
             let reason = match &t.filtration {
                 Filtration::None if !offered.contains(&key) => continue,
                 Filtration::FromFile { specifications, .. }
@@ -134,13 +147,7 @@ impl Held<'_> {
                 Filtration::None | Filtration::FromFile { .. } => FilterLoss::Missing,
                 Filtration::Filters(filters) => match check(filters) {
                     Err(reason) => reason,
-                    Ok(()) if self.records.filters => {
-                        if !keeps_rule(t) {
-                            let cause = PmiCause::FilterRule { frame };
-                            self.filter_rules.push((record, cause));
-                        }
-                        continue;
-                    }
+                    Ok(()) if self.records.filters => continue,
                     Ok(()) => FilterLoss::Edition,
                 },
             };

@@ -634,3 +634,231 @@ fn an_edited_filter_changes_one_record_of_a_placed_part_in_inches() {
         }
     ));
 }
+
+/// Each way that a frame of [`typed`] can have its filter: the file's own record in a net, or the
+/// same values as a list.
+fn both_ways(was: &Was) -> [Part<'_>; 2] {
+    let kept = was.part();
+    let mut listed = was.part();
+    let read = read_pmi(&was.ex);
+    let ids = &read.parts[0].ids.tolerances;
+    for (t, frame) in listed.pmi.tolerances.iter_mut().zip(ids) {
+        if !frame.filters.is_empty() {
+            t.filtration = Filtration::Filters(frame.filters.clone());
+        }
+    }
+    [kept, listed]
+}
+
+fn is_rule(e: &WriteError) -> bool {
+    let WriteError::Pmi { cause, .. } = e else {
+        return false;
+    };
+    matches!(cause, PmiCause::FilterRule { .. })
+}
+
+/// `gps_filter` WR1 is held against the modifiers that go out, whether the filter does so by its
+/// own record or by its values: the file it was read from had none, or a peak height.
+#[test]
+fn a_kept_filter_keeps_the_rule_with_the_modifiers_that_go_out() {
+    use scx_step::pmi::ToleranceModifier::{FreeState, PeakHeight};
+    let b = block([0.0; 3], SIZE);
+    for read_with in [vec![], vec![PeakHeight]] {
+        let mut source = typed(&b);
+        source.pmi.tolerances[0].modifiers = read_with;
+        let was = Was::new(parse(&text(&source, &options())).unwrap().exchange);
+        for (modifiers, keeps) in [
+            (vec![], true),
+            (vec![FreeState], false),
+            (vec![FreeState, PeakHeight], true),
+        ] {
+            for mut next in both_ways(&was) {
+                next.pmi.tolerances[0].modifiers = modifiers.clone();
+                let parts = std::slice::from_ref(&next);
+                let opts = keeping(was.kept());
+                let w = run(|cx| write(parts, 0, &opts, cx)).unwrap();
+                let rule = Omitted::Rule {
+                    record: Record::Tolerance(0),
+                    cause: PmiCause::FilterRule {
+                        frame: PmiEntity::Own,
+                    },
+                };
+                let want = if keeps { vec![] } else { vec![(0, rule)] };
+                assert_eq!(w.omitted, want, "{modifiers:?}");
+                let ex = parse(&w.into_parts().0.text).unwrap().exchange;
+                check(&ex, [Some(0.8), Some(2.5), None]);
+                let strict = opts.refusing_unwritable();
+                let refused = run(|cx| write(parts, 0, &strict, cx)).err();
+                assert_eq!(refused.is_some(), !keeps);
+                assert!(refused.iter().all(is_rule), "{refused:?}");
+            }
+        }
+    }
+}
+
+/// Two specifications on the first tolerance: `#900001` has a list of `first` references to one
+/// filter, `#900002` one other filter.
+fn two_specifications(first: usize) -> Was {
+    let b = block([0.0; 3], SIZE);
+    let list = vec!["#900003"; first].join(",");
+    Was::new(beside(
+        &text(&three(&b), &options()),
+        &format!(
+            "#900001=GPS_FILTRATION_SPECIFICATION(@FLATNESS_TOLERANCE,({list}));
+#900002=GPS_FILTRATION_SPECIFICATION(@FLATNESS_TOLERANCE,(#900004));
+#900003=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),(#900005));
+#900004=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.CUTOFF_LENGTH.),(#900005));
+#900005=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.8),@LENGTH_UNIT);"
+        ),
+    ))
+}
+
+/// A list past the reader's room does not hide the specification after it: with that one left
+/// out the frame has lost a filter, however long the first is. The one that stays is held
+/// against the rule all the same.
+#[test]
+fn a_long_list_hides_no_specification_after_it() {
+    use scx_step::pmi::ToleranceModifier::FreeState;
+    for first in [2, 48_000] {
+        let was = two_specifications(first);
+        let read = read_pmi(&was.ex);
+        let frame = &read.parts[0].ids.tolerances[0];
+        assert_eq!(frame.filters_truncated(), first > 2);
+        let mut next = was.part();
+        let Filtration::FromFile { specifications, .. } = &next.pmi.tolerances[0].filtration else {
+            panic!("{:?}", next.pmi.tolerances[0].filtration);
+        };
+        assert_eq!(*specifications, [900_001, 900_002].into());
+
+        let whole = parse(&text(&next, &keeping(was.kept()))).unwrap().exchange;
+        assert_eq!(all_of(&whole, "GPS_FILTRATION_SPECIFICATION").len(), 2);
+        for stays in [900_001, 900_002] {
+            let opts = keeping(was.kept().only(|net| net.root() == stays));
+            let ex = loss(&next, &opts, &[loses(0, FilterLoss::Missing)]);
+            assert_eq!(all_of(&ex, "GPS_FILTRATION_SPECIFICATION").len(), 1);
+        }
+        next.pmi.tolerances[0].modifiers = vec![FreeState];
+        let opts = keeping(was.kept().only(|net| net.root() == 900_001));
+        let w = run(|cx| write(std::slice::from_ref(&next), 0, &opts, cx)).unwrap();
+        let is = |rule: fn(&Omitted) -> bool| w.omitted.iter().filter(|o| rule(&o.1)).count();
+        assert_eq!(is(|o| matches!(o, Omitted::Rule { .. })), 1);
+        assert_eq!(is(|o| matches!(o, Omitted::Filter { .. })), 1);
+    }
+}
+
+/// Two files with the same numbers for other filters. A frame of the first takes the records of
+/// the first alone, also where the caller leads both files' anchors to it, and only once.
+#[test]
+fn a_filter_of_another_file_is_not_taken_for_this_one() {
+    let b = block([0.0; 3], SIZE);
+    let mut other = typed(&b);
+    other.pmi.tolerances[0].filtration = Filtration::Filters(vec![gaussian(4.0)]);
+    let [first, second] = [typed(&b), other].map(|part| {
+        let source = text(&part, &options());
+        Was::new(parse(&source).unwrap().exchange)
+    });
+    let roots = |was: &Was| was.nets.iter().map(Net::root).collect::<Vec<_>>();
+    assert_eq!(roots(&first), roots(&second));
+    assert_ne!(first.nets.file(), second.nets.file());
+    let mut next = first.part();
+    next.pmi.tolerances[0].value_mm = 0.07;
+    let parts = std::slice::from_ref(&next);
+    let strangers = |kept: usize| {
+        [0, 1].map(|net| {
+            let cause = NetCause::OtherFilter {
+                specification: roots(&first)[net],
+            };
+            let at = NetPlace { kept, net };
+            (0, Omitted::Net { at, cause })
+        })
+    };
+    let missing = [0, 1].map(|k| loses(k, FilterLoss::Missing));
+    for (kept, want, a, b) in [
+        (vec![&first], vec![], Some(0.8), Some(2.5)),
+        (
+            vec![&second],
+            [&missing[..], &strangers(0)].concat(),
+            None,
+            None,
+        ),
+        (
+            vec![&first, &second],
+            strangers(1).to_vec(),
+            Some(0.8),
+            Some(2.5),
+        ),
+        (
+            vec![&second, &first],
+            strangers(0).to_vec(),
+            Some(0.8),
+            Some(2.5),
+        ),
+        // The same records a second time.
+        (
+            vec![&first, &first],
+            strangers(1).to_vec(),
+            Some(0.8),
+            Some(2.5),
+        ),
+    ] {
+        let opts = kept.iter().fold(options(), |o, was| o.keeping(was.kept()));
+        let w = run(|cx| write(parts, 0, &opts, cx)).unwrap();
+        assert_eq!(w.omitted, want);
+        let ex = parse(&w.into_parts().0.text).unwrap().exchange;
+        let read = read_pmi(&ex);
+        let of = |k: usize| read.parts[0].ids.tolerances[k].filters.as_slice();
+        for (k, mm) in [a, b, None].into_iter().enumerate() {
+            let lengths = of(k).iter().map(|f| f.parameters[0]);
+            let lengths: Vec<_> = lengths
+                .map(|p| match p {
+                    FilterParameter::Length(l) => l.mm(),
+                    _ => panic!("{p:?}"),
+                })
+                .collect();
+            assert_eq!(lengths, Vec::from_iter(mm));
+        }
+        let strict = opts.refusing_unwritable();
+        let refused = run(|cx| write(parts, 0, &strict, cx)).is_err();
+        assert_eq!(refused, !want.is_empty());
+    }
+}
+
+/// A copy of a tolerance asks for the filter of the one it was made from, which a net has once.
+/// It says so until the caller clears that or gives it a filter of its own.
+#[test]
+fn a_copied_tolerance_still_asks_for_its_filter() {
+    let b = block([0.0; 3], SIZE);
+    let was = Was::new(parse(&text(&typed(&b), &options())).unwrap().exchange);
+    let opts = keeping(was.kept());
+    let mut next = was.part();
+    let copy = next.pmi.tolerances[0].clone();
+    next.pmi.tolerances[2].filtration = copy.filtration;
+    let ex = loss(&next, &opts, &[loses(2, FilterLoss::Missing)]);
+    check(&ex, [Some(0.8), Some(2.5), None]);
+    next.pmi.tolerances[2].filtration = Filtration::None;
+    let ex = parse(&text(&next, &opts)).unwrap().exchange;
+    check(&ex, [Some(0.8), Some(2.5), None]);
+    next.pmi.tolerances[2].filtration = Filtration::Filters(vec![gaussian(0.8)]);
+    let ex = parse(&text(&next, &opts)).unwrap().exchange;
+    check(&ex, [Some(0.8), Some(2.5), Some(0.8)]);
+}
+
+/// A length that holds a type of another kind is no length: the filter has a measure that is not
+/// read, and is not written again as so many millimetres.
+#[test]
+fn a_filter_length_with_another_type_in_it_is_unread() {
+    let b = block([0.0; 3], SIZE);
+    let source = text(&typed(&b), &options());
+    let nested = source.replacen("(0.8)", "(PLANE_ANGLE_MEASURE(0.8))", 1);
+    assert_ne!(source, nested);
+    let ex = parse(&nested).unwrap().exchange;
+    let read = read_pmi(&ex);
+    let filters = &read.parts[0].ids.tolerances[0].filters;
+    assert!(matches!(
+        filters[0].parameters[..],
+        [FilterParameter::Unread(Some(_))]
+    ));
+    let mut part = three(&b);
+    part.pmi.tolerances[0].filtration = Filtration::Filters(filters.clone());
+    loss(&part, &options(), &[loses(0, FilterLoss::Unread)]);
+}

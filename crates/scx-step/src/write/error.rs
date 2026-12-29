@@ -1000,6 +1000,13 @@ pub enum NetCause {
         /// The original specification.
         specification: u64,
     },
+    /// The net has a filtration specification of a tolerance that asks for those of its own file
+    /// and frame ([`Filtration::FromFile`](crate::pmi::Filtration::FromFile)), and this is none of
+    /// them: it is of another file or frame, or it is handed in a second time.
+    OtherFilter {
+        /// The specification, by its entity id in the file of the net.
+        specification: u64,
+    },
     /// No edition of AP242 has the entity types of all its records: one is of another schema or of
     /// the sender's own ([`Net::edition`](crate::nets::Net::edition)).
     NoEdition,
@@ -1036,6 +1043,7 @@ impl NetCause {
             Self::Missing { .. } => "step_net_missing",
             Self::NoForm { .. } => "step_net_no_form",
             Self::ReplacedFilter { .. } => "step_net_replaced_filter",
+            Self::OtherFilter { .. } => "step_net_other_filter",
             Self::NoEdition => "step_net_no_edition",
             Self::Edition { .. } => "step_net_edition",
         }
@@ -1075,6 +1083,13 @@ impl fmt::Display for NetCause {
                 write!(
                     f,
                     "its filtration specification #{specification} was replaced"
+                )
+            }
+            Self::OtherFilter { specification } => {
+                write!(
+                    f,
+                    "its filtration specification #{specification} is not one that the tolerance \
+                     asks for, or comes a second time"
                 )
             }
             Self::NoEdition => f.write_str("no edition of AP242 has all its entity types"),
@@ -1681,6 +1696,7 @@ impl scx_brep::Located for NetCause {
             | Self::Missing { .. }
             | Self::NoForm { .. }
             | Self::ReplacedFilter { .. }
+            | Self::OtherFilter { .. }
             | Self::NoEdition
             | Self::Edition { .. } => Vec::new(),
         }

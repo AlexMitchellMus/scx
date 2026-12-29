@@ -572,9 +572,11 @@ impl<'a> Held<'a> {
                 filters.insert((part, record, entity), &t.filtration);
             }
         }
+        // The specifications that a net before has for its frame: one record is written once.
+        let mut had = BTreeSet::new();
         for (at, kept, nets) in &given.sets {
             let offered = &mut out.offered_filters;
-            let looked = look(kept, nets, &names, &mut there, &filters, offered);
+            let looked = look(kept, nets, &names, &mut there, &filters, &had, offered);
             let mut whole = Vec::new();
             for net in nets {
                 match editions_of(kept, *net, &looked) {
@@ -590,6 +592,13 @@ impl<'a> Held<'a> {
                         };
                         out.left.push((at, cause));
                     }
+                }
+            }
+            if looked.iter().any(|l| l.filter_of.is_some()) {
+                for id in whole.iter().flat_map(|(net, _)| kept.records_of(*net)) {
+                    let at = looked.binary_search_by_key(id, |l| l.id).ok();
+                    let of = at.and_then(|at| looked.get(at)?.filter_of);
+                    had.extend(of.map(|frame| (frame, *id)));
                 }
             }
             out.sets.push(Set {
@@ -941,16 +950,20 @@ struct Looked {
     editions: Option<Editions>,
     /// Why no net with it is written.
     cause: Option<NetCause>,
+    /// The frame that asks for it, a filtration specification.
+    filter_of: Option<Frame>,
 }
 
 /// The records of the nets `nets` of `kept`, by their ids. One that names a record with a cause has
-/// that cause too: a net has all that its records name.
+/// that cause too: a net has all that its records name. `had` are the specifications that a frame
+/// has from other nets.
 fn look(
     kept: &KeptNets,
     nets: &[usize],
     names: &Known,
     there: &mut Anchors<'_, '_>,
     filters: &BTreeMap<Frame, &Filtration>,
+    had: &BTreeSet<(Frame, u64)>,
     offered: &mut BTreeSet<Frame>,
 ) -> Vec<Looked> {
     let here = there.here;
@@ -972,16 +985,33 @@ fn look(
             Some(_) => Some(NetCause::NoForm { record: id }),
             None => Some(NetCause::Missing { record: id }),
         };
+        let mut filter_of = None;
         if let Some((frame, source)) = record.and_then(|e| kept.filter_frame(e, here))
             && let Some(filtration) = filters.get(&frame)
         {
-            let original =
-                matches!(filtration, Filtration::FromFile { entity, .. } if *entity == source);
-            if original || matches!(filtration, Filtration::None) {
-                offered.insert(frame);
-            }
-            if !original {
-                cause = Some(NetCause::ReplacedFilter { specification: id });
+            match filtration {
+                Filtration::FromFile {
+                    file,
+                    entity,
+                    specifications,
+                } => {
+                    // A number means a record only with its file.
+                    let asked = *file == kept.nets.file()
+                        && *entity == source
+                        && specifications.contains(&id);
+                    if asked && !had.contains(&(frame, id)) {
+                        offered.insert(frame);
+                        filter_of = Some(frame);
+                    } else {
+                        cause = Some(NetCause::OtherFilter { specification: id });
+                    }
+                }
+                Filtration::None | Filtration::Filters(_) => {
+                    if matches!(filtration, Filtration::None) {
+                        offered.insert(frame);
+                    }
+                    cause = Some(NetCause::ReplacedFilter { specification: id });
+                }
             }
         }
         for to in record.into_iter().flat_map(refs_of) {
@@ -1000,6 +1030,7 @@ fn look(
             id,
             editions: record.and_then(|e| names.all(e)),
             cause,
+            filter_of,
         });
     }
     let faulty = |(at, l): (usize, &Looked)| l.cause.map(|_| at);

@@ -1740,6 +1740,7 @@ fn what_a_record_says_beside_its_value_is_not_passed_over() {
         (
             with(&|t| {
                 t.filtration = Filtration::FromFile {
+                    file: scx_step::nets::FileId::default(),
                     entity: 46,
                     specifications: [61].into(),
                 };
