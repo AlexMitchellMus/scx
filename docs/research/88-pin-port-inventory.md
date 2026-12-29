@@ -178115,6 +178115,16 @@ A lug 15 by 12 by 10 with a bore of radius 2.5 along it, both edges of its end r
 - **Left**: at 3e-6 past half the thickness with a hole at the wall's lower edge the call is refused (five places of six), by the Boolean.
 - Tests: scx-blend `full_round_hole.rs`, `crease.rs`; scx-boolean `build.rs`. sampled: none new. retries: none. slow-downs: none.
 
+## PF10993 as built (12-29, PR #2503 by maxwxyz and a commit of ours, #1103): the round between a post and a pointed pin runs onto the pin's rim
+
+A pin of radius 5 chamfered to a point goes 1 mm into a post of radius 10. The round along their join built up to 2.343; from there the ball leaves the cone over part of the turn and was refused.
+
+- **Built** (`cone_post.rs`). The axes meet square, so the places where the ball goes over from cone to rim have a closed form. Each run is traced on its own support and shares its section with the next. What is left of the cone stays as faces.
+- **Ours.** The author's route took a body of six faces only, so a bore in the post or a hole at its far end brought the refusal back. It now reads the cone, the post beside it and the shaft behind the rim. What is in the way is met by the imprint, the stitch and the room check. The reading is charged and polls the stop, also where it finds no such pin, and the imprint's warnings (`Coincident`) stay in the report.
+- **Table** (own integral, 1e-3 mm3; three pins, 45, 30 and 56 degrees; three places, two seams, Prove and Sample): 114 of 120 calls right, the other six the flat wall from 4 on. With a bore, a far hole, a hole across the shaft, an inner void, a second lump, or a low or boxed top: right at every size from 2.35 to 3.9. With a small hole under the round, a wall beside it or a top it runs into: refused. Main built two of those at 2.35 and 2.5 with four findings of the full check, and they are refused now.
+- **Left**: 4.2 on the post is refused. On a flat wall the round is refused from 4 on, naming 2.333, though 3.99 builds: the second part of #1103, on main as before.
+- Tests: scx-blend `cone_post.rs`. sampled: none new. retries: none. slow-downs: none; a call that is no such pin pays for the edges read.
+
 ## PF11214 as built (12-29, PR #2502 by maxwxyz, part of #2064): an arc of a drum's rim rounded over a dimple or a hole
 
 - **The fault.** A round along a whole rim keeps a dimple or a hole that lies wholly under it (PF1076). Along part of a rim, a quarter drum's, the same round was refused.
