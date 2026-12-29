@@ -50,6 +50,12 @@ impl Outline {
         Self { corners, r }
     }
 
+    /// Its base `a` along x, `b` high.
+    fn triangle(a: f64, b: f64, r: f64) -> Self {
+        let corners = vec![[-0.5 * a, 0.0], [0.5 * a, 0.0], [0.0, b]];
+        Self { corners, r }
+    }
+
     /// The unit direction of side `i`.
     fn along(&self, i: usize) -> [f64; 2] {
         let n = self.corners.len();
@@ -199,4 +205,27 @@ fn a_drafted_rounded_box_is_shelled_at_every_draft() {
     for degrees in [-1.0, -1.5, -2.0, -2.5, -3.0, -5.0, -5.1, -7.0, -9.0, -10.0] {
         outline.holds([9.0, degrees, 1.0], 19);
     }
+}
+
+/// A wall as thick as the corner's radius uses the corner up exactly, however sharp the corner: the
+/// radius of an arc given by its ends is off the number written by its rounding (row `PF12072`).
+#[test]
+fn a_wall_as_thick_as_a_triangle_s_corner_leaves_it_sharp_inside() {
+    for (a, b, r) in [
+        (24.0, 20.0, 1.0),
+        (24.0, 20.0, 2.5),
+        (40.0, 35.0, 3.0),
+        (18.0, 32.0, 2.0),
+    ] {
+        Outline::triangle(a, b, r).holds([12.0, 0.0, r], 12);
+    }
+}
+
+/// A hair before the corner is used up, where the round left of one corner is within the zone of its
+/// sharp edge and the next corner's is not: no corner is sharpened alone. The rounds left are shorter
+/// than the resolution, so each has a face of its own or none.
+#[test]
+fn a_wall_a_hair_under_a_triangle_s_corners_leaves_them_all_round() {
+    Outline::triangle(24.0, 20.0, 2.5).holds_told([12.0, 0.0, 2.499_994_3], 12..=15, true);
+    Outline::triangle(14.0, 40.0, 2.0).holds_told([12.0, 0.0, 1.999_998], 12..=15, true);
 }
