@@ -67,6 +67,8 @@ const MAX_DEPTH: usize = 32;
 const MAX_LIST: usize = 1_000_000;
 /// The most entities visited and segments made while expanding curves.
 const MAX_CURVE_WORK: usize = 4 * MAX_ENTITIES;
+/// The rounding a placed shape may have, over its size.
+const ROUNDING: f64 = 1e-12;
 /// Gaps between the pieces of a trim loop wider than this (mm) are left open: past it, the ends
 /// may be different corners of the model rather than one corner written loosely.
 pub const MAX_TRIM_GAP: f64 = 0.1;
@@ -499,8 +501,13 @@ struct Tr<'f> {
     tol: f64,
     skipped: Vec<IgesError>,
     surf_cache: BTreeMap<(usize, [u64; 12]), Arc<Surface>>,
+    /// The motions of the transformations (124) that are written as one: found once each, however
+    /// many entities they place.
+    turns: BTreeMap<i64, [[f64; 3]; 3]>,
     /// Entities visited and segments made while expanding curves.
     curve_work: usize,
+    /// Points of edges read to tell how far a stretched cone goes.
+    cone_work: usize,
     /// Composite curves (102) on the path being expanded.
     composites: Vec<i64>,
     /// The B-splines of segments ([`Shape::Spline`]).
@@ -509,6 +516,21 @@ struct Tr<'f> {
     open_gaps: usize,
     /// The colours of restated faces and solids, by STEP entity.
     styles: Vec<(u64, Colour)>,
+}
+
+/// The transformation (124) `e` and the motion its digits are rounded from, if they are.
+fn turn(e: &Entity) -> Option<(i64, [[f64; 3]; 3])> {
+    if e.typ != 124 {
+        return None;
+    }
+    let (mut m, mut digits) = ([[0.0; 3]; 3], [[""; 3]; 3]);
+    for (i, (row, written)) in m.iter_mut().zip(&mut digits).enumerate() {
+        for (j, (x, text)) in row.iter_mut().zip(written).enumerate() {
+            let at = 1 + 4 * i + j;
+            (*x, *text) = (e.real(at).ok()?, e.text(at));
+        }
+    }
+    Some((i64::try_from(e.de).ok()?, rounded::motion(&m, digits)?))
 }
 
 fn missing(de: i64) -> IgesError {
@@ -579,17 +601,9 @@ impl<'f> Tr<'f> {
             r[3] *= unit;
         }
         // The motion its digits are rounded from, before anything is placed by it.
-        let written = |i: usize, j: usize| self.de(t).map(|de| de.text(1 + 4 * i + j));
-        let mut digits = [[""; 3]; 3];
-        for (i, row) in digits.iter_mut().enumerate() {
-            for (j, x) in row.iter_mut().enumerate() {
-                *x = written(i, j)?;
-            }
-        }
-        let turn = m.map(|[a, b, c, _]| [a, b, c]);
-        if let Some(turn) = rounded::motion(&turn, digits) {
+        if let Some(turn) = self.turns.get(&t) {
             for (row, [a, b, c]) in m.iter_mut().zip(turn) {
-                *row = [a, b, c, row[3]];
+                *row = [*a, *b, *c, row[3]];
             }
         }
         let parent = self.own_xf_in(t, depth + 1, unit)?;
@@ -745,7 +759,7 @@ impl<'f> Tr<'f> {
     /// Whether a shape drawn within `off` mm of the placed one, `size` mm across, stands for it:
     /// within the sewing tolerance, or the rounding of numbers that large.
     fn close(&self, off: f64, size: f64) -> bool {
-        size.is_finite() && off <= self.tol.max(size * 1e-12)
+        size.is_finite() && off <= self.tol.max(size * ROUNDING)
     }
 
     /// Where `x` puts an ellipse of half diameters `radii` along x and y, if an ellipse of those
@@ -773,9 +787,9 @@ impl<'f> Tr<'f> {
 
     /// [`Tr::keeps_round`] for a cone (194), as far from its axis as the face's `edges` go: a
     /// curve and its ends each. It widens without end, but a face of it goes no farther from the
-    /// axis than its boundary.
+    /// axis than its boundary. An edge is read for every use of it, so what is read is bounded.
     fn keeps_cone<'c>(
-        &self,
+        &mut self,
         seq: i64,
         xf: &Xf,
         edges: impl Iterator<Item = (&'c Curve, [V3; 2])>,
@@ -784,11 +798,24 @@ impl<'f> Tr<'f> {
             return Ok(());
         }
         let x = xf.then(&self.own_xf(seq)?);
+        let e = x.strain();
+        if e * (1.0 + 4.0 * e) <= ROUNDING {
+            return Ok(());
+        }
         let o = self.point_entity(self.i(seq, 1)?, &x)?;
         let z = self.dir_entity(self.i(seq, 2)?, &x)?;
-        let widest = edges
-            .map(|(c, ends)| reach(c, ends, |p| from_axis(p, o, z)))
-            .fold(0.0, f64::max);
+        let mut widest = 0.0_f64;
+        for (c, ends) in edges {
+            let points = match c {
+                Curve::BSpline(b) => b.points.len(),
+                _ => 1,
+            };
+            self.cone_work = self.cone_work.saturating_add(points);
+            if self.cone_work > MAX_CURVE_WORK {
+                return Err(IgesError::Limit { what: "cone edges" });
+            }
+            widest = widest.max(reach(c, ends, |p| from_axis(p, o, z)));
+        }
         // Square to the wall, a place `rho` from the axis is off by its own radius' error, by its
         // place along the axis (`e` of the way from the apex, no more than `e rho` across the
         // wall) and by what a turned radius has along it, `2 e rho`; the apex by `e` of the radius
@@ -1821,7 +1848,8 @@ fn brep_face(
         let at = |v: usize| sw.verts.get(v).copied();
         Some((&*e.curve, [at(e.v[0])?, at(e.v[1])?]))
     });
-    t.keeps_cone(t.i(seq, 1)?, xf, edges)?;
+    let on = t.i(seq, 1)?;
+    t.keeps_cone(on, xf, edges)?;
     Ok(FaceB {
         surface,
         sense: true,
@@ -2259,7 +2287,9 @@ fn convert(f: &File, fallback: Option<f64>) -> Result<Translated, IgesError> {
         tol,
         skipped: Vec::new(),
         surf_cache: BTreeMap::new(),
+        turns: f.entities().filter_map(turn).collect(),
         curve_work: 0,
+        cone_work: 0,
         composites: Vec::new(),
         splines: Vec::new(),
         open_gaps: 0,

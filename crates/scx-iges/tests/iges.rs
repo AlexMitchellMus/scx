@@ -2676,6 +2676,67 @@ fn a_stretched_cone_is_held_as_far_as_its_face_goes() {
     }
 }
 
+/// How far a stretched cone's face goes is read from its edges, for each use of one. A loop that has
+/// one edge of many points thousands of times is refused by name for it; with a few uses it is read,
+/// and under a placement that keeps shape nothing is to be read there.
+#[test]
+fn what_a_stretched_cone_reads_of_its_edges_is_bounded() {
+    let points = 3000_u32;
+    for (share, uses, read_whole) in [(0.0, 4000, true), (5e-7, 4, true), (5e-7, 4000, false)] {
+        let mut f = Iges::default();
+        let m = [1., 0., 0., 0., 0., 1. + share, 0., 0., 0., 0., 1., 0.];
+        let xf = f.add(124, 0, 0, &Iges::reals(&m));
+        let at = f.add(116, 0, 0, &Iges::reals(&[0.0; 3])).to_string();
+        let up = f.add(123, 0, 0, &Iges::reals(&[0.0, 0.0, 1.0])).to_string();
+        let cone = f.add(
+            194,
+            0,
+            0,
+            &[vec![at, up], Iges::reals(&[1.0, 45.0])].concat(),
+        );
+        // up the cone from radius 1 to 2, a point at every step
+        let last = f64::from(points - 1);
+        let steps = || (0..points).map(|i| f64::from(i) / last);
+        let mut knots = vec![0.0];
+        knots.extend(steps());
+        knots.push(1.0);
+        let places: Vec<f64> = steps().flat_map(|t| [1.0 + t, 0.0, t]).collect();
+        let ones = vec![1.0; points as usize];
+        let mut own: Vec<String> = [points - 1, 1, 0, 0, 1, 0].map(|k| k.to_string()).into();
+        own.extend(Iges::reals(
+            &[knots, ones, places, vec![0., 1., 0., 0., 0.]].concat(),
+        ));
+        let curve = f.add(126, 0, 0, &own);
+        let mut ends = vec!["2".to_owned()];
+        ends.extend(Iges::reals(&[1.0, 0.0, 0.0, 2.0, 0.0, 1.0]));
+        let ends = f.add(502, 1, 0, &ends);
+        let mut whole = |typ: i64, form: i64, xf: i64, of: &[i64]| {
+            let of: Vec<String> = of.iter().map(i64::to_string).collect();
+            f.add(typ, form, xf, &of)
+        };
+        let list = whole(504, 1, 0, &[1, curve, ends, 1, ends, 2]);
+        let mut ring = vec![uses];
+        for _ in 0..uses {
+            ring.extend([0, list, 1, 1, 0]);
+        }
+        let ring = whole(508, 1, 0, &ring);
+        let face = whole(510, 1, 0, &[cone, 1, 1, ring]);
+        whole(514, 2, xf, &[1, face, 1]);
+        let got = to_step(&read(&f.text(), 1 << 30).unwrap());
+        let said = match &got {
+            Ok(tr) => format!("{:?}", tr.skipped),
+            Err(e) => format!("{e:?}"),
+        };
+        let what = format!("{share}, {uses} uses: {said}");
+        assert_eq!(said.contains("cone edges"), !read_whole, "{what}");
+        let cones = got.is_ok_and(|tr| {
+            let text = scx_p21::write(&tr.exchange).unwrap();
+            text.contains("CONICAL_SURFACE")
+        });
+        assert_eq!(cones, read_whole, "{what}");
+    }
+}
+
 /// A circle lies in the plane its own plane goes to, whatever the placement does off that plane.
 #[test]
 fn a_circle_lies_in_the_image_of_its_plane() {
