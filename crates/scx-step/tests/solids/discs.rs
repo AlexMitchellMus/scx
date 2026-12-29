@@ -5,7 +5,7 @@
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_num::error::ErrorKind;
-use scx_num::fmath::{acos, atan2, cos, sin};
+use scx_num::fmath::{acos, atan2, cos, hypot, sin};
 use scx_num::units::{Length, Resolution};
 use scx_step::{BuildError, DirectrixFault, Note};
 
@@ -2277,14 +2277,6 @@ fn a_trim_of_a_trim_far_from_zero() {
             assert_eq!(why.name(), "step_directrix_unsure", "{back}: {why:?}");
         }
     }
-    // The sums are doubles for eight times as much, but the line's points are not known near enough.
-    let over = [far, 8.0 * little];
-    let why = why_not(&trimmed_twice(
-        |d| spline_from(d, 1, &flat, over),
-        over,
-        false,
-    ));
-    assert_eq!(why.name(), "step_directrix_unsure", "{why:?}");
     // So with an arc, whose doubt is less than the next double is away: no solid is made of it.
     for back in [false, true] {
         let over = [far, little];
@@ -2342,4 +2334,155 @@ fn an_end_past_a_trim_that_runs_faster() {
         let off = (measure(&b.body).volume - volume).abs();
         assert!(off < 1e-6 * volume, "{to}: {off} of {volume}");
     }
+}
+
+/// The vertices of the caps at z = 1 or -1 of the disc of radius 1 in `text`, from the least x on.
+fn cap_tops(text: &str) -> Vec<[f64; 2]> {
+    let got = read(text);
+    let [b] = got.built.as_slice() else {
+        panic!("{:?}", got.unbuilt)
+    };
+    assert!(b.findings.list.is_empty() && b.findings.undecided.is_empty());
+    let mut tops: Vec<_> = b
+        .body
+        .vertices()
+        .map(|v| v.point())
+        .filter(|p| (p.z.abs() - 1.0).abs() < 1e-9)
+        .map(|p| [p.x, p.y])
+        .collect();
+    tops.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    tops
+}
+
+/// The curve #`of` as the one segment of a composite curve, which says that it takes `takes`.
+fn restated(d: &mut Drawing, of: u64, up: bool, takes: f64) -> u64 {
+    let up = if up { "T" } else { "F" };
+    let segment = d.add(&format!(
+        "REPARAMETRISED_COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.{up}.,#{of},{takes:?})"
+    ));
+    d.add(&format!("COMPOSITE_CURVE('',(#{segment}),.F.)"))
+}
+
+/// A segment that says how long it is says nothing of where the curve under it starts and ends. Where
+/// a trim of a trim leaves that in doubt it still is, whichever way the segment runs, in a segment of a
+/// segment, and for a part of it; also of a circle, whose angles are as large.
+#[test]
+fn a_segment_does_not_hide_what_a_trim_lost() {
+    let far = f64::from(1 << 29);
+    let little = 1.0 / f64::from(1 << 19);
+    let bent = [[0.0; 3], [5.0, 0.0, 0.0], [10.0, 5.0, 0.0]];
+    let file = |first: f64, how: usize| {
+        let mut d = Drawing::new(PLAIN);
+        let of = spline_from(&mut d, 2, &bent, [first, little]);
+        let whole = d.trimmed(of, first, first + little);
+        let part_of = d.trimmed(whole, little / 64.0, little * 49.0 / 64.0);
+        let one = [0.0, 1.0];
+        let (path, span) = match how {
+            0 => (part_of, [0.0, little * 0.75]),
+            1 => (restated(&mut d, part_of, true, 1.0), one),
+            2 => (restated(&mut d, part_of, false, 1.0), one),
+            3 => {
+                let inner = restated(&mut d, part_of, false, 3.0);
+                (restated(&mut d, inner, false, 1.0), one)
+            }
+            _ => (restated(&mut d, part_of, true, 1.0), [0.25, 0.75]),
+        };
+        part(Unit::Mm, "#40", &d.disc(40, path, (1.0, None), span))
+    };
+    let at = |t: f64| [10.0 * t, 5.0 * t * t];
+    for how in 0..5 {
+        let ends = if how == 4 {
+            [13.0 / 64.0, 37.0 / 64.0]
+        } else {
+            [1.0 / 64.0, 49.0 / 64.0]
+        };
+        let tops = cap_tops(&file(0.0, how));
+        assert_eq!(tops.len(), 2, "{how}");
+        for (top, t) in tops.iter().zip(ends) {
+            let want = at(t);
+            let off = hypot(top[0] - want[0], top[1] - want[1]);
+            assert!(off < 1e-9, "{how}: {top:?} for {want:?}");
+        }
+        let why = why_not(&file(far, how));
+        assert_eq!(why.name(), "step_directrix_unsure", "{how}: {why:?}");
+    }
+    // At 2^29 radians doubles are more than a thousandth of a millimetre apart on a circle of 10 m.
+    let turned = |stated: bool| {
+        let mut d = Drawing::new(PLAIN);
+        let circle = d.circle([0.0; 3], X, Y, 1e4);
+        let arc = d.trimmed(circle, far, far + 1.0);
+        let path = if stated {
+            restated(&mut d, arc, true, 1.0)
+        } else {
+            arc
+        };
+        part(Unit::Mm, "#40", &d.disc(40, path, (1.0, None), [0.0, 1.0]))
+    };
+    for stated in [false, true] {
+        let why = why_not(&turned(stated));
+        assert_eq!(why.name(), "step_directrix_unsure", "{stated}: {why:?}");
+    }
+}
+
+/// Where the ends of such a line are rounded by less than the zone, a wide disc along a short one would
+/// still lean by more than that: the rims of both caps are square to the line.
+#[test]
+fn a_wide_disc_along_a_short_far_line() {
+    let far = f64::from(1 << 29);
+    let takes = 1.0 / f64::from(1 << 9);
+    let q = [0.02, 0.0, 0.003];
+    let long = hypot(q[0], q[2]);
+    let mut d = Drawing::new(PLAIN);
+    let of = spline_from(&mut d, 1, &[[0.0; 3], q], [far, takes]);
+    let got = read(&part(
+        Unit::Mm,
+        "#40",
+        &d.disc(40, of, (100.0, None), [far, far + takes]),
+    ));
+    let [b] = got.built.as_slice() else {
+        panic!("{:?}", got.unbuilt)
+    };
+    for v in b.body.vertices() {
+        let p = v.point();
+        let along = (p.x * q[0] + p.z * q[2]) / long;
+        let off = along.abs().min((along - long).abs());
+        assert!(off < 1e-6, "{p:?} is {off} mm from both caps");
+    }
+}
+
+/// A spline of two points whose knots are far from zero and near one another is swept along from where
+/// its own ends put it, not from where a line would come to that starts at zero: both caps are there.
+/// Of a replica of one that is not told.
+#[test]
+fn a_line_whose_knots_are_far_and_near() {
+    let far = f64::from(1 << 29);
+    for to in [40.0, 40.003] {
+        for k in [3, 8, 12, 16, 17] {
+            let takes = 1.0 / f64::from(1 << k);
+            let points = [[0.0; 3], [to, 0.0, 0.0]];
+            for back in [false, true] {
+                let of = |d: &mut Drawing| spline_from(d, 1, &points, [far, takes]);
+                let tops = cap_tops(&trimmed_twice(of, [far, takes], back));
+                let [from, end] = tops.as_slice() else {
+                    panic!("{to} {k}: {tops:?}")
+                };
+                for (got, want) in [(from, to / 64.0), (end, to * 49.0 / 64.0)] {
+                    let off = hypot(got[0] - want, got[1]);
+                    assert!(off < 1e-9, "{to} {k} {back}: {got:?} for {want}");
+                }
+            }
+        }
+    }
+    let mut d = Drawing::new(PLAIN);
+    let takes = 1.0 / f64::from(1 << 12);
+    let of = spline_from(&mut d, 1, &[[0.0; 3], [40.003, 0.0, 0.0]], [far, takes]);
+    let at = d.point([1.0, 0.0, 0.0]);
+    let by = d.add(&format!(
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#{at},1.,$)"
+    ));
+    let copy = d.add(&format!("CURVE_REPLICA('',#{of},#{by})"));
+    let path = d.trimmed(copy, far, far + takes);
+    let disc = d.disc(40, path, (1.0, None), [0.0, takes]);
+    let why = why_not(&part(Unit::Mm, "#40", &disc));
+    assert_eq!(why.name(), "step_directrix_unsure", "{why:?}");
 }
