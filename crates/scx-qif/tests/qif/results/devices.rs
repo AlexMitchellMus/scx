@@ -1,0 +1,301 @@
+// Written for solidcorex. Apache-2.0.
+//! The 8 mm diameter from issue 2426. The device actually used is a fact of one reading.
+
+use super::{MM, OWN, STANDARD, all, item, measured, one, read, results};
+use scx_qif::read::{
+    DeviceId, Measurement, ProcessId, Quantity, ResourceError, ResourceRole, Results, Skipped,
+    Status,
+};
+
+const BOTH: &str = r#"<MeasurementDeviceIds n="2"><Id>41</Id><Id>42</Id></MeasurementDeviceIds>"#;
+const FIRST: &str = r#"<MeasurementDeviceIds n="1"><Id>41</Id></MeasurementDeviceIds>"#;
+const SECOND: &str = r#"<MeasurementDeviceIds n="1"><Id>42</Id></MeasurementDeviceIds>"#;
+const PROCESS: &str = "<ManufacturingProcessId>71</ManufacturingProcessId>";
+
+fn reading(id: u32, used: &str, process: &str) -> String {
+    measured(
+        "Diameter",
+        id,
+        "INDETERMINATE",
+        &item(51),
+        &format!("{used}{process}<Value>8.01</Value>"),
+    )
+}
+
+fn document(permitted: &str, readings: &[String]) -> String {
+    let measurements = all(readings);
+    format!(
+        r#"<QIFDocument xmlns="http://qifstandards.org/xsd/qif3" versionQIF="3.0.0" idMax="999">
+<QPId>{OWN}</QPId>{STANDARD}<FileUnits>{MM}</FileUnits>
+<MeasurementResources><MeasurementDevices n="2">
+  <MeasurementDevice id="41"><Name>D1</Name></MeasurementDevice>
+  <MeasurementDevice id="42"><Name>D2</Name></MeasurementDevice>
+</MeasurementDevices></MeasurementResources>
+<Characteristics><FormalStandardId>800</FormalStandardId>
+  <CharacteristicDefinitions n="1"><DiameterCharacteristicDefinition id="21">
+    <NonTolerance>MEASURED</NonTolerance>
+  </DiameterCharacteristicDefinition></CharacteristicDefinitions>
+  <CharacteristicNominals n="1"><DiameterCharacteristicNominal id="31">
+    <CharacteristicDefinitionId>21</CharacteristicDefinitionId><TargetValue>8</TargetValue>
+  </DiameterCharacteristicNominal></CharacteristicNominals>
+  <CharacteristicItems n="1"><DiameterCharacteristicItem id="51">
+    {permitted}<CharacteristicNominalId>31</CharacteristicNominalId>
+  </DiameterCharacteristicItem></CharacteristicItems>
+</Characteristics>
+<Results><MeasurementResultsSet n="1"><MeasurementResults id="90">
+  {measurements}
+  <InspectionStatus><InspectionStatusEnum>UNKNOWN</InspectionStatusEnum></InspectionStatus>
+</MeasurementResults></MeasurementResultsSet></Results>
+<ManufacturingProcessTraceabilities n="1">
+  <ManufacturingProcessTraceability id="71"><Description>Hone</Description></ManufacturingProcessTraceability>
+</ManufacturingProcessTraceabilities></QIFDocument>"#
+    )
+}
+
+fn check(m: &Measurement, id: u32) {
+    assert_eq!(m.id, id);
+    assert_eq!(m.requirement.item.id, 51);
+    assert_eq!(m.requirement.nominal.as_ref().unwrap().id, 31);
+    assert_eq!(m.quantity, Quantity::Length);
+    assert_eq!(m.value, Some(8.01));
+    assert_eq!(m.status, Status::Indeterminate);
+}
+
+fn diameter(r: &Results) -> &Measurement {
+    let [m] = one(r) else { panic!("{r:?}") };
+    assert_eq!(r.sets[0].id, 90);
+    check(m, 61);
+    m
+}
+
+fn problem(role: ResourceRole, why: ResourceError) -> Skipped {
+    Skipped::Resource {
+        set: 90,
+        measurement: 61,
+        role,
+        why,
+    }
+}
+
+#[test]
+fn each_reading_names_its_own_devices_and_process() {
+    let reversed = r#"<MeasurementDeviceIds n="2"><Id>42</Id><Id>41</Id></MeasurementDeviceIds>"#;
+    for (name, permitted, expected, used, actual) in [
+        ("devices", BOTH, [41, 42], SECOND, 42),
+        ("devices-reversed", reversed, [42, 41], SECOND, 42),
+        ("devices-changed", BOTH, [41, 42], FIRST, 41),
+    ] {
+        let r = read(name, document(permitted, &[reading(61, used, PROCESS)]));
+        let m = diameter(&r);
+        assert_eq!(
+            m.requirement.permitted_devices,
+            Some(expected.map(DeviceId).to_vec())
+        );
+        assert_eq!(m.used_devices, Some(vec![DeviceId(actual)]));
+        assert_eq!(m.manufacturing_process, Some(ProcessId(71)));
+        assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    }
+}
+
+#[test]
+fn no_evidence_of_use_even_with_one_permitted_device() {
+    let r = read(
+        "devices-absent",
+        document(FIRST, &[reading(61, "", PROCESS)]),
+    );
+    let m = diameter(&r);
+    assert_eq!(m.requirement.permitted_devices, Some(vec![DeviceId(41)]));
+    assert_eq!(m.used_devices, None);
+    assert_eq!(m.manufacturing_process, Some(ProcessId(71)));
+    assert!(r.skipped.is_empty());
+
+    // The list is optional but ArrayReferenceType requires at least one Id.
+    let empty = r#"<MeasurementDeviceIds n="0"/>"#;
+    let xml = document(empty, &[reading(61, empty, PROCESS)]);
+    let r = results(xml.as_bytes()).unwrap();
+    let m = diameter(&r);
+    assert_eq!(m.used_devices, Some(vec![]));
+    assert_eq!(m.requirement.permitted_devices, Some(vec![]));
+    assert_eq!(m.manufacturing_process, Some(ProcessId(71)));
+    assert_eq!(
+        r.skipped,
+        [
+            problem(ResourceRole::PermittedDevice, ResourceError::EmptyList),
+            problem(ResourceRole::UsedDevice, ResourceError::EmptyList),
+        ]
+    );
+}
+
+#[test]
+fn a_missing_target_and_a_target_of_another_kind_are_distinct() {
+    use ResourceError::{Missing, WrongKind};
+    use ResourceRole::{ManufacturingProcess, PermittedDevice, UsedDevice};
+    for (role, number, why) in [
+        (UsedDevice, 71, WrongKind(71)),
+        // A definition is outside the results tree, but its number still exists.
+        (UsedDevice, 21, WrongKind(21)),
+        (UsedDevice, 72, Missing(72)),
+        (ManufacturingProcess, 42, WrongKind(42)),
+        (ManufacturingProcess, 73, Missing(73)),
+        (PermittedDevice, 71, WrongKind(71)),
+        (PermittedDevice, 74, Missing(74)),
+    ] {
+        let mut permitted = BOTH.to_owned();
+        let mut used = SECOND.to_owned();
+        let mut process = PROCESS.to_owned();
+        match role {
+            PermittedDevice => permitted = permitted.replace("41", &number.to_string()),
+            UsedDevice => used = used.replace("42", &number.to_string()),
+            ManufacturingProcess => process = process.replace("71", &number.to_string()),
+        }
+        let xml = document(&permitted, &[reading(61, &used, &process)]);
+        let r = results(xml.as_bytes()).unwrap();
+        let m = diameter(&r);
+        assert_eq!(r.skipped, [problem(role, why)]);
+        let allowed = if role == PermittedDevice {
+            vec![DeviceId(42)]
+        } else {
+            vec![DeviceId(41), DeviceId(42)]
+        };
+        assert_eq!(m.requirement.permitted_devices, Some(allowed));
+        let actual = if role == UsedDevice {
+            vec![]
+        } else {
+            vec![DeviceId(42)]
+        };
+        assert_eq!(m.used_devices, Some(actual));
+        assert_eq!(
+            m.manufacturing_process,
+            (role != ManufacturingProcess).then_some(ProcessId(71))
+        );
+    }
+}
+
+#[test]
+fn sharing_an_item_does_not_share_the_resources_of_a_reading() {
+    let xml = document("", &[reading(61, BOTH, PROCESS), reading(62, FIRST, "")])
+        .replacen("MeasurementDevice ", "CaliperDigital ", 1)
+        .replacen("</MeasurementDevice>", "</CaliperDigital>", 1)
+        .replace("MeasurementDevice ", "CartesianCMM ")
+        .replace("</MeasurementDevice>", "</CartesianCMM>");
+    let r = results(xml.as_bytes()).unwrap();
+    let [a, b] = one(&r) else { panic!("{r:?}") };
+    check(a, 61);
+    check(b, 62);
+    assert_eq!(a.requirement.permitted_devices, None);
+    assert_eq!(b.requirement.permitted_devices, None);
+    assert_eq!(a.used_devices, Some(vec![DeviceId(41), DeviceId(42)]));
+    assert_eq!(b.used_devices, Some(vec![DeviceId(41)]));
+    assert_eq!(a.manufacturing_process, Some(ProcessId(71)));
+    assert_eq!(b.manufacturing_process, None);
+    assert!(r.skipped.is_empty());
+}
+
+#[test]
+fn each_bad_link_is_named_without_losing_its_neighbours() {
+    let used = r#"<MeasurementDeviceIds n="5">
+        <Id>42</Id><Id>71</Id><Id>75</Id><Id>bad</Id><Id>41</Id>
+    </MeasurementDeviceIds>"#;
+    let xml = document(FIRST, &[reading(61, used, PROCESS)]);
+    let r = results(xml.as_bytes()).unwrap();
+    let m = diameter(&r);
+    assert_eq!(m.requirement.permitted_devices, Some(vec![DeviceId(41)]));
+    assert_eq!(m.used_devices, Some(vec![DeviceId(42), DeviceId(41)]));
+    assert_eq!(m.manufacturing_process, Some(ProcessId(71)));
+    assert_eq!(
+        r.skipped,
+        [
+            ResourceError::WrongKind(71),
+            ResourceError::Missing(75),
+            ResourceError::Invalid,
+        ]
+        .map(|why| problem(ResourceRole::UsedDevice, why))
+    );
+}
+
+#[test]
+fn external_numbers_do_not_pick_local_targets() {
+    let used = r#"<MeasurementDeviceIds n="1"><Id xId="42">81</Id></MeasurementDeviceIds>"#;
+    let process = r#"<ManufacturingProcessId xId="71">81</ManufacturingProcessId>"#;
+    let xml = document(BOTH, &[reading(61, used, process)]).replace(
+        "</QPId>",
+        &format!(
+            r#"</QPId><ExternalQIFReferences n="1"><ExternalQIFDocument id="81">
+            <QPId>{}</QPId></ExternalQIFDocument></ExternalQIFReferences>"#,
+            super::PLAN
+        ),
+    );
+    let r = results(xml.as_bytes()).unwrap();
+    let m = diameter(&r);
+    assert_eq!(m.used_devices, Some(vec![]));
+    assert_eq!(m.manufacturing_process, None);
+    assert_eq!(
+        r.skipped,
+        [
+            problem(
+                ResourceRole::UsedDevice,
+                ResourceError::External {
+                    document: 81,
+                    id: 42
+                }
+            ),
+            problem(
+                ResourceRole::ManufacturingProcess,
+                ResourceError::External {
+                    document: 81,
+                    id: 71
+                }
+            ),
+        ]
+    );
+}
+
+#[test]
+fn repeated_lists_and_processes_leave_the_choice_open() {
+    let xml = document(
+        BOTH,
+        &[reading(61, &format!("{FIRST}{SECOND}"), &PROCESS.repeat(2))],
+    );
+    let r = results(xml.as_bytes()).unwrap();
+    let m = diameter(&r);
+    assert_eq!(m.used_devices, None);
+    assert_eq!(m.manufacturing_process, None);
+    assert_eq!(
+        r.skipped,
+        [
+            problem(ResourceRole::UsedDevice, ResourceError::Repeated),
+            problem(ResourceRole::ManufacturingProcess, ResourceError::Repeated),
+        ]
+    );
+}
+
+#[test]
+fn a_matching_name_outside_the_table_is_not_a_device() {
+    let xml = document(
+        FIRST,
+        &[reading(61, FIRST, PROCESS), reading(62, SECOND, "")],
+    )
+    .replace(
+        r#"<MeasurementDevice id="42"><Name>D2</Name></MeasurementDevice>"#,
+        "",
+    )
+    .replace(
+        "</MeasurementResources>",
+        r#"<Fixtures n="1"><MeasurementDevice id="42"/></Fixtures></MeasurementResources>"#,
+    );
+    let r = results(xml.as_bytes()).unwrap();
+    let [a, b] = one(&r) else { panic!("{r:?}") };
+    check(a, 61);
+    check(b, 62);
+    assert_eq!(a.used_devices, Some(vec![DeviceId(41)]));
+    assert_eq!(b.used_devices, Some(vec![]));
+    assert_eq!(
+        r.skipped,
+        [Skipped::Resource {
+            set: 90,
+            measurement: 62,
+            role: ResourceRole::UsedDevice,
+            why: ResourceError::WrongKind(42),
+        }]
+    );
+}
