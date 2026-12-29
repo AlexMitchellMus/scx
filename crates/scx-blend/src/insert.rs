@@ -5533,6 +5533,9 @@ fn picked_whole(
     if let Some(made) = crate::cone_flat::first(body, asks, opts, cx)? {
         return Ok(made);
     }
+    if let Some(made) = crate::touching_rims::first(body, asks, opts, cx)? {
+        return Ok(made);
+    }
     if let Some(made) = crate::touching_faces::first(body, asks, opts, cx)? {
         return Ok(made);
     }

@@ -66,7 +66,9 @@
 //! bound and the tolerance (both or neither refuses).
 //!
 //! **Several chains** are taken only as a closed ring on one net, whose corners are solved first
-//! and whose sheet is one lamina with them ([`ring`], row `PF7501`).
+//! and whose sheet is one lamina with them ([`ring`], row `PF7501`), or as whole rims that touch,
+//! each a ring of its own, one lamina along the sharp lines they meet in ([`touching`], row
+//! `PF6404`).
 //!
 //! **Refused** (`None`): any other plan of more than one chain, no trace, a link with no run, a swap whose seam
 //! section does not solve, a net not certified within the tolerance, a shared section not
@@ -115,8 +117,10 @@ use spent_wall::{FloorFoot, SpentWall};
 const START: usize = 16;
 
 mod ring;
+mod touching;
 
 pub(crate) use ring::{net_ring, ring_trim};
+pub(crate) use touching::{Arc1, Rim, Touch, Uncut, rims_trim};
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 

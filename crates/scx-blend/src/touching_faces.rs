@@ -209,7 +209,7 @@ pub(crate) struct End {
 
 /// The ends of the edges at `v` (a closed edge's two ends both there), in the order the
 /// vertex lists its edges.
-fn ends_at(body: &Brep, v: VertexId) -> Vec<End> {
+pub(crate) fn ends_at(body: &Brep, v: VertexId) -> Vec<End> {
     let mut out = Vec::new();
     let Some(vertex) = body.vertex(v) else {
         return out;

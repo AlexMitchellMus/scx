@@ -262,6 +262,7 @@ mod too_small;
 mod touch;
 mod touch_strip;
 mod touching_faces;
+mod touching_rims;
 mod trace;
 mod turn;
 mod turned_back;
