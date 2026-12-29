@@ -43,11 +43,13 @@ them.
   `Omitted::Sweep` gives the reason. No sweep is requested by default.
 - Assemblies: each part is built once, and the product tree places it. Parts in external files are
   joined from text the caller has read.
-- Part 21 point references. For a delivery whose REFERENCE entries name Cartesian points,
-  give `external::points::Delivery::new` the root key and a map of parsed exchanges. Pass the
-  exchange from `bind_points()` to `read` or `import` and keep its per-reference findings.
-  `write::Written::into_point_files` writes such a pair in memory. The application chooses
-  and limits the files, and gives `bind_points` a budget and a stop. A point takes its units from the representation using it.
+- Part 21 references. Give `external::points::Delivery::new` the root key and a map of
+  parsed exchanges. Use `bind_points` for Cartesian points alone or `bind_points_and_directions`
+  when the delivery can also supply directions. Both take a budget and a stop. Keep the
+  findings and pass the working exchange to `read` or `import`, which checks each use.
+  Points take their units from the representation using them. Direction ratios have no units.
+  The application chooses and limits the files. `write::Written::into_point_files` splits
+  out only the points, in memory.
 - Tessellated shapes, kept as meshes beside the bodies.
 - AP242 scan points with optional normals, RGB colours and intensities. A scan stays in
   the part's frame, however often the part is placed. It contributes no body or volume.
