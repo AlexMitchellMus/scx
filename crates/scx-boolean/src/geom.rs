@@ -330,29 +330,26 @@ pub(crate) fn rims([a, b]: [Face<'_>; 2], res: Resolution) -> analytic::Rims {
     }
 }
 
-/// Whether two faces are cylinders or cones whose material lies on opposite sides, one's towards its
-/// axis and the other's away from it ([`analytic::Rims::facing`]). `false` for any other pair, and for
-/// a face with material on both sides or neither.
+/// Whether two faces are cylinders whose material lies on opposite sides, one's towards its axis and
+/// the other's away from it ([`analytic::Rims::facing`]). `false` for any other pair, and for a face
+/// with material on both sides or neither.
 ///
-/// perf: a point and a normal of each face, where both are round.
-fn facing([a, b]: [Face<'_>; 2]) -> bool {
+/// perf: a point and a normal of each cylinder; no boundary is read, since a cylinder's normal points
+/// away from its axis everywhere or nowhere.
+pub(crate) fn facing([a, b]: [Face<'_>; 2]) -> bool {
     let inward = |face: Face<'_>| {
-        let frame = match face.surface() {
-            Surface::Cylinder(c) => c.frame(),
-            Surface::Cone(c) => c.frame(),
-            _ => return None,
+        let Surface::Cylinder(c) = face.surface() else {
+            return None;
         };
         let solid = |side| face.shell(side).region().is_solid();
         let back = solid(scx_brep::FaceSide::Back);
         if back == solid(scx_brep::FaceSide::Front) {
             return None;
         }
-        let uv = face.uv_box()?.mid();
+        let uv = Point2::new(0.0, 0.0);
         let normal = face.surface().normal(uv, [scx_nurbs::Approach::Above; 2])?;
-        let (out, z) = (
-            face.surface().point(uv) - frame.origin(),
-            frame.z().as_vec(),
-        );
+        let z = c.frame().z().as_vec();
+        let out = face.surface().point(uv) - c.frame().origin();
         let away = (out - z * out.dot(z)).dot(normal.as_vec()) > 0.0;
         Some(away == back)
     };

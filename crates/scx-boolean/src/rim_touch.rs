@@ -82,7 +82,11 @@ pub(crate) fn walls(
         [ae, be],
         a.accuracy(),
         b.accuracy(),
-        crate::geom::rims([a, b], ops.a.resolution()),
+        // which way the walls face and no more: a plane's rims are not asked for here
+        analytic::Rims {
+            facing: crate::geom::facing([a, b]),
+            ..analytic::Rims::default()
+        },
         lens,
         analytic::Beyond::default(),
     )?;

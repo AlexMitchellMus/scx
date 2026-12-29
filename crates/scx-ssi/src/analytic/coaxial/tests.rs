@@ -262,6 +262,94 @@ fn walls_that_lean_by_a_hair_are_one_over_the_heights_both_reach() {
     }
 }
 
+/// PF11682: how much of two walls that face each other is shared is counted on both, and without the
+/// room their ends are given. A wall `long` high that leans 9e-6 beside one 100 high: their heights
+/// slide by 1.8e-5 on a radius of 2, and with the resolution four times that is 1.12e-4.
+#[test]
+fn a_wall_too_short_to_tell_is_read_alike_in_both_orders() {
+    let t = Accuracy::new(mm(1e-9)).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let faced = Rims {
+        facing: true,
+        ..Rims::default()
+    };
+    let round = core::f64::consts::TAU * 2.0;
+    let wall = |z: Vec3, x: Vec3| {
+        let f = Frame::new(Point3::new(0.0, 0.0, 0.0), z, x).unwrap();
+        Surface::Cylinder(Cylinder::new(f, mm(2.0), Sense::Forward).unwrap())
+    };
+    let tall = wall(Vec3::Z, Vec3::X);
+    let te = ext([0.0, round], [0.0, 100.0]);
+    let low = wall(Vec3::new(9e-6, 0.0, 1.0), Vec3::new(1.0, 0.0, -9e-6));
+    for (long, one) in [
+        (6e-5, false),
+        (9e-5, false),
+        (1e-4, false),
+        (1.1e-4, false),
+        (1.2e-4, true),
+        (1e-3, true),
+    ] {
+        let le = ext([0.0, round], [0.0, long]);
+        let ab = intersect_rims(&tall, &te, &low, &le, [t, t], res, faced);
+        let ba = intersect_rims(&low, &le, &tall, &te, [t, t], res, faced);
+        for got in [ab, ba] {
+            assert_eq!(
+                matches!(kind(&got), Kind::Coincident(_)),
+                one,
+                "{long:e} long: {got:?}"
+            );
+        }
+    }
+}
+
+/// PF11682: the axes of two walls that face each other part by the radii's difference on the heights
+/// both have, or the walls do not cross. The second wall is a tenth high, leans 4e-6 and is `wider`:
+/// the axes part by 4e-7 there, so 3e-6 wider it clears the first all the way, though the two would
+/// cross a little farther up, and is read as if they faced one way; 3e-7 wider it does not. Wherever its own origin lies, `out` down its axis.
+#[test]
+fn walls_that_face_each_other_cross_only_where_both_are() {
+    let t = Accuracy::new(mm(1e-9)).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let faced = |facing| Rims {
+        facing,
+        ..Rims::default()
+    };
+    let round = core::f64::consts::TAU * 2.0;
+    let tall =
+        Surface::Cylinder(Cylinder::new(up([0.0, 0.0, 0.0]), mm(2.0), Sense::Forward).unwrap());
+    let te = ext([0.0, round], [0.0, 100.0]);
+    for out in [0.0, 200_000.0] {
+        for (wider, one) in [(3e-6, false), (3e-7, true)] {
+            let n = *Vec3::new(4e-6, 0.0, 1.0).normalized().unwrap();
+            let f = Frame::new(
+                Point3::new(0.0, 0.0, 0.0) - n * out,
+                n,
+                Vec3::new(1.0, 0.0, -4e-6),
+            )
+            .unwrap();
+            let r = 2.0 + wider;
+            let low = Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap());
+            let le = ext([0.0, core::f64::consts::TAU * r], [out, out + 0.1]);
+            for swap in [false, true] {
+                let ask = |facing| {
+                    let rims = faced(facing);
+                    if swap {
+                        intersect_rims(&low, &le, &tall, &te, [t, t], res, rims)
+                    } else {
+                        intersect_rims(&tall, &te, &low, &le, [t, t], res, rims)
+                    }
+                };
+                let got = ask(true);
+                let what = format!("{wider:e} wider, {out} out, swapped {swap}: {got:?}");
+                assert_eq!(matches!(kind(&got), Kind::Coincident(_)), one, "{what}");
+                if !one {
+                    assert_eq!(kind(&got), kind(&ask(false)), "{what}");
+                }
+            }
+        }
+    }
+}
+
 /// PF11682: how far two walls that face each other may stand apart and still be one goes by their
 /// size. A post in a hole as deep as half its radius, the hole leaning so that they stand `apart` at
 /// its end: one wall at half the zone a part of that diameter is read at, two at 4e-6, though that is

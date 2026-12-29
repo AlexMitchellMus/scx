@@ -497,7 +497,7 @@ pub enum ThinLens {
 pub struct Rims {
     /// Each surface's [`Rim`], where it is a planar face its caller read by its boundary.
     pub planes: [Option<Rim>; 2],
-    /// Whether the two are round walls whose material lies on opposite sides, the one's towards its
+    /// Whether the two are cylinders whose material lies on opposite sides, the one's towards its
     /// axis and the other's away from it: a post in a hole. Whatever lies between two such walls that
     /// stand within the tolerance of each other is a gap, a web or a step thinner than it, which an
     /// operation leaves out; so they are one wall over the heights both reach, however far either

@@ -134,37 +134,30 @@ impl Revolution {
         })
     }
 
-    /// A cylinder over the heights of its extent that `other`'s reaches too, with room for the
-    /// tolerance; `None` where the stretch they share is no longer than twice the tolerance (two
-    /// walls end to end), or where they do not run along each other.
-    fn cut_to(&self, other: &Self, tol: f64) -> Option<Self> {
-        let along = other.axes.z.dot(self.axes.z);
-        if along.abs() < 0.5 {
+    /// The heights of its extent that `other`'s axis runs along too, between the feet of `other`'s
+    /// ends; `None` where they share none, or do not run along each other.
+    fn shared_heights(&self, other: &Self) -> Option<[f64; 2]> {
+        if other.axes.z.dot(self.axes.z).abs() < 0.5 {
             return None;
         }
-        let tilt = (other.axes.z - self.axes.z * along.signum()).length();
-        // A place of `other` stands off its height's foot on its axis by its distance from the
-        // axis, which the lean raises or lowers by its own share.
-        let room = tol + tilt * other.reach;
-        let ends = other
+        let [v, w] = other
             .heights
             .map(|v| on_axis(&self.axes, other.axes.o + other.axes.z * v).0);
-        let (low, high) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
         let [p, q] = self.heights;
-        if q.min(high) - p.max(low) <= 2.0 * tol {
-            return None;
-        }
-        let Form::Cylinder { r } = self.form else {
-            return None;
-        };
-        let heights = [p.max(low - room), q.min(high + room)];
-        let reach = heights[0].abs().max(heights[1].abs()) + r;
-        Some(Self {
+        let on = [p.max(v.min(w)), q.min(v.max(w))];
+        (on[0] < on[1]).then_some(on)
+    }
+
+    /// A cylinder of radius `r` over the heights `on` and `room` past them, as far as it goes.
+    fn cut_to(&self, on: [f64; 2], room: f64, r: f64) -> Self {
+        let [p, q] = self.heights;
+        let heights = [p.max(on[0] - room), q.min(on[1] + room)];
+        Self {
             heights,
             along: heights,
-            reach,
+            reach: heights[0].abs().max(heights[1].abs()) + r,
             ..*self
-        })
+        }
     }
 
     /// The point `(rho, height)` a cone's meridian is read from: where its reference radius `r`
@@ -1614,13 +1607,16 @@ fn shared(a: &Revolution, b: &Revolution, tol: f64) -> Option<OnAxis> {
 ///
 /// How far apart they may stand there: the tolerance, which holds what the faces are recorded to; on
 /// walls less than half a millimetre across, where the resolution is coarser than the zone a part of
-/// that size is read at ([`zone_for_size`]), that zone. A wall moved by `d` changes a
-/// level cut's area by `4 d` over its diameter at most (`4 / pi` where the axes alone part): under
-/// 1 in 10 000 of what stands in a wall half a millimetre across or more. At the full tolerance it
-/// would be 1 in 10 of a post 4e-4 across, whose walls cross for real.
+/// that size is read at ([`zone_for_size`]), that zone. The smaller limit only restricts what this
+/// reading allows, on the side of a small part's real crossings: posts 4e-4 across that stand 1e-5
+/// apart cross for real, and one wall for both is 1 in 10 off. A disc moved by `d` loses
+/// `4 d / (pi D)` of its area on one side at most and gains it on the other, and one `d` larger in radius by
+/// `4 d / D + 4 d^2 / D^2`: with `d` the resolution, about 1 in 12 000 at half a millimetre. Faces
+/// recorded to more than the resolution have that much more.
 ///
 /// Only where the lean draws a crossing there: a post that stands clear in a hole a hair wider all the
 /// way down, or cuts all round into one a hair narrower, has a step all round and is read as before.
+/// So the axes must part by the radii's difference at a height where both walls stand all round.
 ///
 /// Both walls are cut to those heights and read there as any pair is ([`shared`], [`revolved`]). A
 /// place of one wall past them is farther than the tolerance from every place of the other, so what
@@ -1635,20 +1631,39 @@ fn one_over_stretch(
     let (Form::Cylinder { r: q }, Form::Cylinder { r }) = (ra.form, rb.form) else {
         return None;
     };
-    let (ca, cb) = (ra.cut_to(rb, tol)?, rb.cut_to(ra, tol)?);
-    let sized = zone_for_size(2.0 * q.min(r)).mm();
-    let limit = if sized < zone { sized } else { tol };
+    let (on_a, on_b) = (ra.shared_heights(rb)?, rb.shared_heights(ra)?);
+    let tilt = (rb.axes.z - ra.axes.z * rb.axes.z.dot(ra.axes.z).signum()).length();
+    // A place of a wall stands off the foot of its height on the other's axis by the lean's share of
+    // its distance from its own axis.
+    let rise = tilt * q.max(r);
+    let (ca, cb) = (
+        ra.cut_to(on_a, tol + rise, q),
+        rb.cut_to(on_b, tol + rise, r),
+    );
     // Cylinders slide on themselves along the axis. The slide grows with the radius and moves no
     // wall: it only shifts one wall's heights against the other's, which `heights_met` puts back.
-    let tilt = (cb.axes.z - ca.axes.z * cb.axes.z.dot(ca.axes.z).signum()).length();
-    let far = cb.heights[0].abs().max(cb.heights[1].abs());
-    let axes = axes_apart(&ca, &cb);
-    let wall = axes + tilt * tilt * r;
-    let slide = tilt * r + 0.5 * tilt * tilt * far;
-    let [low, high] = ca.heights;
+    let far = (ca.reach - q).max(cb.reach - r);
+    let slide = rise + 0.5 * tilt * tilt * far;
     // The overlap's outline is out by the slide and the tolerance at most at either end: at least
-    // half of what it holds is on both walls.
-    if axes < (r - q).abs() || wall + (r - q).abs() > limit || high - low <= 4.0 * (tol + slide) {
+    // half of what it holds is on both walls. Of the heights both have, without the room.
+    let length = (on_a[1] - on_a[0]).min(on_b[1] - on_b[0]);
+    if length <= 4.0 * (tol + slide) {
+        return None;
+    }
+    // How far the axes part at an end of the heights where both walls stand all round.
+    let parted = |of: &Revolution, on: &Revolution, [v, w]: [f64; 2]| {
+        let from = of.axes.o - on.axes.o;
+        let [v, w] = [v + rise, w - rise].map(|v| along_and_off(on.axes.z, from + of.axes.z * v).1);
+        v.max(w)
+    };
+    let step = (r - q).abs();
+    if parted(ra, rb, on_a).min(parted(rb, ra, on_b)) < step {
+        return None;
+    }
+    let sized = zone_for_size(2.0 * q.min(r)).mm();
+    let limit = if sized < zone { sized } else { tol };
+    let wall = axes_apart(&ca, &cb) + tilt * tilt * q.max(r);
+    if wall + step > limit {
         return None;
     }
     match revolved(a, b, &ca, &cb, tol, fmath::hypot(wall, slide)) {
