@@ -85,7 +85,9 @@ pub enum FullError {
     },
     /// The ball leaves a wall before it touches the middle face: the wall ends too near it.
     TooShort {
-        /// The wall.
+        /// The wall. Of a wall split into panels, one whose edge ends it too soon: where several do
+        /// within a hundredth of the resolution of each other, the wider first, and `reaches` is
+        /// the joined wall's limit, not promised to be this panel's own.
         face: FaceId,
         /// How much wall there is from the middle face on, or how much the other rounds asked
         /// leave of it, at its shortest.

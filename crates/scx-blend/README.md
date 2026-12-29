@@ -14,19 +14,17 @@ Fillets and chamfers on the edges of a body.
 ## Main entry points
 
 - `blend`: a body and a list of `BlendAsk`s, each with its edges, a `Size` and a section.
-- `blend_full` derives the radius from two walls and the middle between them.
-  For one round with one face per wall, select every patch of a split flat
-  middle. A patch away from the others or left beside the round is named in
-  the refusal. On success, `MadeFull::between` names the original patch at
-  the reported wall edge. The change record covers the whole selection.
+- [`blend_full`](src/full.rs): replaces the middle between two walls with the round of
+  the ball that touches all three. Nobody types a size.
+  - **Split middle.** For one round with one face per wall, name every patch of a split
+    flat middle. A patch away from the others or left beside the round is named in the
+    refusal. `MadeFull::between` names the original patch at the wall's edge.
+  - **Wedge.** Straight walls that run together may lean at different angles. The ball rolls
+    past the ends, and the end planes, square to the middle, cut the cone. `radii` covers
+    the centres over the middle, `construction_radii` also those that reach the wall
+    contacts at the ends. A tip too narrow is `TooNarrow`, a wall too short `TooShort`.
+  - **Curved.** See [below](#contact-on-a-curved-full-round).
 - `blend_with`: the same with `BlendOptions`, for setbacks and corner choices.
-- [`blend_full`](src/full.rs): two walls and a middle face to replace, with the size
-  determined by the three contacts. For a straight wedge the two walls may lean at
-  different angles. The ball continues past the ends and the original end planes,
-  square to the middle, cut the cone. `radii` covers centres projected inside the
-  middle. `construction_radii` also covers the stations needed to reach both wall
-  contacts. A tip narrower than the supported ball gives `TooNarrow`. A wall that
-  stops above the contact gives `TooShort` and names the wall.
 - `blend_open`: leaves the setback corners as holes and returns them.
 - `plan` and `classify`: what a blend would do at each corner, without building it.
 - `vertex_chamfers`, `corner_cuts`.
