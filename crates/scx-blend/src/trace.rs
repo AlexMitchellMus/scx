@@ -6579,7 +6579,7 @@ struct Past {
     rounds: bool,
 }
 
-/// The first-order estimate of how far (3D) past its end `v` (`[0, 1]`: its start or end)
+/// The estimate of how far (3D) past its end `v` (`[0, 1]`: its start or end)
 /// the rail of edge `e` on a support runs before it crosses the rail of the other blended edge
 /// there (row `PF5799`), where `v` is the pin's concave corner of that support between the
 /// two ([`crate::corner::concave_turn`]: three edges, the other asked). The pin meets the two
@@ -6817,8 +6817,9 @@ type AtCorner = (EdgeId, f64, [(FaceId, f64); 2]);
 
 /// The foot on `face` of the one ball that touches it and the other face of each of the two edges
 /// `at` that meet at a corner of `face`, by Newton from the ball over `near`
-/// ([`crate::turn::rail_x::ball_on`]). `None` where the four offsets are not one, or no such ball
-/// is found: nothing is proved, it sizes a search.
+/// ([`crate::turn::rail_x::ball_on`]). `None` where the four offsets are not one, a face is
+/// procedural (moving it into the solve's frame makes its net again, at a cost not known before)
+/// or no such ball is found: nothing is proved, it sizes a search.
 ///
 /// # Errors
 ///
@@ -6858,6 +6859,12 @@ fn one_ball_crossing(
         return Ok(None);
     };
     let support = support.surface();
+    if [support, *sa, *sb]
+        .iter()
+        .any(|s| matches!(s, Surface::Procedural(_)))
+    {
+        return Ok(None);
+    }
     match crate::turn::rail_x::ball_on(
         [support, sa, sb],
         support,
@@ -7257,7 +7264,7 @@ fn run<R: Reach>(
         .map(|((t, side), _)| spine.jet::<0>(t, side).point)
         .collect();
     // an open end at the pin's concave corner of a support it shares with another blended
-    // edge (row `PF5799`): the first-order estimate of where the two blends' rails on it
+    // edge (row `PF5799`): the estimate of where the two blends' rails on it
     // cross sizes the trace past it ([`search_reach`])
     let vertices = e.ends(body)?;
     let mut to_crossing = [Past::default(); 2];
@@ -15935,7 +15942,7 @@ impl<'a> Tracer<'a> {
 
     /// Whether `t`, past the edge's end toward `dir`, stands before the place where
     /// this blend's rail crosses the other's at the concave corner there (row `PF7426`):
-    /// within the first-order estimate ([`concave_crossing`]) and half as far again, the
+    /// within the estimate ([`concave_crossing`]) and half as far again, the
     /// extension factor's room ([`scx_surface::blend::SURFACE_EXTENSION`]) for a rail that
     /// bends: how far to look, no proof that they cross. Chosen before the march, for its clip alone ([`Blend::clip_to_extension`]): the
     /// run's limit and what the corner makes of the rails are not changed.

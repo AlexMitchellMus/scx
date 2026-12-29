@@ -303,3 +303,25 @@ fn a_blend_refused_names_the_corner_or_the_edge_it_took() {
         );
     }
 }
+
+/// The leaning cylinders' joint at 17 degrees and rb 0.49, rounded 0.01: refused at a corner of the
+/// joint until the mitre's march left its side point into the band between the rails (row PF11522).
+/// The round builds and checks clean.
+#[test]
+fn a_small_round_on_a_leaning_joint_builds() {
+    let num = scx_lab::case::Value::Num;
+    let point: Point = [
+        ("rb", num(0.49)),
+        ("lean", num(17.0)),
+        ("size", num(0.01)),
+        ("blend", scx_lab::case::Value::Text("round".into())),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    let case = load(include_str!("../cases/two_cylinders.rhai"), &point).unwrap();
+    let (m, body) = run_mode_body(&case, Mode::Sample);
+    assert!(m.not_made.is_none(), "{:?}", m.not_made);
+    assert!(m.findings.is_empty(), "{:?}", m.findings);
+    assert!(body.is_some());
+}
