@@ -13,6 +13,22 @@ along.
 - Editing the control points of a NURBS face, with its neighbours' seams kept shut.
 - Splitting edges and faces, and projecting curves onto a body to trim it.
 
+## Turning or drafting a boss on a plate
+
+For a single rectangular boss standing inside a wider rectangular plate, pick its flat top
+with `move_faces` or `draft_faces`. With the hinge parallel to a top edge, the cut stops at
+the plate. The inner loop of the plate's upper face follows the remaining footprint. The
+outside of the plate stays fixed. When the far wall disappears, `FaceUsedUp` names it.
+
+For example, turn the top of a 10 mm cube about one edge. At 45° the boss adds 500 mm³
+to the plate and still covers 100 mm². At 60° it adds 500/√3 mm³ and covers 100/√3 mm².
+The new sloping face and the plate meet along a single edge.
+
+If only a line of the foot would remain, the edit returns `MoveRefusal::Touches`. If the
+entire lid would go below the deck, `MoveRefusal::PassesThrough` names the lid and deck.
+This case requires straight walls and a clear plate around the foot. Pockets and rounded
+corners are outside its scope.
+
 ## Main entry points
 
 - `move_faces`, `replace_faces`, `delete_faces`, `remove_faces`, `defeature`, `separate`.

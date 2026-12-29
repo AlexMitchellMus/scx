@@ -335,6 +335,11 @@ pub enum MoveUnsupported {
 /// prism clipped by the turned plane (#741): the walls it runs out on go, each run of them with a
 /// [`WarningKind::FaceUsedUp`](scx_brep::op::WarningKind::FaceUsedUp) warning.
 ///
+/// The same cut on a rectangular boss inside a flat plate stops at the plate's upper face.
+/// Turn the lid about a line parallel to a rim edge. Its remaining foot must have positive
+/// area. Contact along a line alone gives [`MoveRefusal::Touches`]. A lid entirely below
+/// that face gives [`MoveRefusal::PassesThrough`] naming both faces.
+///
 /// The work in the report is [`replace_faces`](crate::replace_faces)' and the reading of the
 /// faces left standing ([`say_left_standing`]) and of a second stop passed (row PF11267). The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
 /// outside the work reported; where it ends early `EndRunsOnUnread` says so.

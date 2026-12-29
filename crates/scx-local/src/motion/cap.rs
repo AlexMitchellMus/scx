@@ -14,7 +14,11 @@ use scx_num::expansion::{difference3, dot3, vec3};
 use scx_num::interval::Ivl;
 use scx_num::{budget::Budget, fmath};
 
+mod boss;
+
 struct Plan {
+    /// Only these edges belong to the prism when it stands on a plate.
+    boss: Option<BTreeSet<EdgeId>>,
     fixed: FaceId,
     axis: Vec3,
     normal: Vec3,
@@ -39,6 +43,8 @@ enum Near {
     /// ([`Level::corner`]). The rulings run along the axis: an end that slants already is no
     /// square section, so its way is the other end's, away from it.
     Taken(Vec3),
+    /// The fixed end is the inner loop of the plate face.
+    Boss,
 }
 
 /// The plane asked for, over the fixed end of a prism.
@@ -444,11 +450,11 @@ struct Corners {
     met: bool,
 }
 
-/// The corners of `base` read ([`Level::corner`], [`Level::beside_arc`]); `None` where one is open.
+/// The corners of the fixed end read ([`Level::corner`], [`Level::beside_arc`]); `None` where one is open.
 /// Where only what is `left` of the end is asked for, one within the resolution of the plane is
 /// open too, unless it is as good as on it.
-fn corners_on(
-    base: scx_brep::Face<'_>,
+fn corners_on<'a>(
+    foot: impl Iterator<Item = scx_brep::Use<'a>>,
     level: &Level,
     left: bool,
     tick: &mut impl FnMut() -> Result<(), LocalError>,
@@ -465,7 +471,7 @@ fn corners_on(
         let shape = u.edge().shape();
         matches!(shape, EdgeShape::Curve { curve, .. } if matches!(curve, Curve::Line(_)))
     };
-    for u in base.uses() {
+    for u in foot {
         tick()?;
         let before = u.prev();
         let at = u.start().point();
@@ -515,6 +521,7 @@ fn plan(
     let axis = match near {
         Near::Left => p.frame().z().as_vec() * sign,
         Near::Taken(axis) => axis,
+        Near::Boss => return boss::plan(body, top, q, sign, zone, &mut tick),
     };
     let normal = q.frame().z().as_vec() * sign;
     let point = q.frame().origin();
@@ -613,7 +620,7 @@ fn plan(
             return Ok(None);
         }
     }
-    let Some(mut read) = corners_on(base, &level, !taken, &mut tick)? else {
+    let Some(mut read) = corners_on(base.uses(), &level, !taken, &mut tick)? else {
         return Ok(None);
     };
     if taken {
@@ -656,6 +663,7 @@ fn plan(
     }
 
     Ok(Some(Plan {
+        boss: None,
         fixed: base.id(),
         normal,
         point,
@@ -831,7 +839,10 @@ fn direct(
             - map(bot.frame().origin() - Point3::ORIGIN)
             - axis * ((bot.frame().origin() - Point3::ORIGIN).dot(axis)),
     );
+    // A boss's foot winds as a hole in the plate. Its projection on the top
+    // must wind as the outside, even when both surface normals agree.
     let parallel = old.frame().z().as_vec().dot(bot.frame().z().as_vec()) > 0.;
+    let same_order = parallel != pl.boss.is_some();
     let mut d = body.edit();
     let mut lids = BTreeSet::new();
     let mut wallmap = BTreeMap::new();
@@ -841,14 +852,8 @@ fn direct(
     let mut unchanged = true;
     let mut outer = BTreeSet::new();
     let mut partners = BTreeMap::new();
-    let outside: BTreeSet<_> = base
-        .record()
-        .loops
-        .first()?
-        .uses
-        .iter()
-        .map(|u| u.edge)
-        .collect();
+    let foot = base.loops().skip(usize::from(pl.boss.is_some()));
+    let outside: BTreeSet<_> = foot.clone().next()?.uses().map(|u| u.edge().id()).collect();
     let mut low = Path::new();
     let mut ends = BTreeMap::<VertexId, i32>::new();
     for u in top.uses() {
@@ -860,12 +865,22 @@ fn direct(
             return None;
         }
     }
-    for u in base.uses() {
+    for u in foot.clone().flat_map(scx_brep::Loop::uses) {
         tick()?;
         lids.insert(u.edge().id());
     }
     for e in body.edges().filter(|e| !lids.contains(&e.id())) {
         tick()?;
+        if pl
+            .boss
+            .as_ref()
+            .is_some_and(|edges| !edges.contains(&e.id()))
+        {
+            // Neither endpoint belongs to the boss. Keep the plate intact.
+            used.insert(e.id());
+            held.extend(e.ends());
+            continue;
+        }
         let (mut a, mut b) = (e.start(), e.end());
         if (b.point() - a.point()).dot(axis) < 0. {
             std::mem::swap(&mut a, &mut b);
@@ -894,7 +909,7 @@ fn direct(
         used.insert(e.id());
         held.extend([a.id(), b.id()]);
     }
-    for u in base.uses() {
+    for u in foot.flat_map(scx_brep::Loop::uses) {
         tick()?;
         let e = u.edge();
         let w = wall_of(body, e.id(), pl.fixed)?;
@@ -1137,9 +1152,12 @@ fn direct(
         let mut upper = Path::with_capacity(path.len());
         for &(e, s) in path {
             tick()?;
-            upper.push((*partners.get(&e)?, if parallel { s } else { s.reversed() }));
+            upper.push((
+                *partners.get(&e)?,
+                if same_order { s } else { s.reversed() },
+            ));
         }
-        if !parallel {
+        if !same_order {
             upper.reverse();
         }
         ordered.push(upper);
@@ -1215,10 +1233,14 @@ fn direct(
         let mut all: Vec<_> = all.into_iter().map(Some).collect();
         for (j, g) in groups.iter().enumerate() {
             tick()?;
-            let loops = g
+            let mut loops = g
                 .iter()
                 .map(|&i| all.get_mut(i)?.take())
                 .collect::<Option<Vec<_>>>()?;
+            if id == pl.fixed && pl.boss.is_some() {
+                // Only the hole changes. Preserve the outer loop, including its trims.
+                loops.insert(0, base.loops().next()?.record().clone());
+            }
             if j == 0 {
                 d.edit_face(id, |r| {
                     r.surface = s.clone();
@@ -1403,7 +1425,7 @@ fn sliver(
     tick: &mut impl FnMut() -> Option<()>,
 ) -> Option<Removed> {
     let mut round = 0.;
-    for u in base.loops().next()?.uses() {
+    for u in base.loops().nth(usize::from(pl.boss.is_some()))?.uses() {
         tick()?;
         let e = u.edge();
         let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -1440,7 +1462,8 @@ fn sliver(
 /// work is noted as unreported.
 ///
 /// perf: any other move or draft of one plane face pays one unit for each loop of the face, and a
-/// prism's one for each of its faces and corners.
+/// prism's one for each of its faces and corners. A possible boss on a plate also pays for
+/// the walk of its walls and the plate's loops.
 pub(crate) fn closing_end(
     body: &Brep,
     with: &[(FaceId, Surface)],
@@ -1452,7 +1475,7 @@ pub(crate) fn closing_end(
     };
     let before = budget.used();
     let made = match prism_way(body, *cap, target, cx, budget) {
-        Ok(Some(axis)) => clipped(body, *cap, target, Near::Taken(axis), cx, budget),
+        Ok(Some(near)) => clipped(body, *cap, target, near, cx, budget),
         Ok(None) => Ok(None),
         Err(e) => Err(e),
     };
@@ -1474,16 +1497,16 @@ pub(crate) fn closing_end(
     Ok(Some(done))
 }
 
-/// The way of the rulings of the prism `body` from its other end to its end `cap`, where `target`
-/// comes within the resolution of a corner of that other end, or the section has an arc, which can
-/// reach past its ends. `None` for any other body or plane.
+/// A possible boss on a plate, or the way of the rulings from a prism's other end to `cap`
+/// where `target` comes within the resolution of a corner of that end, or the section has
+/// an arc, which can reach past its ends. `None` for any other body or plane.
 fn prism_way(
     body: &Brep,
     cap: FaceId,
     target: &Surface,
     cx: &Cx<'_>,
     budget: &mut Budget,
-) -> Result<Option<Vec3>, LocalError> {
+) -> Result<Option<Near>, LocalError> {
     let mut tick = || {
         cx.stop.check().map_err(|_| LocalError::Stopped)?;
         budget
@@ -1503,6 +1526,11 @@ fn prism_way(
     for lp in top.loops() {
         tick()?;
         sides += lp.uses().len();
+    }
+    // Six plate faces, four walls and a lid. The count only selects the
+    // reader: it must find the same four walls on the lid and the plate.
+    if sides == 4 && body.faces().len() == 11 {
+        return Ok(Some(Near::Boss));
     }
     if sides + 2 != body.faces().len() {
         return Ok(None);
@@ -1555,7 +1583,7 @@ fn prism_way(
         }
         reached |= (past(q.frame().origin(), n, u.start().point()) * Ivl::from(sign)).hi >= -zone;
     }
-    Ok(reached.then(|| end.frame().z().as_vec() * -under))
+    Ok(reached.then(|| Near::Taken(end.frame().z().as_vec() * -under)))
 }
 
 #[cfg(test)]

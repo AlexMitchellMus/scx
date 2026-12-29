@@ -11,6 +11,8 @@ use scx_offset::{Join, offset_faces};
 use scx_planar::{Region, Segment};
 use scx_surface::Plane;
 
+mod boss;
+
 fn both(mut test: impl FnMut(&Brep, FaceId, &mut Cx<'_>)) {
     let doc = Document::default();
     for proofs in [Proofs::Prove, Proofs::Sample] {

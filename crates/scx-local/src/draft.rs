@@ -450,6 +450,8 @@ pub enum DraftUnsupported {
 /// One end of a right prism drafted until it reaches the other end is made as the prism clipped
 /// by the drafted plane, as [`move_faces`](crate::move_faces) makes a turned one (#741): a
 /// [`WarningKind::FaceUsedUp`] warning names each run of walls used up.
+/// For a rectangular boss on a plate, drafting the lid about a line parallel to an edge
+/// clips the boss at the plate. The same contact and crossing refusals apply as for a turn.
 ///
 /// The work in the report is the clip's, or the reading of round walls that may meet in a point at
 /// their cap (one unit a wall and an edge use, more where they do; `apex` module docs), the roof's
