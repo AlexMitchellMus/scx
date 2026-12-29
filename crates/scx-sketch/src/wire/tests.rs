@@ -627,6 +627,50 @@ fn a_curve_is_judged_again_when_a_point_of_it_goes_back() {
     }
 }
 
+/// Arcs that go back one a round, each with a point of one long spline: what is read to judge
+/// them grows as the sketch does, not as its square.
+#[test]
+fn a_spline_whose_points_go_back_one_by_one_is_read_in_parts() {
+    let used = |n: usize| {
+        let mut sys = WireSystem::default();
+        let ([_, first, _], _) = flattened(&mut sys, 0.0);
+        let (mut last, mut last_at) = (first, p(0.0, 0.0, 0.0));
+        let mut ends = Vec::new();
+        for _ in 0..n {
+            // Its top is measured from the end of the arc before. Once that is back, so is the
+            // top, and then the arc is flat.
+            let ([_, top, end], _) = raised(&mut sys);
+            let value = len(p(0.0, 10.0, 9.0), last_at);
+            con(&mut sys, WireKind::Distance { value }, &[top, last]);
+            (last, last_at) = (end, p(5.0, 5.0, 9.0));
+            ends.push(end);
+        }
+        let first = sys.points.len();
+        for (k, end) in ends.into_iter().enumerate() {
+            let apart = Vec3::new(0.0, 0.0, 9.0 + k as f64);
+            sys.points.push(p(5.0, 0.0, 0.0) + apart);
+            // Holds of the places the two are fixed at, and of those they go back to.
+            let slot = first + k;
+            let at = p(5.0, 5.0, 0.0) + apart;
+            con(&mut sys, WireKind::Fix { at }, &[slot]);
+            let value = k as f64;
+            con(&mut sys, WireKind::Distance { value }, &[end, slot]);
+        }
+        sys.curves.push(WireCurve {
+            first,
+            len: n,
+            shape: CurveShape::Through,
+        });
+        let mut budget = Budget::new(super::WIRE_WORK);
+        let s = solve_wires(&sys, None, false, &mut budget, &Stop::default()).expect("runs");
+        assert!(!s.report.ok);
+        assert_eq!(s.points, sys.points, "{n} arcs");
+        budget.used()
+    };
+    let (few, many) = (used(100), used(400));
+    assert!(few > 0 && many <= 4 * few + 100, "{few}, {many}");
+}
+
 /// The join that closed a line up is named, also where its points are solved with a group. One
 /// that already held is not: it moved its points by a rounding at most.
 #[test]

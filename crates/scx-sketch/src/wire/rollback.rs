@@ -173,6 +173,10 @@ impl Uses {
 /// the points then stand, so their order changes nothing; from the second round on they are
 /// those with a point that went back.
 ///
+/// The points read are added to `work`. They are linear in the curves' lengths, however many
+/// rounds there are: a curve that stood is read again only beside a point that went back, and
+/// one that broke is read whole, at most twice more, as all that moved it has gone back then.
+///
 /// # Errors
 ///
 /// [`Stopped`] when `stop` is set.
@@ -180,6 +184,7 @@ pub(super) fn place(
     sys: &WireSystem,
     classes: &Classes<'_>,
     rolled: &mut Rollback,
+    work: &mut f64,
     stop: &Stop,
 ) -> Result<Vec<Point3>, Stopped> {
     let was = &sys.points;
@@ -198,11 +203,20 @@ pub(super) fn place(
         .map(|(_, c)| *c)
         .collect();
     let mut seen = rolled.back.len();
-    let mut open: Vec<usize> = (0..sys.curves.len()).collect();
+    // The curves to judge: whole, or one that stood beside the point of it that went back.
+    let mut open: Vec<(usize, Option<usize>)> = (0..sys.curves.len()).map(|i| (i, None)).collect();
     let mut uses = None;
     loop {
-        for w in open.iter().filter_map(|i| sys.curves.get(*i)) {
+        let mut broken = Vec::new();
+        let mut judged = None;
+        for (i, beside) in open.drain(..) {
+            if judged == Some(i) {
+                continue;
+            }
             stop.check()?;
+            let Some(w) = sys.curves.get(i) else {
+                continue;
+            };
             // One that names points that are not there is none.
             let (Some(fit), Some(from), Some(of)) = (
                 placed.get(w.slots()),
@@ -211,12 +225,30 @@ pub(super) fn place(
             ) else {
                 continue;
             };
-            if fit != from && !rebuilds(w, fit) {
-                let moved: Vec<(usize, f64)> = (fit.iter().zip(from).zip(of))
-                    .filter(|((to, at), c)| to != at && !rolled.is_back(**c))
-                    .map(|((to, at), c)| (*c, off(*to, *at)))
-                    .collect();
+            let read = match beside {
+                Some(s) if w.shape != CurveShape::Arc => {
+                    let k = s.saturating_sub(w.first);
+                    let end = k.saturating_add(2).min(fit.len());
+                    fit.get(k.saturating_sub(1)..end).unwrap_or(fit)
+                }
+                _ => fit,
+            };
+            *work += read.len() as f64;
+            if rebuilds(w, read) {
+                if beside.is_none() {
+                    judged = Some(i);
+                }
+                continue;
+            }
+            judged = Some(i);
+            *work += fit.len() as f64;
+            let moved: Vec<(usize, f64)> = (fit.iter().zip(from).zip(of))
+                .filter(|((to, at), c)| to != at && !rolled.is_back(**c))
+                .map(|((to, at), c)| (*c, off(*to, *at)))
+                .collect();
+            if !moved.is_empty() {
                 at_fault.extend(to_blame(&moved));
+                broken.push(i);
             }
         }
         if at_fault.is_empty() {
@@ -230,18 +262,22 @@ pub(super) fn place(
             rolled.put_back([c]);
         }
         let uses = uses.get_or_insert_with(|| Uses::of(sys, classes.of));
-        open.clear();
+        open.extend(broken.into_iter().map(|i| (i, None)));
         for c in rolled.back.iter().skip(seen) {
             for s in uses.points.get(*c).into_iter().flatten() {
-                if let (Some(to), Some(at)) = (placed.get_mut(*s), was.get(*s)) {
+                // A point that stayed changes no curve.
+                if let (Some(to), Some(at)) = (placed.get_mut(*s), was.get(*s))
+                    && !same(*to, *at)
+                {
                     *to = *at;
+                    let curves = uses.curves.get(*s).into_iter().flatten();
+                    open.extend(curves.map(|i| (*i, Some(*s))));
                 }
-                open.extend(uses.curves.get(*s).into_iter().flatten());
             }
         }
         seen = rolled.back.len();
+        // Those to read whole first.
         open.sort_unstable();
-        open.dedup();
     }
 }
 

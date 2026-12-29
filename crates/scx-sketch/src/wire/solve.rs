@@ -157,7 +157,7 @@ pub(super) fn dist(a: Point3, b: Point3) -> f64 {
 /// more from the origin along an axis. No point is moved to such a place either.
 ///
 /// The work of the solves and the counts is charged to `budget` (multiply-adds; the pin gives
-/// [`WIRE_WORK`]): a group the budget does not reach stays where it was, reported
+/// [`WIRE_WORK`]), and the points read to judge the curves, which the budget never ends: a group the budget does not reach stays where it was, reported
 /// `out_of_time`, its constraints not said to conflict.
 ///
 /// # Errors
@@ -472,7 +472,7 @@ fn solve_in(
         group_of: &group_of,
         movers: &movers,
     };
-    let points = place(sys, &classes, &mut rolled, stop)?;
+    let points = place(sys, &classes, &mut rolled, work, stop)?;
     (rep.ok, rep.failing) = rolled.report();
     Ok(WireSolved {
         points,
