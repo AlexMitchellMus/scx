@@ -60,7 +60,9 @@ them.
   PMI (dimensions, tolerances and datums).
 - What no reader takes: named in the report, and given on request as records that a caller can keep,
   each group of them tied to the parts, faces and PMI it is about.
-- Optional steps on import: closing gaps, healing, and building a refused solid as surfaces.
+- Optional steps on import: closing gaps, healing, and building a refused solid as surfaces. A
+  face that cannot be read then costs itself alone: the others come in as a sheet, and
+  `Built::surfaces` lists each one left out with its cause.
 
 ## Main entry points
 

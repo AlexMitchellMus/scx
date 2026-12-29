@@ -37,6 +37,9 @@
 // written degree + 2 times is read without the control point it leaves unused (the pin's
 // #30642, written anew in `super::end_knots`): `knots` and `implied_knots` give the points
 // used too (`Knots`, new), and `Reader::unused_points` (new) says what was left out.
+// `Reader::associated` names an item that does not read instead of refusing the curve, as the
+// pin's topology reads an edge from the curve in space alone (`Builder::edge_geometry`);
+// `Reader::read_associated` and `Reader::remember` are new.
 //! ISO 10303-42 geometry entities read into the plain data of [`super::geom`], from a parsed
 //! [`Exchange`] in one representation context's [`Units`].
 //!
@@ -62,8 +65,13 @@
 //! the type's unspecified value), an end knot written once more than the degree + 1 times
 //! allowed (the control point that leaves unused is left out, and
 //! [`Reader::unused_points`] says so).
+//!
+//! A surface curve is its curve in space. An item of its associated geometry that does not read
+//! (it is not in the file, or its surface or 2D curve is bad or of a kind not read here) is only
+//! named, as [`Associated::Unread`]: one bad surface does not cost the faces beside it their
+//! edges.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::FRAC_PI_2;
 use std::ops::Range;
 use std::sync::Arc;
@@ -168,6 +176,9 @@ pub struct Reader<'a> {
     curves_2d: BTreeMap<(u64, [u64; 2]), Arc<Curve>>,
     surfaces: BTreeMap<u64, Arc<Surface>>,
     unused_points: BTreeMap<u64, usize>,
+    /// What associated geometry was found not to read: a surface (with zeros), or the
+    /// representation of a 2D curve with the scales of its surface's parameters.
+    unread: BTreeSet<(u64, [u64; 2])>,
 }
 
 /// `cause`, at `#id`.
@@ -606,6 +617,7 @@ impl<'a> Reader<'a> {
             curves_2d: BTreeMap::new(),
             surfaces: BTreeMap::new(),
             unused_points: BTreeMap::new(),
+            unread: BTreeSet::new(),
         }
     }
 
@@ -1043,7 +1055,7 @@ impl<'a> Reader<'a> {
                     let r = item
                         .as_ref_id()
                         .ok_or_else(|| f.bad(2, "associated geometry references"))?;
-                    associated.push(self.associated(r, depth + 1)?);
+                    associated.push(self.associated(r, depth + 1));
                 }
                 let master = match f.enumeration(3) {
                     Some("PCURVE_S1") => PreferredRep::PcurveS1,
@@ -1154,23 +1166,52 @@ impl<'a> Reader<'a> {
         Ok(Pcurve { surface, curve })
     }
 
-    fn associated(&mut self, id: u64, depth: usize) -> Result<Associated> {
+    /// An item of a surface curve's associated geometry. Whatever is wrong with it, or with the
+    /// surface it lies on, is that item's alone: the curve in space is read before it and says
+    /// where the curve runs, so the item is only named ([`Associated::Unread`]).
+    fn associated(&mut self, id: u64, depth: usize) -> Associated {
+        self.read_associated(id, depth)
+            .unwrap_or(Associated::Unread(id))
+    }
+
+    fn read_associated(&mut self, id: u64, depth: usize) -> Result<Associated> {
         let e = entity(self.ex, id)?;
-        let on = if e.name() == "PCURVE" {
-            entity(self.ex, Fields::of(id, e).reference(1)?)?
-        } else {
-            e
-        };
-        if on.has("LOCALLY_REFINED_SPLINE_SURFACE")
-            || on.has("RATIONAL_LOCALLY_REFINED_SPLINE_SURFACE")
+        let on_curve = e.name() == "PCURVE";
+        let f = Fields::of(id, e);
+        let on = if on_curve { f.reference(1)? } else { id };
+        let key = (on, [0; 2]);
+        let kind = entity(self.ex, on)?;
+        if kind.has("LOCALLY_REFINED_SPLINE_SURFACE")
+            || kind.has("RATIONAL_LOCALLY_REFINED_SPLINE_SURFACE")
+            || self.unread.contains(&key)
         {
             return Ok(Associated::Unread(id));
         }
-        if e.name() == "PCURVE" {
-            Ok(Associated::Pcurve(self.pcurve_in(id, depth)?))
-        } else {
-            Ok(Associated::Surface(self.surface_in(id, depth)?))
+        let surface = self
+            .surface_in(on, depth)
+            .map_err(|e| self.remember(key, e))?;
+        if !on_curve {
+            return Ok(Associated::Surface(surface));
         }
+        let (u, v) = Self::param_kinds(&surface);
+        let scales = [self.factor(u).to_bits(), self.factor(v).to_bits()];
+        let key = (f.reference(2)?, scales);
+        if self.unread.contains(&key) {
+            return Ok(Associated::Unread(id));
+        }
+        self.pcurve_in(id, depth)
+            .map(Associated::Pcurve)
+            .map_err(|e| self.remember(key, e))
+    }
+
+    /// Notes that what `key` stands for does not read, so that a large list with a fault at its
+    /// end is not walked again for every edge on it. Not where the nesting was too deep: from
+    /// another entity it may be less deep.
+    fn remember(&mut self, key: (u64, [u64; 2]), e: P21Error) -> P21Error {
+        if !matches!(e.innermost(), P21Error::Exhausted(Limit::TooDeep { .. })) {
+            self.unread.insert(key);
+        }
+        e
     }
 
     /// How a surface's (u, v) parameters scale from file units. Recursion follows the

@@ -178378,6 +178378,18 @@ Written from the maths; solidcore's own source was read for the question alone.
 - **Scanner (#932).** `SCAN_3D_MODEL`'s `scanner_info` gives each `SCANNER_BASIC_PROPERTIES` on `ListedMesh::scanners` and `ImportedMesh::scanners`: device, frame and uncertainty, in the scan's own frame and in millimetres. The placement of the part is not in it. One that two scans name, or that does not read, stays in the unused report by its own number, and costs the scan no point. Nothing writes it yet, so it is not in a file that is written.
 - Tests: scx-step `tessellated/clouds.rs`. sampled: none. retries: none. slow-downs: none by default.
 
+## PF12146 as built (12-29): a face that cannot be read costs its solid itself alone
+
+A STEP cube with one face on an unreadable surface came in as one face of six, and with three such faces not at all. Nearly every program writes an edge's curve as a `SURFACE_CURVE` with a pcurve on each of its two faces, and the reader refused the whole curve where one of these did not read. So each good face beside the bad one was refused for a surface that is not its own.
+
+- **What an edge needs.** Its curve in space, its vertices, and for each face the face's own surface. The kernel makes its own pcurves; those of the file were read and never used. So an item of the associated geometry that does not read (not in the file, a bad surface or 2D curve, or a kind not read here) is now named, `Associated::Unread`, and the curve stands. Until now that held for locally refined surfaces alone. The pin's topology reads the curve in space alone too (`Builder::edge_geometry`).
+- **What it still needs.** Without the curve in space both faces beside the edge are refused, and named. A seam's curve is of one face. More than two items, or one that is no reference, is still a fault of the curve itself.
+- **A surface that is not in the file.** It made the read skip the whole body. It is that face's fault now like any other, so the body is read, and refused or kept as surfaces at that face. A face the shell lists and the file does not have still skips the body, where the pin keeps the others.
+- **What is named.** Each bad face is in `AsSurfaces::left_out` with its own cause. A pcurve that does not read beside two good faces changes nothing in the body and is not reported.
+- **Accuracy.** The kept faces share their edges as in the whole solid. No edge or vertex of the sheet is recorded coarser than there, and the open sheet's Full check finds nothing.
+- **Cost.** A surface or 2D curve that was found bad is remembered by the reader, so a hole-rich face beside a large bad net does not read the net once an edge.
+- Tests: scx-step `tests/write/damaged_faces.rs` (every choice of bad faces of a box, a plate with a hole and a cone; each kind of fault; bad pcurves alone; no curve in space), scx-p21 `tests/part42_read.rs`. sampled: none. retries: none. slow-downs: a refused body kept as surfaces now builds the good faces it lost before.
+
 ## PF11683 as built (12-29): what a face's parts on both sides of a seam tell of one edge (issue #1769)
 
 A face across the seam of its wall is searched in parts, one on each side, and `across_parts` (`nurbs_hits.rs`) joins what they tell. In three places it could not say whether two answers are one contact, and ended the call as undecided. No budget ran out in any of them, and no limit was raised.
