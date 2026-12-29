@@ -14897,6 +14897,11 @@ fn overflow_first(
     if crate::crease::rings_meet(body, plan, asks, budget, cx)? {
         return Ok(None);
     }
+    // On an eccentric bore (#649) the first foot of just one of the two rounds can be
+    // off the flat. Cutting that round first would break the other's whole circle.
+    if crate::crease::unequal_rims_meet(body, plan, asks, budget, cx)? {
+        return Ok(None);
+    }
     // row PF1438 (the pin's `coupled`, #13757): a round mitred to one that goes first goes
     // first with it, through every pair
     let mut pairs = mitred_asks(body, plan, asks, budget, cx.stop).map_err(InsertError::Plan)?;
