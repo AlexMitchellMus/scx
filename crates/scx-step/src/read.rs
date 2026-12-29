@@ -74,7 +74,9 @@ pub struct ReadOptions {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ClosedModels {
-    /// The solid each shell encloses. The default.
+    /// The solid each shell encloses, less the shells in it that face inward: its hollows
+    /// ([`Note::ClosedShellWithin`](crate::Note::ClosedShellWithin) names one in it that does not
+    /// tell). The default.
     #[default]
     Solids,
     /// The surface: each shell bounds a region that holds no material. A model with open

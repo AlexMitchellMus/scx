@@ -32,7 +32,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::{ShellSide, shell_box, shell_side};
+use scx_bodyq::{BodyqError, ShellSide, shell_box, shell_side};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, ShellId, VertexId};
 use scx_mass::{Sign, SignedVolume};
@@ -235,12 +235,32 @@ fn side_of(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<ShellSide, ContractError> {
+    shell_side_of(body, x, y, budget, stop)
+        .map_err(ContractError::Nest)?
+        .ok_or(ContractError::NestUndecided { shell: x, other: y })
+}
+
+/// The side of the closed shell `y` that the shell `x` lies on, from the first point of `x` that
+/// decides ([`scx_bodyq::shell_side`]): some of its vertices, then of its edges' middles, then of
+/// its faces' insides. `None` where none does. It is the side of all of `x` only where the two do
+/// not cross, which is not asked here ([`crate::faces_touch_pairs`]).
+///
+/// # Errors
+///
+/// As [`scx_bodyq::shell_side`].
+pub fn shell_side_of(
+    body: &Brep,
+    x: ShellId,
+    y: ShellId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<ShellSide>, BodyqError> {
     for p in samples(body, x, y) {
-        if let Some(side) = shell_side(body, y, p, budget, stop).map_err(ContractError::Nest)? {
-            return Ok(side);
+        if let Some(side) = shell_side(body, y, p, budget, stop)? {
+            return Ok(Some(side));
         }
     }
-    Err(ContractError::NestUndecided { shell: x, other: y })
+    Ok(None)
 }
 
 /// Points on shell `x`, at most [`SAMPLES`] of each kind in turn: its vertices by id, the

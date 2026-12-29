@@ -41,7 +41,8 @@ use crate::assemble::{
 use crate::geom::trims::Trims;
 use crate::geom::{self, NotMade};
 use crate::import::{
-    AsSurfaces, Blocked, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
+    AsSurfaces, Blocked, BuildError, Built, GeomCause, HollowDoubt, Import, Note, Recognition,
+    Unbuilt, Waits,
 };
 use crate::read::{Whole, read_with};
 use crate::skeleton::{Loop, boolean, get, reference, refs, wrong};
@@ -1130,9 +1131,39 @@ fn run_under(
         if cx.stop.is_set() {
             return Err(BuildError::Cancelled);
         }
-        finished
+        let mut finished = finished?;
+        finished.1.notes.extend(hollow_apart(ex, body, &finished.1));
+        Ok(finished)
     })();
     (made, spline)
+}
+
+/// The note for the one closed shell of `body` where it faces inward, as a hollow's does, and its
+/// surface model has other closed shells that are bodies of their own beside its open ones
+/// ([`skeleton::pieces`](crate::skeleton)): which of them it lies in is not seen from here.
+fn hollow_apart(ex: &Exchange, body: &ImportedBody, parts: &Assembled) -> Option<Note> {
+    let [shell] = body.shells.as_slice() else {
+        return None;
+    };
+    let turned = Note::TurnedShell {
+        shell: shell.entity,
+    };
+    if shell.role != ShellRole::Model || !parts.notes.contains(&turned) {
+        return None;
+    }
+    let model = ex.get(body.entity)?.record("SHELL_BASED_SURFACE_MODEL")?;
+    let closed = |&s: &u64| {
+        ex.get(s).is_some_and(|e| {
+            let is = |kind| e.record(kind).is_some();
+            is("CLOSED_SHELL") || is("ORIENTED_CLOSED_SHELL")
+        })
+    };
+    let shells = refs(body.entity, model, 1).ok()?;
+    (shells.iter().filter(|s| closed(s)).count() > 1).then_some(Note::ClosedShellWithin {
+        shell: shell.entity,
+        around: None,
+        why: HollowDoubt::BodyOfItsOwn,
+    })
 }
 
 /// One body of `ex` built as [`import`] builds it, under `opts`: [`build_closing_gaps`] when

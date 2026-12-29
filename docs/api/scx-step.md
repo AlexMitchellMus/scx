@@ -5,7 +5,7 @@
 
 **Purpose:** STEP import and export of solids and sheets, on `scx_p21`.
 
-**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 850 (850 with a doc comment)
+**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 851 (851 with a doc comment)
 
 ### Entry-point functions
 
@@ -113,6 +113,7 @@
 | `scx_step::FreePoint` | `struct FreePoint` | [curves.rs](../../crates/scx-step/src/curves.rs) | A point of a set. |
 | `scx_step::GapKind` | `enum GapKind` | [report.rs](../../crates/scx-step/src/report.rs) | The gap an accuracy was raised to enclose (research 74 §6.3). |
 | `GapKind::name` | `const fn name(self) -> &'static str` | [report.rs](../../crates/scx-step/src/report.rs) | A word for the gap. |
+| `scx_step::HollowDoubt` | `enum HollowDoubt` | [import.rs](../../crates/scx-step/src/import.rs) | Why a closed shell of a surface model was not read as a hollow (`Note::ClosedShellWithin`). |
 | `scx_step::Import` | `struct Import` | [import.rs](../../crates/scx-step/src/import.rs) | A read and the build of each of its bodies. |
 | `Import::all_built` | `fn all_built(&self) -> Vec<&Built>` | [import.rs](../../crates/scx-step/src/import.rs) | Every body built, those of the layers and of the construction geometry in their places among the others: what `Import::built` was when these were bodies too, for a caller that kept places in it. |
 | `scx_step::ImportReport` | `struct ImportReport` | [report.rs](../../crates/scx-step/src/report.rs) | The report of a read. |
@@ -942,6 +943,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::FreePoint` | `FreePoint` | [curves.rs](../../crates/scx-step/src/curves.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::GapKind` | `GapKind` | [report.rs](../../crates/scx-step/src/report.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::GeomCause` | `GeomCause` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
+| `scx_step::HollowDoubt` | `HollowDoubt` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::Import` | `Import` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::ImportReport` | `ImportReport` | [report.rs](../../crates/scx-step/src/report.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::ImportWarning` | `ImportWarning` | [report.rs](../../crates/scx-step/src/report.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |

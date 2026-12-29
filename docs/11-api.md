@@ -278,7 +278,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-gears`](api/scx-gears.md) | 6 | Gear features: toothed bodies and splines made from `scx-teeth` outlines (research 86 §3, tasks `FE4` and `FE6c`; research 89). | 78 |
 | [`scx-hlr`](api/scx-hlr.md) | 6 | Hidden-line removal on scx's own evaluators (research 74 §5, task HL1): views, scenes of placed bodies, and every face's silhouette in closed form. | 96 |
 | [`scx-mass`](api/scx-mass.md) | 6 | Mass properties of a body by boundary integrals over its faces (research 72 §2): the volume, the boundary's area, the first and second moments, one face's area and one edge's length. | 66 |
-| [`scx-check`](api/scx-check.md) | 7 | The body contract (research 72 §7, task CK1): `contract` proves a finished body is a manifold, closed, outward solid and returns it as `Proved`, the only way to build one. | 87 |
+| [`scx-check`](api/scx-check.md) | 7 | The body contract (research 72 §7, task CK1): `contract` proves a finished body is a manifold, closed, outward solid and returns it as `Proved`, the only way to build one. | 88 |
 | [`scx-stitch`](api/scx-stitch.md) | 8 | Stitching sheets into one body (74 §4.3, ST1 to ST3). | 56 |
 | [`scx-boolean`](api/scx-boolean.md) | 9 | The Boolean of two finished bodies: union, subtraction and intersection (research 72 §5, as ruled in §12.4 rows 3 and 4). | 143 |
 | [`scx-import-sc`](api/scx-import-sc.md) | 9 | solidcorex step-11 helper: opening the bodies solidcore saved (research 86 §7), without the pin. | 189 |
@@ -295,7 +295,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-blend`](api/scx-blend.md) | 12 | solidcorex layer 10: fillet and chamfer (research 80, tasks BL1-BL27). | 602 |
 | [`scx-hybrid`](api/scx-hybrid.md) | 12 | Revisioned solid adapters for external field nodes. | 106 |
 | [`scx-paths`](api/scx-paths.md) | 12 | Path features: space paths, sweeps along points or a helix, lofts to a point and projection onto a face (research 88 PT41; research 89). | 122 |
-| [`scx-step`](api/scx-step.md) | 12 | STEP import and export of solids and sheets, on `scx_p21`. | 850 |
+| [`scx-step`](api/scx-step.md) | 12 | STEP import and export of solids and sheets, on `scx_p21`. | 851 |
 | [`scx-surfacing`](api/scx-surfacing.md) | 12 | Surfacing features: fair, fill and bridge (research 88 PT31, PT32 and PT37; research 89). | 83 |
 | [`scx-cadir`](api/scx-cadir.md) | 13 | The neutral CAD model, and (from CD2) its reader into bodies and (from CD3) its writer back (research 86 §6, CD0 study). | 32 |
 | [`scx-iges`](api/scx-iges.md) | 13 | IGES 5.3 import and export of solids and sheets (research 88 PT20 and PT24, ported from the pin's `iges_out.rs` and `iges_in.rs`). | 33 |

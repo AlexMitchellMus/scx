@@ -148,7 +148,8 @@ pub use curves::{
 pub use error::StepError;
 pub use import::{
     Apart, AreaFault, AsSurfaces, Blocked, BuildError, Built, Curveless, DirectrixFault, GeomCause,
-    Import, LocalSplineFault, Note, Recognition, SourceSolid, TreeFault, Unbuilt, Waits,
+    HollowDoubt, Import, LocalSplineFault, Note, Recognition, SourceSolid, TreeFault, Unbuilt,
+    Waits,
 };
 pub use products::{
     BodiesCut, DanglingItem, Instance, LackingShape, LackingUses, LeftOutUse, MAX_PLACED,

@@ -26,7 +26,9 @@ pub enum ShellRole {
     /// (a lump) where every edge its faces use has two uses or more, else a sheet's, decided
     /// where the body is assembled, from those uses (rows PF3605 and PF3606; the pin's
     /// `Assembly::closed` over `Kind::Model`). The assembly makes the shells that do not
-    /// close [`ShellRole::Sheet`] and keeps this role on those that do.
+    /// close [`ShellRole::Sheet`] and keeps this role on those that do. One that faces inward
+    /// in another is that one's hollow, told where the body is finished
+    /// ([`Note::ClosedShellWithin`](crate::Note::ClosedShellWithin)).
     Model,
     /// A shell of a surface model read as the surface it is ([`ClosedModels::Surfaces`], and
     /// any of a `FACE_BASED_SURFACE_MODEL`, whose faces bound nothing), or a shell on its own in
