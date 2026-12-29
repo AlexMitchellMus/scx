@@ -14,6 +14,9 @@ use super::operations::{self, unbuilt};
 use super::swept::{degrees, in_degrees};
 use super::*;
 
+#[path = "discs/cubic.rs"]
+mod cubic;
+
 /// The curves a disc is swept along, drawn in the frame of a [`Place`], from #400 on.
 struct Drawing {
     place: Place,
@@ -841,17 +844,14 @@ fn curves_no_disc_is_swept_along() {
         let of = d.add(&format!("ELLIPSE('',#{frame},10.,5.)"));
         (of, of)
     };
+    // A non-polynomial spline which is not an arc.
     let spline: Draw = |d| {
-        let points = [
-            [0.0; 3],
-            [10.0, 0.0, 0.0],
-            [10.0, 10.0, 0.0],
-            [20.0, 10.0, 0.0],
-        ];
-        let points = d.list(&points);
+        let points = d.list(&cubic::INFLECTION);
         let of = d.add(&format!(
-            "B_SPLINE_CURVE_WITH_KNOTS('',3,({points}),.UNSPECIFIED.,.F.,.F.,(4,4),(0.,1.),\
-             .UNSPECIFIED.)"
+            "(BOUNDED_CURVE()B_SPLINE_CURVE(3,({points}),.UNSPECIFIED.,.F.,.F.)\
+             B_SPLINE_CURVE_WITH_KNOTS((4,4),(0.,1.),.UNSPECIFIED.)CURVE()\
+             GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,2.,1.,1.))\
+             REPRESENTATION_ITEM(''))"
         ));
         (of, of)
     };

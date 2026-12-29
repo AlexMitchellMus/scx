@@ -9,8 +9,10 @@
 //! `REPARAMETRISED_COMPOSITE_CURVE_SEGMENT` says.
 
 mod at;
+mod cubic;
 mod quadratic;
 
+pub(crate) use cubic::Cubic;
 pub(crate) use quadratic::Quadratic;
 
 use std::f64::consts::TAU;
@@ -75,6 +77,11 @@ impl Stretch {
         }
     }
 
+    /// The open cubic that it is, which a wall is fitted along.
+    pub(crate) fn cubic(&self) -> Option<Cubic> {
+        Cubic::of(&self.piece)
+    }
+
     /// How far (mm) the disc of `radius` goes at most where an end of the piece, its `last` or its first,
     /// is moved by `off` of its own parameter, either way: any distance where that is not known.
     fn strays(&self, off: f64, last: bool, [radius, zone]: [f64; 2]) -> f64 {
@@ -122,6 +129,9 @@ impl Stretch {
         if circle.is_none() && self.even {
             if let Some(quadratic) = Quadratic::of(&self.piece) {
                 return Some(quadratic.reaches(part, radius));
+            }
+            if let Some(cubic) = self.cubic() {
+                return cubic.reach(part, radius);
             }
             if let Some(pace) = pace(&self.piece, radius) {
                 return Some(of * pace);
@@ -816,12 +826,12 @@ fn cut(
             return fault(s.entity, DirectrixFault::Unsure);
         }
     }
-    // A fitted quadratic reports the wall bound even below the zone. Include
+    // A fitted wall reports the wall bound even below the zone. Include
     // uncertainty in the interior cuts as well as a snap to a curve end.
     let by = off.into_iter().zip(is_ends).filter(|(_, end)| *end);
     let mut most = by.map(|(by, _)| by).fold(0.0, f64::max);
     if let [s] = out.as_slice()
-        && s.quadratic(zone).is_some()
+        && (s.quadratic(zone).is_some() || s.cubic().is_some())
     {
         most = most.max(off[0]).max(off[1]);
     }

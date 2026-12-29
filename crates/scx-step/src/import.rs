@@ -679,7 +679,7 @@ pub enum DirectrixFault {
     /// It has a corner where this curve of it starts: its direction turns there by this angle, in
     /// radians.
     Corner(f64),
-    /// The disc reaches the minimum radius of curvature (mm) of an ellipse or a parabola, or goes past
+    /// The disc reaches the minimum radius of curvature (mm) of a smooth path, or goes past
     /// the centre of an arc (up to it in half a turn or more).
     Tight(f64),
     /// The swept wall could not be bounded within the allowed distance.
@@ -722,7 +722,7 @@ impl fmt::Display for DirectrixFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Kind => f.write_str(
-                "expected lines and circular arcs, or a full ellipse or one piece of a parabola for a solid disc",
+                "expected lines and circular arcs, or a full ellipse, one piece of a parabola or one piece of a cubic for a solid disc",
             ),
             Self::Corner(angle) => write!(
                 f,
@@ -1275,7 +1275,7 @@ pub enum Note {
     /// What a disc (`SWEPT_DISK_SOLID`) is swept along is a little off what it can be, as rounded
     /// numbers put it, and is moved there: a parameter to the end of the curve, or to where the
     /// circle is whole; and what follows a joint to go on where, and the way, what is before it ends.
-    /// Said where that is farther than the document's zone. For a full ellipse or a piece of a parabola this always
+    /// Said where that is farther than the document's zone. For a fitted wall this always
     /// includes the bound on the distance from the fitted wall to the true swept wall.
     DirectrixMoved {
         /// The solid.
