@@ -14,11 +14,14 @@
 use core::f64::consts::PI;
 use core::ops::RangeInclusive;
 
-use scx_brep::Document;
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope, check};
+use scx_make::block;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -26,6 +29,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, OffsetError, Shelled, shell};
 use scx_planar::{Corner, Region, Segment};
+use scx_surface::Surface;
 use scx_taper::{Span, Taper, extrude};
 
 const MODES: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
@@ -207,6 +211,30 @@ fn a_drafted_rounded_box_is_shelled_at_every_draft() {
     }
 }
 
+/// Leaning in, a corner of radius 3 has 0.88 left at the top: less than the wall, so inside it runs
+/// out to a point on the way up, and above that the walls meet in an edge (row `PF12069`).
+#[test]
+fn a_corner_that_runs_out_inside_the_wall_ends_in_a_point() {
+    let outline = Outline::rectangle(28.0, 18.0, 3.0);
+    outline.holds([12.0, -10.0, 1.0], 19);
+    outline.holds([12.0, -5.0, 2.5], 19);
+    Outline::triangle(40.0, 30.0, 3.0).holds([12.0, -5.0, 2.5], 15);
+}
+
+/// Leaning out, the corner is used up at the floor and comes back above it.
+#[test]
+fn a_corner_that_begins_above_the_floor_begins_in_a_point() {
+    Outline::rectangle(28.0, 18.0, 3.0).holds([20.0, 9.0, 4.0], 19);
+}
+
+/// A wall thicker than the corner is all the way up leaves none of it inside, as in a straight box.
+#[test]
+fn a_corner_used_up_all_the_way_up_is_sharp_inside() {
+    let outline = Outline::rectangle(28.0, 18.0, 3.0);
+    outline.holds([12.0, -5.0, 4.0], 15);
+    outline.holds([12.0, 5.0, 5.0], 15);
+}
+
 /// A wall as thick as the corner's radius uses the corner up exactly, however sharp the corner: the
 /// radius of an arc given by its ends is off the number written by its rounding (row `PF12072`).
 #[test]
@@ -228,4 +256,121 @@ fn a_wall_as_thick_as_a_triangle_s_corner_leaves_it_sharp_inside() {
 fn a_wall_a_hair_under_a_triangle_s_corners_leaves_them_all_round() {
     Outline::triangle(24.0, 20.0, 2.5).holds_told([12.0, 0.0, 2.499_994_3], 12..=15, true);
     Outline::triangle(14.0, 40.0, 2.0).holds_told([12.0, 0.0, 1.999_998], 12..=15, true);
+}
+
+/// A drafted box 56 by 42 with corners of 8, 12 high, its walls leaning in by 1 in 2, cut off by a
+/// plane that meets the height `z` at `x = 10 + b z`, where `b = -0.5 + h / 12`: the wall there
+/// leans `h` more than the others over the height. On the far side in x where `far`, which changes
+/// the order its faces come in. With its top.
+fn trimmed(h: f64, far: bool, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    let sign = if far { -1.0 } else { 1.0 };
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let span = Span::new(Length::ZERO, Length::from_mm(12.0));
+    let taper = Taper::new(fmath::atan2(0.5, 1.0), Corner::Extend);
+    let region = Outline::rectangle(56.0, 42.0, 8.0).region();
+    let whole = extrude(&region, &frame, span, taper, cx).unwrap().body;
+    let out = Vec3::new(sign, 0.0, 0.5 - h / 12.0);
+    let on = Point3::new(sign * 10.0, 0.0, 0.0);
+    let past = Frame::new(on, out, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let corner = on - past.x().as_vec() * 100.0 - past.y().as_vec() * 100.0;
+    let past = Frame::new(corner, out, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let size = [200.0, 200.0, 100.0].map(Length::from_mm);
+    let off = block(&past, size, cx).unwrap().body;
+    let cut = boolean(&whole, &off, BooleanOp::Subtract, cx).unwrap().body;
+    let mut tops = cut.faces().filter(|f| {
+        let mut on = f.uses().map(|u| u.start().point().z);
+        on.all(|z| (z - 12.0).abs() < 1e-6)
+    });
+    let top = tops.next().unwrap().id();
+    assert!(tops.next().is_none());
+    drop(tops);
+    (cut, top)
+}
+
+/// How far the inner wall behind the cut of [`trimmed`] stands from the wall `t` within it, along
+/// its normal at the top's height, where the cavity opens.
+fn miss(body: &Brep, h: f64, far: bool, t: f64) -> f64 {
+    let sign = if far { -1.0 } else { 1.0 };
+    let b = -0.5 + h / 12.0;
+    let (long, asked) = (fmath::hypot(1.0, b), 10.0 + 12.0 * b);
+    let walls = body.faces().filter_map(|f| {
+        let Surface::Plane(p) = f.surface() else {
+            return None;
+        };
+        let (n, o) = (p.frame().z().as_vec(), p.frame().origin());
+        // its place on the axis' plane y = 0 at the top's height
+        let x = o.x - n.z * (12.0 - o.z) / n.x + n.y * o.y / n.x;
+        let along = (n.x * sign).abs() > 0.8 && n.y.abs() < 1e-6;
+        (along && sign * x > -1.0 && sign * x < 9.0).then_some(sign * x)
+    });
+    let inner = walls.fold(f64::INFINITY, f64::min);
+    (inner - (asked - t * long)) / long
+}
+
+/// One side leans a little otherwise than the rest (row `PF12069`). The cavity's walls are its
+/// faces' own offsets, or the shell is refused by name: a drafted extrusion with one slope for all
+/// would put that wall 1.15e-5 from its place at the top, within the tolerance half way up. Off by a
+/// millionth it is declined too: where a corner runs out hangs on the walls many times over.
+#[test]
+fn a_side_that_leans_otherwise_keeps_its_own_offset() {
+    for (proofs, far) in MODES.into_iter().flat_map(|m| [(m, false), (m, true)]) {
+        for h in [
+            0.0, 1.0e-9, -1.0e-9, 1.0e-6, -1.0e-6, 1.98e-5, -1.98e-5, 2.1e-5, 1.0e-3,
+        ] {
+            let case = format!("{h}, far {far}, {proofs:?}");
+            with_cx(proofs, |cx| {
+                let (body, top) = trimmed(h, far, cx);
+                let wall = Length::from_mm(-4.0);
+                match shell(&body, &[top], wall, Join::Extend, cx) {
+                    Ok(done) => {
+                        let off = miss(&done.body, h, far, 4.0).abs();
+                        assert!(off <= 1.0e-8, "{case}: {off}");
+                        assert!(h.abs() < 1.0e-8, "{case}: built");
+                        let report = check(&done.body, cx, Scope::Full).unwrap();
+                        assert!(report.is_clean(), "{case}: {report:?}");
+                    }
+                    Err(e) => {
+                        assert!(h.abs() > 1.0e-8, "{case}: {e:?}");
+                        assert_eq!(e.kind(), ErrorKind::Refused, "{case}: {e:?}");
+                    }
+                }
+                // What the declined route read is told, whichever way it went on.
+                assert!(h.abs() < 1.0e-8 || cx.scratch.unreported() > 0, "{case}");
+            });
+        }
+    }
+}
+
+/// Every step of the drafted cavity is on one budget: a grant that ends in the reading, the
+/// sections, the extrusion or the cut is spent, not a refusal of the shape; and the whole of it, as
+/// the report tells it, is enough for the shell with as much again for the parts given a share.
+#[test]
+fn a_short_grant_ends_the_drafted_cavity_wherever_it_runs_out() {
+    let outline = Outline::rectangle(28.0, 18.0, 3.0);
+    let doc = Document::default();
+    let made = with_cx(Proofs::Prove, |cx| {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let span = Span::new(Length::ZERO, Length::from_mm(12.0));
+        let taper = Taper::new(PI / 18.0, Corner::Extend);
+        extrude(&outline.region(), &frame, span, taper, cx).unwrap()
+    });
+    let run = |limit: u64, stop: &Stop| {
+        let (mut scratch, short) = (Scratch::new(), Settings::new().with_budget(limit));
+        let mut cx = Cx::new(&doc, &short, &mut scratch, stop, &NoTrace);
+        let wall = Length::from_mm(-1.0);
+        shell(&made.body, &made.faces.ends, wall, Join::Extend, &mut cx).map(|d| d.report.work)
+    };
+    let going = Stop::new();
+    let work = run(u64::MAX, &going).unwrap();
+    assert!(work > 100, "{work}");
+    for part in 0..40 {
+        let limit = work * part / 40;
+        let e = run(limit, &going).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {work}: {e:?}");
+    }
+    assert!(run(2 * work, &going).is_ok());
+    let stop = Stop::new();
+    stop.set();
+    let e = run(u64::MAX, &stop).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
 }
