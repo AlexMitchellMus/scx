@@ -11,7 +11,7 @@
 
 use core::f64::consts::PI;
 
-use scx_bodyq::{FlushContact, FlushDoubt, flush_contact};
+use scx_bodyq::{BodyqError, FlushContact, FlushDoubt, flush_contact};
 use scx_boolean::{Contact, Interference, interference};
 use scx_brep::{Brep, Face};
 use scx_make::{Turn, revolve};
@@ -228,5 +228,83 @@ fn a_band_on_its_head_across_an_edge_has_its_half() {
         let area = 2.0 * PI * R * R * share;
         let turned = part(180.0, band, [4.0, R], Turn::Full);
         flush(&seat, &turned, area, &format!("{band:?}"));
+    }
+}
+
+/// A cap a hundredth of a millimetre high on a ball a kilometre in radius is flush over its own
+/// area, `4 pi R^2 sin^2(h / 2R)`, at both poles, leaning or not. Its area was rounded away: it was the
+/// difference of two areas down to the equator, 7e12 each.
+#[test]
+fn a_low_cap_on_a_large_ball_keeps_its_area() {
+    for radius in [4096.0_f64, 1_048_576.0] {
+        for h in [0.01, 0.02] {
+            let high = (h / radius).to_degrees();
+            let half = sind(0.5 * high);
+            let want = 4.0 * PI * radius * radius * half * half;
+            for (seat, cap) in [
+                ([-90.0, 0.0], [-90.0, high - 90.0]),
+                ([0.0, 90.0], [90.0 - high, 90.0]),
+            ] {
+                let seat = part(0.0, seat, [radius, radius + 10.0], Turn::Full);
+                for lean in [0.0, 10.0] {
+                    let cap = part(lean, cap, [radius - 10.0, radius], Turn::Full);
+                    for got in [contact(&seat, &cap), contact(&cap, &seat)] {
+                        let what = format!("{h} on {radius} leaning {lean}: {got:?}");
+                        assert!(got.unsettled.is_empty(), "{what}");
+                        assert_eq!(got.flush.len(), 1, "{what}");
+                        let area = got.flush[0].area;
+                        assert!(
+                            (area - want).abs() < 1e-4 * want,
+                            "{area} not {want}, {what}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether a band lies in a ring is asked in the band's own terms, whichever of the two comes
+/// first: with radii 2e-6 to either side of 5, and the ring's edge clear of the band by the margin
+/// asked, a hair less and a hair more, the two orders give one answer.
+#[test]
+fn the_order_does_not_decide_what_lies_inside() {
+    let band = part(10.0, [-5.0, 5.0], [4.0, R - 2e-6], Turn::Full);
+    for (clear, inside) in [(7.99999e-6, false), (8e-6, false), (8.00001e-6, true)] {
+        let top = 15.0 + f64::to_degrees(clear);
+        let ring = part(0.0, [-60.0, top], [R + 2e-6, 6.0], Turn::Full);
+        let (a, b) = (contact(&ring, &band), contact(&band, &ring));
+        let n = |f: &FlushContact| [f.flush.len(), f.unsettled.len()];
+        let want = if inside { [1, 0] } else { [0, 1] };
+        assert_eq!([n(&a), n(&b)], [want, want], "clear by {clear}");
+        if inside {
+            let (a, b) = (&a.flush[0], &b.flush[0]);
+            assert_eq!(a.area.to_bits(), b.area.to_bits());
+            assert_eq!(a.chart, b.chart, "the band's own");
+        }
+    }
+}
+
+/// Any grant short of what a query took ends it as exhausted, never with another answer: where a
+/// part lies inside the other and where, after both walks, neither does.
+#[test]
+fn a_short_grant_is_never_another_answer() {
+    let ring = part(0.0, [-60.0, 60.0], [R, 6.0], Turn::Full);
+    for (lean, flush) in [(17.0, 1), (77.0, 0)] {
+        let band = part(lean, [-5.0, 5.0], [4.0, R], Turn::Full);
+        let ask = |grant: u64| {
+            let mut budget = Budget::new(grant);
+            let got = flush_contact(&ring, &band, &mut budget, &Stop::new());
+            (got, budget.used())
+        };
+        let (full, _) = ask(1 << 22);
+        assert_eq!(full.unwrap().flush.len(), flush);
+        for grant in 0..60 {
+            match ask(grant).0 {
+                Ok(got) => assert_eq!(got.flush.len(), flush, "{grant}"),
+                Err(e) => assert!(matches!(e, BodyqError::Exhausted { .. }), "{grant}: {e}"),
+            }
+        }
+        assert!(ask(5).0.is_err(), "less than the walks alone");
     }
 }
