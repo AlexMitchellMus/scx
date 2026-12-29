@@ -54,7 +54,8 @@ pub enum FanRefusal {
     ShareEdge,
     /// The edges to be joined along a touch ([`crate::join_touching_edges`]) are not on one curve.
     Curves,
-    /// The faces' order about an edge joined along a touch is not proved.
+    /// An order a join along a touch rests on is not proved: of the faces about the joined edge, or
+    /// along the curve, of ends that stand within the resolution of one another.
     Order,
     /// An operation took one side's edge of a touch whole, and the two sides still run within the
     /// resolution of one another along the line.
@@ -70,7 +71,7 @@ impl fmt::Display for FanRefusal {
             Self::ShareEdge => "the two vertices bound one edge",
             Self::Curves => "the edges of the touch are not on one curve",
             Self::Grazes => "the parts still touch along a line where one has no edge left",
-            Self::Order => "the faces' order about the edge of the touch is not proved",
+            Self::Order => "the order of the faces about the edge of the touch, or of the edges' ends along it, is not proved",
         })
     }
 }

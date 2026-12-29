@@ -360,9 +360,13 @@ pub(crate) fn fans(
         .map(|(end, _)| end)
         .collect();
     let mut fan: Vec<usize> = (0..all.len()).collect();
-    let find = |end: End| all.iter().position(|&x| x == end);
+    // in order, as the map gave them
+    let find = |end: End| all.binary_search(&end).ok();
     let mut join = |a: End, b: End| -> Option<()> {
         let (a, b) = (*fan.get(find(a)?)?, *fan.get(find(b)?)?);
+        if a == b {
+            return Some(());
+        }
         for f in &mut fan {
             if *f == a.max(b) {
                 *f = a.min(b);

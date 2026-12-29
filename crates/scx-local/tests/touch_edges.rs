@@ -6,7 +6,8 @@
 //!   one edge back;
 //! - where one side's edge was cut since, the join shares each piece;
 //! - two pockets touching along a line come apart across the space;
-//! - an edge of two faces is left, and edges on two lines do not join.
+//! - an edge of two faces is left, and edges on two lines do not join;
+//! - each is paid for: a grant one short of the work, or none, ends it, and so does a stop.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -22,6 +23,7 @@ use scx_local::{
 };
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -170,4 +172,123 @@ fn what_is_no_touch_is_left() {
             .unwrap()
             .is_none()
     );
+}
+
+/// `body` with the edge `e` cut at the shares `at` of its interval.
+fn cut_at(body: &Brep, e: EdgeId, at: &[f64]) -> Brep {
+    let EdgeShape::Curve { interval, .. } = body.edge(e).unwrap().shape() else {
+        panic!("a line");
+    };
+    let at: Vec<f64> = (at.iter())
+        .map(|t| interval.min() + t * (interval.max() - interval.min()))
+        .collect();
+    let mut draft = body.edit();
+    draft.split_edge_at(e, &at).unwrap();
+    draft.finish(&doc()).unwrap().0
+}
+
+/// The blocks apart, with the edge of each on the line.
+fn apart() -> (Brep, Vec<EdgeId>) {
+    let body = blocks();
+    let line = on_line(&body)[0];
+    let split = with_cx(|cx| split_touching_edge(&body, line, TouchSide::Material, cx));
+    let split = split.unwrap().unwrap();
+    (split.done.body, split.edges)
+}
+
+#[test]
+fn sides_cut_at_other_places_share_every_piece() {
+    let (body, sides) = apart();
+    let body = cut_at(&body, sides[0], &[0.25, 0.7]);
+    let body = cut_at(&body, sides[1], &[0.4, 0.55]);
+    let back = with_cx(|cx| join_touching_edges(&body, &on_line(&body), cx));
+    let back = back.unwrap().unwrap().body;
+    let mut long: Vec<f64> = (on_line(&back).into_iter())
+        .map(|e| {
+            let e = back.edge(e).unwrap();
+            assert_eq!(e.fins().len(), 4);
+            e.start().point().distance(e.end().point())
+        })
+        .collect();
+    long.sort_by(f64::total_cmp);
+    for (got, want) in long.iter().zip([0.15, 0.15, 0.15, 0.25, 0.3]) {
+        assert!((got - want).abs() < 1e-12, "{long:?}");
+    }
+    // the 23 edges and 14 vertices of the blocks, and one of each for every cut
+    assert_eq!(counts(&back), [12, 27, 18]);
+    clean(&back);
+    assert!((vol(&back) - 2.0).abs() < 1e-12);
+}
+
+#[test]
+fn cuts_within_the_zone_are_one_and_a_longer_run_is_refused() {
+    let (body, sides) = apart();
+    let near = cut_at(&cut_at(&body, sides[0], &[0.25]), sides[1], &[0.250_005]);
+    let back = with_cx(|cx| join_touching_edges(&near, &on_line(&near), cx));
+    let back = back.unwrap().unwrap().body;
+    assert_eq!(counts(&back), [12, 24, 15]);
+    clean(&back);
+    // 9e-6 and then 2e-6 apart, 1.1e-5 in all
+    let run = cut_at(
+        &cut_at(&body, sides[0], &[0.25, 0.250_011]),
+        sides[1],
+        &[0.250_009],
+    );
+    assert_eq!(
+        with_cx(|cx| join_touching_edges(&run, &on_line(&run), cx)).unwrap_err(),
+        LocalError::Refused(LocalRefusal::Fans(FanRefusal::Order))
+    );
+}
+
+/// `f` on a grant of `limit` units, with what its scratch was charged.
+fn granted<T>(
+    limit: u64,
+    f: impl FnOnce(&mut scx_brep::op::Cx<'_>) -> Result<Option<T>, LocalError>,
+) -> (Result<Option<T>, LocalError>, u64) {
+    let d = doc();
+    let mut plain = PlainCx::with_budget(limit);
+    let got = f(&mut plain.cx(&d));
+    (got, plain.charged())
+}
+
+/// `f` builds on the grant `work` it reports, and on every grant tried below it runs out.
+fn paid_for<T>(work: u64, f: impl Fn(&mut scx_brep::op::Cx<'_>) -> Result<Option<T>, LocalError>) {
+    let (got, charged) = granted(work, &f);
+    assert!(got.unwrap().is_some());
+    assert_eq!(charged, work);
+    let short = [0, 1, work / 4, work / 2, work - 2, work - 1];
+    for grant in short {
+        let (got, charged) = granted(grant, &f);
+        let Err(e) = got else {
+            panic!("built on {grant} of {work}");
+        };
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant} of {work}");
+        assert!(charged > grant, "{charged} on {grant}");
+    }
+}
+
+#[test]
+fn the_split_and_the_join_are_paid_for() {
+    let body = blocks();
+    let line = on_line(&body)[0];
+    let split =
+        |cx: &mut scx_brep::op::Cx<'_>| split_touching_edge(&body, line, TouchSide::Material, cx);
+    let work = with_cx(split).unwrap().unwrap().done.report.work;
+    paid_for(work, split);
+
+    let (body, sides) = apart();
+    let mut works = Vec::new();
+    for n in [20_u32, 40, 80] {
+        let at: Vec<f64> = (1..=n).map(|k| f64::from(k) / f64::from(n + 1)).collect();
+        let cut = cut_at(&body, sides[0], &at);
+        let line = on_line(&cut);
+        let join = |cx: &mut scx_brep::op::Cx<'_>| join_touching_edges(&cut, &line, cx);
+        let done = with_cx(join).unwrap().unwrap();
+        assert_eq!(on_line(&done.body).len(), at.len() + 1);
+        paid_for(done.report.work, join);
+        works.push(done.report.work as f64);
+    }
+    // twice the cuts cost about twice the work, not four times
+    assert!(works[1] / works[0] < 2.5, "{works:?}");
+    assert!(works[2] / works[1] < 2.5, "{works:?}");
 }
