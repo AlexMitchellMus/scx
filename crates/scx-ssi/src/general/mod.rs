@@ -1779,6 +1779,7 @@ fn traced_over(
             (found.floor(), within.mm()),
             &crossings,
             rule,
+            keep.as_mut().map(|(st, ids)| (&mut **st, *ids)),
             budget,
             stop,
         ),

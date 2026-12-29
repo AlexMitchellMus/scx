@@ -630,14 +630,6 @@ pub(super) fn field_side_kept(
 ) -> Option<(usize, Implicit)> {
     let [a, b] = s;
     let [ae, be] = e;
-    let cost = |form: Option<Implicit>, other: &Surface, ext: &Extent2d| {
-        form.map(|f| {
-            let degrees = other.to_nurbs(ext).map_or(usize::MAX / 8, |n| {
-                n.degree(ParamAxis::U) + n.degree(ParamAxis::V)
-            });
-            (f.degree().saturating_mul(degrees), f)
-        })
-    };
     // A planar NURBS patch's plane, proved (row PF2114), is a form only where neither side
     // has an analytic one: as the pin fits forms to a pair of NURBS patches alone
     // (`patches::algebraic`), and an analytic side's form is exact.
@@ -645,15 +637,25 @@ pub(super) fn field_side_kept(
         (None, None) => (kept_plane(keep, 0, a, ae), kept_plane(keep, 1, b, be)),
         forms => forms,
     };
-    match (cost(fa, b, be), cost(fb, a, ae)) {
-        (Some((x, f)), Some((y, g))) => {
+    match (fa, fb) {
+        (Some(f), Some(g)) => {
+            // Only competing forms need ranking. Restricting the other
+            // surface to a box just to read its degrees can split a
+            // dense net several times per cell of a traced intersection.
+            let cost = |form: &Implicit, other: &Surface, ext: &Extent2d| {
+                let degrees = other.to_nurbs(ext).map_or(usize::MAX / 8, |n| {
+                    n.degree(ParamAxis::U) + n.degree(ParamAxis::V)
+                });
+                form.degree().saturating_mul(degrees)
+            };
+            let (x, y) = (cost(&f, b, be), cost(&g, a, ae));
             let order = (y, g.degree()).cmp(&(x, f.degree()));
             let second = order == Ordering::Less
                 || (order == Ordering::Equal && net_before((a, ae), (b, be), zone));
             Some(if second { (1, g) } else { (0, f) })
         }
-        (Some((_, f)), None) => Some((0, f)),
-        (None, Some((_, g))) => Some((1, g)),
+        (Some(f), None) => Some((0, f)),
+        (None, Some(g)) => Some((1, g)),
         (None, None) => None,
     }
 }
@@ -7717,6 +7719,7 @@ pub(crate) fn trace(
         (floor, bar),
         crossings,
         Rule::CERTIFIED,
+        None,
         budget,
         stop,
     )
@@ -7733,6 +7736,7 @@ pub(crate) fn trace_by(
     (floor, bar): (f64, f64),
     crossings: &[super::RimCrossing],
     rule: Rule,
+    keep: Keep<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Traced>, SsiError> {
@@ -7747,7 +7751,12 @@ pub(crate) fn trace_by(
     } else {
         (sb, sa, eb, ea)
     };
-    if coincide::routed([ns, fs], ne, &form, tol, budget, stop)?
+    let keep = if nside == 0 {
+        keep
+    } else {
+        super::pieces::turned(keep)
+    };
+    if coincide::routed([ns, fs], ne, &form, tol, keep, budget, stop)?
         && let Some(at) = coincide::region([ns, fs], [ne, fe], &form, tol, budget, stop)?
     {
         let region = SharedRegion::InBothFaces(at);
