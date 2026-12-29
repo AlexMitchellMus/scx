@@ -562,7 +562,8 @@ impl<'f> Tr<'f> {
 
     /// The pieces of a trim loop as `read` gives them. Some files state a range that is not
     /// their curves' (0 to 1 over knots that run further): where the pieces don't meet as they
-    /// are stated, and more or as many of them do with their B-splines whole, those are taken.
+    /// are stated, and they fit as well or better with their B-splines whole ([`Fit`]), those
+    /// are taken.
     fn trim_loop(&mut self, read: impl Fn(&mut Self) -> R<Vec<Seg>>) -> R<Vec<Seg>> {
         let before = self.cuts;
         let stated = read(self)?;
@@ -570,17 +571,19 @@ impl<'f> Tr<'f> {
             return Ok(stated);
         }
         let tol = self.tol;
-        let open = |l: &[Seg]| {
-            let next = l.iter().cycle().skip(1);
-            let miss = |(p, n): (&Seg, &Seg)| !meets(p.b, n.a, p.length().min(n.length()), tol);
-            l.iter().zip(next).filter(|j| miss(*j)).count()
+        let fit = |l: &[Seg]| {
+            let joints = l.iter().zip(l.iter().cycle().skip(1));
+            Fit::of(
+                joints.map(|(p, n)| (p.b, n.a, p.length().min(n.length()))),
+                tol,
+            )
         };
-        let open_stated = open(&stated);
-        if open_stated == 0 {
+        let as_stated = fit(&stated);
+        if as_stated == Fit::DIRECT {
             return Ok(stated);
         }
         Ok(match self.reading_whole(read) {
-            Ok(whole) if open(&whole) <= open_stated => whole,
+            Ok(whole) if fit(&whole) <= as_stated => whole,
             _ => stated,
         })
     }
@@ -1690,12 +1693,16 @@ fn brep_edge(t: &mut Tr<'_>, sw: &mut Sewer, list: i64, ndx: i64, xf: &Xf) -> R<
     let before = t.cuts;
     let mut segs = t.curve(curve, xf, 0)?;
     if let ([s], true) = (segs.as_slice(), t.cuts > before) {
-        let ends = |a: V3, b: V3| [(s.a, a), (s.b, b)];
-        let fits = |ends: [(V3, V3); 2]| ends.iter().all(|(p, q)| meets(*p, *q, s.length(), t.tol));
-        // A stated range that doesn't end at the vertices is not the edge's; those bound the
-        // whole spline.
-        if !fits(ends(a, b)) && !fits(ends(b, a)) {
-            segs = t.whole_curve(curve, xf, 0)?;
+        // A stated range that ends away from the vertices is not the edge's: those bound the whole
+        // spline, wherever on it they are. One that nearly ends there is, unless the whole
+        // spline's ends are as near or nearer.
+        let as_stated = Fit::between(s, a, b, t.tol);
+        if as_stated != Fit::DIRECT
+            && let Ok(whole) = t.whole_curve(curve, xf, 0)
+            && let [w] = whole.as_slice()
+            && (as_stated.open > 0 || Fit::between(w, a, b, t.tol) <= as_stated)
+        {
+            segs = whole;
         }
     }
     let [s] = segs.as_slice() else {
@@ -1830,11 +1837,44 @@ fn head_to_tail(segs: Vec<Seg>, start: Option<V3>, tol: f64) -> Vec<Seg> {
         .collect()
 }
 
-/// Whether two piece ends are one vertex: within `tol`, or a near miss no wider than
-/// [`MAX_TRIM_GAP`] and small next to `length`, the shorter piece's.
-fn meets(p: V3, q: V3, length: f64, tol: f64) -> bool {
-    let gap = norm(sub(p, q));
-    gap <= tol || (gap <= MAX_TRIM_GAP && gap <= MAX_TRIM_GAP_SHARE * length)
+/// How well curve ends meet the ends they should; less is better. Ends that meet within the
+/// file's tolerance beat any that have to be moved onto each other.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+struct Fit {
+    /// Ends too far apart to be one vertex.
+    open: usize,
+    /// The gaps wider than the file's tolerance, added up.
+    gaps: f64,
+}
+
+impl Fit {
+    /// Every end meets as it is.
+    const DIRECT: Fit = Fit { open: 0, gaps: 0.0 };
+
+    /// The fit of `joints`: the two ends at each, and the length of the shorter piece there.
+    fn of(joints: impl Iterator<Item = (V3, V3, f64)>, tol: f64) -> Fit {
+        joints.fold(Fit::DIRECT, |mut fit, (p, q, length)| {
+            let gap = norm(sub(p, q));
+            if gap <= tol {
+                return fit;
+            }
+            fit.gaps += gap;
+            fit.open += usize::from(gap > MAX_TRIM_GAP || gap > MAX_TRIM_GAP_SHARE * length);
+            fit
+        })
+    }
+
+    /// The fit of an edge's curve between its vertices, whichever way it runs.
+    fn between(s: &Seg, a: V3, b: V3, tol: f64) -> Fit {
+        let way = |a: V3, b: V3| {
+            Fit::of(
+                [(s.a, a, s.length()), (s.b, b, s.length())].into_iter(),
+                tol,
+            )
+        };
+        let (along, against) = (way(a, b), way(b, a));
+        if against < along { against } else { along }
+    }
 }
 
 /// The model-space curves of a boundary (141), each in its sense.

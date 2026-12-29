@@ -2122,7 +2122,12 @@ enum Bounds {
 }
 
 /// The file of a face of the plane z = 0 inside `ring`: each curve with its two ends.
-fn plane_face(mut f: Iges, ring: &[(i64, [V; 2])], how: Bounds) -> String {
+fn plane_face(f: Iges, ring: &[(i64, [V; 2])], how: Bounds) -> String {
+    plane_face_against(f, ring, how, 0)
+}
+
+/// [`plane_face`] whose curve `against` runs against the loop.
+fn plane_face_against(mut f: Iges, ring: &[(i64, [V; 2])], how: Bounds, against: i64) -> String {
     let base = f.patch([
         [-9.0, -9.0, 0.0],
         [9.0, -9.0, 0.0],
@@ -2142,15 +2147,16 @@ fn plane_face(mut f: Iges, ring: &[(i64, [V; 2])], how: Bounds) -> String {
         Bounds::Boundary => {
             let mut b = vec![0, 2, base, n];
             for (c, _) in ring {
-                b.extend([*c, 1, 0]);
+                b.extend([*c, if *c == against { 2 } else { 1 }, 0]);
             }
             let b = f.add(141, 0, 0, &ints(&b));
             f.add(143, 0, 0, &ints(&[0, base, 1, b]));
         }
         Bounds::Edges => {
             let mut v = vec![(2 * n).to_string()];
-            for (_, ends) in ring {
-                v.extend(ends.iter().flat_map(|p| Iges::reals(p)));
+            for (c, [a, b]) in ring {
+                let ends = if *c == against { [b, a] } else { [a, b] };
+                v.extend(ends.iter().flat_map(|p| Iges::reals(*p)));
             }
             let v = f.add(502, 1, 0, &v);
             let (mut e, mut l) = (vec![n], vec![n]);
@@ -2158,8 +2164,8 @@ fn plane_face(mut f: Iges, ring: &[(i64, [V; 2])], how: Bounds) -> String {
                 e.extend([*c, v, 2 * k - 1, v, 2 * k]);
             }
             let e = f.add(504, 1, 0, &ints(&e));
-            for k in 1..=n {
-                l.extend([0, e, k, 1, 0]);
+            for (k, (c, _)) in (1..).zip(ring) {
+                l.extend([0, e, k, i64::from(*c != against), 0]);
             }
             let l = f.add(508, 1, 0, &ints(&l));
             let face = f.add(510, 1, 0, &ints(&[base, 1, 1, l]));
@@ -2207,6 +2213,86 @@ fn a_stated_range_that_does_not_fit_the_face_is_not_its_curves() {
                 "{how:?} {span:?}, {a} to {b}: {got}, not {want}"
             );
         }
+    }
+}
+
+/// The area under the parabola from 2 to `end`, whose upper side states the range `span` of the
+/// knots 2 to 4, the loop running either way round.
+fn area_to(end: f64, span: [f64; 2], how: Bounds, turned: bool) -> f64 {
+    let mut f = Iges::default();
+    let top = parabola(&mut f, 2, &[2., 2., 2., 3., 4., 4., 4.], span, 1.0);
+    let at = |x: f64, y: f64| [x, y, 0.0];
+    let mut corners = [at(2.0, 4.0), at(end, end * end), at(end, 0.0), at(2.0, 0.0)];
+    if turned {
+        corners.swap(0, 1);
+        corners.swap(2, 3);
+    }
+    let [a, b, c, d] = corners;
+    let mut ring = vec![(top, [a, b])];
+    for (p, q) in [(b, c), (c, d), (d, a)] {
+        ring.push((f.line(p, q), [p, q]));
+    }
+    area_of(&plane_face_against(
+        f,
+        &ring,
+        how,
+        if turned { top } else { 0 },
+    ))
+}
+
+/// A stated range that ends a little short of its corner could be stretched onto it. Where the
+/// whole spline meets the corner as it is, that is the curve; where the part does, the part is.
+#[test]
+fn a_curve_that_meets_its_corner_beats_one_that_could_be_moved_there() {
+    for how in EVERY {
+        for turned in [false, true] {
+            for (end, stated) in [(4.0, 3.99), (4.0, 3.9999), (4.0, 3.98), (3.99, 3.99)] {
+                let got = area_to(end, [2.0, stated], how, turned);
+                let want = (end * end * end - 8.0) / 3.0;
+                assert!(
+                    (got - want).abs() < 1e-9 * want,
+                    "{how:?}, turned {turned}, to {end}, stated {stated}: {got}, not {want}"
+                );
+            }
+        }
+    }
+}
+
+/// Where neither the part nor the whole spline meets the corner, the nearer one is taken.
+#[test]
+fn of_two_curves_that_miss_their_corner_the_nearer_is_taken() {
+    for how in EVERY {
+        for turned in [false, true] {
+            for (end, whole) in [(3.998, true), (3.992, false)] {
+                let got = area_to(end, [2.0, 3.99], how, turned);
+                let as_whole = area_to(end, [2.0, 4.0], how, turned);
+                assert_eq!(
+                    got == as_whole,
+                    whole,
+                    "{how:?}, turned {turned}, to {end}: {got}, whole {as_whole}"
+                );
+            }
+        }
+    }
+}
+
+/// A gap elsewhere in the loop, which both readings have, doesn't cost a part its range.
+#[test]
+fn a_gap_elsewhere_in_the_loop_leaves_a_stated_range_alone() {
+    for how in [Bounds::OnSurface, Bounds::Boundary] {
+        let mut f = Iges::default();
+        let top = parabola(&mut f, 2, &[2., 2., 2., 3., 4., 4., 4.], [2.0, 3.0], 1.0);
+        let at = |x: f64, y: f64| [x, y, 0.0];
+        let mut ring = vec![(top, [at(2.0, 4.0), at(3.0, 9.0)])];
+        for (p, q) in [
+            (at(3.0, 9.0), at(3.0, 0.04)),
+            (at(3.0, 0.0), at(2.0, 0.0)),
+            (at(2.0, 0.0), at(2.0, 4.0)),
+        ] {
+            ring.push((f.line(p, q), [p, q]));
+        }
+        let got = area_of(&plane_face(f, &ring, how));
+        assert!((got - 19.0 / 3.0).abs() < 0.03, "{how:?}: {got}");
     }
 }
 

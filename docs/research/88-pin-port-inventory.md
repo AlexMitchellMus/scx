@@ -178407,9 +178407,9 @@ An IGES B-spline curve (126) is the part of its spline from V0 to V1. `scx-iges`
 
 - **The part** is cut with `NurbsCurve::trimmed`. An end within a billionth of the knots' range of a knot is that knot, one past the knots is their end. A range that is absent, equal, reversed or all of it leaves the spline whole, and so do knots that can't be cut.
 - **A range that is not the curve's.** Files may state 0 and 1 for every spline over knots 0 to 5. Those faces read well before and must still.
-  - A trim loop (142, 141, or a bare curve) is read with the stated parts. If some piece ends don't meet, it is read again with whole splines, and those are taken unless they leave more ends open. It is all or none for one loop.
-  - An edge (504) takes the part if it ends at the edge's vertices, else the whole spline, which the vertices bound.
-  - Meeting is what the sewing calls it: within the file's tolerance, or at most 0.1 mm and 5 percent of the shorter piece.
+  - A trim loop (142, 141, or a bare curve) is read with the stated parts. If they don't all meet within the file's tolerance, it is read again with whole splines, and those are taken where they fit as well or better. It is all or none for one loop.
+  - An edge (504) takes the part if it ends at the edge's vertices within the file's tolerance, or nearly there and nearer than the whole spline's ends do. Else the whole spline, which the vertices bound wherever on it they are.
+  - The better fit has fewer ends left open (more than 0.1 mm or 5 percent of the shorter piece apart, what the sewing doesn't close), then the smaller sum of gaps wider than the tolerance. So a curve that meets its corner beats one the sewing would have to move there, and a gap elsewhere in the loop, which both have, decides nothing.
 - **Swept and revolved surfaces** (122, 120) keep the whole curve, since the face bounds them. The direction of 122 is from the stated start to the point given.
-- **Not read:** a trim piece on a closed spline that runs on past the spline's own start (V0 = 3, V1 = 5 on knots 0 to 4). It is the whole spline, as before, and its loop stays open. As an edge between vertices the whole spline is right.
+- **Not read:** a trim piece on a closed spline that runs on past the spline's own start (V0 = 3, V1 = 5 on knots 0 to 4). Its loop stays open, as before. As an edge between vertices the whole spline is right.
 - Tests: `crates/scx-iges/tests/iges.rs`. sampled: none. retries: none, but a loop whose stated parts don't meet is read twice. slow-downs: none measured.
