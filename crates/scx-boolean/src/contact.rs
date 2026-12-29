@@ -2050,10 +2050,11 @@ fn touches_on_lying(
 
 /// The touch past `g` of the edge of the span `s`, which ends at its parameter `end` (the point `p`)
 /// inside the boundary edge `g`, `foot` at `g`'s parameter: where the edge goes on over `g` along the
-/// one face of `g` that holds no span of it, proved within the touch's own coincidence of that face
-/// and inside its trim all the way to the touch ([`crate::past_rim`]). The touch's place in `found`. `None` leaves the end as
-/// it was: where the span is only sampled, where another face of `g` holds none either, where the
-/// edge's next place is anything but such a touch, and where the way is not proved.
+/// one face of `g` that holds no span of it, proved within the touch's own coincidence of that face and
+/// inside its trim all the way to the touch, apart from the starting allowance
+/// ([`crate::past_rim::stays_in`]). The touch's place in `found`. `None` leaves the end as it was:
+/// where the span is only sampled, where another face of `g` holds none either, where the edge's next
+/// place is anything but such a touch, and where the way is not proved.
 // perf: read for the ends of spans near a boundary edge the other operand holds one side of: the
 // index once a call of [`unnamed_crossings`], then a search in the edge's own contacts, its own spans
 // on the faces of the two edges, and one gap search and one pass over the face's rim where a touch is

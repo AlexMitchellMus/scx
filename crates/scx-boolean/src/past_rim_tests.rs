@@ -533,6 +533,110 @@ fn a_dense_way_and_a_dense_rim_are_paid_for() {
     assert!(matches!(ended, Err(BooleanError::Exhausted { .. })));
 }
 
+/// The straight edge from (0, 1.5, 0) to (0, -1.5, 0) over [0, 1] in `n` spans of degree one, their poles
+/// evenly spaced and their weights 1 and 1.1 in turn.
+fn weighted(n: usize) -> Curve {
+    let at = |k: usize| k as f64 / n as f64;
+    let knots = std::iter::once(0.0)
+        .chain((0..=n).map(at))
+        .chain([1.0])
+        .collect();
+    let points = (0..=n).map(|k| [0.0, 1.5 - 3.0 * at(k), 0.0]).collect();
+    let weights = (0..=n)
+        .map(|k| if k % 2 == 0 { 1.0 } else { 1.1 })
+        .collect();
+    let knots = KnotVector::new(1, knots).unwrap();
+    Curve::Nurbs(Arc::new(
+        scx_nurbs::NurbsCurve::new(knots, points, Some(weights)).unwrap(),
+    ))
+}
+
+/// An edge of 10,000 spans is asked a cell at a time, a place near either end alike: a grant of one cell's
+/// four units ends it at the next cell or half. Near the first end the tail is never read; near the last
+/// one each cell before it is paid for. A short trim costs the same on a curve of any length
+/// (review 1389L).
+#[test]
+fn a_box_that_comes_near_reads_no_more_than_is_paid_for() {
+    for n in [128, 10_000] {
+        let rim = weighted(n);
+        let near = 1.5 - 1.5 / n as f64;
+        let ball = 0.5 / n as f64;
+        let face = floor(1.5, false, Some(rim.clone()));
+        let ops = Operands { a: &face, b: &face };
+        let fc = face.faces().next().unwrap();
+        let ask = |y: f64, over: [f64; 2], budget: &mut Budget| {
+            let p = Point3::new(0.0, y, 0.0);
+            apart(p, &rim, over, ball, budget, &Stop::new())
+        };
+        for y in [near, -near] {
+            let mut b = Budget::new(4);
+            let ended = ask(y, [0.0, 1.0], &mut b);
+            assert!(matches!(ended, Err(BooleanError::Exhausted { .. })), "{n}");
+            assert_eq!(b.used(), 8, "{n} {y}");
+            // the same through the face's outline
+            let p = Point3::new(0.0, y, 0.0);
+            let side = (Side::A, fc);
+            let outline = |budget: &mut Budget| {
+                let mut scanned = Scanned::default();
+                rims_clear(
+                    ops,
+                    side,
+                    None,
+                    (p, ball),
+                    &mut scanned,
+                    budget,
+                    &Stop::new(),
+                )
+            };
+            assert!(!outline(&mut Budget::unlimited()).unwrap());
+            assert!(matches!(
+                outline(&mut Budget::new(4)),
+                Err(BooleanError::Exhausted { .. })
+            ));
+        }
+        // a cell is 64 spans: from the first, a halving each way at most
+        let mut first = Budget::unlimited();
+        assert!(!ask(near, [0.0, 1.0], &mut first).unwrap());
+        assert!(first.used() <= 100, "{n}: {}", first.used());
+        let mut last = Budget::unlimited();
+        assert!(!ask(-near, [0.0, 1.0], &mut last).unwrap());
+        let before = 4 * (n / 64 - 1) as u64;
+        assert!(last.used() >= before && last.used() <= before + 100, "{n}");
+        // a trim of a hundredth, clear of the place and not
+        let trim = [0.5, 0.51];
+        let mut short = Budget::unlimited();
+        assert!(ask(near, trim, &mut short).unwrap());
+        assert!(short.used() <= 12, "{n}: {}", short.used());
+        assert!(!ask(1.5 - 3.0 * 0.505, trim, &mut Budget::unlimited()).unwrap());
+        let stop = Stop::new();
+        stop.set();
+        let mut b = Budget::unlimited();
+        let ended = apart(Point3::new(0.0, near, 0.0), &rim, trim, ball, &mut b, &stop);
+        assert!(matches!(ended, Err(BooleanError::Cancelled)) && b.used() == 0);
+    }
+}
+
+/// Clear and not clear by a hundredth of the distance, of a circle beside it and of a line that leans.
+#[test]
+fn a_curve_just_clear_is_told_from_one_that_is_not() {
+    let leaning = Curve::Line(
+        scx_curve::Line::new(Point3::new(-3.0, -4.0, 0.0), Vec3::new(6.0, 8.0, 0.0)).unwrap(),
+    );
+    for (curve, over, at) in [
+        (circle(), [0.0, TAU], Point3::new(1.1, 0.0, 0.0)),
+        (leaning, [0.0, 1.0], Point3::new(0.08, -0.06, 0.0)),
+    ] {
+        let ask = |within: f64| {
+            let mut b = Budget::unlimited();
+            let clear = apart(at, &curve, over, within, &mut b, &Stop::new()).unwrap();
+            assert!(b.used() < 1000, "{}", b.used());
+            clear
+        };
+        assert!(ask(0.099));
+        assert!(!ask(0.101));
+    }
+}
+
 /// The look for a contact that names the crossing ends at the first that does, and is paid for down to it.
 /// Else it gives those at an end of the other edge, and no more.
 #[test]

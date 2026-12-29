@@ -24,13 +24,13 @@ use scx_num::extent1d::Extent1d;
 use scx_num::interval::{Ivl, round_up};
 use scx_num::units::Resolution;
 use scx_num::vector3d::Point3;
-use scx_surface::{Aim, Contact, CurveSurfaceHit, GapError, Short, Surface, point_curve_gap};
+use scx_surface::{Contact, CurveSurfaceHit, GapError, Short, Surface};
 
 use crate::contact::Scanned;
 use crate::error::BooleanError;
 use crate::faceface::{held_by_ends, stays_within, top_speed};
 use crate::geom::{Operands, Side, recorded};
-use crate::past_rim::{cells, length, minus, point};
+use crate::past_rim::apart;
 
 /// The place on the edge, its parameter and its point, and whether it is a crossing.
 type Place = (f64, Point3, bool);
@@ -265,14 +265,14 @@ pub(crate) fn rims_clear(
 }
 
 /// Whether the edge `rim` of `side` and its end vertices are proved farther than `ball` from `p`, each
-/// past its own record: the boxes of the edge's pieces apart from the ball, else the least distance of the curve
+/// past its own record: the boxes of the edge's pieces over its trim apart from the ball ([`apart`])
 /// over its trim, its ends included. The curve's end is asked apart from its vertex, as the two may stand
 /// a record apart. A distance left open is not clear.
 ///
 /// # Errors
 ///
 /// As [`unproved`].
-// perf: two distances and the boxes, and for an edge with a box that comes near one search
+// perf: two distances and the boxes, halved where one comes near
 fn clear_of(
     ops: Operands<'_>,
     side: Side,
@@ -305,23 +305,14 @@ fn clear_of(
     let Some((curve, interval)) = on_curve else {
         return Ok(true);
     };
-    // boxes a few spans long, each paid for: a rim may be a traced curve of thousands
-    let mut clear = interval.min() < interval.max();
-    for ([a, b], price) in cells(curve, [interval.min(), interval.max()]) {
-        stop.check()?;
-        budget.charge(price)?;
-        clear = length(minus(curve.enclose_over(a, b), point(p))).lo > within;
-        if !clear {
-            break;
-        }
-    }
-    if clear {
-        return Ok(true);
-    }
-    match point_curve_gap(p, curve, interval, Aim::near(within), budget, stop) {
-        Ok(gap) => Ok(gap.exceeds(within) == Some(true)),
-        Err(e) => unproved(&e).map(|()| false),
-    }
+    apart(
+        p,
+        curve,
+        [interval.min(), interval.max()],
+        within,
+        budget,
+        stop,
+    )
 }
 
 /// Whether `a` is proved farther than `d` from `b`.

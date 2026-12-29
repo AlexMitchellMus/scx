@@ -17,12 +17,12 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Aim, Surface, point_curve_gap};
+use scx_surface::Surface;
 
 use crate::contact::{Contact, On, Scanned, Span};
 use crate::error::BooleanError;
 use crate::geom::{Operands, Side, recorded};
-use crate::returning::{rims_clear, unproved};
+use crate::returning::rims_clear;
 
 /// The entries read between two looks at the stop.
 const BLOCK: usize = 64;
@@ -232,10 +232,7 @@ fn overlap(curve: &Curve, span: Extent1d, way: Extent1d, slack: f64) -> bool {
 /// `over` of `curve` in pieces, each with the price of its derivative's enclosure: a NURBS curve is cut
 /// at its knots, so many spans a piece as make 256 products of its order, one at least; any other curve
 /// is one piece, at a unit.
-pub(crate) fn cells(
-    curve: &Curve,
-    [lo, hi]: [f64; 2],
-) -> impl Iterator<Item = ([f64; 2], u64)> + '_ {
+fn cells(curve: &Curve, [lo, hi]: [f64; 2]) -> impl Iterator<Item = ([f64; 2], u64)> + '_ {
     let (knots, own) = match curve {
         Curve::Nurbs(n) => (n.knots(), (n.degree() + 1).saturating_mul(n.degree() + 1)),
         _ => (&[][..], 1),
@@ -268,7 +265,7 @@ pub(crate) fn cells(
 /// # Errors
 ///
 /// [`BooleanError::Cancelled`] and [`BooleanError::Exhausted`].
-pub(crate) fn slope(
+fn slope(
     curve: &Curve,
     cells: impl Iterator<Item = ([f64; 2], u64)>,
     budget: &mut Budget,
@@ -306,6 +303,55 @@ pub(crate) fn runs_on(
     crate::returning::proved(curve, way, surface, reach, budget, stop)
 }
 
+/// Whether `curve` over `[lo, hi]` is proved farther than `within` from `p`: each of its [`cells`] has a box
+/// that is, or is halved until each half has. A place that isn't proved farther ends it, and so does a box
+/// that is not and is less than a 1024th of `within` wide: no proof.
+///
+/// Nothing is read beyond the cell asked, which is paid for and the stop read before: no index of the
+/// curve and no bound over the whole range, as [`scx_surface::point_curve_gap`] makes before it asks for
+/// a unit.
+///
+/// # Errors
+///
+/// [`BooleanError::Cancelled`] and [`BooleanError::Exhausted`].
+// perf: one box a cell where the curve is far, and about twice the halvings for each place it comes near.
+pub(crate) fn apart(
+    p: Point3,
+    curve: &Curve,
+    [lo, hi]: [f64; 2],
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let ranged = lo < hi;
+    if !ranged {
+        return Ok(false);
+    }
+    let from = |x: Point3<Ivl>| length(minus(x, point(p))).lo;
+    let mut halves = Vec::new();
+    for cell in cells(curve, [lo, hi]) {
+        halves.push(cell);
+        while let Some(([a, b], price)) = halves.pop() {
+            stop.check()?;
+            budget.charge(price)?;
+            let held = curve.enclose_over(a, b);
+            if from(held) > within {
+                continue;
+            }
+            let wide = [held.x, held.y, held.z]
+                .into_iter()
+                .fold(0.0_f64, |w, x| w.max(x.hi - x.lo));
+            let mid = a + 0.5 * (b - a);
+            let halved = wide > within / 1024.0 && a < mid && mid < b;
+            if !(halved && from(curve.point_over(Ivl::from(mid))) > within) {
+                return Ok(false);
+            }
+            halves.extend([([mid, b], price), ([a, mid], price)]);
+        }
+    }
+    Ok(true)
+}
+
 /// Whether an edge along `curve` is proved to stay inside the trim of `face` from the touch inside it at
 /// its parameter `t` back to `end`, its point `p` within `reach` of `foot`, the place of the face's
 /// boundary edge `g` at `t2`. The way itself is within `within` of the face's surface ([`runs_on`]).
@@ -333,8 +379,8 @@ pub(crate) fn runs_on(
 /// # Errors
 ///
 /// [`BooleanError::Cancelled`] and [`BooleanError::Exhausted`].
-// perf: one pass over the face's boundary edges with two distances and a box each, a search for each
-// whose box comes near, and two for `g`. The derivatives of the way and of `g` are read in priced cells.
+// perf: one pass over the face's boundary edges with two distances each, and the boxes of these
+// edges and of `g` halved where one comes near. Boxes and derivatives are read in priced cells.
 #[expect(clippy::too_many_arguments, reason = "one place of one edge")]
 pub(crate) fn stays_in(
     ops: Operands<'_>,
@@ -425,10 +471,8 @@ pub(crate) fn stays_in(
         let Some(rest) = Extent1d::new(a, b).filter(|r| r.min() < r.max()) else {
             continue;
         };
-        match point_curve_gap(p, rim, &rest, Aim::near(clear), budget, stop) {
-            Ok(gap) if gap.exceeds(clear) == Some(true) => {}
-            Ok(_) => return Ok(false),
-            Err(e) => return unproved(&e).map(|()| false),
+        if !apart(p, rim, [rest.min(), rest.max()], clear, budget, stop)? {
+            return Ok(false);
         }
     }
     if pieces.iter().any(|[a, b]| a >= b) {
@@ -458,11 +502,11 @@ fn chord(a: Point3, b: Point3) -> Ivl {
     length(minus(point(a), point(b)))
 }
 
-pub(crate) fn point(p: Point3) -> Point3<Ivl> {
+fn point(p: Point3) -> Point3<Ivl> {
     Point3::new(Ivl::from(p.x), Ivl::from(p.y), Ivl::from(p.z))
 }
 
-pub(crate) fn minus(a: Point3<Ivl>, b: Point3<Ivl>) -> Vec3<Ivl> {
+fn minus(a: Point3<Ivl>, b: Point3<Ivl>) -> Vec3<Ivl> {
     Vec3::new(a.x - b.x, a.y - b.y, a.z - b.z)
 }
 
@@ -470,7 +514,7 @@ fn square(v: Vec3<Ivl>) -> Ivl {
     v.x.square() + v.y.square() + v.z.square()
 }
 
-pub(crate) fn length(v: Vec3<Ivl>) -> Ivl {
+fn length(v: Vec3<Ivl>) -> Ivl {
     square(v).sqrt()
 }
 
