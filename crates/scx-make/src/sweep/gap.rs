@@ -1243,7 +1243,7 @@ pub(super) fn written_on(
 ) -> Result<Brep, MakeError> {
     let defect = || MakeError::Defect(Defect::Interval);
     cx.stop.check()?;
-    let size = body.faces().count() + body.edges().count();
+    let size = body.faces().len() + body.edges().len();
     budget.charge(size as u64).map_err(spent)?;
     let mut draft = body.edit();
     // by face, how near the edges written on it lie
@@ -1272,10 +1272,10 @@ pub(super) fn written_on(
         }
     }
     for (f, edges) in turned {
-        let uses = body.face(f).ok_or_else(defect)?.loops();
-        let uses: usize = uses.map(|l| l.uses().len()).sum();
-        cx.stop.check()?;
-        budget.charge(uses as u64).map_err(spent)?;
+        for l in body.face(f).ok_or_else(defect)?.loops() {
+            cx.stop.check()?;
+            budget.charge(l.uses().len() as u64).map_err(spent)?;
+        }
         draft
             .edit_face(f, |rec| {
                 for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {

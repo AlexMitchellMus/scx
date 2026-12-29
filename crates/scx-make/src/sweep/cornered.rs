@@ -2573,12 +2573,8 @@ fn carried(
 /// The wall of these faces, each named once: one is [`Wall::Face`], two are [`Wall::Split`] and
 /// more [`Wall::Pieces`]; none, [`Wall::Buried`].
 pub(super) fn wall_of(faces: Vec<FaceId>) -> Wall {
-    let mut once: Vec<FaceId> = Vec::with_capacity(faces.len());
-    for f in faces {
-        if !once.contains(&f) {
-            once.push(f);
-        }
-    }
+    let mut seen = BTreeSet::new();
+    let once: Vec<FaceId> = faces.into_iter().filter(|&f| seen.insert(f)).collect();
     match once[..] {
         [] => Wall::Buried,
         [f] => Wall::Face(f),
@@ -2609,6 +2605,18 @@ fn through(
     all: &dyn Fn(FaceId) -> Vec<FaceId>,
     may: &dyn Fn(usize, usize, usize) -> bool,
 ) -> Result<Vec<PieceWalls>, MakeError> {
+    through_paid(walls, one, all, may, &mut |_| Ok(()))
+}
+
+/// [`through`], each wall paid for by `pay` as it is reached, before a face of it is read: a unit
+/// for each face it names, and one for a wall of none.
+fn through_paid(
+    walls: Vec<PieceWalls>,
+    one: &dyn Fn(FaceId) -> Option<FaceId>,
+    all: &dyn Fn(FaceId) -> Vec<FaceId>,
+    may: &dyn Fn(usize, usize, usize) -> bool,
+    pay: &mut dyn FnMut(usize) -> Result<(), MakeError>,
+) -> Result<Vec<PieceWalls>, MakeError> {
     walls
         .into_iter()
         .map(|(piece, loops)| {
@@ -2620,6 +2628,7 @@ fn through(
                     segs.into_iter()
                         .enumerate()
                         .map(|(g, w)| {
+                            pay(w.count().max(1))?;
                             if may(piece, l, g) {
                                 Ok(united(w, all))
                             } else {
@@ -5577,19 +5586,6 @@ impl<I: Tracked> Went<I> {
     }
 }
 
-/// How many faces, corners and warnings `part` names: what carrying it through a step reads.
-fn names(part: &Part) -> u64 {
-    let walls = part.walls.iter().flat_map(|(_, loops)| loops).flatten();
-    let walls: usize = walls.map(|w| w.faces().len().max(1)).sum();
-    let others = [
-        part.start.len(),
-        part.end.len(),
-        part.at_corners.len(),
-        part.warnings.len(),
-    ];
-    (walls + others.iter().sum::<usize>()) as u64
-}
-
 /// Faces in groups, by the pairs of them found on one surface: a forest, each tree a group.
 #[derive(Default)]
 struct Groups {
@@ -5630,18 +5626,50 @@ impl Groups {
         self.trees.insert(root, (faces, self.pairs));
     }
 
-    /// Each group's faces in order, the groups by the last pair that fell in each.
-    fn listed(mut self, asks: &mut Asks<'_>, stop: &Halt) -> Result<Vec<Vec<FaceId>>, MakeError> {
-        let mut by: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
-        let faces: Vec<FaceId> = self.up.keys().copied().collect();
-        for f in faces {
-            crossing::charge(asks, 1, stop)?;
-            let root = self.root(f);
-            let last = self.trees.get(&root).map_or(0, |t| t.1);
-            by.entry(last).or_default().push(f);
+    /// The last pair that fell in `f`'s group. A tree joins one no greater to it, so its root is no
+    /// more steps away than its size has halvings.
+    fn last(&self, mut f: FaceId) -> usize {
+        while let Some(&p) = self.up.get(&f).filter(|&&p| p != f) {
+            f = p;
         }
+        self.trees.get(&f).map_or(0, |t| t.1)
+    }
+
+    /// Each group's faces in order, the groups by the last pair that fell in each.
+    fn listed(&self, asks: &mut Asks<'_>, stop: &Halt) -> Result<Vec<Vec<FaceId>>, MakeError> {
+        self.listed_from(self.up.keys().copied(), asks, stop)
+    }
+
+    /// [`Groups::listed`] of `faces`, each paid for before it is taken.
+    fn listed_from(
+        &self,
+        faces: impl ExactSizeIterator<Item = FaceId>,
+        asks: &mut Asks<'_>,
+        stop: &Halt,
+    ) -> Result<Vec<Vec<FaceId>>, MakeError> {
+        let mut by: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
+        paid_each(faces, asks, stop, |f, _| {
+            by.entry(self.last(f)).or_default().push(f);
+            Ok(())
+        })?;
         Ok(by.into_values().collect())
     }
+}
+
+/// Runs `f` on each of `items`, a unit paid from `asks` and `stop` read before each is taken.
+fn paid_each<T>(
+    mut items: impl ExactSizeIterator<Item = T>,
+    asks: &mut Asks<'_>,
+    stop: &Halt,
+    mut f: impl FnMut(T, &mut Asks<'_>) -> Result<(), MakeError>,
+) -> Result<(), MakeError> {
+    for _ in 0..items.len() {
+        crossing::charge(asks, 1, stop)?;
+        if let Some(item) = items.next() {
+            f(item, asks)?;
+        }
+    }
+    Ok(())
 }
 
 /// The faces either side of a seam of `seams` that lie on one surface, by what they make together:
@@ -5649,19 +5677,18 @@ impl Groups {
 /// they are read, and a net by each 64 of its points as the two are compared.
 fn on_one_surface(
     body: &Brep,
-    seams: &[EdgeId],
+    seams: impl ExactSizeIterator<Item = EdgeId>,
     res: Resolution,
     asks: &mut Asks<'_>,
     stop: &Halt,
 ) -> Result<Vec<Vec<FaceId>>, MakeError> {
     let mut groups = Groups::default();
-    crossing::charge(asks, body.faces().count() as u64, stop)?;
+    crossing::charge(asks, body.faces().len() as u64, stop)?;
     let Some(over) = body.bounding_box() else {
         return Ok(Vec::new());
     };
-    for &e in seams {
-        crossing::charge(asks, 1, stop)?;
-        let Some(e) = body.edge(e) else { continue };
+    paid_each(seams, asks, stop, |e, asks| {
+        let Some(e) = body.edge(e) else { return Ok(()) };
         crossing::charge(asks, e.fins().len() as u64, stop)?;
         let mut fins = e.fins().filter_map(|f| body.face(f.face));
         if let (Some(f), Some(g), None) = (fins.next(), fins.next(), fins.next())
@@ -5674,7 +5701,8 @@ fn on_one_surface(
                 groups.join(f.id(), g.id());
             }
         }
-    }
+        Ok(())
+    })?;
     groups.listed(asks, stop)
 }
 
@@ -5689,7 +5717,7 @@ fn joined_on_locus(
     cx: &mut Cx<'_>,
 ) -> Result<Part, MakeError> {
     for p in &parts {
-        let size = p.body.faces().count() + p.at_corners.len();
+        let size = p.body.faces().len() + p.at_corners.len();
         crossing::charge(asks, size as u64, cx.stop)?;
     }
     let sheets = parts
@@ -5713,7 +5741,6 @@ fn joined_on_locus(
         |cx| stitch(&sheets.iter().collect::<Vec<_>>(), Want::Solid, cx),
         |s| s.done.report.work,
     )?;
-    let seams: Vec<EdgeId> = done.report.joined.iter().map(|j| j.edge).collect();
     let (mut body, changes) = (done.done.body, done.done.changes);
     let mut out = Part {
         body: body.clone(),
@@ -5727,7 +5754,6 @@ fn joined_on_locus(
     let went = Went::of(&changes.faces, asks, cx.stop)?;
     let vertices = Went::of(&changes.vertices, asks, cx.stop)?;
     for (k, p) in parts.into_iter().enumerate() {
-        crossing::charge(asks, names(&p), cx.stop)?;
         let map = |f: FaceId| {
             if k == 0 {
                 went.kept(f, body.face(f).is_some())
@@ -5736,7 +5762,16 @@ fn joined_on_locus(
             }
         };
         let all = |f: FaceId| map(f).into_iter().collect::<Vec<_>>();
-        out.walls.extend(through(p.walls, &map, &all, bury)?);
+        let rest = [
+            p.start.len(),
+            p.end.len(),
+            p.at_corners.len(),
+            p.warnings.len(),
+        ];
+        let mut pay = |n: usize| crossing::charge(asks, n as u64, cx.stop);
+        let walls = through_paid(p.walls, &map, &all, bury, &mut pay)?;
+        out.walls.extend(walls);
+        crossing::charge(asks, rest.iter().sum::<usize>() as u64, cx.stop)?;
         out.start.extend(p.start.into_iter().filter_map(map));
         out.end.extend(p.end.into_iter().filter_map(map));
         let left = p
@@ -5763,7 +5798,8 @@ fn joined_on_locus(
     let said = done.done.report.warnings.into_iter();
     out.warnings
         .extend(said.filter(|w| w.kind != WarningKind::Coincident));
-    for faces in on_one_surface(&body, &seams, cx.doc.resolution(), asks, cx.stop)? {
+    let seams = done.report.joined.iter().map(|j| j.edge);
+    for faces in on_one_surface(&body, seams, cx.doc.resolution(), asks, cx.stop)? {
         let made = on_balance(
             asks,
             cx,
@@ -5773,16 +5809,23 @@ fn joined_on_locus(
         let ch = &made.done.changes;
         let went = Went::of(&ch.faces, asks, cx.stop)?;
         let vertices = Went::of(&ch.vertices, asks, cx.stop)?;
-        let pay = |n: usize| crossing::charge(asks, n as u64, cx.stop);
-        let every = ch.faces.kept_index(pay)?;
-        crossing::charge(asks, names(&out), cx.stop)?;
+        let mut pay = |n: usize| crossing::charge(asks, n as u64, cx.stop);
+        let every = ch.faces.kept_index(&mut pay)?;
         let all = |f: FaceId| every.of(f).collect::<Vec<_>>();
-        out.walls = through(
+        out.walls = through_paid(
             out.walls,
             &|f| went.kept(f, made.done.body.face(f).is_some()),
             &all,
             &|_, _, _| false,
+            &mut pay,
         )?;
+        let rest = [
+            out.start.len(),
+            out.end.len(),
+            out.at_corners.len(),
+            out.warnings.len(),
+        ];
+        crossing::charge(asks, rest.iter().sum::<usize>() as u64, cx.stop)?;
         for cap in [&mut out.start, &mut out.end] {
             let mut seen = BTreeSet::new();
             let now = cap.iter().flat_map(|&f| every.of(f));
@@ -6719,6 +6762,103 @@ mod tests {
             list(&apart, 2048, &stop),
             (Err(MakeError::Stopped(_)), 0)
         ));
+    }
+
+    /// No face of the groups, and no seam, is taken before it is paid for: a stop takes none, and
+    /// what is left for 10 takes 10.
+    #[test]
+    fn no_face_and_no_seam_is_taken_before_it_is_paid_for() {
+        let mut groups = Groups::default();
+        for k in 0..1024 {
+            groups.join(FaceId::from_raw(2 * k), FaceId::from_raw(2 * k + 1));
+        }
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let body = boxed([0.0; 3], [10.0, 4.0, 4.0], &mut plain.cx(&doc)).body;
+        let own: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
+        // (an edge the body doesn't hold has no fins to pay for)
+        let gone = EdgeId::from_raw(u32::MAX - 1);
+        assert!(body.edge(gone).is_none());
+        let seams = vec![gone; 4096];
+        let taken = |limit: u64, stop: &Halt| {
+            let (mut faces, mut edges) = (0, 0);
+            let mut budget = Budget::new(limit);
+            let keys = groups.up.keys().copied().inspect(|_| faces += 1);
+            let listed = groups.listed_from(keys, &mut Asks::new(&mut budget), stop);
+            assert!(listed.is_err());
+            // the body's own faces are paid for before the first seam
+            let mut budget = Budget::new(limit + body.faces().len() as u64);
+            let each = seams.iter().copied().inspect(|_| edges += 1);
+            let res = doc.resolution();
+            let found = on_one_surface(&body, each, res, &mut Asks::new(&mut budget), stop);
+            assert!(found.is_err());
+            (faces, edges)
+        };
+        let stop = Halt::new();
+        assert_eq!(taken(0, &stop), (0, 0));
+        assert_eq!(taken(10, &stop), (10, 10));
+        stop.set();
+        assert_eq!(taken(u64::MAX / 2, &stop), (0, 0));
+        // a block's sides lie on six surfaces
+        let mut budget = Budget::new(1000);
+        let mut asks = Asks::new(&mut budget);
+        let found = on_one_surface(
+            &body,
+            own.into_iter(),
+            doc.resolution(),
+            &mut asks,
+            &Halt::new(),
+        );
+        assert!(found.unwrap().is_empty());
+    }
+
+    /// Carrying walls through a step reads none that is not paid for: with a unit left one wall of
+    /// one face passes and no second is read, and of a wall in 4,096 pieces no piece is.
+    #[test]
+    fn no_wall_is_read_before_it_is_paid_for() {
+        let id = FaceId::from_raw;
+        let faces = |n: u32| vec![(0, vec![(0..n).map(|k| Wall::Face(id(k))).collect()])];
+        let pieces = || vec![(0, vec![vec![Wall::Pieces((0..4096).map(id).collect())]])];
+        let read = |walls: Vec<PieceWalls>, limit: u64, bury: bool, stop: &Halt| {
+            let read = std::sync::atomic::AtomicU32::new(0);
+            let one = || read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut budget = Budget::new(limit);
+            let mut asks = Asks::new(&mut budget);
+            let carried = through_paid(
+                walls,
+                &|f| {
+                    one();
+                    Some(f)
+                },
+                &|f| {
+                    one();
+                    vec![f]
+                },
+                &|_, _, _| bury,
+                &mut |n| crossing::charge(&mut asks, n as u64, stop),
+            );
+            (carried, read.into_inner())
+        };
+        let stop = Halt::new();
+        for bury in [false, true] {
+            let (one, n) = read(faces(1), 1, bury, &stop);
+            assert_eq!((one.unwrap(), n), (faces(1), 1));
+            let (short, n) = read(faces(4096), 1, bury, &stop);
+            assert!(short.is_err());
+            assert_eq!(n, 1);
+            let (short, n) = read(pieces(), 4095, bury, &stop);
+            assert!(short.is_err());
+            assert_eq!(n, 0);
+            let (all, n) = read(pieces(), 4096, bury, &stop);
+            assert_eq!((all.unwrap(), n), (pieces(), 4096));
+        }
+        let none = vec![(0, vec![vec![Wall::OnAxis, Wall::Buried]])];
+        assert_eq!(read(none.clone(), 2, false, &stop).0.unwrap(), none);
+        assert!(read(none, 1, false, &stop).0.is_err());
+        stop.set();
+        let (halted, n) = read(faces(4096), 9999, false, &stop);
+        assert!(matches!(halted, Err(MakeError::Stopped(_))));
+        assert_eq!(n, 0);
     }
 
     /// PF3659: a corner union's own warnings reach the part it makes. A rod of radius 2,
