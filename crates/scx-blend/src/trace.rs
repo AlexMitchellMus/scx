@@ -4155,16 +4155,18 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
     }
 }
 
-/// The rounding of a direction, and of a length to the size of the coordinates it was read
-/// from, on a body that stands anywhere and leans any way (#1983).
+/// The rounding of a direction on a body that leans any way (#1983).
 pub(crate) const PLACED: f64 = 64.0 * f64::EPSILON;
 
 /// Whether the distance from `a` to `b` along `across` holds two radii, to `within` and the
-/// rounding of the two points ([`PLACED`]).
+/// rounding of that distance: of each coordinate as much as goes into it, and of the radii. How
+/// far out the body stands along a direction that `across` does not have says nothing.
 pub(crate) fn holds_diameter(a: Point3, b: Point3, across: Vec3, radius: f64, within: f64) -> bool {
     let long = across.length();
-    let size = a.to_vec().length().max(b.to_vec().length()).max(radius);
-    long > 0.0 && (b - a).dot(across) >= (2.0 * radius - within - PLACED * size) * long
+    let share = |a: f64, b: f64, n: f64| a.abs().max(b.abs()) * n.abs();
+    let read = share(a.x, b.x, across.x) + share(a.y, b.y, across.y) + share(a.z, b.z, across.z);
+    let rounding = 16.0 * f64::EPSILON * (read + radius * long);
+    long > 0.0 && (b - a).dot(across) >= (2.0 * radius - within) * long - rounding
 }
 
 /// #1983: two equal circular rounds at opposite square edges of a plane wall,

@@ -166,6 +166,29 @@ fn a_lug_that_leans_keeps_its_full_round() {
     }
 }
 
+/// Rounds that overlap by more than the resolution are no full round, near or far out: the lug
+/// is refused, or it is the one the closed form gives, with the corner between them.
+#[test]
+fn rounds_that_overlap_are_no_full_round_far_out() {
+    for x in [0.0, 1e3, 65_536.0] {
+        let block = sc::block([x - 5.0, -6.0, 10.0], [15.0, 12.0, 10.0]);
+        let lug = sc::cut(
+            &block,
+            &sc::cylinder([x - 6.0, 0.0, 15.0], [1.0, 0.0, 0.0], 2.5, 17.0),
+        );
+        let edges = [20.0, 10.0].map(|z| sc::edge_at(&lug, [x - 5.0, -5.0, z]));
+        for (r, want) in [(5.000_02, 1_379.885_902_328), (5.1, 1_375.071_052_155)] {
+            let case = format!("r={r} at {x}");
+            let Ok(got) = sc::round(&lug, &edges, r) else {
+                continue;
+            };
+            sc::sound(&case, &got);
+            let v = sc::vol(&got);
+            assert!((v - want).abs() < 1e-4, "{case}: {v} for {want}");
+        }
+    }
+}
+
 /// Two bars with a round along the top, end to end, the second a hair higher: one round and one
 /// top, however small the hair. Nothing but the ends' circles parts them.
 #[test]

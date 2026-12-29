@@ -2987,6 +2987,7 @@ fn merge(
     let mut set = Joins::new(kept.keys().copied());
     let facing = facing_partings(ops, m, kept, crossings, budget, stop)?;
     let mut same_surface: BTreeMap<(Side, FaceId, Side, FaceId, bool), bool> = BTreeMap::new();
+    let mut touching = Touching::default();
     // Pairs of flat nets that meet, and the surface each group they joined goes on.
     let mut nets: Vec<[FaceId; 2]> = Vec::new();
     let mut grown: BTreeMap<FaceId, Surface> = BTreeMap::new();
@@ -3131,7 +3132,8 @@ fn merge(
                     } else {
                         stop.check()?;
                         budget.charge(1)?;
-                        let on = coincide(ops, k0, k1, rail)?;
+                        let on =
+                            coincide(ops, k0, k1, rail.then_some(&mut touching), budget, stop)?;
                         same_surface.insert(key, on);
                         on
                     }
@@ -4104,7 +4106,14 @@ fn joined_of(m: &Imprint, faces: &[FaceId], survivor: FaceId) -> Joined {
 /// # Errors
 ///
 /// [`Operands::closed_form`]'s: a coincidence reach that is no accuracy (PF1657).
-fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept, rail: bool) -> Result<bool, BooleanError> {
+fn coincide(
+    ops: Operands<'_>,
+    k0: Kept,
+    k1: Kept,
+    rail: Option<&mut Touching>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
     let (Some(f0), Some(f1)) = (ops.of(k0.side).face(k0.of), ops.of(k1.side).face(k1.of)) else {
         return Ok(false);
     };
@@ -4142,12 +4151,13 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept, rail: bool) -> Result<bool, B
     // A strip between two rounds can go, leaving them one rail, without putting both on
     // one cylinder. Moving either axis onto the other would break the tangency at its far
     // rail. At exactly the full round the axes agree and the two faces still merge (PF4667).
-    if rail
+    if let Some(touching) = rail
         && let (Surface::Cylinder(c), Surface::Cylinder(d)) = (s0, s1)
         && (c.radius().mm() - d.radius().mm()).abs()
             <= rounding_of_copies(c.radius().mm().max(d.radius().mm())).mm()
         && c.frame().z().cross(*d.frame().z()).length() <= FRAMES_ROUNDING
-        && (moves_tangency(ops.of(k0.side), f0, c, d) || moves_tangency(ops.of(k1.side), f1, d, c))
+        && (touching.moved(ops, (k0.side, f0), [c, d], budget, stop)?
+            || touching.moved(ops, (k1.side, f1), [d, c], budget, stop)?)
     {
         return Ok(false);
     }
@@ -4163,43 +4173,81 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept, rail: bool) -> Result<bool, B
     )?))
 }
 
-/// Would moving a cylindrical face to a parallel cylinder of the same radius lose a plane
-/// tangency? A tangent plane is parallel to the axis and one radius from it. Read both
-/// distances to the rounding of copies: the contact tolerance that joined the rails
-/// allows a shift of the whole quarter cylinder (#1983).
-// perf: the edges of a cylinder only for a coincident pair with distinct axes.
-fn moves_tangency(
+/// The planes that touch a cylindrical face where they meet it, each once: parallel to the axis
+/// and one radius from it. Read once for each face, however many others it is asked with, and
+/// each step paid for.
+#[derive(Default)]
+struct Touching(BTreeMap<(Side, FaceId), Vec<(Point3, Vec3)>>);
+
+impl Touching {
+    /// Would moving the face `f` of a cylinder to a parallel one of the same radius lose a plane
+    /// that touches it? Read both distances to the rounding of copies: the contact tolerance
+    /// that joined the rails allows a shift of the whole quarter cylinder (#1983).
+    // perf: the edges of a cylinder only for a coincident pair with distinct axes.
+    fn moved(
+        &mut self,
+        ops: Operands<'_>,
+        (side, f): (Side, scx_brep::Face<'_>),
+        [c, d]: [&scx_surface::Cylinder; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, BooleanError> {
+        let (a, b) = (c.frame().origin(), d.frame().origin());
+        let z = c.frame().z().as_vec();
+        let size = size_of(&[a, b]).max(c.radius().mm());
+        if (b - a).cross(z).length() <= rounding_of_copies(size).mm() {
+            return Ok(false);
+        }
+        budget.charge(1)?;
+        let planes = match self.0.entry((side, f.id())) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(touching(ops.of(side), f, c, budget, stop)?),
+        };
+        for (i, &(o, n)) in planes.iter().enumerate() {
+            if i.is_multiple_of(128) {
+                stop.check()?;
+            }
+            budget.charge(1)?;
+            let round = rounding_of_copies(size.max(size_of(&[o]))).mm();
+            if (n.dot(b - o).abs() - d.radius().mm()).abs() > round {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// The planes [`Touching`] holds for the face `f` of the cylinder `c`.
+fn touching(
     body: &Brep,
     f: scx_brep::Face<'_>,
     c: &scx_surface::Cylinder,
-    d: &scx_surface::Cylinder,
-) -> bool {
-    let (a, b) = (c.frame().origin(), d.frame().origin());
-    let z = c.frame().z().as_vec();
-    let r = c.radius().mm();
-    let size = size_of(&[a, b]).max(r);
-    if (b - a).cross(z).length() <= rounding_of_copies(size).mm() {
-        return false;
-    }
-    for edge in f.uses().map(scx_brep::Use::edge) {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(Point3, Vec3)>, BooleanError> {
+    let (a, z, r) = (c.frame().origin(), c.frame().z().as_vec(), c.radius().mm());
+    let mut beside = BTreeSet::new();
+    let mut planes = Vec::new();
+    for (i, edge) in f.uses().map(scx_brep::Use::edge).enumerate() {
+        if i.is_multiple_of(128) {
+            stop.check()?;
+        }
         for fin in edge.fins() {
-            let Some(face) = body.face(fin.face) else {
+            budget.charge(1)?;
+            if !beside.insert(fin.face) {
                 continue;
-            };
-            let Surface::Plane(p) = face.surface() else {
+            }
+            let Some(Surface::Plane(p)) = body.face(fin.face).map(scx_brep::Face::surface) else {
                 continue;
             };
             let (o, n) = (p.frame().origin(), p.frame().z().as_vec());
-            let round = rounding_of_copies(size.max(size_of(&[o]))).mm();
-            if n.dot(z).abs() <= FRAMES_ROUNDING
-                && (n.dot(a - o).abs() - r).abs() <= round
-                && (n.dot(b - o).abs() - d.radius().mm()).abs() > round
-            {
-                return true;
+            let round = rounding_of_copies(size_of(&[a, o]).max(r)).mm();
+            if n.dot(z).abs() <= FRAMES_ROUNDING && (n.dot(a - o).abs() - r).abs() <= round {
+                planes.push((o, n));
             }
         }
     }
-    false
+    Ok(planes)
 }
 
 /// Whether each corner of the plane face `f` stays within `tol` where `f` is moved onto the plane
@@ -7495,6 +7543,7 @@ mod corner_tests {
     use crate::{BooleanOp, boolean};
     use scx_brep::op::PlainCx;
     use scx_brep::{Brep, Document, Face, FaceId};
+    use scx_num::budget::{Budget, Stop};
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
@@ -7588,7 +7637,9 @@ mod corner_tests {
         };
         let ask = |a, b, of: [FaceId; 2]| {
             let ops = Operands { a, b };
-            coincide(ops, kept(Side::A, of[0]), kept(Side::B, of[1]), true).unwrap()
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let pair = [kept(Side::A, of[0]), kept(Side::B, of[1])];
+            coincide(ops, pair[0], pair[1], None, &mut budget, &stop).unwrap()
         };
         [ask(&a, &b, [f, g]), ask(&b, &a, [g, f])]
     }
@@ -8027,6 +8078,140 @@ mod edge_tests {
                 .unwrap()
             };
             assert!(!stays(5e-10) && stays(1e-3), "{turned}");
+        }
+    }
+}
+
+/// [`Touching`]: the planes beside a cylinder's face are read once and paid for.
+#[cfg(test)]
+mod touching_tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+    use crate::{BooleanOp, boolean};
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+    use scx_testkit::bodies::made::{Region, Segment, Span, cylinder, extrude};
+
+    /// The cylinder of 10 about z with `n` slots cut into its upper end, side by side: its wall
+    /// meets the three planes of each, and none of them touches it.
+    fn comb(n: u32) -> Brep {
+        let doc = Document::default();
+        let at = Point2::new;
+        let solid = |sides, z0, z1| {
+            let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+            let span = Span::new(Length::from_mm(z0), Length::from_mm(z1));
+            extrude(&region, &Frame::WORLD, span, &doc).unwrap().body
+        };
+        let mm = Length::from_mm;
+        let mut b = cylinder(&Frame::WORLD, mm(10.0), mm(5.0), &doc)
+            .unwrap()
+            .body;
+        for i in 0..n {
+            let y = 0.25 * f64::from(i) - 5.0;
+            let p = [
+                at(-20.0, y),
+                at(20.0, y),
+                at(20.0, y + 0.125),
+                at(-20.0, y + 0.125),
+            ];
+            let sides = (0..4)
+                .map(|k| Segment::line(p[k], p[(k + 1) % 4]))
+                .collect();
+            let slot = solid(sides, 4.0, 6.0);
+            let mut plain = PlainCx::new();
+            b = boolean(&b, &slot, BooleanOp::Subtract, &mut plain.cx(&doc))
+                .unwrap()
+                .body;
+        }
+        b
+    }
+
+    fn wall(b: &Brep) -> (scx_brep::Face<'_>, &scx_surface::Cylinder) {
+        b.faces()
+            .find_map(|f| match f.surface() {
+                Surface::Cylinder(c) => Some((f, c)),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn moved(c: &scx_surface::Cylinder, by: Vec3) -> scx_surface::Cylinder {
+        let f = c.frame();
+        let f = Frame::new(f.origin() + by, Vec3::from(f.z()), Vec3::from(f.x())).unwrap();
+        scx_surface::Cylinder::new(f, c.radius(), c.sense()).unwrap()
+    }
+
+    /// A late miss costs what is beside the face, once: the next neighbour asks for one unit.
+    #[test]
+    fn a_long_miss_is_paid_and_read_once() {
+        let cost = |n: u32| {
+            let b = comb(n);
+            let ops = Operands { a: &b, b: &b };
+            let (f, c) = wall(&b);
+            let (mut held, stop) = (Touching::default(), Stop::new());
+            let mut ask = |by: f64, grant: u64| {
+                let mut budget = Budget::new(grant);
+                let d = moved(c, Vec3::X * by);
+                let got = held.moved(ops, (Side::A, f), [c, &d], &mut budget, &stop);
+                (got, budget.used())
+            };
+            let (got, first) = ask(1e-6, u64::MAX);
+            assert!(!got.unwrap());
+            for k in 2..5 {
+                let (got, next) = ask(1e-6 * f64::from(k), u64::MAX);
+                assert!(!got.unwrap());
+                assert_eq!(next, 1);
+            }
+            let mut fresh = Touching::default();
+            let d = moved(c, Vec3::X * 1e-6);
+            for grant in 0..first {
+                fresh.0.clear();
+                let mut budget = Budget::new(grant);
+                let got = fresh.moved(ops, (Side::A, f), [c, &d], &mut budget, &stop);
+                assert!(
+                    matches!(got, Err(BooleanError::Exhausted { .. })),
+                    "{grant}"
+                );
+            }
+            stop.set();
+            fresh.0.clear();
+            let got = fresh.moved(ops, (Side::A, f), [c, &d], &mut Budget::unlimited(), &stop);
+            assert!(matches!(got, Err(BooleanError::Cancelled)), "{got:?}");
+            first
+        };
+        let [a, b, c] = [5, 10, 20].map(cost);
+        assert!(a > 5 * 3 && c - b == 2 * (b - a), "{a} {b} {c}");
+    }
+
+    /// The top and the side of a bar touch its round: moved off either it loses one.
+    #[test]
+    fn a_round_moved_off_a_wall_it_touches_is_told() {
+        let doc = Document::default();
+        let at = Point2::new;
+        let line = Segment::line;
+        let sides = vec![
+            Segment::arc(at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0), Sense::Forward),
+            line(at(0.0, 1.0), at(-2.0, 1.0)),
+            line(at(-2.0, 1.0), at(-2.0, -2.0)),
+            line(at(-2.0, -2.0), at(1.0, -2.0)),
+            line(at(1.0, -2.0), at(1.0, 0.0)),
+        ];
+        let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+        let b = extrude(&region, &Frame::WORLD, span, &doc).unwrap().body;
+        let ops = Operands { a: &b, b: &b };
+        let (f, c) = wall(&b);
+        let (mut held, mut budget, stop) = (Touching::default(), Budget::unlimited(), Stop::new());
+        for (by, lost) in [
+            (Vec3::Y * 1e-6, true),
+            (Vec3::X * 1e-6, true),
+            (Vec3::Z, false),
+            (Vec3::ZERO, false),
+        ] {
+            let d = moved(c, by);
+            let got = held.moved(ops, (Side::A, f), [c, &d], &mut budget, &stop);
+            assert_eq!(got.unwrap(), lost, "{by:?}");
         }
     }
 }

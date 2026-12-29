@@ -15338,6 +15338,29 @@ mod tests {
             o.faces = [high, low];
             assert!(!apart((&r, &rc), (&o, &oc), gap));
         }
+        // The same pair 2^30 along its edges: the full round still is one, and an overlap over
+        // the resolution is none, though it is less than the rounding of a length that large.
+        let far = f64::from(1 << 30);
+        for (width, expected) in [(2.0 - f64::from(1 << 16).recip(), false), (2.0, true)] {
+            let (mut r, rc) = chamfer(&body, far, 0.0, 1.0);
+            r.faces = [wall, low];
+            r.circle = Some((r.feet[0] + r.feet[1], 1.0));
+            let (mut o, oc) = chamfer(&body, far, width, -1.0);
+            o.edge = body.edges().nth(1).unwrap().id();
+            o.faces = [high, wall];
+            o.feet.swap(0, 1);
+            o.circle = Some((o.feet[0] + o.feet[1], 1.0));
+            assert_eq!(apart((&r, &rc), (&o, &oc), gap), expected, "{width}");
+            assert_eq!(apart((&o, &oc), (&r, &rc), gap), expected, "{width}");
+        }
+        // Across a direction that leans, where the coordinates' own rounding does count, what is
+        // let through stays under the resolution.
+        for far in [0.0, 1e3, 1e6, f64::from(1 << 30)] {
+            let n = Vec3::new(0.6, 0.48, 0.64);
+            let a = Point3::ORIGIN + n * far;
+            let holds = |w: f64| crate::trace::holds_diameter(a, a + n * w, n, 1.0, 0.0);
+            assert!(holds(2.0) && !holds(2.0 - 1.1 * gap), "{far}");
+        }
     }
 
     #[test]
