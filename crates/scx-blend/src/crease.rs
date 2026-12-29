@@ -169,7 +169,8 @@ use std::sync::Arc;
 use scx_boolean::{BooleanError, BooleanOp, Fact, Incidences, NoItems, boolean, boolean_given};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Origins, UvSide, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, Operand, Origin, Origins,
+    UvSide, VertexId,
 };
 
 use scx_curve::{Circle, Curve, Line};
@@ -4242,7 +4243,8 @@ fn taken(
             }
             // nor may it take a piece of the edge past the end that nobody picked, though that piece
             // lies on the edge's own faces (rows PF12205, PF12131)
-            // perf: on a region run on past its end only: each edge of the part held against the pick's line
+            // perf: on a region run on past its end only: each edge of the part held against the pick's line,
+            // the poles of one on it read, and the earlier steps' changes once
             if ran_on.is_some()
                 && let Some((unpicked, wall)) =
                     ran_into(body, step, r, asks, (&pasts, tol), &done, budget, cx.stop)?
@@ -9808,7 +9810,7 @@ fn ran_past(
 ///
 /// # Errors
 ///
-/// A spent budget or a stop: every pick and every edge is paid for before it is read.
+/// A spent budget or a stop: a unit for each pick, and [`unpicked_past`]'s.
 #[allow(clippy::too_many_arguments)]
 fn ran_into(
     body: &Brep,
@@ -9840,9 +9842,37 @@ fn ran_into(
         pay()?;
         picked.insert(e);
     }
-    let kept = |b: &Brep, e: EdgeId| b.edge(e).map(|x| [x.start().point(), x.end().point()]);
-    for x in body.edges() {
+    let before = so_far.map(|c| &c.edges);
+    unpicked_past(body, (at, before, &done.body), &picked, &ends, tol, pay)
+}
+
+/// The first straight edge of `body` past one of `ends` on its line, not of `picked`, that the step
+/// from `at` to `after` did not leave as it was, and that end's wall. An end is its point, the way out of
+/// the round and its wall; `before` is what the steps up to `at` did to the edges of `body`.
+///
+/// # Errors
+///
+/// `pay`'s, which is asked for each edge slot of `body`, empty ones too, before it is looked up; for a
+/// curve's ends and each of its poles, a line's none; for each entry of `before`, read once and only where
+/// such an edge is found; and for each edge that came of it.
+fn unpicked_past(
+    body: &Brep,
+    (at, before, after): (&Brep, Option<&EntityChanges<EdgeId>>, &Brep),
+    picked: &BTreeSet<EdgeId>,
+    ends: &[(Point3, Vec3, FaceId)],
+    tol: f64,
+    mut pay: impl FnMut() -> Result<(), InsertError>,
+) -> Result<Option<(EdgeId, FaceId)>, InsertError> {
+    let stands = |b: &Brep, e: EdgeId| b.edge(e).map(|x| [x.start().point(), x.end().point()]);
+    let mut index = None;
+    for slot in 0..body.edge_slots() {
         pay()?;
+        let Some(x) = body.edge(EdgeId::from_raw(slot as u32)) else {
+            continue;
+        };
+        if picked.contains(&x.id()) {
+            continue;
+        }
         let (a, b) = (x.start().point(), x.end().point());
         let past = |(from, out, _): &&(Point3, Vec3, FaceId)| {
             [a - *from, b - *from]
@@ -9852,15 +9882,31 @@ fn ran_into(
         let Some(&(_, _, wall)) = ends.iter().find(past) else {
             continue;
         };
-        let straight = match x.shape() {
-            EdgeShape::Curve { curve, interval } => line_of(curve, *interval, tol).is_some(),
-            EdgeShape::Collapsed => false,
+        let EdgeShape::Curve { curve, interval } = x.shape() else {
+            continue;
         };
-        if !straight || picked.contains(&x.id()) {
+        if curve.line_within_paid(*interval, tol, &mut pay)?.is_none() {
             continue;
         }
-        let now = so_far.map_or_else(|| vec![x.id()], |c| c.edges.kept(x.id()));
-        if now.is_empty() || now.iter().any(|&e| kept(at, e) != kept(&done.body, e)) {
+        let Some(before) = before else {
+            if stands(at, x.id()) != stands(after, x.id()) {
+                return Ok(Some((x.id(), wall)));
+            }
+            continue;
+        };
+        let index = match &mut index {
+            Some(index) => index,
+            none => none.insert(before.kept_index(|_| pay())?),
+        };
+        let mut left = false;
+        for now in index.of(x.id()) {
+            pay()?;
+            left = stands(at, now) == stands(after, now);
+            if !left {
+                break;
+            }
+        }
+        if !left {
             return Ok(Some((x.id(), wall)));
         }
     }
@@ -11666,6 +11712,11 @@ fn end_walls(
 /// pieces does not, nor one whose pieces only meet along a line. A region whose end's wall reaches
 /// through to its other end between the blend's feet comes apart so, and the piece away from the
 /// picked edge is no part of the blend (row `PF12130`).
+///
+/// # Errors
+///
+/// A spent budget or a stop: a unit for each live edge, and one for each step from a face reached to one
+/// beside it, before it is taken. The faces are not walked a second time, only counted.
 fn in_one_piece(w: &Brep, budget: &mut Budget, stop: &Stop) -> Result<bool, CreaseError> {
     let mut pay = || {
         stop.check().map_err(|_| CreaseError::Stopped)?;
@@ -14572,6 +14623,7 @@ mod tests {
     use super::*;
 
     mod over_supports;
+    mod past_piece;
     mod touching_end;
 
     /// A slab under a ball pocket: its lower circle is in two arcs, and one once the rim's chamfer
