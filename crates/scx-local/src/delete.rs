@@ -2905,6 +2905,8 @@ fn off_rim(
 /// How far `face`'s region may reach past the curves of its edges, or short of their ends' points: the
 /// records of a use, its edge and an end of it, each at least the zone.
 fn rim_slack(face: scx_brep::Face<'_>, zone: f64) -> Ivl {
+    #[cfg(test)]
+    tests::visits(face.uses().count());
     let most = face.rim_accuracy().map_or(0.0, |a| a.length().mm());
     Ivl::from(3.0) * Ivl::from(most.max(zone))
 }
@@ -3087,6 +3089,8 @@ fn outside_bore(
 /// much as the surface's own points beside `faces` may stand off the ideal one by its axes' rounding, as
 /// in [`misses_boxes`]. `radius` is the surface's.
 fn clearance(f: &Frame, faces: &[HeldFace<'_>], radius: f64, tol: f64) -> f64 {
+    #[cfg(test)]
+    tests::visits(faces.iter().map(|(_, points)| points.len()).sum());
     let o = exact(f.origin() - Point3::ORIGIN);
     let far = (faces.iter().flat_map(|(_, points)| points))
         .map(|p| *p - o)
@@ -3404,10 +3408,19 @@ fn beyond_fill(
     let Surface::Plane(p) = face.surface() else {
         return Ok(false);
     };
-    let Some(axis) = faces.iter().find_map(|(f, _)| match f.surface() {
-        Surface::Cylinder(c) if parallel(c.frame(), p.frame()) => Some(c.frame()),
-        _ => None,
-    }) else {
+    let mut axis = None;
+    for (f, _) in faces {
+        pay(work, 1)?;
+        #[cfg(test)]
+        tests::visits(1);
+        if let Surface::Cylinder(c) = f.surface()
+            && parallel(c.frame(), p.frame())
+        {
+            axis = Some(c.frame());
+            break;
+        }
+    }
+    let Some(axis) = axis else {
         return Ok(false);
     };
     let Some(center) = work.held.hull([axis.origin()]) else {
@@ -3424,8 +3437,10 @@ fn beyond_fill(
         *far = far.max(d.hi);
         d.is_finite()
     };
-    for (f, _) in faces {
-        pay(work, f.uses().count())?;
+    for (f, points) in faces {
+        // its rim's records and its edges, and its points for the clearance below
+        pay_uses(work, *f, 2)?;
+        pay(work, points.len())?;
         let (mut vertex, mut rim) = (radius, radius);
         if !ruled_within(
             *f,
@@ -3444,10 +3459,13 @@ fn beyond_fill(
         }
         radius = vertex.max(rim);
     }
+    pay_uses(work, face, 1)?;
     let clear =
         (Ivl::from(clearance(axis, faces, radius, tol)) + rim_slack(face, work.res.zone().mm())).hi;
-    pay(work, face.uses().count())?;
     for u in face.uses() {
+        pay(work, 1)?;
+        #[cfg(test)]
+        tests::visits(1);
         let e = u.edge();
         let outside = match e.shape() {
             EdgeShape::Curve {
@@ -3533,6 +3551,8 @@ fn ruled_within(
     };
     let by = rim_slack(face, zone);
     apex && face.uses().all(|u| {
+        #[cfg(test)]
+        tests::visits(1);
         let e = u.edge();
         match e.shape() {
             EdgeShape::Curve {
@@ -4235,11 +4255,25 @@ fn pay(work: &mut Work<'_, '_>, units: usize) -> Result<(), LocalError> {
     let mut left = units;
     while left > 0 {
         let block = left.min(PAID_AT_ONCE);
+        #[cfg(test)]
+        tests::before_paying(work);
         work.stop.check().map_err(|_| LocalError::Stopped)?;
         work.budget
             .charge(block as u64)
             .map_err(CurveError::Exhausted)?;
         left -= block;
+    }
+    Ok(())
+}
+
+/// Pays `reads` units for each use of `face` as it is come to, for as many walks of its rim after.
+fn pay_uses(
+    work: &mut Work<'_, '_>,
+    face: scx_brep::Face<'_>,
+    reads: usize,
+) -> Result<(), LocalError> {
+    for _ in face.uses() {
+        pay(work, reads)?;
     }
     Ok(())
 }
@@ -4392,6 +4426,7 @@ fn heal_reach(
 /// eight projected corners. Only accept a proof for the entire cell,
 /// including the accuracy of the rim and the distance allowance.
 /// Running out of work is an error, not a face that is met.
+/// The trim's curves are paid for by what they store, not by their number.
 fn outside_trim(
     work: &mut Work<'_, '_>,
     f: FaceId,
@@ -4402,10 +4437,7 @@ fn outside_trim(
     let Surface::Plane(plane) = face.surface() else {
         return Ok(false);
     };
-    for _ in face.uses() {
-        work.stop.check().map_err(|_| LocalError::Stopped)?;
-        work.budget.charge(1).map_err(CurveError::Exhausted)?;
-    }
+    pay_uses(work, face, 1)?;
     let grow =
         face.rim_accuracy().map_or(0., |a| a.length().mm()) + work.res.zone().mm() + work.tol;
     let mut bounds: Option<Extent2d> = None;
@@ -4419,10 +4451,17 @@ fn outside_trim(
         };
         bounds = Some(bounds.map_or(b, |r| r.union(b)));
     }
-    let outside =
-        bounds.and_then(|cell| face.side_of_cell(cell)) == Some(scx_brep::UvSide::Outside);
+    let Some(cell) = bounds else {
+        return Ok(false);
+    };
+    face.read_region_within(work.budget, work.stop)?;
+    let side = face.side_of_cell_by(cell, |units| {
+        work.stop.check().map_err(|_| LocalError::Stopped)?;
+        work.budget.charge(units).map_err(CurveError::Exhausted)?;
+        Ok::<_, LocalError>(())
+    })?;
     work.stop.check().map_err(|_| LocalError::Stopped)?;
-    Ok(outside)
+    Ok(side == Some(scx_brep::UvSide::Outside))
 }
 
 /// Whether face `f` is a whole sphere (each edge collapsed or a seam of `f` alone) that

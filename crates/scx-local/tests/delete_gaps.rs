@@ -1714,6 +1714,41 @@ fn a_ring_as_narrow_as_the_resolution_is_healed() {
     }
 }
 
+/// A ring's width is read in its plane: far out along its axis it is healed as at home, a wide one and one
+/// a little over the resolution, whichever way the faces are picked. Far out to the side too.
+#[test]
+fn a_ring_far_out_along_its_axis_is_as_wide_as_at_home() {
+    use scx_num::math::Affine;
+    for outer in [5.0, 3.0000102] {
+        let b = turned(polygon(&[
+            [0.0, 0.0],
+            [8.0, 0.0],
+            [8.0, 10.0],
+            [outer, 10.0],
+            [outer, 9.0],
+            [3.0, 9.0],
+            [3.0, 10.0],
+            [0.0, 10.0],
+        ]));
+        let g = ring_of(&b, 10.0, &[8.0]);
+        assert_eq!(g.len(), 3);
+        let back: Vec<_> = g.iter().rev().copied().collect();
+        let exp = |e: f64| fmath::exp2(e);
+        for out in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::Z * exp(24.0),
+            Vec3::Z * exp(26.0),
+            Vec3::Z * exp(27.0),
+            Vec3::X * exp(24.0),
+        ] {
+            let there = carried(&b, &[Affine::translation(out)]);
+            for picks in [&g, &back] {
+                healed(&there, picks, PI * 640.0);
+            }
+        }
+    }
+}
+
 /// The recess's walls need not be cylinders for what stands in the island to be told clear of it:
 /// a V, a trapezoid, a dovetail and a round groove about a bored island.
 #[test]

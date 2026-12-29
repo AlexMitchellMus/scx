@@ -965,6 +965,21 @@ impl<'a, S: Stage> Face<'a, S> {
         Boundary::of(self.rec).side_cell(self.rec, cell)
     }
 
+    /// [`Face::side_of_cell`] for a caller that pays for it or may stop it, as [`Face::contains_uv_by`]
+    /// pays for a point: `charge` is told before each step of the look what it comes to. The answer is
+    /// the same, and [`Face::read_region_within`] pays for the boundary before it.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the look.
+    pub fn side_of_cell_by<E>(
+        self,
+        cell: Extent2d,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        Boundary::of(self.rec).side_cell_by(self.rec, cell, &mut charge)
+    }
+
     /// [`Face::side_of_cell`] (and [`Face::contains_uv`]) for many cells and points, the
     /// pcurves' enclosures each query works out kept for the next ([`CellSides`]).
     #[must_use]
