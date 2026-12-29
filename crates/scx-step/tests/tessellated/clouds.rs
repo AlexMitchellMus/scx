@@ -354,6 +354,71 @@ fn a_bad_scanner_property_does_not_cost_the_scan_its_points() {
     }
 }
 
+/// A scanner whose place has three coordinates in each part, or an axis left out, and whose
+/// uncertainty is a number of a length, is read. With one coordinate too few, or another type in
+/// the length, the record is left to the report, and the scan's points are the same.
+#[test]
+fn a_scanner_is_placed_in_space_and_its_uncertainty_is_a_length() {
+    let read_with = |point: &str, z: &str, x: &str, uncertainty: &str| {
+        let direction = |id: u32, ratios: &str| match ratios {
+            "$" => ("$".to_owned(), String::new()),
+            _ => (format!("#{id}"), format!("#{id}=DIRECTION('',({ratios}));")),
+        };
+        let ((z, z_record), (x, x_record)) = (direction(24, z), direction(25, x));
+        read(&scan(
+            MM,
+            "#10",
+            &format!(
+                "#10=SCAN_3D_MODEL('',(#20),(#11));#11=POINT_CLOUD_DATASET('',{POINTS});\
+                #20=SCANNER_BASIC_PROPERTIES('','dev',#21,{uncertainty});\
+                #21=AXIS2_PLACEMENT_3D('',#22,{z},{x});#22=CARTESIAN_POINT('',({point}));\
+                {z_record}{x_record}"
+            ),
+        ))
+    };
+    let (origin, up, along) = ("0.,0.,0.", "0.,0.,1.", "1.,0.,0.");
+    let points = |got: &Import| got.meshes[0].mesh.as_ref().unwrap().positions.clone();
+    let want = points(&read_with(origin, "$", "$", "$"));
+    assert_eq!(want.len(), 4);
+    for (point, z, x, uncertainty, mm) in [
+        (origin, "$", "$", "$", None),
+        (origin, up, "$", "2", Some(2.0)),
+        (origin, "$", along, "LENGTH_MEASURE(1.)", Some(1.0)),
+        (origin, up, along, "POSITIVE_LENGTH_MEASURE(1.)", Some(1.0)),
+        (origin, "0.,1.,0.", along, "$", None),
+    ] {
+        let got = read_with(point, z, x, uncertainty);
+        let [scanner] = &got.meshes[0].scanners[..] else {
+            panic!("{z} {x} {uncertainty}: {:?}", got.meshes[0].scanners);
+        };
+        assert_eq!(scanner.uncertainty, mm);
+        let ups = if z == "0.,1.,0." { Vec3::Y } else { Vec3::Z };
+        assert_eq!(
+            (*scanner.location.z(), *scanner.location.x()),
+            (ups, Vec3::X)
+        );
+        assert_eq!(unused(&got), []);
+        assert_eq!(points(&got), want);
+    }
+    for (point, z, x, uncertainty) in [
+        (origin, "1.,0.", "0.,1.", "$"),
+        (origin, "0.,1.", "$", "$"),
+        (origin, up, "1.,0.", "$"),
+        ("0.,0.", up, along, "$"),
+        ("0.", "$", "$", "$"),
+        ("0.,0.,PLANE_ANGLE_MEASURE(0.)", up, along, "$"),
+        (origin, up, "1.,0.,PLANE_ANGLE_MEASURE(0.)", "$"),
+        (origin, up, along, "LENGTH_MEASURE(PLANE_ANGLE_MEASURE(1.))"),
+        (origin, up, along, "LENGTH_MEASURE(LENGTH_MEASURE(1.))"),
+        (origin, up, along, "LENGTH_MEASURE('1')"),
+    ] {
+        let got = read_with(point, z, x, uncertainty);
+        unread_scanner(&got, 20);
+        assert!(got.meshes[0].scanners.is_empty(), "{point} {z} {x}");
+        assert_eq!(points(&got), want);
+    }
+}
+
 /// The clouds of a superdataset are a list, which may have one twice; those of a scan are a set.
 #[test]
 fn a_cloud_listed_twice_in_a_superdataset_is_there_twice() {

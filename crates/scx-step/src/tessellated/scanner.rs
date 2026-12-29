@@ -75,6 +75,20 @@ pub(super) fn attach(ex: &Exchange, listed: &mut [ListedMesh]) {
     }
 }
 
+/// The number `p` is, and none where it is of a type: a measure in a measure is no length, whatever
+/// the outer one says.
+fn plain(p: &Param) -> Option<f64> {
+    p.as_f64().filter(|_| !matches!(p, Param::Typed { .. }))
+}
+
+/// Whether `p` names a point or a direction with three numbers.
+fn spatial(ex: &Exchange, p: &Param) -> bool {
+    let numbers = p.as_ref_id().and_then(|id| ex.get(id)?.params().get(1));
+    numbers
+        .and_then(Param::as_list)
+        .is_some_and(|all| all.len() == 3 && all.iter().all(|p| plain(p).is_some()))
+}
+
 /// Leave a record the report can name if any of its attributes cannot be read.
 fn scanner(ex: &Exchange, reader: &Reader<'_>, entity: u64, mm: f64) -> Option<Scanner> {
     let e = ex.get(entity)?;
@@ -96,25 +110,28 @@ fn scanner(ex: &Exchange, reader: &Reader<'_>, entity: u64, mm: f64) -> Option<S
     };
     let at = at.as_ref_id()?;
     // Only an omitted direction may use the default axis.
-    let [_, _, z, x] = ex.get(at)?.params() else {
+    let [_, point, z, x] = ex.get(at)?.params() else {
         return None;
     };
-    if ![z, x]
-        .iter()
-        .all(|p| matches!(p, Param::Ref(_) | Param::Unset))
-    {
+    // The placement reader makes up a third coordinate that is not there.
+    let direction = |p: &Param| *p == Param::Unset || spatial(ex, p);
+    if !(spatial(ex, point) && direction(z) && direction(x)) {
         return None;
     }
     let location = crate::geom::frame(&reader.placement(at).ok()?)?;
     let uncertainty = match uncertainty {
         Param::Unset => None,
-        Param::Typed { name, .. }
-            if name != "POSITIVE_LENGTH_MEASURE" && name != "LENGTH_MEASURE" =>
-        {
-            return None;
-        }
         value => {
-            let length = value.as_f64()? * mm;
+            let number = match value {
+                Param::Typed { name, value } => {
+                    if name != "POSITIVE_LENGTH_MEASURE" && name != "LENGTH_MEASURE" {
+                        return None;
+                    }
+                    &**value
+                }
+                value => value,
+            };
+            let length = plain(number)? * mm;
             if !length.is_finite() || length <= 0.0 {
                 return None;
             }
