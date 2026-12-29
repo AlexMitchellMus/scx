@@ -199,6 +199,7 @@ mod far_crown;
 mod far_edge_in_a_request;
 mod far_notch_volume;
 mod far_tangent_mitre;
+mod feet_that_overlap;
 mod fin_top_round;
 mod fit_exact_bound;
 mod flat_nut_groove_rounds;

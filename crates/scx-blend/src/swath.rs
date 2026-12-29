@@ -197,6 +197,30 @@ impl Swath {
         Self { span: None, ..self }
     }
 
+    /// The axis' point it is read from.
+    pub(crate) const fn centre(&self) -> Point3 {
+        self.centre
+    }
+
+    /// How far it is grown every way.
+    pub(crate) const fn tol(&self) -> f64 {
+        self.tol
+    }
+
+    /// Whether all that lies between `points` stays outside its whole ring, seen along the axis: by the
+    /// least rectangle that holds them.
+    pub(crate) fn misses(&self, points: &[Point3]) -> bool {
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for p in points {
+            let at = self.flat(*p);
+            lo = [lo[0].min(at.x), lo[1].min(at.y)];
+            hi = [hi[0].max(at.x), hi[1].max(at.y)];
+        }
+        let least = [(lo[0], hi[0]), (lo[1], hi[1])].map(|(lo, hi)| lo.max(-hi).max(0.0));
+        let most = [(lo[0], hi[0]), (lo[1], hi[1])].map(|(lo, hi)| hi.max(-lo));
+        fmath::hypot(least[0], least[1]) > self.far || fmath::hypot(most[0], most[1]) < self.near
+    }
+
     fn flat(&self, p: Point3) -> Point2 {
         let w = p - self.centre;
         Point2::new(w.dot(self.ex), w.dot(self.ey))
@@ -312,6 +336,38 @@ impl Swath {
             }
         }
         out
+    }
+
+    /// Whether the rim runs on inside the swath over more than `least`, its pieces there taken together
+    /// where no more than the resolution between them lies outside, round the start of a whole circle too.
+    pub(crate) fn enters(&self, trace: &Trace, least: f64) -> bool {
+        let (len, scale, closed) = match *trace {
+            Trace::Line { len, .. } => (len, 1.0, false),
+            Trace::Circle { radius, len, .. } => (len, radius, len >= TAU),
+        };
+        let mut cuts = self.rings(trace);
+        cuts.extend(self.rays(trace));
+        cuts.retain(|t| *t > 0.0 && *t < len);
+        cuts.extend([0.0, len]);
+        cuts.sort_unstable_by(f64::total_cmp);
+        let turns = if closed { 2 } else { 1 };
+        let (mut run, mut out) = (0.0, 0.0);
+        for (a, b) in (0..turns).flat_map(|_| cuts.iter().zip(cuts.iter().skip(1))) {
+            let long = (b - a) * scale;
+            if self.holds(trace.at(0.5 * (a + b))) {
+                run += out + long;
+                out = 0.0;
+                if run > least {
+                    return true;
+                }
+            } else if run > 0.0 {
+                out += long;
+                if out > self.tol {
+                    (run, out) = (0.0, 0.0);
+                }
+            }
+        }
+        false
     }
 
     /// Where the rim enters the swath, and how far its line or circle runs on inside past the
