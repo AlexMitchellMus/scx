@@ -531,6 +531,9 @@ pub enum BlendWhy {
     /// the blend made again would round past that stretch, onto an edge that was never
     /// picked. Where the cut is made, the blend goes back on its own stretch and ends against
     /// the sharp edge with a flat end wall.
+    ///
+    /// Also where the blend made again passes a narrow stop at its end and takes the sharp edge
+    /// beyond it, `edge` (row `PF10396`).
     RunsOn {
         /// The edge of the offset body the round would run on along.
         edge: EdgeId,
@@ -550,6 +553,10 @@ pub enum BlendWhy {
     /// beside it moves past the round's end (a wall outward at a corner its spline does not run
     /// on past), and the round is not run on there (row `PF9011`).
     Short,
+    /// Made again beside the moved face, the round ends on a flat whose side runs along an edge of
+    /// the face it stands on, and that edge is not cut back: the face would fold back on itself
+    /// there (row `PF10396`).
+    FoldsBack,
     /// The round is cut along its length by a relief or a slot, and beside the moved face it is not
     /// made again: the blend of its edge is refused, or the cut would no longer cut the round as it
     /// does (row `PF9490`).
@@ -1510,6 +1517,7 @@ impl scx_brep::Located for BlendWhy {
             | Self::NoSection
             | Self::Unread
             | Self::Short
+            | Self::FoldsBack
             | Self::Ball => Vec::new(),
         }
     }
