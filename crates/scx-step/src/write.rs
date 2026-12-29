@@ -609,6 +609,23 @@ pub struct File {
     pub text: String,
 }
 
+impl File {
+    // All export paths that can contain scans must poll while emitting the
+    // final text, even when the instances have already been validated.
+    fn from_exchange(
+        exchange: Exchange,
+        has_scans: bool,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Self, WriteError> {
+        let text = if has_scans {
+            scx_p21::write::write_with(&exchange, stopped)?
+        } else {
+            scx_p21::write(&exchange)?
+        };
+        Ok(Self { exchange, text })
+    }
+}
+
 /// What a write gives. The file comes out only with what in it is not certified
 /// ([`Written::into_parts`], research 105 §5.3): a sampled, deferred or decided body is written,
 /// and says so.
@@ -1315,7 +1332,7 @@ fn first_of_each(written: &[(FaceId, u64)], asked: bool) -> BTreeMap<FaceId, u64
 /// (a procedural surface, a shell of wires), a faulty or over-budget scan, an instance the
 /// exchange structure refuses, only
 /// with [`OnUnwritable::Refuse`] a scan, PMI record or piece of drawn PMI that does not write, or
-/// `cx.stop` set before the last part and its validation properties were done.
+/// `cx.stop` set while writing a part, its validation properties or the scan lists.
 pub fn write(
     parts: &[Part<'_>],
     root: usize,
@@ -1389,7 +1406,14 @@ fn write_with(
         lines.push(PRACTICE.to_owned());
     }
     lines.extend(out.provenance.lines());
-    out.file = finish(w, out.edition, &opts.file_name, lines)?;
+    out.file = finish(
+        w,
+        out.edition,
+        &opts.file_name,
+        lines,
+        !out.scans.is_empty(),
+        &|| cx.stop.is_set(),
+    )?;
     Ok(out)
 }
 
@@ -1399,15 +1423,15 @@ fn finish(
     edition: Ap242Edition,
     name: &FileName,
     lines: Vec<String>,
-) -> Result<File, P21Error> {
+    has_scans: bool,
+    stopped: &dyn Fn() -> bool,
+) -> Result<File, WriteError> {
     let description = FileDescription {
         description: lines,
         implementation_level: "2;1".to_owned(),
     };
     let header = Header::new(&description, name, &[edition::schema(edition)]);
-    let exchange = Exchange::new(header, w.finish(None));
-    let text = scx_p21::write(&exchange)?;
-    Ok(File { exchange, text })
+    File::from_exchange(Exchange::new(header, w.finish(None)), has_scans, stopped)
 }
 
 /// What [`write`] with the same input and options takes and leaves out, and no file: for a

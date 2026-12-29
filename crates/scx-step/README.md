@@ -102,6 +102,13 @@ AP242 editions 2 to 4 hold any combination of these channels in one dataset. Edi
 1 leaves out the entire scan and reports it, or refuses the write in strict mode or
 if no geometry would remain. Acquisition device records are outside this interface.
 
+When writing a scan, the writer checks for cancellation while building
+its lists, while validating the dataset and again while producing the
+file text. During formatting it checks before each instance and after
+every 4,096 entries of a list, including on a second pass for dense
+data. A cancelled export returns `WriteError::Cancelled` without a
+partial file.
+
 ## Cubic Bézier triangles in AP242
 
 `write::write_cubic_face` writes one standalone face in editions 2, 3 or 4.

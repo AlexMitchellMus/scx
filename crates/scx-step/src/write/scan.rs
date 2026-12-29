@@ -390,7 +390,7 @@ pub(super) fn write(
     let mut written = Vec::new();
     for (k, scan) in indices.iter().filter_map(|&k| Some((k, scans.get(k)?))) {
         go_on(stopped)?;
-        let id = w.add_distinct(dataset(scan, stopped)?)?;
+        let id = w.add_distinct_with(dataset(scan, stopped)?, stopped)?;
         written.push((k, id));
     }
     let items: Vec<_> = written.iter().map(|&(_, id)| id).collect();
@@ -476,15 +476,55 @@ mod tests {
         assert_eq!(got.unwrap_err(), WriteError::Cancelled);
     }
 
+    /// Bypass the input check so a bad value in the second intensity block
+    /// distinguishes a stop during formatting from a check after the whole list.
+    #[test]
+    fn a_stop_while_formatting_intensities_precedes_the_next_block() {
+        use crate::write::File;
+        use scx_p21::{DataSection, Exchange, Header};
+
+        let mut scan = large(0, 1.);
+        let mut values = vec![0.; scan.points.len()];
+        *values.get_mut(BLOCK).unwrap() = f64::NAN;
+        scan.intensities = Some(values);
+        let mut w = Writer::new();
+        // One scan, six blocks built, then the instance and three point
+        // blocks formatted. Stop at the end of the first intensity block.
+        let scans = std::slice::from_ref(&scan);
+        let (got, _) = stopping(11, |stop| write(&mut w, scans, &[0], "part", 1, 2, stop));
+        assert_eq!(got.unwrap_err(), WriteError::Cancelled);
+        assert!(w.is_empty());
+
+        // The last instance in the final file is the same scan. Let the
+        // first instance, the scan and its three point blocks through.
+        let first = Instance::simple("A", vec![]);
+        assert_eq!(w.add_distinct(first.clone()).unwrap(), 1);
+        let last = dataset(&scan, &|| false).unwrap();
+        let data = DataSection::new(None, vec![(1, first), (2, last)]).0;
+        let ex = Exchange::new(Header::default(), data);
+        let (got, _) = stopping(5, |stop| File::from_exchange(ex.clone(), true, stop));
+        assert_eq!(got.unwrap_err(), WriteError::Cancelled);
+
+        // One more block would reach the invalid value before any later
+        // check. An end-of-file check alone therefore cannot pass this test.
+        let (got, _) = stopping(6, |stop| File::from_exchange(ex, true, stop));
+        assert!(matches!(
+            got,
+            Err(WriteError::Exchange(error))
+                if error.id() == Some(2) && error.name() == "non_finite_real"
+        ));
+    }
+
     #[test]
     fn a_late_stop_is_heard_while_one_scan_is_written() {
         let scans = [large(0, 1.0)];
-        for free in 0..=4 {
+        // Scan, three blocks built, instance, three blocks formatted, commit.
+        for free in 0..=9 {
             let mut w = Writer::new();
             let (got, _) = stopping(free, |stopped| {
                 write(&mut w, &scans, &[0], "part", 1, 2, stopped)
             });
-            if free < 4 {
+            if free < 9 {
                 assert_eq!(got.unwrap_err(), WriteError::Cancelled, "{free}");
             } else {
                 assert_eq!(got.unwrap().len(), 1);

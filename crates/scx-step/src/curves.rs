@@ -696,7 +696,12 @@ impl<'a> Work<'a> {
             ];
             let curve = reader.curve(curve)?;
             self.follow(weight(bounded::drawn_with(&curve)))?;
-            bounded::edge(&curve, ends, up, &mut self.feet(&mut own, near, scaled, stop))
+            bounded::edge(
+                &curve,
+                ends,
+                up,
+                &mut self.feet(&mut own, near, scaled, stop),
+            )
         } else if let Some(p) = e.record("SUBEDGE") {
             // (name, start, end, parent edge): the part of the parent between two vertices.
             let parent = reference(id, p, 3)?;
@@ -712,7 +717,12 @@ impl<'a> Work<'a> {
             ];
             let curve = reader.curve(curve)?;
             self.follow(weight(bounded::drawn_with(&curve)))?;
-            bounded::edge(&curve, ends, up, &mut self.feet(&mut own, near, scaled, stop))
+            bounded::edge(
+                &curve,
+                ends,
+                up,
+                &mut self.feet(&mut own, near, scaled, stop),
+            )
         } else if e.has("POLY_LOOP") {
             let mut points = self
                 .list_while(id, "POLY_LOOP", 1, || go_on(cx.stop))?
