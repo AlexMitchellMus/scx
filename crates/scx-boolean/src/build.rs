@@ -1928,7 +1928,7 @@ fn selected(
     );
     let films = thin.films;
     // PF5039: whatever the operation keeps, it rests on a thin lens read whole by five places of it.
-    if ff.ring_rod {
+    if !ff.ring_rod.is_empty() {
         m.draft.note(Basis::Sampled {
             owed: Owed::RingRodSide,
         });

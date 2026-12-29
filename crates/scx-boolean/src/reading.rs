@@ -386,9 +386,9 @@ impl Readings {
     /// is. `None` where neither is a NURBS face, one is neither, the pair has no closed form,
     /// or the overlap of the surfaces read has no polygon in a net's uv (see [`own_uv`]): the
     /// general intersector is then asked. `beyond` as the closed form takes it, and `lens`
-    /// for a ring torus against a cylinder (PF5039): a union keeps a thin lens between them
-    /// as their crossing, on nets as on exact faces. Two cylinders read off nets take it as
-    /// one touch.
+    /// and how their places are read for a ring torus against a cylinder (PF5039): a union
+    /// keeps a thin lens between them as their crossing, on nets as on exact faces. Two
+    /// cylinders read off nets take it as one touch, where the numbers put them.
     ///
     /// # Errors
     ///
@@ -396,10 +396,10 @@ impl Readings {
     pub(crate) fn intersect(
         &mut self,
         ops: Operands<'_>,
-        (faces, beyond, lens): (
+        (faces, beyond, how): (
             [Face<'_>; 2],
             scx_ssi::analytic::Beyond<'_>,
-            scx_ssi::analytic::ThinLens,
+            (scx_ssi::analytic::ThinLens, scx_ssi::analytic::Places),
         ),
         [ua, ub]: [&Extent2d; 2],
         acc: [Option<Accuracy>; 2],
@@ -428,11 +428,7 @@ impl Readings {
         let ring = [a.surface, b.surface]
             .iter()
             .any(|s| matches!(s, Surface::Torus(_)));
-        let lens = if ring {
-            lens
-        } else {
-            scx_ssi::analytic::ThinLens::Touch
-        };
+        let (lens, places) = if ring { how } else { Default::default() };
         let Closed::Solved(met) = ops.closed_form_lens(
             [a.surface, b.surface],
             [a.over, b.over],
@@ -440,19 +436,18 @@ impl Readings {
             Some(wide[1]),
             // A read surface (a net read as a plane) has no rim of its own here.
             scx_ssi::analytic::Rims::default(),
-            lens,
+            (lens, places),
             beyond,
         )?
         else {
             return Ok(None);
         };
-        let sampled = lens == scx_ssi::analytic::ThinLens::Touch
-            && ops.ring_rod_sampled(
-                [a.surface, b.surface],
-                [a.over, b.over],
-                wide.map(Some),
-                scx_ssi::analytic::Places::AsStored,
-            )?;
+        let sampled = ops.ring_rod_sampled(
+            [a.surface, b.surface],
+            [a.over, b.over],
+            wide.map(Some),
+            (lens, places),
+        )?;
         let (mut shared, mut touch) = (None, None);
         let met = match met {
             // An exact nodal pair's lobes are fitted curves, a little off both surfaces, and do

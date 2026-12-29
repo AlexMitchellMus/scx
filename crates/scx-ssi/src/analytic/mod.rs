@@ -1096,9 +1096,9 @@ pub fn intersect_lens_under(
         .map(|()| closed)
 }
 
-/// Whether what [`intersect_lens`] answers for a ring torus and a cylinder under
-/// [`ThinLens::Touch`] rests on places asked and not on a proof: a lens between them thinner than
-/// the resolution was read as one touch, and whether a side of a face cuts it was asked at five
+/// Whether what [`intersect_lens`] answers for a ring torus and a cylinder, asked `how`, rests on
+/// places asked and not on a proof: a lens between them thinner than the resolution, or no deeper
+/// than the rounding of its place ([`Places::Rounded`]), was read as one touch, and whether a side of a face cuts it was asked at five
 /// places of it (`ring_rod.rs`, row PF5039). What is built on such an answer owes
 /// [`Owed::RingRodSide`](scx_num::cert::Owed::RingRodSide). False for any other pair.
 ///
@@ -1111,7 +1111,7 @@ pub fn ring_rod_sides_sampled(
     be: &Extent2d,
     acc: [Accuracy; 2],
     res: Resolution,
-    places: Places,
+    how: (ThinLens, Places),
 ) -> bool {
     let tol = coincident(res, acc[0], acc[1]);
     if !matches!(
@@ -1122,7 +1122,6 @@ pub fn ring_rod_sides_sampled(
         return false;
     }
     let mut told = quadric::Told::default();
-    let how = (ThinLens::Touch, places);
     let _ = coaxial::coaxial_told(a, ae, b, be, tol, res.zone().mm(), how, &mut told);
     told.sides
 }

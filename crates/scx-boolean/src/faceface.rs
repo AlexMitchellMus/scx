@@ -481,9 +481,9 @@ pub(crate) struct FaceFace {
     /// ([`crate::weld::clipped_torus_lens`], PF3553): the build names and records each lens
     /// the selection leaves out, as a touch's (`removed::lenses`).
     pub(crate) clipped: Vec<([FaceId; 2], Point3)>,
-    /// Whether a thin lens between a ring torus and a cylinder was read as one touch by five places of
-    /// it (PF5039): the result owes [`Owed::RingRodSide`], whatever the operation keeps.
-    pub(crate) ring_rod: bool,
+    /// The pairs, `a`'s face then `b`'s, of a ring torus and a cylinder with a thin lens read as one touch
+    /// by five places of it (PF5039): the result owes [`Owed::RingRodSide`], whatever the operation keeps.
+    pub(crate) ring_rod: BTreeSet<[FaceId; 2]>,
     /// A union's face pairs whose crossing line, read whole across a lying hole's crossings
     /// ([`lying_crossings`]), had a piece across them dropped (PF3631): the build refuses
     /// the union unless the pair's film is recorded closed there, the dropped piece then the
@@ -9216,9 +9216,11 @@ fn pairs<'o>(
                 over.beyond(),
             )?
             .settle_with(|m| out.decided.push(([fa, fb], m.site().basis())));
-        out.ring_rod |= lens == analytic::ThinLens::Touch
-            && matches!(closed, Closed::Solved(_))
-            && ops.ring_rod_sampled([sa, sb], [&ua, &ub], [pa_acc, pb_acc], places)?;
+        if matches!(closed, Closed::Solved(_))
+            && ops.ring_rod_sampled([sa, sb], [&ua, &ub], [pa_acc, pb_acc], (lens, places))?
+        {
+            out.ring_rod.insert([fa, fb]);
+        }
         // PF6944: the pieces of the section beside a generator the faces leave out are the touch
         // of an edge in contact beside them, where one is shown to run all along each.
         if let Some(SharedCrescent::Beside(line)) = &crescent {
@@ -9455,7 +9457,7 @@ fn pairs<'o>(
                 let over = touched.over_seams(ops, [face_a, face_b], reach);
                 readings.intersect(
                     ops,
-                    ([face_a, face_b], over.beyond(), lens),
+                    ([face_a, face_b], over.beyond(), (lens, places)),
                     [&ua, &ub],
                     [pa_acc, pb_acc],
                     budget,
@@ -9463,7 +9465,9 @@ fn pairs<'o>(
                 )?
             };
             touching.extend(answer.as_ref().and_then(|r| r.touch));
-            out.ring_rod |= answer.as_ref().is_some_and(|r| r.sampled);
+            if answer.as_ref().is_some_and(|r| r.sampled) {
+                out.ring_rod.insert([fa, fb]);
+            }
             let read = answer.and_then(|r| Some((Found::read(&r)?, r.surfaces, r.gaps)));
             // The same contact where the wall is a net itself (PF8611): asked where the pair would be
             // traced next.

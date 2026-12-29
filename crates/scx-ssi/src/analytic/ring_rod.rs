@@ -12,13 +12,34 @@
 //!
 //! - `f` more than the tolerance all round: the surfaces are apart (`Empty`);
 //! - each place where `f` is no more than the tolerance is a touch at the least `f` there, where
-//!   the walls are no deeper in each other than the depth rule of [`super`] takes for one touch
-//!   ([`Depth`]), or stand a rounding in where a lens is asked to be kept ([`ThinLens::Cross`]);
+//!   the walls are not in each other or no deeper than the depth rule of [`super`] takes for one
+//!   touch;
 //! - anything deeper crosses: the general intersector's.
 //!
 //! The square of `d` is a trigonometric polynomial of degree two in the angle, so its least
 //! places are among the roots of a quartic in the tangent of the half angle, and there are at
 //! most two of them.
+//!
+//! # What is told exactly
+//!
+//! Doubles say only that the walls are clear of each other or cross deeply. Beside a contact the
+//! stored numbers are asked themselves ([`exact`]): the circle by its centre, its two axes and its
+//! radius, the rod by a point of its axis and the direction. Whether `d` is anywhere less than the
+//! sum of the two radii (the walls are in each other), whether it is anywhere less than that by a
+//! given depth, and where it is least have no rounding in them. How far out the pair stands does not
+//! matter, nor how far along its axis the rod's origin is. So:
+//!
+//! - walls that are nowhere in each other touch, for every caller, and nothing is owed;
+//! - walls in each other are one touch only where they are nowhere as deep as the resolution, less
+//!   what a copy of them may round, and only for a caller that leaves a lens out; or, for one that
+//!   asks for them as they were placed ([`Places::Rounded`](super::Places::Rounded)), where they are no deeper than the
+//!   rounding of the touch's own coordinates;
+//! - anything else crosses.
+//!
+//! Two least places are two touches, each asked of the faces by itself, however little `f` rises
+//! between them: a rise of `6e-14` parts two contacts by a hundredth. They are one only where the
+//! walls are in each other all the way from one to the other, which is one lens, or where they
+//! stand less than the resolution apart.
 //!
 //! # A rod along the ring's flat circle
 //!
@@ -34,15 +55,12 @@
 //! Where `f` stays within the tolerance all round, as for a rod that fills the ring's bore, no
 //! least place stands alone: on one axis the coaxial sections answer before this is asked, and
 //! a little off it the pair is the general intersector's.
-//!
-//! Two least places are one touch where `f` between them rises above the higher one, or above
-//! nought, by no more than its own rounding: a contact of fourth order has its three critical
-//! places within about the cube root of the rounding of each other.
 
 use core::f64::consts::{PI, TAU};
 
 use scx_algo::polynomial::solve_quartic;
 use scx_num::certified::gamma;
+use scx_num::expansion::Expansion;
 use scx_num::fmath;
 use scx_num::tol::rounding_of_copies;
 use scx_num::vector3d::{Point3, Vec3};
@@ -50,13 +68,17 @@ use scx_surface::Closed;
 
 use super::Contact::Tangent;
 use super::clip::Clip;
-use super::coaxial::{Depth, Form, Revolution};
+use super::coaxial::{Form, Revolution};
+use super::nodal::size_of;
 use super::{Intersection, ThinLens};
+
+mod exact;
 
 /// The gap between a torus and a cylinder outside it, over the angle about the torus's axis.
 struct Gap<'a> {
     ring: &'a Revolution,
-    /// The cylinder's axis in the torus's axes: a point and the unit direction.
+    /// The cylinder's axis in the torus's axes: its point beside the torus's centre and the unit
+    /// direction.
     p: Vec3,
     d: Vec3,
     big: f64,
@@ -115,70 +137,35 @@ impl Gap<'_> {
     }
 }
 
-/// A place where `f` is least among the places beside it.
-#[derive(Clone, Copy)]
-struct Least {
-    angle: f64,
-    f: f64,
-    /// The angles beside it where `f` stops rising, below and above, unwrapped about `angle`.
-    beside: [f64; 2],
+/// A point of the cylinder's axis near the torus's centre, from that centre, rounded by no more than
+/// a few of the pair's own size: the stored origin if it is no further off than four times that
+/// `size`, else the point of the line through it along the stored direction beside the centre.
+fn beside(ring: &Revolution, rod: &Revolution, size: f64) -> Vec3 {
+    let (o, c, d) = (rod.axes.o, ring.axes.o, rod.axes.z);
+    if (o - c).length() <= 4.0 * size {
+        return o - c;
+    }
+    let run = Expansion::of((o - c).dot(d));
+    let part = |o: f64, c: f64, d: f64| {
+        let to = Expansion::difference(o, c).sub(&run.mul(&Expansion::of(d)));
+        to.enclosure().mid()
+    };
+    Vec3::new(
+        part(o.x, c.x, d.x),
+        part(o.y, c.y, d.y),
+        part(o.z, c.z, d.z),
+    )
 }
 
-/// The least places of `gap`, at most two, those told apart by no more than `rounding` one
-/// (module docs), and the highest `f`.
-fn least(gap: &Gap<'_>, rounding: f64) -> (Vec<Least>, f64) {
-    let turns: Vec<(f64, f64)> = gap.turns().into_iter().map(|x| (x, gap.at(x))).collect();
-    let n = turns.len();
-    let Some(&(top, high)) = turns.iter().max_by(|x, y| x.1.total_cmp(&y.1)) else {
-        return (Vec::new(), f64::NAN);
-    };
-    // Once round from the highest place, so that no low place is cut in two.
-    let mut round: Vec<(f64, f64)> = turns
-        .iter()
-        .map(|&(x, f)| (if x < top { x + TAU } else { x }, f))
-        .collect();
-    round.sort_by(|x, y| x.0.total_cmp(&y.0));
-    if let Some(&(x, f)) = round.first() {
-        round.push((x + TAU, f));
-    }
-    debug_assert!(round.len() == n + 1, "once round and back");
-    let mut out: Vec<Least> = Vec::new();
-    // The highest place since the last least one kept.
-    let mut pass = (top, f64::INFINITY);
-    let mut falling = true;
-    for w in round.windows(2) {
-        let &[(x, f), (y, g)] = w else { continue };
-        if g < f {
-            falling = true;
-            continue;
-        }
-        // `f` rises from `x`: least there if it fell to it.
-        if falling {
-            falling = false;
-            match out.last_mut() {
-                Some(l) if pass.1 <= rounding.max(l.f.max(f) + rounding) => {
-                    if f < l.f {
-                        (l.angle, l.f) = (x, f);
-                    }
-                }
-                Some(l) => {
-                    l.beside[1] = pass.0;
-                    out.push(Least {
-                        angle: x,
-                        f,
-                        beside: [pass.0, top + TAU],
-                    });
-                }
-                None => out.push(Least {
-                    angle: x,
-                    f,
-                    beside: [top, top + TAU],
-                }),
-            }
-        }
-        pass = (y, g);
-    }
-    (out, high)
+/// Least places the walls are in each other all the way between, or one.
+struct Place {
+    /// The least of them all, and `f` there.
+    angle: f64,
+    f: f64,
+    /// The others.
+    more: Vec<f64>,
+    /// The angles beside them where `f` stops rising.
+    beside: [f64; 2],
 }
 
 /// The torus and the cylinder of `ra` and `rb` (either order) touching from outside or apart
@@ -187,7 +174,9 @@ fn least(gap: &Gap<'_>, rounding: f64) -> (Vec<Least>, f64) {
 /// And whether a lens was read as one touch: that no side of a face cuts it is asked at five places
 /// of it, its middle and the corners of its box, and not proved.
 ///
-/// perf: one quartic and at most five distances for each pair of a ring torus and a cylinder.
+/// perf: one quartic and at most five distances for each pair of a ring torus and a cylinder; for one
+/// that comes within the tolerance and no deeper than the resolution, two or three Sturm sequences of
+/// quartics in exact numbers besides.
 pub(super) fn touch(
     ra: &Revolution,
     rb: &Revolution,
@@ -208,50 +197,107 @@ pub(super) fn touch(
     let v = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
     let gap = Gap {
         ring,
-        p: v(ring.axes.local(rod.axes.o)),
+        p: v(ring.axes.local_vec(beside(ring, rod, big + r_t + r_c))),
         d: v(ring.axes.local_vec(rod.axes.z)),
         big,
         r_t,
         r_c,
     };
-    let far = |r: &Revolution| (r.axes.o - Point3::ORIGIN).length() + r.reach;
-    let size = far(ring) + far(rod);
-    let rounding = gamma(64) * size;
-    let depth = Depth::Zone {
-        zone,
-        moved: rounding,
-        copies: rounding_of_copies(far(ring).max(far(rod))).mm(),
-    };
-    let (places, high) = least(&gap, rounding);
+    // What `f` may be off by, computed: of the pair's own size, wherever it stands.
+    let rounding = gamma(64) * (gap.p.length() + big + r_t + r_c);
+    let turns = gap.turns();
+    let (low, high) = turns
+        .iter()
+        .map(|x| gap.at(*x))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), f| {
+            (lo.min(f), hi.max(f))
+        });
     // Within the tolerance all round (a rod in the ring's bore, its axis a little off the
     // ring's): no place of it is the touch.
-    if high.is_nan() || high <= tol + rounding {
+    if !rounding.is_finite() || high <= tol + rounding {
         return None;
     }
-    let (mut points, mut sampled) = (Vec::new(), false);
-    for l in &places {
-        if l.f > tol {
+    if low > tol + rounding {
+        return Some((Closed::Solved(Intersection::Empty), false));
+    }
+    // Deeper than any touch, or in each other at all where that is a crossing.
+    let reads = lens == ThinLens::Touch || clip.rounded();
+    if low < -(if reads { zone } else { 0.0 } + rounding) {
+        return None;
+    }
+    let near: Vec<f64> = (turns.into_iter())
+        .filter(|x| gap.at(*x) <= tol + rounding)
+        .collect();
+    let circle = (ring.axes.o, [ring.axes.x, ring.axes.y], big);
+    let apart = exact::Apart::new(circle, (rod.axes.o, rod.axes.z), &near).ok()?;
+    let clear = apart.all_beyond(&[r_t, r_c]).ok()?;
+    let least = apart.least().ok()?;
+    if !clear {
+        // How deep in each other the walls may be: less than the resolution by what a later reading
+        // of the pair, off copies of it, may round, so that every one of them tells the same.
+        let far = |r: &Revolution| (r.axes.o - Point3::ORIGIN).length() + r.reach;
+        let deep = if lens == ThinLens::Touch {
+            zone - rounding_of_copies(far(ring).max(far(rod)))
+                .mm()
+                .min(0.5 * zone)
+        } else if clip.rounded() {
+            let at = (least.iter())
+                .filter_map(|l| gap.point(l.angle, 0.0))
+                .fold(0.0, |s: f64, q| s.max(size_of(q)));
+            rounding_of_copies(at + r_t.max(r_c)).mm().min(0.5 * zone)
+        } else {
+            return None;
+        };
+        if !apart.all_beyond(&[r_t, r_c, -deep]).ok()? {
+            return None;
+        }
+    }
+    let mut places: Vec<Place> = Vec::new();
+    for l in &least {
+        let f = gap.at(l.angle);
+        if f > tol {
             // Past the tolerance but not by its own rounding: neither a touch nor apart.
-            if l.f <= tol + rounding {
+            if f <= tol + rounding {
                 return None;
             }
             continue;
         }
-        if l.f < -rounding {
-            if lens != ThinLens::Touch || !depth.under(-l.f, size, tol) {
-                return None;
+        match places.last_mut() {
+            // One lens with two least places.
+            Some(p) if gap.at(l.beside[0]) < -rounding => {
+                p.beside[1] = l.beside[1];
+                if f < p.f {
+                    p.more.push(core::mem::replace(&mut p.angle, l.angle));
+                    p.f = f;
+                } else {
+                    p.more.push(l.angle);
+                }
             }
+            _ => places.push(Place {
+                angle: l.angle,
+                f,
+                more: Vec::new(),
+                beside: l.beside,
+            }),
+        }
+    }
+    let (mut points, mut sampled) = (Vec::new(), false);
+    for l in &places {
+        if !clear && l.f <= rounding {
             // The lens: from where `f` comes down to nought to where it leaves it, and as wide
             // as two circles of the walls' radii so deep in each other.
+            if l.beside.iter().any(|x| gap.at(*x) < -rounding) {
+                return None;
+            }
             let end = |mut hi: f64| {
                 let mut lo = l.angle;
                 for _ in 0..f64::MANTISSA_DIGITS {
                     let m = 0.5 * (lo + hi);
-                    if gap.at(m) < 0.0 { lo = m } else { hi = m }
+                    if gap.at(m) < rounding { lo = m } else { hi = m }
                 }
                 hi
             };
-            let wide = (-2.0 * l.f * r_t * r_c / (r_t + r_c)).sqrt();
+            let wide = (2.0 * (rounding - l.f) * r_t * r_c / (r_t + r_c)).sqrt();
             sampled = true;
             let middle = clip.contains(gap.point(l.angle, 0.0)?);
             for x in l.beside.map(end) {
@@ -261,8 +307,23 @@ pub(super) fn touch(
                     }
                 }
             }
+            for x in &l.more {
+                if clip.contains(gap.point(*x, 0.0)?) != middle {
+                    return None;
+                }
+            }
         }
+        // Clipped first, then told one with a touch the faces hold already: the two are one place.
+        let held = points.len();
         clip.point(gap.point(l.angle, 0.0)?, Tangent, &mut points);
+        if let Some((new, held)) = points
+            .get(held..)
+            .and_then(|n| n.first())
+            .zip(points.get(..held))
+            && held.iter().any(|q| (q.point - new.point).length() < zone)
+        {
+            points.pop();
+        }
     }
     let met = if points.is_empty() {
         Intersection::Empty

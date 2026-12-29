@@ -28,19 +28,31 @@ const RING: f64 = 2.0 * PI * PI * 20.0 * 25.0;
 const ROD: f64 = PI * 9.0 * 80.0;
 
 fn bodies(y: f64, up: f64) -> [Brep; 2] {
+    placed([0.0, y, up], [-40.0, 40.0])
+}
+
+/// The ring about the point `out` along `x` and the rod beside it, over `run` along its line from there.
+fn placed([out, y, up]: [f64; 3], run: [f64; 2]) -> [Brep; 2] {
     let doc = Document::default();
     let mm = Length::from_mm;
     // Neither seam at the touch.
-    let ring = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(0.8, 0.6, 0.0)).unwrap();
+    let ring = Frame::new(
+        Point3::new(out, 0.0, 0.0),
+        Vec3::Z,
+        Vec3::new(0.8, 0.6, 0.0),
+    )
+    .unwrap();
     let rod = Frame::new(
-        Point3::new(-40.0, y, 8.0 + up),
+        Point3::new(out + run[0], y, 8.0 + up),
         Vec3::X,
         Vec3::new(0.0, 0.8, 0.6),
     )
     .unwrap();
     [
         torus(&ring, mm(20.0), mm(5.0), &doc).unwrap().body,
-        cylinder(&rod, mm(3.0), mm(80.0), &doc).unwrap().body,
+        cylinder(&rod, mm(3.0), mm(run[1] - run[0]), &doc)
+            .unwrap()
+            .body,
     ]
 }
 
@@ -124,7 +136,7 @@ fn owes_side(d: &Done<NoItems>) -> bool {
 }
 
 /// The rod sunk by less than the resolution, exact faces and nets: the lens between them is not cut
-/// from either body, and the common part names it as gone. Each owes that no side cuts the lens; at
+/// from either body, and the common part and both cuts name it as gone. Each owes that no side cuts the lens; at
 /// the contact itself there is no lens and nothing is owed.
 #[test]
 fn a_dent_thinner_than_the_resolution_is_not_cut() {
@@ -140,9 +152,63 @@ fn a_dent_thinner_than_the_resolution_is_not_cut() {
             for d in [&less_rod, &less_ring, &none] {
                 assert_eq!(owes_side(d), up < 0.0, "{tag}");
             }
-            // The one lens is named on the ring's piece and on the rod's.
+            // The one lens is named on the ring's piece and on the rod's, as every other dent is.
             let named = if up < 0.0 { 2 } else { 0 };
             assert_eq!(crate::x::removed_named(&none), named, "{tag}");
+            // A cut names the dent it leaves unmade the same way.
+            for d in [&less_rod, &less_ring] {
+                assert_eq!(crate::x::removed_named(d), named, "{tag}");
+            }
+        }
+    }
+}
+
+/// A rod whose line crosses the ring's top circle at two places `0.0126` apart, whole and cut off
+/// between them: each half touches at the contact it holds, and the join shares that vertex.
+#[test]
+fn a_rod_that_ends_between_two_near_contacts_keeps_its_own() {
+    let y: f64 = 20.0 - 1e-6;
+    let x = ((20.0 - y) * (20.0 + y)).sqrt();
+    for (run, at) in [
+        ([-40.0, 40.0], &[-x, x][..]),
+        ([-40.0, -0.001], &[-x]),
+        ([0.001, 40.0], &[x]),
+    ] {
+        let [ring, rod] = placed([0.0, y, 0.0], run);
+        let long = PI * 9.0 * (run[1] - run[0]);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let tag = format!("{proofs:?} {run:?}");
+            for pair in [[&ring, &rod], [&rod, &ring]] {
+                let join = made(pair, BooleanOp::Union, proofs, RING + long, &tag);
+                for x in at {
+                    let on: Point3 = Point3::new(*x, y, 5.0);
+                    let there = (join.body.vertices())
+                        .filter(|v| (v.point() - on).length() < 1e-6)
+                        .count();
+                    assert_eq!(there, 1, "{tag}: at {x}");
+                }
+                // A half's end rim stands 0.001 off the middle, where the walls part by `6e-14`: it
+                // lies on the ring too, and shares its own place there.
+                let rim = usize::from(at.len() == 1);
+                assert_eq!(join.body.vertices().count(), 3 + at.len() + rim, "{tag}");
+            }
+            made([&ring, &rod], BooleanOp::Subtract, proofs, RING, &tag);
+            made([&rod, &ring], BooleanOp::Subtract, proofs, long, &tag);
+        }
+    }
+}
+
+/// A thousand metres out a dip is told as at the origin: thinner than the resolution it is left out of a cut, named
+/// and owed; the contact itself owes nothing and names nothing.
+#[test]
+fn a_dent_far_out_is_told_as_at_the_origin() {
+    for (up, dents) in [(0.0, 0), (-5e-6, 2)] {
+        let [ring, rod] = placed([1e6, 20.0, up], [-40.0, 40.0]);
+        let tag = format!("up {up}");
+        for (pair, want) in [([&ring, &rod], RING), ([&rod, &ring], ROD)] {
+            let cut = made(pair, BooleanOp::Subtract, Proofs::Prove, want, &tag);
+            assert_eq!(owes_side(&cut), dents > 0, "{tag}");
+            assert_eq!(crate::x::removed_named(&cut), dents, "{tag}");
         }
     }
 }

@@ -3475,9 +3475,9 @@ fn pair<'n, 'b: 'n>(
         };
         // A thin lens between a ring and a rod read as one touch by five places of it (PF5039).
         // perf: the closed form once more, for a ring torus and a cylinder alone.
-        let places = analytic::Places::Stated;
+        let how = (analytic::ThinLens::Touch, analytic::Places::Stated);
         if matches!(met, Closed::Solved(_))
-            && analytic::ring_rod_sides_sampled(a.surface(), &ea, &sb, &eb_on, reach, res, places)
+            && analytic::ring_rod_sides_sampled(a.surface(), &ea, &sb, &eb_on, reach, res, how)
         {
             out.owed
                 .extend([ia, ib].map(|f| (Entity::Face(f), Owed::RingRodSide)));
