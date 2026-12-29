@@ -1249,12 +1249,13 @@ type Periodic = Option<scx_num::Result<Vec<scx_num::extent1d::Extent1d>>>;
 /// `bug:non-finite-input-answered`.
 ///
 /// Ends of `b` out of [`near_by`] are placed to the last bit, and the pin's are not: the pieces are
-/// held to the overlaps ([`common_pieces`]). Where a period changes neither end of `b`, or not the
-/// start of `a`, nothing moves, here or in the pin, and the two are compared. The pin reads a
-/// negative period below the start, and a `b` of more than a turn as the arc between the places of
-/// its ends: scx reads the period's size, and all of `a` is met by the whole circle. Where `a` is
-/// longer than the period, the pin's piece can run past the end of `b`.
-/// `bug:periodic-place-drifts`.
+/// held to the overlaps ([`common_pieces`]). The pin leaves an end that a period does not change
+/// where it is, and so has a wrong part or none. It reads a negative period below the start, and a
+/// `b` of more than a turn as the arc between the places of its ends: scx reads the period's size,
+/// and all of `a` is met by the whole circle. Where `a` is longer than the period, the pin has the
+/// parts of one or two copies at most, and a piece can run past the end of `b`. A point whole
+/// periods from the start of a shorter `a` is placed at the end of the period, and the pin has
+/// nothing. `bug:periodic-place-drifts`.
 pub fn e1_intersect_periodic() -> PinDefect<([f64; 2], [f64; 2], f64, bool), Periodic> {
     PinDefect {
         reason: "the pin names its inner intersect as the failing routine, and intersects \
@@ -1263,18 +1264,16 @@ pub fn e1_intersect_periodic() -> PinDefect<([f64; 2], [f64; 2], f64, bool), Per
         applies: Applies::Inputs(|(a, b, p, _)| {
             let ordered = |e: &[f64; 2]| not_inverted(e[0], e[1]);
             let plain = crate::facade::plain_ends(a) && crate::facade::plain_ends(b);
-            let moves = |v: f64| p.abs() > scx_num::math::EFF_ZERO && v + p != v;
-            let far =
-                moves(a[0]) && b.iter().any(|&v| moves(v)) && !b.iter().all(|&v| near_by(a, v, *p));
+            let turns = p.is_finite() && p.abs() > scx_num::math::EFF_ZERO;
+            let far = turns && !b.iter().all(|&v| near_by(a, v, *p));
             plain
                 && ordered(a)
                 && ordered(b)
                 && (!p.is_finite()
                     || (*p == 0.0 && apart(a, b))
                     || far
-                    || (moves(a[0])
-                        && b.iter().any(|&v| moves(v))
-                        && (*p < 0.0 || a[1] - a[0] > p.abs() + scx_num::math::EFF_ZERO))
+                    || *p < 0.0
+                    || (turns && (a[1] - a[0] > *p || point_at_start(a, b, *p)))
                     || (*p != 0.0 && b[1] - b[0] >= p.abs()))
         }),
         check: |(a, b, p, split), r| match r {
@@ -1302,6 +1301,16 @@ pub fn e1_intersect_periodic() -> PinDefect<([f64; 2], [f64; 2], f64, bool), Per
                 Ok(())
             }
             Some(Ok(pieces)) if p.is_finite() && *p != 0.0 => common_pieces(a, b, *p, pieces),
+            // more copies than are stored
+            Some(Err(scx_num::NumError::Exhausted {
+                operation: "geom::extent1d::Extent1d::intersect_periodic",
+                ..
+            })) if p.is_finite()
+                && ((a[1] - a[0]) / p.abs()).ceil() + 3.0
+                    > (scx_num::limits::MAX_ALLOC_BYTES / 16) as f64 =>
+            {
+                Ok(())
+            }
             _ => Err(format!("{a:?} and {b:?} at period {p}: not {r:?}")),
         },
     }
@@ -6794,11 +6803,22 @@ pub fn end_clamp_vector() -> PinDefect<ClampIn, Clamped> {
     }
 }
 
+/// `b` is a point of the circle, and whole periods from the start of `a`.
+fn point_at_start(a: &[f64; 2], b: &[f64; 2], period: f64) -> bool {
+    let off = || {
+        let slack = place_slack(&[a[0], a[1], b[0], period]).ok()?;
+        let off = off_place(&exact(a[0]).ok()?, &exact(b[0]).ok()?, &exact(period).ok()?)?;
+        Some(off <= slack)
+    };
+    b[1] - b[0] <= scx_num::math::EFF_ZERO && off() == Some(true)
+}
+/// Above this, [`common_pieces`] reads some of the pieces.
+const MANY_PIECES: usize = 500;
 /// `pieces` against the values that `a` holds of the copies of `b` by whole periods, the period's
 /// sign without meaning: each piece is in both, no part is there twice, and together they are as
-/// long as the overlaps. All of `a` where `b` is the circle. Else an `a` longer than the period
-/// meets more copies than are intersected, here and in the pin (it is read from its start for one
-/// period): only that the answer is not empty is held there.
+/// long as the overlaps. All of `a` where `b` is the circle. Of very many pieces some are read: each
+/// of those is a whole copy, or a part of one at an end of `a`, and as many stand in order as `b`
+/// has copies that meet `a`.
 fn common_pieces(
     a: &[f64; 2],
     b: &[f64; 2],
@@ -6822,12 +6842,29 @@ fn common_pieces(
     let p = period.abs();
     let stored = (b[0] + p == b[1] || b[1] - p == b[0]) && &turn - &length <= &turn * &exact(1e-6)?;
     let circle = length >= turn || scx_num::tol::are_same(b[1] - b[0], p) || stored;
-    let long = &a1 - &a0 > &turn + &slack;
     let copy = |from: &Rat| first_place(&b1, &turn, from).ok_or("a period of 0");
     let mut got = Rat::zero();
     let mut ends = Vec::new();
-    for e in pieces {
+    let many = pieces.len() > MANY_PIECES;
+    if many {
+        // the first copy that ends in `a` or past it, and the copies from there that start in `a`
+        let start = &copy(&a0)? - &length;
+        let met = (&a1 - &start).checked_div(&turn).ok_or("a period of 0")?;
+        if pieces.windows(2).any(|w| w[0].max() > w[1].min()) {
+            return Err("the pieces are not in order".to_owned());
+        }
+        // (one more or less at each end, by the zero)
+        if (met.to_f64().floor() + 1.0 - pieces.len() as f64).abs() > 2.0 {
+            return Err(format!("{} pieces, not {:e}", pieces.len(), met.to_f64()));
+        }
+    }
+    let step = pieces.len().div_ceil(MANY_PIECES).max(1);
+    for (i, e) in pieces.iter().enumerate().step_by(step) {
         let (x, y) = (exact(e.min())?, exact(e.max())?);
+        let inner = i > 1 && i + 2 < pieces.len();
+        if many && inner && (&(&y - &x) - &length).abs() > slack.scale(2) {
+            return Err(format!("{e:?} is not a whole copy of {b:?}"));
+        }
         if x < &a0 - &slack || y > &a1 + &slack {
             return Err(format!("{e:?} is not in {a:?}"));
         }
@@ -6853,7 +6890,7 @@ fn common_pieces(
         if pieces.is_empty() && &end - &length <= &a1 - &slack {
             return Err(format!("{b:?} has a copy that meets {a:?}"));
         }
-        if long {
+        if many {
             return Ok(());
         }
         while &end - &length < a1 {

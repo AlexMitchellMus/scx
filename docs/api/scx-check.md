@@ -5,7 +5,7 @@
 
 **Purpose:** The body contract (research 72 §7, task CK1): `contract` proves a finished body is a manifold, closed, outward solid and returns it as `Proved`, the only way to build one.
 
-**Layer:** 7 · **Path:** `scx_check` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-record`](scx-record.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 87 (87 with a doc comment)
+**Layer:** 7 · **Path:** `scx_check` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-record`](scx-record.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 91 (91 with a doc comment)
 
 ### Entry-point functions
 
@@ -46,6 +46,7 @@
 | `scx_check::reads_knees` | `fn reads_knees(basis: &Basis) -> bool` | [knee.rs](../../crates/scx-check/src/knee.rs) | Whether an edge recorded on `basis` is a crossing of its two faces whose knee `true_knee` may pass over: a certified crossing, a decided one, or a traced span's. |
 | `scx_check::shapes` | `fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings, CheckError>` | [findings.rs](../../crates/scx-check/src/findings.rs) | The shape tests alone of `check`'s `Scope::Full` (the pin's curve check, tests 1 to 15 of `SmBSplineCurve::AssertValid` on each edge's NURBS curve, `Finding::CurveShape`, and tests 11 and 13 on each use's NURBS UV trim, `Finding::TrimShape`), on the edges `edges` and their uses (every edge where it is empty). |
 | `scx_check::sharp_places` | `fn sharp_places(curve: &NurbsCurve<3>, trims: &[(&Surface, &NurbsCurve<2>)], budget: &mut Budget, stop: &Stop) -> Result<Vec<f64>, CheckError>` | [trims.rs](../../crates/scx-check/src/trims.rs) | The parameters, in order, at which an edge on `curve` reads a radius below the check's tolerance: test 14's readings of the curve itself (at the trims' places: each knot from both sides and `SAMPLES` points inside each span) and test 13's of each trim in `trims` on its surface, each against the tolerance of its own whole box, no reading passed over as a true knee (`crate::knee`). |
+| `scx_check::shell_side_of` | `fn shell_side_of(body: &Brep, x: &ShellOutline, y: &ShellOutline, budget: &mut Budget, stop: &Stop) -> Result<Option<ShellSide>, BodyqError>` | [nest.rs](../../crates/scx-check/src/nest.rs) | The side of the closed shell `y` that the shell `x` lies on, from the first point of `x` that decides (`scx_bodyq::shell_side`): some of its vertices, then of its edges' middles, then of its faces' insides. |
 | `scx_check::shells_placed` | `fn shells_placed(body: &Brep, budget: &mut Budget, cx: &mut Cx<'_>) -> Result<Placed, ContractError>` | [nest.rs](../../crates/scx-check/src/nest.rs) | Whether each shell of `body` lies on its region's side of the region's other shells, as `contract` asks. |
 | `scx_check::trim_shape` | `fn trim_shape(u: scx_brep::Use<'_>, trim: &scx_nurbs::NurbsCurve<2>, interval: scx_num::extent1d::Extent1d, budget: &mut Budget, stop: &Stop) -> Result<Vec<Finding>, CheckError>` | [findings.rs](../../crates/scx-check/src/findings.rs) | The trim shape tests of `shapes` (tests 11 and 13 of the pin's curve check on a UV trim, `Finding::TrimShape`) asked of one pcurve, `trim` over the edge's `interval`, read as the pcurve of the use `u` (the pin's `check_bspline` on a trim candidate with its surface and edge ends, as `heal::curve_cusps::validate_2d_uv_trim_candidate` asks it of each fit before installing it). |
 | `scx_check::true_knee` | `fn true_knee(edge: Edge<'_>, t: f64, reading: f64) -> Option<f64>` | [knee.rs](../../crates/scx-check/src/knee.rs) | The true crossing's radius at `t` where a reading of image radius `reading` there is the definition's knee (module docs); `None` where it is not: where `edge` is not a certified crossing of its two faces, the accuracy is not far below the true radius, or the reading disagrees with it. |
@@ -84,6 +85,9 @@
 | `Proved::volume` | `const fn volume(&self) -> Ivl` | [lib.rs](../../crates/scx-check/src/lib.rs) | A certified enclosure of the volume of the body's solid regions, as the contract reached it proving test 5 (procedural faces read as their nets): the sum, rounded outward, of the certified volumes of the solid regions' shells, each as its region counts it (an outer shell positive, a cavity's lining negative). |
 | `scx_check::Scope` | `enum Scope` | [findings.rs](../../crates/scx-check/src/findings.rs) | How much of the check to run. Every scope runs the structure part and the gaps; the scopes differ in what they hold a body to. |
 | `scx_check::ShapeOpen` | `enum ShapeOpen` | [findings.rs](../../crates/scx-check/src/findings.rs) | Why an edge curve's shape is undecided (`Undecided::CurveShape`). |
+| `scx_check::ShellOutline` | `struct ShellOutline` | [nest.rs](../../crates/scx-check/src/nest.rs) | The vertices and edges of a shell, read once for any number of `shell_side_of`. |
+| `ShellOutline::read` | `fn read(body: &Brep, shell: ShellId, budget: &mut Budget, stop: &Stop) -> Result<Self, BodyqError>` | [nest.rs](../../crates/scx-check/src/nest.rs) | The outline of `shell`, at a unit for each face and each use of an edge. |
+| `ShellOutline::shell` | `const fn shell(&self) -> ShellId` | [nest.rs](../../crates/scx-check/src/nest.rs) | The shell. |
 | `scx_check::Spent` | `struct Spent` | [findings.rs](../../crates/scx-check/src/findings.rs) | The work a check spent, in budget units. |
 | `scx_check::Taken` | `enum Taken` | [findings.rs](../../crates/scx-check/src/findings.rs) | Why `check_since` took a pair as decided without asking it (research 101). |
 | `scx_check::TrimFault` | `enum TrimFault` | [findings.rs](../../crates/scx-check/src/findings.rs) | Which shape test a UV trim fails (`Finding::TrimShape`). |
@@ -146,6 +150,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_check::Placed` | `Placed` | [nest.rs](../../crates/scx-check/src/nest.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
 | `scx_check::Scope` | `Scope` | [findings.rs](../../crates/scx-check/src/findings.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
 | `scx_check::ShapeOpen` | `ShapeOpen` | [findings.rs](../../crates/scx-check/src/findings.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
+| `scx_check::ShellOutline` | `ShellOutline` | [nest.rs](../../crates/scx-check/src/nest.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
 | `scx_check::Spent` | `Spent` | [findings.rs](../../crates/scx-check/src/findings.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
 | `scx_check::Taken` | `Taken` | [findings.rs](../../crates/scx-check/src/findings.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
 | `scx_check::TrimFault` | `TrimFault` | [findings.rs](../../crates/scx-check/src/findings.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
@@ -184,6 +189,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_check::reads_knees` | `reads_knees` | [knee.rs](../../crates/scx-check/src/knee.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
 | `scx_check::shapes` | `shapes` | [findings.rs](../../crates/scx-check/src/findings.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
 | `scx_check::sharp_places` | `sharp_places` | [trims.rs](../../crates/scx-check/src/trims.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
+| `scx_check::shell_side_of` | `shell_side_of` | [nest.rs](../../crates/scx-check/src/nest.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
 | `scx_check::shells_placed` | `shells_placed` | [nest.rs](../../crates/scx-check/src/nest.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
 | `scx_check::trim_shape` | `trim_shape` | [findings.rs](../../crates/scx-check/src/findings.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
 | `scx_check::true_knee` | `true_knee` | [knee.rs](../../crates/scx-check/src/knee.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |

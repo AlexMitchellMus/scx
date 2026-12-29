@@ -325,6 +325,8 @@ pub fn write_cubic_face(
         edition,
         &file_name,
         vec!["Cubic Bezier triangles".to_owned()],
+        false,
+        &|| cx.stop.is_set(),
     )?;
     running()?;
     Ok((file, face))

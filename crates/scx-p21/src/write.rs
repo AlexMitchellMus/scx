@@ -18,6 +18,7 @@
 // the whole exchange is written, every section and HEADER record as read.
 // `Writer::len` and `Writer::is_empty` count the instances added; `Writer::next_id`,
 // `Writer::get` and `at` are new. An entity's short name is refused (scx#292): it reads back long.
+// Long parameter lists can poll for cancellation during validation and final output.
 //! Writing an exchange structure (ISO 10303-21:2016 §5 to §11).
 //!
 //! What [`write`] gives reads back as the same [`Exchange`]: `parse(write(x)) == x` for
@@ -32,9 +33,25 @@ use crate::error::{P21Error, Refusal, Unwritable};
 use crate::exchange::{DataSection, Exchange, Instance, Param, Record};
 use crate::text;
 
-/// `x` with the instance it is in.
-fn at(id: Option<u64>) -> impl Fn(Unwritable) -> P21Error {
-    move |cause| Refusal::Unwritable { id, cause }.into()
+type Count = Result<usize, Failure>;
+
+enum Failure {
+    Value(Unwritable),
+    Cancelled,
+}
+
+impl From<Unwritable> for Failure {
+    fn from(value: Unwritable) -> Self {
+        Self::Value(value)
+    }
+}
+
+/// Only a bad value belongs to an instance.
+fn at(id: Option<u64>) -> impl Fn(Failure) -> P21Error {
+    move |failure| match failure {
+        Failure::Value(cause) => Refusal::Unwritable { id, cause }.into(),
+        Failure::Cancelled => P21Error::Cancelled,
+    }
 }
 
 /// A checked name.
@@ -50,17 +67,32 @@ fn checked(name: &str, o: &mut String) -> Result<(), Unwritable> {
 /// parser here reads any that follows the grammar.
 const BYTES_PER_PARAM: usize = 4;
 
-/// How the parameters are laid out.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Layout {
+/// The ordinary writer specialises the same code with a constant false stop.
+fn never() -> bool {
+    false
+}
+
+/// How the parameters are laid out and when to stop.
+#[derive(Clone, Copy)]
+enum Layout<S> {
     /// With nothing between them but the commas.
-    Close,
+    Close(S),
     /// With blanks after each that is shorter than [`BYTES_PER_PARAM`].
-    Wide,
+    Wide(S),
+}
+
+impl<S: Fn() -> bool> Layout<S> {
+    fn check(&self) -> Result<(), Failure> {
+        let (Self::Close(stopped) | Self::Wide(stopped)) = self;
+        if stopped() {
+            return Err(Failure::Cancelled);
+        }
+        Ok(())
+    }
 }
 
 /// Writes `p` and says how many parameters it is, as the parser counts them: itself and all in it.
-fn param(p: &Param, how: Layout, o: &mut String) -> Result<usize, Unwritable> {
+fn param(p: &Param, how: Layout<impl Fn() -> bool + Copy>, o: &mut String) -> Count {
     use core::fmt::Write as _;
     let start = o.len();
     let mut count = 1;
@@ -72,7 +104,7 @@ fn param(p: &Param, how: Layout, o: &mut String) -> Result<usize, Unwritable> {
         Param::Str(s) => text::encode(s, o),
         Param::Enum(e) => {
             if !text::enumeration_ok(e) {
-                return Err(Unwritable::BadEnumeration(e.clone()));
+                return Err(Unwritable::BadEnumeration(e.clone()).into());
             }
             o.push('.');
             o.push_str(e);
@@ -94,7 +126,7 @@ fn param(p: &Param, how: Layout, o: &mut String) -> Result<usize, Unwritable> {
         }
         Param::Binary(b) => {
             if !text::binary_ok(b) {
-                return Err(Unwritable::BadBinary(b.clone()));
+                return Err(Unwritable::BadBinary(b.clone()).into());
             }
             o.push('"');
             o.push_str(b);
@@ -103,7 +135,7 @@ fn param(p: &Param, how: Layout, o: &mut String) -> Result<usize, Unwritable> {
         Param::Unset => o.push('$'),
         Param::Derived => o.push('*'),
     }
-    if how == Layout::Wide {
+    if matches!(how, Layout::Wide(_)) {
         let short = (count * BYTES_PER_PARAM).saturating_sub(o.len() - start);
         o.extend(core::iter::repeat_n(' ', short));
     }
@@ -111,18 +143,22 @@ fn param(p: &Param, how: Layout, o: &mut String) -> Result<usize, Unwritable> {
 }
 
 /// Writes `v` and says how many parameters they are ([`param`]).
-fn params(v: &[Param], how: Layout, o: &mut String) -> Result<usize, Unwritable> {
+fn params(v: &[Param], how: Layout<impl Fn() -> bool + Copy>, o: &mut String) -> Count {
     let mut count = 0;
     for (i, p) in v.iter().enumerate() {
         if i > 0 {
             o.push(',');
         }
         count += param(p, how, o)?;
+        // A single list can hold an entire scan. Its nested triples are short.
+        if (i + 1).is_multiple_of(4096) {
+            how.check()?;
+        }
     }
     Ok(count)
 }
 
-fn record(r: &Record, how: Layout, o: &mut String) -> Result<usize, Unwritable> {
+fn record(r: &Record, how: Layout<impl Fn() -> bool + Copy>, o: &mut String) -> Count {
     checked(&r.name, o)?;
     o.push('(');
     let count = params(&r.params, how, o)?;
@@ -131,23 +167,25 @@ fn record(r: &Record, how: Layout, o: &mut String) -> Result<usize, Unwritable> 
 }
 
 /// A record of an instance. A HEADER record is no entity and keeps a short name, as it is read.
-fn entity(r: &Record, how: Layout, o: &mut String) -> Result<usize, Unwritable> {
+fn entity(r: &Record, how: Layout<impl Fn() -> bool + Copy>, o: &mut String) -> Count {
     if let Some(long) = text::short_for(&r.name) {
         return Err(Unwritable::ShortName {
             name: r.name.clone(),
             long,
-        });
+        }
+        .into());
     }
     record(r, how, o)
 }
 
 /// An instance's text after `#id=`, without its `;`.
-fn instance(e: &Instance, how: Layout, o: &mut String) -> Result<usize, Unwritable> {
+fn instance(e: &Instance, how: Layout<impl Fn() -> bool + Copy>, o: &mut String) -> Count {
+    how.check()?;
     match e {
         Instance::Simple(r) => entity(r, how, o),
         Instance::Complex(parts) => {
             if parts.is_empty() {
-                return Err(Unwritable::EmptyComplex);
+                return Err(Unwritable::EmptyComplex.into());
             }
             let mut count = 0;
             o.push('(');
@@ -168,7 +206,11 @@ fn raw(name: &str, body: &str, o: &mut String) {
     o.push_str("ENDSEC;\n");
 }
 
-fn section(s: &DataSection, how: Layout, o: &mut String) -> Result<usize, P21Error> {
+fn section(
+    s: &DataSection,
+    how: Layout<impl Fn() -> bool + Copy>,
+    o: &mut String,
+) -> Result<usize, P21Error> {
     use core::fmt::Write as _;
     let mut count = 0;
     o.push_str("DATA");
@@ -193,25 +235,47 @@ fn section(s: &DataSection, how: Layout, o: &mut String) -> Result<usize, P21Err
 /// than one for every four bytes. A text with more, such as a mesh of short numbers, is written
 /// with blanks after its short parameters, so that they read it.
 pub fn write(ex: &Exchange) -> Result<String, P21Error> {
+    write_with(ex, never)
+}
+
+/// [`write`] checking for a stop before each instance and after every 4096
+/// entries of a parameter list, including on the padded pass. A final check
+/// covers the last partial block. No partial text is returned.
+pub fn write_with(ex: &Exchange, stopped: impl Fn() -> bool) -> Result<String, P21Error> {
     let mut o = String::new();
-    write_into(ex, &mut o)?;
+    format_into(ex, &mut o, &stopped)?;
+    if stopped() {
+        return Err(P21Error::Cancelled);
+    }
     Ok(o)
 }
 
 /// [`write`] appending to `o`. On an error, `o` holds what was written before it.
 pub fn write_into(ex: &Exchange, o: &mut String) -> Result<(), P21Error> {
+    format_into(ex, o, never)
+}
+
+fn format_into(
+    ex: &Exchange,
+    o: &mut String,
+    stopped: impl Fn() -> bool + Copy,
+) -> Result<(), P21Error> {
     let start = o.len();
-    let count = laid_out(ex, Layout::Close, o)?;
+    let count = laid_out(ex, Layout::Close(stopped), o)?;
     // perf: a text that dense, and no other, is written twice.
     if count > (o.len() - start) / BYTES_PER_PARAM {
         o.truncate(start);
-        laid_out(ex, Layout::Wide, o)?;
+        laid_out(ex, Layout::Wide(stopped), o)?;
     }
     Ok(())
 }
 
 /// Writes `ex` and says how many parameters it has ([`param`]).
-fn laid_out(ex: &Exchange, how: Layout, o: &mut String) -> Result<usize, P21Error> {
+fn laid_out(
+    ex: &Exchange,
+    how: Layout<impl Fn() -> bool + Copy>,
+    o: &mut String,
+) -> Result<usize, P21Error> {
     let mut count = 0;
     o.push_str("ISO-10303-21;\nHEADER;\n");
     for r in &ex.header.records {
@@ -263,7 +327,7 @@ impl Writer {
     pub fn add(&mut self, e: Instance) -> Result<u64, P21Error> {
         let id = self.next_id();
         self.text.clear();
-        instance(&e, Layout::Close, &mut self.text).map_err(at(Some(id)))?;
+        instance(&e, Layout::Close(never), &mut self.text).map_err(at(Some(id)))?;
         if let Some(&old) = self.shared.get(self.text.as_str()) {
             return Ok(old);
         }
@@ -275,9 +339,23 @@ impl Writer {
     /// Add `e` as an instance of its own, even when an earlier one has the same text
     /// (topology: two faces on one surface are two faces).
     pub fn add_distinct(&mut self, e: Instance) -> Result<u64, P21Error> {
+        self.add_distinct_with(e, never)
+    }
+
+    /// [`Self::add_distinct`] checking for a stop before formatting, after
+    /// every 4096 entries of a parameter list and before committing the
+    /// instance. Cancellation consumes no id.
+    pub fn add_distinct_with(
+        &mut self,
+        e: Instance,
+        stopped: impl Fn() -> bool,
+    ) -> Result<u64, P21Error> {
         let id = self.next_id();
         self.text.clear();
-        instance(&e, Layout::Close, &mut self.text).map_err(at(Some(id)))?;
+        instance(&e, Layout::Close(&stopped), &mut self.text).map_err(at(Some(id)))?;
+        if stopped() {
+            return Err(P21Error::Cancelled);
+        }
         self.instances.push((id, e));
         Ok(id)
     }

@@ -51,21 +51,23 @@ use std::collections::BTreeSet;
 
 use core::fmt;
 use scx_bodyq::outward_plane;
-use scx_boolean::{BooleanError, BooleanOp, boolean_all};
+use scx_boolean::{BooleanError, BooleanOp, boolean, boolean_all};
 
-use scx_brep::op::{Cx, Done, Report, Skipped};
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::op::{Cx, Done, Event, Report, Skipped, Trace};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_check::ContractError;
 use scx_curve::Curve;
 use scx_make::{MakeError, cylinder};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::EFF_ZERO;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_record::{ReadError, Record, Sink, Source, WriteError, tags};
-use scx_surface::Surface;
+use scx_surface::{Cylinder, Surface};
 
+use crate::slopes::greatest;
 use crate::{Fabricated, Kind, Parameters, Stage, prove};
 
 /// The largest radius, gap or run-on, in mm.
@@ -226,7 +228,7 @@ pub enum Corner {
     TooOpen,
     /// The circle bites neither wall.
     Unreached,
-    /// The ends' pull-backs leave no cylinder.
+    /// What the ends' pull-backs leave of the cylinder lies past the body: it cuts nothing.
     Overhang,
     /// The run-on past an open end is over [`MAX_SIZE`].
     TooLong,
@@ -300,6 +302,22 @@ pub enum DogboneCause {
     NoRelief(Vec<DogboneSkip>),
     /// The result does not keep the contract.
     Contract(ContractError),
+    /// The work budget ran out while the corners were read.
+    Exhausted(Exhausted),
+    /// Stopped while the corners were read.
+    Cancelled,
+}
+
+impl From<Exhausted> for DogboneCause {
+    fn from(e: Exhausted) -> Self {
+        Self::Exhausted(e)
+    }
+}
+
+impl From<Stopped> for DogboneCause {
+    fn from(_: Stopped) -> Self {
+        Self::Cancelled
+    }
 }
 
 impl DogboneCause {
@@ -311,6 +329,8 @@ impl DogboneCause {
             Self::Boolean(e) => e.kind(),
             Self::Contract(e) => e.kind(),
             Self::Frame(_) => ErrorKind::Defect,
+            Self::Exhausted(e) => e.kind(),
+            Self::Cancelled => ErrorKind::Cancelled,
             _ => ErrorKind::Refused,
         }
     }
@@ -332,6 +352,8 @@ impl DogboneCause {
             Self::Misses => "misses",
             Self::NoRelief(_) => "no_relief",
             Self::Contract(e) => e.name(),
+            Self::Exhausted(_) => "exhausted",
+            Self::Cancelled => "cancelled",
         }
     }
 }
@@ -352,6 +374,8 @@ impl fmt::Display for DogboneCause {
             Self::Misses => f.write_str("the cut changed nothing"),
             Self::NoRelief(s) => write!(f, "none of the {} picks got a relief", s.len()),
             Self::Contract(e) => write!(f, "the result fails the contract: {e}"),
+            Self::Exhausted(e) => write!(f, "{e}"),
+            Self::Cancelled => f.write_str("stopped"),
         }
     }
 }
@@ -393,17 +417,38 @@ fn fail(stage: Stage, cause: DogboneCause) -> DogboneError {
 /// At [`Stage::Params`]: [`DogboneCause::Radius`], [`DogboneCause::Gap`],
 /// [`DogboneCause::MaxAngle`], [`DogboneCause::Along`], [`DogboneCause::TooMany`],
 /// [`DogboneCause::NoEdge`], [`DogboneCause::NoFace`]. At [`Stage::Make`]:
-/// [`DogboneCause::NoRelief`] when no pick got a relief, [`DogboneCause::Frame`] or
+/// [`DogboneCause::NoRelief`] when no pick got a relief, [`DogboneCause::Exhausted`] or
+/// [`DogboneCause::Cancelled`] while the corners are read, [`DogboneCause::Frame`] or
 /// [`DogboneCause::Make`] for a cylinder. At [`Stage::Boolean`]: the Boolean's failure, or
 /// [`DogboneCause::Misses`]. At [`Stage::Contract`]: [`DogboneCause::Contract`].
+///
+/// The corners read, the cut and what tells the reliefs that took nothing spend one budget: the
+/// report's work, or, of a refusal, what the scratch has as unreported.
 pub fn dogbone(
     body: &Brep,
     params: &Dogbone,
     cx: &mut Cx<'_>,
 ) -> Result<Fabricated<DogboneSkip>, DogboneError> {
     let opts = checked(body, params)?;
+    cx.own_budget(|budget, cx| dogbone_on(body, params, &opts, budget, cx))
+}
+
+/// [`dogbone`] of the checked options, on `budget`.
+fn dogbone_on(
+    body: &Brep,
+    params: &Dogbone,
+    opts: &Opts,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Fabricated<DogboneSkip>, DogboneError> {
     let zone = cx.doc.resolution().zone().mm();
-    let (reliefs, skips) = plan(body, params, &opts, zone);
+    let mut meter = Meter {
+        budget: &mut *budget,
+        stop: cx.stop,
+        trace: cx.trace,
+    };
+    let Plan { reliefs, mut skips } =
+        plan(body, params, opts, zone, &mut meter).map_err(|e| fail(Stage::Make, e))?;
     if reliefs.is_empty() {
         return Err(fail(Stage::Make, DogboneCause::NoRelief(skips)));
     }
@@ -421,8 +466,12 @@ pub fn dogbone(
         tools.push(made.body);
     }
     let refs: Vec<&Brep> = tools.iter().collect();
-    let done = boolean_all(body, &refs, BooleanOp::Subtract, cx)
-        .map_err(|e| fail(Stage::Boolean, DogboneCause::Boolean(e)))?;
+    let failed = |e| fail(Stage::Boolean, DogboneCause::Boolean(e));
+    let settings = cx.settings.with_budget(budget.remaining());
+    let mut rest = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
+    let done = boolean_all(body, &refs, BooleanOp::Subtract, &mut rest)
+        .map_err(|e| failed(of_all(e, budget)))?;
+    budget.record(done.report.work);
     if done.changes.is_empty() {
         return Err(fail(Stage::Boolean, DogboneCause::Misses));
     }
@@ -431,6 +480,18 @@ pub fn dogbone(
         changes,
         report,
     } = done;
+    let cut = Cut {
+        body,
+        result: &result,
+        changes: &changes,
+        radius: opts.radius,
+        zone,
+    };
+    let idle = cut.idle(&reliefs, &tools, budget, cx).map_err(failed)?;
+    skips.extend(idle.into_iter().map(|e| DogboneSkip {
+        pick: Pick::Edge(e),
+        why: Why::Corner(Corner::Overhang),
+    }));
     let skipped = skips
         .into_iter()
         .map(|s| Skipped {
@@ -442,9 +503,62 @@ pub fn dogbone(
             cause: s,
         })
         .collect();
-    let report = Report::new(report.warnings, skipped, report.raised, report.work);
+    let report = Report::new(report.warnings, skipped, report.raised, budget.used());
     prove(body, Done::new(result, changes, report), cx)
         .map_err(|e| fail(Stage::Contract, DogboneCause::Contract(e)))
+}
+
+/// The failure of a Boolean run on what was left of `budget`: one that ran out names the limit of the
+/// whole.
+fn of_all(cause: BooleanError, budget: &Budget) -> BooleanError {
+    match cause {
+        BooleanError::Exhausted { .. } => BooleanError::Exhausted {
+            limit: budget.limit(),
+        },
+        cause => cause,
+    }
+}
+
+/// Why a corner has no relief to give: a reason of its own, or the end of the reading.
+enum Left {
+    Skip(Why),
+    End(DogboneCause),
+}
+
+impl From<Why> for Left {
+    fn from(why: Why) -> Self {
+        Self::Skip(why)
+    }
+}
+
+impl From<DogboneCause> for Left {
+    fn from(cause: DogboneCause) -> Self {
+        Self::End(cause)
+    }
+}
+
+/// A pick's relief, or the reason it is skipped for; the end of the reading ends the operation.
+fn asked(relief: Result<Relief, Left>) -> Result<Result<Relief, Why>, DogboneCause> {
+    match relief {
+        Ok(relief) => Ok(Ok(relief)),
+        Err(Left::Skip(why)) => Ok(Err(why)),
+        Err(Left::End(cause)) => Err(cause),
+    }
+}
+
+/// The operation's budget and stop, for the reading of the corners.
+struct Meter<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+    trace: &'a dyn Trace,
+}
+
+impl Meter<'_> {
+    /// `work` units, before they are done.
+    fn pay(&mut self, work: usize) -> Result<(), DogboneCause> {
+        self.stop.check()?;
+        Ok(self.budget.charge(work as u64)?)
+    }
 }
 
 /// The checked options: the pin's `Options::checked` and the ops' argument checks.
@@ -504,6 +618,121 @@ struct Relief {
     height: f64,
 }
 
+/// A wall of the cut on a cylinder, and two places on it as far apart along its axis as any read
+/// of its edges.
+struct CutWall<'a> {
+    on: &'a Cylinder,
+    ends: [Point3; 2],
+}
+
+impl Relief {
+    /// Whether `wall` lies on this relief's cylinder, of radius `r`, to within `zone`, over some of
+    /// its length: another relief's may lie on the same cylinder past its ends.
+    fn holds(&self, wall: &CutWall<'_>, r: f64, zone: f64) -> bool {
+        let frame = wall.on.frame();
+        let (axis, off) = (frame.z().as_vec(), frame.origin() - self.base);
+        let [a, b] = wall.ends.map(|p| (p - self.base).dot(self.axis));
+        axis.cross(self.axis).length() * self.height <= zone
+            && off.cross(axis).length() <= zone
+            && (wall.on.radius().mm() - r).abs() <= zone
+            && a.max(b).min(self.height) - a.min(b).max(0.0) > zone
+    }
+}
+
+/// What the reliefs of radius `radius` made of `body` in one cut.
+struct Cut<'a> {
+    body: &'a Brep,
+    result: &'a Brep,
+    changes: &'a Changes,
+    radius: f64,
+    zone: f64,
+}
+
+impl Cut<'_> {
+    /// The reliefs that took nothing, in the order of `reliefs`. One that left a wall in the cut took
+    /// what was there. One that left none took nothing, as where another opening is beside the
+    /// corner, or only what the others took: cut alone, it tells which. Every wall read and every
+    /// cut is on `budget`.
+    fn idle(
+        &self,
+        reliefs: &[(EdgeId, Relief)],
+        tools: &[Brep],
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Vec<EdgeId>, BooleanError> {
+        cx.trace.event(Event::Phase("dogbone.idle"));
+        let stop = cx.stop;
+        let pay = |budget: &mut Budget| -> Result<(), BooleanError> {
+            stop.check()?;
+            Ok(budget.charge(1)?)
+        };
+        let mut walls = Vec::new();
+        for &(f, _) in &self.changes.faces.created {
+            pay(budget)?;
+            let Some(face) = self.result.face(f) else {
+                continue;
+            };
+            let Surface::Cylinder(on) = face.surface() else {
+                continue;
+            };
+            let axis = on.frame().z().as_vec();
+            let mut ends: Option<[Point3; 2]> = None;
+            for u in face.uses() {
+                pay(budget)?;
+                let edge = u.edge();
+                let middle = match edge.shape() {
+                    EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
+                    EdgeShape::Collapsed => None,
+                };
+                for p in [edge.start().point(), edge.end().point()]
+                    .into_iter()
+                    .chain(middle)
+                {
+                    let [low, high] = ends.unwrap_or([p; 2]);
+                    let along = |q: Point3| (p - q).dot(axis);
+                    ends = Some([
+                        if along(low) < 0.0 { p } else { low },
+                        if along(high) > 0.0 { p } else { high },
+                    ]);
+                }
+            }
+            if let Some(ends) = ends {
+                walls.push(CutWall { on, ends });
+            }
+        }
+        let mut idle = Vec::new();
+        for ((e, relief), tool) in reliefs.iter().zip(tools) {
+            let mut own = false;
+            for wall in &walls {
+                pay(budget)?;
+                if relief.holds(wall, self.radius, self.zone) {
+                    own = true;
+                    break;
+                }
+            }
+            if own {
+                continue;
+            }
+            stop.check()?;
+            let settings = cx.settings.with_budget(budget.remaining());
+            let mut alone = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
+            let made = boolean(self.body, tool, BooleanOp::Subtract, &mut alone);
+            let made = made.map_err(|e| of_all(e, budget))?;
+            budget.record(made.report.work);
+            if made.changes.is_empty() {
+                idle.push(*e);
+            }
+        }
+        Ok(idle)
+    }
+}
+
+/// What the picks come to: the reliefs to cut, and the picks that get none.
+struct Plan {
+    reliefs: Vec<(EdgeId, Relief)>,
+    skips: Vec<DogboneSkip>,
+}
+
 /// The pin's `plan`: the picked edges first (one off the `along` axis is left for the
 /// faces), then each picked face's corners along its normal, each edge once. A `NotAlong`
 /// skip of an edge a face later relieved is dropped.
@@ -512,7 +741,8 @@ fn plan(
     p: &Dogbone,
     o: &Opts,
     zone: f64,
-) -> (Vec<(EdgeId, Relief)>, Vec<DogboneSkip>) {
+    meter: &mut Meter<'_>,
+) -> Result<Plan, DogboneCause> {
     let mut reliefs = Vec::new();
     let mut skips = Vec::new();
     let mut seen = BTreeSet::new();
@@ -528,7 +758,7 @@ fn plan(
         if seen.contains(&e) || off_axis.contains(&e) {
             continue;
         }
-        let r = relieve(body, e, o.along, o, zone);
+        let r = asked(relieve(body, e, o.along, o, zone, meter))?;
         if r.as_ref().err() == Some(&Why::NotAlong) {
             off_axis.insert(e);
         } else {
@@ -544,7 +774,7 @@ fn plan(
             });
             continue;
         };
-        let corners = face_corners(body, f, plane.outward);
+        let corners = face_corners(body, f, plane.outward, meter)?;
         if corners.is_empty() {
             skips.push(DogboneSkip {
                 pick: Pick::Face(f),
@@ -555,30 +785,40 @@ fn plan(
             if !seen.insert(e) {
                 continue;
             }
-            let r = relieve(body, e, Some(plane.outward), o, zone);
+            let r = asked(relieve(body, e, Some(plane.outward), o, zone, meter))?;
             put(e, r, &mut skips);
         }
     }
     skips.retain(|s| {
         !(s.why == Why::NotAlong && matches!(s.pick, Pick::Edge(e) if seen.contains(&e)))
     });
-    (reliefs, skips)
+    Ok(Plan { reliefs, skips })
 }
 
 /// The straight edges at `f`'s vertices that do not bound `f` and run along `axis`, in id
 /// order.
-fn face_corners(body: &Brep, f: FaceId, axis: Vec3) -> BTreeSet<EdgeId> {
+fn face_corners(
+    body: &Brep,
+    f: FaceId,
+    axis: Vec3,
+    meter: &mut Meter<'_>,
+) -> Result<BTreeSet<EdgeId>, DogboneCause> {
     let mut out = BTreeSet::new();
     let Some(face) = body.face(f) else {
-        return out;
+        return Ok(out);
     };
-    let own: BTreeSet<EdgeId> = face.uses().map(|u| u.edge().id()).collect();
-    let vertices: BTreeSet<VertexId> = face.uses().map(|u| u.start().id()).collect();
+    let (mut own, mut vertices) = (BTreeSet::new(), BTreeSet::new());
+    for u in face.uses() {
+        meter.pay(1)?;
+        own.insert(u.edge().id());
+        vertices.insert(u.start().id());
+    }
     for v in vertices {
         let Some(vertex) = body.vertex(v) else {
             continue;
         };
         for edge in vertex.edges() {
+            meter.pay(1)?;
             let id = edge.id();
             if own.contains(&id) || !is_line(edge.shape()) {
                 continue;
@@ -589,7 +829,7 @@ fn face_corners(body: &Brep, f: FaceId, axis: Vec3) -> BTreeSet<EdgeId> {
             }
         }
     }
-    out
+    Ok(out)
 }
 
 fn is_line(shape: &EdgeShape) -> bool {
@@ -625,10 +865,11 @@ fn relieve(
     along: Option<Vec3>,
     o: &Opts,
     zone: f64,
-) -> Result<Relief, Why> {
+    meter: &mut Meter<'_>,
+) -> Result<Relief, Left> {
     let edge = body.edge(e).ok_or(Why::NotTwoFaces)?;
     if !is_line(edge.shape()) {
-        return Err(Why::NotStraight);
+        return Err(Why::NotStraight.into());
     }
     let (start, end) = (edge.start(), edge.end());
     let (p0, p1) = (start.point(), end.point());
@@ -636,32 +877,42 @@ fn relieve(
     if let Some(axis) = along
         && lean(t, axis).is_none_or(|l| l > AXIS_TOLERANCE)
     {
-        return Err(Why::NotAlong);
+        return Err(Why::NotAlong.into());
     }
     let fins: Vec<_> = edge.fins().collect();
     let [fa, fb] = fins.as_slice() else {
-        return Err(Why::NotTwoFaces);
+        return Err(Why::NotTwoFaces.into());
     };
     if fa.face == fb.face {
-        return Err(Why::NotTwoFaces);
+        return Err(Why::NotTwoFaces.into());
     }
-    let wa = wall(body, e, fa.face, fa.sense, t).ok_or(Why::NotPlanar)?;
-    let wb = wall(body, e, fb.face, fb.sense, t).ok_or(Why::NotPlanar)?;
+    let wa = wall(body, e, fa.face, fa.sense, t, meter)?.ok_or(Why::NotPlanar)?;
+    let wb = wall(body, e, fb.face, fb.sense, t, meter)?.ok_or(Why::NotPlanar)?;
     let walls = [fa.face, fb.face];
     let ends = [
-        end_faces(body, start.id(), walls),
-        end_faces(body, end.id(), walls),
+        end_faces(body, start.id(), walls, meter)?,
+        end_faces(body, end.id(), walls, meter)?,
     ];
-    edge_relief([p0, p1], t, [wa, wb], &ends, o, zone)
+    meter.trace.event(Event::Phase("dogbone.ends"));
+    edge_relief([p0, p1], t, [wa, wb], &ends, o, zone, meter)
 }
 
 /// Face `f` as a wall of edge `e` (unit direction `t`), the face's use of the edge running
 /// in `sense`; `None` when the face is not planar or has no single material side.
-fn wall(body: &Brep, e: EdgeId, f: FaceId, sense: Sense, t: Vec3) -> Option<Wall> {
-    let plane = outward_plane(body, f).ok()?;
-    let face = body.face(f)?;
+fn wall(
+    body: &Brep,
+    e: EdgeId,
+    f: FaceId,
+    sense: Sense,
+    t: Vec3,
+    meter: &mut Meter<'_>,
+) -> Result<Option<Wall>, DogboneCause> {
+    let (Ok(plane), Some(face), Some(edge)) = (outward_plane(body, f), body.face(f), body.edge(e))
+    else {
+        return Ok(None);
+    };
     let Surface::Plane(p) = face.surface() else {
-        return None;
+        return Ok(None);
     };
     // A face lies left of its loops seen from its natural normal: the direction into the
     // face is natural × (the use's direction).
@@ -670,42 +921,50 @@ fn wall(body: &Brep, e: EdgeId, f: FaceId, sense: Sense, t: Vec3) -> Option<Wall
         Sense::Forward => t,
         Sense::Reversed => -t,
     };
-    let into = natural.cross(run).normalized()?.as_vec();
-    let (a, b) = {
-        let edge = body.edge(e)?;
-        (edge.start().id(), edge.end().id())
+    let Some(into) = natural.cross(run).normalized() else {
+        return Ok(None);
     };
-    let length = face
-        .uses()
-        .filter_map(|u| {
-            let side = u.edge();
-            let ends = side.ends();
-            (side.id() != e && is_line(side.shape()) && ends.iter().any(|v| *v == a || *v == b))
-                .then(|| side.start().point().distance(side.end().point()))
-        })
-        .fold(0.0, f64::max);
-    Some(Wall {
+    let (a, b) = (edge.start().id(), edge.end().id());
+    let mut length = 0.0_f64;
+    for u in face.uses() {
+        meter.pay(1)?;
+        let side = u.edge();
+        let ends = side.ends();
+        if side.id() != e && is_line(side.shape()) && ends.iter().any(|v| *v == a || *v == b) {
+            length = length.max(side.start().point().distance(side.end().point()));
+        }
+    }
+    Ok(Some(Wall {
         outward: plane.outward,
-        into,
+        into: into.as_vec(),
         length,
-    })
+    }))
 }
 
 /// The outward normals of the faces at vertex `v` other than the two walls, in face id
 /// order; `None` for a face that is not planar.
-fn end_faces(body: &Brep, v: VertexId, walls: [FaceId; 2]) -> Vec<Option<Vec3>> {
+fn end_faces(
+    body: &Brep,
+    v: VertexId,
+    walls: [FaceId; 2],
+    meter: &mut Meter<'_>,
+) -> Result<Vec<Option<Vec3>>, DogboneCause> {
     let Some(vertex) = body.vertex(v) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let faces: BTreeSet<FaceId> = vertex
-        .edges()
-        .flat_map(|edge| edge.fins().map(|fin| fin.face))
-        .filter(|f| !walls.contains(f))
-        .collect();
-    faces
+    let mut faces = BTreeSet::new();
+    for edge in vertex.edges() {
+        for fin in edge.fins() {
+            meter.pay(1)?;
+            if !walls.contains(&fin.face) {
+                faces.insert(fin.face);
+            }
+        }
+    }
+    Ok(faces
         .into_iter()
         .map(|f| outward_plane(body, f).ok().map(|p| p.outward))
-        .collect()
+        .collect())
 }
 
 /// The pin's `edge_relief` (with `edge_corner` and `relief_cylinder`) for the edge from
@@ -717,14 +976,15 @@ fn edge_relief(
     ends: &[Vec<Option<Vec3>>; 2],
     o: &Opts,
     zone: f64,
-) -> Result<Relief, Why> {
+    meter: &mut Meter<'_>,
+) -> Result<Relief, Left> {
     let [wa, wb] = walls;
     let side = wa.into.dot(wb.outward);
     if side.abs() <= STRAIGHT {
-        return Err(Why::Smooth);
+        return Err(Why::Smooth.into());
     }
     if side < 0.0 {
-        return Err(Why::Corner(Corner::Convex));
+        return Err(Why::Corner(Corner::Convex).into());
     }
     let r = o.radius;
     let reach = r + match o.style {
@@ -738,7 +998,7 @@ fn edge_relief(
         extension(t, at_end, r, reach),
     ];
     if extend.iter().any(|e| *e > MAX_SIZE) {
-        return Err(Why::Corner(Corner::TooLong));
+        return Err(Why::Corner(Corner::TooLong).into());
     }
     let centre = wedge(wa, wb, t, o).map_err(Why::Corner)?;
     let [past_start, past_end] = extend;
@@ -752,8 +1012,36 @@ fn edge_relief(
     let before = short_of(past_start, -t, at_start);
     let after = short_of(past_end, t, at_end);
     let height = p0.distance(p1) + past_start + past_end - before - after;
-    if height <= zone {
-        return Err(Why::Corner(Corner::Overhang));
+    // How much of the cylinder's length lies in the body, at most, where it runs beyond the walls:
+    // from its own end where it stops, to the end face where it runs out. The places the body has
+    // there are the same for any slope, so the slopes that count are the furthest ones.
+    let mut inside = height - past_start - past_end;
+    if past_start > 0.0 || past_end > 0.0 {
+        let mut slopes = |past: f64, out: Vec3, faces: &[Option<Vec3>]| {
+            let mut all = Vec::new();
+            if past > 0.0 {
+                meter.pay(faces.len())?;
+                all = rises(out, faces);
+            }
+            if all.is_empty() {
+                all.push(Vec3::new(0.0, 0.0, 0.0));
+            }
+            Ok::<_, DogboneCause>(all)
+        };
+        let low = slopes(past_start, -t, at_start)?;
+        let high = slopes(past_end, t, at_end)?;
+        let across = [wa.into, t.cross(wa.into)];
+        let most = greatest(
+            &low,
+            &high,
+            across,
+            |work| meter.pay(work),
+            |g| furthest(g, walls, centre, r),
+        )?;
+        inside += most.unwrap_or(0.0);
+    }
+    if height <= zone || inside <= zone {
+        return Err(Why::Corner(Corner::Overhang).into());
     }
     Ok(Relief {
         base: p0 + centre - t * past_start + t * before,
@@ -835,6 +1123,41 @@ fn extension(out: Vec3, faces: &[Option<Vec3>], radius: f64, reach: f64) -> f64 
     steepest.map_or(0.0, |slope| radius + reach * slope)
 }
 
+/// How the end faces rise along `out` over an open end, each as the vector whose product with a
+/// place square to the edge is the face's height there over the corner.
+fn rises(out: Vec3, faces: &[Option<Vec3>]) -> Vec<Vec3> {
+    faces
+        .iter()
+        .flatten()
+        .filter_map(|outward| {
+            let n = outward.normalized()?.as_vec();
+            let rise = out.dot(n);
+            (rise > STRAIGHT).then(|| (out * rise - n) * (1.0 / rise))
+        })
+        .collect()
+}
+
+/// The largest product with `g` of a place in the circle of radius `r` about `centre` and beyond
+/// either wall, where the body's stock is: at the circle's own furthest point, or, where that is
+/// in the opening, at an end of what the circle has of a wall.
+fn furthest(g: Vec3, walls: [Wall; 2], centre: Vec3, r: f64) -> f64 {
+    let Some(way) = g.normalized() else {
+        return 0.0;
+    };
+    let rim = centre + *way * r;
+    if walls.iter().any(|w| rim.dot(w.outward) < 0.0) {
+        return rim.dot(g);
+    }
+    walls
+        .iter()
+        .flat_map(|w| {
+            let h = centre.dot(w.into);
+            let root = (h * h - (centre.length_squared() - r * r)).max(0.0).sqrt();
+            [h - root, h + root].map(|s| (w.into * s.max(0.0)).dot(g))
+        })
+        .fold(f64::NEG_INFINITY, f64::max)
+}
+
 /// The slope of an end face facing out along unit `out`: run over rise. `None` when the
 /// face does not face out (it closes the end).
 fn end_slope(out: Vec3, outward: Vec3) -> Option<f64> {
@@ -882,7 +1205,9 @@ impl scx_brep::Located for DogboneCause {
             | Self::MaxAngle
             | Self::Along
             | Self::TooMany
-            | Self::Misses => Vec::new(),
+            | Self::Misses
+            | Self::Exhausted(_)
+            | Self::Cancelled => Vec::new(),
         }
     }
 }

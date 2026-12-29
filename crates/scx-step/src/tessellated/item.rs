@@ -295,6 +295,7 @@ pub(crate) fn listed(
         }
     }
     let mut reader = Reader::new(ex);
+    reader.edges = contexts.edges;
     let mut left = MAX_LOOK_UPS;
     holders.keep_read(&of, &nowhere, |holder, at| {
         let Some((r, e)) = representations.get(at).zip(ex.get(holder)) else {

@@ -69,7 +69,7 @@ use std::sync::Arc;
 use crate::bands::Bands;
 use crate::breaks::{
     Dir, Extent, SHORT, base_v, cell_lines, crossing_samples, crossings, curve_breaks, excursions,
-    short_spans, strip_lines, surface_breaks,
+    in_span, short_spans, strip_lines, surface_breaks,
 };
 use crate::closure::{self, EdgeRail, FaceRail, Strip};
 use crate::enclose::{BLOCK, Toll, numbers, span_area, walked};
@@ -1758,6 +1758,8 @@ pub(crate) fn fail(at: Entity, f: Fail) -> MassError {
 
 /// What the inner integral reads.
 struct Inner<'n> {
+    /// The surface whose jets are read on the cell's side of each knot.
+    surface: &'n Surface,
     set: Set,
     reference: Vec3,
     /// What its points and derivatives are summed from.
@@ -1833,6 +1835,7 @@ impl Reads {
     #[allow(clippy::too_many_arguments)]
     fn again(
         &self,
+        surface: &Surface,
         jets: &mut SurfaceJets<'_, 1>,
         (u, side): (f64, Approach),
         v: f64,
@@ -1841,10 +1844,11 @@ impl Reads {
         meter: &mut Meter<'_>,
     ) -> Result<(), Fail> {
         meter.charge(self.places.len() as u64)?;
+        let (u, side) = in_span(surface, ParamAxis::U, u, side);
         let mut line = jets.iso_u(u, side);
         for p in &self.places {
             let at = if p.moves { v } else { p.v };
-            row.push(normal_on(&mut line, at, p.side)? * (p.half * scale));
+            row.push(normal_on(surface, &mut line, at, p.side)? * (p.half * scale));
         }
         Ok(())
     }
@@ -1861,7 +1865,13 @@ fn inside(end: End) -> Approach {
 /// `S_u x S_v` on a line at `v`, read from `side`.
 // Out of line: the few reads of a normal alone leave the samples' own evaluation inlined.
 #[inline(never)]
-fn normal_on(line: &mut IsoU<'_, '_, 1>, v: f64, side: Approach) -> Result<Vec3, Fail> {
+fn normal_on(
+    surface: &Surface,
+    line: &mut IsoU<'_, '_, 1>,
+    v: f64,
+    side: Approach,
+) -> Result<Vec3, Fail> {
+    let (v, side) = in_span(surface, ParamAxis::V, v, side);
     let j = line.jet(v, side);
     let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
         return Err(Fail::NotFinite);
@@ -2690,11 +2700,6 @@ impl<'n> NetRead<'n> {
         self.over(self.terms, ParamAxis::U, u, side)
     }
 
-    /// The terms at `v`, read from above, on a [`Self::line`].
-    fn node(&self, line: (Terms, f64), v: f64) -> Terms {
-        self.on_line(line, v, Approach::Above)
-    }
-
     /// The terms at `v`, read from `side`, on a [`Self::line`].
     fn on_line(&self, (terms, past_u): (Terms, f64), v: f64, side: Approach) -> Terms {
         let (terms, past_v) = self.over(terms, ParamAxis::V, v, side);
@@ -3143,6 +3148,7 @@ impl Inner<'_> {
         }
         let n = self.set.len();
         // (u is fixed here: a turned kind's axes and trig at u are built once, XT13)
+        let (u, side) = in_span(self.surface, ParamAxis::U, u, side);
         let mut line = jets.iso_u(u, side);
         let on_net = self.net.map(|n| (n, n.line(u, side)));
         let mut ends = Vec::new();
@@ -3187,10 +3193,11 @@ impl Inner<'_> {
                 meter,
                 &mut line,
                 |line, s, out, row: Option<&mut One>, _| {
+                    let (s, up) = in_span(self.surface, ParamAxis::V, s, Approach::Above);
                     let (point, su, sv) = if let Some(a) = &self.plane {
                         ((a.origin + a.x * u + a.y * s).to_vec(), a.x, a.y)
                     } else {
-                        let j = line.jet(s, Approach::Above);
+                        let j = line.jet(s, up);
                         let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
                             return Err(Fail::NotFinite);
                         };
@@ -3211,7 +3218,7 @@ impl Inner<'_> {
                         let at = (point, p);
                         let terms = match (self.offset, &on_net) {
                             (Some(o), _) => Terms::enclosed(o, (u, side), s, (point, su, sv)),
-                            (None, Some((n, line))) => n.node(*line, s),
+                            (None, Some((n, line))) => n.on_line(*line, s, up),
                             (None, None) => self.terms,
                         };
                         self.sample_rounding(terms, at, (su, sv), nrm, out.rounding, along);
@@ -3223,7 +3230,7 @@ impl Inner<'_> {
                 },
                 |line, s, end, row, meter| {
                     meter.charge(1)?;
-                    row.set(normal_on(line, s, inside(end))?);
+                    row.set(normal_on(self.surface, line, s, inside(end))?);
                     Ok(())
                 },
             )?;
@@ -3233,7 +3240,7 @@ impl Inner<'_> {
                         n.get()
                     } else {
                         meter.charge(1)?;
-                        normal_on(&mut line, at, side)?
+                        normal_on(self.surface, &mut line, at, side)?
                     };
                     let half = 0.5 * (b - a);
                     r.places.push(Place {
@@ -4025,6 +4032,7 @@ fn attempt(
             .map(|n| (2 * n.degree(axis)).saturating_sub(1)),
     };
     let inner = Inner {
+        surface: evaluated,
         along_v: along(ParamAxis::V),
         along_u: along(ParamAxis::U),
         set,
@@ -4340,7 +4348,7 @@ fn attempt(
                 |(jets, reads, speed), t, _, row, meter| {
                     let q = p.point(place(t));
                     let at = cell.read(q.x, point_rounding(q, build));
-                    reads.again(jets, at, q.y, *speed, row, meter)
+                    reads.again(evaluated, jets, at, q.y, *speed, row, meter)
                 },
             )
             .map_err(|f| fail(at, f))?;
@@ -4542,7 +4550,8 @@ fn attempt(
                     Ok(())
                 },
                 |(jets, reads), u, end, row, meter| {
-                    reads.again(jets, (u, inside(end)), hi, count.abs(), row, meter)
+                    let at = (u, inside(end));
+                    reads.again(evaluated, jets, at, hi, count.abs(), row, meter)
                 },
             )
             .map_err(|f| fail(at, f))?;

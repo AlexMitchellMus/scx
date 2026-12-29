@@ -345,6 +345,8 @@ impl Shared {
 struct Source<'a> {
     reader: Reader<'a>,
     plane: bool,
+    /// Whether the lengths of the file are in another unit, so that each is rounded to millimetres.
+    scaled: bool,
 }
 
 impl<'a> Source<'a> {
@@ -353,6 +355,7 @@ impl<'a> Source<'a> {
         Self {
             reader: Reader::new(ex, context.units),
             plane: false,
+            scaled: context.units.len != 1.0,
         }
     }
 
@@ -487,6 +490,7 @@ impl<'a> Work<'a> {
             let source = Source {
                 reader: Reader::new(self.ex, units),
                 plane: set.plane,
+                scaled: units.len != 1.0,
             };
             (source, Pieces::new())
         });
@@ -682,7 +686,7 @@ impl<'a> Work<'a> {
             }
             return Ok(out);
         }
-        let (mut own, stop) = (cx.budget(), cx.stop);
+        let (mut own, stop, scaled) = (cx.budget(), cx.stop, reader.scaled);
         let pieces = if let Some(p) = e.record("EDGE_CURVE") {
             let curve = reference(id, p, 3)?;
             let up = boolean(id, p, 4)?;
@@ -692,7 +696,12 @@ impl<'a> Work<'a> {
             ];
             let curve = reader.curve(curve)?;
             self.follow(weight(bounded::drawn_with(&curve)))?;
-            bounded::edge(&curve, ends, up, &mut self.feet(&mut own, near, stop))
+            bounded::edge(
+                &curve,
+                ends,
+                up,
+                &mut self.feet(&mut own, near, scaled, stop),
+            )
         } else if let Some(p) = e.record("SUBEDGE") {
             // (name, start, end, parent edge): the part of the parent between two vertices.
             let parent = reference(id, p, 3)?;
@@ -708,7 +717,12 @@ impl<'a> Work<'a> {
             ];
             let curve = reader.curve(curve)?;
             self.follow(weight(bounded::drawn_with(&curve)))?;
-            bounded::edge(&curve, ends, up, &mut self.feet(&mut own, near, stop))
+            bounded::edge(
+                &curve,
+                ends,
+                up,
+                &mut self.feet(&mut own, near, scaled, stop),
+            )
         } else if e.has("POLY_LOOP") {
             let mut points = self
                 .list_while(id, "POLY_LOOP", 1, || go_on(cx.stop))?
@@ -718,12 +732,12 @@ impl<'a> Work<'a> {
             points.extend(points.first().copied());
             bounded::pieces(
                 &FileCurve::Polyline(points),
-                &mut self.feet(&mut own, near, stop),
+                &mut self.feet(&mut own, near, scaled, stop),
             )
         } else {
             let curve = reader.curve(id)?;
             self.follow(weight(bounded::drawn_with(&curve)))?;
-            bounded::pieces(&curve, &mut self.feet(&mut own, near, stop))
+            bounded::pieces(&curve, &mut self.feet(&mut own, near, scaled, stop))
         };
         pieces.map_err(|why| {
             Fault::Of(if bounded::stopped(&why) {
@@ -751,9 +765,21 @@ impl<'a> Work<'a> {
     /// What the ends of a curve are found on: all that is left of the budget once the curve is
     /// followed, itself and no copy, so that what is spent is spent however the search ends.
     /// `own` where there is none.
-    fn feet<'b>(&'b mut self, own: &'b mut Budget, near: f64, stop: &'b Stop) -> Feet<'b> {
-        let budget = self.budget.as_mut().unwrap_or(own);
-        Feet { near, budget, stop }
+    fn feet<'b>(
+        &'b mut self,
+        own: &'b mut Budget,
+        near: f64,
+        scaled: bool,
+        stop: &'b Stop,
+    ) -> Feet<'b> {
+        Feet {
+            near,
+            scaled,
+            budget: self.budget.as_mut().unwrap_or(own),
+            stop,
+            #[cfg(test)]
+            looked_at: 0,
+        }
     }
 
     /// The point of the vertex at `index` of the edge `id`.

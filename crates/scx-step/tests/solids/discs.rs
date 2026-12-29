@@ -5,7 +5,7 @@
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_num::error::ErrorKind;
-use scx_num::fmath::{acos, atan2, cos, sin};
+use scx_num::fmath::{acos, atan2, cos, hypot, sin};
 use scx_num::units::{Length, Resolution};
 use scx_step::{BuildError, DirectrixFault, Note};
 
@@ -13,6 +13,9 @@ use super::faults::{beside, fault};
 use super::operations::{self, unbuilt};
 use super::swept::{degrees, in_degrees};
 use super::*;
+
+#[path = "discs/cubic.rs"]
+mod cubic;
 
 /// The curves a disc is swept along, drawn in the frame of a [`Place`], from #400 on.
 struct Drawing {
@@ -841,17 +844,14 @@ fn curves_no_disc_is_swept_along() {
         let of = d.add(&format!("ELLIPSE('',#{frame},10.,5.)"));
         (of, of)
     };
+    // A non-polynomial spline which is not an arc.
     let spline: Draw = |d| {
-        let points = [
-            [0.0; 3],
-            [10.0, 0.0, 0.0],
-            [10.0, 10.0, 0.0],
-            [20.0, 10.0, 0.0],
-        ];
-        let points = d.list(&points);
+        let points = d.list(&cubic::INFLECTION);
         let of = d.add(&format!(
-            "B_SPLINE_CURVE_WITH_KNOTS('',3,({points}),.UNSPECIFIED.,.F.,.F.,(4,4),(0.,1.),\
-             .UNSPECIFIED.)"
+            "(BOUNDED_CURVE()B_SPLINE_CURVE(3,({points}),.UNSPECIFIED.,.F.,.F.)\
+             B_SPLINE_CURVE_WITH_KNOTS((4,4),(0.,1.),.UNSPECIFIED.)CURVE()\
+             GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,2.,1.,1.))\
+             REPRESENTATION_ITEM(''))"
         ));
         (of, of)
     };
@@ -1710,4 +1710,1132 @@ fn an_ellipse_tube_written_and_read_again() {
         panic!("{:?}", got.unbuilt)
     };
     comes_back(&b.body, 1, "a tube along an ellipse");
+}
+
+/// C(t) = (10t, 5t², 0), in either direction. The supplied span is in
+/// the original t, even when written with reversed controls and other knots.
+fn parabola(place: Place, r: f64, [a, b]: [f64; 2], reverse: bool) -> String {
+    let mut controls = [[0., 0., 0.], [5., 0., 0.], [10., 5., 0.]];
+    let (knots, span) = if reverse {
+        controls.reverse();
+        ("5.,7.", [7. - 2. * b, 7. - 2. * a])
+    } else {
+        ("0.,1.", [a, b])
+    };
+    quadratic_file(place, controls, r, knots, span)
+}
+
+fn quadratic_file(
+    place: Place,
+    controls: [[f64; 3]; 3],
+    r: f64,
+    knots: &str,
+    span: [f64; 2],
+) -> String {
+    let mut d = Drawing::new(place);
+    let points = d.list(&controls);
+    let path = d.add(&format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',2,({points}),.UNSPECIFIED.,.F.,.F.,(3,3),({knots}),.UNSPECIFIED.)"
+    ));
+    part(Unit::Mm, "#40", &d.disc(40, path, (r, None), span))
+}
+
+fn check_parabola(place: Place, r: f64, span: [f64; 2], reverse: bool) {
+    let text = parabola(place, r, span, reverse);
+    check_parabola_file(&text, place, r, span, reverse);
+}
+
+/// The solid of `text` against the disc of radius `r` along C(t) of [`parabola`] over `span`.
+fn check_parabola_file(text: &str, place: Place, r: f64, span: [f64; 2], reverse: bool) {
+    use scx_num::fmath::asinh;
+    use scx_surface::Surface;
+
+    let got = read(text);
+    assert!(got.unbuilt.is_empty(), "{:?}", got.unbuilt);
+    let [b] = got.built.as_slice() else {
+        panic!("one solid")
+    };
+    assert_eq!(b.findings.class, scx_check::Class::Solid);
+    assert!(
+        b.findings.list.is_empty() && b.findings.undecided.is_empty(),
+        "{:?}",
+        b.findings
+    );
+    let [Note::DirectrixMoved { solid: 40, by }] = b.notes[..] else {
+        panic!("{:?}", b.notes)
+    };
+    assert!(
+        by > 0. && by <= Document::default().resolution().zone().mm(),
+        "{by}"
+    );
+    let body = &b.body;
+    assert_eq!(body.lumps().count(), 1);
+    assert_eq!(body.faces().len(), 3);
+    check_parabola_wall(body, place, r, span, reverse, by);
+
+    // Check each cap separately, including the direction of its outside,
+    // the area enclosed by its rim and the centre of that area.
+    let [x, y] = [X, Y].map(|d| Vec3::from(place.direction(d)));
+    let mut caps = [false; 2];
+    let disk = PI * r * r;
+    for face in body.faces() {
+        let Surface::Plane(plane) = face.surface() else {
+            continue;
+        };
+        assert_eq!(face.loops().len(), 1);
+        let front = face.shell(scx_brep::FaceSide::Front).region().id() == body.outside().id();
+        let outward = plane.frame().z().as_vec() * if front { 1. } else { -1. };
+        let end = usize::from(outward.dot(x) > 0.);
+        assert!(!caps[end]);
+        caps[end] = true;
+        let t = span[end];
+        let centre = Point3::from(place.point([10. * t, 5. * t * t, 0.]));
+        let tangent = (x + y * t).normalized().unwrap().as_vec();
+        let want = if end == 0 { -tangent } else { tangent };
+        assert!((outward - want).length() < 1e-9);
+        assert!(outward.dot(centre - plane.frame().origin()).abs() < 1e-9);
+        let cap = scx_mass::face_area_moment(
+            face,
+            centre,
+            RelAccuracy::new(1e-11).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!((cap.area.value - disk).abs() < 1e-9 * disk);
+        assert!(cap.first.length() < 1e-9 * disk);
+    }
+    assert_eq!(caps, [true; 2]);
+
+    let arc = |t: f64| 5. * (t * (1. + t * t).sqrt() + asinh(t));
+    let length = arc(span[1]) - arc(span[0]);
+    let (volume, area) = (disk * length, TAU * r * length + 2. * disk);
+    let m = measure(body);
+    assert!(
+        (m.volume - volume).abs() < 1e-7 * volume,
+        "{} vs {volume}",
+        m.volume
+    );
+    assert!((m.area - area).abs() < 1e-7 * area, "{} vs {area}", m.area);
+}
+
+/// Independent of the mass integral and the Bernstein bound. Recover t from
+/// the two poles and compare points all round the normal circle, including
+/// between stations. The loft's v need not be the parabola's parameter.
+fn check_parabola_wall(body: &Brep, place: Place, r: f64, span: [f64; 2], reverse: bool, by: f64) {
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::Approach;
+    use scx_nurbs_surface::ParamAxis;
+    use scx_surface::Surface;
+    let face = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .unwrap();
+    let wall = face.surface();
+    let Surface::Nurbs(n) = wall else {
+        unreachable!()
+    };
+    let [x, y, z] = [X, Y, [0., 0., 1.]].map(|d| Vec3::from(place.direction(d)));
+    let origin = Point3::from(place.at);
+    let pole = if reverse { -z } else { z };
+    let point = |u, v| wall.point(Point2::new(u, v));
+    let centre = |v| point(0., v) + (point(0.5, v) - point(0., v)) * 0.5;
+    let parameter = |v| (centre(v) - origin).dot(x) / 10.;
+    let [a, b] = span;
+    let [start, end] = if reverse { [b, a] } else { span };
+    assert!((parameter(0.) - start).abs() < 1e-10);
+    assert!((parameter(1.) - end).abs() < 1e-10);
+    let front = face.shell(scx_brep::FaceSide::Front).region().id() == body.outside().id();
+    let side = if front { 1. } else { -1. };
+    let section = |v, t: f64| {
+        let c = origin + x * (10. * t) + y * (5. * t * t);
+        let equator = (x * t - y).normalized().unwrap().as_vec();
+        assert!(centre(v).distance(c) <= by);
+        for i in 0..=8 {
+            let u = f64::from(i) / 8.;
+            let radial = pole * cos(TAU * u) + equator * sin(TAU * u);
+            let off = point(u, v).distance(c + radial * r);
+            assert!(off <= by, "at {u} {v} (t={t}): {off} > {by}");
+            let normal = wall
+                .normal(Point2::new(u, v), [Approach::Above; 2])
+                .unwrap();
+            assert!(normal.as_vec().dot(radial) * side > 0.999);
+        }
+    };
+    section(0., start);
+    section(1., end);
+    for k in n.knots(ParamAxis::V).windows(2).filter(|k| k[0] < k[1]) {
+        let v = (k[0] + k[1]) * 0.5;
+        let t = parameter(v);
+        assert!(t > a && t < b);
+        section(v, t);
+    }
+    // Locate the prescribed interior section independently of the knots.
+    let mid = (a + b) * 0.5;
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..54 {
+        let v = (lo + hi) * 0.5;
+        if (parameter(v) < mid) != reverse {
+            lo = v;
+        } else {
+            hi = v;
+        }
+    }
+    section((lo + hi) * 0.5, mid);
+}
+
+#[test]
+fn open_quadratic_disc() {
+    check_parabola(PLAIN, 1., [0., 1.], false);
+    check_parabola(TURNED, 1., [0., 1.], true);
+    check_parabola(TURNED, 1., [0.25, 0.75], true);
+    // Removing the tightest part raises the minimum above 10 mm.
+    check_parabola(PLAIN, 10., [0.25, 0.75], false);
+}
+
+#[test]
+fn quadratic_just_clear_of_the_pinch() {
+    check_parabola(PLAIN, 9.99, [0., 1.], false);
+}
+
+#[test]
+fn quadratic_first_pinch_and_beyond() {
+    // Shift the vertex to t = 1/2 as well. Both ends of that trim
+    // have a radius greater than 10 mm but the middle still pinches.
+    let shifted = [[0., 1.25, 0.], [5., -1.25, 0.], [10., 1.25, 0.]];
+    for file in [
+        parabola(PLAIN, 10., [0., 1.], false),
+        parabola(PLAIN, 10.01, [0., 1.], false),
+        parabola(PLAIN, 10., [0., 1.], true),
+        quadratic_file(PLAIN, shifted, 10., "0.,1.", [0.25, 0.75]),
+    ] {
+        let why = why_not(&file);
+        let BuildError::Directrix {
+            entity: 403,
+            cause: DirectrixFault::Tight(bend),
+        } = why
+        else {
+            panic!("{why:?}")
+        };
+        assert!((bend - 10.).abs() < 1e-10, "{bend}");
+    }
+}
+
+#[test]
+fn quadratic_outside_and_out_of_work() {
+    let why = why_not(&parabola(PLAIN, 1., [0., 1.1], false));
+    assert!(
+        matches!(
+            why,
+            BuildError::Directrix {
+                cause: DirectrixFault::Outside,
+                ..
+            }
+        ),
+        "{why:?}"
+    );
+
+    let ex = exchange(&parabola(PLAIN, 1., [0., 1.], false));
+    let read = scx_step::read(&ex, &ReadOptions::default()).unwrap();
+    let (doc, settings) = (Document::default(), Settings::new().with_budget(100));
+    let (mut scratch, stop) = (Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let why = scx_step::build(&ex, &read.bodies[0], &mut cx).unwrap_err();
+    assert!(matches!(why, BuildError::Exhausted(_)), "{why:?}");
+}
+
+/// The controls of a parabola `2 w` wide and `h` deep, symmetric about its vertex, where its radius
+/// of curvature is `w^2 / 2h`.
+const fn symmetric(w: f64, h: f64) -> [[f64; 3]; 3] {
+    [[-w, h, 0.0], [0.0, -h, 0.0], [w, h, 0.0]]
+}
+
+/// [`quadratic_file`] of the disc of radius 1 with all three weights `weight`.
+fn weighted(controls: [[f64; 3]; 3], weight: f64) -> String {
+    let mut d = Drawing::new(PLAIN);
+    let points = d.list(&controls);
+    let path = d.add(&format!(
+        "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({points}),.UNSPECIFIED.,.F.,.F.)\
+         B_SPLINE_CURVE_WITH_KNOTS((3,3),(0.,1.),.UNSPECIFIED.)CURVE()\
+         GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({weight:?},{weight:?},{weight:?}))\
+         REPRESENTATION_ITEM(''))"
+    ));
+    part(Unit::Mm, "#40", &d.disc(40, path, (1.0, None), [0.0, 1.0]))
+}
+
+/// Equal weights are none: a parabola is one with them. So shallow a one that it is an arc within the
+/// zone is swept along that arc, exactly and with nothing to say.
+#[test]
+fn a_quadratic_of_equal_weights() {
+    use scx_surface::Surface;
+    for (controls, arc) in [(symmetric(50.0, 0.1), true), (symmetric(5.0, 1.25), false)] {
+        let got = read(&weighted(controls, 2.0));
+        let [b] = got.built.as_slice() else {
+            panic!("{:?}", got.unbuilt)
+        };
+        assert!(b.findings.list.is_empty() && b.findings.undecided.is_empty());
+        let walls: Vec<_> = b
+            .body
+            .faces()
+            .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+            .collect();
+        let [wall] = walls.as_slice() else {
+            panic!("{} walls", walls.len())
+        };
+        assert_eq!(matches!(wall.surface(), Surface::Torus(_)), arc);
+        assert_eq!(b.notes.is_empty(), arc, "{:?}", b.notes);
+        let [[_, h, _], _, [w, ..]] = controls;
+        // y = h (x / w)^2 between -w and w.
+        let steep = 2.0 * h / w;
+        let length = w * ((1.0 + steep * steep).sqrt() + scx_num::fmath::asinh(steep) / steep);
+        near(
+            measure(&b.body).volume,
+            PI * length,
+            PI * length,
+            "a parabola",
+        );
+    }
+}
+
+/// So deep and narrow a parabola that no trial proves its wall near is refused for that, not as one
+/// that the disc is too large for.
+#[test]
+fn a_quadratic_wall_that_is_not_proved_near() {
+    let why = why_not(&quadratic_file(
+        PLAIN,
+        symmetric(1.0, 50.0),
+        0.005,
+        "0.,1.",
+        [0.0, 1.0],
+    ));
+    let BuildError::Directrix { cause, .. } = &why else {
+        panic!("{why:?}")
+    };
+    assert_eq!(*cause, DirectrixFault::Wall);
+    assert_eq!(why.kind(), ErrorKind::Refused);
+}
+
+/// The arms of a deep parabola stay clear of one another for every disc that its bend holds.
+#[test]
+fn a_disc_along_a_deep_parabola() {
+    use scx_num::fmath::asinh;
+    let (w, h, r) = (10.0, 20.0, 2.49);
+    let file = quadratic_file(TURNED, symmetric(w, h), r, "0.,1.", [0.0, 1.0]);
+    let got = read(&file);
+    let [b] = got.built.as_slice() else {
+        panic!("{:?}", got.unbuilt)
+    };
+    assert!(b.findings.list.is_empty() && b.findings.undecided.is_empty());
+    let steep: f64 = 2.0 * h / w;
+    let length = w * ((1.0 + steep * steep).sqrt() + asinh(steep) / steep);
+    let volume = PI * r * r * length;
+    let off = (measure(&b.body).volume - volume).abs();
+    assert!(off < 1e-7 * volume, "{off}");
+}
+
+/// A parameter so near an end that it is that end moves the cap, and that is in what is said.
+#[test]
+fn a_quadratic_moved_to_its_end() {
+    // At t = 1 the centre goes sqrt(200) for one of t.
+    let moved = 5e-7 * 200.0_f64.sqrt();
+    for to in [1.0 - 5e-7, 1.0 + 5e-7] {
+        let got = read(&parabola(PLAIN, 1.0, [0.0, to], false));
+        let [b] = got.built.as_slice() else {
+            panic!("{:?}", got.unbuilt)
+        };
+        let [Note::DirectrixMoved { by, .. }] = b.notes[..] else {
+            panic!("{:?}", b.notes)
+        };
+        assert!(by > moved && by < 1e-5, "{by} for {moved}");
+    }
+}
+
+/// Curves of degree two and three that are no single parabola, and a ring along one, are refused by
+/// name.
+#[test]
+fn quadratics_no_disc_is_swept_along() {
+    let spline = |degree: u32, points: &[[f64; 3]], knots: &str| {
+        let mut d = Drawing::new(PLAIN);
+        let points = d.list(points);
+        let path = d.add(&format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',{degree},({points}),.UNSPECIFIED.,.F.,.F.,{knots},\
+             .UNSPECIFIED.)"
+        ));
+        (d, path)
+    };
+    let [a, b, c] = [[0.0; 3], [5.0, 0.0, 0.0], [10.0, 5.0, 0.0]];
+    let halves = [a, [2.5, 0.0, 0.0], [5.0, 1.25, 0.0], [7.5, 2.5, 0.0], c];
+    let whole = "(3,3),(0.,1.)";
+    for (what, (d, path), inner) in [
+        (
+            "in two spans",
+            spline(2, &halves, "(3,2,3),(0.,0.5,1.)"),
+            None,
+        ),
+        (
+            "a cubic in two spans",
+            spline(
+                3,
+                &[a, b, c, [0.0, 9.0, 0.0], [0.0, 12.0, 0.0]],
+                "(4,1,4),(0.,0.5,1.)",
+            ),
+            None,
+        ),
+        (
+            "straight",
+            spline(2, &[a, b, [10.0, 0.0, 0.0]], whole),
+            None,
+        ),
+        ("back", spline(2, &[a, b, a], whole), None),
+        ("a ring", spline(2, &[a, b, c], whole), Some(0.5)),
+    ] {
+        let disc = d.disc(40, path, (1.0, inner), [0.0, 1.0]);
+        let why = why_not(&part(Unit::Mm, "#40", &disc));
+        let BuildError::Directrix { cause, .. } = &why else {
+            panic!("{what}: {why:?}")
+        };
+        assert_eq!(*cause, DirectrixFault::Kind, "{what}");
+        assert_eq!(why.kind(), ErrorKind::Unsupported, "{what}");
+    }
+}
+
+/// Of budgets each twice the one before, all up to the first that is enough are told as spent, on a wall
+/// that takes more than one trial. Where the trials begin and end is not looked at.
+#[test]
+fn a_quadratic_on_the_budget() {
+    let ex = exchange(&quadratic_file(
+        PLAIN,
+        symmetric(10.0, 100.0),
+        0.25,
+        "0.,1.",
+        [0.0, 1.0],
+    ));
+    let read = scx_step::read(&ex, &ReadOptions::default()).unwrap();
+    let (doc, stop) = (Document::default(), Stop::new());
+    let mut short = 0;
+    for budget in (0..32).map(|k| 1000_u64 << k) {
+        let settings = Settings::new().with_budget(budget);
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        match scx_step::build(&ex, &read.bodies[0], &mut cx) {
+            Ok(_) => break,
+            Err(why) => assert!(matches!(why, BuildError::Exhausted(_)), "{why:?}"),
+        }
+        short += 1;
+    }
+    assert!((2..32).contains(&short), "{short}");
+}
+
+/// The disc along a parabola in inches cut in half at its vertex by a block: half of it is left, and
+/// what is said of its wall, in millimetres, stays.
+#[test]
+fn a_quadratic_disc_in_a_tree() {
+    use scx_num::fmath::asinh;
+    let mut d = Drawing::new(TURNED);
+    let points = d.list(&symmetric(10.0, 5.0));
+    let path = d.add(&format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',2,({points}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)"
+    ));
+    let rod = d.disc(42, path, (1.0, None), [0.0, 1.0]);
+    let block = operations::block(300, TURNED, [0.0, -20.0, -10.0], [20.0, 40.0, 20.0]);
+    let block = block.replace("#300=", "#43=");
+    let tree = operations::tree("DIFFERENCE", &format!("{rod}{block}"));
+    let records = format!("{}{tree}", TURNED.records());
+    let text = part(Unit::Inch, "#40", &records)
+        .replace("#20=SHAPE_REPRESENTATION(", "#20=CSG_SHAPE_REPRESENTATION(");
+    let got = read(&text);
+    let [b] = got.built.as_slice() else {
+        panic!("{:?} {:?}", got.unbuilt, got.read.skipped)
+    };
+    assert!(b.findings.list.is_empty() && b.findings.undecided.is_empty());
+    let [Note::DirectrixMoved { solid: 42, by }] = b.notes[..] else {
+        panic!("{:?}", b.notes)
+    };
+    assert!(by > 0.0 && by <= 1e-5, "{by}");
+    assert_eq!(b.body.faces().len(), 3);
+    let length = 5.0 * (2.0_f64.sqrt() + asinh(1.0));
+    let volume = PI * length * (25.4 * 25.4 * 25.4);
+    let area = (TAU * length + TAU) * (25.4 * 25.4);
+    let m = measure(&b.body);
+    assert!((m.volume - volume).abs() < 1e-7 * volume, "{}", m.volume);
+    assert!((m.area - area).abs() < 1e-7 * area, "{}", m.area);
+}
+
+/// The tube written to a file and read again is the same solid.
+#[test]
+fn a_quadratic_tube_written_and_read_again() {
+    let got = read(&parabola(TURNED, 2.0, [0.25, 0.75], true));
+    let [b] = got.built.as_slice() else {
+        panic!("{:?}", got.unbuilt)
+    };
+    comes_back(&b.body, 3, "a tube along a parabola");
+}
+
+/// The parabola of [`parabola`] as the file's own entity, of focal distance 5: its parameter is t. A disc
+/// is swept along it by itself, and along a trim of it either way.
+#[test]
+fn a_parabola_as_such() {
+    let file = |place, radii, trim: Option<[f64; 2]>, span| {
+        let mut d = Drawing::new(place);
+        let frame = d.frame([0.0; 3], Y, X);
+        let mut path = d.add(&format!("PARABOLA('',#{frame},5.)"));
+        if let Some([from, to]) = trim {
+            path = d.trimmed(path, from, to);
+        }
+        part(Unit::Mm, "#40", &d.disc(40, path, radii, span))
+    };
+    let one = (1.0, None);
+    for (place, trim, span, on, reverse) in [
+        (PLAIN, None, [0.0, 1.0], [0.0, 1.0], false),
+        (TURNED, None, [0.25, 0.75], [0.25, 0.75], false),
+        (PLAIN, Some([0.25, 0.75]), [0.0, 0.5], [0.25, 0.75], false),
+        (TURNED, Some([1.0, 0.0]), [0.25, 1.0], [0.0, 0.75], true),
+    ] {
+        check_parabola_file(&file(place, one, trim, span), place, 1.0, on, reverse);
+    }
+    for (radii, want) in [
+        ((10.0, None), DirectrixFault::Tight(10.0)),
+        ((1.0, Some(0.5)), DirectrixFault::Kind),
+    ] {
+        let why = why_not(&file(PLAIN, radii, None, [0.0, 1.0]));
+        let BuildError::Directrix { cause, .. } = &why else {
+            panic!("{why:?}")
+        };
+        assert_eq!(cause.name(), want.name(), "{radii:?}");
+    }
+}
+
+/// The disc of radius 1 along a trim, from 1/64 to 49/64, of the whole of the curve that `basis` draws
+/// from the parameter `first` on for `takes`. With `back` both run against it.
+fn trimmed_twice(
+    basis: impl Fn(&mut Drawing) -> u64,
+    [first, takes]: [f64; 2],
+    back: bool,
+) -> String {
+    let mut d = Drawing::new(PLAIN);
+    let of = basis(&mut d);
+    let path = if back {
+        let whole = d.trimmed(of, first + takes, first);
+        d.trimmed(whole, takes * 63.0 / 64.0, takes * 15.0 / 64.0)
+    } else {
+        let whole = d.trimmed(of, first, first + takes);
+        d.trimmed(whole, takes / 64.0, takes * 49.0 / 64.0)
+    };
+    part(
+        Unit::Mm,
+        "#40",
+        &d.disc(40, path, (1.0, None), [0.0, takes * 0.75]),
+    )
+}
+
+/// The spline of `degree` through the controls `points`, its knots `first` and `takes` more.
+fn spline_from(
+    d: &mut Drawing,
+    degree: usize,
+    points: &[[f64; 3]],
+    [first, takes]: [f64; 2],
+) -> u64 {
+    let points = d.list(points);
+    let (many, last) = (degree + 1, first + takes);
+    d.add(&format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',{degree},({points}),.UNSPECIFIED.,.F.,.F.,({many},{many}),\
+         ({first:?},{last:?}),.UNSPECIFIED.)"
+    ))
+}
+
+/// A trim of a trim counts from where the first starts. Where the knots are so large and so near one
+/// another that the sum is rounded, by more than the zone here, it is not told where the disc starts: that is said, and no
+/// solid is made of another part. As along a parabola so along a line.
+#[test]
+fn a_trim_of_a_trim_far_from_zero() {
+    use scx_num::fmath::asinh;
+    let bent = [[0.0; 3], [5.0, 0.0, 0.0], [10.0, 5.0, 0.0]];
+    let flat = [[0.0; 3], [40.0, 0.0, 0.0]];
+    let arc = |t: f64| 5.0 * (t * (1.0 + t * t).sqrt() + asinh(t));
+    let along = arc(49.0 / 64.0) - arc(1.0 / 64.0);
+    // A file has no parameter past 1e9; doubles are 2^-23 apart here, a sixteenth of what is taken.
+    let far = f64::from(1 << 29);
+    let little = 1.0 / f64::from(1 << 19);
+    for (points, length) in [(&bent[..], along), (&flat[..], 30.0)] {
+        for back in [false, true] {
+            let file = |over| {
+                trimmed_twice(
+                    |d| spline_from(d, points.len() - 1, points, over),
+                    over,
+                    back,
+                )
+            };
+            // Every sum is a double.
+            for over in [[0.0, 4.0], [0.0, little], [far, 4.0]] {
+                let got = read(&file(over));
+                let [b] = got.built.as_slice() else {
+                    panic!("{over:?} {back}: {:?}", got.unbuilt)
+                };
+                assert!(b.findings.list.is_empty() && b.findings.undecided.is_empty());
+                let volume = PI * length;
+                let off = (measure(&b.body).volume - volume).abs();
+                assert!(off < 1e-7 * volume, "{over:?} {back}: {off}");
+            }
+            let why = why_not(&file([far, little]));
+            assert_eq!(why.name(), "step_directrix_unsure", "{back}: {why:?}");
+        }
+    }
+    // So with an arc, whose doubt is less than the next double is away: no solid is made of it.
+    for back in [false, true] {
+        let over = [far, little];
+        let quarter = |d: &mut Drawing| {
+            let points = d.list(&[[10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0]]);
+            d.add(&format!(
+                "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({points}),.CIRCULAR_ARC.,.F.,.F.)\
+                 B_SPLINE_CURVE_WITH_KNOTS((3,3),({:?},{:?}),.UNSPECIFIED.)CURVE()\
+                 GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,{:?},1.))\
+                 REPRESENTATION_ITEM(''))",
+                far,
+                far + little,
+                0.5_f64.sqrt()
+            ))
+        };
+        let why = why_not(&trimmed_twice(quarter, over, back));
+        assert!(matches!(why, BuildError::Directrix { .. }), "{why:?}");
+    }
+}
+
+/// An end past that of a trim is moved to it where the disc goes no farther for that than the file
+/// allows, as it would run on there: this curve runs faster and faster. One inside is cut there, or
+/// moved within the zone.
+#[test]
+fn an_end_past_a_trim_that_runs_faster() {
+    let file = |to: f64| {
+        let mut d = Drawing::new(PLAIN);
+        let points = [[0.0; 3], [0.04, 0.0, 0.0], [0.2, 4e-5, 0.0]];
+        let points = d.list(&points);
+        let of = d.add(&format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,({points}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,2.),\
+             .UNSPECIFIED.)"
+        ));
+        let path = d.trimmed(of, 0.0, 1.0);
+        let disc = d.disc(40, path, (0.001, None), [0.0, to]);
+        within(&part(Unit::Mm, "#40", &disc), Some(0.001))
+    };
+    // x = 0.04 t + 0.03 t^2: from 1 to 1.00999 the disc goes 0.001002.
+    let why = why_not(&file(1.00999));
+    assert_eq!(why.name(), "step_directrix_outside", "{why:?}");
+    let x = |t: f64| 0.04 * t + 0.03 * t * t;
+    for (to, ends_at) in [(1.005, 1.0), (1.0 - 5e-5, 1.0), (0.995, 0.995)] {
+        let got = read(&file(to));
+        let [b] = got.built.as_slice() else {
+            panic!("{to}: {:?}", got.unbuilt)
+        };
+        assert!(b.findings.list.is_empty() && b.findings.undecided.is_empty());
+        let [Note::DirectrixMoved { by, .. }] = b.notes[..] else {
+            panic!("{:?}", b.notes)
+        };
+        let moved = (x(to) - x(ends_at)).abs();
+        assert!(by >= moved && by <= 0.001, "{to}: {by} for {moved}");
+        // The curve is off a line by less than 1e-9 of its length.
+        let volume = PI * 1e-6 * x(ends_at);
+        let off = (measure(&b.body).volume - volume).abs();
+        assert!(off < 1e-6 * volume, "{to}: {off} of {volume}");
+    }
+}
+
+/// The vertices of the caps at z = 1 or -1 of the disc of radius 1 in `text`, from the least x on.
+fn cap_tops(text: &str) -> Vec<[f64; 2]> {
+    let got = read(text);
+    let [b] = got.built.as_slice() else {
+        panic!("{:?}", got.unbuilt)
+    };
+    assert!(b.findings.list.is_empty() && b.findings.undecided.is_empty());
+    let mut tops: Vec<_> = b
+        .body
+        .vertices()
+        .map(|v| v.point())
+        .filter(|p| (p.z.abs() - 1.0).abs() < 1e-9)
+        .map(|p| [p.x, p.y])
+        .collect();
+    tops.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    tops
+}
+
+/// The curve #`of` as the one segment of a composite curve, which says that it takes `takes`.
+fn restated(d: &mut Drawing, of: u64, up: bool, takes: f64) -> u64 {
+    let up = if up { "T" } else { "F" };
+    let segment = d.add(&format!(
+        "REPARAMETRISED_COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.{up}.,#{of},{takes:?})"
+    ));
+    d.add(&format!("COMPOSITE_CURVE('',(#{segment}),.F.)"))
+}
+
+/// A segment that says how long it is says nothing of where the curve under it starts and ends. Where
+/// a trim of a trim leaves that in doubt it still is, whichever way the segment runs, in a segment of a
+/// segment, and for a part of it; also of a circle, whose angles are as large.
+#[test]
+fn a_segment_does_not_hide_what_a_trim_lost() {
+    let far = f64::from(1 << 29);
+    let little = 1.0 / f64::from(1 << 19);
+    let bent = [[0.0; 3], [5.0, 0.0, 0.0], [10.0, 5.0, 0.0]];
+    let file = |first: f64, how: usize| {
+        let mut d = Drawing::new(PLAIN);
+        let of = spline_from(&mut d, 2, &bent, [first, little]);
+        let whole = d.trimmed(of, first, first + little);
+        let part_of = d.trimmed(whole, little / 64.0, little * 49.0 / 64.0);
+        let one = [0.0, 1.0];
+        let (path, span) = match how {
+            0 => (part_of, [0.0, little * 0.75]),
+            1 => (restated(&mut d, part_of, true, 1.0), one),
+            2 => (restated(&mut d, part_of, false, 1.0), one),
+            3 => {
+                let inner = restated(&mut d, part_of, false, 3.0);
+                (restated(&mut d, inner, false, 1.0), one)
+            }
+            _ => (restated(&mut d, part_of, true, 1.0), [0.25, 0.75]),
+        };
+        part(Unit::Mm, "#40", &d.disc(40, path, (1.0, None), span))
+    };
+    let at = |t: f64| [10.0 * t, 5.0 * t * t];
+    for how in 0..5 {
+        let ends = if how == 4 {
+            [13.0 / 64.0, 37.0 / 64.0]
+        } else {
+            [1.0 / 64.0, 49.0 / 64.0]
+        };
+        let tops = cap_tops(&file(0.0, how));
+        assert_eq!(tops.len(), 2, "{how}");
+        for (top, t) in tops.iter().zip(ends) {
+            let want = at(t);
+            let off = hypot(top[0] - want[0], top[1] - want[1]);
+            assert!(off < 1e-9, "{how}: {top:?} for {want:?}");
+        }
+        let why = why_not(&file(far, how));
+        assert_eq!(why.name(), "step_directrix_unsure", "{how}: {why:?}");
+    }
+    // At 2^29 radians doubles are more than a thousandth of a millimetre apart on a circle of 10 m.
+    let turned = |stated: bool| {
+        let mut d = Drawing::new(PLAIN);
+        let circle = d.circle([0.0; 3], X, Y, 1e4);
+        let arc = d.trimmed(circle, far, far + 1.0);
+        let path = if stated {
+            restated(&mut d, arc, true, 1.0)
+        } else {
+            arc
+        };
+        part(Unit::Mm, "#40", &d.disc(40, path, (1.0, None), [0.0, 1.0]))
+    };
+    for stated in [false, true] {
+        let why = why_not(&turned(stated));
+        assert_eq!(why.name(), "step_directrix_unsure", "{stated}: {why:?}");
+    }
+}
+
+/// Where the ends of such a line are rounded by less than the zone, a wide disc along a short one would
+/// still lean by more than that: the rims of both caps are square to the line.
+#[test]
+fn a_wide_disc_along_a_short_far_line() {
+    let far = f64::from(1 << 29);
+    let takes = 1.0 / f64::from(1 << 9);
+    let q = [0.02, 0.0, 0.003];
+    let long = hypot(q[0], q[2]);
+    let mut d = Drawing::new(PLAIN);
+    let of = spline_from(&mut d, 1, &[[0.0; 3], q], [far, takes]);
+    let got = read(&part(
+        Unit::Mm,
+        "#40",
+        &d.disc(40, of, (100.0, None), [far, far + takes]),
+    ));
+    let [b] = got.built.as_slice() else {
+        panic!("{:?}", got.unbuilt)
+    };
+    for v in b.body.vertices() {
+        let p = v.point();
+        let along = (p.x * q[0] + p.z * q[2]) / long;
+        let off = along.abs().min((along - long).abs());
+        assert!(off < 1e-6, "{p:?} is {off} mm from both caps");
+    }
+}
+
+/// How far a wide disc leans depends on how long the part is that is swept, not on how little its ends
+/// are off: along one that is little longer than the zone both caps are square to it all over, also
+/// where it is the start of a longer one. The vertices of the rims do not show it, only the planes.
+#[test]
+fn a_wide_disc_along_a_line_little_longer_than_the_zone() {
+    use scx_surface::Surface;
+
+    let far = f64::from(1 << 29);
+    let q = [0.000_019_2, 0.0, 0.000_019_1];
+    let way = Vec3::new(q[0], q[1], q[2]);
+    let unit = way.normalized().unwrap().as_vec();
+    let radius = 100.0;
+    let takes = 1.0 / 32.0;
+    let cases = [
+        (far, takes, 1.0),
+        (far, takes, 64.0),
+        (0.0, takes, 1.0),
+        (0.0, takes, 64.0),
+        (far, takes / 2.0, 1.0),
+    ];
+    for (first, takes, times) in cases {
+        let mut d = Drawing::new(PLAIN);
+        let points = [[0.0; 3], q.map(|q| q * times)];
+        let of = spline_from(&mut d, 1, &points, [first, takes * times]);
+        let disc = d.disc(40, of, (radius, None), [first, first + takes]);
+        let got = read(&part(Unit::Mm, "#40", &disc));
+        let [b] = got.built.as_slice() else {
+            panic!("{first} {takes} {times}: {:?}", got.unbuilt)
+        };
+        assert!(b.findings.list.is_empty() && b.findings.undecided.is_empty());
+        let mut caps = Vec::new();
+        for face in b.body.faces() {
+            let Surface::Plane(plane) = face.surface() else {
+                continue;
+            };
+            let frame = plane.frame();
+            let rim = radius * frame.z().as_vec().cross(unit).length();
+            assert!(rim < 1e-9, "{first} {takes} {times}: {rim} mm at the rim");
+            caps.push(frame.origin().to_vec().dot(unit));
+        }
+        caps.sort_by(f64::total_cmp);
+        let [from, to] = caps.as_slice() else {
+            panic!("{caps:?}")
+        };
+        let off = from.abs().max((to - way.length()).abs());
+        assert!(off < 1e-9, "{first} {takes} {times}: {caps:?}");
+    }
+}
+
+/// Where the ends of a short part cannot tell its way, because the points are far from zero or the
+/// spline was copied, a wide disc is not swept along it; a narrow one is.
+#[test]
+fn a_wide_disc_along_a_line_whose_way_is_not_told() {
+    let far = f64::from(1 << 29);
+    let q = [0.000_019_2, 0.0, 0.000_019_1];
+    let takes = 1.0 / 32.0;
+    let copied = |radius: f64| {
+        let mut d = Drawing::new(PLAIN);
+        let of = spline_from(&mut d, 1, &[[0.0; 3], q], [far, takes]);
+        let at = d.point([1.0, 0.0, 0.0]);
+        let by = d.add(&format!(
+            "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#{at},1.,$)"
+        ));
+        let copy = d.add(&format!("CURVE_REPLICA('',#{of},#{by})"));
+        let disc = d.disc(40, copy, (radius, None), [far, far + takes]);
+        part(Unit::Mm, "#40", &disc)
+    };
+    let away = |radius: f64| {
+        let mut d = Drawing::new(PLAIN);
+        let points = [[1e6, 3e5, 0.0], [1e6 + 1.0, 3e5 + 1.0, 0.0]];
+        let of = spline_from(&mut d, 1, &points, [0.0, 1.0]);
+        let short = 1.0 / f64::from(1 << 16);
+        let disc = d.disc(40, of, (radius, None), [0.0, short]);
+        part(Unit::Mm, "#40", &disc)
+    };
+    for text in [copied(1e4), away(1e4)] {
+        let why = why_not(&text);
+        assert_eq!(why.name(), "step_directrix_unsure", "{why:?}");
+    }
+    for text in [copied(0.1), away(0.1)] {
+        assert_eq!(read(&text).built.len(), 1);
+    }
+}
+
+/// How far (mm) the rims of the caps of the disc of `radius` (mm) in `text` lean from square to `ways`,
+/// where the path sets out and where it ends, by the planes of the caps; and how far the reader says
+/// that it moved the solid.
+fn lean(text: &str, ways: [Vec3; 2], radius: f64) -> Result<(f64, f64), BuildError> {
+    use scx_surface::Surface;
+
+    let got = read(text);
+    let [b] = got.built.as_slice() else {
+        let [unbuilt] = &got.unbuilt[..] else {
+            panic!("{:?}", got.unbuilt)
+        };
+        return Err(unbuilt.why.clone());
+    };
+    assert!(b.findings.list.is_empty() && b.findings.undecided.is_empty());
+    let mut caps = Vec::new();
+    for face in b.body.faces() {
+        if let Surface::Plane(plane) = face.surface() {
+            let at = plane.frame().origin().to_vec().dot(ways[0]);
+            caps.push((at, plane.frame().z().as_vec()));
+        }
+    }
+    caps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(caps.len(), 2);
+    let off = |((_, normal), way): (&(f64, Vec3), Vec3)| {
+        radius * normal.cross(way.normalized().unwrap().as_vec()).length()
+    };
+    let off = caps.iter().zip(ways).map(off).fold(0.0, f64::max);
+    let by = b.notes.iter().find_map(|n| match n {
+        Note::DirectrixMoved { by, .. } => Some(*by),
+        _ => None,
+    });
+    Ok((off, by.unwrap_or(0.0)))
+}
+
+/// The curve #`of` moved by `at` and scaled by `scale`, turned about where it is zero so that x goes
+/// along (2, 2, -1) and z along (2, -1, 2) where `turned`.
+fn replica(d: &mut Drawing, of: u64, at: [f64; 3], scale: f64, turned: bool) -> u64 {
+    let at = d.point(at);
+    let (x, z) = if turned {
+        let [x, z] = [[2.0, 2.0, -1.0], [2.0, -1.0, 2.0]].map(list);
+        let x = d.add(&format!("DIRECTION('',{x})"));
+        let z = d.add(&format!("DIRECTION('',{z})"));
+        (format!("#{x}"), format!("#{z}"))
+    } else {
+        ("$".to_owned(), "$".to_owned())
+    };
+    let by = d.add(&format!(
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',{x},$,#{at},{scale:?},{z})"
+    ));
+    d.add(&format!("CURVE_REPLICA('',#{of},#{by})"))
+}
+
+/// A direction of the parent of a [`replica`] that is turned, on the replica.
+fn turn(v: [f64; 3]) -> Vec3 {
+    let [x, y, z] = v;
+    (Vec3::new(2.0, 2.0, -1.0) * x + Vec3::new(-1.0, 2.0, 2.0) * y + Vec3::new(2.0, -1.0, 2.0) * z)
+        / 3.0
+}
+
+/// A spline of degree one and three points, `points`, over [0, 2].
+fn bent_line(d: &mut Drawing, points: &[[f64; 3]; 3]) -> u64 {
+    let points = d.list(points);
+    d.add(&format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',1,({points}),.UNSPECIFIED.,.F.,.F.,(2,1,2),(0.,1.,2.),\
+         .UNSPECIFIED.)"
+    ))
+}
+
+/// A short way, little longer than the zone.
+const SHORT: [f64; 3] = [0.000_019_2, 0.0, 0.000_019_1];
+
+/// The same a hundred times as long, longer than what a file allows that says nothing of it: a path that
+/// is no longer than that closes.
+const LONGER: [f64; 3] = [0.001_92, 0.0, 0.001_91];
+
+/// The points of a replica are rounded where they come to, also those at its knots: what that leans a
+/// wide disc by is told where it is more than the zone, and past what the file allows it is refused. One
+/// that is not moved is just what the file says.
+#[test]
+fn a_replica_far_out_is_rounded_at_its_knots_too() {
+    let text = |short: [f64; 3], far: f64, radius: f64| {
+        let mut d = Drawing::new(PLAIN);
+        let of = bent_line(&mut d, &[[0.0; 3], short, [1.0, 0.0, 1.0]]);
+        let path = replica(&mut d, of, [far, 0.0, 0.0], 1.0, false);
+        part(
+            Unit::Mm,
+            "#40",
+            &d.disc(40, path, (radius, None), [0.0, 1.0]),
+        )
+    };
+    let ways = |[x, y, z]: [f64; 3]| [Vec3::new(x, y, z); 2];
+    let silent = |short: [f64; 3], far: f64, radius: f64| within(&text(short, far, radius), None);
+    for radius in [0.1, 100.0, 1e4] {
+        for (text, short) in [
+            (text(SHORT, 0.0, radius), SHORT),
+            (silent(LONGER, 0.0, radius), LONGER),
+        ] {
+            let (off, by) = lean(&text, ways(short), radius).unwrap();
+            assert!(off < 1e-9 * radius.max(1.0) && by == 0.0, "{off} {by}");
+        }
+    }
+    // The file allows 1e-6 mm, so the zone.
+    let (off, by) = lean(&text(SHORT, 1e6, 0.1), ways(SHORT), 0.1).unwrap();
+    assert!(off > 5e-8 && off < 1e-7 && by == 0.0, "{off} {by}");
+    for (far, radius) in [(1e6, 100.0), (1e6, 1e4), (1e7, 100.0)] {
+        let why = why_not(&text(SHORT, far, radius));
+        assert_eq!(why.name(), "step_directrix_unsure", "{far} {radius}");
+    }
+    // And here 1e-3.
+    let (off, by) = lean(&silent(LONGER, 3e8, 100.0), ways(LONGER), 100.0).unwrap();
+    assert!(off > 3e-4 && by >= off && by < 1e-3, "{off} {by}");
+    let why = why_not(&silent(LONGER, 3e8, 1e4));
+    assert_eq!(why.name(), "step_directrix_unsure", "{why:?}");
+}
+
+/// Two knots may be next to one another among the doubles, with none between them: how long the leg is
+/// that is swept is still told from that leg, and not from the long one after it. As the path runs or
+/// the other way, and with one double between them.
+#[test]
+fn a_leg_between_two_knots_with_no_number_between() {
+    let read = |short: [f64; 3], far: f64, [lo, k]: [f64; 2], how: usize| {
+        let mut d = Drawing::new(PLAIN);
+        let end = [1.0, 0.0, 1.0];
+        let (points, [a, b, c]) = if how == 1 {
+            ([end, short, [0.0; 3]], [-k - 2.0, -k, -lo])
+        } else {
+            ([[0.0; 3], short, end], [lo, k, k + 2.0])
+        };
+        let points = d.list(&points);
+        let of = d.add(&format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',1,({points}),.UNSPECIFIED.,.F.,.F.,(2,1,2),\
+             ({a:?},{b:?},{c:?}),.UNSPECIFIED.)"
+        ));
+        let path = replica(&mut d, of, [far, 0.0, 0.0], 1.0, false);
+        let (path, span) = match how {
+            0 => (path, [a, b]),
+            1 => (path, [b, c]),
+            _ => (d.trimmed(path, k, lo), [0.0, k - lo]),
+        };
+        let disc = d.disc(40, path, (100.0, None), span);
+        let way = Vec3::new(short[0], short[1], short[2]);
+        let way = if how == 0 { way } else { -way };
+        (part(Unit::Mm, "#40", &disc), [way; 2])
+    };
+    for k in [1.0_f64, 1024.0, 536_870_912.0] {
+        for lo in [k.next_down(), k.next_down().next_down()] {
+            for how in 0..3 {
+                let (text, ways) = read(SHORT, 0.0, [lo, k], how);
+                let (off, by) = lean(&text, ways, 100.0).unwrap();
+                assert!(off < 1e-9 && by == 0.0, "{k} {lo} {how}: {off} {by}");
+                let (text, _) = read(SHORT, 1e6, [lo, k], how);
+                let why = why_not(&text);
+                assert_eq!(why.name(), "step_directrix_unsure", "{k} {lo} {how}");
+                let (text, ways) = read(LONGER, 3e8, [lo, k], how);
+                let (off, by) = lean(&within(&text, None), ways, 100.0).unwrap();
+                let told = off > 3e-4 && by >= off && by < 1e-3;
+                assert!(told, "{k} {lo} {how}: {off} {by}");
+            }
+        }
+    }
+}
+
+/// What the points of a curve lose where they are moved, turned, scaled, moved there and back or read
+/// in inches is never kept quiet, through trims and composite curves, before a knot and after it, and
+/// for a short arc: a cap leans by no more than is said, or than the zone where nothing is.
+#[test]
+fn what_a_place_rounds_is_told() {
+    let far = [1e8, -2e8, 3e7];
+    let back = far.map(|a: f64| -a);
+    let first = [[0.0; 3], LONGER, [1.0, 0.0, 1.0]];
+    let last = [[-1.0, 0.0, -1.0], [0.0; 3], LONGER];
+    let short = Vec3::new(LONGER[0], LONGER[1], LONGER[2]);
+    let places = ["moved", "turned", "scaled", "back", "inches"];
+    let kinds = ["first", "last", "trimmed", "points", "composite", "arc"];
+    let mut told = 0;
+    for place in places {
+        for kind in kinds {
+            let mut built = 0;
+            for wide in [0.01, 0.1, 1.0, 10.0, 100.0, 1e4] {
+                let unit = if place == "inches" {
+                    Unit::Inch
+                } else {
+                    Unit::Mm
+                };
+                let mut d = Drawing::new(PLAIN);
+                // An arc of 80 is a third long: its ways are those of its legs.
+                let (half, high) = (0.1, 5e-4);
+                let arc = [[0.0; 3], [half, 0.0, half], [2.0 * half, high, 2.0 * half]];
+                let of = match kind {
+                    "last" => bent_line(&mut d, &last),
+                    "arc" => spline_from(&mut d, 2, &arc, [0.0, 1.0]),
+                    _ => bent_line(&mut d, &first),
+                };
+                // A narrow tube round an arc is not made so far out, and that is said.
+                let times = if kind == "arc" { 0.01 } else { 1.0 };
+                let [far, back] = [far, back].map(|p| p.map(|a| a * times));
+                let path = match place {
+                    "moved" | "inches" => replica(&mut d, of, far, 1.0, false),
+                    "turned" => replica(&mut d, of, far, 1.0, true),
+                    "scaled" => replica(&mut d, of, far, 1.7, true),
+                    _ => {
+                        let there = replica(&mut d, of, far, 1.0, false);
+                        replica(&mut d, there, back, 1.0, false)
+                    }
+                };
+                let turned = place == "turned" || place == "scaled";
+                let way = |v: [f64; 3]| {
+                    if turned {
+                        turn(v)
+                    } else {
+                        Vec3::new(v[0], v[1], v[2])
+                    }
+                };
+                let (path, span) = match kind {
+                    "last" => (path, [1.0, 2.0]),
+                    "trimmed" => (d.trimmed(path, 0.0, 1.0), [0.0, 1.0]),
+                    "points" => {
+                        let scale = if place == "scaled" { 1.7 } else { 1.0 };
+                        let base = if place == "back" { [0.0; 3] } else { far };
+                        let to = way(LONGER) * scale;
+                        let to = [base[0] + to.x, base[1] + to.y, base[2] + to.z];
+                        let ends = d.list(&[base, to]);
+                        let (p, q) = ends.split_once(',').unwrap();
+                        let path = d.add(&format!(
+                            "TRIMMED_CURVE('',#{path},({p}),({q}),.T.,.CARTESIAN.)"
+                        ));
+                        (path, [0.0, 1.0])
+                    }
+                    "composite" => (d.composite(&[(path, true)], false), [0.0, 1.0]),
+                    _ => (path, [0.0, 1.0]),
+                };
+                if kind == "arc" && wide > 10.0 {
+                    continue;
+                }
+                let ways = if kind == "arc" {
+                    let end = [half, high, half];
+                    [way(arc[1]), way(end)]
+                } else if turned {
+                    [way(LONGER); 2]
+                } else {
+                    [short; 2]
+                };
+                let text = part(unit, "#40", &d.disc(40, path, (wide, None), span));
+                match lean(&within(&text, None), ways, wide * unit.mm()) {
+                    Ok((off, by)) => {
+                        assert!(off <= by.max(1e-5), "{place} {kind} {wide}: {off} {by}");
+                        built += 1;
+                        told += usize::from(by > 0.0);
+                    }
+                    Err(why) => {
+                        let unsure = why.name() == "step_directrix_unsure";
+                        let cause = DirectrixFault::Wall;
+                        let wall =
+                            matches!(&why, BuildError::Directrix { cause: c, .. } if *c == cause);
+                        let known = unsure || (kind == "arc" && (wall || why.name() == "finish"));
+                        assert!(known, "{place} {kind} {wide}: {why:?}");
+                    }
+                }
+            }
+            assert!(built > 0, "{place} {kind}");
+        }
+    }
+    assert!(told > 0);
+}
+
+/// A spline of two points whose knots are far from zero and near one another is swept along from where
+/// its own ends put it, not from where a line would come to that starts at zero: both caps are there.
+/// Of a replica of one that is not told.
+#[test]
+fn a_line_whose_knots_are_far_and_near() {
+    let far = f64::from(1 << 29);
+    for to in [40.0, 40.003] {
+        for k in [3, 8, 12, 16, 17] {
+            let takes = 1.0 / f64::from(1 << k);
+            let points = [[0.0; 3], [to, 0.0, 0.0]];
+            for back in [false, true] {
+                let of = |d: &mut Drawing| spline_from(d, 1, &points, [far, takes]);
+                let tops = cap_tops(&trimmed_twice(of, [far, takes], back));
+                let [from, end] = tops.as_slice() else {
+                    panic!("{to} {k}: {tops:?}")
+                };
+                for (got, want) in [(from, to / 64.0), (end, to * 49.0 / 64.0)] {
+                    let off = hypot(got[0] - want, got[1]);
+                    assert!(off < 1e-9, "{to} {k} {back}: {got:?} for {want}");
+                }
+            }
+        }
+    }
+    let mut d = Drawing::new(PLAIN);
+    let takes = 1.0 / f64::from(1 << 12);
+    let of = spline_from(&mut d, 1, &[[0.0; 3], [40.003, 0.0, 0.0]], [far, takes]);
+    let at = d.point([1.0, 0.0, 0.0]);
+    let by = d.add(&format!(
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#{at},1.,$)"
+    ));
+    let copy = d.add(&format!("CURVE_REPLICA('',#{of},#{by})"));
+    let path = d.trimmed(copy, far, far + takes);
+    let disc = d.disc(40, path, (1.0, None), [0.0, takes]);
+    let why = why_not(&part(Unit::Mm, "#40", &disc));
+    assert_eq!(why.name(), "step_directrix_unsure", "{why:?}");
 }

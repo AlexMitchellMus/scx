@@ -39,7 +39,7 @@
 use core::f64::consts::{PI, TAU};
 
 use scx_boolean::{BooleanError, BooleanOp};
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin};
 use scx_curve::Curve;
 use scx_make::Turn;
@@ -758,7 +758,7 @@ pub fn build(body: &Brep, ring: &Ring, cx: &mut Cx<'_>) -> Result<Done<NoItems>,
     Ok(Done::new(
         done.body,
         changes,
-        Report::empty(done.report.work + work),
+        done.report.kind().plus_work(work),
     ))
 }
 
@@ -823,5 +823,41 @@ mod tests {
             "{e:?}"
         );
         assert_eq!(e.kind(), ErrorKind::Cancelled);
+    }
+
+    /// What the ring's Boolean says reaches the caller (row `PF3482`): a post drawn in from radius
+    /// 5 to 4 round a ball hollow that reaches out to 4 touches it at one point.
+    #[test]
+    fn a_ring_that_comes_to_touch_a_hollow_says_so() {
+        use scx_brep::Document;
+        use scx_brep::op::{PlainCx, WarningKind};
+        let doc = Document::default();
+        let at = |x: f64, z: f64| Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let post = scx_make::cylinder(&at(0.0, 0.0), mm(5.0), mm(10.0), cx).unwrap();
+        for (x, touches) in [(3.0, 1), (2.0, 0)] {
+            let ball = scx_make::sphere(&at(x, 5.0), mm(1.0), cx).unwrap();
+            let b = scx_boolean::boolean(&post.body, &ball.body, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+            let wall = b
+                .faces()
+                .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+                .unwrap()
+                .id();
+            let ring = choose(&b, wall, mm(-1.0)).unwrap().unwrap();
+            let done = build(&b, &ring, cx).unwrap();
+            let said: Vec<_> = (done.report.warnings.iter())
+                .filter_map(|w| match (w.entity, w.kind) {
+                    (Entity::Vertex(v), WarningKind::Pinched { .. }) => done.body.vertex(v),
+                    _ => None,
+                })
+                .map(|v| v.point().distance(Point3::new(4.0, 0.0, 5.0)))
+                .collect();
+            assert_eq!(said.len(), touches, "{x}: {:?}", done.report.warnings);
+            assert!(said.iter().all(|d| *d <= 1e-6), "{x}: {said:?}");
+        }
     }
 }

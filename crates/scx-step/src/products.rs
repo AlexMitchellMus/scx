@@ -29,6 +29,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use scx_num::expansion::{cross3, dot3, vec3};
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::error::{EntityCause, Limit};
@@ -2383,7 +2384,8 @@ impl Walk<'_> {
                     let from = Made::frame(from).ok_or_else(bad)?;
                     let to = Made::frame(to).ok_or_else(bad)?;
                     let back = from.map().inverse().ok_or_else(bad)?;
-                    (*to.map() * back, Written::of(&to, Some(&from)))
+                    let one = after(to.map(), &back).ok_or_else(bad)?;
+                    (one, Written::of(&to, Some(&from)))
                 }
                 None => continue,
             };
@@ -2703,7 +2705,12 @@ pub(crate) fn mapped(world: &World, target: &Frame, origin: &Frame, entity: u64)
     let World::Placed(w) = world else {
         return Some(*world);
     };
-    let local = frame(target)? * frame(origin)?.inverse()?;
+    let (target, back) = (frame(target)?, frame(origin)?.inverse()?);
+    // The two of the item itself can flatten it as well as those above it.
+    let Some(local) = after(&target, &back) else {
+        let finite = (target * back).is_finite();
+        return finite.then_some(World::Unplaced(Unplaced::Degenerate { entity }));
+    };
     (*w * local)
         .is_finite()
         .then(|| composed(w, &local, entity))
@@ -2711,20 +2718,51 @@ pub(crate) fn mapped(world: &World, target: &Frame, origin: &Frame, entity: u64)
 
 /// `outer` after `inner`, placed by `entity` (an occurrence, a mapped item or a
 /// representation): [`Unplaced::Degenerate`] naming it where the product leaves the finite
-/// range or loses an axis (scales whose product overflows, or underflows to nothing), so
-/// that one placement is not placed and the rest of the file still is (PF3203). Each map
-/// alone is regular; only their product is not.
+/// range, loses an axis or flattens the part ([`after`]), so that one placement is not placed and
+/// the rest of the file still is (PF3203). Each map alone is regular; only their product is not.
 pub(crate) fn composed(outer: &Affine, inner: &Affine, entity: u64) -> World {
+    after(outer, inner).map_or(
+        World::Unplaced(Unplaced::Degenerate { entity }),
+        World::Placed,
+    )
+}
+
+/// `outer` after `inner`, or `None` where the product of the two rounds away what one of them
+/// keeps: an entry past the finite range, or a volume that is not the one the two give.
+///
+/// Three columns that round one by one do not come out in one plane exactly, so asking whether
+/// they are independent is not enough: a part that is flattened mostly keeps a determinant that is
+/// rounding alone. The volume a map gives is its determinant, and that of the exact product is the
+/// product of the two determinants. A map whose own is off by half of that or more has a thickness
+/// that is mostly rounding.
+pub(crate) fn after(outer: &Affine, inner: &Affine) -> Option<Affine> {
     let map = *outer * *inner;
-    let regular = map.is_finite()
-        && [map.x_axis(), map.y_axis(), map.z_axis()]
-            .iter()
-            .all(|a| a.length() > 0.0);
-    if regular {
-        World::Placed(map)
-    } else {
-        World::Unplaced(Unplaced::Degenerate { entity })
+    if !map.is_finite() {
+        return None;
     }
+    // perf: nearly every pair ends here. No entry of a column is off by more than three roundings
+    // of the sizes added up for it, so the determinant by no more than some 2^-48 of the product of
+    // the three sums. They are kept far from where a product could underflow.
+    let axes = |m: &Affine| [m.x_axis(), m.y_axis(), m.z_axis()];
+    let outer_size = axes(outer).map(Vec3::length);
+    let sums = axes(inner).map(|v| {
+        let parts = v.to_array().into_iter().zip(outer_size);
+        parts.map(|(x, size)| x.abs() * size).sum::<f64>()
+    });
+    let [x, y, z] = axes(&map);
+    if sums.iter().all(|s| (1e-60..=1e60).contains(s))
+        && x.dot(y.cross(z)).abs() > 1e-12 * sums.iter().product::<f64>()
+    {
+        return Some(map);
+    }
+    let volume = |m: &Affine| {
+        let [x, y, z] = axes(m).map(vec3);
+        dot3(&x, &cross3(&y, &z))
+    };
+    let true_volume = volume(outer).mul(&volume(inner));
+    // The quotient is 0 where the exact product has no volume, and by itself where the map has none.
+    let kept = volume(&map).quotient(&true_volume);
+    (0.5 < kept && kept < 1.5).then_some(map)
 }
 
 /// The map from a file's frame to its parent: a placement's, or an operator's.
@@ -2794,7 +2832,100 @@ pub(crate) fn operator_axes(o: &Operator) -> Option<(Affine, [Vec3; 3], bool)> {
 mod tests {
     use std::fmt::Write;
 
+    use scx_num::fmath::powi;
+
     use super::*;
+
+    #[test]
+    fn two_placements_can_flatten_a_part_while_all_three_axes_keep_nonzero_length() {
+        // Scale along the local axes, then turn 45 degrees about Z.
+        let c = core::f64::consts::FRAC_1_SQRT_2;
+        let turned = |x: f64, y: f64, z: f64| {
+            Affine::from_axes(
+                Vec3::new(c, c, 0.0) * x,
+                Vec3::new(-c, c, 0.0) * y,
+                Vec3::Z * z,
+                Point3::ORIGIN,
+            )
+        };
+        let outer = turned(1e160, 1e-80, 1e-80);
+        let inner = turned(1e-80, 1e-80, 1e80);
+        for map in [outer, inner] {
+            assert_eq!(composed(&Affine::IDENTITY, &map, 1), World::Placed(map));
+        }
+        // The contribution of the outer Y axis rounds away in both columns.
+        let flat = outer * inner;
+        assert_ne!(flat.x_axis(), Vec3::ZERO);
+        assert_eq!(flat.x_axis(), -flat.y_axis());
+        assert_eq!(
+            composed(&outer, &inner, 2),
+            World::Unplaced(Unplaced::Degenerate { entity: 2 })
+        );
+
+        let uneven = turned(1000.0, 0.001, 1.0);
+        assert_eq!(
+            composed(&uneven, &uneven, 3),
+            World::Placed(uneven * uneven)
+        );
+    }
+
+    /// A turn about Z by 30 degrees after a scale along each axis.
+    fn turned(scale: [f64; 3]) -> Affine {
+        let (s, c) = (0.5, 0.75_f64.sqrt());
+        let [x, y, z] = scale;
+        Affine::from_axes(
+            Vec3::new(c, s, 0.0) * x,
+            Vec3::new(-s, c, 0.0) * y,
+            Vec3::Z * z,
+            Point3::ORIGIN,
+        )
+    }
+
+    /// At 30 degrees each column rounds on its own, so the flattened map has a determinant, all of
+    /// it rounding: that the axes are independent does not make it a placement.
+    #[test]
+    fn a_part_flattened_up_to_rounding_is_not_placed() {
+        for scales in [[1e160, 1e-80, 1e-80], [1e9, 1e-9, 1.0], [1e9, -1e-9, 1.0]] {
+            let one = turned(scales);
+            assert_eq!(composed(&Affine::IDENTITY, &one, 1), World::Placed(one));
+            let flat = World::Unplaced(Unplaced::Degenerate { entity: 2 });
+            assert_eq!(composed(&one, &one, 2), flat, "{scales:?}");
+        }
+        // The first makes what the second hands it `10^(2k)` times as long as it is thick, across
+        // the axes: a double has 16 digits, and with just as many the last one decides.
+        for k in (1..=12).filter(|&k| k != 8) {
+            let one = turned([powi(10.0, k), powi(0.1, k), 1.0]);
+            let placed = composed(&one, &one, 3) == World::Placed(one * one);
+            assert_eq!(placed, 2 * k < 16, "{k}");
+            // The second alone only makes it small along one of its own axes, which loses nothing.
+            let thin = turned([1.0, powi(0.1, 3 * k), 1.0]);
+            let turn = turned([1.0; 3]);
+            assert_eq!(composed(&turn, &thin, 4), World::Placed(turn * thin), "{k}");
+        }
+    }
+
+    #[test]
+    fn uneven_mirrored_tiny_and_undone_placements_are_kept() {
+        let kept = |outer: Affine, inner: Affine| {
+            let map = outer * inner;
+            assert_eq!(composed(&outer, &inner, 1), World::Placed(map));
+            map
+        };
+        kept(turned([1e3, 1e-3, 1.0]), turned([1e3, 1e-3, 1.0]));
+        kept(turned([1e3, -1e-3, 1.0]), turned([1e3, 1e-3, 1.0]));
+        kept(turned([-1.0; 3]), turned([1.0; 3]));
+        for size in [1e-150, 1e-100, 1e-20, 1e20, 1e100, 1e150] {
+            kept(turned([size; 3]), turned([size; 3]));
+            kept(turned([size; 3]), turned([1e3 * size, 1e-3 * size, -size]));
+        }
+        // Along the axes nothing rounds away, however uneven, and the next one undoes it.
+        let aligned =
+            |x: f64, y: f64| Affine::from_axes(Vec3::X * x, Vec3::Y * y, Vec3::Z, Point3::ORIGIN);
+        let both = kept(aligned(1e160, 1e-80), aligned(1e80, 1e-80));
+        kept(both, aligned(1e-240, 1e160));
+        let uneven = turned([1e3, 1e-3, 1.0]);
+        kept(uneven, uneven.inverse().unwrap());
+    }
 
     /// Where the count of the old places ends at the limit of items looked at, it is not known,
     /// and the bodies the count did not come to have none of its numbers.

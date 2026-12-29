@@ -200,6 +200,7 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", edge_extensions: []"),
     ("opts", ", ends: AsBefore, end_at: []"),
     ("opts", ", max_scan_points: None"),
+    ("opts", ", tessellated_edges: WiresAndSets"),
 ];
 
 /// How a case's replay landed.
@@ -1391,6 +1392,48 @@ pub fn cases(root: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_step_calls_only_supply_defaults_for_missing_options() {
+        let captured = |fields: &str| {
+            let text = format!(
+                r#"{{"options_debug":["opts: ReadOptions {{ assume_units: Some(Units {{ len: 1.0, ang: 1.0 }}), close_gaps: false, heal: false, surfaces_of_refused: false, proved_to: Document{fields} }}"]}}"#
+            );
+            Loaded {
+                name: String::new(),
+                op: Op::StepImport,
+                case: json::parse(&text).unwrap(),
+                doc: Document::default(),
+                settings: Settings::new(),
+                bodies: Vec::new(),
+                texts: Vec::new(),
+            }
+        };
+        let mut opts =
+            scx_step::ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+        let before_edges = captured(", closed_models: Solids, max_scan_points: None");
+        for case in [
+            captured(""),
+            captured(", closed_models: Solids"),
+            before_edges,
+        ] {
+            case.same_debug("opts", &opts).unwrap();
+        }
+        let old = captured("");
+        let boundaries = captured(
+            ", closed_models: Solids, tessellated_edges: IncludeBoundaries, max_scan_points: None",
+        );
+        assert!(boundaries.same_debug("opts", &opts).is_err());
+        opts.tessellated_edges = scx_step::tessellated::MeshEdges::IncludeBoundaries;
+        boundaries.same_debug("opts", &opts).unwrap();
+        assert!(old.same_debug("opts", &opts).is_err());
+        opts.tessellated_edges = scx_step::tessellated::MeshEdges::WiresAndSets;
+        opts.max_scan_points = Some(8);
+        assert!(old.same_debug("opts", &opts).is_err());
+        opts.max_scan_points = None;
+        opts.closed_models = scx_step::ClosedModels::Surfaces;
+        assert!(old.same_debug("opts", &opts).is_err());
+    }
 
     #[test]
     fn every_op_reads_back_by_its_name() {

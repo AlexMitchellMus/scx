@@ -66,6 +66,7 @@ use scx_surface::patch::Jet;
 use scx_surface::trace_refit::image_speed;
 use scx_surface::{Cone, Cylinder, Definition, Plane, Sphere, Surface, Torus};
 
+use crate::breaks::in_span;
 use crate::face::{
     EVAL_ROUNDINGS, NetRead, POINT_ROUNDINGS, StripPlace, Terms, abs3, derivative_error_at,
 };
@@ -1109,6 +1110,9 @@ fn strip_from(
     out: &mut [f64],
     rounding: Option<&mut [f64]>,
 ) -> Result<(f64, f64), Fail> {
+    let (u, from) = in_span(face.surface, ParamAxis::U, uv.x, sides[0]);
+    let (v, up) = in_span(face.surface, ParamAxis::V, uv.y, sides[1]);
+    let (uv, sides) = (Point2::new(u, v), [from, up]);
     let j = face.surface.jet::<1>(uv, sides);
     let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
         return Err(Fail::NotFinite);

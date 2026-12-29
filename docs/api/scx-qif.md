@@ -5,7 +5,7 @@
 
 **Purpose:** QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it and what was measured.
 
-**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 115 (115 with a doc comment)
+**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 116 (116 with a doc comment)
 
 ### Entry-point functions
 
@@ -66,6 +66,7 @@
 | `ItemDocument::document` | `const fn document(&self) -> &Uuid` | [items.rs](../../crates/scx-qif/src/read/items.rs) | The document's own `QPId`. |
 | `scx_qif::read::ItemResolution` | `enum ItemResolution<'a>` | [items.rs](../../crates/scx-qif/src/read/items.rs) | What the supplied documents establish for one external characteristic item. |
 | `scx_qif::read::Limits` | `struct Limits` | [read.rs](../../crates/scx-qif/src/read.rs) | What a document may ask for, all of it together. The defaults are this module's constants. |
+| `scx_qif::read::LoopGap` | `struct LoopGap` | [document.rs](../../crates/scx-qif/src/read/document.rs) | The end of one oriented edge and the start of the next with different vertex numbers. |
 | `scx_qif::read::Malformed` | `enum Malformed` | [error.rs](../../crates/scx-qif/src/read/error.rs) | What is wrong with an element. |
 | `Malformed::name` | `const fn name(self) -> &'static str` | [error.rs](../../crates/scx-qif/src/read/error.rs) | The stable name of the cause. |
 | `scx_qif::read::Measurement` | `struct Measurement` | [results.rs](../../crates/scx-qif/src/read/results.rs) | A measured characteristic. |
@@ -179,6 +180,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_qif::read::ExternalItem` | `ExternalItem` | [items.rs](../../crates/scx-qif/src/read/items.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::ItemDocument` | `ItemDocument` | [items.rs](../../crates/scx-qif/src/read/items.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::ItemResolution` | `ItemResolution` | [items.rs](../../crates/scx-qif/src/read/items.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::LoopGap` | `LoopGap` | [document.rs](../../crates/scx-qif/src/read/document.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::MAX_ATTRIBUTES` | `MAX_ATTRIBUTES` | [xml.rs](../../crates/scx-qif/src/read/xml.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::MAX_BYTES` | `MAX_BYTES` | [xml.rs](../../crates/scx-qif/src/read/xml.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::MAX_DEPTH` | `MAX_DEPTH` | [xml.rs](../../crates/scx-qif/src/read/xml.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |

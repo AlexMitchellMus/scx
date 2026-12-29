@@ -624,8 +624,8 @@ fn e3_expand_moves_each_bound() {
 
 // --- PeriodicExtent1d with a NaN period. Its scaled zero is `EFF_ZERO` (the NaN gives no
 // magnitude), the same as period 0's. `contains_value`, `is_contained_by` and
-// `are_disjoint` use the period only through that scaled zero, so their truth is the same
-// call with 0 for the NaN period. `normalize_value` and `set_min_max` also use the period
+// `are_disjoint` use the period only through that scaled zero, or where it is above 0, so
+// their truth is the same call with 0 for the NaN period. `normalize_value` and `set_min_max` also use the period
 // itself; their truth is their definition, written out here.
 
 fn zero_nan_period(a: [f64; 3]) -> [f64; 3] {

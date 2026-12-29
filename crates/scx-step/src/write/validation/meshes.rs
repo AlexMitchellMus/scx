@@ -33,7 +33,7 @@ pub struct MeshValidation {
     pub centroid: Option<[f64; 3]>,
     /// How far that may be off by rounding, mm.
     pub centroid_error: f64,
-    /// The box about the triangles, by its least and its greatest corner.
+    /// The box about the triangles and edge strips, by its least and its greatest corner.
     pub bounding_box: Option<[[f64; 3]; 2]>,
 }
 
@@ -108,9 +108,10 @@ impl Meshes<'_> {
                 continue;
             };
             let triangles = m.faces.iter().flat_map(|f| &f.triangles);
-            let one = Sizes::of_triangles(&m.positions, triangles);
+            let strips = m.edges.iter().map(|edge| edge.points.as_slice());
+            let one = Sizes::of_items(&m.positions, triangles, strips);
             sum = sum.and(&one);
-            if self.each {
+            if self.each && one.facets != 0 {
                 let of = format!("mesh #{item}");
                 let aspect = aspect(w, &of, self.pds, self.rep, &[item])?;
                 let (v, left) = MeshValidation::of(self.part, &one, self.accuracy);
@@ -118,7 +119,7 @@ impl Meshes<'_> {
                 leave(Some(k), left);
             }
         }
-        if self.items.is_empty() {
+        if sum.facets == 0 {
             return Ok((None, omitted));
         }
         let (v, left) = MeshValidation::of(self.part, &sum, self.accuracy);

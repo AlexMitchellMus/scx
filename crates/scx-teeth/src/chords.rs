@@ -34,6 +34,7 @@ use scx_num::vector2d::Point2;
 use scx_nurbs::fit::CurveFn;
 use scx_planar::Segment;
 
+use crate::error::{lengths, listed};
 use crate::outline::{Outline, Piece};
 use crate::spline::on_run;
 use crate::view::ViewError;
@@ -287,7 +288,8 @@ impl Outline {
     ///
     /// # Errors
     /// As [`Piece::sampled`]; [`ViewError::AimTooFine`] where the bound of the whole passes the
-    /// aim (the rounding of the turns, or the gap, is too large for it).
+    /// aim (the rounding of the turns, or the gap, is too large for it); [`ViewError::TooMany`]
+    /// where the points of all the teeth pass [`MOST_ITEMS`](crate::MOST_ITEMS).
     pub fn points(&self, aim: f64, budget: &mut Budget, stop: &Stop) -> Result<Sampled, ViewError> {
         check_aim(aim)?;
         let mut chain: Vec<Point2> = Vec::new();
@@ -314,7 +316,10 @@ impl Outline {
             return Err(ViewError::AimTooFine { aim, floor: total });
         }
         budget.charge(u64::from(self.teeth()) * chain.len() as u64)?;
-        let mut points = Vec::with_capacity(chain.len() * self.teeth() as usize);
+        stop.check()?;
+        const { assert!(listed::<Point2>()) };
+        let [all] = lengths(self.teeth(), [chain.len()])?;
+        let mut points = Vec::with_capacity(all);
         for k in 0..self.teeth() {
             stop.check()?;
             let [c, s] = self.turn(k);

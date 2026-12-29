@@ -552,6 +552,85 @@ fn a_transformation_operator_scales() {
     assert_eq!(w.axis_lengths(), [2.0, 2.0, 2.0]);
 }
 
+/// Two mapped items, one in the other, each turned by 30 degrees and scaled by `long` along X and
+/// by `short` along Y. #102 is beside them, in the part itself.
+fn nested_uneven(long: &str, short: &str) -> ProductTree {
+    tree(
+        &[
+            solid(101),
+            solid(102),
+            at(300, [0.0; 3]),
+            format!(
+                "#310=CARTESIAN_POINT('',(0.,0.,0.));\n\
+                 #311=DIRECTION('',(0.8660254037844386,0.5,0.));\n\
+                 #312=DIRECTION('',(-0.5,0.8660254037844386,0.));\n\
+                 #313=CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM(\
+                 '','',#311,#312,#310,{long},$,{short},1.);\n\
+                 #400=SHAPE_REPRESENTATION('',(#101,#300),#3);\n\
+                 #401=REPRESENTATION_MAP(#300,#400);\n#402=MAPPED_ITEM('',#401,#313);\n\
+                 #410=SHAPE_REPRESENTATION('',(#402,#300),#3);\n\
+                 #411=REPRESENTATION_MAP(#300,#410);\n#412=MAPPED_ITEM('',#411,#313);\n"
+            ),
+            part(10, 1000, "#412,#102"),
+        ]
+        .concat(),
+    )
+}
+
+/// Each of the two is a placement. Together, where one is 1e18 times longer than it is wide, they
+/// leave no width: that body is not placed, named by the item that does it, and the other is.
+#[test]
+fn two_mapped_items_that_flatten_a_body_do_not_place_it() {
+    let flat = nested_uneven("1.E9", "1.E-9");
+    assert_eq!(
+        flat.placements_of(101).next().unwrap().world,
+        World::Unplaced(Unplaced::Degenerate { entity: 402 })
+    );
+    assert_map(
+        body_world(&flat, 102),
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0; 3],
+    );
+    let w = body_world(&nested_uneven("1.E3", "1.E-3"), 101);
+    let volume = w.x_axis().dot(w.y_axis().cross(w.z_axis()));
+    assert!((volume - 1.0).abs() < 1e-3, "{volume}");
+}
+
+/// One item alone does it, where the origin of its map is turned: its target is 1e18 times longer
+/// than it is wide along axes of its own, and the body lies across them.
+#[test]
+fn a_mapped_item_that_flattens_a_body_does_not_place_it() {
+    let one = |long: &str, short: &str| {
+        tree(
+            &[
+                solid(101),
+                axis(300, [0.0; 3], [0.0, 0.0, 1.0], [0.6, 0.8, 0.0]),
+                format!(
+                    "#310=CARTESIAN_POINT('',(0.,0.,0.));\n\
+                     #311=DIRECTION('',(0.8660254037844386,0.5,0.));\n\
+                     #313=CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM(\
+                     '','',#311,$,#310,{long},$,{short},1.);\n\
+                     #400=SHAPE_REPRESENTATION('',(#101,#300),#3);\n\
+                     #401=REPRESENTATION_MAP(#300,#400);\n#402=MAPPED_ITEM('',#401,#313);\n"
+                ),
+                part(10, 1000, "#402"),
+            ]
+            .concat(),
+        )
+    };
+    assert_eq!(
+        one("1.E9", "1.E-9")
+            .placements_of(101)
+            .next()
+            .unwrap()
+            .world,
+        World::Unplaced(Unplaced::Degenerate { entity: 402 })
+    );
+    body_world(&one("1.E3", "1.E-3"), 101);
+}
+
 /// Body #101 is read in the inch representation 2000 (the first, in id order, that lists it)
 /// and also listed by the millimetre representation 3000: its numbers mean 25.4 times less
 /// there, so that placement is scaled by 1/25.4 and the first is not.

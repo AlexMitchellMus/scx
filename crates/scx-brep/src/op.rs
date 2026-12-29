@@ -121,6 +121,16 @@ impl<'a> Cx<'a> {
         made
     }
 
+    /// Runs `f`, which counts on one budget all that the steps inside it do and gives that work beside
+    /// its answer. It stands in the scratch ([`Scratch::charged`]) for what those steps noted there
+    /// themselves, so none of it is counted twice.
+    pub fn counted<R>(&mut self, f: impl FnOnce(&mut Self) -> (R, u64)) -> R {
+        let before = self.scratch.charged;
+        let (made, work) = f(self);
+        self.scratch.charged = before.saturating_add(work);
+        made
+    }
+
     /// Runs `f`, an operation on a budget of its own; where it fails, what it spent is noted
     /// in the scratch ([`Scratch::unreported`]), as no report carries it.
     ///

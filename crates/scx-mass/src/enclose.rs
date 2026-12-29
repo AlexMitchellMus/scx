@@ -7836,6 +7836,63 @@ mod tests {
         Surface::Nurbs(Arc::new(net.with_period(ParamAxis::U).unwrap()))
     }
 
+    /// Beside a cut two copies can have a line on one float. A list that stopped with 65 lines lost
+    /// two of them so: its 63 were taken for all 84, and one patch was read across 21 lines.
+    #[test]
+    fn a_box_over_more_lines_than_are_told_is_not_read() {
+        use scx_nurbs_surface::Net;
+        let (first, last) = (-3.345_983_226_087_408, -2.979_011_146_220_043);
+        let period: f64 = last - first;
+        let inside = (1..=40).map(|i| first + period * f64::from(i) / 41.0);
+        let ends = [
+            -3.345_983_226_087_407,
+            -2.979_011_146_220_045_7,
+            -2.979_011_146_220_044,
+        ];
+        let mut knots: Vec<f64> = [first, first, last, last].into_iter().collect();
+        knots.extend(inside.chain(ends));
+        knots.sort_by(f64::total_cmp);
+        let n = knots.len() - 2;
+        // A zigzag that comes back to where it starts.
+        let x = |i: usize| ((i % 2 + 1) * usize::from(0 < i && i + 1 < n)) as f64;
+        let points = (0..n).flat_map(|i| [0.0, 1.0].map(|z| [x(i), 0.0, z]));
+        let net = Net::new(n, 2, points.collect()).unwrap();
+        let u = KnotVector::new(1, knots).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(u, v, net, None).unwrap();
+        let s = Surface::Nurbs(Arc::new(net.with_period(ParamAxis::U).unwrap()));
+        let at = |turns: f64| first + turns * period;
+        let (lo, hi) = (at(46.0) - 0.02 * period, at(48.0) - 0.01 * period);
+        let lines = |most| sure_breaks(&s, Dir::U, (lo, hi), Lines::Inner, most).unwrap();
+        let all = lines(usize::MAX);
+        assert_eq!(all.len(), 84);
+        for most in 0..100 {
+            let some = lines(most);
+            assert!(some == all || some.len() > most, "{most}: {}", some.len());
+        }
+        assert!(patches(&s, Ivl::new(lo, hi), Ivl::from(0.5)).is_none());
+        // `patches` asks for 64: a stopped list has more, whatever the number of its lines, and
+        // the first box of fewer lines than that where the walk did not stop is read.
+        for (short, count, read) in [
+            (19, 65, false),
+            (20, 64, false),
+            (21, 63, false),
+            (22, 62, true),
+        ] {
+            let hi = hi - f64::from(short) * period / 41.0;
+            let lines = |most| sure_breaks(&s, Dir::U, (lo, hi), Lines::Inner, most).unwrap();
+            assert_eq!(lines(usize::MAX).len(), count);
+            let some = lines(64);
+            assert!(
+                some.len() == if read { count } else { 67 },
+                "{short}: {}",
+                some.len()
+            );
+            let patched = patches(&s, Ivl::new(lo, hi), Ivl::from(0.5));
+            assert_eq!(patched.is_some(), read, "{short}");
+        }
+    }
+
     /// A box about a cut has the part on each side of it, each read by its own formula, on a copy
     /// `2^40` periods off as on the first: there the box was read as one part, `4.4e12` off.
     #[test]

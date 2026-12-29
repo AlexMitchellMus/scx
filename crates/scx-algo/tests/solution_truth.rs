@@ -16,10 +16,14 @@
 )]
 
 use scx_algo::solution::{
-    Contact, ContactId, End, EndClass, Solution, SolutionEnd, SolutionObject, SortKey, add_sorted,
+    Contact, ContactId, End, EndClass, Pairing, Prefer, Solution, SolutionEnd, SolutionObject,
+    SortKey, add_sorted, identical,
 };
+use scx_algo::split_tree::{NodeId, SplitTree};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
 use scx_num::math::EFF_ZERO_SQRT;
+use scx_num::vector3d::Point3;
 
 /// A curve of natural interval `[0, len]`, or a surface of `[0, 1] x [0, 100]`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -338,6 +342,41 @@ fn equality_follows_kind_objects_values_and_parameters() {
     assert!(!on(0.1, 0.05).is_equal(&on(0.1, 0.05 + 5e-5)));
     // a longer curve tolerates more
     assert!(on(100.0, 50.0).is_equal(&on(100.0, 50.0 + 5e-3)));
+}
+
+/// Two nodes-only solutions are the same only when they name the same nodes: the nodes are all
+/// that such a solution says. Those of a point only say where it was found, and two finds of one
+/// point stay one solution (`bug:nodes-only-solutions-all-the-same`).
+#[test]
+fn solutions_that_name_other_nodes_are_not_the_same() {
+    let mut tree = SplitTree::new();
+    let mut leaf = || -> NodeId {
+        let b = Extent3d::spanning(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 1.0)).unwrap();
+        tree.leaf(b, ()).unwrap()
+    };
+    let (a, b) = (leaf(), leaf());
+    let of = |nodes: [NodeId; 2]| -> Sol { Solution::nodes(nodes) };
+    assert!(of([a, b]).is_equal(&of([a, b])));
+    let kept = Pairing::Identical(Prefer::Second);
+    assert_eq!(identical(&of([a, b]), &of([a, b]), false), kept);
+    for other in [[a, a], [b, b], [b, a]] {
+        assert!(!of([a, b]).is_equal(&of(other)));
+        let pairing = identical(&of([a, b]), &of(other), false);
+        assert_eq!(pairing, Pairing::DifferentObjects);
+    }
+    // one node is not two
+    assert!(!of([a, b]).is_equal(&Solution::nodes([a])));
+
+    let mut held = Vec::new();
+    for nodes in [[a, b], [b, a], [a, b]] {
+        let _ = add_sorted(&mut held, &of(nodes), SortKey::BySolutionValue);
+    }
+    let named: Vec<_> = held.iter().map(|s| *s.tree_nodes()).collect();
+    let slots = |x, y| [Some(x), Some(y), None, None, None];
+    assert_eq!(named, [slots(a, b), slots(b, a)]);
+
+    let found = |nodes: [NodeId; 2]| -> Sol { Solution::point(0.0, [0.5]).with_nodes(nodes) };
+    assert!(found([a, b]).is_equal(&found([b, a])));
 }
 
 /// Equality is symmetric and reflexive over a family of solutions, and a solution is equal to a

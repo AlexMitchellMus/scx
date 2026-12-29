@@ -200,6 +200,7 @@ pub(super) struct Piece {
 /// The pieces of an item, in the file's order.
 pub(super) struct Pieces {
     pub(super) of: Vec<Piece>,
+    pub(super) skipped_edges: Vec<(u64, u64)>,
     /// The placements; the first is the identity.
     pub(super) placements: Vec<Affine>,
     /// For each, how many it is composed of and how far these may be off.
@@ -220,6 +221,7 @@ impl Reader<'_> {
     pub(super) fn pieces(&mut self, root: u64, mm: f64) -> Result<Pieces> {
         let mut found = Pieces {
             of: Vec::new(),
+            skipped_edges: Vec::new(),
             placements: vec![Affine::IDENTITY],
             carried: vec![(0.0, Turned::NONE)],
         };
@@ -248,7 +250,15 @@ impl Reader<'_> {
             };
             match read {
                 None => return Err(unsupported(met.id, e)),
-                Some(false) => continue,
+                Some(false) if self.edges && form == Form::Edge => {}
+                Some(false) => {
+                    if form == Form::Edge
+                        && let Some(target) = form.link(e)
+                    {
+                        found.skipped_edges.push((met.id, target));
+                    }
+                    continue;
+                }
                 Some(true) => {}
             }
             let placement = match e.record("REPOSITIONED_TESSELLATED_ITEM") {

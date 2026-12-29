@@ -5,7 +5,7 @@
 
 **Purpose:** The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both.
 
-**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 795 (795 with a doc comment)
+**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 796 (796 with a doc comment)
 
 ### Entry-point functions
 
@@ -550,6 +550,7 @@
 | `Cx::new` | `fn new(doc: &'a Document, settings: &'a Settings, scratch: &'a mut Scratch, stop: &'a Stop, trace: &'a dyn Trace) -> Self` | [op.rs](../../crates/scx-brep/src/op.rs) | A context over the given pieces. |
 | `Cx::once` | `fn once<R>(&mut self, f: impl FnOnce(&mut Cx<'_>) -> R) -> Option<R>` | [op.rs](../../crates/scx-brep/src/op.rs) | Runs `f`, unless this is asked inside another such `f` on the same scratch: then `None`, and `f` is not run. |
 | `Cx::metered` | `fn metered<R>(&mut self, budget: &mut Budget, f: impl FnOnce(&mut Cx<'_>) -> R) -> R` | [op.rs](../../crates/scx-brep/src/op.rs) | Runs `f` on this context with a budget of what `budget` has left, then charges `budget` the work the constructors inside charged: for a caller that meters its own budget across several calls. |
+| `Cx::counted` | `fn counted<R>(&mut self, f: impl FnOnce(&mut Self) -> (R, u64)) -> R` | [op.rs](../../crates/scx-brep/src/op.rs) | Runs `f`, which counts on one budget all that the steps inside it do and gives that work beside its answer. |
 | `Cx::own_budget` | `fn own_budget<T, E>(&mut self, f: impl FnOnce(&mut Budget, &mut Cx<'_>) -> Result<T, E>) -> Result<T, E>` | [op.rs](../../crates/scx-brep/src/op.rs) | Runs `f`, an operation on a budget of its own; where it fails, what it spent is noted in the scratch (`Scratch::unreported`), as no report carries it. |
 | `Cx::budget` | `fn budget(&self) -> StepBudget` | [op.rs](../../crates/scx-brep/src/op.rs) | A fresh budget of the settings' limit, for one operation or one step of it, counted in the scratch where the step runs out of it (`Scratch::overruns`), on whichever way out. |
 | `Cx::proves` | `const fn proves(&self) -> bool` | [op.rs](../../crates/scx-brep/src/op.rs) | Whether this operation proves the refinement-only bounds it records (`Proofs::Prove`, the default) rather than deferring them (research 99). |

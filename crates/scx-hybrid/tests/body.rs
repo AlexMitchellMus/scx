@@ -397,19 +397,44 @@ fn formulas_near_a_cylinder_or_a_torus_are_refused() -> Result<(), BodyError> {
         let circle = ring(b, [p, q], r)?;
         ring(b, [circle, k], s)
     }
-    let made: [(&str, usize, Make); 3] = [
-        ("cylinder", 3, |b| {
-            let [x, y, z] = b.coordinates()?;
-            drum(b, x, y, z, 1., 2.)
-        }),
-        ("torus", 1, |b| {
-            let [x, y, z] = b.coordinates()?;
-            tube(b, x, y, z, 3., 1.)
-        }),
-        ("torus, all but closed at its axis", 1, |b| {
-            let [x, y, z] = b.coordinates()?;
-            tube(b, x, y, z, 1., 0.99)
-        }),
+    // its sizes: a point on the face, and the way out of it, across and along the axis
+    type Sides = &'static [([f64; 3], [f64; 3])];
+    let made: [(&str, usize, Make, Sides); 3] = [
+        (
+            "cylinder",
+            3,
+            |b| {
+                let [x, y, z] = b.coordinates()?;
+                drum(b, x, y, z, 1., 2.)
+            },
+            &[([1., 0., 0.], [1., 0., 0.]), ([0., 0., 2.], [0., 0., 1.])],
+        ),
+        (
+            "torus",
+            1,
+            |b| {
+                let [x, y, z] = b.coordinates()?;
+                tube(b, x, y, z, 3., 1.)
+            },
+            &[
+                ([4., 0., 0.], [1., 0., 0.]),
+                ([0., 2., 0.], [0., -1., 0.]),
+                ([-3., 0., 1.], [0., 0., 1.]),
+            ],
+        ),
+        (
+            "torus, all but closed at its axis",
+            1,
+            |b| {
+                let [x, y, z] = b.coordinates()?;
+                tube(b, x, y, z, 1., 0.99)
+            },
+            &[
+                ([1.99, 0., 0.], [1., 0., 0.]),
+                ([0., 0.01, 0.], [0., -1., 0.]),
+                ([-1., 0., 0.99], [0., 0., 1.]),
+            ],
+        ),
     ];
     let refused: [(&str, Make); 26] = [
         ("cylinder: slab on x", |b| {
@@ -550,9 +575,19 @@ fn formulas_near_a_cylinder_or_a_torus_are_refused() -> Result<(), BodyError> {
         let root = make(&mut b)?;
         Solid::from_graph(b.finish(root)?)
     };
-    for (name, faces, make) in made {
+    for (name, faces, make, sides) in made {
         let body = build(make)?.native_body(&reg, &doc, &mut budget, &stop)?;
         assert_eq!(body.checked.body().faces().len(), faces, "{name}");
+        // 0.005 inside and outside each of its faces, a smaller error passes; of the cylinder's caps
+        // the one at +2 alone
+        let gap = 0.005;
+        for (at, out) in sides {
+            for (by, solid) in [(-gap, true), (gap, false)] {
+                let p: Vec3 = core::array::from_fn(|k| at[k] + by * out[k]);
+                let got = inside(body.checked.body(), p);
+                assert_eq!(got, Some(solid), "{name} at {p:?}");
+            }
+        }
     }
     for (name, make) in refused {
         let near = build(make)?;

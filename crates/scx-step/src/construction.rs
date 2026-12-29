@@ -22,7 +22,7 @@ use scx_p21::product::{
 use scx_p21::{Exchange, P21Error};
 
 use crate::curves::{self, CurveSetKind, MAX_CURVE_SETS, PlacedCurves};
-use crate::products::{Walk, World, composed, frame, mapped};
+use crate::products::{Walk, World, after, composed, frame, mapped};
 use crate::report::{ImportWarning, MappedFault};
 use crate::shapes;
 use crate::unused::{CURVES, SURFACES};
@@ -698,7 +698,7 @@ fn tie_placement(world: &World, tie: Tie<'_>, to: usize) -> World {
             };
             frame(onto)
                 .zip(frame(from).and_then(|f| f.inverse()))
-                .map(|(onto, from)| onto * from)
+                .and_then(|(onto, from)| after(&onto, &from))
         }
     };
     local.map_or(

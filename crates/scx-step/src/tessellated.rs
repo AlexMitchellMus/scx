@@ -11,7 +11,8 @@
 //!   `REPOSITIONED_TESSELLATED_ITEM` puts it. Cubic Bézier faces and edges, an edge or
 //!   vertex that a representation lists by itself and any other item are
 //!   [`TessellatedError::Unsupported`]. A shell's or solid's tessellated edges and vertices
-//!   repeat points of its faces and are not read. What a callout is drawn with is no mesh:
+//!   repeat points of its faces. Set [`ReadOptions::tessellated_edges`] to read the linear
+//!   edges there as well. What a callout is drawn with is no mesh:
 //!   [`crate::callouts`] reads it.
 //! - **[`cubic_mesh`]** reads a cubic Bézier face on its own with an explicit control order
 //!   and distance limit. The regular import never substitutes flat triangles for a curved face.
@@ -66,12 +67,23 @@ pub use item::{ImportedMesh, ListedMesh, MeshKind};
 pub(crate) use item::{items_of, listed, parts};
 pub use placed::{MAX_PLACED_MESHES, PlacedMesh};
 pub(crate) use reads::Reads;
-pub use reads::read;
+pub use reads::{read, read_with_options};
 pub use scanner::Scanner;
 pub use soup::{
     GivenNormals, TessellatedCurve, TessellatedFace, TessellatedMesh, TessellatedPoints,
 };
 pub(crate) use soup::{read_error, welded};
+
+/// Which linear tessellated edges to read with the faces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MeshEdges {
+    /// Read edges of wires and sets. Skip edges repeated on shells and solids.
+    #[default]
+    WiresAndSets,
+    /// Also read the edges of shells and solids with their geometric links.
+    IncludeBoundaries,
+}
 
 /// Most times the solids, shells, wires and sets listed beside an item are looked through for
 /// one that has it, over the whole file. A file that lists a face beside its one solid takes one
@@ -502,6 +514,7 @@ fn unsupported(id: u64, e: &Instance) -> TessellatedError {
 pub(crate) struct Contexts<'a> {
     ex: &'a Exchange,
     assume: Option<Units>,
+    edges: bool,
     known: BTreeMap<Option<u64>, Context>,
 }
 
@@ -515,6 +528,7 @@ impl<'a> Contexts<'a> {
         Self {
             ex,
             assume: opts.assume_units,
+            edges: opts.tessellated_edges == MeshEdges::IncludeBoundaries,
             known: BTreeMap::new(),
         }
     }

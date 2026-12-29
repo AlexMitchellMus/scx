@@ -99,6 +99,9 @@ struct Reading<'a> {
 /// places it. Every step of the build draws on one budget of `cx`'s limit, and its work is
 /// noted on `cx.scratch` (row PF1836).
 ///
+/// A body is given with what its check found and left undecided: a caller that needs it proved asks
+/// `findings.is_proved()`, and whether the budget was the reason `findings.ran_short()`.
+///
 /// # Errors
 ///
 /// [`BuildError`]: a kind a later task reads ([`BuildError::Pending`]), an entity or
@@ -186,8 +189,19 @@ fn on_one_budget(
     f: impl FnOnce(&mut Cx<'_>, &mut Budget) -> Result<Built>,
 ) -> Result<Built> {
     let mut work = cx.budget();
-    let made = f(cx, &mut work);
-    cx.scratch.note_charged(work.used());
+    let before = cx.scratch.charged();
+    let made = cx.counted(|cx| {
+        let made = f(cx, &mut work);
+        let noted = cx.scratch.charged().saturating_sub(before);
+        debug_assert!(noted <= work.used(), "a step noted work outside the budget");
+        // The check of a body ends at the unit that does not fit, which is asked for and not done,
+        // and says what it has not decided. The body stands, and the work done is the limit.
+        let done = match &made {
+            Ok(_) => work.used().min(work.limit()),
+            Err(_) => work.used(),
+        };
+        (made, done)
+    });
     match made {
         Err(e) if cx.stop.is_set() || e.kind() == ErrorKind::Cancelled => {
             Err(BuildError::Cancelled)
@@ -1267,7 +1281,7 @@ pub fn import(
     raised.sort_by_key(|r: &Raise| r.entity);
     let mut meshes = Vec::new();
     if !read.meshes.is_empty() {
-        let mut reads = Reads::new(ex, cx.doc, cx.stop, &presentation, opts.max_scan_points);
+        let mut reads = Reads::new(ex, cx.doc, cx.stop, &presentation, opts);
         if reads.fail(&read.meshes, &holding) {
             // What was left out for a solid or set that does not read is listed and placed too.
             read = read_with(ex, opts, Some(&mut reads), looks)?.read;

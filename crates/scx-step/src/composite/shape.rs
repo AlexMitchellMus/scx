@@ -747,7 +747,7 @@ fn is_surface(e: &Instance) -> bool {
     })
 }
 
-fn is_curve(e: &Instance) -> bool {
+pub(super) fn is_curve(e: &Instance) -> bool {
     e.records().iter().any(|r| {
         let n = r.name.as_str();
         n.contains("CURVE")

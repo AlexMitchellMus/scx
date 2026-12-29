@@ -213,6 +213,26 @@ fn lists_of_short_parameters_round_trip() {
 }
 
 #[test]
+fn the_padded_pass_also_polls_inside_a_long_list() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use scx_p21::write::write_with;
+
+    let list = Param::List(vec![Param::Int(1); 3 * 4096]);
+    let e = Instance::simple("A", vec![list]);
+    let data = DataSection::new(None, vec![(1, e)]).0;
+    let ex = Exchange::new(header(), data);
+    let text = round_trip(&ex);
+    assert_eq!(write_with(&ex, || false).unwrap(), text);
+
+    // Allow the instance and its three blocks in the compact pass, then
+    // the instance and one block in the padded pass. A check only after
+    // the padded pass would return the complete text.
+    let polls = AtomicUsize::new(0);
+    let result = write_with(&ex, || polls.fetch_add(1, Ordering::Relaxed) >= 6);
+    assert_eq!(result, Err(P21Error::Cancelled));
+}
+
+#[test]
 fn a_value_with_no_part21_form_is_refused() {
     let refused = |p: Param| {
         let data = DataSection::new(None, vec![(7, Instance::simple("A", vec![p]))]).0;

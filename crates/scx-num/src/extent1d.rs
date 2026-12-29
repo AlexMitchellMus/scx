@@ -100,7 +100,8 @@
 //!   no Rust counterpart (a dropped value cannot be used), nor has `AssertDefined`.
 
 use crate::eft::{fma, two_prod, two_sum};
-use crate::error::{Invalid, NumError, Result};
+use crate::error::{Invalid, Limit, NumError, Result};
+use crate::limits::try_reserve_total;
 use crate::math::{EFF_ZERO, EFF_ZERO_DEG};
 use crate::tol::{are_same, are_same_to_tol};
 
@@ -152,6 +153,9 @@ pub struct PeriodicContainment {
     /// Distance from the periodic value to the maximum boundary.
     pub dist_to_max: f64,
 }
+
+/// The size, `2^960`, above which [`Extent1d::intersect_periodic`] works on smaller numbers.
+const LARGE: f64 = 9.745_314_011_4e288;
 
 /// What [`Extent1d::intersect_periodic`] does at this interval's ends when the other
 /// interval runs across them (upstream's `bDontCross`).
@@ -612,17 +616,24 @@ impl Extent1d {
 
     /// The intersection of two intervals of the same periodic space of length
     /// `period` (`0`: not periodic, as [`Extent1d::intersect`]): 0, 1 or 2 intervals,
-    /// contiguous where possible. With [`AtSeam::Split`], results are split at this
+    /// contiguous where possible, or one for each copy of `other` in an interval longer than the
+    /// period. With [`AtSeam::Split`], results are split at this
     /// interval's boundaries (`IntersectPeriodic`; upstream default [`AtSeam::Join`]). The sign
-    /// of `period` has no meaning, but where it is no more than about the zero, is lost in the
-    /// start or overflows from it.
+    /// of `period` has no meaning.
     ///
-    /// Of an interval longer than the period, only the part in the period from its start is
-    /// intersected, unless `other` covers the circle: then all of it is.
+    /// The pieces of an interval longer than the period are in order and apart, however many. All
+    /// of the interval is the answer where `other` covers the circle. An interval whose start is so
+    /// large that the period is about its zero, and one with an end or a period above `2^960`, is
+    /// split at its boundaries in both modes.
     ///
-    /// Fails (`SM_ERR`) only for `period == 0` and disjoint intervals (upstream's
-    /// result is then one `Init()` interval), and with `InvalidInput` for a period that is
-    /// not finite or that carries a piece's end past the finite range.
+    /// No budget pays for the pieces, about `self.length() / period` of them and up to the number
+    /// [`crate::limits::MAX_ALLOC_BYTES`] holds: a caller whose period or interval comes from outside
+    /// asks that quotient first, and charges it or refuses.
+    ///
+    /// Fails (`SM_ERR`) for `period == 0` and disjoint intervals (upstream's
+    /// result is then one `Init()` interval), with `InvalidInput` for a period that is
+    /// not finite or that carries a piece's end past the finite range, and with `Exhausted` for more
+    /// pieces than [`crate::limits::MAX_ALLOC_BYTES`] holds.
     pub fn intersect_periodic(
         &self,
         other: &Self,
@@ -662,24 +673,48 @@ impl Extent1d {
         let whole = length > turn || length == turn && rest >= 0.0 || stored;
         // (at a period of about the zero, a point is told as closed too: below, all of `self` is
         // the answer, cut at the point's place where it is split)
-        let closed = other.is_closed(turn) && turn > EFF_ZERO && other.length() > 0.5 * turn;
-        let longer = self.length() > turn && !self.is_closed(turn);
+        let tiny = turn <= EFF_ZERO;
+        let closed = other.is_closed(turn) && (tiny || other.length() > 0.5 * turn);
+        // (a length that overflows is told as closed at every period)
+        let longer =
+            !tiny && self.length() > turn && !(self.is_closed(turn) && self.length().is_finite());
         if whole && !other.is_closed(turn) || closed && longer {
             out.push(*self);
             return Ok(out);
         }
+        // Beside a start this large the zeros below are as long as the period.
+        let small = turn <= 16.0 * EFF_ZERO * (1.0 + self.min.abs());
+        // (places overflow, and beside a period this long the ends are lost)
+        let size = self.largest();
+        let large = size.max(turn) > LARGE || turn > 4096.0 * (1.0 + size);
+        if longer || !tiny && (small || large) {
+            return self.copies_met_at_any_size(other, turn);
+        }
 
-        let period = self.turning(period);
-        let (lo, hi) = ordered(self.min, self.min + period);
+        let (lo, hi) = (self.min, self.min + turn);
         let this_min = self.min;
         let this_max = self.max;
-        let mut other_min = wrap(lo, hi, turn, other.min);
-        // (the ends of a whole turn are one place, also where they round apart)
-        let mut other_max = if closed {
-            other_min
-        } else {
-            wrap(lo, hi, turn, other.max)
+        // (`wrap` leaves a value that a turn does not change; its remainder is exact)
+        let place = |v: f64| {
+            if !tiny && (v + turn == v || v + (hi - lo) == v) {
+                residue(lo, hi, turn, v)
+            } else {
+                wrap(lo, hi, turn, v)
+            }
         };
+        let mut other_min = place(other.min);
+        // (the ends of a whole turn are one place, also where they round apart)
+        let mut other_max = if closed { other_min } else { place(other.max) };
+        // The places are rounded, and the two ends of the period are one place: a short piece can
+        // seem to go around the seam or to be a turn long, and one of nearly a turn, whose copies
+        // leave no gap, can seem short. The length tells them.
+        let reach = if closed { 0.0 } else { other.length() };
+        let (apart, quarter) = (other_max - other_min, 0.25 * turn);
+        let short = reach < quarter && (apart < 0.0 && apart > -quarter || apart > 3.0 * quarter);
+        let gapless = reach > 3.0 * quarter && (apart.abs() < quarter || apart < -3.0 * quarter);
+        if short || gapless && (apart > -EFF_ZERO || apart < -3.0 * quarter) {
+            other_max = other_min;
+        }
         // a piece of the answer: `None` where a non-finite `period` left an end non-finite
         let piece = |a: f64, b: f64| {
             Self::spanning(a, b).ok_or(NumError::InvalidInput {
@@ -697,16 +732,11 @@ impl Extent1d {
                 }
                 out.push(piece(min, max)?);
             }
-            if !self.is_closed(period)
-                && !other.is_closed(period)
-                && are_same(other_max, this_min + period)
-            {
+            if !self.is_closed(turn) && !other.is_closed(turn) && are_same(other_max, hi) {
                 out.push(piece(this_min, this_min)?);
             }
-        } else if other_min > other_max + EFF_ZERO {
-            let this_closed = self.is_closed(period);
-            // `other` ends a period on, which a longer interval goes past
-            let end = if longer { other_max + turn } else { this_max };
+        } else if other_min > other_max + EFF_ZERO || gapless {
+            let this_closed = self.is_closed(turn);
             if this_closed && !dont_cross {
                 out.push(*other);
             } else {
@@ -723,11 +753,11 @@ impl Extent1d {
                         other_min = this_max;
                     }
                     if !(this_closed && are_same(this_max, other_min)) {
-                        out.push(piece(this_min.max(other_min), this_max.min(end))?);
+                        out.push(piece(this_min.max(other_min), this_max)?);
                     }
                 }
             }
-        } else if other.is_closed(period) {
+        } else if other.is_closed(turn) {
             if dont_cross {
                 if self.contains_value(other_min, -EFF_ZERO) {
                     out.push(piece(this_min, other_max)?);
@@ -740,6 +770,83 @@ impl Extent1d {
             }
         } else if other_min <= this_max {
             out.push(piece(other_min, other_min)?);
+        } else if other_min >= hi - EFF_ZERO {
+            // a turn past the start is the start
+            out.push(piece(this_min, this_min)?);
+        }
+        Ok(out)
+    }
+
+    /// The greater size of the two ends.
+    fn largest(&self) -> f64 {
+        self.min.abs().max(self.max.abs())
+    }
+
+    /// [`Self::copies_met`], for all finite ends: ends or a period above [`LARGE`] are first taken
+    /// `2^50` times smaller, where no sum of them overflows.
+    // perf: rare, and kept out of the callers, whose ordinary path is slower with it inside
+    #[cold]
+    #[inline(never)]
+    fn copies_met_at_any_size(&self, other: &Self, turn: f64) -> Result<Vec<Self>> {
+        const UP: f64 = 1_125_899_906_842_624.0;
+        const DOWN: f64 = 1.0 / UP;
+        if self.largest().max(other.largest()).max(turn) <= LARGE {
+            return self.copies_met(other, turn, EFF_ZERO);
+        }
+        let down = |e: &Self| Self::from_ordered(e.min * DOWN, e.max * DOWN);
+        let mut met = down(self).copies_met(&down(other), turn * DOWN, EFF_ZERO * DOWN)?;
+        for part in &mut met {
+            // (the last bits of an end near zero are lost on the way)
+            let up = |v: f64| (v * UP).max(self.min).min(self.max);
+            *part = Self::from_ordered(up(part.min), up(part.max));
+        }
+        Ok(met)
+    }
+
+    /// The parts of this interval in the copies of `other` a whole number of periods `turn` away,
+    /// in order and apart: a copy that starts where the one before it ends, as both are rounded,
+    /// goes on with its piece. For an interval longer than `turn`, or whose start is so large
+    /// that `turn` is about its zero, or a `turn` very long beside its ends. No sum of the ends and
+    /// `turn` overflows. Ends as near as `zero` meet.
+    ///
+    /// The remainders of both starts are exact, so each copy is told by its distance from this
+    /// start, held in two numbers.
+    fn copies_met(&self, other: &Self, turn: f64, zero: f64) -> Result<Vec<Self>> {
+        const OPERATION: &str = "geom::extent1d::Extent1d::intersect_periodic";
+        let (length, short) = two_sum(self.max, -self.min);
+        let (reach, over) = two_sum(other.max, -other.min);
+        // how far a copy of `other` starts past this start, less than two turns either way
+        let (off, lost) = two_sum(other.min % turn, -(self.min % turn));
+        // from two copies before that one, which can reach in, to one that starts past the end,
+        // also where the quotient is rounded down
+        let count = ((length / turn).ceil() + 5.0) as usize;
+        let mut out: Vec<Self> = Vec::new();
+        if !try_reserve_total(&mut out, count) {
+            return Err(NumError::Exhausted {
+                operation: OPERATION,
+                limit: Limit::Allocation { count },
+            });
+        }
+        for i in 0..count {
+            // how far this copy starts past this start
+            let (whole, rest) = two_prod(i as f64 - 2.0, turn);
+            let (at, more) = two_sum(off, whole);
+            let rest = more + (lost + rest);
+            let met =
+                (at + reach) + (rest + over) >= -zero && (at - length) + (rest - short) <= zero;
+            if !met {
+                continue;
+            }
+            let place = |far: f64, rest: f64| {
+                let (v, more) = two_sum(self.min, far);
+                (v + (more + rest)).max(self.min).min(self.max)
+            };
+            let (end, more) = two_sum(at, reach);
+            let (from, to) = (place(at, rest), place(end, more + (rest + over)));
+            match out.last_mut() {
+                Some(last) if from <= last.max => last.max = last.max.max(to),
+                _ => out.push(Self::from_ordered(from, to.max(from))),
+            }
         }
         Ok(out)
     }
@@ -959,6 +1066,9 @@ fn wrap(min: f64, max: f64, turn: f64, v: f64) -> f64 {
 /// The value of `[min, max]` that is whole periods from `v`, a value outside of it. The remainders are
 /// exact, `v - min` need not be: its rounding far out can be a period. Whole periods from `min`
 /// it is `min` from below and `max` from above, as [`turned_in`] has it.
+// perf: rare, and kept out of the callers, whose ordinary path is slower with it inside
+#[cold]
+#[inline(never)]
 fn residue(min: f64, max: f64, period: f64, v: f64) -> f64 {
     let near = v % period;
     // how far past `min`, in `(-2 period, 2 period)`, with what its sum lost
@@ -1387,6 +1497,113 @@ mod tests {
                         assert_eq!(got, [a], "{b:?}");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn an_interval_longer_than_the_period_meets_every_copy() {
+        // 2^40
+        const OUT: f64 = 1_099_511_627_776.0;
+        let e = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        for at in [AtSeam::Join, AtSeam::Split] {
+            for period in [2.0, -2.0] {
+                let met = |a: Extent1d, b| a.intersect_periodic(&b, period, at).unwrap();
+                assert_eq!(met(e(0.0, 3.0), e(0.5, 1.0)), [e(0.5, 1.0), e(2.5, 3.0)]);
+                // a copy across each end, from a value many periods out
+                let far = e(OUT - 0.5, OUT + 0.5);
+                let want = [e(0.0, 0.5), e(1.5, 2.5), e(3.5, 4.5), e(5.5, 5.75)];
+                assert_eq!(met(e(0.0, 5.75), far), want);
+                // a point has a copy at both ends of whole periods
+                let ends = [0.0, 2.0, 4.0].map(|v| e(v, v));
+                assert_eq!(met(e(0.0, 4.0), e(-6.0, -6.0)), ends);
+                assert_eq!(met(e(0.5, 3.0), e(1e20, 1e20)), [e(2.0, 2.0)]);
+            }
+            // the last copy, two turns past the last whole one: the quotient is rounded down
+            let last = e(1.119_999_999_999_999_9, 1_174_407.360_000_000_3);
+            let half = e(-1.119_999_999_999_999_9, -0.559_999_999_999_999_8);
+            let met = last.intersect_periodic(&half, 1.12, at).unwrap();
+            assert!(met.len() == 1_048_578 && met[met.len() - 1].max == last.max);
+            // more copies than are stored
+            let many = e(0.0, 1e15).intersect_periodic(&e(0.25, 0.5), 1.0, at);
+            assert!(matches!(many, Err(NumError::Exhausted { .. })), "{many:?}");
+            // 2^1021: twice the period of four of it overflows
+            let h = f64::from_bits(0x7fc0_0000_0000_0000);
+            let huge = e(-2.0 * h, 5.0 * h).intersect_periodic(&e(3.0 * h, 3.0 * h), 4.0 * h, at);
+            let want = [-h, 3.0 * h].map(|v| e(v, v));
+            assert_eq!(huge.unwrap(), want);
+            // a copy that ends past the largest double, remainders whose difference does, and a
+            // length that does
+            let met = |a: Extent1d, b, p: f64| a.intersect_periodic(&b, p * h, at).unwrap();
+            let whole = met(e(0.0, 7.0 * h), e(0.0, 4.0 * h), 6.0);
+            assert_eq!(whole, [e(0.0, 4.0 * h), e(6.0 * h, 7.0 * h)]);
+            let apart = met(e(-6.0 * h, h), e(4.0 * h, 5.0 * h), 6.5);
+            assert_eq!(apart, [e(-2.5 * h, -1.5 * h)]);
+            let point = met(e(4.0 * h, 4.5 * h), e(-2.25 * h, -2.25 * h), 2.0);
+            assert_eq!(point, Vec::<Extent1d>::new());
+            // small intervals in a large period
+            let (part, none) = (e(0.0, 100.0), Vec::<Extent1d>::new());
+            assert_eq!(met(part, e(50.0, 600.0), 1.0), [e(50.0, 100.0)]);
+            assert_eq!(met(part, e(100.5, 600.0), 1.0), none);
+            assert_eq!(met(part, e(-600.0, -0.5), 1.0), none);
+            assert_eq!(met(part, e(-h, 2.0), 4.0), [e(0.0, 2.0)]);
+            for p in [1e18, 1e280] {
+                let met = |b| part.intersect_periodic(&b, p, at).unwrap();
+                assert_eq!(met(e(-600.0, -0.5)), none);
+                assert_eq!(met(e(-600.0, 0.5)), [e(0.0, 0.5)]);
+            }
+            let long = met(e(-7.0 * h, 7.0 * h), e(0.0, h), 5.0);
+            let want = [-5.0, 0.0, 5.0].map(|v| e(v * h, (v + 1.0) * h));
+            assert_eq!(long, want);
+        }
+    }
+
+    /// The places of the ends of a short interval, or of one a hair shorter than the period, are
+    /// nearer each other than their rounding.
+    #[test]
+    fn an_interval_short_or_nearly_a_period_long_keeps_its_side_of_the_seam() {
+        let e = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        for at in [AtSeam::Join, AtSeam::Split] {
+            let met = |a: Extent1d, b, p: f64| a.intersect_periodic(&b, p, at).unwrap();
+            let short = e(30.059_999_999_999_054, 30.059_999_999_999_988);
+            let point = met(e(-99.5, -99.1), short, 0.79);
+            assert!(matches!(point[..], [p] if p.length() < 1e-11 && (p.min + 99.5).abs() < 1e-11));
+            // its ends at the two ends of the period
+            let a = e(-2_257.499_000_899_197, -2_233.695_303_776_637);
+            let short = e(-1_495.780_692_977_271_9, -1_495.780_692_977_271_7);
+            let point = met(a, short, 47.607_394_245_120_22);
+            assert!(matches!(point[..], [p] if p.length() < 1e-9 && (p.min - a.min).abs() < 1e-9));
+            let a = e(1.232_934_534_388_401_3, 1.455_592_632_805_274);
+            let long = e(-6_524.166_860_788_202, -6_523.796_099_436_196_5);
+            let all = met(a, long, 0.370_761_352_006_965_5);
+            assert!(all[0].min == a.min && all[all.len() - 1].max == a.max);
+            assert!(all.windows(2).all(|w| w[1].min - w[0].max < 1e-11));
+            // the period from the start to its end as rounded is shorter than the period
+            let far = e(-9_007_199_254_740_996.0, -9_007_199_254_740_996.0);
+            assert_eq!(met(e(1000.5, 1000.75), far, 1.000_000_000_000_000_2), []);
+        }
+    }
+
+    #[test]
+    fn a_copy_is_met_where_the_period_is_small_beside_an_end() {
+        let e = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        for at in [AtSeam::Join, AtSeam::Split] {
+            for sign in [1.0, -1.0] {
+                let met = |a: Extent1d, b, p: f64| a.intersect_periodic(&b, sign * p, at).unwrap();
+                let quarter = e(0.0, 0.25);
+                // whole periods out: the start, however far
+                for out in [1.0, -3.0, 1e6, -1e20, 1e300] {
+                    assert_eq!(met(quarter, e(out, out), 1.0), [e(0.0, 0.0)], "{out}");
+                }
+                // the period is lost in the start: 1e20 is a whole number of ones
+                let (point, none) = (e(1e20, 1e20), Vec::<Extent1d>::new());
+                assert_eq!(met(point, e(0.0, 1.0), 1.0), [point]);
+                assert_eq!(met(point, e(-0.25, 0.25), 1.0), [point]);
+                assert_eq!(met(point, e(0.25, 0.75), 1.0), none);
+                // or overflows from it
+                assert_eq!(met(e(1e308, 1.2e308), quarter, 1e308), [e(1e308, 1e308)]);
+                // a period of about the zero: every value has a copy as near
+                assert_eq!(met(quarter, e(0.0, 2e-12), 1e-12), [quarter]);
             }
         }
     }

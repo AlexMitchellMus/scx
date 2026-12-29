@@ -9,14 +9,17 @@ use core::f64::consts::TAU;
 
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
+use scx_num::eft::{two_prod, two_sum};
 use scx_num::extent1d::Extent1d;
-use scx_num::vector3d::Point3;
+use scx_num::math::Affine;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::NurbsCurve;
 use scx_p21::part42::geom::{self, Trim, TrimPreference};
 use scx_p21::product::Operator;
 
 use super::swept::{vector_mm, wound};
 use super::trims::runs_as_made;
-use super::{NotMade, curve, curve_err, edge_curve, point, vec};
+use super::{NotMade, curve, curve_err, edge_curve, point, replica_curve, vec};
 use crate::import::GeomCause;
 
 /// A piece of a curve, run from the start of its range to the end.
@@ -45,6 +48,24 @@ pub(crate) struct Written {
     /// Whether the numbers of the curve are the file's own: not those of a replica, which are
     /// moved.
     pub curve: bool,
+    /// How far an end of the range may be from where the file's numbers put it, in the parameter of
+    /// the curve: what is lost where trims are counted from one another, and of one a last digit past
+    /// the end. Not told of a line, whose trims are found by their points.
+    pub off: f64,
+    /// How far the points that the curve is made of are off. Not told of an edge.
+    pub rounded: Rounded,
+}
+
+/// How far the points that a curve is made of are off, told once where they are gone through.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Rounded {
+    /// How far (mm, along each axis) each of them may be from the others for their rounding: by the
+    /// unit of the file, by the place of a replica, or where they are computed from the file's. Zero
+    /// where every one is just what the file's numbers make. What moves or turns them all alike is no
+    /// part of it.
+    pub by: Vec3,
+    /// How many times their least weight the greatest is: `None` where they have none.
+    pub uneven: Option<f64>,
 }
 
 impl CurvePiece {
@@ -78,8 +99,13 @@ type Made = Result<Vec<Drawn>, NotMade>;
 pub(crate) struct Feet<'a> {
     /// How far (mm) an end may be from the curve it is on.
     pub near: f64,
+    /// Whether the file's lengths were rounded to millimetres from another unit.
+    pub scaled: bool,
     pub budget: &'a mut Budget,
     pub stop: &'a Stop,
+    /// How many weights were looked at for [`Rounded::uneven`].
+    #[cfg(test)]
+    pub looked_at: usize,
 }
 
 impl Feet<'_> {
@@ -125,17 +151,20 @@ pub(crate) fn pieces(c: &geom::Curve, feet: &mut Feet<'_>) -> Made {
             }
             let g = at_own_parameter(under)?;
             let mut end = |trims: &[Trim]| match (point_of(trims), number_of(trims)) {
-                (Some(p), _) => feet.at(&g, p),
+                (Some(p), _) => Ok((feet.at(&g, p)?, 0.0)),
                 (None, Some(t)) => {
-                    let p = Base::of(basis, feet)?.point(t, feet)?;
-                    feet.at(&g, p)
+                    let (p, off) = Base::of(basis, feet)?.point(t, feet)?;
+                    Ok((feet.at(&g, p)?, off))
                 }
                 (None, None) => Err(NotMade::Bad(GeomCause::OffCurve)),
             };
-            let ends = [end(trim_1)?, end(trim_2)?];
+            let [(t1, off_1), (t2, off_2)] = [end(trim_1)?, end(trim_2)?];
+            let ends = [t1, t2];
             let written = Written {
                 ends: [trim_1, trim_2].map(|t| point_of(t)),
                 curve: is_own(under),
+                off: off_1.max(off_2),
+                rounded: placed(under, feet)?.1,
             };
             between(g, ends, written, *sense == same, feet.near)
         }
@@ -159,6 +188,7 @@ pub(crate) fn pieces(c: &geom::Curve, feet: &mut Feet<'_>) -> Made {
                     let Curve::Nurbs(n) = curve(c)? else {
                         return Err(NotMade::Bad(GeomCause::Unbounded));
                     };
+                    written.rounded = rounded(c, &n, feet);
                     if n.knot_vector().is_clamped() {
                         let of = |p: Option<&[f64; 3]>| p.map(|p| Point3::from_array(*p));
                         written.ends = [of(n.points().first()), of(n.points().last())];
@@ -206,15 +236,154 @@ fn at_own_parameter(c: &geom::Curve) -> Result<Curve, NotMade> {
     }
 }
 
+/// The curve of `c`, and how far the points that it is made of are off ([`Written::rounded`]).
+fn placed(c: &geom::Curve, feet: &mut Feet<'_>) -> Result<(Curve, Rounded), NotMade> {
+    match c {
+        geom::Curve::SurfaceCurve { curve_3d, .. } => placed(curve_3d, feet),
+        geom::Curve::Trimmed { basis, .. } => placed(basis, feet),
+        geom::Curve::Replica {
+            parent,
+            transformation: o,
+        } => {
+            let (from, off) = placed(parent, feet)?;
+            let map = crate::products::operator(o).ok_or(NotMade::Bad(GeomCause::Placement))?;
+            let to = replica_curve(&from, o)?;
+            let off = carried(&map, off, &from, &to);
+            Ok((to, off))
+        }
+        _ => {
+            let made = curve(c)?;
+            let off = match &made {
+                Curve::Nurbs(n) => rounded(c, n, feet),
+                _ => Rounded::default(),
+            };
+            Ok((made, off))
+        }
+    }
+}
+
+/// How far the points of `made`, the spline or the polyline `c` of the file, are off
+/// ([`Written::rounded`]).
+fn rounded(c: &geom::Curve, made: &NurbsCurve<3>, feet: &mut Feet<'_>) -> Rounded {
+    let given = match c {
+        geom::Curve::BSpline(b) => &b.points,
+        geom::Curve::Polyline(points) => points,
+        _ => return Rounded::default(),
+    };
+    let uneven = uneven(made, feet);
+    // Some may be left out, or where the knots do not end the curve be others, between those given.
+    let mut rest = given.iter();
+    let own = made.points().iter().all(|p| rest.any(|g| g == p));
+    let unit = if feet.scaled { 1.0 } else { 0.0 };
+    let steps = if own {
+        0.0
+    } else {
+        let degree = u32::try_from(made.degree()).map_or(f64::INFINITY, f64::from);
+        8.0 * (degree + 1.0) * uneven.unwrap_or(1.0)
+    };
+    if unit + steps == 0.0 {
+        return Rounded {
+            by: Vec3::ZERO,
+            uneven,
+        };
+    }
+    let most = given
+        .iter()
+        .fold(Vec3::ZERO, |most, p| largest(most, vec(*p)));
+    Rounded {
+        by: most.map(|most| most * (unit + steps) * f64::EPSILON),
+        uneven,
+    }
+}
+
+/// How many times its least weight the greatest of `n` is ([`Rounded::uneven`]).
+#[cfg_attr(
+    not(test),
+    expect(unused_variables, reason = "tests count what is looked at")
+)]
+fn uneven(n: &NurbsCurve<3>, feet: &mut Feet<'_>) -> Option<f64> {
+    let (lo, hi) = n
+        .weights()?
+        .iter()
+        .fold((f64::INFINITY, 0.0_f64), |(lo, hi), w| {
+            #[cfg(test)]
+            {
+                feet.looked_at += 1;
+            }
+            (lo.min(w.abs()), hi.max(w.abs()))
+        });
+    Some(hi / lo)
+}
+
+/// The size of each coordinate, of whichever of the two it is larger.
+fn largest(a: Vec3, b: Vec3) -> Vec3 {
+    let of = |a: f64, b: f64| a.abs().max(b.abs());
+    Vec3::new(of(a.x, b.x), of(a.y, b.y), of(a.z, b.z))
+}
+
+/// How far the points of `to`, the image of `from` by `map`, are off, where those of `from` are by `off`
+/// ([`Written::rounded`]): that is moved with them, and each is rounded where it comes to. How far is
+/// told by what is left of the same sum in twice the digits, so that a point that is a double is off by
+/// nothing. A line and a conic are moved as such, and their way is not that between two points.
+fn carried(map: &Affine, off: Rounded, from: &Curve, to: &Curve) -> Rounded {
+    let Rounded { by: off, uneven } = off;
+    let [x, y, z] = [map.x_axis(), map.y_axis(), map.z_axis()];
+    let size = |v: Vec3| v.map(f64::abs);
+    let moved = size(x) * off.x + size(y) * off.y + size(z) * off.z;
+    let (Curve::Nurbs(from), Curve::Nurbs(to)) = (from, to) else {
+        return Rounded { by: moved, uneven };
+    };
+    if from.points().len() != to.points().len() {
+        let by = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        return Rounded { by, uneven };
+    }
+    let shift = map.translation_part();
+    let most = from.points().iter().zip(to.points());
+    let most = most.fold(Vec3::ZERO, |most, (p, at)| {
+        let (p, at) = (vec(*p), vec(*at));
+        let left = |at: f64, shift: f64, [x, y, z]: [f64; 3]| {
+            let of = [two_prod(p.x, x), two_prod(p.y, y), two_prod(p.z, z)];
+            let terms = [-at, shift].into_iter();
+            let terms = terms.chain(of.into_iter().flat_map(|(hi, lo)| [hi, lo]));
+            let (sum, lost) = terms.fold((0.0, 0.0), |(sum, lost), term| {
+                let (sum, more) = two_sum(sum, term);
+                (sum, lost + more)
+            });
+            sum + lost
+        };
+        let left = Vec3::new(
+            left(at.x, shift.x, [x.x, y.x, z.x]),
+            left(at.y, shift.y, [x.y, y.y, z.y]),
+            left(at.z, shift.z, [x.z, y.z, z.z]),
+        );
+        largest(most, left)
+    });
+    Rounded {
+        by: moved + most,
+        uneven,
+    }
+}
+
 /// `pieces` moved by the operator of a replica, each run as it was.
 fn moved(pieces: Vec<Drawn>, o: &Operator) -> Made {
     let map = crate::products::operator(o).ok_or(NotMade::Bad(GeomCause::Placement))?;
-    let image = |Drawn { piece: p, .. }: Drawn| {
+    let image = |Drawn { piece: p, written }: Drawn| {
         let (curve, shift) = p.curve.transformed(&map).map_err(curve_err)?;
+        let rounded = carried(&map, written.rounded, &p.curve, &curve);
         let ends = [p.range.min(), p.range.max()].map(|t| shift.apply(t));
         // Every number of it is computed.
         let (lo, hi) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
-        let moved = piece(curve, lo, hi, Written::default())?;
+        let own = if ends == [p.range.min(), p.range.max()] {
+            0.0
+        } else {
+            2.0 * f64::EPSILON * lo.abs().max(hi.abs())
+        };
+        let written = Written {
+            off: written.off / shift.stretch().abs() + own,
+            rounded,
+            ..Written::default()
+        };
+        let moved = piece(curve, lo, hi, written)?;
         Ok(if shift.stretch() < 0.0 {
             moved.turned()
         } else {
@@ -233,6 +402,9 @@ struct Base<'c> {
     replicas: Vec<&'c Operator>,
     /// The base's parameter where the other's is zero.
     start: f64,
+    /// How far that may be from the sum of the file's numbers: a trim that counts from one far larger
+    /// is rounded as that is.
+    lost: f64,
     /// Whether the two run the same way.
     same: bool,
     /// Whether there is a trimmed curve between them, so that the count may pass the end of a
@@ -246,6 +418,7 @@ impl<'c> Base<'c> {
             curve: c,
             replicas: Vec::new(),
             start: 0.0,
+            lost: 0.0,
             same: true,
             trimmed: false,
         };
@@ -270,11 +443,10 @@ impl<'c> Base<'c> {
                         (None, Some(p)) => own_parameter(basis, p, feet)?,
                         (None, None) => return Err(NotMade::Bad(GeomCause::OffCurve)),
                     };
-                    out.start = if *sense {
-                        first + out.start
-                    } else {
-                        first - out.start
-                    };
+                    let on = if *sense { out.start } else { -out.start };
+                    let (start, lost) = two_sum(first, on);
+                    out.start = start;
+                    out.lost = more(out.lost, lost);
                     out.same ^= !sense;
                     out.trimmed = true;
                     basis
@@ -284,13 +456,11 @@ impl<'c> Base<'c> {
         }
     }
 
-    /// The parameter of `g`, the base's curve, where the other's is `t`.
-    fn at(&self, g: &Curve, t: f64, feet: &mut Feet<'_>) -> Result<f64, NotMade> {
-        let mut at = if self.same {
-            self.start + t
-        } else {
-            self.start - t
-        };
+    /// The parameter of `g`, the base's curve, where the other's is `t`; and how far that may be from
+    /// what the file's numbers say.
+    fn at(&self, g: &Curve, t: f64, feet: &mut Feet<'_>) -> Result<(f64, f64), NotMade> {
+        let (mut at, lost) = two_sum(self.start, if self.same { t } else { -t });
+        let mut off = more(self.lost, lost);
         if self.trimmed
             && matches!(
                 self.curve,
@@ -301,21 +471,30 @@ impl<'c> Base<'c> {
             let (lo, hi) = (n.domain().min(), n.domain().max());
             let inside = at >= lo && at <= hi;
             if !inside && (g.point(lo) - g.point(hi)).length() <= feet.near {
+                // Three sums, and as many times the length's own as it is gone round.
+                off = more(off, (at.abs() + lo.abs() + hi.abs()) * 4.0 * f64::EPSILON);
                 at = lo + (at - lo).rem_euclid(hi - lo);
             }
         }
-        parameter(self.curve, g, at, feet)
+        let on = parameter(self.curve, g, at, feet)?;
+        // One of a line is counted another way.
+        if !matches!(self.curve, geom::Curve::Line { .. }) {
+            off = more(off, on - at);
+        }
+        Ok((on, off))
     }
 
-    /// The point of the other curve at its parameter `t`.
-    fn point(&self, t: f64, feet: &mut Feet<'_>) -> Result<Point3, NotMade> {
+    /// The point of the other curve at its parameter `t`; and how far that may be off, as of
+    /// [`Self::at`].
+    fn point(&self, t: f64, feet: &mut Feet<'_>) -> Result<(Point3, f64), NotMade> {
         let g = at_own_parameter(self.curve)?;
-        let mut p = g.point(self.at(&g, t, feet)?);
+        let (at, off) = self.at(&g, t, feet)?;
+        let mut p = g.point(at);
         for o in self.replicas.iter().rev() {
             let map = crate::products::operator(o).ok_or(NotMade::Bad(GeomCause::Placement))?;
             p = map.apply(p);
         }
-        Ok(p)
+        Ok((p, off))
     }
 
     /// The pieces of the other curve from its parameter `ts[0]` to `ts[1]`, run its way with
@@ -328,16 +507,29 @@ impl<'c> Base<'c> {
         feet: &mut Feet<'_>,
     ) -> Made {
         let g = at_own_parameter(self.curve)?;
-        let ends = [self.at(&g, ts[0], feet)?, self.at(&g, ts[1], feet)?];
+        let (_, rounded) = placed(self.curve, feet)?;
+        let [(t1, off_1), (t2, off_2)] = [self.at(&g, ts[0], feet)?, self.at(&g, ts[1], feet)?];
+        let ends = [t1, t2];
         let written = Written {
             ends: written,
             curve: true,
+            off: off_1.max(off_2),
+            rounded,
         };
         let mut made = between(g, ends, written, sense == self.same, feet.near)?;
         for o in self.replicas.iter().rev() {
             made = moved(made, o)?;
         }
         Ok(made)
+    }
+}
+
+/// `off` and, where it is not zero, the size of `by`: no less than their sum.
+fn more(off: f64, by: f64) -> f64 {
+    if by == 0.0 {
+        off
+    } else {
+        (off + by.abs()).next_up()
     }
 }
 
@@ -456,6 +648,8 @@ pub(crate) fn edge(c: &geom::Curve, ends: [Point3; 2], up: bool, feet: &mut Feet
     let written = Written {
         ends: ends.map(Some),
         curve: is_own(c),
+        off: 0.0,
+        rounded: Rounded::default(),
     };
     let ends = [feet.at(&g, ends[0])?, feet.at(&g, ends[1])?];
     between(g, ends, written, up == runs_as_made(c), feet.near)
