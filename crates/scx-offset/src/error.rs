@@ -301,6 +301,15 @@ pub enum TopologyCause {
         /// The cylinder's face.
         face: FaceId,
     },
+    /// Two flanks of a thread, moved, leave less than the resolution between them at some radius of the
+    /// thread, or are not shown to leave as much: neighbouring turns of its groove run into each other,
+    /// or the groove closes (row `PF11388`). Past each other at every radius, the flanks' edges lie
+    /// on helices that close up a turn further on, and the faces moved one by one would be a sound
+    /// body with a groove that is not there.
+    ThreadFlanksMeet {
+        /// The two flanks.
+        faces: [FaceId; 2],
+    },
 }
 
 /// What the offset executive does not do yet ([`OffsetError::Unsupported`]).
