@@ -41,11 +41,39 @@ fn centre(a, t, k, r) {
     turn([a - r / q, t], r * k * k * t / q)
 }
 
+// Whether the ball of radius r about c, its centre in the slice at its own height, touches the wall at
+// `half` along the normal at `turned` where it is to, `foot` from the wall's middle, and passes neither
+// that wall nor the one opposite. In the slice z off the centre the bar has turned k z against c, so the
+// ball's disc reaches out |cos(angle - k z)| + sqrt(r^2 - z^2) along the normal. From z = 0 to the
+// nearest z where c lies along the normal that is concave: one peak. Any other z has its reach
+// matched at one no further from 0, with a disc no smaller, so that peak is the furthest of all.
+fn touches(c, half, turned, k, r, foot) {
+    let out = hypot(c[0], c[1]);
+    let angle = atan2(c[1], c[0]) - turned;
+    let turn_to = angle;                             // by what c is turned from the nearest normal
+    while turn_to > pi() / 2.0 { turn_to -= pi(); }
+    while turn_to < -pi() / 2.0 { turn_to += pi(); }
+    let end = max(-r, min(r, turn_to / k));
+    let past = |z| out * abs(cos(angle - k * z)) + sqrt(max(0.0, r * r - z * z)) - half;
+    let lo = 0.0;
+    let hi = 1.0;
+    for i in 0..100 {
+        let p = lo + (hi - lo) / 3.0;
+        let q = hi - (hi - lo) / 3.0;
+        if past.call(end * p) < past.call(end * q) { lo = p; } else { hi = q; }
+    }
+    let most = max(max(past.call(0.0), past.call(end)), past.call(end * (lo + hi) / 2.0));
+    let z = r * k * foot / sqrt(1.0 + k * k * foot * foot);      // where the ball meets the wall at `foot`
+    let there = z * end >= -1e-9 * r && abs(z) <= abs(end) * (1.0 + 1e-9) + 1e-9 * r;
+    most < 1e-8 && there && cos(angle - k * z) > 0.0 && abs(past.call(z)) < 1e-8
+}
+
 // The slice's corner (a, b) between the walls x = a and y = b, rounded r: the area taken, and where the
 // round's feet stand on the two walls, `t` along x = a and `u` along y = b, each counter-clockwise from
-// the wall's middle.
+// the wall's middle. `fits`: the solve met, and its ball touches the two walls there and stays inside
+// the bar, whose other turns cut it off where the twist is steep for its size.
 fn corner(a, b, k, r) {
-    if k == 0.0 { return #{ area: (1.0 - pi() / 4.0) * r * r, t: b - r, u: r - a }; }
+    if k == 0.0 { return #{ area: (1.0 - pi() / 4.0) * r * r, t: b - r, u: r - a, fits: true }; }
     let miss = |t, u| {
         let p = centre(a, t, k, r);
         let q = turn(centre(b, u, k, r), pi() / 2.0);
@@ -53,9 +81,10 @@ fn corner(a, b, k, r) {
     };
     let t = b - r;
     let u = r - a;
+    let fits = false;
     for i in 0..40 {
         let f = miss.call(t, u);
-        if hypot(f[0], f[1]) < 1e-13 { break; }
+        if hypot(f[0], f[1]) < 1e-11 { fits = true; break; }
         let e = 1e-6;
         let t1 = miss.call(t + e, u);
         let t0 = miss.call(t - e, u);
@@ -63,19 +92,26 @@ fn corner(a, b, k, r) {
         let u0 = miss.call(t, u - e);
         let m = [(t1[0] - t0[0]) / (2.0 * e), (u1[0] - u0[0]) / (2.0 * e), (t1[1] - t0[1]) / (2.0 * e), (u1[1] - u0[1]) / (2.0 * e)];
         let det = m[0] * m[3] - m[1] * m[2];
+        if det == 0.0 { break; }
         t -= (m[3] * f[0] - m[1] * f[1]) / det;
         u -= (m[0] * f[1] - m[2] * f[0]) / det;
     }
-    // the ball at height z cuts the slice in a disc; the round's outline there is what the discs sweep
     let c = centre(a, t, k, r);
+    if !fits || !touches(c, a, 0.0, k, r, t) || !touches(c, b, pi() / 2.0, k, r, u) {
+        return #{ area: 0.0, t: t, u: u, fits: false };
+    }
+    // the ball cuts the slice in discs, and the round's outline there is what they sweep: the ball at height most sin(s), s from foot to
+    // foot. Even steps of s and not of the height, which crowds at a foot where the wall leans much.
     let out = hypot(c[0], c[1]);
-    let from = -r * k * u / sqrt(1.0 + k * k * u * u);
-    let to = -r * k * t / sqrt(1.0 + k * k * t * t);
-    let at = |z| {
+    let most = r * k * out / sqrt(1.0 + k * k * out * out);
+    let angle = |foot| asin(max(-1.0, min(1.0, -r * k * foot / sqrt(1.0 + k * k * foot * foot) / most)));
+    let from = angle.call(u);
+    let to = angle.call(t);
+    let at = |s| {
+        let z = most * sin(s);
         let m = turn(c, k * z);
-        let disc = sqrt(r * r - z * z);
         let side = z / (k * out);
-        let up = sqrt(max(0.0, disc * disc - side * side));
+        let up = r * cos(s);
         [m[0] + (up * m[0] - side * m[1]) / out, m[1] + (up * m[1] + side * m[0]) / out]
     };
     let taken = |n| {
@@ -88,7 +124,7 @@ fn corner(a, b, k, r) {
         }
         twice / 2.0
     };
-    #{ area: (4.0 * taken.call(256) - taken.call(128)) / 3.0, t: t, u: u }
+    #{ area: (4.0 * taken.call(256) - taken.call(128)) / 3.0, t: t, u: u, fits: true }
 }
 
 let blend = |how, body, edges, size| if how == "round" { round(body, edges, size) } else { chamfer(body, edges, size) };
@@ -111,7 +147,9 @@ if along != "none" {
         let k = twist * pi() / 180.0 / h;
         let one = corner(w / 2.0, d / 2.0, k, r);
         let two = corner(d / 2.0, w / 2.0, k, r);
-        known = one.t > two.u && two.t > one.u;      // some of every wall is left between its rounds
+        // each ball fits, some of every wall is left between its rounds, and they take some of the slice
+        known = one.fits && two.fits && one.t > two.u && two.t > one.u
+            && one.area > 0.0 && two.area > 0.0 && 2.0 * (one.area + two.area) < w * d;
         volume -= 2.0 * h * (one.area + two.area);
     } else {
         known = twist == 0.0 && 2.0 * r < min(w, d);
