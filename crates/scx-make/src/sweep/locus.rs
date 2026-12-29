@@ -1274,7 +1274,7 @@ mod tests {
     use scx_num::units::Resolution;
     use scx_num::vector3d::{Point3, UnitVec3};
 
-    use super::{Corner, HALVINGS, Mitre};
+    use super::{Corner, HALVINGS, Mitre, Side};
     use crate::frames::Piece;
 
     /// A line along `+x` into a right angle to the left, then an arc of radius 3 on by `degrees`,
@@ -1391,6 +1391,35 @@ mod tests {
             assert_eq!(once(&second, leads, Some(&first)), clear, "{r}");
             assert!(!once(&first, leads, None), "{r}");
         }
+    }
+
+    /// What an arc keeps to its own side of the cut is told for a profile that ends short of the arc's
+    /// centre, and nothing where it comes within the resolution of it: on the inside of the corner
+    /// for an arc that turns on to the left, on the outside for one that turns back.
+    #[test]
+    fn a_profile_that_reaches_an_arc_s_centre_tells_nothing_of_its_side() {
+        let zone = Resolution::DEFAULT.zone().mm();
+        let on = left_corner(20.0, 0.2, (2.5, 1.0)).unwrap();
+        let (sin, cos) = fmath::sin_cos(PI / 3.0);
+        let line = Piece::Line {
+            from: Point3::new(-20.0, 0.0, 0.0),
+            to: Point3::ORIGIN,
+        };
+        let arc = Piece::Arc {
+            centre: Point3::new(sin * 2.5, -cos * 2.5, 0.0),
+            axis: -UnitVec3::Z,
+            start: Point3::ORIGIN,
+            angle: 1.0,
+        };
+        let ways = (UnitVec3::X, arc.tangents().unwrap().0);
+        let back = Corner::new(Point3::ORIGIN, ways, [line].iter(), [arc].iter(), zone).unwrap();
+        let back = back.mitre(1.0, [None, None], zone).unwrap();
+        let own = |m: &Mitre, reach| m.own_to(Side::After, 0.0, reach, zone).unwrap();
+        // (beside the centre a level hardly moves, and has its margin to clear)
+        assert!(own(&on, (1.0, 2.5 - 20.0 * zone)) > 0.0);
+        assert!(own(&on, (1.0, 2.5 - 0.5 * zone)) <= 0.0);
+        assert!(own(&back, (2.5 - 2.0 * zone, 1.0)) > 0.0);
+        assert!(own(&back, (2.5 - 0.5 * zone, 1.0)) <= 0.0);
     }
 
     /// The locus of a line and an arc of radius `r` at a right angle is `d^2 / (2 sqrt(2) r)` off the

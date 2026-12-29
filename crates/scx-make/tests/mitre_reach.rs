@@ -811,3 +811,87 @@ fn named(warnings: &[scx_brep::op::Warning]) -> Vec<usize> {
     };
     warnings.iter().filter_map(corner).collect()
 }
+
+/// The bar from `lo` to `hi` across the path and 1 high, swept along a line of 20 and, after a
+/// corner of `turn` to the left, round an arc of `radius` through 1 rad that goes on to the left or
+/// back to the right: its volume and the one it should have, for a corner so slight that no level
+/// of the bar comes to the halving plane a second time.
+fn beside_the_centre(
+    left: bool,
+    turn: f64,
+    radius: f64,
+    [lo, hi]: [f64; 2],
+) -> Result<[f64; 2], String> {
+    let res = Document::default().resolution();
+    let side = if left { 1.0 } else { -1.0 };
+    let centre = [-side * radius * sin(turn), side * radius * cos(turn)];
+    let pieces = [
+        line(p3(-20.0, 0.0, 0.0), Point3::ORIGIN),
+        Piece::Arc {
+            centre: p3(centre[0], centre[1], 0.0),
+            axis: if left { UnitVec3::Z } else { -UnitVec3::Z },
+            start: Point3::ORIGIN,
+            angle: 1.0,
+        },
+    ];
+    let path = Path::new(&pieces, res).unwrap();
+    // across the path, then up
+    let plane = Frame::new(p3(-20.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+    let p = Point2::new;
+    let sides = vec![
+        Segment::line(p(lo, 0.0), p(hi, 0.0)),
+        Segment::line(p(hi, 0.0), p(hi, 1.0)),
+        Segment::line(p(hi, 1.0), p(lo, 1.0)),
+        Segment::line(p(lo, 1.0), p(lo, 0.0)),
+    ];
+    let bar = Region::new(sides, vec![], res).unwrap();
+    let made = run(|cx| sweep(&bar, &plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx))
+        .map_err(|e| format!("{e:?}"))?;
+    let b = &made.body;
+    let r = run(|cx| scx_check::check(b, cx, Scope::Import)).unwrap();
+    assert!(r.list.is_empty() && r.class == Class::Solid, "{:?}", r.list);
+    let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let volume = mass(b, &spec, &mut scratch, &mut Budget::unlimited(), &stop)
+        .unwrap()
+        .volume;
+    // each level's own way: the line at that height as far as the circle of the arc's, and what is
+    // left of the arc from there
+    let start = atan2(-centre[1], -centre[0]);
+    let steps = 400_000;
+    let step = (hi - lo) / f64::from(steps);
+    let own = |k: i32| {
+        let at = lo + step * (f64::from(k) + 0.5);
+        let r = radius - side * at;
+        let up = at - centre[1];
+        let across = side * (r * r - up * up).max(0.0).sqrt();
+        let gone = (atan2(up, across) - start) * side;
+        20.0 + centre[0] + across + r * (1.0 - gone)
+    };
+    Ok([volume, (0..steps).map(own).sum::<f64>() * step])
+}
+
+/// The bar reaches 2 towards the centre of an arc that begins at a slight corner, and stops short of
+/// it by more than the resolution or by less. Beside an arc that turns back it is built either way.
+/// Beside one that goes on turning a narrow gap is refused by name; what is built is right.
+#[test]
+fn a_bar_that_all_but_reaches_an_arc_s_centre_is_right_or_refused() {
+    let off = |[got, want]: [f64; 2]| (got / want - 1.0).abs();
+    for turn in [1.0, 0.2_f64] {
+        for gap in [2e-5, 5e-6] {
+            let made = beside_the_centre(false, turn.to_radians(), 2.0 + gap, [-2.0, 1.0]);
+            assert!(off(made.clone().unwrap()) < 1e-7, "{turn} {gap}: {made:?}");
+        }
+    }
+    let built = [(1.0, 1e-3), (0.2, 1e-4)];
+    let refused = [(1.0, 1e-4), (1.0, 2e-5), (0.2, 2e-5)];
+    for (turn, gap) in built.into_iter().chain(refused) {
+        match beside_the_centre(true, f64::to_radians(turn), 2.0 + gap, [-1.0, 2.0]) {
+            Ok(made) => assert!(off(made) < 1e-8, "{turn} {gap}: {made:?}"),
+            Err(e) => {
+                assert!(refused.contains(&(turn, gap)), "{turn} {gap}: {e}");
+                assert!(e.starts_with("Unsupported(Corner"), "{turn} {gap}: {e}");
+            }
+        }
+    }
+}
