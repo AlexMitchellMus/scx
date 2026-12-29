@@ -62,7 +62,7 @@ use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
 use scx_num::tol::within_contact_tol;
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_surface::blend::{Section, SectionWall, Side};
 
 use scx_num::vector2d::Point2;
@@ -1315,7 +1315,8 @@ fn onto_ends(
             rail: l.rail(),
             to: Toward::End,
             swing: 0.0,
-            beyond: end_reach(body, run, vertex, &l, scale),
+            beyond: end_planes(body, run, vertex, &l, budget, stop)?
+                .and_then(|planes| end_reach(body, run, planes, &l, scale)),
             capped: rims.rolls_to_end(run.at_vertex(body, vertex), vertex),
             cut: end_cut(body, run, vertex, rims),
             owed: l.owed_along(),
@@ -1401,7 +1402,8 @@ fn read_onto_ends(
             rail: l.rail(),
             to: Toward::End,
             swing: 0.0,
-            beyond: end_reach(body, run, vertex, l, scale),
+            beyond: end_planes(body, run, vertex, l, budget, stop)?
+                .and_then(|planes| end_reach(body, run, planes, l, scale)),
             capped: rims.rolls_to_end(run.at_vertex(body, vertex), vertex),
             cut: end_cut(body, run, vertex, rims),
             owed: l.owed_along(),
@@ -1525,7 +1527,13 @@ fn mid_link(
 /// material side by more than `tol`, and the run coming to it from that side. An end face slanted
 /// to the edge leaves a rail's crossing behind the End's plane square to the edge
 /// ([`ahead_of_cap`]) while the ball still rolls on over the seam before the end face cuts it. A
-/// NURBS face is the plane or cylinder it is proved to be, held `tol` farther off.
+/// NURBS face is the plane or cylinder all of it is proved to be ([`crate::flat::whole_wall`]),
+/// held `tol` farther off.
+///
+/// The run comes to an end face from its material side where the edge's enclosed direction back
+/// along the run is against every normal the face itself has at `v`. A wall the run stands on it
+/// comes to from outside: a crossing behind that wall is past the round's end, not short of it.
+/// Where the side is not shown, the crossing is not held.
 #[allow(clippy::too_many_arguments)]
 fn inside_end_faces(
     body: &Brep,
@@ -1536,33 +1544,32 @@ fn inside_end_faces(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, PlanError> {
-    /// The sine under which the edge runs along an end face, on neither side of it: far above
-    /// the rounding of two unit vectors.
-    const ALONG: f64 = 1e-9;
-    let Some(cut) = end_faces(body, run, v, l) else {
-        return Ok(false);
-    };
-    let (Some(at), Some(into)) = (
+    let (Some(into), Some(at), Some(acc)) = (
+        crate::end_tight::into_run(body, run.at_vertex(body, v), v),
         body.vertex(v).map(|x| lifted(x.point())),
-        crate::runout::leaving(body, run.at_vertex(body, v), v).map(|d| d.map(Ivl::from)),
+        Accuracy::new(Length::from_mm(tol)),
     ) else {
         return Ok(false);
     };
-    // the run comes to an end face from its material side: a wall the run stands on it comes to
-    // from outside, and a crossing behind that wall is past the round's end, not short of it
-    let from_inside = |out: Vec3<Ivl>| out.dot(into).hi < -ALONG;
+    let Some(cut) = end_faces(body, run, v, l, budget, stop)? else {
+        return Ok(false);
+    };
+    let from_inside = |out: Vec3<Ivl>| out.dot(into).hi < 0.0;
     for (f, inward) in cut {
-        let read = match crate::flat::read_as(body, f, tol, budget, stop) {
-            Ok(read) => read,
-            Err(crate::flat::Halt::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
-            Err(crate::flat::Halt::Stopped) => return Err(PlanError::Stopped),
-        };
-        let Some(surface) = read else {
+        let Some(face) = body.face(f) else {
             return Ok(false);
         };
-        let net = body
-            .face(f)
-            .is_some_and(|g| matches!(g.surface(), Surface::Nurbs(_)));
+        let net = matches!(face.surface(), Surface::Nurbs(_));
+        // the net's own normal: the plane's or cylinder's is only near it
+        if net
+            && !crate::flat::normal_at(face, v, budget, stop)?
+                .is_some_and(|n| from_inside(if inward { -n } else { n }))
+        {
+            return Ok(false);
+        }
+        let Some(surface) = crate::flat::whole_wall(face, acc, budget, stop)? else {
+            return Ok(false);
+        };
         let clear = if net { 2.0 * tol } else { tol };
         let p = lifted(l.point());
         let held = match &surface {
@@ -1593,9 +1600,8 @@ fn inside_end_faces(
                     radius,
                     within,
                 };
-                // square to the axis, away from it, of about unit length
-                let away = (at - lifted(origin)).cross(axis);
-                let away = axis.cross(away) / (axis.norm() * away.norm());
+                // square to the axis and away from it, of any length
+                let away = axis.cross((at - lifted(origin)).cross(axis));
                 from_inside(if within { away } else { -away })
                     && short
                     && section_clear(run, l, &wall, clear)
@@ -1648,30 +1654,65 @@ impl EndPlane {
 /// The end faces at `v` of `run`, as [`inside_end_faces`] reads them: the faces there other
 /// than the run's own and the one `l` rolls onto, each with whether its surface's normal points
 /// into the material; `None` where there are none.
-fn end_faces(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<Vec<(FaceId, bool)>> {
-    let vertex = body.vertex(v)?;
-    let mut cut = Vec::new();
-    for e in vertex.edges() {
-        for f in crate::on_edge::faces_of(body, e.id()) {
-            if !run.faces().contains(&f) && f != l.onto() && !cut.contains(&f) {
-                cut.push(f);
+fn end_faces(
+    body: &Brep,
+    run: &Run,
+    v: VertexId,
+    l: &Leave,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<(FaceId, bool)>>, PlanError> {
+    let [a, b] = run.faces();
+    faces_round(body, v, [a, b, l.onto()], budget, stop)
+}
+
+/// The faces at `v` but `skip`, each once in the order its edges give them, with whether its
+/// surface's normal points into the material; `None` where there are none.
+// perf: PF11516: one unit for each edge at the vertex and each of its fins, before it is read
+fn faces_round(
+    body: &Brep,
+    v: VertexId,
+    skip: [FaceId; 3],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<(FaceId, bool)>>, PlanError> {
+    let mut step = || -> Result<(), PlanError> {
+        budget.charge(1)?;
+        Ok(stop.check()?)
+    };
+    let (mut cut, mut seen) = (Vec::new(), BTreeSet::from(skip));
+    for e in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
+        step()?;
+        for fin in e.fins() {
+            step()?;
+            if !seen.insert(fin.face) {
+                continue;
             }
+            let Some(face) = body.face(fin.face) else {
+                return Ok(None);
+            };
+            let inward = face.shell(FaceSide::Front).region().is_solid();
+            cut.push((fin.face, inward));
         }
     }
-    if cut.is_empty() {
-        return None;
-    }
-    cut.into_iter()
-        .map(|f| Some((f, body.face(f)?.shell(FaceSide::Front).region().is_solid())))
-        .collect()
+    Ok((!cut.is_empty()).then_some(cut))
 }
 
 /// [`end_faces`]' planes; `None` where one is not a plane.
-fn end_planes(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<Vec<EndPlane>> {
-    end_faces(body, run, v, l)?
-        .into_iter()
-        .map(|(f, inward)| EndPlane::of(body.face(f)?.surface(), inward))
-        .collect()
+fn end_planes(
+    body: &Brep,
+    run: &Run,
+    v: VertexId,
+    l: &Leave,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<EndPlane>>, PlanError> {
+    let cut = end_faces(body, run, v, l, budget, stop)?;
+    Ok(cut.and_then(|cut| {
+        cut.into_iter()
+            .map(|(f, inward)| EndPlane::of(body.face(f)?.surface(), inward))
+            .collect()
+    }))
 }
 
 /// Row `PF4949` (the pin's #29742): the one end face that cuts the round of `run` at its end
@@ -1755,9 +1796,14 @@ fn cut_short(
 /// toward `v`) and how far along it from the run's ball at the crossing the ball stands past
 /// every end plane by its size and the tolerance: the pin's last piece runs on to the section
 /// a radius past the bound. `None` elsewhere, or where the line never passes an end plane.
-fn end_reach(body: &Brep, run: &Run, v: VertexId, l: &Leave, scale: f64) -> Option<(f64, Vec3)> {
+fn end_reach(
+    body: &Brep,
+    run: &Run,
+    planes: Vec<EndPlane>,
+    l: &Leave,
+    scale: f64,
+) -> Option<(f64, Vec3)> {
     let tol = body.resolution().approx().mm();
-    let planes = end_planes(body, run, v, l)?;
     let kept = *run.faces().get(1 - l.rail().min(1))?;
     let normal = |f: FaceId| match body.face(f)?.surface() {
         Surface::Plane(p) => Some(*p.normal(Point2::new(0.0, 0.0))),
@@ -8187,7 +8233,7 @@ fn past_split(
         return Ok(false);
     }
     // a flat end cuts the blend by its plane, and a short edge beside it has its own ends
-    let Some(acc) = scx_num::units::Accuracy::new(body.resolution().approx()) else {
+    let Some(acc) = Accuracy::new(body.resolution().approx()) else {
         return Ok(false);
     };
     if crate::flat::proved_plane(body, end, acc, budget, stop)?.is_some() {
@@ -9429,8 +9475,8 @@ mod closing_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        BTreeMap, EdgeId, EndPlane, HIGHEST_ORDER, decided, dropped, height_series, lifted,
-        one_between, turn_of_two,
+        BTreeMap, EdgeId, EndPlane, HIGHEST_ORDER, PlanError, decided, dropped, faces_round,
+        height_series, lifted, one_between, turn_of_two,
     };
     use scx_brep::Document;
     use scx_curve::{Circle, Curve, Line};
@@ -9442,6 +9488,44 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_testkit::bodies::made;
+
+    /// PF11516 (t2 1379D): the faces round a corner are read once each, in the order its edges give them,
+    /// and paid for before they are read; a short grant and a stop end the walk.
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    fn the_faces_round_a_corner_are_read_once_and_paid_for() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let body = made::block(&Frame::WORLD, [mm(1.0), mm(2.0), mm(3.0)], &doc)
+            .unwrap()
+            .body;
+        let v = body.vertices().next().unwrap();
+        let mut order = Vec::new();
+        for f in v
+            .edges()
+            .flat_map(|e| e.fins().map(|x| x.face).collect::<Vec<_>>())
+        {
+            if !order.contains(&f) {
+                order.push(f);
+            }
+        }
+        let read = |skip, grant, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let out = faces_round(&body, v.id(), skip, &mut budget, stop);
+            out.map(|x| x.map(|x| x.into_iter().map(|(f, _)| f).collect::<Vec<_>>()))
+                .map(|x| (x, budget.used()))
+        };
+        // three edges of two fins each
+        let all = |skip| read(skip, 9, &Stop::new()).unwrap();
+        assert_eq!(all([order[0]; 3]), (Some(order[1..].to_vec()), 9));
+        assert_eq!(all([order[0], order[1], order[2]]), (None, 9));
+        let short = read([order[0]; 3], 8, &Stop::new());
+        assert!(matches!(short, Err(PlanError::Exhausted(_))), "{short:?}");
+        let stop = Stop::new();
+        stop.set();
+        let stopped = read([order[0]; 3], 9, &stop);
+        assert!(matches!(stopped, Err(PlanError::Stopped)), "{stopped:?}");
+    }
 
     /// Row PF7913 (review 1259Y): a rail's leave is read onto the end face only over the one edge
     /// that face shares with the rail's own. A bow's flat wall and its curved one meet along both
