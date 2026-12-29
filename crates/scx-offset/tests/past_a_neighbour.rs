@@ -666,6 +666,9 @@ fn a_cap_that_would_leave_the_tip_of_a_notchs_roof_is_refused_by_name() {
     }
 }
 
+/// What a roof is called, its height over x, and where it folds.
+type Fold<'a> = (&'a str, &'a dyn Fn(f64) -> f64, &'a [f64]);
+
 /// A pocket's side wall moved outwards, where the next wall opens and the roof folds on the way: past the corner,
 /// or at the corner and once more. The side of the cut would stand off the fold there. The plain and the
 /// direct move refuse it by name, and Offset Face is right or refuses it; short of a fold past the corner every
@@ -689,7 +692,7 @@ fn a_wall_out_past_a_fold_of_the_roof_is_refused_by_name() {
     };
     let past = |x: f64| 8. - 0.25 * (x - 2.).max(0.);
     let twice = |x: f64| 8. - 0.25 * x + 0.5 * (x - 2.).max(0.);
-    let folds: [(&str, &dyn Fn(f64) -> f64, &[f64]); 2] = [
+    let folds: [Fold<'_>; 2] = [
         ("past the corner", &past, &[2.]),
         ("at the corner and past it", &twice, &[0., 2.]),
     ];
