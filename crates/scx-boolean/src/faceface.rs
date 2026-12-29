@@ -17917,6 +17917,86 @@ fn to_own_end(
     Ok(Extent1d::new(lo, hi).map(|t| (t, [i, j])))
 }
 
+/// The unit direction at `p` into the face `on` of `body`, square to its edge `ed`; `None` where the
+/// face uses the edge twice or not at all, or has no normal there.
+fn into_face(
+    body: &scx_brep::Brep,
+    ed: Edge<'_>,
+    on: FaceId,
+    p: Point3,
+    side: Side,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, BooleanError> {
+    let mut fins = ed.fins().filter(|f| f.face == on);
+    let (Some(fin), None, Some(face)) = (fins.next(), fins.next(), body.face(on)) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve { curve, interval } = ed.shape() else {
+        return Ok(None);
+    };
+    let s = face.surface();
+    let at = foot_within(curve, interval, p, budget, stop)
+        .map_err(|err| curve_failed(err, ed.id(), side))?;
+    let foot = s
+        .invert(curve.point(at), None, None, budget, stop)
+        .map_err(|err| {
+            BooleanError::of_surface(
+                err,
+                side.operand(),
+                on,
+                crate::error::NurbsSite::SurfaceFoot,
+            )
+        })?
+        .foot()
+        .at;
+    let run = curve.jet::<1>(at, Approach::Above).d[0] * fin.sense.sign();
+    Ok(s.normal(foot, [Approach::Above; 2])
+        .and_then(|n| n.as_vec().cross(run).normalized())
+        .map(scx_num::math::UnitVec3::as_vec))
+}
+
+/// Whether no face of the edge `ed` leaves it at `p` beside a wall the edge `rim` bounds the face
+/// `on` with: none runs nearer to that wall's way than to `on`'s own.
+///
+/// A foot set down on a plate has its walls going up from the plate's rim, and the rim may stand for
+/// a run of the foot's edge beside it. A pocket's wall goes down beside the plate's side: the run
+/// parts the strip left between them, and with it dropped the pocket opened the side all along at its
+/// foot and not at the top, two faces through each other. Not told is no.
+fn walls_part(
+    ops: Operands<'_>,
+    (side, ed): (Side, Edge<'_>),
+    rim: Edge<'_>,
+    on: FaceId,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (own, other) = (ops.of(side), ops.of(side.other()));
+    let mut ways = [Vec::new(), Vec::new()];
+    for (k, (body, e, s)) in [(own, ed, side), (other, rim, side.other())]
+        .into_iter()
+        .enumerate()
+    {
+        for f in e.fins() {
+            let way = into_face(body, e, f.face, p, s, budget, stop)?;
+            let (Some(way), Some(slot)) = (way, ways.get_mut(k)) else {
+                return Ok(false);
+            };
+            slot.push((f.face, way));
+        }
+    }
+    let [walls, rims] = ways;
+    let Some(&(_, flat)) = rims.iter().find(|(f, _)| *f == on) else {
+        return Ok(false);
+    };
+    Ok(walls.iter().all(|&(_, w)| {
+        rims.iter()
+            .filter(|(f, _)| *f != on)
+            .all(|&(_, r)| w.dot(r) <= w.dot(flat).max(0.0))
+    }))
+}
+
 /// The kept pieces of one stage-2 span, into `out`.
 fn lying(
     ops: Operands<'_>,
@@ -18075,6 +18155,8 @@ fn lying(
         // those ends to share. As for an open end below, the rim stands
         // for the touch only if it covers the entire run. Use the two
         // edges' records alone, never a wider face or vertex ball.
+        // Where a wall of this edge runs down beside the rim's own wall
+        // ([`walls_part`]), the run is a side of the strip between the two, and is kept.
         if let (Some(e), [Some(p), Some(q)]) = (along, at)
             && match [p, q].map(|v| held_on(ops, v, fside, e)) {
                 [true, false] => own_end(q),
@@ -18086,6 +18168,15 @@ fn lying(
                 curve: other,
                 interval: over,
             } = rim.shape()
+            && walls_part(
+                ops,
+                (side, ed),
+                rim,
+                face.id(),
+                curve.point(t.mid()),
+                budget,
+                stop,
+            )?
             && curve
                 .proved_near(
                     &t,
