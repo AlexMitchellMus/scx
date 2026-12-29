@@ -27,7 +27,7 @@ use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_ssi::analytic::Contact;
+use scx_ssi::analytic::{Contact, Intersection};
 use scx_ssi::general::{
     Branch, CurveBound, End, Ends, NodeKind, OnSurface, Traced, intersect_within_under,
 };
@@ -277,13 +277,19 @@ fn tangent_node_splits() {
     assert_eq!(at_node, 4);
 }
 
-/// Outside the torus, touching the outer equator: one touch, no curve.
+/// Outside the torus, touching the outer equator: one touch, no curve, in closed form (PF5039).
 #[test]
 fn single_tangent_point() {
     let (a, b) = (ring(), post(13.0, 0.0, 1.0, Sense::Forward));
-    let Answer::Traced(t) = ask(&a, &b, TOL) else {
+    let Answer::Closed(Intersection::Pieces { curves, points }) = ask(&a, &b, TOL) else {
         panic!("touch")
     };
+    assert!(curves.is_empty());
+    assert_eq!(points.len(), 1);
+    assert_eq!(points[0].contact, Contact::Tangent);
+    assert!((points[0].point - p(12.0, 0.0, 0.0)).length() <= 1e-12);
+    // The general route, asked by itself, finds the same.
+    let t = traced([&a, &b], Proofs::Prove);
     assert!(t.branches.is_empty());
     assert_eq!(t.touches.len(), 1);
     assert!((t.touches[0].point - p(12.0, 0.0, 0.0)).length() <= 1e-12);
