@@ -183,8 +183,8 @@ fn a_move_that_parts_the_body_past_a_closing_bevel_is_refused_by_name() {
     ];
     let b = prism_on(&at, &side, [0., 36.]);
     let under = facing(&b, -Vec3::Z, 0.);
-    // Past the bevel and short of the rib's top the body stays whole.
-    let kept = 36. * (18. * 6. + 6. * 3.);
+    // Past the bevel and short of the rib's top the body stays whole; the rib keeps its own underside, at 5.
+    let kept = 36. * (18. * 6. + 6. * 4.);
     for (how, made) in each(&b, under, -6.) {
         let got = volume(&made.unwrap_or_else(|e| panic!("{how}: {e:?}")));
         assert!((got - kept).abs() < 1e-5, "{how}: {got} for {kept}");

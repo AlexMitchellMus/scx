@@ -13,7 +13,9 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Done, PlainCx};
 use scx_brep::{Brep, FaceId};
 use scx_check::Class;
-use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, Moved, move_faces};
+use scx_local::{
+    GapCause, LocalError, LocalRefusal, Motion, MoveRefusal, Moved, ReplaceRefusal, move_faces,
+};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -536,13 +538,28 @@ fn the_reading_and_the_move_share_one_budget() {
     }
 }
 
+/// The refusal of a floor moved `part` of the way to a ledge at this height: level with it the wall between closes; past
+/// a lower one the floor passes its end, past a higher one the wall's edge is gone.
+fn named(e: &LocalRefusal, ledge: f64, part: f64) -> bool {
+    match e {
+        LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose { cause, .. }) => match cause {
+            GapCause::FaceCloses { .. } => part == 1.0,
+            GapCause::EdgeVanishes { .. } => part > 1.0 && ledge > 20.0,
+            _ => false,
+        },
+        LocalRefusal::Move(MoveRefusal::PassesEnd { .. }) => part > 1.0 && ledge < 20.0,
+        _ => false,
+    }
+}
+
 /// A floor with the rib's round at one end and, at the other, a wall to a ledge lower or higher than it. Moved past
-/// the ledge the floor passes that whole wall (row PF11257) and still takes its round along; the ledge stays. The
-/// body gains the floor's own strip whichever way the wall then stands. On planes and with nets.
+/// the ledge the floor would pass that whole wall (row PF11257). Short of the ledge the round goes along, and the body
+/// gains the floor's own strip. Level with the ledge or past it the move is refused by name, never given with the round
+/// left behind (row PF11879 is to build it). On planes and with nets.
 #[test]
-fn a_floor_takes_its_round_along_past_the_whole_wall_at_its_other_end() {
+fn a_floor_takes_its_round_along_up_to_a_ledge_and_is_refused_from_there_on() {
     let p = Point2::new;
-    let (mut good, mut refused, mut bad) = (0, Vec::new(), Vec::new());
+    let (mut good, mut refused, mut bad) = (0, 0, Vec::new());
     for ledge in [12.0, 24.0] {
         let was = Profile(vec![
             (p(-20.0, 0.0), 0.0),
@@ -577,18 +594,17 @@ fn a_floor_takes_its_round_along_past_the_whole_wall_at_its_other_end() {
                 let d = to * part;
                 let want = was.volume() + 30.0 * LONG * d;
                 match mv(&twin, sides[6], Vec2::new(0.0, d)) {
-                    Ok(done) if right(&done.body, want) => good += 1,
+                    Ok(done) if part < 1.0 && right(&done.body, want) => good += 1,
+                    Err(LocalError::Refused(e)) if named(&e, ledge, part) => refused += 1,
                     Ok(done) => bad.push(format!(
-                        "{on}, ledge {ledge} by {d}: {} not {want}",
+                        "{on}, ledge {ledge} by {d}: {} for {want}",
                         vol(&done.body)
                     )),
-                    Err(e) => refused.push(format!("{on}, ledge {ledge} by {d}: {e:?}")),
+                    Err(e) => bad.push(format!("{on}, ledge {ledge} by {d}: {e:?}")),
                 }
             }
         }
     }
-    assert!(
-        bad.is_empty() && refused.is_empty(),
-        "{good} right, wrong {bad:#?}, refused {refused:#?}"
-    );
+    assert!(bad.is_empty(), "{bad:#?}");
+    assert_eq!((good, refused), (32, 40));
 }
