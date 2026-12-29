@@ -979,7 +979,8 @@ fn constant_beside(
 /// The unit normal of the net `s` along its curve `on` over `interval`, where it is proved to hold
 /// all along to [`DIR_TOL`]; `None` where it is not, or where the curve's middle is not the point
 /// given, within the distance given with it. The curve is boxed block by block of its knots and the
-/// normal read piece by piece of the net under that box, each paid before it is read.
+/// normal read piece by piece of the net under that box, each paid before it is read. Past a closed net's
+/// cut the box is taken home first, and there is none where it lies too many turns out to be read.
 ///
 /// # Errors
 ///
@@ -1017,32 +1018,17 @@ fn constant_normal(
     let Some(over) = over.filter(|o| o.x.is_finite() && o.y.is_finite()) else {
         return Ok(None);
     };
-    // the end of the piece from `from` on, and what of the net it may meet: past a closed net's cut
-    // the net comes round again, any of it
-    let piece = |axis: ParamAxis, from: f64, hi: f64| {
-        let knots = net.knots(axis);
-        let next = knots.get(knots.partition_point(|&k| k <= from));
-        let to = next.copied().filter(|&k| k < hi).unwrap_or(hi);
-        let own = net.knot_vector(axis).domain();
-        let meets = match net.period(axis) {
-            Some(turn) if from < own.min() || to > own.max() => {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let turns = 1 + ((to - from) / turn).ceil() as u64;
-                turns.saturating_mul(knots.len() as u64)
-            }
-            _ => 1,
-        };
-        (to, meets)
+    // where the net reads the box: on its own knots, no more than once round
+    let [us, vs] = [(ParamAxis::U, over.x), (ParamAxis::V, over.y)]
+        .map(|(axis, r)| s.parts_read(axis, r.lo, r.hi).map(|own| (axis, own)));
+    let (Some(us), Some(vs)) = (us, vs) else {
+        return Ok(None);
     };
     let points = ((net.degree(ParamAxis::U) + 1) * (net.degree(ParamAxis::V) + 1)) as u64;
-    let mut u = over.x.lo;
-    loop {
-        let (u1, us) = piece(ParamAxis::U, u, over.x.hi);
-        let mut v = over.y.lo;
-        loop {
-            let (v1, vs) = piece(ParamAxis::V, v, over.y.hi);
-            m.pay(points.saturating_mul(us).saturating_mul(vs))?;
-            let one = Extent2d::from_bounds(u, v, u1, v1)
+    for (u0, u1) in between_knots(net, &us) {
+        for (v0, v1) in between_knots(net, &vs) {
+            m.pay(points)?;
+            let one = Extent2d::from_bounds(u0, v0, u1, v1)
                 .and_then(|b| s.normal_cone_over(b))
                 .is_some_and(|(axis, half)| {
                     let off = scx_num::fmath::atan2(axis.cross(n).length(), axis.dot(n));
@@ -1051,17 +1037,27 @@ fn constant_normal(
             if !one {
                 return Ok(None);
             }
-            if v1 >= over.y.hi {
-                break;
-            }
-            v = v1;
         }
-        if u1 >= over.x.hi {
-            break;
-        }
-        u = u1;
     }
     Ok(Some(n))
+}
+
+/// The ranges `own` along an axis of `net` cut at its knots, each piece found as it is asked for.
+fn between_knots<'a>(
+    net: &'a scx_nurbs_surface::NurbsSurface<3>,
+    (axis, own): &'a (ParamAxis, Vec<(f64, f64)>),
+) -> impl Iterator<Item = (f64, f64)> + 'a {
+    let knots = net.knots(*axis);
+    own.iter().flat_map(move |&(lo, hi)| {
+        let mut from = Some(lo);
+        core::iter::from_fn(move || {
+            let at = from?;
+            let next = knots.get(knots.partition_point(|&k| k <= at)).copied();
+            let next = next.filter(|&k| k < hi);
+            from = next;
+            Some((at, next.unwrap_or(hi)))
+        })
+    })
 }
 
 /// The wedge of material at edge `e` between its two faces `faces`, an angle, read half way along
@@ -8163,6 +8159,93 @@ mod tests {
                 );
                 assert!(spent <= part + 68, "{spent} for {part}");
             }
+        }
+    }
+
+    /// Review 1387R: beside a closed net, a square tube along x of 1 or 1,000 spans a side, the look reads
+    /// a trim on another turn as on the net's own. Within one side it has that side's normal, across a
+    /// corner none, and a box of any number of turns, or too far out for its turn to be told, costs no
+    /// more than once round. A short grant and a stop end the walk over a side inside it.
+    #[test]
+    fn the_look_beside_a_closed_net_reads_no_more_than_once_round() {
+        let knots = |n: u32| {
+            let mut k = vec![0.0; 2];
+            k.extend((1..n).map(f64::from));
+            k.extend([f64::from(n); 2]);
+            scx_nurbs::KnotVector::new(1, k).unwrap()
+        };
+        let tube = |side: u32| {
+            let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+            let mut rows: Vec<[f64; 3]> = Vec::new();
+            for x in [0.0, 1.0] {
+                for k in 0..=4 * side {
+                    let (c, t) = ((k / side) as usize, f64::from(k % side) / f64::from(side));
+                    let (a, b) = (corners[c], corners[(c + 1).min(4)]);
+                    rows.push([x, a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+                }
+            }
+            let net = scx_nurbs_surface::Net::new(2, rows.len() / 2, rows).unwrap();
+            let s =
+                scx_nurbs_surface::NurbsSurface::new(knots(1), knots(4 * side), net, None).unwrap();
+            Surface::Nurbs(Arc::new(s.with_period(ParamAxis::V).unwrap()))
+        };
+        // along the tube's girth from `lo` to `hi` sides, half way along it
+        let look = |s: &Surface, side: u32, [lo, hi]: [f64; 2], [grant, halt]: [u64; 2]| {
+            let n = f64::from(side);
+            let from = Point2::new(0.5, lo * n);
+            let on = scx_curve::Line2::new(from, Vec2::new(0.0, (hi - lo) * n)).unwrap();
+            let on = Curve2::Line(on);
+            let at = s.point(on.point(0.5));
+            let (mut budget, stop) = (Budget::new(grant), Stop::new());
+            let mut m = Meter::new(&mut budget, &stop);
+            m.halt = halt;
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            let n = constant_normal(s, (&on, over), (at, 1e-9), &mut m);
+            (n, budget.used())
+        };
+        let all = [u64::MAX; 2];
+        let far = scx_num::fmath::powi(2.0, 72);
+        for side in [1_u32, 1000] {
+            let s = tube(side);
+            let round = 4 * 4 * u64::from(side) + 100;
+            for (range, want) in [
+                ([0.25, 0.75], Some(Vec3::Z)),
+                ([4.25, 4.75], Some(Vec3::Z)),
+                ([-3.75, -3.25], Some(Vec3::Z)),
+                ([5.25, 5.75], Some(-Vec3::Y)),
+                ([3.5, 4.75], None),
+                ([-8.0, 8.0], None),
+                ([-1e5, 1e5], None),
+                ([-far, far], None),
+            ] {
+                let (n, used) = look(&s, side, range, all);
+                assert!(used <= round, "{range:?}: {used}");
+                match (n.unwrap(), want) {
+                    (Some(n), Some(want)) => {
+                        assert!((n - want).length() < 1e-12, "{range:?}: {n:?}");
+                    }
+                    (n, want) => assert_eq!(n, want, "{range:?}"),
+                }
+                // the last unit is needed, whether the answer is a normal or none
+                let (short, _) = look(&s, side, range, [used - 1, u64::MAX]);
+                assert!(matches!(short, Err(InsertError::Exhausted(_))), "{range:?}");
+            }
+        }
+        let s = tube(1000);
+        let used = look(&s, 1000, [4.25, 4.75], all).1;
+        assert!(used >= 4 * 500, "{used}");
+        for part in [1, 700, used / 2, used - 100] {
+            let (short, _) = look(&s, 1000, [4.25, 4.75], [part, u64::MAX]);
+            assert!(
+                matches!(short, Err(InsertError::Exhausted(_))),
+                "{part} of {used}"
+            );
+            let (halted, spent) = look(&s, 1000, [4.25, 4.75], [u64::MAX, part]);
+            assert!(
+                matches!(halted, Err(InsertError::Stopped)),
+                "{part} of {used}"
+            );
+            assert!(spent <= part + 4, "{spent} for {part}");
         }
     }
 }
