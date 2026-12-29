@@ -216,6 +216,7 @@ mod foot_touches_side;
 mod full_faces;
 mod full_roll_over;
 mod full_round;
+mod full_round_hole;
 mod full_round_on_floor;
 mod full_round_past;
 mod full_rounds_far;

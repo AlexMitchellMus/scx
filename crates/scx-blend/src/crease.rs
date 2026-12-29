@@ -10756,7 +10756,42 @@ fn all_apart(
     Ok(true)
 }
 
+/// #1983: the two square corners on opposite edges of one wall, rounded
+/// equally. In the direction of the foot on the wall each cut extends one
+/// radius from its edge. Equality leaves just the common generator. Use the
+/// radius itself, as the setback computed through tan(pi/4) can round up.
+/// The test is for the whole straight sweeps, independent of the end cuts.
+fn opposite_rounds(r: &Round, o: &Round) -> bool {
+    use scx_num::expansion::{dot3, vec3};
+
+    let (Some((_, a)), Some((_, b))) = (r.circle, o.circle) else {
+        return false;
+    };
+    if a != b || r.edge == o.edge || r.taper.is_some() || o.taper.is_some() {
+        return false;
+    }
+    let foot = |x: &Round, face| match x.faces {
+        [f, g] if f == face && g != face => Some(x.feet),
+        [f, g] if g == face && f != face => Some([x.feet[1], x.feet[0]]),
+        _ => None,
+    };
+    let Some(wall) = r.faces.into_iter().find(|f| o.faces.contains(f)) else {
+        return false;
+    };
+    let (Some([across, side]), Some([back, other])) = (foot(r, wall), foot(o, wall)) else {
+        return false;
+    };
+    // Both axes and both outer feet must be parallel to the separating plane.
+    across == -back
+        && side == other
+        && [r.dir, o.dir, side]
+            .into_iter()
+            .all(|v| dot3(&vec3(v), &vec3(across)).sign() == 0)
+        && crate::trace::holds_diameter(r.start, o.start, across, a)
+}
+
 /// Whether the regions of two straight rounds, each between its end cuts, are proved apart:
+/// - the equal halves of a full round or short of it ([`opposite_rounds`]); or
 /// - the two are cut by one plane, each kept on its own side (the mitre where they meet, or
 ///   one planar end face both end on from either side, [`back_to_back`], row `PF989`), so
 ///   they share a face there and nothing else; or
@@ -10796,6 +10831,10 @@ fn apart((r, rc): (&Round, &[Cut; 2]), (o, oc): (&Round, &[Cut; 2]), gap: f64) -
     // away in either order
     let on_wall = |c: &[Cut; 2], e: EdgeId| c.iter().any(|c| c.wall == Some(e));
     if on_wall(rc, o.edge) && on_wall(oc, r.edge) {
+        return true;
+    }
+    // An added corner can reach beyond the straight section.
+    if rc.iter().chain(oc).all(|c| c.gap.is_none()) && opposite_rounds(r, o) {
         return true;
     }
     let sides = |x: &Round, c: &[Cut; 2]| {
@@ -15266,6 +15305,38 @@ mod tests {
         assert!(hole.behind(Point3::new(19.0, 0.0, 15.0), 8.0, z, tol));
         assert!(!hole.behind(Point3::new(19.0, 0.0, 15.0), 9.5, z, tol));
         assert!(!hole.behind(Point3::new(19.0, 0.0, 20.0), 8.0, z, tol));
+    }
+
+    #[test]
+    fn opposite_rounds_may_touch_but_not_overlap() {
+        let body = scx_make::block(
+            &Frame::WORLD,
+            [Length::from_mm(1.0); 3],
+            &mut scx_brep::op::PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        let gap = body.resolution().zone().mm();
+        let mut faces = body.faces().map(scx_brep::Face::id);
+        let [wall, low, high] = core::array::from_fn(|_| faces.next().unwrap());
+        let (mut r, rc) = chamfer(&body, 0.0, 0.0, 1.0);
+        r.faces = [wall, low];
+        r.circle = Some((r.feet[0] + r.feet[1], 1.0));
+        for (width, expected) in [
+            (2.0_f64.next_down(), false),
+            (2.0, true),
+            (2.0_f64.next_up(), true),
+        ] {
+            let (mut o, oc) = chamfer(&body, 0.0, width, -1.0);
+            o.edge = body.edges().nth(1).unwrap().id();
+            o.faces = [high, wall];
+            o.feet.swap(0, 1);
+            o.circle = Some((o.feet[0] + o.feet[1], 1.0));
+            assert_eq!(apart((&r, &rc), (&o, &oc), gap), expected);
+            assert_eq!(apart((&o, &oc), (&r, &rc), gap), expected);
+            o.faces = [high, low];
+            assert!(!apart((&r, &rc), (&o, &oc), gap));
+        }
     }
 
     #[test]

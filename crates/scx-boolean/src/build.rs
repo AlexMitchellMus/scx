@@ -4092,7 +4092,8 @@ fn joined_of(m: &Imprint, faces: &[FaceId], survivor: FaceId) -> Joined {
 /// angle are one over a short face's box and apart over a long one's (PF2592, a sweep's run
 /// carried 0.008 mm past a corner of 2.3e-5 rad beside the next run's 30 mm wall, 6.9e-4 mm
 /// off at its far end), and one merged face would be written on the survivor's plane and
-/// miss the other's far edge. Every other kind is asked both ways round and both must answer
+/// miss the other's far edge. Two cylinders must keep their plane tangencies (#1983).
+/// Every kind but planes is asked both ways round and both must answer
 /// coincident (PF2605 made the cone pair's one-cone test independent of the order), so for
 /// them the second ask only confirms.
 ///
@@ -4134,6 +4135,17 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> Result<bool, BooleanError>
     )?) {
         return Ok(false);
     }
+    // A strip between two rounds can go, leaving them one rail, without putting both on
+    // one cylinder. Moving either axis onto the other would break the tangency at its far
+    // rail. At exactly the full round the axes agree and the two faces still merge (PF4667).
+    if let (Surface::Cylinder(c), Surface::Cylinder(d)) = (s0, s1)
+        && (c.radius().mm() - d.radius().mm()).abs()
+            <= rounding_of_copies(c.radius().mm().max(d.radius().mm())).mm()
+        && c.frame().z().cross(*d.frame().z()).length() <= FRAMES_ROUNDING
+        && (moves_tangency(ops.of(k0.side), f0, c, d) || moves_tangency(ops.of(k1.side), f1, d, c))
+    {
+        return Ok(false);
+    }
     // Other kinds both ways round, so the answer does not hang on which face is met first.
     // perf: a second closed form per pair of faces met across an edge, asked only when the
     // first finds them coincident (cached per operand-face pair).
@@ -4144,6 +4156,45 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> Result<bool, BooleanError>
         a0,
         crate::geom::rims([f1, f0], ops.a.resolution()),
     )?))
+}
+
+/// Would moving a cylindrical face to a parallel cylinder of the same radius lose a plane
+/// tangency? A tangent plane is parallel to the axis and one radius from it. Read both
+/// distances to the rounding of copies: the contact tolerance that joined the rails
+/// allows a shift of the whole quarter cylinder (#1983).
+// perf: the edges of a cylinder only for a coincident pair with distinct axes.
+fn moves_tangency(
+    body: &Brep,
+    f: scx_brep::Face<'_>,
+    c: &scx_surface::Cylinder,
+    d: &scx_surface::Cylinder,
+) -> bool {
+    let (a, b) = (c.frame().origin(), d.frame().origin());
+    let z = c.frame().z().as_vec();
+    let r = c.radius().mm();
+    let size = size_of(&[a, b]).max(r);
+    if (b - a).cross(z).length() <= rounding_of_copies(size).mm() {
+        return false;
+    }
+    for edge in f.uses().map(scx_brep::Use::edge) {
+        for fin in edge.fins() {
+            let Some(face) = body.face(fin.face) else {
+                continue;
+            };
+            let Surface::Plane(p) = face.surface() else {
+                continue;
+            };
+            let (o, n) = (p.frame().origin(), p.frame().z().as_vec());
+            let round = rounding_of_copies(size.max(size_of(&[o]))).mm();
+            if n.dot(z).abs() <= FRAMES_ROUNDING
+                && (n.dot(a - o).abs() - r).abs() <= round
+                && (n.dot(b - o).abs() - d.radius().mm()).abs() > round
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Whether each corner of the plane face `f` stays within `tol` where `f` is moved onto the plane

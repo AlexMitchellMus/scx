@@ -4333,18 +4333,30 @@ fn plan_body(
         };
         // row PF2602: a lone edge traced from a quarter in (its middle's foot off its face)
         // keeps that trace only where each rail leaves onto an end face at its end (the
-        // end face cuts the round there, as the pin's trace from the end sections does);
-        // any other leave stays off its face, for the roll, the crease
+        // end face cuts the round there, as the pin's trace from the end sections does).
+        // A start beside a hole may also leave onto its rim (#1983).
+        // Any other leave stays off its face, for the roll, the crease
         // trim and the traces past the face, as before
         // perf: on a lone edge at a corner, or behind a curved end face (row PF5487),
         // that stays off, the quarter's run is traced, then dropped
         let traced = match traced {
             Ok(t)
-                if let Some((edge, face)) = t.lone_off()
-                    && !lone_on_end_faces(body, &t, &bridges, neighbours, budget, stop)
-                        .map_err(|cause| PlanError::trace(ask, cause))? =>
+                if let Some((edge, off)) = t.lone_off()
+                    && !lone_on_end_faces(
+                        body,
+                        &t,
+                        off.opening.then_some(off.face),
+                        &bridges,
+                        neighbours,
+                        budget,
+                        stop,
+                    )
+                    .map_err(|cause| PlanError::trace(ask, cause))? =>
             {
-                Err(TraceError::StartsOutside { edge, face })
+                Err(TraceError::StartsOutside {
+                    edge,
+                    face: off.face,
+                })
             }
             t => t,
         };
@@ -9074,7 +9086,8 @@ fn holds_section(body: &Brep, run: &Run, g: FaceId, t: f64, reach: f64) -> bool 
 
 /// Row `PF2602`: whether every rail of a lone edge's run leaves onto a face holding the
 /// vertex at that end (an end face, which cuts the round there), plane or not (row PF5487: a
-/// screw blade's helicoid flanks). A leave not settled is the plan's [`Overflow::Unsettled`]
+/// screw blade's helicoid flanks), or across an inner loop on the plane where the
+/// middle was in a hole. A leave not settled is the plan's [`Overflow::Unsettled`]
 /// as on any run.
 ///
 /// # Errors
@@ -9083,6 +9096,7 @@ fn holds_section(body: &Brep, run: &Run, g: FaceId, t: f64, reach: f64) -> bool 
 fn lone_on_end_faces(
     body: &Brep,
     t: &Trace,
+    opening: Option<FaceId>,
     bridges: &[crate::tight::Bridge],
     neighbours: bool,
     budget: &mut Budget,
@@ -9099,6 +9113,12 @@ fn lone_on_end_faces(
     Ok(got.read.iter().all(|l| {
         ev.get(l.end())
             .is_some_and(|&v| face_holds(body, l.onto(), v))
+            || opening.is_some_and(|wall| {
+                run.faces().get(l.rail()) == Some(&wall)
+                    && body
+                        .edge(l.edge())
+                        .is_some_and(|e| e.uses_on(|f| f.id() == wall).any(|u| u.lp().index() > 0))
+            })
     }))
 }
 
