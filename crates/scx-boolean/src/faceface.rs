@@ -15338,6 +15338,105 @@ type Dips = BTreeMap<(Side, EdgeId, FaceId), Vec<Point3>>;
 /// The share of the resolution [`surface_crossings`] reads at.
 const FINE: f64 = 1.0 / 1024.0;
 
+/// The most control points [`turns_with`] walks of a curve or a net, each paid for before: one with more
+/// is left to the search.
+const TURNING_POINTS: usize = 1 << 12;
+
+/// Whether the edge curve `e` is a circle that turns with the wall `wall`, one revolved about an axis: its
+/// centre on the axis and its plane square to it, so that no point of it crosses the wall deeper than
+/// `within`.
+///
+/// Turned about the axis, the wall comes to lie on itself and such a circle on itself: it keeps one
+/// distance from the wall all the way round, on every sheet the wall has. A curve whose points are all
+/// within `d` of one that turns with the wall, and that comes to the wall anywhere, is within `2 d` of
+/// that place's own turn all the way. So it runs along the wall or clear of it. The wall may stand off
+/// the revolved one it is read as: `d` is that gap, proved from the net's own points and weights
+/// ([`scx_surface::net_revolution_proved`]), and the curve's own together.
+///
+/// The halves of a domed rod are such a pair: one half's rim runs on along the other half's wall. With
+/// the seam inside that half, the face's box is the whole turn and holds the rim, which the search for
+/// crossings leaves undecided (row `PF11101`). Every other pair is that search's.
+///
+/// # Errors
+///
+/// [`BooleanError::Cancelled`] and [`BooleanError::Exhausted`].
+// perf: a few products for a circle and a revolved definition. A net, and a NURBS edge, is walked a few
+// times, a unit for 16 of its points paid before, up to [`TURNING_POINTS`]; the edge then in as many units as
+// it has spans.
+fn turns_with(
+    e: &Curve,
+    wall: &Surface,
+    within: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let mut walk = |points: usize| -> Result<bool, BooleanError> {
+        if points > TURNING_POINTS {
+            return Ok(false);
+        }
+        stop.check()?;
+        budget.charge(1 + points as u64 / 16)?;
+        Ok(true)
+    };
+    match e {
+        Curve::Circle(_) => {}
+        Curve::Nurbs(c) if walk(c.points().len())? => {}
+        _ => return Ok(false),
+    }
+    let (o, k, gap) = match wall {
+        Surface::Procedural(p) => match p.definition() {
+            scx_surface::Definition::Revolution(r) => (r.origin(), r.axis().as_vec(), 0.0),
+            _ => return Ok(false),
+        },
+        Surface::Nurbs(n) if walk(n.points().points().len())? => {
+            match scx_surface::net_revolution_proved(n) {
+                Some(r) => (r.centre, r.axis, r.gap),
+                None => return Ok(false),
+            }
+        }
+        _ => return Ok(false),
+    };
+    let size = |q: Point3| (q - Point3::ORIGIN).length();
+    let rounding =
+        |c: Point3, r: f64| 16.0 * f64::EPSILON * (size(o) + size(c) + (c - o).length() + r);
+    // what the gap leaves of the depth for the curve's own distance from the circle
+    let left = 0.5 * within.mm() - gap;
+    let on_axis = |q: Point3| o + k * (q - o).dot(k);
+    match e {
+        Curve::Circle(c) => {
+            let (centre, normal, radius) =
+                (c.frame().origin(), c.frame().z().as_vec(), c.radius().mm());
+            let beside = (centre - on_axis(centre)).length();
+            let lean = (normal - k).length().min((normal + k).length());
+            Ok(beside + radius * lean + rounding(centre, radius) <= left)
+        }
+        Curve::Nurbs(c) => {
+            let at = e.point(c.domain().min());
+            let centre = on_axis(at);
+            let out = at - centre;
+            let radius = out.length();
+            let own = left - rounding(centre, radius);
+            let circle = Frame::new(centre, k, out).and_then(|f| {
+                scx_curve::Circle::new(f, Length::from_mm(radius), scx_num::frame::Sense::Forward)
+                    .ok()
+            });
+            let (Some(circle), Some(own)) = (circle, Accuracy::new(Length::from_mm(own))) else {
+                return Ok(false);
+            };
+            match scx_surface::certificate::on_circle(c, &circle, own, budget, stop) {
+                Ok(proof) => Ok(matches!(
+                    proof,
+                    scx_surface::certificate::Proof::Proved { .. }
+                )),
+                Err(SurfaceError::Exhausted(x)) => Err(BooleanError::of_budget(x)),
+                Err(SurfaceError::Stopped) => Err(BooleanError::Cancelled),
+                Err(_) => Ok(false),
+            }
+        }
+        _ => Ok(false),
+    }
+}
+
 /// Where the edge `ed` of `side` crosses the surface of the face `other` at the rounding's
 /// resolution: where its `dips` are, for [`dip_crossings`], or every place, for [`crossing_runs`].
 fn surface_crossings(
@@ -15362,6 +15461,9 @@ fn surface_crossings(
         return Ok(Vec::new());
     };
     budget.charge(1)?;
+    if turns_with(e, other.surface(), fine.zone(), budget, stop)? {
+        return Ok(Vec::new());
+    }
     let turns = scx_surface::Turns::of(other.surface(), &uv)
         .map_err(|x| crate::given::of_edge_face(x, side, edge, e, other.id()))?;
     let uv = *turns.window();
@@ -20076,5 +20178,240 @@ mod rim_run_tests {
             }
         }
         assert!(told.iter().all(|&n| n >= 2), "{told:?}");
+    }
+}
+
+/// Row `PF11101`: which edges have no crossing with a wall because they turn with it.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod turning_edge_tests {
+    use std::sync::Arc;
+
+    use scx_brep::Document;
+    use scx_curve::{Circle, Curve};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::Proofs;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::{Procedural, Revolution, Surface};
+    use scx_testkit::bodies::made::wire;
+
+    use super::{FINE, Index, surface_crossings, turns_with};
+    use crate::contact::Touched;
+    use crate::error::BooleanError;
+    use crate::geom::{Operands, Side};
+    use crate::tests::flat_walls::sheet;
+
+    const HALF: f64 = core::f64::consts::PI;
+
+    fn knots(v: &[f64]) -> KnotVector {
+        KnotVector::new(1, v.to_vec()).unwrap()
+    }
+
+    /// The crossings of `edge` with the face of `wall` over the box from `lo` to `hi`.
+    fn crossings(
+        edge: &Curve,
+        over: [f64; 2],
+        (wall, lo, hi): (Surface, [f64; 2], [f64; 2]),
+    ) -> Vec<Point3> {
+        let doc = Document::default();
+        let a = wire(edge, Extent1d::new(over[0], over[1]).unwrap(), &doc).unwrap();
+        let (draft, face) = sheet(wall, lo, hi);
+        let b = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let ops = Operands { a: &a, b: &b };
+        let ix = Index::of(ops, &Touched::default(), (&[], &[], &[]), Proofs::Prove);
+        let ed = a.edges().next().unwrap();
+        let other = b.face(face).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        surface_crossings(ops, &ix, (Side::A, ed), other, false, &mut budget, &stop).unwrap()
+    }
+
+    /// Three strips in one net, the face on the last alone: an edge that lies on the first strip, off
+    /// the face, crosses the last. Its nearest places on the net as a whole are all on the first.
+    #[test]
+    fn an_edge_along_another_sheet_of_the_wall_s_net_keeps_its_crossing() {
+        let arch = [[-1.0, 0.0, 0.0], [0.0, 2e-4, 0.0], [1.0, 0.0, 0.0]];
+        let arch = NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            arch.to_vec(),
+            None,
+        );
+        let arch = Curve::Nurbs(Arc::new(arch.unwrap()));
+        let circle = Circle::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+        for g in [2.0, 0.0] {
+            let rows = [(-2.0, 0.0), (2.0, 0.0), (g, 0.1), (-g, -0.1)];
+            let points = rows.iter().flat_map(|&(x, z)| [[x, -2.0, z], [x, 2.0, z]]);
+            let net = NurbsSurface::new(
+                knots(&[0.0, 0.0, 1.0, 2.0, 3.0, 3.0]),
+                knots(&[-2.0, -2.0, 2.0, 2.0]),
+                Net::new(4, 2, points.collect()).unwrap(),
+                None,
+            );
+            let wall = Surface::Nurbs(Arc::new(net.unwrap()));
+            for (edge, over, at) in [
+                (&arch, [0.0, 1.0], Point3::new(0.0, 1e-4, 0.0)),
+                (
+                    &Curve::Circle(circle),
+                    [0.0, HALF],
+                    Point3::new(0.0, 1.0, 0.0),
+                ),
+            ] {
+                let face = (wall.clone(), [2.1, -1.5], [2.9, 1.5]);
+                let got = crossings(edge, over, face);
+                assert_eq!(got.len(), 1, "{g}: {got:?}");
+                assert!((got[0] - at).length() < 1e-7, "{g}: {got:?}");
+            }
+        }
+    }
+
+    /// The wall a slanting line from `(1, 0, 0)` to `(2, 0, 1)` turns about z, in `spans` spans.
+    fn cone(spans: u32) -> Procedural {
+        let n = f64::from(spans);
+        let inner = (0..=spans).map(|i| f64::from(i) / n);
+        let all: Vec<f64> = [0.0]
+            .into_iter()
+            .chain(inner.clone())
+            .chain([1.0])
+            .collect();
+        let points = inner.map(|t| [1.0 + t, 0.0, t]).collect();
+        let line = NurbsCurve::new(knots(&all), points, None).unwrap();
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        let line = Curve::Nurbs(Arc::new(line));
+        let turned = Revolution::new(&line, whole, Point3::ORIGIN, Vec3::Z).unwrap();
+        Procedural::new(turned).unwrap()
+    }
+
+    fn net_of(wall: &Procedural) -> Surface {
+        Surface::Nurbs(Arc::clone(wall.shared_net()))
+    }
+
+    fn ring(centre: Point3, normal: Vec3, radius: f64) -> Circle {
+        let frame = Frame::new(centre, normal, Vec3::X).unwrap();
+        Circle::new(frame, Length::from_mm(radius), Sense::Forward).unwrap()
+    }
+
+    /// The quarter of [`ring`] about z at `(0, 0, 0.5)` as one rational span, its last point `off` too
+    /// high.
+    fn quarter(radius: f64, off: f64) -> Curve {
+        let points = vec![
+            [radius, 0.0, 0.5],
+            [radius, radius, 0.5],
+            [0.0, radius, 0.5 + off],
+        ];
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let weights = vec![1.0, core::f64::consts::FRAC_1_SQRT_2, 1.0];
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(knots, points, Some(weights)).unwrap(),
+        ))
+    }
+
+    fn turns(edge: &Curve, wall: &Surface, budget: &mut Budget) -> Result<bool, BooleanError> {
+        turns_with(
+            edge,
+            wall,
+            Length::from_mm(1e-5 * FINE),
+            budget,
+            &Stop::new(),
+        )
+    }
+
+    /// Off the axis or leaning by more than the resolution, a circle may cross the wall, and is no
+    /// such edge; whether it lies on the wall is not asked. The same of the wall as a net.
+    #[test]
+    fn a_circle_turns_with_a_wall_only_about_its_axis() {
+        let up = Point3::new(0.0, 0.0, 0.5);
+        let wall = cone(1);
+        for wall in [net_of(&wall), Surface::Procedural(Arc::new(wall))] {
+            for (centre, normal, want) in [
+                (up, Vec3::Z, true),
+                (up, Vec3::Z * -1.0, true),
+                (Point3::new(1e-9, 0.0, 0.5), Vec3::Z, true),
+                (Point3::new(1e-8, 0.0, 0.5), Vec3::Z, false),
+                (up, Vec3::new(1e-9, 0.0, 1.0), true),
+                (up, Vec3::new(1e-8, 0.0, 1.0), false),
+                (up, Vec3::X + Vec3::Z, false),
+            ] {
+                for radius in [1.5, 1.7] {
+                    let edge = Curve::Circle(ring(centre, normal, radius));
+                    let got = turns(&edge, &wall, &mut Budget::unlimited());
+                    assert_eq!(got, Ok(want), "{centre:?} {normal:?}");
+                }
+            }
+            for (off, want) in [(0.0, true), (1e-9, true), (1e-8, false), (1e-3, false)] {
+                let got = turns(&quarter(1.5, off), &wall, &mut Budget::unlimited());
+                assert_eq!(got, Ok(want), "{off}");
+            }
+        }
+    }
+
+    /// A net of two spans, each almost half a turn about z at radius `1/128`, whose last point is `e` too
+    /// far out: every point fits the others, and between them the wall is 2e-5 off the circle to both
+    /// sides, crossing it. It is no revolved wall, along either parameter; without the fault it is.
+    #[test]
+    fn a_circle_crosses_a_net_that_only_its_points_read_as_revolved() {
+        let r: f64 = 1.0 / 128.0;
+        let x = r / 131_072.0;
+        let y = (r * r - x * x).sqrt();
+        let net = |e: f64| {
+            let u = -4.0 * x;
+            let v = -((r + e) * (r + e) - u * u).sqrt();
+            let (a, b) = (0.5 * (u + x), 0.5 * (v + y));
+            let m = a * a + b * b;
+            let rows = [
+                (x, -y, 1.0),
+                (1024.0, 0.0, x / r),
+                (x, y, 1.0),
+                (a * r * r / m, b * r * r / m, m.sqrt() / r),
+                (u, v, 1.0),
+            ];
+            let points = rows
+                .iter()
+                .flat_map(|&(x, y, _)| [[x, y, 0.0], [x, y, 1.0]]);
+            NurbsSurface::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap(),
+                knots(&[0.0, 0.0, 1.0, 1.0]),
+                Net::new(5, 2, points.collect()).unwrap(),
+                Some(Net::new(5, 2, rows.iter().flat_map(|q| [q.2; 2]).collect()).unwrap()),
+            )
+            .unwrap()
+        };
+        let edge = Curve::Circle(ring(Point3::new(0.0, 0.0, 0.5), Vec3::Z, r));
+        for (e, want) in [(9e-10, false), (5e-10, false), (-5e-10, false), (0.0, true)] {
+            for n in [net(e).swapped(), net(e)] {
+                let wall = Surface::Nurbs(Arc::new(n));
+                let got = turns(&edge, &wall, &mut Budget::unlimited());
+                assert_eq!(got, Ok(want), "{e:e}");
+            }
+        }
+    }
+
+    /// A net and an edge are paid for before they are walked, one of too many points is not walked at
+    /// all, and a stop is heard.
+    #[test]
+    fn a_wall_s_net_is_paid_for_before_it_is_walked() {
+        let (edge, wall) = (quarter(1.5, 0.0), net_of(&cone(300)));
+        let mut spent = Budget::unlimited();
+        assert_eq!(turns(&edge, &wall, &mut spent), Ok(true));
+        assert!(spent.used() > 40, "{}", spent.used());
+        for limit in 0..spent.used() {
+            let got = turns(&edge, &wall, &mut Budget::new(limit));
+            assert_eq!(got, Err(BooleanError::Exhausted { limit }));
+        }
+        assert_eq!(
+            turns(&edge, &wall, &mut Budget::new(spent.used())),
+            Ok(true)
+        );
+        let mut spent = Budget::unlimited();
+        assert_eq!(turns(&edge, &net_of(&cone(1000)), &mut spent), Ok(false));
+        assert_eq!(spent.used(), 1);
+        let stop = Stop::new();
+        stop.set();
+        let within = Length::from_mm(1e-5 * FINE);
+        let got = turns_with(&edge, &wall, within, &mut Budget::unlimited(), &stop);
+        assert_eq!(got, Err(BooleanError::Cancelled));
     }
 }
