@@ -26,6 +26,13 @@
 //! built without the law, the foot's ball resting on the flat's far edge and the top's round on
 //! it, and says so ([`WarningKind::StepFootKeptItsPlace`]; the owner's D165).
 //!
+//! **A foot on a narrow ledge** (row `PF10632`): a concave pick on planes wider than the flat before it, whose
+//! far edge is sharp and convex, rests on that edge ([`crate::on_edge`]), alone. Asked together with
+//! other picks it was cut flat at the ledge's edge, or refused, as that roll takes a blend of such feet only. Such feet are built
+//! first and the other picks after them ([`Steps::ledges`]), so that together is as one after the other. That is the shape a foot
+//! that keeps its place has too, and the notice stays. Not where another pick meets the foot, or is the ledge's
+//! edge itself, nor beside a step the law builds: those are answered as before.
+//!
 //! **Not at a corner.** A step whose picks, or what runs on smoothly from them, end where another
 //! pick meets them at an angle (a boss's loops with its uprights) is answered as without the law
 //! ([`cornered`]): the corner is made of all its rounds at once, and a turn holds only some.
@@ -44,6 +51,7 @@ use scx_brep::op::{Cx, Done, Mm, Warning, WarningKind, marked};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
@@ -150,7 +158,10 @@ pub(crate) struct Steps {
     pairs: Vec<Step>,
     /// The feet the law leaves where they are.
     kept: Vec<Kept>,
-    /// The picks of the second turn: the feet and the concave picks that run on from them.
+    /// The feet on a narrow ledge, built in the first turn; none beside a pair.
+    ledges: BTreeSet<EdgeId>,
+    /// The picks of the second turn: the feet and the concave picks that run on from them, or every
+    /// pick but the `ledges`.
     later: BTreeSet<EdgeId>,
     /// What finding them charged.
     work: u64,
@@ -312,17 +323,26 @@ pub(crate) fn find(
     }
     let mut budget = cx.budget();
     let found = steps_of(body, asks, &mut budget, cx).and_then(|(pairs, kept)| {
-        let later = later(body, asks, &pairs, &mut budget, cx)?;
+        let mut later = later(body, asks, &pairs, &mut budget, cx)?;
+        let mut feet = BTreeSet::new();
+        if pairs.is_empty() {
+            feet = ledges(body, asks, &mut budget, cx)?;
+            if !feet.is_empty() {
+                let all = asks.iter().flat_map(|a| a.edges.iter().copied());
+                later = all.filter(|e| !feet.contains(e)).collect();
+            }
+        }
         Ok(Steps {
             pairs,
             kept,
+            ledges: feet,
             later,
             work: 0,
         })
     });
     let work = budget.used();
     match found {
-        Ok(steps) if !steps.pairs.is_empty() => {
+        Ok(steps) if !steps.is_empty() => {
             cx.scratch.note_charged(work);
             Ok(Steps { work, ..steps })
         }
@@ -421,6 +441,118 @@ fn steps_of(
     // between the next foot and its own top
     kept.retain(|k| steps.iter().all(|s| s.foot.edge != k.foot));
     Ok((steps, kept))
+}
+
+/// The picked feet that rest on the far edge of a narrow ledge, where other picks are asked with them (module docs);
+/// none where every pick is one, which one blend builds.
+// perf: PF10632: on two picks or more, at each concave round one between planes the lines of its two faces;
+// where one is nearer than the round is wide, its bend
+fn ledges(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<BTreeSet<EdgeId>, InsertError> {
+    let resolution = cx.doc.resolution().approx();
+    let tol = resolution.mm();
+    let mut feet = BTreeSet::new();
+    let all: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let (true, Some(acc)) = (all.len() > 1, Accuracy::new(resolution)) else {
+        return Ok(feet);
+    };
+    for ask in asks {
+        for &e in &ask.edges {
+            budget.charge(1)?;
+            let Some(foot) = Pick::read(body, ask, e, tol) else {
+                continue;
+            };
+            if !cx.promotes() && foot.faces.iter().any(|&f| read_as_other(body, f)) {
+                continue;
+            }
+            if on_ledge(body, &foot, &all, acc, budget, cx)? {
+                feet.insert(e);
+            }
+        }
+    }
+    // the one blend of such feet alone has them all
+    if feet.len() == all.len() {
+        feet.clear();
+    }
+    Ok(feet)
+}
+
+/// Whether the round `foot` is wider than one of its two plane faces, whose far edge is convex and, like the foot's own ends,
+/// no other pick's.
+fn on_ledge(
+    body: &Brep,
+    foot: &Pick,
+    all: &BTreeSet<EdgeId>,
+    acc: Accuracy,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    if concave_edge(body, foot.edge, foot.r, budget, cx)? != Some(true) {
+        return Ok(false);
+    }
+    let [f0, f1] = foot.faces;
+    for (floor, riser) in [(f0, f1), (f1, f0)] {
+        let (Some(low), Some(n)) = (
+            plane_of(body, floor, acc, budget, cx)?,
+            plane_of(body, riser, acc, budget, cx)?,
+        ) else {
+            return Ok(false);
+        };
+        // the floor away from the riser, and how far out the ball touches it
+        let Some(out) = (n - low * n.dot(low)).normalized().map(|v| *v) else {
+            return Ok(false);
+        };
+        let Some(wide) = reach(body, foot, (low, out), (riser, Some(n)), true, tol) else {
+            return Ok(false);
+        };
+        let mut nearest: Option<(f64, EdgeId)> = None;
+        for u in body.face(floor).iter().flat_map(|f| f.uses()) {
+            budget.charge(1)?;
+            let e = u.record().edge;
+            let Some(far) = foot.to(body, e, tol).filter(|_| e != foot.edge) else {
+                continue;
+            };
+            let far = far.dot(out);
+            if far > tol && nearest.is_none_or(|(d, _)| far < d) {
+                nearest = Some((far, e));
+            }
+        }
+        let Some((_, far)) = nearest.filter(|(d, _)| *d < wide - tol) else {
+            continue;
+        };
+        if all.contains(&far) || !sharp_convex(body, far, foot.r, budget, cx)? {
+            continue;
+        }
+        let ends = |e: EdgeId| body.edge(e).map(|e| [e.start().id(), e.end().id()]);
+        let own = ends(foot.edge);
+        let meets =
+            |e: EdgeId| (own.zip(ends(e))).is_none_or(|(a, b)| a.iter().any(|v| b.contains(v)));
+        budget.charge(all.len() as u64)?;
+        return Ok(!all.iter().any(|&e| e != foot.edge && meets(e)));
+    }
+    Ok(false)
+}
+
+/// Whether `e` is a sharp convex edge; no where its bend is not read.
+fn sharp_convex(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    match crate::plan::character(body, e, size, budget, cx.stop) {
+        Ok(at) => Ok(at == crate::plan::Character::Sharp(crate::Bend::Convex)),
+        Err(cause) if crate::carry_on::stops(cause.kind()) || cause.kind() == ErrorKind::Defect => {
+            Err(InsertError::Plan(cause))
+        }
+        Err(_) => Ok(false),
+    }
 }
 
 /// Whether the law would read `face` or an edge of it as another form than the one it is stored in:
@@ -540,9 +672,9 @@ fn later(
 }
 
 impl Steps {
-    /// Whether no step of the request is built by the law.
-    pub(crate) const fn is_empty(&self) -> bool {
-        self.pairs.is_empty()
+    /// Whether the request is built in one turn: no step by the law, no foot on a ledge beside other picks.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pairs.is_empty() && self.ledges.is_empty()
     }
 
     /// `made`, what the request built, with the notice of each foot that kept its place, on the
@@ -576,6 +708,7 @@ impl Steps {
         body: &Brep,
         cx: &mut Cx<'_>,
     ) -> Result<crate::flat::OnPlanes, InsertError> {
+        // a foot on a ledge is alone in its turn or with others like it: it reads its own nets
         let picks = || self.pairs.iter().flat_map(|s| [s.top, s.foot]);
         let net = |f: FaceId| {
             body.face(f)
