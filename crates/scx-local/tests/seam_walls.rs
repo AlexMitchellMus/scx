@@ -15,7 +15,7 @@
     clippy::disallowed_methods
 )]
 
-use scx_boolean::{BooleanError, BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, NurbsSite, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
@@ -204,8 +204,9 @@ fn sectors_with_a_spindle_groove_join_wherever_its_seam_lies() {
 /// side between them, and in the second.
 ///
 /// With the seam opposite the side between them the certified search for the edges on the wall ends
-/// without an answer, and the union may be refused by name under [`Proofs::Prove`] (row `PF11683`).
-/// Sample builds it, and what is built is right in either mode.
+/// without an answer, and under [`Proofs::Prove`] the union may be refused as an edge not intersected
+/// with a net ([`NurbsSite::EdgeSurface`], row `PF11683`), in either order. Sample builds it, and what is
+/// built has the volume of both and no finding in a Full check.
 #[test]
 fn a_groove_s_nearly_whole_turn_takes_the_rest() {
     let cut = groove(3.0);
@@ -218,7 +219,10 @@ fn a_groove_s_nearly_whole_turn_takes_the_rest() {
     for (x, y) in [(&a, &b), (&b, &a)] {
         for proofs in BOTH {
             let made = match with(proofs, |cx| boolean(&x.0, &y.0, BooleanOp::Union, cx)) {
-                Err(BooleanError::Unsupported(_)) if proofs == Proofs::Prove => continue,
+                Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+                    site: NurbsSite::EdgeSurface,
+                    ..
+                })) if proofs == Proofs::Prove => continue,
                 made => made.unwrap().body,
             };
             let found = with(proofs, |cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
