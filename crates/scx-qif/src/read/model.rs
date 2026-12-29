@@ -145,6 +145,12 @@ pub struct ModelBody {
 /// Other sets of the document, such as `AssemblySet`, `ComponentSet`, `PointCloudSet` or
 /// `ViewSet`, are in [`Model::passed_over`].
 ///
+/// The product's lengths, with the tolerances of its edges and vertices, are divided by its
+/// `ScaleCoefficient`, as the schema has it. Its characteristics are not scaled there and not here.
+/// Of `FeatureZones` the schema does not say it: where the coefficient is not 1, a datum target
+/// that states a place or size of its own is named ([`Unread::Undecided`] of `ScaleCoefficient`)
+/// and not read.
+///
 /// The bodies are built with `opts.build`, the STEP reader's options, but for two of them: the
 /// units are `opts.assume_units`, and whether a closed surface is a solid the document says
 /// itself.
@@ -152,7 +158,7 @@ pub struct ModelBody {
 /// # Errors
 ///
 /// [`ReadError`] for bytes that are no QIF 3 document, one beyond a limit, or one whose numbers,
-/// own identifier or units are wrong, so that no reference in it could be trusted.
+/// own identifier, units or scale are wrong, so that no reference in it could be trusted.
 pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model, ReadError> {
     let text = super::xml::decode(bytes, opts.limits.bytes)?;
     let mut passed_over: Vec<String> = Vec::new();
@@ -172,7 +178,12 @@ pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model,
                     | "FeatureZones"
                     | "Characteristics"
             ),
-            "Product" => matches!(name, "GeometrySet" | "TopologySet" | "PartSet" | "RootPart"),
+            "Product" => matches!(
+                name,
+                "Header" | "GeometrySet" | "TopologySet" | "PartSet" | "RootPart"
+            ),
+            // The product's and its parts'.
+            "Header" => return matches!(name, "Name" | "ScaleCoefficient"),
             "GeometrySet" => matches!(name, "PointSet" | "Curve13Set" | "SurfaceSet"),
             "TopologySet" => name != "PointCloudSet",
             "Features" => name == "FeatureNominals",
@@ -211,7 +222,7 @@ fn parts(
         .uuid()?;
     let mut d = Document::new(
         tree.by_id()?,
-        Units::read(root, opts.assume_units)?,
+        Units::read(root, opts.assume_units)?.of_product(root)?,
         opts.limits.work,
     );
     let marks = |a: At<'_, '_>| {

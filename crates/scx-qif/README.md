@@ -47,7 +47,8 @@ It writes no measured results.
   must agree with the named copies, and the local numbers that agreeing copies share are
   named (`unchecked`) as for a plan. `unread()` names opaque rule bodies, other
   measurement methods and resources, unhandled steps, and parts such as work instructions.
-- `read::model`: its part, with its bodies and requirements.
+- `read::model`: its part, with its bodies and requirements. Lengths of the product are divided
+  by its `ScaleCoefficient`; requirements are the part's own.
 - `Header`, `Part`, `Body`, `LengthUnit`: what to write.
 - `Uuid`, `Identified`, `EntityId`: the persistent identifiers.
 - `QifError`, `LeftOut`, `LostIdentifier`: the typed refusals and notes.
