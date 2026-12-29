@@ -27,6 +27,7 @@ use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
 use crate::body::BodyCells;
+use crate::cells::{FaceCell as _, UsesByEdge};
 use crate::id::{EdgeId, FaceId, RegionId, ShellId, VertexId};
 use crate::record::{
     EdgeAdj, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, FaceSide, Fin, LoopRecord, RegionRecord,
@@ -257,12 +258,25 @@ impl<'a, S: Stage> At<'a, S> {
 
     /// The use a fin of `edge` stands for: the first use of `edge` in `fin.sense` in the
     /// face's loops.
+    ///
+    /// perf: a face of up to [`WALKED`] uses is walked. A larger one keeps where its uses are
+    /// ([`UsesByEdge`]), else asking for each of its edges would take the square of their number.
     fn fin_use(self, edge: EdgeId, fin: Fin) -> Option<Use<'a, S>> {
-        self.face(fin.face)?
-            .uses()
-            .find(|u| u.rec.edge == edge && u.rec.sense == fin.sense)
+        let face = self.face(fin.face)?;
+        let mut uses = face.uses();
+        let near = uses
+            .by_ref()
+            .take(WALKED)
+            .find(|u| u.rec.edge == edge && u.rec.sense == fin.sense);
+        if near.is_some() || uses.next().is_none() {
+            return near;
+        }
+        face.use_at(UsesByEdge::of(face.rec).first(edge, fin.sense)?)
     }
 }
+
+/// The most uses of a face read one after another to find one.
+const WALKED: usize = 64;
 
 /// A region.
 #[derive(Clone, Copy)]
@@ -760,7 +774,7 @@ impl<'a, S: Stage> Edge<'a, S> {
         self.adj.fins.iter().copied()
     }
 
-    /// The use behind each fin, in radial order: each found by scanning its face's loops.
+    /// The use behind each fin, in radial order: each found among its face's loops.
     pub fn uses(
         self,
     ) -> impl ExactSizeIterator<Item = S::Look<Use<'a, S>>> + DoubleEndedIterator + Clone {

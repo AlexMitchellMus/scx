@@ -701,16 +701,61 @@ fn compact_renumbers_densely_in_order() {
     );
 }
 
+/// A face of more uses than a search walks keeps where each one is: every edge finds its own use,
+/// also after an edit and in a compacted body, whose edges have other ids.
+#[test]
+fn a_large_faces_uses_are_found_after_an_edit_and_a_compaction() {
+    let mut d = Draft::new();
+    let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let mut point = |x: f64| {
+        let v = d
+            .add_vertex(VertexRecord::new(Point3::new(x, 0.0, 0.0)))
+            .unwrap();
+        d.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))
+            .unwrap()
+    };
+    let edges: Vec<EdgeId> = (0..200).map(|k| point(f64::from(k))).collect();
+    let loops = (0..200).zip(&edges).map(|(k, &e)| {
+        let at = UseGeom::Point(Point2::new(f64::from(k), 0.0));
+        LoopRecord::new(vec![EdgeUse::new(e, Sense::Forward, at)])
+    });
+    let f = d
+        .add_face(FaceRecord::new(plane(), [shell, shell], loops.collect()))
+        .unwrap();
+    let (body, _) = d.finish(&Document::default()).unwrap();
+    let all_found = |b: &Brep, n: usize| {
+        let mut seen = 0;
+        for e in b.edges() {
+            let uses: Vec<_> = e.uses().collect();
+            assert_eq!(uses.len(), 1);
+            assert_eq!(uses[0].edge().id(), e.id());
+            assert_eq!(uses[0].start_uv().x, uses[0].start().point().x);
+            seen += 1;
+        }
+        assert_eq!(seen, n);
+    };
+    all_found(&body, 200);
+
+    let mut d = body.into_draft();
+    d.edit_face(f, |rec| rec.loops.remove(0)).unwrap();
+    d.remove_edge(edges[0]).unwrap();
+    let (body, _) = d.finish(&Document::default()).unwrap();
+    all_found(&body, 199);
+    let (compact, map) = body.compact();
+    assert!(!map.is_identity());
+    all_found(&compact, 199);
+}
+
 #[test]
 fn record_sizes_stay_small() {
     use core::mem::size_of;
     // A face record is its surface by value plus sides and loops; a use its pcurve plus
     // 16 bytes; a vertex its point plus 8.
     // The cells add a once-flag and a pointer per cell: 16 bytes each (research 63 §6.9;
-    // three now: boundary, surface box, uv extent), and a pointer to an edit's seed: 8. The
+    // four now: boundary, surface box, uv extent, uses by edge), and a pointer to an edit's seed: 8. The
     // content hash's cell (research 84 RB5) is a once-flag and a u64: 16 more on a face and
     // on an edge. Where the face was made (`made_over`, PF4971) is one optional pointer: 8.
-    assert!(size_of::<FaceRecord>() <= size_of::<Surface>() + 32 + 48 + 8 + 16 + 8);
+    assert!(size_of::<FaceRecord>() <= size_of::<Surface>() + 32 + 64 + 8 + 16 + 8);
     assert!(size_of::<EdgeUse>() <= size_of::<UseGeom>() + 24);
     assert!(size_of::<VertexRecord>() <= 32);
     assert!(size_of::<EdgeGeom>() <= size_of::<EdgeShape>() + 24 + 16 + 16);

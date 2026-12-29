@@ -166,6 +166,7 @@ impl Brep {
                 }
                 let mut f = FaceRecord::clone(f);
                 f.sides = f.sides.map(shell);
+                f.cells.forget_ids();
                 for u in f.loops.iter_mut().flat_map(|l| &mut l.uses) {
                     u.edge = edge(u.edge);
                 }
