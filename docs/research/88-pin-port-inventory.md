@@ -178105,14 +178105,18 @@ A shaft of 15 between flats at x = 6 and x = -3, the edge at x = 6 chamfered 1.8
 
 ## PF11606 as built (12-29): a full round follows a split wall down to the contact (PR #2398 by maxwxyz, issue #669)
 
-- **What**: where a straight split ends a wall's panel above the ball's contact, the panels named in one side are joined over the straight edges they share, on a working copy; the reach is checked on the outline that is left, the round is built once, and the part of a split below the contact is put back (`full/split.rs`, `split_back::restore`). The body is the unsplit wall's.
+- **What**: where a straight split ends a wall's panel above the ball's contact, the panels named in one side are joined over the straight edges they share, on a working copy; the reach is checked on the outline that is left, the round is built once, and the part of a split below the contact is put back. It holds for named panels of one plane with straight splits, on the straight strip of `full/split.rs` (`split_back::restore`). The body is the unsplit wall's.
 - **Ours on top.**
   - A panel named although it begins just below the contact was refused (`Between`), by 1e-6 as by 7. It is the same wall: the split out of reach stays an edge, and the panel is asked for no edge at the middle.
   - A wall split along the run and across it, a half of it split along, a split that bends and one that an opening parts were refused (`Unread`, `SplitBack`): only the splits met on the way down were taken out. Every split the ball reaches is, and one out of reach whose two panels are joined elsewhere.
   - A slant that ends on the middle's edge was `TooShort`. The edge along the middle is joined there too, which the blend needs.
   - The name of the refusal for a strip left out hung on the order of the faces. It is `TooShort` above the contact and `Apart` below it.
-- **Measured**: 186 split ribs and grooves, each in two orders and both proof modes, splits 0.5 to 12 deep, level, slanted, bent, crossed and in three columns, turned and 1e6 mm out: every one built has the unsplit wall's volume within 1e-6 and checks clean.
+  - Only the ends of the splits taken out are joined (`Draft::join_edges_among`): a vertex of the part's own stays, also between two of them on one edge, and where no split goes the part is not touched.
+  - `TooShort` names the panel at the place where the joined wall ends, or one of two over one ledge, not one whose split only lies as deep.
+- **Measured**: 188 split ribs and grooves, each in two orders and both proof modes, splits 0.5 to 12 deep, level, slanted, bent, crossed and in three columns, turned and 1e6 mm out: each has the unsplit wall's volume within 1e-6 and checks clean.
 - **Refused by name**: a slot or a strip left out in the ball's reach, a lower panel under a part of the run, NURBS planes (`NotFlat`, as unsplit).
-- **Left as it was**: an edge along the middle in two pieces between the same two faces, on walls that are not split, is `TooLarge` with a fit of 0.
+- **Left as it was**: an edge along the middle in two pieces between the same two faces is `TooLarge` with a fit of 0 on a wall that is not split (row PF11705), and so on a split one, where no split taken out ends there.
+- **A split at the limit**: which splits are joined is decided with less than the resolution between a split and the contact, give or take the rounding along the depth. Whether the plain blend then keeps a strip that thin is row PF11706's.
 - **Left of step 3:** faces from a curved trace, several middle faces, leaning walls that run together, split walls in a call of several asks.
-- Tests: `full_split_walls.rs`. sampled: none. retries: none. slow-downs: a merge and an imprint where a side is joined, nothing elsewhere.
+- Tests: `full_split_walls.rs`, scx-brep `heal.rs`. sampled: none. retries: none of scx's own; `imprint_met` sends the splits to be put back again without one that cuts nothing of the wall, so a face may be imprinted more than once.
+- slow-downs: where a side is joined, a merge and those imprints. With 8, 16, 32, 64 and 128 slants through the contact, all joined and put back, a call takes 1.5, 2.5, 7, 39 and 311 ms and charges 954, 1,328, 2,609, 6,451 and 18,891 units: past some 32 the time grows faster than the splits and than the charge. At 128 the merge and the joins are 0.6 ms and one imprint 6 ms. The rest is the history: each piece put back comes from every panel joined, and `Changes::then` reads them all for each. Strips that lie below the contact cost what they cost unnamed.
