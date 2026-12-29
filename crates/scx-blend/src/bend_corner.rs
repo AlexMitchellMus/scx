@@ -41,12 +41,14 @@
 mod sampled;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::sets_the_stop;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::sync::Arc;
 
-use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::{Brep, Changes, Document, Draft, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{DecisionSite, Owed, Proofs};
@@ -104,7 +106,7 @@ impl Work<'_> {
     fn pay(&mut self, units: u64) -> Result<(), Halt> {
         self.budget.charge(units).map_err(Halt::Exhausted)?;
         #[cfg(test)]
-        tests::sets_the_stop(self.stop);
+        sets_the_stop(self.stop);
         self.poll()
     }
 
@@ -687,10 +689,15 @@ impl Outline {
         work: &mut Work<'_>,
     ) -> Result<Self, Miss> {
         let pair = some(body.edge_face_pair(edge))?;
-        let flat = |f: FaceId| body.face(f)?.outward_flat().map(|(_, n)| n);
-        let caps = (pair.into_iter().zip([1, 0]))
-            .find_map(|(f, other)| Some((f, *pair.get(other)?, flat(f)?)));
-        let (base, wall, out) = some(caps.filter(|(f, w, _)| f != w))?;
+        let [one, two] = pair;
+        let mut cap = None;
+        for (f, w) in [(one, two), (two, one)] {
+            if let Some(n) = flat(body, f, work)? {
+                cap = Some((f, w, n));
+                break;
+            }
+        }
+        let (base, wall, out) = some(cap.filter(|(f, w, _)| f != w))?;
         // the ball is in the solid where the wall runs down from the rim into it
         let EdgeShape::Curve { curve, interval } = some(body.edge(edge))?.shape() else {
             return Err(Miss::Nothing);
@@ -871,6 +878,16 @@ impl Outline {
         }
         Ok(true)
     }
+}
+
+/// The unit normal out of the solid of `face` where it is flat, its net's points paid for as they are read.
+fn flat(body: &Brep, face: FaceId, work: &mut Work<'_>) -> Result<Option<Vec3>, Halt> {
+    work.pay(1)?;
+    let Some(face) = body.face(face) else {
+        return Ok(None);
+    };
+    let read = face.outward_flat_by(|units| work.pay(units))?;
+    Ok(read.map(|(_, n, _)| n))
 }
 
 /// The unit normal out of the solid on `face` beside `p`.
@@ -1177,22 +1194,39 @@ pub(crate) fn bends(
     Ok(found)
 }
 
+/// The asks and edges gone over in a search for bends, paid for in blocks across the asks.
+#[derive(Default)]
+struct Scan(usize);
+
+impl Scan {
+    /// The asks and edges a payment is for.
+    const BLOCK: usize = 64;
+
+    /// One more: its block is paid for before the first of it, and the stop asked for at each.
+    fn next(&mut self, work: &mut Work<'_>) -> Result<(), Halt> {
+        if self.0.is_multiple_of(Self::BLOCK) {
+            work.pay(1)?;
+        }
+        self.0 += 1;
+        work.poll()
+    }
+}
+
 /// The bends as [`bends`] reads them at samples. A rim is taken with all its bends or not at all.
 fn found(body: &Brep, asks: &[BlendAsk], budget: &mut Budget, stop: &Stop) -> Result<Found, Halt> {
     let work = &mut Work { budget, stop };
     let mut out = Found::default();
     let mut picks = None;
+    let mut scan = Scan::default();
     for (index, ask) in asks.iter().enumerate() {
+        scan.next(work)?;
         let (Size::Radius(big), Section::Circle) = (&ask.size, ask.section) else {
             continue;
         };
         let big = big.mm();
         let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
-        for (i, &edge) in ask.edges.iter().enumerate() {
-            if i % 64 == 63 {
-                work.pay(1)?;
-            }
-            work.poll()?;
+        for &edge in &ask.edges {
+            scan.next(work)?;
             // the cheap test first: a spline that may bend so
             let Some(EdgeShape::Curve { curve, interval }) =
                 body.edge(edge).map(scx_brep::Edge::shape)
@@ -1702,6 +1736,65 @@ pub(crate) fn cut(
     Ok(Some(cut))
 }
 
+/// The uses on the outlines of the faces whose edges are split, those the splits made too: a split goes over every
+/// use of each face beside its edge.
+#[derive(Default)]
+struct Outlines(BTreeMap<FaceId, u64>);
+
+impl Outlines {
+    /// Pays for `edge` of `body` split at `cuts` places, before it is.
+    fn pay_split(
+        &mut self,
+        body: &Brep,
+        edge: EdgeId,
+        cuts: usize,
+        work: &mut Work<'_>,
+    ) -> Result<(), Halt> {
+        // a seam's face is beside it twice and gains twice, and is gone over once
+        let mut beside: BTreeMap<FaceId, u64> = BTreeMap::new();
+        for fin in body.edge(edge).into_iter().flat_map(scx_brep::Edge::fins) {
+            work.pay(1)?;
+            *beside.entry(fin.face).or_default() += 1;
+        }
+        for (face, held) in beside {
+            let uses = if let Some(&uses) = self.0.get(&face) {
+                uses
+            } else {
+                let mut uses = 0;
+                for l in body.face(face).into_iter().flat_map(scx_brep::Face::loops) {
+                    work.pay(1)?;
+                    uses += l.uses().len() as u64;
+                }
+                uses
+            };
+            work.pay(uses)?;
+            self.0.insert(face, uses + held * cuts as u64);
+        }
+        Ok(())
+    }
+}
+
+/// The edges of `draft`, which is `body` still, split at the places `at` in the order of their edges; the new
+/// pieces of each.
+fn split(
+    body: &Brep,
+    draft: &mut Draft,
+    at: &[Uncut],
+    work: &mut Work<'_>,
+) -> Result<BTreeMap<EdgeId, Vec<EdgeId>>, Miss> {
+    let mut made = BTreeMap::new();
+    let mut outlines = Outlines::default();
+    for run in at.chunk_by(|a, b| a.edge == b.edge) {
+        work.pay(run.len() as u64)?;
+        let edge = some(run.first())?.edge;
+        outlines.pay_split(body, edge, run.len(), work)?;
+        let ts: Vec<f64> = run.iter().map(|r| r.at).collect();
+        let new = some(draft.split_edge_at(edge, &ts).ok())?;
+        made.insert(edge, new.into_iter().map(|n| n.1).collect());
+    }
+    Ok(made)
+}
+
 /// [`cut`] at the contacts of `bends`.
 fn cut_at(
     body: &Brep,
@@ -1718,14 +1811,7 @@ fn cut_at(
     // the body is copied, and read whole when it is finished
     work.pay(body.edges().len() as u64)?;
     let mut draft = body.edit();
-    let mut made: BTreeMap<EdgeId, Vec<EdgeId>> = BTreeMap::new();
-    for run in at.chunk_by(|a, b| a.edge == b.edge) {
-        work.pay(run.len() as u64)?;
-        let edge = some(run.first())?.edge;
-        let ts: Vec<f64> = run.iter().map(|r| r.at).collect();
-        let new = some(draft.split_edge_at(edge, &ts).ok())?;
-        made.insert(edge, new.into_iter().map(|n| n.1).collect());
-    }
+    let made = split(body, &mut draft, &at, work)?;
     let (cut, changes) = some(draft.finish(&doc).ok())?;
     let mut out = Cut {
         body: cut,

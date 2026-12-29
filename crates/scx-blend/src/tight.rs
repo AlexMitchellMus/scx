@@ -69,7 +69,7 @@ use std::sync::Arc;
 
 use scx_bodyq::BodyqError;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UvSide, VertexId};
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Resolution;
@@ -564,9 +564,7 @@ pub(crate) fn on_face_within(
     let Some(face) = body.face(f) else {
         return Ok(None);
     };
-    // the face's loops are read for the side
-    let uses = face.uses().count() as u64;
-    budget.charge(1 + uses / 16).map_err(Halt::Exhausted)?;
+    budget.charge(1).map_err(Halt::Exhausted)?;
     stop.check().map_err(|_| Halt::Stopped)?;
     let at = match face.surface().invert(point, None, None, budget, stop) {
         Ok(found) => found.foot().at,
@@ -577,13 +575,32 @@ pub(crate) fn on_face_within(
     if exceeds(face.surface().point(at).distance(point), tol) {
         return Ok(Some(false));
     }
-    Ok(match face.contains_uv(at) {
+    // the boundary is read and paid for first, then the look at it
+    let before = budget.used();
+    match face.read_region_within(budget, stop) {
+        Ok(()) => {}
+        Err(CurveError::Exhausted(x)) => return Err(Halt::Exhausted(x)),
+        Err(CurveError::Stopped) => return Err(Halt::Stopped),
+        Err(_) => return Ok(None),
+    }
+    let side = face.contains_uv_by(at, |units| {
+        budget.charge(units).map_err(Halt::Exhausted)?;
+        #[cfg(test)]
+        crate::bend_corner::sets_the_stop(stop);
+        stop.check().map_err(|_| Halt::Stopped)
+    })?;
+    let read = budget.used().saturating_sub(before);
+    Ok(match side {
         None => None,
         Some(UvSide::Inside) => Some(true),
         Some(UvSide::Near) => Some(!strict),
         // perf: an edge read only where the uv side puts the point outside, on a bridge's
         // room proof (one per wall)
         Some(UvSide::Outside) if !strict => {
+            // the side is looked for once more there and the loops gone over for their edges, each of
+            // which it pays for
+            budget.charge(read).map_err(Halt::Exhausted)?;
+            stop.check().map_err(|_| Halt::Stopped)?;
             match scx_bodyq::face_contains(body, f, point, budget, stop) {
                 Ok(on) => Some(on),
                 Err(e) => match halt_of(e) {

@@ -177903,6 +177903,9 @@ A sheet of several faces round one axis could be extended past the room its othe
 - **Work.** All of it is on the blend's budget and stop: a unit a place read on the outline, more at a high degree, before it is read, found or not; so
   also for the largest size named in a refusal (up to 80 sizes solved) and for each place and row of a fit. A halt is never taken for a rim
   without a corner. What a rim costs to read is in the blend's report whether or not it is cut.
+  Where a point lies on a face is paid for by what the face's boundary comes to and then by each step of the look at it (`Face::contains_uv_by`),
+  a cap on a net by its points, a split by the uses on the outlines beside its edge, earlier splits' too (k contacts on one cap are k^2 uses), and
+  the search over the asks in blocks of 64, however few edges each has.
 - **Truths.** Integrals over the outline outside the kernel, the ball's part by two separately written methods that agree within 3e-6 mm3.
 - **Not here.** Chamfers and other sections, walls that are not square to the cap, sloping or curved caps, bends of constant radius (PF7558's or
   refused as before), Prove (`Owed::BendRolled`: the size is refused as before).

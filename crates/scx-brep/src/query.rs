@@ -931,6 +931,22 @@ impl<S: Stage> Face<'_, S> {
     pub fn contains_uv(self, p: Point2) -> Option<UvSide> {
         Boundary::of(self.rec).side(self.rec, p)
     }
+
+    /// [`Face::contains_uv`] for a caller that pays for it or may stop it: `charge` is told before each step
+    /// of the look what it comes to, each loop's part of the boundary and each part of a pcurve enclosed near
+    /// the point. The answer is the same. The boundary itself is not told: it is paid for and
+    /// filled by [`Face::read_region_within`] before.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the look.
+    pub fn contains_uv_by<E>(
+        self,
+        p: Point2,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        Boundary::of(self.rec).side_by(self.rec, p, &mut charge)
+    }
 }
 
 impl<'a, S: Stage> Face<'a, S> {
