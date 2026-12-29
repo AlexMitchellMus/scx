@@ -374,3 +374,54 @@ fn a_deep_blend_that_stops_does_so_on_nets_too() {
         }
     }
 }
+
+/// One side of the opening widens behind its front and the other is square, the blend as large as the wall
+/// is thick or near it: its contact is the ceiling's far edge at 3.
+#[test]
+fn a_blend_as_large_as_the_wall_stops_beside_one_square_side() {
+    let mut wrong = Vec::new();
+    // the front's depth and slope, then the back: a slope, or a step 0.2 out
+    for (depth, m, back) in [
+        (2.2, -0.2, Some(0.31)),
+        (2.2, -0.6, Some(0.31)),
+        (2.2, -0.6, Some(1.0)),
+        (0.4, -0.6, None),
+        (1.0, -0.6, None),
+        (2.2, -0.2, None),
+        (2.2, -0.6, None),
+    ] {
+        let y = 15.0 + m * depth;
+        let mut side = vec![[-1.0, 15.0 - m], [depth, y]];
+        match back {
+            Some(k) => side.push([4.0, y + k * (4.0 - depth)]),
+            None => side.extend([[depth, y + 0.2], [4.0, y + 0.2]]),
+        }
+        side.extend([[4.0, -15.0], [-1.0, -15.0]]);
+        side.reverse();
+        let wall = block([0.0, -30.0, 0.0], [3.0, 60.0, 60.0]);
+        let b = cut(&wall, &extrude_xy(polygon(&side), vec![], 15.0, 45.0));
+        for foot in FEET {
+            for cut @ (round, d) in [(true, 2.9), (true, 3.0), (true, 3.1), (false, 3.0)] {
+                let want = stopped(round, d, (30.0, -0.5 * m));
+                match go(
+                    &b,
+                    TOP,
+                    cut,
+                    &styled(EndStyle::Square, foot),
+                    Proofs::Sample,
+                ) {
+                    Ok((_, (off, _))) if (off - want).abs() < 1e-6 => {}
+                    Ok((_, (off, _))) => {
+                        wrong.push(format!(
+                            "{depth} {m} {back:?} {foot:?} {cut:?}: {off} {want}"
+                        ));
+                    }
+                    Err(e) => wrong.push(format!(
+                        "{depth} {m} {back:?} {foot:?} {cut:?}: {want}: {e}"
+                    )),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

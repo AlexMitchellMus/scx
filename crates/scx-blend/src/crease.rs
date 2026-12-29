@@ -5888,25 +5888,62 @@ fn smooth_edge(
     Ok(None)
 }
 
-/// Whether the blend of `e` stops at `v` ([`Plan::stops_at`]) before its rail comes to `p`, where the rail
-/// leaves its face: `p` lies behind the plane of the one flat wall there, to within `tol`. The blend ends on
-/// that plane, and the wall the rail would run into farther on has no part in it (row PF11166).
+/// Whether the blend of `e` stops at `v` ([`Plan::stops_at`]) before its rail on `face` comes to `p`, where the
+/// rail leaves that face: `p` lies behind the plane of the one flat wall there by more than the resolution, and
+/// the face goes on past the rail ([`contact_clear`]). The blend ends on that
+/// plane, and the wall the rail would run into farther on has no part in it (row PF11166).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
 pub(crate) fn stops_before(
     body: &Brep,
     plan: &Plan,
-    (e, v): (EdgeId, VertexId),
+    (e, v, face): (EdgeId, VertexId, FaceId),
     p: Point3,
-    tol: f64,
-) -> bool {
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
     let Some(x) = body.vertex(v).filter(|_| plan.stops_at(e, v)) else {
-        return false;
+        return Ok(false);
     };
     let mut es: Vec<EdgeId> = x.edges().map(scx_brep::Edge::id).collect();
     es.sort_unstable();
     es.dedup();
-    end_face(body, e, &es)
-        .and_then(|g| crate::runout::outward(body, g))
-        .is_some_and(|n| (p - x.point()).dot(n) <= tol)
+    let Some(n) = end_face(body, e, &es).and_then(|g| crate::runout::outward(body, g)) else {
+        return Ok(false);
+    };
+    let from = x.point();
+    if (p - from).dot(n) >= -cx.doc.resolution().approx().mm() {
+        return Ok(false);
+    }
+    let Some(along) = crate::round_into_wall::leaving(body, e, v) else {
+        return Ok(false);
+    };
+    let out = p - from;
+    contact_clear(body, (e, face), out - along * out.dot(along), budget, cx)
+}
+
+/// Whether some of `face` is left past the contact of a blend of `e`, `foot` in from it, at the edge's middle.
+/// Not so for a contact on the face's far edge: an end there keeps the route it has without this.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn contact_clear(
+    body: &Brep,
+    (e, face): (EdgeId, FaceId),
+    foot: Vec3,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let (Some(into), Some(edge)) = (unit(foot), body.edge(e)) else {
+        return Ok(false);
+    };
+    let (a, b) = (edge.start().point(), edge.end().point());
+    let past = a + (b - a) * 0.5 + foot + into * (2.0 * cx.doc.resolution().zone().mm());
+    let on = scx_bodyq::face_contains(body, face, past, budget, cx.stop);
+    Ok(!crate::insert::not_on(on)?)
 }
 
 /// Whether the straight round `r` of one size ends at `v` on a planar wall its edge runs into with both its
@@ -5981,19 +6018,24 @@ fn ends_on_wall(
     let length = (b - a).length();
     // the trace starts at the edge's middle, so a rail not on its face all along is off it there or
     // is found to leave it between the edge's ends
-    let stopped = |p: Point3| {
-        let mut ends = r.ends.into_iter();
-        ends.any(|v| stops_before(body, plan, (r.edge, v), p, tol))
-    };
-    let between = |o: &Overflow| match o {
-        Overflow::Leaves { chain, leave, .. } if *chain == r.chain && !stopped(leave.point()) => {
-            let along = (leave.point - at).dot(run);
-            along > tol && along < length - tol
+    for o in plan.overflows() {
+        let Overflow::Leaves { chain, leave, .. } = o else {
+            continue;
+        };
+        let along = (leave.point - at).dot(run);
+        if *chain != r.chain || along <= tol || along >= length - tol {
+            continue;
         }
-        _ => false,
-    };
-    if plan.overflows().iter().any(between) {
-        return Ok(false);
+        let mut stopped = false;
+        if let Some(&face) = r.faces.get(leave.rail()) {
+            for v in r.ends {
+                let on = (r.edge, v, face);
+                stopped = stopped || stops_before(body, plan, on, leave.point(), budget, cx)?;
+            }
+        }
+        if !stopped {
+            return Ok(false);
+        }
     }
     let on = |face, q, budget: &mut Budget| match scx_bodyq::face_contains(
         body, face, q, budget, cx.stop,

@@ -17903,21 +17903,20 @@ pub(crate) fn into_material(
         if !between || r.covers(leave.edge()) {
             continue;
         }
-        // nor one behind the front plane the blend stops on (row PF11166)
-        let tol = cx.doc.resolution().approx().mm();
-        let end = (r.pieces().ends(body)).and_then(|x| x.get(leave.end()).copied());
-        if end.is_some_and(|v| {
-            let at = (r.at_vertex(body, v), v);
-            crate::crease::stops_before(body, plan, at, leave.point(), tol)
-        }) {
-            continue;
-        }
         // the face the rail leaves: a leave is made from its run's own rail faces
         // (`leave::leaves`), so its rail always indexes them (`onto` is the face across, the
         // wrong one to name)
         let Some(&face) = r.faces().get(leave.rail()) else {
             continue;
         };
+        // nor one behind the front plane the blend stops on (row PF11166)
+        let end = (r.pieces().ends(body)).and_then(|x| x.get(leave.end()).copied());
+        if let Some(v) = end {
+            let at = (r.at_vertex(body, v), v, face);
+            if crate::crease::stops_before(body, plan, at, leave.point(), budget, cx)? {
+                continue;
+            }
+        }
         // the query's error is the refusal's, as the pin's `?` (stopped and out of budget as
         // themselves), never read as "not concave"
         let joint = scx_bodyq::convex_at_param(body, leave.edge(), leave.at(), smooth).map_err(
@@ -19778,8 +19777,15 @@ fn past_end(
     )?;
     if let Some(band) = read.value {
         // a blend that stops needs its contact on the face up to the plane only: the edge's end may lie behind
-        // that (row PF11166)
-        let stops = opts.style_at(past.edge, past.vertex) == crate::EndStyle::Square;
+        // that (row PF11166). Not where the contact is the face's far edge there: that end has its own route
+        let stops = match &band {
+            &WallBand::Strip { into, back, .. }
+                if opts.style_at(past.edge, past.vertex) == crate::EndStyle::Square =>
+            {
+                crate::crease::contact_clear(body, (past.edge, past.face), into * back, budget, cx)?
+            }
+            _ => false,
+        };
         // along the edge's whole length and up to the plane, which a side that is not square to the
         // edge meets short of its end or past it
         if to == PastTo::Material
