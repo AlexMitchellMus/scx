@@ -73,6 +73,20 @@ pub enum BodyCause {
     Density,
 }
 
+/// Why a tolerance frame went out without its filtration specification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FilterLoss {
+    /// A filter was removed, or its source records were not supplied.
+    Missing,
+    /// An unsupported type, an empty parameter list or an unread measure.
+    Unread,
+    /// A reader limit left the list incomplete.
+    Truncated,
+    /// Edition 1 has no filtration specification.
+    Edition,
+}
+
 /// Why a part's semantic PMI does not write ([`crate::pmi`]).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -126,6 +140,13 @@ pub enum PmiCause {
     UnknownModifier {
         /// The modifier's word.
         word: String,
+    },
+    /// The frame would lose its filtration specification.
+    Filter {
+        /// The top frame or which of its lower frames.
+        frame: crate::nets::PmiEntity,
+        /// Why the specification cannot be written.
+        reason: FilterLoss,
     },
     /// More definitions of a tolerance's zone (projections, runouts and that it is not uniform,
     /// together), or more planes it lies by, than the reader takes of one zone: 64 of each.
@@ -303,6 +324,7 @@ impl PmiCause {
             Self::Contradiction(c) => c.name(),
             Self::ModifierRule { .. } => "step_pmi_modifier_rule",
             Self::UnknownModifier { .. } => "step_pmi_unknown_modifier",
+            Self::Filter { .. } => "step_pmi_filter",
             Self::TooManyZoneDefinitions { .. } => "step_pmi_too_many_zone_definitions",
             Self::TooManyDatums => "step_pmi_too_many_datums",
             Self::NeedsDatum => "step_pmi_needs_datum",
@@ -393,6 +415,17 @@ impl fmt::Display for PmiCause {
             ),
             Self::UnknownModifier { word } => {
                 write!(f, "no edition of AP242 has the modifier {word}")
+            }
+            Self::Filter { frame, reason } => {
+                if let crate::nets::PmiEntity::Lower(n) = frame {
+                    write!(f, "lower frame {n}: ")?;
+                }
+                f.write_str(match reason {
+                    FilterLoss::Missing => "its filter was not supplied",
+                    FilterLoss::Unread => "its filter has an unread type or measure",
+                    FilterLoss::Truncated => "its filter list was truncated",
+                    FilterLoss::Edition => "its filter needs edition 2 of AP242",
+                })
             }
             Self::TooManyZoneDefinitions { count } => write!(
                 f,
@@ -946,6 +979,11 @@ pub enum NetCause {
         /// The record.
         record: u64,
     },
+    /// The net depends on an old filtration specification of an edited tolerance.
+    ReplacedFilter {
+        /// The original specification.
+        specification: u64,
+    },
     /// No edition of AP242 has the entity types of all its records: one is of another schema or of
     /// the sender's own ([`Net::edition`](crate::nets::Net::edition)).
     NoEdition,
@@ -981,6 +1019,7 @@ impl NetCause {
             Self::List { .. } => "step_net_list",
             Self::Missing { .. } => "step_net_missing",
             Self::NoForm { .. } => "step_net_no_form",
+            Self::ReplacedFilter { .. } => "step_net_replaced_filter",
             Self::NoEdition => "step_net_no_edition",
             Self::Edition { .. } => "step_net_edition",
         }
@@ -1015,6 +1054,12 @@ impl fmt::Display for NetCause {
             Self::Missing { record } => write!(f, "its record #{record} is missing"),
             Self::NoForm { record } => {
                 write!(f, "its record #{record} has a value with no part-21 form")
+            }
+            Self::ReplacedFilter { specification } => {
+                write!(
+                    f,
+                    "its filtration specification #{specification} was replaced"
+                )
             }
             Self::NoEdition => f.write_str("no edition of AP242 has all its entity types"),
             Self::Edition {
@@ -1517,6 +1562,7 @@ impl scx_brep::Located for PmiCause {
             | Self::Contradiction(_)
             | Self::ModifierRule { .. }
             | Self::UnknownModifier { .. }
+            | Self::Filter { .. }
             | Self::NoItems
             | Self::Letters { .. }
             | Self::UnknownDatum { .. }
@@ -1617,6 +1663,7 @@ impl scx_brep::Located for NetCause {
             | Self::List { .. }
             | Self::Missing { .. }
             | Self::NoForm { .. }
+            | Self::ReplacedFilter { .. }
             | Self::NoEdition
             | Self::Edition { .. } => Vec::new(),
         }

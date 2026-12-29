@@ -14,6 +14,9 @@ use scx_step::write::{
     write_files,
 };
 
+#[path = "filters.rs"]
+mod filters;
+
 const SIZE: V = [40.0, 24.0, 10.0];
 
 /// A file that was read: its bodies and what a caller keeps beside them.

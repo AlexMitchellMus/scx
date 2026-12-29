@@ -1,19 +1,57 @@
 // Written for solidcorex (docs/research/100-step-pmi.md). Apache-2.0.
 //! The filters of a frame, in the order of the two lists in AP242 edition 4.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::exchange::Param;
 
 use super::losses::{FILTRATION, Room, clip, members, word};
-use super::{FrameIds, Reader};
+use super::{FrameIds, On, Reader, Tolerance};
+
+/// What to write with a tolerance frame. When editing an imported requirement, set
+/// [`Tolerance::filtration`] to [`Self::Filters`] with the
+/// edited [`FrameIds::filters`]. This replaces even a specification supplied in kept nets.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Filtration {
+    /// A new requirement without filtration.
+    #[default]
+    None,
+    /// [`on_bodies`](super::on_bodies) found specifications on this source frame. Its records
+    /// can go back unchanged through [`nets`](crate::nets). The writer reports a loss
+    /// if any specification in [`FrameIds::filters`] is missing.
+    FromFile {
+        /// The tolerance frame in the source file.
+        entity: u64,
+        /// The distinct `GPS_FILTRATION_SPECIFICATION` ids in [`FrameIds::filters`].
+        specifications: BTreeSet<u64>,
+    },
+    /// The complete ordered list for this frame. An empty list explicitly removes
+    /// filtration and reports the loss. An unread or truncated list cannot be written
+    /// in part.
+    Filters(Vec<GpsFilter>),
+}
+
+/// Keep just the source identities on the bound frame. Several filters can share
+/// a specification. The caller may have supplied typed values before binding.
+pub(super) fn mark_sources(frames: &mut [Tolerance<On>], ids: &[FrameIds]) {
+    let mut open: Vec<_> = frames.iter_mut().zip(ids).collect();
+    while let Some((frame, source)) = open.pop() {
+        if !source.filters.is_empty() && frame.filtration == Filtration::None {
+            frame.filtration = Filtration::FromFile {
+                entity: source.entity,
+                specifications: source.filters.iter().map(|f| f.specification).collect(),
+            };
+        }
+        open.extend(frame.lower.iter_mut().zip(&source.lower));
+    }
+}
 
 /// One entry of a frame's filtration specification. The owning tolerance is
 /// [`FrameIds::entity`](super::FrameIds::entity). A missing or unreadable list still
 /// gives an entry, so it cannot mean the frame has no filter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GpsFilter {
-    /// The `GPS_FILTRATION_SPECIFICATION`.
+    /// The `GPS_FILTRATION_SPECIFICATION`, zero for a new specification.
     pub specification: u64,
     /// The reference as given, even where it does not lead to a `GPS_FILTER`.
     pub filter: Option<u64>,
@@ -24,6 +62,21 @@ pub struct GpsFilter {
     /// The reader had no room for this entry's measures or for the rest of the list.
     /// The reference and kind are still given. See [`FrameIds::filters_truncated`].
     pub truncated: bool,
+}
+
+impl GpsFilter {
+    /// A new filter. Consecutive entries with the same `specification` go into one
+    /// list. The writer assigns fresh references to the filter and its measures.
+    #[must_use]
+    pub const fn new(kind: FilterKind, parameters: Vec<FilterParameter>) -> Self {
+        Self {
+            specification: 0,
+            filter: None,
+            kind,
+            parameters,
+            truncated: false,
+        }
+    }
 }
 
 /// The choices of `GPS_FILTRATION_ENUMERATION` this reader recognises.
@@ -63,6 +116,17 @@ pub struct FilterLength {
 impl Eq for FilterLength {}
 
 impl FilterLength {
+    /// A finite length in millimetres. New measures have no source ids (both are zero).
+    #[must_use]
+    pub fn from_mm(value: f64) -> Option<Self> {
+        value.is_finite().then_some(Self {
+            measure: 0,
+            unit: 0,
+            value,
+            mm_per_unit: 1.0,
+        })
+    }
+
     /// The number in the file.
     #[must_use]
     pub const fn value(self) -> f64 {

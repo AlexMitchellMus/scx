@@ -1108,12 +1108,9 @@ its second; each of these has a word and a list of measures. One of a tolerance 
 of that tolerance, read or skipped, for each filter: the specification, the filter, the word and the
 values that are lengths, in mm. One that names no filter, or something else, is one entry without a word, and no
 reference is followed past the values, so a ring ends there. The lists count as looked at, as all
-that records share. The record does not hold the filter: the schema does not say which measures a
-word asks for, nor in which order or unit, so a filter that is made could not be checked. So the
-two kinds stay in `unused/kinds.rs`' groups, where an import still counts them and `nets.rs` takes
-them: the filter is written back with its tolerance as the file had it, in edition 2 or later, or
-listed (`Omitted::Net`). A filter of the toleranced feature or of a property is only in the import's
-group, as the file does not say that it is of the tolerance.
+that records share. The schema does not say which measures each word requires or what
+each position means. The reader keeps the original records available to `nets`. A filter of the
+feature or property is independent of one attached directly to the tolerance.
 
 **Reading the filters of a frame (issue 937).** The
 [AP242 edition 4 EXPRESS long form](https://standards.iso.org/iso/ts/10303/-442/ed-7/tech/express/mim_lf.exp)
@@ -1127,8 +1124,8 @@ length a nesting index.
 
 `FrameIds::filters` belongs to the source frame, including a lower frame. An empty list
 means no specification was stated for it. A broken reference or an unrecognised type gives
-`FilterKind::Unread` on that frame. An unread parameter keeps its place. Writing the
-editable tolerance alone still drops the filter, so the loss report keeps `Loss::Filter`.
+`FilterKind::Unread` on that frame. An unread parameter keeps its place. `Loss::Filter` still
+identifies the original records that need to be preserved or replaced.
 
 The limit of 64 losses per record does not limit the frame's filters. The reader allows
 `16 × (entity count + 1024)` entries across the file and as many measures separately.
@@ -1137,6 +1134,37 @@ Where a measure list does not fit, the entry keeps its references and kind with
 keeps one such marker for its first omitted reference. `FrameIds::filters_truncated()`
 reports either limit on the affected frame, independently of `Loss::More` on the report.
 A filter or a measure that many name is read once for the file.
+
+**Writing the filters of a frame (issue 937).** Set `Tolerance::filtration` on each frame.
+For a new requirement the default is `Filtration::None`. After `on_bodies`, a frame with
+filters has `Filtration::FromFile` with its entity number and the distinct specification
+ids in `FrameIds::filters`. Several filters in one specification count only once.
+An unchanged specification can travel in a net mapped to that frame. If even one is
+missing, for instance after `KeptNets::only`, the writer reports the loss on that frame.
+The other nets still write unless strict export refuses the file.
+
+For an edit, take the corresponding `FrameIds::filters`, change the ordered parameters and
+supply the whole list as `Filtration::Filters`. For example, replace the length at the
+chosen position with `FilterParameter::Length` made with `FilterLength::from_mm(1.0)`.
+Use `GpsFilter::new` to author a filter without source references. An empty replacement
+list removes the condition. The old specification no longer applies, even if its net is
+handed back. A different net that needs that specification is reported separately.
+A second frame can still keep the filter and measures it shared with the first.
+
+AP242 editions 2 to 4 take the two types above with nonempty lists of lengths. The
+writer emits one measure per parameter in millimetres, one record per filter and
+one specification per consecutive group with the same source specification on that
+frame. This preserves order within the two lists. A source number never selects the
+value to write. Each frame gets its own references, including a lower frame.
+No claim is made about a filter's application to measurement data.
+
+The filter has its own edition need. In edition 1 the tolerance can remain in the file
+without its filter. A missing, unread or truncated list also leaves the entire condition
+out, including any readable prefix. In each case `plan` and `write` give `Omitted::Filter`
+with the part, record and frame. With `refusing_unwritable` the same cause refuses the
+file before the first instance. The tests in `tests/write/filters.rs` reparse the text,
+check the owners of the three 0.020 mm requirements and look for the old 0.8 mm
+measure even among records no longer referenced.
 
 **Modifiers of a common datum (issue 423, after slice 4).** The modifiers on a
 `DATUM_REFERENCE_COMPARTMENT` whose base is a `COMMON_DATUM_LIST` belong to the whole

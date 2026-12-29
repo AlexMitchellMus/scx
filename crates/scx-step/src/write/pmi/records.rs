@@ -81,11 +81,13 @@ pub(crate) fn needs(
     for record in records.all() {
         needs.add(Element::Pmi { part, record }, first(pmi, record));
     }
+    records.filter_needs(part, needs);
 }
 
 /// Records of a part's PMI, each with its index in its list there.
 #[derive(Default)]
 pub(crate) struct Records<'p> {
+    pub filters: bool,
     pub standard: Option<&'p Standard>,
     pub datums: Vec<(usize, &'p Datum<On>)>,
     pub dimensions: Vec<(usize, &'p Dimension<On>)>,
@@ -206,6 +208,7 @@ pub(crate) struct Held<'p> {
     /// Why each of the others is left out, in the order found: the first is one that goes on its
     /// own account, not because of another.
     pub left: Vec<(Record, PmiCause)>,
+    pub filter_losses: Vec<(Record, PmiCause)>,
 }
 
 /// The datums the records left out take with them.
@@ -261,7 +264,9 @@ impl<'p> Held<'p> {
     /// Every record of `pmi`.
     pub fn all(pmi: &'p Pmi<On>) -> Self {
         Self {
+            filter_losses: Vec::new(),
             records: Records {
+                filters: false,
                 standard: pmi.standard.as_ref(),
                 datums: pmi.datums.iter().enumerate().collect(),
                 dimensions: pmi.dimensions.iter().enumerate().collect(),
@@ -300,7 +305,7 @@ impl<'p> Held<'p> {
     /// that rest on one of them: datums, then dimensions (a size may establish a datum), targets,
     /// tolerances and the notes on them.
     pub(super) fn sift(&mut self, mut own: impl FnMut(Record, One<'p, '_>) -> Check) {
-        let Self { records, left } = self;
+        let Self { records, left, .. } = self;
         let mut lost = Lost::default();
         pass(&mut records.datums, left, Record::Datum, |record, d| {
             own(record, One::Datum(d)).inspect_err(|_| {
@@ -440,6 +445,12 @@ impl<'p> Held<'p> {
                 record,
                 datum: datum.map(str::to_owned),
                 word: word.to_owned(),
+            });
+        }
+        for (record, cause) in &self.filter_losses {
+            out.push(Omitted::Filter {
+                record: *record,
+                cause: cause.clone(),
             });
         }
         out.extend(self.standard_left_out().cloned().map(Omitted::Standard));

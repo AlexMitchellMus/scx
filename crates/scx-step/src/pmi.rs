@@ -118,7 +118,7 @@ pub use dimension::{
 };
 pub use dimension_modifier::{DimensionModifier, Principle};
 pub(crate) use dimensions::MAX_NOTES;
-pub use filter::{FilterKind, FilterLength, FilterParameter, GpsFilter};
+pub use filter::{FilterKind, FilterLength, FilterParameter, Filtration, GpsFilter};
 pub use format::{Format, Unit};
 pub use general::{Allowed, Applies, Cell, General};
 pub(crate) use held::MAX_HELD;
@@ -378,8 +378,8 @@ pub struct FrameIds {
     pub datums: Vec<u64>,
     /// The filters stated directly on this frame, in list order within each specification.
     /// Empty only when none is stated. See [`Self::filters_truncated`] for the reader's limit.
-    /// These are file data, so [`Loss::Filter`] still warns
-    /// that writing the [`Tolerance`] alone would leave them out.
+    /// Supply the edited list in [`Filtration::Filters`] on the corresponding tolerance.
+    /// [`Loss::Filter`] warns that the original records alone need preservation.
     pub filters: Vec<GpsFilter>,
     /// Those of the frames below it, as in [`Tolerance::lower`].
     pub lower: Vec<Self>,
@@ -711,6 +711,8 @@ pub struct OnBodies {
 /// item becomes every item of every body that stands for it, a centre the one face it derives
 /// from. A record with an item that came in as nothing is left out and listed with that item.
 /// What the reader itself left out comes along in the same two lists.
+/// A frame with a source filter gets [`Filtration::FromFile`]. To edit it, supply
+/// [`Filtration::Filters`] with the edited list from its [`FrameIds::filters`].
 #[must_use]
 pub fn on_bodies<'b>(read: &Read, built: impl IntoIterator<Item = &'b Built>) -> OnBodies {
     let mut faces: BTreeMap<u64, Vec<On>> = BTreeMap::new();
@@ -789,11 +791,15 @@ pub fn on_bodies<'b>(read: &Read, built: impl IntoIterator<Item = &'b Built>) ->
             .parts
             .iter()
             .map(|part| {
-                let (pmi, left) = part.pmi.map(on);
+                let (mut pmi, left) = part.pmi.map(on);
+                let ids = part.ids.without(&left);
+                filter::mark_sources(&mut pmi.tolerances, &ids.tolerances);
+                filter::mark_sources(&mut pmi.overall, &ids.overall);
+                filter::mark_sources(&mut pmi.unspecified, &ids.unspecified);
                 PartOnBodies {
                     shape: part.shape,
                     pmi,
-                    ids: part.ids.without(&left),
+                    ids,
                     left,
                 }
             })
@@ -2021,6 +2027,7 @@ impl<'a> Reader<'a> {
             runout: Vec::new(),
             affected_planes: Vec::new(),
             modifiers: held::held_modifiers(e),
+            filtration: Filtration::None,
             per_unit: self.per_unit(e),
             unequal_mm: self.unequal(e),
             upper_limit_mm: self.upper_limit(e),
