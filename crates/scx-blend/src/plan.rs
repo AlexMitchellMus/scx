@@ -1535,11 +1535,9 @@ fn mid_link(
 /// comes to from outside: a crossing behind that wall is past the round's end, not short of it.
 /// Where the side is not shown, the crossing is not held.
 ///
-/// The way from the crossing into the run ([`back_along`]) must come from the same side of each
-/// end face, for every point of the section: a run carried on past a hole's wall leaves the
-/// material there and is outside the hole again beyond it, where the wall no longer cuts it short.
-/// The points of a section carried along a line, or about an axis square to the wall, cross the
-/// wall's height once one way and once the other, so the way they go there tells the two apart.
+/// Every section between the run's end and the crossing must be on that side too
+/// ([`section_clear`]): a run carried on past a hole's wall leaves the material there and is
+/// outside the hole again beyond it, where the wall no longer cuts it short.
 #[allow(clippy::too_many_arguments)]
 fn inside_end_faces(
     body: &Brep,
@@ -1561,7 +1559,6 @@ fn inside_end_faces(
         return Ok(false);
     };
     let from_inside = |out: Vec3<Ivl>| out.dot(into).hi < 0.0;
-    let back = back_along(run, l);
     for (f, inward) in cut {
         let Some(face) = body.face(f) else {
             return Ok(false);
@@ -1579,17 +1576,15 @@ fn inside_end_faces(
         };
         let clear = if net { 2.0 * tol } else { tol };
         let p = lifted(l.point());
-        let held = match &surface {
-            Surface::Plane(_) => EndPlane::of(&surface, inward).is_some_and(|end| {
-                let wall = SectionWall::Plane {
+        let wall = match &surface {
+            Surface::Plane(_) => EndPlane::of(&surface, inward)
+                .filter(|end| {
+                    from_inside(end.normal) && end.is_past(p, stands_within(run, l), clear)
+                })
+                .map(|end| SectionWall::Plane {
                     origin: end.origin,
                     out: end.normal,
-                };
-                from_inside(end.normal)
-                    && end.normal.dot(back).hi < 0.0
-                    && end.is_past(p, stands_within(run, l), clear)
-                    && section_clear(run, l, &wall, clear)
-            }),
+                }),
             Surface::Cylinder(c) => {
                 let (origin, axis) = (c.frame().origin(), (*c.frame().z()).map(Ivl::from));
                 let radius = c.radius().mm();
@@ -1602,30 +1597,23 @@ fn inside_end_faces(
                 } else {
                     (off - Ivl::from(clear)).lo > radius
                 };
-                let wall = SectionWall::Cylinder {
-                    origin,
-                    axis,
-                    radius,
-                    within,
-                };
                 // square to the axis and away from it, of any length
                 let away = axis.cross((at - lifted(origin)).cross(axis));
-                // the distance from the axis falls along the run where the wall is outside of
-                // the material, and grows where it is a hole's: the section is on the one side of
-                // the plane through the axis square to the way
-                let square = axis.cross(back.cross(axis));
-                let turned = SectionWall::Plane {
-                    origin,
-                    out: if within { square } else { -square },
-                };
-                from_inside(if within { away } else { -away })
-                    && short
-                    && section_clear(run, l, &wall, clear)
-                    && section_clear(run, l, &turned, 0.0)
+                (short && from_inside(if within { away } else { -away })).then_some(
+                    SectionWall::Cylinder {
+                        origin,
+                        axis,
+                        radius,
+                        within,
+                    },
+                )
             }
-            _ => false,
+            _ => None,
         };
-        if !held {
+        let Some(wall) = wall else {
+            return Ok(false);
+        };
+        if !section_clear(body, run, l, &wall, clear, budget, stop)? {
             return Ok(false);
         }
     }
@@ -1641,6 +1629,30 @@ fn back_along(run: &Run, l: &Leave) -> Vec3<Ivl> {
         .jet_over::<1>(Ivl::new(a.min(b), a.max(b)), Approach::Above)
         .d;
     if l.end() == 1 { -d } else { d }
+}
+
+/// The half space a section on the material's side of `wall` must be in to be on the side the
+/// run comes to it from, by the way `back` into the run: behind the plane itself, or on the one
+/// side of a cylinder's axis, where the distance from it falls into the run (the wall is outside of
+/// the material) or grows (it is a hole's). A point carried along a line crosses either wall's
+/// height once each way, so this tells the near side of a hole from the far one there. `None`
+/// where the way is not against the plane.
+fn near_side(wall: &SectionWall, back: Vec3<Ivl>) -> Option<SectionWall> {
+    match *wall {
+        SectionWall::Plane { out, .. } => (out.dot(back).hi < 0.0).then_some(*wall),
+        SectionWall::Cylinder {
+            origin,
+            axis,
+            within,
+            ..
+        } => {
+            let square = axis.cross(back.cross(axis));
+            Some(SectionWall::Plane {
+                origin,
+                out: if within { square } else { -square },
+            })
+        }
+    }
 }
 
 /// The plane of an end face, as [`end_planes`] reads it.
@@ -1861,43 +1873,124 @@ fn end_reach(
     (length > 0.0).then_some((length, d))
 }
 
-/// Row `PF4360` (the pin's `seam_cut`, its G6 and run-out gates): whether the section of
-/// `run` at the crossing `l` lies wholly on the material's side of the end face's `wall` by more
-/// than `tol`. An end face that cuts that section, or passes within the
+/// How many times [`section_clear`] halves a stretch between two breaks of the spine. The sections
+/// are nearest the wall at one end of it, the crossing, so only the pieces there are halved often;
+/// [`CLEAR_PIECES`] bounds the work.
+const CLEAR_HALVINGS: usize = 20;
+
+/// The most pieces [`section_clear`] encloses in all, whatever the number of the spine's breaks.
+const CLEAR_PIECES: usize = 256;
+
+/// How many steps from the end to the crossing [`section_clear`] reads under `Proofs::Sample`.
+const CLEAR_STEPS: usize = 8;
+
+/// Row `PF4360` (the pin's `seam_cut`, its G6 and run-out gates): whether every section of
+/// `run` from its edge's end to the crossing `l` lies wholly on the material's side of the end
+/// face's `wall` by more than `tol`. An end face that cuts one of them, or passes within the
 /// tolerance of it, ends the round before its ball rolls on over the seam, and nothing is
-/// rolled on.
+/// rolled on. That holds for a spine of any kind: the sections between are one family, so where
+/// none reaches the wall none has passed it (row `PF11516`).
 ///
 /// The section is the run's own, of any kind, in the plane it lies in: the feet's radii, which
 /// need not be square to the spine ([`scx_surface::blend::Blend::section_behind_over`]).
 ///
-/// The decision site [`Owed::EndReads`]: shown over the crossing's whole stretch of the run on
-/// one branch of stations, and `false` where that is not enclosed; under `Proofs::Sample` read
-/// at its middle.
-fn section_clear(run: &Run, l: &Leave, wall: &SectionWall, tol: f64) -> bool {
+/// The decision site [`Owed::EndReads`]: shown over the whole stretch on one branch of
+/// stations, piece by piece, and `false` where a piece is not enclosed after
+/// [`CLEAR_HALVINGS`] or the whole takes more than [`CLEAR_PIECES`]; under `Proofs::Sample` read at [`CLEAR_STEPS`] steps and at the crossing's
+/// middle, where the way into the run must be from the wall's near side too ([`near_side`]).
+// perf: PF11516: one unit a piece of the spine or a knot before they are read, and one a piece or a
+// step, at most `CLEAR_PIECES` pieces; only for a crossing past the end's plane that every
+// cheaper test has let through
+fn section_clear(
+    body: &Brep,
+    run: &Run,
+    l: &Leave,
+    wall: &SectionWall,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
     let blend = run.blend();
+    let Ok((_, over)) = run.along(body).and_then(|e| e.curve(body)) else {
+        return Ok(false);
+    };
+    let end = if l.end() == 1 { over[1] } else { over[0] };
+    let [a, b] = l.t();
+    let (lo, hi) = (a.min(b).min(end), a.max(b).max(end));
     let [r0, r1] = blend.supports();
     let at = |t: f64| {
         blend
             .station_from(t, [r0.rail().point(t), r1.rail().point(t)])
             .ok()
     };
-    let [a, b] = l.t();
-    let Some(mid) = at(0.5 * (a + b)) else {
-        return false;
+    let mut paid = |n: usize| -> Result<(), crate::flat::Halt> {
+        stop.check().map_err(|_| crate::flat::Halt::Stopped)?;
+        budget
+            .charge(n as u64)
+            .map_err(crate::flat::Halt::Exhausted)
     };
     if ends_read(run.proofs()).is_some() {
-        return blend.section_behind(&mid, wall, tol);
+        paid(1)?;
+        let clear = at(0.5 * (a + b)).is_some_and(|mid| {
+            blend.section_behind(&mid, wall, tol)
+                && near_side(wall, back_along(run, l))
+                    .is_some_and(|near| blend.section_behind(&mid, &near, 0.0))
+        });
+        if !clear {
+            return Ok(false);
+        }
+        for i in 0..=CLEAR_STEPS {
+            paid(1)?;
+            let t = lo + (hi - lo) * (i as f64 / CLEAR_STEPS as f64);
+            if !at(t).is_some_and(|s| blend.section_behind(&s, wall, tol)) {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
     }
     // a stretch of one value is widened: the enclosure is over a stretch
-    let (a, b) = if a < b {
-        (a, b)
+    let (lo, hi) = if lo < hi {
+        (lo, hi)
     } else {
-        (a.next_down(), b.next_up())
+        (lo.next_down(), hi.next_up())
     };
-    let (Some(lo), Some(hi)) = (at(a), at(b)) else {
-        return false;
-    };
-    blend.section_behind_over([a, b], &mid, [&lo, &hi], wall, tol)
+    let mut from = lo;
+    let mut pieces = Vec::new();
+    let breaks = blend.spine().breaks_walked(lo, hi, &mut paid)?;
+    if breaks.len() >= CLEAR_PIECES {
+        return Ok(false);
+    }
+    for t in breaks.into_iter().chain([hi]) {
+        pieces.push(([from, t], CLEAR_HALVINGS));
+        from = t;
+    }
+    let mut left = CLEAR_PIECES;
+    while let Some(([a, b], halvings)) = pieces.pop() {
+        if left == 0 {
+            return Ok(false);
+        }
+        left -= 1;
+        paid(1)?;
+        let m = 0.5 * (a + b);
+        let (Some(first), Some(mid), Some(last)) = (at(a), at(m), at(b)) else {
+            return Ok(false);
+        };
+        // a section that is not behind the wall in `f64` is not shown to be by halving
+        if ![&first, &mid, &last]
+            .into_iter()
+            .all(|s| blend.section_behind(s, wall, tol))
+        {
+            return Ok(false);
+        }
+        if blend.section_behind_over([a, b], &mid, [&first, &last], wall, tol) {
+            continue;
+        }
+        if halvings == 0 || !(a < m && m < b) {
+            return Ok(false);
+        }
+        pieces.extend([([a, m], halvings - 1), ([m, b], halvings - 1)]);
+    }
+    Ok(true)
 }
 
 /// Whether the face the crossing `l` rolls onto holds a ball of radius `scale` there: it
