@@ -20,7 +20,7 @@
 use std::sync::Arc;
 
 use scx_brep::op::Scratch;
-use scx_brep::record::UseGeom;
+use scx_brep::record::{FaceRecord, UseGeom};
 use scx_brep::{Brep, Document, FaceId, FaceSide};
 use scx_curve::Curve2;
 use scx_mass::{MassSpec, RelAccuracy, area, face_area, mass, volume};
@@ -349,13 +349,8 @@ fn a_net_ending_in_a_short_span_holds_its_accuracy() {
     }
 }
 
-/// PF6898: a triangular prism whose top is a flat net running twice as fast past the corner's
-/// `u`: `S_u` jumps at an inner knot of the face, and two of its trims meet on that knot, one
-/// ending `ulps` floats below it, as a corner solved in place does. The closing path between
-/// them is as long as those floats, so some of its samples round onto the knot; read from the
-/// span above, where `S_u x S_v` is twice as large, they made the outer rule meet a jump no
-/// halving passes, and the body had no volume at any accuracy.
-fn cornered_on_a_knot(frame: &Frame, ulps: u32) -> Brep {
+/// A triangular prism of volume 2.6 and the face to put on a net.
+fn prism(frame: &Frame) -> (Document, Brep, FaceId) {
     let doc = Document::default();
     let corners = [[0.0, 0.0], [3.0, 0.4], [1.0, 1.0]].map(|[x, y]| Point2::new(x, y));
     let sides = (0..3)
@@ -364,18 +359,19 @@ fn cornered_on_a_knot(frame: &Frame, ulps: u32) -> Brep {
     let region = Region::new(sides, vec![], doc.resolution()).unwrap();
     let span = Span::new(Length::from_mm(0.0), Length::from_mm(2.0));
     let made = extrude(&region, frame, span, &doc).unwrap();
-    let id = made.faces.end;
-    let mut d = made.body.into_draft();
-    let rec = d.face_mut(id).unwrap();
-    let flat = rec.surface.clone();
-    let ends = |g: &UseGeom| {
-        let UseGeom::Pcurve { curve, interval } = g else {
-            panic!("a side of the triangle has a pcurve");
-        };
-        let (a, b) = (interval.min(), interval.max());
-        ([a, b], [curve.point(a), curve.point(b)])
+    (doc, made.body, made.faces.end)
+}
+
+fn ends(g: &UseGeom) -> ([f64; 2], [Point2; 2]) {
+    let UseGeom::Pcurve { curve, interval } = g else {
+        panic!("a side of the triangle has a pcurve");
     };
-    // the corners' places along the top's own x, in order: the net's knots 0, 1 and 2
+    let (a, b) = (interval.min(), interval.max());
+    ([a, b], [curve.point(a), curve.point(b)])
+}
+
+/// The six trim ends along the top's own x, in order, and their range in y.
+fn trim_ends(rec: &FaceRecord) -> (Vec<f64>, f64, f64) {
     let uses = &rec.loops[0].uses;
     let mut xs: Vec<f64> = uses
         .iter()
@@ -383,6 +379,28 @@ fn cornered_on_a_knot(frame: &Frame, ulps: u32) -> Brep {
         .map(|p| p.x)
         .collect();
     xs.sort_by(f64::total_cmp);
+    let ys: Vec<f64> = uses
+        .iter()
+        .flat_map(|u| ends(&u.geom).1)
+        .map(|p| p.y)
+        .collect();
+    let y0 = ys.iter().copied().fold(f64::INFINITY, f64::min);
+    let y1 = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    (xs, y0, y1)
+}
+
+/// PF6898: a triangular prism whose top is a flat net running twice as fast past the corner's
+/// `u`: `S_u` jumps at an inner knot of the face, and two of its trims meet on that knot, one
+/// ending `ulps` floats below it, as a corner solved in place does. The closing path between
+/// them is as long as those floats, so some of its samples round onto the knot; read from the
+/// span above, where `S_u x S_v` is twice as large, they made the outer rule meet a jump no
+/// halving passes, and the body had no volume at any accuracy.
+fn cornered_on_a_knot(frame: &Frame, ulps: u32) -> Brep {
+    let (doc, body, id) = prism(frame);
+    let mut d = body.into_draft();
+    let rec = d.face_mut(id).unwrap();
+    let flat = rec.surface.clone();
+    let (xs, y0, y1) = trim_ends(rec);
     let (lo, mid, hi) = (xs[0], xs[2], xs[5]);
     assert!(mid - lo > 0.1 && hi - mid > 0.1 && (hi - mid - (mid - lo)).abs() > 0.1);
     let onto = |x: f64| {
@@ -394,13 +412,6 @@ fn cornered_on_a_knot(frame: &Frame, ulps: u32) -> Brep {
             1.0 + (x - mid) / (hi - mid)
         }
     };
-    let ys: Vec<f64> = uses
-        .iter()
-        .flat_map(|u| ends(&u.geom).1)
-        .map(|p| p.y)
-        .collect();
-    let y0 = ys.iter().copied().fold(f64::INFINITY, f64::min);
-    let y1 = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let mut points = Vec::new();
     for x in [lo, mid, hi] {
         for y in [y0, y1] {
@@ -471,4 +482,94 @@ fn a_corner_a_rounding_short_of_an_inner_crease_has_its_volume() {
             }
         }
     }
+}
+
+/// The top runs to the cut of a closed net (#2217). One trim reaches it and the
+/// other ends a few floats short. To read the first span instead of the last,
+/// reverse both parameters so the face still points out.
+fn prism_at_cut([a, mid, b]: [f64; 3], cut: f64, side: Approach, ulps: u32) -> Brep {
+    let (doc, body, id) = prism(&Frame::WORLD);
+    let mut d = body.into_draft();
+    let rec = d.face_mut(id).unwrap();
+    let (xs, y0, y1) = trim_ends(rec);
+    let (start, end) = (xs[0] - 0.5, xs[5]);
+    let (sign, width, ys) = match side {
+        Approach::Below => (1.0, b - mid, [y0, y1]),
+        Approach::Above => (-1.0, mid - a, [y1, y0]),
+    };
+    let speed = (end - start) / width;
+    let mut points = Vec::new();
+    for x in [end, start, end] {
+        for y in ys {
+            let p = rec.surface.point(Point2::new(x, y));
+            points.push([p.x, p.y, p.z]);
+        }
+    }
+    let [v0, v1] = ys.map(|y| sign * y);
+    let ku = KnotVector::new(1, vec![a, a, mid, b, b]).unwrap();
+    let kv = KnotVector::new(1, vec![v0, v0, v1, v1]).unwrap();
+    let net = NurbsSurface::new(ku, kv, Net::new(3, 2, points).unwrap(), None).unwrap();
+    let short = (0..ulps).fold(cut, |u, _| match side {
+        Approach::Below => u.next_down(),
+        Approach::Above => u.next_up(),
+    });
+    let mut corner = [short, cut].into_iter();
+    for u in &mut rec.loops[0].uses {
+        let ([lo, hi], ends) = ends(&u.geom);
+        let places = ends.map(|p| {
+            let x = if p.x >= xs[4] {
+                corner.next().unwrap()
+            } else {
+                cut - sign * (end - p.x) / speed
+            };
+            [x, sign * p.y]
+        });
+        let knots = KnotVector::new(1, vec![lo, lo, hi, hi]).unwrap();
+        let curve = NurbsCurve::new(knots, places.to_vec(), None).unwrap();
+        u.geom = UseGeom::Pcurve {
+            curve: Curve2::Nurbs(Arc::new(curve)),
+            interval: Extent1d::new(lo, hi).unwrap(),
+        };
+    }
+    assert!(corner.next().is_none());
+    let axis = scx_nurbs_surface::ParamAxis::U;
+    rec.surface = Surface::Nurbs(Arc::new(net.with_period(axis).unwrap()));
+    rec.made_over = None;
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The closing path at the corner used to give StepControl on copy -3 at
+/// 3, 5, 6 and 7 floats short, but not at the distances between them.
+#[test]
+fn a_prism_has_its_volume_on_both_sides_of_a_translated_cut() {
+    use Approach::{Above, Below};
+    let check = |knots, cut, side, ulps| {
+        let body = prism_at_cut(knots, cut, side, ulps);
+        let v = volume(
+            &body,
+            RelAccuracy::new(1e-6).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{cut} {side}, {ulps} floats short: {e:?}"));
+        assert!(
+            (v.value - 2.6).abs() <= v.error.max(1e-12) && v.error <= 2.6e-5,
+            "{cut} {side}, {ulps} floats short: {v:?}"
+        );
+    };
+    let knots = [0.0, 0.15, 0.3];
+    check(knots, 0.3, Below, 3);
+    check(knots, 0.0, Above, 0);
+    for ulps in 0..=8 {
+        check(knots, -3.0 * 0.3, Below, ulps);
+        check(knots, 3.0 * 0.3, Above, ulps);
+    }
+    // The upper line of the cell was lost here even for a range ending on it.
+    check(
+        [-7.4156446462900885, -6.535920782797785, -5.594683628518089],
+        -18.341410752922087,
+        Below,
+        3,
+    );
 }

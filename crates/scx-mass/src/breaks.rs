@@ -74,6 +74,44 @@ pub(crate) fn cell_lines(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
         .unwrap_or_else(|| own_lines(s, dir, (lo, hi), Lines::Cells))
 }
 
+/// Read a quadrature sample on the span picked by the cell's written lines (#2217).
+/// A point query wraps by the remainder, which may round across a cut. Here the
+/// integral has already been split, and changing spans can reverse its normal.
+pub(crate) fn in_span(s: &Surface, axis: ParamAxis, t: f64, side: Approach) -> (f64, Approach) {
+    let Surface::Nurbs(net) = s else {
+        return (t, side);
+    };
+    let (a, b) = net.knot_vector(axis).ends();
+    if net.period(axis).is_none() || (a <= t && t <= b) {
+        return (t, side);
+    }
+    if let Some(on) = net.row_span(axis, t, side)
+        && let Some([start, end]) = net.row_lines(axis, on)
+        && let Some(&[lo, hi]) = net.knots(axis).get(on.span..=on.span + 1)
+    {
+        // Moving a written line back by whole periods need not recover its knot.
+        // A sample between lines that rounds onto a knot stays inside its span.
+        if t == start {
+            return (lo, Approach::Above);
+        }
+        if t == end {
+            return (hi, Approach::Below);
+        }
+        let x = net.param_domain(axis).turned_to(t, on.turns);
+        if x.is_finite() {
+            return if x <= lo {
+                (lo, Approach::Above)
+            } else if x >= hi {
+                (hi, Approach::Below)
+            } else {
+                (x, side)
+            };
+        }
+    }
+    // Keep the surface's own reading where the copy or its shift cannot be told.
+    (t, side)
+}
+
 /// Which of a net's knot lines [`net_lines`] gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lines {
@@ -97,8 +135,8 @@ pub(crate) enum Lines {
 /// own; else an inner integral runs across a copy's knot, where its rule's cuts change with
 /// the trim, and the outer rule meets a jump it cannot halve past (PF3133).
 ///
-/// Two copies meet at an end knot, `last` of one a rounding off `first` of the next: it is
-/// taken once, the net's own where it is one of them, and otherwise the copy's nearer the net.
+/// Two copies meet at a cut, `last` of one a rounding off `first` of the next. Take it once,
+/// where [`patch::copy_start`] writes it, including the net's own ends to the bit.
 /// `None` where the copies cannot all be told ([`copies_over`]): an empty list says that no line
 /// lies in the range. Over more than `most` lines the walk ends with more than `most`, so that its
 /// work is a search on each copy and that many lines, whatever the net has. A list of `most` or
@@ -121,10 +159,11 @@ pub(crate) fn net_lines(
     let copies = copies_over(period, [base, last], (lo, hi))?;
     let mut out = lines_up_to(s, dir, (lo, hi), which, most);
     let own = out.len();
-    // perf: a copy that starts past the range has no line in it but its start, which is the
-    // copy's below it.
-    let top = ((hi - base) / period).floor();
-    for m in copies.map(|m| m as f64).take_while(|&m| m <= top) {
+    let moved = match which {
+        Lines::Inner => knots,
+        Lines::Breaks | Lines::Cells => inside(knots, first, last),
+    };
+    for m in copies.map(|m| m as f64) {
         if m == 0.0 {
             continue;
         }
@@ -138,14 +177,23 @@ pub(crate) fn net_lines(
             patch::copy_start(period, [base, last], m),
             patch::copy_start(period, [base, last], m + 1.0),
         );
-        // A copy above the net's keeps its last end knot, one below its first: the end
-        // knot toward the net is the neighbour copy's.
+        // The quotient at `hi` can round down past a whole number even at the cut itself
+        // (#2217). Compare the cut, keeping the extra copy from `copies_over` for this check.
+        if from > hi {
+            break;
+        }
+        // Copies 0 and 1 start at the net's own ends, already in `lines_up_to`.
+        if which != Lines::Inner && m != 1.0 && which.holds((lo, hi), from) {
+            out.push(from);
+            if out.len() > most {
+                break;
+            }
+        }
         let on_copy = |x: f64| match which {
             Lines::Inner => from.min(first + at) < x && x < to.max(last + at),
-            Lines::Breaks | Lines::Cells if m > 0.0 => first + at < x && x <= last + at,
-            Lines::Breaks | Lines::Cells => first + at <= x && x < last + at,
+            Lines::Breaks | Lines::Cells => from < x && x < to,
         };
-        for x in places(between(knots, at, (lo, hi)), |&k| k + at) {
+        for x in places(between(moved, at, (lo, hi)), |&k| k + at) {
             if on_copy(x) && which.holds((lo, hi), x) {
                 out.push(x);
                 if out.len() > most {
@@ -1307,6 +1355,105 @@ mod tests {
             }
         }
         assert!(stopped > 100, "{stopped}");
+    }
+
+    /// A cell needs its end lines (#2217) even when the quotient rounds below the cut
+    /// (copy -6), or the last knot of the previous copy rounds to a different float.
+    /// The two spans of `closed` run in opposite directions at each cut.
+    #[test]
+    fn a_cell_ends_where_the_closed_net_changes_span() {
+        use Approach::{Above, Below};
+        for (a, inner, b, cut) in [
+            (0.0, 0.15, 0.3, -3.0 * 0.3),
+            (0.0, 0.15, 0.3, 3.0 * 0.3),
+            (0.0, 0.15, 0.3, 6.0 * 0.3),
+            // Just below 1, subtracting the base rounds to 2 (#2404).
+            (-1.0, -0.5, 0.0, 1.0),
+            // Both neighbours of zero round onto an end when moved home.
+            (1.0, 1.5, 2.0, 0.0),
+            (
+                -7.4156446462900885,
+                -6.535920782797785,
+                -5.594683628518089,
+                -18.341410752922087_f64,
+            ),
+        ] {
+            let s = closed(a, &[inner], b);
+            let (lo, hi) = (cut.next_down(), cut.next_up());
+            for (l, h) in [(cut, cut), (lo, cut), (cut, hi), (lo, hi)] {
+                assert_eq!(cell_lines(&s, Dir::U, l, h), [cut]);
+                let splits = surface_breaks(&s, Dir::U, l, h);
+                if l < cut && cut < h {
+                    assert_eq!(splits, [cut]);
+                } else {
+                    assert!(splits.is_empty());
+                }
+            }
+            let net = s.net().unwrap();
+            let home = |u, side| {
+                let (x, at) = in_span(&s, ParamAxis::U, u, side);
+                net.home(ParamAxis::U, x, at)
+            };
+            let du = |u, side| {
+                let (x, at) = in_span(&s, ParamAxis::U, u, side);
+                let jet = net.jet::<1>([x, 0.5], [at, Above]).unwrap();
+                jet.get(1, 0).unwrap()[0]
+            };
+            assert_eq!(home(cut, Below), (b, Below));
+            assert_eq!(home(cut, Above), (a, Above));
+            assert!(du(cut, Below) < 0.0 && du(cut, Above) > 0.0);
+            for side in [Below, Above] {
+                assert!(du(lo, side) < 0.0 && du(hi, side) > 0.0, "{cut} {side}");
+                if cut == 0.0 {
+                    assert_eq!(home(lo, side), (b, Below));
+                    assert_eq!(home(hi, side), (a, Above));
+                }
+            }
+            if cut == 1.0 {
+                // A point query still takes the rounded remainder (#2404).
+                assert_eq!(net.home(ParamAxis::U, lo, Above), (a, Above));
+                assert_eq!(home(lo, Above), (lo - cut, Above));
+            }
+        }
+    }
+
+    /// At a translated inner knot, moving home can round past the knot in either
+    /// direction. In the last case both neighbours round onto the knot (#2217).
+    #[test]
+    fn a_cell_reads_the_requested_side_of_a_translated_inner_knot() {
+        use Approach::{Above, Below};
+        let u = ParamAxis::U;
+        for (a, inner, b, turns) in [
+            (-1.0, -0.2, 0.1, 7.0),
+            (-0.1, 0.2, 1.0, -7.0),
+            (1.0, 1.5, 2.0, -1.0),
+        ] {
+            let s = closed(a, &[inner], b);
+            let net = s.net().unwrap();
+            let swapped = Surface::Nurbs(std::sync::Arc::new(net.swapped()));
+            let line = inner + turns * (b - a);
+            let (lo, hi) = (line.next_down(), line.next_up());
+            assert_eq!(cell_lines(&s, Dir::U, line, line), [line]);
+            assert_eq!(cell_lines(&swapped, Dir::V, line, line), [line]);
+            assert_eq!(surface_breaks(&s, Dir::U, lo, hi), [line]);
+            for side in [Below, Above] {
+                assert_eq!(in_span(&s, u, line, side), (inner, side));
+                for (t, from) in [(lo, Below), (line, side), (hi, Above)] {
+                    let span = if from == Below { 1 } else { 2 };
+                    assert_eq!(net.row_span(u, t, side).unwrap().span, span);
+                    let (x, at) = in_span(&s, u, t, side);
+                    assert_eq!(in_span(&swapped, ParamAxis::V, t, side), (x, at));
+                    assert_eq!(net.home(u, x, at), (x, at));
+                    assert_eq!(net.knot_vector(u).span(x, at).unwrap(), span);
+                    let jet = net.jet::<1>([x, 0.5], [at, Above]).unwrap();
+                    let dx = jet.get(1, 0).unwrap()[0];
+                    assert!(
+                        if from == Below { dx > 0.0 } else { dx < 0.0 },
+                        "{t} {side}"
+                    );
+                }
+            }
+        }
     }
 
     /// Far out the quotient and the copy's start each round. Near `-2^51.8` two copies of a period
