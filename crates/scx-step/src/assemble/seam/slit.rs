@@ -25,6 +25,7 @@
 //! distance does not decide, waits ([`Waits::Seamless`]), never a body of no volume.
 
 use core::f64::consts::TAU;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::{EdgeGeom, EdgeId, EdgeShape, FaceRecord, ShellId, VertexId, VertexRecord};
@@ -41,34 +42,156 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Aim, Pole, Sphere, Surface, curve_curve_gap, pcurve_of};
 
 use super::{
-    Assembler, EdgeIn, Result, STEPS, Work, poles, reversed, revolution, seam_curve, with,
+    Assembler, BLOCK, EdgeIn, Result, STEPS, Work, poles, reversed, revolution, seam_curve, with,
 };
 use crate::import::{BuildError, Waits};
 
 /// The path a slit runs out along (the pin's `slit_path`): a loop that runs out along a chain
 /// of edges and straight back along it, each edge used once each way, started at one of its
 /// two turns; `None` for any other loop.
-pub(super) fn slit_path(es: &[(EdgeId, Sense)]) -> Option<Vec<(EdgeId, Sense)>> {
+pub(super) fn slit_path<E: Copy + PartialEq>(es: &[(E, Sense)]) -> Option<Vec<(E, Sense)>> {
+    slit_path_paid(es, &mut |_| Ok(())).ok().flatten()
+}
+
+/// [`slit_path`], `pay` asked for the uses of each block of at most [`BLOCK`] before they are
+/// looked at.
+pub(super) fn slit_path_paid<E: Copy + PartialEq>(
+    es: &[(E, Sense)],
+    pay: &mut impl FnMut(usize) -> Result<()>,
+) -> Result<Option<Vec<(E, Sense)>>> {
     let n = es.len();
     if n < 2 || !n.is_multiple_of(2) {
-        return None;
+        return Ok(None);
     }
+    let ring = |k: usize| es.get(k % n).copied();
+    // Whether use `k` is that of `j` the other way.
+    let returns = |j: usize, k: usize| matches!((ring(j), ring(k)), (Some(a), Some(b)) if a.0 == b.0 && a.1 != b.1);
     // A turn: a use followed by its edge the other way.
-    let k = (0..n).find(|&k| {
-        matches!((es.get((k + n - 1) % n), es.get(k)), (Some(a), Some(b)) if a.0 == b.0 && a.1 != b.1)
-    })?;
-    let ring: Vec<(EdgeId, Sense)> = es
-        .iter()
-        .skip(k)
-        .chain(es.iter().take(k))
-        .copied()
-        .collect();
-    let (out, back) = ring.split_at(n / 2);
-    back.iter()
-        .rev()
-        .zip(out)
-        .all(|(b, o)| b.0 == o.0 && b.1 != o.1)
-        .then(|| out.to_vec())
+    let mut turn = None;
+    for from in (0..n).step_by(BLOCK) {
+        let block = from..n.min(from + BLOCK);
+        pay(block.len())?;
+        turn = block.into_iter().find(|&k| returns(k + n - 1, k));
+        if turn.is_some() {
+            break;
+        }
+    }
+    let Some(turn) = turn else { return Ok(None) };
+    let mut out = Vec::new();
+    for from in (0..n / 2).step_by(BLOCK) {
+        let block = from..(n / 2).min(from + BLOCK);
+        pay(block.len())?;
+        for i in block {
+            if !returns(turn + i, turn + n - 1 - i) {
+                return Ok(None);
+            }
+            out.extend(ring(turn + i));
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Loops of uses: an edge, and the way it runs.
+type Loops<E> = Vec<Vec<(E, Sense)>>;
+
+/// `loops` with each slit spliced in whose two turns are vertices of two other loops
+/// ([`Assembler::seam_slits`]), the first in order first; `None` where there is none. `start_of`
+/// gives the vertex a use starts at.
+///
+/// The loops at each vertex are listed once and kept as loops are joined, so a slit is asked again
+/// only when the loops at one of its vertices change. `pay` is asked for the uses of each block of
+/// at most [`BLOCK`] before they are looked at.
+fn spliced<E: Copy + PartialEq, V: Copy + Ord>(
+    loops: &[Vec<(E, Sense)>],
+    start_of: &impl Fn((E, Sense)) -> Option<V>,
+    pay: &mut impl FnMut(usize) -> Result<()>,
+) -> Result<Option<Loops<E>>> {
+    let turns = |path: &[(E, Sense)]| -> Option<[V; 2]> {
+        let (&first, &last) = (path.first()?, path.last()?);
+        Some([start_of(first)?, start_of((last.0, last.1.reversed()))?])
+    };
+    // The slits, by loop: the vertices of their two turns.
+    let mut slits: BTreeMap<usize, [V; 2]> = BTreeMap::new();
+    for (k, l) in loops.iter().enumerate() {
+        slits.extend(
+            slit_path_paid(l, pay)?
+                .and_then(|p| turns(&p))
+                .map(|t| (k, t)),
+        );
+    }
+    if slits.is_empty() {
+        return Ok(None);
+    }
+    let mut on: BTreeMap<V, BTreeSet<usize>> = BTreeMap::new();
+    for (k, l) in loops.iter().enumerate() {
+        for block in l.chunks(BLOCK) {
+            pay(block.len())?;
+            for v in block.iter().filter_map(|&u| start_of(u)) {
+                on.entry(v).or_default().insert(k);
+            }
+        }
+    }
+    // A joined loop takes the earlier place (the outer bound first, as given).
+    let mut slots: Vec<Option<Vec<(E, Sense)>>> = loops.iter().cloned().map(Some).collect();
+    let (mut left, mut ask) = (slots.len(), slits.keys().copied().collect::<BTreeSet<_>>());
+    while left > 2
+        && let Some(s) = ask.pop_first()
+    {
+        let Some(&[va, vb]) = slits.get(&s) else {
+            continue;
+        };
+        let beside = |v: V| on.get(&v)?.iter().copied().find(|&k| k != s);
+        let (Some(a), Some(b)) = (beside(va), beside(vb)) else {
+            continue;
+        };
+        if a == b {
+            continue;
+        }
+        let mut take = |k: usize| slots.get_mut(k).and_then(Option::take).unwrap_or_default();
+        let (l0, l1, slit) = (take(a), take(b), take(s));
+        pay(l0.len() + l1.len() + slit.len())?;
+        let path = slit_path(&slit).unwrap_or_default();
+        let at = |l: &[(E, Sense)], v: V| {
+            let first = l.iter().position(|&u| start_of(u) == Some(v));
+            first.unwrap_or_default()
+        };
+        let (i0, i1) = (at(&l0, va), at(&l1, vb));
+        let back = path.iter().rev().map(|&(e, sense)| (e, sense.reversed()));
+        let merged: Vec<(E, Sense)> = l0
+            .iter()
+            .take(i0)
+            .copied()
+            .chain(path.iter().copied())
+            .chain(l1.iter().skip(i1).chain(l1.iter().take(i1)).copied())
+            .chain(back)
+            .chain(l0.iter().skip(i0).copied())
+            .collect();
+        let (kept, gone) = (a.min(b), a.max(b));
+        let moved = if gone == a { &l0 } else { &l1 };
+        for v in moved.iter().chain(&slit).filter_map(|&u| start_of(u)) {
+            let here = on.entry(v).or_default();
+            here.remove(&s);
+            here.remove(&gone);
+            here.insert(kept);
+            pay(here.len())?;
+            ask.extend(here.iter().filter(|k| slits.contains_key(k)));
+        }
+        for k in [s, gone] {
+            slits.remove(&k);
+            ask.remove(&k);
+        }
+        slits.remove(&kept);
+        ask.remove(&kept);
+        if let Some(t) = slit_path_paid(&merged, pay)?.and_then(|p| turns(&p)) {
+            slits.insert(kept, t);
+            ask.insert(kept);
+        }
+        if let Some(slot) = slots.get_mut(kept) {
+            *slot = Some(merged);
+        }
+        left -= 2;
+    }
+    Ok((left < loops.len()).then(|| slots.into_iter().flatten().collect()))
 }
 
 /// A circle as its centre, unit normal and radius.
@@ -121,62 +244,21 @@ impl Assembler<'_> {
     /// and then seams the face; scx keeps the file's seam edge (it is on the seam line, or the
     /// writer refuses the face) and drops no loop, so the slit beside a cap hole keeps its side
     /// (docs/12 `sphere-seam-loop-read-as-slit`).
-    pub(super) fn seam_slits(&mut self, fi: usize) {
-        loop {
-            let Some(f) = self.faces.get(fi) else { return };
-            let d = f.surface.domain();
-            if f.loops.len() < 3 || (d.u.period().is_none() && d.v.period().is_none()) {
-                return;
-            }
-            let at = |skip: usize, v: VertexId| {
-                f.loops
-                    .iter()
-                    .enumerate()
-                    .filter(|&(k, _)| k != skip)
-                    .find_map(|(k, l)| {
-                        l.iter()
-                            .position(|&u| self.start_of(u) == Some(v))
-                            .map(|i| (k, i))
-                    })
-            };
-            let found = f.loops.iter().enumerate().find_map(|(s, l)| {
-                let path = slit_path(l)?;
-                let (&first, &last) = (path.first()?, path.last()?);
-                let a = at(s, self.start_of(first)?)?;
-                let b = at(s, self.start_of((last.0, last.1.reversed()))?)?;
-                (a.0 != b.0).then_some((s, path, a, b))
-            });
-            let Some((s, path, (k0, i0), (k1, i1))) = found else {
-                return;
-            };
-            let (Some(l0), Some(l1)) = (f.loops.get(k0), f.loops.get(k1)) else {
-                return;
-            };
-            let back = path.iter().rev().map(|&(e, sense)| (e, sense.reversed()));
-            let merged: Vec<(EdgeId, Sense)> = l0
-                .iter()
-                .take(i0)
-                .copied()
-                .chain(path.iter().copied())
-                .chain(l1.iter().skip(i1).chain(l1.iter().take(i1)).copied())
-                .chain(back)
-                .chain(l0.iter().skip(i0).copied())
-                .collect();
-            let Some(f) = self.faces.get_mut(fi) else {
-                return;
-            };
-            // The merged loop takes the earlier place (the outer bound first, as given).
-            if let Some(l) = f.loops.get_mut(k0.min(k1)) {
-                *l = merged;
-            }
-            let mut gone = [s, k0.max(k1)];
-            gone.sort_unstable();
-            for k in gone.into_iter().rev() {
-                if k < f.loops.len() {
-                    f.loops.remove(k);
-                }
-            }
+    ///
+    /// The uses looked at are charged to the work's budget, its stop asked block by block.
+    pub(super) fn seam_slits(&mut self, fi: usize, work: &mut Work<'_>) -> Result<()> {
+        let Some(f) = self.faces.get(fi) else {
+            return Ok(());
+        };
+        let d = f.surface.domain();
+        if f.loops.len() < 3 || (d.u.period().is_none() && d.v.period().is_none()) {
+            return Ok(());
         }
+        let joined = spliced(&f.loops, &|u| self.start_of(u), &mut |n| work.charge(n))?;
+        if let (Some(joined), Some(f)) = (joined, self.faces.get_mut(fi)) {
+            f.loops = joined;
+        }
+        Ok(())
     }
 
     /// Completes face `fi` where its one loop is a slit alone on a sphere, a torus or a
@@ -915,5 +997,151 @@ impl Assembler<'_> {
         let off = m.curve.point(0.5 * (m.interval.min() + m.interval.max())) - c;
         let frame = Frame::new(c, z, off - z * off.dot(z))?;
         Sphere::new(frame, s.radius(), s.sense()).ok()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use scx_base::hash::Rng;
+    use scx_num::frame::Sense;
+
+    use super::{slit_path, spliced};
+
+    type Use = (usize, Sense);
+
+    /// Loops over edges given by their two vertices.
+    #[derive(Default)]
+    struct Drawn {
+        edges: Vec<[usize; 2]>,
+        loops: Vec<Vec<Use>>,
+    }
+
+    impl Drawn {
+        fn start_of(&self, (e, s): Use) -> usize {
+            let [a, b] = self.edges[e];
+            if s == Sense::Forward { a } else { b }
+        }
+
+        /// Edges from each of `at` to the next.
+        fn run(&mut self, at: &[usize]) -> Vec<Use> {
+            let ends = at.windows(2).map(|w| {
+                self.edges.push([w[0], w[1]]);
+                (self.edges.len() - 1, Sense::Forward)
+            });
+            ends.collect()
+        }
+
+        /// The loop out along `at` and back, started at its use `from`.
+        fn slit(&mut self, at: &[usize], from: usize) {
+            let mut l = self.run(at);
+            let back: Vec<Use> = l.iter().rev().map(|&(e, s)| (e, s.reversed())).collect();
+            l.extend(back);
+            let from = from % l.len();
+            l.rotate_left(from);
+            self.loops.push(l);
+        }
+
+        /// The splices one at a time, each looked for from the first loop on.
+        fn one_at_a_time(&self) -> Vec<Vec<Use>> {
+            let mut loops = self.loops.clone();
+            while loops.len() > 2 {
+                let at = |skip: usize, v: usize| {
+                    let mut others = loops.iter().enumerate().filter(|&(k, _)| k != skip);
+                    others.find_map(|(k, l)| {
+                        let i = l.iter().position(|&u| self.start_of(u) == v)?;
+                        Some((k, i))
+                    })
+                };
+                let found = loops.iter().enumerate().find_map(|(s, l)| {
+                    let path = slit_path(l)?;
+                    let (first, last) = (path[0], path[path.len() - 1]);
+                    let a = at(s, self.start_of(first))?;
+                    let b = at(s, self.start_of((last.0, last.1.reversed())))?;
+                    (a.0 != b.0).then_some((s, path, a, b))
+                });
+                let Some((s, path, (k0, i0), (k1, i1))) = found else {
+                    break;
+                };
+                let (l0, l1) = (&loops[k0], &loops[k1]);
+                let mut merged = l0[..i0].to_vec();
+                merged.extend(&path);
+                merged.extend(&l1[i1..]);
+                merged.extend(&l1[..i1]);
+                merged.extend(path.iter().rev().map(|&(e, s)| (e, s.reversed())));
+                merged.extend(&l0[i0..]);
+                loops[k0.min(k1)] = merged;
+                let gone = [s, k0.max(k1)];
+                loops.remove(gone[0].max(gone[1]));
+                loops.remove(gone[0].min(gone[1]));
+            }
+            loops
+        }
+    }
+
+    /// Slits are spliced in as one at a time would do it, each looked for from the first loop on:
+    /// 20,000 faces of up to nine loops, slits and rings, over a few vertices they share.
+    #[test]
+    fn slits_are_spliced_in_the_order_of_the_loops() {
+        let mut draw = Rng::new(1906);
+        let mut met = [0; 4];
+        for k in 0..20_000 {
+            let mut below = |n: u64| usize::try_from(draw.next_u64() % n).unwrap();
+            let mut drawn = Drawn::default();
+            let among = 4 + below(12) as u64;
+            for _ in 0..3 + below(7) {
+                let n = 1 + below(3);
+                // No vertex twice in one loop.
+                let mut at: Vec<usize> = Vec::new();
+                while at.len() <= n {
+                    let v = below(among);
+                    if !at.contains(&v) {
+                        at.push(v);
+                    }
+                }
+                if below(3) > 0 {
+                    drawn.slit(&at, below(6));
+                } else {
+                    at.push(at[0]);
+                    let ring = drawn.run(&at);
+                    drawn.loops.push(ring);
+                }
+            }
+            let want = drawn.one_at_a_time();
+            let got = spliced(&drawn.loops, &|u| Some(drawn.start_of(u)), &mut |_| Ok(())).unwrap();
+            let joins = (drawn.loops.len() - want.len()) / 2;
+            met[joins.min(3)] += 1;
+            assert_eq!(got.is_some(), joins > 0, "{k}");
+            assert_eq!(got.unwrap_or_else(|| drawn.loops.clone()), want, "{k}");
+        }
+        assert!(met.iter().all(|&n| n > 100), "{met:?}");
+    }
+
+    /// Slits that touch nothing are looked at once each, however many there are: twice as many cost
+    /// twice as much, where one end alone asked every other loop before.
+    #[test]
+    fn slits_apart_cost_what_they_are() {
+        let of = |n: usize| {
+            let mut drawn = Drawn::default();
+            for k in 0..n {
+                drawn.slit(&[2 * k, 2 * k + 1], 0);
+            }
+            let (mut paid, asked) = (0, AtomicUsize::new(0));
+            let start_of = |u| {
+                asked.fetch_add(1, Ordering::Relaxed);
+                Some(drawn.start_of(u))
+            };
+            let out = spliced(&drawn.loops, &start_of, &mut |n| {
+                paid += n;
+                Ok(())
+            });
+            assert!(out.unwrap().is_none());
+            [paid, asked.into_inner()]
+        };
+        let [one, two] = [of(1_000), of(2_000)];
+        assert_eq!(two, one.map(|n| 2 * n));
+        assert!(one.iter().all(|&n| n <= 6 * 1_000), "{one:?}");
     }
 }

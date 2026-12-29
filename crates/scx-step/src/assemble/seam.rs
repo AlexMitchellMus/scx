@@ -186,15 +186,22 @@ fn poles(surface: &Surface) -> Vec<Pole> {
 /// as [`Assembler::seam_face`] asks before it exchanges the two.
 fn closed_at_two_poles(surface: &Surface) -> bool {
     match surface {
-        Surface::Nurbs(n)
-            if n.period(ParamAxis::U).is_none() && n.period(ParamAxis::V).is_some() =>
-        {
-            [Boundary::UMin, Boundary::UMax]
-                .into_iter()
-                .all(|side| pole_of_side(n, side).is_some())
-        }
+        Surface::Nurbs(n) => spline_ends(n).is_some(),
         _ => poles(surface).len() > 1,
     }
+}
+
+/// The two poles the spline `n` closes at, whichever parameter goes round: asked at its sides, with
+/// no exchange of the two. `None` for a spline closed both ways or neither, or open at a side.
+fn spline_ends(n: &NurbsSurface<3>) -> Option<[Point3; 2]> {
+    let round = |axis| n.period(axis).is_some();
+    let sides = match [ParamAxis::U, ParamAxis::V].map(round) {
+        [true, false] => [Boundary::VMin, Boundary::VMax],
+        [false, true] => [Boundary::UMin, Boundary::UMax],
+        _ => return None,
+    };
+    let [south, north] = sides.map(|side| pole_of_side(n, side));
+    Some([south?.point, north?.point])
 }
 
 /// The procedural revolution `surface` is (the pin's placed revolution, `Kind::Revolved`).
@@ -512,7 +519,13 @@ pub(super) struct Work<'w> {
     crossed: BTreeMap<(usize, usize), [bool; 2]>,
     /// What [`Assembler::all_right`] found of the faces it was asked about.
     right: BTreeMap<usize, bool>,
+    /// How often the stop was looked at, and the look before which a test has it set.
+    #[cfg(test)]
+    looks: (usize, Option<usize>),
 }
+
+/// The most uses of a loop that are gone through between two looks at the stop.
+const BLOCK: usize = 4096;
 
 impl<'w> Work<'w> {
     fn new(budget: &'w mut Budget, stop: &'w Stop) -> Self {
@@ -521,6 +534,8 @@ impl<'w> Work<'w> {
             stop,
             crossed: BTreeMap::new(),
             right: BTreeMap::new(),
+            #[cfg(test)]
+            looks: (0, None),
         }
     }
 
@@ -533,6 +548,13 @@ impl<'w> Work<'w> {
     /// Charge `n` units to the budget, after a check of the stop: [`BuildError::Cancelled`]
     /// where it is set, [`BuildError::Exhausted`] where the budget runs out.
     fn charge(&mut self, n: usize) -> Result<()> {
+        #[cfg(test)]
+        {
+            self.looks.0 += 1;
+            if self.looks.1 == Some(self.looks.0) {
+                self.stop.set();
+            }
+        }
         self.stop.check().map_err(|_| BuildError::Cancelled)?;
         self.budget
             .charge(u64::try_from(n).unwrap_or(u64::MAX))
@@ -1462,14 +1484,14 @@ impl Assembler<'_> {
         if self.complete_slit(fi, work)? {
             return Ok(());
         }
-        self.seam_slits(fi);
-        let spline_seam = self.seam_slit_outer(fi, work);
+        self.seam_slits(fi, work)?;
+        let spline = self.seam_slit_outer(fi, work)?;
         // A sphere face's inner slits (the pin's `drop_inner_slits`, row PF5714), classed
         // before anything is built: beside a verified seam they are left out at once; beside
         // a rim that winds, once the winding is known; else they say the face's side first
         // ([`Self::sphere_round_slit`]). On any other surface a slit says nothing of the side,
         // and is left out at once (the pin's #37222).
-        let inner = self.inner_slits(fi, spline_seam, work)?;
+        let inner = self.inner_slits(fi, spline, work)?;
         if !inner.is_empty()
             && self.faces.get(fi).is_some_and(|f| {
                 !matches!(f.surface, Surface::Sphere(_))
