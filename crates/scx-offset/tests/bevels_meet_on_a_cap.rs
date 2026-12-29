@@ -21,6 +21,7 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::direct;
+use scx_surface::{Plane, Surface};
 
 fn with<R>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let (doc, set) = (Document::default(), Settings::new().with_proofs(proofs));
@@ -163,6 +164,53 @@ fn a_cap_goes_on_and_back_from_what_is_left() {
             let back = step(&short, a - left);
             let whole = held(&back, by_hand(a, b, a), *within, &what);
             assert_eq!(whole, WITH_BEVELS, "{what}, back");
+        }
+    }
+}
+
+/// The bevel on the side runs in twice as far, so the two meet at (9, 7, 10) and not on the block's corner, and the
+/// cap leans by `lean`: 1e-5 past that place at y = 0. The strip the top bevel keeps runs out toward it, to 3e-6
+/// along x and 0.95e-5 in the bevel at 1e-6. There it is thinner than the resolution and ends in that corner,
+/// though the ridge left of it, 1.3e-5, is longer. At 9e-7 it is 1.17e-5 wide, and the ridge stays.
+#[test]
+fn a_strip_that_runs_out_ends_in_the_corner_that_stood_still() {
+    let same = Affine::IDENTITY;
+    for (lean, want) in [
+        (9e-7, [8, 18, 12]),
+        (1e-6, WITH_BEVELS),
+        (1.1e-6, WITH_BEVELS),
+    ] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let made = with(proofs, |cx| {
+                let at = Frame::new(Point3::new(-10.0, -10.0, -10.0), Vec3::Z, Vec3::X).unwrap();
+                let made = scx_make::block(&at, [Length::from_mm(20.0); 3], cx);
+                let mut body = made.unwrap().body;
+                for (rail, n) in [
+                    (Point3::new(9.0, 0.0, 10.0), Vec3::new(3.0, 0.0, 1.0)),
+                    (Point3::new(8.0, 10.0, 0.0), Vec3::new(3.0, 1.0, 0.0)),
+                ] {
+                    let tool = slab(rail, n * (1.0 / fmath::hypot(3.0, 1.0)), cx);
+                    body = boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body;
+                }
+                let n = Vec3::new(1.0, lean, 0.0).normalized().unwrap().as_vec();
+                let on = Frame::new(Point3::new(9.000_01, 0.0, 0.0), n, Vec3::Z).unwrap();
+                let to = [(cap(&body, &same), Surface::Plane(Plane::new(on)))];
+                direct::replace_faces(&body, &to, cx).unwrap().body
+            });
+            // Up to x = 9: 18 of 400, and 1 of 20 by 20 to 17. Past it 20 high, over y from -10 to 7, and
+            // `1e-5 - lean y` thick.
+            let volume = 7570.0 + 20.0 * (17.0 * 1e-5 + lean * 25.5);
+            assert_eq!(
+                held(&made, volume, 1e-8, &format!("{lean}")),
+                want,
+                "{lean}"
+            );
+            for v in made.vertices() {
+                for f in v.edges().flat_map(|e| e.fins().map(|f| f.face)) {
+                    let (p, n) = made.face(f).unwrap().outward_flat().unwrap();
+                    assert!((v.point() - p).dot(n).abs() < 1e-5, "{lean}: {:?}", v.id());
+                }
+            }
         }
     }
 }

@@ -9,9 +9,10 @@
 //! each side meet. Those two points close up as the foot reaches the sides' meeting line, and
 //! past it they cross.
 //!
-//! - **Closed** (the ends within the resolution): the edge is squeezed out, its two vertices
-//!   one, as the pin squeezes an edge whose vertices met (`squeeze_closed_edge`, for a straight
-//!   edge, `squeezes_to_its_vertex`).
+//! - **Closed** (the ends within the resolution, or up to twice that at a corner that stood
+//!   still, where the face beside the edge is thinner than the resolution,
+//!   [`Work::beside_a_rim`]): the edge is squeezed out, its two vertices one, as the pin squeezes an edge whose vertices met (`squeeze_closed_edge`,
+//!   for a straight edge, `squeezes_to_its_vertex`).
 //!   A fixed hyperbolic ridge can also shrink back to a bevel stop on a round wall.
 //! - **Crossed** (by more than the resolution): the edge flips. Its faces, `wall` and `across`,
 //!   part, and the two faces at its ends (`sides`, one more at each end, which joins exactly
@@ -51,6 +52,7 @@ use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
+use scx_num::tol::least_apart_along;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -772,6 +774,61 @@ impl Work<'_, '_> {
             .map(|i| (if sweep > 0. { c.clone() } else { c.reversed() }, i)))
     }
 
+    /// Whether `still`, the corner of the short edge `e` that stood still, is within the resolution
+    /// of an edge that runs past it from the moved corner `v`, now at `p`, along one of the two flat
+    /// faces `sides` of `e`. The face is thinner than the resolution there and goes (D190), so its
+    /// two edges end in the still corner, though `e` itself is longer. That corner is then within the
+    /// resolution of every plane that met at `v`. `vertices` are the new places.
+    fn beside_a_rim(
+        &self,
+        e: EdgeId,
+        sides: [FaceId; 2],
+        (v, p): (VertexId, Point3),
+        still: Point3,
+        vertices: &BTreeMap<VertexId, Point3>,
+    ) -> Result<bool, LocalError> {
+        let zone = self.res.zone().mm();
+        let to = still - p;
+        let size = [
+            p.x.abs().max(still.x.abs()),
+            p.y.abs().max(still.y.abs()),
+            p.z.abs().max(still.z.abs()),
+        ];
+        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        for x in vx.edges().filter(|x| x.id() != e) {
+            let faces: Vec<FaceId> = x.fins().map(|f| f.face).collect();
+            let [f, g] = faces[..] else { continue };
+            if !sides.contains(&f) && !sides.contains(&g) {
+                continue;
+            }
+            let (Some((_, n)), Some((_, m))) =
+                (plane(self.surface_of(f)?), plane(self.surface_of(g)?))
+            else {
+                continue;
+            };
+            let Some(rim) = n.cross(m).normalized() else {
+                continue;
+            };
+            let end = if x.start().id() == v {
+                x.end()
+            } else {
+                x.start()
+            };
+            let end = vertices.get(&end.id()).copied().unwrap_or(end.point());
+            let rim = rim.as_vec();
+            let on = to.dot(rim);
+            let past = (end - p).dot(rim) * on.signum() - on.abs();
+            let off = to - rim * on;
+            // What stands exactly the resolution off stays.
+            let thin = off == Vec3::ZERO
+                || least_apart_along(self.res, off, size).is_some_and(|d| off.length() < d.mm());
+            if thin && past > zone {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The squeezes and flips of the touched edges, or of the changed ones alone
     /// ([`Work::passing`]), `vertices` their ends' new places
     /// (module docs). A flip's ends are moved to `p` and `q` in `vertices`. `curves` are the
@@ -877,9 +934,9 @@ impl Work<'_, '_> {
             // (PF11477). `apart` is the distance between its corners, along an arc its chord: it bounds
             // no other face's distance.
             let apart = p0.distance(p1);
-            let closed = apart <= zone;
+            let mut closed = apart <= zone;
             let crossed = (p1 - p0).dot(run) / length < -zone;
-            if !closed && !crossed {
+            if !closed && !crossed && apart > self.tol {
                 continue;
             }
             let mut fins = edge.fins();
@@ -889,6 +946,14 @@ impl Work<'_, '_> {
             let [w, a] = [first.face, second.face];
             if w == a {
                 continue;
+            }
+            if !closed && !crossed {
+                let Some(still) = &far else { continue };
+                let moved = if still.id() == v0 { (v1, p1) } else { (v0, p0) };
+                if !self.beside_a_rim(e, [w, a], moved, still.point(), vertices)? {
+                    continue;
+                }
+                closed = true;
             }
             // Ends carried round together stand the other way about and have not passed.
             if !closed
