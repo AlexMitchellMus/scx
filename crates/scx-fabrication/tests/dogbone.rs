@@ -14,10 +14,11 @@
 )]
 
 use core::f64::consts::PI;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use scx_bodyq::{PointClass, classify_point, outward_plane};
-use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_boolean::{BooleanError, BooleanOp, boolean};
+use scx_brep::op::{Cx, Event, NoTrace, Scratch, Settings, Trace};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_fabrication::{
     Corner, Dogbone, DogboneCause, DogboneError, DogboneSkip, Fabricated, Pick, Side, Stage, Style,
@@ -714,4 +715,264 @@ fn parameters_are_canonical() {
     let bytes = encode(&p).unwrap();
     assert_eq!(decode::<Dogbone>(&bytes).unwrap(), p);
     assert_eq!(encode(&decode::<Dogbone>(&bytes).unwrap()).unwrap(), bytes);
+}
+
+/// The names given for the picks `p` skips, by edge, and the volume it takes.
+fn taken(b: &Brep, p: &Dogbone) -> (Vec<DogboneSkip>, f64) {
+    let done = twice(b, p).unwrap();
+    let skips = done.report.skipped.iter().map(|s| s.cause).collect();
+    (skips, volume(b) - volume(done.body.body()))
+}
+
+/// A pocket under a leaning top whose floor leans the other way: at the corner (10, 10) it is 1
+/// deep and at (10, 20) 11. As the radius grows the shallow corner's relief starts higher over the
+/// floor, till no stock is left over its start: it is skipped by name, by itself and beside the
+/// deep one, in either order and either way round. While it takes anything, it is made.
+#[test]
+fn a_relief_that_starts_over_a_leaning_top_is_skipped_by_name() {
+    let slab = prism(
+        &[[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0]],
+        [0.0, 100.0],
+    );
+    let hole = [[10.0, 10.0], [30.0, 10.0], [30.0, 20.0], [10.0, 20.0]];
+    let tool = prism(&hole, [1.0, 110.0]);
+    // the top falls away from the pocket's side, by a tenth, or rises: the slopes of top and floor
+    for (top, rows) in [
+        (-0.1, [(1.2, true), (1.45, false), (2.0, false)]),
+        // the circle's furthest point is in the opening here, higher than any stock it reaches
+        (0.1, [(1.2, true), (1.59, true), (1.64, false)]),
+    ] {
+        for mirrored in [false, true] {
+            let at = |x: f64| if mirrored { 40.0 - x } else { x };
+            let plane = |z: f64, sx: f64, sy: f64| {
+                // z at (10, 10), its slopes there
+                let sx = if mirrored { -sx } else { sx };
+                [z - at(10.0) * sx - 10.0 * sy, sx, sy]
+            };
+            let low = cut_above(&tool, plane(59.0, 0.5, -1.0));
+            let b = less(&cut_above(&slab, plane(60.0, top, 0.0)), &less(&tool, &low));
+            let (shallow, deep) = (upright(&b, at(10.0), 10.0), upright(&b, at(10.0), 20.0));
+            for (r, cuts) in rows {
+                let what = format!("top {top}, mirrored {mirrored}, r {r}");
+                let picks = |edges: Vec<EdgeId>| params(edges, vec![], r, Style::Normal);
+                let named = DogboneSkip {
+                    pick: Pick::Edge(shallow),
+                    why: Why::Corner(Corner::Overhang),
+                };
+                let (none, alone) = taken(&b, &picks(vec![deep]));
+                assert_eq!(none, [], "{what}");
+                let own = if cuts {
+                    let (none, own) = taken(&b, &picks(vec![shallow]));
+                    assert_eq!(none, [], "{what}");
+                    assert!(own > 1e-6, "{what}: {own}");
+                    own
+                } else {
+                    skipped(&b, &picks(vec![shallow]), &[named.why]);
+                    0.0
+                };
+                if (top, r) == (-0.1, 1.45) {
+                    near(alone, 9.358_660_603_3, &what);
+                }
+                if (top, r) == (-0.1, 1.2) {
+                    assert!((own - 0.046_051_98).abs() < 1e-6, "{what}: {own}");
+                }
+                for edges in [vec![shallow, deep], vec![deep, shallow]] {
+                    let (skips, both) = taken(&b, &picks(edges));
+                    let want: &[DogboneSkip] = if cuts { &[] } else { &[named] };
+                    assert_eq!(skips, want, "{what}");
+                    near(both, alone + own, &what);
+                }
+            }
+        }
+    }
+}
+
+/// Where other openings have taken the stock a relief would cut, it is named beside one that cuts,
+/// and by itself the cut changes nothing.
+#[test]
+fn a_relief_whose_stock_is_gone_is_skipped_by_name() {
+    // of either wall at (10, 10) only 0.2 is left beside the corner
+    let b = less(
+        &pocketed(),
+        &prism(
+            &[[10.2, 2.0], [29.0, 2.0], [29.0, 11.0], [10.2, 11.0]],
+            [15.0, 25.0],
+        ),
+    );
+    let b = less(
+        &b,
+        &prism(
+            &[[2.0, 10.2], [11.0, 10.2], [11.0, 19.0], [2.0, 19.0]],
+            [15.0, 25.0],
+        ),
+    );
+    let (gone, there) = (upright(&b, 10.0, 10.0), upright(&b, 30.0, 20.0));
+    let style = Style::Minimal { gap: 0.3 };
+    let (_, alone) = taken(&b, &params(vec![there], vec![], 1.0, style));
+    for edges in [vec![gone, there], vec![there, gone]] {
+        let (skips, both) = taken(&b, &params(edges, vec![], 1.0, style));
+        let want = DogboneSkip {
+            pick: Pick::Edge(gone),
+            why: Why::Corner(Corner::Overhang),
+        };
+        assert_eq!(skips, [want]);
+        near(both, alone, "the other corner alone");
+    }
+    let err = twice(&b, &params(vec![gone], vec![], 1.0, style)).unwrap_err();
+    assert_eq!(
+        (err.stage, err.cause),
+        (Stage::Boolean, DogboneCause::Misses)
+    );
+}
+
+/// The pocketed block with a second opening under its corner (10, 10), of the depth `[-5, 5]`, and
+/// the stock at the pocket's corner gone as far up as the pocket goes. The edges at (10, 10): the
+/// pocket's, whose relief finds nothing, and the lower opening's.
+fn stacked() -> (Brep, EdgeId, EdgeId) {
+    let mut b = pocketed();
+    for (at, z) in [
+        (
+            [[10.2, 2.0], [29.0, 2.0], [29.0, 11.0], [10.2, 11.0]],
+            [15.0, 25.0],
+        ),
+        (
+            [[2.0, 10.2], [11.0, 10.2], [11.0, 19.0], [2.0, 19.0]],
+            [15.0, 25.0],
+        ),
+        (
+            [[10.0, 10.0], [30.0, 10.0], [30.0, 20.0], [10.0, 20.0]],
+            [-5.0, 5.0],
+        ),
+    ] {
+        b = less(&b, &prism(&at, z));
+    }
+    let edge = |z: [f64; 2]| {
+        let found = vertical(&b, [10.0; 2], [10.0; 2], z);
+        assert_eq!(found.len(), 1);
+        found[0]
+    };
+    let (gone, there) = (edge([15.0, 20.0]), edge([0.0, 5.0]));
+    (b, gone, there)
+}
+
+/// Two reliefs on one line, over different stretches of it: the wall one leaves is not the
+/// other's, which finds no stock and is named.
+#[test]
+fn a_relief_over_another_on_its_line_is_not_taken_for_it() {
+    let (b, gone, there) = stacked();
+    let style = Style::Minimal { gap: 0.3 };
+    let picks = |edges: Vec<EdgeId>| params(edges, vec![], 1.0, style);
+    let err = twice(&b, &picks(vec![gone])).unwrap_err();
+    assert_eq!(err.cause, DogboneCause::Misses);
+    let (none, alone) = taken(&b, &picks(vec![there]));
+    assert_eq!(none, []);
+    assert!((alone - 0.427_489_534_4).abs() < 1e-8, "{alone}");
+    let want = DogboneSkip {
+        pick: Pick::Edge(gone),
+        why: Why::Corner(Corner::Overhang),
+    };
+    for edges in [vec![gone, there], vec![there, gone]] {
+        let (skips, both) = taken(&b, &picks(edges));
+        assert_eq!(skips, [want]);
+        near(both, alone, "the lower corner alone");
+    }
+}
+
+/// The two corners at the end of a slot as wide as the bit, each relieved on the short wall, ask
+/// for one cylinder: both took the half disc, and neither is named.
+#[test]
+fn two_corners_that_share_a_relief_both_have_it() {
+    let slab = prism(
+        &[[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0]],
+        [0.0, 20.0],
+    );
+    let slot = [[10.0, 10.0], [30.0, 10.0], [30.0, 12.0], [10.0, 12.0]];
+    let b = less(&slab, &prism(&slot, [15.0, 25.0]));
+    let ends = [upright(&b, 10.0, 10.0), upright(&b, 10.0, 12.0)];
+    let style = Style::TBone {
+        side: Side::Shorter,
+    };
+    for edges in [ends.to_vec(), vec![ends[1], ends[0]]] {
+        let (skips, took) = taken(&b, &params(edges, vec![], 1.0, style));
+        assert_eq!(skips, []);
+        near(took, 5.0 * PI / 2.0, "half a disc");
+    }
+}
+
+/// Sees the reliefs' own cuts begin, and stops them there if asked to.
+struct Watch<'a> {
+    stop: &'a Stop,
+    stops: bool,
+    seen: AtomicBool,
+}
+
+impl Trace for Watch<'_> {
+    fn event(&self, event: Event) {
+        if event == Event::Phase("dogbone.idle") {
+            self.seen.store(true, Ordering::Relaxed);
+            if self.stops {
+                self.stop.set();
+            }
+        }
+    }
+}
+
+/// To tell which reliefs took nothing is work of the operation: it is in the report, it runs out
+/// with the budget the cut has left, at the walls read as at a relief's own cut, and it stops.
+#[test]
+fn telling_idle_reliefs_is_paid_for_and_stops() {
+    let (b, gone, there) = stacked();
+    // the outcome, whether the cut was done, and what no report carries
+    let go = |edges: &[EdgeId], grant: u64, stops: bool| {
+        let doc = Document::default();
+        let (settings, mut scratch) = (Settings::new().with_budget(grant), Scratch::new());
+        let stop = Stop::new();
+        let watch = Watch {
+            stop: &stop,
+            stops,
+            seen: AtomicBool::new(false),
+        };
+        let p = params(edges.to_vec(), vec![], 1.0, Style::Minimal { gap: 0.3 });
+        let got = dogbone(
+            &b,
+            &p,
+            &mut Cx::new(&doc, &settings, &mut scratch, &stop, &watch),
+        );
+        let seen = watch.seen.load(Ordering::Relaxed);
+        let got = got
+            .map(|f| (f.report.work, f.report.skipped.len()))
+            .map_err(|e| (e.stage, e.cause));
+        (got, seen, scratch.unreported())
+    };
+    let out = |limit: u64| {
+        let cause = DogboneCause::Boolean(BooleanError::Exhausted { limit });
+        Err((Stage::Boolean, cause))
+    };
+    for (edges, skips) in [(vec![there], 0), (vec![there, gone], 1)] {
+        let (work, named) = go(&edges, u64::MAX, false).0.unwrap();
+        assert_eq!(named, skips);
+        // the least grant the one cut is done on
+        let (mut short, mut done) = (0, work);
+        while done - short > 1 {
+            let grant = short + (done - short) / 2;
+            if go(&edges, grant, false).1 {
+                done = grant;
+            } else {
+                short = grant;
+            }
+        }
+        assert!(done < work, "{done} of {work}");
+        // nothing is left for the first wall; all but a unit is left for the last step
+        for grant in [done, work - 1] {
+            let (got, seen, lost) = go(&edges, grant, false);
+            assert_eq!(got, out(grant), "{skips} skipped");
+            assert!(seen && lost >= done, "{lost} noted of {grant}");
+        }
+        // the contract at the end has a grant of its own, and takes more
+        assert_eq!(go(&edges, 1 << 20, false).0, Ok((work, skips)));
+        let (got, _, lost) = go(&edges, u64::MAX, true);
+        let stopped = DogboneCause::Boolean(BooleanError::Cancelled);
+        assert_eq!(got, Err((Stage::Boolean, stopped)));
+        assert!(lost > 0);
+    }
 }

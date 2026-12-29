@@ -51,20 +51,21 @@ use std::collections::BTreeSet;
 
 use core::fmt;
 use scx_bodyq::outward_plane;
-use scx_boolean::{BooleanError, BooleanOp, boolean_all};
+use scx_boolean::{BooleanError, BooleanOp, boolean, boolean_all};
 
-use scx_brep::op::{Cx, Done, Report, Skipped};
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::op::{Cx, Done, Event, Report, Skipped};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_check::ContractError;
 use scx_curve::Curve;
 use scx_make::{MakeError, cylinder};
+use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::EFF_ZERO;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_record::{ReadError, Record, Sink, Source, WriteError, tags};
-use scx_surface::Surface;
+use scx_surface::{Cylinder, Surface};
 
 use crate::{Fabricated, Kind, Parameters, Stage, prove};
 
@@ -226,7 +227,7 @@ pub enum Corner {
     TooOpen,
     /// The circle bites neither wall.
     Unreached,
-    /// The ends' pull-backs leave no cylinder in the body.
+    /// What the ends' pull-backs leave of the cylinder lies past the body: it cuts nothing.
     Overhang,
     /// The run-on past an open end is over [`MAX_SIZE`].
     TooLong,
@@ -421,8 +422,8 @@ pub fn dogbone(
         tools.push(made.body);
     }
     let refs: Vec<&Brep> = tools.iter().collect();
-    let done = boolean_all(body, &refs, BooleanOp::Subtract, cx)
-        .map_err(|e| fail(Stage::Boolean, DogboneCause::Boolean(e)))?;
+    let failed = |e| fail(Stage::Boolean, DogboneCause::Boolean(e));
+    let done = boolean_all(body, &refs, BooleanOp::Subtract, cx).map_err(failed)?;
     if done.changes.is_empty() {
         return Err(fail(Stage::Boolean, DogboneCause::Misses));
     }
@@ -431,6 +432,24 @@ pub fn dogbone(
         changes,
         report,
     } = done;
+    let mut skips = skips;
+    let cut = Cut {
+        body,
+        result: &result,
+        changes: &changes,
+        radius: opts.radius,
+        zone,
+    };
+    let mut budget = cx.budget();
+    budget.record(report.work);
+    let idle = cut.idle(&reliefs, &tools, &mut budget, cx).map_err(|e| {
+        cx.scratch.note_unreported(budget.used());
+        failed(e)
+    })?;
+    skips.extend(idle.into_iter().map(|e| DogboneSkip {
+        pick: Pick::Edge(e),
+        why: Why::Corner(Corner::Overhang),
+    }));
     let skipped = skips
         .into_iter()
         .map(|s| Skipped {
@@ -442,7 +461,7 @@ pub fn dogbone(
             cause: s,
         })
         .collect();
-    let report = Report::new(report.warnings, skipped, report.raised, report.work);
+    let report = Report::new(report.warnings, skipped, report.raised, budget.used());
     prove(body, Done::new(result, changes, report), cx)
         .map_err(|e| fail(Stage::Contract, DogboneCause::Contract(e)))
 }
@@ -502,6 +521,120 @@ struct Relief {
     axis: Vec3,
     across: Vec3,
     height: f64,
+}
+
+/// A wall of the cut on a cylinder, and two places on it as far apart along its axis as any read
+/// of its edges.
+struct CutWall<'a> {
+    on: &'a Cylinder,
+    ends: [Point3; 2],
+}
+
+impl Relief {
+    /// Whether `wall` lies on this relief's cylinder, of radius `r`, to within `zone`, over some of
+    /// its length: another relief's may lie on the same cylinder past its ends.
+    fn holds(&self, wall: &CutWall<'_>, r: f64, zone: f64) -> bool {
+        let frame = wall.on.frame();
+        let (axis, off) = (frame.z().as_vec(), frame.origin() - self.base);
+        let [a, b] = wall.ends.map(|p| (p - self.base).dot(self.axis));
+        axis.cross(self.axis).length() * self.height <= zone
+            && off.cross(axis).length() <= zone
+            && (wall.on.radius().mm() - r).abs() <= zone
+            && a.max(b).min(self.height) - a.min(b).max(0.0) > zone
+    }
+}
+
+/// What the reliefs of radius `radius` made of `body` in one cut.
+struct Cut<'a> {
+    body: &'a Brep,
+    result: &'a Brep,
+    changes: &'a Changes,
+    radius: f64,
+    zone: f64,
+}
+
+impl Cut<'_> {
+    /// The reliefs that took nothing, in the order of `reliefs`. One that left a wall in the cut took
+    /// what was there. One that left none took nothing, as where another opening is beside the
+    /// corner, or only what the others took: cut alone, it tells which. Every wall read and every
+    /// cut is on `budget`.
+    fn idle(
+        &self,
+        reliefs: &[(EdgeId, Relief)],
+        tools: &[Brep],
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Vec<EdgeId>, BooleanError> {
+        cx.trace.event(Event::Phase("dogbone.idle"));
+        let stop = cx.stop;
+        let pay = |budget: &mut Budget| -> Result<(), BooleanError> {
+            stop.check()?;
+            Ok(budget.charge(1)?)
+        };
+        let mut walls = Vec::new();
+        for &(f, _) in &self.changes.faces.created {
+            pay(budget)?;
+            let Some(face) = self.result.face(f) else {
+                continue;
+            };
+            let Surface::Cylinder(on) = face.surface() else {
+                continue;
+            };
+            let axis = on.frame().z().as_vec();
+            let mut ends: Option<[Point3; 2]> = None;
+            for u in face.uses() {
+                pay(budget)?;
+                let edge = u.edge();
+                let middle = match edge.shape() {
+                    EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
+                    EdgeShape::Collapsed => None,
+                };
+                for p in [edge.start().point(), edge.end().point()]
+                    .into_iter()
+                    .chain(middle)
+                {
+                    let [low, high] = ends.unwrap_or([p; 2]);
+                    let along = |q: Point3| (p - q).dot(axis);
+                    ends = Some([
+                        if along(low) < 0.0 { p } else { low },
+                        if along(high) > 0.0 { p } else { high },
+                    ]);
+                }
+            }
+            if let Some(ends) = ends {
+                walls.push(CutWall { on, ends });
+            }
+        }
+        let mut idle = Vec::new();
+        for ((e, relief), tool) in reliefs.iter().zip(tools) {
+            let mut own = false;
+            for wall in &walls {
+                pay(budget)?;
+                if relief.holds(wall, self.radius, self.zone) {
+                    own = true;
+                    break;
+                }
+            }
+            if own {
+                continue;
+            }
+            stop.check()?;
+            let settings = cx.settings.with_budget(budget.remaining());
+            let mut alone = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
+            let made = boolean(self.body, tool, BooleanOp::Subtract, &mut alone);
+            let made = made.map_err(|cause| match cause {
+                BooleanError::Exhausted { .. } => BooleanError::Exhausted {
+                    limit: budget.limit(),
+                },
+                cause => cause,
+            })?;
+            budget.record(made.report.work);
+            if made.changes.is_empty() {
+                idle.push(*e);
+            }
+        }
+        Ok(idle)
+    }
 }
 
 /// The pin's `plan`: the picked edges first (one off the `along` axis is left for the
@@ -752,10 +885,34 @@ fn edge_relief(
     let before = short_of(past_start, -t, at_start);
     let after = short_of(past_end, t, at_end);
     let height = p0.distance(p1) + past_start + past_end - before - after;
-    // Past an open end the last radius of the run-on lies above all of the end face: a
-    // cylinder that begins there cuts nothing.
-    let air = r * extend.iter().filter(|e| **e > 0.0).count() as f64;
-    if height - air <= zone {
+    // How much of the cylinder's length lies in the body, at most, where it runs beyond the walls:
+    // from its own end where it stops, to the end face where it runs out.
+    let [low, high] =
+        [(past_start, -t, at_start), (past_end, t, at_end)].map(|(past, out, faces)| {
+            if past > 0.0 {
+                rises(out, faces)
+            } else {
+                Vec::new()
+            }
+        });
+    let mut inside = height - past_start - past_end;
+    if !(low.is_empty() && high.is_empty()) {
+        let flat = [Vec3::new(0.0, 0.0, 0.0)];
+        let of = |g: &[Vec3]| {
+            if g.is_empty() {
+                flat.to_vec()
+            } else {
+                g.to_vec()
+            }
+        };
+        let (low, high) = (of(&low), of(&high));
+        inside += low
+            .iter()
+            .flat_map(|l| high.iter().map(move |h| *l + *h))
+            .map(|g| furthest(g, walls, centre, r))
+            .fold(f64::NEG_INFINITY, f64::max);
+    }
+    if height <= zone || inside <= zone {
         return Err(Why::Corner(Corner::Overhang));
     }
     Ok(Relief {
@@ -836,6 +993,41 @@ fn extension(out: Vec3, faces: &[Option<Vec3>], radius: f64, reach: f64) -> f64 
         steepest = Some(steepest.map_or(slope, |s| s.max(slope)));
     }
     steepest.map_or(0.0, |slope| radius + reach * slope)
+}
+
+/// How the end faces rise along `out` over an open end, each as the vector whose product with a
+/// place square to the edge is the face's height there over the corner.
+fn rises(out: Vec3, faces: &[Option<Vec3>]) -> Vec<Vec3> {
+    faces
+        .iter()
+        .flatten()
+        .filter_map(|outward| {
+            let n = outward.normalized()?.as_vec();
+            let rise = out.dot(n);
+            (rise > STRAIGHT).then(|| (out * rise - n) * (1.0 / rise))
+        })
+        .collect()
+}
+
+/// The largest product with `g` of a place in the circle of radius `r` about `centre` and beyond
+/// either wall, where the body's stock is: at the circle's own furthest point, or, where that is
+/// in the opening, at an end of what the circle has of a wall.
+fn furthest(g: Vec3, walls: [Wall; 2], centre: Vec3, r: f64) -> f64 {
+    let Some(way) = g.normalized() else {
+        return 0.0;
+    };
+    let rim = centre + *way * r;
+    if walls.iter().any(|w| rim.dot(w.outward) < 0.0) {
+        return rim.dot(g);
+    }
+    walls
+        .iter()
+        .flat_map(|w| {
+            let h = centre.dot(w.into);
+            let root = (h * h - (centre.length_squared() - r * r)).max(0.0).sqrt();
+            [h - root, h + root].map(|s| (w.into * s.max(0.0)).dot(g))
+        })
+        .fold(f64::NEG_INFINITY, f64::max)
 }
 
 /// The slope of an end face facing out along unit `out`: run over rise. `None` when the
