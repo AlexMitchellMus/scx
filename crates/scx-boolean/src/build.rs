@@ -4353,6 +4353,8 @@ fn splice(
         )?
         .map_err(refused);
     }
+    // Read and paid once: every step below looks its edges up here.
+    let group = whole::Group::read(m, faces, budget, stop)?;
     // A group in which every edge is inside covers its whole surface: walked across them all it
     // would have no loop left. Its seam is kept as a period-apart twin wherever one lies
     // (`Seams::KeptOnNet`), decided from its topology up front (PF3109: a ball inscribed in a
@@ -4360,23 +4362,23 @@ fn splice(
     // off the ball's own seam), as the pin completes a merged face's seam
     // (`complete_merged_face_seam`). Pieces in frames of their own share no uv to read a period
     // in: a run of their edges from pole to pole is kept for the seam ([`whole`], PF11801).
-    if closes_whole(m, faces) {
+    if group.closes() {
         budget.charge(1)?;
-        let run = if one_surface(m, faces, survivor, kept) {
+        let run = if one_surface(m, faces, survivor, kept, budget, stop)? {
             None
         } else {
-            whole::slits(m, faces, survivor, budget, stop)?
+            group.slits(m, faces, survivor, budget, stop)?
         };
-        let (seams, slits) = match &run {
-            Some(run) => (Seams::Kept, run.as_slice()),
-            None => (Seams::KeptOnNet, &[][..]),
+        let (seams, slits) = match run {
+            Some(run) => (Seams::Kept, run),
+            None => (Seams::KeptOnNet, BTreeSet::new()),
         };
         return spliced(
-            ops, m, faces, survivor, kept, doc, seams, slits, None, budget, stop,
+            ops, m, faces, survivor, kept, doc, seams, &slits, None, budget, stop,
         )?
         .map_err(refused);
     }
-    if on_one_net(m, faces, survivor, kept) {
+    if on_one_net(m, faces, survivor, kept, budget, stop)? {
         budget.charge(1)?;
         return spliced(
             ops,
@@ -4386,7 +4388,7 @@ fn splice(
             kept,
             doc,
             Seams::KeptOnNet,
-            &[],
+            &BTreeSet::new(),
             None,
             budget,
             stop,
@@ -4401,7 +4403,7 @@ fn splice(
         kept,
         doc,
         Seams::Joined,
-        &[],
+        &BTreeSet::new(),
         None,
         budget,
         stop,
@@ -4420,7 +4422,7 @@ fn splice(
         kept,
         doc,
         Seams::Kept,
-        &[],
+        &BTreeSet::new(),
         None,
         budget,
         stop,
@@ -4430,13 +4432,13 @@ fn splice(
     };
     // The pin's route where it applies (`complete_merged_face_seam`): the seam run on to the
     // group's boundary, decided before any slit is tried.
-    match run_on::plan(m, faces, survivor, zone, doc)? {
+    match run_on::plan(m, faces, survivor, group.inside(), zone, doc)? {
         run_on::Route::NotShape => {}
         run_on::Route::Unproved => return r.map_err(refused),
         run_on::Route::Cut(cut) => {
             budget.charge(1)?;
             let cut = cut.map_err(refused)?;
-            let slits = cut.edges.clone();
+            let slits = cut.edges.iter().copied().collect();
             let got = spliced(
                 ops,
                 m,
@@ -4453,13 +4455,18 @@ fn splice(
             return late(m, got).map_err(refused);
         }
     }
-    let edges = inside(m, faces);
-    let singles = edges.iter().map(|&e| vec![e]);
+    let edges: Vec<EdgeId> = group.inside().iter().copied().collect();
+    let singles = edges.iter().map(|&e| BTreeSet::from([e]));
     let pairs = edges
         .iter()
         .enumerate()
         .filter(|_| edges.len() <= SLIT_PAIRS)
-        .flat_map(|(i, &e)| edges.iter().skip(i + 1).map(move |&d| vec![e, d]));
+        .flat_map(|(i, &e)| {
+            edges
+                .iter()
+                .skip(i + 1)
+                .map(move |&d| BTreeSet::from([e, d]))
+        });
     for slits in singles.chain(pairs) {
         budget.charge(1)?;
         match spliced(
@@ -4493,15 +4500,17 @@ fn on_one_net(
     faces: &[FaceId],
     survivor: FaceId,
     kept: &BTreeMap<FaceId, Kept>,
-) -> bool {
-    if one_operand_face(faces, kept) || !one_surface(m, faces, survivor, kept) {
-        return false;
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    if one_operand_face(faces, kept) || !one_surface(m, faces, survivor, kept, budget, stop)? {
+        return Ok(false);
     }
     let owner = |f: FaceId| kept.get(&f).map(|k| (k.side, k.of));
     let mut uses: BTreeMap<EdgeId, Vec<(FaceId, Option<Point2>)>> = BTreeMap::new();
     for &f in faces {
         let Some(v) = m.draft.face(f) else {
-            return false;
+            return Ok(false);
         };
         for u in v.uses() {
             uses.entry(u.record().edge)
@@ -4519,14 +4528,14 @@ fn on_one_net(
             continue;
         }
         let (Some(of), true) = (owner(f), owner(f) == owner(g)) else {
-            return false;
+            return Ok(false);
         };
         if seam_owner.is_some_and(|o| o != of) {
-            return false;
+            return Ok(false);
         }
         seam_owner = Some(of);
     }
-    seam_owner.is_some()
+    Ok(seam_owner.is_some())
 }
 
 /// How [`spliced`] treats edges inside a merged group whose two uses lie a period apart.
@@ -4537,26 +4546,37 @@ enum Seams {
     /// Kept as the face's seam where the group is one operand face's pieces.
     Kept,
     /// Kept also where the group is two operands' pieces on one surface ([`on_one_net`]),
-    /// and wherever the group covers its whole surface ([`closes_whole`]): any twin a period
+    /// and wherever the group covers its whole surface ([`whole::Group::closes`]): any twin a period
     /// apart is then a seam.
     KeptOnNet,
 }
 
 /// Whether every face of the group `faces` lies on `survivor`'s surface, turned as it is:
-/// the faces share one uv.
+/// the faces share one uv. Paid by [`whole::Pace::look`].
 fn one_surface(
     m: &Imprint,
     faces: &[FaceId],
     survivor: FaceId,
     kept: &BTreeMap<FaceId, Kept>,
-) -> bool {
-    let Some(surface) = m.draft.face(survivor).map(|v| v.surface().clone()) else {
-        return false;
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let Some(first) = m.draft.face(survivor) else {
+        return Ok(false);
     };
-    faces.iter().all(|&f| {
-        kept.get(&f).map(|k| k.back) == kept.get(&survivor).map(|k| k.back)
-            && m.draft.face(f).is_some_and(|v| *v.surface() == surface)
-    })
+    let back = |f: FaceId| kept.get(&f).map(|k| k.back);
+    let mut pace = whole::Pace::new(budget, stop);
+    for &f in faces {
+        pace.look()?;
+        let on = m
+            .draft
+            .face(f)
+            .is_some_and(|v| v.surface() == first.surface());
+        if !on || back(f) != back(survivor) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// A merged face's loops written by a step of [`splice`]'s chain after its first walk was
@@ -4586,40 +4606,6 @@ fn one_operand_face(faces: &[FaceId], kept: &BTreeMap<FaceId, Kept>) -> bool {
 /// The most edges inside a merged group whose pairs [`splice`] tries as slits.
 const SLIT_PAIRS: usize = 16;
 
-/// The edges each used once by two faces of the group `faces`, in edge order: the edges
-/// inside the group a slit may keep ([`splice`]).
-/// Whether every use in the loops of the group `faces` is of an edge [`inside`] it or of a
-/// collapsed edge (a pole): the group then covers its whole surface.
-fn closes_whole(m: &Imprint, faces: &[FaceId]) -> bool {
-    let inner = inside(m, faces);
-    faces.iter().all(|&f| {
-        m.draft.face(f).is_some_and(|v| {
-            v.record()
-                .loops
-                .iter()
-                .flat_map(|l| &l.uses)
-                .all(|u| inner.contains(&u.edge) || is_collapsed(m, u.edge))
-        })
-    })
-}
-
-fn inside(m: &Imprint, faces: &[FaceId]) -> Vec<EdgeId> {
-    let mut by_edge: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
-    for &f in faces {
-        let Some(view) = m.draft.face(f) else {
-            continue;
-        };
-        for u in view.record().loops.iter().flat_map(|l| &l.uses) {
-            by_edge.entry(u.edge).or_default().push(f);
-        }
-    }
-    by_edge
-        .into_iter()
-        .filter(|(e, fs)| matches!(fs.as_slice(), [p, q] if p != q) && !is_collapsed(m, *e))
-        .map(|(e, _)| e)
-        .collect()
-}
-
 /// [`splice`], keeping the seam where `seams` and the edges `slits` as slits; the exact writer's refusal is returned for
 /// [`splice`] to read.
 /// A refused try may leave pole edges ([`pole_use`]) no face bounds; [`edges`] sweeps them.
@@ -4633,7 +4619,7 @@ fn spliced(
     kept: &BTreeMap<FaceId, Kept>,
     doc: Document,
     seams: Seams,
-    slits: &[EdgeId],
+    slits: &BTreeSet<EdgeId>,
     cut: Option<&run_on::Cut>,
     budget: &mut Budget,
     stop: &Stop,
@@ -4664,7 +4650,7 @@ fn spliced(
     // On the last step that holds for two operands' pieces on any surface ([`Seams::KeptOnNet`]).
     let one_net = one_face
         || (seams == Seams::KeptOnNet || matches!(surface, Surface::Nurbs(_)))
-            && one_surface(m, faces, survivor, kept);
+            && one_surface(m, faces, survivor, kept, budget, stop)?;
     let net = seams == Seams::KeptOnNet;
     let seams = seams != Seams::Joined;
     let mut seam_kept = false;
@@ -5079,7 +5065,7 @@ fn seam_through(
     m: &Imprint,
     by_edge: &BTreeMap<EdgeId, Vec<At>>,
     members: &BTreeSet<FaceId>,
-    slits: &[EdgeId],
+    slits: &BTreeSet<EdgeId>,
     record: &dyn Fn(At) -> Option<EdgeUse>,
 ) -> BTreeSet<EdgeId> {
     // The parameter two uses lie apart along (`true` for u), `None` at one place.
