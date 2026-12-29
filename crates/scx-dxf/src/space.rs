@@ -119,8 +119,8 @@ pub struct Turn {
 }
 
 impl Turn {
-    /// The turn of an arc from two finite angles in degrees. `None` when the angles as written
-    /// differ by less than `1e-9` degrees: no arc.
+    /// The turn of an arc from two angles in degrees. `None` when the angles as written differ by
+    /// less than `1e-9` degrees, or one is not a finite number: no arc.
     ///
     /// The angles are directions: each is brought within a turn by itself, exactly, so any number
     /// of turns more or less changes nothing, but where the two directions agree. Angles written
@@ -131,7 +131,8 @@ impl Turn {
     /// radius to say, so no angle is too small to tell here.
     #[must_use]
     pub fn of([from, to]: [f64; 2]) -> Option<Self> {
-        if (to - from).abs() < ANGLE_ROUNDING {
+        // each by itself: the difference of two finite angles may be past the largest number
+        if !(from.is_finite() && to.is_finite()) || (to - from).abs() < ANGLE_ROUNDING {
             return None;
         }
         let (start, end) = (from % 360.0, to % 360.0);

@@ -55,6 +55,24 @@ fn a_gap_too_small_to_change_the_sweep_still_rules_out_a_whole_turn() {
     assert!(!long.is_whole());
 }
 
+#[test]
+fn an_angle_that_is_no_finite_number_makes_no_turn() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for angles in [[bad, 0.0], [0.0, bad], [bad, bad]] {
+            assert_eq!(Turn::of(angles), None, "{angles:?}");
+        }
+    }
+    // each is asked by itself: the difference of these two is past the largest number
+    let far = Turn::of([f64::MAX, -f64::MAX]).unwrap();
+    assert_eq!(
+        (far.from, far.sweep, far.left_out),
+        (MAX_PAST_TURNS, 104.0, 256.0)
+    );
+    // the smallest difference that is an arc, and the number before it
+    assert!(Turn::of([0.0, 1.0e-9]).is_some());
+    assert_eq!(Turn::of([0.0, 1.0e-9_f64.next_down()]), None);
+}
+
 fn p3(x: f64, y: f64, z: f64) -> Point3 {
     Point3::new(x, y, z)
 }

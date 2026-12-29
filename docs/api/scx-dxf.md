@@ -100,7 +100,7 @@
 | `Transform2::apply_vec` | `fn apply_vec(&self, v: Vec2) -> Vec2` | [place.rs](../../crates/scx-dxf/src/place.rs) | The image of the vector `v` (no translation). |
 | `Transform2::then` | `fn then(&self, outer: &Self) -> Self` | [place.rs](../../crates/scx-dxf/src/place.rs) | This map, then `outer`. |
 | `scx_dxf::Turn` | `struct Turn` | [space.rs](../../crates/scx-dxf/src/space.rs) | How an `ARC` runs by its two angles, in degrees. |
-| `Turn::of` | `fn of([from, to]: [f64; 2]) -> Option<Self>` | [space.rs](../../crates/scx-dxf/src/space.rs) | The turn of an arc from two finite angles in degrees. `None` when the angles as written differ by less than `1e-9` degrees: no arc. |
+| `Turn::of` | `fn of([from, to]: [f64; 2]) -> Option<Self>` | [space.rs](../../crates/scx-dxf/src/space.rs) | The turn of an arc from two angles in degrees. `None` when the angles as written differ by less than `1e-9` degrees, or one is not a finite number: no arc. |
 | `Turn::is_whole` | `fn is_whole(&self) -> bool` | [space.rs](../../crates/scx-dxf/src/space.rs) | Whether it is a whole turn as written. |
 | `scx_dxf::TurnEnds` | `enum TurnEnds` | [model.rs](../../crates/scx-dxf/src/model.rs) | What `Entity::close_circle` tells of an `ARC`'s ends, for the import report. |
 | `scx_dxf::Units` | `enum Units` | [units.rs](../../crates/scx-dxf/src/units.rs) | What the file says its drawing units are. |
