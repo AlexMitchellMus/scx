@@ -635,7 +635,7 @@ pub(crate) fn normal_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Vec3<Ivl>>, Halt> {
-    let mut at: Option<Extent2d> = None;
+    let mut out: Option<Vec3<Ivl>> = None;
     for u in f.uses() {
         stop.check().map_err(|_| Halt::Stopped)?;
         budget.charge(1).map_err(Halt::Exhausted)?;
@@ -652,13 +652,17 @@ pub(crate) fn normal_at(
                     curve.point_over(Ivl::from(t))
                 }
             };
-            let Some(b) = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi) else {
+            // each place by itself: a corner on the seam of a closed surface has one on either side
+            let b = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi);
+            let Some(n) = b.and_then(|b| f.surface().normal_over(b)) else {
                 return Ok(None);
             };
-            at = Some(at.map_or(b, |a| a.union(b)));
+            out = Some(out.map_or(n, |o| {
+                Vec3::new(o.x.hull(n.x), o.y.hull(n.y), o.z.hull(n.z))
+            }));
         }
     }
-    Ok(at.and_then(|b| f.surface().normal_over(b)))
+    Ok(out)
 }
 
 /// `face`'s surface as what it is over the face: a NURBS surface proved within `tol` of a
@@ -2539,9 +2543,8 @@ mod tests {
 
     const TOL: f64 = 5e-6;
 
-    /// A 10 cube stored as nets, its top's net `z = 10 + bow t^2` over the first `part` of its length,
-    /// `t` from 0 to 1 there; the face goes on to the far side.
-    fn topped(part: f64, bow: f64) -> (Brep, FaceId) {
+    /// A 10 cube stored as nets, its top bowed up by `bow` in the middle and flat along its sides.
+    fn topped(bow: f64) -> (Brep, FaceId) {
         use scx_testkit::bodies::made;
         let doc = Document::default();
         let block = made::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
@@ -2553,16 +2556,19 @@ mod tests {
             .unwrap();
         let (id, s, over) = (f.id(), f.surface().clone(), f.uv_box().unwrap());
         let (x, y) = (over.x_interval(), over.y_interval());
-        let (a, z) = (x.min(), x.min() + part * x.length());
+        let (a, z) = (x.min(), x.max());
         let u = KnotVector::new(2, vec![a, a, a, z, z, z]).unwrap();
-        let v = KnotVector::new(1, vec![y.min(), y.min(), y.max(), y.max()]).unwrap();
+        let (c, w) = (y.min(), y.max());
+        let v = KnotVector::new(2, vec![c, c, c, w, w, w]).unwrap();
+        // the control points of `4 t (1 - t)` along the net, and of the same across
+        let along = [0.0, 2.0, 0.0];
         let mut net = Vec::new();
-        for (t, up) in [(a, 0.0), (0.5 * (a + z), 0.0), (z, bow)] {
-            for v in [y.min(), y.max()] {
-                net.push((s.point(Point2::new(t, v)) + Vec3::Z * up).to_array());
+        for (t, up) in [a, 0.5 * (a + z), z].into_iter().zip(along) {
+            for (q, share) in [(c, 0.0), (0.5 * (c + w), 2.0), (w, 0.0)] {
+                net.push((s.point(Point2::new(t, q)) + Vec3::Z * (up * share * bow)).to_array());
             }
         }
-        let net = NurbsSurface::new(u, v, Net::new(3, 2, net).unwrap(), None).unwrap();
+        let net = NurbsSurface::new(u, v, Net::new(3, 3, net).unwrap(), None).unwrap();
         let mut d = body.into_draft();
         d.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(net));
         (d.finish(&doc).unwrap().0, id)
@@ -2578,29 +2584,19 @@ mod tests {
         whole_wall(b.face(f).unwrap(), acc, budget, stop)
     }
 
-    /// PF11516 (t2 1379D): a face that runs on past its net is no plane for what the net alone is. The
-    /// net strays half the tolerance over the first millimetre, and fifty over the face.
+    /// A net is the plane it is proved to be over the face, and no plane where it bows out of it. (A face
+    /// that runs on past an open end of its net is no body: `Draft::finish` refuses it.)
     #[test]
-    fn a_wall_is_read_only_where_its_net_covers_the_face() {
-        let (free, stop) = (&mut Budget::unlimited(), &Stop::new());
-        for (part, bow, plane) in [
-            (1.0, 0.0, true),
-            (1.0, 0.5 * TOL, true),
-            (1.0, 4.0 * TOL, false),
-            (0.1, 0.5 * TOL, false),
-        ] {
-            let (body, f) = topped(part, bow);
-            let read = whole(&body, f, free, stop).unwrap();
+    fn a_net_is_a_wall_only_where_it_is_proved_one() {
+        for (bow, plane) in [(0.0, true), (0.5 * TOL, true), (4.0 * TOL, false)] {
+            let (body, f) = topped(bow);
+            let read = whole(&body, f, &mut Budget::unlimited(), &Stop::new()).unwrap();
             let is = matches!(read, Some(Surface::Plane(_)));
-            assert_eq!(is, plane, "part {part}, bow {bow}: {read:?}");
+            assert_eq!(is, plane, "bow {bow}: {read:?}");
         }
-        // the net alone does look flat
-        let (body, f) = topped(0.1, 0.5 * TOL);
-        let read = read_as(&body, f, TOL, free, stop).unwrap();
-        assert!(matches!(read, Some(Surface::Plane(_))), "{read:?}");
     }
 
-    /// A face that passes the cut of its closed net lies on another copy there: not read, bowed there
+    /// PF11516 (t2 1379D): a face that passes the cut of its closed net lies on another copy there: not read, bowed there
     /// or not.
     #[test]
     fn a_wall_past_its_nets_cut_is_not_read() {
@@ -2625,52 +2621,70 @@ mod tests {
         for (bow, plane) in [(0.0, true), (4.0 * TOL, false)] {
             // the first read of a face's box is the dear one: each grant has a body of its own
             let all = {
-                let (body, f) = topped(1.0, bow);
+                let (body, f) = topped(bow);
                 let mut budget = Budget::unlimited();
                 let read = whole(&body, f, &mut budget, &Stop::new()).unwrap();
                 assert_eq!(read.is_some(), plane, "bow {bow}");
                 budget.used()
             };
-            // four sides and six poles, then the certificate
-            assert!(all > 10, "bow {bow}: {all}");
-            for grant in [0, 3, 9, all - 1] {
-                let (body, f) = topped(1.0, bow);
+            // four sides and nine poles, then the certificate
+            assert!(all > 13, "bow {bow}: {all}");
+            for grant in [0, 3, 12, all - 1] {
+                let (body, f) = topped(bow);
                 let read = whole(&body, f, &mut Budget::new(grant), &Stop::new());
                 assert!(matches!(read, Err(Halt::Exhausted(_))), "{grant}: {read:?}");
                 let boxed = body.face(f).unwrap().uv_box_is_read();
                 assert!(grant > 3 || !boxed, "the box read on a grant of {grant}");
             }
-            let (body, f) = topped(1.0, bow);
+            let (body, f) = topped(bow);
             let read = whole(&body, f, &mut Budget::new(all), &Stop::new()).unwrap();
             assert_eq!(read.is_some(), plane, "bow {bow}");
         }
-        let (body, f) = topped(1.0, 0.0);
+        let (body, f) = topped(0.0);
         let stop = Stop::new();
         stop.set();
         let read = whole(&body, f, &mut Budget::unlimited(), &stop);
         assert!(matches!(read, Err(Halt::Stopped)), "{read:?}");
     }
 
-    /// The normal at a corner is the net's own: at the far end of a net that climbs by two in ten it
-    /// leans back, at the near end it stands straight up.
+    /// The normal at a corner is read at that corner, on a net as on a cylinder: out from the axis, on
+    /// either side of the seam.
     #[test]
-    fn a_walls_normal_at_a_corner_is_its_own_surfaces() {
-        let (body, f) = topped(1.0, 1.0);
-        let face = body.face(f).unwrap();
-        for u in face.uses() {
-            let w = u.start();
-            let n = normal_at(face, w.id(), &mut Budget::unlimited(), &Stop::new())
-                .unwrap()
+    fn a_walls_normal_at_a_corner_is_its_own_there() {
+        use scx_testkit::bodies::made;
+        let mm = Length::from_mm;
+        let doc = Document::default();
+        let round = made::cylinder(&Frame::WORLD, mm(3.0), mm(5.0), &doc)
+            .unwrap()
+            .body;
+        let net = scx_bodyq::nurbs_twin(&round, &[]).unwrap().body;
+        for body in [&round, &net] {
+            let wall = (body.faces())
+                .find(|f| {
+                    f.uses()
+                        .any(|u| u.edge().start().point().z != u.edge().end().point().z)
+                })
                 .unwrap();
-            let far = u.start_uv().x > face.uv_box().unwrap().mid().x;
-            let up = n.x.square() + n.y.square();
-            let lean = (up / n.z.square()).sqrt();
-            let want = if far { 0.2 } else { 0.0 };
-            assert!(
-                (lean.lo - want).abs() < 1e-9 && (lean.hi - want).abs() < 1e-6,
-                "{n:?}"
-            );
+            for v in body.vertices() {
+                let n = normal_at(wall, v.id(), &mut Budget::unlimited(), &Stop::new());
+                let n = n.unwrap().unwrap();
+                let p = v.point();
+                let out = n.x * Ivl::from(p.x) + n.y * Ivl::from(p.y);
+                let side = n.x * Ivl::from(p.y) - n.y * Ivl::from(p.x);
+                assert!(out.lo > 0.0 && side.mag() < 1e-9 * out.lo, "{n:?}");
+                assert!(n.z.mag() < 1e-9 * out.lo, "{n:?}");
+            }
         }
+        let far = body_corner_off(&round);
+        let none = normal_at(far.0, far.1, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert!(none.is_none());
+    }
+
+    /// An end face of a cylinder and the corner on the other end.
+    fn body_corner_off(b: &Brep) -> (Face<'_>, VertexId) {
+        let f = b.faces().find(|f| f.uses().count() == 1).unwrap();
+        let on = f.uses().next().unwrap().start().id();
+        (f, b.vertices().find(|v| v.id() != on).unwrap().id())
     }
 
     /// A side of a plate on a closed net that runs 1/128 past its cut, its knots at 2^34, bowed only

@@ -1534,6 +1534,12 @@ fn mid_link(
 /// along the run is against every normal the face itself has at `v`. A wall the run stands on it
 /// comes to from outside: a crossing behind that wall is past the round's end, not short of it.
 /// Where the side is not shown, the crossing is not held.
+///
+/// The way from the crossing into the run ([`back_along`]) must come from the same side of each
+/// end face, for every point of the section: a run carried on past a hole's wall leaves the
+/// material there and is outside the hole again beyond it, where the wall no longer cuts it short.
+/// The points of a section carried along a line, or about an axis square to the wall, cross the
+/// wall's height once one way and once the other, so the way they go there tells the two apart.
 #[allow(clippy::too_many_arguments)]
 fn inside_end_faces(
     body: &Brep,
@@ -1555,6 +1561,7 @@ fn inside_end_faces(
         return Ok(false);
     };
     let from_inside = |out: Vec3<Ivl>| out.dot(into).hi < 0.0;
+    let back = back_along(run, l);
     for (f, inward) in cut {
         let Some(face) = body.face(f) else {
             return Ok(false);
@@ -1579,6 +1586,7 @@ fn inside_end_faces(
                     out: end.normal,
                 };
                 from_inside(end.normal)
+                    && end.normal.dot(back).hi < 0.0
                     && end.is_past(p, stands_within(run, l), clear)
                     && section_clear(run, l, &wall, clear)
             }),
@@ -1602,9 +1610,18 @@ fn inside_end_faces(
                 };
                 // square to the axis and away from it, of any length
                 let away = axis.cross((at - lifted(origin)).cross(axis));
+                // the distance from the axis falls along the run where the wall is outside of
+                // the material, and grows where it is a hole's: the section is on the one side of
+                // the plane through the axis square to the way
+                let square = axis.cross(back.cross(axis));
+                let turned = SectionWall::Plane {
+                    origin,
+                    out: if within { square } else { -square },
+                };
                 from_inside(if within { away } else { -away })
                     && short
                     && section_clear(run, l, &wall, clear)
+                    && section_clear(run, l, &turned, 0.0)
             }
             _ => false,
         };
@@ -1613,6 +1630,17 @@ fn inside_end_faces(
         }
     }
     Ok(true)
+}
+
+/// The way back into `run` at the crossing `l`, of any length: every value the spine's first
+/// derivative has over the crossing's stretch, turned from the end `l` is past.
+fn back_along(run: &Run, l: &Leave) -> Vec3<Ivl> {
+    let [a, b] = l.t();
+    let spine = run.blend().spine();
+    let [d] = spine
+        .jet_over::<1>(Ivl::new(a.min(b), a.max(b)), Approach::Above)
+        .d;
+    if l.end() == 1 { -d } else { d }
 }
 
 /// The plane of an end face, as [`end_planes`] reads it.
