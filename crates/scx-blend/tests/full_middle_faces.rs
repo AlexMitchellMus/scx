@@ -1,0 +1,235 @@
+// Written for solidcorex. Apache-2.0.
+//! A full round must consume every patch of the selected middle (issue 669).
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use core::f64::consts::FRAC_PI_2;
+
+use scx_blend::{BlendedFull, FullAsk, FullError, blend_full};
+use scx_boolean::{Tool, split_faces};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
+use scx_num::budget::Stop;
+use scx_num::vector3d::Vec3;
+use scx_surface::{Plane, Surface};
+
+use crate::sc::b3::{block, cut, edge_at, frame, full_clean, p3, vol, with_cx};
+
+fn shape(groove: bool) -> (Brep, FullAsk) {
+    let (b, z) = if groove {
+        let stock = block([-20.0, -25.0, -10.0], [20.0, 25.0, 20.0]);
+        let tool = block([-21.0, -5.0, 0.0], [21.0, 5.0, 21.0]);
+        (cut(&stock, &tool), 0.0)
+    } else {
+        (block([-20.0, -5.0, 0.0], [20.0, 5.0, 20.0]), 20.0)
+    };
+    let ask = between(&b, z);
+    (b, ask)
+}
+
+fn between(b: &Brep, z: f64) -> FullAsk {
+    let rims = [-5.0, 5.0].map(|y| b.edge(edge_at(b, p3(0.0, y, z))).unwrap());
+    let on = |i: usize| rims[i].fins().map(|fin| fin.face);
+    let mid = on(0).find(|f| on(1).any(|g| g == *f)).unwrap();
+    let sides = [0, 1].map(|i| vec![on(i).find(|f| *f != mid).unwrap()]);
+    FullAsk {
+        sides,
+        middle: vec![mid],
+    }
+}
+
+fn across(x: f64) -> Surface {
+    Surface::Plane(Plane::new(frame(p3(x, 0.0, 0.0), Vec3::X, Vec3::Y)))
+}
+
+fn along(y: f64) -> Surface {
+    Surface::Plane(Plane::new(frame(p3(0.0, y, 0.0), Vec3::Y, Vec3::Z)))
+}
+
+fn split(b: &Brep, ask: &FullAsk, cuts: &[Surface]) -> (Brep, FullAsk) {
+    let tools: Vec<_> = cuts.iter().map(Tool::Surface).collect();
+    let out = with_cx(|cx| split_faces(b, &ask.middle, &tools, cx)).unwrap();
+    let kept = |f: &FaceId| out.changes.faces.kept(*f);
+    let sides = ask
+        .sides
+        .each_ref()
+        .map(|side| side.iter().flat_map(kept).collect());
+    let middle: Vec<_> = ask.middle.iter().flat_map(kept).collect();
+    assert!(middle.len() > ask.middle.len());
+    (out.body, FullAsk { sides, middle })
+}
+
+fn run(b: &Brep, ask: &FullAsk) -> Result<BlendedFull, FullError> {
+    with_cx(|cx| blend_full(b, std::slice::from_ref(ask), cx))
+}
+
+/// The history starts at the split body. A patch in the middle of the
+/// width can have no wall edge and still has to be recorded as removed.
+fn history(b: &Brep, ask: &FullAsk, out: &BlendedFull) {
+    let done = &out.done;
+    for &face in &ask.middle {
+        assert!(b.face(face).is_some());
+        assert!(done.body.face(face).is_none());
+        assert!(done.changes.faces.removed.contains(&face));
+        for kept in done.changes.faces.kept(face) {
+            assert!(out.made.iter().any(|m| m.face() == kept));
+        }
+    }
+    for edge in b
+        .edges()
+        .filter(|e| e.fins().all(|f| ask.middle.contains(&f.face)))
+    {
+        assert!(done.body.edge(edge.id()).is_none());
+        assert!(done.changes.edges.removed.contains(&edge.id()));
+    }
+    assert_eq!(out.made.len(), 2);
+    for (m, side) in out.made.iter().zip(&ask.sides) {
+        let [wall, patch] = m.between();
+        assert_eq!(m.ask(), 0);
+        assert!(done.body.face(m.face()).is_some());
+        assert_eq!(side, &[wall]);
+        assert!(ask.middle.contains(&patch));
+        assert!(
+            b.face(wall)
+                .unwrap()
+                .uses()
+                .any(|u| u.edge().fins().any(|fin| fin.face == patch))
+        );
+    }
+}
+
+/// A section loses (or gains) a rectangle of 10 by 5 less a half disc of
+/// radius 5. Moving a split across the line of contact changes none of it.
+#[test]
+fn the_whole_middle_goes_in_either_order_on_a_rib_and_in_a_groove() {
+    for groove in [false, true] {
+        let (b, plain) = shape(groove);
+        let reference = run(&b, &plain).unwrap();
+        let delta = 40.0 * 25.0 * (2.0 - FRAC_PI_2);
+        let want = vol(&b) + if groove { delta } else { -delta };
+        for cuts in [
+            vec![across(-13.0)],
+            vec![across(-4.0), across(7.5)],
+            vec![across(2.0), across(2.001)],
+            vec![along(0.0)],
+            vec![along(-3.5), along(1.0)],
+            vec![along(2.0), across(3.0)],
+        ] {
+            let (s, mut ask) = split(&b, &plain, &cuts);
+            for flip in [false, true, false, true] {
+                if flip {
+                    ask.middle.reverse();
+                } else {
+                    ask.sides.swap(0, 1);
+                }
+                let out = run(&s, &ask).unwrap();
+                let result = &out.done.body;
+                full_clean(result, "split middle");
+                assert_eq!(
+                    result
+                        .regions()
+                        .filter(|r| r.is_solid())
+                        .flat_map(scx_brep::Region::shells)
+                        .count(),
+                    1
+                );
+                assert!(result.edges().all(|e| e.fins().len() == 2));
+                assert!((vol(result) - want).abs() < 1e-6);
+                assert!((vol(result) - vol(&reference.done.body)).abs() < 1e-6);
+                assert_eq!(out.radii, reference.radii);
+                assert_eq!(out.construction_radii, reference.construction_radii);
+                history(&s, &ask, &out);
+            }
+        }
+    }
+}
+
+/// The top widens at x = 7. Only the patch beyond the cut runs
+/// outside the walls, even when its id disappears in the temporary merge.
+#[test]
+fn a_patch_that_runs_past_a_wall_is_named() {
+    let stock = block([-20.0, -5.0, 0.0], [20.0, 12.0, 20.0]);
+    let b = cut(&stock, &block([-21.0, 5.0, -1.0], [7.0, 13.0, 21.0]));
+    let plain = between(&b, 20.0);
+    for x in [-9.0, 4.0] {
+        let (s, mut ask) = split(&b, &plain, &[across(x)]);
+        let edge = s.edge(edge_at(&s, p3(12.0, 12.0, 20.0))).unwrap();
+        let face = edge
+            .fins()
+            .map(|f| f.face)
+            .find(|f| ask.middle.contains(f))
+            .unwrap();
+        for _ in 0..2 {
+            assert_eq!(run(&s, &ask).unwrap_err(), FullError::MiddleStays { face });
+            ask.middle.reverse();
+            ask.sides.swap(0, 1);
+        }
+        full_clean(&s, "the input after refusal");
+    }
+}
+
+/// A different flat face of the solid must not disappear into the history
+/// of the real middle, even when the caller puts it first.
+#[test]
+fn an_extra_face_is_refused_by_its_original_name() {
+    let (b, plain) = shape(false);
+    let (s, mut ask) = split(&b, &plain, &[across(2.0)]);
+    let bottom = s
+        .edges()
+        .find(|e| {
+            e.start().point().z == 0.0
+                && e.end().point().z == 0.0
+                && e.fins().any(|f| ask.sides[0].contains(&f.face))
+        })
+        .unwrap();
+    let face = bottom
+        .fins()
+        .map(|f| f.face)
+        .find(|f| !ask.sides[0].contains(f))
+        .unwrap();
+    ask.middle.push(face);
+    for _ in 0..2 {
+        assert_eq!(run(&s, &ask).unwrap_err(), FullError::MiddleStays { face });
+        ask.middle.reverse();
+    }
+}
+
+/// Two runs with a patch missing between them are not a single strip.
+/// The isolated end is the only selection outside the connected pair.
+#[test]
+fn the_join_does_not_cross_a_patch_the_caller_left_out() {
+    let (b, plain) = shape(false);
+    let (s, mut ask) = split(&b, &plain, &[across(-10.0), across(0.0), across(10.0)]);
+    let at = |x| {
+        let edge = s.edge(edge_at(&s, p3(x, -5.0, 20.0))).unwrap();
+        edge.fins()
+            .map(|f| f.face)
+            .find(|f| ask.middle.contains(f))
+            .unwrap()
+    };
+    let (gap, face) = (at(5.0), at(15.0));
+    ask.middle.retain(|&f| f != gap);
+    assert_eq!(ask.middle.len(), 3);
+    for _ in 0..2 {
+        assert_eq!(run(&s, &ask).unwrap_err(), FullError::MiddleStays { face });
+        ask.middle.reverse();
+    }
+}
+
+#[test]
+fn the_join_and_the_round_share_the_budget_and_stop() {
+    let (b, plain) = shape(false);
+    let (s, ask) = split(&b, &plain, &[across(2.0), across(-7.0)]);
+    let within = |limit, stop: &Stop| {
+        let settings = Settings::new().with_budget(limit);
+        let doc = Document::default();
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        blend_full(&s, std::slice::from_ref(&ask), &mut cx)
+    };
+    let free = Stop::new();
+    assert!(matches!(within(24, &free), Err(FullError::Exhausted(_))));
+    let stopped = Stop::new();
+    stopped.set();
+    assert_eq!(within(u64::MAX, &stopped).unwrap_err(), FullError::Stopped);
+}

@@ -112,7 +112,7 @@ pub enum FullError {
         /// The face.
         face: FaceId,
     },
-    /// Several faces outside the supported case of a split wall.
+    /// Several faces outside the supported cases of a split wall or middle.
     SeveralFaces {
         /// The first face past the one read.
         face: FaceId,
@@ -266,7 +266,10 @@ impl fmt::Display for FullError {
                 write!(f, "this curved face does not admit a full round")
             }
             Self::SeveralFaces { .. } => {
-                write!(f, "these faces do not form a supported split wall")
+                write!(
+                    f,
+                    "these faces do not form a supported split wall or middle"
+                )
             }
             Self::Trace(e) => write!(f, "the split wall could not be traced: {e}"),
             Self::Curve(e) => write!(f, "an edge's extent is not read: {e}"),

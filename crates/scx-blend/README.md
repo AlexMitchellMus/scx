@@ -14,6 +14,11 @@ Fillets and chamfers on the edges of a body.
 ## Main entry points
 
 - `blend`: a body and a list of `BlendAsk`s, each with its edges, a `Size` and a section.
+- `blend_full` derives the radius from two walls and the middle between them.
+  For one round with one face per wall, select every patch of a split flat
+  middle. A patch away from the others or left beside the round is named in
+  the refusal. On success, `MadeFull::between` names the original patch at
+  the reported wall edge. The change record covers the whole selection.
 - `blend_with`: the same with `BlendOptions`, for setbacks and corner choices.
 - [`blend_full`](src/full.rs): two walls and a middle face to replace, with the size
   determined by the three contacts. For a straight wedge the two walls may lean at

@@ -214,6 +214,7 @@ mod foot_past_top;
 mod foot_round_then_edge;
 mod foot_touches_side;
 mod full_faces;
+mod full_middle_faces;
 mod full_roll_over;
 mod full_round;
 mod full_round_on_floor;
