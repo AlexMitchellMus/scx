@@ -126,13 +126,19 @@ impl Across {
         let bore = inner.is_some_and(|m| off(m) > c.radius().mm());
         let (a, b) = (p - centre, q - centre);
         let r = 0.5 * (a.length() + b.length());
-        bore && (0..=PARTS).all(|i| {
-            let t = f64::from(i) / f64::from(PARTS);
-            let Some(way) = (a * (1.0 - t) + b * t).normalized() else {
+        let at = |i: u32| {
+            let t = f64::from(i) / f64::from(2 * PARTS);
+            let way = (a * (1.0 - t) + b * t).normalized()?;
+            Some(centre + way.as_vec() * r)
+        };
+        // each half part is no longer than from its point to the next: a point that stands that
+        // far out has its whole half out with it, the corner of the plane and the bore included
+        bore && (0..=2 * PARTS).all(|i| {
+            let next = if i == 0 { 1 } else { i - 1 };
+            let (Some(x), Some(y)) = (at(i), at(next)) else {
                 return false;
             };
-            let x = centre + way.as_vec() * r;
-            cut.past(x, x) || off(x) < c.radius().mm()
+            cut.past(x, y) || off(x) + 1.01 * x.distance(y) < c.radius().mm()
         })
     }
 
