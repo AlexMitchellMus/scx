@@ -172707,6 +172707,19 @@ Not a port: scx's own, by maxwxyz. The pin's reader knows no point cloud. It rea
 - **Moves that `grows` takes** keep their stages (PF8509). The stages split at 0.31, 0.5 and 0.618, and this in place of the stages, give the same volumes in 6153 rows.
 - **Tests**: `scx-offset/tests/gone_by_its_own_walls.rs`, and three in `reach.rs`.
 
+### PF11498 as built (2026-12-29): the mitre over a moved cap takes no cavity
+
+- **What was wrong.** A pocket's cap that a wall leans past moves out by the wall with the walls (`features.rs`, **Caps**). At the pocket's corners the grown filling is a mitre,
+  longer than the wall, and over the cap it ran on into a boss beside the corner and took cavity that is the wall or more from the pocket: up to 0.45 mm3 in 6 of 1,500
+  random shells with leaning walls. A boss over the edge of the mouth makes the cap one face with its underside, which has a wall of its own.
+- **Now** (`over_caps`), where the cavity stands past a closed flat cap that moves, the filling is grown with those caps standing as well. What the first growth takes besides comes in
+  pieces (`excused`). One stays where its intersection with the filling grown to round edges, all faces moved, is made and comes out empty. Every other is taken off as before, one
+  that is not told too. A round cap moves in both.
+- **Beside an opening** (PF10834) the guard asks about every cap that moved as soon as one piece is taken, and only about the faces that move without them where none is.
+- **What is said:** what let a piece stay left unproven is the cavity's, also where no other piece is taken.
+- **Still taken:** the far part of a piece that comes nearer than the wall somewhere. No wall is thinner for it.
+- Tests: `a_mitre_past_a_moved_cap_takes_no_cavity`, by hand, with short grants; `a_piece_taken_over_a_cap_is_asked_about_the_openings`; `what_lets_a_piece_stay_is_said_also_where_none_is_taken`.
+
 ### PF9120 (12-26): a leg's wedge, cured by PF8764
 
 - A box whose back edge runs 2e-6 to 9.9e-6 inside the foot of a twisted leg, and past both ends of it, crosses the block's slanting edge within 1e-4 of the corner that edge parts from the foot at. The subtraction was refused (`Defect(Piece)`).
