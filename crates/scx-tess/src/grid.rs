@@ -1961,7 +1961,9 @@ impl Grid {
         };
         // A C0 knot line whose hinge is small is no crease, as for a proved grid; its hinge
         // is in the sag measured. Of the rest, only the folds stay (PF4450, the pin's route).
-        let (creases, _, _) = creases_of(net, lo, hi, Some(MERGE * chord), spec.angle().is_none());
+        // Never one direction's lines alone: a sampled mesh can then be left open where it closes
+        // with them all kept.
+        let (creases, _, _) = creases_of(net, lo, hi, Some(MERGE * chord), false);
         let creases = folds(net, creases, lo, hi, spec.angle());
         let bend = Bend {
             m: b.m,
@@ -6346,6 +6348,59 @@ mod tests {
         assert_eq!(lines.len(), 6);
         assert_eq!(gap, 0.0);
         assert_eq!(apart.slopes, [0.0, 0.0]);
+    }
+
+    /// Where the hinges of one direction alone would be waived, the proved grid keeps the other
+    /// direction's lines and a sampled one every line.
+    #[test]
+    fn a_sampled_grid_keeps_the_creases_of_both_directions() {
+        use scx_testkit::bodies::{Kind, generate};
+        let doc = scx_brep::Document::default();
+        let mut draft = generate(Kind::Block, 0, 1).unwrap().draft;
+        let whole = generate(Kind::Block, 0, 1).unwrap().draft.finish(&doc);
+        let whole = whole.map_err(|u| u.cause).unwrap().0;
+        let face = whole.faces().next().unwrap();
+        let (id, uv) = (face.id(), face.uv_box().unwrap());
+        // Over the flat face, nothing at its sides: a tent across u, folded at its middle, and a
+        // parabola along v in two pieces, smooth where they join.
+        let flat = face.surface().clone();
+        let place = |s: f64, t: f64| {
+            let x = uv.x_min() + s * (uv.x_max() - uv.x_min());
+            flat.point(Point2::new(x, uv.y_min() + t * (uv.y_max() - uv.y_min())))
+        };
+        let (o, x, y) = (place(0.0, 0.0), place(1.0, 0.0), place(0.0, 1.0));
+        let up = (x - o).cross(y - o).normalized().unwrap();
+        let points = [(0.0, 0.0), (0.5, 0.1), (1.0, 0.0)]
+            .into_iter()
+            .flat_map(|(s, high)| {
+                let along = [(0.0, 0.0), (0.25, 0.5), (0.5, 0.5), (0.75, 0.5), (1.0, 0.0)];
+                along.map(|(t, part)| (place(s, t) + *up * (high * part)).to_array())
+            });
+        let points = Net::new(3, 5, points.collect()).unwrap();
+        let knots = |p: usize, k: &[f64], lo: f64, hi: f64| {
+            KnotVector::new(p, k.iter().map(|t| lo + t * (hi - lo)).collect()).unwrap()
+        };
+        let net = NurbsSurface::new(
+            knots(1, &[0.0, 0.0, 0.5, 1.0, 1.0], uv.x_min(), uv.x_max()),
+            knots(
+                2,
+                &[0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
+                uv.y_min(),
+                uv.y_max(),
+            ),
+            points,
+            None,
+        );
+        let surface = Surface::Nurbs(Arc::new(net.unwrap()));
+        draft.face_mut(id).unwrap().surface = surface;
+        let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let face = body.faces().find(|f| f.id() == id).unwrap();
+        let spec = TessSpec::new(Length::from_mm(0.01), Resolution::default()).unwrap();
+        let (sampled, _, _) = Grid::sampled(face, &spec, 1.0, Proofs::Sample, None).unwrap();
+        assert_eq!(sampled.creases.len(), 2);
+        let proved = Grid::of(face, &spec, Cells::Eager).unwrap();
+        let axes: Vec<ParamAxis> = proved.creases.iter().map(|c| c.axis).collect();
+        assert_eq!(axes, [ParamAxis::U]);
     }
 
     /// A net a quarter of the chord off the surface, less a little, has room for its creases and
