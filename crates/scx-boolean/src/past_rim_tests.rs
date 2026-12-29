@@ -211,7 +211,20 @@ fn another_place_before_the_touch_ends_the_way() {
     }
 }
 
-/// Six thousand contacts of other edges are read once, a unit for 64 of them; a grant of ten ends the
+/// The crossing named owes what the touch does, and keeps the debt of its own foot on the rim.
+#[test]
+fn the_crossing_owes_what_the_touch_owes() {
+    let rim = EdgeId::from_raw(18);
+    let mut touch = place(Side::B, SEAM, 0.02, on(FOOT), true);
+    touch.sampled = [None, Some(SEAM)];
+    let crossing = place(Side::B, SEAM, 0.0, On::Edge { edge: rim, t: 0.7 }, false);
+    assert_eq!(crossing.resting_on(&touch).sampled, [None, Some(SEAM)]);
+    let mut own = crossing;
+    own.sampled = [Some(rim), None];
+    assert_eq!(own.resting_on(&touch).sampled, [Some(rim), Some(SEAM)]);
+}
+
+/// Contacts of 6,400 other edges are read once, a unit for 64 of them and their sorts; a grant of ten ends the
 /// read after 704 at most, and a stop set at the thousandth within the next 64.
 #[test]
 fn the_places_are_read_once_paid_and_stopped() {

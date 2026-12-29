@@ -74,7 +74,7 @@ impl Places {
         for places in out.contacts.values_mut() {
             stop.check()?;
             // the sort's comparisons, no more than the entries times the bits of their number
-            let bits = usize::BITS - places.len().leading_zeros();
+            let bits = places.len().bit_width();
             scanned.pass(places.len().saturating_mul(bits as usize), budget)?;
             places.sort_by(|x, y| x.0.total_cmp(&y.0));
         }

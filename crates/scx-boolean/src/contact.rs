@@ -352,6 +352,14 @@ impl Contact {
         self
     }
 
+    /// The contact, made on the strength of `touch`: it owes what the touch does beside its own.
+    pub(crate) fn resting_on(mut self, touch: &Self) -> Self {
+        for (own, theirs) in self.sampled.iter_mut().zip(touch.sampled) {
+            *own = own.or(theirs);
+        }
+        self
+    }
+
     /// The curved NURBS edges the contact's members owe [`Owed::NurbsEdgeFoot`] on, by side.
     pub(crate) fn feet(&self) -> impl Iterator<Item = (Side, EdgeId)> + '_ {
         [Side::A, Side::B]
@@ -2247,7 +2255,7 @@ fn unnamed_crossings(
                 }
                 // One pass over the contacts, those just made too: whether one names the place, and
                 // those of an end of `g`, which may touch the edge there.
-                let ends = ops.of(fside).edge(g).map(|gd| gd.ends());
+                let ends = ops.of(fside).edge(g).map(Edge::ends);
                 let mut named = false;
                 let mut held: Vec<&Contact> = Vec::new();
                 for block in found.contacts.chunks(64).chain(out.chunks(64)) {
@@ -2303,11 +2311,8 @@ fn unnamed_crossings(
                     false,
                 )
                 .owing(owed, fside, g);
-                // it rests on the touch, and owes what the touch does
                 if let Some(touch) = past.and_then(|k| found.contacts.get(k)) {
-                    for (own, theirs) in made.sampled.iter_mut().zip(touch.sampled) {
-                        *own = own.or(theirs);
-                    }
+                    made = made.resting_on(touch);
                 }
                 out.push(made);
             }
