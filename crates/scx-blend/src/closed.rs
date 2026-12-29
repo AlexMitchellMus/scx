@@ -231,6 +231,8 @@ pub(crate) struct Rims<'a> {
     proofs: Proofs,
     /// [`Rims::stops`].
     stops: bool,
+    /// [`Rims::cut`].
+    cut: crate::earlier_cut::CutEdges,
     /// Whether a trace past its faces takes the `SampledTrace` fork too ([`Rims::whole_round`]).
     whole_round: bool,
     /// Whether the plan's operation promotes geometry ([`Rims::promoting`]).
@@ -304,6 +306,7 @@ impl<'a> Rims<'a> {
             still: body.edges().map(|e| (e.id(), OnceLock::new())).collect(),
             proofs: Proofs::Prove,
             stops: false,
+            cut: crate::earlier_cut::CutEdges::default(),
             whole_round: false,
             promotes: false,
             chains: BTreeMap::new(),
@@ -386,6 +389,17 @@ impl<'a> Rims<'a> {
     pub(crate) const fn stopping(mut self, stops: bool) -> Self {
         self.stops = stops;
         self
+    }
+
+    /// These rims for a pass of a blend whose passes before cut the edges `cut` short.
+    pub(crate) fn cutting(mut self, cut: &crate::earlier_cut::CutEdges) -> Self {
+        self.cut = cut.clone();
+        self
+    }
+
+    /// The edges the passes before cut short ([`crate::plan::Earlier::cut`]).
+    pub(crate) const fn cut(&self) -> &crate::earlier_cut::CutEdges {
+        &self.cut
     }
 
     /// Whether the plan's blend stops at the ends of the edges picked ([`Rims::stopping`]).

@@ -318,6 +318,7 @@ pub(super) fn on_neighbour(
             },
             unrolled: tracer.unrolled,
             stops: tracer.stops,
+            cut: tracer.cut,
             swapped: tracer.swapped,
             // the swapped slot is the neighbour's surface
             ruled: {

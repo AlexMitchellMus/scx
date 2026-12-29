@@ -161,6 +161,7 @@ fn march_past(
         on_meeting: run.on_meeting,
         proofs: run.proofs,
         stops: run.stops,
+        cut: &run.cut,
         grown: room.as_ref().map(|r| r.grown),
         stretch: super::Stretch::PastEnd,
         flat_past: [[None; 2]; 2],

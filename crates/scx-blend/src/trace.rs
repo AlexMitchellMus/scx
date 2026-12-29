@@ -306,6 +306,8 @@ pub struct Run {
     proofs: Proofs,
     /// [`Run::stops`].
     stops: bool,
+    /// [`Run::cut`].
+    cut: crate::earlier_cut::CutEdges,
     /// How far the march may run past each end: the WR-609 reach, an arc's closing
     /// extension or a law's held span ([`past_end`]).
     lims: [f64; 2],
@@ -735,6 +737,11 @@ impl Run {
     #[must_use]
     pub const fn stops(&self) -> bool {
         self.stops
+    }
+
+    /// The edges that earlier passes of its blend cut short ([`crate::plan::Earlier::cut`]).
+    pub(crate) const fn cut(&self) -> &crate::earlier_cut::CutEdges {
+        &self.cut
     }
 
     /// Where its march read the rails' exits from their faces by samples: the decision site
@@ -5571,6 +5578,8 @@ struct Tracer<'a> {
     proofs: Proofs,
     /// [`closed::Rims::stops`], carried to the run ([`Run::stops`]).
     stops: bool,
+    /// [`closed::Rims::cut`], carried to the run ([`Run::cut`]).
+    cut: &'a crate::earlier_cut::CutEdges,
     /// Where its ball folds over itself inside its round ([`Run::creased`]).
     creased: Option<Creased>,
     /// The march's questions of where a rail's foot or cell lies against its face
@@ -7878,6 +7887,7 @@ fn run<R: Reach>(
         on_meeting,
         proofs: rims.proofs(),
         stops: rims.stops(),
+        cut: rims.cut(),
         grown: None,
         stretch: Stretch::Edge,
         flat_past: [[None; 2]; 2],
@@ -8376,6 +8386,7 @@ fn run<R: Reach>(
                 unrolled: tracer.unrolled,
                 proofs: tracer.proofs,
                 stops: tracer.stops,
+                cut: tracer.cut.clone(),
                 lims: m.lims,
                 room: None,
                 held_at: None,
@@ -11724,6 +11735,7 @@ fn march_run<R: Reach>(
         unrolled: tracer.unrolled,
         proofs: tracer.proofs,
         stops: tracer.stops,
+        cut: tracer.cut.clone(),
         lims,
         room: Some(room::Room {
             caps,
@@ -19974,6 +19986,7 @@ mod tests {
                 on_meeting: false,
                 proofs: Proofs::Sample,
                 stops: false,
+                cut: crate::earlier_cut::CutEdges::none(),
                 grown: None,
                 stretch: Stretch::Edge,
                 flat_past: [[None; 2]; 2],
@@ -21424,6 +21437,7 @@ mod tests {
             on_meeting: false,
             proofs: Proofs::Prove,
             stops: false,
+            cut: crate::earlier_cut::CutEdges::none(),
             grown: None,
             stretch: Stretch::Edge,
             flat_past: [[None; 2]; 2],
@@ -23514,6 +23528,7 @@ mod tests {
             on_meeting: false,
             proofs: Proofs::Prove,
             stops: false,
+            cut: crate::earlier_cut::CutEdges::none(),
             grown: None,
             stretch: Stretch::Edge,
             flat_past: [[None; 2]; 2],

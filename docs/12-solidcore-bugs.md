@@ -23,7 +23,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`bars-from-one-point-shelled-under-their-v`](#bars-from-one-point-shelled-under-their-v): two bars from one point, about 16 to 18.4 degrees apart, are not shelled with their ends open, though they are at less and at more.
 
 - [`chamfer-a-hair-past-a-wall-leaves-the-wall-standing`](#chamfer-a-hair-past-a-wall-leaves-the-wall-standing): a steep chamfer of a hole's rim that reaches a few 1e-6 past the side of the block goes through that side, which is left whole; at 5e-5 past it some bodies come out 0.004 to 0.02 mm3 wrong.
-
+- [`two-top-rounds-at-a-rounded-obtuse-corner-take-too-much`](#two-top-rounds-at-a-rounded-obtuse-corner-take-too-much): an upright edge of a corner of 120 or 135 degrees rounded, then the two top edges beside it in one call without the arc between them: the body is too small and has a face too many.
+- [`round-beside-a-wider-upright-stops-at-a-stub-of-the-arc`](#round-beside-a-wider-upright-stops-at-a-stub-of-the-arc): two top edges rounded in one call beside an upright edge rounded a hair wider, the arc between them not picked: the second round stops flat and leaves a step beside the corner.
 - [`wall-at-a-fold-s-corner-moved-loses-a-wedge`](#wall-at-a-fold-s-corner-moved-loses-a-wedge): a wall moved beside an inside corner where the top or the floor folds comes out short of a small wedge at the corner.
 - [`post-a-hair-through-a-small-ball-negative-cut`](#post-a-hair-through-a-small-ball-negative-cut): a post that comes 1e-6 through the wall of a ball of radius 0.1, cut out of it, leaves a negative volume, and the two joined weigh too little.
 - [`twisted-flute-on-the-bar-s-wall-refused-one-way-round`](#twisted-flute-on-the-bar-s-wall-refused-one-way-round): a twisted flute cut from a bar whose wall it touches is refused for one direction of the twist and built for the other.
@@ -579,6 +580,25 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`no-round-with-a-law-for-each-chain`](#no-round-with-a-law-for-each-chain): solidcore's application operations have no call that rounds several edges or chains in one feature, each by a law of its own.
 
 ## Wrong solids
+
+### `two-top-rounds-at-a-rounded-obtuse-corner-take-too-much`
+
+**An upright edge of an obtuse corner rounded, then the two top edges beside it in one call without the arc between them: the body is too small and has a face too many.**
+
+- Input: a rhombus of side 20, 20 high, the upright edge of its corner of 120 degrees rounded 2.6, then the two top edges beside it rounded 2.5 in one call. The same with the upright 2.49 to 2.6, and at 135 degrees.
+- Truth, by the sections across the height (the wedge inset by the round, less what lies beyond the upright's arc): 6869.685677 at 2.6, 6870.187026 at 2.5001; 5602.705044 at 135 degrees and 2.6. Rounding the top edges first gives these in solidcore too.
+- solidcore (pin 97225bb2a3, run): 6869.309655, 6869.842978 and 5602.531314, 10 faces for 9, valid. The cause was not looked for.
+- scx: the true volumes, in either order. Evidence: `crates/scx-blend/tests/arc_stub.rs` `rounds_at_a_corner_that_is_not_square_do_not_depend_on_the_order`.
+
+### `round-beside-a-wider-upright-stops-at-a-stub-of-the-arc`
+
+**Two top edges rounded in one call beside an upright edge rounded a little wider: the second round stops flat at what is left of the arc between them, and a step stands beside the corner.**
+
+- Input: a block of 20, one upright edge rounded 2.5001, then the two top edges beside it rounded 2.5 in one call, the arc between them not picked. The same up to 2.505, with chamfers for the top rounds, and with three top edges beside two such uprights.
+- Truth, by the sections across the height (`crates/scx-blend/tests/arc_stub.rs`, `truth`): 7923.109683 at 2.5001, 9 faces; 7923.051573 at 2.503; 7923.011456 at 2.505. Rounding the top edges first and the upright after gives these in solidcore too.
+- solidcore (pin 97225bb2a3, run): 7924.373517 with 10 faces, 7924.317740 and 7924.279232, valid. The two rounds are built one after the other (`crossing_in_turns`); the first leaves a stub of the arc 0.0001 to 0.005 long, and `run_on_leaves_the_part` reads the arc's bend over that stub, within its tolerance, as none.
+- scx (PF11647): did the same up to 2.5035. Now the arc is read as long as it was before the first round.
+- Evidence: `crates/scx-blend/tests/arc_stub.rs`, issue #1240 (found by N3MI-DG). Row: PF11647.
 
 ### `pin-walls-run-through-a-sheet-over-part-of-them`
 
