@@ -2501,6 +2501,9 @@ fn shortened_in<'c>(ops: Operands<'_>, group: impl Iterator<Item = &'c Contact>)
             // Each member was solved against one of the crossed faces (or edges) and stands
             // off its exact crossing by at most that solve's error, a vertex held on the edge
             // by the coordinates' rounding: two stand apart by at most the two largest.
+            // Projecting that spread back onto the normal of the most grazing face
+            // cancels the 1/sine amplification to first order. A piece merged on
+            // this allowance can stand about four coordinate roundings off that face.
             let mut e = closed_form_errors(ops, (side, edge), &at, &crossed, (far, origins));
             e.extend([coords, coords]);
             e.sort_by(|a, b| b.total_cmp(a));
