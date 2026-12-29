@@ -69,7 +69,7 @@ use std::sync::Arc;
 use crate::bands::Bands;
 use crate::breaks::{
     Dir, Extent, SHORT, base_v, cell_lines, crossing_samples, crossings, curve_breaks, excursions,
-    in_span, short_spans, strip_lines, surface_breaks,
+    in_span, short_spans, strip_lines, surface_breaks, turns_past,
 };
 use crate::closure::{self, EdgeRail, FaceRail, Strip};
 use crate::enclose::{BLOCK, Toll, numbers, span_area, walked};
@@ -1754,6 +1754,121 @@ pub(crate) fn fail(at: Entity, f: Fail) -> MassError {
         Fail::Exhausted(limit) => MassError::Exhausted { limit },
         Fail::Cancelled => MassError::Cancelled,
     }
+}
+
+/// A piece's `u` and its `v` at the samples its crossings are searched at ([`crossing_samples`]),
+/// each `(t, coordinate)`.
+struct Searched {
+    us: Vec<(f64, f64)>,
+    vs: Vec<(f64, f64)>,
+}
+
+impl Searched {
+    fn of(p: &Piece<'_>) -> Self {
+        let curve = match p.path {
+            Path::Curve { curve, .. } => Some(curve),
+            Path::Segment { .. } => None,
+        };
+        let search = crossing_samples(curve, (p.lo, p.hi), SAMPLES, |t| p.point(t));
+        Self {
+            us: search.iter().map(|(t, q)| (*t, q.x)).collect(),
+            vs: search.iter().map(|(t, q)| (*t, q.y)).collect(),
+        }
+    }
+
+    /// Its samples along `dir`.
+    const fn along(&mut self, dir: Dir) -> &mut Vec<(f64, f64)> {
+        match dir {
+            Dir::U => &mut self.us,
+            Dir::V => &mut self.vs,
+        }
+    }
+}
+
+/// The range of `pieces` along `dir` that the surface's lines are looked for in: `seen`, their
+/// range at [`SAMPLES`] of each, and where a trim passes a knot line of a net beyond it between
+/// two of those, as far as it goes there.
+///
+/// Every line a trim passes has to be known. The inner integral is cut at the lines it is given,
+/// and across one it is not its rule reads two spans as one: `G` is then off by more than its
+/// estimate says, and by another amount wherever the rule is halved one time more, so the outer
+/// integrand jumps from sample to sample and no halving gets past it (PF9549: a ball's net whose
+/// rim runs over the knot at `v = 0.8642` as far as 0.8658, and at 16 samples as far as 0.8558).
+/// The finer samples of `searched` show most of the lines passed. Where a line lies just past
+/// those too, the trim's own turn beside it is looked for, and put into them ([`turns_past`]).
+///
+/// The lines of the other kinds are places to cut at, with the same formula on either side
+/// ([`surface_breaks`]).
+fn reach(
+    surface: &Surface,
+    dir: Dir,
+    seen: (f64, f64),
+    pieces: &[Piece<'_>],
+    searched: &mut [Searched],
+) -> (f64, f64) {
+    if surface.net().is_none() {
+        return seen;
+    }
+    let of = |q: Point2| match dir {
+        Dir::U => q.x,
+        Dir::V => q.y,
+    };
+    let hull = |over: (f64, f64), samples: &[(f64, f64)]| {
+        let grow = |(lo, hi): (f64, f64), (_, c): &(f64, f64)| (lo.min(*c), hi.max(*c));
+        samples.iter().fold(over, grow)
+    };
+    let (mut all, mut change) = (seen, 0.0_f64);
+    for s in searched.iter_mut() {
+        let samples = s.along(dir);
+        all = hull(all, samples);
+        change = samples.windows(2).fold(change, |m, w| match w {
+            [(_, a), (_, b)] => m.max((b - a).abs()),
+            _ => m,
+        });
+    }
+    let rounding = |x: f64| gamma(PCURVE_ROUNDINGS) * x.abs();
+    let past = [
+        (
+            cell_lines(surface, dir, all.1, all.1 + change)
+                .first()
+                .copied(),
+            1.0,
+        ),
+        (
+            cell_lines(surface, dir, all.0 - change, all.0)
+                .last()
+                .copied(),
+            -1.0,
+        ),
+    ];
+    for (line, way) in past {
+        let Some(line) = line else { continue };
+        for (p, s) in pieces.iter().zip(searched.iter_mut()) {
+            let samples = s.along(dir);
+            let slope = |t: f64, side| {
+                let d = p.slope(t, side);
+                of(Point2::new(d.x, d.y))
+            };
+            turns_past(samples, (line, way, rounding(line)), slope, |t| {
+                of(p.point(t))
+            });
+            all = hull(all, samples);
+        }
+    }
+    // Where no line is passed that the samples did not show, everything is as they show it.
+    let passes = |a: f64, b: f64| a < b && !cell_lines(surface, dir, a, b).is_empty();
+    (
+        if passes(all.0 + rounding(all.0), seen.0) {
+            all.0
+        } else {
+            seen.0
+        },
+        if passes(seen.1, all.1 - rounding(all.1)) {
+            all.1
+        } else {
+            seen.1
+        },
+    )
 }
 
 /// What the inner integral reads.
@@ -3932,6 +4047,11 @@ fn attempt(
     .map_err(|f| fail(at, f))?;
     // The inner integrals run from the pole, so the face's range does.
     let v_hi = over.map_or(v_hi, |v| v_hi.max(v));
+    // The crossings are searched span by span (the pin's `trim_curve_breaks`); the pieces'
+    // extents and lengths keep the samples above.
+    let mut searched: Vec<Searched> = pieces.iter().map(Searched::of).collect();
+    let u_reach = reach(surface, Dir::U, (u_lo, u_hi), &pieces, &mut searched);
+    let v_reach = reach(surface, Dir::V, (v_lo, v_hi), &pieces, &mut searched);
     let (size, reference, sides) = if let Some((s, d)) = native {
         local_scale(s, d, [(u_lo, u_hi), (v_lo.min(base), v_hi.max(base))])
     } else {
@@ -4053,7 +4173,7 @@ fn attempt(
         v_breaks: if evaluated.affine_along_v() {
             Vec::new()
         } else {
-            surface_breaks(surface, Dir::V, v_lo, v_hi)
+            surface_breaks(surface, Dir::V, v_reach.0, v_reach.1)
         },
     };
     // An angle rounds at the size of what it is summed from, a turn or a lift by turns, however
@@ -4064,8 +4184,8 @@ fn attempt(
     // The inner integrals hold `u` and share their nodes in `v` between the surface's
     // breaks: a NURBS surface's bases are computed once per parameter.
     let mut jets = evaluated.jets::<1>();
-    let u_lines = surface_breaks(surface, Dir::U, u_lo, u_hi);
-    let cell_lines = cell_lines(surface, Dir::U, u_lo, u_hi);
+    let u_lines = surface_breaks(surface, Dir::U, u_reach.0, u_reach.1);
+    let cell_lines = cell_lines(surface, Dir::U, u_reach.0, u_reach.1);
     let bands = Bands::new(base, &inner.v_breaks);
     let mut bands = match over {
         Some(v) => bands.with_pole(v),
@@ -4086,31 +4206,22 @@ fn attempt(
             let [u, v] = p.builds();
             [larger(a, u), larger(b, v)]
         });
-        let extent = [(u_lo, u_hi), (v_lo, v_hi)];
+        let extent = [u_reach, v_reach];
         let lines = Across::of(surface, extent, builds, |work| meter.charge_aside(work));
         Some(lines.map_err(|f| fail(at, f))?)
     } else {
         None
     };
-    for (p, (_, len)) in pieces.iter().zip(&sampled) {
+    for ((p, (_, len)), Searched { us, vs }) in pieces.iter().zip(&sampled).zip(&searched) {
         let mut ends = vec![p.lo, p.hi];
         ends.extend(p.breaks());
-        // The crossings are searched span by span (the pin's `trim_curve_breaks`); the
-        // piece's extent and length keep the samples above.
-        let curve = match p.path {
-            Path::Curve { curve, .. } => Some(curve),
-            Path::Segment { .. } => None,
-        };
-        let search = crossing_samples(curve, (p.lo, p.hi), SAMPLES, |t| p.point(t));
-        let us: Vec<(f64, f64)> = search.iter().map(|(t, q)| (*t, q.x)).collect();
-        let vs: Vec<(f64, f64)> = search.iter().map(|(t, q)| (*t, q.y)).collect();
         ends.extend(
-            crossings(&us, &u_lines, |t| p.point(t).x)
+            crossings(us, &u_lines, |t| p.point(t).x)
                 .iter()
                 .map(|c| c.at),
         );
         ends.extend(
-            crossings(&vs, &inner.v_breaks, |t| p.point(t).y)
+            crossings(vs, &inner.v_breaks, |t| p.point(t).y)
                 .iter()
                 .map(|c| c.at),
         );
@@ -4123,13 +4234,13 @@ fn attempt(
         // (`a_trim_of_tiny_spans_measures_as_one_of_few`), against the coil wire's 1e-8 run
         // falling to a fifth.
         ends.extend(excursions(
-            &us,
+            us,
             &u_lines,
             |t, side| p.slope(t, side).x,
             |t| p.point(t).x,
         ));
         ends.extend(excursions(
-            &vs,
+            vs,
             &inner.v_breaks,
             |t, side| p.slope(t, side).y,
             |t| p.point(t).y,
@@ -4237,7 +4348,7 @@ fn attempt(
                 ..tol
             };
             let (from, to) = (p.point(a), p.point(b));
-            let cell = Cell::within(&cell_lines, p.point(0.5 * (a + b)).x, (u_lo, u_hi));
+            let cell = Cell::within(&cell_lines, p.point(0.5 * (a + b)).x, u_reach);
             let small = (to.x - from.x).abs() <= SMALL * (u_hi - u_lo)
                 && (to.y - from.y).abs() <= SMALL * (v_hi - v_lo);
             // On a plane `G` is a polynomial of degree 4 at most in `(u, v)`, and along a

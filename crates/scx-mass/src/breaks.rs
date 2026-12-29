@@ -1149,6 +1149,64 @@ pub(crate) fn excursions(
     out
 }
 
+/// Puts into `samples` (sorted, each `(t, coord)`) the places where a trim turns back past
+/// `line`, which lies above every sample (`way` 1) or below every one (-1): between two of them
+/// the trim may run over the line and back, and none shows it. [`crossings`] then finds both of
+/// its crossings, and the samples' range holds the line.
+///
+/// A pair is looked at when the line is nearer to it than the trim's own change there or in a
+/// pair beside it (a trim that turns midway between two samples has the same coordinate at both),
+/// and the `slope` heads for the line at its start and away from it at its end. The turn is
+/// bisected to the last bit, and kept where it lies past the line by more than `rounding`: a
+/// trim that ends on a line does not pass it.
+pub(crate) fn turns_past(
+    samples: &mut Vec<(f64, f64)>,
+    (line, way, rounding): (f64, f64, f64),
+    mut slope: impl FnMut(f64, Approach) -> f64,
+    mut coord: impl FnMut(f64) -> f64,
+) {
+    let change = |i: usize| match (samples.get(i), samples.get(i + 1)) {
+        (Some((_, a)), Some((_, b))) => (b - a).abs(),
+        _ => 0.0,
+    };
+    let mut found = Vec::new();
+    for (i, pair) in samples.windows(2).enumerate() {
+        let [(t0, c0), (t1, c1)] = *pair else {
+            continue;
+        };
+        let room = ((line - c0) * way).min((line - c1) * way);
+        let beside = i.checked_sub(1).map_or(0.0, change);
+        let most = change(i).max(beside).max(change(i + 1));
+        if room.partial_cmp(&most) != Some(Ordering::Less) {
+            continue;
+        }
+        let out = slope(t0, Approach::Above) * way > 0.0;
+        if !(out && slope(t1, Approach::Below) * way < 0.0) {
+            continue;
+        }
+        let (mut a, mut z) = (t0, t1);
+        for _ in 0..80 {
+            let m = 0.5 * (a + z);
+            if !(a < m && m < z) {
+                break;
+            }
+            if slope(m, Approach::Above) * way > 0.0 {
+                a = m;
+            } else {
+                z = m;
+            }
+        }
+        let c = coord(a);
+        if t0 < a && (c - line) * way > rounding {
+            found.push((a, c));
+        }
+    }
+    if !found.is_empty() {
+        samples.extend(found);
+        samples.sort_by(|x, y| x.0.total_cmp(&y.0));
+    }
+}
+
 /// The parameter in `(a, z)` where `coord - line` changes sign, `fa` its sign at `a`,
 /// bisected to the last bit.
 fn bisect(
@@ -1572,6 +1630,35 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    /// PF9549: a parabola's top between two samples. It is put into them where it passes the line,
+    /// with the same height at both samples too, and on either side; not where it stays short of
+    /// the line or passes it by a rounding.
+    #[test]
+    fn a_turn_past_a_line_between_two_samples_is_found() {
+        let found = |line: f64, top: f64, way: f64| {
+            let at = |t: f64| way * (1.0 - (t - top) * (t - top));
+            let mut samples: Vec<(f64, f64)> = (0..=16)
+                .map(|i| f64::from(i) / 16.0)
+                .map(|t| (t, at(t)))
+                .collect();
+            let slope = |t: f64, _| way * 2.0 * (top - t);
+            turns_past(&mut samples, (way * line, way, 1e-15), slope, at);
+            assert!(samples.is_sorted_by(|a, b| a.0 < b.0));
+            samples.get(9..samples.len() - 8).unwrap().to_vec()
+        };
+        for way in [1.0, -1.0] {
+            // midway between two samples, and beside one
+            for top in [0.53125, 0.51] {
+                let [(t, c)] = found(0.99999, top, way)[..] else {
+                    panic!("top {top}, way {way}");
+                };
+                assert!((t - top).abs() < 1e-7 && (c - way).abs() < 1e-14, "{t} {c}");
+                assert!(found(1.00001, top, way).is_empty());
+                assert!(found(1.0 - 1e-16, top, way).is_empty());
             }
         }
     }
