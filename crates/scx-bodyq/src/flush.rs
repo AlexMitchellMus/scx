@@ -1084,6 +1084,19 @@ fn far(p: Point2, q: Point2, within: f64) -> bool {
     (p.x - q.x).abs() > within || (p.y - q.y).abs() > within
 }
 
+/// The mean of the sine between the angles `a` and `b`: `(cos a - cos b) / (b - a)`, written so
+/// that nothing cancels where they are nearly one (an overlay leaves a line of latitude a few
+/// last places off level, where the difference of the cosines is rounding alone).
+fn mean_sine(a: f64, b: f64) -> f64 {
+    let half = 0.5 * (b - a);
+    let flat = if half == 0.0 {
+        1.0
+    } else {
+        fmath::sin(half) / half
+    };
+    fmath::sin(0.5 * (a + b)) * flat
+}
+
 /// The area on the surface of a region in `chart`: by Green, the integral of `P dx` round
 /// its loops, `-dP/dy` the area element per unit of chart area (the overlap's segments are
 /// lines).
@@ -1093,12 +1106,7 @@ fn area(chart: &Chart, r: &Region) -> f64 {
         Chart::Plane { .. } | Chart::Cylinder { .. } => return r.area(),
         // The element `cos(lat)`: `P = -r sin(y / r)`.
         Chart::Sphere { radius, .. } => Box::new(move |p: Point2, q: Point2| {
-            let (dx, dy) = (q.x - p.x, q.y - p.y);
-            if dy.abs() <= f64::EPSILON * radius {
-                -radius * fmath::sin(p.y / radius) * dx
-            } else {
-                -radius * radius * dx / dy * (fmath::cos(p.y / radius) - fmath::cos(q.y / radius))
-            }
+            -radius * mean_sine(p.y / radius, q.y / radius) * (q.x - p.x)
         }),
         // The element `l sin(a) / s`: `P = -sin(a) y^2 / (2 s)`, and `y^2` along the line
         // averages to `(p^2 + p q + q^2) / 3`.
@@ -1112,14 +1120,8 @@ fn area(chart: &Chart, r: &Region) -> f64 {
         }
         // The element `1 + (r / R) cos(y / r)`: `P = -(y + (r^2 / R) sin(y / r))`.
         Chart::Torus { major, minor, .. } => Box::new(move |p: Point2, q: Point2| {
-            let (dx, dy) = (q.x - p.x, q.y - p.y);
             let k = minor * minor / major;
-            let wave = if dy.abs() <= f64::EPSILON * minor {
-                fmath::sin(p.y / minor) * dx
-            } else {
-                minor * dx / dy * (fmath::cos(p.y / minor) - fmath::cos(q.y / minor))
-            };
-            -(0.5 * (p.y + q.y) * dx + k * wave)
+            -(0.5 * (p.y + q.y) + k * mean_sine(p.y / minor, q.y / minor)) * (q.x - p.x)
         }),
     };
     core::iter::once(r.outer())
@@ -1249,5 +1251,46 @@ mod full_turn_tests {
             assert_eq!(read(&[(0.0, -h), (x, -h), (x, h), (0.0, h)]), None);
         }
         assert_eq!(read(&[(0.0, -h), (w, -h), (w, h), (w, -h)]), None);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod area_tests {
+    use super::*;
+
+    /// A line of latitude a few last places off level bounds the area the level one does. The
+    /// difference of two cosines that near gave the sphere's 0 or twice as much.
+    #[test]
+    fn a_hair_off_level_changes_no_area() {
+        let (r, major, res) = (5.0, 9.0, Resolution::default());
+        let (wide, low, high) = (20.0, -0.3, 0.43);
+        let sphere = Chart::Sphere {
+            frame: Frame::WORLD,
+            radius: r,
+        };
+        let torus = Chart::Torus {
+            frame: Frame::WORLD,
+            major,
+            minor: r,
+        };
+        let rise = fmath::sin(high / r) - fmath::sin(low / r);
+        let wants = [r * wide * rise, wide * (high - low + r * r / major * rise)];
+        for lift in [0.0, 1e-15, 1.5e-15, 2e-15, 5e-15, 1e-13, 1e-9] {
+            let c = [
+                Point2::new(0.0, low),
+                Point2::new(wide, low),
+                Point2::new(wide, high + lift),
+                Point2::new(0.0, high),
+            ];
+            let ring = (0..4)
+                .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+                .collect();
+            let region = Region::new(ring, Vec::new(), res).unwrap();
+            for (chart, want) in [sphere, torus].iter().zip(wants) {
+                let got = area(chart, &region);
+                assert!((got - want).abs() < 1e-7, "{lift:e}: {got} is not {want}");
+            }
+        }
     }
 }

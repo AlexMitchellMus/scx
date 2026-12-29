@@ -218,3 +218,15 @@ fn a_leaning_band_touches_its_ring_over_all_of_it() {
         }
     }
 }
+
+/// A band standing on its head across the edge of a seat is flush over the half in the seat. The
+/// overlay left that half's lower edge a few last places off level, and the area came out 0.
+#[test]
+fn a_band_on_its_head_across_an_edge_has_its_half() {
+    let seat = seat();
+    for (band, share) in [([-5.0, 5.0], sind(5.0)), ([-30.0, 45.0], sind(45.0))] {
+        let area = 2.0 * PI * R * R * share;
+        let turned = part(180.0, band, [4.0, R], Turn::Full);
+        flush(&seat, &turned, area, &format!("{band:?}"));
+    }
+}
