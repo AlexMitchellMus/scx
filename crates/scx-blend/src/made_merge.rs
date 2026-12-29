@@ -52,7 +52,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId, KeptUses, Use, UseGeom};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId, KeptUses, Refusal, Use, UseGeom};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
@@ -502,15 +502,17 @@ fn room_for(
 /// as it is once, and a joined curve's gap under the operation's proofs
 /// ([`scx_brep::Draft::join_curves_at_kept`], row PF3842). A merge the draft refuses leaves
 /// the two faces as they are (decided per rib, as the pin's clean-up leaves an edge it cannot
-/// delete; not a retry of the blend), as does a join refused at a vertex.
+/// delete; not a retry of the blend), as does a join refused at a vertex, but for one the budget
+/// does not cover.
 pub(crate) fn across_shared_nets(
     draft: &mut scx_brep::Draft,
     joined: &[EdgeId],
     planar: &[(EdgeId, (usize, usize))],
     made: &mut [MadeFace],
     corners: &mut [MadeCorner],
+    budget: &mut Budget,
     cx: &Cx<'_>,
-) {
+) -> Result<(), InsertError> {
     let mut into: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
     // each face's uses as the joins resolved them ([`scx_brep::Draft::join_curves_at_kept`])
@@ -562,22 +564,21 @@ pub(crate) fn across_shared_nets(
                 // pcurves do not (refused for that, the draft unchanged) writes the faces'
                 // loops again, the one route the pin has, each use resolved once over the
                 // pass where its edge stays as it is (row PF3842)
-                match draft.join_edges_at(v, &BTreeSet::new(), cx.doc) {
-                    Ok(j) => {
-                        for k in kept.values_mut() {
-                            k.forget(j.survivor);
-                            k.forget(j.absorbed);
-                        }
+                if let Ok(j) = draft.join_edges_at(v, &BTreeSet::new(), cx.doc) {
+                    for k in kept.values_mut() {
+                        k.forget(j.survivor);
+                        k.forget(j.absorbed);
                     }
-                    Err(_) => {
-                        let _kept =
-                            draft.join_curves_at_kept(v, cx.doc, cx.settings.proofs, &mut kept);
-                    }
+                } else if let Err(Refusal::Exhausted(x)) =
+                    draft.join_curves_at_kept(v, cx.doc, cx.settings.proofs, &mut kept, budget)
+                {
+                    return Err(InsertError::Exhausted(x));
                 }
             }
         }
     }
     survivors(&into, made, corners);
+    Ok(())
 }
 
 #[cfg(test)]

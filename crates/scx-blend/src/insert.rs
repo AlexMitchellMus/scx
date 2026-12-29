@@ -21794,8 +21794,9 @@ fn once_routed(
         &planar,
         &mut made,
         &mut corners,
+        budget,
         cx,
-    );
+    )?;
     // a side edge and its continuation become one edge where nothing else ends at the corner
     // between them (row PF994): the pin's `remove_topo_edges` deletes each such vertex
     // (`delete_topological_vertex`), joining the two curves; one that does not join keeps
