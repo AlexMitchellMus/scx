@@ -330,7 +330,7 @@ fn pay(budget: &mut Budget, stop: &Stop, n: u64) -> Result<(), ErrorKind> {
 }
 
 /// `interval` of `curve` less what is proved to stay within twice `fine` of its ends that `carry` a
-/// face on ([`proved_by`]): the parts that must stand clear of the section, and whether each is still
+/// face on ([`crate::chain::proved_by`]): the parts that must stand clear of the section, and whether each is still
 /// proved within [`BY_A_RAIL`] times that of such an end. An edge that is all left out gives itself
 /// whole as one that is not: it is not told from what comes after it.
 fn parts(
@@ -345,7 +345,7 @@ fn parts(
     for (k, left) in left.iter_mut().enumerate() {
         if carry.get(k) == Some(&true) {
             for (left, reach) in left.iter_mut().zip([reach, BY_A_RAIL * reach]) {
-                *left = proved_by(curve, interval, k == 1, reach, pay)?;
+                *left = crate::chain::proved_by(curve, interval, k == 1, reach, pay)?;
             }
         }
     }
@@ -370,50 +370,6 @@ fn parts(
         .into_iter()
         .filter_map(|(from, to, near)| Some((over(from, to)?, near)))
         .collect())
-}
-
-/// A share of `interval`, from its start or its `last` end, over which all of `curve` is proved within
-/// `reach` of that end ([`Curve::stays_within`]), a curve that leaves and comes back too: at least
-/// 63/64 of the longest whose end is, for a curve that only leaves; 0 where none is proved.
-fn proved_by(
-    curve: &Curve,
-    interval: Extent1d,
-    last: bool,
-    reach: f64,
-    pay: &mut impl FnMut(u64) -> Result<(), ErrorKind>,
-) -> Result<f64, ErrorKind> {
-    let place = |s: f64| interval.evaluate(if last { 1.0 - s } else { s });
-    let from = curve.point(place(0.0));
-    let units = scx_curve::enclosure_units(curve)
-        + match curve {
-            Curve::Nurbs(n) => n.points().len() as u64 / 16,
-            _ => 0,
-        };
-    let mut within = |s: f64| {
-        pay(units)?;
-        Ok(curve.point(place(s)).distance(from) <= reach
-            && curve.stays_within(place(0.0), place(s), from, reach))
-    };
-    let mut hi = 1.0;
-    if within(hi)? {
-        return Ok(1.0);
-    }
-    while !within(0.5 * hi)? {
-        hi *= 0.5;
-        if hi <= f64::EPSILON {
-            return Ok(0.0);
-        }
-    }
-    let mut lo = 0.5 * hi;
-    for _ in 0..6 {
-        let mid = 0.5 * (lo + hi);
-        if within(mid)? {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    Ok(lo)
 }
 
 /// The outline of a blend's section on a plane across the edge: along one face from the edge to its

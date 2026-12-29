@@ -38,7 +38,9 @@ use scx_surface::{Cone, Surface};
 
 use crate::TraceError;
 use crate::ball_crease;
-use crate::chain::{Chain, ROUNDING, accuracy, curve_of, decide_sides, read};
+use crate::chain::{
+    Chain, ROUNDING, accuracy, curve_of, decide_sides, proved_by, read, read_units,
+};
 use crate::closed::{self, Closed};
 use crate::cone_join::{Conic, conic_between};
 use crate::end_sheet::SheetExit;
@@ -5415,15 +5417,6 @@ impl Track {
     }
 }
 
-/// What a read of all of `curve` is paid with: an enclosure, and a net's points.
-fn read_units(curve: &Curve) -> u64 {
-    let points = match curve {
-        Curve::Nurbs(n) => n.points().len() as u64 / 16,
-        _ => 0,
-    };
-    scx_curve::enclosure_units(curve) + points
-}
-
 /// A stored rail over a part of its span, in space, and what holds it there ([`Way::of`]).
 struct Way {
     /// Its two ends.
@@ -5432,8 +5425,8 @@ struct Way {
     between: [Point3; 3],
     /// How far any of its points lies from the ends' chord at most, the exact foot's too.
     reach: f64,
-    /// The rail as a curve over `[0, 1]`, and how far from it the stored rail may lie: itself on a
-    /// plane, its chord where that holds it. `None` on a curved support else.
+    /// The rail as a curve over `[0, 1]`, and how far from it the exact foot may lie: itself on a
+    /// plane, else its chord. `None` where the two ends are one point.
     curve: Option<(Curve, f64)>,
 }
 
@@ -5495,8 +5488,8 @@ impl Way {
         }
         // of a rail as straight as rounding tells the chord is a curve of one piece
         let curve = match cubic {
-            Some(c) if bow > 64.0 * f64::EPSILON * (1.0 + p.to_vec().length()) => Some((c, 0.0)),
-            _ => line().map(|l| (l, bow)),
+            Some(c) if bow > 64.0 * f64::EPSILON * (1.0 + p.to_vec().length()) => Some((c, off)),
+            _ => line().map(|l| (l, bow + off)),
         };
         Some(Self {
             ends: [p, q],
@@ -5523,14 +5516,25 @@ impl Way {
         ) else {
             return Ok(false);
         };
-        let gap = Length::from_mm(self.reach + tol + c.accuracy);
-        let apart = Curve::Line(chord).proved_apart_within(whole, c.curve, over, gap, budget, stop);
-        match apart {
-            Ok(apart) => Ok(apart),
-            Err(CurveError::Exhausted(x)) => Err(TraceError::Exhausted(x)),
-            Err(CurveError::Stopped) => Err(TraceError::Stopped),
-            Err(_) => Ok(false),
-        }
+        let gap = self.reach + tol + c.accuracy;
+        apart(&Curve::Line(chord), whole, c, (over, gap), budget, stop)
+    }
+}
+
+/// Whether `rail` over `part` is proved farther than `off` from all of candidate `c`'s edge.
+fn apart(
+    rail: &Curve,
+    part: Extent1d,
+    c: &crate::leave::Candidate<'_>,
+    (over, off): (Extent1d, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    match rail.proved_apart_within(part, c.curve, over, Length::from_mm(off), budget, stop) {
+        Ok(apart) => Ok(apart),
+        Err(CurveError::Exhausted(x)) => Err(TraceError::Exhausted(x)),
+        Err(CurveError::Stopped) => Err(TraceError::Stopped),
+        Err(_) => Ok(false),
     }
 }
 
@@ -18749,12 +18753,10 @@ impl<'a> Tracer<'a> {
             }
             UvSide::Near | UvSide::Outside => {
                 // past the cell depth only where an edge there may be crossed unseen
-                let unseen = if depth <= RIM_DEPTH {
-                    self.rim_unseen(j, span, ([from, to], depth == 0), budget, stop)?
-                } else {
-                    Some(Vec::new())
-                };
-                if depth == 0 || unseen.is_none() {
+                if depth == 0
+                    || (depth <= RIM_DEPTH
+                        && (self.rim_unseen(j, span, ([from, to], false), budget, stop)?).is_none())
+                {
                     // read by its foot at `to`
                     let off = side == UvSide::Outside
                         || (end.t() == to && self.point_side(j, uv(&end))? == UvSide::Outside);
@@ -18768,7 +18770,12 @@ impl<'a> Tracer<'a> {
                             .bracket(j, a, b, track.inside, out, at, budget, stop)
                             .map(Some);
                     }
-                    self.ask_walls(&unseen.unwrap_or_default());
+                    if depth == 0
+                        && let Some(walls) =
+                            self.rim_unseen(j, span, ([from, to], true), budget, stop)?
+                    {
+                        self.ask_walls(&walls);
+                    }
                     return Ok(None);
                 }
                 let m = 0.5 * (from + to);
@@ -18800,7 +18807,7 @@ impl<'a> Tracer<'a> {
     ///
     /// The stored rail is held about its chord by its own Bezier points ([`Way`]). An edge proved
     /// farther off than that is not met. One that is met is passed over only where the rail is shown
-    /// to run along it ([`Self::runs_along`]); its feet alone show nothing, nor does the number of
+    /// to cross it nowhere but where it is held on it ([`Self::told_of`]); its feet alone show nothing, nor does the number of
     /// edges met, for one edge may be crossed any number of times. What cannot be read is unseen.
     ///
     /// perf: a box against each boundary edge's cached one for a cell at the cell depth, each paid;
@@ -18842,7 +18849,9 @@ impl<'a> Tracer<'a> {
         };
         let mut walls = Vec::new();
         for c in cands.iter().filter(|c| !self.edge.covers(c.edge)) {
-            if way.clears(c, self.tol, budget, stop)? || self.runs_along(c, &way, budget, stop)? {
+            if way.clears(c, self.tol, budget, stop)?
+                || self.told_of(c, &way, every, budget, stop)?
+            {
                 continue;
             }
             walls.push(c.onto);
@@ -18853,61 +18862,129 @@ impl<'a> Tracer<'a> {
         Ok(Some(walls).filter(|w| !w.is_empty()))
     }
 
-    /// Whether the rail over all of `way` is shown to run along candidate `c`'s edge, within the
-    /// tolerance and the edge's accuracy, as a foot is held ([`Self::near_edge`]).
+    /// Whether the rail over `way` is shown to cross candidate `c`'s edge nowhere but within the
+    /// tolerance and the edge's accuracy of it, as a foot is held ([`Self::near_edge`]): it comes to the edge
+    /// at one place, or runs along it from one place to another, and is apart from it before and after.
     ///
-    /// Two feet on an edge do not show it: a chord of a hole has both on the rim. The certified
-    /// search asks a proof of the whole way: the stored rail and the edge, from the one foot's place
-    /// on it to the other's, paired within that reach ([`Curve::proved_along`]). The sampled search
-    /// ([`Self::sampled_exit`], Owed 225) reads three feet between the two as well: a line and a
-    /// circle share two points at most, two conics four.
-    fn runs_along(
+    /// Two feet on an edge do not show it: a chord of a hole has both on the rim. Its places on the edge
+    /// are the two feet's and the edge's own ends'. Between the first and the last the stored rail
+    /// and the edge are proved to run paired within that reach ([`Curve::proved_along`]); what is
+    /// proved to stay within it of such a place is held there; the rest is proved apart from
+    /// all of the edge, the exact rail too. The sampled search ([`Self::sampled_exit`], Owed 225) takes three feet
+    /// more on the edge between the two for the first of these: a line and a circle share two
+    /// points at most, two conics four.
+    ///
+    /// A rail that comes to the edge nowhere is asked only at the `last` depth: another halving is
+    /// cheaper than the proof that fails on every crossing.
+    fn told_of(
         &self,
         c: &crate::leave::Candidate<'_>,
         way: &Way,
+        last: bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, TraceError> {
-        let [p, q] = way.ends;
-        let Some(from) = self.edge_foot(c, p, budget, stop)? else {
-            return Ok(false);
-        };
-        let Some(to) = self.edge_foot(c, q, budget, stop)? else {
-            return Ok(false);
-        };
-        if self.exits.is_some() {
+        let feet = [
+            self.edge_foot(c, way.ends[0], budget, stop)?,
+            self.edge_foot(c, way.ends[1], budget, stop)?,
+        ];
+        if self.exits.is_some() && feet.iter().all(Option::is_some) {
+            let mut on = true;
             for at in way.between {
-                if !self.near_edge(c, at, budget, stop)? {
-                    return Ok(false);
-                }
+                on = on && self.near_edge(c, at, budget, stop)?;
             }
-            return Ok(true);
+            if on {
+                return Ok(true);
+            }
         }
-        let Some((rail, off)) = &way.curve else {
+        let (Some((rail, off)), Some(whole), Some(over)) = (
+            &way.curve,
+            Extent1d::new(0.0, 1.0),
+            Extent1d::new(c.interval[0], c.interval[1]),
+        ) else {
             return Ok(false);
+        };
+        let failed = |e| match e {
+            CurveError::Exhausted(x) => Err(TraceError::Exhausted(x)),
+            CurveError::Stopped => Err(TraceError::Stopped),
+            _ => Ok(false),
         };
         let within = self.tol + c.accuracy - off;
-        // round a whole circle or ellipse the shorter way may lead over where it closes
-        let turn = match c.curve {
-            Curve::Circle(_) | Curve::Ellipse(_) if c.ends[0].0 == c.ends[1].0 => {
-                c.interval[1] - c.interval[0]
+        // the places it comes to the edge at, along the rail and along the edge
+        let mut places: Vec<(f64, f64)> = [0.0, 1.0]
+            .into_iter()
+            .zip(feet)
+            .filter_map(|(s, t)| Some((s, t?)))
+            .collect();
+        for (t, (_, v)) in c.interval.into_iter().zip(c.ends) {
+            budget.charge(1)?;
+            match rail.invert_within(v, Some(&whole), budget, stop) {
+                Ok(Inversion::Inside(f)) if f.distance <= within => places.push((f.at, t)),
+                Ok(_) => {}
+                Err(e) => {
+                    failed(e)?;
+                }
             }
-            _ => 0.0,
-        };
-        let to = if to - from > 0.5 * turn {
-            to - turn
-        } else if from - to > 0.5 * turn {
-            to + turn
-        } else {
-            to
-        };
-        budget.charge(read_units(rail) + read_units(c.curve))?;
-        match rail.proved_along(c.curve, [0.0, from], [1.0, to], within, budget, stop) {
-            Ok(along) => Ok(along),
-            Err(CurveError::Exhausted(x)) => Err(TraceError::Exhausted(x)),
-            Err(CurveError::Stopped) => Err(TraceError::Stopped),
-            Err(_) => Ok(false),
         }
+        places.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (first, until) = match (places.first(), places.last()) {
+            (Some(a), Some(b)) => (*a, *b),
+            _ if last => {
+                return apart(rail, whole, c, (over, *off), budget, stop);
+            }
+            _ => return Ok(false),
+        };
+        if rail.point(first.0).distance(rail.point(until.0)) > within {
+            let (from, to) = (first.1, until.1);
+            // round a whole circle or ellipse the shorter way may lead over where it closes
+            let turn = match c.curve {
+                Curve::Circle(_) | Curve::Ellipse(_) if c.ends[0].0 == c.ends[1].0 => over.length(),
+                _ => 0.0,
+            };
+            let to = if to - from > 0.5 * turn {
+                to - turn
+            } else if from - to > 0.5 * turn {
+                to + turn
+            } else {
+                to
+            };
+            budget.charge(read_units(rail) + read_units(c.curve))?;
+            let along = rail.proved_along(
+                c.curve,
+                [first.0, from],
+                [until.0, to],
+                within,
+                budget,
+                stop,
+            );
+            if !along.or_else(failed)? {
+                return Ok(false);
+            }
+        }
+        // before the first and after the last: held by it, then apart
+        for (at, t, before) in [(first.0, first.1, true), (until.0, until.1, false)] {
+            let ends = if before { (0.0, at) } else { (at, 1.0) };
+            let Some(rest) = Extent1d::new(ends.0, ends.1).filter(|r| r.length() > 0.0) else {
+                continue;
+            };
+            let room = within - rail.point(at).distance(c.curve.point(t));
+            let held = proved_by(rail, rest, before, room, &mut |n| {
+                stop.check().map_err(|_| TraceError::Stopped)?;
+                Ok::<_, TraceError>(budget.charge(n)?)
+            })?;
+            if held >= 1.0 {
+                continue;
+            }
+            let from = rest.evaluate(if before { 1.0 - held } else { held });
+            let ends = if before { (0.0, from) } else { (from, 1.0) };
+            let Some(rest) = Extent1d::new(ends.0, ends.1) else {
+                return Ok(false);
+            };
+            if !apart(rail, rest, c, (over, *off), budget, stop)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Whether a leg's limit is no end of the rail: the edge is closed and the leg ends at
@@ -22858,6 +22935,12 @@ mod tests {
             // one edge, met twice: a dip that both feet lie on
             let dip = [[2.0, y], [0.9, y], [0.7, 0.6], [0.5, y], [0.0, y]];
             assert!(read(&dip, [0.5, 0.9], exits));
+            // an edge across the rail that it comes to only at its far foot; the same one crossed
+            let step = [[2.0, 0.2], [0.9, 0.2], [0.9, 2.0], [0.0, 2.0]];
+            assert!(!read(&step, [0.5, 0.9], exits));
+            assert!(read(&step, [0.7, 1.1], exits));
+            // along the side to its corner, then into the face: held, then apart
+            assert!(!read(&[[2.0, 1.5], [0.7, y], [0.0, y]], [0.5, 0.9], exits));
             // the far foot off the face past the slot
             assert!(read(&slot, [0.5, 0.7], exits));
         }
