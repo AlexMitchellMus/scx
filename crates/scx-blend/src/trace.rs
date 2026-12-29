@@ -5423,6 +5423,8 @@ struct Way {
     ends: [Point3; 2],
     /// Its points at the quarters between them.
     between: [Point3; 3],
+    /// Its Bezier points in the face's parameters.
+    uv: [Point2; 4],
     /// How far any of its points lies from the ends' chord at most, the exact foot's too.
     reach: f64,
     /// The rail as a curve over `[0, 1]`, and how far from it the exact foot may lie: itself on a
@@ -5494,9 +5496,18 @@ impl Way {
         Some(Self {
             ends: [p, q],
             between,
+            uv,
             reach: bow + off,
             curve,
         })
+    }
+
+    /// The foot at `share` of the way, in the face's parameters.
+    fn foot(&self, share: f64) -> Point2 {
+        let mix = |p: Point2, q: Point2| p + (q - p) * share;
+        let [c0, c1, c2, c3] = self.uv;
+        let [d0, d1, d2] = [mix(c0, c1), mix(c1, c2), mix(c2, c3)];
+        mix(mix(d0, d1), mix(d1, d2))
     }
 
     /// Whether candidate `c`'s edge is proved farther from the exact rail than the tolerance `tol`
@@ -5560,6 +5571,12 @@ fn rim_meets(
         }
     }
     Ok(false)
+}
+
+/// One unit of a walk, `stop` polled first.
+fn pay_one(budget: &mut Budget, stop: &Stop) -> Result<(), TraceError> {
+    stop.check().map_err(|_| TraceError::Stopped)?;
+    Ok(budget.charge(1)?)
 }
 
 /// How far `x` lies from the segment between two points.
@@ -18800,15 +18817,17 @@ impl<'a> Tracer<'a> {
 
     /// The walls across the boundary edges of rail `j`'s face, the blended one apart, that the rail
     /// may cross in `over` of its span without the feet at the two ends telling so (row PF11161);
-    /// `None` where there is no such edge; one of them does unless `every` is asked for. A rail may enter a hole and leave it between two feet, both of
-    /// them on its rim even, or before the edge it leaves the face by: a back edge blended by exactly
-    /// the wall's height beside a bore was marched in one span each way, the bore between two feet
-    /// on the face.
+    /// `None` where there is no such edge; the first is enough unless `every` is asked for. A rail
+    /// may enter a hole and leave it between two feet, both of them on its rim even, or before the
+    /// edge it leaves the face by: a back edge blended by exactly the wall's height beside a bore
+    /// was marched in one span each way, the bore between two feet on the face.
     ///
     /// The stored rail is held about its chord by its own Bezier points ([`Way`]). An edge proved
     /// farther off than that is not met. One that is met is passed over only where the rail is shown
-    /// to cross it nowhere but where it is held on it ([`Self::told_of`]); its feet alone show nothing, nor does the number of
-    /// edges met, for one edge may be crossed any number of times. What cannot be read is unseen.
+    /// to meet it nowhere but where it is held on it ([`Self::told_of`]), and where one foot of each
+    /// stretch between those is not off the face; its two feet alone show nothing, nor does the
+    /// number of edges met, for one edge may be crossed any number of times. What cannot be read is
+    /// unseen.
     ///
     /// perf: a box against each boundary edge's cached one for a cell at the cell depth, each paid;
     /// curves are read only where the boxes meet.
@@ -18848,10 +18867,13 @@ impl<'a> Tracer<'a> {
             Ok(list) => list,
         };
         let mut walls = Vec::new();
+        let mut held = Vec::new();
         for c in cands.iter().filter(|c| !self.edge.covers(c.edge)) {
-            if way.clears(c, self.tol, budget, stop)?
-                || self.told_of(c, &way, every, budget, stop)?
-            {
+            if way.clears(c, self.tol, budget, stop)? {
+                continue;
+            }
+            if let Some(on) = self.told_of(c, &way, every, budget, stop)? {
+                held.push((on, c.onto));
                 continue;
             }
             walls.push(c.onto);
@@ -18859,20 +18881,36 @@ impl<'a> Tracer<'a> {
                 break;
             }
         }
+        // apart from every edge between the stretches held, the rail is on one side there: two edges
+        // it comes to at one foot each may have a notch between them
+        if walls.is_empty() && !held.is_empty() {
+            held.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+            let mut from = 0.0;
+            for to in held.iter().map(|h| h.0).chain([[1.0, 1.0]]) {
+                if to[0] > from {
+                    pay_one(budget, stop)?;
+                    if self.point_side(j, way.foot(0.5 * (from + to[0])))? == UvSide::Outside {
+                        return Ok(Some(held.into_iter().map(|h| h.1).collect()));
+                    }
+                }
+                from = from.max(to[1]);
+            }
+        }
         Ok(Some(walls).filter(|w| !w.is_empty()))
     }
 
-    /// Whether the rail over `way` is shown to cross candidate `c`'s edge nowhere but within the
-    /// tolerance and the edge's accuracy of it, as a foot is held ([`Self::near_edge`]): it comes to the edge
-    /// at one place, or runs along it from one place to another, and is apart from it before and after.
+    /// The share of `way`, from where to where, that the rail is held on candidate `c`'s edge over,
+    /// within the tolerance and the edge's accuracy as a foot is ([`Self::near_edge`]), where it is
+    /// shown to meet the edge nowhere else: it comes to it at one place, or runs along it from one
+    /// place to another, and is apart from it before and after. `None` where that is not shown.
     ///
-    /// Two feet on an edge do not show it: a chord of a hole has both on the rim. Its places on the edge
-    /// are the two feet's and the edge's own ends'. Between the first and the last the stored rail
-    /// and the edge are proved to run paired within that reach ([`Curve::proved_along`]); what is
-    /// proved to stay within it of such a place is held there; the rest is proved apart from
-    /// all of the edge, the exact rail too. The sampled search ([`Self::sampled_exit`], Owed 225) takes three feet
-    /// more on the edge between the two for the first of these: a line and a circle share two
-    /// points at most, two conics four.
+    /// Two feet on an edge do not show it: a chord of a hole has both on the rim. Its places on the
+    /// edge are the two feet's and the edge's own ends'. Between the first and the last the stored
+    /// rail and the edge are proved to run paired within that reach ([`Curve::proved_along`]); what
+    /// is proved to stay within it of such a place is held there; the rest is proved apart from all
+    /// of the edge, the exact rail too. The sampled search ([`Self::sampled_exit`], Owed 225) takes
+    /// three feet more on the edge between the two for the first of these: a line and a circle share
+    /// two points at most, two conics four.
     ///
     /// A rail that comes to the edge nowhere is asked only at the `last` depth: another halving is
     /// cheaper than the proof that fails on every crossing.
@@ -18883,7 +18921,7 @@ impl<'a> Tracer<'a> {
         last: bool,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<bool, TraceError> {
+    ) -> Result<Option<[f64; 2]>, TraceError> {
         let feet = [
             self.edge_foot(c, way.ends[0], budget, stop)?,
             self.edge_foot(c, way.ends[1], budget, stop)?,
@@ -18894,7 +18932,7 @@ impl<'a> Tracer<'a> {
                 on = on && self.near_edge(c, at, budget, stop)?;
             }
             if on {
-                return Ok(true);
+                return Ok(Some([0.0, 1.0]));
             }
         }
         let (Some((rail, off)), Some(whole), Some(over)) = (
@@ -18902,7 +18940,7 @@ impl<'a> Tracer<'a> {
             Extent1d::new(0.0, 1.0),
             Extent1d::new(c.interval[0], c.interval[1]),
         ) else {
-            return Ok(false);
+            return Ok(None);
         };
         let failed = |e| match e {
             CurveError::Exhausted(x) => Err(TraceError::Exhausted(x)),
@@ -18930,9 +18968,10 @@ impl<'a> Tracer<'a> {
         let (first, until) = match (places.first(), places.last()) {
             (Some(a), Some(b)) => (*a, *b),
             _ if last => {
-                return apart(rail, whole, c, (over, *off), budget, stop);
+                let clear = apart(rail, whole, c, (over, *off), budget, stop)?;
+                return Ok(clear.then_some([0.0, 0.0]));
             }
-            _ => return Ok(false),
+            _ => return Ok(None),
         };
         if rail.point(first.0).distance(rail.point(until.0)) > within {
             let (from, to) = (first.1, until.1);
@@ -18958,10 +18997,11 @@ impl<'a> Tracer<'a> {
                 stop,
             );
             if !along.or_else(failed)? {
-                return Ok(false);
+                return Ok(None);
             }
         }
         // before the first and after the last: held by it, then apart
+        let mut on = [first.0, until.0];
         for (at, t, before) in [(first.0, first.1, true), (until.0, until.1, false)] {
             let ends = if before { (0.0, at) } else { (at, 1.0) };
             let Some(rest) = Extent1d::new(ends.0, ends.1).filter(|r| r.length() > 0.0) else {
@@ -18972,19 +19012,24 @@ impl<'a> Tracer<'a> {
                 stop.check().map_err(|_| TraceError::Stopped)?;
                 Ok::<_, TraceError>(budget.charge(n)?)
             })?;
+            let from = rest.evaluate(if before { 1.0 - held } else { held });
+            if before {
+                on[0] = from;
+            } else {
+                on[1] = from;
+            }
             if held >= 1.0 {
                 continue;
             }
-            let from = rest.evaluate(if before { 1.0 - held } else { held });
             let ends = if before { (0.0, from) } else { (from, 1.0) };
             let Some(rest) = Extent1d::new(ends.0, ends.1) else {
-                return Ok(false);
+                return Ok(None);
             };
             if !apart(rail, rest, c, (over, *off), budget, stop)? {
-                return Ok(false);
+                return Ok(None);
             }
         }
-        Ok(true)
+        Ok(Some(on))
     }
 
     /// Whether a leg's limit is no end of the rail: the edge is closed and the leg ends at
