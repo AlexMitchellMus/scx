@@ -14,6 +14,7 @@ mod enclosure;
 mod faces;
 mod faceted;
 mod far;
+mod hidden_lines;
 mod knot_spans;
 mod length_tp;
 mod long_turns;

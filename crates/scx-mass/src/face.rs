@@ -69,11 +69,12 @@ use std::sync::Arc;
 use crate::bands::Bands;
 use crate::breaks::{
     Dir, Extent, SHORT, base_v, cell_lines, crossing_samples, crossings, curve_breaks, excursions,
-    in_span, short_spans, strip_lines, surface_breaks, turns_past,
+    in_span, short_spans, strip_lines, surface_breaks,
 };
 use crate::closure::{self, EdgeRail, FaceRail, Strip};
 use crate::enclose::{BLOCK, Toll, numbers, span_area, walked};
 use crate::error::{MassDefect, MassError, MassUnsupported};
+use crate::hidden::{At, Least, Over, hidden};
 use crate::integrand::{Set, monomial};
 use crate::kronrod::{
     self, Fail, G3, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Nodes, Rule, Tol, Travel,
@@ -1756,121 +1757,168 @@ pub(crate) fn fail(at: Entity, f: Fail) -> MassError {
     }
 }
 
-/// A piece's `u` and its `v` at the samples its crossings are searched at ([`crossing_samples`]),
-/// each `(t, coordinate)`.
+/// A piece's `u` and its `v` where its crossings are searched, each `(t, coordinate)`: at the
+/// samples of [`crossing_samples`] and, on a net, where it passes a line those do not show.
 struct Searched {
     us: Vec<(f64, f64)>,
     vs: Vec<(f64, f64)>,
 }
 
 impl Searched {
-    fn of(p: &Piece<'_>) -> Self {
-        let curve = match p.path {
-            Path::Curve { curve, .. } => Some(curve),
-            Path::Segment { .. } => None,
-        };
-        let search = crossing_samples(curve, (p.lo, p.hi), SAMPLES, |t| p.point(t));
+    fn of(samples: &[At]) -> Self {
         Self {
-            us: search.iter().map(|(t, q)| (*t, q.x)).collect(),
-            vs: search.iter().map(|(t, q)| (*t, q.y)).collect(),
-        }
-    }
-
-    /// Its samples along `dir`.
-    const fn along(&mut self, dir: Dir) -> &mut Vec<(f64, f64)> {
-        match dir {
-            Dir::U => &mut self.us,
-            Dir::V => &mut self.vs,
+            us: samples.iter().map(|(t, q)| (*t, q[0])).collect(),
+            vs: samples.iter().map(|(t, q)| (*t, q[1])).collect(),
         }
     }
 }
 
-/// The range of `pieces` along `dir` that the surface's lines are looked for in: `seen`, their
-/// range at [`SAMPLES`] of each, and where a trim passes a knot line of a net beyond it between
-/// two of those, as far as it goes there.
+/// The samples of [`crossing_samples`] of a piece, in order.
+fn crossing_places(p: &Piece<'_>) -> Vec<At> {
+    let curve = match p.path {
+        Path::Curve { curve, .. } => Some(curve),
+        Path::Segment { .. } => None,
+    };
+    let samples = crossing_samples(curve, (p.lo, p.hi), SAMPLES, |t| p.point(t));
+    samples.iter().map(|(t, q)| (*t, [q.x, q.y])).collect()
+}
+
+/// The part of what a face's pieces are held to that the lines passed unseen may hide: a thousandth.
+const UNSEEN: f64 = 1.0 / 1024.0;
+/// How many times the face's mean the integrand may be there, in what is stated for it.
+const STEEP: f64 = 16.0;
+
+/// Where a face's trims run over the lines of its surface.
+struct Passed {
+    /// Each piece's on a net, whose reach they are all read for; none on any other surface, where each
+    /// piece's are made as it is read.
+    pieces: Vec<Searched>,
+    /// The ranges the lines are looked for in: the trims' at [`SAMPLES`] of each, and as far as they
+    /// are searched where they pass a knot line of a net beyond that.
+    reach: [(f64, f64); 2],
+    /// At most the area between the trims and the lines they pass unseen, in `u v`.
+    unseen: f64,
+}
+
+/// Where the `pieces` of a face, `seen` over these ranges at [`SAMPLES`] of each, pass the lines of
+/// `surface`, to `part` of the area of the ranges.
 ///
-/// Every line a trim passes has to be known. The inner integral is cut at the lines it is given,
-/// and across one it is not its rule reads two spans as one: `G` is then off by more than its
-/// estimate says, and by another amount wherever the rule is halved one time more, so the outer
-/// integrand jumps from sample to sample and no halving gets past it (PF9549: a ball's net whose
-/// rim runs over the knot at `v = 0.8642` as far as 0.8658, and at 16 samples as far as 0.8558).
-/// The finer samples of `searched` show most of the lines passed. Where a line lies just past
-/// those too, the trim's own turn beside it is looked for, and put into them ([`turns_past`]); that
-/// search is paid for from the budget.
-///
-/// The lines of the other kinds are places to cut at, with the same formula on either side
+/// On a net every line a trim passes has to be known, and where. The inner integral is cut at the
+/// lines it is given, and across one it is not its rule reads two spans as one; the outer one is
+/// cut where the trim crosses them, and a bump of the trim over a line that no node falls on is in
+/// no value and in no error. The samples show most of them, and [`hidden`] finds the others from
+/// the trim's enclosures (PF9549: a ball's net whose rim runs over the knot at `v = 0.8642` as far
+/// as 0.8658, and at 16 samples as far as 0.8558). A fitted trim along a knot line wanders over it
+/// by its own error everywhere: what that hides is told instead of being cut out bend by bend. The
+/// lines of the other kinds are places to cut at, with the same formula on either side
 /// ([`surface_breaks`]).
-fn reach(
+///
+/// Where no line is passed that the samples do not show, the ranges are `seen` to the bit, and
+/// every sum with them.
+///
+/// perf: one enclosure of a trim that goes one way, and of one that does not a few for each of its
+/// turns: charged, one unit for each and for 64 samples it runs over.
+fn passed(
     surface: &Surface,
-    dir: Dir,
-    seen: (f64, f64),
+    seen: [(f64, f64); 2],
+    part: f64,
     pieces: &[Piece<'_>],
-    searched: &mut [Searched],
     meter: &mut Meter<'_>,
-) -> Result<(f64, f64), Fail> {
+) -> Result<Passed, Fail> {
     if surface.net().is_none() {
-        return Ok(seen);
-    }
-    let of = |q: Point2| match dir {
-        Dir::U => q.x,
-        Dir::V => q.y,
-    };
-    let hull = |over: (f64, f64), samples: &[(f64, f64)]| {
-        let grow = |(lo, hi): (f64, f64), (_, c): &(f64, f64)| (lo.min(*c), hi.max(*c));
-        samples.iter().fold(over, grow)
-    };
-    let (mut all, mut change) = (seen, 0.0_f64);
-    for s in searched.iter_mut() {
-        let samples = s.along(dir);
-        all = hull(all, samples);
-        change = samples.windows(2).fold(change, |m, w| match w {
-            [(_, a), (_, b)] => m.max((b - a).abs()),
-            _ => m,
+        return Ok(Passed {
+            pieces: Vec::new(),
+            reach: seen,
+            unseen: 0.0,
         });
     }
-    let rounding = |x: f64| gamma(PCURVE_ROUNDINGS) * x.abs();
-    let past = [
-        (
-            cell_lines(surface, dir, all.1, all.1 + change)
-                .first()
-                .copied(),
-            1.0,
-        ),
-        (
-            cell_lines(surface, dir, all.0 - change, all.0)
-                .last()
-                .copied(),
-            -1.0,
-        ),
-    ];
-    for (line, way) in past {
-        let Some(line) = line else { continue };
-        for (p, s) in pieces.iter().zip(searched.iter_mut()) {
-            let samples = s.along(dir);
-            let slope = |t: f64, side| {
-                let d = p.slope(t, side);
-                of(Point2::new(d.x, d.y))
+    let wide = seen.map(|(lo, hi)| hi - lo);
+    let most = part * wide[0] * wide[1];
+    let least = Least {
+        far: seen.map(|(lo, hi)| gamma(PCURVE_ROUNDINGS) * larger(lo.abs(), hi.abs())),
+        area: most / pieces.len().max(1) as f64,
+    };
+    let mut unseen = 0.0;
+    let mut all = Vec::with_capacity(pieces.len());
+    for p in pieces {
+        let point = |t| {
+            let q = p.point(t);
+            [q.x, q.y]
+        };
+        let mut samples = crossing_places(p);
+        if let (Path::Curve { curve, .. }, false) = (&p.path, p.straight()) {
+            let over = |a: f64, b: f64| {
+                let j = curve.enclose_jet_over(a, b);
+                let [d] = j.d;
+                Over {
+                    at: [j.point.x, j.point.y],
+                    slope: [d.x, d.y],
+                }
             };
-            let coord = |t| of(p.point(t));
-            let pay = || meter.charge_aside(1);
-            turns_past(samples, (line, way, rounding(line)), slope, coord, pay)?;
-            all = hull(all, samples);
+            meter.charge_aside(1 + samples.len() as u64 / 64)?;
+            let whole = over(p.lo, p.hi).at;
+            let lines = |dir: Dir, x: Ivl, d: usize| {
+                if x.is_finite() {
+                    return cell_lines(surface, dir, x.lo, x.hi);
+                }
+                // No range is known: the lines near the samples, as far again as they reach.
+                let (lo, hi) = samples
+                    .iter()
+                    .filter_map(|(_, q)| q.get(d))
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &x| {
+                        (lo.min(x), hi.max(x))
+                    });
+                cell_lines(surface, dir, lo - (hi - lo), hi + (hi - lo))
+            };
+            let lines = [lines(Dir::U, whole[0], 0), lines(Dir::V, whole[1], 1)];
+            let found = hidden(&samples, [&lines[0], &lines[1]], least, over, point, |n| {
+                meter.charge_aside(1 + n as u64 / 64)
+            })?;
+            unseen += found.left;
+            if !found.at.is_empty() {
+                samples.extend(found.at);
+                samples.sort_by(|x, y| x.0.total_cmp(&y.0));
+            }
+        }
+        all.push(Searched::of(&samples));
+    }
+    let mut reach = seen;
+    // How far past `at` the trims pass a line beyond it, `line` being the first there: they do
+    // where that is more than is left unseen.
+    let mut beyond = |line: Option<f64>, to: f64, far: f64, across: f64| {
+        let Some(line) = line else { return false };
+        let deep = (to - line).abs();
+        if deep <= far {
+            return false;
+        }
+        if deep * across > most {
+            return true;
+        }
+        unseen += deep * across;
+        false
+    };
+    let grow = |(lo, hi): (f64, f64), &(_, c): &(f64, f64)| (lo.min(c), hi.max(c));
+    let us = all.iter().flat_map(|s| &s.us).fold(seen[0], grow);
+    let vs = all.iter().flat_map(|s| &s.vs).fold(seen[1], grow);
+    let [u, v] = &mut reach;
+    for (dir, own, to, far, across) in [
+        (Dir::U, u, us, least.far[0], wide[1]),
+        (Dir::V, v, vs, least.far[1], wide[0]),
+    ] {
+        let below = || cell_lines(surface, dir, to.0, own.0).last().copied();
+        if to.0 < own.0 && beyond(below(), to.0, far, across) {
+            own.0 = to.0;
+        }
+        let above = || cell_lines(surface, dir, own.1, to.1).first().copied();
+        if own.1 < to.1 && beyond(above(), to.1, far, across) {
+            own.1 = to.1;
         }
     }
-    // Where no line is passed that the samples did not show, everything is as they show it.
-    let passes = |a: f64, b: f64| a < b && !cell_lines(surface, dir, a, b).is_empty();
-    Ok((
-        if passes(all.0 + rounding(all.0), seen.0) {
-            all.0
-        } else {
-            seen.0
-        },
-        if passes(seen.1, all.1 - rounding(all.1)) {
-            all.1
-        } else {
-            seen.1
-        },
-    ))
+    Ok(Passed {
+        pieces: all,
+        reach,
+        unseen,
+    })
 }
 
 /// What the inner integral reads.
@@ -4050,17 +4098,10 @@ fn attempt(
     // The inner integrals run from the pole, so the face's range does.
     let v_hi = over.map_or(v_hi, |v| v_hi.max(v));
     // The crossings are searched span by span (the pin's `trim_curve_breaks`); the pieces'
-    // extents and lengths keep the samples above. A net's lines are looked for in all of them
-    // together ([`reach`]); of any other surface each piece's are made where they are read.
-    let mut searched: Vec<Searched> = Vec::new();
-    if surface.net().is_some() {
-        searched.extend(pieces.iter().map(Searched::of));
-    }
-    let mut reach = |dir, seen| {
-        reach(surface, dir, seen, &pieces, &mut searched, meter).map_err(|f| fail(at, f))
-    };
-    let u_reach = reach(Dir::U, (u_lo, u_hi))?;
-    let v_reach = reach(Dir::V, (v_lo, v_hi))?;
+    // extents and lengths keep the samples above.
+    let seen = [(u_lo, u_hi), (v_lo, v_hi)];
+    let passed = passed(surface, seen, held * UNSEEN, &pieces, meter).map_err(|f| fail(at, f))?;
+    let [u_reach, v_reach] = passed.reach;
     let (size, reference, sides) = if let Some((s, d)) = native {
         local_scale(s, d, [(u_lo, u_hi), (v_lo.min(base), v_hi.max(base))])
     } else {
@@ -4107,6 +4148,9 @@ fn attempt(
         meter.charge(read).map_err(|f| fail(at, f))?;
         let trims = sampled.iter().map(|(pts, _)| pts.iter().map(|(_, q)| *q));
         walls_off(surface, trims, set, (wall_place, size), &mut error);
+    }
+    for (e, d) in error.iter_mut().zip(&density) {
+        *e += STEEP * d * passed.unseen;
     }
     // About `c`, the reference is `reference - c`, exact ([`Local::of`] checks it); what the net's
     // own move rounds is in its terms ([`NetRead`]).
@@ -4223,10 +4267,10 @@ fn attempt(
     };
     for (i, (p, (_, len))) in pieces.iter().zip(&sampled).enumerate() {
         let own;
-        let Searched { us, vs } = if let Some(s) = searched.get(i) {
+        let Searched { us, vs } = if let Some(s) = passed.pieces.get(i) {
             s
         } else {
-            own = Searched::of(p);
+            own = Searched::of(&crossing_places(p));
             &own
         };
         let mut ends = vec![p.lo, p.hi];
@@ -4242,7 +4286,7 @@ fn attempt(
                 .map(|c| c.at),
         );
         if let Some(split) = bands.split() {
-            let found = crossings(&vs, &[split], |t| p.point(t).y);
+            let found = crossings(vs, &[split], |t| p.point(t).y);
             ends.extend(found.iter().map(|c| c.at));
         }
         // perf: SD139. The excursion pass looks at every sample pair against its nearest
