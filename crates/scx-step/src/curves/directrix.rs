@@ -72,25 +72,29 @@ impl Stretch {
     /// where that is not known.
     ///
     /// On a circle the disc turns about the centre, so its rim goes farther than the curve.
-    /// On a polynomial quadratic, `pace` includes the turn. Other splines have to stand
-    /// for circular arcs to be swept along.
+    /// On a parabola the turn is counted too, and the curve past its ends, which may run faster
+    /// there. Other splines have to stand for circular arcs to be swept along.
     fn reaches(&self, part: f64, last: bool, [radius, zone]: [f64; 2]) -> Option<f64> {
         let CurvePiece { curve, range: r } = &self.piece;
         let of = r.length() * part;
         let circle = curve.as_arc(*r, zone);
-        if circle.is_none()
-            && let Some(pace) = pace(&self.piece, radius).filter(|_| self.even)
-        {
-            return Some(of * pace);
+        if circle.is_none() && self.even {
+            if let Some(quadratic) = Quadratic::of(&self.piece) {
+                return Some(quadratic.reaches(part, radius));
+            }
+            if let Some(pace) = pace(&self.piece, radius) {
+                return Some(of * pace);
+            }
         }
-        let (a, b) = if last {
-            (r.max() - of, r.max())
-        } else {
-            (r.min(), r.min() + of)
-        };
-        if a >= b {
+        if of <= 0.0 {
             return Some(0.0);
         }
+        // No less than all of it, also where that is less than the next double is away.
+        let (a, b) = if last {
+            ((r.max() - of).next_down().max(r.min()), r.max())
+        } else {
+            (r.min(), (r.min() + of).next_up().min(r.max()))
+        };
         // A weighted spline of two points is made a line, which does not run at its parameter
         // (`geom::segment`): how far that is on the spline is not known from it.
         if matches!(curve, Curve::Line(_)) {
@@ -397,13 +401,35 @@ impl Directrix<'_> {
         let even =
             !matches!(under, FileCurve::BSpline(b) if b.weights.as_deref().is_some_and(weighted));
         let mut end = start;
-        for Drawn { piece, .. } in run {
+        let zone = cx.doc.resolution().zone().mm();
+        for Drawn { piece, written } in run {
             self.work.follow(weight(bounded::made_of(&piece)))?;
-            for range in straight(&piece) {
+            // A spline of two points is made a line, which starts where its parameter is zero: that may
+            // be so far away that its points are rounded by more than the zone.
+            if rate.is_none()
+                && let Curve::Line(line) = &piece.curve
+            {
+                let most = piece.range.min().abs().max(piece.range.max().abs());
+                let far = line.origin().to_vec().length() + line.direction().length() * most;
+                let by = far * 4.0 * f64::EPSILON;
+                if by.is_nan() || by > zone {
+                    let cause = DirectrixFault::Unsure;
+                    return Err(BuildError::Directrix { entity: id, cause }.into());
+                }
+            }
+            let mut ranges = straight(&piece).peekable();
+            let mut first = true;
+            while let Some(range) = ranges.next() {
                 self.step(1, cx)?;
                 self.work.follow(1)?;
                 let from = end;
-                end = from.plus(params(range));
+                let mut takes = params(range);
+                // The knots between are the file's own; a rate has the trims in it.
+                if rate.is_none() && (first || ranges.peek().is_none()) {
+                    takes = takes.within(written.off);
+                }
+                first = false;
+                end = from.plus(takes);
                 let piece = CurvePiece {
                     curve: piece.curve.clone(),
                     range,
@@ -466,7 +492,7 @@ fn straight(piece: &CurvePiece) -> impl Iterator<Item = Extent1d> + '_ {
 }
 
 /// How many millimetres any point of the disc of `radius` that faces along `piece` goes at most for one
-/// of its own parameter on a line, circle, ellipse or single polynomial quadratic.
+/// of its own parameter on a line, circle or ellipse.
 fn pace(piece: &CurvePiece, radius: f64) -> Option<f64> {
     let pace = match &piece.curve {
         Curve::Circle(c) => c.radius().mm() + radius,
@@ -475,7 +501,7 @@ fn pace(piece: &CurvePiece, radius: f64) -> Option<f64> {
             let (a, b) = (e.semi_x().mm(), e.semi_y().mm());
             a.max(b) * (1.0 + radius / a.min(b))
         }
-        Curve::Nurbs(n) if n.degree() != 1 => Quadratic::of(piece)?.pace(radius, piece),
+        Curve::Nurbs(n) if n.degree() != 1 => return None,
         Curve::Line(_) | Curve::Nurbs(_) => {
             let [a, b] = piece.ends();
             a.distance(b) / piece.range.length()
