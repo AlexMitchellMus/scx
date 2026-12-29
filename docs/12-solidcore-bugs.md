@@ -98,6 +98,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`variable-law-corner-stretched-law`](#variable-law-corner-stretched-law): three variable radius laws at a block's corner are held at their vertex values and stretched over the trimmed rounds, so each round misses its asked law.
 - [`variable-round-law-by-parameter-speed`](#variable-round-law-by-parameter-speed): a radius law along a chain of a line and arcs is laid out by the curves' end speeds, not by length, so the radius is off all along it.
 - [`variable-round-on-a-line-and-arc-chain-refused`](#variable-round-on-a-line-and-arc-chain-refused): a variable-radius round along a line and two arcs that meet it smoothly is refused.
+- [`shell-touching-its-open-face-builds`](#shell-touching-its-open-face-builds): a shell whose hollow meets the open face only along a line is built, a body that touches itself.
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
 - [`shell-rib-at-its-width-relate-conflict`](#shell-rib-at-its-width-relate-conflict): a chamfered rib shelled open at a side by exactly its width fails in the Boolean, though thinner and thicker walls build.
 - [`shell-of-hollow-body-fills-its-void`](#shell-of-hollow-body-fills-its-void): shelling a body that already has a void outward fills the void in (inward fixed by #32578).
@@ -1150,6 +1151,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: `crates/scx-blend/tests/law_chain.rs`; the case lab's `variable_fillets` points `chain_a_*` and `chain_b_*`; research 88, "PF6400 as built".
 - Seen: pin 784a872481 (12-22).
 - Pin 58b1877ee3 (case lab, 12-28, PF10879): the plate cut away behind y = 5, 2 to 5.5 at 0.47 of the way to 2, wider than the top is deep: smooth `NotSolidBecause`, straight `BlendFailed`. The integral of the balls, cut at the back plane: 1725.013381 and 1748.906365. scx builds both: `crates/scx-blend/tests/law_chain.rs`, case lab `chain_past_smooth`, `chain_past_linear`.
+
+### `shell-touching-its-open-face-builds`
+
+**A shell open at a chamfer, its wall just so thick that the hollow reaches the chamfer only along one line, is built and passes the check. The hollow then touches the outside along that line, so what comes out is not a solid.**
+
+- Input: a block 30 x 20 x 10, all 12 edges chamfered 2, shelled inward by 1, open at the chamfer of the edge x = 30, z = 10 (the plane x + z = 38).
+- Truth: the hollow's walls x = 29 and z = 9 meet in a line that lies on x + z = 38. Four pieces of surface meet along it, with no opening: no manifold solid. A thinner wall opens the chamfer, a thicker one leaves a closed hollow, and both are solids.
+- solidcore (pin 6589c047a1, every fix on, run): by 1, 1719.386459855, 35 faces, no opening in the chamfer, valid and a manifold solid by its own checks. By 0.9 and 0.999 it opens the chamfer, by 1.001 and 1.1 the hollow is closed; those four have the volumes of the planes, to 1e-9. At 97225bb2a3 the four were the same and 1 was refused as no manifold solid.
+- scx: refuses 1 as not manifold.
+- Row: none (scx right). Evidence: scx-difftest `t_offset_replay.rs`, `wr657-all-chamfered-shell--1-open-chamfer0-refused`.
+- Seen: pin 6589c047a1.
 
 ### `thin-step-shell-cavity-too-big`
 
