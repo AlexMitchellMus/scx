@@ -225,13 +225,14 @@ pub(crate) fn check(root: &Path) -> Result<String, String> {
         bad.push_str("Cargo.toml: `[workspace.package]` does not say `publish = false`\n");
     }
     let versions = versions(root)?;
-    for package in external::packages(root)? {
+    let packages = external::packages(root)?;
+    for package in &packages {
         for e in package.publishing(&versions) {
             let _ = writeln!(bad, "{}: {e}", package.name());
         }
     }
-    // The workspaces of their own, which cargo does not list here.
-    bad.push_str(&not_private(root)?);
+    let members: Vec<_> = packages.iter().map(|p| PathBuf::from(p.dir())).collect();
+    bad.push_str(&not_private(root, &members)?);
     let mut found = 0_usize;
     let dirs = fs::read_dir(root.join("crates")).map_err(|e| format!("crates: {e}"))?;
     for dir in dirs {
@@ -365,27 +366,22 @@ fn with_version(text: &str, table: &str, to: &str) -> Result<String, String> {
     }
 }
 
-/// The directories under `crates/` and `prototypes/`, at any depth, that are workspaces of their
-/// own. Cargo does not list them with this workspace's members, whose crates they take by path.
-fn apart(root: &Path) -> Result<Vec<PathBuf>, String> {
+/// The files called `name` under `crates/` and `prototypes/`, at any depth. Build directories,
+/// hidden ones and links are left out.
+fn below(root: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
     let mut out = Vec::new();
     let mut open = vec![root.join("crates"), root.join("prototypes")];
     while let Some(dir) = open.pop() {
-        let manifest = dir.join("Cargo.toml");
-        if manifest.is_file()
-            && read(&manifest)?
-                .lines()
-                .any(|l| strip_comment(l).trim() == "[workspace]")
-        {
-            out.push(dir.clone());
-        }
         let odd = |e: std::io::Error| format!("{}: {e}", dir.display());
         for entry in fs::read_dir(&dir).map_err(odd)? {
             let entry = entry.map_err(odd)?;
-            let name = entry.file_name();
-            let skip = name == "target" || name.to_string_lossy().starts_with('.');
+            let this = entry.file_name();
             // `file_type` does not follow a link
-            if !skip && entry.file_type().map_err(odd)?.is_dir() {
+            let kind = entry.file_type().map_err(odd)?;
+            if kind.is_file() && this == name {
+                out.push(entry.path());
+            } else if kind.is_dir() && this != "target" && !this.to_string_lossy().starts_with('.')
+            {
                 open.push(entry.path());
             }
         }
@@ -394,12 +390,16 @@ fn apart(root: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
-/// What is wrong with the manifests of [`apart`]: none of them may be published.
-fn not_private(root: &Path) -> Result<String, String> {
+/// What is wrong with the manifests that are not of `members`, the directories of the workspace's
+/// packages as cargo gives them: workspaces of their own, which cargo does not list. None of them
+/// may be published.
+fn not_private(root: &Path, members: &[PathBuf]) -> Result<String, String> {
+    let real = |p: &Path| fs::canonicalize(p).map_err(|e| format!("{}: {e}", p.display()));
+    let members: Vec<_> = members.iter().map(|m| real(m)).collect::<Result<_, _>>()?;
     let mut bad = String::new();
-    for dir in apart(root)? {
-        let manifest = dir.join("Cargo.toml");
-        if says(&read(&manifest)?, "[package]") != ["publish=false"] {
+    for manifest in below(root, "Cargo.toml")? {
+        let dir = real(manifest.parent().unwrap_or(root))?;
+        if !members.contains(&dir) && says(&read(&manifest)?, "[package]") != ["publish=false"] {
             let _ = writeln!(
                 bad,
                 "{}: does not say `publish = false`",
@@ -410,11 +410,11 @@ fn not_private(root: &Path) -> Result<String, String> {
     Ok(bad)
 }
 
-/// Every lock file with crates of this workspace in it: the root's, and those of [`apart`].
+/// Every lock file of the repository. Those below the root's are of workspaces of their own, which
+/// take this one's crates by path.
 fn locks(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut out = vec![root.join("Cargo.lock")];
-    out.extend(apart(root)?.iter().map(|d| d.join("Cargo.lock")));
-    out.retain(|p| p.is_file());
+    out.extend(below(root, "Cargo.lock")?);
     Ok(out)
 }
 
@@ -584,23 +584,44 @@ mod tests {
     fn a_workspace_of_its_own_is_private_at_any_depth() {
         let root = std::env::temp_dir().join(format!("xtask-apart-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
+        let member = root.join("crates/scx-num");
         let nested = root.join("crates/scx-pin-record/capture");
-        fs::create_dir_all(&nested).unwrap();
-        fs::create_dir_all(root.join("prototypes")).unwrap();
-        let write = |dir: &Path, publish: &str| {
-            let text = format!("[package]\nname = \"x\"\n{publish}\n[workspace]\n");
+        for dir in [
+            &member,
+            &nested,
+            &nested.join("target"),
+            &root.join("prototypes"),
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let write = |dir: &Path, publish: &str, header: &str| {
+            let text = format!("[package]\nname = \"x\"\n{publish}\n{header}\n");
             fs::write(dir.join("Cargo.toml"), text).unwrap();
         };
-        write(nested.parent().unwrap(), "publish = false");
-        for (publish, right) in [
-            ("publish = false", true),
-            ("publish = true", false),
-            ("", false),
-        ] {
-            write(&nested, publish);
-            assert_eq!(not_private(&root).unwrap().is_empty(), right, "{publish}");
+        write(&member, "publish = [\"crates-io\"]", "");
+        write(nested.parent().unwrap(), "publish = false", "[workspace]");
+        write(&nested.join("target"), "", "[workspace]");
+        let members = [member];
+        // cargo takes the header with spaces too
+        for header in ["[workspace]", "[ workspace ]", ""] {
+            for (publish, right) in [
+                ("publish = false", true),
+                ("publish = true", false),
+                ("", false),
+            ] {
+                write(&nested, publish, header);
+                let bad = not_private(&root, &members).unwrap();
+                assert_eq!(bad.is_empty(), right, "{header} {publish}: {bad}");
+            }
         }
-        assert_eq!(apart(&root).unwrap().len(), 2);
+        write(&nested, "publish = false", "[ workspace ]");
+        for dir in [&root, &nested, &nested.join("target")] {
+            fs::write(dir.join("Cargo.lock"), "").unwrap();
+        }
+        assert_eq!(
+            locks(&root).unwrap(),
+            [root.join("Cargo.lock"), nested.join("Cargo.lock")]
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 

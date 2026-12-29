@@ -195,6 +195,11 @@ impl Package {
         &self.name
     }
 
+    /// The directory of its manifest.
+    pub fn dir(&self) -> &str {
+        &self.dir
+    }
+
     pub fn version(&self) -> &str {
         &self.version
     }
