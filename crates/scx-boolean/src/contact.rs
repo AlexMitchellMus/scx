@@ -4765,6 +4765,24 @@ fn on_face(
             operand,
             face: f,
         }))?;
+    // The cylinder a straight edge is the seam of, for [`crate::rim_crossings::past_a_rim`]: a net that is
+    // one is read as it, as the other face is below (PF11532). perf: a net's reading, made once.
+    let mut own_wall = None;
+    if sampling.unites
+        && matches!(curve, Curve::Line(_))
+        && matches!(fc.surface(), Surface::Cylinder(_) | Surface::Nurbs(_))
+    {
+        let mut fins = ed.fins();
+        if let (Some(x), Some(y), None) = (fins.next(), fins.next(), fins.next())
+            && x.face == y.face
+            && let Some(wall) = ops.of(side).face(x.face)
+        {
+            let read = readings.of(ops, side, wall, budget, stop)?;
+            own_wall = Some(read.map_or_else(|| wall.surface(), |r| r.surface()))
+                .filter(|s| matches!(s, Surface::Cylinder(_)))
+                .cloned();
+        }
+    }
     // A procedural face is read through its net, the reach widened by its bound (BO32),
     // unless the intersector reads it by its own closed form (a turned line's hyperboloid,
     // BB2): the exact quadric decides an edge lying on it, where the net leaves it undecided;
@@ -5488,8 +5506,9 @@ fn on_face(
     // dip as one touch at its middle, or as nothing where the middle is past the rim.
     if sampling.unites
         && let (Curve::Line(l), Surface::Cylinder(k)) = (curve, &*surface)
+        && let Some(wall) = &own_wall
         && let Some((x, dip)) =
-            crate::rim_crossings::past_a_rim((ops.of(side), ed), (l, *interval), (k, &over), reach)
+            crate::rim_crossings::past_a_rim(wall, (l, *interval), (k, &over), reach)
     {
         let read = |h: &CurveSurfaceHit| match h {
             CurveSurfaceHit::Point { t, contact, .. } => {

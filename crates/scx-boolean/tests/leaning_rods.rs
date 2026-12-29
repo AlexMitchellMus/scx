@@ -24,6 +24,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_testkit::bodies::made::cylinder;
 
 const POST: [f64; 2] = [20.0, 40.0];
@@ -156,60 +157,71 @@ fn a_lens_as_deep_as_the_resolution_stays() {
     }
 }
 
-/// The least radius of the section of [`POST`]'s and [`ROD`]'s walls about its far tip, and where: the exact
-/// cylinders', with no traced curve in it. The section is an ellipse near the touch, `y^2 / 40 + (c y + s z)^2 / 8 =
-/// deep`, whose places are moved onto both walls by Newton's method. The curvature of the two walls' section is
-/// `|t x t'| / |t|^3` with `t = grad f x grad g` and `t'` its derivative along itself.
-fn tip(tilt: f64, deep: f64) -> (f64, Point3) {
+/// The radius the section of two walls of radii `r`, leaning by `tilt` and `deep` in each other, turns by at
+/// the place nearest `p`, and that place: the exact cylinders', with no traced curve in it. `p` is moved onto
+/// both walls by Newton's method; the curvature there is `|t x t'| / |t|^3` with `t = grad f x grad g` and
+/// `t'` its derivative along itself.
+fn turn([ra, rb]: [f64; 2], tilt: f64, deep: f64, mut p: Point3) -> (f64, Point3) {
     let (s, c) = tilt.to_radians().sin_cos();
-    let ([ra, _], [rb, _]) = (POST, ROD);
     let mid = Point3::new(ra + rb - deep, 0.0, 0.5 * POST[1]);
     let axis = [Vec3::Z, Vec3::new(0.0, -s, c)];
     let off = |p: Point3, k: usize| {
         let v = p - [Point3::ORIGIN, mid][k];
         v - axis[k] * v.dot(axis[k])
     };
+    for _ in 0..20 {
+        let [f, g] = [0, 1].map(|k| off(p, k));
+        let miss = [f.dot(f) - ra * ra, g.dot(g) - rb * rb].map(|x| 0.5 * x);
+        let (ff, fg, gg) = (f.dot(f), f.dot(g), g.dot(g));
+        let det = ff * gg - fg * fg;
+        p = p
+            - f * ((miss[0] * gg - miss[1] * fg) / det)
+            - g * ((miss[1] * ff - miss[0] * fg) / det);
+    }
+    let (f, g) = (off(p, 0), off(p, 1));
+    let t = f.cross(g);
+    let flat = |k: usize| t - axis[k] * t.dot(axis[k]);
+    let bend = flat(0).cross(g) + f.cross(flat(1));
+    (t.length().powi(3) / t.cross(bend).length(), p)
+}
+
+/// The least of [`turn`] about the lens's far tip, up the rod, and where. The section is an ellipse near the
+/// touch, `y^2 / 2 ra + (c y + s z)^2 / 2 rb = deep`, whose places [`turn`] moves onto the walls.
+fn tip([ra, rb]: [f64; 2], tilt: f64, deep: f64) -> (f64, Point3) {
+    let (s, c) = tilt.to_radians().sin_cos();
     // The longer axis of the ellipse is `z = (cot 2x)`'s: `M` halved over its two eigenvectors.
     let (yy, yz, zz) = (
         0.5 / ra + 0.5 * c * c / rb,
         0.5 * c * s / rb,
         0.5 * s * s / rb,
     );
-    let turn = 0.5 * (2.0 * yz).atan2(yy - zz);
-    let (short, long) = ([turn.cos(), turn.sin()], [turn.sin(), -turn.cos()]);
+    let turned = 0.5 * (2.0 * yz).atan2(yy - zz);
+    let (short, long) = ([turned.cos(), turned.sin()], [turned.sin(), -turned.cos()]);
     let size = |[y, z]: [f64; 2]| (deep / (yy * y * y + 2.0 * yz * y * z + zz * z * z)).sqrt();
     let (b, a) = (size(short), size(long));
-    let mut least = (f64::INFINITY, mid);
-    for i in -500..=500 {
-        // `z` up the post: the far tip is the one past the rod's foot, up the rod.
-        let x = f64::from(i) * 1e-3;
-        let (u, v) = (b * x.sin(), -a * x.cos());
-        let (y, z) = (short[0] * u + long[0] * v, short[1] * u + long[1] * v);
-        let mut p = mid + Vec3::new(-rb, y, z);
-        for _ in 0..20 {
-            let [f, g] = [0, 1].map(|k| off(p, k));
-            let miss = [f.dot(f) - ra * ra, g.dot(g) - rb * rb].map(|x| 0.5 * x);
-            let (ff, fg, gg) = (f.dot(f), f.dot(g), g.dot(g));
-            let det = ff * gg - fg * fg;
-            p = p
-                - f * ((miss[0] * gg - miss[1] * fg) / det)
-                - g * ((miss[1] * ff - miss[0] * fg) / det);
-        }
-        let (f, g) = (off(p, 0), off(p, 1));
-        let t = f.cross(g);
-        let flat = |k: usize| t - axis[k] * t.dot(axis[k]);
-        let bend = flat(0).cross(g) + f.cross(flat(1));
-        let radius = t.length().powi(3) / t.cross(bend).length();
-        if radius < least.0 {
-            least = (radius, p);
-        }
-    }
-    least
+    let touch = Point3::new(ra - deep, 0.0, 0.5 * POST[1]);
+    (-500..=500)
+        .map(|i| {
+            let x = f64::from(i) * 1e-3;
+            let (u, v) = (b * x.sin(), -a * x.cos());
+            let (y, z) = (short[0] * u + long[0] * v, short[1] * u + long[1] * v);
+            turn([ra, rb], tilt, deep, touch + Vec3::new(0.0, y, z))
+        })
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+        .unwrap()
 }
 
-/// The one finding a join of [`POST`] and a [`ROD`] leaning by a degree may have: its section turns at the lens's far
-/// tip by a radius under the check's tolerance, a ten-thousandth of the edge's size, as the exact section does.
-fn turns_as_it_must(body: &Brep, found: &[Finding], (deep, along): (f64, f64), tag: &str) {
+/// The one finding a join of two rods of radii `r` leaning by `tilt`, a degree or less, may have: at a tip of
+/// their lens, where the exact walls' section turns by a radius under the check's tolerance too, a
+/// ten-thousandth of the edge's size. The lens is 0.08 mm long and more, and the place within 1e-4 mm of the
+/// tip: a traced curve on both walls to 1e-5 may run ahead along itself by more than that.
+fn turns_as_it_must(
+    body: &Brep,
+    found: &[Finding],
+    r: [f64; 2],
+    (tilt, deep): (f64, f64),
+    tag: &str,
+) {
     let [
         Finding::CurveShape {
             edge,
@@ -224,11 +236,6 @@ fn turns_as_it_must(body: &Brep, found: &[Finding], (deep, along): (f64, f64), t
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         panic!("{tag}: no curve");
     };
-    let (radius, mut p) = tip(1.0, deep);
-    if along > 0.0 {
-        // The rod's head is the rim: the lens lies the other way from the touch, turned by a half.
-        p = Point3::new(p.x, -p.y, POST[1] - p.z);
-    }
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for i in 0..=1000 {
         let t = interval.min() + interval.length() * f64::from(i) / 1000.0;
@@ -239,17 +246,123 @@ fn turns_as_it_must(body: &Brep, found: &[Finding], (deep, along): (f64, f64), t
     }
     let size = Vec3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]).length();
     let tol = bounded_radius_tol(size, interval.length());
+    let (radius, far) = tip(r, tilt, deep);
+    // The other tip is the far one turned by a half about the touch, the walls being so too.
+    let near = Point3::new(far.x, -far.y, POST[1] - far.z);
+    let place = curve.point(*at);
+    let off = place.distance(far).min(place.distance(near));
+    assert!(off < 1e-4, "{tag}: {off:e} from the tip");
     assert!(radius < tol, "{tag}: {radius:e} against {tol:e}");
-    // The edge turns there, not elsewhere: within a few of its radii of the exact tip.
-    let off = curve.point(*at).distance(p);
-    assert!(off < 10.0 * radius, "{tag}: {off:e} from the tip");
+}
+
+/// What the check may leave open of such a join: whether the two rods' walls, of radii `r`, cross beside
+/// their section, once and of no other faces.
+fn open_between_the_walls(body: &Brep, open: &[Undecided], r: [f64; 2], tag: &str) {
+    assert!(open.len() <= 1, "{tag}: {open:?}");
+    for u in open {
+        let Undecided::FacesCross { a, b, .. } = u else {
+            panic!("{tag}: {u:?}");
+        };
+        let mut walls = [*a, *b].map(|f| match body.face(f).unwrap().surface() {
+            Surface::Cylinder(k) => k.radius().mm(),
+            s => panic!("{tag}: {s:?}"),
+        });
+        walls.sort_by(|x, y| y.total_cmp(x));
+        assert_eq!(walls, r, "{tag}");
+    }
+}
+
+/// The reported pair as reported: one solid, whole, with the one finding the exact walls have and the one
+/// question open, between the walls, in either order.
+#[test]
+fn the_reported_join_has_one_true_finding_and_one_question_open() {
+    let whole: f64 = [POST, ROD].map(|[r, h]| PI * r * r * h).iter().sum();
+    let [post, rod] = &bodies(1.0, 1e-7, 0.0, [0.0, 0.0]);
+    for (pair, tag) in [([post, rod], "post first"), ([rod, post], "rod first")] {
+        let (body, v, solids, _, (found, open)) =
+            self::whole(pair, BooleanOp::Union, Proofs::Prove, tag);
+        assert!((v - whole).abs() < 2e-6, "{tag}: {v}");
+        assert_eq!((solids, open.len()), (1, 1), "{tag}: {open:?}");
+        turns_as_it_must(&body, &found, [20.0, 4.0], (1.0, 1e-7), tag);
+        open_between_the_walls(&body, &open, [20.0, 4.0], tag);
+    }
+}
+
+/// Rods of other sizes and leans, a finding of each held to its own walls' section.
+#[test]
+fn joins_of_other_rods_turn_where_their_own_walls_do() {
+    for (r, tilt, deep) in [
+        ([5.0, 5.0], 1.0, 1e-7),
+        ([5.0, 5.0], 1.0, 5e-6),
+        ([12.5, 12.5], 1.0, 1e-7),
+        ([20.0, 4.0], 0.1, 1e-7),
+        ([5.0, 5.0], 0.1, 1e-6),
+    ] {
+        let size = [[r[0], 40.0], [r[1], 30.0]];
+        let whole: f64 = size.map(|[r, h]| PI * r * r * h).iter().sum();
+        for seams in [[0.0, 0.0], [0.0, 1.6]] {
+            let [post, rod] = &bodies_of(size, tilt, deep, 0.0, seams);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let tag = format!("{r:?}, {tilt} deg, {deep:e} deep, {seams:?} {proofs:?}");
+                let (body, v, solids, _, (found, open)) =
+                    self::whole([post, rod], BooleanOp::Union, proofs, &tag);
+                assert!((v - whole).abs() < 2e-6, "{tag}: {v}");
+                assert_eq!(solids, 1, "{tag}");
+                if !found.is_empty() {
+                    turns_as_it_must(&body, &found, r, (tilt, deep), &tag);
+                }
+                open_between_the_walls(&body, &open, r, &tag);
+            }
+        }
+    }
+}
+
+/// The rod or the post as a net: a net that is a cylinder is read as one for the section's ends as for the
+/// seam they lie beside. Read for the seam alone, the join of the first four, the post's seam 5e-4 beside
+/// the touch, was two solids with two vertices 2.9e-3 apart.
+#[test]
+fn a_rod_that_is_a_net_is_joined_as_the_cylinder_is() {
+    let whole = PI * 25.0 * (40.0 + 30.0);
+    let size = [[5.0, 40.0], [5.0, 30.0]];
+    for (tilt, deep) in [(1.0, 5e-6), (1.0, 1e-5), (30.0, 5e-6), (30.0, 1e-5)] {
+        for (seams, nets) in [
+            ([5e-4, 1.6], [false, false]),
+            ([5e-4, 1.6], [false, true]),
+            ([5e-4, 1.6], [true, false]),
+            ([0.0, 1.6], [true, false]),
+        ] {
+            let mut pair = bodies_of(size, tilt, deep, 0.0, seams);
+            for (body, net) in pair.iter_mut().zip(nets) {
+                if net {
+                    *body = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+                }
+            }
+            let [post, rod] = &pair;
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for (k, pair) in [[post, rod], [rod, post]].into_iter().enumerate() {
+                    let tag = format!(
+                        "{tilt} deg, {deep:e} deep, {seams:?}, nets {nets:?}, {k} {proofs:?}"
+                    );
+                    let (body, v, solids, _, (found, _)) =
+                        self::whole(pair, BooleanOp::Union, proofs, &tag);
+                    assert!((v - whole).abs() < 2e-6, "{tag}: {v}");
+                    assert_eq!(solids, 1, "{tag}: {found:?}");
+                    if tilt == 1.0 && !found.is_empty() {
+                        turns_as_it_must(&body, &found, [5.0, 5.0], (tilt, deep), &tag);
+                    } else {
+                        assert!(found.is_empty(), "{tag}: {found:?}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The walls' section at the far tip of the reported pair's lens has a radius of 5.3e-6 mm: the ellipse's, its short
 /// half squared over its long half, and the exact walls'.
 #[test]
 fn the_reported_lens_turns_by_five_nanometres() {
-    let (radius, p) = tip(1.0, 1e-7);
+    let (radius, p) = tip([20.0, 4.0], 1.0, 1e-7);
     assert!((radius / 5.3e-6 - 1.0).abs() < 0.02, "{radius:e}");
     assert!((p.z - 20.0 - 0.1256).abs() < 1e-3, "{p:?}");
 }
@@ -284,14 +397,13 @@ fn rods_a_hair_deep_at_a_rim_are_joined_there_and_cut_whole() {
                     };
                     assert!(!said.iter().any(lost), "{tag}: {said:?}");
                     if !found.is_empty() && tilt == 1.0 {
-                        turns_as_it_must(&body, &found, (deep, along), &tag);
+                        turns_as_it_must(&body, &found, [20.0, 4.0], (tilt, deep), &tag);
                     } else {
                         assert!(found.is_empty(), "{tag}: {found:?}");
                     }
                     // Undecided there too, with the post's seam in the lens: whether the walls cross beside it.
-                    let beside = |u: &Undecided| matches!(u, Undecided::FacesCross { .. });
                     assert!(open.is_empty() || tilt == 1.0, "{tag}: {open:?}");
-                    assert!(open.iter().all(beside), "{tag}: {open:?}");
+                    open_between_the_walls(&body, &open, [20.0, 4.0], &tag);
                     let (v, solids, said, _) = made(pair, BooleanOp::Intersect, proofs, &tag);
                     assert_eq!((v, solids), (0.0, 0), "{tag}: common");
                     let gone = |k: &WarningKind| matches!(k, WarningKind::FeatureRemoved { .. });

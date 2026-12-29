@@ -9134,19 +9134,14 @@ pub(super) fn traced(
     // and so is one the net side's periodic seams cut into chains (MR1p), or the seam of a
     // NURBS net whose end rows close within the coincidence (PF3943, [`seams`]).
     let seams = seams(ns, ne, tol);
-    let slack = |uv: Point2| {
-        ports
-            .values()
-            .filter(|(p, _, _)| p.x.to_bits() == uv.x.to_bits() && p.y.to_bits() == uv.y.to_bits())
-            .map(|(_, s, _)| *s)
-            .reduce(f64::max)
-    };
-    let mut loops = seam_loops(&chains, ne, seams, slack);
+    let slack = || ports.values().map(|(p, s, _)| (*p, *s));
+    let meter = &mut Meter { budget, stop };
+    let mut loops = seam_loops(&chains, ne, seams, slack(), meter)?;
     // And so is one a rim of the net side's extent cuts, where the caller's operation leaves it out
     // (PF11532). perf: the proof of the closed loops, for each chain with both ends on one rim; a
     // deep one is settled by its first point.
     if crossings.contains(&super::RimCrossing::Gone) {
-        let cut = rim_loops(&chains, &loops, ne, seams, slack);
+        let cut = rim_loops(&chains, &loops, ne, seams, slack(), meter)?;
         loops.extend(cut);
     }
     let lenses = if chains.iter().any(|c| c.ends.is_none()) || !loops.is_empty() {

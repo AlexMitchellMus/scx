@@ -196,7 +196,7 @@ fn roots(c: &Circle, interval: Extent1d, wall: &Surface, at: f64, reach: f64) ->
     ((x * x + y * y + z * z).sqrt().lo > reach).then_some(ts)
 }
 
-/// Where the line `l` of `ed`, a cylinder's seam over `interval`, crosses the cylinder `k` held over
+/// Where the line `l`, the seam of the cylinder `wall` over `interval`, crosses the cylinder `k` held over
 /// `over`, a cylinder that leans to it, where a rim cuts the dip between the two crossings of the
 /// line and the whole cylinder: the one crossing on the edge and between the rims, and the dip, from
 /// crossing to crossing. The other is past a rim of `k`. Where it is past the edge's own end the
@@ -208,17 +208,12 @@ fn roots(c: &Circle, interval: Extent1d, wall: &Surface, at: f64, reach: f64) ->
 /// not farther apart than `reach`.
 // perf: one closed-form root pair per seam of a cylinder and cylinder leaning to it, in a union.
 pub(crate) fn past_a_rim(
-    (body, ed): (&Brep, Edge<'_>),
+    wall: &Surface,
     (l, interval): (&Line, Extent1d),
     (k, over): (&Cylinder, &Extent2d),
     reach: f64,
 ) -> Option<(f64, Extent1d)> {
-    let mut fins = ed.fins();
-    let (Some(x), Some(y), None) = (fins.next(), fins.next(), fins.next()) else {
-        return None;
-    };
-    let wall = body.face(x.face).filter(|_| x.face == y.face)?;
-    if !thin_lens(wall.surface(), &Surface::Cylinder(*k), reach) {
+    if !thin_lens(wall, &Surface::Cylinder(*k), reach) {
         return None;
     }
     let (c, z, r) = (k.frame().origin(), k.frame().z().as_vec(), k.radius().mm());

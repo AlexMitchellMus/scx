@@ -9888,6 +9888,23 @@ fn pairs<'o>(
                 made.push(end);
             }
         }
+        // Whether the walls are two rods with a lens under the resolution between them, each wall as
+        // stage 2 read it: a net that is a cylinder is one here too, or an edge is cut for the lens and
+        // the section's ends are not (PF11532). perf: both nets are read already where one is a net.
+        let thin = {
+            let mut walls = [Cow::Borrowed(sa), Cow::Borrowed(sb)];
+            let rods = walls
+                .iter()
+                .all(|w| matches!(**w, Surface::Cylinder(_) | Surface::Nurbs(_)));
+            let sides = [(Side::A, face_a), (Side::B, face_b)];
+            for (wall, (side, face)) in walls.iter_mut().zip(sides).filter(|_| rods) {
+                if let Some(r) = readings.of(ops, side, face, budget, stop)? {
+                    *wall = Cow::Owned(r.surface().clone());
+                }
+            }
+            let [a, b] = &walls;
+            crate::rim_crossings::thin_lens(a, b, reach)
+        };
         for (((((c, closed), given), sampled), stated), defs) in found_here
             .curves
             .iter()
@@ -9923,8 +9940,7 @@ fn pairs<'o>(
                 &found.touches,
                 (
                     found.pinch.is_some_and(crate::mouth::Pinch::unites),
-                    out.crossed.contains(&[fa, fb])
-                        && crate::rim_crossings::thin_lens(sa, sb, reach),
+                    lens == analytic::ThinLens::Cross && thin,
                 ),
             )?;
             if across {
@@ -10001,9 +10017,7 @@ fn pairs<'o>(
             if let Some(feet) = feet {
                 *ix.feet.lock().unwrap_or_else(PoisonError::into_inner) = feet;
             }
-            let inside = boundary < of.len()
-                || edges == 0
-                || edges < of.len() && crate::rim_crossings::thin_lens(sa, sb, reach);
+            let inside = boundary < of.len() || edges == 0 || edges < of.len() && thin;
             if !outside && inside {
                 out.touches.push(Touch {
                     faces: [fa, fb],
