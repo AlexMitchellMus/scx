@@ -300,7 +300,9 @@ fn reduce(x: f64, period: Option<f64>) -> f64 {
 /// The surface's pole over all the trims, whose highest is at `top`, if one passes so close by it
 /// that the rounding of its own `u` there is over the accuracy `held`: `u` is an angle about the pole
 /// read from coordinates of the size `far`, so it rounds at theirs over the distance. A trim through a
-/// pole is not beside it: the loop ends there and starts anew.
+/// pole is not beside it: the loop ends there and starts anew. Nor is one farther off than a sample's
+/// step of the face's `size`: its turn is spread over the samples like any other, and where the
+/// accuracy asked is about the rounding itself the band to the pole would only add its own.
 ///
 /// Whether it is named moves only where the work falls ([`crate::bands`]).
 // perf: a surface point at each of a curved trim's samples, on a surface with a pole alone, and
@@ -310,10 +312,10 @@ fn pole_over(
     pieces: &[Piece<'_>],
     sampled: &[(Vec<(f64, Point2)>, f64)],
     top: f64,
-    (far, held): (f64, f64),
+    (far, size, held): (f64, f64, f64),
     meter: &mut Meter<'_>,
 ) -> Result<Option<f64>, Fail> {
-    let near = gamma(PCURVE_ROUNDINGS) * far / held;
+    let near = (gamma(PCURVE_ROUNDINGS) * far / held).min(size / f64::from(SAMPLES));
     for (v, point) in pole_points(surface).into_iter().flatten() {
         if v < top {
             continue;
@@ -3693,8 +3695,15 @@ fn attempt(
         .collect();
     let base = base_v(surface, &extents);
     let far = reachable_far(bbox.min(), bbox.max());
-    let over =
-        pole_over(surface, &pieces, &sampled, v_hi, (far, held), meter).map_err(|f| fail(at, f))?;
+    let over = pole_over(
+        surface,
+        &pieces,
+        &sampled,
+        v_hi,
+        (far, bbox.max_length(), held),
+        meter,
+    )
+    .map_err(|f| fail(at, f))?;
     // The inner integrals run from the pole, so the face's range does.
     let v_hi = over.map_or(v_hi, |v| v_hi.max(v));
     let (size, reference, sides) = if let Some((s, d)) = native {
