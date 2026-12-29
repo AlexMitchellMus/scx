@@ -39,7 +39,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, Origin, VertexId};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, Origin, Vertex, VertexId};
 use scx_curve::Curve;
 use scx_local::{LocalError, TouchSide};
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -140,7 +140,7 @@ fn touching(
         let ends: BTreeSet<VertexId> = edge.ends().into_iter().collect();
         let mut near: Vec<(EdgeId, VertexId)> = Vec::new();
         for v in ends {
-            for g in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
+            for g in body.vertex(v).into_iter().flat_map(Vertex::edges) {
                 pay(budget, stop, 1)?;
                 if g.fins().len() >= 4 && !asked.contains(&g.id()) {
                     near.push((g.id(), v));
@@ -202,7 +202,7 @@ pub(crate) fn split(
             continue;
         };
         let points: Vec<Point3> = (split.made.iter())
-            .filter_map(|&v| split.done.body.vertex(v).map(scx_brep::Vertex::point))
+            .filter_map(|&v| split.done.body.vertex(v).map(Vertex::point))
             .collect();
         done.extend(split.made);
         let next = Split::then(out.take(), split.done);
@@ -234,7 +234,7 @@ pub(crate) fn split(
             if split.made.is_empty() {
                 continue;
             }
-            let point = on.vertex(v).map(scx_brep::Vertex::point);
+            let point = on.vertex(v).map(Vertex::point);
             done.extend(split.made.iter().copied());
             let scx_local::FansSplit { done: d, .. } = split;
             let next = Split::then(out.take(), d);
@@ -355,6 +355,29 @@ fn now(
     Ok(out)
 }
 
+/// The vertices of `body` a walk reads from one payment, and poll of the stop, to the next.
+const BLOCK: usize = 256;
+
+/// The vertices of `body` that are `there`, in id order, all of them paid for as they are read.
+fn standing(
+    body: &Brep,
+    there: impl Fn(Vertex<'_>) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<VertexId>, InsertError> {
+    let all = body.vertices().len();
+    let mut out = Vec::new();
+    for (i, v) in body.vertices().enumerate() {
+        if i.is_multiple_of(BLOCK) {
+            pay(budget, stop, BLOCK.min(all - i))?;
+        }
+        if there(v) {
+            out.push(v.id());
+        }
+    }
+    Ok(out)
+}
+
 /// How far along a touch from its end [`grazes`] reads, in zones: at most, and at least.
 const BESIDE: [f64; 2] = [10.0, 2.0];
 
@@ -410,12 +433,11 @@ fn grazes(
             (e.start(), [interval.min(), interval.max()]),
             (e.end(), [interval.max(), interval.min()]),
         ] {
-            pay(budget, stop, body.vertices().len())?;
             let mut beside: BTreeSet<FaceId> = BTreeSet::new();
-            for w in (body.vertices())
-                .filter(|w| w.id() != v.id() && w.point().distance(v.point()) <= zone.mm())
-            {
-                for x in w.edges() {
+            let there =
+                |w: Vertex<'_>| w.id() != v.id() && w.point().distance(v.point()) <= zone.mm();
+            for w in standing(body, there, budget, stop)? {
+                for x in body.vertex(w).into_iter().flat_map(Vertex::edges) {
                     pay(budget, stop, 1 + x.fins().len())?;
                     beside.extend(x.fins().map(|f| f.face).filter(|f| !own.contains(f)));
                 }
@@ -504,11 +526,10 @@ pub(crate) fn join(
     let zone = body.resolution().zone().mm();
     let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
     for at in points {
-        let near: Vec<VertexId> = body
-            .vertices()
-            .filter(|v| v.point().distance(at) <= reach(v.accuracy()))
-            .map(scx_brep::Vertex::id)
-            .collect();
+        let there = |v: Vertex<'_>| v.point().distance(at) <= reach(v.accuracy());
+        let near = cx.metered(&mut left, |cx| {
+            paid(cx, |budget, stop| standing(&body, there, budget, stop))
+        })?;
         let Some((&survivor, rest)) = near.split_first() else {
             continue;
         };
