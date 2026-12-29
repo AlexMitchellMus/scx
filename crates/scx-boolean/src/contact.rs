@@ -2083,8 +2083,11 @@ fn touch_past_rim(
     if s.ranged {
         return Ok(None);
     }
+    // the fins of both edges, each asked once below
+    scanned.pass(gd.fins().len() + ed.fins().len(), budget)?;
     let mut beyond = None;
     for fin in gd.fins() {
+        stop.check()?;
         let on = (s.side, s.edge, fin.face);
         if fin.face == s.face || places.lies(on, (curve, end, p), reach, scanned, budget, stop)? {
             continue;
@@ -2116,6 +2119,7 @@ fn touch_past_rim(
         return Ok(None);
     };
     for fin in ed.fins() {
+        stop.check()?;
         let on = (fside, g, fin.face);
         if !places.lies(on, (rim, t2, foot), reach, scanned, budget, stop)? {
             return Ok(None);
@@ -2135,6 +2139,43 @@ fn touch_past_rim(
             stop,
         )?;
     Ok(on.then_some(k))
+}
+
+/// The contacts of an end of the edge `g` (`ends`), which may touch the edge `e` of `side` there, where none
+/// of `contacts` names the crossing of the two within `r` of `p`. `None` where one does: the pass ends at
+/// it. Each contact is paid for, and the stop read every 64.
+pub(crate) fn unnamed<'c>(
+    (side, e, (p, r)): (Side, EdgeId, (Point3, f64)),
+    (g, ends): (EdgeId, Option<[VertexId; 2]>),
+    contacts: impl Iterator<Item = &'c Contact>,
+    scanned: &mut Scanned,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<&'c Contact>>, BooleanError> {
+    let mut held = Vec::new();
+    for (k, c) in contacts.enumerate() {
+        if k % 64 == 0 {
+            stop.check()?;
+        }
+        scanned.pass(1, budget)?;
+        let [ma, mb] = c.members;
+        let (mine, theirs) = match side {
+            Side::A => (ma, mb),
+            Side::B => (mb, ma),
+        };
+        if matches!(mine.on, On::Edge { edge, .. } if edge == e)
+            && matches!(theirs.on, On::Edge { edge, .. } if edge == g)
+            && c.mid().distance(p) <= r
+        {
+            return Ok(None);
+        }
+        if let (On::Vertex(v), Some(ends)) = (theirs.on, ends)
+            && ends.contains(&v)
+        {
+            held.push(c);
+        }
+    }
+    Ok(Some(held))
 }
 
 /// The crossings no edge-face hit names (PF1876): an edge `e` lying on a face `f` of the other
@@ -2278,35 +2319,12 @@ fn unnamed_crossings(
                         continue;
                     }
                 }
-                // One pass over the contacts, those just made too: whether one names the place, and
-                // those of an end of `g`, which may touch the edge there.
                 let ends = ops.of(fside).edge(g).map(Edge::ends);
-                let mut named = false;
-                let mut held: Vec<&Contact> = Vec::new();
-                for block in found.contacts.chunks(64).chain(out.chunks(64)) {
-                    stop.check()?;
-                    if past.is_some() {
-                        scanned.pass(block.len(), budget)?;
-                    }
-                    for c in block {
-                        let [ma, mb] = c.members;
-                        let (mine, theirs) = match s.side {
-                            Side::A => (ma, mb),
-                            Side::B => (mb, ma),
-                        };
-                        named |= matches!(mine.on, On::Edge { edge, .. } if edge == s.edge)
-                            && matches!(theirs.on, On::Edge { edge, .. } if edge == g)
-                            && c.mid().distance(p) <= r;
-                        if let (On::Vertex(v), Some(ends)) = (theirs.on, ends)
-                            && ends.contains(&v)
-                        {
-                            held.push(c);
-                        }
-                    }
-                }
-                if named {
+                let own = (s.side, s.edge, (p, r));
+                let all = found.contacts.iter().chain(&out);
+                let Some(held) = unnamed(own, (g, ends), all, &mut scanned, budget, stop)? else {
                     continue;
-                }
+                };
                 if crate::points::touch_of_vertex(
                     ops,
                     &held,

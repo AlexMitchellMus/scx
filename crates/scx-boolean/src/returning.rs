@@ -26,9 +26,11 @@ use scx_num::units::Resolution;
 use scx_num::vector3d::Point3;
 use scx_surface::{Aim, Contact, CurveSurfaceHit, GapError, Short, Surface, point_curve_gap};
 
+use crate::contact::Scanned;
 use crate::error::BooleanError;
 use crate::faceface::{held_by_ends, stays_within, top_speed};
 use crate::geom::{Operands, Side, recorded};
+use crate::past_rim::{cells, length, minus, point};
 
 /// The place on the edge, its parameter and its point, and whether it is a crossing.
 type Place = (f64, Point3, bool);
@@ -225,14 +227,15 @@ fn lies_on(
     if !ball.is_finite() {
         return Ok(false);
     }
-    if !rims_clear(ops, (side, fc), None, (p, ball), budget, stop)? {
+    let mut scanned = Scanned::default();
+    if !rims_clear(ops, (side, fc), None, (p, ball), &mut scanned, budget, stop)? {
         return Ok(false);
     }
     proved(curve, run, fc.surface(), reach, budget, stop)
 }
 
 /// Whether every boundary edge of the face `fc` of `side` but `but`, seams aside, is proved clear of the
-/// ball about a point ([`clear_of`]).
+/// ball about a point ([`clear_of`]). Each use and its fins are paid for as they are read.
 ///
 /// # Errors
 ///
@@ -242,6 +245,7 @@ pub(crate) fn rims_clear(
     (side, fc): (Side, Face<'_>),
     but: Option<EdgeId>,
     ball: (Point3, f64),
+    scanned: &mut Scanned,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
@@ -249,6 +253,7 @@ pub(crate) fn rims_clear(
     for u in fc.uses() {
         stop.check()?;
         let rim = u.edge();
+        scanned.pass(1 + rim.fins().len(), budget)?;
         if Some(rim.id()) != but
             && rim.fins().filter(|f| f.face == id).count() < 2
             && !clear_of(ops, side, rim, ball, budget, stop)?
@@ -260,14 +265,14 @@ pub(crate) fn rims_clear(
 }
 
 /// Whether the edge `rim` of `side` and its end vertices are proved farther than `ball` from `p`, each
-/// past its own record: the box of the edge apart from the ball, else the least distance of the curve
+/// past its own record: the boxes of the edge's pieces apart from the ball, else the least distance of the curve
 /// over its trim, its ends included. The curve's end is asked apart from its vertex, as the two may stand
 /// a record apart. A distance left open is not clear.
 ///
 /// # Errors
 ///
 /// As [`unproved`].
-// perf: two distances, and for an edge whose box comes near one search
+// perf: two distances and the boxes, and for an edge with a box that comes near one search
 fn clear_of(
     ops: Operands<'_>,
     side: Side,
@@ -300,10 +305,17 @@ fn clear_of(
     let Some((curve, interval)) = on_curve else {
         return Ok(true);
     };
-    if rim
-        .bounding_box()
-        .is_some_and(|b| !b.contains_point(p, ball))
-    {
+    // boxes a few spans long, each paid for: a rim may be a traced curve of thousands
+    let mut clear = interval.min() < interval.max();
+    for ([a, b], price) in cells(curve, [interval.min(), interval.max()]) {
+        stop.check()?;
+        budget.charge(price)?;
+        if !(length(minus(curve.enclose_over(a, b), point(p))).lo > within) {
+            clear = false;
+            break;
+        }
+    }
+    if clear {
         return Ok(true);
     }
     match point_curve_gap(p, curve, interval, Aim::near(within), budget, stop) {

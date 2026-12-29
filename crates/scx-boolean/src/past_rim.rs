@@ -15,14 +15,12 @@ use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
-use scx_num::interval::{Ivl, round_up};
+use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Aim, Surface, point_curve_gap};
 
-use crate::contact::lifts;
 use crate::contact::{Contact, On, Scanned, Span};
 use crate::error::BooleanError;
-use crate::faceface::top_speed;
 use crate::geom::{Operands, Side, recorded};
 use crate::returning::{rims_clear, unproved};
 
@@ -123,7 +121,7 @@ impl Places {
     /// None where
     /// - the span or the way is not inside `interval`: a span may be read whole periods from it
     ///   ([`Span::t`]), and the way must pass no end of the edge, a closed edge's vertex too;
-    /// - another place stands within `reach` of the touch, before it or behind: which of them the edge
+    /// - the place after the touch is not proved farther than `reach` from it: which of them the edge
     ///   comes to first, and on which face, is not told;
     /// - a span of the edge, on any face, sampled or not, runs along part of the way: its ends are
     ///   places too, and need not be contacts.
@@ -146,26 +144,23 @@ impl Places {
         }
         let places = self.contacts.get(&(s.side, s.edge));
         let places = places.map_or(&[][..], Vec::as_slice);
-        let mut next = if end == last {
+        // the places are in rising order: the next one out is a neighbour of `end` there, and a tie its
+        // own neighbour. No distance orders them, as two may round to one far from zero.
+        let (next, after) = if end == last {
             let past = places.partition_point(|x| x.0 <= end);
-            places.get(past..).unwrap_or_default().iter().take(2)
+            (Some(past), past.checked_add(1))
         } else if end == first {
-            // the two nearest below: the pair's order says nothing, as both are asked
-            let before = places.partition_point(|x| x.0 < end);
-            let from = before.saturating_sub(2);
-            places.get(from..before).unwrap_or_default().iter().take(2)
+            let next = places.partition_point(|x| x.0 < end).checked_sub(1);
+            (next, next.and_then(|k| k.checked_sub(1)))
         } else {
             return Ok(None);
         };
-        let (Some(&x), y) = (next.next(), next.next()) else {
+        let place = |k: Option<usize>| k.and_then(|k| places.get(k)).copied();
+        let Some((t, k)) = place(next) else {
             return Ok(None);
         };
-        let away = |x: (f64, usize)| (x.0 - end).abs();
-        let ((t, k), other) = match y {
-            Some(&y) if away(y) < away(x) => (y, Some(x)),
-            y => (x, y.copied()),
-        };
-        if other.is_some_and(|o| curve.point(o.0).distance(curve.point(t)) <= reach) {
+        let at = |t: f64| curve.point_over(Ivl::from(t));
+        if place(after).is_some_and(|o| !(length(minus(at(o.0), at(t))).lo > reach)) {
             return Ok(None);
         }
         let Some(c) = contacts.get(k) else {
@@ -183,7 +178,8 @@ impl Places {
             return Ok(None);
         };
         // the span itself, and one that starts or ends with the way, may reach in by the reach
-        let slack = reach / top_speed(curve, way);
+        let along = slope(curve, cells(curve, [way.min(), way.max()]), budget, stop)?;
+        let slack = along.map_or(f64::NAN, |d| round_down(reach / length(d).hi));
         if !slack.is_finite() {
             return Ok(None);
         }
@@ -199,20 +195,86 @@ impl Places {
     }
 }
 
-/// Whether `span`, or a turn of it on a periodic curve, holds more than `slack` of `way`, or lies in it
-/// whole.
+/// Whether `span`, or a turn of it on a periodic curve, may hold more than `slack` of `way`, or lie in it
+/// whole. The span is read by its two ends as they are stored; a turn of it by an enclosure of each, so
+/// far from zero, where that is wide, the answer is yes.
 fn overlap(curve: &Curve, span: Extent1d, way: Extent1d, slack: f64) -> bool {
-    let at = |lo: f64| {
-        let hi = lo + span.length();
-        let common = hi.min(way.max()) - lo.max(way.min());
-        common > slack || (way.min() < lo && hi < way.max())
+    let holds = |lo: Ivl, hi: Ivl| {
+        let common = Ivl::from(hi.hi.min(way.max())) - Ivl::from(lo.lo.max(way.min()));
+        common.hi > slack || (way.min() < lo.hi && hi.lo < way.max())
     };
-    let turned = |period: f64| {
-        // every turn that reaches the way starts in it, or before it by no more than the span
-        let from = Extent1d::new(way.min() - span.length(), way.max());
-        from.is_none_or(|from| lifts(period, from, 0.0, span.min()).any(at))
+    if holds(Ivl::from(span.min()), Ivl::from(span.max())) {
+        return true;
+    }
+    let Some(period) = curve.domain().period() else {
+        return false;
     };
-    at(span.min()) || curve.domain().period().is_some_and(turned)
+    // the turns that can reach the way, and one more on either side for the divisions' rounding
+    let first = ((way.min() - span.max()) / period).floor() - 1.0;
+    let last = ((way.max() - span.min()) / period).ceil() + 1.0;
+    // a span is no longer than about one period, and to 2^50 a quotient is within one of its own
+    if !(last - first <= 8.0 && first.abs().max(last.abs()) <= 1_125_899_906_842_624.0) {
+        return true;
+    }
+    // the period is a double itself, within half a step of the curve's own
+    let period = Ivl::new(period.next_down(), period.next_up());
+    (0..=8)
+        .map(|k| first + f64::from(k))
+        .take_while(|n| *n <= last)
+        .filter(|n| *n != 0.0)
+        .any(|n| {
+            let turn = period * Ivl::from(n);
+            holds(Ivl::from(span.min()) + turn, Ivl::from(span.max()) + turn)
+        })
+}
+
+/// `over` of `curve` in pieces, each with the price of its derivative's enclosure: a NURBS curve is cut
+/// at its knots, so many spans a piece as make 256 products of its order, one at least; any other curve
+/// is one piece.
+pub(crate) fn cells(
+    curve: &Curve,
+    [lo, hi]: [f64; 2],
+) -> impl Iterator<Item = ([f64; 2], u64)> + '_ {
+    let (knots, own) = match curve {
+        Curve::Nurbs(n) => (n.knots(), (n.degree() + 1).saturating_mul(n.degree() + 1)),
+        _ => (&[][..], 1),
+    };
+    let spans = (256 / own).max(1);
+    let mut at = lo;
+    std::iter::from_fn(move || {
+        if !(at < hi) {
+            return None;
+        }
+        // the first knot past `at`, so a cut is always beyond it
+        let next = knots.partition_point(|k| *k <= at);
+        let to = knots.get(next + spans - 1).map_or(hi, |k| k.min(hi));
+        let from = std::mem::replace(&mut at, to);
+        Some(([from, to], spans.saturating_mul(own).div_ceil(64) as u64))
+    })
+}
+
+/// An enclosure of `curve`'s first derivative over `cells`, each paid for and the stop read before it is.
+/// `None` for no cell.
+///
+/// # Errors
+///
+/// [`BooleanError::Cancelled`] and [`BooleanError::Exhausted`].
+pub(crate) fn slope(
+    curve: &Curve,
+    cells: impl Iterator<Item = ([f64; 2], u64)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3<Ivl>>, BooleanError> {
+    let mut all: Option<Vec3<Ivl>> = None;
+    for ([a, b], price) in cells {
+        stop.check()?;
+        budget.charge(price)?;
+        let [d] = curve.enclose_jet_over(a, b).d;
+        all = Some(all.map_or(d, |x| {
+            Vec3::new(x.x.hull(d.x), x.y.hull(d.y), x.z.hull(d.z))
+        }));
+    }
+    Ok(all)
 }
 
 /// Whether `curve` is proved within `reach` of `surface` all the way from its parameter `end` to `t`.
@@ -242,15 +304,20 @@ pub(crate) fn runs_on(
 /// The edge's foot on the face starts inside it, at the touch, and goes out only over a boundary edge.
 /// It meets none but at `end`:
 /// - The ball about `p` that holds the way, wider by the coincidence, holds no other boundary edge of
-///   the face, seams aside, and no vertex but that of a closed `g` ([`rims_clear`]). So a window cut around the way, or beside it,
-///   is no way on.
+///   the face, seams aside, and no vertex but that of a closed `g` ([`rims_clear`]). So a window cut
+///   around the way, or beside it, is no way on.
 /// - It holds of `g` only the piece about `t2`, on both sides of the vertex of a closed `g` (a seam of
 ///   the face beside the way): the rest is proved clear of it.
 /// - From `p` the edge goes by a chord along a mean `d` of its derivatives, and from `foot` the piece of
 ///   `g` by one along a mean `e` of its own. Every such pair is proved 30 degrees or more apart. So a
 ///   point of the edge that has gone the distance `x` from `p` is `x / 2 - reach` or more from the
-///   piece. The foot is on `g` only where that is no more than `within`: within `2 (reach + within)` of
-///   `p`, which is the place at `end` itself. The touch must be farther.
+///   piece. Its foot on the face is on `g` only where that is no more than `within`, so not farther than
+///   `2 (reach + within)` from `p`, and the gap between the ends of a closed `g` twice more where the
+///   piece goes on over its vertex. The touch must be farther.
+///
+/// **The start is allowed for, not proved:** over that first distance from `p` the edge's foot may be on
+/// `g` or past it, as the crossing itself is only known to the reach. From there to the touch it is inside
+/// the trim.
 ///
 /// Doubt is no proof.
 ///
@@ -258,7 +325,7 @@ pub(crate) fn runs_on(
 ///
 /// [`BooleanError::Cancelled`] and [`BooleanError::Exhausted`].
 // perf: one pass over the face's boundary edges with two distances and a box each, a search for each
-// whose box comes near, and two for `g`.
+// whose box comes near, and two for `g`. The derivatives of the way and of `g` are read in priced cells.
 #[expect(clippy::too_many_arguments, reason = "one place of one edge")]
 pub(crate) fn stays_in(
     ops: Operands<'_>,
@@ -280,17 +347,30 @@ pub(crate) fn stays_in(
     let Some(way) = Extent1d::new(end.min(t), end.max(t)) else {
         return Ok(false);
     };
+    scanned.pass(g.fins().len(), budget)?;
     if g.fins().filter(|f| f.face == face.id()).count() != 1 {
         return Ok(false);
     }
     let p = curve.point(end);
     let near = round_up(reach + within);
-    let ball = round_up(round_up(top_speed(curve, way) * round_up(way.length())) + near);
+    let cut = cells(curve, [way.min(), way.max()]);
+    let Some(d) = slope(curve, cut, budget, stop)? else {
+        return Ok(false);
+    };
+    let long = (length(d) * (Ivl::from(way.max()) - Ivl::from(way.min()))).hi;
+    let ball = round_up(long + near);
     if !ball.is_finite() {
         return Ok(false);
     }
-    scanned.pass(face.uses().count(), budget)?;
-    if !rims_clear(ops, (side, face), Some(g.id()), (p, ball), budget, stop)? {
+    if !rims_clear(
+        ops,
+        (side, face),
+        Some(g.id()),
+        (p, ball),
+        scanned,
+        budget,
+        stop,
+    )? {
         return Ok(false);
     }
 
@@ -310,7 +390,10 @@ pub(crate) fn stays_in(
         }
     }
     let (lo, hi) = (interval.min(), interval.max());
-    let half = 2.0 * (clear + near) / top_speed(rim, *interval);
+    let Some(whole) = slope(rim, cells(rim, [lo, hi]), budget, stop)? else {
+        return Ok(false);
+    };
+    let half = 2.0 * (clear + near) / length(whole).hi;
     let (from, to) = (t2 - half, t2 + half);
     let mut pieces = vec![[from.max(lo), to.min(hi)]];
     let mut rest = vec![[lo, from], [to, hi]];
@@ -339,23 +422,15 @@ pub(crate) fn stays_in(
             Err(e) => return unproved(&e).map(|()| false),
         }
     }
-    let mut along: Option<Vec3<Ivl>> = None;
-    for [a, b] in pieces {
-        if a >= b {
-            return Ok(false);
-        }
-        let [e] = rim.enclose_jet_over(a, b).d;
-        along = Some(along.map_or(e, |x| {
-            Vec3::new(x.x.hull(e.x), x.y.hull(e.y), x.z.hull(e.z))
-        }));
+    if pieces.iter().any(|[a, b]| a >= b) {
+        return Ok(false);
     }
-    let Some(e) = along else {
+    let about = pieces.into_iter().flat_map(|x| cells(rim, x));
+    let Some(e) = slope(rim, about, budget, stop)? else {
         return Ok(false);
     };
     let near = round_up(near + jump);
 
-    let [d] = curve.enclose_jet_over(way.min(), way.max()).d;
-    let square = |v: Vec3<Ivl>| v.x.square() + v.y.square() + v.z.square();
     let across = Vec3::new(
         d.y * e.z - d.z * e.y,
         d.z * e.x - d.x * e.z,
@@ -371,8 +446,23 @@ pub(crate) fn stays_in(
 
 /// The distance between two points.
 fn chord(a: Point3, b: Point3) -> Ivl {
-    let sq = |x: f64, y: f64| (Ivl::from(x) - Ivl::from(y)).square();
-    (sq(a.x, b.x) + sq(a.y, b.y) + sq(a.z, b.z)).sqrt()
+    length(minus(point(a), point(b)))
+}
+
+pub(crate) fn point(p: Point3) -> Point3<Ivl> {
+    Point3::new(Ivl::from(p.x), Ivl::from(p.y), Ivl::from(p.z))
+}
+
+pub(crate) fn minus(a: Point3<Ivl>, b: Point3<Ivl>) -> Vec3<Ivl> {
+    Vec3::new(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+
+fn square(v: Vec3<Ivl>) -> Ivl {
+    v.x.square() + v.y.square() + v.z.square()
+}
+
+pub(crate) fn length(v: Vec3<Ivl>) -> Ivl {
+    square(v).sqrt()
 }
 
 #[cfg(test)]

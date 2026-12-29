@@ -322,6 +322,256 @@ fn a_span_on_another_face_along_the_way_ends_it() {
     }
 }
 
+/// The next place is the neighbour in the order of the parameters, however far the span's end is from it:
+/// at 2^40 the distances from the end round to the same (review 1386V).
+#[test]
+fn the_next_place_is_told_far_from_zero() {
+    let line = &seams()[0].0;
+    for h in [1.0, 2.0_f64.powi(40)] {
+        let touch = place(Side::A, SEAM, 0.0, on(FOOT), true);
+        let wall = place(Side::A, SEAM, 5.0 * T, on(FaceId::from_raw(2)), false);
+        let down = [span(Side::A, [h, h + 1.0])];
+        let over = [-1.0, h + 2.0];
+        for both in [[touch.clone(), wall.clone()], [wall, touch.clone()]] {
+            assert_eq!(found_on((line, over), &both, &down, h), None, "{h}");
+        }
+        assert_eq!(
+            found_on((line, over), &[touch], &down, h),
+            Some((0.0, 0)),
+            "{h}"
+        );
+    }
+}
+
+/// A third face's span is read by its two ends as they are stored: one that reaches 5e-5 into the way, or
+/// a hair more than the reach, ends it wherever it starts (review 1386V).
+#[test]
+fn a_long_span_that_reaches_into_the_way_ends_it() {
+    let line = &seams()[0].0;
+    let touch = [place(Side::A, SEAM, 1.0, on(FOOT), true)];
+    let ask = |third: [f64; 2]| {
+        let third = Span {
+            face: FaceId::from_raw(2),
+            ..span(Side::A, third)
+        };
+        let spans = [span(Side::A, [-0.5, 0.0]), third];
+        found_on((line, [third.t.min() - 1.0, 2.0]), &touch, &spans, 0.0)
+    };
+    for h in [1.0, 8.0, 1e3, 2.0_f64.powi(40)] {
+        assert_eq!(ask([-h, 5.0 * T]), None, "{h}");
+        assert_eq!(ask([-h, 1.000_000_000_01e-5]), None, "{h}");
+        assert_eq!(ask([-h, 0.5 * T]), Some((1.0, 0)), "{h}");
+    }
+}
+
+/// The same of a third span read turns away on a circle: told near zero, and where the turned ends are
+/// known no better than the reach, declined.
+#[test]
+fn a_turned_span_that_reaches_into_the_way_ends_it() {
+    let circle = circle();
+    let touch = [place(Side::A, SEAM, 2.0, on(FOOT), true)];
+    let ask = |third: [f64; 2], turns: f64| {
+        let turn = turns * TAU;
+        let third = Span {
+            face: FaceId::from_raw(2),
+            ..span(Side::A, third.map(|t| t + turn))
+        };
+        let spans = [span(Side::A, [0.5, 1.0]), third];
+        found_on((&circle, [0.0, TAU]), &touch, &spans, 1.0)
+    };
+    for turns in [-1000.0, -2.0, -1.0, 0.0, 1.0, 3.0, 1000.0] {
+        assert_eq!(ask([0.2, 1.0 + 1.001 * T], turns), None, "{turns}");
+        assert_eq!(ask([2.0 - 1.001 * T, 3.0], turns), None, "{turns}");
+        assert_eq!(ask([1.5, 1.5 + 0.1 * T], turns), None, "{turns}");
+        assert_eq!(ask([0.2, 1.0 + 0.5 * T], turns), Some((2.0, 0)), "{turns}");
+        assert_eq!(ask([2.0, 3.0], turns), Some((2.0, 0)), "{turns}");
+    }
+    for turns in [2.0_f64.powi(40), -2.0_f64.powi(40), 2.0_f64.powi(60)] {
+        assert_eq!(ask([0.2, 1.0], turns), None, "{turns}");
+    }
+}
+
+/// The curve from `a` to `b` over [0, 1] in `spans` equal spans of degree one.
+fn dense(a: Point3, b: Point3, spans: usize) -> Curve {
+    let at = |k: usize| k as f64 / spans as f64;
+    let knots = std::iter::once(0.0)
+        .chain((0..=spans).map(at))
+        .chain([1.0])
+        .collect();
+    let points = (0..=spans)
+        .map(|k| {
+            let p = a + (b - a) * at(k);
+            [p.x, p.y, p.z]
+        })
+        .collect();
+    Curve::Nurbs(Arc::new(
+        scx_nurbs::NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap(),
+    ))
+}
+
+/// The derivative of a curve of 10,000 spans is read 64 spans at a time, 4 units each: a stop set at the
+/// hundredth cell, or a grant of 40 units, ends the read there. The cells cover the range, end to end.
+#[test]
+fn a_dense_curve_is_read_in_paid_cells() {
+    let curve = dense(
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1.0, 0.0, 0.0),
+        10_000,
+    );
+    let read = |budget: &mut Budget, at: usize| {
+        let (stop, mut seen) = (Stop::new(), Vec::new());
+        let of = cells(&curve, [0.1, 0.9]).inspect(|c| {
+            seen.push(c.0);
+            if seen.len() == at {
+                stop.set();
+            }
+        });
+        let d = slope(&curve, of, budget, &stop);
+        (d, seen)
+    };
+    let mut budget = Budget::unlimited();
+    let (d, seen) = read(&mut budget, 0);
+    let d = d.unwrap().unwrap();
+    assert!(d.x.lo > 0.999 && d.x.hi < 1.001 && d.y.mag() < 1e-9);
+    assert!((125..=127).contains(&seen.len()), "{}", seen.len());
+    assert_eq!(budget.used(), 4 * seen.len() as u64);
+    assert!(seen[0][0] == 0.1 && seen[seen.len() - 1][1] == 0.9);
+    assert!(seen.windows(2).all(|w| w[0][1] == w[1][0]));
+    let (d, seen) = read(&mut Budget::new(40), 0);
+    assert!(matches!(d, Err(BooleanError::Exhausted { .. })), "{d:?}");
+    assert_eq!(seen.len(), 11);
+    let (d, seen) = read(&mut Budget::unlimited(), 100);
+    assert!(matches!(d, Err(BooleanError::Cancelled)), "{d:?}");
+    assert_eq!(seen.len(), 100);
+    // a curve with no knots is one cell, a repeated knot is passed, and no range has no cell
+    assert_eq!(cells(&circle(), [0.0, 1.0]).count(), 1);
+    let twice = KnotVector::new(1, vec![0.0, 0.0, 0.5, 0.5, 1.0, 1.0]).unwrap();
+    let points = [0.0, 1.0, 1.0, 2.0].map(|x| [x, 0.0, 0.0]).to_vec();
+    let twice = Curve::Nurbs(Arc::new(
+        scx_nurbs::NurbsCurve::new(twice, points, None).unwrap(),
+    ));
+    assert_eq!(cells(&twice, [0.0, 1.0]).last().unwrap().0[1], 1.0);
+    assert_eq!(cells(&twice, [1.0, 1.0]).count(), 0);
+}
+
+/// Both proofs pay for the spans of a dense way and of a dense rim: the lookup before it reads the spans of
+/// other faces, and the trim for the way and for the whole rim. A grant that is short of either ends it.
+#[test]
+fn a_dense_way_and_a_dense_rim_are_paid_for() {
+    let n = 10_000;
+    let o = Point3::new(0.0, 0.0, 0.0);
+    let way = dense(o, Point3::new(1.0, 0.0, 0.0), n);
+    let line = &seams()[0].0;
+    let rim = dense(Point3::new(0.0, 1.5, 0.0), Point3::new(0.0, -1.5, 0.0), n);
+    let ask = |face: &scx_brep::Brep, way: &Curve, budget: &mut Budget| {
+        let ops = Operands { a: face, b: face };
+        let rim = (face.edges().next().unwrap(), 0.5, o);
+        let fc = face.faces().next().unwrap();
+        stays_in(
+            ops,
+            (Side::A, fc),
+            (way, [0.0, 1.0]),
+            rim,
+            [T, T],
+            &mut Scanned::default(),
+            budget,
+            &Stop::new(),
+        )
+    };
+    // 157 cells of 4 units
+    let whole = 628;
+    let plain = floor(1.5, false, None);
+    let mut few = Budget::unlimited();
+    assert!(ask(&plain, line, &mut few).unwrap());
+    let mut b = Budget::unlimited();
+    assert!(ask(&plain, &way, &mut b).unwrap());
+    assert!(b.used() >= few.used() + whole - 1, "{}", b.used());
+    let ended = ask(&plain, &way, &mut Budget::new(whole - 1));
+    assert!(matches!(ended, Err(BooleanError::Exhausted { .. })));
+    let dense_rim = floor(1.5, false, Some(rim));
+    let mut b = Budget::unlimited();
+    assert!(ask(&dense_rim, line, &mut b).unwrap());
+    assert!(b.used() >= few.used() + whole - 1, "{}", b.used());
+    let ended = ask(&dense_rim, line, &mut Budget::new(whole - 1));
+    assert!(matches!(ended, Err(BooleanError::Exhausted { .. })));
+
+    let touch = [place(Side::A, SEAM, 1.0, on(FOOT), true)];
+    let spans = [span(Side::A, [0.0, 0.25])];
+    let mut scanned = Scanned::default();
+    let made = Places::of(
+        &touch,
+        &spans,
+        &mut scanned,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let mut next = |budget: &mut Budget| {
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        made.touch_past(
+            &touch,
+            &spans[0],
+            (&way, over),
+            0.25,
+            FOOT,
+            T,
+            &mut scanned,
+            budget,
+            &Stop::new(),
+        )
+    };
+    let mut b = Budget::unlimited();
+    assert_eq!(next(&mut b).unwrap(), Some((1.0, 0)));
+    assert!(b.used() >= 4 * 117, "{}", b.used());
+    let ended = next(&mut Budget::new(100));
+    assert!(matches!(ended, Err(BooleanError::Exhausted { .. })));
+}
+
+/// The look for a contact that names the crossing ends at the first that does, and is paid for down to it.
+/// Else it gives those at an end of the other edge, and no more.
+#[test]
+fn a_named_crossing_ends_the_look() {
+    let rim = EdgeId::from_raw(18);
+    let corner = scx_brep::VertexId::from_raw(4);
+    let other = scx_brep::VertexId::from_raw(5);
+    let names = place(Side::A, SEAM, 0.0, On::Edge { edge: rim, t: 0.7 }, false);
+    let ends = place(Side::A, SEAM, 3.0, On::Vertex(corner), true);
+    let far = place(Side::A, SEAM, 3.0, On::Vertex(other), true);
+    let look = |all: &[Contact], budget: &mut Budget, at: usize| {
+        let (stop, mut seen) = (Stop::new(), 0_usize);
+        let all = all.iter().inspect(|_| {
+            seen += 1;
+            if seen == at {
+                stop.set();
+            }
+        });
+        let held = crate::contact::unnamed(
+            (Side::A, SEAM, (Point3::new(0.0, 0.0, 0.0), T)),
+            (rim, Some([corner, corner])),
+            all,
+            &mut Scanned::default(),
+            budget,
+            &stop,
+        );
+        (held.map(|h| h.map(|h| h.len())), seen)
+    };
+    let mut many = vec![far; 6400];
+    many[10] = ends;
+    let mut b = Budget::unlimited();
+    let (held, seen) = look(&many, &mut b, 0);
+    assert_eq!((held.unwrap(), seen, b.used()), (Some(1), 6400, 100));
+    let (held, seen) = look(&many, &mut Budget::new(10), 0);
+    assert!(matches!(held, Err(BooleanError::Exhausted { .. })));
+    assert_eq!(seen, 704);
+    let (held, seen) = look(&many, &mut Budget::unlimited(), 1000);
+    assert!(matches!(held, Err(BooleanError::Cancelled)));
+    assert!(seen <= 1064, "{seen}");
+    many[20] = names;
+    let mut b = Budget::unlimited();
+    let (held, seen) = look(&many, &mut b, 0);
+    assert_eq!((held.unwrap(), seen, b.used()), (None, 21, 0));
+}
+
 /// The face of z = 0 over x in [0, 2] and y in [-half, half], and where `window`, less 3/8 < x < 5/8,
 /// |y| < 1/8. Its edge on x = 0 is first: straight, or `rim`, from y = half to -half.
 fn floor(half: f64, window: bool, rim: Option<Curve>) -> scx_brep::Brep {
