@@ -10,7 +10,7 @@
 //! transcendental functions on them ([`fmath`]), and the exact orientation and in-circle
 //! predicates ([`predicates`]), and an exact sum of triple products ([`exact_sum`]), and exact
 //! rationals of bounded size that refuse past it ([`rational`]), and the binomial coefficients
-//! as doubles ([`binomial`]).
+//! as doubles ([`binomial`]), and the free end of a round face as a frame ([`seat`]).
 //! Depends only on `scx-base`.
 //!
 //! Every module but [`binomial`], [`budget`], [`cert`], [`consts`], [`dense`], [`eft`],
@@ -67,6 +67,7 @@ pub mod qp;
 pub mod rational;
 pub mod regularized;
 pub mod ring;
+pub mod seat;
 pub mod series;
 pub mod small_matrix;
 pub mod taylor_model;

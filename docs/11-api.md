@@ -244,7 +244,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 |---|---:|---|---:|
 | [`scx-base`](api/scx-base.md) | base | solidcorex base layer: shared non-numeric helpers used across the workspace: the one fixed hash and seeded random generator (`hash`), and disjoint sets of indices (`union_find`). | 12 |
 | [`scx-cadir-model`](api/scx-cadir-model.md) | 0 | scx's neutral CAD model: plain data types and their JSON form, with no kernel and no dependencies. | 82 |
-| [`scx-num`](api/scx-num.md) | 0 | Layer 0 of solidcorex: plain numbers. | 1140 |
+| [`scx-num`](api/scx-num.md) | 0 | Layer 0 of solidcorex: plain numbers. | 1144 |
 | [`scx-algo`](api/scx-algo.md) | 1 | solidcorex layer 1: generic numerical algorithms over `scx-num` (Bernstein polynomials and their roots, closed-form polynomial roots, the local 1-D and N-D solvers, the adaptive ODE integrator and quadrature, the box tree, the executor). | 690 |
 | [`scx-field`](api/scx-field.md) | 1 | Field graph v1 and scalar extensions v2. | 71 |
 | [`scx-forms-model`](api/scx-forms-model.md) | 1 | A Forms control cage as plain data (PF2556), on scx-num only, so an application can build, edit and refine a cage without linking scx's NURBS, surface or topology crates: | 102 |
@@ -264,21 +264,21 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-planar`](api/scx-planar.md) | 4 | solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`). | 629 |
 | [`scx-ssi`](api/scx-ssi.md) | 4 | solidcorex layer 4: surface-surface intersection (research 63 §5, research 73). | 249 |
 | [`scx-tess-model`](api/scx-tess-model.md) | 4 | A body's display plan and mesh as data (PF1667): the types scx-tess's tessellator fills, on scx's base crates only, so a kernel that is not scx can build a `TessPlan` and its `Mesh`, and the code that draws them never links scx-brep. | 119 |
+| [`scx-bodyq`](api/scx-bodyq.md) | 5 | Queries of a finished body: which region a point lies in, or which face, edge or vertex it lies on (research 72 §3, as ruled in §12.4 row 2). | 600 |
 | [`scx-deform`](api/scx-deform.md) | 5 | Deformations of bodies by closed-form maps (research 75 §5.5, 77 §5.1-§5.2): `deform` moves a whole body by a `VolumeMap` (a bend, twist, unbend or a chain of them) where every face and edge has an exact image by rule, and refuses by name where one has not. | 29 |
 | [`scx-drawing`](api/scx-drawing.md) | 5 | Drawing features (research 89): the 2-D geometry under a drawing's hatches, breaks and centre marks, on `scx-planar`'s validated regions. | 138 |
 | [`scx-dxf`](api/scx-dxf.md) | 5 | solidcorex layer 4: reading DXF to planar geometry (research 79 §4, DX1 and DX2). | 113 |
 | [`scx-record`](api/scx-record.md) | 5 | solidcorex layer 6: the record format (research 63 §7), bytes and text, no files. | 99 |
 | [`scx-sketch`](api/scx-sketch.md) | 5 | The sketch constraint residuals, written once over a scalar ring and evaluated in `f64`, in intervals (`Ivl`) and in the gradient dual `Grad`. | 160 |
-| [`scx-teeth`](api/scx-teeth.md) | 5 | solidcorex layer 4: involute spline teeth. | 263 |
+| [`scx-teeth`](api/scx-teeth.md) | 5 | solidcorex layer 4: involute spline teeth. | 259 |
 | [`scx-tess`](api/scx-tess.md) | 5 | Tessellation of a body (research 72 §6): a mesh whose shared edges are sampled once, as a pure function of the edge, so a closed body gives a closed mesh, with a proved chord bound rather than a target. | 48 |
-| [`scx-bodyq`](api/scx-bodyq.md) | 6 | Queries of a finished body: which region a point lies in, or which face, edge or vertex it lies on (research 72 §3, as ruled in §12.4 row 2). | 600 |
 | [`scx-epoch`](api/scx-epoch.md) | 6 | The key a client's cache of scx bodies is held to (SC-CACHE, the 12-06 rulings MODEL CACHE STORES SCX RECORDS and RESULTS EPOCH). | 3 |
 | [`scx-fates`](api/scx-fates.md) | 6 | What became of each face, edge and vertex across a body's edits (research 86 §2, FA1). | 58 |
+| [`scx-forms-clearance`](api/scx-forms-clearance.md) | 6 | Proving a Forms limit surface clear of a body, the pin's `form_clearance` (solidcore-forms, #32523), above `scx-forms` and `scx-bodyq` (PF5753). | 29 |
+| [`scx-gears`](api/scx-gears.md) | 6 | Gear features: toothed bodies and splines made from `scx-teeth` outlines (research 86 §3, tasks `FE4` and `FE6c`; research 89). | 78 |
+| [`scx-hlr`](api/scx-hlr.md) | 6 | Hidden-line removal on scx's own evaluators (research 74 §5, task HL1): views, scenes of placed bodies, and every face's silhouette in closed form. | 96 |
 | [`scx-mass`](api/scx-mass.md) | 6 | Mass properties of a body by boundary integrals over its faces (research 72 §2): the volume, the boundary's area, the first and second moments, one face's area and one edge's length. | 66 |
 | [`scx-check`](api/scx-check.md) | 7 | The body contract (research 72 §7, task CK1): `contract` proves a finished body is a manifold, closed, outward solid and returns it as `Proved`, the only way to build one. | 87 |
-| [`scx-forms-clearance`](api/scx-forms-clearance.md) | 7 | Proving a Forms limit surface clear of a body, the pin's `form_clearance` (solidcore-forms, #32523), above `scx-forms` and `scx-bodyq` (PF5753). | 29 |
-| [`scx-gears`](api/scx-gears.md) | 7 | Gear features: toothed bodies and splines made from `scx-teeth` outlines (research 86 §3, tasks `FE4` and `FE6c`; research 89). | 78 |
-| [`scx-hlr`](api/scx-hlr.md) | 7 | Hidden-line removal on scx's own evaluators (research 74 §5, task HL1): views, scenes of placed bodies, and every face's silhouette in closed form. | 96 |
 | [`scx-stitch`](api/scx-stitch.md) | 8 | Stitching sheets into one body (74 §4.3, ST1 to ST3). | 56 |
 | [`scx-boolean`](api/scx-boolean.md) | 9 | The Boolean of two finished bodies: union, subtraction and intersection (research 72 §5, as ruled in §12.4 rows 3 and 4). | 143 |
 | [`scx-import-sc`](api/scx-import-sc.md) | 9 | solidcorex step-11 helper: opening the bodies solidcore saved (research 86 §7), without the pin. | 189 |
