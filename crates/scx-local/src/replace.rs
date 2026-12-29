@@ -200,6 +200,7 @@ use crate::loops::{
     BoxVerdict, Lobes, UvLoops, loops_apart, plane_held_loops, plane_loops, uv_boxes_apart,
     uv_loops,
 };
+use crate::places::Placed;
 use crate::turns::past;
 
 /// Nothing is skipped by a replacement: the type of the cause of its skipped items.
@@ -7550,7 +7551,7 @@ impl Work<'_, '_> {
         &mut self,
         e: EdgeId,
         new: Option<&NewCurve>,
-        vertices: &BTreeMap<VertexId, Point3>,
+        vertices: &dyn Placed,
     ) -> Result<(Curve, Extent1d), LocalError> {
         let body = self.body;
         let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
@@ -7568,8 +7569,8 @@ impl Work<'_, '_> {
             if let Some(&p) = capped.and_then(|c| c.get(&(e, v))) {
                 return Ok(p);
             }
-            match vertices.get(&v) {
-                Some(p) => Ok(*p),
+            match vertices.place(v) {
+                Some(p) => Ok(p),
                 None => Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point()),
             }
         };
@@ -7592,7 +7593,7 @@ impl Work<'_, '_> {
             // every face round its old one.
             Some(NewCurve::Carried(c, ivl)) => {
                 let by_map = |w: &Self, v: VertexId| -> Result<bool, LocalError> {
-                    let (Some(carry), Some(&now)) = (&w.carry, vertices.get(&v)) else {
+                    let (Some(carry), Some(now)) = (&w.carry, vertices.place(v)) else {
                         return Ok(false);
                     };
                     let was = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();

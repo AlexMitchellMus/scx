@@ -130,6 +130,7 @@ use scx_ssi::analytic::{Contact, IntersectionCurve};
 use scx_surface::{Cylinder, PcurveStart, Plane, RecognizeKinds, Surface, SurfaceError};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
+use crate::places::{Over, Placed};
 use crate::reach::SupportReach;
 use crate::replace::{
     NewCurve, ReplaceRefusal, ReplaceUnsupported, Sampled, Taken, Work, absent, closure,
@@ -5959,8 +5960,7 @@ fn ring(
         None => b.iter().map(|x| (x.from, p)).collect(),
     };
     let pairs: Vec<(EdgeId, Curve)> = spokes.iter().map(|q| (q.0, q.1.clone())).collect();
-    let prior = placed(plan);
-    let Some(extended) = extend(work, &pairs, &moved, &prior)? else {
+    let Some(extended) = extend(work, &pairs, &moved, &*plan)? else {
         return Err(refuse());
     };
     // The new closed edge from `p`, run the way the first cycle's rail ran: a periodic curve
@@ -6717,8 +6717,7 @@ fn ring_chain(
         }
     }
     let pairs: Vec<(EdgeId, Curve)> = spokes.iter().map(|q| (q.0, q.1.clone())).collect();
-    let prior = placed(plan);
-    let Some(extended) = extend(work, &pairs, &moved, &prior)? else {
+    let Some(extended) = extend(work, &pairs, &moved, &*plan)? else {
         return Err(refuse());
     };
     // The new edges, arc `s` from the `s`th junction along the curve to the next.
@@ -6877,7 +6876,6 @@ fn ring_fuse(
             EdgeShape::Collapsed => Err(LocalDefect::Boundary.into()),
         }
     };
-    let prior = placed(plan);
     for k in 0..2 {
         let o = 1 - k;
         let (bk, bo) = (*nth(&b, k)?, *nth(&b, o)?);
@@ -6898,7 +6896,7 @@ fn ring_fuse(
                 continue;
             }
             let moved = BTreeMap::from([(bo.from, pk)]);
-            let Some(x) = extend(work, &[(so.0, so.1.clone())], &moved, &prior)? else {
+            let Some(x) = extend(work, &[(so.0, so.1.clone())], &moved, &*plan)? else {
                 continue;
             };
             extended = Some((sk.0, x));
@@ -7764,7 +7762,6 @@ fn collapse_runs(
         }
         .into()
     };
-    let prior = placed(plan);
     for (e, curve) in spokes.iter_mut().chain(&mut riders) {
         if let Some(on) = run_on(work, *e, curve, &corners)? {
             *curve = on;
@@ -7795,7 +7792,7 @@ fn collapse_runs(
             if runs.get(t).map(|r| r.face) == runs.get(t + 2).map(|r| r.face) {
                 continue;
             }
-            if let Some(cand) = meet_edge(work, &runs, &spokes, &carried, &corners, t, &prior)? {
+            if let Some(cand) = meet_edge(work, &runs, &spokes, &carried, &corners, t, &*plan)? {
                 found.push(cand);
             }
         }
@@ -7804,18 +7801,18 @@ fn collapse_runs(
         if let Some(patch) = fuse_tip(work, faces, &runs, kept_at, junctions, given.0, plan)? {
             return Ok(Reach::whole(patch));
         }
-        if let Some(cand) = kept_corner(work, &runs, kept_at, junctions, &corners, &prior)? {
+        if let Some(cand) = kept_corner(work, &runs, kept_at, junctions, &corners, &*plan)? {
             found.push(cand);
         }
     } else if two_kept {
         found.extend(kept_two::close(
-            work, &runs, &spokes, &spoke_at, &corners, &prior,
+            work, &runs, &spokes, &spoke_at, &corners, &*plan,
         )?);
     } else if one_kept_of_four {
         let junctions = (&spokes[..], &spoke_at[..]);
         for mirror in [false, true] {
             let at = (kept_at, mirror);
-            if let Some(cand) = kept_side(work, &runs, at, junctions, &carried, &corners, &prior)? {
+            if let Some(cand) = kept_side(work, &runs, at, junctions, &carried, &corners, &*plan)? {
                 found.push(cand);
             }
         }
@@ -7825,7 +7822,7 @@ fn collapse_runs(
         }
     } else if k == 3 || matches!(end, Some(PlanarEnd::Apex)) {
         match meet(work, |work| {
-            meet_point(work, &runs, &spokes, &corners, &prior)
+            meet_point(work, &runs, &spokes, &corners, &*plan)
         }) {
             Ok(cand) => found.extend(cand),
             Err(e) if !slides.is_empty() && e.refused() => failed = Some(e),
@@ -7842,7 +7839,7 @@ fn collapse_runs(
                 continue;
             }
             match meet(work, |work| {
-                meet_edge(work, &runs, &spokes, &carried, &corners, t, &prior)
+                meet_edge(work, &runs, &spokes, &carried, &corners, t, &*plan)
             }) {
                 Ok(Some(cand)) => found.push(cand),
                 Ok(None) => {}
@@ -7902,7 +7899,7 @@ fn collapse_runs(
             let moved = cand.moved();
             let mut ups = Vec::new();
             for x in &slides {
-                match x.holds(work, &runs, edges, (&moved, &prior))? {
+                match x.holds(work, &runs, edges, (&moved, &*plan))? {
                     Slide::One(up) => ups.push(up),
                     Slide::Parts => {
                         parted.insert(nth(&runs, x.run)?.junction);
@@ -7916,7 +7913,7 @@ fn collapse_runs(
         }
         if held.is_empty() && parted.is_empty() && !unread {
             for x in &slides {
-                if let Slide::Parts = x.holds_nearby(work, &runs, edges, &prior, &corners)? {
+                if let Slide::Parts = x.holds_nearby(work, &runs, edges, &*plan, &corners)? {
                     parted.insert(nth(&runs, x.run)?.junction);
                 }
             }
@@ -7992,6 +7989,16 @@ fn collapse_runs(
         .held
         .hull(cand.places.values().copied())
         .ok_or(LocalDefect::NoBox)?;
+    let mut cand = cand;
+    if !riders.is_empty() {
+        let moved = cand.moved();
+        let Some(ridden) = extend(work, &riders, &moved, &*plan)? else {
+            return Err(refuse());
+        };
+        cand.spokes.extend(ridden);
+        plan.ridges.extend(ridge_faces.iter().copied());
+        plan.touched.extend(ridge_faces.iter().copied());
+    }
     for (j, s) in &cand.survivor {
         if j != s {
             plan.merges.insert(*j, *s);
@@ -8000,18 +8007,8 @@ fn collapse_runs(
     for (v, p) in &cand.places {
         plan.points.insert(*v, *p);
     }
-    let mut cand = cand;
     // Each spoke's added parts: how far its two faces grow along it.
     let mut grown: Vec<(EdgeId, Curve, f64, f64)> = Vec::new();
-    if !riders.is_empty() {
-        let moved = cand.moved();
-        let Some(ridden) = extend(work, &riders, &moved, &prior)? else {
-            return Err(refuse());
-        };
-        cand.spokes.extend(ridden);
-        plan.ridges.extend(ridge_faces.iter().copied());
-        plan.touched.extend(ridge_faces.iter().copied());
-    }
     for (e, (curve, ivl)) in cand.spokes {
         let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
         let EdgeShape::Curve {
@@ -8051,19 +8048,9 @@ fn collapse_runs(
     }
     collapse_reach(work, faces, &runs, &grown, &cand.edges, given.0)?;
     if one_kept || two_kept || one_kept_of_four {
-        // The faces at a kept junction, met only there.
         for (i, r) in runs.iter().enumerate() {
-            if spoke_at.contains(&i) {
-                continue;
-            }
-            let v = r.junction;
-            let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
-            for e in vx.edges() {
-                for f in e.fins() {
-                    if !faces.contains(&f.face) && !runs.iter().any(|x| x.face == f.face) {
-                        plan.ridges.insert(f.face);
-                    }
-                }
+            if !spoke_at.contains(&i) {
+                met_only_at(work, r.junction, &gone, &runs, &mut plan.ridges)?;
             }
         }
     }
@@ -8116,6 +8103,31 @@ fn collapse_runs(
         tips,
         ..Reach::fine(vec![patch])
     })
+}
+
+/// Adds to `met` the faces a closure meets only at its kept junction `v`: those round it that are
+/// neither deleted nor its runs'. Each edge there and each of its fins is paid for before it is
+/// read.
+// perf: a unit an edge and a fin round every kept junction (PF11985), three-run and four-run
+// corners alike.
+fn met_only_at(
+    work: &mut Work<'_, '_>,
+    v: VertexId,
+    gone: &BTreeSet<FaceId>,
+    runs: &[Run],
+    met: &mut BTreeSet<FaceId>,
+) -> Result<(), LocalError> {
+    let vx = work.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+    for e in vx.edges() {
+        interrupted::pay(work)?;
+        for f in e.fins() {
+            interrupted::pay(work)?;
+            if !gone.contains(&f.face) && !runs.iter().any(|r| r.face == f.face) {
+                met.insert(f.face);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A collapse's growth against the reach given its neighbours (`PT39`): each run face with a
@@ -8521,7 +8533,6 @@ fn round_ends(
         Ok((e.id(), curve.clone()))
     };
     let corners = work.work_box(&BTreeSet::new())?;
-    let prior = placed(plan);
     let mut rails = Vec::with_capacity(4);
     let mut moved = BTreeMap::new();
     // Per corner: P, survivor, the X/Y meeting vertex.
@@ -8543,7 +8554,7 @@ fn round_ends(
         moved.insert(vb, p);
         ends.push((p, va.min(vb), [va, vb], vc));
     }
-    let Some(spokes) = extend(work, &rails, &moved, &prior)? else {
+    let Some(spokes) = extend(work, &rails, &moved, &*plan)? else {
         return Err(refuse());
     };
     // The new edges: A with B from P2 to P1 (forward on A), and Xi with Yi from Pi to the
@@ -9511,7 +9522,7 @@ fn band_try(
             once.push(s.clone());
         }
     }
-    let Some(extended) = extend(work, &once, &moved, &placed(plan))? else {
+    let Some(extended) = extend(work, &once, &moved, plan)? else {
         return Ok(None);
     };
     // Each side meets the cap between its chain points.
@@ -9969,8 +9980,7 @@ fn fuse_tip(
     {
         return Ok(None);
     }
-    let prior = placed(plan);
-    if runs.iter().any(|r| prior.contains_key(&r.junction))
+    if runs.iter().any(|r| plan.place(r.junction).is_some())
         || spokes.iter().any(|(e, _)| plan.spokes.contains_key(e))
     {
         return Ok(None);
@@ -10224,9 +10234,8 @@ fn fuse_pair(
             .into());
         }
     };
-    let prior = placed(plan);
-    let moved = runs.iter().any(|r| prior.contains_key(&r.junction))
-        || carried.iter().any(|x| prior.contains_key(&x.vertex));
+    let moved = runs.iter().any(|r| plan.place(r.junction).is_some())
+        || carried.iter().any(|x| plan.place(x.vertex).is_some());
     // shared_ok checked that a neighbouring collapse took only the opposite end.
     // This fuse leaves the spoke alone and adds an edge at its fixed end.
     // A circle must still cover the original arc in the same parameter window,
@@ -10296,7 +10305,7 @@ fn fuse_pair(
         moved.insert(x.vertex, q);
     }
     let seams: Vec<(EdgeId, Curve)> = carried.iter().map(|x| (x.seam, x.curve.clone())).collect();
-    let Some(seams) = extend(work, &seams, &moved, &prior)? else {
+    let Some(seams) = extend(work, &seams, &moved, &*plan)? else {
         return Ok(None);
     };
     let [lb, ld] = lifted;
@@ -10509,8 +10518,7 @@ fn fuse_stack(
             .into());
         }
     };
-    let prior = placed(plan);
-    if runs.iter().any(|r| prior.contains_key(&r.junction))
+    if runs.iter().any(|r| plan.place(r.junction).is_some())
         || spokes.iter().any(|(e, _)| plan.spokes.contains_key(e))
     {
         return Err(DeleteUnsupported::Interacting {
@@ -10769,7 +10777,19 @@ fn past_half_turn(c: &Curve, ivl: Extent1d) -> bool {
         .is_some_and(|per| ivl.max() - ivl.min() > 0.5 * per)
 }
 
-/// Where earlier closures placed each vertex they moved, merged ones included.
+/// The places earlier closures gave: a merged vertex goes where its survivor does.
+impl Placed for Plan {
+    fn place(&self, v: VertexId) -> Option<Point3> {
+        self.merges
+            .get(&v)
+            .and_then(|s| self.points.get(s))
+            .or_else(|| self.points.get(&v))
+            .copied()
+    }
+}
+
+/// Where a finished plan's closures placed each vertex they moved, merged ones included: the whole
+/// list, which only [`closure_moves`] answers with. A closure looks up its own ([`Placed`]).
 fn placed(plan: &Plan) -> BTreeMap<VertexId, Point3> {
     let mut out = plan.points.clone();
     for (absorbed, survivor) in &plan.merges {
@@ -10855,7 +10875,7 @@ fn meet_point(
     runs: &[Run],
     spokes: &[(EdgeId, Curve)],
     corners: &[Point3; 8],
-    prior: &BTreeMap<VertexId, Point3>,
+    prior: &dyn Placed,
 ) -> Result<Option<Candidate>, LocalError> {
     let body = work.body;
     // A chord and a cylinder have two intersections. The one
@@ -10977,7 +10997,7 @@ fn kept_corner(
     q: usize,
     (spokes, spoke_at): (&[(EdgeId, Curve)], &[usize]),
     corners: &[Point3; 8],
-    prior: &BTreeMap<VertexId, Point3>,
+    prior: &dyn Placed,
 ) -> Result<Option<Candidate>, LocalError> {
     let body = work.body;
     let tol = work.tol;
@@ -11123,7 +11143,7 @@ fn kept_side(
     (spokes, spoke_at): (&[(EdgeId, Curve)], &[usize]),
     carried: &[Carry],
     corners: &[Point3; 8],
-    prior: &BTreeMap<VertexId, Point3>,
+    prior: &dyn Placed,
 ) -> Result<Option<Candidate>, LocalError> {
     let body = work.body;
     let tol = work.tol;
@@ -11494,7 +11514,7 @@ fn try_spokes(
     work: &mut Work<'_, '_>,
     spokes: &[(EdgeId, Curve)],
     moved: BTreeMap<VertexId, Point3>,
-    prior: &BTreeMap<VertexId, Point3>,
+    prior: &dyn Placed,
     before: usize,
 ) -> Result<Option<Extended>, LocalError> {
     let trial = extend(work, spokes, &moved, prior);
@@ -11714,7 +11734,7 @@ fn closing(
     work: &mut Work<'_, '_>,
     found: &[IntersectionCurve],
     spokes: &[(EdgeId, Curve)],
-    prior: &BTreeMap<VertexId, Point3>,
+    prior: &dyn Placed,
     [ja, jb]: [[VertexId; 2]; 2],
     pairs: &Ranked,
     trimmed: bool,
@@ -11793,7 +11813,7 @@ fn meet_edge(
     carried: &[Carry],
     corners: &[Point3; 8],
     t: usize,
-    prior: &BTreeMap<VertexId, Point3>,
+    prior: &dyn Placed,
 ) -> Result<Option<Candidate>, LocalError> {
     let body = work.body;
     let at = |i: usize| i % 4;
@@ -11842,10 +11862,12 @@ fn meet_edge(
         let [a0, a1, b0, b1] = old;
         let (old, j) = ([[a0, a1], [b0, b1]], [ja, jb]);
         let pairs = Ranked::new(work.budget, work.stop, old, j, [at_a, at_b], tol)?;
-        let mut known = prior.clone();
-        if let Some(lifted) = &lifted {
-            known.extend(lifted.iter().map(|(q, c)| (c.vertex, *q)));
-        }
+        let seams: BTreeMap<VertexId, Point3> = lifted
+            .iter()
+            .flatten()
+            .map(|(q, c)| (c.vertex, *q))
+            .collect();
+        let known = Over(&seams, prior);
         let kept = match closing(work, &found, spokes, &known, j, &pairs, carried.is_empty())? {
             Closing::None => return Ok(None),
             Closing::Tied => {
@@ -12572,7 +12594,7 @@ fn extend(
     work: &mut Work<'_, '_>,
     spokes: &[(EdgeId, Curve)],
     moved: &BTreeMap<VertexId, Point3>,
-    prior: &BTreeMap<VertexId, Point3>,
+    prior: &dyn Placed,
 ) -> Result<Option<Extended>, LocalError> {
     #[cfg(test)]
     for (v, p) in moved {
@@ -12581,8 +12603,7 @@ fn extend(
             return Err(e);
         }
     }
-    let mut all = prior.clone();
-    all.extend(moved.iter().map(|(v, p)| (*v, *p)));
+    let all = Over(moved, prior);
     let mut out = BTreeMap::new();
     for (e, curve) in spokes {
         let body = work.body;

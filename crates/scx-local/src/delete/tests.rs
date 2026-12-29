@@ -3741,7 +3741,7 @@ fn met_on(
         .into_iter()
         .collect();
     let corners = work.work_box(&BTreeSet::new()).unwrap();
-    let prior = apart
+    let prior: BTreeMap<_, _> = apart
         .iter()
         .map(|(from, to)| {
             let mut all = body.vertices();

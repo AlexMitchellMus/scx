@@ -406,3 +406,98 @@ fn a_short_grant_or_a_stop_ends_a_head_s_deletion() {
     let e = delete_faces(&b, &gone, &mut cx).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Cancelled, "{e}");
 }
+
+/// Every other corner of a head, each a closure of its own beside those before it: the work grows
+/// with their number alone, all of it is asked of the grant, and one short of it is no body.
+#[test]
+fn every_other_corner_costs_the_same_however_many_there_are() {
+    let used = [6, 12, 24].map(|n| {
+        let head = Head {
+            n,
+            slope: 0.3,
+            ..HEAD
+        };
+        let b = head.made(HERE);
+        // The seam stands in corner 0, which stays: the picked ones are alike.
+        let picks: Vec<usize> = (1..n).step_by(2).collect();
+        comes_off(&b, head, HERE, &picks, &format!("{n} sides, every other"));
+        let gone: Vec<FaceId> = {
+            let c = cones(&b, head, HERE);
+            picks.iter().flat_map(|&k| c[k].clone()).collect()
+        };
+        assert_eq!(gone.len(), n / 2);
+        let run = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let out = with_cx(|cx| cx.metered(&mut budget, |cx| delete_faces(&b, &gone, cx)));
+            (out.map(|d| d.body), budget.used())
+        };
+        let (out, full) = run(u64::MAX);
+        let left = (n - picks.len()) as f64;
+        let want = head.whole() - left * head.corner();
+        holds(&out.unwrap(), want, 1e-9, "unlimited");
+        let (out, used) = run(full);
+        holds(&out.unwrap(), want, 1e-9, "exactly its work");
+        assert_eq!(used, full);
+        for limit in [full / 2, full - full / n as u64, full - 1] {
+            let e = run(limit).0.unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {full}: {e}");
+        }
+        full
+    });
+    assert_eq!([used[1], used[2]], [2 * used[0], 4 * used[0]], "{used:?}");
+}
+
+/// Half of a corner's chamfer, cut along a straight line of its cone as a seam in an imported file
+/// cuts it, picked alone: its neighbour across the cut is the same cone, so there is nothing to take
+/// off. The head stays as it is, or the pick is refused, which today it always is.
+#[test]
+fn half_of_a_corner_leaves_the_head_as_it_is_or_is_refused() {
+    for n in [3, 4, 6, 12] {
+        for seam in [90.0, 0.0] {
+            for cut in [0.0, 0.6131, -7.0] {
+                let head = Head {
+                    n,
+                    slope: 0.3,
+                    ..HEAD
+                };
+                let b = head.made(At { seam, ..HERE });
+                let a = f64::to_radians(cut);
+                let f = Frame::new(Point3::ORIGIN, Vec3::new(-a.sin(), a.cos(), 0.0), Vec3::Z);
+                let across = Surface::Plane(scx_surface::Plane::new(f.unwrap()));
+                let first = cones(&b, head, HERE)[0].clone();
+                let tools = [scx_boolean::Tool::Surface(&across)];
+                let b = with_cx(|cx| scx_boolean::split_faces(&b, &first, &tools, cx))
+                    .unwrap()
+                    .body;
+                // The cone's faces between the middles of the two sides at the first corner.
+                let near = |f: &scx_brep::Face<'_>| {
+                    matches!(f.surface(), Surface::Cone(_))
+                        && f.uses().all(|u| {
+                            let p = u.start().point();
+                            p.y.atan2(p.x).abs() < head.half() + 1e-6
+                        })
+                };
+                let halves: Vec<FaceId> = b.faces().filter(near).map(scx_brep::Face::id).collect();
+                assert_eq!(halves.len(), 2, "{n} {seam} {cut}");
+                let was = head.whole() - n as f64 * head.corner();
+                for f in &halves {
+                    for proofs in [Proofs::Prove, Proofs::Sample] {
+                        let why = format!("{n} {seam} {cut} {f:?} {proofs:?}");
+                        match under(proofs, |cx| delete_faces(&b, &[*f], cx)) {
+                            Ok(m) => {
+                                holds(&m.body, was, 1e-9, &why);
+                                assert_eq!(m.body.faces().len(), b.faces().len() - 1, "{why}");
+                            }
+                            Err(e) => {
+                                let kind = e.kind();
+                                let refused =
+                                    matches!(kind, ErrorKind::Refused | ErrorKind::Unsupported);
+                                assert!(refused, "{why}: {e:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
