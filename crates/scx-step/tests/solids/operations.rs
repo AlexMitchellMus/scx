@@ -568,15 +568,13 @@ fn a_build_that_does_not_end() {
     let (exact, charged) = build(all, false);
     assert_eq!(exact.unwrap().findings.undecided, []);
     assert!(charged <= all);
-    // The last check returns findings after spending one unit too many. The build
-    // must refuse the body and still tell the caller about that last unit.
-    let limit = 813;
-    let (past, charged) = build(limit, false);
-    assert_eq!(
-        past.unwrap_err(),
-        BuildError::Exhausted(Exhausted { limit })
-    );
-    assert_eq!(charged, limit + 1);
+    // The check asks for a unit past many of these limits. It says what it leaves undecided for that,
+    // the body is kept, and no more is reported than was allowed.
+    for limit in all - 130..all {
+        let (made, charged) = build(limit, false);
+        assert_eq!(made.unwrap().findings.list, [], "{limit}");
+        assert!(charged <= limit, "{charged} on {limit}");
+    }
     let (mut nodes, mut open) = (Vec::new(), Vec::new());
     for part in 0..80 {
         let limit = all * part / 80;
@@ -602,8 +600,10 @@ fn a_build_that_does_not_end() {
     // The further the budget reaches, the nearer to the root.
     nodes.dedup();
     assert_eq!(nodes, [43, 42, 41]);
-    // And the more of the check is done.
-    assert!(open.is_sorted_by(|a, b| a >= b), "{open:?}");
+    // And the more of the check is done. From one limit to the next a few more may stay undecided, as
+    // each pair of faces has a share of what is left.
+    let (less, more) = open.split_at(open.len() / 2);
+    assert!(less.iter().min() >= more.iter().max(), "{open:?}");
     assert!(open[0] > 0, "{open:?}");
 }
 

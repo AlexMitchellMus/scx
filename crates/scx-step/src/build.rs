@@ -177,16 +177,18 @@ fn on_one_budget(
 ) -> Result<Built> {
     let mut work = cx.budget();
     let before = cx.scratch.charged();
-    let made = f(cx, &mut work).and_then(|built| {
-        // Cx::metered records what the last step spent without checking that it fit.
-        // A check can return undecided findings even if it ran past its budget.
-        work.charge(0).map_err(BuildError::Exhausted)?;
-        Ok(built)
+    let made = cx.counted(|cx| {
+        let made = f(cx, &mut work);
+        let noted = cx.scratch.charged().saturating_sub(before);
+        debug_assert!(noted <= work.used(), "a step noted work outside the budget");
+        // The check of a body ends at the unit that does not fit, which is asked for and not done,
+        // and says what it has not decided. The body stands, and the work done is the limit.
+        let done = match &made {
+            Ok(_) => work.used().min(work.limit()),
+            Err(_) => work.used(),
+        };
+        (made, done)
     });
-    // Cx::metered counts the work its steps noted on the scratch in `work` too.
-    // Only the work charged directly to the build is left to note.
-    let noted = cx.scratch.charged().saturating_sub(before);
-    cx.scratch.note_charged(work.used().saturating_sub(noted));
     match made {
         Err(e) if cx.stop.is_set() || e.kind() == ErrorKind::Cancelled => {
             Err(BuildError::Cancelled)
