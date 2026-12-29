@@ -215,6 +215,7 @@ mod plan;
 mod planar_bands;
 mod planar_fill;
 mod pole_fault;
+mod prismatic;
 mod query;
 mod rail_apart;
 mod rail_split;

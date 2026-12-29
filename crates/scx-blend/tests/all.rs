@@ -662,6 +662,7 @@ mod small_turn;
 mod smooth_end_crease;
 mod smooth_end_twice;
 mod smooth_point_vertex;
+mod smooth_rail;
 mod sphere_box_every_edge;
 mod sphere_box_foot_chamfer;
 mod sphere_box_low_box;
