@@ -280,6 +280,7 @@ mod touch_beside_corner;
 mod touch_lenses;
 mod touching_bevel;
 mod touching_cylinders_cut_meshes;
+mod touching_holes;
 mod tp_kernel_contact;
 mod tp_kernel_d;
 mod tp_kernel_lump;
