@@ -32,11 +32,6 @@
 //! The pin keys SolidCraft's model cache the same way (`crates/io/build.rs`,
 //! `SOLIDCRAFT_EVALUATION_SOURCE`); with scx, that source is this crate's epoch.
 //!
-//! **In the package from crates.io** those sources are not there. The build script takes the epoch
-//! from `RESULTS_EPOCH`, which `cargo xtask release` writes in the release commit and the release
-//! check compares with the digest of that commit. The file is not part of the digest. Between
-//! releases it is out of date on purpose, and in this repository nothing reads it.
-//!
 //! No kernel crate depends on this one, so the digest, which follows every kernel crate's
 //! source, rebuilds only this crate and its own dependents when one changes.
 

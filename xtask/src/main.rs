@@ -1770,7 +1770,6 @@ fn lint(root: &Path) -> Result<String, String> {
         ],
     )?;
     static_checks(root)?;
-    println!("{}", publish::check_epoch(root)?);
     Ok("lint: passed".to_string())
 }
 

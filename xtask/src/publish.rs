@@ -8,28 +8,33 @@
 //! - Each named crate says `publish = ["crates-io"]` and holds copies of the root's `LICENSE` and
 //!   `NOTICE`, so that its package has them.
 //! - A [`KERNEL`] crate has the workspace's version. All of them are published together, and
-//!   each requires the others at exactly that version: two releases never mix in one build.
-//!   A crate of [`OWN_VERSION`] is required by a compatible version.
-//! - A development dependency has no version: cargo leaves it out of the package. The packages
-//!   therefore hold no tests, examples or benchmarks ([`INCLUDE`]); those run in this repository.
+//!   each requires the others at exactly that version. A crate of [`OWN_VERSION`] is required at
+//!   exactly its version too: a release of the kernel always means the same model.
+//! - A development dependency has no version: cargo leaves it out of the package. The kernel
+//!   packages leave out `tests/`, `examples/` and `benches/` ([`INCLUDE`]). The unit tests under
+//!   `src/` are in them, but many need the test kit: all tests run in this repository.
 //! - Only scx's own libraries are published: nothing that serves tests, benchmarks, the case lab or
 //!   the comparison with the pinned solidcore, and no published crate depends on such a one.
 //!
-//! `cargo xtask release VERSION` prepares a release commit: the version, the manifests,
-//! `Cargo.lock` and, last, `crates/scx-epoch/RESULTS_EPOCH`. It commits and publishes nothing.
+//! The text of a manifest is checked against what the program writes, and then what cargo makes of
+//! every workspace member ([`external::Package::publishing`]), so no spelling gets past.
+//!
+//! `cargo xtask release VERSION` prepares a release commit: the version, the manifests and every
+//! lock file. It commits and publishes nothing.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{Role, layer_roles, read, run, strip_comment};
+use super::{Role, external, layer_roles, own_workspaces, read, strip_comment};
 
 /// The crates released together, at the workspace's version: what SolidCraft builds with, and
 /// everything that needs. Not `scx-import-sc`: it reads solidcore's saved bodies, which is
-/// SolidCraft's concern, and moves there.
-const KERNEL: [&str; 47] = [
+/// SolidCraft's concern, and moves there. Nor `scx-epoch`: a released version names its sources by
+/// itself, and SolidCraft keys its cache by its lock file.
+const KERNEL: [&str; 46] = [
     "scx-base",
     "scx-num",
     "scx-profile",
@@ -76,7 +81,6 @@ const KERNEL: [&str; 47] = [
     "scx-paths",
     "scx-weld",
     "scx-drawing",
-    "scx-epoch",
 ];
 
 /// The published crates that have a version of their own.
@@ -88,8 +92,6 @@ const LICENCES: [&str; 2] = ["LICENSE", "NOTICE"];
 const PUBLISH: &str = "publish = [\"crates-io\"]";
 const REPOSITORY: &str = "repository = \"https://github.com/tangency-labs/scx\"";
 const INCLUDE: &str = "include = [\"/src\", \"/README.md\", \"/LICENSE\", \"/NOTICE\"]";
-/// `scx-epoch` has a build script, and the file it reads in a package.
-const INCLUDE_EPOCH: &str = "include = [\"/src\", \"/build.rs\", \"/RESULTS_EPOCH\", \"/README.md\", \"/LICENSE\", \"/NOTICE\"]";
 
 fn is_published(name: &str) -> bool {
     KERNEL.contains(&name) || OWN_VERSION.contains(&name)
@@ -111,8 +113,8 @@ fn string_in(manifest: &str, table: &str, key: &str) -> Option<String> {
     None
 }
 
-/// The requirement each published crate is depended on by: exact for the ones released together.
-fn requirements(root: &Path) -> Result<BTreeMap<String, String>, String> {
+/// The version of each published crate.
+fn versions(root: &Path) -> Result<BTreeMap<String, String>, String> {
     let version = string_in(
         &read(&root.join("Cargo.toml"))?,
         "[workspace.package]",
@@ -121,7 +123,7 @@ fn requirements(root: &Path) -> Result<BTreeMap<String, String>, String> {
     .ok_or("Cargo.toml: `[workspace.package]` has no version")?;
     let mut out = BTreeMap::new();
     for name in KERNEL {
-        out.insert(name.to_owned(), format!("={version}"));
+        out.insert(name.to_owned(), version.clone());
     }
     for name in OWN_VERSION {
         let manifest = root.join("crates").join(name).join("Cargo.toml");
@@ -132,9 +134,9 @@ fn requirements(root: &Path) -> Result<BTreeMap<String, String>, String> {
     Ok(out)
 }
 
-/// The line of a dependency on the workspace crate `name`, with `requirement` right after its
-/// path in place of any version it had, or with none.
-fn dependency_line(line: &str, name: &str, requirement: Option<&str>) -> Result<String, String> {
+/// The line of a dependency on the workspace crate `name`, at exactly `version`, right after its
+/// path in place of any it had, or at none.
+fn dependency_line(line: &str, name: &str, version: Option<&str>) -> Result<String, String> {
     let odd = || format!("not `{name} = {{ path = \"../{name}\" ... }}`: {line}");
     let path = format!("path = \"../{name}\"");
     let (before, after) = line.split_once(&path).ok_or_else(odd)?;
@@ -145,7 +147,7 @@ fn dependency_line(line: &str, name: &str, requirement: Option<&str>) -> Result<
     if strip_comment(before).contains("version") || strip_comment(after).contains("version =") {
         return Err(odd());
     }
-    let version = requirement.map_or_else(String::new, |r| format!(", version = \"{r}\""));
+    let version = version.map_or_else(String::new, |v| format!(", version = \"={v}\""));
     Ok(format!("{before}{path}{version}{after}"))
 }
 
@@ -153,7 +155,7 @@ fn dependency_line(line: &str, name: &str, requirement: Option<&str>) -> Result<
 fn rewritten(
     name: &str,
     text: &str,
-    requirements: &BTreeMap<String, String>,
+    versions: &BTreeMap<String, String>,
 ) -> Result<String, String> {
     let kernel = KERNEL.contains(&name);
     let mut table = String::new();
@@ -172,12 +174,7 @@ fn rewritten(
             match key {
                 "publish" | "publish.workspace" => {
                     said = true;
-                    let include = if name == "scx-epoch" {
-                        INCLUDE_EPOCH
-                    } else {
-                        INCLUDE
-                    };
-                    let _ = writeln!(out, "{PUBLISH}\n{REPOSITORY}\n{include}");
+                    let _ = writeln!(out, "{PUBLISH}\n{REPOSITORY}\n{INCLUDE}");
                     continue;
                 }
                 "repository" | "include" | "exclude" => continue,
@@ -186,18 +183,14 @@ fn rewritten(
             }
         }
         if table.ends_with("dependencies]") && key.starts_with("scx-") {
-            let requirement = if table.contains("dev-dependencies") {
+            let version = if table.contains("dev-dependencies") {
                 None
             } else {
-                Some(requirements.get(key).ok_or_else(|| {
+                Some(versions.get(key).ok_or_else(|| {
                     format!("it depends on {key}, which is not published (xtask/src/publish.rs)")
                 })?)
             };
-            out.push_str(&dependency_line(
-                line,
-                key,
-                requirement.map(String::as_str),
-            )?);
+            out.push_str(&dependency_line(line, key, version.map(String::as_str))?);
             out.push('\n');
             continue;
         }
@@ -230,7 +223,23 @@ pub(crate) fn check(root: &Path) -> Result<String, String> {
     if says(&read(&root.join("Cargo.toml"))?, "[workspace.package]") != ["publish=false"] {
         bad.push_str("Cargo.toml: `[workspace.package]` does not say `publish = false`\n");
     }
-    let requirements = requirements(root)?;
+    let versions = versions(root)?;
+    for package in external::packages(root)? {
+        for e in package.publishing(&versions) {
+            let _ = writeln!(bad, "{}: {e}", package.name());
+        }
+    }
+    // The workspaces of their own, which cargo does not list here.
+    for dir in apart(root)? {
+        let manifest = dir.join("Cargo.toml");
+        if says(&read(&manifest)?, "[package]") != ["publish=false"] {
+            let _ = writeln!(
+                bad,
+                "{}: does not say `publish = false`",
+                manifest.display()
+            );
+        }
+    }
     let mut found = 0_usize;
     let dirs = fs::read_dir(root.join("crates")).map_err(|e| format!("crates: {e}"))?;
     for dir in dirs {
@@ -243,25 +252,11 @@ pub(crate) fn check(root: &Path) -> Result<String, String> {
             .file_name()
             .map_or_default(|n| n.to_string_lossy().into_owned());
         let text = read(&manifest)?;
-        let says = says(&text, "[package]");
-        let says: Vec<_> = says.iter().map(String::as_str).collect();
         if !is_published(&name) {
-            if !matches!(
-                says.as_slice(),
-                ["publish=false" | "publish.workspace=true"]
-            ) {
-                let _ = writeln!(
-                    bad,
-                    "crates/{name}/Cargo.toml: `publish` is on, and xtask/src/publish.rs does not name the crate"
-                );
-            }
             continue;
         }
         found += 1;
-        if says.as_slice() != ["publish=[\"crates-io\"]"] {
-            let _ = writeln!(bad, "crates/{name}/Cargo.toml: does not say `{PUBLISH}`");
-        }
-        match rewritten(&name, &text, &requirements) {
+        match rewritten(&name, &text, &versions) {
             Ok(right) if right == text => {}
             Ok(_) => {
                 let _ = writeln!(
@@ -274,7 +269,7 @@ pub(crate) fn check(root: &Path) -> Result<String, String> {
             }
         }
         for file in LICENCES {
-            if fs::read(dir.join(file)).ok() != fs::read(root.join(file)).ok() {
+            if read(&dir.join(file))? != read(&root.join(file))? {
                 let _ = writeln!(bad, "crates/{name}/{file} is not the root's");
             }
         }
@@ -305,13 +300,13 @@ pub(crate) fn check(root: &Path) -> Result<String, String> {
 
 /// `publish-manifests`: writes the manifests and the licence copies.
 pub(crate) fn write(root: &Path) -> Result<String, String> {
-    let requirements = requirements(root)?;
+    let versions = versions(root)?;
     let mut changed = 0_usize;
     for name in KERNEL.iter().chain(&OWN_VERSION) {
         let dir = root.join("crates").join(name);
         let manifest = dir.join("Cargo.toml");
         let text = read(&manifest)?;
-        let right = rewritten(name, &text, &requirements)
+        let right = rewritten(name, &text, &versions)
             .map_err(|e| format!("crates/{name}/Cargo.toml: {e}"))?;
         if right != text {
             fs::write(&manifest, right).map_err(|e| format!("{}: {e}", manifest.display()))?;
@@ -325,46 +320,61 @@ pub(crate) fn write(root: &Path) -> Result<String, String> {
     Ok(format!("publish-manifests: {changed} manifests changed"))
 }
 
-/// The results epoch of the sources as they are, as `scx-epoch` works it out.
-fn epoch_of(root: &Path) -> Result<String, String> {
+/// The text of a lock file with the entries of this workspace's crates `names` moved from version
+/// `old` to `new`. Nothing else changes: an entry with a source is somebody else's crate.
+fn relocked(lock: &str, names: &[String], old: &str, new: &str) -> String {
+    let from = format!("version = \"{old}\"");
+    let to = format!("version = \"{new}\"");
+    let entries: Vec<String> = lock
+        .split("\n\n")
+        .map(|entry| {
+            let has = |line: &str| entry.lines().any(|l| l == line);
+            let ours = names.iter().any(|n| has(&format!("name = \"{n}\"")))
+                && !entry.lines().any(|l| l.starts_with("source = "));
+            if ours && has(&from) {
+                entry.replacen(&from, &to, 1)
+            } else {
+                entry.to_owned()
+            }
+        })
+        .collect();
+    entries.join("\n\n")
+}
+
+/// The crates that are workspaces of their own: those the root manifest excludes, and the
+/// prototypes. They take this workspace's crates by path.
+fn apart(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut out: Vec<_> = own_workspaces(root)?.iter().map(|d| root.join(d)).collect();
+    for dir in fs::read_dir(root.join("prototypes")).map_err(|e| format!("prototypes: {e}"))? {
+        let dir = dir.map_err(|e| format!("prototypes: {e}"))?.path();
+        if dir.join("Cargo.toml").is_file() {
+            out.push(dir);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Every lock file with crates of this workspace in it: the root's, and those of [`apart`].
+fn locks(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut out = vec![root.join("Cargo.lock")];
+    out.extend(apart(root)?.iter().map(|d| d.join("Cargo.lock")));
+    out.retain(|p| p.is_file());
+    Ok(out)
+}
+
+/// Whether cargo takes the lock file beside `manifest` as it is.
+fn locked(manifest: &Path) -> Result<(), String> {
     let out = Command::new("cargo")
-        .args(["run", "--quiet", "--locked", "-p", "scx-epoch"])
-        .args(["--example", "epoch"])
-        .current_dir(root)
+        .args(["metadata", "--locked", "--format-version", "1"])
+        .arg("--manifest-path")
+        .arg(manifest)
         .output()
         .map_err(|e| format!("cargo: {e}"))?;
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(())
     } else {
         Err(String::from_utf8_lossy(&out.stderr).into_owned())
-    }
-}
-
-/// `lint`'s check of a release commit, one whose workspace version is not its parent's:
-/// `RESULTS_EPOCH` holds the epoch of that commit. On any other it is out of date on purpose.
-pub(crate) fn check_epoch(root: &Path) -> Result<String, String> {
-    let version = |text: &str| string_in(text, "[workspace.package]", "version");
-    let Ok(parent) = super::git_in(root, &["show", "HEAD^:Cargo.toml"]) else {
-        let why = "the parent commit is not here (CI: `fetch-depth: 2`)";
-        return if std::env::var_os("CI").is_some() {
-            Err(format!("results epoch: {why}"))
-        } else {
-            Ok(format!("results epoch: not compared, {why}"))
-        };
-    };
-    if version(&parent) == version(&read(&root.join("Cargo.toml"))?) {
-        return Ok("results epoch: not a release commit".to_owned());
-    }
-    let written = read(&root.join("crates/scx-epoch/RESULTS_EPOCH"))?;
-    let epoch = epoch_of(root)?;
-    if written == epoch {
-        Ok(format!("results epoch: {} as written", epoch.trim_end()))
-    } else {
-        Err(format!(
-            "results epoch: RESULTS_EPOCH holds {}, this commit's is {}: run `cargo xtask release` again",
-            written.trim_end(),
-            epoch.trim_end()
-        ))
     }
 }
 
@@ -403,15 +413,34 @@ pub(crate) fn release(root: &Path, args: &[String]) -> Result<String, String> {
     fs::write(&path, format!("{head}[workspace.package]{tail}"))
         .map_err(|e| format!("Cargo.toml: {e}"))?;
     println!("{}", write(root)?);
-    // The workspace's own versions in Cargo.lock; nothing outside it moves.
-    run(root, "cargo", &["update", "--workspace", "--offline"])?;
-    // Last: the epoch is the digest of all of the above. The file is not part of it.
-    let epoch = epoch_of(root)?;
-    let file = root.join("crates/scx-epoch/RESULTS_EPOCH");
-    fs::write(&file, epoch.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
+    let now = string_in(&read(&path)?, "[workspace.package]", "version");
+    if now.as_deref() != Some(version) {
+        return Err(format!("Cargo.toml: could not set the version {version}"));
+    }
+    // Members that take the workspace's version: the crates whose entries move in every lock file.
+    let members: Vec<_> = external::packages(root)?
+        .iter()
+        .filter(|p| p.version() == version && !OWN_VERSION.contains(&p.name()))
+        .map(|p| p.name().to_owned())
+        .collect();
+    for lock in locks(root)? {
+        let text = read(&lock)?;
+        fs::write(&lock, relocked(&text, &members, &old, version))
+            .map_err(|e| format!("{}: {e}", lock.display()))?;
+    }
+    // What links the pin can't be read without it; its entries are of the same kind.
+    let pinned = root.join(".scx-pin").exists();
+    for lock in locks(root)? {
+        let manifest = lock.with_file_name("Cargo.toml");
+        let own = manifest != path; // the root only names the link, to keep it out
+        if own && !pinned && read(&manifest)?.contains(".scx-pin") {
+            println!("{}: not checked, no pin checkout", lock.display());
+            continue;
+        }
+        locked(&manifest).map_err(|e| format!("{}: {e}", lock.display()))?;
+    }
     Ok(format!(
-        "release: {old} to {version}, epoch {}. Commit this, and publish that commit once it is on main.",
-        epoch.trim_end()
+        "release: {old} to {version}. Commit this, and publish that commit once it is on main."
     ))
 }
 
@@ -419,8 +448,8 @@ pub(crate) fn release(root: &Path, args: &[String]) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    fn requirements() -> BTreeMap<String, String> {
-        [("scx-num", "=0.2.0"), ("scx-cadir-model", "0.1.0")]
+    fn versions() -> BTreeMap<String, String> {
+        [("scx-num", "0.2.0"), ("scx-cadir-model", "0.1.0")]
             .map(|(n, r)| (n.to_owned(), r.to_owned()))
             .into()
     }
@@ -432,18 +461,42 @@ mod tests {
             scx-cadir-model = { path = \"../scx-cadir-model\", version = \"0.0.9\" } # note\n\n\
             [dev-dependencies]\nscx-testkit = { path = \"../scx-testkit\" }\n\
             scx-num = { path = \"../scx-num\", version = \"=0.1.0\" }\n";
-        let once = rewritten("scx-algo", text, &requirements()).unwrap();
+        let once = rewritten("scx-algo", text, &versions()).unwrap();
         assert_eq!(
             once,
             format!(
                 "[package]\nname = \"scx-algo\"\nversion.workspace = true\n{PUBLISH}\n{REPOSITORY}\n{INCLUDE}\n\n\
                 [dependencies]\n# why\nscx-num = {{ path = \"../scx-num\", version = \"=0.2.0\", features = [\"x\"] }}\n\
-                scx-cadir-model = {{ path = \"../scx-cadir-model\", version = \"0.1.0\" }} # note\n\n\
+                scx-cadir-model = {{ path = \"../scx-cadir-model\", version = \"=0.1.0\" }} # note\n\n\
                 [dev-dependencies]\nscx-testkit = {{ path = \"../scx-testkit\" }}\n\
                 scx-num = {{ path = \"../scx-num\" }}\n"
             )
         );
-        assert_eq!(rewritten("scx-algo", &once, &requirements()).unwrap(), once);
+        assert_eq!(rewritten("scx-algo", &once, &versions()).unwrap(), once);
+    }
+
+    #[test]
+    fn a_lock_moves_only_this_workspaces_entries() {
+        let entry = |n: &str, v: &str, rest: &str| {
+            format!("[[package]]\nname = \"{n}\"\nversion = \"{v}\"\n{rest}")
+        };
+        let registry = "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+        let lock = |ours: &str| {
+            [
+                "# made by cargo\nversion = 4\n".to_owned(),
+                entry("other", "0.1.0", registry),
+                entry("scx-cadir-model", "0.1.0", ""),
+                entry("scx-lab", "0.1.0", "dependencies = [\n \"scx-num\",\n]\n"),
+                entry("scx-num", "0.1.0", registry),
+                entry("scx-num", ours, ""),
+            ]
+            .join("\n")
+        };
+        let names = ["scx-num".to_owned()];
+        assert_eq!(
+            relocked(&lock("0.1.0"), &names, "0.1.0", "0.1.1"),
+            lock("0.1.1")
+        );
     }
 
     #[test]
@@ -459,17 +512,17 @@ mod tests {
     fn what_cannot_be_published_is_refused() {
         let head = "[package]\nname = \"scx-algo\"\npublish.workspace = true\n";
         let unpublished = format!("{head}[dependencies]\nscx-qif = {{ path = \"../scx-qif\" }}\n");
-        let e = rewritten("scx-algo", &unpublished, &requirements()).unwrap_err();
+        let e = rewritten("scx-algo", &unpublished, &versions()).unwrap_err();
         assert!(e.contains("scx-qif, which is not published"), "{e}");
         let odd = format!(
             "{head}[dependencies]\nscx-num = {{ version = \"1\", path = \"../scx-num\" }}\n"
         );
-        assert!(rewritten("scx-algo", &odd, &requirements()).is_err());
-        assert!(rewritten("scx-algo", "[package]\n", &requirements()).is_err());
+        assert!(rewritten("scx-algo", &odd, &versions()).is_err());
+        assert!(rewritten("scx-algo", "[package]\n", &versions()).is_err());
         let table = format!("{head}[dependencies.scx-num]\npath = \"../scx-num\"\n");
-        assert!(rewritten("scx-algo", &table, &requirements()).is_err());
+        assert!(rewritten("scx-algo", &table, &versions()).is_err());
         let own = format!("{head}version = \"0.3.0\"\n");
-        assert!(rewritten("scx-algo", &own, &requirements()).is_err());
+        assert!(rewritten("scx-algo", &own, &versions()).is_err());
     }
 
     #[test]
