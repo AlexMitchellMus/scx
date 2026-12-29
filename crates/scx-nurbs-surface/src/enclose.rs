@@ -258,14 +258,17 @@ impl<const D: usize> NurbsSurface<D> {
         }
         let further = (to - from) - (t.hi - t.lo);
         if further < -0.5 * p {
-            take_out(&mut out, Ivl::new(from, b), p);
-            take_out(&mut out, Ivl::new(a, to), p);
+            // What the range leaves out lies between the two: a part belongs to the end it is
+            // nearer to than half of that, however long the range is.
+            let reach = (0.5 * (from - to)).max(0.0);
+            take_out(&mut out, Ivl::new(from, b), reach);
+            take_out(&mut out, Ivl::new(a, to), reach);
         } else if further > 0.5 * p {
             // Nothing but the cut, from both sides of it: the end its exact copy is beside.
             let below = out.first().is_some_and(|w| b - w.hi < w.lo - a);
-            take_out(&mut out, Ivl::from(if below { b } else { a }), p);
+            take_out(&mut out, Ivl::from(if below { b } else { a }), 0.5 * p);
         } else {
-            take_out(&mut out, Ivl::new(from, to), p);
+            take_out(&mut out, Ivl::new(from, to), 0.5 * p);
         }
         Some(out)
     }
@@ -1886,12 +1889,12 @@ impl Iterator for Cuts<'_> {
     }
 }
 
-/// The part of `out` nearest to `read` taken out to hold it too; one of its own where they lie at
-/// the two ends of a period `p`.
-fn take_out(out: &mut Vec<Ivl>, read: Ivl, p: f64) {
+/// The part of `out` nearest to `read` taken out to hold it too; one of its own where none is
+/// within `reach` of it.
+fn take_out(out: &mut Vec<Ivl>, read: Ivl, reach: f64) {
     let apart = |w: &Ivl| (w.lo - read.hi).max(read.lo - w.hi);
     let nearest = out.iter_mut().min_by(|v, w| apart(v).total_cmp(&apart(w)));
-    match nearest.filter(|w| apart(w) < 0.5 * p) {
+    match nearest.filter(|w| apart(w) <= reach) {
         Some(w) => *w = w.hull(read),
         None => out.push(read),
     }

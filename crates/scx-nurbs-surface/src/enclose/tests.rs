@@ -2022,6 +2022,22 @@ fn the_parts_read_hold_the_places_of_home() {
     assert!(met.iter().all(|&n| n > 0), "{met:?}");
 }
 
+/// A range over half a period long that ends a rounding past the cut, where its exact copy ends on
+/// it, is read on both sides of the cut and not on what it leaves out between them.
+#[test]
+fn a_long_range_that_just_passes_the_cut_is_not_read_on_the_whole_domain() {
+    let (a, b) = (-1.7143395778990655, 4.688630741349644);
+    let net = closed_on([a, 0.0, 1.0, 2.0, b]);
+    let axis = ParamAxis::U;
+    let t = Ivl::new(-4.993509666021013, a.next_up());
+    assert!(t.hi - t.lo > 0.5 * net.period(axis).unwrap());
+    assert_eq!(net.own_parts(axis, t).unwrap().len(), 1);
+    let parts = net.parts_read(axis, t).unwrap();
+    let read: f64 = parts.iter().map(|w| w.hi - w.lo).sum();
+    assert!(read - (t.hi - t.lo) < 1e-14, "{parts:?}");
+    assert!(parts.iter().any(|w| w.lo == a && w.hi >= t.hi), "{parts:?}");
+}
+
 /// A range on the cut alone, on another copy, is read beside the cut and not on the whole domain.
 #[test]
 fn a_range_on_the_cut_alone_is_read_beside_it() {
