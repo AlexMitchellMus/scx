@@ -19,9 +19,11 @@ use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, RegionId, ShellRecord,
     VertexId, VertexRecord,
 };
-use scx_check::{CheckError, Finding, Findings, Scope, Undecided, Why, check, loops_cross};
+use scx_check::{
+    CheckError, Finding, Findings, Scope, Undecided, Why, check, loops_cross, loops_cross_beside,
+};
 use scx_curve::{Circle, Curve, Hyperbola, Line, Parabola};
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -1263,6 +1265,38 @@ fn dipped_and_crossed() -> Brep {
     let back = (s.edge(poly, 0.0, 1.0, 3, 2), Sense::Reversed);
     let close = s.line(3, 0);
     s.on(&plane(), &[vec![side, up, back, close]])
+}
+
+/// The same hidden crossing, asked of the one face: the finding or an error at every grant, never an empty list.
+#[test]
+fn beside_a_face_a_share_spent_is_an_error() {
+    let b = dipped_and_crossed();
+    let face = b.faces().next().unwrap();
+    let ask = |grant: u64| {
+        let mut budget = Budget::new(grant);
+        let found = loops_cross_beside(&b, face, &mut budget, &Stop::new());
+        found.map(|(list, _)| (list, budget.used()))
+    };
+    let (whole, work) = ask(1 << 30).unwrap();
+    assert_eq!(whole.len(), found(&b).list.len());
+    assert!(!whole.is_empty());
+    let mut short = 0;
+    for grant in
+        core::iter::successors(Some(1_u64), |l| Some(l + l / 16 + 1)).take_while(|&l| l < 16 * work)
+    {
+        match ask(grant) {
+            Ok((list, _)) => assert!(!list.is_empty(), "{grant}"),
+            Err(e) => {
+                assert!(matches!(e, CheckError::Exhausted { .. }));
+                short += 1;
+            }
+        }
+    }
+    assert!(short > 0);
+    let stop = Stop::new();
+    stop.set();
+    let stopped = loops_cross_beside(&b, face, &mut Budget::new(1 << 30), &stop);
+    assert_eq!(stopped.unwrap_err(), CheckError::Cancelled);
 }
 
 /// A pair open first for its geometry, whose share of the budget then runs out before its

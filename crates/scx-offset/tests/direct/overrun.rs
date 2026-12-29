@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The contact line on a carried plane reaches the fixed wall.
 use super::*;
-use scx_offset::OffsetError;
+use scx_local::{GapCause, LocalError, LocalRefusal, MoveRefusal, ReplaceRefusal};
+use scx_offset::{OffsetError, OffsetUnsupported, TopologyCause};
 
 fn rounded(cx: &mut Cx<'_>) -> Brep {
     let b = cube(cx);
@@ -135,10 +136,9 @@ fn the_contact_is_measured_on_the_carried_plane() {
             b.face(id).unwrap().surface().transformed(&map).unwrap().0,
         )
     });
-    if let Ok(out) = direct::replace_faces(&b, &targets, cx) {
-        assert!(!out.changes.faces.kept(wall(&b)).is_empty());
-        valid(&out.body, cx);
-    }
+    let out = direct::replace_faces(&b, &targets, cx).unwrap();
+    assert!(!out.changes.faces.kept(wall(&b)).is_empty());
+    valid(&out.body, cx);
 }
 
 /// What a round of radius 2 takes off the block's edge at a section its contact
@@ -151,20 +151,25 @@ fn over_arc(c: f64, lean: f64) -> f64 {
 }
 
 /// The move, the replacement by the moved surfaces and the prepared move.
-fn all(b: &Brep, by: Motion, cx: &mut Cx<'_>) -> [Result<Done<Moved>, OffsetError>; 3] {
+fn all(b: &Brep, by: Motion, cx: &mut Cx<'_>) -> [Edited; 3] {
+    let ([moved, prepared], given) = both(b, [top(b), wall(b)], by, cx);
+    [moved, given, prepared]
+}
+
+type Edited = Result<Done<Moved>, OffsetError>;
+
+/// The move and the prepared move of the lid and the round, then the replacement.
+fn both(b: &Brep, picks: [FaceId; 2], by: Motion, cx: &mut Cx<'_>) -> ([Edited; 2], Edited) {
     let map = by.rigid().unwrap();
-    let picks = [top(b), wall(b)];
     let to = picks.map(|id| {
         (
             id,
             b.face(id).unwrap().surface().transformed(&map).unwrap().0,
         )
     });
-    [
-        direct::move_faces(b, &picks, by, cx),
-        direct::replace_faces(b, &to, cx),
-        direct::prepare(b, &picks, cx).and_then(|p| p.apply(by, cx)),
-    ]
+    let moved = direct::move_faces(b, &picks, by, cx);
+    let prepared = direct::prepare(b, &picks, cx).and_then(|p| p.apply(by, cx));
+    ([moved, prepared], direct::replace_faces(b, &to, cx))
 }
 
 #[test]
@@ -185,15 +190,108 @@ fn a_strip_thinner_than_the_resolution_goes_and_one_of_just_that_stays() {
             }
         }
     }
-    // Just the resolution is not taken away. Where the body cannot
-    // be told from one that crosses itself there, it is refused.
-    for up in [0., 0.5, -0.4] {
-        let by = Motion::Translate(Vec3::new(0., 1e-5 - 2., up));
-        for out in all(&b, by, cx).into_iter().flatten() {
-            assert!((valid(&out.body, cx) - 400. * (20. + up)).abs() < 1e-7);
-            assert_eq!(out.changes.faces.kept(round).len(), 1);
+}
+
+#[test]
+fn a_strip_of_just_the_resolution_stays_wherever_the_body_stands() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let b = rounded(cx);
+    let (lid, round) = (top(&b), wall(&b));
+    // The contact is at y = -8 + k + (1e-5 - 2), which no number is: the nearest one leaves
+    // 1e-5 less 3.8e-16 at home and less 2.5e-14 at 1000, and more than 1e-5 at 100000.
+    for (k, stored) in [(0., false), (1000., false), (100_000., true)] {
+        let mut out = b.edit();
+        out.transform(&Affine::translation(Vec3::Y * k), &d)
+            .unwrap();
+        let b = out.finish(&d).unwrap().0;
+        for up in [0., 0.5, -0.4] {
+            let by = Motion::Translate(Vec3::new(0., 1e-5 - 2., up));
+            let (moved, given) = both(&b, [lid, round], by, cx);
+            for out in moved {
+                let out = out.unwrap();
+                assert!((volume(&out.body, cx) - 400. * (20. + up)).abs() < 1e-7);
+                assert_eq!(out.changes.faces.kept(round).len(), 1);
+            }
+            // Of the surfaces the shorter strip is no edge, as the check reads it.
+            match given {
+                Ok(out) => {
+                    assert!(stored, "{k} {up}");
+                    assert!((volume(&out.body, cx) - 400. * (20. + up)).abs() < 1e-7);
+                    assert_eq!(out.changes.faces.kept(round).len(), 1);
+                }
+                Err(e) => {
+                    assert!(!stored && vanishes(&e), "{k} {up} {e:?}");
+                }
+            }
         }
     }
+}
+
+/// Far out a coordinate step is a tenth of the resolution and more. What is given there has the strip the
+/// motion leaves, or none where it leaves none; else it is refused by name.
+#[test]
+fn far_out_no_strip_the_motion_leaves_is_taken() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let b = rounded(cx);
+    let (lid, round) = (top(&b), wall(&b));
+    for k in [33_554_532., 4_294_967_396.] {
+        let mut out = b.edit();
+        out.transform(&Affine::translation(Vec3::Y * k), &d)
+            .unwrap();
+        let b = out.finish(&d).unwrap().0;
+        for left in [9.9e-6, 1.001e-5] {
+            let by = Motion::Translate(Vec3::new(0., left - 2., 0.5));
+            for out in both(&b, [lid, round], by, cx).0 {
+                match out {
+                    Ok(out) => {
+                        volume(&out.body, cx);
+                        assert_eq!(out.changes.faces.kept(round).is_empty(), left < 1e-5);
+                    }
+                    Err(e) => assert!(vanishes(&e) || touches(&e), "{k} {left} {e:?}"),
+                }
+            }
+        }
+    }
+}
+
+/// An edge or the round is left shorter or narrower than the resolution.
+fn vanishes(e: &OffsetError) -> bool {
+    match e {
+        OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
+            ReplaceRefusal::GapDoesNotClose { cause, .. },
+        ))) => matches!(cause, GapCause::EdgeVanishes { .. }),
+        OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { cause, .. }) => {
+            matches!(cause, Some(TopologyCause::Gap(GapCause::FaceCloses { .. })))
+        }
+        _ => false,
+    }
+}
+
+fn touches(e: &OffsetError) -> bool {
+    matches!(
+        e,
+        OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+            MoveRefusal::TouchesBlend { .. }
+        )))
+    )
+}
+
+/// The volume of a body with no finding. Whether an edge of just the resolution is longer than that may
+/// stay open.
+fn volume(b: &Brep, cx: &mut Cx<'_>) -> f64 {
+    let c = scx_check::check(b, cx, scx_check::Scope::Full).unwrap();
+    assert!(c.list.is_empty() && !c.ran_short(), "{c:?}");
+    assert_eq!(c.class, scx_check::Class::Solid);
+    scx_check::contract(b, cx, scx_check::Contacts::Manifold).unwrap();
+    let to = scx_mass::RelAccuracy::new(1e-10).unwrap();
+    let (mut s, mut all) = (Scratch::new(), Budget::unlimited());
+    scx_mass::volume(b, to, &mut s, &mut all, &Stop::new())
+        .unwrap()
+        .value
 }
 
 #[test]
@@ -255,9 +353,9 @@ fn a_round_that_runs_out_at_one_end_alone_is_never_taken_whole() {
         angle: turn,
         shift: Vec3::new(0., 10. * scx_num::fmath::tan(turn) + 5e-6 - 2., 0.5),
     };
-    for out in all(&b, by, cx).into_iter().flatten() {
-        valid(&out.body, cx);
-        assert_eq!(out.changes.faces.kept(wall(&b)).len(), 1);
+    for out in all(&b, by, cx) {
+        let e = out.unwrap_err();
+        assert!(vanishes(&e), "{e:?}");
     }
 }
 
@@ -287,7 +385,7 @@ fn a_wedge_that_lies_on_its_own_edge_is_not_given() {
                 }
                 Err(e) => {
                     refused += 1;
-                    assert!(!matches!(e, OffsetError::Exhausted | OffsetError::Stopped));
+                    assert!(vanishes(&e), "{e:?}");
                 }
             }
         }

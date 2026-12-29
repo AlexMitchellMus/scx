@@ -601,7 +601,7 @@ fn close(
 
 // One representable step at a point on the far rail, projected
 // along the travel direction. Shared by straight and circular lands.
-fn spacing(q: Point3, n: Vec3) -> f64 {
+pub(super) fn spacing(q: Point3, n: Vec3) -> f64 {
     let step = |t: f64| t.abs().next_up() - t.abs();
     step(q.x) * n.x.abs() + step(q.y) * n.y.abs() + step(q.z) * n.z.abs()
 }

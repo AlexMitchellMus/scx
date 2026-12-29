@@ -119,7 +119,7 @@
 //! halvings of an edge against itself, is [`Why::Ceiling`]. Each pair has at most one undecided
 //! entry, its first; a share spent after that is told apart from it ([`Found::short`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom, VertexId};
@@ -2209,6 +2209,19 @@ fn face<'a>(
         }
     }
     near.sort_unstable();
+    each_pair(body, f, &edges, near, budget, stop, out)
+}
+
+/// The pairs `near` of the face's `edges`, by index, each given an equal share of what is left.
+fn each_pair<'a>(
+    body: &Brep,
+    f: Face<'a>,
+    edges: &[Bound<'a>],
+    near: Vec<(usize, usize)>,
+    budget: &mut Budget,
+    stop: &Stop,
+    out: &mut Found,
+) -> Result<(), CheckError> {
     let n = near.len();
     for (k, (i, j)) in near.into_iter().enumerate() {
         let (Some(a), Some(b)) = (edges.get(i), edges.get(j)) else {
@@ -2219,7 +2232,7 @@ fn face<'a>(
         if i == j {
             own(body, f, a, &mut sub, stop, out)?;
         } else {
-            two(body, f, [a, b], &edges, &mut sub, stop, out)?;
+            two(body, f, [a, b], edges, &mut sub, stop, out)?;
         }
         // The pair's entry keeps its first reason; that its share ran out is told here.
         out.short |= sub.used() > share;
@@ -2438,6 +2451,88 @@ pub fn loops_crossed(
         }
     }
     Ok(None)
+}
+
+/// The part of [`loops_cross`](crate::loops_cross) that `face` has a hand in: its own edges against each other,
+/// and on each face beside it the edges the two share against all that face's. For a caller that knows which face
+/// it left thin; what stands elsewhere on the body is not read, and not told.
+///
+/// Every use and every pair met on the way takes a unit of `budget` and polls `stop`, one whose boxes lie
+/// apart too, so a face of many edges beside this one is paid for before it is read. A pair searched takes its
+/// search as well, an equal share of what is left at most.
+///
+/// # Errors
+///
+/// [`CheckError::Cancelled`] when `stop` is set. [`CheckError::Exhausted`] when `budget` runs out, and also when no
+/// finding is made and a pair's share ran out: an empty list always means that every pair was read to its end.
+pub fn loops_cross_beside(
+    body: &Brep,
+    face: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError> {
+    let step = |budget: &mut Budget, work: u64| {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        (budget.charge(work)).map_err(|e| CheckError::Exhausted { limit: e.limit })
+    };
+    let (mut own, mut faces) = (BTreeSet::new(), BTreeSet::from([face.id()]));
+    for u in face.uses() {
+        step(budget, 1)?;
+        own.insert(u.edge().id());
+        for fin in u.edge().fins() {
+            step(budget, 1)?;
+            faces.insert(fin.face);
+        }
+    }
+    let (mut read, mut out) = (Read::new(), Found::default());
+    let n = faces.len();
+    for (k, f) in faces.into_iter().filter_map(|f| body.face(f)).enumerate() {
+        for _ in f.uses() {
+            step(budget, 1)?;
+        }
+        let edges = match bounds(body, f, &mut read) {
+            Ok(edges) => edges,
+            Err(edge) => {
+                out.undecided.push(Undecided::NotFinite {
+                    edge,
+                    face: Some(f.id()),
+                });
+                continue;
+            }
+        };
+        let spans: usize = edges.iter().map(|e| e.spans.count() / A_UNIT).sum();
+        step(budget, spans as u64)?;
+        let mut near = Vec::new();
+        for (i, a) in edges
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| own.contains(&a.id))
+        {
+            for (j, b) in edges.iter().enumerate() {
+                step(budget, 1)?;
+                let asked = match i.cmp(&j) {
+                    std::cmp::Ordering::Equal => matches!(a.curve, Curve::Nurbs(_)),
+                    // two shared edges are one pair
+                    std::cmp::Ordering::Greater if own.contains(&b.id) => false,
+                    _ => gap(&a.bx, &b.bx) <= round_up(a.reach + b.reach),
+                };
+                if asked {
+                    near.push((i.min(j), i.max(j)));
+                }
+            }
+        }
+        near.sort_unstable();
+        let share = budget.remaining() / (n - k).max(1) as u64;
+        let mut sub = Budget::new(share);
+        each_pair(body, f, &edges, near, &mut sub, stop, &mut out)?;
+        step(budget, sub.used().min(share))?;
+    }
+    if out.list.is_empty() && (out.short || out.undecided.iter().any(Undecided::ran_short)) {
+        return Err(CheckError::Exhausted {
+            limit: budget.limit(),
+        });
+    }
+    Ok((out.list, out.undecided))
 }
 
 /// The parameters on `other` of a run's two ends, where one is the vertex a closed `other` starts and
