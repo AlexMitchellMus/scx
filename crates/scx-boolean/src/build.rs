@@ -92,6 +92,7 @@ mod run_on;
 mod seam_off;
 mod wafer;
 mod wedge;
+mod whole;
 
 /// Two uses' middles closer than this in uv are one place: a cut, not a seam.
 pub(crate) const SAME_UV: f64 = 1e-7;
@@ -4357,21 +4358,21 @@ fn splice(
     // (`Seams::KeptOnNet`), decided from its topology up front (PF3109: a ball inscribed in a
     // torus's tube, its face cut along the contact circle into two halves meeting a period apart
     // off the ball's own seam), as the pin completes a merged face's seam
-    // (`complete_merged_face_seam`).
+    // (`complete_merged_face_seam`). Pieces in frames of their own share no uv to read a period
+    // in: a run of their edges from pole to pole is kept for the seam ([`whole`], PF11801).
     if closes_whole(m, faces) {
         budget.charge(1)?;
+        let run = if one_surface(m, faces, survivor, kept) {
+            None
+        } else {
+            whole::slits(m, faces, survivor, budget, stop)?
+        };
+        let (seams, slits) = match &run {
+            Some(run) => (Seams::Kept, run.as_slice()),
+            None => (Seams::KeptOnNet, &[][..]),
+        };
         return spliced(
-            ops,
-            m,
-            faces,
-            survivor,
-            kept,
-            doc,
-            Seams::KeptOnNet,
-            &[],
-            None,
-            budget,
-            stop,
+            ops, m, faces, survivor, kept, doc, seams, slits, None, budget, stop,
         )?
         .map_err(refused);
     }
