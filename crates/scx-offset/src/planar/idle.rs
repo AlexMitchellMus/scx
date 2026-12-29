@@ -293,7 +293,7 @@ fn middle(ring: &Ring, budget: &mut Budget, stop: &Stop) -> Result<(Vec3, f64), 
     let o = get(&ring.pts, 0, ZERO);
     let (mut sum, mut span) = (ZERO, 0.0_f64);
     walk(ring.pts.iter(), budget, stop, |&p| {
-        sum = sum + (p - o);
+        sum += p - o;
         span = span.max((p - o).length());
     })?;
     let k = ring.pts.len().max(1) as f64;
@@ -495,7 +495,7 @@ mod tests {
     /// much under the top is in it.
     #[test]
     fn a_loop_far_out_is_not_moved_by_the_sum_of_its_corners() {
-        let z = 2_f64.powi(30) + 1.0 + 511.0 * 2_f64.powi(-22);
+        let z = 1_073_741_825.0 + 511.0 / 4_194_304.0;
         let round = |z: f64| {
             let at = |k: u32| {
                 let t = std::f64::consts::TAU * f64::from(k) / 1600.0;
@@ -577,7 +577,7 @@ mod tests {
     #[test]
     fn no_loop_near_a_side_is_told_wrongly() {
         let mut draw = scx_base::hash::Rng::new(11_837);
-        let mut some = move || (draw.next_u64() >> 11) as f64 / 2_f64.powi(53);
+        let mut some = move || draw.next_f64();
         let (tol, mut told_in, mut told_out) = (1e-5, 0, 0);
         for i in 0..40_000_u32 {
             let far = [0.0, 1e3, 1e5, 1e7][(i % 4) as usize];
