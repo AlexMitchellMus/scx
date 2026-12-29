@@ -1917,21 +1917,10 @@ fn section_clear(
     let end = if l.end() == 1 { over[1] } else { over[0] };
     let [a, b] = l.t();
     let (lo, hi) = (a.min(b).min(end), a.max(b).max(end));
-    let [r0, r1] = blend.supports();
-    let at = |t: f64| {
-        blend
-            .station_from(t, [r0.rail().point(t), r1.rail().point(t)])
-            .ok()
-    };
-    let mut paid = |n: usize| -> Result<(), crate::flat::Halt> {
-        stop.check().map_err(|_| crate::flat::Halt::Stopped)?;
-        budget
-            .charge(n as u64)
-            .map_err(crate::flat::Halt::Exhausted)
-    };
+    let mut paid = |n: usize| pay(n, budget, stop);
     if ends_read(run.proofs()).is_some() {
         paid(1)?;
-        let clear = at(0.5 * (a + b)).is_some_and(|mid| {
+        let clear = station_at(blend, 0.5 * (a + b)).is_some_and(|mid| {
             blend.section_behind(&mid, wall, tol)
                 && near_side(wall, back_along(run, l))
                     .is_some_and(|near| blend.section_behind(&mid, &near, 0.0))
@@ -1942,12 +1931,42 @@ fn section_clear(
         for i in 0..=CLEAR_STEPS {
             paid(1)?;
             let t = lo + (hi - lo) * (i as f64 / CLEAR_STEPS as f64);
-            if !at(t).is_some_and(|s| blend.section_behind(&s, wall, tol)) {
+            if !station_at(blend, t).is_some_and(|s| blend.section_behind(&s, wall, tol)) {
                 return Ok(false);
             }
         }
         return Ok(true);
     }
+    clear_over(blend, [lo, hi], wall, tol, budget, stop)
+}
+
+/// The station of `blend` at `t` its rails' own points lead to.
+fn station_at(blend: &scx_surface::blend::Blend, t: f64) -> Option<scx_surface::blend::Station> {
+    let [r0, r1] = blend.supports();
+    blend
+        .station_from(t, [r0.rail().point(t), r1.rail().point(t)])
+        .ok()
+}
+
+/// `n` units, and a look whether the call is stopped.
+fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), crate::flat::Halt> {
+    stop.check().map_err(|_| crate::flat::Halt::Stopped)?;
+    budget
+        .charge(n as u64)
+        .map_err(crate::flat::Halt::Exhausted)
+}
+
+/// Whether every section of `blend` over `[lo, hi]` is shown on the material's side of `wall` by
+/// more than `tol` ([`section_clear`]'s proof).
+fn clear_over(
+    blend: &scx_surface::blend::Blend,
+    [lo, hi]: [f64; 2],
+    wall: &SectionWall,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let mut paid = |n: usize| pay(n, budget, stop);
     // a stretch of one value is widened: the enclosure is over a stretch
     let (lo, hi) = if lo < hi {
         (lo, hi)
@@ -1972,7 +1991,11 @@ fn section_clear(
         left -= 1;
         paid(1)?;
         let m = 0.5 * (a + b);
-        let (Some(first), Some(mid), Some(last)) = (at(a), at(m), at(b)) else {
+        let (Some(first), Some(mid), Some(last)) = (
+            station_at(blend, a),
+            station_at(blend, m),
+            station_at(blend, b),
+        ) else {
             return Ok(false);
         };
         // a section that is not behind the wall in `f64` is not shown to be by halving
@@ -9596,8 +9619,8 @@ mod closing_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        BTreeMap, EdgeId, EndPlane, HIGHEST_ORDER, PlanError, decided, dropped, faces_round,
-        height_series, lifted, one_between, turn_of_two,
+        BTreeMap, CLEAR_PIECES, EdgeId, EndPlane, HIGHEST_ORDER, PlanError, SectionWall,
+        clear_over, decided, dropped, faces_round, height_series, lifted, one_between, turn_of_two,
     };
     use scx_brep::Document;
     use scx_curve::{Circle, Curve, Line};
@@ -9609,6 +9632,72 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_testkit::bodies::made;
+
+    /// PF11516: a run's sections are held to a wall all the way, not at its ends alone: a hole
+    /// between them cuts it, off the middle too. A wall a millionth of a micron past the tolerance is shown clear well within the bound on the pieces. The
+    /// walk is paid for as it goes, and a short grant and a stop end it.
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    fn a_run_is_held_to_a_wall_all_the_way() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let body = made::block(&Frame::WORLD, [mm(10.0), mm(8.0), mm(8.0)], &doc)
+            .unwrap()
+            .body;
+        let on = |p: Point3| p.y.abs() < 1e-9 && (p.z - 8.0).abs() < 1e-9;
+        let edge = body
+            .edges()
+            .find(|e| on(e.start().point()) && on(e.end().point()))
+            .unwrap()
+            .id();
+        let traced = crate::trace(
+            &body,
+            &crate::Chain::new(&body, &[edge]).unwrap(),
+            &crate::Size::Radius(mm(2.0)),
+            scx_surface::blend::Section::Circle,
+            mm(1e-4),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let run = &traced.runs()[0];
+        let (_, over) = run.along(&body).unwrap().curve(&body).unwrap();
+        let read = |wall: &SectionWall, tol, grant, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            clear_over(run.blend(), over, wall, tol, &mut budget, stop).map(|x| (x, budget.used()))
+        };
+        let end = |x: f64| SectionWall::Plane {
+            origin: Point3::new(x, 0.0, 0.0),
+            out: Vec3::X.map(Ivl::from),
+        };
+        let hole = |y: f64| SectionWall::Cylinder {
+            origin: Point3::new(3.3, y, 0.0),
+            axis: Vec3::Z.map(Ivl::from),
+            radius: 0.5,
+            within: false,
+        };
+        let (tol, free) = (1e-5, Stop::new());
+        for (wall, clear) in [
+            (end(12.0), true),
+            (end(5.0), false),
+            (end(10.0 + tol + 1e-9), true),
+            (end(10.0 + tol - 1e-9), false),
+            (hole(1.0), false),
+            (hole(-1.5), true),
+        ] {
+            let (is, used) = read(&wall, tol, 1000, &free).unwrap();
+            assert_eq!(is, clear, "{wall:?}");
+            assert!(used < CLEAR_PIECES as u64 / 2, "{wall:?}: {used}");
+            for grant in [0, used - 1] {
+                let short = read(&wall, tol, grant, &free);
+                assert!(matches!(short, Err(PlanError::Exhausted(_))), "{short:?}");
+            }
+        }
+        let stop = Stop::new();
+        stop.set();
+        let stopped = read(&end(12.0), tol, 1000, &stop);
+        assert!(matches!(stopped, Err(PlanError::Stopped)), "{stopped:?}");
+    }
 
     /// PF11516 (t2 1379D): the faces round a corner are read once each, in the order its edges give them,
     /// and paid for before they are read; a short grant and a stop end the walk.
