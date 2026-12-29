@@ -282,7 +282,7 @@ fn parts(
             None => None,
         };
     }
-    let accuracy = LoopAccuracy::read(&d, root);
+    let accuracy = model_tolerance(&d, root);
     for b in at.into_iter().flat_map(At::children) {
         let index = out.bodies.len();
         let id = b.number();
@@ -498,7 +498,7 @@ struct Restated<'t, 'a> {
     /// The elements with an identifier, by number.
     marked: Vec<At<'t, 'a>>,
     /// The product's distance for distinguishing coordinates, separate from build accuracy.
-    accuracy: R<LoopAccuracy>,
+    accuracy: R<Option<f64>>,
     /// Candidate joins, with whether the ends are exactly coincident.
     corners: Vec<(LoopGap, bool)>,
     /// Breaks not covered by the file, with the QIF face and its loop index.
@@ -515,7 +515,7 @@ fn body<'t, 'a>(
     used: &mut BTreeSet<u32>,
     opts: &ReadOptions,
     cx: &mut Cx<'_>,
-    accuracy: &R<LoopAccuracy>,
+    accuracy: &R<Option<f64>>,
     out: &mut Model,
 ) -> R<Vec<ModelBody>> {
     let id = b.number().ok_or(Unread::Id)?;
@@ -927,7 +927,7 @@ impl<'t, 'a> Restated<'t, 'a> {
         let x = need(d.named(a, "Point")?, "XYZ")?;
         let y = need(d.named(b, "Point")?, "XYZ")?;
         let [p, q] = [d.point(x)?, d.point(y)?];
-        let accuracy = self.accuracy.as_ref().map_err(Clone::clone)?;
+        let distinct = self.accuracy.clone()?;
         let same = same_place(x, y);
         let distance = if same {
             Ivl::from(0.0)
@@ -937,12 +937,8 @@ impl<'t, 'a> Restated<'t, 'a> {
         let gap = LoopGap {
             loop_id,
             vertices,
-            distance_mm: if same {
-                distance
-            } else {
-                distance / known(accuracy.scale)
-            },
-            model_tolerance_mm: accuracy.distinct.map(|t| t / accuracy.scale),
+            distance_mm: distance,
+            model_tolerance_mm: distinct,
         };
         if !gap.distance_mm.is_finite() {
             return Err(Unread::Number);
@@ -950,10 +946,10 @@ impl<'t, 'a> Restated<'t, 'a> {
         if !same {
             // At the stated distance the coordinates are already distinct (QIF 3.0
             // ProductHeaderType). The build's default tolerance grants no such join.
-            if accuracy.distinct.is_none_or(|t| distance.hi >= known(t).lo) {
+            if distinct.is_none_or(|t| distance.hi >= known(t).lo) {
                 return Ok(Some(gap));
             }
-            if distance.hi > MAX_ACCURACY || gap.distance_mm.hi > MAX_ACCURACY {
+            if distance.hi > MAX_ACCURACY {
                 return Ok(None);
             }
         }
@@ -1106,38 +1102,21 @@ impl<'t, 'a> Restated<'t, 'a> {
     }
 }
 
-/// Coordinate differences and `ModelTolerance` have the same scale. Compare in stored
-/// units converted to mm and take the scale out of the distances reported to the caller.
-#[derive(Clone, Copy)]
-struct LoopAccuracy {
-    distinct: Option<f64>,
-    scale: f64,
-}
-
-impl LoopAccuracy {
-    fn read(d: &Document<'_, '_>, root: At<'_, '_>) -> R<Self> {
-        let mut accuracy = Self {
-            distinct: None,
-            scale: 1.0,
-        };
-        if let Some(product) = may(root, "Product")?
-            && let Some(h) = may(product, "Header")?
-        {
-            if let Some(scale) = may(h, "ScaleCoefficient")? {
-                accuracy.scale = super::units::exact(scale.text())
-                    .filter(|s| *s > 0.0)
-                    .ok_or(Unread::Number)?;
-            }
-            if let Some(t) = may(h, "ModelTolerance")? {
-                let value = d.length(t)?;
-                if value < 0.0 || !(value / accuracy.scale).is_finite() {
-                    return Err(Unread::Number);
-                }
-                accuracy.distinct = Some(value);
-            }
-        }
-        Ok(accuracy)
+/// The product's `ModelTolerance`, mm: a length of the product as its points are, by the same unit
+/// and scale.
+fn model_tolerance(d: &Document<'_, '_>, root: At<'_, '_>) -> R<Option<f64>> {
+    let stated = match may(root, "Product")? {
+        Some(product) => match may(product, "Header")? {
+            Some(header) => may(header, "ModelTolerance")?,
+            None => None,
+        },
+        None => None,
+    };
+    let distinct = stated.map(|t| d.length(t)).transpose()?;
+    if distinct.is_some_and(|t| t < 0.0) {
+        return Err(Unread::Number);
     }
+    Ok(distinct)
 }
 
 /// Both XYZ triples have passed the point reader. Compare them as written in one unit:

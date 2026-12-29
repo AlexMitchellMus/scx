@@ -23,6 +23,7 @@ use scx_surface::Surface;
 
 use crate::bodies::{self, V, all, block, edge_at, frame, run};
 use crate::model::{certified, document, kept, uuid};
+use crate::scale::extent;
 use crate::tree::Node;
 
 pub fn read(text: &str) -> Model {
@@ -634,7 +635,7 @@ fn a_surface_turned_by_its_parameters_is_the_same_solid() {
 
 /// A square sheet with a separate point and vertex for each end of each edge, as on
 /// the reference planes of the NIST files in #1436. Edge 40 can run against its use.
-fn separate_ends(turned: bool) -> String {
+pub fn separate_ends(turned: bool) -> String {
     let places = ["0 0 0", "10 0 0", "10 10 0", "0 10 0"];
     let mut points = String::new();
     let mut vertices = String::new();
@@ -704,6 +705,11 @@ fn both_numbers_and_identifiers_at_each_corner_survive() {
         assert_eq!(m.bodies.len(), 1);
         let b = &m.bodies[0];
         as_written("square", &b.built);
+        // Ten inches, stored twice as large.
+        let side = if turned { 127.0 } else { 10.0 };
+        let [low, high] = extent(&b.built.body);
+        assert_eq!(low, [0.0; 3]);
+        assert!((high[0] - side).abs() < 1e-12 && (high[1] - side).abs() < 1e-12);
         assert_eq!(b.built.kind, SolidOrSheet::Sheet);
         assert_eq!(b.built.body.vertices().count(), 4);
         assert_eq!(b.built.body.edges().count(), 4);
@@ -2469,4 +2475,46 @@ fn spherical_sizes_and_standards_come_back() {
             }
         }
     }
+}
+
+/// The last corner lies beside the end of the edge before it, and its own edge ends there with it.
+/// A gap the file covers is not hidden in the body: the one vertex is as inaccurate as it is far
+/// from that edge. Past the 0.05 mm that a build may allow, the file's word closes nothing.
+#[test]
+fn a_covered_gap_beside_the_curve_is_the_vertexs_stated_accuracy() {
+    let beside = |gap: &str, tolerance: &str| {
+        let text = put(
+            &at_closure("0", tolerance),
+            r#"<Point id="10">"#,
+            "<XYZ>0 0 ",
+            &format!("<XYZ>0 {gap} "),
+        );
+        let end = "<EndPoint>0 0 0</EndPoint>";
+        assert!(text.contains(end));
+        read(&text.replacen(end, &format!("<EndPoint>0 {gap} 0</EndPoint>"), 1))
+    };
+    for gap in ["0.0002", "0.02"] {
+        let m = beside(gap, "0.04");
+        assert_eq!(m.skipped, []);
+        let built = &m.bodies[0].built;
+        assert!(built.findings.is_clean(), "{:?}", built.findings.list);
+        assert_eq!(built.raised.len(), 1);
+        let stated: Vec<f64> = built
+            .body
+            .vertices()
+            .filter_map(|v| v.accuracy())
+            .map(|a| a.acc.length().mm())
+            .collect();
+        // Stored twice as large as it is.
+        let far = gap.parse::<f64>().unwrap() / 2.0;
+        assert!(
+            matches!(stated[..], [a] if (a - far).abs() < 1e-5 * far),
+            "{stated:?}"
+        );
+        let distance = m.loop_joins[0].distance_mm;
+        assert!(distance.lo <= far && far <= distance.hi);
+    }
+    let m = beside("0.16", "0.2");
+    assert!(m.bodies.is_empty() && m.loop_joins.is_empty());
+    assert!(matches!(m.skipped[0].why, Unread::Unbuilt(_)));
 }

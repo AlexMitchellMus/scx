@@ -7,7 +7,7 @@ use scx_qif::read::{ReadOptions, Unread, model};
 use scx_step::pmi::TargetKind;
 
 use crate::bodies::{V, all, block, run};
-use crate::read::{names, plain, plate_text, put, read, truth, vol};
+use crate::read::{names, plain, plate_text, put, read, separate_ends, truth, vol};
 
 /// `text` with the header `inner` in its product.
 pub fn headed(text: &str, inner: &str) -> String {
@@ -178,4 +178,52 @@ fn a_scale_that_is_none_is_refused_by_name() {
     let m = read(&scaled(&text, "1e308"));
     assert!(m.bodies.is_empty());
     assert_eq!(m.skipped[0].why, Unread::Unit);
+}
+
+/// Joining the ends of a loop leaves the sheet the size the document gives it. The square is stored
+/// with a side of 10, whichever way its first edge runs, and its last corner 0.0002 beside its
+/// first, which the stored `ModelTolerance` of 0.0004 covers: the gap has the same scale.
+#[test]
+fn a_sheet_with_joined_corners_has_its_own_size() {
+    for turned in [false, true] {
+        let text = separate_ends(turned);
+        let text = put(&text, r#"<Point id="10">"#, "<XYZ>0 ", "<XYZ>0.0002 ");
+        for (unit, text) in [(1.0, text.clone()), (25.4, in_inches(&text))] {
+            for (coefficient, by) in [("1", 1.0), ("2", 2.0), ("0.5", 0.5)] {
+                let name = format!("{turned} {unit} {coefficient}");
+                let m = read(&headed(
+                    &text,
+                    &format!(
+                        "<ScaleCoefficient>{coefficient}</ScaleCoefficient>\
+                         <ModelTolerance>0.0004</ModelTolerance>"
+                    ),
+                ));
+                assert_eq!(m.skipped, [], "{name}");
+                let built = &m.bodies[0].built;
+                assert!(built.findings.is_clean(), "{name}");
+                let [low, high] = extent(&built.body);
+                let side = 10.0 * unit / by;
+                for (x, real) in low
+                    .into_iter()
+                    .chain(high)
+                    .zip([0.0, 0.0, 0.0, side, side, 0.0])
+                {
+                    assert!((x - real).abs() <= 1e-14 * side, "{name}: {x} {real}");
+                }
+                assert_eq!(m.loop_joins.len(), 4, "{name}");
+                let apart: Vec<_> = m
+                    .loop_joins
+                    .iter()
+                    .filter(|g| g.distance_mm.hi > 0.0)
+                    .collect();
+                let [gap] = apart[..] else {
+                    panic!("{name}: {apart:?}")
+                };
+                let far = 0.0002 * unit / by;
+                assert!((gap.distance_mm.mid() - far).abs() < 1e-12, "{name}");
+                let distinct = gap.model_tolerance_mm.unwrap();
+                assert!((distinct - 2.0 * far).abs() < 1e-15, "{name}");
+            }
+        }
+    }
 }
