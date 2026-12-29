@@ -5,7 +5,7 @@
 
 **Purpose:** The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both.
 
-**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 790 (790 with a doc comment)
+**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 791 (791 with a doc comment)
 
 ### Entry-point functions
 
@@ -120,6 +120,7 @@
 | `Brep::span_points` | `fn span_points(&self) -> Vec<Point3>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The points a body's size is read from: its vertices, and each edge's curve at a quarter, a half and three quarters of its interval (a collapsed edge adds none), finite ones only. |
 | `Brep::span` | `fn span(&self) -> f64` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The body's size (mm): the diagonal of the axis box of `Brep::span_points`, as the pin measures a body for its tolerances (a display mesh's chord is a thousandth of it). |
 | `Brep::faces_meeting` | `fn faces_meeting(&self, b: Extent3d) -> impl ExactSizeIterator<Item = Face<'_>>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The faces whose box (`Face::bounding_box`) meets `b`, and every face with no box, in id order: every face with a point within the resolution of `b` is among them. |
+| `Brep::read_boxes_by` | `fn read_boxes_by<E>(&self, mut pay: impl FnMut(usize) -> Result<(), E>) -> Result<(), E>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | Pays for the body's boxes and builds them, so that the searches after it only walk them: `pay` is told, before each is read, of every slot of a face, edge or vertex (a freed one too), every loop and use, the region and the surface of each face, the points of each edge's curve, and the tree. |
 | `Brep::face_tree` | `fn face_tree(&self) -> FaceTree<'_>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The face box tree `faces_meeting` walks, read-only: for a query that descends two bodies' trees together (research 74 §48). Built on first read. |
 | `Brep::shed_cells` | `fn shed_cells(&mut self)` | [brep.rs](../../crates/scx-brep/src/brep.rs) | Empties every cell: the body cells, and the cells of each record this body alone holds. What is shed is filled again on the next read that needs it. |
 | `Brep::note_all` | `fn note_all(&mut self, from: &Brep)` | [brep.rs](../../crates/scx-brep/src/brep.rs) | Adds `from`'s notes (`Brep::noted`) to this body's, those it has already kept once: for an operation whose result reads a body it neither builds on nor takes as an operand (a body its tools were sized or placed from), so the notes made building that body are the result's too (row PF3476). |

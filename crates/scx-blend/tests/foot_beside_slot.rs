@@ -28,6 +28,7 @@ use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 
+use crate::sc::b3;
 use crate::sc::{cut, cylinder, edge_at, extrude_in, frame, mm, rect, sound, union, vol};
 
 /// The floor between the rib and the slot.
@@ -323,5 +324,196 @@ fn a_slot_that_ends_inside_the_round_s_length_is_refused() {
     );
     for proofs in [Proofs::Prove, Proofs::Sample] {
         assert!(asked(&b, feet(&b, &HOME, &[1.0]), 3.25, proofs).is_err());
+    }
+}
+
+/// Row `PF12133`: ends of the edge that are no planes. The rib and the slot run the slab's whole length;
+/// the slab ends on a cylinder along `y`. What stands past the end, a tower on a foot under the slab
+/// carried on, is not in the ball's way.
+///
+/// The fill over the foot at `u` is `h - sqrt(r² - (r - u)²)` high and runs to the end's surface there.
+#[test]
+fn a_patch_of_the_slot_s_floor_near_a_curved_end_holds_the_ball() {
+    let slot = Slot {
+        z: [-1.0, 21.0],
+        ..SLOT
+    };
+    let y = [0.0, 1.0, 0.0];
+    let whole = part(&HOME, slot, &[1.0], 20.0).0;
+    let r = 3.25_f64;
+    let h = (r * r - (r - G) * (r - G)).sqrt();
+    // the end's axis `(x, z)` and radius
+    for (x, z, a) in [(4.0, -24.0, 40.0), (-12.0, -26.0, 45.0)] {
+        let tool = cylinder([x, -17.0, z], y, a, 40.0);
+        let end = |b: &Brep| b3::op(b, &tool, scx_boolean::BooleanOp::Intersect);
+        let long = |u: f64| z + (a * a - (4.0 + u - x) * (4.0 + u - x)).sqrt();
+        let n = 20_000;
+        let fill = (0..n)
+            .map(|i| {
+                let u = (f64::from(i) + 0.5) * G / f64::from(n);
+                (h - (r * r - (r - u) * (r - u)).sqrt()) * long(u) * G / f64::from(n)
+            })
+            .sum::<f64>();
+        let clear = end(&whole);
+        // a patch of the slot's floor under the ball's lowest place, 0.511 deep
+        let top = long(G).min(long(0.0));
+        let near = |lo: f64, deep: f64| {
+            let patch = HOME.block([4.0 + r - 0.4, -7.0, lo], [4.0 + r + 0.4, -deep, lo + 0.5]);
+            end(&union(&whole, &patch))
+        };
+        let twin = |b: &Brep| scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+        for (what, clear, held) in [
+            ("a patch it clears", near(top - 0.6, 0.8), vec![]),
+            (
+                "a tower past the end",
+                union(
+                    &union(&clear, &HOME.block([-4.0, -16.0, 1.0], [20.0, -12.0, 22.0])),
+                    &HOME.block([5.0, -13.0, 19.0], [12.0, 3.0, 21.0]),
+                ),
+                vec![],
+            ),
+            (
+                "as drawn",
+                clear.clone(),
+                [0.6, 3.0, 9.0].map(|d| near(top - d, 0.3)).to_vec(),
+            ),
+            ("nets", twin(&clear), vec![twin(&near(top - 0.6, 0.3))]),
+        ] {
+            let what = format!("{what}, end {x} {z} {a}");
+            let foot = |b: &Brep| vec![edge_at(b, [4.0, 0.0, 1.0])];
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                match asked(&clear, foot(&clear), r, proofs) {
+                    Ok(done) => {
+                        let off = (vol(&done) - vol(&clear) - fill).abs();
+                        eprintln!("{what}, {proofs:?}: off {off:e}");
+                        assert!(off < 1e-5, "{what}, {proofs:?}: off by {off:e}");
+                        sound(&what, &done);
+                    }
+                    Err(e) => panic!("{what}, {proofs:?}: {e}"),
+                }
+                for (i, b) in held.iter().enumerate() {
+                    let e = asked(b, foot(b), r, proofs).map(|d| vol(&d) - vol(b));
+                    assert!(e.is_err(), "{what}, patch {i}, {proofs:?}: {e:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The other end square, and a run so short that no stretch of it is out of both ends' reach; and an end
+/// plane that runs out by as much as the ball is wide, where the ball beyond the edge stands farther out
+/// than the fill does.
+#[test]
+fn a_patch_by_a_square_end_on_a_short_run_or_past_a_leaning_plane_holds_the_ball() {
+    let slot = Slot {
+        z: [-1.0, 21.0],
+        ..SLOT
+    };
+    let r = 3.25_f64;
+    let whole = part(&HOME, slot, &[1.0], 20.0).0;
+    let patch = |b: &Brep, z: [f64; 2], deep: f64| {
+        union(
+            b,
+            &HOME.block([4.0 + r - 0.4, -7.0, z[0]], [4.0 + r + 0.4, -deep, z[1]]),
+        )
+    };
+    let lens = |b: &Brep| {
+        let tool = cylinder([-12.0, -17.0, -26.0], [0.0, 1.0, 0.0], 45.0, 40.0);
+        b3::op(b, &tool, scx_boolean::BooleanOp::Intersect)
+    };
+    let short = |b: &Brep| cut(b, &HOME.block([-31.0, -17.0, -1.0], [31.0, 10.0, 13.0]));
+    // all beyond the plane `z` = 12 + `x` - 4 off
+    let leaning = |b: &Brep| {
+        let half = (0.5_f64).sqrt();
+        let plane = frame([4.0, 0.0, 12.0], [-half, 0.0, half], [0.0, 1.0, 0.0]);
+        let tool = extrude_in(
+            &plane,
+            rect([-60.0, -60.0], [60.0, 60.0]),
+            vec![],
+            0.0,
+            80.0,
+        );
+        cut(b, &tool)
+    };
+    let foot = |b: &Brep, z: f64| vec![edge_at(b, [4.0, 0.0, z])];
+    for (what, z, clear, held) in [
+        (
+            "a square end",
+            1.0,
+            lens(&patch(&whole, [0.2, 0.7], 0.8)),
+            lens(&patch(&whole, [0.2, 0.7], 0.3)),
+        ),
+        (
+            "a short run",
+            14.0,
+            short(&lens(&patch(&whole, [13.6, 14.1], 0.8))),
+            short(&lens(&patch(&whole, [13.6, 14.1], 0.3))),
+        ),
+        (
+            "a leaning plane",
+            1.0,
+            leaning(&patch(&whole, [14.0, 14.6], 0.8)),
+            leaning(&patch(&whole, [14.0, 14.6], 0.3)),
+        ),
+    ] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let done = asked(&clear, foot(&clear, z), r, proofs)
+                .unwrap_or_else(|e| panic!("{what}, {proofs:?}: {e}"));
+            assert!(vol(&done) > vol(&clear) + 1.0, "{what}, {proofs:?}");
+            sound(what, &done);
+            let e = asked(&held, foot(&held, z), r, proofs).map(|d| vol(&d) - vol(&held));
+            assert!(
+                matches!(
+                    e,
+                    Err(InsertError::TooLarge { .. } | InsertError::Unrolled { .. })
+                ),
+                "{what}, {proofs:?}: {e:?}"
+            );
+        }
+    }
+}
+
+/// Short of the work the round takes, the answer is that the budget is spent: never that the ball does
+/// not rest, though the check's own extrusion or Boolean ran out.
+#[test]
+fn a_round_short_of_its_budget_says_so() {
+    let (b, _) = part(
+        &Place {
+            turn: 0.6131,
+            ..HOME
+        },
+        SLOT,
+        &[1.0],
+        8.0,
+    );
+    let at = Place {
+        turn: 0.6131,
+        ..HOME
+    };
+    let on = |grant: u64| {
+        let settings = Settings::new().with_budget(grant);
+        let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ask = BlendAsk {
+            edges: feet(&b, &at, &[1.0]),
+            size: Size::Radius(mm(3.25)),
+            section: Section::Circle,
+        };
+        blend(&b, &[ask], &mut cx).map(|d| d.done.report.work)
+    };
+    // the grant that is enough: a step's own share of it is told at once, so more than what is reported
+    let mut enough = on(u64::MAX).unwrap();
+    while on(enough).is_err() {
+        enough *= 2;
+    }
+    for i in 1..60 {
+        let grant = enough * i / 60;
+        if let Err(e) = on(grant) {
+            assert_eq!(
+                e.kind(),
+                scx_num::error::ErrorKind::Exhausted,
+                "{grant} of {enough}: {e}"
+            );
+        }
     }
 }
