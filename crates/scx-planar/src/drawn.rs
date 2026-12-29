@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! A region from loops as a sketch draws them ([`Region::drawn`], PF2595): the pin's profile
-//! takes two loop shapes that [`Region::new`] refuses, and here each is put in the form a
+//! takes loop shapes that [`Region::new`] refuses, and here each is put in the form a
 //! region holds, with a map from the region's segments back to the ones given.
 //!
 //! - **A whole circle in a loop with other segments**, the loop running into the circle at
@@ -23,6 +23,13 @@
 //!   twice): a small loop at the cut is within the reach of the halves' joint, which their
 //!   contact does not look into (issue #738).
 //!
+//! - **Loops that touch part way along their segments** (PF10442: a hole against the side of a
+//!   slot, two holes side by side, a hole's corner on the outline, an outline that comes back to
+//!   its own side). Each gets a vertex at the touch ([`crate::drawn_touches`]), and the region a
+//!   pinch there, as where the loops were drawn with that vertex. A gap or an overlap under the
+//!   resolution is a touch. The pin's profile takes such loops as they are and puts no edge at the
+//!   touch in the solid, which its own full check then refuses.
+//!
 //! A whole circle of the outer loop that lies outside it (a disc touching the outline from
 //! outside, an outward lobe) is taken out the same way, and proved by the same checks to
 //! touch the rest only at its seam, wedges clear, outside the outer loop with the outer loop
@@ -31,7 +38,8 @@
 //! faces sharing that vertex in scx's B-rep (a face's loop never passes a vertex twice).
 //!
 //! What is still refused, each by its typed cause: a loop of whole circles only, a circle
-//! next to another circle, and a circle that bounds neither a hole of the region touching its
+//! next to another circle, loops whose touches cut the region in two (a hole from one side of a plate
+//! to the other) or join two parts of the material, and a circle that bounds neither a hole of the region touching its
 //! loop nor a lobe (an island inside a hole, a circle from a hole's loop outside the outer
 //! loop, a circle round the whole outline): [`PlanarError::CircleWithOthers`]. Errors from the region's checks name the segments as
 //! given.
@@ -171,6 +179,9 @@ impl Region {
     /// is [`Region::new`]'s region, every segment its own. A whole circle of the outer loop
     /// that lies outside it is a lobe ([`Drawn::lobes`]), a region of its own joined to the
     /// rest at its seam ([`Drawn::joints`]).
+    /// Loops that touch part way along their segments, or one that touches itself there, get a
+    /// vertex at the touch, a pinch: the pieces of a segment on either side of it are both of the
+    /// one given ([`Drawn::given`]).
     ///
     /// # Errors
     ///

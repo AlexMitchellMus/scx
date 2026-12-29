@@ -76,5 +76,6 @@ mod slab_fill;
 mod spline;
 mod surely_one_curve;
 mod tangent_touch;
+mod touching_loops;
 mod tp_src_e;
 mod wire3d;
