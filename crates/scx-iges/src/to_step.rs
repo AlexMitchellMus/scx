@@ -214,9 +214,9 @@ impl Nurbs {
     }
     /// The part from `v0` to `v1`, an entity's start and end parameters: an end past the knots'
     /// is the knots' end, one within rounding of a knot is that knot. Parameters that name no part
-    /// (absent, equal or the wrong way round) leave the whole curve; `None` where the knots are
+    /// (absent, equal, the wrong way round, or all of it) give `None`, and so do knots that are
     /// not those of a curve that can be cut.
-    fn between(self, v0: f64, v1: f64) -> Option<Nurbs> {
+    fn between(&self, v0: f64, v1: f64) -> Option<Nurbs> {
         /// An end is a knot within this share of the whole range: a cut beside a knot would
         /// leave a span too short to tell from none.
         const AT_KNOT: f64 = 1e-9;
@@ -233,13 +233,13 @@ impl Nurbs {
                 .unwrap_or(v)
         };
         if v0.is_nan() || v1.is_nan() || v0 >= v1 {
-            return Some(self);
+            return None;
         }
         let (a, b) = (end(v0), end(v1));
         if a >= b || (a <= lo && b >= hi) {
-            return Some(self);
+            return None;
         }
-        let knots = KnotVector::new(self.deg, self.knots).ok()?;
+        let knots = KnotVector::new(self.deg, self.knots.clone()).ok()?;
         let (points, weights) = self.pts.iter().map(|h| ([h[0], h[1], h[2]], h[3])).unzip();
         let part = NurbsCurve::from_homogeneous(knots, points, weights)
             .ok()?
@@ -431,6 +431,10 @@ struct Tr<'f> {
     composites: Vec<i64>,
     /// The B-splines of segments ([`Shape::Spline`]).
     splines: Vec<Nurbs>,
+    /// B-spline curves cut to their stated range so far.
+    cuts: usize,
+    /// Read B-spline curves whole, whatever range they state.
+    whole: bool,
     /// Trim gaps left open (past [`MAX_TRIM_GAP`]).
     open_gaps: usize,
     /// The colours of restated faces and solids, by STEP entity.
@@ -544,6 +548,43 @@ impl<'f> Tr<'f> {
         Ok(out)
     }
 
+    /// The curve `seq` with its B-splines whole, whatever range they state.
+    fn whole_curve(&mut self, seq: i64, xf: &Xf, depth: usize) -> R<Vec<Seg>> {
+        self.reading_whole(|t| t.curve(seq, xf, depth))
+    }
+
+    fn reading_whole<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        let was = core::mem::replace(&mut self.whole, true);
+        let out = read(self);
+        self.whole = was;
+        out
+    }
+
+    /// The pieces of a trim loop as `read` gives them. Some files state a range that is not
+    /// their curves' (0 to 1 over knots that run further): where the pieces don't meet as they
+    /// are stated, and more or as many of them do with their B-splines whole, those are taken.
+    fn trim_loop(&mut self, read: impl Fn(&mut Self) -> R<Vec<Seg>>) -> R<Vec<Seg>> {
+        let before = self.cuts;
+        let stated = read(self)?;
+        if self.cuts == before {
+            return Ok(stated);
+        }
+        let tol = self.tol;
+        let open = |l: &[Seg]| {
+            let next = l.iter().cycle().skip(1);
+            let miss = |(p, n): (&Seg, &Seg)| !meets(p.b, n.a, p.length().min(n.length()), tol);
+            l.iter().zip(next).filter(|j| miss(*j)).count()
+        };
+        let open_stated = open(&stated);
+        if open_stated == 0 {
+            return Ok(stated);
+        }
+        Ok(match self.reading_whole(read) {
+            Ok(whole) if open(&whole) <= open_stated => whole,
+            _ => stated,
+        })
+    }
+
     fn curve_parts(&mut self, seq: i64, xf: &Xf, depth: usize) -> R<Vec<Seg>> {
         let de = self.de(seq)?;
         let x = xf.then(&self.own_xf(seq)?);
@@ -586,7 +627,8 @@ impl<'f> Tr<'f> {
                 r
             }
             126 => {
-                let nb = self.nurbs_curve(seq, &x, self.unit)?;
+                let (nb, cut) = self.nurbs_curve(seq, &x, self.unit)?;
+                self.cuts += usize::from(cut);
                 let (t0, t1) = nb.range();
                 for k in 0..=4 {
                     nb.eval(t0 + (t1 - t0) * f64::from(k) / 4.0)
@@ -704,8 +746,9 @@ impl<'f> Tr<'f> {
     }
 
     /// A rational B-spline curve (126) from its start to its end parameter, points scaled by
-    /// `unit` and placed by `x`.
-    fn nurbs_curve(&self, seq: i64, x: &Xf, unit: f64) -> R<Nurbs> {
+    /// `unit` and placed by `x`, and whether that is only a part of its spline. While
+    /// [`Tr::whole`] is set the spline is read whole.
+    fn nurbs_curve(&self, seq: i64, x: &Xf, unit: f64) -> R<(Nurbs, bool)> {
         /// Knot spans shorter than this are moved onto (0, 1).
         const MIN_KNOT_SPAN: f64 = 1e-4;
         let de = self.de(seq)?;
@@ -734,16 +777,19 @@ impl<'f> Tr<'f> {
         if knots.windows(2).any(|w| matches!(w, [a, b] if b < a)) {
             return Err(bad());
         }
-        let mut nb = Nurbs { deg: m, knots, pts };
+        let nb = Nurbs { deg: m, knots, pts };
         let (a, b) = nb.range();
         if b.is_nan() || a.is_nan() || b <= a {
             return Err(bad());
         }
         // V0 and V1 follow the points.
         let v = base_p + 3 * (k + 1);
-        if let (Ok(v0), Ok(v1)) = (self.n(seq, v), self.n(seq, v + 1)) {
-            nb = nb.between(v0, v1).ok_or_else(bad)?;
-        }
+        let part = match (self.n(seq, v), self.n(seq, v + 1)) {
+            (Ok(v0), Ok(v1)) if !self.whole => nb.between(v0, v1),
+            _ => None,
+        };
+        let cut = part.is_some();
+        let mut nb = part.unwrap_or(nb);
         let (a, b) = nb.range();
         // Some exporters write a curve over a knot span of 1e-7 or less, which the STEP side
         // reads as a single value. Moving the knots onto (0, 1) keeps the curve's shape; nothing
@@ -754,7 +800,7 @@ impl<'f> Tr<'f> {
                 *k = (*k - a) * scale;
             }
         }
-        Ok(nb)
+        Ok((nb, cut))
     }
 
     /// A surface entity as a STEP surface (cached by entity and placement).
@@ -933,7 +979,8 @@ impl<'f> Tr<'f> {
                 })
             }
             120 => {
-                // Axis line, generatrix, start and end angles (the face's trim bounds the turn).
+                // Axis line, generatrix, start and end angles (the face's trim bounds the turn,
+                // and how much of the generatrix is used).
                 let axis = self.i(seq, 1)?;
                 let generatrix = self.i(seq, 2)?;
                 if self.de(axis)?.typ != 110 {
@@ -945,7 +992,7 @@ impl<'f> Tr<'f> {
                 if self.de(generatrix)?.typ == 100 {
                     return self.revolved_arc(generatrix, &x, a, d);
                 }
-                let segs = self.curve(generatrix, &x, 1)?;
+                let segs = self.whole_curve(generatrix, &x, 1)?;
                 let [seg] = segs.as_slice() else {
                     return Err(self.unsupported(generatrix));
                 };
@@ -963,11 +1010,15 @@ impl<'f> Tr<'f> {
                 let [seg] = segs.as_slice() else {
                     return Err(self.unsupported(directrix));
                 };
+                // From where the directrix is stated to start. The face's trim bounds how much of it
+                // is used.
                 let end = x.point(self.pt(seq, 2)?);
                 let v = sub(end, seg.a);
                 let d = unit(v).ok_or_else(deg)?;
+                let whole = self.whole_curve(directrix, &x, 1)?;
+                let profile = whole.first().unwrap_or(seg);
                 Ok(Surface::Extrusion {
-                    profile: Arc::clone(&seg.curve),
+                    profile: Arc::clone(&profile.curve),
                     vector: Vector {
                         orientation: d,
                         magnitude: norm(v),
@@ -991,7 +1042,7 @@ impl<'f> Tr<'f> {
             110 => self.pt_in(seq, 1, 1.0)?,
             100 => [self.n(seq, 4)?, self.n(seq, 5)?, self.n(seq, 1)?],
             126 => {
-                let nb = self.nurbs_curve(seq, &Xf::ID, 1.0)?;
+                let (nb, _) = self.nurbs_curve(seq, &Xf::ID, 1.0)?;
                 nb.eval(nb.range().0)
                     .ok_or_else(|| de.refuse(Malformed::Spline))?
             }
@@ -1636,7 +1687,17 @@ fn brep_edge(t: &mut Tr<'_>, sw: &mut Sewer, list: i64, ndx: i64, xf: &Xf) -> R<
     };
     let a = vertex(t, t.i(list, base + 1)?, t.i(list, base + 2)?)?;
     let b = vertex(t, t.i(list, base + 3)?, t.i(list, base + 4)?)?;
-    let segs = t.curve(curve, xf, 0)?;
+    let before = t.cuts;
+    let mut segs = t.curve(curve, xf, 0)?;
+    if let ([s], true) = (segs.as_slice(), t.cuts > before) {
+        let ends = |a: V3, b: V3| [(s.a, a), (s.b, b)];
+        let fits = |ends: [(V3, V3); 2]| ends.iter().all(|(p, q)| meets(*p, *q, s.length(), t.tol));
+        // A stated range that doesn't end at the vertices is not the edge's; those bound the
+        // whole spline.
+        if !fits(ends(a, b)) && !fits(ends(b, a)) {
+            segs = t.whole_curve(curve, xf, 0)?;
+        }
+    }
     let [s] = segs.as_slice() else {
         return Err(t.unsupported(curve));
     };
@@ -1679,11 +1740,13 @@ fn trimmed(t: &mut Tr<'_>, seq: i64) -> R<Draft> {
             let outer = if n1 == 0 {
                 t.natural_boundary(surf_seq, &xf)?
             } else {
-                cos_curve(t, t.i(seq, 4)?, &xf, surf_seq)?
+                let outer = t.i(seq, 4)?;
+                t.trim_loop(|t| cos_curve(t, outer, &xf, surf_seq))?
             };
             loops.push(loop_of(outer));
             for k in 0..n2 {
-                let segs = cos_curve(t, t.i(seq, 5 + k)?, &xf, surf_seq)?;
+                let inner = t.i(seq, 5 + k)?;
+                let segs = t.trim_loop(|t| cos_curve(t, inner, &xf, surf_seq))?;
                 loops.push(loop_of(segs));
             }
             surface
@@ -1692,7 +1755,8 @@ fn trimmed(t: &mut Tr<'_>, seq: i64) -> R<Draft> {
             let surface = t.surface(t.i(seq, 2)?, &xf)?;
             let n = t.count(seq, 3)?;
             for k in 0..n {
-                let segs = boundary_141(t, t.i(seq, 4 + k)?, &xf)?;
+                let boundary = t.i(seq, 4 + k)?;
+                let segs = t.trim_loop(|t| boundary_141(t, boundary, &xf))?;
                 loops.push(loop_of(segs));
             }
             surface
@@ -1764,6 +1828,13 @@ fn head_to_tail(segs: Vec<Seg>, start: Option<V3>, tol: f64) -> Vec<Seg> {
             s
         })
         .collect()
+}
+
+/// Whether two piece ends are one vertex: within `tol`, or a near miss no wider than
+/// [`MAX_TRIM_GAP`] and small next to `length`, the shorter piece's.
+fn meets(p: V3, q: V3, length: f64, tol: f64) -> bool {
+    let gap = norm(sub(p, q));
+    gap <= tol || (gap <= MAX_TRIM_GAP && gap <= MAX_TRIM_GAP_SHARE * length)
 }
 
 /// The model-space curves of a boundary (141), each in its sense.
@@ -2038,6 +2109,8 @@ fn convert(f: &File, fallback: Option<f64>) -> Result<Translated, IgesError> {
         curve_work: 0,
         composites: Vec::new(),
         splines: Vec::new(),
+        cuts: 0,
+        whole: false,
         open_gaps: 0,
         styles: Vec::new(),
     };
