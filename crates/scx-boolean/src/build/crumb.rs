@@ -100,7 +100,7 @@ pub(super) fn close(
 }
 
 /// `n` units of work.
-fn units(n: usize) -> u64 {
+pub(super) fn units(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 

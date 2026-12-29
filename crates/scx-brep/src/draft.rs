@@ -1104,6 +1104,13 @@ impl Draft {
         self.at().edges()
     }
 
+    /// One past the highest edge id ever given: what a pass over the edges walks, the deleted
+    /// ones' slots included.
+    #[must_use]
+    pub fn edge_slots(&self) -> usize {
+        self.t.edges.slots()
+    }
+
     /// The live vertices in id order.
     pub fn vertices(
         &self,

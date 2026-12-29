@@ -611,7 +611,7 @@ fn classify_pieces(
         // `band_witness`, which `classify_remaining` reads before any point).
         let mut banded = None;
         for &f in faces {
-            banded = band_class(&mut between, m, side, f, budget, stop)?;
+            banded = band_class(&mut between, m, &owner, side, f, budget, stop)?;
             if banded.is_some() {
                 break;
             }
