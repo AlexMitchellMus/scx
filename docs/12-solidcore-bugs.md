@@ -10560,3 +10560,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 97225bb2a3, every fix on, run): a body of 6 faces, the flat among them. Removed: 103.659500 mm3, which is each rim's round by hand, added up. Its check at the level `All` reports no failure. The same with 1.2 and 2.3, with G2 rounds and with chamfers, from 5e-6 to 1e-3 too much.
 - scx: refused by name past 2e-5 (`TooLarge`, `BandsCross`); up to there plain rounds end on one circle.
 - Row: PF11386. Evidence: scx-blend `tests/rim_full_width.rs`, `rounds_that_need_more_than_the_wall_holds_are_refused`.
+
+### `iges-solid-read-without-its-void`
+
+**The pin's IGES reader gives a solid without a void it could not read.** `iges_in::brep` (crates/kernel-solidcore) warns and goes on, and reads at most the first 10,000 voids a solid (186) lists, the rest without a word.
+- Input: a cube of 10 mm with a ball of 2 mm inside, written as IGES, its solid placed by a transformation that stretches it to twice its length; or a solid whose 10,001st void names no entity.
+- Truth: the hollow body (`2 (1000 - 32 pi / 3)` for the first); a reader that has no form for a void has no body of the file's volume.
+- solidcore (pin 6589c047a1, read, not run): the voids are left out and the outer shell is written as the solid.
+- scx: the solid is refused by the name of the void's first face that was not read, and a file's other solids are read. Every void listed is read.
+- Row: PF11869. Evidence: scx-iges `tests/iges.rs`, `a_solid_is_not_read_without_its_void`, `a_solid_left_out_for_its_void_leaves_the_others`, `the_last_of_many_voids_is_read_too`.
