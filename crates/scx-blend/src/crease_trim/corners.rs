@@ -49,10 +49,12 @@ use scx_brep::{
 };
 use scx_make::polyhedron;
 use scx_num::budget::{Budget, Stop};
+use scx_num::expansion::{Expansion, difference3, dot3, point3, scale3, sub3, vec3};
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::NurbsSurface;
 use scx_surface::blend::{Blend, Section};
 use scx_surface::{Plane, Surface};
 
@@ -351,9 +353,10 @@ fn pay_composed(
     written(before, &next.vertices, budget, stop)?;
     let new = before.faces.created.iter().chain(&next.faces.created);
     for (f, os) in new.filter_map(|(f, os)| Some((body.face(*f)?, os))) {
-        let from: usize = os.iter().map(|&o| stands_for(before, o)).sum();
+        let from = os.iter().map(|&o| stands_for(before, o) as u64);
+        let from = from.fold(0, u64::saturating_add);
         for _ in f.uses() {
-            pay(from as u64, budget, stop)?;
+            pay(from, budget, stop)?;
         }
     }
     Ok(())
@@ -657,7 +660,10 @@ fn within(st: &[(f64, Chord)], cuts: [Option<Cut>; 2], held: Option<Extent3d>) -
     };
     let past = |(_, c): &(f64, Chord), cut: Option<Cut>| {
         triangle(c).is_some_and(|at| {
-            let off = |k: Cut| at.iter().all(|&p| (p - k.at).dot(k.normal) < 0.0);
+            let off = |k: Cut| {
+                at.iter()
+                    .all(|&p| Expansion::height(k.at, k.normal, p).hi < 0.0)
+            };
             cut.is_some_and(off) || outside(&at)
         })
     };
@@ -722,48 +728,64 @@ fn cut_off(
 }
 
 /// The one of the two planes that cuts all within the box `over` as both do: nowhere in it does a point
-/// stand higher over that plane than over the other, so what it keeps the other keeps too. Proved over the
-/// whole box, on enclosures. `None` where the stricter plane is one here and the other there.
-///
-/// Two readings of one flat differ in their last digits, so a plane may stand higher by the rounding of a
-/// height read in this box: some 1e-13 of its size, all that one cut can leave of what the other takes.
+/// stand higher over that plane than over the other, so what it keeps the other keeps too. Decided on exact
+/// sums and products of the stored numbers, with nothing allowed for rounding however far out the box is:
+/// of two parallel planes the one farther in, however near they are, and `None` where the stricter plane is
+/// one here and the other there. A plane is `(p - at) . normal` as stored, unit to a rounding.
 fn one_for_both(over: &Extent3d, [a, b]: [Cut; 2]) -> Option<Cut> {
     let (lo, hi) = (over.min(), over.max());
-    let far = [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, a.at.x, a.at.y, a.at.z];
-    let far = far.into_iter().chain([b.at.x, b.at.y, b.at.z]);
-    let rounding = 64.0 * f64::EPSILON * far.map(f64::abs).fold(0.0, f64::max);
-    // `(p - other.at) . other.normal - (p - one.at) . one.normal`, as `(p - other.at)` along the
-    // difference of the normals and the way between the two points along `one`'s
+    // `(p - other.at) . other.normal - (p - one.at) . one.normal` is linear in `p`, least at the corner of
+    // the box the difference of the normals points away from
     let does = |one: &Cut, other: &Cut| {
-        let axis = |lo: f64, hi: f64, at: [f64; 2], n: [f64; 2]| {
-            let ([at, to], [n, m]) = (at.map(Ivl::from), n.map(Ivl::from));
-            (Ivl::new(lo, hi) - to) * (m - n) + (at - to) * n
-        };
-        let x = axis(
-            lo.x,
-            hi.x,
-            [one.at.x, other.at.x],
-            [one.normal.x, other.normal.x],
+        let (n, m) = (vec3(one.normal), vec3(other.normal));
+        let to = sub3(&m, &n);
+        let [x, y, z] = &to;
+        let least = |d: &Expansion, lo: f64, hi: f64| if d.sign() < 0 { hi } else { lo };
+        let p = Point3::new(
+            least(x, lo.x, hi.x),
+            least(y, lo.y, hi.y),
+            least(z, lo.z, hi.z),
         );
-        let y = axis(
-            lo.y,
-            hi.y,
-            [one.at.y, other.at.y],
-            [one.normal.y, other.normal.y],
-        );
-        let z = axis(
-            lo.z,
-            hi.z,
-            [one.at.z, other.at.z],
-            [one.normal.z, other.normal.z],
-        );
-        (x + y + z).lo >= -rounding
+        let over_other = dot3(&difference3(p, other.at), &m);
+        let over_one = dot3(&difference3(p, one.at), &n);
+        over_other.sub(&over_one).sign() >= 0
     };
     if does(&a, &b) {
         Some(a)
     } else {
         does(&b, &a).then_some(b)
     }
+}
+
+/// The most that any pole of `net` stands off the plane through `at` square to `n`, bounded from the stored
+/// numbers: a rational net's from its homogeneous points and weights. `None` where a height has no bound.
+fn highest(net: &NurbsSurface<3>, at: Point3, n: Vec3) -> Option<f64> {
+    let mut most = 0.0_f64;
+    let mut take = |high: Ivl| {
+        most = most.max(high.mag());
+        high.mag().is_finite()
+    };
+    let all = match (net.weighted_points(), net.weights()) {
+        (Some(q), Some(w)) => {
+            let (at, square) = (point3(at), vec3(n));
+            let size = dot3(&square, &square).enclosure().sqrt();
+            q.points().iter().zip(w.points()).all(|(&[x, y, z], &w)| {
+                let off = sub3(&vec3(Vec3::new(x, y, z)), &scale3(&at, &Expansion::of(w)));
+                take(dot3(&off, &square).enclosure() / (Ivl::from(w) * size))
+            })
+        }
+        _ => (net.points().points().iter())
+            .all(|&[x, y, z]| take(Expansion::height(at, n, Point3::new(x, y, z)))),
+    };
+    all.then_some(most)
+}
+
+/// How far off its plane a net may be that is within `off` of it over its own spans, its poles no farther
+/// than `high`, where it runs on by the share `past` of their spread
+/// ([`scx_brep::Face::net_cover_past`]): twice `high` is as far apart as two poles stand over the plane.
+/// Rounded up.
+fn run_on(off: f64, past: f64, high: f64) -> f64 {
+    (Ivl::from(off) + Ivl::from(past) * (Ivl::from(high) + Ivl::from(high))).hi
 }
 
 /// The plane of `face`: its own, or that of a net proved flat within the approximation over all of
@@ -821,11 +843,11 @@ fn plane_of(
     }
     pay(poles.len() as u64, budget, cx.stop)?;
     let (at, n) = (plane.frame().origin(), Vec3::from(plane.frame().z()));
-    let high = |&[x, y, z]: &[f64; 3]| (Point3::new(x, y, z) - at).dot(n).abs();
-    let high = poles.iter().map(high).fold(0.0, f64::max);
-    // twice the highest pole is as far apart as two of them stand
-    let most = (off.mm() + past * 2.0 * high) * (1.0 + 1e-9);
-    Ok((most <= acc.length().mm()).then_some(plane))
+    let most = highest(net, at, n).map(|high| run_on(off.mm(), past, high));
+    // no bound, or one that is no number, is no proof
+    Ok(most
+        .is_some_and(|most| most <= acc.length().mm())
+        .then_some(plane))
 }
 
 /// The plane of the one face at `v` that is not among `chain_faces`, a flat net's too, its normal
@@ -896,10 +918,8 @@ fn along_planes(
         planes.push(plane);
     }
     let on = |p: Point3, plane: &Plane| {
-        (p - plane.frame().origin())
-            .dot(Vec3::from(plane.frame().z()))
-            .abs()
-            <= tol
+        let (at, n) = (plane.frame().origin(), Vec3::from(plane.frame().z()));
+        Expansion::height(at, n, p).mag() <= tol
     };
     let ([a, b], [f0, f1]) = (planes.as_slice(), c.feet) else {
         return Ok(None);
@@ -1036,7 +1056,7 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
     use scx_nurbs::KnotVector;
-    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_nurbs_surface::Net;
     use scx_surface::blend::{LawRound, Measure};
 
     use super::*;
@@ -1433,8 +1453,37 @@ mod tests {
                 let at = one(x, a, b).unwrap();
                 assert!((at + 0.5).abs() < 1e-9, "{x}: {at}");
             }
-            let flat = [[3.0, 0.5, 4.0], [-6.0, 0.25, -8.0]].map(|at| cut(at, [-0.8, 0.0, 0.6]));
-            assert!(one(x, flat[0], flat[1]).is_some(), "{x}");
+        }
+        // review 1386S: however far out the box is, the nearest of two parallel planes is the stricter in
+        // either order, no allowance growing with the place; and the swapping pair stays two
+        let far = |y: f64, x: f64| {
+            Extent3d::from_corners(Point3::new(-x, y, -0.5), Point3::new(x, y + 1.0, 0.5)).unwrap()
+        };
+        let same = |over: &Extent3d, [a, b]: [Cut; 2]| {
+            let [k, l] = [[a, b], [b, a]].map(|c| one_for_both(over, c).unwrap());
+            // one plane, whichever of its points it is named by
+            let apart = dot3(&difference3(k.at, l.at), &vec3(k.normal)).sign();
+            assert_eq!((apart, k.normal), (0, l.normal));
+            k
+        };
+        for y in [0.0, fmath::powi(2.0, 31), fmath::powi(2.0, 33)] {
+            let over = far(y, 1e5);
+            for inner in [2e-5, 1e-12, f64::MIN_POSITIVE] {
+                let pair = [0.0, inner].map(|z| cut([0.0, y, z], [0.0, 0.0, 1.0]));
+                assert_eq!(same(&over, pair).at.z, inner, "{y}");
+            }
+            let swaps = [[0.0, 0.0, 1.0], [-9e-10, 0.0, 1.0]].map(|n| cut([0.0, y, 0.0], n));
+            for [a, b] in [swaps, [swaps[1], swaps[0]]] {
+                assert!(one_for_both(&over, [a, b]).is_none(), "{y}");
+            }
+            // one leaning flat read at two points: their roundings part them, and the farther in is taken
+            let flat = [[3.0, y + 0.5, 4.0], [-6.1, y + 0.25, -8.2]];
+            let [a, b] = flat.map(|at| cut(at, [-0.8, 0.0, 0.6]));
+            let taken = same(&over, [a, b]);
+            for c in [a, b] {
+                let further = dot3(&difference3(taken.at, c.at), &vec3(c.normal));
+                assert!(further.sign() >= 0, "{y}");
+            }
         }
 
         // the cut itself, over a bar 200000 long and 1 square about the planes
@@ -1453,6 +1502,16 @@ mod tests {
             };
             let once = of(level(0.0), level(0.0)).unwrap();
             assert!((vol(&once) - 1e5).abs() < 1e-3, "{}", vol(&once));
+            // two readings of one flat a rounding of their normals apart: both cut, and nothing more goes
+            let bent = Cut {
+                normal: Vec3::new(f64::EPSILON, 0.0, 1.0),
+                ..level(0.0)
+            };
+            for [a, b] in [[level(0.0), bent], [bent, level(0.0)]] {
+                assert!(one_for_both(&bar.bounding_box().unwrap(), [a, b]).is_none());
+                let twice = of(a, b).unwrap();
+                assert!((vol(&twice) - 1e5).abs() < 1e-3, "{}", vol(&twice));
+            }
             let (a, b) = (level(0.0), leaning(0.0));
             for [a, b] in [[a, b], [b, a]] {
                 let both = of(a, b).unwrap();
@@ -1543,6 +1602,41 @@ mod tests {
                 let read = plane_of(&b, id, &mut Budget::unlimited(), cx).unwrap();
                 assert_eq!(read.is_some(), flat, "{what}: {read:?}");
             });
+        }
+    }
+
+    /// Review 1386S: a pole's height over the plane is bounded from its stored numbers. The two poles here
+    /// read 0 as a rounded product and stand 2.2e-11 and 1.1e-12 off, on either side: a linear span run on
+    /// by 2^19 widths is 1.2e-5 off there, and by one width nothing to speak of. The same with weights.
+    #[test]
+    fn a_poles_height_is_not_lost_to_rounding() {
+        let n = Vec3::new(0.6, -0.8, 0.0);
+        let ends = [
+            Point3::new(400000.0, 300000.0, 0.0),
+            Point3::new(400000.0000000001, 300000.00000000006, 0.0),
+        ];
+        assert_eq!(ends.map(|p| (p - Point3::ORIGIN).dot(n)), [0.0; 2]);
+        let [a, b] = ends.map(|p| Expansion::height(Point3::ORIGIN, n, p));
+        for weights in [None, Some([1.0; 4]), Some([4.0, 4.0, 0.5, 0.5])] {
+            let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let poles = (ends.iter())
+                .flat_map(|p| [p.to_array(), (*p + Vec3::Z).to_array()])
+                .collect();
+            let weights = weights.map(|w| Net::new(2, 2, w.to_vec()).unwrap());
+            let net = Net::new(2, 2, poles).unwrap();
+            let net = NurbsSurface::new(knots(), knots(), net, weights).unwrap();
+            let high = highest(&net, Point3::ORIGIN, n).unwrap();
+            assert!(high >= a.mag().max(b.mag()) && high < 1e-9, "{high}");
+            // a linear span's share is as many widths as it is run on by
+            let (one, many) = (run_on(0.0, 1.0, high), run_on(0.0, 524288.0, high));
+            let off = (b - a) * Ivl::from(524288.0) + b;
+            assert!(one < 1e-9, "{one}");
+            assert!(off.lo > 1.2e-5 && many >= off.hi, "{many} over {off:?}");
+            // what has no bound is said to have none, never 0
+            assert_eq!(highest(&net, Point3::ORIGIN, Vec3::ZERO), None);
+        }
+        for past in [f64::INFINITY, f64::MAX] {
+            assert!(run_on(1e-6, past, 1.0) > 1.0);
         }
     }
 
