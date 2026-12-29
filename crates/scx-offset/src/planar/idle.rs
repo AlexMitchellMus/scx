@@ -95,36 +95,37 @@ fn off_plane(pl: &Pl, p: Vec3) -> (f64, f64) {
     (pl.n.dot(p) - pl.c, 4.0 * f64::EPSILON * size)
 }
 
-/// The plane the full reading would lay each of `rings` on, all of them alone on theirs: through the first
-/// corner of the first of them that is on it, as [`Soup::groups`] finds it. Each is charged the planes
-/// it is looked for among.
-fn laid(
-    rings: &[&Ring],
-    tol: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Vec<Pl>, OffsetError> {
+/// The planes that some loops alone on theirs are read on, and which of them each is laid on.
+struct Laid {
+    planes: Vec<Pl>,
+    of: Vec<usize>,
+}
+
+/// The planes the full reading has for `rings`, all of them alone on theirs, in its order: each through the first
+/// corner of the first loop on it. A loop goes to the first plane that is within the zone of its own: which
+/// one that is hangs on all the loops before it. Each is charged the planes it is looked for among.
+fn laid(rings: &[&Ring], tol: f64, budget: &mut Budget, stop: &Stop) -> Result<Laid, OffsetError> {
     let mut planes: Vec<Pl> = Vec::new();
-    let mut on: Vec<Pl> = Vec::with_capacity(rings.len());
+    let mut of: Vec<usize> = Vec::with_capacity(rings.len());
     for ring in rings {
         read(budget, 1, stop)?;
         let c = get(&ring.pts, 0, ZERO).dot(ring.n);
         let (n, c) = canonical(Pl { n: ring.n, c });
         let mut first = None;
-        for some in planes.chunks(CORNERS) {
+        for (k, some) in planes.chunks(CORNERS).enumerate() {
             read(budget, some.len(), stop)?;
-            let same = |g: &&Pl| (g.n - n).max_dimension() <= SAME_DIR && (g.c - c).abs() <= tol;
-            first = some.iter().find(same).copied();
+            let same = |g: &Pl| (g.n - n).max_dimension() <= SAME_DIR && (g.c - c).abs() <= tol;
+            first = some.iter().position(same).map(|i| k * CORNERS + i);
             if first.is_some() {
                 break;
             }
         }
-        on.push(first.unwrap_or_else(|| {
+        of.push(first.unwrap_or_else(|| {
             planes.push(Pl { n, c });
-            Pl { n, c }
+            planes.len() - 1
         }));
     }
-    Ok(on)
+    Ok(Laid { planes, of })
 }
 
 /// `each` of `items`, [`CORNERS`] at most between two polls, each charged before it is read.
@@ -146,17 +147,48 @@ fn walk<T>(
 }
 
 impl Soup {
-    /// Of `rings`, loops of `given` on planes that no polygon is on, whether each changes nothing there
+    /// The planes the full reading has for `rings`, loops of `given` on planes that no polygon is on, but for
+    /// those on which no loop may change anything: the same planes, in its order. A loop told to do
+    /// nothing still sets the plane of the others laid on it, which is not theirs to a hair (t2 1389M).
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+    pub(super) fn needed(
+        &self,
+        given: &Given,
+        rings: &[&Ring],
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Pl>, OffsetError> {
+        let on = laid(rings, tol, budget, stop)?;
+        let idle = self.idle(given, rings, &on, tol, budget, stop)?;
+        let mut needs = vec![false; on.planes.len()];
+        walk(on.of.iter().zip(idle), budget, stop, |(&k, still)| {
+            if let Some(n) = needs.get_mut(k) {
+                *n |= !still;
+            }
+        })?;
+        let mut planes = Vec::new();
+        walk(on.planes.iter().zip(needs), budget, stop, |(pl, need)| {
+            planes.extend(need.then_some(*pl));
+        })?;
+        Ok(planes)
+    }
+
+    /// Of `rings`, each laid as `on` has it, whether each changes nothing there
     /// ([the module](self)). Each walk over the raw offset's corners is charged, each loop a unit for each
     /// polygon and its corners for each one near it.
     ///
     /// # Errors
     ///
     /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
-    pub(super) fn idle(
+    fn idle(
         &self,
         given: &Given,
         rings: &[&Ring],
+        on: &Laid,
         tol: f64,
         budget: &mut Budget,
         stop: &Stop,
@@ -178,7 +210,8 @@ impl Soup {
         }
         let open = self.open(budget, stop)?;
         let mut stands: Vec<Stands> = Vec::with_capacity(rings.len());
-        for (ring, pl) in rings.iter().zip(laid(rings, tol, budget, stop)?) {
+        for (ring, &k) in rings.iter().zip(&on.of) {
+            let pl = get(&on.planes, k, Pl { n: ZERO, c: 0.0 });
             stands.push(if open.contains(&ring.of) {
                 read(budget, 1, stop)?;
                 Stands::Cut
@@ -436,6 +469,18 @@ mod tests {
         }
     }
 
+    fn asked(
+        soup: &Soup,
+        given: &Given,
+        rings: &[&Ring],
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<bool>, OffsetError> {
+        let on = laid(rings, tol, budget, stop)?;
+        soup.idle(given, rings, &on, tol, budget, stop)
+    }
+
     /// A level square from `(x, x)` to `(y, y)` at the height `z`, its corners numbered from `id`.
     fn level(id: usize, [x, y]: [f64; 2], z: f64) -> Ring {
         Ring {
@@ -474,7 +519,7 @@ mod tests {
                 rings: Vec::new(),
             };
             let told = |rings: &[&Ring], budget: &mut Budget, stop: &Stop| {
-                cube.idle(&given, rings, 1e-6, budget, stop)
+                asked(&cube, &given, rings, 1e-6, budget, stop)
             };
             let mut all = Budget::unlimited();
             let want: Vec<bool> = rings.iter().map(|r| r.1 == Some(out)).collect();
@@ -535,7 +580,7 @@ mod tests {
             rings: Vec::new(),
         };
         let (mut all, stop) = (Budget::unlimited(), Stop::new());
-        soup.idle(&given, rings, tol, &mut all, &stop).unwrap()
+        asked(soup, &given, rings, tol, &mut all, &stop).unwrap()
     }
 
     /// 2^30 out a loop of 1,600 corners stands 2.4e-5 over a block's top, and the sum of its corners' places
@@ -666,6 +711,127 @@ mod tests {
         assert_eq!(read_full(1e-7, 0), (false, 1));
     }
 
+    /// Two treads of one solid that lean by one in 30,000 and lie on one plane but for a hair, `h` and `j`
+    /// over the block's top at x = 8. The first is in the block and told to do nothing; where the second is not,
+    /// it is read on the plane of the first, as the full reading has it, and not on its own: that finds a
+    /// strip 0.003 wide where it should not, or misses it.
+    #[test]
+    fn a_loop_that_does_nothing_still_sets_the_plane() {
+        let lean = Vec3::new(-1.0, 0.0, 30_000.0);
+        let lean = lean / lean.length();
+        let tops = |h: f64, j: f64| {
+            let z = |x: f64, d: f64| 10.0 + (x - 8.0) / 30_000.0 + d;
+            let profile = [
+                (2.0, 0.0),
+                (8.0, 0.0),
+                (8.0, z(8.0, j)),
+                (5.0, z(5.0, j)),
+                (5.0, 2.0),
+                (4.0, 2.0),
+                (4.0, z(4.0, h)),
+                (2.0, z(2.0, h)),
+            ];
+            // The profile's corners at y = 2, then at y = 8.
+            let side = |ids: Vec<usize>, n: Vec3| Ring {
+                pts: ids
+                    .iter()
+                    .map(|&i| {
+                        let (x, z) = profile[i % 8];
+                        Vec3::new(x, if i < 8 { 2.0 } else { 8.0 }, z)
+                    })
+                    .collect(),
+                ids,
+                ..ring(Vec::new(), n)
+            };
+            let mut rings: Vec<Ring> = [6, 2, 0, 1, 3, 4, 5, 7]
+                .into_iter()
+                .map(|i| {
+                    let k = (i + 1) % 8;
+                    let ((x, z), (x2, z2)) = (profile[i], profile[k]);
+                    let n = Vec3::new(z2 - z, 0.0, x - x2);
+                    let n = if i == 6 || i == 2 {
+                        lean
+                    } else {
+                        n / n.length()
+                    };
+                    side(vec![i, i + 8, k + 8, k], n)
+                })
+                .collect();
+            rings.push(side((0..8).collect(), -Vec3::Y));
+            rings.push(side((8..16).rev().collect(), Vec3::Y));
+            rings
+        };
+        let sloping = |n: Vec3| n.x.abs() > 1e-9 && n.z.abs() > 0.5;
+        for (h, j, needed, faces) in [
+            (0.0, 0.0, false, 0),
+            (1e-7, 0.0, true, 1),
+            (0.0, 1e-7, true, 0),
+            (-1e-7, 0.0, true, 0),
+            (1e-7, 1e-7, true, 1),
+            (1e-6, 0.0, true, 1),
+            (0.0, 1e-6, true, 0),
+        ] {
+            let mut soup = cube();
+            let rings = tops(h, j);
+            let own = rings[0].pts[0].dot(lean);
+            soup.given = Some(Given { out: true, rings });
+            let (mut all, stop) = (Budget::unlimited(), Stop::new());
+            let mut read_on = |c: f64| {
+                let group = super::super::Group {
+                    m: lean,
+                    c,
+                    polys: Vec::new(),
+                    gap: 0.0,
+                };
+                let made = soup.faces_on(&group, 1e-5, &[], &mut all, &stop);
+                made.unwrap().faces.len()
+            };
+            assert_eq!(read_on(own), faces, "{h} {j}");
+            let made = soup.groups(1e-5, &mut Budget::unlimited(), &stop).unwrap();
+            let on: Vec<f64> = made.iter().filter(|g| sloping(g.m)).map(|g| g.c).collect();
+            let want = if needed { vec![own] } else { vec![] };
+            assert_eq!(on, want, "{h} {j}");
+            // Every plane left out holds nothing, and the others are those of the full reading, in its order.
+            let rings: Vec<&Ring> = soup.given.iter().flat_map(|g| &g.rings).collect();
+            let raw = made.iter().filter(|g| !g.polys.is_empty());
+            let raw: Vec<Pl> = raw.map(|g| Pl { n: g.m, c: g.c }).collect();
+            let same = |a: &Pl, b: &Pl| {
+                (a.n - b.n).max_dimension() <= SAME_DIR && (a.c - b.c).abs() <= 1e-5
+            };
+            let mut full: Vec<Pl> = Vec::new();
+            for r in rings {
+                let pl = canonical_of(r);
+                if !raw.iter().chain(&full).any(|g| same(g, &pl)) {
+                    full.push(pl);
+                }
+            }
+            let mut left = made.iter().filter(|g| g.polys.is_empty()).peekable();
+            for pl in full {
+                if left
+                    .next_if(|g| g.m == pl.n && g.c.to_bits() == pl.c.to_bits())
+                    .is_none()
+                {
+                    let group = super::super::Group {
+                        m: pl.n,
+                        c: pl.c,
+                        polys: Vec::new(),
+                        gap: 0.0,
+                    };
+                    let mut all = Budget::unlimited();
+                    let read = soup.faces_on(&group, 1e-5, &[], &mut all, &stop).unwrap();
+                    assert!(read.faces.is_empty(), "{h} {j}");
+                }
+            }
+            assert!(left.next().is_none(), "{h} {j}");
+        }
+    }
+
+    fn canonical_of(ring: &Ring) -> Pl {
+        let c = ring.pts[0].dot(ring.n);
+        let (n, c) = canonical(Pl { n: ring.n, c });
+        Pl { n, c }
+    }
+
     /// Two solids that close only together: neither's winding number is whole, and nothing is told of
     /// either. A third that closes by itself is told.
     #[test]
@@ -785,7 +951,7 @@ mod tests {
             rings: Vec::new(),
         };
         let cube = cube();
-        let ask = |budget: &mut Budget| cube.idle(&given, &[&long], 1e-6, budget, &Stop::new());
+        let ask = |budget: &mut Budget| asked(&cube, &given, &[&long], 1e-6, budget, &Stop::new());
         let mut all = Budget::unlimited();
         assert_eq!(ask(&mut all), Ok(vec![true]));
         for part in 1..60 {

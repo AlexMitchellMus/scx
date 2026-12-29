@@ -1408,35 +1408,24 @@ impl Soup {
         let Some(given) = &self.given else {
             return Ok(groups);
         };
-        let on = |ring: &Ring, groups: &[Group]| {
-            let c = get(&ring.pts, 0, ZERO).dot(ring.n);
-            let (m, c) = canonical(Pl { n: ring.n, c });
-            let same = |g: &Group| (g.m - m).max_dimension() <= SAME_DIR && (g.c - c).abs() <= tol;
-            (!groups.iter().any(same)).then_some((m, c))
-        };
         let mut alone: Vec<&Ring> = Vec::new();
         for ring in &given.rings {
             read(budget, groups.len() + 1, stop)?;
-            if on(ring, &groups).is_some() {
+            let c = get(&ring.pts, 0, ZERO).dot(ring.n);
+            let (m, c) = canonical(Pl { n: ring.n, c });
+            let same = |g: &Group| (g.m - m).max_dimension() <= SAME_DIR && (g.c - c).abs() <= tol;
+            if !groups.iter().any(same) {
                 alone.push(ring);
             }
         }
         // Most of them change nothing there, and their planes are not read.
-        let idle = self.idle(given, &alone, tol, budget, stop)?;
-        for (ring, still) in alone.iter().zip(idle) {
-            read(budget, if still { 1 } else { groups.len() + 1 }, stop)?;
-            if still {
-                continue;
-            }
-            if let Some((m, c)) = on(ring, &groups) {
-                groups.push(Group {
-                    m,
-                    c,
-                    polys: Vec::new(),
-                    gap: 0.0,
-                });
-            }
-        }
+        let needed = self.needed(given, &alone, tol, budget, stop)?;
+        groups.extend(needed.into_iter().map(|pl| Group {
+            m: pl.n,
+            c: pl.c,
+            polys: Vec::new(),
+            gap: 0.0,
+        }));
         Ok(groups)
     }
 
