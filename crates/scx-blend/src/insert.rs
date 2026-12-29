@@ -22947,7 +22947,14 @@ fn once_routed(
         let (got, blends) = match closed {
             Some((face, blend)) => (vec![face.clone()], vec![blend.clone()]),
             None => chain_faces(
-                body, plan, chain, tolerance, opts.fit, nets, budget, cx.stop,
+                body,
+                plan,
+                chain,
+                opts.net_goal.within(tolerance),
+                opts.fit,
+                nets,
+                budget,
+                cx.stop,
             )
             .map_err(|cause| faces_refused(plan, chain, cause))?,
         };
@@ -23275,6 +23282,10 @@ fn once_routed(
     // a net face trimmed a hair past its net's joint: the joint held as its end (row PF4480)
     crate::turn::hold_end_joints(plan, &mut all, res, budget, cx.stop)
         .map_err(|_| InsertError::Stopped)?;
+    // a support whose poles all lie in a closed chain's band keeps no seam (issue 1087)
+    let gone = crate::pole_in_band::gone(body, plan, &all);
+    let without = (!gone.is_empty()).then(|| plan.clone().with_poles_gone(gone));
+    let plan = without.as_ref().unwrap_or(plan);
     let mut setbacks = Vec::with_capacity(fills.len());
     for (v, fill) in fills {
         budget.charge(1)?;
@@ -26024,6 +26035,7 @@ impl Insert<'_> {
         // the old edges' ends, before anything is written but the faces rolls consume
         self.cleared = self.rolls.clear(self.draft, budget, self.stop)?;
         self.drop_short_seams()?;
+        self.drop_poles_gone()?;
         self.lift_own_seams()?;
         self.exits = self.seam_exits(all, budget)?;
         let mut corners = Vec::new();
@@ -31777,6 +31789,32 @@ impl Insert<'_> {
                 {
                     return Err(InsertError::Loop { face: s.face });
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes out the seams and the poles of each support whose poles all lie in a closed chain's
+    /// band, before the rails are written (issue 1087, [`crate::pole_in_band`]): the edges the
+    /// rails take the place of are then the support's one loop.
+    fn drop_poles_gone(&mut self) -> Result<(), InsertError> {
+        for g in self.plan.poles_gone() {
+            let lost = || InsertError::Loop { face: g.face };
+            self.draft
+                .edit_face(g.face, |rec| {
+                    let uses = rec
+                        .loops
+                        .iter_mut()
+                        .flat_map(|l| core::mem::take(&mut l.uses));
+                    let kept: Vec<EdgeUse> = uses.filter(|u| !g.edges.contains(&u.edge)).collect();
+                    rec.loops = vec![LoopRecord::new(kept)];
+                })
+                .ok_or_else(lost)?;
+            for &x in &g.edges {
+                self.draft.remove_edge(x);
+            }
+            for &v in &g.vertices {
+                self.draft.remove_vertex(v);
             }
         }
         Ok(())

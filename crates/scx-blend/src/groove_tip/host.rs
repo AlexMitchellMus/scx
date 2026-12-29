@@ -55,9 +55,9 @@
 //! ([`scx_brep::op::WarningKind::ChamferRanRound`], [`closure`]), as the sphere's is.
 //!
 //! Where it applies: the groove's topology ([`super::groove`]), its host face an analytic
-//! torus or cylinder, or a net that closes both ways ([`rings`]) or runs straight ([`Straight`]), its
-//! walls flat and meeting in a concave root. Every other face of the part is the blend's business
-//! inside `C_w`.
+//! torus or cylinder, or a net that closes both ways ([`rings`]), runs straight ([`Straight`]) or has
+//! two poles ([`poled`]), its walls flat and meeting in a concave root. Every other face of the part
+//! is the blend's business inside `C_w`.
 //!
 //! A rim whose chamfer keeps one offset where its faces' angle changes along it is refused
 //! ([`GrooveTipError::NotHeld`]), never built short (row `PF1992`).
@@ -82,6 +82,10 @@
 //!   else a wall's plane cuts more of the rod than its side of the groove) and the picked solid is
 //!   the grooved rod alone, its ends clear of both whole rims. Beside anything else the chamfer is
 //!   the blend's;
+//! - a net with two poles ([`poled`]), as a ball's image has, is always united too (issue 1087): its
+//!   poles and its seam stand anywhere to the bisector. It is taken only where the bevels run round
+//!   ([`run_round`]), which the blend's mitre at the tips does not make, and in a part of the ball
+//!   and the two walls alone. A rail that passes too near a pole is refused ([`near_pole`]);
 //! - the wall's cut is made by its own net carried on ([`wall_on_net`]): the working copy's wall and
 //!   the tool's face are put on that one net, so what the tool cuts and the wall are one face, and
 //!   the rim is a loop of the host's and the wall's edges alone. Trimmed on the bisector, the part
@@ -99,6 +103,7 @@ use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Operand, Origin, RegionId, UseGeom,
     VertexId,
 };
+use scx_curve::Curve2;
 use scx_make::{MakeError, Span, block, extrude};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -110,8 +115,8 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
 use scx_nurbs_surface::closure::closed_exactly;
+use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_planar::{Region, Segment};
 use scx_surface::{ContinueAs, Cylinder, ExtendedSides, Plane, Surface, extend_sides};
 
@@ -204,6 +209,15 @@ pub(super) fn option_f(
             }
             None
         }
+        Surface::Nurbs(_) if poled(&host) => {
+            let Some(s) = crate::rim_cone::one_distance(asks, opts) else {
+                return Ok(None);
+            };
+            if !run_round(&host, t0, [a0, a1], n, s) {
+                return Ok(None);
+            }
+            None
+        }
         _ => None,
     };
     // from here the plan applies: where it does not build, that is the answer (but for a wall's
@@ -226,7 +240,8 @@ pub(super) fn option_f(
     let Some(reach) = whole.bounding_box().map(|b| b.max_distance_to_point(t0)) else {
         return Ok(None);
     };
-    let mirrored = straight.is_none() && mirrors(whole_host, n, t0, reach, zone);
+    let united = straight.is_some() || poled(&host);
+    let mirrored = !united && mirrors(whole_host, n, t0, reach, zone);
     let slit = Slit {
         body,
         whole,
@@ -241,7 +256,7 @@ pub(super) fn option_f(
         walls: &g.walls,
     };
     // two trims of one law, chosen by the slit's shape: on the bisector where it mirrors the
-    // host, by the union where it does not, and on a straight net always
+    // host, by the union where it does not, and on a straight net or a ball's always
     let trim = if mirrored { Slit::halved } else { Slit::united };
     let Some(Trimmed {
         done,
@@ -263,6 +278,11 @@ pub(super) fn option_f(
             tip,
             cx,
         ));
+    }
+    if poled(&host)
+        && let Some(at) = near_pole(&done.body, &host, &mut budget, cx)?
+    {
+        return Err(refused(GrooveTipError::NearPole { at }, tip, cx));
     }
     // the made faces: the result's faces on a wall's whole-rim chamfer's made surfaces, each
     // named by the wall's first asked rim edge
@@ -456,7 +476,7 @@ impl Slit<'_> {
             };
             // the blend's own chamfer of the wall's whole rim (row PF6269 holds its setbacks)
             let chamfered = cx.metered(budget, |cx| {
-                crate::insert::step_within(&alone, &[whole], &keeping_creases(opts), cx)
+                crate::insert::step_within(&alone, &[whole], &keeping_creases(opts, host), cx)
             })?;
             if !holds(host, (t0, axis), &chamfered.made, s, zone) {
                 return Err(refused(GrooveTipError::NotHeld, tip, cx));
@@ -592,7 +612,12 @@ impl Slit<'_> {
             };
             // the blend's own chamfer of the wall's whole rim
             let chamfered = cx.metered(budget, |cx| {
-                crate::insert::step_within(&cut.done.body, &[whole], &keeping_creases(opts), cx)
+                crate::insert::step_within(
+                    &cut.done.body,
+                    &[whole],
+                    &keeping_creases(opts, host),
+                    cx,
+                )
             })?;
             if !holds(host, wall.plane(), &chamfered.made, s, zone) {
                 return Err(refused(GrooveTipError::NotHeld, tip, cx));
@@ -1188,9 +1213,20 @@ impl Wall {
 /// crossing is certified between the faces the creases part, where over one face of the whole
 /// turn it is refused (row `PF6109`; a slit turned by 0.01 degrees). Always, whatever the size, the
 /// tilt or the mode.
-fn keeping_creases(opts: &BlendOptions) -> BlendOptions {
+///
+/// On a ball's net ([`poled`]) the bevels' nets are fitted ten times as near as a face needs
+/// ([`crate::NetGoal::Tenth`], issue 1087). Past the tips both bevels, both walls and the root meet
+/// in one point, and the bevels cross at twice the walls' lean: fitted to the approximation
+/// tolerance alone the crossing missed the root by more than the zone, and the union left three
+/// vertices there.
+fn keeping_creases(opts: &BlendOptions, host: &Surface) -> BlendOptions {
     BlendOptions {
         small_turns: crate::SmallTurns::Crease,
+        net_goal: if poled(host) {
+            crate::NetGoal::Tenth
+        } else {
+            opts.net_goal
+        },
         ..opts.clone()
     }
 }
@@ -1554,6 +1590,163 @@ pub(super) fn rings(s: &Surface) -> bool {
             .into_iter()
             .all(|axis| closes(n, axis)),
         _ => false,
+    }
+}
+
+/// Whether `s` is a net that closes one way ([`closes`]) and comes to a point at both its sides
+/// across, as a ball's image does (issue 1087). Nothing says that it is a ball.
+pub(super) fn poled(s: &Surface) -> bool {
+    let Surface::Nurbs(net) = s else {
+        return false;
+    };
+    let ends = match [ParamAxis::U, ParamAxis::V].map(|axis| closes(net, axis)) {
+        [true, false] => [Boundary::VMin, Boundary::VMax],
+        [false, true] => [Boundary::UMin, Boundary::UMax],
+        _ => return false,
+    };
+    ends.into_iter().all(|side| s.collapsed_side(side))
+}
+
+/// Where a rail on `host`, a net with two poles ([`poled`]), fails the full check's shape tests of its
+/// trace in the net's parameters ([`scx_check::trim_shape`]): `None` where every one passes. Within
+/// some 1e-4 mm of a pole the trace turns half round the net in less than the tolerance.
+///
+/// # Errors
+///
+/// [`InsertError`] for a spent allowance or a stop.
+fn near_pole(
+    body: &Brep,
+    host: &Surface,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Point3>, InsertError> {
+    let on_host = body.faces().filter(|f| f.surface() == host);
+    for u in on_host.flat_map(|f| f.loops().flat_map(scx_brep::Loop::uses).collect::<Vec<_>>()) {
+        let UseGeom::Pcurve { curve, interval } = &u.record().geom else {
+            continue;
+        };
+        let Curve2::Nurbs(trim) = curve else {
+            continue;
+        };
+        let found = scx_check::trim_shape(u, trim, *interval, budget, cx.stop)
+            .map_err(|e| refused(GrooveTipError::Check(e), u.edge().start().id(), cx))?;
+        if let Some(scx_check::Finding::TrimShape { at, .. }) = found.first() {
+            return Ok(Some(host.point(curve.point(*at))));
+        }
+    }
+    Ok(None)
+}
+
+/// The lines each way of the grid [`run_round`] reads a net on.
+const GRID: usize = 64;
+
+/// The halvings that place a crossing on one of them.
+const HALVINGS: u32 = 24;
+
+/// How near its limit a bevel counts as run round ([`run_round`]), as a share of its size: more than
+/// the reading is off, and the union takes the sizes on either side of the limit.
+const AT_LIMIT: f64 = 0.02;
+
+/// Whether a bevel `s` wide of the groove of the planes through `at` square to `axes` runs on round
+/// `host`, a net with two poles ([`poled`]), past the walls' bisector (its normal `n`), so that the
+/// other bevel does not stop it (issue 1087). Where both stop at each other the blend's own mitre at
+/// the tips is option F, and keeps the chamfer.
+///
+/// Behind the groove the bevel of a wall reaches the bisector where the wall's rim is no more than
+/// `s` from it: a foot's nearest point of the rim is the station whose section holds it. So it runs
+/// round where the point of the bisector's own cut of the host that is farthest from the rim is
+/// within `s`, read straight, which is no more than the way along the host. Both cuts are read on
+/// [`GRID`] lines of the net each way, and the distance to the rim is taken across its tangent at the
+/// nearest point read. That is no bound, and none is needed: it picks the construction, and either
+/// one builds option F or refuses.
+fn run_round(host: &Surface, at: Point3, axes: [Vec3; 2], n: Vec3, s: f64) -> bool {
+    let Some(grid) = NetGrid::read(host) else {
+        return false;
+    };
+    let middle = grid.on_plane(host, at, n);
+    axes.into_iter().any(|axis| {
+        let rim: Vec<(Point3, Vec3)> = grid
+            .on_plane(host, at, axis)
+            .into_iter()
+            .filter_map(|(p, square)| Some((p, square?.cross(axis).normalized()?.as_vec())))
+            .collect();
+        let farthest = middle
+            .iter()
+            // behind the groove, in the material of both walls
+            .filter(|(q, _)| (*q - at).dot(axis) > 0.0)
+            .filter_map(|(q, _)| {
+                let near = |a: &&(Point3, Vec3), b: &&(Point3, Vec3)| {
+                    (a.0 - *q).length().total_cmp(&(b.0 - *q).length())
+                };
+                let (p, along) = rim.iter().min_by(near)?;
+                let off = *q - *p;
+                Some((off - *along * off.dot(*along)).length())
+            })
+            .fold(None, |far: Option<f64>, d| Some(far.map_or(d, |f| f.max(d))));
+        farthest.is_some_and(|d| d <= s * (1.0 + AT_LIMIT))
+    })
+}
+
+/// A net's points on a grid of its parameters ([`run_round`]).
+struct NetGrid {
+    at: Vec<Vec<(Point2, Point3)>>,
+}
+
+impl NetGrid {
+    /// `None` for a surface that is no net.
+    fn read(host: &Surface) -> Option<Self> {
+        let Surface::Nurbs(net) = host else {
+            return None;
+        };
+        let [us, vs] = [ParamAxis::U, ParamAxis::V].map(|axis| {
+            let over = net.knot_vector(axis).domain();
+            (0..=GRID)
+                .map(|i| over.min() + over.length() * (i as f64 / GRID as f64))
+                .collect::<Vec<f64>>()
+        });
+        let at = us
+            .into_iter()
+            .map(|u| {
+                let uvs = vs.iter().map(|&v| Point2::new(u, v));
+                uvs.map(|uv| (uv, host.point(uv))).collect()
+            })
+            .collect();
+        Some(Self { at })
+    }
+
+    /// The points where the grid's lines cross the plane through `at` square to `n`, each with the
+    /// net's normal there.
+    fn on_plane(&self, host: &Surface, at: Point3, n: Vec3) -> Vec<(Point3, Option<Vec3>)> {
+        let above = |p: Point3| (p - at).dot(n) > 0.0;
+        let crossing = |a: &(Point2, Point3), b: &(Point2, Point3)| {
+            let (mut a, mut b) = (*a, *b);
+            if above(a.1) == above(b.1) {
+                return None;
+            }
+            for _ in 0..HALVINGS {
+                let uv = a.0.midpoint(b.0);
+                let mid = (uv, host.point(uv));
+                if above(mid.1) == above(a.1) {
+                    a = mid;
+                } else {
+                    b = mid;
+                }
+            }
+            let square = host.normal(a.0, [Approach::Above; 2]);
+            Some((a.1, square.map(Vec3::from)))
+        };
+        let mut found = Vec::new();
+        for (i, row) in self.at.iter().enumerate() {
+            found.extend(
+                row.iter()
+                    .zip(row.iter().skip(1))
+                    .filter_map(|(a, b)| crossing(a, b)),
+            );
+            if let Some(next) = self.at.get(i + 1) {
+                found.extend(row.iter().zip(next).filter_map(|(a, b)| crossing(a, b)));
+            }
+        }
+        found
     }
 }
 

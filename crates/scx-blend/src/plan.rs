@@ -3298,6 +3298,9 @@ pub struct Plan {
     /// Row `PF9047`: the proof owed where a side of [`Self::rolled_over`] was decided at the
     /// sections of its edge ([`crate::tangent_roll::Decided::sampled`]), whatever was retried.
     rolls_owed: Option<Owed>,
+    /// Issue 1087: the faces whose poles all lie in a chain's band, with the seams that go there
+    /// ([`crate::pole_in_band`]), read off the traced rails.
+    poles_gone: Vec<crate::pole_in_band::PolesGone>,
 }
 
 /// What a pass of one blend meets of the blend's other passes: there the two are the corner
@@ -3669,6 +3672,23 @@ impl Plan {
     #[must_use]
     pub fn overflows(&self) -> &[Overflow] {
         &self.overflows
+    }
+
+    /// Issue 1087: this plan with the poles `gone` in a chain's band. The seams that go with them
+    /// are no side edges of the corners they end at.
+    #[must_use]
+    pub(crate) fn with_poles_gone(mut self, gone: Vec<crate::pole_in_band::PolesGone>) -> Self {
+        for c in &mut self.corners {
+            c.others
+                .retain(|x| !gone.iter().any(|g| g.edges.contains(x)));
+        }
+        self.poles_gone = gone;
+        self
+    }
+
+    /// The poles in a chain's band ([`Self::with_poles_gone`]).
+    pub(crate) fn poles_gone(&self) -> &[crate::pole_in_band::PolesGone] {
+        &self.poles_gone
     }
 
     /// The plan without the leaves `drop` (chain, run, leave): each one's
@@ -5803,6 +5823,7 @@ fn plan_body(
         ends_owed,
         touch_owed,
         rolls_owed,
+        poles_gone: Vec::new(),
     };
     // an end whose choice a pass before this one lost is refused, never given another's (row PF9455)
     let lost = plan.corners().iter().find_map(|c| match c.blended() {
