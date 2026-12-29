@@ -257,6 +257,23 @@ impl Swath {
         })
     }
 
+    /// The straight rim from `a` along the unit `way`, `len` long: its length is not read from its ends' places
+    /// about the centre, which round by more the farther off that is.
+    pub(crate) fn run(&self, a: Point3, way: Vec3, len: f64) -> Trace {
+        Trace::Line {
+            at: self.flat(a),
+            dx: way.dot(self.ex),
+            dy: way.dot(self.ey),
+            len,
+        }
+    }
+
+    /// Whether it, or a circle of `radius`, is so wide that a place on it is rounded by an eighth of the
+    /// resolution or more.
+    pub(crate) fn is_rough(&self, radius: f64) -> bool {
+        32.0 * f64::EPSILON * self.far.max(radius) >= 0.125 * self.tol
+    }
+
     /// The rim round the circle of `radius` about `centre`, from `a` through `mid` to `b`; the
     /// whole circle where `closed`.
     pub(crate) fn circle(
