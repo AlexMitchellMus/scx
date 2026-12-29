@@ -172,8 +172,9 @@ impl Ring {
         let mut up = None;
         for at in places.map(|x| c.point(x)) {
             let over = height(p, at);
-            if !(over.is_positive() || over.hi < 0.0)
-                || *up.get_or_insert(over.is_positive()) != over.is_positive()
+            let above = over.is_positive();
+            if !(above || over.hi < 0.0)
+                || *up.get_or_insert(above) != above
                 || !self.clear_of(at, reach)
             {
                 return false;
