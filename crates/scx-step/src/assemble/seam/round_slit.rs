@@ -515,7 +515,7 @@ impl Assembler<'_> {
         }
         // A slit marked outer can be a piece of the seam as any other.
         if closed && !slits.is_empty() {
-            self.leave_possible_seams(&f.loops, &mut slits, &spline_poles(&f.surface));
+            self.leave_possible_seams(&f.loops, &mut slits, &spline_poles(&f.surface), work)?;
         }
         slits.retain(|&li| li != 0 || !f.marked);
         if slits.is_empty() || !rim {
@@ -543,13 +543,17 @@ impl Assembler<'_> {
 
     /// Takes from `slits` (indices in `loops`) each that could be the seam between `poles`: one
     /// with a vertex at every pole, and the pieces that have so together, each sharing a vertex
-    /// off the poles with another. Where no pole is known, every one.
+    /// off the poles with another. Where no pole is known, every one. The uses looked at are
+    /// charged to the work's budget, after a check of its stop.
     fn leave_possible_seams(
         &self,
         loops: &[Vec<(EdgeId, Sense)>],
         slits: &mut Vec<usize>,
         poles: &[Point3],
-    ) {
+        work: &mut Work<'_>,
+    ) -> Result<()> {
+        let uses = |&li: &usize| loops.get(li).map_or(0, Vec::len);
+        work.charge(slits.iter().map(uses).sum())?;
         let reach = self.allowance();
         let mut parent: Vec<usize> = (0..slits.len()).collect();
         let mut met: BTreeMap<VertexId, usize> = BTreeMap::new();
@@ -580,6 +584,7 @@ impl Assembler<'_> {
             let run = places.next().map(|k| union_find::root(&mut parent, k));
             run.is_some_and(|run| (0..poles.len()).any(|i| !reached.contains(&(run, i))))
         });
+        Ok(())
     }
 
     /// Whether loop `l` is a slit of no area. On a sphere, a loop out along edges and straight
@@ -796,6 +801,7 @@ mod tests {
     use scx_surface::{Sphere, Surface};
 
     use super::super::super::{Assembler, BoundSpec, EdgeSpec, FaceSpec, ShellSpec};
+    use super::super::{BuildError, Result};
     use crate::import::Note;
     use crate::{ShellRole, SolidOrSheet, Uncertainty};
 
@@ -1003,11 +1009,18 @@ mod tests {
     /// of `slits` along the meridian so many degrees round from x, between two heights in degrees.
     /// Ends at one place are one vertex. With `marked`, the first slit is the outer bound and so
     /// the first loop; with `shared`, another face runs its edge.
-    fn left_out(
+    fn left_out(round_v: bool, slits: &[(i32, [i32; 2])], how: [bool; 2]) -> Vec<usize> {
+        left_out_within(round_v, slits, how, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    }
+
+    /// [`left_out`] within `budget` and until `stop`.
+    fn left_out_within(
         round_v: bool,
         slits: &[(i32, [i32; 2])],
         [marked, shared]: [bool; 2],
-    ) -> Vec<usize> {
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<usize>> {
         let (o, r) = (Point3::ORIGIN, Length::from_mm(5.0));
         let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z];
         let ball = Sphere::new(Frame::new(o, z, x).unwrap(), r, Sense::Forward).unwrap();
@@ -1081,10 +1094,45 @@ mod tests {
                 points: Vec::new(),
             });
         }
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let mut work = super::super::Work::new(&mut budget, &stop);
+        let mut work = super::super::Work::new(budget, stop);
         let seam = asm.seam_slit_outer(0, &mut work);
-        asm.inner_slits(0, seam, &mut work).unwrap()
+        asm.inner_slits(0, seam, &mut work)
+    }
+
+    /// Slits that hang together in long chains are looked at once each: ten chains cost at most ten
+    /// times the work of one, whether each could be the seam (it stays) or ends short of a pole (it goes).
+    /// The budget's end and the stop are heard.
+    #[test]
+    fn a_long_chain_of_slits_costs_what_it_is_long() {
+        // From one pole up each of `n` meridians in steps of a degree to `last`.
+        let chains = |n: i32, last: i32| -> Vec<(i32, [i32; 2])> {
+            let up = |turn| (-90..last).map(move |t| (turn, [t, t + 1]));
+            (0..n).flat_map(|k| up(5 * k)).collect()
+        };
+        for (last, stays) in [(90, true), (89, false)] {
+            let [few, many] = [1, 10].map(|n| {
+                let slits = chains(n, last);
+                let mut budget = Budget::new(1 << 40);
+                let gone = left_out_within(false, &slits, [false; 2], &mut budget, &Stop::new());
+                let gone = gone.unwrap().len();
+                assert_eq!(gone, if stays { 0 } else { slits.len() });
+                budget.used()
+            });
+            assert!(few > 0 && many <= 10 * few, "{few} {many}");
+            let slits = chains(1, last);
+            let out = left_out_within(
+                false,
+                &slits,
+                [false; 2],
+                &mut Budget::new(100),
+                &Stop::new(),
+            );
+            assert!(matches!(out, Err(BuildError::Exhausted(_))), "{out:?}");
+            let stop = Stop::new();
+            stop.set();
+            let out = left_out_within(false, &slits, [false; 2], &mut Budget::unlimited(), &stop);
+            assert!(matches!(out, Err(BuildError::Cancelled)), "{out:?}");
+        }
     }
 
     /// Which slits go from a spline closed at two poles, beside a rim round a point at -x: one that
@@ -1102,6 +1150,29 @@ mod tests {
                 ("across the rim", &[(180, [-90, 90])], plain, &[]),
                 ("in two pieces", pieces, plain, &[]),
                 ("in two pieces, one marked", pieces, [true, false], &[]),
+                (
+                    "in four pieces, in no order",
+                    &[
+                        (60, [30, 70]),
+                        (60, [-90, -40]),
+                        (60, [70, 90]),
+                        (60, [-40, 30]),
+                    ],
+                    plain,
+                    &[],
+                ),
+                (
+                    "in three pieces, short of a pole",
+                    &[(60, [30, 70]), (60, [-90, -40]), (60, [-40, 30])],
+                    plain,
+                    &[1, 2, 3],
+                ),
+                (
+                    "two that meet the seam at its poles",
+                    &[(120, [-90, 5]), (60, [10, 90]), (0, [-90, 90])],
+                    plain,
+                    &[2, 3],
+                ),
                 (
                     "in two apart",
                     &[(60, [-90, 0]), (60, [10, 90])],
@@ -1125,6 +1196,76 @@ mod tests {
             ] {
                 assert_eq!(left_out(round_v, slits, how), gone, "{what}, {round_v}");
             }
+        }
+    }
+    /// A spline closed both ways (a torus) has no pole a seam could end at: a slit goes from it as
+    /// from any surface, one along the line the spline starts at too, and a circle round the tube
+    /// run out and back, which can be a seam of it, stays.
+    #[test]
+    fn a_slit_goes_from_a_spline_closed_both_ways() {
+        let (o, [big, small]) = (Point3::ORIGIN, [10.0, 3.0].map(Length::from_mm));
+        let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z];
+        let ring = Frame::new(o, z, x).unwrap();
+        let ring = scx_surface::Torus::new(ring, big, small, Sense::Forward).unwrap();
+        let all = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let net = Surface::Torus(ring).to_nurbs(&all).unwrap().with_periods();
+        for net in [net.swapped(), net] {
+            let doc = Document::default();
+            let shell = ShellSpec {
+                entity: 1,
+                role: ShellRole::Outer,
+                reversed: false,
+            };
+            let (kind, zone) = (SolidOrSheet::Sheet, Uncertainty::Stated(1e-6));
+            let proved = crate::ProvedTo::Document;
+            let mut asm = Assembler::new(&doc, kind, zone, proved, vec![shell], None);
+            // Round the tube at x and at y from its outside up, by so many degrees.
+            let mut round = |key: u64, out: Vec3, degrees: f64| {
+                let tube = Frame::new(o + out * 10.0, out.cross(z), out).unwrap();
+                let (s, c) = fmath::sin_cos(degrees.to_radians());
+                let end = o + out * (10.0 + 3.0 * c) + z * (3.0 * s);
+                let start = asm.add_vertex(key, o + out * 13.0).unwrap();
+                let end = if degrees < 360.0 {
+                    asm.add_vertex(key + 1, end).unwrap()
+                } else {
+                    start
+                };
+                let spec = EdgeSpec {
+                    entity: key + 2,
+                    curve_entity: key + 3,
+                    curve: Curve::Circle(Circle::new(tube, small, Sense::Forward).unwrap()),
+                    start,
+                    end,
+                    same_sense: true,
+                };
+                asm.add_edge(spec, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap()
+            };
+            let back = |(e, s): (super::EdgeId, Sense)| vec![(e, s), (e, s.reversed())];
+            let rim = vec![round(10, -x, 360.0)];
+            let bounds = [
+                rim,
+                back(round(20, x, 50.0)),
+                back(round(30, y, 360.0)),
+                back(round(40, -y, 90.0)),
+            ];
+            let bound = |uses| BoundSpec {
+                uses,
+                outer: false,
+                pcurves: Vec::new(),
+            };
+            asm.add_face(FaceSpec {
+                entity: 7,
+                shell: 0,
+                surface: Surface::Nurbs(Arc::new(net)),
+                natural: true,
+                bounds: bounds.into_iter().map(bound).collect(),
+                points: Vec::new(),
+            });
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut work = super::super::Work::new(&mut budget, &stop);
+            assert!(!asm.seam_slit_outer(0, &mut work));
+            assert_eq!(asm.inner_slits(0, false, &mut work).unwrap(), [1, 3]);
         }
     }
 }

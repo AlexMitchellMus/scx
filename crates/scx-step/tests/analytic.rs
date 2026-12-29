@@ -4166,6 +4166,23 @@ fn bored_egg(turn: f64, round_v: bool) -> String {
 /// some heights, in degrees up from the equator: a bound from each to the next. They are beside the
 /// seam, or in its place.
 fn rim_marked_outer(text: &str, more: Option<(f64, &[f64], bool)>) -> Exchange {
+    let Some((at, heights, beside)) = more else {
+        return rim_marked_outer_beside(text, None);
+    };
+    let bounds = |w: &mut W| {
+        let corners: Vec<u64> = heights.iter().map(|&t| egg_corner(w, at, t)).collect();
+        let ends = corners.windows(2);
+        ends.map(|ends| egg_slit(w, at, [ends[0], ends[1]], false))
+            .collect()
+    };
+    rim_marked_outer_beside(text, Some((&bounds, beside)))
+}
+
+/// The bounds a test adds to a file.
+type Bounds<'a> = &'a dyn Fn(&mut W) -> Vec<u64>;
+
+/// [`rim_marked_outer`] with the bounds the first of `more` writes, beside the seam or in its place.
+fn rim_marked_outer_beside(text: &str, more: Option<(Bounds<'_>, bool)>) -> Exchange {
     let record = |id: &str| -> &str {
         let from = text.find(&format!("\n{id}=")).unwrap() + 1;
         text[from..].split_once(';').unwrap().0
@@ -4204,15 +4221,13 @@ fn rim_marked_outer(text: &str, more: Option<(f64, &[f64], bool)>) -> Exchange {
         let was = record(id);
         data = data.replace(was, &was.replace(from, to));
     }
-    if let Some((at, heights, beside)) = more {
+    if let Some((more, beside)) = more {
         let mut w = W {
             n: 900_000,
             ..W::default()
         };
-        let corners: Vec<u64> = heights.iter().map(|&t| egg_corner(&mut w, at, t)).collect();
         let mut bounds = String::new();
-        for ends in corners.windows(2) {
-            let bound = egg_slit(&mut w, at, [ends[0], ends[1]], false);
+        for bound in more(&mut w) {
             let _ = write!(bounds, "#{bound},");
         }
         if beside {
@@ -4276,6 +4291,53 @@ fn a_slit_that_is_not_a_closed_splines_seam_is_left_out() {
             let s = built(&egg(turn, round_v, Some((turn + 40.0, ends))));
             assert_eq!(s.body.faces().len(), 1);
             near(vol(&s), 800.0 * PI);
+        }
+    }
+}
+
+/// So are slits that go the other way, along a circle round the poles: beside the seam and, where
+/// the file gives none, across the line the spline starts at; and two that share a vertex, one each
+/// way.
+#[test]
+fn slits_both_ways_round_a_closed_spline_are_left_out() {
+    for (turn, round_v) in [(90.0, false), (180.0, true)] {
+        let text = bored_egg(turn, round_v);
+        let round = |w: &mut W, up: f64, ends: [(f64, u64); 2]| {
+            let (z, r) = fmath::sin_cos(f64::to_radians(up));
+            let (s, c) = fmath::sin_cos(f64::to_radians(ends[0].0));
+            let k = w.circle([0.0, 0.0, 6.0 * z], [0.0, 0.0, 1.0], [c, s, 0.0], 10.0 * r);
+            let [a, b] = ends.map(|(_, v)| v);
+            let e = w.add(format!("EDGE_CURVE('',#{a},#{b},#{k},.T.)"));
+            let (out, back) = (w.oe(e, true), w.oe(e, false));
+            w.bound(&[out, back], false, true)
+        };
+        let beside = |w: &mut W| {
+            let ends = [turn + 20.0, turn + 50.0].map(|at| (at, egg_corner(w, at, 40.0)));
+            vec![round(w, 40.0, ends)]
+        };
+        let across = |w: &mut W| {
+            let ends = [turn - 20.0, turn + 20.0].map(|at| (at, egg_corner(w, at, 40.0)));
+            vec![round(w, 40.0, ends)]
+        };
+        let both_ways = |w: &mut W| {
+            let [a, b] = [turn + 20.0, turn + 50.0].map(|at| (at, egg_corner(w, at, 40.0)));
+            let up = egg_corner(w, turn + 50.0, 60.0);
+            vec![
+                round(w, 40.0, [a, b]),
+                egg_slit(w, turn + 50.0, [b.1, up], false),
+            ]
+        };
+        for (what, bounds, seam, gone) in [
+            ("beside", &beside as Bounds<'_>, true, 1),
+            ("beside, no seam", &beside, false, 1),
+            ("across", &across, false, 1),
+            ("both ways", &both_ways, true, 2),
+            ("both ways, no seam", &both_ways, false, 2),
+        ] {
+            let what = format!("{what}, seam at {turn}, round v {round_v}");
+            let ex = rim_marked_outer_beside(&text, Some((bounds, seam)));
+            let out = is_the_bored_egg(&what, &ex);
+            assert_eq!(out.iter().sum::<usize>(), gone, "{what}: {out:?}");
         }
     }
 }
