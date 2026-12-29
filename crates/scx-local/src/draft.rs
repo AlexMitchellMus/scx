@@ -11,15 +11,17 @@
 //!   arithmetic (`m = N - n (n . N)` with `m . N` proved positive to [`HINGE_CONDITION`]),
 //!   as is the sign of `((n x N) x n) . p`. Orient the unit hinge direction `a` so that
 //!   `a x n` leans with the pull. A face holding the pull (`|n . p| <= PLANE_ACROSS_PULL`)
-//!   starts from `b = n`. To set the draft on an already tilted face, start from
-//!   the plane through the hinge that holds the pull, `b = unit(p x a)` (#96).
-//!   With `l = a x b` and `sin alpha = l . p`, the new outward normal is
-//!   `b cos phi + l sin phi` where `sin phi = sin theta / sin alpha`. A draft steeper
-//!   than `alpha` is [`DraftRefusal::AngleTooSteep`].
+//!   starts from `b = n`, an already tilted one from the plane through the hinge that holds the
+//!   pull, `b = unit(p x a)` (#96). With `l = a x b` and `sin alpha = l . p`, the new outward
+//!   normal is `b cos phi + l sin phi` where `sin phi = sin lean / sin alpha`: its lean to the
+//!   pull, `sin lean = n . p`, is `theta` measured from the pull, and the face's own lean plus
+//!   `theta` measured from where it stands ([`DraftAngle`], row `PF12203`). A lean steeper than
+//!   `alpha`, or of a quarter turn, is [`DraftRefusal::AngleTooSteep`].
 //! - **cylinder and cone.** The axis must lie along the pull and cross the neutral plane. With
 //!   `Z` the surface's effective axis (frame z times its sense), `s_p = sign(Z . p)` and
 //!   `s = +1` for a pin (material on the axis side) or `-1` for a hole, the new half-angle is
-//!   `half - s_p s theta` about the circle where the old surface meets the neutral plane:
+//!   `-s_p s theta` measured from the pull and `half - s_p s theta` from where the face stands,
+//!   about the circle where the old surface meets the neutral plane:
 //!   a pin narrows along the pull and a hole widens. Half-angle 0 is a cylinder; a half-angle
 //!   at a quarter turn is [`DraftRefusal::ConeCloses`]. The frame's axes and the sense are
 //!   kept, so the drafted surface keeps its source axis to the bit.
@@ -45,6 +47,9 @@
 //! named twice or not in the body, one with no material side) and what is not built yet stay
 //! refusals: a NURBS face not read as a sweep along the pull, and a drafted wall whose net is
 //! not fitted, are refused, never left undrafted.
+//!
+//! A swept wall holds the pull, so its draft is one wherever it is measured from; one drafted
+//! before is no such sweep and is refused.
 //!
 //! Positive `theta` turns every outward normal toward the pull. Spheres and tori are
 //! [`DraftRefusal::NotPlaneOrCone`]; a procedural face to be drafted is
@@ -195,6 +200,54 @@ impl scx_brep::Located for DraftUnsupported {
 #[cfg(test)]
 mod tests;
 
+/// The angle of a draft, radians, and where it is measured from: the same for a flat, a round and
+/// a swept face. Positive turns the outward normal toward the pull either way, and on a face that
+/// holds the pull the two are one.
+///
+/// A face's own lean is its outward normal's angle off the plane square to the pull,
+/// `sin lean = n . p`. It is what both read and set, also where an oblique neutral plane makes the
+/// turn about the hinge a larger angle.
+///
+/// ```
+/// use scx_local::DraftAngle;
+/// // A side drafted by 5 degrees before:
+/// let three = 3f64.to_radians();
+/// let _leans_by_3 = DraftAngle::FromPull(three);
+/// let _leans_by_8 = DraftAngle::FromFace(three);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DraftAngle {
+    /// The lean the face is to have: one that leans already is set to it, and 0 sets the face
+    /// parallel to the pull.
+    FromPull(f64),
+    /// What the face's lean grows by, from where it stands: two drafts one after the other are one
+    /// draft of their sum, and 0 moves nothing.
+    FromFace(f64),
+}
+
+impl DraftAngle {
+    /// The number asked, whatever it is measured from.
+    #[must_use]
+    pub const fn radians(self) -> f64 {
+        match self {
+            Self::FromPull(a) | Self::FromFace(a) => a,
+        }
+    }
+
+    /// Refused where the number asked is not finite or not under a quarter turn.
+    fn in_range(self) -> Result<(), DraftRefusal> {
+        let a = self.radians();
+        if a.is_finite() && a.abs() < FRAC_PI_2 {
+            Ok(())
+        } else {
+            Err(DraftRefusal::AngleOutOfRange)
+        }
+    }
+}
+
+/// The round-off of a direction after a rigid placement.
+const ROUND_OFF: f64 = 64.0 * f64::EPSILON;
+
 /// The largest `|n . p|` of a planar face that holds the pull.
 pub const PLANE_ACROSS_PULL: f64 = 1e-6;
 /// The least `|p . N|` of a pull that leaves the neutral plane (and `|Z . N|` of an axis
@@ -258,7 +311,8 @@ pub enum DraftRefusal {
     AngleTooSteep {
         /// The face.
         face: FaceId,
-        /// A certified lower bound on the largest `|angle|` the hinge allows, when proved.
+        /// A certified lower bound on the largest `|angle|` the hinge allows on the side asked,
+        /// measured as the one asked, when proved.
         clear: Option<f64>,
     },
     /// The axis of the cylinder or cone is not along the pull ([`AXIS_ALONG_PULL`]).
@@ -310,8 +364,9 @@ pub enum DraftRefusal {
         face: FaceId,
         /// The face it breaks into.
         hole: FaceId,
-        /// A certified lower bound on the `|angle|` at which the new surface first reaches
-        /// `hole`'s box, when proved: every smaller draft keeps clear of `hole`.
+        /// A certified lower bound on the `|angle|`, measured as the one asked, at which the new
+        /// surface first reaches `hole`'s box, when proved: every smaller draft keeps clear of
+        /// `hole`. None for a face that leans already and is drafted from the pull.
         clear: Option<f64>,
         /// A point of `hole` in the band over `face` and how far it reaches past the new
         /// surface ([`CutThrough`], the pin's `drafted_through`), when one of `hole`'s
@@ -430,12 +485,12 @@ pub enum DraftUnsupported {
     },
 }
 
-/// `body` with each of `faces` drafted by `angle` (radians, positive turning the outward
-/// normal toward `pull`) about its trace on `neutral`, and closed around them by
-/// [`replace_faces`] (module docs). Angle 0 brings a tilted plane back parallel to the pull,
-/// naming it with its tilt before in a [`WarningKind::DraftStraightened`] warning (row
-/// `PF5888`). With no such plane it gives the body back as it was, after every face is
-/// checked.
+/// `body` with each of `faces` drafted by `angle` (measured from the pull or from where the
+/// face stands: [`DraftAngle`]) about its trace on `neutral`, and closed around them by
+/// [`replace_faces`] (module docs). A zero from the pull brings a tilted plane or a cone back
+/// parallel to it, naming the face with its tilt before in a
+/// [`WarningKind::DraftStraightened`] warning (row `PF5888`). With no such face, and with a zero
+/// from where the faces stand, it gives the body back as it was, after every face is checked.
 ///
 /// Where the body is a right prism whose drafted sides meet over the floor by its top, the sides
 /// run on to their ridges and the top is dropped: the roof (`roof` module docs), chosen from the
@@ -472,7 +527,7 @@ pub fn draft_faces(
     faces: &[FaceId],
     neutral: &Plane,
     pull: UnitVec3,
-    angle: f64,
+    angle: DraftAngle,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, LocalError> {
     if body.resolution() != cx.doc.resolution() {
@@ -481,9 +536,7 @@ pub fn draft_faces(
     if faces.is_empty() {
         return Err(LocalRefusal::NoFaces.into());
     }
-    if !(angle.is_finite() && angle.abs() < FRAC_PI_2) {
-        return Err(DraftRefusal::AngleOutOfRange.into());
-    }
+    angle.in_range()?;
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let draft = Pull {
         normal: neutral.frame().z().as_vec(),
@@ -541,7 +594,7 @@ pub struct DraftPicks {
     pub kept: Vec<FaceId>,
     /// A [`WarningKind::PickNotHonoured`] warning, [`NotHonoured::NotDrafted`], on each face
     /// asked that is not drafted, and a [`WarningKind::DraftStraightened`] warning on each
-    /// tilted plane a zero angle sets parallel to the pull.
+    /// tilted plane or cone a zero angle from the pull sets parallel to it.
     pub warnings: Vec<Warning>,
 }
 
@@ -562,7 +615,7 @@ pub fn draft_picks(
     faces: &[FaceId],
     neutral: &Plane,
     pull: UnitVec3,
-    angle: f64,
+    angle: DraftAngle,
     cx: &mut Cx<'_>,
 ) -> Result<DraftPicks, LocalError> {
     if body.resolution() != cx.doc.resolution() {
@@ -571,9 +624,7 @@ pub fn draft_picks(
     if faces.is_empty() {
         return Err(LocalRefusal::NoFaces.into());
     }
-    if !(angle.is_finite() && angle.abs() < FRAC_PI_2) {
-        return Err(DraftRefusal::AngleOutOfRange.into());
-    }
+    angle.in_range()?;
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let draft = Pull {
         normal: neutral.frame().z().as_vec(),
@@ -600,11 +651,12 @@ fn draft_made(
     body: &Brep,
     faces: &[FaceId],
     made: Made,
-    (neutral, pull, angle): (&Plane, UnitVec3, f64),
+    (neutral, pull, angle): (&Plane, UnitVec3, DraftAngle),
     draft: &Pull,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, LocalError> {
-    if angle == 0.0
+    let zero = angle.radians() == 0.0;
+    if zero
         && !made
             .1
             .iter()
@@ -617,9 +669,7 @@ fn draft_made(
         return Ok(Done::new(same, changes, Report::empty(0)));
     }
     let mut budget = cx.budget();
-    if angle != 0.0
-        && let Some(done) = crate::motion::closing_end(body, &made.0, cx, &mut budget)?
-    {
+    if !zero && let Some(done) = crate::motion::closing_end(body, &made.0, cx, &mut budget)? {
         return Ok(done
             .say_used_up(body, faces, || {
                 cx.stop.check().map_err(|_| LocalError::Stopped)
@@ -647,7 +697,7 @@ fn draft_around(
     body: &Brep,
     faces: &[FaceId],
     made: Made,
-    (neutral, pull, angle): (&Plane, UnitVec3, f64),
+    (neutral, pull, angle): (&Plane, UnitVec3, DraftAngle),
     draft: &Pull,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, LocalError> {
@@ -707,7 +757,7 @@ fn draft_open(
     body: &Brep,
     faces: &[FaceId],
     (with, moves, leans, fits): Made,
-    (neutral, pull, angle): (&Plane, UnitVec3, f64),
+    (neutral, pull, angle): (&Plane, UnitVec3, DraftAngle),
     draft: &Pull,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, LocalError> {
@@ -822,8 +872,15 @@ fn draft_open(
     let (replaced, found) = crate::replace::themselves_resolved(replaced, &touched, cx)?;
     // It reads boxes in uv before `loops_hold` below judges the loops: a flat face with none, having
     // lost its outer loop, is named as that here.
-    let checked = break_through(body, &replaced.body, &moves, angle, (&caps, None), cx)
-        .map_err(|e| crate::replace::no_box(body, &replaced.body, e, cx.stop))?;
+    let checked = break_through(
+        body,
+        &replaced.body,
+        &moves,
+        angle.radians(),
+        (&caps, None),
+        cx,
+    )
+    .map_err(|e| crate::replace::no_box(body, &replaced.body, e, cx.stop))?;
     // A break-through names the face and the hole; any other crossing of the faces' loops
     // is the replacement's own refusal.
     loops_hold_read(body, &replaced.body, &touched, &found.read, cx.stop)?;
@@ -952,6 +1009,11 @@ fn stated_each(body: &Brep, faces: &[FaceId], draft: &Pull) -> Result<Picked, Lo
             _ => Err(DraftUnsupported::NotAnalytic { face: f }.into()),
         }?;
         match made {
+            // A zero from where it stands keeps the face's own surface, to the bit.
+            Ok(_) if draft.angle == DraftAngle::FromFace(0.0) => {
+                let own = (face.surface().clone(), Move::Still, None);
+                kept.push((f, Stated::Moved(Box::new(own))));
+            }
             Ok(m) => kept.push((f, m)),
             Err(n) => not.push(n),
         }
@@ -1064,12 +1126,13 @@ fn picked(
     Ok((kept, warnings))
 }
 
-/// A [`WarningKind::DraftStraightened`] warning on each already tilted plane among `stated`
-/// that a zero `angle` sets parallel to the pull (row `PF5888`): the zero read as upright is
-/// an assumption made for the user, so the face is named with its tilt before. None at any
-/// other angle, nor on a face that already holds the pull.
-fn straightened(stated: &[(FaceId, Stated)], angle: f64) -> Vec<Warning> {
-    if angle != 0.0 {
+/// A [`WarningKind::DraftStraightened`] warning on each already tilted plane or cone among
+/// `stated` that a zero `angle` from the pull sets parallel to it (row `PF5888`): the zero read
+/// as upright is an assumption made for the user, so the face is named with its tilt before. None at any
+/// other angle, none for a zero from where the faces stand, nor on a face that already holds
+/// the pull.
+fn straightened(stated: &[(FaceId, Stated)], angle: DraftAngle) -> Vec<Warning> {
+    if angle.radians() != 0.0 {
         return Vec::new();
     }
     stated
@@ -1107,14 +1170,12 @@ pub fn draft_surfaces(
     faces: &[FaceId],
     neutral: &Plane,
     pull: UnitVec3,
-    angle: f64,
+    angle: DraftAngle,
 ) -> Result<Vec<(FaceId, Surface)>, LocalError> {
     if faces.is_empty() {
         return Err(LocalRefusal::NoFaces.into());
     }
-    if !(angle.is_finite() && angle.abs() < FRAC_PI_2) {
-        return Err(DraftRefusal::AngleOutOfRange.into());
-    }
+    angle.in_range()?;
     let draft = Pull {
         normal: neutral.frame().z().as_vec(),
         origin: neutral.frame().origin(),
@@ -1150,7 +1211,7 @@ struct Pull {
     origin: Point3,
     /// `p`, unit.
     dir: Vec3,
-    angle: f64,
+    angle: DraftAngle,
     /// The body's intersection resolution, mm: a circle no wider is the apex.
     tol: f64,
 }
@@ -1176,11 +1237,14 @@ struct Axial {
 /// How a drafted face's surface moved, for the break-through bound.
 #[derive(Clone, Copy)]
 enum Move {
-    /// About `hinge`, from outward normal `n` toward `lean`, `sin alpha` enclosed.
+    /// About `hinge`, from outward normal `n` toward `lean`, square to both; `rise` encloses
+    /// `n . p`, the sine of the draft it starts at (0 for a face that holds the pull), and
+    /// `sin_alpha` encloses `lean . p`.
     Plane {
         hinge: Point3,
         n: Vec3,
         lean: Vec3,
+        rise: Ivl,
         sin_alpha: Ivl,
     },
     /// About the circle of radius `r0` at `centre` square to `up` (the axis along the
@@ -1193,13 +1257,21 @@ enum Move {
         psi0: f64,
         s: f64,
     },
-    /// An already tilted plane, `tilt` its draft before (from the pull, positive leaning its
-    /// outward normal toward it): the sweep does not begin at zero draft, so the bound for a
-    /// plane initially holding the pull does not apply.
+    /// An already tilted plane or cone given its draft from the pull, `tilt` its draft before
+    /// (positive leaning its outward normal toward the pull): the sweep does not begin at the
+    /// zero of the asked angle, so no asked angle bounds it from there.
     Tilted { tilt: f64 },
     /// A swept face's drafted wall (`wall`): no closed-form bound on where it first
     /// reaches a box.
     Wall,
+    /// Not at all: a zero draft from where the face stands.
+    Still,
+}
+
+/// The angles of the sines `x`, those past 1 taken as 1.
+fn asin_ivl(x: Ivl) -> Ivl {
+    let at = |v: f64| fmath::asin(v.clamp(-1.0, 1.0));
+    Ivl::new(round_down(at(x.lo)), round_up(at(x.hi)))
 }
 
 /// +1 when the face's natural normal points out of the material, -1 when into it.
@@ -1273,7 +1345,23 @@ fn plane_draft(
     // the pull. The sign proved above gives (p x axis) . n > 0, so its
     // outward normal faces the same way, even with an oblique neutral plane.
     let was = n;
-    let n = if tilted {
+    let (angle, standing) = match d.angle {
+        DraftAngle::FromPull(a) => (a, false),
+        DraftAngle::FromFace(a) => (a, true),
+    };
+    if standing && angle == 0.0 {
+        return Ok((Surface::Plane(*plane), Move::Still));
+    }
+    // The old draft angle: the outward normal's signed angle off the plane square to
+    // the pull (`sin theta = n . p`), not its turn about the hinge, which differs from it
+    // where the hinge is not square to the pull (an oblique neutral plane).
+    let tilt = fmath::atan2(was.dot(p), was.cross(p).length());
+    // From where it stands every lean counts, however small.
+    let own = if standing { tilt } else { 0.0 };
+    // From the pull a lean too small to be named is still one: only rounding is not, and a zero
+    // leaves a side that holds the pull alone.
+    let off = angle != 0.0 && n.dot(p).abs() > ROUND_OFF;
+    let n = if tilted || own != 0.0 || (!standing && off) {
         p.cross(axis).normalized().ok_or(across)?.as_vec()
     } else {
         n
@@ -1281,26 +1369,42 @@ fn plane_draft(
     let lean_dir = axis.cross(n);
     let sin_alpha = lean_dir.map(Ivl::from).dot(pi);
     let sa = lean_dir.dot(p);
-    let ratio = fmath::sin(d.angle) / sa;
-    if !(sa > 0.0 && ratio.abs() <= 1.0) {
-        let clear = (sin_alpha.lo > 0.0).then(|| round_down(fmath::asin(sin_alpha.lo.min(1.0))));
+    let theta = own + angle;
+    let ratio = fmath::sin(theta) / sa;
+    if !(sa > 0.0 && ratio.abs() <= 1.0 && theta.abs() < FRAC_PI_2) {
+        let clear = (sin_alpha.lo > 0.0)
+            .then(|| {
+                let steepest = round_down(fmath::asin(sin_alpha.lo.min(1.0)));
+                if own == 0.0 {
+                    return steepest;
+                }
+                // What is left of it on the side asked, the lean enclosed.
+                let own = asin_ivl(ni.dot(pi)) * Ivl::from(angle.signum());
+                (Ivl::from(steepest) - own).lo
+            })
+            .filter(|&a| a > 0.0);
         return Err(DraftRefusal::AngleTooSteep { face, clear });
     }
     let (sp, cp) = fmath::sin_cos(fmath::asin(ratio));
     let normal = n * cp + lean_dir * sp;
     let frame = Frame::new(hinge, normal * out, axis).ok_or(parallel)?;
-    let mv = if tilted {
-        // The old draft angle: the outward normal's signed angle off the plane square to
-        // the pull (`sin theta = n . p`), not its turn about the hinge, which differs from it
-        // where the hinge is not square to the pull (an oblique neutral plane).
-        Move::Tilted {
-            tilt: fmath::atan2(was.dot(p), was.cross(p).length()),
+    let mv = if own != 0.0 {
+        let lean = axis.cross(was);
+        Move::Plane {
+            hinge,
+            n: was,
+            lean,
+            rise: ni.dot(pi),
+            sin_alpha: lean.map(Ivl::from).dot(pi),
         }
+    } else if tilted {
+        Move::Tilted { tilt }
     } else {
         Move::Plane {
             hinge,
             n,
             lean: lean_dir,
+            rise: Ivl::from(0.0),
             sin_alpha,
         }
     };
@@ -1343,7 +1447,11 @@ fn cone_draft(
     } else {
         -1.0
     };
-    let half = c.half - sp * s * d.angle;
+    let half = match d.angle {
+        // `0 - x`, not `-x`: a cylinder's stored 0 either way.
+        DraftAngle::FromPull(a) => 0.0 - sp * s * a,
+        DraftAngle::FromFace(a) => c.half - sp * s * a,
+    };
     if half.abs() >= FRAC_PI_2 {
         return Err(DraftRefusal::ConeCloses { face });
     }
@@ -1356,12 +1464,17 @@ fn cone_draft(
         Cone::new(frame, Length::from_mm(r0), half, c.sense).map(Surface::Cone)
     }
     .map_err(|_| DraftRefusal::ConeCloses { face })?;
-    let mv = Move::Cone {
-        centre,
-        up: z * sp,
-        r0,
-        psi0: sp * c.half,
-        s,
+    let mv = match d.angle {
+        DraftAngle::FromPull(_) if c.half != 0.0 => Move::Tilted {
+            tilt: 0.0 - sp * s * c.half,
+        },
+        _ => Move::Cone {
+            centre,
+            up: z * sp,
+            r0,
+            psi0: sp * c.half,
+            s,
+        },
     };
     Ok((surface, mv))
 }
@@ -2180,6 +2293,7 @@ fn clear_angle(mv: &Move, b: &Extent3d, angle: f64) -> Option<f64> {
             hinge,
             n,
             lean,
+            rise,
             sin_alpha,
         } => {
             let (n, lean) = (n.map(Ivl::from), lean.map(Ivl::from));
@@ -2204,8 +2318,21 @@ fn clear_angle(mv: &Move, b: &Extent3d, angle: f64) -> Option<f64> {
             }
             let r = Ivl::from(r_min);
             let sin_psi = r / (Ivl::from(1.0) + r * r).sqrt();
-            let sin_theta = (sin_psi * sin_alpha).lo;
-            (sin_theta > 0.0).then(|| round_down(fmath::asin(sin_theta.min(1.0))))
+            if rise.mag() == 0.0 {
+                let sin_theta = (sin_psi * sin_alpha).lo;
+                return (sin_theta > 0.0).then(|| round_down(fmath::asin(sin_theta.min(1.0))));
+            }
+            // From a lean of its own the normal turned by `psi` toward `s` meets the pull at
+            // `rise cos psi + s lean . p sin psi`, which goes one way while its slope keeps
+            // its sign; the draft gone through is that angle less the one it stood at.
+            let cos_psi = Ivl::from(1.0) / (Ivl::from(1.0) + r * r).sqrt();
+            let s = Ivl::from(s);
+            if (sin_alpha * cos_psi - s * rise * sin_psi).lo <= 0.0 {
+                return None;
+            }
+            let at = asin_ivl(rise * cos_psi + s * sin_alpha * sin_psi);
+            let clear = ((at - asin_ivl(rise)) * s).lo;
+            (clear > 0.0).then_some(clear)
         }
         Move::Cone {
             centre,
@@ -2243,7 +2370,7 @@ fn clear_angle(mv: &Move, b: &Extent3d, angle: f64) -> Option<f64> {
             let turn = (Ivl::from(psi0) - Ivl::new(lo, hi)) * Ivl::from(pin);
             (proved_sign(turn)? == s).then(|| turn.mig())
         }
-        Move::Tilted { .. } | Move::Wall => None,
+        Move::Tilted { .. } | Move::Wall | Move::Still => None,
     }
 }
 

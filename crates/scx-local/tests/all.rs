@@ -24,6 +24,7 @@ mod delete_rim;
 mod delete_tip_beside;
 mod dome;
 mod draft;
+mod draft_measured_from;
 mod draft_roof;
 mod edge_edit;
 mod edge_in_line;

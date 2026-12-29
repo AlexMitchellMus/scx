@@ -105,8 +105,17 @@ fn draft(b: &Brep, angle: f64) -> Result<Brep, OffsetError> {
     let neutral = Plane::new(Frame::WORLD);
     let faces = side(b);
     assert_eq!(faces.len(), 1);
-    with_cx(|cx| scx_offset::draft_faces(b, &faces, &neutral, UnitVec3::Z, angle, cx))
-        .map(|d| d.body)
+    with_cx(|cx| {
+        scx_offset::draft_faces(
+            b,
+            &faces,
+            &neutral,
+            UnitVec3::Z,
+            scx_local::DraftAngle::FromPull(angle),
+            cx,
+        )
+    })
+    .map(|d| d.body)
 }
 
 /// The frustum the side leans in to, `rho <= 10 - z k` (`k = tan 3 deg`), under the top
@@ -184,7 +193,7 @@ fn a_draft_stops_exhausted_at_its_budget() {
             &faces,
             &neutral,
             UnitVec3::Z,
-            3.0 * DEG,
+            scx_local::DraftAngle::FromPull(3.0 * DEG),
             &mut own.cx(&doc),
         )
         .map(|d| d.body.faces().len());
@@ -226,8 +235,17 @@ fn plus_x(b: &Brep) -> FaceId {
 fn drafted_in_from_the_top(b: &Brep, angle: f64) -> Result<Brep, OffsetError> {
     let neutral = Plane::new(Frame::new(Point3::new(0.0, 0.0, 20.0), Vec3::Z, Vec3::X).unwrap());
     let pull = UnitVec3::checked(Vec3::new(0.0, 0.0, -1.0)).unwrap();
-    with_cx(|cx| scx_offset::draft_faces(b, &[plus_x(b)], &neutral, pull, angle, cx))
-        .map(|d| d.body)
+    with_cx(|cx| {
+        scx_offset::draft_faces(
+            b,
+            &[plus_x(b)],
+            &neutral,
+            pull,
+            scx_local::DraftAngle::FromPull(angle),
+            cx,
+        )
+    })
+    .map(|d| d.body)
 }
 
 /// solidcraft#33411 (pin #33473): a 20 mm cube with a 1.5 chamfer on its bottom +X edge, the
@@ -372,7 +390,7 @@ fn a_boss_on_a_drafted_side_stays_and_runs_on_to_the_side() {
                 &[side],
                 &Plane::new(Frame::WORLD),
                 UnitVec3::Z,
-                angle,
+                scx_local::DraftAngle::FromPull(angle),
                 cx,
             )
         })
