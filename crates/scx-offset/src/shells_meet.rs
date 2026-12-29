@@ -667,10 +667,12 @@ pub(crate) fn apart<K>(
     }
     // one balance for all of it
     let mut budget = cx.budget();
-    let made = parted(body, done, &mut budget, cx);
-    cx.scratch.note_charged(budget.used());
+    let mut nested = 0;
+    let made = parted(body, done, &mut budget, &mut nested, cx);
+    let own = budget.used().saturating_sub(nested);
+    cx.scratch.note_charged(own);
     made.map(|mut done| {
-        done.report = done.report.plus_work(budget.used());
+        done.report = done.report.plus_work(own);
         done
     })
 }
@@ -680,6 +682,7 @@ fn parted<K>(
     body: &Brep,
     mut done: Done<K>,
     budget: &mut Budget,
+    nested: &mut u64,
     cx: &mut Cx<'_>,
 ) -> Result<Done<K>, OffsetError> {
     let stop = cx.stop;
@@ -702,7 +705,13 @@ fn parted<K>(
         corners = Some(pair);
     }
     if let (Some([v, w]), Some(touch)) = (corners, found.first()) {
-        let one = match scx_local::join_vertex_fans(&done.body, v, w, cx) {
+        // the join on what is left of the balance; its work is noted and reported by itself
+        let before = budget.used();
+        let one = cx.metered(budget, |cx| {
+            scx_local::join_vertex_fans(&done.body, v, w, cx)
+        });
+        *nested += budget.used().saturating_sub(before);
+        let one = match one {
             Ok(one) => one.kind(),
             // further apart than their own accuracies, or the ends of one edge
             Err(LocalError::Refused(LocalRefusal::Fans(

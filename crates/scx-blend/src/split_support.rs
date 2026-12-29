@@ -62,7 +62,7 @@ use scx_surface::Surface;
 
 use crate::corner::BlendOptions;
 use crate::flat::line_of;
-use crate::insert::{blend_placed, reported};
+use crate::insert::{blend_placed, reported_again};
 use crate::plan::BlendAsk;
 use crate::retried::Retried;
 use crate::{Blended, InsertError, Size, TraceError};
@@ -476,7 +476,7 @@ pub(crate) fn blend_merged(
             cx,
         )
     })?;
-    let report = reported(&done.body, budget.used());
+    let report = reported_again(&done.body, &done.report, budget.used());
     let corners = crate::made_corner::traced(corners, &on.changes);
     let changes = on.changes.then(done.changes, &done.body, |o| o);
     Ok(Blended::new(

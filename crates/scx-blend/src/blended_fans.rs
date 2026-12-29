@@ -171,6 +171,9 @@ pub(crate) fn join(
         ends: _,
     } = blended;
     let corners = crate::made_corner::traced(corners, &split);
+    // what the blend said and what the joins say, an accuracy raised and their work: each told of the body as it is
+    // after the next join, so that a vertex kept by one and taken in by another is the one left
+    let mut said = done.report;
     let mut body = done.body;
     let mut changes = split.then(done.changes, &body, |o| o);
     let zone = body.resolution().zone().mm();
@@ -192,14 +195,75 @@ pub(crate) fn join(
                         cause,
                     }
                 })?;
+            said = crate::insert::retold(said, &body, &joined.changes, &joined.body);
+            said.extend(joined.report.kind());
             changes = changes.then(joined.changes, &joined.body, |o| o);
             body = joined.body;
         }
     }
-    let report = crate::insert::reported(&body, done.report.work);
+    // one raise of each entity, the joins' own among them
+    let said = crate::insert::retold(said, &body, &Changes::default(), &body);
+    let report = crate::insert::reported(&body, 0).then(said);
     Ok(Blended::new(
         scx_brep::op::Done::new(body, changes, report),
         made,
         corners,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_brep::op::{Done, PlainCx, Report, WarningKind};
+    use scx_brep::{Document, Entity, compound};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
+    use scx_testkit::bodies::made;
+
+    use super::*;
+
+    /// Two unit blocks 0.016 apart, a corner of the second moved half way to the first's and
+    /// said to reach its edges: joined there after a blend, the corner kept reaches further than
+    /// it did. That, and the work it took, is in the blend's report.
+    #[test]
+    fn what_a_join_raises_is_in_the_blends_report() {
+        let doc = Document::default();
+        let cube = |x: f64, y: f64| {
+            let (z, x_axis) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+            let at = Frame::new(Point3::new(x, y, y), z, x_axis).unwrap();
+            made::block(&at, [Length::from_mm(1.0); 3], &doc)
+                .unwrap()
+                .body
+        };
+        let body = compound(&[&cube(0.0, 0.0), &cube(1.016, 1.0)], &doc)
+            .unwrap()
+            .0;
+        let corner = |x: f64| {
+            let p = Point3::new(x, 1.0, 1.0);
+            let mut near = body.vertices().filter(|v| v.point().distance(p) < 1e-9);
+            near.next().unwrap().id()
+        };
+        let (kept, moved) = (corner(1.0), corner(1.016));
+        let mut draft = body.edit();
+        let v = draft.vertex_mut(moved).unwrap();
+        v.point = Point3::new(1.008, 1.0, 1.0);
+        v.accuracy = Recorded::measured(Length::from_mm(0.01)).map(Arc::new);
+        let body = draft.finish(&doc).unwrap().0;
+
+        let done = Done::new(body, Changes::default(), Report::empty(7));
+        let blended = Blended::new(done, Vec::new(), Vec::new());
+        let mut own = PlainCx::new();
+        let at = [Point3::new(1.0, 1.0, 1.0)];
+        let out = join(Changes::default(), &at, blended, &mut own.cx(&doc)).unwrap();
+        assert_eq!(out.done.body.vertices().count(), 15);
+        let report = &out.done.report;
+        let raised: Vec<Entity> = report.raised.iter().map(|r| r.entity).collect();
+        assert_eq!(raised, [Entity::Vertex(kept)]);
+        let said = |w: &&scx_brep::op::Warning| w.kind == WarningKind::AccuracyRaised;
+        assert_eq!(report.warnings.iter().filter(said).count(), 1);
+        assert!(own.charged() > 0);
+        assert_eq!(report.work, 7 + own.charged());
+    }
 }

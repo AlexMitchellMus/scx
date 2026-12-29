@@ -6342,8 +6342,10 @@ fn seams_across(mut blended: Blended, cx: &mut Cx<'_>) -> Result<Blended, Insert
         corners,
         ends: _,
     } = blended;
+    // what the blend said is said of the body cut (an accuracy a join of fans raised, row PF11811)
+    let said = retold(done.report, &done.body, &back, &body);
     let changes = done.changes.then(back, &body, |o| o);
-    let report = reported(&body, done.report.work);
+    let report = reported(&body, 0).then(said);
     let mut done = Done::new(body, changes, report);
     done.settle(cx.scratch, mark);
     Ok(Blended::new(done, made, corners))
@@ -7091,7 +7093,7 @@ fn blend_unsplit(
     }
     let corners = made_corner::traced(corners, &clean.changes);
     let changes = clean.changes.then(done.changes, &done.body, |o| o);
-    let report = reported(&done.body, done.report.work);
+    let report = reported_again(&done.body, &done.report, done.report.work);
     Ok(Blended::new(
         Done::new(done.body, changes, report),
         made,
@@ -7227,7 +7229,7 @@ pub(crate) fn blend_whole(
         } = blend_clean(&off.body, &off.asks, opts, earlier, cx)?;
         let corners = made_corner::traced(corners, &off.changes);
         let changes = off.changes.then(done.changes, &done.body, |o| o);
-        let report = reported(&done.body, done.report.work);
+        let report = reported_again(&done.body, &done.report, done.report.work);
         return Ok(Blended::new(
             Done::new(done.body, changes, report),
             made,
@@ -7415,7 +7417,7 @@ fn blend_off(
     } = blend_placed(&off.body, &off.asks, opts, earlier, cx)?;
     let corners = made_corner::traced(corners, &off.changes);
     let changes = off.changes.then(done.changes, &done.body, |o| o);
-    let report = reported(&done.body, work + done.report.work);
+    let report = reported_again(&done.body, &done.report, work + done.report.work);
     Ok(Blended::new(
         Done::new(done.body, changes, report),
         made,
@@ -7450,7 +7452,7 @@ pub(crate) fn blend_placed(
     }
     let corners = made_corner::traced(corners, &split.changes);
     let changes = split.changes.then(done.changes, &done.body, |o| o);
-    let report = reported(&done.body, done.report.work);
+    let report = reported_again(&done.body, &done.report, done.report.work);
     Ok(Blended::new(
         Done::new(done.body, changes, report),
         made,
@@ -7654,7 +7656,7 @@ fn back_on(cut: crate::law_split::Cut, blended: Blended, cx: &mut Cx<'_>) -> Ble
     }
     let corners = made_corner::traced(corners, &cut.changes);
     let changes = cut.changes.then(done.changes, &done.body, |o| o);
-    let report = reported(&done.body, done.report.work);
+    let report = reported_again(&done.body, &done.report, done.report.work);
     Blended::new(Done::new(done.body, changes, report), made, corners)
 }
 
@@ -10216,7 +10218,7 @@ pub(crate) fn blend_seams(
         };
         let corners = made_corner::traced(corners, &off.changes);
         let changes = off.changes.then(done.changes, &done.body, |o| o);
-        let report = reported(&done.body, done.report.work);
+        let report = reported_again(&done.body, &done.report, done.report.work);
         return Ok(Blended::new(
             Done::new(done.body, changes, report),
             made,
@@ -11000,6 +11002,9 @@ mod gap_tests {
 #[cfg(test)]
 mod ends_widening;
 mod pole_seat;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+mod raise_kept;
 #[cfg(test)]
 mod seam_stays;
 mod seam_stretch;
@@ -18236,7 +18241,7 @@ fn on_edited(
     } = blend_once(edited, asks, opts, cx)?;
     let corners = made_corner::traced(corners, &first);
     let changes = first.then(done.changes, &done.body, |o| o);
-    let report = reported(&done.body, budget.used() + done.report.work);
+    let report = reported_again(&done.body, &done.report, budget.used() + done.report.work);
     Ok(Blended::new(
         Done::new(done.body, changes, report),
         made,
@@ -18805,7 +18810,7 @@ fn settled(b: Blended, cx: &mut Cx<'_>, mark: scx_brep::op::OwedMark) -> Blended
     } = b;
     let (mut body, changes, report) = (done.body, done.changes, done.report);
     let report = match record_owed(&mut body, cx.scratch, mark) {
-        Some(_) => reported(&body, report.work),
+        Some(_) => reported_again(&body, &report, report.work),
         None => report,
     };
     Blended::new(Done::new(body, changes, report), made, corners)
@@ -18815,6 +18820,91 @@ fn settled(b: Blended, cx: &mut Cx<'_>, mark: scx_brep::op::OwedMark) -> Blended
 /// (04 §1, 12-01), naming its owed proof and so the pin method it was built by.
 pub(crate) fn reported(body: &Brep, work: u64) -> Report<NoItems> {
     Report::new(sampled_warnings(body), Vec::new(), Vec::new(), work)
+}
+
+/// [`reported`] of `work` units for a blend already finished, whose report was `was`, on the same body: with the
+/// accuracies raised on the way (row `PF11811`), which no record of the body tells.
+pub(crate) fn reported_again(body: &Brep, was: &Report<NoItems>, work: u64) -> Report<NoItems> {
+    let told = |w: &&Warning| w.kind == WarningKind::AccuracyRaised;
+    let warnings = was.warnings.iter().filter(told).copied().collect();
+    let raises = Report::new(warnings, Vec::new(), was.raised.clone(), 0);
+    reported(body, work).then(retold(raises, body, &Changes::default(), body))
+}
+
+/// `said`, the report of the body `from`, told of the body `out` that `step` made of it: each warning and each raise
+/// on what its entity became ([`scx_brep::op::carried`]). Of one entity there is one raise, from its own accuracy
+/// before it all to the one it has on `out`. One whose accuracy is no greater than before was not raised, whatever
+/// it took in: neither a raise nor the warning of one is said of it. The Sampled warnings are left out: `out`'s own
+/// records give them ([`reported`]).
+// perf: the few entries that are no Sampled ones, each looked up in what the step changed
+pub(crate) fn retold(
+    said: Report<NoItems>,
+    from: &Brep,
+    step: &Changes,
+    out: &Brep,
+) -> Report<NoItems> {
+    let on = |warnings: &[Warning]| scx_brep::op::carried(warnings, None, step, out);
+    // what an entity of a body has on record, exact where it has none; `None` where it is not in it
+    let has = |body: &Brep, entity: Entity| {
+        let record = match entity {
+            Entity::Vertex(v) => body.vertex(v)?.accuracy(),
+            Entity::Edge(e) => body.edge(e)?.accuracy(),
+            _ => return None,
+        };
+        Some(record.map_or(Accuracy::ZERO, |r| r.acc))
+    };
+    let mut landed: Vec<(Entity, scx_brep::op::Raise)> = Vec::new();
+    for &r in &said.raised {
+        let was = Warning {
+            entity: r.entity,
+            kind: WarningKind::AccuracyRaised,
+        };
+        landed.extend(on(&[was]).into_iter().map(|w| (w.entity, r)));
+    }
+    // an entity's own raises first, which say what it had before them
+    landed.sort_by_key(|(entity, r)| *entity != r.entity);
+    let mut raised: BTreeMap<Entity, scx_brep::op::Raise> = BTreeMap::new();
+    for (entity, r) in landed {
+        let own = entity == r.entity;
+        raised
+            .entry(entity)
+            .and_modify(|one| {
+                if own {
+                    one.after = r.after;
+                }
+            })
+            .or_insert_with(|| scx_brep::op::Raise {
+                entity,
+                before: if own {
+                    r.before
+                } else {
+                    has(from, entity).unwrap_or(r.before)
+                },
+                after: r.after,
+            });
+    }
+    for r in raised.values_mut() {
+        r.after = has(out, r.entity).unwrap_or(r.after);
+    }
+    let grew = |r: &scx_brep::op::Raise| r.after.length() > r.before.length();
+    let still = |w: &Warning| {
+        w.kind != WarningKind::AccuracyRaised || raised.get(&w.entity).is_none_or(grew)
+    };
+    let kept: Vec<Warning> = said
+        .warnings
+        .iter()
+        .filter(|w| !matches!(w.kind, WarningKind::Sampled { .. }))
+        .copied()
+        .collect();
+    let mut told = Report::new(
+        on(&kept).into_iter().filter(still).collect(),
+        Vec::new(),
+        raised.values().copied().filter(grew).collect(),
+        said.work,
+    );
+    told.warnings.dedup();
+    told.closed = said.closed;
+    told
 }
 
 /// A concave round's arc the convex pass wraps its round around ([`wraps`]).
