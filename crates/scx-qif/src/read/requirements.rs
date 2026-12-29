@@ -1273,6 +1273,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                 Err(Unread::word("EdgeIds"))
             };
         }
+        self.zone_scale()?;
         // A point and a line lie on a plane whose normal is theirs.
         let normal = || -> R<V3> {
             let f = feature.ok_or(Unread::Missing("FeatureNominalId"))?;
@@ -1397,6 +1398,16 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         })
     }
 
+    /// Nothing, where the lengths of `FeatureZones` are the part's own for certain. The schema names
+    /// `Product` and `Features` as scaled and says nothing of the zones, which lie on the product.
+    fn zone_scale(&self) -> R<()> {
+        if self.d.units.is_scaled() {
+            Err(Unread::Undecided("ScaleCoefficient"))
+        } else {
+            Ok(())
+        }
+    }
+
     /// Whether the line or circle that the zone `z` states beside its `edges` is what they are.
     /// One that is so only to the digits written is named, and points that are not compared are.
     fn whole_edges(&mut self, z: At<'t, 'a>, edges: &[On]) -> R<()> {
@@ -1406,6 +1417,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             }
             return Ok(());
         }
+        self.zone_scale()?;
         self.d.spend(edges.len())?;
         let mut on = Vec::with_capacity(edges.len());
         for e in edges {
