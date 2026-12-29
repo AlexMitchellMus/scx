@@ -464,8 +464,9 @@ impl Walls {
     }
 
     /// The units a pair is charged: its stretches are looked for among all the path's parts.
+    /// What one look over the path costs: its pieces, or the parts they were read closer in.
     fn unit(&self) -> usize {
-        1 + self.segs.len()
+        1 + self.segs.len().max(self.parts.len())
     }
 
     /// The path over `lo` to `hi`, within one piece, its tangent's angle lifted near `near`.
@@ -905,7 +906,8 @@ impl Walls {
         };
         let d = a.hull(b);
         let slack = 4.0 * self.leaves.tilt / self.across + ANGLE_SLACK;
-        if d.hi - d.lo >= PI - slack {
+        // the slack comes off both ends of the open range, which must keep some width
+        if d.hi - d.lo >= PI - 2.0 * slack {
             return false;
         }
         let (least, most) = (d.hi - FRAC_PI_2 + slack, d.lo + FRAC_PI_2 - slack);

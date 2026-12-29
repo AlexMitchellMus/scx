@@ -82,7 +82,9 @@ use scx_nurbs::fit::End as Held;
 use scx_nurbs::fit::averaging_repeated;
 use scx_nurbs_surface::fit::Edge;
 use scx_nurbs_surface::fit::SurfaceFitError;
-use scx_nurbs_surface::skin::{Skin, SkinError, Skinned, skin, skin_cornered, skin_open_on};
+use scx_nurbs_surface::skin::{
+    Across, Joint, Skin, SkinError, Skinned, skin, skin_cornered, skin_joined, skin_open_on,
+};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound};
 use scx_surface::{creased_at, net_turns_back};
@@ -218,6 +220,90 @@ pub struct Loft {
     /// For each section, the later ones its walls may meet it at, folding
     /// ([`Loft::with_folds`]); empty, or no entry, for none.
     pub folds: Vec<Range<usize>>,
+    /// How each section moves on through the loft ([`Loft::with_motions`]); empty for a loft
+    /// that finds its own way.
+    pub motions: Vec<Motion>,
+}
+
+/// How a section carried along a path moves there: at the loft's parameter `at`, its point `p`
+/// at the rate `way + turn x (p - about)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Motion {
+    /// The parameter, increasing from section to section.
+    pub at: f64,
+    /// The point the rates are given about.
+    pub about: Point3,
+    /// `(way, turn)` as the loft comes into the section and as it leaves it, per unit of `at`.
+    pub sides: [(Vec3, Vec3); 2],
+}
+
+impl Motion {
+    /// The rate of the point `p` on the side `side` (0 coming in, 1 leaving).
+    fn rate(&self, side: usize, p: Point3) -> Option<Vec3> {
+        let &(way, turn) = self.sides.get(side)?;
+        Some(way + turn.cross(p - self.about))
+    }
+
+    /// The rates of the wire `row` of `wires` on the side `side`, in homogeneous space: the
+    /// sections are one rigid shape, so its weights do not change along the loft.
+    fn across(&self, wires: &CompatibleCurves<3>, row: usize, side: usize) -> Option<Across<3>> {
+        let n = wires.knot_vector().point_count();
+        let on = row.checked_mul(n)?..row.checked_add(1)?.checked_mul(n)?;
+        if let (Some(points), Some(weights)) = (wires.weighted_points(), wires.weights()) {
+            let (points, weights) = (points.get(on.clone())?, weights.get(on)?);
+            let ways = points
+                .iter()
+                .zip(weights)
+                .map(|(&[x, y, z], &w)| {
+                    let v = self.rate(side, Point3::new(x / w, y / w, z / w))? * w;
+                    Some([v.x, v.y, v.z])
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some((ways, Some(vec![0.0; weights.len()])))
+        } else {
+            let ways = wires
+                .points()
+                .get(on)?
+                .iter()
+                .map(|&p| {
+                    let v = self.rate(side, Point3::from_array(p))?;
+                    Some([v.x, v.y, v.z])
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some((ways, None))
+        }
+    }
+}
+
+/// The skin through `wires` that comes into and leaves each end by its `motions`, in one piece
+/// between two sections whose two sides differ or that are `corners`: there each piece takes its
+/// own side's rates, so a jump of the rate on one side of a section does not bend the skin on
+/// the other.
+fn skin_moving(
+    wires: &CompatibleCurves<3>,
+    motions: &[Motion],
+    corners: &[usize],
+) -> Result<At, LoftError> {
+    let bad = LoftError::Defect(LoftDefect::Matching);
+    let last = wires.count().checked_sub(1).filter(|&k| k > 0).ok_or(bad)?;
+    let rising = motions
+        .windows(2)
+        .all(|w| matches!(w, [a, b] if a.at < b.at && a.at.is_finite() && b.at.is_finite()));
+    if motions.len() != last + 1 || !rising {
+        return Err(bad);
+    }
+    let side = |k: usize, side: usize| motions.get(k).and_then(|m| m.across(wires, k, side));
+    let mut joints = Vec::new();
+    for (k, m) in motions.iter().enumerate().take(last).skip(1) {
+        let [into, on] = &m.sides;
+        if into != on || corners.binary_search(&k).is_ok() {
+            joints.push((k, Joint::Corner([side(k, 0), side(k, 1)])));
+        }
+    }
+    let v: Vec<f64> = motions.iter().map(|m| m.at).collect();
+    let ends = [side(0, 1), side(last, 0)];
+    let made = skin_joined(wires, &v, MAX_DEGREE, &joints, &ends)?;
+    Ok((v, made, None))
 }
 
 impl Loft {
@@ -231,6 +317,7 @@ impl Loft {
             connectors: Vec::new(),
             corners: Vec::new(),
             folds: Vec::new(),
+            motions: Vec::new(),
         }
     }
 
@@ -312,6 +399,17 @@ impl Loft {
     pub fn with_folds(self, folds: Vec<Range<usize>>) -> Self {
         Self { folds, ..self }
     }
+
+    /// With sections that are one rigid shape carried along a path, each moving as `motions`
+    /// says, one for each section. The skin has the motions' parameters for its own, starts and
+    /// ends at their rates, and is of one smooth piece only between two sections whose two sides
+    /// differ (the path's curvature jumps there): it still runs on smoothly over such a section,
+    /// every point moving the same way on both sides, and is not cut into faces there. For a plain
+    /// loft with free ends ([`loft`]); any other refuses it as a defect.
+    #[must_use]
+    pub fn with_motions(self, motions: Vec<Motion>) -> Self {
+        Self { motions, ..self }
+    }
 }
 
 /// Refuses corners on a loft that is not a plain loft through sections
@@ -319,6 +417,7 @@ impl Loft {
 pub(super) fn no_corners(how: &Loft) -> Result<(), LoftError> {
     match how.corners.first() {
         Some(&section) => Err(LoftError::Refused(LoftRefusal::Corner { section })),
+        None if !how.motions.is_empty() => Err(LoftError::Defect(LoftDefect::Matching)),
         None => Ok(()),
     }
 }
@@ -562,6 +661,7 @@ fn uncapped_within(
     let to = Holds {
         connectors: &how.connectors,
         corners: &how.corners,
+            motions: &how.motions,
         uncapped: true,
         ..Holds::default()
     };
@@ -642,6 +742,7 @@ fn loft_searched(
     let holds = |way: Way| Holds {
         connectors: &how.connectors,
         corners: &how.corners,
+            motions: &how.motions,
         way,
         piecewise,
         ..Holds::default()
@@ -1330,6 +1431,7 @@ impl Plan {
         let to = Holds {
             connectors: &how.connectors,
             corners: &how.corners,
+            motions: &how.motions,
             ..Holds::default()
         };
         Self::build(sections, how.ends, to, doc, budget, stop)
@@ -1423,9 +1525,15 @@ impl Plan {
             draft_end(ends[1], placed.len().checked_sub(1)),
         ];
         let sources = super::section::sources(sections, &placed, joins.as_deref())?;
-        let (v, plain, by_height) = plain_loft(
-            &curves, &placed, apex, ends, &drafts, to.corners, across, res, stop,
-        )?;
+        let (v, plain, by_height) = if to.motions.is_empty() {
+            plain_loft(
+                &curves, &placed, apex, ends, &drafts, to.corners, across, res, stop,
+            )?
+        } else if apex.is_none() && !across && ends.iter().all(LoftEnd::is_free) {
+            skin_moving(&curves, to.motions, to.corners)?
+        } else {
+            return Err(LoftError::Defect(LoftDefect::Matching));
+        };
         owed.extend(by_height);
         Ok(Self {
             placed,

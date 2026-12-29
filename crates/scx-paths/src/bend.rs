@@ -521,17 +521,20 @@ pub(crate) fn one_plane(segs: &[PathSeg]) -> Option<UnitVec3> {
     let normal = if let Some(&k) = axes.first() {
         k.normalized()?
     } else {
-        // the widest cross of two chords from the first point
-        let mut best = Vec3::ZERO;
-        for (i, &p) in pts.iter().enumerate() {
-            for &q in pts.iter().skip(i + 1) {
-                let c = (p - base).cross(q - base);
-                if c.length_squared() > best.length_squared() {
-                    best = c;
+        // the chord to the farthest point from the first, and the widest cross with it: two passes,
+        // and every point is held to the plane below
+        let widest = |of: &dyn Fn(Point3) -> Vec3| {
+            pts.iter().fold(Vec3::ZERO, |best, &p| {
+                let v = of(p);
+                if v.length_squared() > best.length_squared() {
+                    v
+                } else {
+                    best
                 }
-            }
-        }
-        best.normalized()?
+            })
+        };
+        let chord = widest(&|p| p - base);
+        widest(&|p| (p - base).cross(chord)).normalized()?
     };
     let k = normal.as_vec();
     let scale = pts

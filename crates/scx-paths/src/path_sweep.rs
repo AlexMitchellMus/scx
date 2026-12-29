@@ -184,10 +184,12 @@ use crate::fold::{Fold, SweepFold};
 use crate::turned_back::Standing;
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Warning};
-use scx_brep::{Brep, FaceId};
-use scx_curve::{Circle, Curve, CurveError, Line, PropertyError};
+use scx_brep::{Brep, EdgeShape, FaceId};
+use scx_curve::{
+    Circle, Curve, CurveError, EndSupport, Line, PropertyError, ShapeCheck, ShapeVerdict,
+};
 use scx_make::loft::{
-    Leave, Loft, LoftError, Section, StationEnds, loft, loft_sheet, loft_sheet_round,
+    Leave, Loft, LoftError, Motion, Section, StationEnds, loft, loft_sheet, loft_sheet_round,
     loft_sheet_with_corners, sweep_stations,
 };
 use scx_make::{
@@ -209,9 +211,11 @@ use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::NurbsCurve;
+use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
 use scx_planar::{PlanarError, Polycurve, Region, Segment};
 use scx_stitch::{StitchError, Want, stitch};
+use scx_surface::Surface;
 use scx_surface::frames::{CurveStation, frame_rotation, reflect, spread_closing};
 
 use crate::crease::{JointTurn, Outline, Rate, wall_turn};
@@ -806,6 +810,11 @@ fn swept(
     // `B x n0`, on the side the path bends towards, reaches the lean
     let across = match frame {
         PathFrame::Shaped(shape) if *shape == Shape::PLAIN => {
+            // the path's points are gone over for its plane, the profile's for its two sides
+            budget
+                .charge(1 + segs.len() as u64)
+                .map_err(|e| MakeError::Loft(LoftError::Exhausted(e)))?;
+            cx.stop.check().map_err(MakeError::from)?;
             across_one_plane(&segs, profile, plane, start)
         }
         _ => None,
@@ -1204,7 +1213,13 @@ fn swept(
             } else if let ([run], false) = (runs.as_slice(), walk.closed) {
                 let cut = creases.first().map_or(&[][..], Vec::as_slice);
                 let folding = walk.folding(run, &folds, budget, cx.stop)?;
-                lofted(region, run, &kept, cut, &folding, cx, budget)?
+                // a plain profile's motion along a smooth path in one plane is known at every
+                // station, on both sides of a joint (PF11780)
+                let motions = match across {
+                    Some(a) if walk.corners.is_empty() => walk.motions(run, &a)?,
+                    _ => Vec::new(),
+                };
+                lofted(region, run, &kept, (cut, &folding, &motions), cx, budget)?
             } else {
                 stitched(
                     region,
@@ -1228,6 +1243,30 @@ fn swept(
             budget,
         )?,
     };
+    // the walls' proof above is the motion's; the fit is read too, by the same rule at every
+    // height, where the profile comes near a bend's radius (PF11780)
+    if let Some(a) = across
+        && walk.corners.is_empty()
+        && folds.is_empty()
+    {
+        let side = a.sides[0].max(a.sides[1]) * lean.max(1.0);
+        let tight = curvature
+            .iter()
+            .enumerate()
+            .max_by(|x, y| x.1.total_cmp(y.1))
+            .filter(|&(_, &k)| k * side >= FIT_READ);
+        // perf: one more read of the walls and their edges, only that near a radius
+        if let Some((piece, &k)) = tight
+            && !fit_holds(&body, res, budget, cx.stop)?
+        {
+            return Err(MakeError::Refused(Refusal::TightArc {
+                piece,
+                radius: k.recip(),
+                reach: side,
+            })
+            .into());
+        }
+    }
     Ok(Made {
         body,
         faces: PathSwept {
@@ -1245,15 +1284,102 @@ fn swept(
     })
 }
 
+/// The part of a wall's least rate a jump of its rates may be for one smooth fit to run over it
+/// ([`Walk::motions`]): the fit strays by no more than the jump, so it cannot turn back there.
+const RATE_STEP: f64 = 1.0e-3;
+
+/// The share of a bend's radius from which the fitted walls are read ([`fit_holds`]): under it the
+/// walls keep a quarter of the path's own rate, which the fit does not come near to losing.
+const FIT_READ: f64 = 0.75;
+
+/// Whether the fitted walls of `body` run on as the sections do: no edge between them fails the
+/// shape check, and no wall turns back along the path, read across it at each knot span's ends
+/// and quarters and along it at each span's ends and middle (a cubic's rate between them is a
+/// parabola). A wall that turns back is a witness: nothing sound is refused.
+fn fit_holds(
+    body: &Brep,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<bool, PathSweepCause> {
+    for e in body.edges() {
+        let EdgeShape::Curve {
+            curve: Curve::Nurbs(c),
+            interval,
+        } = e.shape()
+        else {
+            continue;
+        };
+        // an end section's edges are parts of its one outline, whose corners are not theirs
+        let Ok(used) = c.trimmed(*interval) else {
+            continue;
+        };
+        let check = ShapeCheck {
+            curve: Arc::new(used),
+            ends: [EndSupport::Free; 2],
+            res,
+        };
+        let failed = check.run(budget, stop).map_err(PathSweepCause::Bend)?;
+        if matches!(failed, ShapeVerdict::Fails { .. }) {
+            return Ok(false);
+        }
+    }
+    let spent = |e| MakeError::Loft(LoftError::Exhausted(e));
+    for f in body.faces() {
+        let Surface::Nurbs(s) = f.surface() else {
+            continue;
+        };
+        let spans = |axis| {
+            let mut k = s.knots(axis).to_vec();
+            k.dedup();
+            k
+        };
+        let (us, vs) = (spans(ParamAxis::U), spans(ParamAxis::V));
+        let across = us.windows(2).flat_map(|w| match *w {
+            [a, b] => [
+                (a, Approach::Above),
+                (0.75 * a + 0.25 * b, Approach::Above),
+                (0.5 * (a + b), Approach::Above),
+                (0.25 * a + 0.75 * b, Approach::Above),
+                (b, Approach::Below),
+            ],
+            _ => [(0.0, Approach::Above); 5],
+        });
+        for (u, from) in across {
+            // the rate the wall came in at, from place to place
+            let mut last: Option<Vec3> = None;
+            for w in vs.windows(2) {
+                budget.charge(1).map_err(spent)?;
+                stop.check().map_err(MakeError::from)?;
+                let &[a, b] = w else { continue };
+                for (v, side) in [
+                    (a, Approach::Above),
+                    (a + 0.5 * (b - a), Approach::Above),
+                    (b, Approach::Below),
+                ] {
+                    let jet = s
+                        .jet::<1>([u, v], [from, side])
+                        .map_err(|_| PathSweepCause::Station)?;
+                    let rate = Vec3::from_array(jet.get(0, 1).ok_or(PathSweepCause::Station)?);
+                    if last.is_some_and(|l| l.dot(rate) < 0.0) {
+                        return Ok(false);
+                    }
+                    last = Some(rate);
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// An open path with no corner: each loop's tube the loft through the sections, cut at the
-/// sections `creases` ([`creases`]), the holes' subtracted from the outer one's. The walls may
+/// sections `creases` ([`creases`]), carried by `motions` where they are known, the holes' subtracted from the outer one's. The walls may
 /// meet themselves and the ends only between the sections of `folds` ([`Walk::folding`]).
 fn lofted(
     region: &Region,
     run: &[Placed],
     kept: &[Option<Vec<bool>>],
-    creases: &[usize],
-    folds: &[Range<usize>],
+    (creases, folds, motions): (&[usize], &[Range<usize>], &[Motion]),
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Brep, PathSweepCause> {
@@ -1277,7 +1403,8 @@ fn lofted(
             .metered(budget, |cx| {
                 let how = Loft::new()
                     .with_corners(creases.to_vec())
-                    .with_folds(folds.to_vec());
+                    .with_folds(folds.to_vec())
+                    .with_motions(motions.to_vec());
                 loft(&sections, &how, cx)
             })?
             .body)
@@ -2704,6 +2831,43 @@ impl<'a> Walk<'a> {
             Some([one, one])
         };
         sides().ok_or_else(|| PathCause::Interval.into())
+    }
+
+    /// How each section of `run`, a plain profile `across` the plane of a smooth path, moves on
+    /// there: along the path's tangent, turning about the plane's normal at its curvature, on both
+    /// sides of a joint. A joint where the profile's own rates jump by less than a thousandth
+    /// ([`RATE_STEP`]) of the least of them is taken as one, their mean.
+    fn motions(
+        &self,
+        run: &[Placed],
+        across: &Across,
+    ) -> Result<Vec<Motion>, PathSweepCause> {
+        let joints = self.joints();
+        let far = across.sides[0].max(across.sides[1]);
+        run.iter()
+            .map(|p| {
+                let (about, _) = self.at(p.u)?;
+                let sides = self.sides_at(p.u, &joints)?;
+                let turn = sides.map(|(t, bend)| t.cross(bend.k));
+                let least = turn
+                    .iter()
+                    .map(|w| 1.0 - w.length() * far)
+                    .fold(f64::INFINITY, f64::min);
+                let step = (turn[1] - turn[0]).length() * far;
+                let turn = if step <= RATE_STEP * least {
+                    [(turn[0] + turn[1]) * 0.5; 2]
+                } else {
+                    turn
+                };
+                // one tangent for both: the path is smooth there
+                let way = p.along * self.total;
+                Ok(Motion {
+                    at: p.u,
+                    about,
+                    sides: turn.map(|w| (way, w * self.total)),
+                })
+            })
+            .collect()
     }
 
     /// The fractions among `joints` (the path's own, the start of a path that closes smoothly

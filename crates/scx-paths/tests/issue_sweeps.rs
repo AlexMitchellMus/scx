@@ -206,7 +206,7 @@ fn too_tight(
 }
 
 /// #2452: only what a profile reaches in the path's plane towards the inside of a bend counts, not
-/// how tall it stands across it. Bars up to 5.9 wide each way of the path build, square to it and
+/// how tall it stands across it. Bars 5.7 wide each way of the path build, square to it and
 /// a hundredth of a degree off, at a hundredth and a thousand times the size; one 6.2 wide is
 /// refused by its half width.
 #[test]
