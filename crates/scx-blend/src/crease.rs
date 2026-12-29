@@ -202,6 +202,7 @@ mod lone;
 mod tip;
 
 use crate::chain::{decide_sides, read};
+use crate::corner::met_on_end;
 use crate::crease_end::{Band, EndSolid, EndWall, Foot};
 use crate::flat::{Flats, Halt, line_of};
 use crate::outline::{DIR_TOL, arc_about, arc_covers};
@@ -8797,8 +8798,13 @@ fn ended_past_side(
 /// Whether `q` lies on one of the edges `es` at the vertex other than `r`'s own.
 fn on_end(body: &Brep, r: &Round, es: &[EdgeId], q: Point3, tol: f64) -> bool {
     es.iter().filter(|e| **e != r.edge).any(|e| {
-        body.edge(*e)
-            .is_some_and(|e| near_segment(q, e.start().point(), e.end().point(), tol))
+        // on the edge itself: a curved one's own nearest point, never its chord's
+        body.edge(*e).is_some_and(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                met_on_end(curve, interval, q).is_some_and(|p| (q - p).dot(q - p) <= tol * tol)
+            }
+            EdgeShape::Collapsed => false,
+        })
     })
 }
 
