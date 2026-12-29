@@ -5,17 +5,19 @@
 //! does; it does not run the underside on along the bar. Where the step would stop short of the place by the
 //! resolution, the first or the second may be refused by name, as may one beside a bar that leans little: none may
 //! cut the block along the bar.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use crate::common;
 
 use common::{doc, mm, with_cx};
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Cut, CutRegion, boolean, imprint_curves};
 use scx_brep::Brep;
 use scx_brep::op::PlainCx;
+use scx_curve::{Curve, Line};
 use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, move_faces};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
@@ -199,6 +201,183 @@ fn an_underside_does_not_stop_a_hair_short_of_a_bar_as_wide_as_the_block() {
                 }
                 Err(LocalError::Refused(_)) => {}
                 Err(e) => bad.push(format!("{of} {by}: {e:?}")),
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The same bar as a hollow in a stock, its floor moved up to `short` under the place where the bar's underside
+/// leaves the hollow's side. The wall left there is as high as the resolution at most, and the floor comes to it with
+/// a corner that has the underside across both its edges. Every next move of that floor is right or refused by name:
+/// it does not follow the underside, which took up to 10.79 mm3 of the stock away or left it standing.
+#[test]
+fn a_floor_that_lost_the_wall_beside_a_bar_is_not_moved_on_along_the_bar() {
+    let mut bad: Vec<String> = Vec::new();
+    for (slope, tilt, short) in [
+        (0.05, 0.0, 1e-5),
+        (0.05, 5e-7, 4e-6),
+        (0.05, -5e-7, 1e-5),
+        (0.2, 0.0, 1e-5),
+        (0.2, -5e-7, 1e-5),
+        (0.4, 0.0, 1e-5),
+        (0.4, -5e-7, 1e-5),
+    ] {
+        let (s, c) = (fmath::sin(slope), fmath::cos(slope));
+        let p = |u: f64, v: f64| [5.0 + u * c - v * s, 1.0 + u * s + v * c];
+        let bar = [p(0.0, 0.0), p(9.0, 0.0), p(9.0, 2.0), p(0.0, 2.0)];
+        let square = [[0.0, 0.0], [12.0, 0.0], [12.0, 12.0], [0.0, 12.0]];
+        let stock = [[-5.0, -5.0], [25.0, -5.0], [25.0, 25.0], [-5.0, 25.0]];
+        let bar = tilted(&bar, -3.0, 15.0, tilt);
+        let part = both(&prism(&square, 0.0, 12.0), &bar, BooleanOp::Union);
+        let hollow = both(&prism(&stock, -5.0, 20.0), &part, BooleanOp::Subtract);
+        let first = (1.0 + 7.0 * fmath::tan(slope)) * (1.0 + tilt * tilt).sqrt() - short;
+        // The first move is right by itself and stays.
+        let there = up(&hollow, 1.0, 0.0, first);
+        let off = size(&there) - size(&hollow) - 144.0 * first;
+        assert!(off.abs() < 1e-6, "{slope} {tilt} {short}: {off}");
+        for by in [0.02, 0.3, -0.02, -0.3] {
+            let of = format!("{slope} {tilt} {short} {by}");
+            match tried(&there, 1.0, first, by) {
+                Ok(made) => {
+                    let off = size(&made) - size(&hollow) - 144.0 * (first + by);
+                    if off.abs() > 1e-6 {
+                        bad.push(format!("{of}: {off}"));
+                    }
+                }
+                Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::PassesEnd { .. }))) => {}
+                Err(e) => bad.push(format!("{of}: {e:?}")),
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A bar that leans by less than the resolution over its length, the first move 1e-5 past the place: its underside is
+/// the floor's own plane to all that can be told, and the floor goes on past it, in the block and in the hollow.
+#[test]
+fn a_floor_goes_on_beside_a_bar_that_leans_less_than_the_resolution() {
+    for (slope, tilt) in [(1e-7, 5e-7), (3e-7, 5e-7)] {
+        let (s, c) = (fmath::sin(slope), fmath::cos(slope));
+        let p = |u: f64, v: f64| [5.0 + u * c - v * s, 1.0 + u * s + v * c];
+        let bar = [p(0.0, 0.0), p(9.0, 0.0), p(9.0, 2.0), p(0.0, 2.0)];
+        let square = [[0.0, 0.0], [12.0, 0.0], [12.0, 12.0], [0.0, 12.0]];
+        let stock = [[-5.0, -5.0], [25.0, -5.0], [25.0, 25.0], [-5.0, 25.0]];
+        let bar = tilted(&bar, -3.0, 15.0, tilt);
+        let block = both(&prism(&square, 0.0, 12.0), &bar, BooleanOp::Union);
+        let hollow = both(&prism(&stock, -5.0, 20.0), &block, BooleanOp::Subtract);
+        let first = (1.0 + 7.0 * fmath::tan(slope)) * (1.0 + tilt * tilt).sqrt() + 1e-5;
+        for (b, out) in [(&block, -1.0), (&hollow, 1.0)] {
+            let there = up(b, out, 0.0, first);
+            for by in [0.02, 0.3] {
+                let off = size(&up(&there, out, first, by)) - size(b) - out * 144.0 * (first + by);
+                assert!(off.abs() < 1e-6, "{slope} {out} {by}: {off}");
+            }
+        }
+    }
+}
+
+/// A block's end, L-shaped or with a round corner, divided by two straight cuts that start in line with a side of it
+/// and turn: one patch has the other across both edges of that corner, in its own plane. Either patch and both of them
+/// move in and out by hand's volume, also where the block stands turned and far out, and where the cuts meet aslant.
+#[test]
+fn a_patch_of_a_divided_end_moves_where_the_division_turns_in_line_with_a_side() {
+    let line = |a: [f64; 2], b: [f64; 2]| Segment::Line {
+        start: Point2::new(a[0], a[1]),
+        end: Point2::new(b[0], b[1]),
+    };
+    let ell = [
+        [0.0, 0.0],
+        [8.0, 0.0],
+        [8.0, 4.0],
+        [12.0, 4.0],
+        [12.0, 12.0],
+        [0.0, 12.0],
+    ];
+    let sharp: Vec<Segment> = (0..6).map(|i| line(ell[i], ell[(i + 1) % 6])).collect();
+    // The corner at (0, 0) rounded by 3.
+    let mut round = sharp.clone();
+    round[0] = line([3.0, 0.0], [8.0, 0.0]);
+    round[5] = line([0.0, 12.0], [0.0, 3.0]);
+    round.push(Segment::Arc {
+        centre: Point2::new(3.0, 3.0),
+        start: Point2::new(0.0, 3.0),
+        end: Point2::new(3.0, 0.0),
+        sense: Sense::Forward,
+    });
+    let lost = 9.0 - 9.0 * std::f64::consts::PI / 4.0;
+    let turn = 23.7_f64.to_radians();
+    let aslant = Vec3::new(0.0, fmath::sin(turn), fmath::cos(turn));
+    let places = [
+        Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap(),
+        Frame::new(Point3::new(1000.0, -2000.0, 500.0), aslant, Vec3::X).unwrap(),
+    ];
+    let mut bad: Vec<String> = Vec::new();
+    for (sides, less) in [(&sharp, 0.0), (&round, lost)] {
+        // The two cuts, and the area on the side of the origin.
+        for (ends, area) in [
+            ([[8.0, 4.0], [8.0, 8.0], [0.0, 8.0]], 64.0),
+            ([[8.0, 4.0], [8.0, 9.0], [0.0, 6.0]], 60.0),
+        ] {
+            for (n, on) in places.iter().enumerate() {
+                let z = on.z().as_vec();
+                let at = |[x, y]: [f64; 2]| {
+                    on.origin() + on.x().as_vec() * x + on.y().as_vec() * y + z * 6.0
+                };
+                let (whole, first, second) = with_cx(|cx| {
+                    let region = Region::new(sides.clone(), vec![], cx.doc.resolution()).unwrap();
+                    let span = scx_make::Span::new(mm(0.0), mm(6.0));
+                    let made = scx_make::extrude(&region, on, span, cx).unwrap().body;
+                    let end = made
+                        .faces()
+                        .find(|f| {
+                            f.outward_flat().is_some_and(|(p, m)| {
+                                m.dot(z) > 0.999_999 && (p - at([0.0, 0.0])).dot(z).abs() < 1e-6
+                            })
+                        })
+                        .unwrap()
+                        .id();
+                    let along = |a: [f64; 2], b: [f64; 2]| {
+                        let on = Line::through(at(a), at(b)).unwrap();
+                        let over = Extent1d::new(0.0, 1.0).unwrap();
+                        Cut::over(Curve::Line(on), over)
+                    };
+                    let cuts = [along(ends[0], ends[1]), along(ends[1], ends[2])];
+                    let cut = imprint_curves(&made, end, &cuts, cx).unwrap();
+                    assert_eq!(cut.regions.len(), 2);
+                    // Before x = 8 and under the second cut.
+                    let near = |r: &CutRegion| {
+                        let v = r.inside - on.origin();
+                        let (x, y) = (v.dot(on.x().as_vec()), v.dot(on.y().as_vec()));
+                        x < 8.0 && y < ends[2][1] + (ends[1][1] - ends[2][1]) * x / 8.0
+                    };
+                    let first = cut.regions.iter().find(|r| near(r)).unwrap().face;
+                    let second = cut.regions.iter().find(|r| !near(r)).unwrap().face;
+                    (cut.done.body, first, second)
+                });
+                let area = area - less;
+                let all = 128.0 - less;
+                for (pick, area) in [
+                    (vec![first], area),
+                    (vec![second], all - area),
+                    (vec![first, second], all),
+                    (vec![second, first], all),
+                ] {
+                    for by in [-0.3, 0.3] {
+                        let of = format!("{less} {ends:?} place {n} {pick:?} {by}");
+                        let made =
+                            with_cx(|cx| move_faces(&whole, &pick, Motion::Translate(z * by), cx));
+                        match made {
+                            Ok(made) => {
+                                let off = size(&made.body) - all * 6.0 - area * by;
+                                if off.abs() > 1e-6 {
+                                    bad.push(format!("{of}: {off}"));
+                                }
+                            }
+                            Err(e) => bad.push(format!("{of}: {e:?}")),
+                        }
+                    }
+                }
             }
         }
     }

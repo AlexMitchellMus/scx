@@ -137,7 +137,7 @@ use scx_num::math::EFF_ZERO_RAD;
 use scx_num::tol::coincidence_reach_3d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::Region;
 use scx_surface::{Plane, Surface};
 
@@ -764,10 +764,12 @@ type Held = BTreeMap<EdgeId, FaceId>;
 /// # Errors
 ///
 /// [`MoveRefusal::PassesEnd`], where the face stopped short of that place by the resolution, so that an edge of it
-/// is left aslant.
+/// is left aslant, or a corner of it has one flat face across both its edges ([`turns_off`]) that is not in its own
+/// plane ([`in_one_plane`]). That one holds whichever way the face moves (row PF12118).
 ///
 /// The outline is read and paid for in [`walls_passed`], which goes before; an edge in line with a wall's costs a
-/// unit here for each of them it is asked with.
+/// unit here for each of them it is asked with, the edge after it another, and where the mark is found what
+/// [`in_one_plane`] asks for.
 fn runs_out(
     body: &Brep,
     f: FaceId,
@@ -843,6 +845,15 @@ fn runs_out(
                     let Some(leans) = outward(body, g)? else {
                         continue;
                     };
+                    if let Some(&next) = edges.get((at + step) % n) {
+                        meter.spend(looks(next))?;
+                        if behind(next, f) == Some(g)
+                            && turns_off(x, next, z, zone)
+                            && !in_one_plane(body, [(f, out), (g, leans)], [x, next], zone, meter)?
+                        {
+                            return Err(MoveRefusal::PassesEnd { faces: vec![f] }.into());
+                        }
+                    }
                     // Down the face across, from the edge on the way of the move.
                     let down = leans.cross(x.end().point() - x.start().point());
                     let down = down * down.dot(way);
@@ -854,6 +865,86 @@ fn runs_out(
         }
     }
     Ok(held)
+}
+
+/// Whether the edge `x` of a flat face with the normal `z` surely ends further than `zone` off the line of `next`,
+/// the edge after it. Two planes meet in one line, so where both edges have one flat face across them that is not in
+/// the first one's plane ([`in_one_plane`]), that face stands off one of the two: a wall no higher than the
+/// resolution stood there and is lost. A next move would go along the face across, and not up or down the wall.
+/// Read on the corners as they are stored, their rounding enclosed.
+fn turns_off(x: Edge<'_>, next: Edge<'_>, z: Vec3, zone: f64) -> bool {
+    let [a, b] = [next.start().point(), next.end().point()];
+    let Some(across) = z.cross(b - a).normalized().map(UnitVec3::as_vec) else {
+        return false;
+    };
+    let off = |p: Point3| height(p, a, across);
+    // How far the line itself leaves the plane it is read from, over its length, and the normal its length.
+    let slack = off(b).mag() + zone;
+    [x.start(), x.end()]
+        .into_iter()
+        .any(|v| off(v.point()).mig() > slack)
+}
+
+/// Whether the flat faces `sides`, each with its outward normal, are two parts of one plane, `shared` being edges of
+/// both: over the box that holds both, the plane of the one surely stays by the other's. At the shared edges the two
+/// may be as far apart as the faces' stored bounds there say, together no more than `zone`; from there on they may
+/// lean apart by `zone`, over all of both faces. Such a division, as an imprint makes it, stands off neither and turns
+/// where it likes. An angle alone is not asked: over a long face a small lean counts.
+///
+/// # Errors
+///
+/// As [`Meter::spend`]: a unit for each of the two, and one for each edge of theirs where the bounds decide.
+fn in_one_plane(
+    body: &Brep,
+    sides: [(FaceId, Vec3); 2],
+    shared: [Edge<'_>; 2],
+    zone: f64,
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    meter.spend(sides.len())?;
+    let [(f, n), (g, m)] = sides;
+    let part = |id: FaceId| {
+        Some((
+            flat(body, id)?.frame().origin(),
+            body.face(id)?.surface_box()?,
+        ))
+    };
+    let (Some((p, a)), Some((q, b))) = (part(f), part(g)) else {
+        return Ok(false);
+    };
+    let over = a.union(b);
+    let (mid, low, high) = (over.mid(), over.min(), over.max());
+    // How far they are apart at the middle, and by how much that changes from there to the box's sides.
+    let i = |x: f64| Ivl::new(x, x);
+    let change = |n: f64, m: f64, mid: f64, low: f64, high: f64| {
+        (i(n) - i(m)) * (Ivl::new(low, high) - i(mid))
+    };
+    let apart = height(mid, p, n) - height(mid, q, m)
+        + change(n.x, m.x, mid.x, low.x, high.x)
+        + change(n.y, m.y, mid.y, low.y, high.y)
+        + change(n.z, m.z, mid.z, low.z, high.z);
+    let apart = apart.mag();
+    if apart <= zone || apart > 2.0 * zone {
+        return Ok(apart <= zone);
+    }
+    // What the faces' bounds at each shared edge come to. A use with none agrees with its edge up to rounding.
+    let mut stored = [0.0_f64; 2];
+    for face in sides.iter().filter_map(|&(id, _)| body.face(id)) {
+        let mut own = [0.0_f64; 2];
+        for u in face.uses() {
+            meter.spend(1)?;
+            for (most, e) in own.iter_mut().zip(shared) {
+                if let Some(r) = u.bound().filter(|_| u.edge().id() == e.id()) {
+                    *most = most.max(r.acc.length().mm());
+                }
+            }
+        }
+        for (sum, most) in stored.iter_mut().zip(own) {
+            *sum += most;
+        }
+    }
+    let stored = stored.into_iter().fold(0.0, f64::max).min(zone);
+    Ok(apart <= stored + zone)
 }
 
 /// Whether an edge that starts on the way ends on the new plane, short of it by no more than the resolution or
