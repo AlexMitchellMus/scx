@@ -1862,7 +1862,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: builds a solid of 6 faces that its check passes, of volume 12331.793665161726, which is the rounded cylinder without the hole (12331.793665161722) to 4e-12, though the hole's wall and floor are among its faces.
 - scx: keeps the hole (`R0` less the hole's void), at the closed form to 1e-9 (`crates/scx-blend/tests/keep_features.rs`, `a_hole_in_a_rim_round_s_band_is_kept`).
 - Evidence: a run of the pin (`fillet_edges`, r 3) and research 88, "blend-session3 port slice 1 as built".
-- Seen: current pin.
+- Seen: pin 08ddd4cd09. Since #34293 the pin refuses it and names the feature (`BandFeatureLost`, run at 97225bb2a3 and 42939542c5); scx gives 12330.552071411534.
 
 ### `concave-band-boss-lost`
 
@@ -1884,7 +1884,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: 28077.256661176911 with 9 faces: the step and its fill alone, the hole's volume under the fill lost without a word. Its Offset Face keeps such a hole since #37081 (`keep_in_fills`), its fillet does not. A hole through the body that leans (16.3 degrees, three ways) or tapers under the fill is refused by its fillet (`trim_leaks`) and built by its Offset Face, straight up from the mouth (c72e97cac7, run 12-24).
 - scx: keeps the hole open through the fill of every kind of blend, straight up from its mouth (PF7469, PF7800; it refused until then, ruled 12-05). `crates/scx-blend/tests/keep_features.rs`, `a_blind_cut_in_a_concave_round_s_band_stays_open_through_the_fill`. `crates/scx-blend/tests/foot_features.rs`.
 - Evidence: a run of the pin (`fillet_edges`, r 3) and research 88, "blend-session3 port slice 1 as built" and "blend-session4 port slice 1 as built".
-- Seen: current pin.
+- Seen: pin 08ddd4cd09. Since #34293 the pin refuses it and names the feature (`BandFeatureLost`, run at 97225bb2a3 and 42939542c5); scx gives 28075.541286489657, the truth above.
 
 ### `concave-fill-in-a-tube-s-bore`
 
@@ -5549,6 +5549,10 @@ Found by us or held by our tests, and fixed at or before the current pin. Kept s
 | One round on a groove's rim and the junction beside it was refused just before the two rounds meet (0.6687 of 0.6687369; built now to 0.668735) | by c72e97cac7, not bisected | case lab `torus_groove_rim` `with_rim_round_0_6687` |
 | The round (r 4) of the four rim edges of a ball-shaped dimple that crosses from a flat onto a cone was refused: the cut on the side face was asked from one corner to a point of the other (truth 866563.29869 within 1.5e-3; built now, 866563.298737) | by 0b976da3bc, not bisected | scx-difftest `t_fillets.rs` `a_dimple_rim_round_across_a_crease_builds_both_side_turns` (row PF5486) |
 | A bent sheet thickened symmetrically by its bend's radius or more on the axis's side had a sharp corner in place of the far side's round, for one sign of the thickness only (768 and 1152 at +4 and +6; truth 740.530964914873 and 1109.079632679490, built now both ways) | #42785, checked at 6589c047a1 beside 97225bb2a3 | scx-offset `tests/thicken_open_bend.rs` `a_bent_sheet_grown_both_ways_past_its_bends_radius_fills_behind_it_either_way_up` |
+| A round or chamfer along a wall's foot, over a hole that cuts into the wall and reaches out past the blend, covered the hole's mouth (floor 26 x 30 x 10, wall 6 thick and 12 high, hole r 1.3 with its axis 1.1 in front of the wall, 0.3 up into it, chamfer 1.9: 9701.722033192547; truth 9698.924712109501, built now; 36 of 72 such bodies wrong before, all 72 right now) | #38522, checked at 42939542c5 beside 97225bb2a3 | scx-blend `tests/sc_repin_c41_blends.rs` `a_blend_along_a_wall_leaves_a_hole_that_reaches_past_it_open` |
+| A closed tank whose rounded edge is wider than its straight side is high, shelled by more than that side, came out too heavy (cylinder r 22, 12 high, top edge rounded 9, wall 3.6: 14648.71431674108; truth 11633.020416685216, built now) | #43423, checked at 42939542c5 beside 97225bb2a3 | scx builds the closed ones right and refuses those opened at the top (PF11849) |
+| A shell of a body in two pieces, one with a hollow whose wall meets a pocket's, lost material (block 42 x 32 x 26 with a pocket and a hollow, block 13 x 11 x 7 beside it, wall 1, both open at the top: 5986; truth 6465, built now) | #40283, checked at 42939542c5 beside 97225bb2a3 | scx refuses a shell of two pieces (PF11848) |
+| A chamfer that ends in the chamfered mouth of a pocket under a plate cut into the plate (14 bodies with a square pocket; the block 22 x 32 x 7 under a plate 4 thick, mouth 1, chamfer 2: 7205.166666666666; truth 7205.5, built now) | #43162, checked at 42939542c5 beside 97225bb2a3 | scx has the same fault in 6 of the 14 and with round holes (PF11822) |
 
 The fixes were checked only as being in the pin's history. Our own reproductions of the `issues-as-filed` ones have not been run again.
 
