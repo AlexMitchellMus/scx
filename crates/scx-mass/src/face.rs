@@ -55,6 +55,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet;
+use scx_num::tol::rounding_of_copies;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
@@ -305,8 +306,8 @@ fn reduce(x: f64, period: Option<f64>) -> f64 {
 /// accuracy asked is about the rounding itself the band to the pole would only add its own.
 ///
 /// Whether it is named moves only where the work falls ([`crate::bands`]).
-// perf: a surface point at each of a curved trim's samples, on a surface with a pole alone, and
-// more only where a trim may come near one between two of them.
+// perf: with a curved trim alone: a net's two end rows, and on a surface with a pole a point at each
+// of the trim's samples, more only where it may come near the pole between two of them.
 fn pole_over(
     surface: &Surface,
     pieces: &[Piece<'_>],
@@ -316,6 +317,14 @@ fn pole_over(
     meter: &mut Meter<'_>,
 ) -> Result<Option<f64>, Fail> {
     let near = (gamma(PCURVE_ROUNDINGS) * far / held).min(size / f64::from(SAMPLES));
+    if pieces.iter().all(Piece::straight) {
+        return Ok(None);
+    }
+    if let Some(net) = net_of(surface) {
+        let row = net.knot_vector(ParamAxis::U).point_count();
+        let across = net.knot_vector(ParamAxis::V).degree() + 1;
+        meter.charge_aside(2 * row.saturating_mul(across) as u64)?;
+    }
     for (v, point) in pole_points(surface).into_iter().flatten() {
         if v < top {
             continue;
@@ -329,23 +338,40 @@ fn pole_over(
     Ok(None)
 }
 
-/// The path of a collapsed edge's use that runs level beside its pole, on the pole's own line: the
+/// The path of a ball's collapsed edge that runs level beside its pole, on the pole's own line: the
 /// edge is that point, however far off its pcurve was laid (a Boolean lays it through a vertex that
-/// stands within the resolution of the pole, and the disc between them is the face's). `None` where
-/// it is on the line, or runs along `v`.
-fn on_the_pole<'a>(surface: &Surface, p: &Piece<'a>) -> Option<Piece<'a>> {
+/// stands within the resolution of the pole, and the disc between them is the face's). `None` where it
+/// is on the line.
+///
+/// Only where the edge's vertex is within its own accuracy, no less than the body's resolution, of the
+/// pole: a short piece of any level line is collapsed too, and has nothing to do with a pole. No other
+/// surface: a net can narrow under the resolution at an end that is no pole, and such an end stays where
+/// it is.
+fn on_the_pole<'a>(
+    face: Face<'_>,
+    vertex: scx_brep::Vertex<'_>,
+    p: &Piece<'a>,
+) -> Option<Piece<'a>> {
+    let Surface::Sphere(ball) = face.surface() else {
+        return None;
+    };
     let (s, e) = (p.start(), p.end());
     if s.y != e.y || s.x == e.x {
         return None;
     }
-    // on a horn torus the one pole comes again with each turn of `v`
-    let turn = surface.domain().v.period();
-    let poles =
-        (pole_points(surface).into_iter().flatten()).map(|(v, _)| s.y - reduce(s.y - v, turn));
-    let v = poles.min_by(|a, b| (a - s.y).abs().total_cmp(&(b - s.y).abs()))?;
-    (v != s.y).then_some(Piece {
+    let at = vertex.point();
+    let own = vertex.accuracy().map_or(0.0, |r| r.acc.length().mm());
+    let far = at.x.abs().max(at.y.abs()).max(at.z.abs());
+    let reach = face.resolution()?.zone().mm().max(own) + rounding_of_copies(far).mm();
+    let [low, high] = ball.poles();
+    let pole = if s.y < 0.5 * (low.v + high.v) {
+        low
+    } else {
+        high
+    };
+    (pole.v != s.y && pole.point.distance(at) <= reach).then_some(Piece {
         path: Path::Segment {
-            a: Point2::new(s.x, v),
+            a: Point2::new(s.x, pole.v),
             d: Vec2::new(e.x - s.x, 0.0),
         },
         lo: 0.0,
@@ -367,7 +393,8 @@ fn pole_points(surface: &Surface) -> [Option<(f64, Point3)>; 2] {
 }
 
 /// Whether the piece `p`, read at `pts`, comes within `near` of the `pole` without running into it.
-/// About each sample nearer than its neighbours it is looked at between them too.
+/// About each sample nearer than its neighbours it is looked at between them too: a screen for where to
+/// take the flux from, no proof. A pass it misses leaves the same integral, from the farther base.
 fn beside_pole(
     surface: &Surface,
     p: &Piece<'_>,
@@ -395,18 +422,19 @@ fn beside_pole(
         let (mut a, mut b) = (below.0, above.0);
         let place = |a: f64, b: f64, part: f64| a + (b - a) * part;
         let (mut s, mut t) = (place(a, b, 1.0 - GOLDEN), place(a, b, GOLDEN));
-        let (mut ds, mut dt) = (away(s), away(t));
         meter.charge_aside(2)?;
+        let (mut ds, mut dt) = (away(s), away(t));
         for _ in 0..SECTIONS {
             if within(ds) || within(dt) {
                 return Ok(true);
             }
-            // The trim runs no farther than twice its chord between the two, so comes no nearer.
+            // A trim that ran no farther than twice its chord between the two would come no nearer.
+            meter.charge_aside(2)?;
             let (p, q) = (surface.point(p.point(a)), surface.point(p.point(b)));
             if p.distance(pole) + q.distance(pole) - 2.0 * p.distance(q) > 2.0 * near {
                 break;
             }
-            meter.charge_aside(3)?;
+            meter.charge_aside(1)?;
             if ds < dt {
                 (b, t, dt) = (t, s, ds);
                 s = place(a, b, 1.0 - GOLDEN);
@@ -548,7 +576,7 @@ fn pieces_over<'a>(
                 strip: strip(u),
             };
             let level = match u.edge().shape() {
-                EdgeShape::Collapsed => on_the_pole(face.surface(), &piece),
+                EdgeShape::Collapsed => on_the_pole(face, u.start(), &piece),
                 EdgeShape::Curve { .. } => None,
             };
             curves.push(level.unwrap_or(piece));
