@@ -395,13 +395,14 @@ fn a_chamfer_whose_band_overlaps_a_chain_chamfer_builds_a_little_smaller() {
     }
 }
 
-/// The same chain asked as a round of 0.4 (row `PF1174`). Its section changes along the
-/// chain, so it is off its face as the chamfer is, but the sampled crease trim lofts the
-/// chord between the feet, a chamfer's section, not a round's arc: the round is refused,
-/// never built as a flat band. With the gate it is decided before the trace past its face
-/// (the tree before it also refused, after about 10 s of tracing).
+/// The same chain asked as a round of 0.4 (row `PF1174`): line, ellipse, line, the slot's wall
+/// leaning over the slope, the groove's round and the groove. The ball ends each link where the
+/// wall's ruling with the round is, so the chain is traced on the balls' centres (row `PF11593`).
+/// What it takes is the ball's, not a chamfer's flat band between the feet: 0.45556, the volume
+/// under the slot's wall no ball of 0.4 in the part reaches, integrated apart from the kernel
+/// (to 2e-5). A round of 0.5 passes the wall that stands at the chain's end and is refused.
 #[test]
-fn the_chain_asked_as_a_round_is_not_built_as_the_chamfer_s_chord_wall() {
+fn the_chain_asked_as_a_round_takes_what_the_ball_does_not_reach() {
     let (s, top) = (1.65, 5.1);
     let b = part(s, top);
     let (p, q) = (
@@ -413,23 +414,35 @@ fn the_chain_asked_as_a_round_is_not_built_as_the_chamfer_s_chord_wall() {
         edge(&b, p, q),
         edge(&b, [BACK[0], BACK[1], 7.438_696_885], q),
     ];
-    let ask = BlendAsk {
-        edges: chain,
-        size: Size::Radius(mm(0.4)),
-        section: Section::Circle,
-    };
     let opts = BlendOptions {
         turn: TurnChoice::Mitre,
         ..BlendOptions::default()
     };
-    let got = with_cx(|cx| blend_with(&b, &[ask], &opts, cx));
-    match got {
-        Err(e) => assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:?}"),
-        Ok(x) => panic!(
-            "built {} faces, volume {}",
-            x.done.body.faces().count(),
-            vol(&x.done.body)
-        ),
+    let rounded = |r: f64, proofs: Proofs| {
+        let ask = BlendAsk {
+            edges: chain.clone(),
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend_with(&b, &[ask], &opts, &mut cx).map(|made| {
+            let found = scx_check::check(&made.done.body, &mut cx, Scope::Full).unwrap();
+            (made.done.body, found)
+        })
+    };
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let (made, found) = rounded(0.4, proofs).unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+        assert!(found.is_clean(), "{proofs:?}: {found:?}");
+        assert_eq!(found.class, Class::Solid, "{proofs:?}");
+        let removed = vol(&b) - vol(&made);
+        assert!((removed - 0.455_56).abs() < 5e-5, "{proofs:?}: {removed}");
+        let e = rounded(0.5, proofs).unwrap_err();
+        assert!(
+            matches!(e.kind(), ErrorKind::Unsupported | ErrorKind::Refused),
+            "{proofs:?}: {e:?}"
+        );
     }
 }
 

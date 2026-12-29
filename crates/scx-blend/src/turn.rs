@@ -278,6 +278,8 @@ pub(crate) fn crossed(body: &Brep, corner: &Corner) -> bool {
 /// The analytic face may be a round's too (row `PF2459`: a torus round on the cove beside a
 /// round net on the slope, #23831's stand-in rounded): the pin's limited pair takes any
 /// section, and so does [`stepped_mitre`].
+/// At a [`crossed`] turn an analytic face is one only where it is the one kept: its side rail
+/// ends farther from the vertex than the net's.
 pub(crate) fn stepped(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     if let Some(s) = sides(body, plan, corner) {
         let plane = |f: &FaceId| {
@@ -312,9 +314,25 @@ pub(crate) fn stepped(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
         (Some(_) | None, None) => (a, b),
         _ => return false,
     };
-    let Some([_, j]) = one_surface(body, exact.faces(), net.faces()) else {
+    let Some([i, j]) = one_surface(body, exact.faces(), net.faces()) else {
         return false;
     };
+    // off a shared support [`stepped_mitre`] runs the split face's rail on over its net, and it
+    // splits the face whose side rail ends nearer the vertex ([`split_of`]): an analytic round
+    // that ends nearer than the net has none to run on over, so the turn is not this one
+    if exact.exact().is_some() {
+        let v = corner.vertex();
+        let Some(at) = body.vertex(v).map(scx_brep::Vertex::point) else {
+            return false;
+        };
+        let reach = |run: &Run, k: usize| foot_at(body, run, k, v, at).map(|p| (p - at).length());
+        let (Some(kept), Some(split)) = (reach(exact, 1 - i), reach(net, 1 - j)) else {
+            return false;
+        };
+        if !(kept > split + body.resolution().approx().mm()) {
+            return false;
+        }
+    }
     net.faces().get(1 - j).and_then(|f| body.face(*f)).is_some()
 }
 

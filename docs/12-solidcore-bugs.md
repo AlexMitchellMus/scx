@@ -10680,3 +10680,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (42939542c5, by its rule run in scx's port, which gives its areas elsewhere to 1 in 30,000): 257.8, standing 3.4 above the rim. It frees the seam at a crease only where the crease leaves the spoke by more than 45 degrees.
 - scx: frees it at every crease out of the opening: 227.5, nowhere past the rim.
 - Row: PF11841. Evidence: `a_tilted_lens_is_filled_between_its_arcs` in the same file.
+
+### `tight-round-of-a-slanted-slot-shape-refused`
+
+**A round nearly as large as the round ends of a slanted slot-shaped boss is refused, though it fits.**
+
+- Input: a bar 10 long and 8 wide with half-round ends of radius 4, cut by a slope of 30, 45 or 60 degrees that falls 25 degrees off the bar's length; the slope's rim rounded by 3.8.
+- Truth: the rolling ball's cut, by an integral apart from both kernels: 11976.529925 is left at 45 degrees (the bar from -80 up, the slope 20 high over the first straight side's start).
+- solidcore (6589c047a1, every fix on, run): refuses all three. It builds them where the slope falls along or square to the bar, and at 25 degrees up to 3.2.
+- scx: builds them, clean, within 1e-5 of the integral.
+- Row: PF11593. Evidence: scx-blend `tests/slope_joins.rs`, `an_ellipse_beside_an_ellipse_and_in_a_ring`.

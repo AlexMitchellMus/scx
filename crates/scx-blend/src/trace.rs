@@ -1922,7 +1922,8 @@ fn traced_off(
     // never traces the edge first; removal: decide the conic spine up front
     let (again, again_off) = go(true, budget);
     let joined = again.and_then(|t| {
-        centre::joined(body, chain, t.runs(), tolerance.mm(), budget).map(|ok| ok.then_some(t))
+        centre::joined(body, chain, t.runs(), tolerance.mm(), budget, stop)
+            .map(|ok| ok.then_some(t))
     });
     match joined {
         Ok(Some(mut t)) => {
@@ -2530,7 +2531,13 @@ fn trace_links<'a>(
         // row PF8003: a smooth joint of a link on its centre curve (a mitre of two rounds): the
         // ball there touches both rounds on their rails, and where the walls lean it is not in
         // the next link's section square to its edge
-        let centred = |r: &Run| -> Result<bool, TraceError> {
+        // On the centre-conic retry the plane/cylinder ellipse also fixes the ball.
+        // Its foot on the cylinder is on the ruling where the flat wall ends. The
+        // section square to the adjoining line at the vertex can miss that ruling.
+        let on_centres = |r: &Run| -> Result<bool, TraceError> {
+            if centred && centre::on_ellipse(body, r) {
+                return Ok(true);
+            }
             let spine = r.blend().spine().single();
             let rounds = r
                 .blend()
@@ -2544,7 +2551,7 @@ fn trace_links<'a>(
                 && matches!(spine, Some(Curve::Ellipse(_) | Curve::Nurbs(_)))
                 && spine != Some(LinkEdge::of(body, r.pieces())?.curve(body)?.0))
         };
-        let on_centre = [centred(a)?, centred(b)?];
+        let on_centre = [on_centres(a)?, on_centres(b)?];
         let turns = chain.turns_at(v);
         if settled(k, next) || still(a) || still(b) || !(turns || on_centre[0] != on_centre[1]) {
             continue;
@@ -2572,10 +2579,10 @@ fn trace_links<'a>(
             if !turns && !leads {
                 continue;
             }
-            let Some((c, _)) = centre::end_ball(body, from, fe, budget)? else {
+            let Some(ball) = centre::end_ball(body, from, fe, false, budget)? else {
                 continue;
             };
-            if let Some(t) = closed::still::section(body, to, te, c)? {
+            if let Some(t) = closed::still::section(body, to, te, ball.centre())? {
                 moved = Some((j, te, t));
                 break;
             }
@@ -4772,6 +4779,30 @@ pub(crate) fn side_on(
 /// [`side_on`] where the region tells; `None` where it cannot.
 pub(crate) fn side_told(face: scx_brep::Face<'_>, uv: Point2) -> Option<UvSide> {
     face.contains_uv(wrapped(face, Extent2d::from_point(uv)?, None).mid())
+}
+
+/// [`side_told`] for a caller that pays for all of it or may stop it: the face's region
+/// ([`scx_brep::Face::read_region_within`]) before anything of the face is read, then each step
+/// of the look at the point where the face's box puts it ([`scx_brep::Face::contains_uv_by`]).
+/// The answer is the same.
+fn side_told_within(
+    face: scx_brep::Face<'_>,
+    uv: Point2,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<UvSide>, TraceError> {
+    let Some(cell) = Extent2d::from_point(uv) else {
+        return Ok(None);
+    };
+    #[cfg(test)]
+    centre::sets_the_stop(stop, budget.used());
+    crate::graze::region(face, budget, stop)?;
+    face.contains_uv_by(wrapped(face, cell, None).mid(), |units| {
+        budget.charge(units)?;
+        #[cfg(test)]
+        centre::sets_the_stop(stop, budget.used());
+        Ok(stop.check()?)
+    })
 }
 
 /// Where the whole of the uv box `cell` of `face`'s surface lies against the face's region
@@ -8410,28 +8441,35 @@ fn run<R: Reach>(
             }
         }
     }
+    // A mitre seam keeps its own centre ellipse even when a neighbouring
+    // plane/cylinder link needs the centre-conic retry. The edge's normal
+    // planes can miss the offset cylinders or put a foot outside the face.
+    // Use the same spine for the closed form and for the march (PF1862).
+    let keep_mitre =
+        !centred || (section == Section::Circle && matches!(size, DefSize::Constant(_)));
+    let mitred = single.filter(|_| keep_mitre).and_then(|c| {
+        centre::mitre(
+            c,
+            tracer.blend.supports(),
+            &size,
+            at.offsets,
+            tol,
+            rims.promotes(),
+        )
+    });
     if law.is_none() && tracer.past == [false; 2] && !R::SOLVED {
-        // a mitre seam of two cylinders of one radius (row `PF1862`): the closed-form run is
-        // on the centre's ellipse, its rails exact ellipses ([`closed::mitre`]), decided up
-        // front from the supports as the march's spine is below ([`centre::mitre`])
-        let mitre_blend = if centred {
-            None
-        } else {
-            single
-                .and_then(|c| {
-                    centre::mitre(
-                        c,
-                        tracer.blend.supports(),
-                        &size,
-                        at.offsets,
-                        tol,
-                        rims.promotes(),
-                    )
-                })
-                .map(|spine| Blend::new([s0.clone(), s1.clone()], spine, size.clone(), section))
-                .transpose()
-                .map_err(|cause| TraceError::Blend { cause })?
-        };
+        let mitre_blend = mitred
+            .as_ref()
+            .map(|spine| {
+                Blend::new(
+                    [s0.clone(), s1.clone()],
+                    spine.clone(),
+                    size.clone(),
+                    section,
+                )
+            })
+            .transpose()
+            .map_err(|cause| TraceError::Blend { cause })?;
         let ask = closed::Ask {
             body,
             rims,
@@ -8688,25 +8726,6 @@ fn run<R: Reach>(
         Err(never) => match never {},
     };
     // on the centre's conic (row `PF901` group 11, [`centre`]), each first foot is the centre's.
-    // Between two cylinders of one radius meeting in an ellipse about where their axes meet
-    // (a mitre seam, row `PF1862`), the run is on the centre's ellipse from the start, decided
-    // from the supports: the pin traces a constant round on its supports' offsets, whose
-    // meeting is that ellipse, and the edge's own planes need not hold any ball near the still
-    // one ([`centre::mitre`])
-    let mitred = if centred {
-        None
-    } else {
-        single.and_then(|c| {
-            centre::mitre(
-                c,
-                tracer.blend.supports(),
-                &size,
-                at.offsets,
-                tol,
-                rims.promotes(),
-            )
-        })
-    };
     // row PF7256: an edge that is a chain by itself (closed on itself or open at both ends) has no
     // neighbour to meet, so where its own planes fold over the centre's ellipse, or miss it, the
     // run is on that ellipse from the start, as the pin builds it
