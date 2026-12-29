@@ -2173,6 +2173,7 @@ name = "scx-blend"
 version = "0.2.0"
 dependencies = [
  "scx-algo",
+ "scx-base",
  "scx-bodyq",
  "scx-boolean",
  "scx-brep",

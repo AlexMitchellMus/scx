@@ -989,6 +989,41 @@ fn joining_a_chain_at_once_equals_the_single_joins() {
 }
 
 #[test]
+fn joins_among_some_vertices_leave_every_other() {
+    // `join_edges_among` equals the single joins at its vertices, a run of them cut short at
+    // one that is not among them, and nothing else goes: every vertex, all but each third,
+    // each third, none
+    for (len, n) in [([30.0, 5.0, 4.0], [30, 1, 2]), ([6.0, 5.0, 4.0], [6, 5, 4])] {
+        let mut start = lattice(len, n).draft;
+        start.merge_faces(&none(), &doc()).unwrap();
+        let ids = vertex_ids(&start);
+        for some in [
+            |_: usize| true,
+            |i: usize| !i.is_multiple_of(3),
+            |i: usize| i.is_multiple_of(3),
+            |_: usize| false,
+        ] {
+            let pick = ids.iter().enumerate().filter(|(i, _)| some(*i));
+            let at: BTreeSet<VertexId> = pick.map(|(_, v)| *v).collect();
+            let (mut a, mut b) = (start.clone(), start.clone());
+            let joined = a.join_edges_among(&at, &doc());
+            let mut gone = BTreeSet::new();
+            for &v in &at {
+                if b.join_edges_at(v, &none(), &doc()).is_ok() {
+                    gone.insert(v);
+                }
+            }
+            assert_eq!(joined.edges.len(), gone.len(), "{n:?}");
+            assert_eq!(dump(&a), dump(&b), "{n:?} {}", at.len());
+            let left: BTreeSet<_> = vertex_ids(&a).into_iter().collect();
+            let stay = ids.iter().filter(|v| !gone.contains(v)).copied();
+            assert_eq!(left, stay.collect(), "{n:?}");
+            checked(&a);
+        }
+    }
+}
+
+#[test]
 fn joins_through_one_kept_equal_the_joins_written_anew() {
     // `join_curves_at_kept` with one `kept` over a run of joins (row PF3842: a merged face's
     // uses resolved once, not again at each join) leaves the same body as each join written
