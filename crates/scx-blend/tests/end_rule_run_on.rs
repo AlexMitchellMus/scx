@@ -16,7 +16,7 @@
 
 use scx_blend::{
     BlendAsk, BlendEnd, BlendOptions, Blended, Chamfer, EdgeLaw, EndAt, EndAtWhy, EndChoice,
-    EndStyle, InsertError, NoChoice, RunOnWhy, Size, WallFoot, blend_ends, blend_with,
+    EndStyle, InsertError, NoChoice, OldRule, RunOnWhy, Size, WallFoot, blend_ends, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, Entity};
@@ -366,49 +366,72 @@ fn an_end_by_the_rule_before_keeps_it_beside_one_that_runs_on() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Beside a wall that leans far over the edge the rule before takes what neither style gives: kept at an opening whose
-/// wall leans while the other end runs on, it is refused by name.
+/// A fold whose walls lean, the rule before kept at one end while the other runs on: that end takes as much more than
+/// where it stops as it does beside another by the rule before, by 6 to 1 too, where that rule takes over 15 more. The
+/// other way round the walls run on to reach under the kept end by 6 to 1, and the pair is refused by name, at that end.
+/// A chamfer of 3.1 cut under the foot goes on to those walls by the rule before, and takes 171.433 for a run-on's
+/// 143.65: beside a run-on it is refused by name, either way round.
 #[test]
-fn the_rule_before_at_a_shelf_is_refused_beside_an_end_that_runs_on() {
+fn the_rule_before_beside_a_leaning_fold_is_kept_or_refused_by_name() {
     let fold: SideLine = vec![[-1.0, 15.5], [1.0, 14.5], [4.0, 15.4]];
     let mut ring: SideLine = fold.iter().map(|[x, y]| [*x, -y]).collect();
     ring.extend(fold.iter().rev());
-    let lean: f64 = 6.0;
-    let seen = (ring.iter()).map(|[x, y]| [*x, y / (1.0 + lean * lean).sqrt()]);
-    let f = frame([0.0, 0.0, 45.0], [0.0, lean, 1.0], [1.0, 0.0, 0.0]);
-    let seen = polygon(&seen.collect::<Vec<_>>());
-    let through = extrude_in(&f, seen, Vec::new(), -200.0, 60.0);
-    let level = block([-2.0, -139.0, 35.0], [8.0, 278.0, 10.0]);
-    let b = cut(
-        &block([0.0, -140.0, 0.0], [3.0, 280.0, 60.0]),
-        &common(&through, &level),
-    );
     let ask = (false, 2.5);
-    let found = ends(&b, ask, &styled(EndStyle::Square, WallFoot::Stop));
-    let asked = |styles: [EndStyle; 2]| {
-        let end_at = found.iter().zip(styles).map(|(x, style)| EndAt {
-            edge: x.edge,
-            vertex: x.vertex,
-            style,
-        });
-        let opts = BlendOptions {
-            end_at: end_at.collect(),
-            ..styled(EndStyle::Square, WallFoot::Stop)
-        };
-        blended(&b, &[TOP], ask, &opts, Proofs::Sample)
-    };
     let (old, on) = (EndStyle::AsBefore, EndStyle::RunOn);
-    assert!(asked([old, old]).is_ok() && asked([on, on]).is_ok());
-    let refused = [[old, on], [on, old]].map(|styles| {
-        matches!(
-            asked(styles),
-            Err(InsertError::EndStyle {
-                why: EndAtWhy::RuleBefore(_),
-                ..
-            })
-        )
-    });
-    assert_eq!(refused, [true; 2]);
+    for lean in [0.1_f64, 6.0] {
+        let seen = (ring.iter()).map(|[x, y]| [*x, y / (1.0 + lean * lean).sqrt()]);
+        let f = frame([0.0, 0.0, 45.0], [0.0, lean, 1.0], [1.0, 0.0, 0.0]);
+        let seen = polygon(&seen.collect::<Vec<_>>());
+        let through = extrude_in(&f, seen, Vec::new(), -200.0, 60.0);
+        let level = block([-2.0, -139.0, 35.0], [8.0, 278.0, 10.0]);
+        let b = cut(
+            &block([0.0, -140.0, 0.0], [3.0, 280.0, 60.0]),
+            &common(&through, &level),
+        );
+        let asked = |styles| {
+            let opts = at_ends(&b, ask, styles, WallFoot::Stop);
+            blended(&b, &[TOP], ask, &opts, Proofs::Sample)
+        };
+        let took = |styles| {
+            let made = asked(styles).unwrap().done.body;
+            sound("leaning", &made);
+            vol(&b) - vol(&made)
+        };
+        let more = |beside| took([old, beside]) - took([EndStyle::Square, beside]);
+        let (alone, mixed) = (more(old), more(on));
+        assert!((alone - mixed).abs() < 1e-6, "{lean}: {alone} {mixed}");
+        if lean < 1.0 {
+            let more = |beside| took([beside, old]) - took([beside, EndStyle::Square]);
+            let (alone, mixed) = (more(old), more(on));
+            assert!((alone - mixed).abs() < 1e-6, "{lean}: {alone} {mixed}");
+            continue;
+        }
+        assert!(alone > 15.0, "{alone}");
+        let kept = ends(&b, ask, &styled(EndStyle::Square, WallFoot::Stop))[1].vertex;
+        let made = asked([on, old]).map(|m| vol(&m.done.body));
+        assert!(
+            matches!(
+                made,
+                Err(InsertError::RunOn { vertex, why: RunOnWhy::TakesOtherEnd, .. })
+                    if vertex == kept
+            ),
+            "{made:?}"
+        );
+        for styles in [[old, on], [on, old]] {
+            let ask = (false, 3.1);
+            let opts = at_ends(&b, ask, styles, WallFoot::CutUnder);
+            let kept = ends(&b, ask, &opts)[usize::from(styles[1] == old)].vertex;
+            let made = blended(&b, &[TOP], ask, &opts, Proofs::Sample).map(|m| vol(&m.done.body));
+            assert!(
+                matches!(
+                    made,
+                    Err(InsertError::EndStyle { vertex, why: EndAtWhy::RuleBefore(OldRule::Unknown), .. })
+                        if vertex == kept
+                ),
+                "{styles:?} {made:?}"
+            );
+        }
+    }
 }
 
 /// Where the side itself ends the blend there is nothing to run on to: no choice is offered, asked by name
@@ -761,4 +784,307 @@ fn a_run_on_is_refused_where_what_stands_behind_is_not_read() {
             "{made:?}"
         );
     }
+}
+
+/// A side out by 1 deep, in by 1 from there to 1.6, then out by 3 of the front.
+fn stepped() -> SideLine {
+    let line = [
+        [-1.0, 15.0],
+        [1.0, 15.0],
+        [1.0, 14.0],
+        [1.6, 14.0],
+        [1.6, 18.0],
+        [4.0, 18.0],
+    ];
+    line.to_vec()
+}
+
+/// What a chamfer of `d` takes over `wide(x)`, straight between the depths `breaks`: exact, by Simpson's rule on
+/// each piece.
+fn chamfer_over(d: f64, wide: impl Fn(f64) -> f64, breaks: &[f64]) -> f64 {
+    let mut at = vec![0.0];
+    at.extend(breaks.iter().copied().filter(|x| *x < d));
+    at.push(d);
+    let piece = |p: &[f64]| {
+        // (off the ends, where a side may step)
+        let (a, b) = (p[0] + 1e-12, p[1] - 1e-12);
+        let f = |x: f64| (d - x) * wide(x);
+        (b - a) / 6.0 * (f(a) + 4.0 * f(f64::midpoint(a, b)) + f(b))
+    };
+    at.windows(2).map(piece).sum()
+}
+
+fn at_ends(b: &Brep, ask: (bool, f64), styles: [EndStyle; 2], foot: WallFoot) -> BlendOptions {
+    let found = ends(b, ask, &styled(EndStyle::Square, foot));
+    let end_at = found.iter().zip(styles).map(|(x, style)| EndAt {
+        edge: x.edge,
+        vertex: x.vertex,
+        style,
+    });
+    BlendOptions {
+        end_at: end_at.collect(),
+        ..styled(EndStyle::Square, foot)
+    }
+}
+
+/// The side steps in behind the front and out again, 14 from 1 to 1.6 deep and 18 behind. A chamfer of 2.5 fits on
+/// the front there and takes 46.875 by the rule before and where it stops, across the piece that steps in; where it
+/// runs on that piece holds it (0.72) and the opening behind gives it 1.215 more, 47.37. Each end takes its own
+/// whatever the other is asked, also beside one that runs on to a side 21 wide (53.625).
+#[test]
+fn an_end_that_runs_on_leaves_the_other_its_own_cut() {
+    use EndStyle::{AsBefore, RunOn, Square};
+    let wide: SideLine = vec![[-1.0, 15.0], [1.0, 15.0], [1.0, 21.0], [4.0, 21.0]];
+    let (alike, other) = (wall(&stepped(), &stepped()), wall(&wide, &stepped()));
+    let mut rows = vec![
+        (&alike, [RunOn, RunOn], 94.74),
+        (&other, [RunOn, RunOn], 100.995),
+    ];
+    for kept in [AsBefore, Square] {
+        rows.push((&alike, [kept, kept], 93.75));
+        rows.push((&alike, [RunOn, kept], 94.245));
+        rows.push((&alike, [kept, RunOn], 94.245));
+        rows.push((&other, [RunOn, kept], 100.5));
+        rows.push((&other, [kept, RunOn], 94.245));
+    }
+    let ask = (false, 2.5);
+    let mut wrong = Vec::new();
+    for (b, styles, want) in rows {
+        let opts = at_ends(b, ask, styles, WallFoot::Stop);
+        for proofs in MODES {
+            let what = format!("{styles:?} {want} {proofs:?}");
+            match blended(b, &[TOP], ask, &opts, proofs) {
+                Ok(made) => {
+                    sound(&what, &made.done.body);
+                    let took = vol(b) - vol(&made.done.body);
+                    if (took - want).abs() > 1e-7 {
+                        wrong.push(format!("{what}: {took}"));
+                    }
+                    let on = told(b, &made).map(|x| x.len());
+                    if on != styles.map(|s| usize::from(s == RunOn)) {
+                        wrong.push(format!("{what}: said {on:?}"));
+                    }
+                }
+                Err(e) => wrong.push(format!("{what}: {e:?}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Behind a side that widens to the front, a recess whose back the front's plane crosses farther in: run on, the
+/// blend follows the recess's wall under [`WallFoot::Stop`], and takes the wider of that and the front's plane under
+/// [`WallFoot::CutUnder`]. The chamfers of 2.5 take 94.5875 and 94.616435, and the steeper side's part by 0.28125.
+#[test]
+fn past_where_the_fronts_plane_crosses_a_recess_the_wall_foot_decides() {
+    let mut wrong = Vec::new();
+    // the slope, how deep the side is, its step there, the chamfer, and the two figures where they are round
+    for (slope, deep, step, d, figures) in [
+        (0.3, 1.0, 0.2, 2.5, Some([94.5875, 94.616_435_185_2])),
+        (0.3, 1.0, 0.2, 1.5, Some([33.9375, 33.9375])),
+        (0.5, 0.8, 0.1, 2.5, None),
+    ] {
+        let out = 15.0 + slope * deep;
+        let side: SideLine = vec![
+            [-1.0, 15.0 - slope],
+            [deep, out],
+            [deep, out + step],
+            [4.0, out + step],
+        ];
+        let b = wall(&square(), &side);
+        let cross = deep + step / slope;
+        let front = |x: f64| 15.0 + slope * x;
+        let wall_line = |x: f64| if x < deep { front(x) } else { out + step };
+        let want = [
+            chamfer_over(d, |x| 15.0 + wall_line(x), &[deep, cross]),
+            chamfer_over(d, |x| 15.0 + wall_line(x).max(front(x)), &[deep, cross]),
+        ];
+        if let Some(figures) = figures {
+            for (w, f) in want.iter().zip(figures) {
+                assert!((w - f).abs() < 1e-9, "{w} {f}");
+            }
+        } else {
+            assert!((want[1] - want[0] - 0.28125).abs() < 1e-9, "{want:?}");
+        }
+        for (foot, want) in FEET.into_iter().zip(want) {
+            for proofs in MODES {
+                let what = format!("{slope} {deep} {step} {d} {foot:?} {proofs:?}");
+                match blended(
+                    &b,
+                    &[TOP],
+                    (false, d),
+                    &styled(EndStyle::RunOn, foot),
+                    proofs,
+                ) {
+                    Ok(made) => {
+                        sound(&what, &made.done.body);
+                        let took = vol(&b) - vol(&made.done.body);
+                        if (took - want).abs() > 1e-7 {
+                            wrong.push(format!("{what}: {took} for {want}"));
+                        }
+                    }
+                    Err(e) => wrong.push(format!("{what}: {e:?}")),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Two shapes where the walls one end runs on to are the other's too: the pocket's walls are one line, round its
+/// back, and the slot is so narrow that taking the one side away takes the other. The end asked to keep its own cut
+/// would lose the piece that steps in there, so that pair is refused by name, at that end; both ends alike are built.
+#[test]
+fn a_run_on_whose_walls_are_the_other_ends_too_is_refused_by_name() {
+    let ring = |less: f64| {
+        let mut ring: SideLine = stepped().iter().map(|[x, y]| [*x, less - y]).collect();
+        ring.extend(stepped().iter().rev().map(|[x, y]| [*x, y - less]));
+        extrude_xy(polygon(&ring), Vec::new(), 15.0, 45.0)
+    };
+    let stock = |thick: f64| block([0.0, -80.0, 0.0], [thick, 160.0, 60.0]);
+    let ask = (false, 2.5);
+    for (what, b) in [
+        ("pocket", cut(&stock(6.0), &ring(0.0))),
+        ("slot", cut(&stock(3.0), &ring(11.0))),
+    ] {
+        for kept in [EndStyle::AsBefore, EndStyle::Square] {
+            for proofs in MODES {
+                let made = |styles| {
+                    let opts = at_ends(&b, ask, styles, WallFoot::Stop);
+                    blended(&b, &[TOP], ask, &opts, proofs)
+                };
+                for same in [kept, EndStyle::RunOn] {
+                    sound(what, &made([same; 2]).unwrap().done.body);
+                }
+                let found = ends(&b, ask, &styled(EndStyle::Square, WallFoot::Stop));
+                for (styles, at) in [
+                    ([kept, EndStyle::RunOn], &found[0]),
+                    ([EndStyle::RunOn, kept], &found[1]),
+                ] {
+                    let made = made(styles);
+                    let named = matches!(
+                        made,
+                        Err(InsertError::RunOn { vertex, why: RunOnWhy::TakesOtherEnd, .. })
+                            if vertex == at.vertex
+                    );
+                    assert!(named, "{what} {styles:?} {proofs:?}: {made:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A side that narrows from 15.6 to 14.4 and steps out to 14.6 at 1 deep. Cut under the foot, the rule before goes on
+/// to that step by itself where both ends have a wall, and still does beside an end that runs on, whose walls are taken
+/// away first: a chamfer of 2.5 takes 45.875 at such an end and 45.3125 where it stops. The round of 2.5 beside a side
+/// that widens to its step is refused by name there, never stopped short of it.
+#[test]
+fn the_rule_before_goes_on_to_its_wall_beside_an_end_that_runs_on() {
+    use EndStyle::{AsBefore, RunOn, Square};
+    let side: SideLine = vec![[-1.0, 15.6], [1.0, 14.4], [1.0, 14.6], [4.0, 14.6]];
+    let b = wall(&side, &side);
+    let ask = (false, 2.5);
+    let mut wrong = Vec::new();
+    for (styles, want) in [
+        ([AsBefore, AsBefore], 91.75),
+        ([RunOn, RunOn], 91.75),
+        ([AsBefore, RunOn], 91.75),
+        ([RunOn, AsBefore], 91.75),
+        ([Square, RunOn], 91.1875),
+        ([RunOn, Square], 91.1875),
+    ] {
+        let opts = at_ends(&b, ask, styles, WallFoot::CutUnder);
+        for proofs in MODES {
+            let what = format!("{styles:?} {proofs:?}");
+            match blended(&b, &[TOP], ask, &opts, proofs) {
+                Ok(made) => {
+                    sound(&what, &made.done.body);
+                    let took = vol(&b) - vol(&made.done.body);
+                    if (took - want).abs() > 1e-7 {
+                        wrong.push(format!("{what}: {took} for {want}"));
+                    }
+                    let on = told(&b, &made).map(|x| x.len());
+                    if on != styles.map(|s| usize::from(s != Square)) {
+                        wrong.push(format!("{what}: said {on:?}"));
+                    }
+                }
+                Err(e) => wrong.push(format!("{what}: {e:?}")),
+            }
+        }
+    }
+    let side: SideLine = vec![[-1.0, 15.0], [1.0, 15.3], [1.0, 15.5], [4.0, 15.5]];
+    let b = wall(&side, &side);
+    let ask = (true, 2.5);
+    for styles in [[AsBefore, RunOn], [RunOn, AsBefore]] {
+        let opts = at_ends(&b, ask, styles, WallFoot::CutUnder);
+        let got = blended(&b, &[TOP], ask, &opts, Proofs::Sample);
+        let named = matches!(
+            got,
+            Err(InsertError::RunOn {
+                why: RunOnWhy::NotCut,
+                ..
+            })
+        );
+        if !named {
+            wrong.push(format!("round {styles:?}: {:?}", got.map(|_| ())));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Every ordered pair of styles with a run-on, over every ordered pair of four sides, at a size that fits on the front
+/// and at one deeper than the part: the blend takes the sum of the two halves, each half that of the like blend, its
+/// side and its style at both ends. Run on is refused only at a side that does not widen.
+#[test]
+fn the_halves_of_a_mixed_blend_add_up() {
+    use EndStyle::{AsBefore, RunOn, Square};
+    let instead: SideLine = vec![[-1.0, 15.0], [1.0, 15.0], [1.0, 14.0], [4.0, 14.0]];
+    let sides = [square(), recess(5.0), stepped(), instead];
+    let widens = [false, true, true, false];
+    let run = |b: &Brep, ask, opts: &BlendOptions| {
+        blended(b, &[TOP], ask, opts, Proofs::Sample).map(|m| vol(b) - vol(&m.done.body))
+    };
+    let mut wrong = Vec::new();
+    let mut summed = 0;
+    for d in [2.5, 3.1] {
+        let ask = (false, d);
+        let half = sides.each_ref().map(|side| {
+            let b = wall(side, side);
+            [AsBefore, Square, RunOn].map(|style| {
+                let took = run(&b, ask, &styled(style, WallFoot::Stop));
+                took.ok().map(|v| v / 2.0)
+            })
+        });
+        for (i, near) in sides.iter().enumerate() {
+            for (j, far) in sides.iter().enumerate() {
+                let b = wall(near, far);
+                for (p, q) in [(0, 2), (1, 2), (2, 0), (2, 1), (2, 2)] {
+                    let styles = [p, q].map(|k| [AsBefore, Square, RunOn][k]);
+                    let what = format!("{d} {i} {j} {styles:?}");
+                    let opts = at_ends(&b, ask, styles, WallFoot::Stop);
+                    let none = (p == 2 && !widens[i]) || (q == 2 && !widens[j]);
+                    match (run(&b, ask, &opts), half[i][p].zip(half[j][q])) {
+                        (
+                            Err(InsertError::EndStyle {
+                                why: EndAtWhy::NoChoice(NoChoice::EndsOnWall),
+                                ..
+                            }),
+                            _,
+                        ) if none => {}
+                        (Ok(took), Some((x, y))) if !none => {
+                            summed += 1;
+                            if (took - x - y).abs() > 1e-6 {
+                                wrong.push(format!("{what}: {took} for {}", x + y));
+                            }
+                        }
+                        // (deeper than the part between two square sides: that like blend has no size)
+                        (Ok(_), None) if d > 3.0 => {}
+                        (got, half) => wrong.push(format!("{what}: {got:?} {half:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(summed >= 60, "{summed}");
 }

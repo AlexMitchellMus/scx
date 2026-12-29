@@ -64,7 +64,11 @@ pub enum EndStyle {
     ///
     /// Where a wall ends the edge and the opening beside it widens behind that wall, it goes on over
     /// the opening alone, to the wall that stands there, and the blend says how far
-    /// ([`WarningKind::BlendRanPastEnd`], row `PF11166`, Brett D193).
+    /// ([`WarningKind::BlendRanPastEnd`], row `PF11166`, Brett D193). That wall holds the blend as any wall it
+    /// meets does ([`crate::WallFoot`]): under [`crate::WallFoot::Stop`] it is cut off along that wall, also where
+    /// the wall comes back inside the front wall's plane; under [`crate::WallFoot::CutUnder`] it takes the wider of
+    /// that cut and the one up to the front wall's plane. Under neither does it cut on through the stock behind.
+    /// An end beside it that is not asked to run on keeps the cut its own style gives it.
     RunOn,
 }
 
@@ -308,6 +312,9 @@ pub enum RunOnWhy {
     NotCut,
     /// The end runs on over an opening to the wall behind it, and another of the request goes straight on.
     OverOpening,
+    /// The end named does not run on, and the walls another one runs on to would change the cut there: one line of
+    /// walls ends the edge at both, or they stand too near. Every end asked alike can be built.
+    TakesOtherEnd,
 }
 
 impl RunOnWhy {
@@ -325,6 +332,7 @@ impl RunOnWhy {
             Self::NoOuterSide => "blend_run_on_no_outer_side",
             Self::NotCut => "blend_run_on_not_cut",
             Self::OverOpening => "blend_run_on_over_opening",
+            Self::TakesOtherEnd => "blend_run_on_takes_other_end",
         }
     }
 }
@@ -344,6 +352,7 @@ impl core::fmt::Display for RunOnWhy {
             Self::OverOpening => {
                 "it follows an opening there, which can't be mixed with an end that goes straight on"
             }
+            Self::TakesOtherEnd => "running on at another end would change the blend there",
         })
     }
 }

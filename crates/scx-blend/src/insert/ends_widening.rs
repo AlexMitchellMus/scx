@@ -27,7 +27,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use super::{InsertError, feet_behind, step_read, step_within, widening};
+use super::{InsertError, feet_behind, over_the_opening, step_read, step_within, widening};
 use crate::ends::{Openings, in_order};
 use crate::flat::Halt;
 use crate::{BlendAsk, BlendEnd, BlendOptions, Chamfer, EndAt, EndStyle, Size};
@@ -575,4 +575,55 @@ fn putting_the_ends_in_order_is_paid() {
     let made = in_order(&turned, &mut budget, &stop);
     assert!(matches!(made, Err(Halt::Stopped)));
     assert_eq!(budget.used(), 0);
+}
+
+/// The whole blend over an opening is on one budget: what the feet took is gone from what the route into the walls
+/// has, so that a grant that ends just after the feet, or anywhere on, ends the blend by name, near where it ends.
+#[test]
+fn a_short_grant_after_the_feet_ends_the_blend_over_the_opening() {
+    let (b, picks) = comb(1);
+    let edge = b.edge(picks[0]).unwrap();
+    let end_at = [edge.start().id(), edge.end().id()].map(|vertex| EndAt {
+        edge: picks[0],
+        vertex,
+        style: EndStyle::RunOn,
+    });
+    let mut end_at = end_at.to_vec();
+    end_at.sort_by_key(|x| (x.edge, x.vertex));
+    let opts = BlendOptions { end_at, ..square() };
+    let asks = [chamfer(picks, 2.0)];
+    let run = |limit: u64, stopped: bool| {
+        let (doc, stop) = (Document::default(), Stop::new());
+        let settings = Settings::new().with_budget(limit);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        if stopped {
+            stop.set();
+        }
+        let made = over_the_opening(&b, &asks, &opts, &mut cx).map(|m| m.is_some());
+        (made, scratch.charged())
+    };
+    let (made, all) = run(u64::MAX, false);
+    assert!(made.unwrap());
+    let feet = {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut budget = Budget::unlimited();
+        feet_behind(&b, &asks, &opts.end_at, &mut budget, &cx).unwrap();
+        budget.used()
+    };
+    assert!(feet > 0 && feet < all, "{feet} of {all}");
+    assert!(run(all, false).0.unwrap(), "{all}");
+    for limit in [feet - 1, feet, feet + 1, feet + (all - feet) / 2, all - 1] {
+        let (made, spent) = run(limit, false);
+        assert!(
+            matches!(made, Err(InsertError::Exhausted(_))),
+            "{limit} of {all}: {made:?}"
+        );
+        assert!(spent <= all, "{limit}: {spent} of {all}");
+    }
+    let (made, spent) = run(u64::MAX, true);
+    assert!(matches!(made, Err(InsertError::Stopped)), "{made:?}");
+    assert_eq!(spent, 0);
 }

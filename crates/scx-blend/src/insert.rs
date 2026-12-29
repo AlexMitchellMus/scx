@@ -3567,21 +3567,42 @@ fn step_read(
     let widening = |ends: &[(crate::BlendEnd, crate::EndStyle)],
                     b: &mut Budget,
                     cx: &mut Cx<'_>| { widening(body, asks, ends, b, cx) };
-    let wide = match &first {
+    let mut wide = match &first {
         Some(ends) if !as_before => {
             counted((since, &mut *read), cx, |b, cx| widening(ends, b, cx))?
         }
         _ => Vec::new(),
     };
+    counted((since, &mut *read), cx, |b, cx| {
+        follows_beside(body, asks, opts, &mut wide, b, cx)
+    })?;
+    // a run-on over an opening is the blend's own, on its way to the wall there; any other goes straight on
+    let openings: BTreeSet<(EdgeId, VertexId)> = (wide.iter().filter(|w| !w.goes_straight()))
+        .map(|w| (w.edge, w.vertex))
+        .collect();
+    let over = |x: &crate::BlendEnd| openings.contains(&(x.edge, x.vertex));
+    // beside a run-on over an opening the others are blended apart ([`crate::round_into_wall::Route::Over`]): where
+    // all of them keep the rule before, by that rule itself, not by the style that comes nearest at each
+    let old_beside = {
+        let on =
+            |(x, s): &&(crate::BlendEnd, crate::EndStyle)| *s == crate::EndStyle::RunOn && over(x);
+        let ends = first.as_deref().unwrap_or_default();
+        let mut others = ends.iter().filter(|x| !on(x)).peekable();
+        ends.iter().any(|x| on(&x))
+            && others.peek().is_some()
+            && others.all(|(_, s)| *s == crate::EndStyle::AsBefore)
+    };
+    let by_rule = as_before || old_beside;
+    let own_ends = if by_rule {
+        crate::EndStyle::AsBefore
+    } else {
+        crate::EndStyle::Square
+    };
     let mut own = BlendOptions {
-        ends: if as_before {
-            crate::EndStyle::AsBefore
-        } else {
-            crate::EndStyle::Square
-        },
+        ends: own_ends,
         end_at: (wide
             .iter()
-            .filter(|w| w.style != crate::EndStyle::Square && !w.goes_straight()))
+            .filter(|w| w.style != own_ends && !w.goes_straight()))
         .map(|w| crate::EndAt {
             edge: w.piece,
             vertex: w.vertex,
@@ -3604,34 +3625,7 @@ fn step_read(
         Some(ends) if own.ends.stops() => crate::ends::built(ends)?,
         _ => Vec::new(),
     };
-    // a run-on over an opening is the blend's own, on its way to the wall there; any other goes straight on
-    let openings: BTreeSet<(EdgeId, VertexId)> = (wide.iter().filter(|w| !w.goes_straight()))
-        .map(|w| (w.edge, w.vertex))
-        .collect();
-    let over = |x: &crate::BlendEnd| openings.contains(&(x.edge, x.vertex));
     let runs = |(_, s): &&(crate::BlendEnd, crate::EndStyle)| *s == crate::EndStyle::RunOn;
-    // beside a run-on asked over an opening the route takes every end it is not told to stop: one that keeps the rule
-    // before stops there if that rule did
-    if wide
-        .iter()
-        .any(|w| w.style == crate::EndStyle::RunOn && !w.goes_straight())
-    {
-        // (at a wall that leans that rule could take more than either style, the whole section from the wall's end on)
-        if let Some(w) = (wide.iter()).find(|w| w.style == crate::EndStyle::AsBefore && w.leans) {
-            return Err(InsertError::EndStyle {
-                edge: w.edge,
-                vertex: w.vertex,
-                why: crate::EndAtWhy::RuleBefore(crate::OldRule::NoEquivalent {
-                    nearest: crate::EndStyle::RunOn,
-                }),
-            });
-        }
-        let stops: BTreeSet<(EdgeId, VertexId)> = (built.iter())
-            .filter(|(_, s)| *s == crate::EndStyle::Square)
-            .map(|(x, _)| (x.piece, x.vertex))
-            .collect();
-        own.end_at.retain(|x| !stops.contains(&(x.edge, x.vertex)));
-    }
     let on = built.iter().filter(runs).find(|(x, _)| !over(x));
     if on.is_some()
         && let Some((x, _)) = built.iter().filter(runs).find(|(x, _)| over(x))
@@ -3665,23 +3659,33 @@ fn step_read(
     } else {
         wide
     };
-    // (a pass that works on another body may lose the choice of an end: never a silent stop)
-    let ran: BTreeSet<(Entity, VertexId)> = (done.done.report.warnings.iter())
-        .filter_map(|x| match x.kind {
-            WarningKind::BlendRanPastEnd { end, .. } => Some((x.entity, end)),
-            _ => None,
-        })
-        .collect();
-    let ran = |w: &Widening| ran.contains(&(Entity::Edge(w.edge), w.vertex));
-    if let Some(lost) = wide
-        .iter()
-        .find(|w| w.style == crate::EndStyle::RunOn && !w.goes_straight() && !ran(w))
-    {
-        return Err(InsertError::RunOn {
-            edge: lost.edge,
-            vertex: lost.vertex,
-            why: crate::RunOnWhy::NotCut,
-        });
+    // (a pass that works on another body may lose the choice of an end: never a silent stop, nor a run-on at an end
+    // beside it that was asked to stop)
+    let on_over = |w: &&Widening| w.style == crate::EndStyle::RunOn && !w.goes_straight();
+    if wide.iter().any(|w| on_over(&w)) {
+        let ran = counted((since, &mut *read), cx, |b, cx| {
+            let mut ran = BTreeSet::new();
+            for x in &done.done.report.warnings {
+                crate::opening::pay(b, cx.stop)?;
+                if let WarningKind::BlendRanPastEnd { end, .. } = x.kind {
+                    ran.insert((x.entity, end));
+                }
+            }
+            Ok(ran)
+        })?;
+        let ran = |w: &Widening| ran.contains(&(Entity::Edge(w.edge), w.vertex));
+        let lost = |w: &&Widening| match w.style {
+            crate::EndStyle::RunOn => on_over(w) && !ran(w),
+            crate::EndStyle::Square => ran(w),
+            crate::EndStyle::AsBefore => false,
+        };
+        if let Some(lost) = wide.iter().find(lost) {
+            return Err(InsertError::RunOn {
+                edge: lost.edge,
+                vertex: lost.vertex,
+                why: crate::RunOnWhy::NotCut,
+            });
+        }
     }
     // the checks of the finished blend have what is left too; some state work that they don't note
     let stated = done.done.report.work;
@@ -3738,8 +3742,6 @@ struct Widening {
     past: Option<f64>,
     /// Whether a run-on there is the straight one: what the opening does is not established, or the blend is a fill.
     straight: bool,
-    /// [`AtOpening::leans`].
-    leans: bool,
 }
 
 impl Widening {
@@ -3772,8 +3774,6 @@ pub(crate) struct AtOpening {
     /// over it. Straight on lies its stock; past a wall that leans away a run-on ends on its outer side instead (row
     /// `PF7967`).
     pub(crate) wall: bool,
-    /// Whether such a wall stands at another than a right angle to that face, or its angle is not read.
-    pub(crate) leans: bool,
     /// Whether the edge is hollow, or not read: the blend fills it, and a run-on of it is never one over an opening.
     pub(crate) fill: bool,
 }
@@ -3866,13 +3866,12 @@ pub(crate) fn at_opening(
             match wall_turn(body, foot, vertex, budget, cx) {
                 Ok(turn) => {
                     out.wall |= turn.is_some_and(|c| c >= -SQUARE_WALL);
-                    out.leans |= turn.is_none_or(|c| c.abs() > SQUARE_WALL);
                 }
                 Err(InsertError::Plan(PlanError::Exhausted(x))) => return Err(x.into()),
                 Err(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => {
                     return Err(e);
                 }
-                Err(_) => out.leans = true,
+                Err(_) => {}
             }
         }
         match read {
@@ -3952,10 +3951,85 @@ fn widening(
             face,
             past,
             straight: doubt || read.fill,
-            leans: read.leans,
         }));
     }
     Ok(out)
+}
+
+/// Asks those of `wide` that keep the rule before to run on where that rule itself does, beside an end that runs on
+/// over an opening: a chamfer cut under the foot goes on to the walls that draw back from the plane of the one that
+/// ends it ([`WallBand::draws_back`]). It is read on the part as drawn: with the walls of the other end taken away
+/// the edge has a wall at this end alone, and the rule would answer otherwise. (A round goes there only once it is
+/// refused: beside a run-on that refusal stands.)
+///
+/// # Errors
+///
+/// [`crate::EndAtWhy::RuleBefore`] where a wall there leans: the rule before can take more than a run-on does, and
+/// which is not known. A spent budget, a stop, or a bend not read.
+// perf: PF11166: only beside a run-on over an opening, at the ends that keep the rule before: the feet there read as
+// that rule reads them
+fn follows_beside(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    wide: &mut [Widening],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(), InsertError> {
+    let over = |w: &Widening| w.style == crate::EndStyle::RunOn && !w.straight;
+    if opts.wall_foot != WallFoot::CutUnder || !wide.iter().any(over) {
+        return Ok(());
+    }
+    let tol = cx.doc.resolution().approx().mm();
+    let mut flats = crate::flat::Flats::default();
+    for w in wide {
+        crate::opening::pay(budget, cx.stop)?;
+        if w.style != crate::EndStyle::AsBefore || w.straight {
+            continue;
+        }
+        let ask = asks.iter().find(|a| a.edges.contains(&w.edge));
+        let (Some(ask), Some(edge)) = (ask, body.edge(w.piece)) else {
+            continue;
+        };
+        if ask.section != scx_surface::blend::Section::Chord {
+            continue;
+        }
+        let size = ask.size.scale().mm();
+        for side in edge.fins().map(|fin| fin.face) {
+            let read = WallBand::of(body, w.piece, side, ask, size, &mut flats, budget, cx)?;
+            let Some(band) = read.value else {
+                continue;
+            };
+            let at = Some(w.vertex);
+            let past =
+                band.draws_back(body, side, at, (size, true), tol, &mut flats, budget, cx)?;
+            let Some(past) = past else {
+                continue;
+            };
+            let front = band.end_feet(body, w.piece, side).into_iter().flatten();
+            for foot in front.chain([past]) {
+                let Some(e) = body.edge(foot) else {
+                    continue;
+                };
+                let (a, b) = (e.start().id(), e.end().id());
+                // (the front at the other end is that one's)
+                if foot != past && ![a, b].contains(&w.vertex) {
+                    continue;
+                }
+                let at = if b == w.vertex { b } else { a };
+                if wall_turn(body, foot, at, budget, cx)?.is_none_or(|c| c.abs() > SQUARE_WALL) {
+                    return Err(InsertError::EndStyle {
+                        edge: w.edge,
+                        vertex: w.vertex,
+                        why: crate::EndAtWhy::RuleBefore(crate::OldRule::Unknown),
+                    });
+                }
+            }
+            w.style = crate::EndStyle::RunOn;
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// How far past a right angle, as a cosine, a wall leans away from the face it stands on to be seen from
@@ -3999,8 +4073,10 @@ fn wall_turn(
 
 /// The blend of `asks` where [`BlendOptions::end_at`] asks a run-on at an end behind whose front wall the
 /// opening widens (row `PF11166`, Brett D193): over the opening to the wall that stands there, by the route
-/// into the walls ([`crate::round_into_wall`]), whether or not the blend fits on the front. `None` where no
-/// end is such a one.
+/// into the walls ([`crate::round_into_wall::Route::Over`]), whether or not the blend fits on the front. Those
+/// walls alone are taken: the ends that do not run on keep their own cut. `None` where no end is such a one.
+///
+/// All of it is on one budget: each step has what those before it left.
 ///
 /// # Errors
 ///
@@ -4020,30 +4096,28 @@ fn over_the_opening(
     {
         return Ok(None);
     }
-    let mut budget = cx.budget();
-    let found = feet_behind(body, asks, &opts.end_at, &mut budget, cx);
-    cx.scratch.note_charged(budget.used());
-    let found = found?;
+    let since = cx.scratch.charged();
+    let found = reading(since, cx, |b, cx| {
+        feet_behind(body, asks, &opts.end_at, b, cx)
+    })?;
     let Some(&(first, vertex)) = found.first() else {
         return Ok(None);
     };
-    let mut reached = all_judged(body, asks, opts.wall_foot, first, cx)?;
-    let key = |x: &crate::round_into_wall::Reached| (x.pick, x.side, x.foot);
-    let mut known: BTreeSet<_> = reached.iter().map(key).collect();
-    reached.extend(
-        found
-            .into_iter()
-            .map(|(r, _)| r)
-            .filter(|r| known.insert(key(r))),
-    );
-    let route = crate::round_into_wall::Route::Chosen(&reached);
-    let made = crate::round_into_wall::blend_into_walls(body, asks, opts, route, None, cx)?;
+    let reached: Vec<_> = found.into_iter().map(|(r, _)| r).collect();
+    let into = |cx: &mut Cx<'_>| {
+        let route = crate::round_into_wall::Route::Over(&reached);
+        crate::round_into_wall::blend_into_walls(body, asks, opts, route, None, cx)
+    };
+    let stated = |m: &Option<Blended>| m.as_ref().map_or(0, |m| m.done.report.work);
+    let made = noted(since, cx, into, stated)?;
+    within_budget(since, cx)?;
     let refused = InsertError::RunOn {
         edge: first.pick,
         vertex,
         why: crate::RunOnWhy::NotCut,
     };
-    angle_into_wall(body, asks, opts, made.ok_or(refused), cx).map(Some)
+    let named = |cx: &mut Cx<'_>| angle_into_wall(body, asks, opts, made.ok_or(refused), cx);
+    noted(since, cx, named, |_| 0).map(Some)
 }
 
 /// The feet behind the front walls at the ends that `end_at` has run on, each with its end, as [`at_opening`]
@@ -8146,8 +8220,16 @@ fn round_draws_back(
                 let Some(band) = band.value else {
                     return Ok(None);
                 };
-                let foot =
-                    band.draws_back(body, side, (size, false), tol, &mut flats, &mut budget, cx)?;
+                let foot = band.draws_back(
+                    body,
+                    side,
+                    None,
+                    (size, false),
+                    tol,
+                    &mut flats,
+                    &mut budget,
+                    cx,
+                )?;
                 Ok(foot.map(|foot| crate::round_into_wall::Reached {
                     pick: edge,
                     side,
@@ -19200,7 +19282,7 @@ fn judged_foot(
         // plane: right only as far as the foot does not draw back from that plane, for past it
         // there the face goes on over no wall (row PF6593)
         let across = match band {
-            Some(b) => b.draws_back(body, face, (size, chord), tol, flats, budget, cx)?,
+            Some(b) => b.draws_back(body, face, None, (size, chord), tol, flats, budget, cx)?,
             None => None,
         };
         return Ok(JudgedFeet {
@@ -20177,16 +20259,19 @@ impl WallBand {
     /// wall's plane inside the band's depth: the face goes on past the plane there. The feet
     /// are walked from the edge's end round the face's loop as long as they are concave and
     /// joined inside the band; each is read whole ([`crate::opening::comes_past`]). Only where
-    /// the blend runs on to those walls ([`Self::follows`]). `None` where there is
-    /// none, where the end's own foot is not straight (it has no plane), or for a rim.
+    /// the blend runs on to those walls ([`Self::follows`]). At the
+    /// edge's end `only`, or at either. `None` where there is none, where the end's own
+    /// foot is not straight (it has no plane), or for a rim.
     ///
     /// # Errors
     ///
     /// A spent budget, a stop, or a bend not read.
+    #[allow(clippy::too_many_arguments)]
     fn draws_back(
         &self,
         body: &Brep,
         face: FaceId,
+        only: Option<VertexId>,
         (size, chord): (f64, bool),
         tol: f64,
         flats: &mut crate::flat::Flats,
@@ -20231,6 +20316,10 @@ impl WallBand {
             };
             let n = uses.len();
             for ahead in [true, false] {
+                let here = (uses.get(at)).map(|&(_, [a, b])| if ahead { b } else { a });
+                if only.is_some() && only != here {
+                    continue;
+                }
                 let step = |i: usize| {
                     let j = if ahead { at + i } else { at + n - i };
                     uses.get(j % n).map(|&(e, [a, b])| {
@@ -20708,7 +20797,7 @@ fn past_end(
         if opts.wall_foot == WallFoot::CutUnder
             && band.between_walls(body, edge, face, size, budget, cx)?
             && let Some(foot) =
-                band.draws_back(body, face, (size, true), tol, &mut flats, budget, cx)?
+                band.draws_back(body, face, None, (size, true), tol, &mut flats, budget, cx)?
         {
             return Ok(PastEnd::DrawsBack(foot));
         }
