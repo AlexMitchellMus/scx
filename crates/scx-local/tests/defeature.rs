@@ -603,17 +603,22 @@ fn the_default_reach_refuses_a_ring_whose_supports_must_grow_past_it() {
 /// A disc of radius 4 from y = -5 to 0 (the revolve's axis), raised by a cap of the sphere of
 /// radius sqrt(10) about (0, -1) meeting the top in the circle of radius 3; and the cap.
 fn domed_plate() -> (Brep, FaceId) {
+    domed_disc(5.0)
+}
+
+/// [`domed_plate`] on a disc `high`.
+fn domed_disc(high: f64) -> (Brep, FaceId) {
     use scx_num::frame::Frame;
     use scx_num::vector3d::{Point3, Vec3};
     let p = Point2::new;
     let r = 10f64.sqrt();
     let region = Region::new(
         vec![
-            Segment::line(p(0.0, -5.0), p(4.0, -5.0)),
-            Segment::line(p(4.0, -5.0), p(4.0, 0.0)),
+            Segment::line(p(0.0, -high), p(4.0, -high)),
+            Segment::line(p(4.0, -high), p(4.0, 0.0)),
             Segment::line(p(4.0, 0.0), p(3.0, 0.0)),
             Segment::arc(p(0.0, -1.0), p(3.0, 0.0), p(0.0, -1.0 + r), Sense::Forward),
-            Segment::line(p(0.0, -1.0 + r), p(0.0, -5.0)),
+            Segment::line(p(0.0, -1.0 + r), p(0.0, -high)),
         ],
         vec![],
         doc().resolution(),
@@ -2763,4 +2768,55 @@ fn a_pick_an_earlier_feature_took_is_honoured_or_named() {
             pick: scx_brep::Entity::Edge(rim),
         })
     );
+}
+
+/// What a step says reaches the caller (row `PF3482`): the ball a dome's sphere closes, taken off
+/// a disc as high as the ball reaches down, leaves a hollow with a film under it thinner than the
+/// resolution round its lowest point. The Boolean opens the film and says so, and the defeature
+/// with it, alone and with a step before or after it.
+#[test]
+fn a_defeature_says_what_its_steps_say() {
+    let r = 10f64.sqrt();
+    let (b, _) = domed_disc(1.0 + r);
+    // a bore through the round wall, clear of the dome and its ball, for a second step: the wall
+    // grows over it
+    let bore = rod(
+        scx_num::vector3d::Point3::new(3.6, -9.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::X,
+        0.2,
+        12.0,
+    );
+    let b = with_cx(|cx| scx_boolean::boolean(&b, &bore, scx_boolean::BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let face = |ball: bool| {
+        b.faces()
+            .find(|f| match f.surface() {
+                scx_surface::Surface::Sphere(_) => ball,
+                scx_surface::Surface::Cylinder(c) => !ball && c.radius().mm() < 1.0,
+                _ => false,
+            })
+            .unwrap()
+            .id()
+    };
+    let dome = Feature {
+        rebuild: Rebuild::FromFeature,
+        ..Feature::extended(vec![face(true)])
+    };
+    let hole = Feature::extended(vec![face(false)]);
+    let alone = run(&b, std::slice::from_ref(&dome)).unwrap();
+    common::film_opened(&alone);
+    let first = run(&b, &[dome.clone(), hole.clone()]).unwrap();
+    assert!(
+        first.report.skipped.is_empty(),
+        "{:?}",
+        first.report.skipped
+    );
+    common::film_opened(&first);
+    let last = run(&b, &[hole.clone(), dome]).unwrap();
+    assert!(last.report.skipped.is_empty(), "{:?}", last.report.skipped);
+    common::film_opened(&last);
+    // no film: nothing is said
+    assert_eq!(common::films_opened(&run(&b, &[hole]).unwrap()), 0);
 }
