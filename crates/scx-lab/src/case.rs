@@ -100,6 +100,9 @@ pub enum BlendKind {
     Round,
     /// An equal-distance chamfer.
     Chamfer,
+    /// A chamfer whose edges are those of a round of the given radius (`#{ size: "radius" }`,
+    /// PF11637).
+    ChamferByRadius,
     /// A circular round sized by the width of its chord (PF7661).
     Chord,
     /// The curvature-continuous round of the area a ball of the given radius takes off (PF7661).

@@ -87,7 +87,9 @@
 //!   round ends where the curved face its edge ends on stops at the wall: scx's option, `tangent`
 //!   when not given; the pin always follows); a chamfer's may give
 //!   `one_plane: true` (both edges of a flat chamfered wider than it: one plane in the flat's place,
-//!   scx's option, where both kernels leave a ridge when not given); a round's options may also
+//!   scx's option, where both kernels leave a ridge when not given) and `size: "distance" |
+//!   "radius"` (what its size is: how far back it reaches, or the radius of the round whose edges
+//!   it has, scx's option, PF11637; `distance` when not given); a round's options may also
 //!   give it a radius law, `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z], along: bool,
 //!   each: bool | [#{ radius, law, start }, ..] }`, `radius` then its
 //!   radius at the start, `along` one law round edges that meet at sharp corners, `each` the
@@ -737,6 +739,7 @@ struct Options {
     wall_foot: Option<Foot>,
     extension: Option<Extension>,
     one_plane: bool,
+    by_radius: bool,
     law: Option<Law>,
     setback: Option<f64>,
     turns_set_back: bool,
@@ -773,7 +776,7 @@ fn own_law(name: &str, own: &Dynamic, size: f64, law: &Law) -> Fallible<Law> {
 fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Options> {
     let (mut overflow, mut wall_foot, mut extension, mut setback) = (None, None, None, None);
     let mut turns_set_back = false;
-    let mut one_plane = false;
+    let (mut one_plane, mut by_radius) = (false, false);
     let (mut stations, mut smooth, mut start) = (None, None, None);
     let (mut along, mut each, mut laws) = (None, None, None);
     for (k, v) in m {
@@ -803,6 +806,21 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
                 if one_plane && kind != BlendKind::Chamfer {
                     return fail(format!("{name}: one_plane is a chamfer's"));
                 }
+            }
+            "size" => {
+                if kind != BlendKind::Chamfer {
+                    return fail(format!("{name}: size is a chamfer's"));
+                }
+                let how = v.to_string();
+                by_radius = match how.as_str() {
+                    "distance" => false,
+                    "radius" => true,
+                    _ => {
+                        return fail(format!(
+                            "{name} size: {how} is not \"distance\" or \"radius\""
+                        ));
+                    }
+                };
             }
             "law" => stations = Some(stations_of(name, v)?),
             "setback" => {
@@ -887,6 +905,7 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
         wall_foot,
         extension,
         one_plane,
+        by_radius,
         law,
         setback,
         turns_set_back,
@@ -943,6 +962,7 @@ fn blend(
         wall_foot,
         extension,
         one_plane,
+        by_radius,
         law,
         setback,
         turns_set_back,
@@ -960,6 +980,11 @@ fn blend(
             joints.len()
         ));
     }
+    let kind = if by_radius {
+        BlendKind::ChamferByRadius
+    } else {
+        kind
+    };
     let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
     let body = st.known(body)?;
     for j in &joints {

@@ -56,3 +56,59 @@ point flat_left_cylinder_round_2_27_nurbs
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":6,"outcome":"blend_via_setback","rank":0,"volume":null}
   twin scx PF7257 verdict right=analytic
   equivalence required the two hold the same faces, so the blend is one solid
+
+point by_radius_3
+  note The wall's edge chamfered by the radius 3: the edges of the round of 3, so the chamfer is wide where the cut leaves a sharp wedge and narrow where a blunt one. Volume by an integral with no kernel in it 3493.269574. solidcore has no chamfer by a radius.
+  row PF11637
+  mode sample
+  param blend chamfer_by_radius
+  param edges wall
+  param h 12.0
+  param nurbs off
+  param r 3.0
+  param seam 0.0
+  param t 0.3
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_chamfer_by_radius","node":6,"outcome":"lab_no_call_chamfer_by_radius","rank":0,"volume":null}
+  expect truth 3493.269574 tol 0.004 bug no-chamfer-by-a-radius
+
+point by_radius_3_nurbs
+  note NURBS twin of by_radius_3: The wall's edge chamfered by the radius 3: the edges of the round of 3, so the chamfer is wide where the cut leaves a sharp wedge and narrow where a blunt one. Volume by an integral with no kernel in it 3493.269574. solidcore has no chamfer by a radius.
+  row PF11637
+  mode sample
+  param blend chamfer_by_radius
+  param edges wall
+  param h 12.0
+  param nurbs on
+  param r 3.0
+  param seam 0.0
+  param t 0.3
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_chamfer_by_radius","node":6,"outcome":"lab_no_call_chamfer_by_radius","rank":0,"volume":null}
+  expect truth 3493.269574 tol 0.004 bug no-chamfer-by-a-radius
+
+point by_radius_3_on_a_45_degree_cut
+  note The wall's edge chamfered by the radius 3: the edges of the round of 3, so the chamfer is wide where the cut leaves a sharp wedge and narrow where a blunt one. Volume by an integral with no kernel in it 5833.343410. solidcore has no chamfer by a radius.
+  row PF11637
+  mode sample
+  param blend chamfer_by_radius
+  param edges wall
+  param h 20.0
+  param nurbs off
+  param r 3.0
+  param seam 0.0
+  param t 1.0
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_chamfer_by_radius","node":6,"outcome":"lab_no_call_chamfer_by_radius","rank":0,"volume":null}
+  expect truth 5833.34341 tol 0.004 bug no-chamfer-by-a-radius
+
+point by_radius_3_on_a_45_degree_cut_nurbs
+  note NURBS twin of by_radius_3_on_a_45_degree_cut: The wall's edge chamfered by the radius 3: the edges of the round of 3, so the chamfer is wide where the cut leaves a sharp wedge and narrow where a blunt one. Volume by an integral with no kernel in it 5833.343410. solidcore has no chamfer by a radius.
+  row PF11637
+  mode sample
+  param blend chamfer_by_radius
+  param edges wall
+  param h 20.0
+  param nurbs on
+  param r 3.0
+  param seam 0.0
+  param t 1.0
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_chamfer_by_radius","node":6,"outcome":"lab_no_call_chamfer_by_radius","rank":0,"volume":null}
+  expect truth 5833.34341 tol 0.004 bug no-chamfer-by-a-radius

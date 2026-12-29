@@ -1136,6 +1136,36 @@ fn foot_at_9_rolls_onto_the_plate_round() {
     }
 }
 
+/// Row `PF11637`: the boss's foot chamfered by a radius. From 4 on the ball rolls onto the plate's
+/// round, and the chord stands where it touches that. The volumes are integrals of the chord's height
+/// over its shadow, made apart from the kernel.
+#[test]
+fn a_foot_chamfered_by_a_radius_stands_where_the_ball_touches_the_plate_round() {
+    let body = plate_and_boss();
+    let edges = picked_sized(&body, &[[38.0, 30.0, 10.0]], &[], 9.0);
+    let picks: Vec<EdgeId> = edges.iter().map(|e| e.0).collect();
+    for (r, want) in [
+        (4.5, 28_892.654_466),
+        (6.0, 29_492.842_819),
+        (9.0, 31_258.037_694),
+    ] {
+        let ask = BlendAsk {
+            edges: picks.clone(),
+            size: Size::Radius(mm(r)),
+            section: Section::Chord,
+        };
+        let doc = Document::default();
+        let made = blend(&body, &[ask], &mut PlainCx::new().cx(&doc));
+        let Outcome::Built { volume, .. } = outcome(made) else {
+            panic!("{r}: not built");
+        };
+        assert!(
+            (volume - want).abs() <= 1e-4,
+            "{r}: {volume} against {want}"
+        );
+    }
+}
+
 /// Row `PF2377`: the setback corner (rounds 4, 4 and 3 at a box corner), Full-clean since its
 /// collapsed patch is read by its pole factor (PF2382), has the volume and the area the balls
 /// leave: the rounds of 4 past the upright's 3, a tighter corner (row `PF7558`). The area is the

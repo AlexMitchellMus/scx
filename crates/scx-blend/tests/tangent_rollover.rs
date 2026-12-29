@@ -1033,6 +1033,57 @@ fn a_chamfer_past_a_slanted_strip_rolls_onto_the_rim_part_way() {
     assert!((v - added).abs() < 1e-4, "at {fits}: {v}, not {added}");
 }
 
+/// Row `PF11637`: the same two feet chamfered by a radius. The chord stands where the ball touches the
+/// rim's round, not the equal distance along the flat and on round it, so 2 builds on the strip 2 to
+/// 4, and 3 on the straight one, where the equal chamfer's flat would dip under the round.
+///
+/// Truth, apart from the kernel: straight, the ball's centre stands `r1 + r` from the round's, and the
+/// area under the chord is a polygon less the round's segment. Slanted, the chord's surface over the
+/// `x, z` plane, the body's top taken off, integrated by Gauss-Legendre in 40 by 24 panels; within the
+/// flat the triangle `r^2 / 2`.
+#[test]
+fn a_chamfer_by_a_radius_stands_where_the_ball_touches_the_rim_s_round() {
+    let chamfer = |rim: &Brep, r: f64, proofs| {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks = [BlendAsk {
+            edges: vec![edge_at(rim, 0.0, 0.0)],
+            size: Size::Radius(mm(r)),
+            section: Section::Chord,
+        }];
+        blend(rim, &asks, &mut cx).map(|b| b.done.body)
+    };
+    let straight = step(3.0, 2.0, 1.0).1;
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (r, added) in [
+            (0.8, 3.2),
+            (1.5, 9.299_706_477),
+            (2.0, 13.676_228_359),
+            (2.9, 21.350_392_096),
+            (3.0, 22.177_995_724),
+        ] {
+            let got = chamfer(&straight, r, proofs).unwrap_or_else(|e| panic!("{r}: {e:?}"));
+            sound(&got);
+            let v = vol(&got) - vol(&straight);
+            assert!((v - added).abs() < 1e-6, "{proofs:?} {r}: {v}");
+        }
+        for (w0, w1, r, want) in [
+            (2.0, 4.0, 1.5, 1_658.724_532_8),
+            (2.0, 4.0, 1.9, 1_664.362_148_7),
+            (2.0, 4.0, 2.0, 1_665.830_343_0),
+            (2.5, 3.5, 2.0, 1_666.915_565_7),
+        ] {
+            let got = chamfer(&slanted_step(w0, w1), r, proofs);
+            let got = got.unwrap_or_else(|e| panic!("{w0}->{w1} at {r}: {e:?}"));
+            sound(&got);
+            let v = vol(&got);
+            assert!((v - want).abs() < 1e-4, "{proofs:?} {w0}->{w1} at {r}: {v}");
+        }
+    }
+}
+
 /// `body` with its rim's round (the cylinder of radius 1) written as the NURBS image of its
 /// cylinder over its uv box: the same point set, a NURBS face beyond.
 fn rim_as_nurbs(body: &Brep) -> Brep {

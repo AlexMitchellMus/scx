@@ -289,8 +289,9 @@ pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as, read_stated};
 pub use recognize::{
     Candidate, NormalSide, RecognizeKinds, Recognized, RepairedPole, RepairedSide, RevolvedShape,
-    RuledShape, Rulings, SurfaceShape, Written, candidates, normals_oppose, on_own_copy, recognize,
-    recognize_kinds, recognize_revolution, recognize_written, repaired_side, surface_shape,
+    RuledShape, Rulings, SurfaceShape, Written, candidates, leans_from_quadric, normals_oppose,
+    on_own_copy, recognize, recognize_kinds, recognize_revolution, recognize_written,
+    repaired_side, surface_shape,
 };
 pub use revolution::{Profile, Turned};
 pub use same::{one_sweep, same_surface, uv_twin_gap};

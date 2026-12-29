@@ -56,7 +56,7 @@ need: a crate pulls in only the crates below it ([01 §1.4](01-architecture.md#1
 | The body: `Brep`, `Draft`, ids, `Document`, the operation context | [`scx-brep`](api/scx-brep.md) |
 | Make bodies: primitives, extrude, revolve, sweep, loft, patches | [`scx-make`](api/scx-make.md) |
 | Booleans, sections, imprint, split, interference | [`scx-boolean`](api/scx-boolean.md) |
-| Fillets and chamfers; offset, shell, thicken; tapered extrusion | [`scx-blend`](api/scx-blend.md), [`scx-offset`](api/scx-offset.md), [`scx-taper`](api/scx-taper.md) |
+| Fillets; chamfers by distance or by a fillet's radius (`Size::Radius` with `Section::Chord`); offset, shell, thicken; tapered extrusion | [`scx-blend`](api/scx-blend.md), [`scx-offset`](api/scx-offset.md), [`scx-taper`](api/scx-taper.md) |
 | Move, replace and delete faces; face draft | [`scx-local`](api/scx-local.md) |
 | Sew sheets; repair; bend and twist | [`scx-stitch`](api/scx-stitch.md), [`scx-repair`](api/scx-repair.md), [`scx-deform`](api/scx-deform.md) |
 | Ask a body questions: classification, distance, ray hits, continuity | [`scx-bodyq`](api/scx-bodyq.md) |

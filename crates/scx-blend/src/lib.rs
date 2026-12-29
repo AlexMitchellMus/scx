@@ -100,6 +100,7 @@ mod ball_seam;
 pub(crate) mod band_cut;
 mod between;
 mod blended_fans;
+mod by_radius;
 mod capped_foot;
 mod carried;
 mod carried_down;

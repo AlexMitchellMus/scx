@@ -48,6 +48,17 @@
 //! pin's two-distance fillet: [`crate::two_distance_conic`]); asked with another section it
 //! is refused ([`SizeError::ChamferNeedsChord`]), never quietly rounded.
 //!
+//! **A chamfer by a radius** (row `PF11637`): [`Size::Radius`] with [`Section::Chord`] has the
+//! edges a round of that radius has on the same edges. At every station the ball of radius `r`
+//! touches both faces and the chamfer is the straight line between its two feet, so its width
+//! follows the wedge as the round's does: `r / tan(a/2)` back from an edge of wedge `a` between
+//! two planes, `r` on a square edge. There it is the chamfer of that equal distance; where the
+//! wedge changes along the edge it is not, as a [`Chamfer::Equal`] keeps its distance. It is the
+//! one ask for such a chamfer: it names no face, every refusal speaks of the radius, and a size
+//! one names as fitting is a radius. A [`Size::Law`] of [`Measure::Radius`] with a
+//! [`Section::Chord`] means the same with a radius that varies: the chord across the feet of the
+//! ball the law gives at each station.
+//!
 //! **A chamfer by its offsets** ([`Chamfer::Offsets`], row `PF1289`: the pin's constant
 //! round with a second radius, the fork's `pOptSecondRadii`, f653ac9): the point whose feet
 //! are the rails stands `first` off the face `along` and `second` off the other, at every
@@ -96,8 +107,9 @@ use scx_surface::blend::{
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Size {
-    /// A ball of this radius: the round's size, or with [`Section::Chord`] the chord across
-    /// the ball's feet.
+    /// A ball of this radius: the round's size, or with [`Section::Chord`] a **chamfer by a
+    /// radius**, the chord across the ball's feet, whose edges are the round's (module docs, row
+    /// `PF11637`).
     Radius(Length),
     /// The distance between the two feet, the same at every station; the radius follows
     /// from the wedge.
