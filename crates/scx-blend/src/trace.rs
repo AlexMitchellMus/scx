@@ -92,7 +92,8 @@ const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 const CELL_DEPTH: u32 = 3;
 
 /// How many halvings deeper a cell is read that a boundary edge of the face passes through or
-/// touches where its two ends do not tell of it ([`Tracer::rim_between`], row PF11161).
+/// touches, but one the rail is shown to run along ([`Tracer::rim_unseen`], row PF11161). A limit of
+/// the search, not a proof: past it the finished body is asked of the walls there ([`Run::held`]).
 const RIM_DEPTH: u32 = 6;
 
 /// How many feet the Sample arm of the exit search reads a span at ([`Tracer::sampled_exit`],
@@ -775,8 +776,9 @@ impl Run {
     }
 
     /// The faces across the edges a chamfer's rails were held at within the tolerance (the
-    /// grazing rule). The feet between the places read are not told to clear those walls, so
-    /// the finished body is asked (row PF11295).
+    /// grazing rule), and those across an edge that a rail of any blend may cross unseen in a cell
+    /// at the exit search's last depth ([`Tracer::rim_unseen`], row PF11161). The feet between the
+    /// places read are not told to clear those walls, so the finished body is asked (row PF11295).
     pub(crate) fn held(&self) -> &[FaceId] {
         &self.held
     }
@@ -5411,6 +5413,157 @@ impl Track {
     fn out_to(&self, to: f64, end: Station) -> (f64, Station) {
         self.held.unwrap_or((to, end))
     }
+}
+
+/// What a read of all of `curve` is paid with: an enclosure, and a net's points.
+fn read_units(curve: &Curve) -> u64 {
+    let points = match curve {
+        Curve::Nurbs(n) => n.points().len() as u64 / 16,
+        _ => 0,
+    };
+    scx_curve::enclosure_units(curve) + points
+}
+
+/// A stored rail over a part of its span, in space, and what holds it there ([`Way::of`]).
+struct Way {
+    /// Its two ends.
+    ends: [Point3; 2],
+    /// Its points at the quarters between them.
+    between: [Point3; 3],
+    /// How far any of its points lies from the ends' chord at most, the exact foot's too.
+    reach: f64,
+    /// The rail as a curve over `[0, 1]`, and how far from it the stored rail may lie: itself on a
+    /// plane, its chord where that holds it. `None` on a curved support else.
+    curve: Option<(Curve, f64)>,
+}
+
+impl Way {
+    /// Rail `j` of `span` on `support` over `over` (either order). A plane takes the cubic's Bezier points to
+    /// the cubic's in space, whose hull holds it. On any other surface the way's velocity is
+    /// enclosed over those points' box: it leaves the chord by half the velocity's spread at most,
+    /// for it is on it at both ends. `None` where the surface is not enclosed there.
+    fn of(support: &Surface, span: &RailSpan, j: usize, over: [f64; 2]) -> Option<Self> {
+        let [t0, t1] = span.t();
+        let own = *span.controls().get(j)?;
+        let off = *span.bound().get(j)?;
+        let [a, b] = over.map(|t| (t - t0) / (t1 - t0));
+        // the cubic's blossom: its points over the part, and any place on it
+        let blossom = |at: [f64; 3]| {
+            let mix = |p: Point2, q: Point2, s: f64| p + (q - p) * s;
+            let [c0, c1, c2, c3] = own;
+            let [x, y, z] = at;
+            let [d0, d1, d2] = [mix(c0, c1, x), mix(c1, c2, x), mix(c2, c3, x)];
+            mix(mix(d0, d1, y), mix(d1, d2, y), z)
+        };
+        let uv = [[a, a, a], [a, a, b], [a, b, b], [b, b, b]].map(blossom);
+        let points = uv.map(|w| support.point(w));
+        let [p, c, d, q] = points;
+        let between = [0.25, 0.5, 0.75].map(|s| support.point(blossom([a + (b - a) * s; 3])));
+        let line = || scx_curve::Line::through(p, q).ok().map(Curve::Line);
+        let (bow, cubic) = if matches!(support, Surface::Plane(_)) {
+            let bow = [c, d]
+                .map(|x| from_chord([p, q], x))
+                .into_iter()
+                .fold(0.0, f64::max);
+            let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0].to_vec();
+            let cubic = scx_nurbs::KnotVector::new(3, knots).ok().and_then(|k| {
+                let points = points.map(|x| [x.x, x.y, x.z]).to_vec();
+                scx_nurbs::NurbsCurve::new(k, points, None).ok()
+            });
+            (bow, cubic.map(|n| Curve::Nurbs(Arc::new(n))))
+        } else {
+            let (su, sv) = support.partials_over(Extent2d::hull(uv)?)?;
+            let [w0, w1, w2, w3] = uv;
+            let steps = [w1 - w0, w2 - w1, w3 - w2].map(|s| s * 3.0);
+            let range = |f: fn(Vec2) -> f64| {
+                let of = steps.map(f);
+                Ivl::new(
+                    of.into_iter().fold(f64::INFINITY, f64::min),
+                    of.into_iter().fold(f64::NEG_INFINITY, f64::max),
+                )
+            };
+            let (du, dv) = (range(|s| s.x), range(|s| s.y));
+            let wide = |x: Ivl, y: Ivl| {
+                let v = x * du + y * dv;
+                v.hi - v.lo
+            };
+            let spread = Vec3::new(wide(su.x, sv.x), wide(su.y, sv.y), wide(su.z, sv.z));
+            (0.5 * spread.length(), None)
+        };
+        if !(bow + off).is_finite() {
+            return None;
+        }
+        // of a rail as straight as rounding tells the chord is a curve of one piece
+        let curve = match cubic {
+            Some(c) if bow > 64.0 * f64::EPSILON * (1.0 + p.to_vec().length()) => Some((c, 0.0)),
+            _ => line().map(|l| (l, bow)),
+        };
+        Some(Self {
+            ends: [p, q],
+            between,
+            reach: bow + off,
+            curve,
+        })
+    }
+
+    /// Whether candidate `c`'s edge is proved farther from the exact rail than the tolerance `tol`
+    /// and its own accuracy.
+    fn clears(
+        &self,
+        c: &crate::leave::Candidate<'_>,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, TraceError> {
+        let [p, q] = self.ends;
+        let (Some(whole), Some(over), Ok(chord)) = (
+            Extent1d::new(0.0, 1.0),
+            Extent1d::new(c.interval[0], c.interval[1]),
+            scx_curve::Line::through(p, q),
+        ) else {
+            return Ok(false);
+        };
+        let gap = Length::from_mm(self.reach + tol + c.accuracy);
+        let apart = Curve::Line(chord).proved_apart_within(whole, c.curve, over, gap, budget, stop);
+        match apart {
+            Ok(apart) => Ok(apart),
+            Err(CurveError::Exhausted(x)) => Err(TraceError::Exhausted(x)),
+            Err(CurveError::Stopped) => Err(TraceError::Stopped),
+            Err(_) => Ok(false),
+        }
+    }
+}
+
+/// Whether a boundary edge of `face` but its `own` has a box that meets `near`; so does one with no
+/// box, and any edge where there is no `near`. Each use is paid before it is read, with its curve's
+/// points: its box is made of them where nothing read it before.
+fn rim_meets(
+    face: scx_brep::Face<'_>,
+    own: impl Fn(EdgeId) -> bool,
+    near: Option<Extent3d>,
+    pay: &mut impl FnMut(u64) -> Result<(), TraceError>,
+) -> Result<bool, TraceError> {
+    for u in face.uses() {
+        let e = u.edge();
+        pay(match e.shape() {
+            scx_brep::EdgeShape::Curve { curve, .. } => read_units(curve),
+            scx_brep::EdgeShape::Collapsed => 1,
+        })?;
+        if !own(e.id())
+            && (near.zip(e.bounding_box())).is_none_or(|(n, b)| !b.are_disjoint(&n, 0.0))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// How far `x` lies from the segment between two points.
+fn from_chord([p, q]: [Point3; 2], x: Point3) -> f64 {
+    let along = q - p;
+    let share = (x - p).dot(along) / along.dot(along);
+    let share = if share > 0.0 { share.min(1.0) } else { 0.0 };
+    x.distance(p + along * share)
 }
 
 /// A rail whose march went on past a held foot ([`Track`]): the span it was held in (its
@@ -18343,7 +18496,8 @@ impl<'a> Tracer<'a> {
                 }
                 let to = self.station_at(a, b, m, budget)?;
                 let (t0, t1) = (from.t(), m);
-                let x = self.exit_search(j, [a, b], [t0, t1], to, &mut track, budget, stop)?;
+                let ends = ([a, b], span);
+                let x = self.exit_search(j, ends, [t0, t1], to, &mut track, budget, stop)?;
                 if x.is_some() {
                     return Ok((x, track));
                 }
@@ -18369,7 +18523,7 @@ impl<'a> Tracer<'a> {
         };
         let x = self.exit_search(
             j,
-            [a, b],
+            ([a, b], span),
             [cur.t(), knot.t()],
             end_station,
             &mut track,
@@ -18385,7 +18539,7 @@ impl<'a> Tracer<'a> {
     fn exit_search(
         &self,
         j: usize,
-        ends: [&RailKnot; 2],
+        ends: ([&RailKnot; 2], &RailSpan),
         over: [f64; 2],
         end: Station,
         track: &mut Track,
@@ -18408,7 +18562,8 @@ impl<'a> Tracer<'a> {
     /// of the face's boundary ([`Self::held_on_face`]), else the rail leaves in that quarter:
     /// the certified search reads that quarter alone ([`Self::first_exit`], its cells as fine
     /// as over the whole span; row PF4353), so the exit is the one Prove finds there. A foot
-    /// near the boundary is on the face. A quarter whose two feet read on the face is read
+    /// near the boundary is on the face, and a quarter that ends on one held there is searched too
+    /// unless the rail runs along the edge ([`Self::rim_unseen`]). A quarter whose two feet read on the face is read
     /// by the certified search too where its feet's box, grown by a quarter of its size for
     /// the rail's sag, meets the box of a boundary edge of the face other than the blended
     /// one ([`Self::quarter_meets_rim`], row PF4759): a rail that leaves and returns between
@@ -18427,7 +18582,7 @@ impl<'a> Tracer<'a> {
     fn sampled_exit(
         &self,
         j: usize,
-        [a, b]: [&RailKnot; 2],
+        ([a, b], span): ([&RailKnot; 2], &RailSpan),
         [from, to]: [f64; 2],
         end: Station,
         track: &mut Track,
@@ -18472,8 +18627,9 @@ impl<'a> Tracer<'a> {
                         Some(s) => s,
                         None => self.station_at(a, b, t, budget)?,
                     };
+                    let ends = ([a, b], span);
                     if let Some(x) =
-                        self.first_exit(j, [a, b], [prev, t], at, depth, track, budget, stop)?
+                        self.first_exit(j, ends, [prev, t], at, depth, track, budget, stop)?
                     {
                         return Ok(Some(x));
                     }
@@ -18481,10 +18637,13 @@ impl<'a> Tracer<'a> {
                     track.on_face(t);
                 }
             } else if let Some(at) = at {
-                if self.held_on_face(j, &at, budget, stop)? {
+                // held at its end: on the face all along only where it runs along the edge
+                if self.held_on_face(j, &at, budget, stop)?
+                    && (self.rim_unseen(j, span, [prev, t], budget, stop)?).is_none()
+                {
                     track.hold(t, at);
                 } else if let Some(x) =
-                    self.first_exit(j, [a, b], [prev, t], at, depth, track, budget, stop)?
+                    self.first_exit(j, ([a, b], span), [prev, t], at, depth, track, budget, stop)?
                 {
                     return Ok(Some(x));
                 }
@@ -18544,12 +18703,14 @@ impl<'a> Tracer<'a> {
     /// The first point of `from..to` (along the march) where rail `j` is proved outside its
     /// face, bracketed from the last foot `track` read on the face ([`Track`]); `end` is the
     /// station at `to` where known. `depth` counts down the halvings: the last [`RIM_DEPTH`] of
-    /// them only for a near cell a boundary edge passes through unseen ([`Self::rim_between`]).
+    /// them only for a cell that a boundary edge may be crossed in unseen ([`Self::rim_unseen`]).
+    /// One still so at the last is read by its feet, and the walls across those edges are asked of
+    /// the finished body ([`Run::held`]).
     #[allow(clippy::too_many_arguments)]
     fn first_exit(
         &self,
         j: usize,
-        [a, b]: [&RailKnot; 2],
+        ([a, b], span): ([&RailKnot; 2], &RailSpan),
         [from, to]: [f64; 2],
         end: Station,
         depth: u32,
@@ -18586,32 +18747,33 @@ impl<'a> Tracer<'a> {
                 self.bracket(j, a, b, track.inside, out, at, budget, stop)
                     .map(Some)
             }
-            UvSide::Outside if depth <= RIM_DEPTH => {
-                track.hold(to, end);
-                Ok(None)
-            }
-            UvSide::Near
-                if depth == 0
-                    || (depth <= RIM_DEPTH
-                        && !self.rim_between(j, [a, b], [from, to], budget, stop)?) =>
-            {
-                if end.t() == to && self.point_side(j, uv(&end))? == UvSide::Outside {
-                    if self.held_on_face(j, &end, budget, stop)? {
-                        track.hold(to, end);
-                        return Ok(None);
-                    }
-                    let (out, at) = track.out_to(to, end);
-                    self.bracket(j, a, b, track.inside, out, at, budget, stop)
-                        .map(Some)
-                } else {
-                    track.on_face(to);
-                    Ok(None)
-                }
-            }
             UvSide::Near | UvSide::Outside => {
+                // past the cell depth only where an edge there may be crossed unseen
+                let unseen = if depth <= RIM_DEPTH {
+                    self.rim_unseen(j, span, [from, to], budget, stop)?
+                } else {
+                    Some(Vec::new())
+                };
+                if depth == 0 || unseen.is_none() {
+                    // read by its foot at `to`
+                    let off = side == UvSide::Outside
+                        || (end.t() == to && self.point_side(j, uv(&end))? == UvSide::Outside);
+                    if !off {
+                        track.on_face(to);
+                    } else if self.held_on_face(j, &end, budget, stop)? {
+                        track.hold(to, end);
+                    } else {
+                        let (out, at) = track.out_to(to, end);
+                        return self
+                            .bracket(j, a, b, track.inside, out, at, budget, stop)
+                            .map(Some);
+                    }
+                    self.ask_walls(&unseen.unwrap_or_default());
+                    return Ok(None);
+                }
                 let m = 0.5 * (from + to);
                 let sm = self.station_at(a, b, m, budget)?;
-                let ends = [a, b];
+                let ends = ([a, b], span);
                 if let Some(x) =
                     self.first_exit(j, ends, [from, m], sm, depth - 1, track, budget, stop)?
                 {
@@ -18622,82 +18784,127 @@ impl<'a> Tracer<'a> {
         }
     }
 
-    /// Whether a boundary edge of rail `j`'s face, not the blended one, may be crossed in
-    /// `from..to` without the feet at its two ends telling so (row PF11161): a hole whose rim the
-    /// rail enters and leaves between them, or one it enters before the edge it leaves the
-    /// face by. A back edge blended by exactly the wall's height beside a bore was marched in one
-    /// span each way, the bore between two feet on the face.
+    /// The walls the finished body is asked of ([`Run::held`]), with those already kept.
+    fn ask_walls(&self, walls: &[FaceId]) {
+        (self.held.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(walls);
+    }
+
+    /// The walls across the boundary edges of rail `j`'s face, the blended one apart, that the rail
+    /// may cross in `over` of its span without the feet at the two ends telling so (row PF11161);
+    /// `None` where there is no such edge. A rail may enter a hole and leave it between two feet, both of
+    /// them on its rim even, or before the edge it leaves the face by: a back edge blended by exactly
+    /// the wall's height beside a bore was marched in one span each way, the bore between two feet
+    /// on the face.
     ///
-    /// Told from the rail's chord against each edge's curve, grown by the rail's sag and the
-    /// tolerance. An edge the rail runs along (both feet on it within the tolerance) is passed
-    /// over, and where the far foot is off the face one edge is the exit's own. It only decides how
-    /// deep the search reads: what it misses is read as on the face.
+    /// The stored rail is held about its chord by its own Bezier points ([`Way`]). An edge proved
+    /// farther off than that is not met. One that is met is passed over only where the rail is shown
+    /// to run along it ([`Self::runs_along`]); its feet alone show nothing, nor does the number of
+    /// edges met, for one edge may be crossed any number of times. What cannot be read is unseen.
     ///
-    /// perf: three surface points and a box against each boundary edge's cached one for a near cell
-    /// at the cell depth; curves are read only where the boxes meet.
-    fn rim_between(
+    /// perf: a box against each boundary edge's cached one for a cell at the cell depth, each paid;
+    /// curves are read only where the boxes meet.
+    fn rim_unseen(
         &self,
         j: usize,
-        [a, b]: [&RailKnot; 2],
-        [from, to]: [f64; 2],
+        span: &RailSpan,
+        over: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Vec<FaceId>>, TraceError> {
+        let (Some(s), Some(&face)) = (self.blend.supports().get(j), self.faces.get(j)) else {
+            return Ok(Some(Vec::new()));
+        };
+        if self.on_throughout(j) {
+            return Ok(None);
+        }
+        let Some(way) = Way::of(s.surface(), span, j, over) else {
+            return Ok(Some(Vec::new()));
+        };
+        let [p, q] = way.ends;
+        // all of it within the tolerance of its foot
+        if way.reach + p.distance(q) <= self.tol {
+            return Ok(None);
+        }
+        let near = Extent3d::hull(way.ends).and_then(|h| h.expanded(way.reach + self.tol));
+        let mut pay = |n| {
+            stop.check().map_err(|_| TraceError::Stopped)?;
+            Ok(budget.charge(n)?)
+        };
+        if !rim_meets(self.face(j)?, |e| self.edge.covers(e), near, &mut pay)? {
+            return Ok(None);
+        }
+        let cands = match crate::leave::candidates_within(self.body, face, budget, stop) {
+            Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+            Err(_) => return Ok(Some(Vec::new())),
+            Ok(list) => list,
+        };
+        let mut walls = Vec::new();
+        for c in cands.iter().filter(|c| !self.edge.covers(c.edge)) {
+            if way.clears(c, self.tol, budget, stop)? || self.runs_along(c, &way, budget, stop)? {
+                continue;
+            }
+            walls.push(c.onto);
+        }
+        Ok(Some(walls).filter(|w| !w.is_empty()))
+    }
+
+    /// Whether the rail over all of `way` is shown to run along candidate `c`'s edge, within the
+    /// tolerance and the edge's accuracy, as a foot is held ([`Self::near_edge`]).
+    ///
+    /// Two feet on an edge do not show it: a chord of a hole has both on the rim. The certified
+    /// search asks a proof of the whole way: the stored rail and the edge, from the one foot's place
+    /// on it to the other's, paired within that reach ([`Curve::proved_along`]). The sampled search
+    /// ([`Self::sampled_exit`], Owed 225) reads three feet between the two as well: a line and a
+    /// circle share two points at most, two conics four.
+    fn runs_along(
+        &self,
+        c: &crate::leave::Candidate<'_>,
+        way: &Way,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, TraceError> {
-        let (Some(s), Some(&face)) = (self.blend.supports().get(j), self.faces.get(j)) else {
+        let [p, q] = way.ends;
+        let Some(from) = self.edge_foot(c, p, budget, stop)? else {
             return Ok(false);
         };
-        if self.on_throughout(j) {
-            return Ok(false);
-        }
-        let uv = |t: f64| {
-            let [p, q] = RailKnot::between(a, b, t);
-            if j == 0 { p } else { q }
-        };
-        let [p, m, q] = [from, 0.5 * (from + to), to].map(|t| s.surface().point(uv(t)));
-        let reach = 2.0 * m.distance(p + (q - p) * 0.5) + self.tol;
-        let Some(cell) = Extent3d::hull([p, m, q]).and_then(|h| h.expanded(reach)) else {
+        let Some(to) = self.edge_foot(c, q, budget, stop)? else {
             return Ok(false);
         };
-        let meets = |e: &scx_brep::Edge<'_>| {
-            !self.edge.covers(e.id())
-                && e.bounding_box().is_none_or(|b| !b.are_disjoint(&cell, 0.0))
-        };
-        if !(self.face(j)?.uses()).any(|u| meets(&u.edge())) {
-            return Ok(false);
-        }
-        let (Ok(chord), Some(whole)) = (scx_curve::Line::through(p, q), Extent1d::new(0.0, 1.0))
-        else {
-            return Ok(false);
-        };
-        let chord = Curve::Line(chord);
-        // a face whose edges cannot all be read has none told
-        let cands = match crate::leave::candidates_within(self.body, face, budget, stop) {
-            Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
-            list => list.unwrap_or_default(),
-        };
-        let exits = usize::from(self.point_side(j, uv(to))? == UvSide::Outside);
-        let mut met = 0;
-        for c in cands.iter().filter(|c| !self.edge.covers(c.edge)) {
-            let Some(over) = Extent1d::new(c.interval[0], c.interval[1]) else {
-                continue;
-            };
-            let gap = Length::from_mm(reach + c.accuracy);
-            let apart = chord.proved_apart_within(whole, c.curve, over, gap, budget, stop);
-            match apart {
-                Ok(false) => {}
-                Err(CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
-                Err(CurveError::Stopped) => return Err(TraceError::Stopped),
-                Ok(true) | Err(_) => continue,
+        if self.exits.is_some() {
+            for at in way.between {
+                if !self.near_edge(c, at, budget, stop)? {
+                    return Ok(false);
+                }
             }
-            if self.near_edge(c, p, budget, stop)? && self.near_edge(c, q, budget, stop)? {
-                continue;
-            }
-            met += 1;
-            if met > exits {
-                return Ok(true);
-            }
+            return Ok(true);
         }
-        Ok(false)
+        let Some((rail, off)) = &way.curve else {
+            return Ok(false);
+        };
+        let within = self.tol + c.accuracy - off;
+        // round a whole circle or ellipse the shorter way may lead over where it closes
+        let turn = match c.curve {
+            Curve::Circle(_) | Curve::Ellipse(_) if c.ends[0].0 == c.ends[1].0 => {
+                c.interval[1] - c.interval[0]
+            }
+            _ => 0.0,
+        };
+        let to = if to - from > 0.5 * turn {
+            to - turn
+        } else if from - to > 0.5 * turn {
+            to + turn
+        } else {
+            to
+        };
+        budget.charge(read_units(rail) + read_units(c.curve))?;
+        match rail.proved_along(c.curve, [0.0, from], [1.0, to], within, budget, stop) {
+            Ok(along) => Ok(along),
+            Err(CurveError::Exhausted(x)) => Err(TraceError::Exhausted(x)),
+            Err(CurveError::Stopped) => Err(TraceError::Stopped),
+            Err(_) => Ok(false),
+        }
     }
 
     /// Whether a leg's limit is no end of the rail: the edge is closed and the leg ends at
@@ -18804,15 +19011,26 @@ impl<'a> Tracer<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, TraceError> {
+        Ok(self.edge_foot(c, foot, budget, stop)?.is_some())
+    }
+
+    /// Where on candidate `c`'s edge the foot of [`Self::near_edge`] is, where it is near it.
+    fn edge_foot(
+        &self,
+        c: &crate::leave::Candidate<'_>,
+        foot: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, TraceError> {
         // a line's inversion hears no stop
         stop.check().map_err(|_| TraceError::Stopped)?;
         budget.charge(1)?;
         let domain = Extent1d::new(c.interval[0], c.interval[1]);
         match c.curve.invert_within(foot, domain.as_ref(), budget, stop) {
-            Ok(Inversion::Inside(f)) => Ok(f.distance <= self.tol + c.accuracy),
+            Ok(Inversion::Inside(f)) => Ok((f.distance <= self.tol + c.accuracy).then_some(f.at)),
             Err(CurveError::Exhausted(x)) => Err(TraceError::Exhausted(x)),
             Err(CurveError::Stopped) => Err(TraceError::Stopped),
-            Ok(Inversion::Outside(_)) | Err(_) => Ok(false),
+            Ok(Inversion::Outside(_)) | Err(_) => Ok(None),
         }
     }
 
@@ -22540,6 +22758,103 @@ mod tests {
                 assert!(got[1] == 9.0 && got[0] > 9.0 - 1e-14, "{got:?}");
                 assert!(budget.used() <= 65);
             }
+        }
+    }
+
+    /// What a cell's feet do not tell of an edge between them (row `PF11161`), with the rail along
+    /// x at `y = 0.9` and a floor whose far side is there: one that a slot parts, both feet on the
+    /// slot's own bottom or beside it, one with a peak or a dip between two feet on it, and the straight side as
+    /// the control. Every step of the walk is paid, all of a miss and the first of a hit, and a
+    /// grant short of it or a stop at any step ends it.
+    #[test]
+    fn a_cell_is_passed_over_only_where_the_rail_is_shown_to_run_along_the_edge() {
+        let (blend, seed) = cornered(false);
+        let station = |at: f64| blend.station_from(at, seed(at)).unwrap();
+        let read = |far: &[[f64; 2]], over: [f64; 2], exits: Option<Owed>| {
+            let mut outline = vec![[0.0, 0.0], [2.0, 0.0]];
+            outline.extend(far);
+            let (body, face) = floor_from(&outline, -1.0);
+            let mut t = bare(&body, face, blend.clone());
+            t.tol = 1e-5;
+            t.exits = exits;
+            let y0 = |p: Point3| p.z == 0.0 && p.y == 0.0;
+            t.edge = body
+                .edges()
+                .find(|e| y0(e.start().point()) && y0(e.end().point()))
+                .unwrap()
+                .id()
+                .into();
+            let [a, b] = [(0.1, Approach::Above), (1.7, Approach::Below)]
+                .map(|(at, side)| t.rail_knot(&station(at), side).unwrap());
+            let span = t.span(&a, &b).unwrap();
+            let run = |budget: &mut Budget, stop: &Stop| t.rim_unseen(0, &span, over, budget, stop);
+            let mut all = Budget::unlimited();
+            let got = run(&mut all, &Stop::new()).unwrap();
+            for grant in 0..all.used() {
+                let mut short = Budget::new(grant);
+                let ended = run(&mut short, &Stop::new());
+                assert!(matches!(ended, Err(TraceError::Exhausted(_))), "{grant}");
+            }
+            assert_eq!(
+                run(&mut Budget::new(all.used()), &Stop::new()).unwrap(),
+                got
+            );
+            let set = Stop::new();
+            set.set();
+            assert!(matches!(
+                run(&mut Budget::unlimited(), &set),
+                Err(TraceError::Stopped)
+            ));
+            // the walk by itself: a miss reads every use, and is stopped at any
+            let whole = t.face(0).unwrap();
+            let mut steps = 0;
+            let missed = rim_meets(
+                whole,
+                |_| false,
+                Extent3d::hull([Point3::new(9.0, 9.0, 9.0)]),
+                &mut |_| {
+                    steps += 1;
+                    Ok(())
+                },
+            );
+            assert!(!missed.unwrap());
+            assert_eq!(steps, whole.uses().count());
+            for k in 0..steps {
+                let mut at = 0;
+                let far = Extent3d::hull([Point3::new(9.0, 9.0, 9.0)]);
+                let ended = rim_meets(whole, |_| false, far, &mut |_| {
+                    at += 1;
+                    if at > k {
+                        Err(TraceError::Stopped)
+                    } else {
+                        Ok(())
+                    }
+                });
+                assert!(matches!(ended, Err(TraceError::Stopped)));
+                assert_eq!(at, k + 1);
+            }
+            got.is_some()
+        };
+        let y = 0.9;
+        for exits in [None, Some(Owed::ExitSamples)] {
+            // the side the rail runs along, and one a millimetre off
+            assert!(!read(&[[2.0, y], [0.0, y]], [0.5, 0.9], exits));
+            assert!(!read(&[[2.0, y + 1.0], [0.0, y + 1.0]], [0.5, 0.9], exits));
+            // a slot between two feet on either side of it
+            let slot = [
+                [2.0, 2.0],
+                [0.8, 2.0],
+                [0.8, 0.3],
+                [0.6, 0.3],
+                [0.6, 2.0],
+                [0.0, 2.0],
+            ];
+            assert!(read(&slot, [0.5, 0.9], exits));
+            // one edge, met twice: a dip that both feet lie on
+            let dip = [[2.0, y], [0.9, y], [0.7, 0.6], [0.5, y], [0.0, y]];
+            assert!(read(&dip, [0.5, 0.9], exits));
+            // the far foot off the face past the slot
+            assert!(read(&slot, [0.5, 0.7], exits));
         }
     }
 

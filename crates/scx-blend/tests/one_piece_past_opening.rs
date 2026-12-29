@@ -1326,3 +1326,37 @@ fn a_back_edge_blended_by_the_walls_height_is_built_beside_an_opening() {
         );
     }
 }
+
+/// The same back edge past a closed hole whose rim passes through two of the march's feet (row
+/// `PF11161`, review 1388M): both are on the face to rounding and all between them is in the hole. The
+/// hole a ten-thousandth farther along the edge, where they are not, is the control. The volumes are the
+/// block's less the section's integral over the hole's disc.
+#[test]
+fn a_hole_whose_rim_passes_through_two_feet_is_seen() {
+    let slab = block([-20.0, -15.0, 0.0], [40.0, 30.0, 10.0]);
+    let post = block([-5.0, -6.0, 10.0], [15.0, 12.0, 10.0]);
+    let part = union(&slab, &post);
+    for x in [4.84375, 4.84385] {
+        let hole = with_cx(|cx| {
+            scx_make::cylinder(
+                &frame([x, 3.5, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                mm((2.34375_f64 * 2.34375 + 0.25).sqrt()),
+                mm(20.0),
+                cx,
+            )
+            .unwrap()
+            .body
+        });
+        let body = cut(&part, &hole);
+        for (round, truth) in [(false, 12_883.856_413), (true, 13_298.912_925)] {
+            for proofs in MODES {
+                let case = format!("{x} {round} {proofs:?}");
+                let done = blended(&body, &[[5.0, -6.0, 20.0]], round, 10.0, proofs)
+                    .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                sound(&case, &done.done.body);
+                let is = vol(&done.done.body);
+                assert!((is - truth).abs() < 2e-6, "{case}: {is}, not {truth}");
+            }
+        }
+    }
+}

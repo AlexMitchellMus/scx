@@ -13572,10 +13572,12 @@ fn leaves_closed_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
         })
 }
 
-/// Row PF11295: `made` as it is, where none of its chamfers is proved to go through a wall its rail
-/// was held at or left its face onto. Three kinds of wall are asked, whichever route cut the chamfer:
-/// - one a run held a foot at within the tolerance ([`crate::Run::held`]): the feet between the
-///   places the trace read are told by nothing before this;
+/// Row PF11295: `made` as it is, where none of its blends is proved to go through a wall its rail
+/// was held at or left its face onto. Three kinds of wall are asked, whichever route cut the blend, a
+/// round for the first alone:
+/// - one a run held a foot at within the tolerance, or may have crossed unseen
+///   ([`crate::Run::held`], row PF11161): the feet between the places the trace read are told by
+///   nothing before this;
 /// - of a closed chain, every face across an edge of its supports: a trace that reads few places
 ///   (the sampled one) may pass a dip without a foot in it. An open chain's ends are cut by such
 ///   faces, and it is asked of those held only;
@@ -13587,7 +13589,7 @@ fn leaves_closed_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
 /// [`Owed::WallBeside`] for the chamfer's face, with its warning in the report, in every mode.
 ///
 /// perf: one capped crossing test for each made face and such a wall whose boxes meet; a walk of the
-/// box tree for each face of a chamfer asked for, and the uses of the faces it gives. Every step of
+/// box tree for each face of a blend asked for, and the uses of the faces it gives. Every step of
 /// the walks before the test is paid, and `stop` polled at it.
 ///
 /// # Errors
@@ -13604,13 +13606,11 @@ fn clear_of_walls(
     let before = budget.used();
     let mut pay = || spend(budget, stop);
     // each chain's walls, of the body given
-    let mut asked: Vec<(usize, &crate::plan::Planned, BTreeSet<FaceId>)> = Vec::new();
+    let mut asked: Vec<(usize, &crate::plan::Planned, BTreeSet<FaceId>, bool)> = Vec::new();
     let mut left = None;
     for (i, one) in plan.chains().iter().enumerate() {
         pay()?;
-        if !chord_ask(asks, one.ask()) {
-            continue;
-        }
+        let whole = chord_ask(asks, one.ask()) && one.chain().is_closed();
         let mut walls = BTreeSet::new();
         for run in one.trace().into_iter().flat_map(crate::Trace::runs) {
             pay()?;
@@ -13619,7 +13619,7 @@ fn clear_of_walls(
                 walls.insert(wall);
             }
         }
-        if plan.chains().len() == 1 && one.chain().is_closed() {
+        if plan.chains().len() == 1 && whole {
             let every = on_every_link(body, one.chain(), &mut pay)?;
             left = left_by(body, plan, |f| pay().map(|()| every.contains(&f)))?;
             for u in
@@ -13634,8 +13634,8 @@ fn clear_of_walls(
                 walls.remove(&off.0);
             });
         }
-        if !walls.is_empty() || one.chain().is_closed() {
-            asked.push((i, one, walls));
+        if !walls.is_empty() || whole {
+            asked.push((i, one, walls, whole));
         }
     }
     if asked.is_empty() {
@@ -13652,8 +13652,8 @@ fn clear_of_walls(
     }
     let index = ByChain::of(plan, &made.made, &mut pay)?;
     let mut pairs: BTreeSet<(FaceId, FaceId)> = BTreeSet::new();
-    for (i, one, walls) in asked {
-        // the chamfer's own supports meet it along its rails
+    for (i, one, walls, whole) in asked {
+        // the blend's own supports meet it along its rails
         let supports = supports_of(body, one.chain(), &kept, &mut pay)?;
         let here = images(&kept, &walls, &mut pay)?;
         for m in index.faces(i, one.ask()) {
@@ -13674,7 +13674,7 @@ fn clear_of_walls(
                     return Ok(());
                 }
                 let mut asks = here.contains(&id);
-                if !asks && one.chain().is_closed() {
+                if !asks && whole {
                     for f in w.uses().flat_map(|u| u.edge().fins()) {
                         pay()?;
                         asks |= supports.contains(&f.face);

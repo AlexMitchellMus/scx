@@ -219,8 +219,10 @@ impl Notch {
     ///
     /// The section is the blend's own outline ([`Outline`]), and each edge there is proved apart
     /// from it over its whole length (row `PF11160`). What carries one of the two faces on where a
-    /// rail lies at that face's very end starts on the outline: it is proved apart from twice the
-    /// resolution on.
+    /// rail lies at that face's very end starts on the outline: the first stretch of it, proved
+    /// within twice the resolution of the rail, is left out, the next is proved apart, and all
+    /// that is not proved within [`BY_A_RAIL`] times as far proved as far off as any other edge
+    /// ([`parts`]).
     ///
     /// # Errors
     ///
@@ -235,59 +237,78 @@ impl Notch {
     ) -> Result<bool, InsertError> {
         let before = m.budget.used();
         let zone = cx.doc.resolution().zone().max(cut.resolution().zone());
+        let free = self.nothing_near(flat, (sides, rim), (cut, zone), &mut m.budget, cx.stop);
+        // what was spent, on every way out
+        cx.scratch
+            .note_charged(m.budget.used().saturating_sub(before));
+        free.map_err(|kind| stopped(kind, cx))
+    }
+
+    /// [`Self::stands_free`], each use, edge about a vertex and enclosure paid from `budget` and
+    /// `stop` heard before it is read.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::Exhausted`] and [`ErrorKind::Cancelled`].
+    fn nothing_near(
+        &self,
+        flat: &[FaceId],
+        (sides, rim): (&[FaceId], &[EdgeId]),
+        (cut, zone): (&Brep, Length),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, ErrorKind> {
         // a wall exactly as thin as the resolution stays, whatever its coordinates round to
         let gap = (2.0 * zone.mm() - self.fine).max(0.0);
+        pay(budget, stop, (sides.len() + rim.len()) as u64)?;
+        let sides: BTreeSet<FaceId> = sides.iter().copied().collect();
+        let rim: BTreeSet<EdgeId> = rim.iter().copied().collect();
         let mut free = false;
-        'faces: for &f in flat.iter().filter(|f| self.holds(cut, **f)) {
-            let Some(face) = cut.face(f) else { continue };
+        for &f in flat {
+            pay(budget, stop, 1)?;
+            let Some(face) = cut.face(f).filter(|_| self.holds(cut, f)) else {
+                continue;
+            };
             free = true;
             for e in face
                 .loops()
                 .flat_map(scx_brep::Loop::uses)
                 .map(scx_brep::Use::edge)
             {
+                pay(budget, stop, 1)?;
                 if rim.contains(&e.id()) || e.fins().any(|x| x.face != f && sides.contains(&x.face))
                 {
                     continue;
                 }
                 let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
-                    free = false;
-                    break 'faces;
+                    return Ok(false);
                 };
                 // its ends at a rail, where one of the edge's faces ends
-                let carries = e.ends().map(|v| {
-                    faces_at(cut, v).iter().any(|f| sides.contains(f))
-                        && cut
-                            .vertex(v)
-                            .is_some_and(|v| self.section.at_a_rail(v.point(), self.fine))
-                });
-                let (over, gap) = if carries.contains(&true) {
-                    if let Some(over) = past_ends(curve, *interval, carries, 2.0 * self.fine) {
-                        (over, 0.0)
-                    } else {
-                        // an edge no longer than that at the rail is not told from what comes after it
-                        free = false;
-                        break 'faces;
+                let mut carries = [false; 2];
+                for (carries, v) in carries.iter_mut().zip(e.ends()) {
+                    let Some(v) = cut.vertex(v) else { continue };
+                    if !self.section.at_a_rail(v.point(), self.fine) {
+                        continue;
                     }
-                } else {
-                    (*interval, gap)
-                };
-                let gap = Length::from_mm(gap);
-                free = match self
-                    .section
-                    .clear_of(curve, over, gap, &mut m.budget, cx.stop)
-                {
-                    Ok(clear) => clear,
-                    Err(x) if stops(x.kind()) => return Err(stopped(x.kind(), cx)),
-                    Err(_) => false,
-                };
-                if !free {
-                    break 'faces;
+                    for x in v.edges() {
+                        pay(budget, stop, 1)?;
+                        *carries |= x.fins().any(|x| sides.contains(&x.face));
+                    }
+                }
+                let paid = &mut |n| pay(budget, stop, n);
+                for (over, near) in parts(curve, *interval, carries, self.fine, paid)? {
+                    let gap = Length::from_mm(if near { 0.0 } else { gap });
+                    let clear = match self.section.clear_of(curve, over, gap, budget, stop) {
+                        Ok(clear) => clear,
+                        Err(x) if stops(x.kind()) => return Err(x.kind()),
+                        Err(_) => false,
+                    };
+                    if !clear {
+                        return Ok(false);
+                    }
                 }
             }
         }
-        cx.scratch
-            .note_charged(m.budget.used().saturating_sub(before));
         Ok(free)
     }
 
@@ -297,47 +318,102 @@ impl Notch {
     }
 }
 
-/// `interval` of `curve` less what lies within `reach` of its ends that `carry` a face on: all of it
-/// where a piece left out is not shown to stay there.
-fn past_ends(curve: &Curve, interval: Extent1d, carry: [bool; 2], reach: f64) -> Option<Extent1d> {
-    let mut ends = [0.0, 1.0];
-    let carried = ends.iter_mut().zip(carry).enumerate();
-    for (k, (end, _)) in carried.filter(|(_, (_, carry))| *carry) {
-        let place = |s: f64| interval.evaluate(if k == 0 { s } else { 1.0 - s });
-        let from = curve.point(place(0.0));
-        let near = |s: f64| curve.point(place(s)).distance(from) <= reach;
-        // halved until within reach, then the place it leaves
-        let mut hi = 1.0;
-        while hi > f64::EPSILON && !near(0.5 * hi) {
-            hi *= 0.5;
-        }
-        let mut lo = 0.5 * hi;
-        for _ in 0..40 {
-            let mid = 0.5 * (lo + hi);
-            if near(mid) {
-                lo = mid;
-            } else {
-                hi = mid;
+/// How many times as far from a rail as what is left out of an edge that carries a face on from there
+/// ([`parts`]) the edge may still be nearer to the section than the resolution: it leaves the rail at an
+/// angle of a sine of 1/8 or more.
+const BY_A_RAIL: f64 = 8.0;
+
+/// `n` units of a walk, `stop` heard before.
+fn pay(budget: &mut Budget, stop: &Stop, n: u64) -> Result<(), ErrorKind> {
+    stop.check().map_err(|_| ErrorKind::Cancelled)?;
+    budget.charge(n).map_err(|_| ErrorKind::Exhausted)
+}
+
+/// `interval` of `curve` less what is proved to stay within twice `fine` of its ends that `carry` a
+/// face on ([`proved_by`]): the parts that must stand clear of the section, and whether each is still
+/// proved within [`BY_A_RAIL`] times that of such an end. An edge that is all left out gives itself
+/// whole as one that is not: it is not told from what comes after it.
+fn parts(
+    curve: &Curve,
+    interval: Extent1d,
+    carry: [bool; 2],
+    fine: f64,
+    pay: &mut impl FnMut(u64) -> Result<(), ErrorKind>,
+) -> Result<Vec<(Extent1d, bool)>, ErrorKind> {
+    let reach = 2.0 * fine;
+    let mut left = [[0.0; 2]; 2];
+    for (k, left) in left.iter_mut().enumerate() {
+        if carry.get(k) == Some(&true) {
+            for (left, reach) in left.iter_mut().zip([reach, BY_A_RAIL * reach]) {
+                *left = proved_by(curve, interval, k == 1, reach, pay)?;
             }
         }
-        // a curve that leaves and comes back is not cut short: its box holds all of it
-        let (a, b) = (place(0.0).min(place(lo)), place(0.0).max(place(lo)));
-        if a < b {
-            let held = curve.enclose_over(a, b);
-            let off = [(held.x, from.x), (held.y, from.y), (held.z, from.z)];
-            let far = |(x, at): (Ivl, f64)| (x.lo - at).abs().max((x.hi - at).abs());
-            if off
-                .into_iter()
-                .map(far)
-                .any(|d| d.is_nan() || d > 2.0 * reach)
-            {
-                continue;
-            }
-        }
-        *end = if k == 0 { hi } else { 1.0 - hi };
     }
-    let [a, b] = ends;
-    Extent1d::new(interval.evaluate(a), interval.evaluate(b)).filter(|_| a < b)
+    let [[a, near_a], [b, near_b]] = left;
+    let over = |from: f64, to: f64| {
+        Extent1d::new(interval.evaluate(from), interval.evaluate(to)).filter(|_| from < to)
+    };
+    let (b, near_b) = (1.0 - b, 1.0 - near_b);
+    // no longer than what is left out
+    if over(a, b).is_none() {
+        return Ok(vec![(interval, false)]);
+    }
+    if near_a >= near_b {
+        return Ok(over(a, b).map(|o| (o, true)).into_iter().collect());
+    }
+    let of = [
+        (a, near_a, true),
+        (near_a, near_b, false),
+        (near_b, b, true),
+    ];
+    Ok(of
+        .into_iter()
+        .filter_map(|(from, to, near)| Some((over(from, to)?, near)))
+        .collect())
+}
+
+/// A share of `interval`, from its start or its `last` end, over which all of `curve` is proved within
+/// `reach` of that end ([`Curve::stays_within`]), a curve that leaves and comes back too: at least
+/// 63/64 of the longest whose end is, for a curve that only leaves; 0 where none is proved.
+fn proved_by(
+    curve: &Curve,
+    interval: Extent1d,
+    last: bool,
+    reach: f64,
+    pay: &mut impl FnMut(u64) -> Result<(), ErrorKind>,
+) -> Result<f64, ErrorKind> {
+    let place = |s: f64| interval.evaluate(if last { 1.0 - s } else { s });
+    let from = curve.point(place(0.0));
+    let units = scx_curve::enclosure_units(curve)
+        + match curve {
+            Curve::Nurbs(n) => n.points().len() as u64 / 16,
+            _ => 0,
+        };
+    let mut within = |s: f64| {
+        pay(units)?;
+        Ok(curve.point(place(s)).distance(from) <= reach
+            && curve.stays_within(place(0.0), place(s), from, reach))
+    };
+    let mut hi = 1.0;
+    if within(hi)? {
+        return Ok(1.0);
+    }
+    while !within(0.5 * hi)? {
+        hi *= 0.5;
+        if hi <= f64::EPSILON {
+            return Ok(0.0);
+        }
+    }
+    let mut lo = 0.5 * hi;
+    for _ in 0..6 {
+        let mid = 0.5 * (lo + hi);
+        if within(mid)? {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok(lo)
 }
 
 /// The outline of a blend's section on a plane across the edge: along one face from the edge to its
@@ -2553,6 +2629,211 @@ mod tests {
                 );
                 assert_eq!(clear(&round, h), of_round, "{what}, round, lean {lean}");
             }
+        }
+    }
+
+    /// A curve of straight pieces through `at`, one to a unit of its parameter.
+    fn through(at: &[[f64; 3]]) -> (Curve, Extent1d) {
+        let last = (at.len() - 1) as f64;
+        let mut knots = vec![0.0];
+        knots.extend((0..at.len()).map(|k| k as f64));
+        knots.push(last);
+        let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+        let curve = scx_nurbs::NurbsCurve::new(knots, at.to_vec(), None).unwrap();
+        (
+            Curve::Nurbs(Arc::new(curve)),
+            Extent1d::new(0.0, last).unwrap(),
+        )
+    }
+
+    /// The section of a chamfer of 10 along x, its corner at the origin and its rails at -10 on y
+    /// and on z.
+    fn chamfer_of_ten() -> Outline {
+        let on = |y: f64, z: f64| Point3::new(0.0, y, z);
+        let [e, r0, r1] = [on(0.0, 0.0), on(0.0, -10.0), on(-10.0, 0.0)];
+        let side = |ends| Part { ends, bow: None };
+        Outline {
+            corners: [e, r0, r1],
+            parts: [side([e, r0]), side([r0, r1]), side([r1, e])],
+        }
+    }
+
+    /// An edge that carries a face on from a rail is cut short by what is proved to stay at the rail, not
+    /// by where it first leaves it: one that leaves and comes back within what is left out keeps all of
+    /// that, one farther on that comes back to the section is not clear of it, and one that only comes
+    /// nearer than the resolution is not either. A straight one of the same length is clear.
+    #[test]
+    fn an_edge_that_carries_a_face_on_is_cut_where_it_is_proved_to_stay() {
+        let fine = 1e-5;
+        let free = |at: &[[f64; 3]]| {
+            let (curve, all) = through(at);
+            let mut budget = Budget::unlimited();
+            let parts = parts(&curve, all, [true, false], fine, &mut |_| Ok(())).unwrap();
+            // what is left out is within twice the resolution, all of it
+            let first = parts
+                .iter()
+                .map(|p| p.0.min())
+                .fold(f64::INFINITY, f64::min);
+            for k in 0..=1000 {
+                let p = curve.point(first * f64::from(k) / 1000.0);
+                assert!(p.distance(curve.point(0.0)) <= 2.0 * fine, "{at:?}: {k}");
+            }
+            parts.iter().all(|&(over, near)| {
+                let gap = Length::from_mm(if near { 0.0 } else { fine });
+                chamfer_of_ten()
+                    .clear_of(&curve, over, gap, &mut budget, &Stop::new())
+                    .unwrap()
+            })
+        };
+        let rail = [0.0, 0.0, -10.0];
+        let on = |y: f64, z: f64| [0.0, y, -10.0 - z];
+        // straight on down the wall, and leaning
+        assert!(free(&[rail, on(0.0, 4.0)]));
+        assert!(free(&[rail, on(-1.0, 4.0)]));
+        // out by three times the resolution and back to the rail, all in the first thousandth of what
+        // a box of its ends would hold, then on
+        assert!(!free(&[
+            rail,
+            on(0.0, 3.0 * fine),
+            on(0.0, 0.0),
+            on(0.0, 4.0)
+        ]));
+        // back into the section, and back to a third of the resolution from it
+        assert!(!free(&[rail, on(0.0, 2.0), on(-1.0, -3.0)]));
+        let hair = fine / 3.0;
+        assert!(!free(&[
+            rail,
+            on(0.0, 2.0),
+            on(-1.0, hair - 1.0),
+            on(-3.0, 2.0)
+        ]));
+        // the same, ten times the resolution off
+        assert!(free(&[
+            rail,
+            on(0.0, 2.0),
+            on(-1.0, 10.0 * fine - 1.0),
+            on(-3.0, 2.0)
+        ]));
+        // no longer than what is left out: kept whole, and not clear
+        assert!(!free(&[rail, on(0.0, fine)]));
+    }
+
+    /// The reading of what stands by the section is paid as it goes, on every way out: an outline of
+    /// many edges none of which is near, one with the near edge last, and one that carries the wall
+    /// on by a curve of many points. On any less than it takes it is out of budget, by no more than one read
+    /// past the grant, and a stop is heard at any step.
+    #[test]
+    fn what_stands_by_the_section_is_paid_as_it_is_read() {
+        let corner = Point3::new(0.0, 0.0, 0.0);
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        // a plate across the edge, its outline of many sides round (30, 30), and a peak at the last
+        let plate = |peak: bool| {
+            let n = 40_usize;
+            let mut at: Vec<Point2> = (0..n)
+                .map(|k| {
+                    let turn = core::f64::consts::TAU * k as f64 / n as f64;
+                    Point2::new(30.0 + 5.0 * fmath::cos(turn), 30.0 + 5.0 * fmath::sin(turn))
+                })
+                .collect();
+            if peak {
+                at.push(Point2::new(-2.0, -2.0));
+            }
+            let sides = (0..at.len())
+                .map(|k| Segment::line(at[k], at[(k + 1) % at.len()]))
+                .collect();
+            in_cx(|cx| {
+                let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+                let f = Frame::new(corner, x, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+                let span = scx_make::Span::new(Length::ZERO, Length::from_mm(1.0));
+                scx_make::extrude(&region, &f, span, cx).unwrap().body
+            })
+        };
+        let notch = Notch {
+            frame: Frame::WORLD,
+            sides: Vec::new(),
+            span: [0.0; 2],
+            end: (corner, x),
+            section: chamfer_of_ten(),
+            wall: plate(false).faces().next().unwrap().id(),
+            edge: plate(false).edges().next().unwrap().id(),
+            near: 1e-5,
+            fine: 1e-5,
+        };
+        for (peak, clear) in [(false, true), (true, false)] {
+            let body = plate(peak);
+            let flat: Vec<FaceId> = body.faces().map(Face::id).collect();
+            let zone = Length::from_mm(1e-5);
+            let read = |budget: &mut Budget, stop: &Stop| {
+                notch.nothing_near(&flat, (&[], &[]), (&body, zone), budget, stop)
+            };
+            let mut all = Budget::unlimited();
+            assert_eq!(read(&mut all, &Stop::new()), Ok(clear));
+            // a unit a use at least, a miss or a hit
+            assert!(all.used() > 40, "{}", all.used());
+            for grant in 0..all.used() {
+                let mut short = Budget::new(grant);
+                assert_eq!(
+                    read(&mut short, &Stop::new()),
+                    Err(ErrorKind::Exhausted),
+                    "{grant}"
+                );
+                assert!(short.used() <= grant + 8, "{} on {grant}", short.used());
+            }
+            assert_eq!(read(&mut Budget::new(all.used()), &Stop::new()), Ok(clear));
+            let set = Stop::new();
+            set.set();
+            let mut none = Budget::unlimited();
+            assert_eq!(read(&mut none, &set), Err(ErrorKind::Cancelled));
+            assert_eq!(none.used(), 0);
+            // through the operation the work is settled whether it is read out, cut short or stopped
+            for (grant, stop) in [(u64::MAX, false), (all.used() / 2, false), (u64::MAX, true)] {
+                let doc = Document::default();
+                let settings = Settings::new().with_budget(grant);
+                let (mut scratch, halt) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &halt, &NoTrace);
+                let mut m = Meter::new(&cx, 0, false, None).unwrap();
+                if stop {
+                    halt.set();
+                }
+                let got = notch.stands_free(&flat, (&[], &[]), &body, &mut m, &mut cx);
+                assert_eq!(got.is_ok(), grant == u64::MAX && !stop, "{got:?}");
+                assert_eq!(cx.scratch.charged(), m.used());
+            }
+        }
+        // a curve of many points that carries the wall on: each read pays for them all
+        let dense: Vec<[f64; 3]> = (0..=1600)
+            .map(|k| [0.0, 0.0, -10.0 - f64::from(k) * 1e-2])
+            .collect();
+        let (curve, whole) = through(&dense);
+        let cut = |pay: &mut dyn FnMut(u64) -> Result<(), ErrorKind>| {
+            parts(&curve, whole, [true, false], 1e-5, &mut |n| pay(n))
+        };
+        let mut steps = Vec::new();
+        assert_eq!(
+            cut(&mut |n| {
+                steps.push(n);
+                Ok(())
+            })
+            .unwrap()
+            .len(),
+            2
+        );
+        assert!(
+            steps.len() > 20 && steps.iter().all(|n| *n >= 100),
+            "{steps:?}"
+        );
+        for k in 0..steps.len() {
+            let mut at = 0;
+            let got = cut(&mut |_| {
+                at += 1;
+                if at > k {
+                    Err(ErrorKind::Cancelled)
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(got, Err(ErrorKind::Cancelled));
+            assert_eq!(at, k + 1);
         }
     }
 
