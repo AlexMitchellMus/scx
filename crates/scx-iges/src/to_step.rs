@@ -1530,7 +1530,8 @@ fn brep(t: &mut Tr<'_>, w: &mut Writer, seq: i64, name: &str) -> R<Item> {
     let xf = t.own_xf(seq)?;
     let shell = t.i(seq, 1)?;
     let sof = t.i(seq, 2)? != 0;
-    let nv = t.i(seq, 3)?.clamp(0, 10_000) as usize;
+    // As many as the file says: a list that ends before is refused at its first missing number.
+    let nv = usize::try_from(t.i(seq, 3)?).unwrap_or(0);
     let (s0, _) = brep_shell(t, w, shell, sof, &xf)?;
     let mut voids = Vec::new();
     for k in 0..nv {
@@ -1564,7 +1565,8 @@ fn held_shells(t: &Tr<'_>) -> BTreeSet<usize> {
     let mut held = BTreeSet::new();
     for e in t.f.entities().filter(|e| e.typ == 186) {
         let seq = e.de as i64;
-        let nv = t.i(seq, 3).map_or(0, |n| n.clamp(0, 10_000) as usize);
+        let nv = t.i(seq, 3).map_or(0, |n| usize::try_from(n).unwrap_or(0));
+        let nv = nv.min(e.params.len());
         for field in std::iter::once(1).chain((0..nv).map(|k| 4 + 2 * k)) {
             if let Some(s) = t.i(seq, field).ok().and_then(|s| usize::try_from(s).ok()) {
                 held.insert(s);

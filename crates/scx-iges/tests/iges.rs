@@ -2368,3 +2368,57 @@ fn an_arc_under_an_extreme_stretch_is_no_circle() {
         }
     }
 }
+
+/// Of a file's two solids the one whose void is not read is left out by name, with nothing of it
+/// in the parts; the other is read as if it were alone.
+#[test]
+fn a_solid_left_out_for_its_void_leaves_the_others() {
+    let cube = run(|cx| scx_make::block(&at([-5.0; 3]), [mm(10.0); 3], cx))
+        .unwrap()
+        .body;
+    let ball = run(|cx| scx_make::sphere(&at([0.0; 3]), mm(2.0), cx))
+        .unwrap()
+        .body;
+    let hollow = run(|cx| scx_boolean::boolean(&cube, &ball, scx_boolean::BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let mut f = entities_of(&write(&hollow, "Hollow"));
+    let stretch = [2., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+    let xf = f.add(124, 0, 0, &Iges::reals(&stretch));
+    let solid = f.ents.iter_mut().find(|e| e.0 == 186).unwrap();
+    solid.2 = xf;
+    let outer = solid.3.split(',').nth(1).unwrap().to_owned();
+    f.add(186, 0, 0, &[outer, "1".into(), "0".into()]);
+    let (imp, tr) = import_all(&f.text());
+    assert!(!tr.skipped.is_empty());
+    assert_eq!(imp.built.len(), 1);
+    close(vol(&imp.built[0].body), 1000.0, 1e-9);
+}
+
+/// Every void a solid lists is read, however many it says it has: one past the ten thousandth
+/// that is not there leaves the solid out as any other does.
+#[test]
+fn the_last_of_many_voids_is_read_too() {
+    let [cube, cell] = [10.0, 2.0].map(|side| {
+        run(|cx| scx_make::block(&at([-0.5 * side; 3]), [mm(side); 3], cx))
+            .unwrap()
+            .body
+    });
+    let hollow = run(|cx| scx_boolean::boolean(&cube, &cell, scx_boolean::BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let mut f = entities_of(&write(&hollow, "Hollow"));
+    let solid = f.ents.iter_mut().find(|e| e.0 == 186).unwrap();
+    let own: Vec<&str> = solid.3.trim_end_matches(';').split(',').collect();
+    let mut listed = vec![own[0], own[1], own[2], "10001"];
+    listed.extend([own[4], own[5]].iter().cycle().take(20_000));
+    listed.extend(["999999", "1;"]);
+    solid.3 = listed.join(",");
+    let left = match read(&f.text(), 1 << 30).and_then(|g| to_step(&g)) {
+        Ok(tr) => scx_p21::write(&tr.exchange)
+            .unwrap()
+            .contains("BREP_WITH_VOIDS"),
+        Err(_) => false,
+    };
+    assert!(!left, "a solid without its last void");
+}
