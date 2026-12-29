@@ -1354,3 +1354,167 @@ fn turns_a_little_apart_are_not_taken_together_one_after_the_other() {
         assert!(w[0].point.distance(w[1].point) < 2e-6, "{found:?}");
     }
 }
+
+#[test]
+fn a_step_across_parts_the_runs_however_low_it_is_and_far_out_the_curve() {
+    // with coordinates of 2e6 a change of 1e-9 in y is under four roundings of the largest
+    for x in [0.0, 1e5, 1e6, 2e6, 1e7] {
+        for h in [1e-12, 5e-11, 1e-9, 1e-8] {
+            for (flip, back) in [(false, false), (true, false), (false, true), (true, true)] {
+                let (c, partner) = stairs(h, pt(x, 0.0), 0.0, flip, back);
+                let why = format!("{x:e} {h:e} {flip} {back}");
+                let over = ext(0.0, 11.0);
+                let found = all(&c, over, partner);
+                let runs: Vec<_> = found.iter().map(|t| t.over).collect();
+                let six: Vec<_> = (0..6)
+                    .map(|i| 2.0 * f64::from(i))
+                    .map(|t| [t, t + 1.0])
+                    .collect();
+                assert_eq!(runs, six, "{why}");
+                let least = pick_over(&c, over, partner, TouchPick::LeastGap).unwrap();
+                assert_eq!(least.touch, found[0], "{why}");
+                assert_eq!(least.tied, found[1..], "{why}");
+                for step in 0..5 {
+                    let guess = c.point(2.0 * f64::from(step) + 1.5);
+                    let near =
+                        |reach| pick_over(&c, over, partner, TouchPick::Near { guess, reach });
+                    let miss = near(0.0);
+                    assert!(
+                        matches!(miss, Err(NoTouch::OutOfReach { distance, .. })
+                            if (distance - 0.5 * h).abs() < 1e-3 * h),
+                        "{why}: {miss:?}"
+                    );
+                    let hit = near(h).unwrap();
+                    for t in [hit.touch].iter().chain(&hit.tied) {
+                        assert!(t.over[0] <= t.at && t.at <= t.over[1], "{why}: {t:?}");
+                        assert!(six.contains(&t.over), "{why}: {t:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Stairs of random size, place and way: no stretch and no pick is on a step.
+#[test]
+fn no_pick_on_random_stairs_is_on_a_step() {
+    let mut seed = 0x6a09_e667_f3bc_c909_u64;
+    let mut random = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1_u64 << 53) as f64
+    };
+    let (mut steps, mut missed, mut open) = (0, 0, [0, 0]);
+    let over = ext(0.0, 11.0);
+    for i in 0..120 {
+        let out = [0.0, 1.0, 1e3, 1e5, 1e6, 1e7][i % 6];
+        let o = pt((2.0 * random() - 1.0) * out, (2.0 * random() - 1.0) * out);
+        let h = 10.0_f64.powf(-12.0 + 6.0 * random());
+        let turn = if i / 6 % 2 == 0 { 0.0 } else { TAU * random() };
+        let (c, partner) = stairs(h, o, turn, random() < 0.5, random() < 0.5);
+        // a step that the rounding of its ends takes away altogether is none
+        let is_step = |k: usize| c.point(2.0 * k as f64 + 1.0) != c.point(2.0 * k as f64 + 2.0);
+        let on_step = |a: f64, b: f64| {
+            (0..5).any(|k| is_step(k) && a < 2.0 * k as f64 + 2.0 && b > 2.0 * k as f64 + 1.0)
+        };
+        let why = format!("{o:?} {h:e} {turn}");
+        let found = all(&c, over, partner);
+        for t in &found {
+            assert!(!on_step(t.over[0], t.over[1]), "{why}: {t:?}");
+        }
+        steps += (0..5).filter(|&k| is_step(k)).count();
+        for k in 0..11 {
+            let t = f64::from(k) + random();
+            let guess = c.point(t);
+            for reach in [0.0, 1e-12] {
+                match pick_over(&c, over, partner, TouchPick::Near { guess, reach }) {
+                    Ok(n) => {
+                        for t in [n.touch].iter().chain(&n.tied) {
+                            assert!(!on_step(t.at, t.at), "{why}: {t:?}");
+                            assert!(t.point.distance(guess) <= reach);
+                        }
+                    }
+                    // on a step lower than the rounding of its points that alone may decide
+                    Err(NoTouch::Unsettled { .. }) => open[usize::from(on_step(t, t))] += 1,
+                    Err(NoTouch::OutOfReach { .. }) => missed += usize::from(!on_step(t, t)),
+                    Err(e) => panic!("{why}: {e:?}"),
+                }
+            }
+        }
+    }
+    println!(
+        "stairs: {steps} steps, {missed} guesses on a run missed, open on runs and steps {open:?}"
+    );
+    assert_eq!((missed, open[0]), (0, 0));
+}
+
+#[test]
+fn a_stop_whose_way_is_not_proved_parts_a_stretch_and_a_guess_there_is_left_open() {
+    // out along the axis and back, the way back a rounding of its height off: it turns round there
+    // within that, and runs across for a moment
+    let h = 1e-9;
+    let c = bezier(&[[0.0, 0.0], [1.0, 0.0], [0.0, h]]);
+    let found = all(&c, ext(0.0, 1.0), line(0.0, 0.0, 0.0));
+    for t in found.iter().filter(|t| t.over[0] < t.over[1]) {
+        assert!(!(t.over[0] < 0.5 && 0.5 < t.over[1]), "{found:?}");
+    }
+    let near = |t: f64| on(&c, line(0.0, 0.0, 0.0), c.point(t), 0.0);
+    assert!(near(0.25).is_ok() && near(0.75).is_ok());
+    // exactly straight, it is one stretch wherever it lies and whichever way it runs
+    for (x, y) in [(1.0, 0.0), (1.0, 3.0), (-0.3, 0.7)] {
+        for out in OUT {
+            let (a, b) = ([out, -out], [out + x, y - out]);
+            let c = bezier(&[a, b, a]);
+            let partner = Partner::Line {
+                at: pt(a[0], a[1]),
+                along: Vec2::new(b[0] - a[0], b[1] - a[1]).normalized().unwrap(),
+            };
+            let found = all(&c, ext(0.0, 1.0), partner);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].over, [0.0, 1.0]);
+        }
+    }
+}
+
+/// A level side that runs into a round corner is one touch wherever it lies: the rounding of its
+/// points may put a turn a hair past the end of the side, which is part of it.
+#[test]
+fn a_side_with_a_round_corner_after_it_is_one_touch_wherever_it_lies() {
+    let mut seed = 0x1f83_d9ab_fb41_bd6b_u64;
+    let mut random = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1_u64 << 53) as f64
+    };
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 3.0];
+    for out in [0.0, 1e3, 1e6] {
+        for _ in 0..100 {
+            let o = pt((2.0 * random() - 1.0) * out, (2.0 * random() - 1.0) * out);
+            let turn = TAU * random();
+            let (u, w) = (Vec2::new(turn.cos(), turn.sin()), 10.0 * random() + 1.0);
+            let q = |x: f64, y: f64| {
+                let p = o + u * x + u.perp() * y;
+                [p.x, p.y]
+            };
+            let points = [
+                q(0.0, 0.0),
+                q(0.5 * w, 0.0),
+                q(w, 0.0),
+                q(w + 1.0, 0.0),
+                q(w + 1.0, 1.0),
+                q(w + 1.0, 1.0 + 0.5 * w),
+                q(w + 1.0, 1.0 + w),
+            ];
+            let c = spline(2, &knots, &points, None);
+            let partner = Partner::Line {
+                at: o,
+                along: u.normalized().unwrap(),
+            };
+            let found = all(&c, ext(0.0, 3.0), partner);
+            assert_eq!(found.len(), 1, "{o:?} {turn} {w}: {found:?}");
+            assert!(found[0].over[0] == 0.0 && (found[0].over[1] - 1.0).abs() < 1e-5);
+        }
+    }
+}

@@ -26,8 +26,10 @@
 //! partner's way, nor a place at the circle's centre. Where the curve stops, as at a cusp, it touches
 //! only what it comes along or leaves along.
 //!
-//! **Stretches.** Two runs along the partner are one stretch only where the curve between them runs
-//! its way too. A step across it, however short, parts them: each is then given for itself.
+//! **Stretches.** All of a stretch is proved to run the partner's way, by enclosures of its direction
+//! or, where it stops, by control points exactly on one straight line. Wherever that is not proved the
+//! stretch ends, however short the part and wherever the two lie: a step across the partner parts two
+//! runs, and so may a stop. Each is then given for itself, and nothing between them is an answer.
 
 use core::cmp::Ordering;
 use core::fmt;
@@ -41,6 +43,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath::{atan2, hypot};
 use scx_num::frame::{Frame, Frame2};
 use scx_num::interval::Ivl;
+use scx_num::predicates::orient2d;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
@@ -109,8 +112,10 @@ pub const MIN_TOLERANCE_ROUNDINGS: f64 = 64.0;
 pub struct Touch {
     /// Its parameter on the curve.
     pub at: f64,
-    /// The stretch of the curve over which it runs along the partner to within the tolerance:
-    /// `[at, at]` for a plain touch.
+    /// The stretch of the curve over which it runs along the partner to within the tolerance, all of
+    /// it proved to (module docs): `[at, at]` for a plain touch. Where that is not proved the stretch
+    /// ends, so one that looks like a single run may be given in parts, about a place where the curve
+    /// stops.
     pub over: [f64; 2],
     /// The point of the curve there.
     pub point: Point2,
@@ -150,12 +155,13 @@ pub enum NoTouch {
         /// How far it is from the guess.
         distance: f64,
     },
-    /// Whether a place on a stretch along the partner is within the reach is not settled: the
-    /// nearest found is not, by about the rounding of the curve's points, and places not read might
-    /// be. No more is said of it than that. A larger reach, by some roundings of the largest
-    /// coordinate, has an answer.
+    /// Whether a place is within the reach is not settled. Either the nearest found on a stretch is
+    /// not, by about the rounding of the curve's points, and places not read might be: a larger
+    /// reach, by some roundings of the largest coordinate, has an answer. Or none found is, and the
+    /// curve is or may be where it may stop and its way is not proved: that is no longer than a
+    /// quarter of the length tolerance. No more is said of it than that.
     Unsettled {
-        /// The nearest found on that stretch.
+        /// The nearest found.
         nearest: Touch,
         /// How far it is from the guess.
         distance: f64,
@@ -406,8 +412,6 @@ struct Search<'a> {
     /// The size of [`Partner::rate`] up to which the curve runs the partner's way: over the whole
     /// curve the gap then drifts by no more than the length tolerance. At most [`MOST_LEVEL`].
     level: f64,
-    /// What the gaps of two places may differ by through the rounding of the points alone.
-    blur: f64,
 }
 
 /// The most a curve may lean on its partner's way, in radians, and still run that way, however short
@@ -423,22 +427,39 @@ struct Shell {
     away: [f64; 2],
 }
 
-/// Places next to each other along the curve taken as one ([`Search::joined`]).
+/// Places next to each other along the curve taken as one ([`Search::takes_in`]).
 struct Run {
-    /// The first taken in; of plain places the one that stands for all.
+    /// The touch; its own range is `over` only for a stretch.
     touch: Touch,
-    /// Whether a stretch is among them.
-    stretch: bool,
     /// From the first place taken in to the end of the last.
     over: [f64; 2],
-    /// The least and the greatest gap at the ends of what is taken in.
-    gaps: [f64; 2],
-    /// Between two stretches, in order: what [`Search::bridged`] says yes to.
-    bridges: Vec<[f64; 2]>,
 }
 
-/// How many parts of a piece between two stretches are read ([`Search::bridged`]).
-const BRIDGE_PARTS: usize = 8;
+impl Run {
+    fn is_stretch(&self) -> bool {
+        self.touch.over[0] < self.touch.over[1]
+    }
+}
+
+/// `over` as [`Search::parted`] cuts it.
+#[derive(Default)]
+struct Parts {
+    /// Where the curve does not stop.
+    ranges: Vec<Extent1d>,
+    /// The touches about the stops.
+    found: Vec<Touch>,
+    /// The parts about the stops whose way is not proved.
+    doubts: Vec<[f64; 2]>,
+}
+
+/// Which way a piece runs all along, as far as it is proved ([`Search::straight`]).
+enum Way {
+    /// The partner's.
+    Level,
+    /// Another.
+    Across,
+    Open,
+}
 
 /// How many times the nearest distance the farthest of a [`Shell`] may be.
 const SHELL: f64 = 4.0;
@@ -603,24 +624,21 @@ impl Search<'_> {
     /// anything within their rounding. So the stretch about it over which the curve runs no more
     /// than a quarter of the length tolerance is left out, and the place read by the ways the curve
     /// comes to it and leaves it. It reaches to the next double on either side at least, over which
-    /// the curve runs no more than that ([`Curve2::touch_search`]).
-    fn parted(
-        &self,
-        over: Extent1d,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<(Vec<Extent1d>, Vec<Touch>)> {
-        let (mut ranges, mut found) = (Vec::new(), Vec::new());
+    /// the curve runs no more than that ([`Curve2::touch_search`]). What of it is exactly straight
+    /// has its way all the same: it is a stretch or no touch.
+    fn parted(&self, over: Extent1d, budget: &mut Budget, stop: &Stop) -> Result<Parts> {
+        let units = enclosure_units(&self.up);
+        let mut parts = Parts::default();
         let (mut from, last) = (over.min(), over.max());
         let most = 0.25 * self.tol.length;
-        // where the stretch left out last begins, should the next one begin at its end
-        let mut left_out = from;
+        // how much is lost of what is left out last, should the next begin at its end
+        let mut lost = 0.0;
         while let Some(rest) = Extent1d::new(from, last).filter(|e| e.min() < e.max()) {
             self.pay_breaks(rest, budget, stop)?;
             // halved to the floats: no length is this short
             let at = self.up.stop_within(rest, f64::MIN_POSITIVE, budget, stop)?;
             let Some(at) = at else {
-                ranges.push(rest);
+                parts.ranges.push(rest);
                 break;
             };
             let mut half = last - from;
@@ -638,14 +656,30 @@ impl Search<'_> {
                 half *= 0.5;
             };
             if lo > from {
-                left_out = lo;
+                lost = 0.0;
+            }
+            parts
+                .ranges
+                .extend(Extent1d::new(from, lo).filter(|e| e.min() < e.max()));
+            let mut open = false;
+            for [a, b] in self.at_breaks([lo, hi]) {
+                charge_units(budget, stop, units)?;
+                match self.straight(a) {
+                    Way::Level => parts
+                        .found
+                        .push(self.touch(0.5 * a + 0.5 * b, [a, b], false)),
+                    Way::Across => {}
+                    Way::Open => {
+                        parts.doubts.push([a, b]);
+                        open |= a <= at && at <= b;
+                        lost += self.length([a, b], most, budget, stop)?;
+                    }
+                }
             }
             // two such stretches end to end are one
-            let runs = self.length([left_out, hi], most, budget, stop)?;
-            if runs > most {
-                return Err(NoTouch::Tolerance { least: 4.0 * runs });
+            if lost > most {
+                return Err(NoTouch::Tolerance { least: 4.0 * lost });
             }
-            ranges.extend(Extent1d::new(from, lo).filter(|e| e.min() < e.max()));
             // the way in at the stop and where the stretch begins, and so the way out
             let mut here = false;
             for (t, side) in [(lo, Approach::Below), (hi, Approach::Above)] {
@@ -655,12 +689,54 @@ impl Search<'_> {
                     .is_some_and(|((_, f), (_, g))| t != at && (f > 0.0) != (g > 0.0));
                 here |= t != at && self.is_level(way) || turned;
             }
-            if here {
-                found.push(self.touch(at, [at, at], false));
+            if here && open {
+                parts.found.push(self.touch(at, [at, at], false));
             }
             from = hi;
         }
-        Ok((ranges, found))
+        Ok(parts)
+    }
+
+    /// Which way the piece from `t` to the next break runs, by its control points alone: where they
+    /// are exactly on one straight line and every weight is above 0, all of it runs that line's way
+    /// wherever it moves, on or back, and so also about a stop. One that does not move at all is no
+    /// step across.
+    fn straight(&self, t: f64) -> Way {
+        let (Curve2::Nurbs(n), Partner::Line { along, .. }) = (self.curve, self.partner) else {
+            return Way::Open;
+        };
+        let Ok(span) = n.knot_vector().span(t, Approach::Above) else {
+            return Way::Open;
+        };
+        let Some(from) = span.checked_sub(n.degree()) else {
+            return Way::Open;
+        };
+        let positive = n.weights().is_none_or(|w| {
+            w.get(from..=span)
+                .is_some_and(|w| w.iter().all(|&w| w > 0.0))
+        });
+        let (Some(points), true) = (n.points().get(from..=span), positive) else {
+            return Way::Open;
+        };
+        let mut points = points.iter().map(|p| Point2::new(p[0], p[1]));
+        let Some(first) = points.next() else {
+            return Way::Open;
+        };
+        let far = points.clone().fold(first, |far, p| {
+            if p.distance(first) > far.distance(first) {
+                p
+            } else {
+                far
+            }
+        });
+        if points.any(|p| orient2d(first, far, p) != Ordering::Equal) {
+            return Way::Open;
+        }
+        match (far - first).normalized() {
+            Some(u) if along.cross(*u).abs() > self.level => Way::Across,
+            None if far != first => Way::Open,
+            _ => Way::Level,
+        }
     }
 
     /// `range` cut into stretches that stay at about one distance from `about` each, along the curve;
@@ -788,11 +864,20 @@ impl Search<'_> {
         Ok(shells.into_iter().filter_map(|s| self.arm(s)).collect())
     }
 
-    /// Every touch over `over`, along the curve.
-    fn all(&self, over: Extent1d, budget: &mut Budget, stop: &Stop) -> Result<Vec<Touch>> {
+    /// Every touch over `over`, along the curve; and the parts whose way is not proved.
+    fn all(
+        &self,
+        over: Extent1d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Vec<Touch>, Vec<[f64; 2]>)> {
         let units = enclosure_units(&self.up);
         let prop = self.partner.property(self.base).ok_or(NoTouch::Partner)?;
-        let (ranges, mut found) = self.parted(over, budget, stop)?;
+        let Parts {
+            ranges,
+            mut found,
+            doubts,
+        } = self.parted(over, budget, stop)?;
         let mut arms = Vec::new();
         for range in ranges {
             arms.extend(self.arms(range, budget, stop)?);
@@ -856,7 +941,10 @@ impl Search<'_> {
         let mut runs: Vec<Run> = Vec::new();
         for t in found {
             charge_units(budget, stop, units)?;
-            let next = self.alone(t);
+            let next = Run {
+                touch: t,
+                over: t.over,
+            };
             let taken = match runs.last_mut() {
                 Some(o) => self.takes_in(o, &next, budget, stop)?,
                 None => false,
@@ -871,7 +959,7 @@ impl Search<'_> {
             && let (Some(a), Some(b)) = (runs.first(), runs.last())
         {
             let met = a.over[0] <= first && b.over[1] >= last;
-            match (a.stretch, b.stretch) {
+            match (a.is_stretch(), b.is_stretch()) {
                 (false, false) => {
                     if self.about_seam(a.over[1], b.over[0], budget, stop)? {
                         let turns = b.touch.turns;
@@ -890,62 +978,25 @@ impl Search<'_> {
                 _ => {}
             }
         }
-        Ok(runs.iter().map(|r| self.of(r)).collect())
-    }
-
-    fn alone(&self, touch: Touch) -> Run {
-        let [a, b] = touch.over.map(|t| self.partner.gap(self.curve.point(t)));
-        Run {
-            touch,
-            stretch: touch.over[0] < touch.over[1],
-            over: touch.over,
-            gaps: [a.min(b), a.max(b)],
-            bridges: Vec::new(),
-        }
-    }
-
-    /// The touch of a run: for a stretch in its middle, but on what was found to run along the partner.
-    fn of(&self, run: &Run) -> Touch {
-        if !run.stretch {
-            return run.touch;
-        }
-        let mid = 0.5 * run.over[0] + 0.5 * run.over[1];
-        let next = run.bridges.partition_point(|b| b[1] <= mid);
-        let at = match run.bridges.get(next) {
-            Some(&[a, b]) if a < mid => {
-                if mid - a <= b - mid {
-                    a
-                } else {
-                    b
-                }
-            }
-            _ => mid,
-        };
-        self.touch(at, run.over, false)
+        Ok((runs.into_iter().map(|r| r.touch).collect(), doubts))
     }
 
     /// Whether `t`, the next along the curve, is one with `o`, and then `o` with it taken in.
     ///
     /// Two plain places are one where the curve is no longer than the length tolerance from the first
     /// one taken in to the last: the proved one where one is. With a stretch it is not enough to be
-    /// near: the curve may go from one run along the partner to the next by a step across it. What is
-    /// between has to run the partner's way too ([`Self::bridged`]), and the gap to stay within the
-    /// tolerance over the whole.
+    /// near: it takes in only what it meets, or what it is proved to run on to the partner's way
+    /// ([`Self::runs_level`]). Where that is not proved no length and no change of the gap is small
+    /// enough to make up for it.
     fn takes_in(&self, o: &mut Run, t: &Run, budget: &mut Budget, stop: &Stop) -> Result<bool> {
         let over = [o.over[0].min(t.over[0]), o.over[1].max(t.over[1])];
-        let gaps = [o.gaps[0].min(t.gaps[0]), o.gaps[1].max(t.gaps[1])];
-        if o.stretch || t.stretch {
-            let from = if o.stretch { o.over[1] } else { o.over[0] };
-            let between = [from, t.over[0]];
-            if gaps[1] - gaps[0] > self.tol.length + self.blur
-                || !self.bridged(between, budget, stop)?
-            {
+        if o.is_stretch() || t.is_stretch() {
+            if !self.runs_level([o.touch.over[1], t.over[0]], budget, stop)? {
                 return Ok(false);
             }
-            if between[0] < between[1] {
-                o.bridges.push(between);
+            if over != o.touch.over {
+                o.touch = self.touch(0.5 * over[0] + 0.5 * over[1], over, false);
             }
-            o.stretch = true;
         } else {
             if !self.close(over[0], over[1], budget, stop)? {
                 return Ok(false);
@@ -958,34 +1009,36 @@ impl Search<'_> {
             // two turns are two: they may take each other back
             o.touch = self.touch(at, [at, at], o.touch.turns != t.touch.turns);
         }
-        (o.over, o.gaps) = (over, gaps);
+        o.over = over;
         Ok(true)
     }
 
-    /// Whether what lies between two stretches belongs to them: nothing, or no more of the curve than
-    /// the length tolerance that runs the partner's way wherever it is read, on both sides of each
-    /// break and at places between them. About a stop, or where a search ends short, no enclosure
-    /// says so. Where the points' rounding hides the way, the gap must be the same but for that.
-    fn bridged(&self, [a, b]: [f64; 2], budget: &mut Budget, stop: &Stop) -> Result<bool> {
-        if a >= b {
-            return Ok(true);
-        }
-        if !self.close(a, b, budget, stop)? {
-            return Ok(false);
-        }
+    /// Whether the curve is proved to run the partner's way all along `[a, b]`, by an enclosure of its
+    /// direction over each piece between breaks; also where there is nothing between the two. A turn
+    /// may be found a few roundings past the break a stretch ends at.
+    fn runs_level(&self, ends: [f64; 2], budget: &mut Budget, stop: &Stop) -> Result<bool> {
         let units = enclosure_units(&self.up);
-        let (mut level, mut gaps) = (true, [f64::INFINITY, f64::NEG_INFINITY]);
-        for [a, b] in self.at_breaks([a, b]) {
+        for [a, b] in self.at_breaks(ends) {
             charge_units(budget, stop, units)?;
-            for k in 0..=BRIDGE_PARTS {
-                let t = (a + (b - a) * (k as f64 / BRIDGE_PARTS as f64)).min(b);
-                let gap = self.partner.gap(self.curve.point(t));
-                gaps = [gaps[0].min(gap), gaps[1].max(gap)];
-                level = level
-                    && (k == 0 || self.is_level(self.way(t, Approach::Below)))
-                    && (k == BRIDGE_PARTS || self.is_level(self.way(t, Approach::Above)));
-            }
-            if !level && gaps[1] - gaps[0] > self.blur {
+            let over = Ivl::new(a, b);
+            let [d] = self.up.enclose_derivs_over::<1>(over).d;
+            let speed = (d.x.square() + d.y.square()).sqrt().lo;
+            // the rate times the speed, and for a circle times the distance from its centre
+            let (rate, size) = match self.partner {
+                Partner::Line { along, .. } => {
+                    let (x, y) = (Ivl::from(along.x), Ivl::from(along.y));
+                    (x * d.y - y * d.x, speed)
+                }
+                Partner::Circle { centre, .. } => {
+                    let centre = centre - self.base;
+                    let p = self.up.enclose_over(a, b);
+                    let (x, y) = (p.x - Ivl::from(centre.x), p.y - Ivl::from(centre.y));
+                    let away = (x.square() + y.square()).sqrt().lo;
+                    (x * d.x + y * d.y, speed * away)
+                }
+            };
+            // no number is no proof
+            if !(size > 0.0 && rate.mag() <= self.level * size) {
                 return Ok(false);
             }
         }
@@ -1128,7 +1181,7 @@ impl Search<'_> {
     ) -> Result<Vec<f64>> {
         let foot = Property::Foot(flat(guess - self.base));
         let mut found = Vec::new();
-        for range in self.parted(over, budget, stop)?.0 {
+        for range in self.parted(over, budget, stop)?.ranges {
             found.extend([range.min(), range.max()]);
             let (shells, within) =
                 self.shells(range, guess, 0.25 * self.tol.length, budget, stop)?;
@@ -1374,14 +1427,21 @@ impl Search<'_> {
         Ok(best)
     }
 
-    /// Whether the places `s` and `t` are no farther apart along the curve than the tolerance, over
-    /// the seam of a closed one too.
-    fn one_place(&self, s: f64, t: f64, budget: &mut Budget, stop: &Stop) -> Result<bool> {
-        let (s, t) = (s.min(t), s.max(t));
-        if self.close(s, t, budget, stop)? {
-            return Ok(true);
-        }
-        Ok(self.closes() && self.about_seam(s, t, budget, stop)?)
+    /// Whether two stretches, each at its place nearest to one guess, are the two parts of one over
+    /// the seam and those places are at it.
+    fn one_over_seam(
+        &self,
+        s: &Touch,
+        t: &Touch,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool> {
+        let (s, t) = if s.at <= t.at { (s, t) } else { (t, s) };
+        let (Some(&first), Some(&last)) = (self.cuts.first(), self.cuts.last()) else {
+            return Ok(false);
+        };
+        let parts = |s: &Touch, t: &Touch| s.over[0] <= first && t.over[1] >= last;
+        Ok(parts(s, t) && self.closes() && self.about_seam(s.at, t.at, budget, stop)?)
     }
 }
 
@@ -1452,8 +1512,8 @@ impl Curve2 {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Touch>> {
-        self.touch_search(over, partner, tol, budget, stop)?
-            .all(over, budget, stop)
+        let search = self.touch_search(over, partner, tol, budget, stop)?;
+        Ok(search.all(over, budget, stop)?.0)
     }
 
     /// The place over `over` where this curve touches `partner`, or comes nearest to it, that
@@ -1505,7 +1565,8 @@ impl Curve2 {
         }
         let search = self.touch_search(over, partner, tol, budget, stop)?;
         let mut scored = Vec::new();
-        for t in search.all(over, budget, stop)? {
+        let (found, doubts) = search.all(over, budget, stop)?;
+        for t in found {
             scored.push(match pick {
                 TouchPick::Near { guess, reach } => {
                     search.nearest(t, (guess, reach), budget, stop)?
@@ -1535,7 +1596,7 @@ impl Curve2 {
         for n in scored.iter().filter(|n| n.open) {
             let mut known = false;
             for t in &good {
-                known = known || search.one_place(t.at, n.touch.at, budget, stop)?;
+                known = known || search.one_over_seam(t, &n.touch, budget, stop)?;
             }
             if !known {
                 return Err(NoTouch::Unsettled {
@@ -1546,10 +1607,21 @@ impl Curve2 {
         }
         // a stretch over the seam, given as its two parts, is nearest at the seam in both
         if let [first, .., last] = good.as_slice()
-            && search.closes()
-            && search.about_seam(first.at, last.at, budget, stop)?
+            && search.one_over_seam(first, last, budget, stop)?
         {
             good.pop();
+        }
+        // none in reach but perhaps where the way is not proved: no answer, and no miss
+        if let (TouchPick::Near { guess, reach }, true) = (pick, good.is_empty()) {
+            for part in doubts {
+                let place = search.in_reach(search.at_breaks(part), guess, reach, budget, stop)?;
+                if !matches!(place, Place::None) {
+                    return Err(NoTouch::Unsettled {
+                        nearest,
+                        distance: least,
+                    });
+                }
+            }
         }
         let mut good = good.into_iter();
         let touch = good.next().ok_or(NoTouch::OutOfReach {
@@ -1610,7 +1682,6 @@ impl Curve2 {
             partner,
             tol,
             level,
-            blur: 4.0 * f64::EPSILON * size,
         })
     }
 }
