@@ -176,6 +176,10 @@ fn parts<'a>(tree: &'a ProductTree, body: &'a Brep) -> (Vec<Part<'a>>, usize) {
 }
 
 fn move_one_use_then_widen_the_shared_bore(edition: Ap242Edition) {
+    check_edits(edition, &[edition]);
+}
+
+fn check_edits(edition: Ap242Edition, targets: &[Ap242Edition]) {
     let original = 3000.0 - 80.0 * PI;
     let text = input(edition);
     let ex = parse(&text).unwrap().exchange;
@@ -211,12 +215,26 @@ fn move_one_use_then_widen_the_shared_bore(edition: Ap242Edition) {
     let found = run(|cx| scx_check::check(&wider.body, cx, scx_check::Scope::Full)).unwrap();
     assert!(found.is_clean(), "{found:?}");
     let (pair, root) = parts(&tree, &wider.body);
-    checked(
-        save(&pair, root, edition),
-        edition,
-        [("A", 20.0, 8.1), ("B", 85.0, 8.1)],
-        3000.0 - 82.0125 * PI,
-    );
+    // Write each target from the edited source, never from a previous export.
+    for &target in targets {
+        eprintln!("AP242 E{} to E{}", edition.number(), target.number());
+        checked(
+            save(&pair, root, target),
+            target,
+            [("A", 20.0, 8.1), ("B", 85.0, 8.1)],
+            3000.0 - 82.0125 * PI,
+        );
+    }
+}
+
+#[test]
+fn both_edits_survive_each_change_of_edition() {
+    use Ap242Edition::{First, Fourth, Second, Third};
+
+    check_edits(First, &[Second, Third, Fourth]);
+    check_edits(Second, &[First, Third, Fourth]);
+    check_edits(Third, &[First, Second, Fourth]);
+    check_edits(Fourth, &[First, Second, Third]);
 }
 
 #[test]
