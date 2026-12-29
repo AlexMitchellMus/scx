@@ -15,6 +15,7 @@ use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_local::Motion;
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -44,7 +45,7 @@ fn bevelled(a: f64, b: f64, map: &Affine, cx: &mut Cx<'_>) -> Brep {
     let mut body = scx_make::block(&at, [Length::from_mm(20.0); 3], cx)
         .unwrap()
         .body;
-    let long = a.hypot(b);
+    let long = fmath::hypot(a, b);
     let (up, side) = (Vec3::new(b, 0.0, a), Vec3::new(b, a, 0.0));
     let rails = [
         (Point3::new(10.0 - a, 0.0, 10.0), up),
@@ -72,7 +73,7 @@ fn cap(body: &Brep, map: &Affine) -> FaceId {
 /// The block up to `left` past where the bevels end: each cross-section there is a square of `20 - x b / a`.
 fn by_hand(a: f64, b: f64, left: f64) -> f64 {
     let (k, over) = (b / a, left.min(a));
-    400.0 * (20.0 - a) + 400.0 * over - 20.0 * k * over * over + k * k * over.powi(3) / 3.0
+    400.0 * (20.0 - a) + 400.0 * over - 20.0 * k * over * over + k * k * over * over * over / 3.0
 }
 
 fn counts(b: &Brep) -> [usize; 3] {
