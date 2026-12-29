@@ -21,12 +21,12 @@ use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, Finished, UseGeom};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::eft::{two_prod, two_sum};
-use scx_num::expansion::{Expansion, dot3, point3, vec3};
+use scx_num::expansion::{Expansion, cross3, difference3, dot3, point3, vec3};
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{Definition, Generator, Surface};
+use scx_surface::{Definition, Generator, Plane, Surface};
 
 use crate::chain::outward;
 use crate::fill_past_rim::{SQUARE, any_square_to};
@@ -480,6 +480,18 @@ impl Level {
 /// normal's own rounding and the sum.
 fn height_off(long: f64) -> f64 {
     8.0 * f64::EPSILON * long
+}
+
+/// The most that `q` may lie off the plane `p` its floor is on: an exact sum of the stored values, rounded up
+/// once, so that a frame a long way off along the plane hides nothing. Both by the frame's normal and by the
+/// product of the axes the plane's places are made with, which far off are not quite one.
+pub(crate) fn off_floor(p: &Plane, q: Point3) -> f64 {
+    let f = p.frame();
+    let made = cross3(&vec3(f.x().as_vec()), &vec3(f.y().as_vec()));
+    let by_made = dot3(&difference3(q, f.origin()), &made).enclosure()
+        / dot3(&made, &made).enclosure().sqrt();
+    let by_normal = Expansion::height(f.origin(), f.z().as_vec(), q);
+    by_normal.mag().max(by_made.mag())
 }
 
 /// The largest of a place's coordinates: a place put together from others is rounded by that, however near to
@@ -1911,12 +1923,17 @@ mod tests {
     }
 
     /// Whether no wall of `body` runs in the ring about `on` from `near` to `far`, over the floor square to `up`.
-    fn is_clear(body: &Brep, (on, up): (Point3, Vec3), way: Vec3, [near, far]: [f64; 2]) -> bool {
+    fn is_clear(
+        body: &Brep,
+        (on, up, off): (Point3, Vec3, f64),
+        way: Vec3,
+        [near, far]: [f64; 2],
+    ) -> bool {
         const FINE: f64 = 5e-6;
         let (mut paced, mut budget) = (Paced::default(), Budget::unlimited());
         let (stop, floor) = (Stop::new(), (on, up));
         let got =
-            Section::under::<TraceError>(body, floor, (0.0, FINE), &mut paced, &mut budget, &stop)
+            Section::under::<TraceError>(body, floor, (off, FINE), &mut paced, &mut budget, &stop)
                 .unwrap();
         let ring = Swath::new(on, up, (on + way * near, on + way * far), None, FINE).unwrap();
         let at = (&ring, up);
@@ -1957,7 +1974,7 @@ mod tests {
                         let frame = Frame::new(on, Vec3::Z, Vec3::X).unwrap();
                         let span = made::Span::new(mm(13.0), mm(40.0));
                         let body = made::extrude(&region, &frame, span, &doc).unwrap().body;
-                        let clear = is_clear(&body, (on, Vec3::Y), Vec3::X, [5.0, 20.0]);
+                        let clear = is_clear(&body, (on, Vec3::Y, 0.0), Vec3::X, [5.0, 20.0]);
                         assert_eq!(clear, read && !inside, "{far} {q} {side} {turned}");
                     }
                 }
@@ -2002,7 +2019,7 @@ mod tests {
                     .unwrap()
                     .body;
                 assert_eq!(
-                    is_clear(&body, floor, Vec3::X, ring),
+                    is_clear(&body, (floor.0, floor.1, 0.0), Vec3::X, ring),
                     clear,
                     "{wide} {lean}"
                 );
@@ -2020,6 +2037,87 @@ mod tests {
                 if clear { (1, 0) } else { (0, 1) },
                 "{lean}"
             );
+        }
+    }
+
+    /// How far a foot's centre lies off its floor is not lost where the floor's frame is far off along it, for a
+    /// flat cone and for an edge near to level; on the floor itself both are read.
+    #[test]
+    fn a_floor_with_a_far_frame_is_off_by_as_much_as_with_a_near_one() {
+        let doc = Document::default();
+        let up = Vec3::new(-1.0, -1.0, 0.0) * 0.5_f64.sqrt();
+        for origin in [Point3::ORIGIN, Point3::new(8e7, -8e7, 0.0)] {
+            for normal in [up, -up] {
+                let floor = Plane::new(Frame::new(origin, normal, Vec3::Z).unwrap());
+                for by in [0.0, 4e-9, -4e-9] {
+                    let on = Point3::new(0.0, by, 0.0);
+                    let off = off_floor(&floor, on);
+                    let case = format!("{origin:?} {normal:?} {by}: {off}");
+                    let true_off = by.abs() * 0.5_f64.sqrt();
+                    assert!(
+                        off >= true_off && off <= true_off * (1.0 + 1e-12) + 1e-300,
+                        "{case}"
+                    );
+                    // the wall is 20.000015 wide at the centre's height, and 19.99999 on the floor under it
+                    let frame = Frame::new(on - up * 0.001, up, Vec3::Z).unwrap();
+                    let radii = [10.000_015, 30.000_015].map(mm);
+                    let body = made::cone(&frame, radii, mm(0.002), &doc).unwrap().body;
+                    let clear = is_clear(&body, (on, up, off), Vec3::Z, [10.0, 20.0]);
+                    assert_eq!(clear, by == 0.0, "{case}");
+                    let half = Vec3::Z * 150.0 + up * 0.4;
+                    for ends in [[on - half, on + half], [on + half, on - half]] {
+                        let got = crossing(ends, (on, up), (off, 5e-6));
+                        assert_eq!(got.is_some(), by == 0.0, "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A rim is read in the plane the walls were cut in, not about the axis of the ring that asks: where that
+    /// leans within what counts as upright, a flat cone's rim still covers its wall.
+    #[test]
+    fn a_rim_is_read_in_the_plane_of_the_walls() {
+        let doc = Document::default();
+        let on = Point3::ORIGIN;
+        let frame = Frame::new(Point3::new(0.0, 0.0, -0.01), Vec3::Z, Vec3::X).unwrap();
+        let radii = [10.0, 20.0].map(mm);
+        let body = made::cone(&frame, radii, mm(0.01), &doc).unwrap().body;
+        let top = (body.faces())
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(_))
+                    && f.uses().all(|u| u.edge().start().point().z.abs() < 1e-9)
+            })
+            .unwrap();
+        let rims: BTreeSet<EdgeId> = top.uses().map(|u| u.edge().id()).collect();
+        let (mut paced, mut budget, stop) = (Paced::default(), Budget::unlimited(), Stop::new());
+        let by = (0.0, 5e-6);
+        let section =
+            Section::under::<TraceError>(&body, (on, Vec3::Z), by, &mut paced, &mut budget, &stop)
+                .unwrap();
+        assert_eq!((section.bent.len(), section.held.len()), (1, 0));
+        for (lean, upright) in [(0.0, true), (8e-10, true), (-8e-10, true), (2e-9, false)] {
+            let axis = Vec3::new(lean, 0.0, 1.0);
+            let ring = Swath::new(
+                on,
+                axis,
+                (on + Vec3::Y * 15.0, on + Vec3::Y * 25.0),
+                None,
+                5e-6,
+            )
+            .unwrap();
+            for (left_out, covered) in [(&BTreeSet::new(), true), (&rims, false)] {
+                let told = section.is_told::<TraceError>(
+                    &body,
+                    (top.id(), left_out),
+                    &[],
+                    (&ring, axis),
+                    &mut paced,
+                    &mut budget,
+                    &stop,
+                );
+                assert_eq!(told.unwrap(), upright && covered, "{lean} {covered}");
+            }
         }
     }
 

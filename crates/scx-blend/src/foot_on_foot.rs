@@ -25,7 +25,7 @@ use scx_surface::blend::Section;
 use crate::chain::{Chain, read};
 use crate::crease::{SMOOTH, rim_clear, unit};
 use crate::fill_past_rim::SQUARE;
-use crate::floor_section::Section as FloorSection;
+use crate::floor_section::{Section as FloorSection, off_floor};
 use crate::swath::Swath;
 use crate::{BlendAsk, Chamfer, Size, TraceError};
 
@@ -447,7 +447,7 @@ impl<'a> Floor<'a> {
             let on = (beside.foot.centre, beside.foot.up);
             // how far the circle's centre lies off the floor it stands on
             let off = match body.face(self.face).map(scx_brep::Face::surface) {
-                Some(Surface::Plane(p)) => (on.0 - p.frame().origin()).dot(on.1).abs(),
+                Some(Surface::Plane(p)) => off_floor(p, on.0),
                 _ => f64::INFINITY,
             };
             let by = (off, self.tol);
