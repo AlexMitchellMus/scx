@@ -1235,14 +1235,28 @@ impl Soup {
         if !soup.closed() {
             return Err(topology(asks));
         }
-        let passed: Vec<_> = backs
-            .values()
-            .filter_map(|x| {
-                x.passed(&soup.planes, tol, |face, wall| {
-                    soup.has_edge_with(body, face, wall)
-                })
-            })
-            .collect();
+        let mut passed = Vec::new();
+        if !backs.is_empty() {
+            read(budget, soup.polys.len(), stop)?;
+            let on: BTreeMap<Src, Key> = (soup.polys.iter().zip(&soup.on))
+                .map(|(p, &on)| (p.src, on))
+                .collect();
+            // Whether a face had an edge with one of the plane `wall` in the body as given.
+            let mut edge_with = |face: FaceId, wall: Key| {
+                let loops = body.face(face).into_iter().flat_map(scx_brep::Face::loops);
+                for u in loops.flat_map(scx_brep::Loop::uses) {
+                    read(budget, 1, stop)?;
+                    let mut across = u.edge().fins().map(|x| x.face);
+                    if across.any(|o| o != face && on.get(&Src::Face(o)) == Some(&wall)) {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            };
+            for x in backs.values() {
+                passed.extend(x.passed(&soup.planes, tol, &mut edge_with)?);
+            }
+        }
         if soup.shows(&passed, tol, budget, stop)? {
             return Err(topology(asks));
         }
@@ -1391,12 +1405,20 @@ impl Soup {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, OffsetError> {
+        let mut of: BTreeMap<Src, Vec<&Poly>> = BTreeMap::new();
+        if !passed.is_empty() {
+            read(budget, self.polys.len(), stop)?;
+            for poly in &self.polys {
+                of.entry(poly.src).or_default().push(poly);
+            }
+        }
         for it in passed {
             let asked = it.asked.iter().flatten();
             if asked.clone().next().is_some() {
                 let mut left = 0;
                 for face in asked {
-                    if self.left_past(it, face, tol, budget, stop)? {
+                    let mine = of.get(&face.src).map_or(&[][..], Vec::as_slice);
+                    if self.left_past(it, face, mine, tol, budget, stop)? {
                         left += 1;
                         if face.enough || left == 2 {
                             return Ok(true);
@@ -1431,43 +1453,30 @@ impl Soup {
         Ok(false)
     }
 
-    /// Whether `face` had an edge with a face of the plane `wall` in the body as given.
-    fn has_edge_with(&self, body: &Brep, face: FaceId, wall: Key) -> bool {
-        let walls: BTreeSet<Src> = (self.polys.iter().zip(&self.on))
-            .filter(|&(_, &on)| on == wall)
-            .map(|(p, _)| p.src)
-            .collect();
-        body.face(face).is_some_and(|f| {
-            let edges = f.loops().flat_map(|l| l.uses().map(|u| u.edge()));
-            edges
-                .flat_map(|e| e.fins().map(|x| x.face))
-                .any(|o| o != face && walls.contains(&Src::Face(o)))
-        })
-    }
-
     /// Whether `face` at the edge `it` is left with a piece of itself along that edge ([`shown`]).
     fn left_past(
         &self,
         it: &shown::Turned,
         face: &shown::Asked,
+        mine: &[&Poly],
         tol: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, OffsetError> {
-        let mine = || self.polys.iter().filter(|p| p.src == face.src);
-        read(budget, self.polys.len(), stop)?;
         let Some(line) = shown::Line::new(it.to, face.out) else {
             return Ok(false);
         };
         let mut cuts = line.ends();
-        for poly in mine() {
+        for poly in mine {
             read(budget, poly.pts.len(), stop)?;
             let pts: Vec<Point2> = poly.pts.iter().map(|&i| line.at(self.point(i))).collect();
             line.cuts(&pts, &mut cuts);
         }
+        // Sorted there.
+        read(budget, cuts.len() * (cuts.len().ilog2() as usize + 1), stop)?;
         for q in shown::Line::beside(cuts, APART * tol) {
             let mut round = 0;
-            for poly in mine() {
+            for poly in mine {
                 round += wind_paid(&poly.pts, |&i| line.at(self.point(i)), q, budget, stop)?;
             }
             if round > 0 {
@@ -2086,8 +2095,8 @@ impl Round {
         &self,
         planes: &[Pl],
         tol: f64,
-        edge_with: impl Fn(FaceId, Key) -> bool,
-    ) -> Option<shown::Turned> {
+        mut edge_with: impl FnMut(FaceId, Key) -> Result<bool, OffsetError>,
+    ) -> Result<Option<shown::Turned>, OffsetError> {
         let stay = self.ends.map(|end| end.map(|(_, stays)| stays));
         let ask = |i: usize, enough: bool| {
             let f = get(&self.faces, i, None)?;
@@ -2109,26 +2118,30 @@ impl Round {
             _ => false,
         };
         let asked = match self.moves {
-            [false, false] if thin(0, self.to[1]) || thin(1, self.to[0]) => return None,
+            [false, false] if thin(0, self.to[1]) || thin(1, self.to[0]) => return Ok(None),
             [false, false] if stay.contains(&Some(false)) => {
-                let walls = || self.ends.iter().flatten().filter(|(_, stays)| !stays);
-                let new = |f: In| walls().all(|&(wall, _)| !edge_with(f.id, wall));
-                let [a, b] = self.faces.map(|f| f.is_some_and(new));
-                [ask(0, b), ask(1, a)]
+                let mut new = self.faces.map(|f| f.is_some());
+                for (new, f) in new.iter_mut().zip(self.faces) {
+                    let Some(f) = f else { continue };
+                    for &(wall, stays) in self.ends.iter().flatten() {
+                        *new = *new && (stays || !edge_with(f.id, wall)?);
+                    }
+                }
+                [ask(0, new[1]), ask(1, new[0])]
             }
-            _ if stay != [Some(true); 2] => return None,
-            [false, false] => return None,
+            _ if stay != [Some(true); 2] => return Ok(None),
+            [false, false] => return Ok(None),
             [true, false] => [ask(0, true), None],
             [false, true] => [None, ask(1, true)],
             [true, true] => [None; 2],
         };
-        Some(shown::Turned {
+        Ok(Some(shown::Turned {
             sides: self.sides.map(plane),
             ends: self.ends.map(|end| end.map(|(key, _)| plane(key))),
             to: self.to,
             back: self.back,
             asked,
-        })
+        }))
     }
 }
 

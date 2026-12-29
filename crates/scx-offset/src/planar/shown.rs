@@ -96,12 +96,11 @@ impl Line {
     pub(super) fn cuts(&self, pts: &[Point2], cuts: &mut Vec<f64>) {
         let next = pts.iter().cycle().skip(1);
         for (a, b) in pts.iter().zip(next) {
-            cuts.push(a.x);
-            if (a.y < 0.0) != (b.y < 0.0) {
-                cuts.push(a.x + (b.x - a.x) * (a.y / (a.y - b.y)));
-            }
+            let over = (a.y < 0.0) != (b.y < 0.0);
+            let over = over.then(|| a.x + (b.x - a.x) * (a.y / (a.y - b.y)));
+            let on = |x: &f64| (0.0..=self.long).contains(x);
+            cuts.extend([Some(a.x), over].into_iter().flatten().filter(on));
         }
-        cuts.retain(|&x| (0.0..=self.long).contains(&x));
     }
 
     /// The places `by` off the edge on either side, one pair to each stretch between two `cuts` that is
