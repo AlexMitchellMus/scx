@@ -220,7 +220,8 @@ impl<const D: usize> NurbsSurface<D> {
 
     /// The ranges of the net's own knots that hold every place [`NurbsSurface::home`] reads the
     /// surface at for a parameter in `t`: for a bound of its values over `t`, or a search of it
-    /// there. A place on the cut is held at one of the knots' two ends, as `t` comes to it.
+    /// there, from either side: a place on the cut, one that only rounds onto it too, is held at both
+    /// of the knots' ends, the one that `t` does not come to as a part of no width.
     /// [`NurbsSurface::own_parts`]' where it has them, each taken out to what `home` reads, a
     /// rounding off the exact copy. Where the period does not meet the last knot
     /// ([`NurbsSurface::period_meets_knots`]) the part of `t` on the knots as it is, and what lies
@@ -249,10 +250,8 @@ impl<const D: usize> NurbsSurface<D> {
             return Some(vec![Ivl::new(a, b)]);
         }
         // `home` keeps the order on one copy, so what it reads lies between the ends' own places,
-        // over the cut where the way between is a period short. An end on the cut is read at the
-        // knots' end that the range comes to.
-        let from = self.home(axis, t.lo, Approach::Above).0;
-        let to = self.home(axis, t.hi, Approach::Below).0;
+        // over the cut where the way between is a period short.
+        let ([below, from], [to, above]) = (self.homes(axis, t.lo), self.homes(axis, t.hi));
         if from.is_nan() || to.is_nan() {
             return None;
         }
@@ -263,12 +262,17 @@ impl<const D: usize> NurbsSurface<D> {
             let reach = (0.5 * (from - to)).max(0.0);
             take_out(&mut out, Ivl::new(from, b), reach);
             take_out(&mut out, Ivl::new(a, to), reach);
-        } else if further > 0.5 * p {
-            // Nothing but the cut, from both sides of it: the end its exact copy is beside.
-            let below = out.first().is_some_and(|w| b - w.hi < w.lo - a);
-            take_out(&mut out, Ivl::from(if below { b } else { a }), 0.5 * p);
-        } else {
+            return Some(out);
+        }
+        // Else nothing but the cut, read at both ends, where the way is a period too long.
+        if further <= 0.5 * p {
             take_out(&mut out, Ivl::new(from, to), 0.5 * p);
+        }
+        // Only an end of the range can be read on the cut now, and it is at the knots' other end from
+        // its other side: a part of its own, for what lies between is not read, short as it may be
+        // where the period ends before the last knot.
+        for end in [below, above] {
+            take_out(&mut out, Ivl::from(end), 0.0);
         }
         Some(out)
     }

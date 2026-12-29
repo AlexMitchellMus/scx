@@ -1191,6 +1191,42 @@ mod tests {
         assert!(1.0 <= on.along && on.along < 1.0 + 1e-9, "{}", on.along);
     }
 
+    /// A range that comes to the cut from one side, or only rounds onto it, is read at the knots'
+    /// other end too, where this net's row is 1.0001 high and not 1: run on as far again past its
+    /// open end it goes 1.0001 on.
+    #[test]
+    fn a_net_run_on_up_to_its_cut_is_asked_at_both_ends_of_it() {
+        let m = 1.0e6;
+        let ring = KnotVector::new(1, vec![-1.0, -1.0, -0.75, -0.5, -0.375, 0.0, 0.0]).unwrap();
+        let rows = [
+            (m, 0.0, 1.0001),
+            (m + 10.0, 0.0, 1.0),
+            (m + 10.0, 1.0, 1.0),
+            (m, 1.0, 1.0),
+            (m, 0.0, 1.0),
+        ];
+        for swapped in [false, true] {
+            let net = closed_net(&ring, &rows, swapped);
+            for (to, along) in [
+                (1.0, 1.0001),
+                (1.0_f64.next_down(), 1.0001),
+                (1.0_f64.next_down().next_down(), 1.0),
+            ] {
+                let over = if swapped {
+                    Extent2d::from_bounds(0.0, 0.75, 2.0, to)
+                } else {
+                    Extent2d::from_bounds(0.75, 0.0, to, 2.0)
+                };
+                let (_, on) = run_on(&net, &over.unwrap(), Vec3::Z).unwrap();
+                assert!(
+                    along <= on.along && on.along < along + 1e-9,
+                    "{swapped} {to:e}: {}",
+                    on.along
+                );
+            }
+        }
+    }
+
     /// Row `PF8713`, review 1296D: a closed net from `-2^40` to `2^-14`, whose period rounds to
     /// `2^40` and so ends at 0, short of its last four spans. In them it stands 100 high at its
     /// open end and 101 at 1.01, over the end at 100.5: neither what runs on past the open end nor

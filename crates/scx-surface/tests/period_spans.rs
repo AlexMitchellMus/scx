@@ -160,6 +160,124 @@ fn a_bound_holds_the_spans_past_a_rounded_period() {
     );
 }
 
+/// Far from the origin, a tube on `[-1, 0]` in u, or in v where `swapped`, with its corner at -1
+/// `top` high there and 1 at 0: two rows its period allows for one.
+fn stepped(top: f64, swapped: bool) -> NurbsSurface<3> {
+    const M: f64 = 1.0e6;
+    let rows = [
+        [M, 0.0, top],
+        [M + 10.0, 0.0, 1.0],
+        [M + 10.0, 1.0, 1.0],
+        [M, 1.0, 1.0],
+        [M, 0.0, 1.0],
+    ];
+    let net = tube(&[-1.0, -1.0, -0.75, -0.5, -0.375, 0.0, 0.0], &rows);
+    if !swapped {
+        return net;
+    }
+    let pts = [0.0, 1.0]
+        .into_iter()
+        .flat_map(|up| rows.map(|[x, y, z]| [x, y, up * z]))
+        .collect();
+    let (u, v) = (net.knot_vector(ParamAxis::V), net.knot_vector(ParamAxis::U));
+    NurbsSurface::new(u.clone(), v.clone(), Net::new(2, 5, pts).unwrap(), None)
+        .unwrap()
+        .with_period(ParamAxis::V)
+        .unwrap()
+}
+
+/// The last three doubles up to 1, a cut of [`stepped`] on its next copy: the one before 1 rounds onto the
+/// cut, though its exact copy is inside.
+const UP_TO: [f64; 3] = [1.0, 1.0 - 0.5 * f64::EPSILON, 1.0 - f64::EPSILON];
+
+/// A box on another copy that comes to the cut from one side alone, or only rounds onto it, is read at
+/// the knots' other end too: there the net stands higher, or runs another way, by either side.
+#[test]
+fn a_bound_holds_both_ends_of_a_cut_it_only_comes_to() {
+    let mut wrong = Vec::new();
+    for (swapped, top) in [(false, 1.0001), (true, 1.0001), (false, 1.0), (true, 1.0)] {
+        let n = stepped(top, swapped);
+        let s = Surface::Nurbs(Arc::new(n.clone()));
+        let at = |t: f64, w: f64| if swapped { [w, t] } else { [t, w] };
+        for to in UP_TO {
+            let ([u0, v0], [u1, v1]) = (at(0.75, 0.0), at(to, 1.0));
+            let uv = Extent2d::from_bounds(u0, v0, u1, v1).unwrap();
+            let b = s.box_over(uv).unwrap();
+            let along = s.range_along(Vec3::Z, uv).unwrap();
+            let jet = s.jet1_over(uv).unwrap();
+            let mut hulls = f64::NEG_INFINITY;
+            n.visit_hulls_over(&uv, |h| {
+                hulls = hulls.max(h.range_along(Vec3::Z).hi);
+                Some(())
+            })
+            .unwrap();
+            let speed = image_speed(&s, [[u0, u1], [v0, v1]]).unwrap();
+            for t in [0.75, 0.9, 1.0 - f64::EPSILON, 1.0 - 0.5 * f64::EPSILON, 1.0] {
+                for (side, w) in [Approach::Above, Approach::Below]
+                    .into_iter()
+                    .flat_map(|side| [0.5, 1.0].map(|w| (side, w)))
+                    .filter(|_| t <= to)
+                {
+                    let sides = if swapped {
+                        [Approach::Above, side]
+                    } else {
+                        [side, Approach::Above]
+                    };
+                    let p = n.point(at(t, w), sides).unwrap();
+                    let slack = 1e-8;
+                    let grown = |r: Ivl, x: f64| r.lo - slack <= x && x <= r.hi + slack;
+                    let [u, v] = at(t, w);
+                    let j = s.jet::<1>(Point2::new(u, v), sides);
+                    let (su, sv): (Vec3, Vec3) = (j.get(1, 0).unwrap(), j.get(0, 1).unwrap());
+                    let within = [
+                        p[2] <= b.max().z + slack,
+                        p[2] <= along.hi + slack,
+                        p[2] <= hulls + slack,
+                        [(jet.su, su), (jet.sv, sv)]
+                            .into_iter()
+                            .all(|(r, d)| grown(r.x, d.x) && grown(r.y, d.y) && grown(r.z, d.z)),
+                        su.length().max(sv.length()) <= speed * (1.0 + 1e-12),
+                    ];
+                    if !within.iter().all(|&w| w) {
+                        wrong.push(format!(
+                            "{swapped} {top} to {to:e} at {t:e} {side:?}: {within:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// A line through the strip that [`stepped`] has at the cut's other end alone is not told to miss a
+/// box that comes to the cut: it is found, or left undecided. One a millimetre higher does miss it.
+#[test]
+fn a_line_through_the_other_end_of_the_cut_is_not_told_to_miss() {
+    for swapped in [false, true] {
+        let s = Surface::Nurbs(Arc::new(stepped(1.0001, swapped)));
+        for to in [UP_TO[0], UP_TO[1]] {
+            let uv = if swapped {
+                Extent2d::from_bounds(0.0, 0.75, 1.0, to)
+            } else {
+                Extent2d::from_bounds(0.75, 0.0, to, 1.0)
+            };
+            let told = |z: f64| {
+                let l = Line::new(Point3::new(1.0e6, -1.0, z), Vec3::Y).unwrap();
+                let zone = Resolution::new(Length::from_mm(1e-6)).unwrap();
+                let ce = Extent1d::new(0.0, 1.5).unwrap();
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                intersect_curve(&l.into(), &ce, &s, &uv.unwrap(), zone, &mut budget, &stop)
+            };
+            assert!(
+                !told(1.00005).is_ok_and(|h| h.is_empty()),
+                "{swapped} {to:e}"
+            );
+            assert!(told(2.0).unwrap().is_empty(), "{swapped} {to:e}");
+        }
+    }
+}
+
 /// The line `y = 2.5` half way up a wall crosses [`spiked`] at `1.5 H` and `2.5 H`, and is found on
 /// each the box holds, where the box says it is.
 #[test]

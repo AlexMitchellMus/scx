@@ -1983,8 +1983,7 @@ fn closed_on([a, x, y, z, b]: [f64; 5]) -> NurbsSurface<3> {
     net.with_period(ParamAxis::U).unwrap()
 }
 
-/// The parts a range is read at hold what `home` reads at its ends and inside, from both sides, up
-/// to the cut that is one parameter: a few periods out and far out, over the cut, and with a period
+/// The parts a range is read at hold what `home` reads at its ends and inside, from both sides: a few periods out and far out, over the cut, and with a period
 /// that does not meet the last knot.
 #[test]
 fn the_parts_read_hold_the_places_of_home() {
@@ -2009,11 +2008,7 @@ fn the_parts_read_hold_the_places_of_home() {
                 for x in [t.lo, t.hi, rng.range(t.lo, t.hi).clamp(t.lo, t.hi)] {
                     for side in [Approach::Below, Approach::Above] {
                         let at = net.home(axis, x, side).0;
-                        let cut = at == a || at == b;
-                        assert!(
-                            held(at) || cut && (held(a) || held(b)),
-                            "{x}: {at} {parts:?}"
-                        );
+                        assert!(held(at), "{x}: {at} {parts:?}");
                     }
                 }
             }
@@ -2036,6 +2031,33 @@ fn a_long_range_that_just_passes_the_cut_is_not_read_on_the_whole_domain() {
     let read: f64 = parts.iter().map(|w| w.hi - w.lo).sum();
     assert!(read - (t.hi - t.lo) < 1e-14, "{parts:?}");
     assert!(parts.iter().any(|w| w.lo == a && w.hi >= t.hi), "{parts:?}");
+}
+
+/// `1.next_down()` stands inside the copy of `[-1, 0]` that ends at 1, but rounds onto the cut: from above it
+/// is read at -1, from below at 0. A range up to it is read at both, and not between them.
+#[test]
+fn a_range_that_rounds_onto_the_cut_is_read_at_both_ends() {
+    let net = closed_on([-1.0, -0.75, -0.5, -0.375, 0.0]);
+    let axis = ParamAxis::U;
+    let last = 1.0_f64.next_down();
+    let home = |x: f64, side| net.home(axis, x, side).0;
+    assert_eq!(
+        [home(last, Approach::Below), home(last, Approach::Above)],
+        [0.0, -1.0]
+    );
+    let read = |lo: f64, hi: f64| {
+        let parts = net.parts_read(axis, Ivl::new(lo, hi)).unwrap();
+        parts.iter().map(|w| [w.lo, w.hi]).collect::<Vec<_>>()
+    };
+    for hi in [last, 1.0] {
+        assert_eq!(read(0.75, hi), [[-0.25, 0.0], [-1.0, -1.0]]);
+    }
+    let inside = last.next_down();
+    assert_eq!(read(0.75, inside), [[-0.25, inside - 1.0]]);
+    assert_eq!(read(1.0, 1.25), [[-1.0, -0.75], [0.0, 0.0]]);
+    let mut alone = read(1.0, 1.0);
+    alone.sort_by(|v, w| v[0].total_cmp(&w[0]));
+    assert_eq!(alone, [[-1.0, -1.0], [0.0, 0.0]]);
 }
 
 /// A range on the cut alone, on another copy, is read beside the cut and not on the whole domain.

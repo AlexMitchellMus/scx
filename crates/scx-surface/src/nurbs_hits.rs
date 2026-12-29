@@ -796,12 +796,13 @@ pub(crate) fn seam_parts(n: &NurbsSurface<3>, se: &Extent2d, tol: f64) -> Option
         };
         // perf: the partials over a strip, only for a box that passes a cut by a rounding.
         let none = |past: Ivl| reaches_little(n, axis, past, other, tol);
-        let lo = if a - near(a) <= lo && lo < a && none(Ivl::new(lo, a)) {
+        // One that lies past the cut altogether keeps its own places: nothing up to the cut answers it.
+        let lo = if a - near(a) <= lo && lo < a && a <= hi && none(Ivl::new(lo, a)) {
             a
         } else {
             lo
         };
-        let hi = if b < hi && hi <= b + near(b) && none(Ivl::new(b, hi)) {
+        let hi = if b < hi && hi <= b + near(b) && lo <= b && none(Ivl::new(b, hi)) {
             b
         } else {
             hi
@@ -809,11 +810,25 @@ pub(crate) fn seam_parts(n: &NurbsSurface<3>, se: &Extent2d, tol: f64) -> Option
         if n.read_in_place(axis, lo, hi) {
             return None;
         }
-        // So far out that its copy is not told, by the period alone: a search says nothing of
+        // So far out that its copy is not told, on all of the knots: a search says nothing of
         // what it does not look at.
-        (n.parts_read(axis, Ivl::new(lo, hi)))
-            .map(|parts| parts.into_iter().map(|t| (t.lo, t.hi)).collect::<Vec<_>>())
-            .or_else(|| n.param_domain(axis).wrapped(lo, hi))
+        let Some(mut parts) = n.parts_read(axis, Ivl::new(lo, hi)) else {
+            return Some(vec![(a, b)]);
+        };
+        // A range that comes to the cut from one side alone is read at the knots' other end too. That
+        // end is within half of `tol` of the one searched where the two rows are, and is then
+        // answered there.
+        let at = |t: &Ivl, end: f64| t.lo <= end && end <= t.hi;
+        let lone = |t: &Ivl| t.lo == t.hi && (t.lo == a || t.lo == b);
+        if parts.len() > 1
+            && parts.iter().any(lone)
+            && (n.cut_gap_over(axis, (other.lo, other.hi))).is_some_and(|step| step <= 0.5 * tol)
+        {
+            let last = parts.iter().any(|t| at(t, b));
+            let first = parts.iter().any(|t| !lone(t) && at(t, a));
+            parts.retain(|t| !lone(t) || if t.lo == a { !last } else { !first });
+        }
+        Some(parts.into_iter().map(|t| (t.lo, t.hi)).collect::<Vec<_>>())
     };
     let us = part(ParamAxis::U, se.min().x, se.max().x);
     let vs = part(ParamAxis::V, se.min().y, se.max().y);
