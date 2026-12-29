@@ -983,6 +983,9 @@ pub(crate) fn corner_fill(
     // to a fill, so one met here (a later pass's corner the table sets back) is refused as
     // the rolling ball's, never filled as the setback's
     if opts.corner_style(corner.vertex()) == crate::CornerChoice::RollingBall {
+        if crate::g2_rolling::takes(body, plan, asks, corner) {
+            return crate::g2_rolling::fill(body, plan, asks, corner, opts, budget, stop);
+        }
         return Err(FillError::RollingBall {
             vertex: corner.vertex(),
             why: crate::rolling_corner::RollingBallWhy::Shape,
@@ -1815,7 +1818,7 @@ fn round_section(
 /// through its rail end along the edge in the plane's uv, the ball's radius, `smooth`; its
 /// section at the station in the section's plane ([`Blend::section_at`]), from `ends[0]`
 /// to `ends[1]` as the arc runs.
-fn smooth_section(
+pub(crate) fn smooth_section(
     body: &Brep,
     section: &HoleSection,
     (centre, radius): (Point3, Length),

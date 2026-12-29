@@ -1761,6 +1761,18 @@ fn rolling_ball_route(
             fallback: None,
         });
     }
+    // G2 rolling-ball corners (zero-setback 3-patch star for one convexity;
+    // 2-pass saddle rolling for mixed convexity). Auto routing is unchanged.
+    if g2_mixed_rolls(body, plan, asks, corner) {
+        return Ok(CornerRoute::Built(CornerEvent::Mixed));
+    }
+    if g2_one_convexity_rolls(body, plan, asks, corner) {
+        return Ok(CornerRoute::ViaSetback {
+            event: CornerEvent::Ball,
+            why: SetbackWhy::Section,
+            fallback: None,
+        });
+    }
     // laws ending on one common ball are that ball's sphere (row `PF1244`), whatever their
     // sizes along the edges (t2 1218zz); laws ending on different balls are not
     // (`law_coons` shares the Ball route and stays refused)
@@ -2447,7 +2459,7 @@ fn smooth_rounds(
 
 /// [`plane_round`], the edge straight as [`crate::flat::line_of`] proves it within `tol`: a
 /// recorded body's straight edge may be a NURBS curve of degree 1.
-fn straight_plane_round(body: &Brep, e: EdgeId, tol: f64) -> bool {
+pub(crate) fn straight_plane_round(body: &Brep, e: EdgeId, tol: f64) -> bool {
     let Some(edge) = body.edge(e) else {
         return false;
     };
@@ -4666,6 +4678,89 @@ pub(crate) fn ask_of<'a>(plan: &Plan, asks: &'a [BlendAsk], e: EdgeId) -> Option
 /// The ball's radius of the ask that blends `e`; `None` for a size that is not a ball's.
 pub(crate) fn size_of(plan: &Plan, asks: &[BlendAsk], e: EdgeId) -> Option<Length> {
     ask_of(plan, asks, e).and_then(|a| a.size.radius())
+}
+
+/// Whether `e` is blended by a constant-radius G2 smooth section round.
+pub(crate) fn g2_round(plan: &Plan, asks: &[BlendAsk], e: EdgeId) -> bool {
+    ask_of(plan, asks, e).is_some_and(|a| {
+        a.size.radius().is_some()
+            && matches!(
+                a.section,
+                Section::Smooth {
+                    order: scx_surface::blend::SmoothOrder::G2,
+                    ..
+                }
+            )
+    })
+}
+
+/// Whether `corner` is a one-convexity 3-edge planar corner of equal-radius G2 rounds
+/// (built with zero setback by [`crate::g2_rolling`]).
+pub(crate) fn g2_one_convexity_rolls(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+) -> bool {
+    crate::g2_rolling::takes(body, plan, asks, corner)
+}
+
+/// Whether `corner` is a mixed-convexity 3-edge planar corner of G2 rounds whose pair of
+/// one convexity share a face, hold the two sides of the odd edge, stand square to the odd
+/// edge, and have equal radii (two-pass saddle rolling).
+pub(crate) fn g2_mixed_rolls(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
+    let &[a, b, c] = corner.blended() else {
+        return false;
+    };
+    let tol = body.resolution().approx().mm();
+    if !matches!(
+        corner.kind(),
+        CornerKind::Mixed | CornerKind::Meet { bend: None }
+    ) || !corner.others().is_empty()
+        || ![a, b, c]
+            .iter()
+            .all(|&e| g2_round(plan, asks, e) && straight_plane_round(body, e, tol))
+    {
+        return false;
+    }
+    let bends = [a, b, c].map(|e| bend_of(plan, e));
+    let (odd, pair) = match bends {
+        [Some(b0), Some(b1), Some(b2)] if b0 == b1 && b0 != b2 => (c, [a, b]),
+        [Some(b0), Some(b1), Some(b2)] if b0 == b2 && b0 != b1 => (b, [a, c]),
+        [Some(b0), Some(b1), Some(b2)] if b1 == b2 && b1 != b0 => (a, [b, c]),
+        _ => return false,
+    };
+    if !equal_sizes(plan, asks, &pair) {
+        return false;
+    }
+    let v = corner.vertex();
+    let (Ok((d_odd, fo)), Ok((d_a, fa)), Ok((d_b, fb))) = (
+        away(body, odd, v),
+        away(body, pair[0], v),
+        away(body, pair[1], v),
+    ) else {
+        return false;
+    };
+    let square = d_odd.dot(d_a).abs() <= saddle::SQUARE && d_odd.dot(d_b).abs() <= saddle::SQUARE;
+    if !square {
+        return false;
+    }
+    let floor = fa
+        .iter()
+        .filter(|f| fb.contains(f) && !fo.contains(f))
+        .count()
+        == 1;
+    if !floor {
+        return false;
+    }
+    let side = |fs: &[FaceId; 2]| {
+        fs.iter()
+            .copied()
+            .filter(|f| fo.contains(f))
+            .collect::<Vec<_>>()
+    };
+    let (sa, sb) = (side(&fa), side(&fb));
+    sa.len() == 1 && sb.len() == 1 && sa[0] != sb[0]
 }
 
 /// Whether `e` is blended by a ball's circular round, the only one the closed corners take.
