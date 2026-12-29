@@ -4,7 +4,7 @@
 //! leaning bar that goes out through a side (row PF11966). But the floor ends at the notch's own walls, or goes on in
 //! a slot behind the bevel, and what stands there does not lean out over it: the bevel is trimmed, as with the floor
 //! above that edge or below it.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use crate::common;
 
