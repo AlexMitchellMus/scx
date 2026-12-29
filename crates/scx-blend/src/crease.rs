@@ -2552,54 +2552,76 @@ pub(crate) fn unequal_rims_meet(
     {
         return Ok(false);
     }
-    let mut flat = None;
+    // the two picks' own edges first, each a whole circle: a plan of anything else is not walked
+    let single = |c: &crate::plan::Planned| {
+        let [link] = c.chain().links() else {
+            return None;
+        };
+        let e = link.pieces().single()?;
+        let whole = c.bend() == Bend::Convex
+            && c.chain().is_closed()
+            && matches!(
+                body.edge(e)?.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            );
+        whole.then_some((c.ask(), e, body.edge_face_pair(e)?))
+    };
+    let [first, second] = plan.chains() else {
+        return Ok(false);
+    };
+    let (Some(first), Some(second)) = (single(first), single(second)) else {
+        return Ok(false);
+    };
+    let surface = |f| body.face(f).map(scx_brep::Face::surface);
+    let flat = first
+        .2
+        .into_iter()
+        .find(|f| second.2.contains(f) && matches!(surface(*f), Some(Surface::Plane(_))));
+    let Some(face) = flat else { return Ok(false) };
+    let rims = [first, second];
+    let on_walls = rims.iter().all(|(_, _, pair)| {
+        let mut walls = pair.iter().filter(|&&f| f != face);
+        matches!(
+            (walls.next().and_then(|&w| surface(w)), walls.next()),
+            (Some(Surface::Cylinder(_)), None)
+        )
+    });
+    if !on_walls {
+        return Ok(false);
+    }
+    // one foot off the flat, of one of the two; a run may name many leaves
+    let mut off = None;
     for o in plan.overflows() {
+        cx.stop.check()?;
+        budget.charge(1)?;
         match *o {
-            Overflow::Off { face, .. } if flat.is_none() => flat = Some(face),
+            Overflow::Off {
+                chain,
+                edge,
+                face: f,
+            } if off.is_none() && f == face && rims.get(chain).is_some_and(|r| r.1 == edge) => {
+                off = Some(chain);
+            }
             Overflow::Leaves { .. } => {}
             _ => return Ok(false),
         }
     }
-    let Some(face) = flat else { return Ok(false) };
-    let surface = |f| body.face(f).map(scx_brep::Face::surface);
-    if !matches!(surface(face), Some(Surface::Plane(_))) {
-        return Ok(false);
-    }
-    let rim = |e| {
-        let wall = match body.edge_face_pair(e)? {
-            [f, w] | [w, f] if f == face => w,
-            _ => return None,
-        };
-        let Surface::Cylinder(_) = surface(wall)? else {
-            return None;
-        };
-        let EdgeShape::Curve {
-            curve: Curve::Circle(_),
-            ..
-        } = body.edge(e)?.shape()
-        else {
-            return None;
-        };
-        Some(e)
-    };
+    let Some(off) = off else { return Ok(false) };
     let mut rounds = Vec::with_capacity(2);
     let mut flats = Flats::default();
-    for (i, c) in plan.chains().iter().enumerate() {
-        let ([link], Some(ask)) = (c.chain().links(), asks.get(c.ask())) else {
+    for (i, (a, edge, _)) in rims.into_iter().enumerate() {
+        let Some(ask) = asks.get(a) else {
             return Ok(false);
         };
-        let Some(edge) = link.pieces().single().and_then(rim) else {
-            return Ok(false);
-        };
-        if c.bend() != Bend::Convex || !c.chain().is_closed() {
-            return Ok(false);
-        }
         cx.stop.check()?;
         budget.charge(1)?;
         let Ok(mut r) = section(
             body,
             i,
-            c.ask(),
+            a,
             ask,
             edge,
             false,
@@ -2611,7 +2633,9 @@ pub(crate) fn unequal_rims_meet(
         else {
             return Ok(false);
         };
-        r.off = turned_off(body, plan, &r, ask, budget, cx)?;
+        // the plan names the flat itself, and a whole circle has no join to run on across
+        let named = r.faces.map(|f| i == off && f == face);
+        r.off = other_side_off(body, &r, named, ask, budget, cx)?;
         rounds.push(r);
     }
     let zone = cx.doc.resolution().zone().mm();
@@ -9855,7 +9879,20 @@ fn turned_off(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<[bool; 2], InsertError> {
-    let mut off = [0, 1].map(|k| off_face(body, plan, r, k));
+    let off = [0, 1].map(|k| off_face(body, plan, r, k));
+    other_side_off(body, r, off, ask, budget, cx)
+}
+
+/// [`turned_off`] with the sides the plan names, `off`, read already: where it names one of the two,
+/// whether the round is off the other as well, read on its own face.
+fn other_side_off(
+    body: &Brep,
+    r: &Round,
+    mut off: [bool; 2],
+    ask: &BlendAsk,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<[bool; 2], InsertError> {
     if off == [false; 2] || off == [true; 2] {
         return Ok(off);
     }
@@ -14029,6 +14066,83 @@ mod tests {
             |_| Ok::<(), InsertError>(()),
         );
         assert_eq!(step_named, Ok(Some(split)));
+    }
+
+    /// Two unequal rounds on a disc's rim and an eccentric hole's, only the disc's first foot off the
+    /// flat, read at the same cost whether the flat has 24 more holes or none (#649): every unit is
+    /// paid and the stop is polled, also where the last look, down the disc's wall, says no. Where
+    /// both feet are off, the plan's own list says no, and reading it is paid for too.
+    #[test]
+    fn unequal_rims_are_read_without_walking_the_flat() {
+        let mm = Length::from_mm;
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut read = |hole: Vec3, notched: bool, more: u32| {
+            let mut post = |[x, y, z]: [f64; 3], r: f64, high: f64, seam: Vec3| {
+                let f = Frame::new(Point3::new(x, y, z), Vec3::Z, seam).unwrap();
+                let made = scx_make::cylinder(&f, mm(r), mm(high), &mut cx);
+                made.unwrap().body
+            };
+            let mut tools = vec![post([9.9, 0.0, -1.0], 5.0, 7.0, hole)];
+            if notched {
+                // up to 0.3 below the top, less than the disc's round reaches down
+                tools.push(post([-15.0, 0.0, -1.0], 1.0, 5.7, Vec3::X));
+            }
+            tools.extend((0..more).map(|k| {
+                let (x, y) = (f64::from(k % 4) * 1.5 - 8.0, f64::from(k / 4) * 1.5 - 4.0);
+                post([x, y, -1.0], 0.4, 7.0, Vec3::X)
+            }));
+            let disc = post([0.0; 3], 15.0, 5.0, -Vec3::X);
+            let body = tools.iter().fold(disc, |b, tool| {
+                let cut = boolean(&b, tool, BooleanOp::Subtract, &mut cx);
+                cut.unwrap().body
+            });
+            let asks = [(15.0, 0.5), (5.0, 0.3)].map(|(r, size)| {
+                let rim = |e: &scx_brep::Edge<'_>| match e.shape() {
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(c),
+                        ..
+                    } => c.frame().origin().z == 5.0 && c.radius() == mm(r),
+                    _ => false,
+                };
+                BlendAsk {
+                    edges: vec![body.edges().find(rim).unwrap().id()],
+                    size: Size::Radius(mm(size)),
+                    section: Section::Circle,
+                }
+            });
+            let meets = hole == Vec3::X && !notched;
+            let tol = doc.resolution().approx();
+            let mut free = Budget::unlimited();
+            let plan = crate::plan::plan(&body, &asks, tol, &mut free, &stop).unwrap();
+            let meet = |budget: &mut Budget, stop: &Stop| {
+                let mut scratch = Scratch::new();
+                let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+                unequal_rims_meet(&body, &plan, &asks, budget, &cx)
+            };
+            let mut free = Budget::unlimited();
+            assert_eq!(meet(&mut free, &stop), Ok(meets));
+            let paid = free.used();
+            assert_eq!(meet(&mut Budget::new(paid), &stop), Ok(meets));
+            for grant in [0, paid - 1] {
+                let short = meet(&mut Budget::new(grant), &stop);
+                assert!(
+                    matches!(short, Err(InsertError::Exhausted(_))),
+                    "{grant} of {paid}: {short:?}"
+                );
+            }
+            let set = Stop::new();
+            set.set();
+            let mut free = Budget::unlimited();
+            assert_eq!(meet(&mut free, &set), Err(InsertError::Stopped));
+            assert_eq!(free.used(), 0);
+            paid
+        };
+        for (hole, notched) in [(Vec3::X, false), (Vec3::X, true), (-Vec3::X, false)] {
+            let case = format!("hole's seam {hole:?}, notched {notched}");
+            assert_eq!(read(hole, notched, 0), read(hole, notched, 24), "{case}");
+        }
     }
 
     /// Every use of both walls is paid for and polls the stop, the rims and seams passed over among
