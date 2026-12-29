@@ -15,7 +15,7 @@ use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, direct, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, direct, offset_faces};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
@@ -164,8 +164,9 @@ fn prism_on(at: &[[f64; 2]], on: &Frame, [from, to]: [f64; 2]) -> Brep {
     })
 }
 
-/// The same with a bevel of 2 along the block's front, which closes on the way in, so the move is made in steps
-/// round that closing (row PF10982): the rib is left on nothing there too, and the refusal is the same.
+/// The same with a bevel of 2 along the block's front, which closes on the way in, so the direct move and the
+/// offset are made in steps round that closing (row PF10982). They stop there, at the face that closes, before the
+/// rib would be left on nothing; the plain move says that the body parts. No entry gives the pieces.
 #[test]
 fn a_move_that_parts_the_body_past_a_closing_bevel_is_refused_by_name() {
     let side = Frame::new(Point3::new(0., 0., 0.), Vec3::X, Vec3::Y).unwrap();
@@ -189,13 +190,17 @@ fn a_move_that_parts_the_body_past_a_closing_bevel_is_refused_by_name() {
         assert!((got - kept).abs() < 1e-5, "{how}: {got} for {kept}");
     }
     for (how, made) in each(&b, under, -10.) {
+        let named = match &made {
+            Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                MoveRefusal::Separates { faces },
+            )))) => *faces == [under],
+            Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces, .. })) => {
+                !how.starts_with("plain") && faces.contains(&under)
+            }
+            _ => false,
+        };
         assert!(
-            matches!(
-                &made,
-                Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
-                    MoveRefusal::Separates { faces }
-                )))) if *faces == [under]
-            ),
+            named,
             "{how}: {:?}",
             made.map(|b| (b.lumps().count(), pieces(&b)))
         );
@@ -429,7 +434,6 @@ fn answers(
 /// its own words, or as the move does on nets it read as planes.
 fn closes_named(e: &OffsetError, how: &str, closes: FaceId, faces: &[FaceId]) -> bool {
     use scx_local::{GapCause, ReplaceRefusal};
-    use scx_offset::OffsetUnsupported;
     match e {
         OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
             ReplaceRefusal::GapDoesNotClose {
