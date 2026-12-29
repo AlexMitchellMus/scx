@@ -177876,3 +177876,12 @@ A sheet of several faces round one axis could be extended past the room its othe
 - **Measured**, union, common and difference in both orders and both modes, volumes against closed forms and a Full check: spindle grooves in sectors 576 of 576, a leaning ball mill's cuts 216 of 216.
 - **Left, refused by name:** the halves of a domed rod whose seam lies inside one of them (the second part). And row PF11683: a sector of 350 degrees joined with the 10 left, the seam opposite the side between them, under Prove; some overlapping sectors in one mode or the other; a piece cut out over the seam of a turned rod and put back, under Sample; some halves of a rod turned in one with its dome, under Prove. There the net's certified search ends without an answer.
 - Tests: `seam_walls.rs` in `scx-local`, `eval_tp.rs` in `scx-surface`. sampled: none new. retries: none.
+
+## PF11608 as built (12-29): a round that grows from zero ends at a mitre of two walls (issue #2402)
+
+- **Cause.** Since PF10625 the point where an end's cuts meet is held against the blend's other end (`pinched_end::none_pinched`): its edges, or its cap's plane. A size of zero leaves neither, only the vertex, and an end with nothing to read was refused as pinched.
+- **Now** the point is held against where the two rails end, when both are shown to end within one point of the body (`off_point`). Their gap is taken off the distance. An end of some width with no edges yet stays refused.
+- **Measured**, removed volumes against an integral made without the kernel, both laws, both modes: 0 to 0.5, 1, 2, 2.5, 3 and 3.15 to 1e-6; the mirror image, NURBS twins, unlike cylinders, leaning planes. Starts of 0.001, 0.1 and 1, and 3 to 0, keep theirs.
+- **Left, refused by name as before:** from 3.2 on the rails run past the top of the walls, from zero as from 0.001. A zero inside a law is the law's own refusal.
+- Pin: ends such a round on one of the two walls (docs/12, `blend-end-wall-by-order-round-the-vertex`).
+- Tests: `grow_from_zero.rs`, `pinched_end`'s `a_zero_end_is_one_point`. sampled: none new. retries: none.
