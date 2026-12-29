@@ -20,6 +20,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`wavy-tube-end-capped-far-too-high`](#wavy-tube-end-capped-far-too-high): a tube's end cut a little out of level, capped smoothly to its wall, gets a cap up to four times as high as the level end's.
+- [`tilted-lens-opening-bulges`](#tilted-lens-opening-bulges): an opening between two arcs tilted out of one plane is filled by a sheet that bulges above both.
+
 - [`bars-from-one-point-shelled-under-their-v`](#bars-from-one-point-shelled-under-their-v): two bars from one point, about 16 to 18.4 degrees apart, are not shelled with their ends open, though they are at less and at more.
 
 - [`chamfer-a-hair-past-a-wall-leaves-the-wall-standing`](#chamfer-a-hair-past-a-wall-leaves-the-wall-standing): a steep chamfer of a hole's rim that reaches a few 1e-6 past the side of the block goes through that side, which is left whole; at 5e-5 past it some bodies come out 0.004 to 0.02 mm3 wrong.
@@ -10560,3 +10563,24 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 97225bb2a3, every fix on, run): a body of 6 faces, the flat among them. Removed: 103.659500 mm3, which is each rim's round by hand, added up. Its check at the level `All` reports no failure. The same with 1.2 and 2.3, with G2 rounds and with chamfers, from 5e-6 to 1e-3 too much.
 - scx: refused by name past 2e-5 (`TooLarge`, `BandsCross`); up to there plain rounds end on one circle.
 - Row: PF11386. Evidence: scx-blend `tests/rim_full_width.rs`, `rounds_that_need_more_than_the_wall_holds_are_refused`.
+
+### `wavy-tube-end-capped-far-too-high`
+
+**A tube's end whose rim is two half ellipses a little out of level, capped G1 to the wall, gets a cap up to four times as high as the level end's, with no word.**
+
+- Input: `iso_fill`, a rim of radius 9 in four quarters, two half ellipses that meet at (+-9, 0) and rise by a in their middles, each station's face the upright wall; no points, no crown.
+- Truth: the level rim's cap stands 4.30 above it; a rim that waves by 0.5 needs one about as high.
+- solidcore (6589c047a1 and before, by its code, which scx's was a port of): refuses a rise of 0.1 and more as folded, and builds caps of 12.6 for 0.05 on both sides and 16.7 for 0.075. solidcore (42939542c5, with its #41607, run): 5.12 for 0.1, 15.87 for 0.5, 16.23 for 1, 10.73 for 2.5, 6.29 for 5: what was refused is now built.
+- Why: at a corner of the rim the two sides' directions carry the wall's whole curvature into the cap, so it has to start straight up.
+- scx: rims that turn by no more than a corner's turn (1 degree) are capped within 10 % of the level cap (4.55 for 0.05); past that refused by name (`IsoRimCorner`).
+- Row: PF11841. Evidence: `a_tubes_wavy_end_is_capped_as_its_level_one_or_refused_by_name` in crates/scx-make/tests/iso_fill.rs.
+
+### `tilted-lens-opening-bulges`
+
+**An opening between two arcs, each tilted by a few degrees out of the plane through their corners, is filled G0 by a sheet that bulges above both arcs.**
+
+- Input: `iso_fill`, two arcs through (+-9, 0), each turning 85 degrees from the chord at its corners and tilted by 5 degrees about it, in two halves each; no faces, points or crown.
+- Truth: the least area over that rim is 227.3 (a relaxed triangle net), its two flat halves have 228.0, and the rim is 0.7 high.
+- solidcore (42939542c5, by its rule run in scx's port, which gives its areas elsewhere to 1 in 30,000): 257.8, standing 3.4 above the rim. It frees the seam at a crease only where the crease leaves the spoke by more than 45 degrees.
+- scx: frees it at every crease out of the opening: 227.5, nowhere past the rim.
+- Row: PF11841. Evidence: `a_tilted_lens_is_filled_between_its_arcs` in the same file.

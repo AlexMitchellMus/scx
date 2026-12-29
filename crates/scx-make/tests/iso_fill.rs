@@ -21,7 +21,10 @@
 //!   `a_sphere_window_on_rational_arcs_holds_each_order_asked_and_not_the_next`): each
 //!   order asked held within the angle tolerance by the fill's own report, and from G2 the
 //!   face's normal curvature across and along its sides the sphere's;
-//! - a triangle: three corners take one patch about a pole, as the pin's.
+//! - a triangle: three corners take one patch about a pole, as the pin's;
+//! - round rims that crease out of their opening (row PF11841): two tilted half ellipses and
+//!   tilted lenses of two arcs, the fill between the least area and the flat halves', and
+//!   nowhere past the rim's heights.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -29,7 +32,7 @@ use core::f64::consts::FRAC_PI_2;
 
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, FaceId};
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Curve, Ellipse, Line};
 use scx_forms::fill::linkage::surface_jet;
 use scx_make::{
     ArcForm, IsoLayout, IsoSpec, MAX_FILL_POINTS, MatchedAcross, MatchedStation, MatchedStationsFn,
@@ -1031,5 +1034,239 @@ fn a_fill_far_from_the_origin_is_the_fill_near_it_moved() {
             eprintln!("guided {guided}, {d} mm away: {worst:e} from the near fill moved");
             assert!(worst < 1e-4, "guided {guided}, {d} mm away: {worst}");
         }
+    }
+}
+
+/// A quarter of the ellipse about `centre` with the square half axes `a` and `b`, from
+/// `centre + a` to `centre + b`.
+fn quarter(centre: Point3, a: Vec3, b: Vec3) -> PatchSide {
+    let (la, lb) = (a.length(), b.length());
+    let on = |along: Vec3, big: f64, small: f64| {
+        let frame = Frame::new(centre, a.cross(b), along).unwrap();
+        if big - small <= 1e-12 * big {
+            Curve::Circle(Circle::new(frame, Length::from_mm(big), Sense::Forward).unwrap())
+        } else {
+            let (big, small) = (Length::from_mm(big), Length::from_mm(small));
+            Curve::Ellipse(Ellipse::new(frame, big, small, Sense::Forward).unwrap())
+        }
+    };
+    if la >= lb {
+        PatchSide::new(on(a, la, lb), Extent1d::new(0.0, FRAC_PI_2).unwrap())
+    } else {
+        PatchSide::new(on(b, lb, la), Extent1d::new(-FRAC_PI_2, 0.0).unwrap())
+    }
+}
+
+/// The axes of an opening lying askew.
+fn askew() -> [Vec3; 3] {
+    let x = Vec3::new(2.0, -1.0, 0.5).normalized().unwrap().as_vec();
+    let y = x
+        .cross(Vec3::new(0.2, 1.0, 1.5))
+        .normalized()
+        .unwrap()
+        .as_vec();
+    [x, y, x.cross(y)]
+}
+
+/// The rim of an opening of radius `r` about `o`: two half ellipses in planes through its
+/// diameter along `f[0]`, their middles `rise` above it, each in two quarters.
+fn halves(o: Point3, f: [Vec3; 3], r: f64, rise: [f64; 2]) -> Vec<PatchSide> {
+    let x = f[0] * r;
+    let (y0, y1) = (f[1] * r + f[2] * rise[0], f[1] * -r + f[2] * rise[1]);
+    vec![
+        quarter(o, x, y0),
+        quarter(o, y0, -x),
+        quarter(o, -x, y1),
+        quarter(o, y1, x),
+    ]
+}
+
+/// The area of a fill's faces and the least and greatest height of their points over `o`
+/// along `up`.
+fn area_and_heights(
+    m: &scx_make::Made<scx_make::IsoFaces>,
+    o: Point3,
+    up: Vec3,
+) -> (f64, [f64; 2]) {
+    let rule = gauss(4);
+    let panels: u32 = 24;
+    let (mut area, mut lo, mut hi) = (0.0, f64::INFINITY, f64::NEG_INFINITY);
+    for &face in &m.faces.faces {
+        let s = m.body.face(face).unwrap().surface();
+        for i in 0..panels {
+            for j in 0..panels {
+                for &(x, wx) in &rule {
+                    for &(y, wy) in &rule {
+                        let u = (f64::from(i) + 0.5 * (x + 1.0)) / f64::from(panels);
+                        let v = (f64::from(j) + 0.5 * (y + 1.0)) / f64::from(panels);
+                        let jet = s.jet::<1>(
+                            scx_num::vector2d::Point2::new(u, v),
+                            [Approach::Above, Approach::Above],
+                        );
+                        let (su, sv) = (jet.get(1, 0).unwrap(), jet.get(0, 1).unwrap());
+                        area += wx * wy * su.cross(sv).length();
+                        let z = (jet.point() - o.to_vec()).dot(up);
+                        (lo, hi) = (f64::min(lo, z), f64::max(hi, z));
+                    }
+                }
+            }
+        }
+    }
+    (area / (4.0 * f64::from(panels * panels)), [lo, hi])
+}
+
+/// Row PF11841: a round opening whose rim is two half ellipses in tilted planes is filled
+/// beside its rim, however slight the tilt. The fill covers the disc, so it has at least the
+/// disc's area; the two flat halves have the greatest area a fill that sags between them can
+/// need; and it stays between the rim's heights. The spokes at the two creases were held
+/// smooth across them: the fill rose as a dome, of area 1886 for 255 on a radius of 9 with
+/// both halves 1 high, and reported nothing.
+#[test]
+fn a_round_rim_creased_out_of_its_opening_is_filled_beside_it() {
+    let r = 12.0;
+    let o = Point3::new(40.0, -25.0, 60.0);
+    let f = askew();
+    let disc = core::f64::consts::PI * r * r;
+    for rise in [
+        [0.002, 0.002],
+        [0.15, 0.15],
+        [2.0, 2.0],
+        [7.0, 7.0],
+        [4.0, 1.5],
+        [3.0, 0.0],
+        [3.0, -1.0],
+        [-2.5, -2.5],
+    ] {
+        let sides = halves(o, f, r, rise);
+        let mut st = plain(&sides);
+        let m = fill(&sides, &mut st, &[]).unwrap();
+        assert_eq!(m.faces.layout, IsoLayout::Ring);
+        sides_on(&m);
+        let (area, [lo, hi]) = area_and_heights(&m, o, f[2]);
+        let flat = 0.5
+            * disc
+            * rise
+                .iter()
+                .map(|x| scx_num::fmath::hypot(x / r, 1.0))
+                .sum::<f64>();
+        eprintln!("rise {rise:?}: area {area} in {disc}..{flat}, heights {lo}..{hi}");
+        assert!(
+            area >= disc - 1e-3 && area <= flat + 1e-3,
+            "{rise:?}: {area}"
+        );
+        let (least, most) = (rise[0].min(rise[1]).min(0.0), rise[0].max(rise[1]).max(0.0));
+        assert!(
+            lo >= least - 1e-3 && hi <= most + 1e-3,
+            "{rise:?}: {lo}..{hi}"
+        );
+    }
+}
+
+/// Row PF11841: a lens of two arcs tilted about the line through its corners, each corner
+/// turning partly in the opening and partly out of it. Filled as above: at least its plan's
+/// area, at most its two flat halves', between its heights. A lens turning 170 degrees at its
+/// corners and tilted by 5 bulged 3.4 above a rim 0.7 high.
+#[test]
+fn a_tilted_lens_is_filled_between_its_arcs() {
+    let c = 10.0;
+    for (half, tilt) in [(35f64, 25f64), (55.0, 12.0), (75.0, 8.0), (85.0, 5.0)] {
+        let (half, tilt) = (half.to_radians(), tilt.to_radians());
+        let (sin, cos) = (scx_num::fmath::sin(half), scx_num::fmath::cos(half));
+        let r = c / sin;
+        let mut sides = Vec::new();
+        for way in [1.0, -1.0] {
+            let x = Vec3::new(way, 0.0, 0.0);
+            let y = Vec3::new(
+                0.0,
+                way * scx_num::fmath::cos(tilt),
+                scx_num::fmath::sin(tilt),
+            );
+            let frame = Frame::new(Point3::ORIGIN + y * (-r * cos), x.cross(y), x).unwrap();
+            let circle = Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+            for (a, b) in [(FRAC_PI_2 - half, FRAC_PI_2), (FRAC_PI_2, FRAC_PI_2 + half)] {
+                sides.push(PatchSide::new(
+                    Curve::Circle(circle),
+                    Extent1d::new(a, b).unwrap(),
+                ));
+            }
+        }
+        let mut st = plain(&sides);
+        let m = fill(&sides, &mut st, &[]).unwrap();
+        assert_eq!(m.faces.layout, IsoLayout::Ring);
+        // Read here on the arcs: the fill's own bound of these sides is up to 0.24, for sides
+        // that lie on them to 1e-14.
+        for (side, face) in sides.iter().zip(&m.faces.faces) {
+            let s = m.body.face(*face).unwrap().surface();
+            let Curve::Circle(c) = &side.curve else {
+                panic!("an arc")
+            };
+            for i in 0..=16 {
+                let d = s.point(scx_num::vector2d::Point2::new(f64::from(i) / 16.0, 0.0))
+                    - c.frame().origin();
+                let off = (d.length() - r)
+                    .abs()
+                    .max(d.dot(c.frame().z().as_vec()).abs());
+                assert!(off <= 1e-9, "{half} {tilt}: {off}");
+            }
+        }
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let (area, [lo, hi]) = area_and_heights(&m, Point3::ORIGIN, up);
+        let flat = 2.0 * r * r * (half - sin * cos);
+        let plan = flat * scx_num::fmath::cos(tilt);
+        let top = r * (1.0 - cos) * scx_num::fmath::sin(tilt);
+        eprintln!("lens {half} {tilt}: area {area} in {plan}..{flat}, {lo}..{hi} of {top}");
+        assert!(
+            area >= plan - 1e-3 && area <= flat + 1e-3,
+            "{half} {tilt}: {area}"
+        );
+        assert!(lo >= -1e-3 && hi <= top + 1e-3, "{half} {tilt}: {lo}..{hi}");
+    }
+}
+
+/// Row PF11841, G1 to the wall of a tube: a rim that waves by less than a corner's turn is
+/// capped about as high as the level one (a half rising by 0.05 of 9 doubled the cap's
+/// height); one with a corner is refused by name.
+#[test]
+fn a_tubes_wavy_end_is_capped_as_its_level_one_or_refused_by_name() {
+    let r = 12.0;
+    let f = askew();
+    let o = Point3::new(-15.0, 30.0, 5.0);
+    let cap = |rise: [f64; 2]| {
+        let sides = halves(o, f, r, rise);
+        let mut st = |k: usize, ts: &[f64]| -> Result<Vec<MatchedStation>, PatchError> {
+            let mut at = plain(&sides)(k, ts)?;
+            for s in &mut at {
+                let d = s.point - o;
+                let out = (d - f[2] * d.dot(f[2])).normalized().unwrap().as_vec();
+                s.across = Some(MatchedAcross {
+                    leave: f[2],
+                    normal: out,
+                    bend: None,
+                    jet: None,
+                });
+            }
+            Ok(at)
+        };
+        fill(&sides, &mut st, &[])
+    };
+    let height = |rise| area_and_heights(&cap(rise).unwrap(), o, f[2]).1[1];
+    let level = height([0.0, 0.0]);
+    for rise in [[0.05, 0.05], [0.12, 0.0], [-0.05, -0.05], [0.6, -0.6]] {
+        let h = height(rise);
+        eprintln!("rise {rise:?}: {h} for the level {level}");
+        assert!(
+            (h - level).abs() <= 0.1 * level,
+            "{rise:?}: {h} for {level}"
+        );
+    }
+    for rise in [[0.4, 0.4], [3.0, 3.0], [3.0, 0.0], [-0.7, -0.7]] {
+        let e = cap(rise).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                PatchError::Unsupported(PatchUnsupported::IsoRimCorner { .. })
+            ),
+            "{rise:?}: {e:?}"
+        );
     }
 }
