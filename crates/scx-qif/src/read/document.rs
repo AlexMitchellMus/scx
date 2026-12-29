@@ -12,6 +12,20 @@ use super::tree::{At, Work, id};
 use super::units::{Units, difference, exact, half_unit, of_direction, scaled};
 use crate::uuid::Uuid;
 
+/// The end of one oriented edge and the start of the next with different vertex numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct LoopGap {
+    /// The document's loop number.
+    pub loop_id: u32,
+    /// Its vertex numbers in traversal order, including at the last-to-first join.
+    pub vertices: [u32; 2],
+    /// Bounds on the distance between the points, in mm after the product's scale.
+    pub distance_mm: Ivl,
+    /// The product's stated distance at which coordinates are distinct, in the same mm.
+    pub model_tolerance_mm: Option<f64>,
+}
+
 /// Why something in a document is not read.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -67,6 +81,9 @@ pub enum Unread {
         /// The accuracy it is built with, mm.
         applied: f64,
     },
+    /// The file gives separate vertices at a break in a loop and does not establish
+    /// that their distance is below its model tolerance.
+    FileLoopGap(LoopGap),
     /// It is read but cannot be built.
     Unbuilt(Box<BuildError>),
 }

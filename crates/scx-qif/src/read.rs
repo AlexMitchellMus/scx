@@ -27,7 +27,7 @@ mod xml;
 
 use scx_p21::units::Units;
 
-pub use document::{NotRead, Unread};
+pub use document::{LoopGap, NotRead, Unread};
 pub use error::{Malformed, Position, ReadError, XmlFault, XmlLimit};
 pub use items::{ExternalItem, ItemDocument, ItemResolution, item_document};
 pub use model::{Model, ModelBody, model};
