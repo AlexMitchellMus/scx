@@ -33,7 +33,8 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, DecisionSite, Licence, Owed};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
-use scx_num::vector2d::Point2;
+use scx_num::frame::Sense;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::Side;
@@ -1906,6 +1907,175 @@ pub(crate) fn wholly_off_face(
         }
     }
     Ok(judged)
+}
+
+/// The largest distance, up to `to`, at which both feet of an equal chamfer of edge `e` still run on
+/// as the edge does (row `PF11519`), and where the first to stop stands: held `d` from the edge along
+/// its face's section in the plane square to it, a foot `F(d)` moves on at the rate `1 - (F - C) . K`,
+/// `K` the edge's curvature vector at `C` (`Tracer::folds`). Where that is zero it stands still, and
+/// past it the foot's line folds over itself. On a plane that is the edge's radius of curvature in
+/// it. The least over the edge and both faces; `None` where every foot runs on up to `to`.
+///
+/// Sampled as every fit's scan is ([`least_along`]): it names a size of a refusal already made.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn bend_fit(
+    body: &Brep,
+    e: EdgeId,
+    to: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, FitSite)>, InsertError> {
+    let Some(edge) = body.edge(e) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(None);
+    };
+    let (lo, hi) = (interval.min(), interval.max());
+    let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+    let mut found: Option<(f64, FitSite)> = None;
+    for (k, &face) in faces.iter().enumerate() {
+        let Some(f) = body.face(face) else { continue };
+        let Some(beside) = faces.get(1 - k.min(1)).and_then(|&g| body.face(g)) else {
+            continue;
+        };
+        // the face lies to the left of its loop's way ([`crate::corner::into_face`])
+        let mut at = None;
+        for u in f.uses() {
+            crate::insert::spend(budget, stop)?;
+            if u.edge().id() == e {
+                at = Some(u);
+                break;
+            }
+        }
+        let Some(u) = at else {
+            continue;
+        };
+        let left = if u.sense() == Sense::Forward {
+            1.0
+        } else {
+            -1.0
+        };
+        let rests = |s: f64, budget: &mut Budget| -> Result<Option<(f64, Point3)>, InsertError> {
+            let j = curve.jet::<1>(lo + s * (hi - lo), Approach::Above);
+            let [d1] = j.d;
+            let mut on = |surface: &Surface| match surface.invert(j.point, None, None, budget, stop)
+            {
+                Ok(inv) => Ok(Some(inv.foot().at)),
+                Err(SurfaceError::Exhausted(x)) => Err(x.into()),
+                Err(SurfaceError::Stopped) => Err(InsertError::Stopped),
+                Err(_) => Ok(None),
+            };
+            let (Some(start), Some(other)) = (on(f.surface())?, on(beside.surface())?) else {
+                return Ok(None);
+            };
+            let Some(way) = d1.normalized().map(|d| d.as_vec() * left) else {
+                return Ok(None);
+            };
+            let Some(bend) = meeting_bend([(f.surface(), start), (beside.surface(), other)], way)
+            else {
+                return Ok(None);
+            };
+            // the march's steps, and as many of the secant rule at its end
+            budget.charge(2 * REST_STEPS as u64)?;
+            Ok(at_rest(f.surface(), start, way, bend, to))
+        };
+        let (least, s) = least_along(
+            &mut |s, budget| {
+                crate::insert::spend(budget, stop)?;
+                Ok(rests(s, budget)?.map_or(f64::INFINITY, |(d, _)| d))
+            },
+            budget,
+        )?;
+        if least.is_finite()
+            && found.is_none_or(|(d, _)| least < d)
+            && let Some((d, at)) = rests(s, budget)?
+        {
+            let at = Some(at);
+            found = Some((d, FitSite { face, at }));
+        }
+    }
+    Ok(found)
+}
+
+/// The curvature vector of the curve two surfaces meet in, at the place `on` each, its unit tangent
+/// `along`: across the tangent, its part on each surface's normal is that surface's normal
+/// curvature. Not read from the edge's own curve, which holds its place to the tolerance and its
+/// second derivative to no bound: it was 0.35 % off on row `PF11519`'s rim. `None` where a surface
+/// has no curvature there or the two are tangent.
+fn meeting_bend(on: [(&Surface, Point2); 2], along: Vec3) -> Option<Vec3> {
+    let [a, b] = on.map(|(surface, uv)| {
+        let side = [Approach::Above; 2];
+        let n = surface.normal(uv, side)?.as_vec();
+        Some((n, surface.normal_curvature(uv, side, along)?.along))
+    });
+    let ((n, k), (m, l)) = (a?, b?);
+    let c = n.dot(m);
+    let v = (n * (k - c * l) + m * (l - c * k)) / (1.0 - c * c);
+    v.length_squared().is_finite().then_some(v)
+}
+
+/// The steps [`at_rest`] marches a foot in: at a sixteenth of a chamfer's size each, the section's
+/// turn in one is small, and the fourth order's error far below the fit margin.
+const REST_STEPS: usize = 16;
+
+/// How far from the point at `start` along the section of `surface` square to the unit `way`, on its
+/// left, the foot `F` first has `(F - C) . bend = 1`, and where; `None` where it has not by `to` or
+/// the surface has no tangent plane on the way. The section is marched in the surface's parameters
+/// by the fourth-order rule at even steps, the last one shortened by the secant rule.
+fn at_rest(
+    surface: &Surface,
+    start: Point2,
+    way: Vec3,
+    bend: Vec3,
+    to: f64,
+) -> Option<(f64, Point3)> {
+    let c = surface.point(start);
+    // the parameters' rate at `uv` along the section at unit speed
+    let rate = |uv: Point2| {
+        let j = surface.jet::<1>(uv, [Approach::Above; 2]);
+        let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+        let n = su.cross(sv);
+        let dir = n.cross(way).normalized()?.as_vec();
+        let nn = n.length_squared();
+        let r = Vec2::new(dir.cross(sv).dot(n) / nn, su.cross(dir).dot(n) / nn);
+        (r.x.is_finite() && r.y.is_finite()).then_some(r)
+    };
+    let step = |uv: Point2, h: f64| {
+        let k1 = rate(uv)?;
+        let k2 = rate(uv + k1 * (0.5 * h))?;
+        let k3 = rate(uv + k2 * (0.5 * h))?;
+        let k4 = rate(uv + k3 * h)?;
+        Some(uv + (k1 + (k2 + k3) * 2.0 + k4) * (h / 6.0))
+    };
+    let past = |uv: Point2| (surface.point(uv) - c).dot(bend) - 1.0;
+    #[allow(clippy::cast_precision_loss)] // REST_STEPS is small
+    let h = to / REST_STEPS as f64;
+    let (mut uv, mut g) = (start, -1.0);
+    for k in 0..REST_STEPS {
+        let next = step(uv, h)?;
+        let g1 = past(next);
+        if g1 >= 0.0 {
+            let ([mut a, mut b], [mut ga, mut gb]) = ([0.0, h], [g, g1]);
+            for _ in 0..REST_STEPS {
+                let m = a + (b - a) * (-ga / (gb - ga)).clamp(0.01, 0.99);
+                let gm = past(step(uv, m)?);
+                if gm >= 0.0 {
+                    (b, gb) = (m, gm);
+                } else {
+                    (a, ga) = (m, gm);
+                }
+            }
+            #[allow(clippy::cast_precision_loss)] // k < REST_STEPS
+            let done = k as f64 * h;
+            return Some((done + a, surface.point(step(uv, a)?)));
+        }
+        (uv, g) = (next, g1);
+    }
+    None
 }
 
 /// The least of `f` over `[0, 1]` and where it is, as the pin finds it: at the [`STEPS`] + 1

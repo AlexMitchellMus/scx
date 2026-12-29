@@ -3,9 +3,14 @@
 //! points' relative allowance is 7 mm3 on this body and the whole chamfer removes less than 9.
 //! And the breakout edges chamfered over a chamfered cut (PF8623).
 
+use scx_blend::{BlendAsk, Chamfer, InsertError, Size};
+use scx_brep::Document;
+use scx_brep::op::PlainCx;
 use scx_lab::case::Value;
-use scx_lab::run::{Mode, run_mode_body};
+use scx_lab::run::{Mode, blend_targets, run_mode_body};
 use scx_lab::{Point, load};
+use scx_num::units::Length;
+use scx_surface::blend::Section;
 
 const CASE: &str = include_str!("../cases/angled_corner_block.rhai");
 
@@ -423,4 +428,42 @@ fn chamfers_round_the_rims_corners_run_over_each_others_edges() {
         }
     }
     assert!(off.is_empty(), "{off:#?}");
+}
+
+/// PF11519: past the bend of the bore's rim the chamfer is refused with one size whatever was asked:
+/// the sampled bend fit less the accuracy margin, checked by planning. The rim, between the bore and
+/// the cut's round, bends there at about 2.6933 (its curvature from the two faces', the foot along
+/// the bore).
+#[test]
+fn a_chamfer_past_the_rims_bend_names_the_sampled_fit() {
+    let p: Point = [
+        ("hole", Value::Text("chamfer".to_string())),
+        ("hole_size", Value::Num(2.7)),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    let case = load(CASE, &p).unwrap_or_default();
+    let last = case.nodes.len() - 1;
+    let (body, edges) =
+        blend_targets(&case, last, Mode::Sample).unwrap_or_else(|e| panic!("{e:?}"));
+    for size in [2.7, 3.0, 4.0] {
+        let ask = BlendAsk {
+            edges: edges.clone(),
+            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(size))),
+            section: Section::Chord,
+        };
+        let doc = Document::default();
+        let refused = scx_blend::blend(&body, &[ask], &mut PlainCx::new().cx(&doc));
+        let Err(InsertError::TooLarge {
+            edge,
+            fits,
+            site: Some(_),
+        }) = refused
+        else {
+            panic!("{size}: {:?}", refused.map(|_| ()));
+        };
+        assert!(edges.contains(&edge), "{size}: {edge:?}");
+        assert!((fits - 2.683_288).abs() < 2e-6, "{size}: {fits}");
+    }
 }
