@@ -17,12 +17,12 @@ use scx_offset::{Join, shell};
 use scx_surface::{Surface, blend::Section};
 
 /// The volume of the block of 0.6 x 0.4 x 0.25, `t` off its sides and top: its uprights' rounds of
-/// 0.08 and its top's of 0.02 are smaller by `t`, the top's a corner from 0.02 on.
-fn crowned(t: f64) -> f64 {
+/// `upright` and its top's of 0.02 are smaller by `t`, the top's a corner from 0.02 on.
+fn crowned(upright: f64, t: f64) -> f64 {
     let (a, b, big, r) = (
         0.6 - 2.0 * t,
         0.4 - 2.0 * t,
-        0.08 - t,
+        upright - t,
         (0.02_f64 - t).max(0.0),
     );
     // a level `s` inside the walls: its area is `a b - (4 - pi) big^2` less `q s` and with `k s^2`
@@ -117,7 +117,7 @@ fn a_wall_past_the_top_s_round_hollows_a_small_block_anywhere() {
             let tight = scx_mass::RelAccuracy::new(1e-9).unwrap();
             let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
             let v = scx_mass::volume(&made, tight, &mut scratch, &mut budget, &Stop::new());
-            let (v, want) = (v.unwrap().value, crowned(0.0) - crowned(t));
+            let (v, want) = (v.unwrap().value, crowned(0.08, 0.0) - crowned(0.08, t));
             // the coordinates' own rounding there, over the walls' area
             let off = 1e-9 + 4e-16 * o.x.abs().max(o.y.abs());
             assert!((v - want).abs() < off, "{at:?} {t}: {v} for {want}");
@@ -174,9 +174,18 @@ fn rounds_used_up_together_go_far_out_as_at_the_origin() {
             let (made, said) = hollowed(&body, low, t).unwrap();
             assert_eq!((made.faces().len(), said), (faces, 0), "{at:?} {t}");
         }
-        let left = hollowed(&body, low, 0.0209).map(|(made, said)| (made.faces().len(), said));
+        let left = hollowed(&body, low, 0.0209);
         if at == [0.0; 3] {
-            assert_eq!(left, Ok((27, 0)));
+            let (made, said) = left.unwrap();
+            assert_eq!((made.faces().len(), said), (27, 0));
+            let tight = scx_mass::RelAccuracy::new(1e-12).unwrap();
+            let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
+            let v = scx_mass::volume(&made, tight, &mut scratch, &mut budget, &Stop::new());
+            let v = v.unwrap().value;
+            // the crown less a straight prism 0.2291 high with corners of 1e-5
+            let want = crowned(0.02091, 0.0) - crowned(0.02091, 0.0209);
+            assert!((want - 0.013_932_066_959_340_184).abs() < 1e-16, "{want}");
+            assert!((v - want).abs() < 1e-13, "{v} for {want}");
         } else {
             assert!(left.is_err(), "{at:?}");
         }

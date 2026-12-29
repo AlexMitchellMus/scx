@@ -10735,5 +10735,5 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: 57500 - 625 pi mm3 at scale 1. The walls touch at one point where the rim meets the edge. At `g` = 1e-5, exactly the resolution, a wall stands; at -1e-5 the draft opens the hole.
 - solidcore (pin 97225bb2a3, fixes on and off, run, 108 rows): right at `g` = 0 with the seam well away from the touch. With the seam at the touch or beside it, `WallsTouch` (`LoopsCross` at scale 1000), and `Unsound` at -1e-6 and -1e-5. At 1e-5 `WallsTouch` at every seam. At scale 1000 with the seam well away, `LoopsCross` from -1e-6 to -1e-4. SolidCraft's own drill puts the seam at 0.6131 rad, so its users do not see the first.
 - Siblings, run: the touch of a cone's rim, a boss's foot and a leaning hole's rim is refused at every seam tried.
-- scx (PF10293): one answer for every seam: a touch within the resolution, a wall from 1e-5, a cut where the walls cut each other as deep as the resolution.
+- scx (PF10293): one answer for every seam where the side is drafted: a touch within the resolution, a wall from 1e-5, a cut where the walls cut each other as deep as the resolution.
 - Evidence: crates/scx-offset/tests/walls_touch_hole.rs.

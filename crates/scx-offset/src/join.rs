@@ -62,7 +62,7 @@ use scx_check::{Finding, Placed, Undecided};
 use scx_curve::Curve;
 use scx_local::{
     LocalCause, LocalDefect, LocalError, LocalRefusal, MoveRefusal, Offsetting, ReplaceRefusal,
-    ReplaceUnsupported, region_of, touching_loops_hold,
+    ReplaceUnsupported, loops_bound, touching_loops_hold,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, DecisionSite, Owed, Proofs};
@@ -3473,7 +3473,7 @@ fn in_plane(face: Face<'_>) -> Option<Vec<Vec<Segment>>> {
 /// replacement judges them ([`touching_loops_hold`]). Loops that touch anywhere else bound
 /// no face there, as the pin refuses them, by how they meet ([`contact_of`]).
 fn plane_loops_hold(body: &Brep, f: FaceId) -> Loops {
-    let Some(loops) = body.face(f).and_then(in_plane) else {
+    let Some((face, loops)) = body.face(f).and_then(|x| Some((x, in_plane(x)?))) else {
         return Loops::Hold;
     };
     if loops.is_empty() {
@@ -3486,7 +3486,14 @@ fn plane_loops_hold(body: &Brep, f: FaceId) -> Loops {
     if one && crate::polygons::convex_ring(&outer, res.zone().mm()) {
         return Loops::Hold;
     }
-    let read = region_of(core::iter::once(outer).chain(holes).collect(), res);
+    let read = match face.surface() {
+        Surface::Plane(p) => loops_bound(
+            core::iter::once(outer).chain(holes).collect(),
+            p.frame(),
+            res,
+        ),
+        _ => return Loops::Hold,
+    };
     if read.is_ok() || touching_loops_hold(body, f) == Some(true) {
         return Loops::Hold;
     }

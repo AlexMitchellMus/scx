@@ -314,6 +314,15 @@ fn the_bands_hold_at_their_boundaries_on_a_dyadic_zone() {
                     let want = PI * (800.0 - (r * r - s * s) * h);
                     let got = vol(&made.body);
                     assert!((got - want).abs() < 1e-9 * want, "{case}: {got} for {want}");
+                    // the check cannot tell the vertices one zone apart, and that alone
+                    let check = with_zone(zone, |cx| {
+                        scx_check::check(&made.body, cx, scx_check::Scope::Full).unwrap()
+                    });
+                    let near = |u: &scx_check::Undecided| {
+                        matches!(u, scx_check::Undecided::VerticesWithinCoincidence { .. })
+                    };
+                    let only = check.list.is_empty() && check.undecided.iter().all(near);
+                    assert!(only, "{case}: {check:?}");
                 }
                 // the box's route builds none under the intersection tolerance: refused by the
                 // room test with no number (`NoRoom`, row PF6031)

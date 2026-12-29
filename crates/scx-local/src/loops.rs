@@ -18,12 +18,12 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
-use scx_num::units::{Length, Resolution};
+use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_planar::{InnerLine, PlanarError, Region, Segment};
+use scx_planar::{InnerLine, PlanarError, Segment};
 use scx_ssi::general::Implicit;
 use scx_surface::Surface;
 /// Face `face`'s loops as plane segments, outer first, one segment a use: `None` when the face
@@ -971,34 +971,52 @@ fn run_on(a: &Segment, b: &Segment) -> Option<Segment> {
     }
 }
 
-/// The region `loops` bound, the outer first. What is exactly the resolution stays: a wall that
-/// thick is one, so the region is read at the resolution less the rounding of the loops' own
-/// coordinates, by which the wall's stored places may stand nearer.
+/// Whether `loops`, the outer first, bound a region of the plane of `fr`, whose coordinates they
+/// are in: a verdict only. What is exactly the resolution stays: a wall that thick is one. Every
+/// comparison is at `res`, and two segments exactly that far apart hold by the error of their own
+/// separation ([`scx_planar::loops_hold`], [`place_error`]).
 ///
 /// # Errors
 ///
-/// As [`Region::new`]; [`PlanarError::Touching`] and the like only where the loops are nearer.
-pub fn region_of(mut loops: Vec<Vec<Segment>>, res: Resolution) -> Result<Region, PlanarError> {
-    let zone = res.zone().mm();
-    let places = loops
-        .iter()
-        .flatten()
-        .flat_map(|s| [s.start(), s.end()])
-        .flat_map(|p| [p.x, p.y]);
-    let held = Length::from_mm(zone - rounding_at(places, zone));
-    let res = Resolution::new(held).unwrap_or(res);
-    let outer = if loops.is_empty() {
-        Vec::new()
-    } else {
-        loops.remove(0)
-    };
-    Region::new(outer, loops, res)
+/// As [`Region::new`](scx_planar::Region::new).
+pub fn loops_bound(
+    loops: Vec<Vec<Segment>>,
+    fr: &Frame,
+    res: Resolution,
+) -> Result<(), PlanarError> {
+    let free = |_| Ok::<(), core::convert::Infallible>(());
+    match loops_bound_until(loops, fr, res, free) {
+        Ok(verdict) => verdict,
+        Err(never) => match never {},
+    }
 }
 
-/// How far places of these coordinates may stand off by rounding, half the resolution at most.
-pub(crate) fn rounding_at(coordinates: impl Iterator<Item = f64>, zone: f64) -> f64 {
-    let size = coordinates.fold(1.0_f64, |m, x| m.max(x.abs()));
-    (64.0 * f64::EPSILON * size).min(0.5 * zone)
+/// [`loops_bound`], given up where `go_on` fails: it is asked before each step, with its work.
+pub(crate) fn loops_bound_until<E>(
+    loops: Vec<Vec<Segment>>,
+    fr: &Frame,
+    res: Resolution,
+    go_on: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Result<(), PlanarError>, E> {
+    scx_planar::loops_hold(loops, res, place_error(fr), go_on)
+}
+
+/// How far a place in the coordinates of `fr` may stand off along a direction there by rounding.
+///
+/// A place is stored in space to half an ulp of each coordinate, and its plane coordinates are
+/// sums of three products of the difference from the frame's origin, each step rounded once more:
+/// under four `EPSILON` of what each space coordinate is summed from. Only the coordinates the
+/// direction runs along count, by how much it runs along them.
+pub(crate) fn place_error(fr: &Frame) -> impl Fn(Point2, Vec2) -> f64 {
+    let (o, x, y) = (fr.origin(), fr.x().as_vec(), fr.y().as_vec());
+    move |p, n| {
+        let across = x * n.x + y * n.y;
+        let size = |o: f64, x: f64, y: f64| o.abs() + (x * p.x).abs() + (y * p.y).abs();
+        4.0 * f64::EPSILON
+            * (across.x.abs() * size(o.x, x.x, y.x)
+                + across.y.abs() * size(o.y, x.y, y.y)
+                + across.z.abs() * size(o.z, x.z, y.z))
+    }
 }
 
 /// `seg` less the length `s` at its start and its end, where asked: `None` where it is not
@@ -1528,7 +1546,7 @@ fn hulls_apart(a: &[Point2], b: &[Point2], pad: f64) -> bool {
 /// A box `[x_lo, x_hi, y_lo, y_hi]` holding segment `seg`, grown by `pad`: a line's ends,
 /// an arc's [`hull`] (its whole circle if it has none), a circle's circle, an ellipse's
 /// circle on its longer semi-axis, a cubic's control points.
-fn seg_box(seg: &Segment, pad: f64) -> [f64; 4] {
+pub(crate) fn seg_box(seg: &Segment, pad: f64) -> [f64; 4] {
     let round = |c: Point2, r: f64| [c.x - r, c.x + r, c.y - r, c.y + r];
     let pts = |p: &[Point2]| {
         p.iter().fold(
@@ -3488,7 +3506,7 @@ pub(crate) mod tests {
                         .collect()
                 })
                 .collect();
-            Region::new(loops.remove(0), holes, res)
+            scx_planar::Region::new(loops.remove(0), holes, res)
                 .unwrap()
                 .holds_lines(&lines)
         };
@@ -3550,7 +3568,7 @@ pub(crate) mod tests {
                 mut loops, lines, ..
             } = fold_lines(vec![uses], tol).unwrap();
             assert_eq!((loops[0].len(), lines.len()), (6, 2));
-            Region::new(loops.remove(0), Vec::new(), res)
+            scx_planar::Region::new(loops.remove(0), Vec::new(), res)
                 .unwrap()
                 .holds_lines(&lines)
         };

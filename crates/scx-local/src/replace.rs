@@ -197,7 +197,7 @@ use shared_corner::{Choice, CornerEdge};
 
 use crate::feet::Feet;
 use crate::loops::{
-    BoxVerdict, Lobes, UvLoops, loops_apart, plane_held_loops, plane_loops, region_of,
+    BoxVerdict, Lobes, UvLoops, loops_apart, loops_bound, plane_held_loops, plane_loops,
     uv_boxes_apart, uv_loops,
 };
 use crate::turns::past;
@@ -2329,7 +2329,7 @@ fn judged(
 /// The refusal, where they are found to cross or touch.
 fn plane_holds(face: Face<'_>, crossings: Crossings, res: Resolution) -> Result<bool, LocalError> {
     let f = face.id();
-    let Some(loops) = plane_held_loops(face) else {
+    let (Surface::Plane(plane), Some(loops)) = (face.surface(), plane_held_loops(face)) else {
         return Ok(false);
     };
     if loops.is_empty() || loops_apart(&loops, LOOP_BOX_PAD * res.zone().mm()) {
@@ -2339,7 +2339,7 @@ fn plane_holds(face: Face<'_>, crossings: Crossings, res: Resolution) -> Result<
         touches_hold(f, &lobes, res)?;
         return Ok(true);
     }
-    match region_of(loops, res) {
+    match loops_bound(loops, plane.frame(), res) {
         Err(PlanarError::Crossing { a, b } | PlanarError::Touching { a, b })
             if a.in_loop == b.in_loop =>
         {
@@ -2356,7 +2356,7 @@ fn plane_holds(face: Face<'_>, crossings: Crossings, res: Resolution) -> Result<
             | PlanarError::HoleOutside { .. }
             | PlanarError::HoleInHole { .. },
         ) if crossings == Crossings::Refused => Err(ReplaceRefusal::LoopsCross { face: f }.into()),
-        Ok(_) | Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) => Ok(true),
+        Ok(()) | Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) => Ok(true),
         Err(_) => Ok(false),
     }
 }

@@ -41,6 +41,7 @@ mod loop_corner;
 mod loop_crossing;
 mod loop_lines;
 mod loop_offset;
+mod loops_hold;
 mod loose_back;
 mod loose_checked;
 mod loose_contract;

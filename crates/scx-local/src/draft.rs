@@ -104,6 +104,7 @@ use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::expansion::{Expansion, difference3, dot3, vec3};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -836,13 +837,13 @@ fn draft_open(
     // A face whose loops now cross is rebuilt from the stretches that bound it, the pin's
     // `resolve_crossing_loops` on its offset faces (`crossing` module docs), before the
     // checks read the body.
-    let (rebuilt, cut) = crate::crossing::resolved(&replaced.body, &touched, &BTreeSet::new(), cx)?;
+    let (rebuilt, crossed) =
+        crate::crossing::resolved(&replaced.body, &touched, &BTreeSet::new(), cx)?;
     let (replaced, caps) = match rebuilt {
         Some(r) => {
             // The faces rebuilt: their surfaces cap the band the drafted faces sweep.
-            let caps: Vec<Surface> = touched
+            let caps: Vec<Surface> = crossed
                 .iter()
-                .filter(|&&f| cut.contains(&f) || crate::crossing::loops_cross(&replaced.body, f))
                 .filter(|&&f| !crate::crossing::loops_cross(&r.body, f))
                 .filter_map(|&f| r.body.face(f).map(|x| x.surface().clone()))
                 .collect();
@@ -1983,7 +1984,14 @@ fn sections_meet(
         },
     };
     let on_both = |work: &mut Work<'_, '_>, p: Point3| -> Result<bool, LocalError> {
-        Ok(at.is_none_or(|t| !t.holds(p)) && on_face(work, d, p)? && on_face(work, g, p)?)
+        if let Some(touch) = at {
+            if touch.holds(p) {
+                return Ok(false);
+            }
+            pay_walk(work, d)?;
+            pay_walk(work, g)?;
+        }
+        Ok(on_face(work, d, p)? && on_face(work, g, p)?)
     };
     for &p in &points {
         if on_both(work, p)? {
@@ -1993,19 +2001,35 @@ fn sections_meet(
     for piece in &curves {
         let mut cuts = Vec::new();
         for (f, pair) in [(d, g), (g, d)] {
+            if at.is_some() {
+                pay_walk(work, f)?;
+            }
             cuts.extend(edge_cuts(work, (d, g), f, pair, piece)?);
         }
-        cuts.sort_by(f64::total_cmp);
-        cuts.dedup();
-        let (t0, t1) = (piece.span.min(), piece.span.max());
-        let mut at = t0;
-        let mut tests = Vec::with_capacity(2 * cuts.len() + 1);
-        for &t in cuts.iter().filter(|&&t| t > t0 && t < t1) {
-            tests.push(0.5 * (at + t));
-            tests.push(t);
-            at = t;
+        // Where the meet leaves the touch: each part between two cuts is then all within it or
+        // all out of it, as it is all on a face or all off it. The leaving itself is no part.
+        let mut leaves = Vec::new();
+        if let Some(touch) = at {
+            let Some(found) = leaving(work, touch, piece)? else {
+                return Ok(true);
+            };
+            leaves = found;
         }
-        tests.push(0.5 * (at + t1));
+        let mut ends: Vec<(f64, bool)> = cuts.into_iter().map(|t| (t, true)).collect();
+        ends.extend(leaves.into_iter().map(|t| (t, false)));
+        ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+        ends.dedup_by(|b, a| a.0.to_bits() == b.0.to_bits() && !b.1);
+        let (t0, t1) = (piece.span.min(), piece.span.max());
+        let mut from = t0;
+        let mut tests = Vec::with_capacity(2 * ends.len() + 1);
+        for &(t, asked) in ends.iter().filter(|e| e.0 > t0 && e.0 < t1) {
+            tests.push(0.5 * (from + t));
+            if asked {
+                tests.push(t);
+            }
+            from = t;
+        }
+        tests.push(0.5 * (from + t1));
         for t in tests {
             if on_both(work, piece.curve.point(t))? {
                 return Ok(true);
@@ -2013,6 +2037,64 @@ fn sections_meet(
         }
     }
     Ok(false)
+}
+
+/// Pays for one walk over the uses of face `f`.
+fn pay_walk(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> {
+    let face = work.body.face(f).ok_or(LocalRefusal::NoFace(f))?;
+    crate::crossing::pay_uses(face, work.budget, work.stop)
+}
+
+/// The parameters over `piece`'s span where it leaves the touch `at` ([`AtTouch::ends`]); `None`
+/// where they are not found.
+fn leaving(
+    work: &mut Work<'_, '_>,
+    at: &AtTouch,
+    piece: &IntersectionCurve,
+) -> Result<Option<Vec<f64>>, LocalError> {
+    let (c, span) = (&piece.curve, &piece.span);
+    let mut out = Vec::new();
+    for (o, n) in at.ends() {
+        let Some(frame) = Frame::toward_first(o, n.as_vec(), &[Vec3::X, Vec3::Y]) else {
+            return Ok(None);
+        };
+        let plane = Plane::new(frame);
+        // The part of the plane the piece may reach.
+        let mut reach = 1.0_f64;
+        for d in [plane.frame().x(), plane.frame().y()] {
+            let ends =
+                c.ends_along_within(span.min(), span.max(), d.as_vec(), work.budget, work.stop)?;
+            let Some(ends) = ends else {
+                return Ok(None);
+            };
+            for p in ends {
+                reach = reach.max(2.0 * (p - o).dot(d.as_vec()).abs());
+            }
+        }
+        let Some(part) = Extent2d::from_bounds(-reach, -reach, reach, reach) else {
+            return Ok(None);
+        };
+        let hits = match intersect_curve(
+            c,
+            span,
+            &Surface::Plane(plane),
+            &part,
+            work.res,
+            work.budget,
+            work.stop,
+        ) {
+            Ok(hits) => hits,
+            Err(SurfaceError::NurbsIntersection) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        for h in hits {
+            match h {
+                CurveSurfaceHit::Point { t, .. } => out.push(t),
+                CurveSurfaceHit::Overlap { t } => out.extend([t.min(), t.max()]),
+            }
+        }
+    }
+    Ok(Some(out))
 }
 
 /// The parameters over `piece`'s span where it (on face `f`'s surface and `pair`'s) crosses

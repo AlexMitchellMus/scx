@@ -448,12 +448,13 @@ fn no_offset_reports_more_work_than_its_limit() {
     // Both read what the move closes on the way: 85, and 53 for a pocket.
     // And it reads the walls beside the floor for one passed whole (row PF11257), each up to its first edge
     // that is not: 17 to 67 units.
+    // Offset over a bore, the faces of two loops are read for loops that touch or cross: 126 (PF10293).
     let pinned = [
         ("slot past a bore", "offset", 860, 0),
         ("slot past a bore", "move", 1199, 0),
         ("pocket past a bore", "offset", 609, 2),
         ("pocket past a bore", "move", 905, 0),
-        ("slot over a bore", "offset", 562, 0),
+        ("slot over a bore", "offset", 688, 0),
         ("slot over a bore", "move", 730, 0),
         ("slot", "offset", 643, 0),
         ("slot", "move", 426, 0),
