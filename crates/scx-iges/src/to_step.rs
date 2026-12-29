@@ -69,9 +69,6 @@ const MAX_CURVE_WORK: usize = 4 * MAX_ENTITIES;
 pub const MAX_TRIM_GAP: f64 = 0.1;
 /// ...and a gap must also be at most this share of the shorter piece on either side.
 const MAX_TRIM_GAP_SHARE: f64 = 0.05;
-/// The most a placement may stretch or shear (a share of its scale) and still place a surface
-/// given by radii or by a turn: past what rounding in the file leaves.
-const MAX_DISTORTION: f64 = 1e-4;
 
 fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -190,27 +187,42 @@ impl Xf {
         let two = |k: i32| fmath::powi(2.0, k);
         fmath::cbrt(det.abs() * two(power.rem_euclid(3))) * two(power.div_euclid(3))
     }
-    /// The axis and reference direction of a circle or an ellipse in the definition plane, once
-    /// placed: the curve runs from the image of `+x` to that of `+y` about its axis, so under a
-    /// map that mirrors the axis is the image of `-z`.
-    fn conic_axes(&self) -> Option<[V3; 2]> {
-        let up = if self.mirrors() { -1.0 } else { 1.0 };
-        Some([
-            unit(self.dir([0.0, 0.0, up]))?,
-            unit(self.dir([1.0, 0.0, 0.0]))?,
-        ])
+    /// The definition plane once placed, for a circle or an ellipse in it.
+    fn conic(&self) -> Option<Conic> {
+        let (x, y) = (self.dir([1.0, 0.0, 0.0]), self.dir([0.0, 1.0, 0.0]));
+        // Over the size of the larger one: the square of a scale need not be a number.
+        let k = power_of_two(x.into_iter().chain(y).fold(0.0, |m: f64, v| m.max(v.abs())));
+        let area = cross(mul(x, 1.0 / k), mul(y, 1.0 / k));
+        let (axis, along) = (unit(area)?, unit(x)?);
+        let scale = norm(area).sqrt() * k;
+        Some(Conic {
+            axis,
+            along,
+            scale,
+            off: [
+                norm(sub(x, mul(along, scale))),
+                norm(sub(y, mul(cross(axis, along), scale))),
+            ],
+        })
     }
-    /// How far the map is from keeping shape, as a share of its scale: 0 for a turn, a mirror,
-    /// one scale and shifts, more for a stretch or a shear, infinite for one that flattens.
-    fn distortion(&self) -> f64 {
+    /// How far the map is from keeping shape, as a share of its scale: no length changes by more
+    /// than this against the scale. 0 for a turn, a mirror, one scale and shifts; infinite for a
+    /// map that flattens or changes lengths by about a tenth or more.
+    fn strain(&self) -> f64 {
         let k = self.scale();
         if !(k > 0.0 && k.is_finite() && k.recip().is_finite()) {
             return f64::INFINITY;
         }
         let [a, b, c] = self.columns().map(|v| mul(v, 1.0 / k));
-        let stretch = [a, b, c].map(|v| (norm(v) - 1.0).abs());
-        let shear = [dot(a, b), dot(b, c), dot(c, a)].map(f64::abs);
-        stretch.into_iter().chain(shear).fold(0.0, f64::max)
+        // The squares of the three stretches, less 1, are together no more than this.
+        let own = [a, b, c].map(|v| dot(v, v) - 1.0);
+        let mixed = [dot(a, b), dot(b, c), dot(c, a)];
+        let off = (dot(own, own) + 2.0 * dot(mixed, mixed)).sqrt();
+        if off < 0.2 {
+            off / (1.0 + (1.0 - off).sqrt())
+        } else {
+            f64::INFINITY
+        }
     }
     /// The unit normal of the image of a plane with normal `n`, on the side `n`'s own image is
     /// on. It is that image only under a map that keeps shape.
@@ -228,6 +240,40 @@ impl Xf {
         ]
         .map(f64::to_bits)
     }
+}
+
+/// The image of the definition plane under a map: a circle of radius 1 in it goes to the ellipse
+/// with the images of its axes for half diameters, which the circle of radius `scale` about
+/// `axis` from `along` misses by no more than the sum of `off`.
+struct Conic {
+    /// The image plane's normal: the curve runs from the image of `+x` to that of `+y` about it,
+    /// also under a map that mirrors.
+    axis: V3,
+    along: V3,
+    scale: f64,
+    /// How far each half diameter is from the one of `scale` in its place.
+    off: [f64; 2],
+}
+
+/// The greatest `far` over a curve between `ends`, or more; `far` is the distance from a point or
+/// a line. No bound for a curve this reader does not write.
+fn reach(curve: &Curve, ends: [V3; 2], far: impl Fn(V3) -> f64) -> f64 {
+    match curve {
+        Curve::Line { .. } => ends.map(far).into_iter().fold(0.0, f64::max),
+        Curve::Circle { position, radius } => far(position.origin) + radius,
+        Curve::Ellipse {
+            position,
+            semi_axis_1,
+            semi_axis_2,
+        } => far(position.origin) + semi_axis_1.max(*semi_axis_2),
+        Curve::BSpline(b) => b.points.iter().map(|p| far(*p)).fold(0.0, f64::max),
+        _ => f64::INFINITY,
+    }
+}
+
+/// The distance of `p` from the line through `o` along the unit `d`.
+fn from_axis(p: V3, o: V3, d: V3) -> f64 {
+    norm(cross(sub(p, o), d))
 }
 
 /// A rational B-spline curve (homogeneous points), evaluated by de Boor's algorithm.
@@ -579,19 +625,17 @@ impl<'f> Tr<'f> {
             }
             100 => {
                 let arc = self.arc(seq)?;
-                if !self.keeps(&x, arc.rad) {
+                let Some(on) = self.keeps(&x, [arc.rad; 2]) else {
                     return self.stretched_arc(seq, &arc, &x);
-                }
+                };
                 let CircArc { c, rad, a0, a1 } = arc;
                 let at = |t: f64| {
                     let (s, co) = fmath::sin_cos(t);
                     x.point([c[0] + rad * co, c[1] + rad * s, c[2]])
                 };
-                let bad = || self.bad(seq, Malformed::Degenerate);
-                let [z, xa] = x.conic_axes().ok_or_else(bad)?;
                 let circle = Curve::Circle {
-                    position: placement(x.point(c), z, xa),
-                    radius: rad * x.scale(),
+                    position: placement(x.point(c), on.axis, on.along),
+                    radius: rad * on.scale,
                 };
                 Ok(vec![Seg::along(circle, |t| at(a0 + (a1 - a0) * t))])
             }
@@ -640,7 +684,7 @@ impl<'f> Tr<'f> {
                 while t1 <= t0 + 1e-12 {
                     t1 += core::f64::consts::TAU;
                 }
-                if !self.keeps(&x, ra.max(rb)) {
+                let Some(on) = self.keeps(&x, [ra, rb]) else {
                     // The ellipse is the unit circle stretched to its semi-axes.
                     let round = Xf([
                         [ra, 0.0, 0.0, 0.0],
@@ -654,15 +698,13 @@ impl<'f> Tr<'f> {
                         a1: t1,
                     };
                     return self.stretched_arc(seq, &arc, &x.then(&round));
-                }
+                };
                 let at = |t: f64| {
                     let (sn, co) = fmath::sin_cos(t);
                     x.point([ra * co, rb * sn, zt])
                 };
-                let bad = || de.refuse(Malformed::Degenerate);
-                let [z, xa] = x.conic_axes().ok_or_else(bad)?;
-                let position = placement(x.point([0.0, 0.0, zt]), z, xa);
-                let k = x.scale();
+                let position = placement(x.point([0.0, 0.0, zt]), on.axis, on.along);
+                let k = on.scale;
                 let curve = if (ra - rb).abs() < 1e-12 * ra {
                     Curve::Circle {
                         position,
@@ -681,15 +723,64 @@ impl<'f> Tr<'f> {
         }
     }
 
-    /// Whether `x` keeps the shape of a curve `size` across, to the sewing tolerance.
-    fn keeps(&self, x: &Xf, size: f64) -> bool {
-        let size = size * x.scale();
-        size.is_finite() && x.distortion() * size <= self.tol.max(size * 1e-9)
+    /// Whether a shape drawn within `off` mm of the placed one, `size` mm across, stands for it:
+    /// within the sewing tolerance, or the rounding of numbers that large.
+    fn close(&self, off: f64, size: f64) -> bool {
+        size.is_finite() && off <= self.tol.max(size * 1e-12)
+    }
+
+    /// Where `x` puts an ellipse of half diameters `radii` along x and y, if an ellipse of those
+    /// half diameters times one scale stands for it.
+    fn keeps(&self, x: &Xf, radii: [f64; 2]) -> Option<Conic> {
+        let on = x.conic()?;
+        let off = radii[0] * on.off[0] + radii[1] * on.off[1];
+        let size = radii[0].max(radii[1]) * on.scale;
+        self.close(off, size).then_some(on)
+    }
+
+    /// Refuses a surface given by its radii or by a turn (`seq`) that `x` stretches out of its
+    /// form: `share` times the strain, over `size` before the placement, bounds how far the one
+    /// written is from the one placed. The axis is placed exactly; a radius is off by the strain
+    /// `e`, a direction square to the axis and the axis' own by `e` each, and what those leave of
+    /// second order is under `4 e` of the first.
+    fn keeps_round(&self, seq: i64, x: &Xf, share: f64, size: f64) -> R<()> {
+        let (e, size) = (x.strain(), size.abs() * x.scale());
+        if self.close(share * e * (1.0 + 4.0 * e) * size, size) {
+            Ok(())
+        } else {
+            Err(self.bad(seq, Malformed::Degenerate))
+        }
+    }
+
+    /// [`Tr::keeps_round`] for a cone (194), as far from its axis as the face's `edges` go: a
+    /// curve and its ends each. It widens without end, but a face of it goes no farther from the
+    /// axis than its boundary.
+    fn keeps_cone<'c>(
+        &self,
+        seq: i64,
+        xf: &Xf,
+        edges: impl Iterator<Item = (&'c Curve, [V3; 2])>,
+    ) -> R<()> {
+        if self.de(seq)?.typ != 194 {
+            return Ok(());
+        }
+        let x = xf.then(&self.own_xf(seq)?);
+        let o = self.point_entity(self.i(seq, 1)?, &x)?;
+        let z = self.dir_entity(self.i(seq, 2)?, &x)?;
+        let widest = edges
+            .map(|(c, ends)| reach(c, ends, |p| from_axis(p, o, z)))
+            .fold(0.0, f64::max);
+        // Square to the wall, a place `rho` from the axis is off by its own radius' error, by its
+        // place along the axis (`e` of the way from the apex, no more than `e rho` across the
+        // wall) and by what a turned radius has along it, `2 e rho`; the apex by `e` of the radius
+        // given.
+        let given = self.n(seq, 3)? * self.unit;
+        self.keeps_round(seq, &x, 1.0, 4.0 * widest / x.scale() + given)
     }
 
     /// The arc placed by a map that stretches it: no circle, but exactly a B-spline.
     fn stretched_arc(&mut self, seq: i64, arc: &CircArc, x: &Xf) -> R<Vec<Seg>> {
-        if !x.distortion().is_finite() {
+        if x.conic().is_none() {
             return Err(self.bad(seq, Malformed::Degenerate));
         }
         self.spline_seg(seq, arc.nurbs(x))
@@ -737,14 +828,25 @@ impl<'f> Tr<'f> {
     fn revolved_arc(&self, seq: i64, xf: &Xf, o: V3, d: V3) -> R<Surface> {
         let x = xf.then(&self.own_xf(seq)?);
         let arc = self.arc(seq)?;
-        let n = unit(x.dir([0.0, 0.0, 1.0])).ok_or_else(|| self.bad(seq, Malformed::Degenerate))?;
-        let (centre, rad) = (x.point(arc.c), arc.rad * x.scale());
+        let spun = |arc: &CircArc| Surface::Revolution {
+            profile: Arc::new(arc.nurbs(&x).curve()),
+            axis: Axis1 {
+                origin: o,
+                direction: Some(d),
+            },
+        };
+        let Some(on) = self.keeps(&x, [arc.rad; 2]) else {
+            return match x.conic() {
+                Some(_) => Ok(spun(&arc)),
+                None => Err(self.bad(seq, Malformed::Degenerate)),
+            };
+        };
+        let (n, centre, rad) = (on.axis, x.point(arc.c), arc.rad * on.scale);
         let off = sub(centre, o);
         let h = dot(off, d);
         let rho = norm(sub(off, mul(d, h)));
         let tol = self.tol.max(rad * 1e-9);
-        let round = self.keeps(&x, arc.rad);
-        if round && dot(n, d).abs() < 1e-7 && dot(off, n).abs() <= tol {
+        if dot(n, d).abs() < 1e-7 && dot(off, n).abs() <= tol {
             let position = placement(add(o, mul(d, h)), d, perp(d));
             if rho <= tol {
                 return Ok(Surface::Sphere {
@@ -760,13 +862,7 @@ impl<'f> Tr<'f> {
                 });
             }
         }
-        Ok(Surface::Revolution {
-            profile: Arc::new(arc.nurbs(&x).curve()),
-            axis: Axis1 {
-                origin: o,
-                direction: Some(d),
-            },
-        })
+        Ok(spun(&arc))
     }
 
     /// A rational B-spline curve (126), points scaled by `unit` and placed by `x`.
@@ -882,14 +978,16 @@ impl<'f> Tr<'f> {
         let u = self.unit;
         let k = x.scale();
         let deg = || de.refuse(Malformed::Degenerate);
-        if matches!(de.typ, 120 | 192 | 194 | 196 | 198) && x.distortion() > MAX_DISTORTION {
-            return Err(deg());
-        }
         // The reference direction (field `i`) when form 1 gives one, else any square to `z`.
         let xdir = |t: &Self, i: usize, z: V3| match t.i(seq, i) {
             Ok(p) if p > 0 && de.form == 1 => t.dir_entity(p, &x).unwrap_or_else(|_| perp(z)),
             _ => perp(z),
         };
+        // Given by its radii or by a turn, and flattened or stretched by a tenth: it is named, not
+        // the axis or the point it hangs on.
+        if matches!(de.typ, 120 | 192 | 194 | 196 | 198) && !x.strain().is_finite() {
+            return Err(deg());
+        }
         match de.typ {
             128 => {
                 let (k1, k2, m1, m2, s_knots, t_knots) = self.spline_size(seq)?;
@@ -954,12 +1052,15 @@ impl<'f> Tr<'f> {
                 let z = self.dir_entity(self.i(seq, 2)?, &x)?;
                 let rad = self.n(seq, 3)? * u * k;
                 if de.typ == 192 {
+                    self.keeps_round(seq, &x, 1.0, rad / k)?;
                     let xd = xdir(self, 4, z);
                     Ok(Surface::Cylinder {
                         position: placement(o, z, xd),
                         radius: rad,
                     })
                 } else {
+                    // As far as a face of it goes: [`Tr::keeps_cone`].
+                    self.keeps_round(seq, &x, 1.0, rad / k)?;
                     let angle = self.n(seq, 4)?.to_radians();
                     let xd = xdir(self, 5, z);
                     Ok(Surface::Cone {
@@ -972,6 +1073,7 @@ impl<'f> Tr<'f> {
             196 => {
                 let o = self.point_entity(self.i(seq, 1)?, &x)?;
                 let rad = self.n(seq, 2)? * u * k;
+                self.keeps_round(seq, &x, 1.0, rad / k)?;
                 let (z, xd) = match (self.i(seq, 3), self.i(seq, 4)) {
                     (Ok(a), Ok(b)) if a > 0 && b > 0 && de.form == 1 => {
                         (self.dir_entity(a, &x)?, self.dir_entity(b, &x)?)
@@ -990,6 +1092,7 @@ impl<'f> Tr<'f> {
                 let o = self.point_entity(self.i(seq, 1)?, &x)?;
                 let z = self.dir_entity(self.i(seq, 2)?, &x)?;
                 let (big, small) = (self.n(seq, 3)? * u * k, self.n(seq, 4)? * u * k);
+                self.keeps_round(seq, &x, 2.0, (big.abs() + small.abs()) / k)?;
                 let xd = xdir(self, 5, z);
                 Ok(Surface::Torus {
                     position: placement(o, z, xd),
@@ -1007,13 +1110,20 @@ impl<'f> Tr<'f> {
                 let ax_x = x.then(&self.own_xf(axis)?);
                 let (a, b) = (ax_x.point(self.pt(axis, 1)?), ax_x.point(self.pt(axis, 4)?));
                 let d = unit(sub(b, a)).ok_or_else(|| self.bad(axis, Malformed::Degenerate))?;
+                let far = |p: V3| from_axis(p, a, d);
                 if self.de(generatrix)?.typ == 100 {
+                    // The arc's own points: its whole circle may go much farther.
+                    let own = x.then(&self.own_xf(generatrix)?);
+                    let arc = self.arc(generatrix)?.nurbs(&own).curve();
+                    self.keeps_round(seq, &x, 4.0, reach(&arc, [a, b], far) / k)?;
                     return self.revolved_arc(generatrix, &x, a, d);
                 }
                 let segs = self.curve(generatrix, &x, 1)?;
                 let [seg] = segs.as_slice() else {
                     return Err(self.unsupported(generatrix));
                 };
+                let widest = reach(&seg.curve, [seg.a, seg.b], far);
+                self.keeps_round(seq, &x, 4.0, widest / k)?;
                 Ok(Surface::Revolution {
                     profile: Arc::clone(&seg.curve),
                     axis: Axis1 {
@@ -1684,6 +1794,12 @@ fn brep_face(
     if loops.is_empty() {
         return Err(t.bad(seq, Malformed::OpenLoop));
     }
+    let edges = loops.iter().flatten().filter_map(|&(e, _)| {
+        let e = sw.edges.get(e)?;
+        let at = |v: usize| sw.verts.get(v).copied();
+        Some((&*e.curve, [at(e.v[0])?, at(e.v[1])?]))
+    });
+    t.keeps_cone(t.i(seq, 1)?, xf, edges)?;
     Ok(FaceB {
         surface,
         sense: true,
@@ -1788,6 +1904,13 @@ fn trimmed(t: &mut Tr<'_>, seq: i64) -> R<Draft> {
     if loops.is_empty() {
         return Err(de.refuse(Malformed::OpenLoop));
     }
+    let on = match de.typ {
+        144 => t.i(seq, 1)?,
+        143 => t.i(seq, 2)?,
+        _ => seq,
+    };
+    let edges = loops.iter().flatten().map(|s| (&*s.curve, [s.a, s.b]));
+    t.keeps_cone(on, &xf, edges)?;
     Ok(Draft {
         surface,
         loops,

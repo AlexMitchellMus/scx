@@ -2087,42 +2087,60 @@ fn a_plane_placed_by_a_stretch_holds_its_points() {
 #[test]
 fn a_round_surface_placed_by_a_stretch_is_refused() {
     let turn = [0.6, -0.8, 0., 1., 0.8, 0.6, 0., 0., 0., 0., 1., 0.];
-    let rounded = [0.6, -0.80001, 0., 1., 0.79999, 0.6, 0., 0., 0., 0., 1., 0.];
+    // off by 1.4e-8 of any length: under the tolerance of 1e-5 mm at these radii
+    let rounded = [
+        0.6,
+        -0.800_000_01,
+        0.,
+        1.,
+        0.799_999_99,
+        0.6,
+        0.,
+        0.,
+        0.,
+        0.,
+        1.,
+        0.,
+    ];
     let one_scale = [2., 0., 0., 0., 0., 2., 0., 0., 0., 0., 2., 0.];
     let stretch = [2., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
     let shear = [1., 0.1, 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
     let flat = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 0., 0.];
-    for (m, kept) in [
-        (turn, true),
-        (rounded, true),
-        (one_scale, true),
-        (stretch, false),
-        (shear, false),
-        (flat, false),
+    for (m, size, kept) in [
+        (turn, 1.0, true),
+        (turn, 1e5, true),
+        (rounded, 1.0, true),
+        (rounded, 1e5, false),
+        (one_scale, 1.0, true),
+        (stretch, 1.0, false),
+        (shear, 1.0, false),
+        (flat, 1.0, false),
     ] {
         for typ in [192, 194, 196, 198, 120] {
             let mut f = Iges::default();
             let xf = f.add(124, 0, 0, &Iges::reals(&m));
             let at = f.add(116, 0, 0, &Iges::reals(&[0.0, 0.0, 0.0])).to_string();
             let up = f.add(123, 0, 0, &Iges::reals(&[0.0, 0.0, 1.0])).to_string();
-            let radii = |r: &[f64]| Iges::reals(r);
+            let radii = |r: &[f64]| Iges::reals(&r.iter().map(|x| x * size).collect::<Vec<_>>());
             let q = match typ {
                 192 => [vec![at, up], radii(&[3.0])].concat(),
-                194 => [vec![at, up], radii(&[3.0, 30.0])].concat(),
+                194 => [vec![at, up], radii(&[3.0]), Iges::reals(&[30.0])].concat(),
                 196 => [vec![at], radii(&[3.0])].concat(),
                 198 => [vec![at, up], radii(&[5.0, 2.0])].concat(),
                 _ => {
                     let axis = f.line([0.0; 3], [0.0, 0.0, 1.0]).to_string();
-                    let side = f.line([3.0, 0.0, 0.0], [3.0, 0.0, 5.0]).to_string();
-                    [vec![axis, side], radii(&[0.0, 6.0])].concat()
+                    let side = f
+                        .line([3.0 * size, 0.0, 0.0], [3.0 * size, 0.0, 5.0])
+                        .to_string();
+                    [vec![axis, side], Iges::reals(&[0.0, 6.0])].concat()
                 }
             };
             let surface = f.add(typ, 0, xf, &q);
             let square = [
-                [3.0, 0.0, 0.0],
-                [3.0, 0.0, 5.0],
-                [3.0, 0.0, 5.0],
-                [3.0, 0.0, 0.0],
+                [3.0 * size, 0.0, 0.0],
+                [3.0 * size, 0.0, 5.0],
+                [3.0 * size, 0.0, 5.0],
+                [3.0 * size, 0.0, 0.0],
             ];
             placed_face(&mut f, surface, &m, square);
             // by its name and its entity: the line it is trimmed by here bounds no face
@@ -2134,7 +2152,7 @@ fn a_round_surface_placed_by_a_stretch_is_refused() {
                 e.name() == "iges_degenerate"
                     && format!("{e:?}").contains(&format!("de: {surface},"))
             });
-            assert_eq!(!named, kept, "{typ} {m:?}: {said:?}");
+            assert_eq!(!named, kept, "{typ} {m:?}, size {size}: {said:?}");
         }
     }
 }
@@ -2421,4 +2439,142 @@ fn the_last_of_many_voids_is_read_too() {
         Err(_) => false,
     };
     assert!(!left, "a solid without its last void");
+}
+
+/// The face on `surface` within the curves `sides`, all placed by the entity `xf` already.
+fn face_within(f: &mut Iges, surface: i64, sides: &[i64]) {
+    let mut ring = vec![sides.len().to_string()];
+    ring.extend(sides.iter().map(i64::to_string));
+    let ring = f.add(102, 0, 0, &ring);
+    let on = ["1", &surface.to_string(), "0", &ring.to_string(), "2"].map(String::from);
+    let outer = f.add(142, 0, 0, &on);
+    let face = [&surface.to_string(), "1", "0", &outer.to_string()].map(String::from);
+    f.add(144, 0, 0, &face);
+}
+
+/// What the file of `f` gives: the area of its one face, or `None` where `surface` is refused.
+fn placed_area(f: &Iges, resolution: &str, surface: i64, form: &str) -> Option<f64> {
+    let text = f.text_with_units("2,2HMM", resolution);
+    match read(&text, 1 << 20).and_then(|g| to_step(&g)) {
+        Ok(tr) if tr.skipped.is_empty() => {
+            let step = scx_p21::write(&tr.exchange).unwrap();
+            assert!(step.contains(form), "no {form}");
+            Some(imported_area(&text))
+        }
+        Ok(tr) => {
+            let step = scx_p21::write(&tr.exchange).unwrap();
+            assert!(!step.contains(form), "{form} written and refused");
+            let of = format!("de: {surface},");
+            let named = |e: &IgesError| format!("{e:?}").contains(&of);
+            assert!(tr.skipped.iter().any(named), "{:?}", tr.skipped);
+            None
+        }
+        Err(e) => {
+            assert!(
+                format!("{e:?}").contains(&format!("de: {surface},")),
+                "{e:?}"
+            );
+            None
+        }
+    }
+}
+
+/// An eighth of a sphere of a metre's radius, stretched along y by a share: it is the sphere while
+/// no point of it is off by more than the file's resolution (1e-5 mm at least), and refused past
+/// that, not made with a radius between the two it has.
+#[test]
+fn a_stretched_sphere_is_held_to_a_length_not_a_share() {
+    let r = 1000.0;
+    // the greatest stretch kept is the resolution over 0.82 of the radius
+    for (resolution, share, kept) in [
+        ("1.0E-6", 0.0, true),
+        ("1.0E-6", 1e-8, true),
+        ("1.0E-6", 1.5e-8, false),
+        ("1.0E-6", 5e-5, false),
+        ("1.0E-6", 1e-3, false),
+        ("1.0E-3", 1e-6, true),
+        ("1.0E-3", 1.5e-6, false),
+        ("1.0E-3", 5e-5, false),
+    ] {
+        let mut f = Iges::default();
+        let m = [1., 0., 0., 0., 0., 1. + share, 0., 0., 0., 0., 1., 0.];
+        let xf = f.add(124, 0, 0, &Iges::reals(&m));
+        let at = f.add(116, 0, 0, &Iges::reals(&[0.0; 3])).to_string();
+        let ball = f.add(196, 0, xf, &[vec![at], Iges::reals(&[r])].concat());
+        // the quarter circle from x to y, and the same turned to run from y to z and from z to x
+        let turns = [
+            [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.],
+            [0., 0., 1., 0., 1., 0., 0., 0., 0., 1., 0., 0.],
+            [0., 1., 0., 0., 0., 0., 1., 0., 1., 0., 0., 0.],
+        ];
+        let sides = turns.map(|t| {
+            let own = f.add(124, 0, xf, &Iges::reals(&t));
+            f.add(100, 0, own, &Iges::reals(&[0.0, 0.0, 0.0, r, 0.0, 0.0, r]))
+        });
+        face_within(&mut f, ball, &sides);
+        let got = placed_area(&f, resolution, ball, "SPHERICAL_SURFACE");
+        assert_eq!(got.is_some(), kept, "{share} at {resolution}");
+        if let Some(got) = got {
+            close(got, 0.5 * PI * r * r, 2.0 * share + 1e-7);
+        }
+    }
+}
+
+/// A cone widens: a face of it near its own radius keeps its form under a stretch that a face far
+/// out does not.
+#[test]
+fn a_stretched_cone_is_held_as_far_as_its_face_goes() {
+    for (share, far, kept) in [
+        (0.0, 1000.0, true),
+        (1e-7, 2.0, true),
+        (1e-7, 1000.0, false),
+        (1e-3, 2.0, false),
+    ] {
+        let mut f = Iges::default();
+        let m = [1., 0., 0., 0., 0., 1. + share, 0., 0., 0., 0., 1., 0.];
+        let xf = f.add(124, 0, 0, &Iges::reals(&m));
+        let at = f.add(116, 0, 0, &Iges::reals(&[0.0; 3])).to_string();
+        let up = f.add(123, 0, 0, &Iges::reals(&[0.0, 0.0, 1.0])).to_string();
+        let cone = f.add(
+            194,
+            0,
+            xf,
+            &[vec![at, up], Iges::reals(&[1.0, 45.0])].concat(),
+        );
+        // a quarter of it from radius 1 to `far`
+        let mut arc = |r: f64| f.add(100, 0, xf, &Iges::reals(&[r - 1.0, 0., 0., r, 0., 0., r]));
+        let (low, high) = (arc(1.0), arc(far));
+        let mut line = |a: V, b: V| f.add(110, 0, xf, &Iges::reals(&[a, b].concat()));
+        let at_x = line([1.0, 0.0, 0.0], [far, 0.0, far - 1.0]);
+        let at_y = line([0.0, 1.0, 0.0], [0.0, far, far - 1.0]);
+        face_within(&mut f, cone, &[at_x, high, at_y, low]);
+        let got = placed_area(&f, "1.0E-6", cone, "CONICAL_SURFACE");
+        assert_eq!(got.is_some(), kept, "{share}, out to {far}");
+        if let Some(got) = got {
+            let want = 0.25 * PI * (far + 1.0) * (far - 1.0) * 2.0_f64.sqrt();
+            close(got, want, 2.0 * share + 1e-7);
+        }
+    }
+}
+
+/// A circle lies in the plane its own plane goes to, whatever the placement does off that plane.
+#[test]
+fn a_circle_lies_in_the_image_of_its_plane() {
+    let lean = [1., 0., 9e-6, 0., 0., 1., 9e-6, 0., 0., 0., 1., 0.];
+    let (imp, tr) = import_all(&sector(100, [1.0, 1.0], [0.0, 0.5 * PI], &[lean]));
+    assert!(tr.skipped.is_empty(), "{:?}", tr.skipped);
+    let axes: Vec<[f64; 3]> = imp
+        .built
+        .iter()
+        .flat_map(|b| b.body.edges())
+        .filter_map(|e| match e.shape() {
+            scx_brep::EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } => Some(c.frame().z().as_vec().to_array()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(axes.len(), 1, "one arc");
+    assert!(axes[0][0].abs().max(axes[0][1].abs()) < 1e-12, "{axes:?}");
 }
