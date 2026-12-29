@@ -18,7 +18,9 @@
 //! - **Geometry**: lines (110), arcs (100), composites (102), canonical ellipses (104 form 1),
 //!   rational B-splines (126, 128), planes (108, 190), the analytic surfaces 192 to 198,
 //!   revolutions (120) and extrusions (122), each placed by its transformation chain (124) and
-//!   in millimetres.
+//!   in millimetres. A matrix written with few digits, or in single precision, is the motion it
+//!   comes from, taken once for all it places: a stretch no larger than what its digits leave open
+//!   is not told from one.
 //!
 //! What a file holds that is not read (an entity type, a broken face) is skipped and named in
 //! [`Translated::skipped`], as the pin warns; the file is refused only when nothing reads.
@@ -37,6 +39,7 @@ use std::sync::Arc;
 
 use scx_base::union_find;
 use scx_brep::op::Cx;
+use scx_num::expansion::{Expansion, cross3, dot3};
 use scx_num::fmath;
 use scx_p21::exchange::{Exchange, FileDescription, FileName, Header, Instance, Param, Record};
 use scx_p21::part42::geom::{
@@ -52,6 +55,7 @@ use crate::error::{IgesError, Malformed};
 use crate::file::{Entity, File, MAX_ENTITIES, UnitNote, same_scale};
 
 mod assembly;
+mod rounded;
 
 type V3 = [f64; 3];
 type R<T> = Result<T, IgesError>;
@@ -64,6 +68,8 @@ const MAX_DEPTH: usize = 32;
 const MAX_LIST: usize = 1_000_000;
 /// The most entities visited and segments made while expanding curves.
 const MAX_CURVE_WORK: usize = 4 * MAX_ENTITIES;
+/// The rounding a placed shape may have, over its size.
+const ROUNDING: f64 = 1e-12;
 /// Gaps between the pieces of a trim loop wider than this (mm) are left open: past it, the ends
 /// may be different corners of the model rather than one corner written loosely.
 pub const MAX_TRIM_GAP: f64 = 0.1;
@@ -82,11 +88,38 @@ fn mul(a: V3, k: f64) -> V3 {
 fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
+/// `a` divided by the power of two of its largest part, and that power: the squares and products
+/// of what is left are numbers whatever the size of `a`, and no digit is lost or changed.
+fn sized(a: V3) -> (V3, f64) {
+    let k = power_of_two(a.into_iter().fold(0.0, |m: f64, x| m.max(x.abs())));
+    (a.map(|x| x / k), k)
+}
+/// The power of two at or below `x`, for a positive number that is not subnormal; 1 for any other.
+fn power_of_two(x: f64) -> f64 {
+    if x.is_normal() {
+        f64::from_bits(x.abs().to_bits() & (0x7ff << 52))
+    } else {
+        1.0
+    }
+}
+/// The power that `k`, a [`power_of_two`], is of two.
+fn exponent(k: f64) -> i32 {
+    i32::try_from(k.to_bits() >> 52).map_or(0, |e| e - 1023)
+}
 fn norm(a: V3) -> f64 {
-    dot(a, a).sqrt()
+    let (a, k) = sized(a);
+    dot(a, a).sqrt() * k
+}
+fn cross(a: V3, b: V3) -> V3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 fn unit(a: V3) -> Option<V3> {
-    let n = norm(a);
+    let (a, _) = sized(a);
+    let n = dot(a, a).sqrt();
     (n > 0.0 && n.is_finite()).then(|| mul(a, 1.0 / n))
 }
 /// Any direction square to `z`.
@@ -130,25 +163,90 @@ impl Xf {
         };
         Xf([row(&self.0[0]), row(&self.0[1]), row(&self.0[2])])
     }
-    /// The determinant: negative for a map that mirrors.
-    fn det(&self) -> f64 {
-        let [a, b, c] = &self.0;
-        a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
-            + a[2] * (b[0] * c[1] - b[1] * c[0])
+    /// The images of the three axes' directions.
+    fn columns(&self) -> [V3; 3] {
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|d| self.dir(d))
+    }
+    /// Whether the map mirrors.
+    fn mirrors(&self) -> bool {
+        self.det().0 < 0.0
+    }
+    /// The determinant, as a number and the power of two it is to be multiplied by: it need not
+    /// be a number itself, nor the products it is made of. Each column and then each row is first
+    /// divided by the power of two of its largest entry. Where the products nearly cancel, what is
+    /// left of them in doubles can be nothing or have the wrong sign, and they are taken exactly.
+    fn det(&self) -> (f64, i32) {
+        let mut power = 0;
+        let mut whole = |v: V3| {
+            let (v, k) = sized(v);
+            power += exponent(k);
+            v
+        };
+        let [[xa, xb, xc], [ya, yb, yc], [za, zb, zc]] = self.columns().map(&mut whole);
+        let rows = [[xa, ya, za], [xb, yb, zb], [xc, yc, zc]];
+        let [a, b, c] = rows.map(&mut whole);
+        let det = dot(a, cross(b, c));
+        let ([b0, b1, b2], [c0, c1, c2]) = (b.map(f64::abs), c.map(f64::abs));
+        let products = [b1 * c2 + b2 * c1, b2 * c0 + b0 * c2, b0 * c1 + b1 * c0];
+        let all = dot(a.map(f64::abs), products);
+        if !all.is_finite() || (all > 1e-200 && det.abs() > 1e-3 * all) {
+            return (det, power);
+        }
+        let [a, b, c] = [a, b, c].map(|v| v.map(Expansion::of));
+        let det = dot3(&a, &cross3(&b, &c)).quotient(&Expansion::of(1.0));
+        (det, power)
     }
     /// The length scale (cube root of the determinant's size).
     fn scale(&self) -> f64 {
-        fmath::cbrt(self.det().abs())
+        let (det, power) = self.det();
+        let two = |k: i32| fmath::powi(2.0, k);
+        fmath::cbrt(det.abs() * two(power.rem_euclid(3))) * two(power.div_euclid(3))
     }
-    /// The axis and reference direction of a circle or an ellipse in the definition plane, once
-    /// placed: the curve runs from the image of `+x` to that of `+y` about its axis, so under a
-    /// map that mirrors the axis is the image of `-z`.
-    fn conic_axes(&self) -> Option<[V3; 2]> {
-        let up = if self.det() < 0.0 { -1.0 } else { 1.0 };
-        Some([
-            unit(self.dir([0.0, 0.0, up]))?,
-            unit(self.dir([1.0, 0.0, 0.0]))?,
-        ])
+    /// The definition plane once placed, for a circle or an ellipse in it.
+    fn conic(&self) -> Option<Conic> {
+        let (x, y) = (self.dir([1.0, 0.0, 0.0]), self.dir([0.0, 1.0, 0.0]));
+        // Over the size of the larger one: the square of a scale need not be a number.
+        let k = power_of_two(x.into_iter().chain(y).fold(0.0, |m: f64, v| m.max(v.abs())));
+        let area = cross(mul(x, 1.0 / k), mul(y, 1.0 / k));
+        let (axis, along) = (unit(area)?, unit(x)?);
+        let scale = norm(area).sqrt() * k;
+        Some(Conic {
+            axis,
+            along,
+            scale,
+            off: [
+                norm(sub(x, mul(along, scale))),
+                norm(sub(y, mul(cross(axis, along), scale))),
+            ],
+        })
+    }
+    /// How far the map is from keeping shape, as a share of its scale: no length changes by more
+    /// than this against the scale. 0 for a turn, a mirror, one scale and shifts; infinite for a
+    /// map that flattens or changes lengths by about a tenth or more.
+    fn strain(&self) -> f64 {
+        let k = self.scale();
+        if !(k > 0.0 && k.is_finite() && k.recip().is_finite()) {
+            return f64::INFINITY;
+        }
+        let [a, b, c] = self.columns().map(|v| mul(v, 1.0 / k));
+        // The squares of the three stretches, less 1, are together no more than this.
+        let own = [a, b, c].map(|v| dot(v, v) - 1.0);
+        let mixed = [dot(a, b), dot(b, c), dot(c, a)];
+        let off = (dot(own, own) + 2.0 * dot(mixed, mixed)).sqrt();
+        if off < 0.2 {
+            off / (1.0 + (1.0 - off).sqrt())
+        } else {
+            f64::INFINITY
+        }
+    }
+    /// The unit normal of the image of a plane with normal `n`, on the side `n`'s own image is
+    /// on. It is that image only under a map that keeps shape.
+    fn normal(&self, n: V3) -> Option<V3> {
+        let n = unit(n)?;
+        let p = perp(n);
+        let side = if self.mirrors() { -1.0 } else { 1.0 };
+        let [a, b] = [unit(self.dir(p))?, unit(self.dir(cross(n, p)))?];
+        unit(mul(cross(a, b), side))
     }
     fn key(&self) -> [u64; 12] {
         let [a, b, c] = &self.0;
@@ -157,6 +255,40 @@ impl Xf {
         ]
         .map(f64::to_bits)
     }
+}
+
+/// The image of the definition plane under a map: a circle of radius 1 in it goes to the ellipse
+/// with the images of its axes for half diameters, which the circle of radius `scale` about
+/// `axis` from `along` misses by no more than the sum of `off`.
+struct Conic {
+    /// The image plane's normal: the curve runs from the image of `+x` to that of `+y` about it,
+    /// also under a map that mirrors.
+    axis: V3,
+    along: V3,
+    scale: f64,
+    /// How far each half diameter is from the one of `scale` in its place.
+    off: [f64; 2],
+}
+
+/// The greatest `far` over a curve between `ends`, or more; `far` is the distance from a point or
+/// a line. No bound for a curve this reader does not write.
+fn reach(curve: &Curve, ends: [V3; 2], far: impl Fn(V3) -> f64) -> f64 {
+    match curve {
+        Curve::Line { .. } => ends.map(far).into_iter().fold(0.0, f64::max),
+        Curve::Circle { position, radius } => far(position.origin) + radius,
+        Curve::Ellipse {
+            position,
+            semi_axis_1,
+            semi_axis_2,
+        } => far(position.origin) + semi_axis_1.max(*semi_axis_2),
+        Curve::BSpline(b) => b.points.iter().map(|p| far(*p)).fold(0.0, f64::max),
+        _ => f64::INFINITY,
+    }
+}
+
+/// The distance of `p` from the line through `o` along the unit `d`.
+fn from_axis(p: V3, o: V3, d: V3) -> f64 {
+    norm(cross(sub(p, o), d))
 }
 
 /// A rational B-spline curve (homogeneous points), evaluated by de Boor's algorithm.
@@ -379,8 +511,13 @@ struct Tr<'f> {
     tol: f64,
     skipped: Vec<IgesError>,
     surf_cache: BTreeMap<(usize, [u64; 12]), Arc<Surface>>,
+    /// The motions of the transformations (124) that are written as one: found once each, however
+    /// many entities they place.
+    turns: BTreeMap<i64, [[f64; 3]; 3]>,
     /// Entities visited and segments made while expanding curves.
     curve_work: usize,
+    /// Points of edges read to tell how far a stretched cone goes.
+    cone_work: usize,
     /// Composite curves (102) on the path being expanded.
     composites: Vec<i64>,
     /// The B-splines of segments ([`Shape::Spline`]).
@@ -389,6 +526,21 @@ struct Tr<'f> {
     open_gaps: usize,
     /// The colours of restated faces and solids, by STEP entity.
     styles: Vec<(u64, Colour)>,
+}
+
+/// The transformation (124) `e` and the motion its digits are rounded from, if they are.
+fn turn(e: &Entity) -> Option<(i64, [[f64; 3]; 3])> {
+    if e.typ != 124 {
+        return None;
+    }
+    let (mut m, mut digits) = ([[0.0; 3]; 3], [[""; 3]; 3]);
+    for (i, (row, written)) in m.iter_mut().zip(&mut digits).enumerate() {
+        for (j, (x, text)) in row.iter_mut().zip(written).enumerate() {
+            let at = 1 + 4 * i + j;
+            (*x, *text) = (e.real(at).ok()?, e.text(at));
+        }
+    }
+    Some((i64::try_from(e.de).ok()?, rounded::motion(&m, digits)?))
 }
 
 fn missing(de: i64) -> IgesError {
@@ -414,8 +566,10 @@ impl<'f> Tr<'f> {
     fn i(&self, seq: i64, i: usize) -> R<i64> {
         self.de(seq)?.int(i)
     }
+    /// How many entries a list has; a number that counts nothing is refused, not taken for an empty
+    /// list.
     fn count(&self, seq: i64, i: usize) -> R<usize> {
-        Ok(self.i(seq, i)?.clamp(0, MAX_LIST as i64) as usize)
+        self.de(seq)?.count(i, MAX_LIST)
     }
     fn bad(&self, seq: i64, what: Malformed) -> IgesError {
         match self.de(seq) {
@@ -455,6 +609,12 @@ impl<'f> Tr<'f> {
                 k += 1;
             }
             r[3] *= unit;
+        }
+        // The motion its digits are rounded from, before anything is placed by it.
+        if let Some(turn) = self.turns.get(&t) {
+            for (row, [a, b, c]) in m.iter_mut().zip(turn) {
+                *row = [*a, *b, *c, row[3]];
+            }
         }
         let parent = self.own_xf_in(t, depth + 1, unit)?;
         Ok(parent.then(&Xf(m)))
@@ -507,16 +667,18 @@ impl<'f> Tr<'f> {
                 Ok(line(a, b).into_iter().collect())
             }
             100 => {
-                let CircArc { c, rad, a0, a1 } = self.arc(seq)?;
+                let arc = self.arc(seq)?;
+                let Some(on) = self.keeps(&x, [arc.rad; 2]) else {
+                    return self.stretched_arc(seq, &arc, &x);
+                };
+                let CircArc { c, rad, a0, a1 } = arc;
                 let at = |t: f64| {
                     let (s, co) = fmath::sin_cos(t);
                     x.point([c[0] + rad * co, c[1] + rad * s, c[2]])
                 };
-                let bad = || self.bad(seq, Malformed::Degenerate);
-                let [z, xa] = x.conic_axes().ok_or_else(bad)?;
                 let circle = Curve::Circle {
-                    position: placement(x.point(c), z, xa),
-                    radius: rad * x.scale(),
+                    position: placement(x.point(c), on.axis, on.along),
+                    radius: rad * on.scale,
                 };
                 Ok(vec![Seg::along(circle, |t| at(a0 + (a1 - a0) * t))])
             }
@@ -541,16 +703,7 @@ impl<'f> Tr<'f> {
             }
             126 => {
                 let nb = self.nurbs_curve(seq, &x, self.unit)?;
-                let (t0, t1) = nb.range();
-                for k in 0..=4 {
-                    nb.eval(t0 + (t1 - t0) * f64::from(k) / 4.0)
-                        .ok_or_else(|| de.refuse(Malformed::Spline))?;
-                }
-                let seg = Seg::along(nb.curve(), |t| {
-                    nb.eval(t0 + (t1 - t0) * t).unwrap_or([0.0; 3])
-                });
-                self.splines.push(nb);
-                Ok(vec![seg.with(Shape::Spline(self.splines.len() - 1))])
+                self.spline_seg(seq, nb)
             }
             104 => {
                 // Ellipse (form 1) in canonical position: A x² + C y² + F = 0.
@@ -574,14 +727,27 @@ impl<'f> Tr<'f> {
                 while t1 <= t0 + 1e-12 {
                     t1 += core::f64::consts::TAU;
                 }
+                let Some(on) = self.keeps(&x, [ra, rb]) else {
+                    // The ellipse is the unit circle stretched to its semi-axes.
+                    let round = Xf([
+                        [ra, 0.0, 0.0, 0.0],
+                        [0.0, rb, 0.0, 0.0],
+                        [0.0, 0.0, 1.0, 0.0],
+                    ]);
+                    let arc = CircArc {
+                        c: [0.0, 0.0, zt],
+                        rad: 1.0,
+                        a0: t0,
+                        a1: t1,
+                    };
+                    return self.stretched_arc(seq, &arc, &x.then(&round));
+                };
                 let at = |t: f64| {
                     let (sn, co) = fmath::sin_cos(t);
                     x.point([ra * co, rb * sn, zt])
                 };
-                let bad = || de.refuse(Malformed::Degenerate);
-                let [z, xa] = x.conic_axes().ok_or_else(bad)?;
-                let position = placement(x.point([0.0, 0.0, zt]), z, xa);
-                let k = x.scale();
+                let position = placement(x.point([0.0, 0.0, zt]), on.axis, on.along);
+                let k = on.scale;
                 let curve = if (ra - rb).abs() < 1e-12 * ra {
                     Curve::Circle {
                         position,
@@ -598,6 +764,97 @@ impl<'f> Tr<'f> {
             }
             _ => Err(self.unsupported(seq)),
         }
+    }
+
+    /// Whether a shape drawn within `off` mm of the placed one, `size` mm across, stands for it:
+    /// within the sewing tolerance, or the rounding of numbers that large.
+    fn close(&self, off: f64, size: f64) -> bool {
+        size.is_finite() && off <= self.tol.max(size * ROUNDING)
+    }
+
+    /// Where `x` puts an ellipse of half diameters `radii` along x and y, if an ellipse of those
+    /// half diameters times one scale stands for it.
+    fn keeps(&self, x: &Xf, radii: [f64; 2]) -> Option<Conic> {
+        let on = x.conic()?;
+        let off = radii[0] * on.off[0] + radii[1] * on.off[1];
+        let size = radii[0].max(radii[1]) * on.scale;
+        self.close(off, size).then_some(on)
+    }
+
+    /// Refuses a surface given by its radii or by a turn (`seq`) that `x` stretches out of its
+    /// form: `share` times the strain, over `size` before the placement, bounds how far the one
+    /// written is from the one placed. The axis is placed exactly; a radius is off by the strain
+    /// `e`, a direction square to the axis and the axis' own by `e` each, and what those leave of
+    /// second order is under `4 e` of the first.
+    fn keeps_round(&self, seq: i64, x: &Xf, share: f64, size: f64) -> R<()> {
+        let (e, size) = (x.strain(), size.abs() * x.scale());
+        if self.close(share * e * (1.0 + 4.0 * e) * size, size) {
+            Ok(())
+        } else {
+            Err(self.bad(seq, Malformed::Degenerate))
+        }
+    }
+
+    /// [`Tr::keeps_round`] for a cone (194), as far from its axis as the face's `edges` go: a
+    /// curve and its ends each. It widens without end, but a face of it goes no farther from the
+    /// axis than its boundary. An edge is read for every use of it, so what is read is bounded.
+    fn keeps_cone<'c>(
+        &mut self,
+        seq: i64,
+        xf: &Xf,
+        edges: impl Iterator<Item = (&'c Curve, [V3; 2])>,
+    ) -> R<()> {
+        if self.de(seq)?.typ != 194 {
+            return Ok(());
+        }
+        let x = xf.then(&self.own_xf(seq)?);
+        let e = x.strain();
+        if e * (1.0 + 4.0 * e) <= ROUNDING {
+            return Ok(());
+        }
+        let o = self.point_entity(self.i(seq, 1)?, &x)?;
+        let z = self.dir_entity(self.i(seq, 2)?, &x)?;
+        let mut widest = 0.0_f64;
+        for (c, ends) in edges {
+            let points = match c {
+                Curve::BSpline(b) => b.points.len(),
+                _ => 1,
+            };
+            self.cone_work = self.cone_work.saturating_add(points);
+            if self.cone_work > MAX_CURVE_WORK {
+                return Err(IgesError::Limit { what: "cone edges" });
+            }
+            widest = widest.max(reach(c, ends, |p| from_axis(p, o, z)));
+        }
+        // Square to the wall, a place `rho` from the axis is off by its own radius' error, by its
+        // place along the axis (`e` of the way from the apex, no more than `e rho` across the
+        // wall) and by what a turned radius has along it, `2 e rho`; the apex by `e` of the radius
+        // given.
+        let given = self.n(seq, 3)? * self.unit;
+        self.keeps_round(seq, &x, 1.0, 4.0 * widest / x.scale() + given)
+    }
+
+    /// The arc placed by a map that stretches it: no circle, but exactly a B-spline.
+    fn stretched_arc(&mut self, seq: i64, arc: &CircArc, x: &Xf) -> R<Vec<Seg>> {
+        if x.conic().is_none() {
+            return Err(self.bad(seq, Malformed::Degenerate));
+        }
+        self.spline_seg(seq, arc.nurbs(x))
+    }
+
+    /// The segment a B-spline makes.
+    fn spline_seg(&mut self, seq: i64, nb: Nurbs) -> R<Vec<Seg>> {
+        let (t0, t1) = nb.range();
+        for k in 0..=4 {
+            nb.eval(t0 + (t1 - t0) * f64::from(k) / 4.0)
+                .filter(|p| p.iter().all(|x| x.is_finite()))
+                .ok_or_else(|| self.bad(seq, Malformed::Spline))?;
+        }
+        let seg = Seg::along(nb.curve(), |t| {
+            nb.eval(t0 + (t1 - t0) * t).unwrap_or([0.0; 3])
+        });
+        self.splines.push(nb);
+        Ok(vec![seg.with(Shape::Spline(self.splines.len() - 1))])
     }
 
     /// A circular arc (100) in its definition plane, in millimetres.
@@ -620,14 +877,27 @@ impl<'f> Tr<'f> {
     }
 
     /// A surface of revolution (120) whose generatrix is the circular arc `seq`, about the axis
-    /// through `o` along `d`: an arc in a plane through the axis is a sphere or a torus; any
-    /// other arc turns as an exact rational B-spline of just the arc (a STEP surface of
-    /// revolution turns the whole circle).
+    /// through `o` along `d`: an arc in a plane through the axis is a sphere or a torus. Any
+    /// other arc, one its own placement stretches by more than the sewing tolerance among them,
+    /// turns as an exact rational B-spline of just the arc (a STEP surface of revolution turns
+    /// the whole circle).
     fn revolved_arc(&self, seq: i64, xf: &Xf, o: V3, d: V3) -> R<Surface> {
         let x = xf.then(&self.own_xf(seq)?);
         let arc = self.arc(seq)?;
-        let n = unit(x.dir([0.0, 0.0, 1.0])).ok_or_else(|| self.bad(seq, Malformed::Degenerate))?;
-        let (centre, rad) = (x.point(arc.c), arc.rad * x.scale());
+        let spun = |arc: &CircArc| Surface::Revolution {
+            profile: Arc::new(arc.nurbs(&x).curve()),
+            axis: Axis1 {
+                origin: o,
+                direction: Some(d),
+            },
+        };
+        let Some(on) = self.keeps(&x, [arc.rad; 2]) else {
+            return match x.conic() {
+                Some(_) => Ok(spun(&arc)),
+                None => Err(self.bad(seq, Malformed::Degenerate)),
+            };
+        };
+        let (n, centre, rad) = (on.axis, x.point(arc.c), arc.rad * on.scale);
         let off = sub(centre, o);
         let h = dot(off, d);
         let rho = norm(sub(off, mul(d, h)));
@@ -648,13 +918,7 @@ impl<'f> Tr<'f> {
                 });
             }
         }
-        Ok(Surface::Revolution {
-            profile: Arc::new(arc.nurbs(&x).curve()),
-            axis: Axis1 {
-                origin: o,
-                direction: Some(d),
-            },
-        })
+        Ok(spun(&arc))
     }
 
     /// A rational B-spline curve (126), points scaled by `unit` and placed by `x`.
@@ -775,6 +1039,11 @@ impl<'f> Tr<'f> {
             Ok(p) if p > 0 && de.form == 1 => t.dir_entity(p, &x).unwrap_or_else(|_| perp(z)),
             _ => perp(z),
         };
+        // Given by its radii or by a turn, and flattened or stretched by a tenth: it is named, not
+        // the axis or the point it hangs on.
+        if matches!(de.typ, 120 | 192 | 194 | 196 | 198) && !x.strain().is_finite() {
+            return Err(deg());
+        }
         match de.typ {
             128 => {
                 let (k1, k2, m1, m2, s_knots, t_knots) = self.spline_size(seq)?;
@@ -818,14 +1087,17 @@ impl<'f> Tr<'f> {
                 let d = self.n(seq, 4)? * u;
                 let nn = unit(n).ok_or_else(deg)?;
                 let o = mul(nn, d / norm(n));
-                let (o, z) = (x.point(o), unit(x.dir(nn)).ok_or_else(deg)?);
+                let (o, z) = (x.point(o), x.normal(nn).ok_or_else(deg)?);
                 Ok(Surface::Plane {
                     position: placement(o, z, perp(z)),
                 })
             }
             190 => {
                 let o = self.point_entity(self.i(seq, 1)?, &x)?;
-                let z = self.dir_entity(self.i(seq, 2)?, &x)?;
+                let n = self.i(seq, 2)?;
+                let z = x
+                    .normal(self.dir_entity(n, &Xf::ID)?)
+                    .ok_or_else(|| self.bad(n, Malformed::Degenerate))?;
                 let xd = xdir(self, 3, z);
                 Ok(Surface::Plane {
                     position: placement(o, z, xd),
@@ -836,12 +1108,15 @@ impl<'f> Tr<'f> {
                 let z = self.dir_entity(self.i(seq, 2)?, &x)?;
                 let rad = self.n(seq, 3)? * u * k;
                 if de.typ == 192 {
+                    self.keeps_round(seq, &x, 1.0, rad / k)?;
                     let xd = xdir(self, 4, z);
                     Ok(Surface::Cylinder {
                         position: placement(o, z, xd),
                         radius: rad,
                     })
                 } else {
+                    // As far as a face of it goes: [`Tr::keeps_cone`].
+                    self.keeps_round(seq, &x, 1.0, rad / k)?;
                     let angle = self.n(seq, 4)?.to_radians();
                     let xd = xdir(self, 5, z);
                     Ok(Surface::Cone {
@@ -854,6 +1129,7 @@ impl<'f> Tr<'f> {
             196 => {
                 let o = self.point_entity(self.i(seq, 1)?, &x)?;
                 let rad = self.n(seq, 2)? * u * k;
+                self.keeps_round(seq, &x, 1.0, rad / k)?;
                 let (z, xd) = match (self.i(seq, 3), self.i(seq, 4)) {
                     (Ok(a), Ok(b)) if a > 0 && b > 0 && de.form == 1 => {
                         (self.dir_entity(a, &x)?, self.dir_entity(b, &x)?)
@@ -872,6 +1148,7 @@ impl<'f> Tr<'f> {
                 let o = self.point_entity(self.i(seq, 1)?, &x)?;
                 let z = self.dir_entity(self.i(seq, 2)?, &x)?;
                 let (big, small) = (self.n(seq, 3)? * u * k, self.n(seq, 4)? * u * k);
+                self.keeps_round(seq, &x, 2.0, (big.abs() + small.abs()) / k)?;
                 let xd = xdir(self, 5, z);
                 Ok(Surface::Torus {
                     position: placement(o, z, xd),
@@ -889,13 +1166,20 @@ impl<'f> Tr<'f> {
                 let ax_x = x.then(&self.own_xf(axis)?);
                 let (a, b) = (ax_x.point(self.pt(axis, 1)?), ax_x.point(self.pt(axis, 4)?));
                 let d = unit(sub(b, a)).ok_or_else(|| self.bad(axis, Malformed::Degenerate))?;
+                let far = |p: V3| from_axis(p, a, d);
                 if self.de(generatrix)?.typ == 100 {
+                    // The arc's own points: its whole circle may go much farther.
+                    let own = x.then(&self.own_xf(generatrix)?);
+                    let arc = self.arc(generatrix)?.nurbs(&own).curve();
+                    self.keeps_round(seq, &x, 4.0, reach(&arc, [a, b], far) / k)?;
                     return self.revolved_arc(generatrix, &x, a, d);
                 }
                 let segs = self.curve(generatrix, &x, 1)?;
                 let [seg] = segs.as_slice() else {
                     return Err(self.unsupported(generatrix));
                 };
+                let widest = reach(&seg.curve, [seg.a, seg.b], far);
+                self.keeps_round(seq, &x, 4.0, widest / k)?;
                 Ok(Surface::Revolution {
                     profile: Arc::clone(&seg.curve),
                     axis: Axis1 {
@@ -1406,20 +1690,22 @@ enum Item {
     Sheet(u64),
 }
 
-/// A manifold solid B-rep (186) with its voids.
+/// A manifold solid B-rep (186) with its voids. One with a void that is not read whole is not
+/// read: without it, it would be a solid of more than the file's.
 fn brep(t: &mut Tr<'_>, w: &mut Writer, seq: i64, name: &str) -> R<Item> {
     let xf = t.own_xf(seq)?;
     let shell = t.i(seq, 1)?;
     let sof = t.i(seq, 2)? != 0;
-    let nv = t.i(seq, 3)?.clamp(0, 10_000) as usize;
-    let (s0, _closed) = brep_shell(t, w, shell, sof, &xf)?;
+    // The whole list before any shell of it: as many as the file says, or the solid is refused.
+    let listed: Vec<(i64, bool)> = (0..t.count(seq, 3)?)
+        .map(|k| Ok((t.i(seq, 4 + 2 * k)?, t.i(seq, 5 + 2 * k)? != 0)))
+        .collect::<R<_>>()?;
+    let (s0, _) = brep_shell(t, w, shell, sof, &xf)?;
     let mut voids = Vec::new();
-    for k in 0..nv {
-        let v = t.i(seq, 4 + 2 * k)?;
-        let vof = t.i(seq, 5 + 2 * k)? != 0;
-        match brep_shell(t, w, v, vof, &xf) {
-            Ok((s, _)) => voids.push(s),
-            Err(e) => t.skip(e),
+    for (v, vof) in listed {
+        match brep_shell(t, w, v, vof, &xf)? {
+            (s, None) => voids.push(s),
+            (_, Some(e)) => return Err(e),
         }
     }
     let id = if voids.is_empty() {
@@ -1440,12 +1726,15 @@ fn brep(t: &mut Tr<'_>, w: &mut Writer, seq: i64, name: &str) -> R<Item> {
 }
 
 /// The shells (514) the manifold solid B-reps (186) of the file hold, as their outer shell or
-/// a void: every other shell stands alone ([`free_shell`]).
+/// a void: every other shell stands alone ([`free_shell`]). Of a solid whose count of voids is none,
+/// every shell where a void is listed is its own: such a solid is refused, and a shell of it is not
+/// a body instead.
 fn held_shells(t: &Tr<'_>) -> BTreeSet<usize> {
     let mut held = BTreeSet::new();
     for e in t.f.entities().filter(|e| e.typ == 186) {
         let seq = e.de as i64;
-        let nv = t.i(seq, 3).map_or(0, |n| n.clamp(0, 10_000) as usize);
+        let listed = e.params.len().saturating_sub(4).div_ceil(2);
+        let nv = t.count(seq, 3).map_or(listed, |n| n.min(listed));
         for field in std::iter::once(1).chain((0..nv).map(|k| 4 + 2 * k)) {
             if let Some(s) = t.i(seq, field).ok().and_then(|s| usize::try_from(s).ok()) {
                 held.insert(s);
@@ -1461,7 +1750,7 @@ fn held_shells(t: &Tr<'_>) -> BTreeSet<usize> {
 /// it encloses). Its name and colour are the entity's, as a solid's are.
 fn free_shell(t: &mut Tr<'_>, w: &mut Writer, seq: i64, name: &str) -> R<Item> {
     let xf = t.own_xf(seq)?;
-    let (shell, _closed) = brep_shell(t, w, seq, true, &xf)?;
+    let (shell, _) = brep_shell(t, w, seq, true, &xf)?;
     let id = w.add_distinct(Instance::simple(
         "SHELL_BASED_SURFACE_MODEL",
         vec![s(name), refs(&[shell])],
@@ -1472,8 +1761,15 @@ fn free_shell(t: &mut Tr<'_>, w: &mut Writer, seq: i64, name: &str) -> R<Item> {
     Ok(Item::Sheet(id))
 }
 
-/// A B-rep shell (514) of vertex lists (502), edge lists (504), loops (508) and faces (510).
-fn brep_shell(t: &mut Tr<'_>, w: &mut Writer, seq: i64, outward: bool, xf: &Xf) -> R<(u64, bool)> {
+/// A B-rep shell (514) of vertex lists (502), edge lists (504), loops (508) and faces (510), and
+/// why the first of its faces that is left out was not read.
+fn brep_shell(
+    t: &mut Tr<'_>,
+    w: &mut Writer,
+    seq: i64,
+    outward: bool,
+    xf: &Xf,
+) -> R<(u64, Option<IgesError>)> {
     if t.de(seq)?.typ != 514 {
         return Err(t.bad(seq, Malformed::WrongType));
     }
@@ -1482,6 +1778,7 @@ fn brep_shell(t: &mut Tr<'_>, w: &mut Writer, seq: i64, outward: bool, xf: &Xf) 
     // Edge-list edges already turned into sewn edges.
     let mut done: BTreeMap<(i64, i64), (usize, bool)> = BTreeMap::new();
     let mut faces = Vec::new();
+    let mut left_out = None;
     for k in 0..nf {
         let fseq = t.i(seq, 2 + 2 * k)?;
         let of = t.i(seq, 3 + 2 * k)? != 0;
@@ -1494,14 +1791,18 @@ fn brep_shell(t: &mut Tr<'_>, w: &mut Writer, seq: i64, outward: bool, xf: &Xf) 
                 }
                 faces.push(fb);
             }
-            Err(e) => t.skip(e),
+            Err(e) => {
+                left_out.get_or_insert_with(|| e.clone());
+                t.skip(e);
+            }
         }
     }
     if faces.is_empty() {
-        return Err(t.bad(seq, Malformed::Degenerate));
+        return Err(left_out.unwrap_or_else(|| t.bad(seq, Malformed::Degenerate)));
     }
     orient(&mut faces);
-    Ok(write_shell(w, &sw, &faces, &mut t.styles)?)
+    let (id, _closed) = write_shell(w, &sw, &faces, &mut t.styles)?;
+    Ok((id, left_out))
 }
 
 fn brep_face(
@@ -1520,7 +1821,7 @@ fn brep_face(
     for k in 0..nl {
         let lseq = t.i(seq, 4 + k)?;
         if t.de(lseq)?.typ != 508 {
-            continue;
+            return Err(t.bad(lseq, Malformed::WrongType));
         }
         let ne = t.count(lseq, 1)?;
         let mut idx = 2;
@@ -1530,10 +1831,11 @@ fn brep_face(
             let list = t.i(lseq, idx + 1)?;
             let ndx = t.i(lseq, idx + 2)?;
             let of = t.i(lseq, idx + 3)? != 0;
-            let kp = t.i(lseq, idx + 4)?.clamp(0, 1024) as usize;
-            idx += 5 + 2 * kp;
-            if typ != 0 {
-                continue; // a vertex (a pole): no edge
+            idx += 5 + 2 * t.count(lseq, idx + 4)?;
+            match typ {
+                0 => {}
+                1 => continue, // a vertex (a pole): no edge
+                _ => return Err(t.bad(lseq, Malformed::WrongType)),
             }
             let (e, fwd) = if let Some(x) = done.get(&(list, ndx)) {
                 *x
@@ -1551,6 +1853,13 @@ fn brep_face(
     if loops.is_empty() {
         return Err(t.bad(seq, Malformed::OpenLoop));
     }
+    let edges = loops.iter().flatten().filter_map(|&(e, _)| {
+        let e = sw.edges.get(e)?;
+        let at = |v: usize| sw.verts.get(v).copied();
+        Some((&*e.curve, [at(e.v[0])?, at(e.v[1])?]))
+    });
+    let on = t.i(seq, 1)?;
+    t.keeps_cone(on, xf, edges)?;
     Ok(FaceB {
         surface,
         sense: true,
@@ -1655,6 +1964,13 @@ fn trimmed(t: &mut Tr<'_>, seq: i64) -> R<Draft> {
     if loops.is_empty() {
         return Err(de.refuse(Malformed::OpenLoop));
     }
+    let on = match de.typ {
+        144 => t.i(seq, 1)?,
+        143 => t.i(seq, 2)?,
+        _ => seq,
+    };
+    let edges = loops.iter().flatten().map(|s| (&*s.curve, [s.a, s.b]));
+    t.keeps_cone(on, &xf, edges)?;
     Ok(Draft {
         surface,
         loops,
@@ -1725,8 +2041,7 @@ fn boundary_141(t: &mut Tr<'_>, seq: i64, xf: &Xf) -> R<Vec<Seg>> {
     for _ in 0..n {
         let c = t.i(seq, idx)?;
         let sense = t.i(seq, idx + 1)?;
-        let k = t.i(seq, idx + 2)?.clamp(0, 1024) as usize;
-        idx += 3 + k;
+        idx += 3 + t.count(seq, idx + 2)?;
         let mut segs = t.curve(c, &x, 0)?;
         if sense == 2 {
             segs = segs.into_iter().rev().map(Seg::reversed).collect();
@@ -1990,7 +2305,9 @@ fn convert(f: &File, fallback: Option<f64>) -> Result<Translated, IgesError> {
         tol,
         skipped: Vec::new(),
         surf_cache: BTreeMap::new(),
+        turns: f.entities().filter_map(turn).collect(),
         curve_work: 0,
+        cone_work: 0,
         composites: Vec::new(),
         splines: Vec::new(),
         open_gaps: 0,
@@ -2119,4 +2436,42 @@ pub fn import(
     let tr = to_step(&f)?;
     let imp = scx_step::import(&tr.exchange, opts, cx)?;
     Ok((imp, tr))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A map whose axes go to nearly one line, or whose rows are nearly one, keeps its side and its
+    /// scale: the products of its determinant cancel to less than their own rounding.
+    #[test]
+    fn a_determinant_that_nearly_cancels_keeps_its_sign() {
+        let u = fmath::powi(2.0, -27);
+        let rows = [
+            [1.0, 1.0, 1.0],
+            [1.0 + u, 1.0 + 2.0 * u, 1.0],
+            [1.0 + 2.0 * u, 1.0 + 3.0 * u, 1.0],
+        ];
+        let [[a, b, c], [d, e, f], [g, h, i]] = rows;
+        let columns = [[a, d, g], [b, e, h], [c, f, i]];
+        for m in [rows, columns] {
+            for side in [1.0, -1.0] {
+                // turned over, and at another size
+                let map = |k: f64| Xf(m.map(|[a, b, c]| [k * a, k * b, k * side * c, 0.0]));
+                for k in [1.0, fmath::powi(2.0, 300), fmath::powi(2.0, -300)] {
+                    let x = map(k);
+                    assert_eq!(x.mirrors(), side > 0.0, "{m:?} by {k}, {side}");
+                    let scale = k * fmath::powi(2.0, -18);
+                    assert!((x.scale() / scale - 1.0).abs() < 1e-14, "{m:?} by {k}");
+                }
+            }
+        }
+        // two rows the same: no side and no scale
+        let flat = Xf([
+            [1.0, 2.0, 3.0, 0.0],
+            [1.0, 2.0, 3.0, 0.0],
+            [0.1, 0.7, 0.3, 0.0],
+        ]);
+        assert_eq!((flat.mirrors(), flat.scale()), (false, 0.0));
+    }
 }
