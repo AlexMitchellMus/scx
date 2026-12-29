@@ -39,6 +39,7 @@ fn the_bore_rims_chamfer_holds_its_size_at_every_station() {
         (15.0, 0.25, 0.371_003),
         (15.0, 0.5, 1.521_704),
         // PF8218: a foot passes onto the wall beside the cut's round before the corner's round
+        (15.0, 0.77, 3.706_259),
         (15.0, 0.8, 4.012_303),
         (15.0, 1.0, 6.388_563),
         (10.0, 1.0, 8.785_122),
