@@ -10,7 +10,10 @@ use core::f64::consts::PI;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_gears::{FeatureError, Fill, Gear, Teeth, ToothedBody, ToothedCause, gear};
+use scx_gears::{
+    Canonical, Feature, FeatureError, Fill, Gear, GearForm, GearParams, Measure, Stage, StepName,
+    Teeth, ToothedBody, ToothedCause, gear,
+};
 use scx_gears_scx::Scx;
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -18,7 +21,7 @@ use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Region;
 use scx_teeth::section::outline_loop;
-use scx_teeth::{InvoluteRack, Outline};
+use scx_teeth::{InvoluteRack, Outline, TeethError, TeethRefusal};
 
 type Out = Result<ToothedBody<Scx>, FeatureError<Scx, ToothedCause<Scx>>>;
 
@@ -119,4 +122,145 @@ fn involute_gears_are_their_outlines_extruded() {
         within: WITHIN,
     };
     near(twice(&g), 9.0 * (PI * 48.0 * 48.0 - inner), "internal");
+}
+
+fn rebuild(p: &GearParams, frame: Frame) -> Brep {
+    let made = run(|cx| p.build::<Scx>(frame, cx)).unwrap();
+    assert_eq!(made.teeth, p.rack.teeth);
+    made.body.body.into_body()
+}
+
+/// Start with the borrowed API. The cut or ring goes out of scope before the record is read.
+fn original(teeth: Teeth<'_>, fill: Fill, frame: Frame) -> Brep {
+    let g = Gear {
+        teeth,
+        fill,
+        frame,
+        width: 4.0,
+        within: WITHIN,
+    };
+    run(|cx| gear::<Scx>(&g, cx)).unwrap().body.body.into_body()
+}
+
+/// Reopen in the application's original frame and again after turning the axis and first tooth.
+fn edit_radius(p: GearParams, original_body: impl Fn(Frame) -> Brep, fill: Fill, delta: f64) {
+    let turned = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    for frame in [plain(), turned] {
+        let before = original_body(frame);
+        let saved = Canonical::of(&p).unwrap();
+        let mut back: GearParams = Canonical::decode(saved.bytes()).unwrap();
+        assert_eq!(back, p);
+        assert!(before.same_content(&rebuild(&back, frame)));
+
+        back.fill = fill;
+        let edited = Canonical::of(&back).unwrap();
+        let mut reopened: GearParams = Canonical::decode(edited.bytes()).unwrap();
+        assert_eq!(reopened, back);
+        let after = rebuild(&reopened, frame);
+        near(volume(&after) - volume(&before), delta, "radius edit");
+
+        // Only the two caps and the circular wall change. All tooth walls stay put.
+        assert_eq!(before.faces().len(), after.faces().len());
+        let changed = before
+            .faces()
+            .zip(after.faces())
+            .filter(|(a, b)| !a.same_content(*b))
+            .count();
+        assert_eq!(changed, 3);
+
+        reopened.fill = p.fill;
+        assert_eq!(Canonical::of(&reopened).unwrap(), saved);
+        assert!(before.same_content(&rebuild(&reopened, frame)));
+    }
+}
+
+#[test]
+fn reopen_a_spur_gear_and_change_only_its_bore() {
+    let rack = InvoluteRack::spur(2.0, 18);
+    let fill = Fill::Within { bore: Some(2.0) };
+    edit_radius(
+        GearParams::new(rack, GearForm::External, fill, 4.0, WITHIN),
+        |frame| {
+            let cut = rack.cut(&mut Budget::unlimited(), &Stop::new()).unwrap();
+            original(Teeth::External(&cut), fill, frame)
+        },
+        Fill::Within { bore: Some(3.0) },
+        -20.0 * PI,
+    );
+}
+
+#[test]
+fn reopen_an_internal_gear_and_change_only_its_rim() {
+    let rack = InvoluteRack {
+        tip_round: 0.1,
+        addendum: 0.8,
+        ..InvoluteRack::spur(2.0, 40)
+    };
+    let fill = Fill::Around { outer: 48.0 };
+    edit_radius(
+        GearParams::new(rack, GearForm::Internal, fill, 4.0, WITHIN),
+        |frame| original(Teeth::Internal(&rack.internal().unwrap()), fill, frame),
+        Fill::Around { outer: 49.0 },
+        388.0 * PI,
+    );
+}
+
+#[test]
+fn save_finite_inputs_as_given_and_refuse_them_only_at_build_time() {
+    let good = GearParams::new(
+        InvoluteRack::spur(2.0, 18),
+        GearForm::External,
+        Fill::Within { bore: None },
+        4.0,
+        WITHIN,
+    );
+    let saved = Canonical::of(&good).unwrap();
+    let mut uncuttable = good;
+    uncuttable.rack.thinning = 4.0; // More than the tooth thickness of π mm.
+    let mut narrow = good;
+    narrow.width = Document::default().resolution().zone().mm() / 2.0;
+    let mut zero_bore = good;
+    zero_bore.fill = Fill::Within { bore: Some(0.0) };
+    for (candidate, why) in [
+        (
+            uncuttable,
+            ToothedCause::Teeth(TeethError::Refused(TeethRefusal::ToothThickness)),
+        ),
+        (
+            narrow,
+            ToothedCause::Size {
+                what: Measure::Width,
+                value: narrow.width,
+            },
+        ),
+        (
+            zero_bore,
+            ToothedCause::Size {
+                what: Measure::Bore,
+                value: 0.0,
+            },
+        ),
+    ] {
+        let bytes = Canonical::of(&candidate).unwrap();
+        let back: GearParams = Canonical::decode(bytes.bytes()).unwrap();
+        assert_eq!(back, candidate);
+        let err = run(|cx| back.build::<Scx>(plain(), cx)).unwrap_err();
+        assert_eq!(
+            err,
+            FeatureError::Op {
+                step: StepName::new(Feature::Gear, Stage::Params),
+                cause: why,
+            }
+        );
+        assert_eq!(Canonical::of(&back).unwrap(), bytes);
+    }
+    let last: GearParams = Canonical::decode(saved.bytes()).unwrap();
+    assert_eq!(last, good);
+    assert_eq!(Canonical::of(&last).unwrap(), saved);
+    rebuild(&last, plain());
 }

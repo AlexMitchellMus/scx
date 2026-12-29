@@ -12,6 +12,10 @@ Gear bodies and splines, built from the outlines in [scx-teeth](../scx-teeth/REA
 ## Main entry points
 
 - `gear` with `Gear` and `Teeth`; `toothed` for any outline.
+- `GearParams::new` keeps the original rack, tooth form, fill, width and flank tolerance.
+  Save with `Canonical::of` and reopen with `Canonical::decode::<GearParams>`.
+  The application supplies the frame, including the first tooth's direction, to
+  `GearParams::build` each time. This is when the rack and sizes are checked.
 - `spline_body` and `shaft_spline`, with `Place` and `Seat`. `Fit` says whether a size was adjusted.
 - `Kernel`: the few kernel operations a gear needs. Every feature is generic over it.
 - `FeatureError`, `Params`.
