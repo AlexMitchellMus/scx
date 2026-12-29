@@ -2203,7 +2203,10 @@ impl Grid {
             delta = (Ivl::from(delta) + Ivl::from(tip.gap)).hi;
             pole.flat_tip = Some(tip);
         }
-        let budget = poles.is_empty().then_some(MERGE * chord);
+        // A net already so far off that the hinges' share would pass the room below keeps its
+        // creases: they need none of it.
+        let budget = Some(MERGE * chord)
+            .filter(|share| poles.is_empty() && 2.0 * (delta + share) < 0.5 * chord);
         let (creases, hinge, kinks) = creases_of(net, lo, hi, budget, spec.angle().is_none());
         delta += hinge;
         if 2.0 * delta >= 0.5 * chord {
@@ -6343,6 +6346,43 @@ mod tests {
         assert_eq!(lines.len(), 6);
         assert_eq!(gap, 0.0);
         assert_eq!(apart.slopes, [0.0, 0.0]);
+    }
+
+    /// A net a quarter of the chord off the surface, less a little, has room for its creases and
+    /// none for their hinges: the lines stay and the grid is made, as where none is waived.
+    #[test]
+    fn a_net_with_no_room_for_a_hinge_keeps_its_creases() {
+        let (lo, hi) = (Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
+        let at = [0.0_f64, 0.25, 0.5, 0.75, 1.0];
+        let points = at
+            .into_iter()
+            .flat_map(|x| at.map(|y| [x, y, (x - 0.5).abs() + 1e-6 * (y - 0.5).abs()]))
+            .collect();
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(knots(), knots(), Net::new(5, 5, points).unwrap(), None);
+        let net = net.unwrap();
+        let surface = Surface::Nurbs(Arc::new(net.clone()));
+        let chord = 1e-4;
+        let spec = TessSpec::new(Length::from_mm(chord), Resolution::default()).unwrap();
+        let lines = |delta: f64| {
+            let grid = Grid::on(
+                &surface,
+                &spec,
+                (lo, hi),
+                &net,
+                delta,
+                None,
+                None,
+                Cells::Eager,
+            );
+            grid.map(|g| (g.creases.len(), g.delta))
+        };
+        // The lines across the small jumps are waived, 5e-7 for them.
+        let (kept, delta) = lines(0.0).unwrap();
+        assert_eq!(kept, 3);
+        assert!((5e-7..=MERGE * chord).contains(&delta), "{delta}");
+        assert_eq!(lines(0.249 * chord), Some((6, 0.249 * chord)));
+        assert_eq!(lines(0.25 * chord), None);
     }
 
     /// PF8632: a cone's net, its section four arcs on double knots, has an apex that is one point

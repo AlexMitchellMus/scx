@@ -961,6 +961,50 @@ mod tests {
         }
     }
 
+    /// A whole Bezier span's poles lie in the recurrence's boxes, which hold the exact ones, and
+    /// are no wider than their own rounding: at every degree to 7, with weights from `2^-900` to
+    /// `2^900`, at an end of the curve and between two others, about no origin and a far one.
+    #[test]
+    fn a_whole_spans_poles_lie_in_the_recurrences_boxes() {
+        for p in 1..=7_usize {
+            let count = 3 * p + 1;
+            let mut knots = vec![-0.3; p + 1];
+            for at in [0.1, 0.7] {
+                knots.extend(vec![at; p]);
+            }
+            knots.extend(vec![1.9; p + 1]);
+            let points: Vec<[f64; 2]> = (0..count)
+                .map(|i| [1e5 + (i as f64) / 3.0, (i * i % 11) as f64 / 7.0 - 1e3])
+                .collect();
+            let weights = |by: f64| {
+                Some(
+                    (0..count)
+                        .map(|i| by * (1.0 + (i % 4) as f64 / 3.0))
+                        .collect(),
+                )
+            };
+            // 2^900
+            let scale = f64::from_bits((1023 + 900) << 52);
+            for w in [None, weights(1.0), weights(scale), weights(1.0 / scale)] {
+                let knots = KnotVector::new(p, knots.clone()).unwrap();
+                let c = NurbsCurve::new(knots, points.clone(), w).unwrap();
+                for s in [p, 2 * p, 3 * p] {
+                    let (a, b) = (c.knots()[s], c.knots()[s + 1]);
+                    for about in [None, Some([1e5, -1e3])] {
+                        let read = controls(&c, s, a, b, about).unwrap();
+                        let wide = blossoms(&c, s, a, b, about, false).unwrap();
+                        assert_eq!((read.len(), wide.len()), (p + 1, p + 1));
+                        for (r, w) in read.iter().zip(&wide) {
+                            for (r, w) in r.p.iter().chain([&r.w]).zip(w.p.iter().chain([&w.w])) {
+                                assert!(w.lo <= r.lo && r.hi <= w.hi, "{p} {s}: {r:?} {w:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Weights `257 x 2^-1015`, `2^60` and `2^60`: scaled by the last, the first falls between two
     /// subnormals, and as a double it was rounded by a part in 257 (row PF8613). All three points
     /// have the `x` they are taken about, so the first blossom's `x` is zero, and its weight is the
