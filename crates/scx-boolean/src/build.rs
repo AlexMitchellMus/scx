@@ -85,6 +85,7 @@ mod bystander;
 mod caps;
 mod crumb;
 mod cusp;
+mod frame;
 mod handles;
 mod lens;
 mod partition;
@@ -3179,16 +3180,20 @@ fn merge(
         // An edge of a face absorbed goes onto the survivor's surface, up to the coincidence from its
         // own: what it states holds there too before its use is written (PF8592).
         let on = m.draft.face(survivor).ok_or_else(defect)?.surface().clone();
+        // Read once: which faces lie on it, for every step below.
+        let frame = frame::Frame::read(m, &faces, survivor, kept, budget, stop)?;
         let mut moved: BTreeSet<EdgeId> = BTreeSet::new();
         for &f in &faces {
-            if m.draft.face(f).is_some_and(|v| *v.surface() != on) {
+            if !frame.holds(f) {
                 moved.extend(edges_of(m, f));
             }
         }
         for e in moved {
             standing::restate(&mut m.draft, e, &on, zone, budget, stop)?;
         }
-        let loops = splice(ops, m, &faces, survivor, kept, doc, zone, budget, stop)?;
+        let loops = splice(
+            ops, m, &faces, survivor, kept, &frame, doc, zone, budget, stop,
+        )?;
         for &f in &faces {
             if f != survivor {
                 m.draft.merge_face(f, survivor).ok_or_else(defect)?;
@@ -4327,6 +4332,7 @@ fn splice(
     faces: &[FaceId],
     survivor: FaceId,
     kept: &BTreeMap<FaceId, Kept>,
+    frame: &frame::Frame,
     doc: Document,
     zone: f64,
     budget: &mut Budget,
@@ -4344,6 +4350,7 @@ fn splice(
             faces,
             survivor,
             kept,
+            frame,
             doc,
             Seams::Kept,
             &slits,
@@ -4366,12 +4373,12 @@ fn splice(
     // to both poles of its surface is made of their edges ([`whole::Group::seam`], PF11801,
     // PF11845). So is that of a face on a ball whose pieces lie in one frame: walked across, or
     // with the edges on the seam line alone kept, a pole inside it may close a loop of its own.
-    let one = one_surface(m, faces, survivor, kept, budget, stop)?;
+    let one = frame.one();
     let on_net = one && on_one_net(m, faces, kept);
     let seam = if one && (on_net || group.closes()) {
         None
     } else {
-        group.seam(m, faces, survivor, one, zone, budget, stop)?
+        group.seam(m, faces, survivor, frame, zone, budget, stop)?
     };
     let chosen = match seam {
         Some(run) => Some((Seams::Cut, run)),
@@ -4381,7 +4388,7 @@ fn splice(
     if let Some((seams, slits)) = chosen {
         budget.charge(1)?;
         return spliced(
-            ops, m, faces, survivor, kept, doc, seams, &slits, None, budget, stop,
+            ops, m, faces, survivor, kept, frame, doc, seams, &slits, None, budget, stop,
         )?
         .map_err(refused);
     }
@@ -4391,6 +4398,7 @@ fn splice(
         faces,
         survivor,
         kept,
+        frame,
         doc,
         Seams::Joined,
         &BTreeSet::new(),
@@ -4410,6 +4418,7 @@ fn splice(
         faces,
         survivor,
         kept,
+        frame,
         doc,
         Seams::Kept,
         &BTreeSet::new(),
@@ -4435,6 +4444,7 @@ fn splice(
                 faces,
                 survivor,
                 kept,
+                frame,
                 doc,
                 Seams::Kept,
                 &slits,
@@ -4465,6 +4475,7 @@ fn splice(
             faces,
             survivor,
             kept,
+            frame,
             doc,
             Seams::Kept,
             &slits,
@@ -4479,7 +4490,7 @@ fn splice(
     r.map_err(refused)
 }
 
-/// Whether the group `faces`, on one surface and turned alike (one uv: [`one_surface`], asked
+/// Whether the group `faces`, on one surface and turned alike (one uv: [`frame::Frame::one`], asked
 /// first), is two operands' pieces, whose pieces meet a period apart only within one operand face's pieces, at one edge at
 /// least: the seam is that face's, split among its pieces, and the other operand's pieces
 /// join them at their own places (PF970: a thread's crest, winding round the shank's
@@ -4537,34 +4548,6 @@ enum Seams {
     Cut,
 }
 
-/// Whether every face of the group `faces` lies on `survivor`'s surface, turned as it is:
-/// the faces share one uv. Paid by [`whole::Pace::look`].
-fn one_surface(
-    m: &Imprint,
-    faces: &[FaceId],
-    survivor: FaceId,
-    kept: &BTreeMap<FaceId, Kept>,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, BooleanError> {
-    let Some(first) = m.draft.face(survivor) else {
-        return Ok(false);
-    };
-    let back = |f: FaceId| kept.get(&f).map(|k| k.back);
-    let mut pace = whole::Pace::new(budget, stop);
-    for &f in faces {
-        pace.look()?;
-        let on = m
-            .draft
-            .face(f)
-            .is_some_and(|v| v.surface() == first.surface());
-        if !on || back(f) != back(survivor) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 /// A merged face's loops written by a step of [`splice`]'s chain after its first walk was
 /// refused: where written, their edges are kept to record the face owing
 /// [`Owed::ScxRetry`](scx_num::cert::Owed::ScxRetry) (PF1251) on one of them
@@ -4603,6 +4586,7 @@ fn spliced(
     faces: &[FaceId],
     survivor: FaceId,
     kept: &BTreeMap<FaceId, Kept>,
+    frame: &frame::Frame,
     doc: Document,
     seams: Seams,
     slits: &BTreeSet<EdgeId>,
@@ -4635,8 +4619,7 @@ fn spliced(
     // places, which no writer could tell apart from the edge alone.
     // On the last step that holds for two operands' pieces on any surface ([`Seams::KeptOnNet`]).
     let one_net = one_face
-        || (seams == Seams::KeptOnNet || matches!(surface, Surface::Nurbs(_)))
-            && one_surface(m, faces, survivor, kept, budget, stop)?;
+        || (seams == Seams::KeptOnNet || matches!(surface, Surface::Nurbs(_))) && frame.one();
     let net = seams == Seams::KeptOnNet;
     let cuts = seams == Seams::Cut;
     let seams = seams != Seams::Joined;

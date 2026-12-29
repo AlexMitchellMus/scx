@@ -224,6 +224,25 @@ fn wedges_of_a_ball_that_close_it_join_into_it() {
     }
 }
 
+/// A degree short of the whole the ball stays open, three faces; at the whole and a degree past it
+/// it is the ball.
+#[test]
+fn two_wedges_a_degree_about_the_whole() {
+    let first = wedge(&ball(), UPRIGHT, (13.0, 114.0), false);
+    for (wide, faces) in [(245.0, 3), (246.0, 1), (247.0, 1)] {
+        let second = wedge(&ball(), UPRIGHT, (127.0, wide), false);
+        let covered = (114.0 + f64::min(wide, 246.0)).to_radians();
+        for pair in [[&first, &second], [&second, &first]] {
+            for proofs in BOTH {
+                let what = format!("{wide} {proofs:?}");
+                let body = joined(&what, &pair, proofs);
+                assert_body(&what, &body, covered * 250.0 / 3.0);
+                assert_eq!(counts(&body)[..2], [1, faces], "{what}");
+            }
+        }
+    }
+}
+
 /// The last wedge meets the others away from the seam line of the one whose surface the ball keeps.
 #[test]
 fn three_and_four_wedges_of_a_ball_join_into_it() {

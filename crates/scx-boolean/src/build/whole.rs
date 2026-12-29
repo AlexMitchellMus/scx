@@ -34,6 +34,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::vector2d::Point2;
 use scx_surface::Surface;
 
+use super::frame::Frame;
 use super::{SAME_UV, at_period_seam, is_collapsed, use_mid};
 use crate::error::BooleanError;
 use crate::imprint::Imprint;
@@ -220,8 +221,8 @@ impl Group {
     ///
     /// Asked of a group that covers its whole surface and passes two poles, and of one on a ball
     /// that comes to both of its poles, or to one inside its only boundary. `None` for any other,
-    /// and where no run is found. `one`: the pieces lie in one frame, by which an edge used a period
-    /// apart is a seam they have.
+    /// and where no run is found. Where the pieces lie in one `frame` an edge used a period apart is
+    /// a seam they have.
     ///
     /// # Errors
     ///
@@ -233,7 +234,7 @@ impl Group {
         m: &Imprint,
         faces: &[FaceId],
         survivor: FaceId,
-        one: bool,
+        frame: &Frame,
         zone: f64,
         budget: &mut Budget,
         stop: &Stop,
@@ -268,7 +269,7 @@ impl Group {
         let mut line: BTreeSet<EdgeId> = BTreeSet::new();
         for &f in faces {
             pace.look()?;
-            let Some(view) = m.draft.face(f).filter(|v| v.surface() == surface) else {
+            let Some(view) = m.draft.face(f).filter(|_| frame.holds(f)) else {
                 continue;
             };
             for u in view.record().loops.iter().flat_map(|l| &l.uses) {
@@ -280,7 +281,7 @@ impl Group {
                     line.insert(u.edge);
                 }
                 if let Some(q) = mids.insert(u.edge, p)
-                    && one
+                    && frame.one()
                     && p.distance(q) > SAME_UV
                 {
                     own.insert(u.edge);
