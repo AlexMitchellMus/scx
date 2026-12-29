@@ -252,13 +252,14 @@ fn a_corner_that_parts_goes_back_on_its_own_planes() {
     }
 }
 
-/// A turned block of 10 far out, with a bar through both end walls that falls 0.8 radians, its floor and a
-/// side moved in at once until the floor is the resolution under the bar's lowest corners. The body made
-/// there is right to the volume, though it joins corner and edge at that gap, as many of its kind do. A
-/// floor taken back from it by less than the resolution is right; by the resolution it is right or refused
-/// by name, and never a wrong body.
+/// A block of 10, turned and far out, with a bar through both end walls that falls 0.8 radians, its floor
+/// and a side moved in at once until the floor stands the resolution under the bar's lowest corners. The
+/// floor's own step keeps that gap, so corner and floor stay two (D190): the floor's side is one edge, in
+/// both modes, and the floor goes back by less than the resolution and by it. It took the space the faces
+/// sweep, whose Boolean made corner and edge one: 38 edges, and no way back. A hair nearer, within the
+/// rounding of the places, it is so with the side first too.
 #[test]
-fn a_touch_made_at_the_resolution_is_left_right_or_refused() {
+fn a_gap_of_the_resolution_under_a_leaning_bar_stays() {
     let (slope, size) = (-0.8, 10.0);
     let o = Point3::new(1e5, -3.5e4, 1.1e5);
     let (_, [x, y, z]) = turned();
@@ -270,15 +271,14 @@ fn a_touch_made_at_the_resolution_is_left_right_or_refused() {
             let foot = o + x * 5.5 + y * -2.0 + z * (0.5 - 3.5 * sin);
             let bar = block(foot, along, up, [3.5, 14.0, 1.5], cx);
             let b = boolean(&base, &bar, BooleanOp::Union, cx).unwrap().body;
-            let deep = 0.5 - ZONE;
             let moved = |b: &Brep, faces: &[FaceId], by: f64, cx: &mut Cx<'_>| {
                 let by = Motion::Offset(Length::from_mm(-by));
                 direct::move_faces(b, faces, by, cx).map(|m| m.body.clone())
             };
-            let holds = |b: &Brep, floor: f64, cx: &mut Cx<'_>| {
+            let holds = |b: &Brep, wide: f64, floor: f64, name: &str, cx: &mut Cx<'_>| {
                 let found = scx_check::check(b, cx, Scope::Full).unwrap();
-                assert!(found.is_clean(), "{proofs:?} {floor}: {found:?}");
-                let right = (size - deep) * size * (size - floor) + 4.0 * 3.5 * 1.5;
+                assert!(found.is_clean(), "{name}: {found:?}");
+                let right = wide * size * (size - floor) + 4.0 * 3.5 * 1.5;
                 let made = volume(
                     b,
                     RelAccuracy::new(1e-12).unwrap(),
@@ -287,17 +287,29 @@ fn a_touch_made_at_the_resolution_is_left_right_or_refused() {
                     &Stop::new(),
                 );
                 let off = (made.unwrap().value - right).abs();
-                assert!(off < 1e-7, "{proofs:?} {floor}: volume off by {off:e}");
+                assert!(off < 1e-7, "{name}: volume off by {off:e}");
+                assert_eq!(b.edges().len(), 36, "{name}");
+                // The block's floor has its four sides, none of them split at the bar.
+                let sides = b.face(facing(b, -z)).unwrap().uses().count();
+                assert_eq!(sides, 4, "{name}");
+                assert!(b.vertices().all(|v| v.edges().count() == 3), "{name}");
             };
-            let first = moved(&b, &[facing(&b, -z), facing(&b, x)], deep, cx).unwrap();
-            holds(&first, deep, cx);
-            for back in [0.9, 1.0] {
-                let floor = deep - back * ZONE;
-                match moved(&first, &[facing(&first, -z)], -back * ZONE, cx) {
-                    Ok(made) => holds(&made, floor, cx),
-                    Err(e) => {
-                        assert!(back > 0.95, "{proofs:?}: {e:?}");
-                        assert_eq!(e.kind(), scx_num::error::ErrorKind::Refused, "{e:?}");
+            for (gap, orders) in [(1.0, &[true][..]), (0.99999, &[true, false])] {
+                for &floor_first in orders {
+                    let deep = 0.5 - gap * ZONE;
+                    let mut faces = [facing(&b, -z), facing(&b, x)];
+                    if !floor_first {
+                        faces.reverse();
+                    }
+                    let name = format!("{proofs:?} {gap} floor first {floor_first}");
+                    let first =
+                        moved(&b, &faces, deep, cx).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                    holds(&first, size - deep, deep, &name, cx);
+                    for back in [0.9, 1.0] {
+                        let name = format!("{name}, back {back}");
+                        let made = moved(&first, &[facing(&first, -z)], -back * ZONE, cx)
+                            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                        holds(&made, size - deep, deep - back * ZONE, &name, cx);
                     }
                 }
             }

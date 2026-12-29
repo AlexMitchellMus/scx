@@ -6,7 +6,7 @@
 //! the body's own places counts as at the resolution. How large those places are is read once a body,
 //! when a gap first asks it.
 
-use scx_brep::{Brep, Face};
+use scx_brep::{Brep, Face, VertexId};
 use scx_num::tol::least_apart_along;
 use scx_num::units::Length;
 use scx_num::vector2d::Vec2;
@@ -17,17 +17,29 @@ use crate::error::LocalError;
 use crate::loops::plane_frame;
 use crate::runs_on::Meter;
 
-/// The largest `|x|`, `|y|` and `|z|` of `body`'s vertices, each paid for before it is read.
+/// How many slots of the vertex table are read between two looks at the stop.
+const BLOCK: usize = 64;
+
+/// The largest `|x|`, `|y|` and `|z|` of `body`'s vertices. The table is walked slot by slot, the empty ones
+/// of deleted vertices too, a unit each, paid for a [`BLOCK`] at a time before it is read.
 ///
 /// # Errors
 ///
 /// The meter's.
 pub(crate) fn largest_places(body: &Brep, meter: &mut Meter<'_>) -> Result<[f64; 3], LocalError> {
     let mut at = [0.0_f64; 3];
-    for v in body.vertices() {
-        meter.spend(1)?;
-        for (a, c) in at.iter_mut().zip(v.point().to_array()) {
-            *a = a.max(c.abs());
+    let slots = body.vertex_slots();
+    for from in (0..slots).step_by(BLOCK) {
+        let block = from..slots.min(from + BLOCK);
+        meter.spend(block.len())?;
+        for slot in block {
+            let id = u32::try_from(slot).ok().map(VertexId::from_raw);
+            let Some(v) = id.and_then(|id| body.vertex(id)) else {
+                continue;
+            };
+            for (a, c) in at.iter_mut().zip(v.point().to_array()) {
+                *a = a.max(c.abs());
+            }
         }
     }
     Ok(at)
@@ -38,20 +50,25 @@ pub(crate) fn largest_places(body: &Brep, meter: &mut Meter<'_>) -> Result<[f64;
 pub struct LeastGap<'b> {
     body: &'b Brep,
     places: Option<[f64; 3]>,
+    asked: u64,
 }
 
 impl<'b> LeastGap<'b> {
     /// Nothing of `body` is read yet.
     #[must_use]
     pub const fn new(body: &'b Brep) -> Self {
-        Self { body, places: None }
+        Self {
+            body,
+            places: None,
+            asked: 0,
+        }
     }
 
     /// Whether `outer` and `holes`, loops of `face` in its plane's own coordinates, bound a region
     /// ([`bounds_region`]). Where one corner is near another loop's side, the least gap that stays is
     /// the resolution less the rounding of the body's places along it ([`least_apart_along`]), and the
     /// resolution itself where that is not told. The body's vertices are read for the first such corner of
-    /// any of its faces, a unit each, and not again.
+    /// any of its faces, a unit a slot, and not again.
     ///
     /// # Errors
     ///
@@ -78,7 +95,14 @@ impl<'b> LeastGap<'b> {
         }
     }
 
+    /// How often a corner was so near another loop's side that the least gap was asked for.
+    #[must_use]
+    pub(crate) const fn asked(&self) -> u64 {
+        self.asked
+    }
+
     fn along(&mut self, way: Vec3, meter: &mut Meter<'_>) -> Result<Length, LocalError> {
+        self.asked += 1;
         let at = match self.places {
             Some(at) => at,
             None => *self.places.insert(largest_places(self.body, meter)?),
@@ -105,11 +129,11 @@ impl From<PlanarError> for Unread {
 mod tests {
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
     use scx_brep::{
-        Document, Draft, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, RegionId,
-        ShellRecord, UseGeom, VertexRecord,
+        Document, Draft, EdgeGeom, EdgeShape, EdgeUse, EntityKind, FaceRecord, LoopRecord,
+        RegionId, ShellRecord, UseGeom, VertexRecord,
     };
     use scx_curve::{Curve, Curve2, Line, Line2};
-    use scx_num::budget::Stop;
+    use scx_num::budget::{Budget, Stop};
     use scx_num::error::ErrorKind;
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::{Frame, Sense};
@@ -118,7 +142,7 @@ mod tests {
     use scx_surface::{Plane, Surface};
 
     use super::*;
-    use crate::replace::loops_hold;
+    use crate::replace::{keeps_a_least_gap, loops_hold};
 
     /// A flat face `z` up, bounded by the polygons `loops`.
     fn add(d: &mut Draft, z: f64, loops: &[Vec<[f64; 2]>]) {
@@ -200,6 +224,63 @@ mod tests {
         let last = far.vertices().last().unwrap().point();
         assert_eq!(last.x, 1e7);
         assert_eq!(held(&far, u64::MAX, &Stop::new()).0, Ok(()));
+    }
+
+    /// A body says of its faces whether one holds only by the least gap; a short grant and a stop are no word.
+    #[test]
+    fn a_face_that_holds_by_the_least_gap_is_told() {
+        let asked = |body: &Brep, grant: u64, stop: &Stop| {
+            let doc = Document::default();
+            let settings = Settings::new().with_budget(grant);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            let faces = body.faces().map(Face::id).collect();
+            let kept = keeps_a_least_gap(body, &faces, &mut cx);
+            (kept, scratch.unreported())
+        };
+        let near = sheets(2, 1e-5, 1.0);
+        let (kept, work) = asked(&near, u64::MAX, &Stop::new());
+        assert_eq!(kept, Ok(true));
+        let clear = asked(&sheets(2, 1e-3, 1.0), u64::MAX, &Stop::new());
+        assert_eq!(clear.0, Ok(false));
+        // One that does not hold keeps nothing.
+        let short = asked(&sheets(2, 0.99e-5, 1.0), u64::MAX, &Stop::new());
+        assert_eq!(short.0, Ok(false));
+        for grant in 0..work {
+            let (read, _) = asked(&near, grant, &Stop::new());
+            assert_eq!(read.unwrap_err().kind(), ErrorKind::Exhausted, "{grant}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(asked(&near, u64::MAX, &stop).0, Err(LocalError::Stopped));
+    }
+
+    /// The empty slots of deleted vertices are paid for too, and a grant or a stop ends the walk in them.
+    #[test]
+    fn the_empty_slots_are_paid_for_and_polled() {
+        let dense = sheets(1, 1e-5, 1.0);
+        let mut d = dense.edit();
+        let empty = 1000;
+        d.skip(EntityKind::Vertex, empty).unwrap();
+        add(&mut d, -2.0, &[vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1e7]]]);
+        let body = d.finish_unoriented(&Document::default()).unwrap().0;
+        let slots = body.vertex_slots() as u64;
+        assert_eq!(slots, 10 + u64::from(empty) + 3);
+        let walk = |grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let read = largest_places(&body, &mut Meter::new(&mut budget, stop));
+            (read, budget.used())
+        };
+        // The last vertex, past the empty slots, counts.
+        assert_eq!(walk(slots, &Stop::new()), (Ok([20.0, 1e7, 2.0]), slots));
+        assert_eq!(held(&body, u64::MAX, &Stop::new()), (Ok(()), slots));
+        for grant in [64, 500, slots - 1] {
+            let (read, _) = walk(grant, &Stop::new());
+            assert_eq!(read.unwrap_err().kind(), ErrorKind::Exhausted, "{grant}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(walk(slots, &stop), (Err(LocalError::Stopped), 0));
     }
 
     /// A grant one unit short and a stop end the reading as what they are, never as a gap.

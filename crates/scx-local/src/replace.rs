@@ -1262,7 +1262,7 @@ fn replace_parting(
         Pinches::Kept => BTreeSet::new(),
     };
     if !parting.is_empty()
-        && let Some(parted) = crate::part::part(body, &new, Some(&parting), cx)
+        && let Some(parted) = crate::part::part(body, &new, Some(&parting), cx)?
     {
         return replace_parted(body, parted, with, known, cx);
     }
@@ -1283,7 +1283,7 @@ fn replace_parting(
     // parting up front (`split_moved_face_pinches` / `split_kept_face_pinches`, ported in
     // [`touches_parting`]). Owed where the parted rerun's result is taken; removing it means
     // deciding the edge touches up front too (PF1652).
-    let Some(parted) = crate::part::part(body, &new, None, cx) else {
+    let Some(parted) = crate::part::part(body, &new, None, cx)? else {
         return Err(refused);
     };
     match replace_parted(body, parted, with, known, cx) {
@@ -2339,6 +2339,51 @@ fn judged_on(
         }
     }
     Ok(())
+}
+
+/// Whether one of the plane `faces` of `made`, whose loops were seen to hold, has a corner so near the side
+/// of another loop that only the least gap that stays ([`LeastGap`]) keeps the two apart. The faces whose
+/// loops' boxes stand clear are not read again.
+///
+/// # Errors
+///
+/// The stop, or the budget spent.
+pub(crate) fn keeps_a_least_gap(
+    made: &Brep,
+    faces: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<bool, LocalError> {
+    let mut budget = cx.budget();
+    let kept = least_gap_kept(made, faces, &mut Meter::new(&mut budget, cx.stop));
+    cx.scratch.note_unreported(budget.used());
+    kept
+}
+
+/// [`keeps_a_least_gap`] on `meter`.
+fn least_gap_kept(
+    made: &Brep,
+    faces: &BTreeSet<FaceId>,
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    let mut gaps = LeastGap::new(made);
+    for face in faces.iter().filter_map(|&f| made.face(f)) {
+        meter.spend(1)?;
+        let Some(mut loops) = plane_held_loops(face) else {
+            continue;
+        };
+        if loops.len() < 2
+            || loops_apart(&loops, LOOP_BOX_PAD * made.resolution().zone().mm())
+            || Lobes::of(face, &loops).is_some()
+        {
+            continue;
+        }
+        let outer = loops.remove(0);
+        let before = gaps.asked();
+        if gaps.bounds(face, (outer, loops), meter)?.is_ok() && gaps.asked() > before {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether plane face `face`'s loops are read and seen to bound a region, `false` where they are
