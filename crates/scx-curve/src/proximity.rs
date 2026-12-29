@@ -1835,9 +1835,23 @@ impl Curve {
     /// the bound is not finite.
     #[must_use]
     pub fn farthest_from_segment(&self, a: f64, b: f64, p: Point3, q: Point3) -> Option<f64> {
-        let (points, rounding) = hull_points(self, a, b)?;
-        let d = farthest(&points, rounding, p, q);
-        d.is_finite().then_some(d)
+        // A clamped span can now have much smaller rounding than its
+        // clipped neighbour. As in near_segment, apply each piece's
+        // rounding only to its own hull, then take the maximum.
+        let cuts = hull_breaks(self, a, b)?;
+        let nexts = cuts.iter().skip(1).chain((cuts.len() == 1).then_some(&a));
+        let mut points = Vec::new();
+        let mut bound = 0.0_f64;
+        for (&x, &y) in cuts.iter().zip(nexts) {
+            points.clear();
+            let rounding = append_piece(&mut points, self, x, y)?;
+            let d = farthest(&points, rounding, p, q);
+            if !d.is_finite() {
+                return None;
+            }
+            bound = bound.max(d);
+        }
+        Some(bound)
     }
 
     /// [`Self::farthest_from_segment`] where that is at most `radius`, a piece whose hull reaches
