@@ -150,7 +150,8 @@ pub(super) fn dist(a: Point3, b: Point3) -> f64 {
 /// leaves its points where they were; the other groups still solve. So it is with what moves a
 /// curve's points to where it can't be built through them, a group or the constraints that
 /// join or fix them: they fail, with what was solved against those points, and the rest is
-/// placed.
+/// placed. A point that is fixed where it stands moves nowhere, so what is solved against it
+/// stays, also where another constraint on it fails.
 ///
 /// A constraint fails by itself, and is left out, when its kind doesn't take the number of
 /// points it names, or when a place it fixes something at is no number or [`MAX_COORD`] and
@@ -290,6 +291,7 @@ fn solve_in(
         rolled.name(to_blame(movers.get(&c).map_or(&[], Vec::as_slice)));
         rolled.put_back([c]);
     }
+    rolled.note_still(&fixed, &class, positions);
     // The other constraints, grouped by the free classes they connect, with the joins and fixes
     // that have no point to move.
     let rel: Vec<usize> = (0..cons.len())

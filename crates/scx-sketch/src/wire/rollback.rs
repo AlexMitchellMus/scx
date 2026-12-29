@@ -22,7 +22,7 @@ struct Unit {
 /// The classes a solve gives up, and the constraints that failed.
 ///
 /// A class goes back once, and each unit held against it fails then, whichever of them is found
-/// first. The work is linear in the units' sizes.
+/// first. One that never moved doesn't go back. The work is linear in the units' sizes.
 #[derive(Default)]
 pub(super) struct Rollback {
     units: Vec<Unit>,
@@ -31,6 +31,9 @@ pub(super) struct Rollback {
     /// The classes left where their points were, in the order they went back.
     back: Vec<usize>,
     is_back: BTreeSet<usize>,
+    /// The classes that are fixed where all their points stand: they have nowhere to go back
+    /// to, so what is held against them still holds.
+    still: BTreeSet<usize>,
     /// The constraints that failed, each once, in the order they did.
     failing: Vec<usize>,
     named: BTreeSet<usize>,
@@ -51,6 +54,26 @@ impl Rollback {
             }
         }
         unit
+    }
+
+    /// Notes the classes of `class` that `fixed` holds where all their points stand in `at`,
+    /// but for those given up already: which place two fixes hold such a one at is open.
+    pub(super) fn note_still(
+        &mut self,
+        fixed: &BTreeMap<usize, Point3>,
+        class: &[usize],
+        at: &[Point3],
+    ) {
+        if fixed.is_empty() {
+            return;
+        }
+        let moved: BTreeSet<usize> = (class.iter().zip(at))
+            .filter(|(c, at)| fixed.get(c).is_some_and(|to| !same(*to, **at)))
+            .map(|(c, _)| *c)
+            .collect();
+        self.still = (fixed.keys().copied())
+            .filter(|c| !moved.contains(c) && !self.is_back(*c))
+            .collect();
     }
 
     /// Whether class `c` stays where its points were.
@@ -79,7 +102,7 @@ impl Rollback {
     pub(super) fn put_back(&mut self, classes: impl IntoIterator<Item = usize>) {
         let mut todo: Vec<usize> = classes.into_iter().collect();
         while let Some(c) = todo.pop() {
-            if !self.is_back.insert(c) {
+            if self.still.contains(&c) || !self.is_back.insert(c) {
                 continue;
             }
             self.back.push(c);

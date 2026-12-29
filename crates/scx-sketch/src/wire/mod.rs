@@ -113,7 +113,8 @@ pub struct WireReport {
     pub dof: usize,
     /// The constraints that failed, by index. One that is undone because another failed (a
     /// join, where its points go back with their group) may not hold either and is not always
-    /// among them.
+    /// among them. None is named for a group that is [`WireReport::oversized`] or left when the
+    /// work ran out, nor for a moved curve that is drawn through a point that is no number.
     pub failing: Vec<usize>,
     /// The largest group too large to solve.
     pub oversized: Option<Oversized>,

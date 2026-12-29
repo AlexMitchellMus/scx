@@ -771,6 +771,44 @@ fn only_what_has_to_goes_back_in_any_order_of_the_curves() {
     }
 }
 
+/// Two points fixed where they stand, and a length between them that is not theirs: it is named,
+/// and nothing moves for it, so what is measured from either of them still solves, listed before
+/// it or after. From a point that was fixed elsewhere nothing does: that one goes back.
+#[test]
+fn what_is_measured_from_a_point_that_never_moved_still_holds() {
+    for (moved, wrong_first) in [(false, false), (false, true), (true, false), (true, true)] {
+        let from = p(if moved { 1.0 } else { 0.0 }, 0.0, 0.0);
+        let mut sys = dots(&[from, p(5.0, 0.0, 0.0), p(0.0, 5.0, 0.0), p(0.0, 0.0, 9.0)]);
+        let hold = |sys: &mut WireSystem, value: f64, ends: [usize; 2]| {
+            con(sys, WireKind::Distance { value }, &ends)
+        };
+        for i in 0..3 {
+            let at = if i == 0 {
+                p(0.0, 0.0, 0.0)
+            } else {
+                sys.points[i]
+            };
+            con(&mut sys, WireKind::Fix { at }, &[i]);
+        }
+        let first = wrong_first.then(|| hold(&mut sys, 7.0, [0, 1]));
+        let read = [hold(&mut sys, 5.0, [0, 2]), hold(&mut sys, 4.0, [0, 3])];
+        let wrong = first.unwrap_or_else(|| hold(&mut sys, 7.0, [0, 1]));
+        let s = solve(&sys, None);
+        let case = format!("moved {moved}, wrong first {wrong_first}");
+        assert!(!s.report.ok, "{case}");
+        let mut want = vec![wrong];
+        if moved {
+            want.extend(read);
+            want.sort_unstable();
+            assert_eq!(s.points, sys.points, "{case}");
+        } else {
+            assert_eq!(s.points[..3], sys.points[..3], "{case}");
+            assert!((len(s.points[0], s.points[3]) - 4.0).abs() < 1e-6, "{case}");
+        }
+        assert_eq!(failing(&s), want, "{case}");
+    }
+}
+
 /// A constraint between fixed places alone is judged like any other: a join of two and a fix
 /// of one hold where they are met.
 #[test]
