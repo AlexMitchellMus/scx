@@ -43,7 +43,9 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_repair::{HealCause, Item, OnItemFailure, RepairCause, RepairError, heal, items};
+use scx_repair::{
+    HealCause, Item, OnItemFailure, RepairCause, RepairError, Step, heal, items, repair,
+};
 use scx_surface::{Plane, Surface, pcurve_of};
 
 // ---------------------------------------------------------------------------------------
@@ -567,6 +569,21 @@ fn the_budget_and_stop_end_a_heal_typed() {
         panic!("{err:?}")
     };
     assert!(item < 4 && work < full);
+    // the last item is named with one amount wherever its work ends, the merges of all items,
+    // the last four units, included; as a step of a repair too
+    assert_eq!((full, items(&b).len()), (246, 4));
+    for grant in [184, 241, 242, 245] {
+        let ended = RepairError::Exhausted { item: 3, work: 184 };
+        let alone = run_heal(&b, OnItemFailure::Skip, grant).unwrap_err();
+        assert_eq!(alone, ended, "{grant}");
+        let doc = Document::with_resolution(b.resolution());
+        let settings = Settings::new().with_budget(grant);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let listed = repair(&b, &[Step::Heal], OnItemFailure::Skip, &mut cx).unwrap_err();
+        let error = Box::new(ended);
+        assert_eq!(listed, RepairError::Step { step: 0, error }, "{grant}");
+    }
     assert_eq!(
         run_heal(&b, OnItemFailure::Skip, full).unwrap().report.work,
         full
@@ -643,8 +660,13 @@ fn the_runs_at_healed_corners_are_paid_for() {
         assert_eq!(runs.len(), left);
         assert_eq!(done.report.work, plain.report.work + more);
         assert!(run_heal(&b, OnItemFailure::Stop, done.report.work).is_ok());
-        let short = run_heal(&b, OnItemFailure::Stop, done.report.work - 1);
-        assert!(matches!(short, Err(RepairError::Exhausted { .. })));
+        // the one item, begun once every vertex and edge was looked at, whichever unit is missing
+        assert_eq!(items(&b).len(), 1);
+        let work = (b.vertices().len() + b.edges().len()) as u64;
+        for short in [1, 2, more] {
+            let ended = run_heal(&b, OnItemFailure::Stop, done.report.work - short).unwrap_err();
+            assert_eq!(ended, RepairError::Exhausted { item: 0, work }, "{short}");
+        }
     }
 }
 

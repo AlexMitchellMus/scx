@@ -7432,7 +7432,7 @@ fn blend_ends_read(
             // `pinched_wall_in_turns`, #27832, tried where the pin tries it: before the
             // run-out); where such a vertex is planned, its answer is the blend's
             if corner_refusal(&refused)
-                && let Some(answer) = pinched_wall_in_turns(body, asks, opts, earlier, cx)?
+                && let Some(answer) = pinched_wall_in_turns(body, asks, opts, earlier, charged, cx)?
             {
                 return answer;
             }
@@ -8954,15 +8954,17 @@ fn crossing_in_turns(
 /// neither order: the refusal of a side that is too large alone (of the two sides', the one
 /// naming the smaller size, one that names none only where neither names one), else a side's
 /// [`InsertError::NoRoom`], else [`InsertError::NoHeight`] naming the first planned vertex.
+/// `charged` is the count in the scratch from which the operation is charged.
 ///
 /// # Errors
 ///
-/// A spent budget or a stop, in the plan or a turn.
+/// A spent budget or a stop, in the plan, a turn or the closing of the pinches.
 fn pinched_wall_in_turns(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
     earlier: Earlier<'_>,
+    charged: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Result<Blended, InsertError>>, InsertError> {
     let round = |a: &BlendAsk| {
@@ -9060,27 +9062,17 @@ fn pinched_wall_in_turns(
         } = done;
         // the tongue of no width each pinch leaves the wall between the two turns' cuts,
         // closed ([`crate::pinched_wall::closed_at_pinch`])
-        let (mut out, mut changes) = (done.body, done.changes);
-        // of its own, as each turn's is
-        let mut closing = cx.budget();
-        for p in &pinches {
-            let mut halt = Ok(());
-            let closed = crate::pinched_wall::closed_at_pinch(&out, p.at, *cx.doc, &mut || {
-                halt = ring::pay(1, &mut closing, cx.stop);
-                halt.is_ok().then_some(())
-            });
-            halt?;
-            if let Some((closed, more)) = closed {
-                changes = changes.then(more, &closed, |o| o);
-                out = closed;
-            }
-        }
+        // on what the refused blend, the plan and the turns left of the operation's budget
+        let spent = cx.scratch.charged().saturating_sub(charged);
+        let spent = spent.max(done.report.work);
+        let (mut out, changes, closing) =
+            pinches_closed(done.body, done.changes, &pinches, spent, cx)?;
         // the pin's rounds in turns, tried after the blend's refusal (RD row of PF4911)
         for m in &made {
             cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
         }
         let _ = record_owed(&mut out, cx.scratch, mark);
-        let report = reported(&out, done.report.work + closing.used());
+        let report = reported(&out, done.report.work + closing);
         return Ok(Some(Ok(Blended::new(
             Done::new(out, changes, report),
             made,
@@ -9131,6 +9123,41 @@ fn pinched_wall_in_turns(
         vertex: first.vertex,
         at: first.at,
     })))
+}
+
+/// `body`, made with `changes`, closed at each of `pinches` ([`crate::pinched_wall::closed_at_pinch`])
+/// on what `spent` leaves of the budget; with its changes and the units this took, for the report. They
+/// are noted in the scratch as charged, finished or not.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn pinches_closed(
+    mut body: Brep,
+    mut changes: Changes,
+    pinches: &[crate::pinched_wall::Pinch],
+    spent: u64,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Changes, u64), InsertError> {
+    let mut left = cx.budget();
+    left.record(spent);
+    crate::balance::noted(&mut left, cx, |left, cx| {
+        for p in pinches {
+            let mut halt = Ok(());
+            let closed = crate::pinched_wall::closed_at_pinch(&body, p.at, *cx.doc, &mut || {
+                halt = ring::pay(1, left, cx.stop);
+                halt.is_ok().then_some(())
+            });
+            halt?;
+            if let Some((closed, more)) = closed {
+                changes = core::mem::take(&mut changes).then(more, &closed, |o| o);
+                body = closed;
+            }
+        }
+        Ok::<_, InsertError>(())
+    })?;
+    let took = left.used().saturating_sub(spent);
+    Ok((body, changes, took))
 }
 
 /// `turns` of `asks` built one after another, each on what the one before left, as
@@ -50613,5 +50640,153 @@ mod beside_tests {
         }
         let far = Extent3d::from_point(Point3::new(99.0, 0.0, 0.0));
         assert_eq!(seen(far), (Vec::new(), 1));
+    }
+}
+
+/// #652: the closing of the pinches two rounds in turns leave ([`pinches_closed`]).
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod pinches_closed_tests {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::{NoTrace, PlainCx, Settings};
+    use scx_brep::{CrossingRun, Document};
+    use scx_num::frame::Frame;
+    use scx_surface::Cylinder;
+    use scx_surface::blend::Section;
+
+    use super::*;
+
+    /// The ridge's top on the wall.
+    const TOP: Point3 = Point3::new(25.0, 20.0, 15.0);
+
+    /// A block with a ridged prism joined in front of its wall z = 15, the ridge's top in the plane of
+    /// the block's top (`tests/pinched_wall.rs`), and the round of the wall's top edge left and right
+    /// of it, an ask each.
+    fn ridged() -> (Brep, Vec<BlendAsk>) {
+        let doc = Document::default();
+        let mut own = PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let at = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let size = [60.0, 20.0, 30.0].map(Length::from_mm);
+        let block = scx_make::block(&at(15.0), size, &mut cx).unwrap().body;
+        let p = [[16.0, 2.0], [50.0, 2.0], [50.0, 12.5], [25.0, 20.0]];
+        let p = p.map(|[x, y]| Point2::new(x, y));
+        let sides = (0..4).map(|k| scx_planar::Segment::line(p[k], p[(k + 1) % 4]));
+        let sides = scx_planar::Region::new(sides.collect(), Vec::new(), doc.resolution()).unwrap();
+        let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(15.0));
+        let ridge = scx_make::extrude(&sides, &at(0.0), span, &mut cx).unwrap();
+        let body = boolean(&block, &ridge.body, BooleanOp::Union, &mut cx);
+        let body = body.unwrap().body;
+        let on = |x: f64| {
+            let far = Point3::new(x, 20.0, 15.0);
+            let ends = |e: &scx_brep::Edge<'_>| {
+                let [a, b] = [e.start().point(), e.end().point()];
+                let near = |p: Point3, q: Point3| (p - q).length() < 1e-6;
+                near(a, far) && near(b, TOP) || near(b, far) && near(a, TOP)
+            };
+            body.edges().find(ends).unwrap().id()
+        };
+        let ask = |e| BlendAsk {
+            edges: vec![e],
+            size: crate::Size::Radius(Length::from_mm(2.0)),
+            section: Section::Circle,
+        };
+        let asks = vec![ask(on(0.0)), ask(on(60.0))];
+        (body, asks)
+    }
+
+    /// `f` on `grant` units, and the work noted as charged.
+    fn on<T>(grant: u64, stop: &Stop, f: impl FnOnce(&mut Cx<'_>) -> T) -> (T, u64) {
+        let (doc, settings) = (Document::default(), Settings::new().with_budget(grant));
+        let mut scratch = Scratch::new();
+        let got = f(&mut Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace));
+        (got, scratch.charged())
+    }
+
+    /// With and without a thousand runs of another point at the merged vertices, closing takes a unit
+    /// and one for each run brought: from what is left of the budget, reported and noted once where it
+    /// ends well, and noted where it ends a unit short, with nothing left at all, or at a stop.
+    #[test]
+    fn closing_is_paid_from_what_is_left() {
+        const SPENT: u64 = 700;
+        let (body, asks) = ridged();
+        let turns: Vec<Vec<BlendAsk>> = asks.iter().map(|a| vec![a.clone()]).collect();
+        let (opts, stop) = (BlendOptions::default(), Stop::new());
+        let made = on(u64::MAX, &stop, |cx| {
+            let (later, earlier) = (Later::Carried, Earlier::default());
+            in_turns(&body, &asks, &turns, 0, later, &opts, earlier, cx)
+        });
+        let done = made.0.unwrap().unwrap().done;
+        let pinch = crate::pinched_wall::Pinch {
+            vertex: body.vertices().next().unwrap().id(),
+            at: TOP,
+            edges: [0, 1],
+        };
+        let closed = |b: &Brep, grant: u64, stop: &Stop| {
+            let (b, pinches) = (b.clone(), core::slice::from_ref(&pinch));
+            on(grant, stop, |cx| {
+                pinches_closed(b, Changes::default(), pinches, SPENT, cx)
+            })
+        };
+        let (plain, changes, _) = closed(&done.body, u64::MAX, &stop).0.unwrap();
+        assert_eq!(plain.edges().len() + 1, done.body.edges().len());
+        let [one] = &changes.vertices.merged[..] else {
+            unreachable!("one vertex stays: {:?}", changes.vertices.merged)
+        };
+        assert_eq!(one.absorbed.len(), 1);
+
+        let run = |i: u32| {
+            let wall = |x: f64, r: f64| {
+                let f = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+                Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap()
+            };
+            let walls = [wall(0.0, 5.0), wall(f64::from(i), 4.0)];
+            CrossingRun::new(Point3::new(1.0, 2.0, 3.0), walls, Length::from_mm(1e-4)).unwrap()
+        };
+        for runs in [0, 1000] {
+            let mut d = done.body.edit();
+            for v in [one.survivor, one.absorbed[0]] {
+                let runs = (1..=runs).map(run).collect();
+                d.vertex_mut(v).unwrap().set_crossing_runs(runs);
+            }
+            let body = d.finish(&Document::default()).unwrap().0;
+            let units = 1 + u64::from(runs);
+            let (got, charged) = closed(&body, SPENT + units, &stop);
+            let (made, _, took) = got.unwrap();
+            assert_eq!((took, charged), (units, units));
+            assert_eq!(made.vertices().len(), plain.vertices().len());
+            for (grant, charged) in [(SPENT + units - 1, units), (SPENT, 1), (SPENT - 1, 1)] {
+                let (got, noted) = closed(&body, grant, &stop);
+                assert!(matches!(got, Err(InsertError::Exhausted(_))), "{grant}");
+                assert_eq!(noted, charged, "{grant}");
+            }
+            let set = Stop::new();
+            set.set();
+            let (got, noted) = closed(&body, u64::MAX, &set);
+            assert!(matches!(got, Err(InsertError::Stopped)));
+            assert_eq!(noted, 1);
+        }
+    }
+
+    /// The rounds in turns hand the closing what the operation has left, whatever was charged before
+    /// them, and report it once: their report is all they charged.
+    #[test]
+    fn the_rounds_in_turns_close_on_the_operations_balance() {
+        const BEFORE: u64 = 1_000_000_000;
+        let (body, asks) = ridged();
+        let (opts, stop) = (BlendOptions::default(), Stop::new());
+        let run = |grant: u64| {
+            on(grant, &stop, |cx| {
+                cx.scratch.note_charged(BEFORE);
+                let got = pinched_wall_in_turns(&body, &asks, &opts, Earlier::default(), 0, cx)?;
+                got.unwrap().map(|made| made.done.report.work)
+            })
+        };
+        let (work, all) = run(u64::MAX);
+        assert_eq!(BEFORE + work.unwrap(), all);
+        assert!(run(all).0.is_ok());
+        let (short, noted) = run(all - 1);
+        assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+        assert_eq!(noted, all);
     }
 }

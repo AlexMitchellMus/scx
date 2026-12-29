@@ -1652,7 +1652,7 @@ pub(crate) fn hollow_on(
     // source is the body rewired as the offset's topology stands (the pin's open lens,
     // `crate::open_lens`), decided up front in closed form.
     let lensed = if join == Join::Extend {
-        crate::open_lens::rewired(body, &opened, thickness, cx)?
+        crate::open_lens::rewired(body, &opened, thickness, look, cx)?
     } else {
         None
     };
