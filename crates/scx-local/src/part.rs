@@ -121,6 +121,12 @@ fn pairs(
         return None;
     }
     let fins: Vec<Fin> = edge.fins().collect();
+    across(body, &fins, grows < 0.0)
+}
+
+/// The `fins` of one edge, in radial order, paired across their material sectors, or across
+/// their voids. `None` where the two do not take turns about the edge.
+pub(crate) fn across(body: &Brep, fins: &[Fin], material: bool) -> Option<Vec<[Fin; 2]>> {
     let mut out = Vec::new();
     for (i, &fin) in fins.iter().enumerate() {
         let next = *fins.get((i + 1) % fins.len())?;
@@ -129,8 +135,7 @@ fn pairs(
             Sense::Forward => FaceSide::Front,
             Sense::Reversed => FaceSide::Back,
         };
-        let material = body.face(fin.face)?.shell(side).region().is_solid();
-        if material == (grows < 0.0) {
+        if body.face(fin.face)?.shell(side).region().is_solid() == material {
             out.push([fin, next]);
         }
     }
@@ -211,7 +216,7 @@ pub(crate) fn part(
     }
     let mut split: Vec<Vec<VertexId>> = Vec::new();
     for &v in &at {
-        let fans = fans(body, v, &ends, &mut rings)?;
+        let fans = fans(body, v, &ends, &mut rings, true)?;
         if fans.len() < 2 {
             continue;
         }
@@ -337,11 +342,16 @@ fn passed_twice(body: &Brep, at: &BTreeSet<VertexId>) -> Option<BTreeSet<VertexI
 /// The fans of faces at `v`, each the edge ends they hold (module docs), the first edge's
 /// first. The loops of a face that passes `v` in more than one of them are joined again
 /// within each. `None` where such a face's passes do not pair up in a fan.
+///
+/// A cone's tip is no such place: its face stops at the tip's collapsed edge and goes on from
+/// it, two passes about one corner. With `cut` false no loop is cut: every corner of a face
+/// joins the edge ends beside it, as the face's own sector there does.
 pub(crate) fn fans(
     body: &Brep,
     v: VertexId,
     ends: &BTreeMap<EdgeId, [VertexId; 2]>,
     rings: &mut BTreeMap<FaceId, Ring>,
+    cut: bool,
 ) -> Option<Vec<Vec<End>>> {
     let all: Vec<End> = ends
         .iter()
@@ -372,7 +382,13 @@ pub(crate) fn fans(
             seam |= !met.insert(end_of(a, false));
             seam |= !met.insert(end_of(b, true));
         }
-        if passes.len() > 1 && !seam && !keeps_pinch(body, f, ring, &passes) {
+        // the passes that stop at a collapsed edge's end only turn about the tip it stands at
+        let tips = passes
+            .iter()
+            .filter_map(|&i| body.edge(ring.uses.get(i)?.edge))
+            .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
+            .count();
+        if cut && passes.len() > tips + 1 && !seam && !keeps_pinch(body, f, ring, &passes) {
             pinched.push((f, passes));
             continue;
         }

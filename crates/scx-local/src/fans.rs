@@ -52,6 +52,10 @@ pub enum FanRefusal {
     Apart,
     /// The two vertices are the two ends of one edge.
     ShareEdge,
+    /// The edges to be joined along a touch ([`crate::join_touching_edges`]) are not on one curve.
+    Curves,
+    /// The faces' order about an edge joined along a touch is not proved.
+    Order,
 }
 
 impl fmt::Display for FanRefusal {
@@ -61,6 +65,8 @@ impl fmt::Display for FanRefusal {
             Self::SameVertex => "the same vertex was named twice",
             Self::Apart => "the two vertices are not at one point",
             Self::ShareEdge => "the two vertices bound one edge",
+            Self::Curves => "the edges of the touch are not on one curve",
+            Self::Order => "the faces' order about the edge of the touch is not proved",
         })
     }
 }
@@ -150,7 +156,7 @@ pub fn split_vertex_fans(
             }
         }
     }
-    let fans = fans(body, vertex, &ends, &mut rings).ok_or(FanUnsupported::Unpaired)?;
+    let fans = fans(body, vertex, &ends, &mut rings, true).ok_or(FanUnsupported::Unpaired)?;
     if fans.len() < 2 {
         return Ok(left());
     }

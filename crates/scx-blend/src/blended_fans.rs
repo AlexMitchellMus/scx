@@ -10,6 +10,15 @@
 //! along one point (the pin's `issue_2088` up-down squares), an edge of one fan ends square on
 //! that fan's faces and does not meet the other fan's.
 //!
+//! **A touch along an edge** (scx#1346). Two blocks that touch along an edge share it, an edge of
+//! four faces, so the fans at its ends hold together by it. Where an asked edge ends at one, that
+//! edge is split first, into one for each side ([`scx_local::split_touching_edge`]): across the
+//! material where the asked edges ending there are convex, so that each block is blended as if it
+//! stood alone, across the space where they are concave, whose rounds fill it. It is left as it
+//! is where an asked edge there is neither, or two differ, and where its sides do not come apart.
+//! After the blend the two are one edge again over the stretch both still have
+//! ([`scx_local::join_touching_edges`]).
+//!
 //! **Join.** After the blend, the vertices of the result still at a split point (within their
 //! own reach of it: the zone, or a recorded accuracy past it) are joined into the first of
 //! them ([`scx_local::join_vertex_fans`]). Where the blend took the point away, none is left.
@@ -27,14 +36,16 @@
 //! `insert::runs_on_across_seams`) have their ends split too, so a run-on's far end where the
 //! body touches itself is split as an asked edge's is.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, FaceId, VertexId};
+use scx_brep::{Brep, Changes, EdgeId, FaceId, VertexId};
+use scx_local::TouchSide;
 use scx_num::cert::Recorded;
 use scx_num::vector3d::Point3;
 
-use crate::plan::BlendAsk;
+use crate::error::PlanError;
+use crate::plan::{Bend, BlendAsk, Character};
 use crate::{Blended, InsertError};
 
 /// The body with its asked edges' ends split by their fans, what that changed, and the
@@ -46,10 +57,81 @@ pub(crate) struct Split {
     pub changes: Changes,
     /// The point of each vertex split, in order.
     pub points: Vec<Point3>,
+    /// The edges split along a touch.
+    pub touches: Vec<Touch>,
 }
 
-/// [`Split`] of `body` for `asks`: `None` where no end vertex has more than one fan (module
-/// docs).
+/// An edge the body touched itself along, split.
+pub(crate) struct Touch {
+    /// The asked edge's end it was split for.
+    vertex: VertexId,
+    /// The edges it is now, one a side.
+    edges: Vec<EdgeId>,
+}
+
+impl Split {
+    /// `before`, then the edit of its body that gave `done`.
+    fn then(before: Option<Self>, done: scx_brep::op::Done<scx_local::NoItems>) -> Self {
+        match before {
+            None => Self {
+                body: done.body,
+                changes: done.changes,
+                points: Vec::new(),
+                touches: Vec::new(),
+            },
+            Some(s) => Self {
+                changes: s.changes.then(done.changes, &done.body, |o| o),
+                body: done.body,
+                ..s
+            },
+        }
+    }
+}
+
+/// The edges of more than two faces at the ends of the asked edges, none of them asked, each with
+/// the end and the side of the touch that stays whole (module docs). An asked edge's bend is read
+/// as the plan reads it; one not read gives no side, and the plan refuses it by name.
+fn touching(
+    body: &Brep,
+    asks: &[BlendAsk],
+    cx: &mut Cx<'_>,
+) -> Result<BTreeMap<EdgeId, (VertexId, TouchSide)>, InsertError> {
+    let mut out: BTreeMap<EdgeId, Option<(VertexId, TouchSide)>> = BTreeMap::new();
+    let asked = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
+    let mut budget = cx.budget();
+    for (e, size) in (asks.iter()).flat_map(|a| a.edges.iter().map(|&e| (e, a.size.scale().mm()))) {
+        let Some(edge) = body.edge(e) else { continue };
+        let ends: BTreeSet<VertexId> = edge.ends().into_iter().collect();
+        let near: Vec<(EdgeId, VertexId)> = ends
+            .into_iter()
+            .flat_map(|v| {
+                let at = body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges);
+                at.filter(|g| g.fins().len() >= 4).map(move |g| (g.id(), v))
+            })
+            .filter(|&(g, _)| !asked(g))
+            .collect();
+        if near.is_empty() {
+            continue;
+        }
+        let side = match crate::plan::character(body, e, size, &mut budget, cx.stop) {
+            Ok(Character::Sharp(Bend::Convex)) => Some(TouchSide::Material),
+            Ok(Character::Sharp(Bend::Concave)) => Some(TouchSide::Void),
+            Err(PlanError::Stopped) => return Err(InsertError::Plan(PlanError::Stopped)),
+            Ok(Character::Smooth) | Err(_) => None,
+        };
+        for (g, v) in near {
+            out.entry(g)
+                .and_modify(|was| *was = was.filter(|w| Some(w.1) == side))
+                .or_insert_with(|| side.map(|s| (v, s)));
+        }
+    }
+    Ok((out.into_iter())
+        .filter_map(|(e, at)| Some((e, at?)))
+        .collect())
+}
+
+/// [`Split`] of `body` for `asks`: `None` where no end vertex has more than one fan, nor an edge
+/// of a touch (module docs).
 ///
 /// # Errors
 ///
@@ -67,6 +149,26 @@ pub(crate) fn split(
     // reads and one tangent test per end of each asked edge)
     let ran = crate::insert::runs_on_across_seams(body, asks)?;
     let asks = ran.as_deref().unwrap_or(asks);
+    // perf: the edges at each asked edge's ends counted for their faces; a split only at a touch
+    for (edge, (vertex, side)) in touching(body, asks, cx)? {
+        let on = out.as_ref().map_or(body, |s| &s.body);
+        let Some(split) = scx_local::split_touching_edge(on, edge, side, cx)
+            .map_err(|cause| InsertError::Fans { vertex, cause })?
+        else {
+            continue;
+        };
+        let points: Vec<Point3> = (split.made.iter())
+            .filter_map(|&v| split.done.body.vertex(v).map(scx_brep::Vertex::point))
+            .collect();
+        done.extend(split.made);
+        let next = Split::then(out.take(), split.done);
+        let s = out.insert(next);
+        s.points.extend(points);
+        s.touches.push(Touch {
+            vertex,
+            edges: split.edges,
+        });
+    }
     for &e in asks.iter().flat_map(|a| &a.edges) {
         let ends = match body.edge(e) {
             Some(edge) => edge.geometry().ends,
@@ -91,21 +193,9 @@ pub(crate) fn split(
             let point = on.vertex(v).map(scx_brep::Vertex::point);
             done.extend(split.made.iter().copied());
             let scx_local::FansSplit { done: d, .. } = split;
-            out = Some(match out.take() {
-                None => Split {
-                    body: d.body,
-                    changes: d.changes,
-                    points: Vec::new(),
-                },
-                Some(s) => Split {
-                    changes: s.changes.then(d.changes, &d.body, |o| o),
-                    body: d.body,
-                    points: s.points,
-                },
-            });
-            if let (Some(s), Some(p)) = (out.as_mut(), point) {
-                s.points.push(p);
-            }
+            let next = Split::then(out.take(), d);
+            let s = out.insert(next);
+            s.points.extend(point);
         }
     }
     Ok(out)
@@ -152,15 +242,27 @@ fn may_split(body: &Brep, v: VertexId) -> bool {
     }
 }
 
-/// `blended`, its vertices still at one of `points` joined into the first of them there
-/// (module docs), its changes composed after `split`'s.
+/// The edges `e` is after the edits `changes` that made `body`.
+fn now(e: EdgeId, changes: &Changes, body: &Brep) -> Vec<EdgeId> {
+    let into = (changes.edges.merged.iter()).find(|m| m.absorbed.contains(&e));
+    let e = into.map_or(e, |m| m.survivor);
+    let mut out = crate::insert::pieces_of(e, changes);
+    if out.is_empty() {
+        out.push(e);
+    }
+    out.retain(|&e| body.edge(e).is_some());
+    out
+}
+
+/// `blended`, the blend of `split`'s body, with the edges of each touch joined, and then its
+/// vertices still at one of the points split into the first of them there (module docs), its
+/// changes composed after `split`'s.
 ///
 /// # Errors
 ///
 /// [`InsertError::Fans`] where a join is refused.
 pub(crate) fn join(
-    split: Changes,
-    points: &[Point3],
+    split: Split,
     blended: Blended,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
@@ -170,12 +272,33 @@ pub(crate) fn join(
         corners,
         ends: _,
     } = blended;
-    let corners = crate::made_corner::traced(corners, &split);
+    let Split {
+        changes: before,
+        points,
+        touches,
+        ..
+    } = split;
+    let corners = crate::made_corner::traced(corners, &before);
     let mut body = done.body;
-    let mut changes = split.then(done.changes, &body, |o| o);
+    let touches: Vec<(VertexId, Vec<EdgeId>)> = (touches.iter())
+        .map(|t| {
+            let edges = t.edges.iter().flat_map(|&e| now(e, &done.changes, &body));
+            (t.vertex, edges.collect())
+        })
+        .collect();
+    let mut changes = before.then(done.changes, &body, |o| o);
+    // no touch has an edge of another's, so joining one leaves the others' edges as they are
+    for (vertex, edges) in touches {
+        let joined = scx_local::join_touching_edges(&body, &edges, cx)
+            .map_err(|cause| InsertError::Fans { vertex, cause })?;
+        if let Some(joined) = joined {
+            changes = changes.then(joined.changes, &joined.body, |o| o);
+            body = joined.body;
+        }
+    }
     let zone = body.resolution().zone().mm();
     let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
-    for &at in points {
+    for at in points {
         let near: Vec<VertexId> = body
             .vertices()
             .filter(|v| v.point().distance(at) <= reach(v.accuracy()))
