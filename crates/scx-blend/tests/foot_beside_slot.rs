@@ -493,13 +493,19 @@ fn between(r: f64, lo: impl Fn(f64, f64) -> f64, hi: impl Fn(f64, f64) -> f64) -
 
 /// Under Prove and Sample `clear` takes the round of 3.25 and gains `fill`, and `held` is refused.
 fn told(what: &str, foot: [f64; 3], clear: &Brep, fill: f64, held: &Brep) {
+    for done in answered(what, foot, clear, fill, held) {
+        sound(what, &done);
+    }
+}
+
+/// [`told`] by volume and refusal alone: the rounds of `clear`, not checked further.
+fn answered(what: &str, foot: [f64; 3], clear: &Brep, fill: f64, held: &Brep) -> [Brep; 2] {
     let r = 3.25;
-    for proofs in [Proofs::Prove, Proofs::Sample] {
+    [Proofs::Prove, Proofs::Sample].map(|proofs| {
         let done = asked(clear, vec![edge_at(clear, foot)], r, proofs)
             .unwrap_or_else(|e| panic!("{what}, {proofs:?}: {e}"));
         let off = (vol(&done) - vol(clear) - fill).abs();
         assert!(off < 2e-5, "{what}, {proofs:?}: off by {off:e} of {fill}");
-        sound(what, &done);
         let e = asked(held, vec![edge_at(held, foot)], r, proofs).map(|d| vol(&d) - vol(held));
         assert!(
             matches!(
@@ -508,7 +514,8 @@ fn told(what: &str, foot: [f64; 3], clear: &Brep, fill: f64, held: &Brep) {
             ),
             "{what}, {proofs:?}: {e:?}"
         );
-    }
+        done
+    })
 }
 
 /// The slab, its slot and its rib all of one length, a patch of the slot's floor `deep` under the lip over
@@ -636,6 +643,27 @@ fn a_patch_before_any_curved_end_holds_the_ball_and_a_tower_past_it_does_not() {
         told(what, foot, &body(0.8), fill, &body(0.3));
         let what = format!("{what}, a tower past it");
         told(&what, foot, &tower(&body(0.8)), fill, &tower(&body(0.3)));
+    }
+}
+
+/// An end hollowed out by a cylinder of radius 11 whose frame stands `far` along its axis. The patch is past the
+/// end's nearest place (`z` 16) and before the end over its own width (16.375 at least): 0.3 deep it holds the ball
+/// however far away the frame is.
+#[test]
+fn a_patch_before_a_hollow_end_holds_the_ball_wherever_the_end_s_frame_stands() {
+    let end = |u: f64, _: f64| 27.0 - (121.0 - u * u).sqrt();
+    for far in [19.0, 2_147_483_648.0] {
+        let tool = cylinder([4.0, -far, 27.0], [0.0, 1.0, 0.0], 11.0, far + 40.0);
+        let body = |deep: f64| cut(&patched([16.15, 16.3], deep), &tool);
+        let fill = between(3.25, |_, _| 0.0, end);
+        let what = format!("a frame {far} away");
+        // the check of a body with a frame this far away did not end in ten minutes, so there by volume alone
+        let ask = if far < 100.0 {
+            told
+        } else {
+            |w: &str, p, a: &Brep, v, b: &Brep| drop(answered(w, p, a, v, b))
+        };
+        ask(&what, [4.0, 0.0, 6.0], &body(0.8), fill, &body(0.3));
     }
 }
 

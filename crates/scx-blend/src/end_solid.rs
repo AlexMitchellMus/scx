@@ -10,14 +10,23 @@
 //! | end | the sweep need go no farther than | a box is past the end where |
 //! |---|---|---|
 //! | rounded | the solid's tangent plane at the end, which has the whole solid behind it | a tangent plane of the solid has the box on its far side |
-//! | hollow | the farthest first crossing of the section's corners, as the solid is convex; where one misses it, the farthest of their places nearest the axis | the box's corners are all in the solid |
+//! | hollow | the farthest first crossing of the section's corners, as the solid is convex; where one misses it, or may, the farthest of their places nearest the axis | the box's corners are all in the solid |
 //!
 //! Neither answer is an estimate; a box neither line tells is not past the end. Any other surface (a
 //! torus, a net that is none of these over its face) tells nothing: the sweep runs on as far as the
 //! body does and nothing is past it.
+//!
+//! **Read across the axis, bounded outward.** A cylinder and a cone are read by a place's part across the axis,
+//! formed first as a cross product, and the solid's own radius at its height: the frame may stand so far along
+//! the axis that the squares of the whole distance would leave nothing of that part. Every figure is an interval,
+//! a reach its upper end, and an answer that its rounding leaves open is the longer reach or "not past".
+//!
+//! **One nappe.** A line may cross the other nappe of a cone, which is no part of the solid. A corner whose
+//! crossing is not shown to be at a positive radius counts as a miss. The place nearest the axis bounds the corners
+//! and all between them whatever they hit: a crossing never comes after it, and it changes evenly over the section.
 
 use scx_num::extent3d::Extent3d;
-use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -29,10 +38,17 @@ enum Solid {
     /// Behind the plane at a point, by its unit normal.
     Half(Point3, Vec3),
     Ball(Point3, f64),
-    /// A point of the axis, its unit direction, the radius.
-    Rod(Point3, Vec3, f64),
-    /// The apex, the unit direction it opens along, the cosine and the sine of its half-angle.
-    Nappe(Point3, Vec3, [f64; 2]),
+    /// About the axis through a point along a direction: its radius there, and what that gains with each unit along
+    /// it, nothing for a cylinder. A cone's is the nappe where the radius is positive.
+    Turned(Point3, Vec3, [f64; 2]),
+}
+
+/// A place or a direction as its [`Solid`] reads it: its part square to the axis (all of it for a ball, the
+/// height over the plane for a half space), and the solid's radius there, or how that changes.
+#[derive(Clone, Copy)]
+struct Read {
+    across: [Ivl; 3],
+    radius: Ivl,
 }
 
 /// An edge's end on a face that does not cut the sweep.
@@ -65,21 +81,24 @@ impl PastEnd {
         let solid = match by {
             Surface::Plane(_) => Solid::Half(at, normal),
             Surface::Sphere(s) => Solid::Ball(s.frame().origin(), s.radius().mm()),
-            Surface::Cylinder(c) => {
-                Solid::Rod(c.frame().origin(), c.frame().z().into(), c.radius().mm())
-            }
+            Surface::Cylinder(c) => Solid::Turned(
+                c.frame().origin(),
+                c.frame().z().into(),
+                [c.radius().mm(), 0.0],
+            ),
             Surface::Cone(c) => {
-                let (z, k): (Vec3, f64) = (c.frame().z().into(), c.slope_along_z());
-                let apex = c.frame().origin() - z * (c.radius().mm() / k);
-                let long = fmath::hypot(1.0, k);
-                Solid::Nappe(apex, z * k.signum(), [1.0 / long, k.abs() / long])
+                let radius = [c.radius().mm(), c.slope_along_z()];
+                Solid::Turned(c.frame().origin(), c.frame().z().into(), radius)
             }
             _ => return None,
         };
-        let leaves = solid.wall(at)?.1.dot(out);
         // the edge's way out and the face's material tell the same side
-        let within = solid.wall(read)?.1.dot(normal) > 0.0;
-        (leaves.abs() > 1e-9 && within == (leaves > 0.0)).then_some(Self {
+        let rising = |x: Point3, v: Vec3| {
+            let up = dot(solid.normal(x), solid.along(v).across) - solid.along(v).radius;
+            (up.lo > 0.0 || up.hi < 0.0).then_some(up.lo > 0.0)
+        };
+        let within = rising(at, out)?;
+        (rising(read, normal)? == within).then_some(Self {
             solid,
             at,
             out,
@@ -90,13 +109,15 @@ impl PastEnd {
     /// How far past the end the end's surface may cross the lines along the edge through `corners` and
     /// any point between them, places in the section at the end; `None` where it has no such bound.
     pub(crate) fn reach(&self, corners: &[Point3]) -> Option<f64> {
+        let way = self.solid.along(self.out);
         let (mut far, mut nearest, mut misses) = (0.0_f64, 0.0_f64, false);
         for x in corners {
             if self.within {
-                let (p, n) = self.solid.wall(self.at)?;
-                far = far.max((p - *x).dot(n) / self.out.dot(n));
+                let n = self.solid.normal(self.at);
+                let up = self.solid.over(n, *x) / (dot(n, way.across) - way.radius);
+                far = far.max(-up.lo);
             } else {
-                let (first, middle) = self.solid.first(*x, self.out)?;
+                let (first, middle) = self.solid.first(*x, way)?;
                 nearest = nearest.max(middle);
                 misses |= first.is_none();
                 far = far.max(first.unwrap_or(0.0));
@@ -113,72 +134,126 @@ impl PastEnd {
         if !self.within {
             return corners.iter().all(|x| self.solid.holds(*x));
         }
-        [b.evaluate(0.5, 0.5, 0.5), self.at]
-            .into_iter()
-            .filter_map(|x| self.solid.wall(x))
-            .any(|(p, n)| corners.iter().all(|x| (*x - p).dot(n) >= 0.0))
+        [b.evaluate(0.5, 0.5, 0.5), self.at].into_iter().any(|y| {
+            let n = self.solid.normal(y);
+            corners.iter().all(|x| self.solid.over(n, *x).lo >= 0.0)
+        })
     }
 }
 
-impl Solid {
-    /// The tangent plane the solid is behind on the side of `x`: a point and the unit normal.
-    fn wall(&self, x: Point3) -> Option<(Point3, Vec3)> {
-        let across = |o: Point3, a: Vec3| {
-            let d = x - o;
-            (d - a * d.dot(a)).normalized().map(|n| *n)
-        };
-        Some(match *self {
-            Self::Half(p, n) => (p, n),
-            Self::Ball(o, r) => {
-                let n = *(x - o).normalized()?;
-                (o + n * r, n)
-            }
-            Self::Rod(o, a, r) => {
-                let n = across(o, a)?;
-                (o + n * r, n)
-            }
-            Self::Nappe(o, a, [cos, sin]) => (o, across(o, a)? * cos - a * sin),
-        })
-    }
+fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
+    let ([a0, a1, a2], [b0, b1, b2]) = (a, b);
+    a0 * b0 + a1 * b1 + a2 * b2
+}
 
-    fn holds(&self, x: Point3) -> bool {
+fn length(a: [Ivl; 3]) -> Ivl {
+    let [x, y, z] = a.map(Ivl::square);
+    (x + y + z).sqrt()
+}
+
+fn exact(v: Vec3) -> [Ivl; 3] {
+    [v.x, v.y, v.z].map(Ivl::from)
+}
+
+impl Solid {
+    /// The place `x`.
+    fn place(&self, x: Point3) -> Read {
+        let from = |o: Point3| {
+            [
+                Ivl::difference(x.x, o.x),
+                Ivl::difference(x.y, o.y),
+                Ivl::difference(x.z, o.z),
+            ]
+        };
         match *self {
-            Self::Half(p, n) => (x - p).dot(n) <= 0.0,
-            Self::Ball(o, r) => (x - o).length() <= r,
-            Self::Rod(o, a, r) => (x - o).cross(a).length() <= r,
-            Self::Nappe(o, a, [cos, sin]) => {
-                let d = x - o;
-                d.cross(a).length() * cos <= d.dot(a) * sin
-            }
+            Self::Half(p, _) => self.read(from(p), 0.0),
+            Self::Ball(o, r) | Self::Turned(o, _, [r, _]) => self.read(from(o), r),
         }
     }
 
-    /// How far along unit `out` from `x` the line comes to the solid first, below nothing where `x` is in
-    /// it or past it, `None` where it misses; and how far to the middle of its run in the solid, or to its
-    /// place nearest it by the solid's own form. `None` for a line that may stay in the solid without end.
-    fn first(&self, x: Point3, out: Vec3) -> Option<(Option<f64>, f64)> {
-        // the surface as `k p.p - (p.a)^2 = r^2` about `o`
-        let (o, a, k, r) = match *self {
-            Self::Half(..) => return None,
-            Self::Ball(o, r) => (o, Vec3::ZERO, 1.0, r),
-            Self::Rod(o, a, r) => (o, a, 1.0, r),
-            Self::Nappe(o, a, [cos, _]) => (o, a, cos * cos, 0.0),
+    /// The direction `v`.
+    fn along(&self, v: Vec3) -> Read {
+        self.read(exact(v), 0.0)
+    }
+
+    /// `d` from the solid's own point, where its radius is `r`.
+    fn read(&self, d: [Ivl; 3], r: f64) -> Read {
+        let (across, radius) = match *self {
+            Self::Half(_, n) => {
+                let none = Ivl::from(0.0);
+                ([dot(d, exact(n)), none, none], none)
+            }
+            Self::Ball(..) => (d, Ivl::from(r)),
+            Self::Turned(_, a, [_, gain]) => {
+                let a = exact(a);
+                let ([d0, d1, d2], [a0, a1, a2], long) = (d, a, length(a));
+                let turned = [d1 * a2 - d2 * a1, d2 * a0 - d0 * a2, d0 * a1 - d1 * a0];
+                let radius = if gain == 0.0 {
+                    Ivl::from(r)
+                } else {
+                    Ivl::from(r) + dot(d, a) / long * Ivl::from(gain)
+                };
+                (turned.map(|x| x / long), radius)
+            }
         };
-        let by = |p: Vec3, q: Vec3| k * p.dot(q) - p.dot(a) * q.dot(a);
-        let d = x - o;
-        let (square, half, rest) = (by(out, out), by(d, out), by(d, d) - r * r);
-        if square <= 1e-9 {
+        Read { across, radius }
+    }
+
+    /// The unit direction across the axis of the tangent plane the solid is behind on the side of `y`; every number
+    /// where `y` may be on the axis.
+    fn normal(&self, y: Point3) -> [Ivl; 3] {
+        if matches!(self, Self::Half(..)) {
+            return [1.0, 0.0, 0.0].map(Ivl::from);
+        }
+        let across = self.place(y).across;
+        let long = length(across);
+        across.map(|x| x / long)
+    }
+
+    /// How far across the axis `x` is over the tangent plane of [`Self::normal`] `n`.
+    fn over(&self, n: [Ivl; 3], x: Point3) -> Ivl {
+        let x = self.place(x);
+        dot(n, x.across) - x.radius
+    }
+
+    /// Whether `x` is in the solid; no where rounding leaves it open.
+    fn holds(&self, x: Point3) -> bool {
+        let Read { across, radius } = self.place(x);
+        match self {
+            Self::Half(..) => across[0].hi <= 0.0,
+            _ => (length(across) - radius).hi <= 0.0,
+        }
+    }
+
+    /// How far along the direction `way` from `x` the line comes to the solid first, at most, below nothing where `x`
+    /// is in it or past it, `None` where it misses or may; and how far to the middle of its run in the solid, or to its
+    /// place nearest it by the solid's own form, at most. `None` for a line that may stay in the solid without end.
+    fn first(&self, x: Point3, way: Read) -> Option<(Option<f64>, f64)> {
+        if matches!(self, Self::Half(..)) {
             return None;
         }
-        let root = half * half - square * rest;
-        let first = if root < 0.0 {
-            None
-        } else if half < 0.0 {
-            Some(rest / (root.sqrt() - half))
+        let at = self.place(x);
+        // the part across the axis against the radius, squared, `t` along the line: `square t^2 + 2 half t + rest`
+        let square = dot(way.across, way.across) - way.radius.square();
+        let half = dot(at.across, way.across) - at.radius * way.radius;
+        let rest = dot(at.across, at.across) - at.radius.square();
+        if !square.is_positive() {
+            return None;
+        }
+        let zero = Ivl::from(0.0);
+        let middle = ((zero - half) / square).hi;
+        let inner = half.square() - square * rest;
+        if !inner.is_positive() {
+            return Some((None, middle));
+        }
+        let first = if half.hi < 0.0 {
+            rest / (inner.sqrt() - half)
         } else {
-            Some((-half - root.sqrt()) / square)
+            (zero - half - inner.sqrt()) / square
         };
-        Some((first, -half / square))
+        // on the nappe that is the solid
+        let real = (at.radius + first * way.radius).is_positive();
+        Some((real.then_some(first.hi), middle))
     }
 }
 
@@ -248,6 +323,49 @@ mod tests {
         let end = PastEnd::new(&post, true, Point3::ORIGIN, Vec3::Z).unwrap();
         let reach = end.reach(&[Point3::ORIGIN, at(3.0, 0.0, 0.0)]).unwrap();
         assert!((reach - 1.0).abs() < 1e-12, "{reach}");
+        // the corners of a ball's part beyond an edge, its lowest place 7.5^(1/2) - 3.25 under the edge
+        let low = 7.5_f64.sqrt() - 3.25;
+        let corners = [(1.5, 0.0), (5.0, 0.0), (1.5, low), (5.0, low)].map(|(x, y)| at(x, y, 0.0));
+        // a rod's crossing does not hang on where along the axis its frame stands
+        for far in [
+            0.0,
+            17.0,
+            134_217_728.0,
+            2_147_483_648.0,
+            35_184_372_088_832.0,
+        ] {
+            let frame = Frame::new(at(0.0, -far, 10.0), Vec3::Y, Vec3::X).unwrap();
+            let rod: Surface = Cylinder::new(frame, mm(10.0), Sense::Forward)
+                .unwrap()
+                .into();
+            let end = PastEnd::new(&rod, true, Point3::ORIGIN, Vec3::Z).unwrap();
+            let (reach, truth) = (end.reach(&corners).unwrap(), 10.0 - 75.0_f64.sqrt());
+            assert!(
+                reach >= truth && reach < truth + 1e-9,
+                "{far}: {reach} {truth}"
+            );
+        }
+        // a cone so steep that the lower corners meet its other nappe, or, less steep, are beside it: no less than where
+        // the nappe that is the end is first met at (3.25, -0.12), in the ball's part
+        for (slope, level) in [(50.0_f64, 4.0_f64), (20.0, 7.6)] {
+            let frame = Frame::new(at(0.0, 0.0, 10.0), Vec3::Y, Vec3::X).unwrap();
+            let cone: Surface =
+                Cone::new(frame, mm(10.0), scx_num::fmath::atan(slope), Sense::Forward)
+                    .unwrap()
+                    .into();
+            let end = PastEnd::new(&cone, true, Point3::ORIGIN, Vec3::Z).unwrap();
+            let (reach, truth) = (
+                end.reach(&corners).unwrap(),
+                10.0 - (level * level - 3.25 * 3.25).sqrt(),
+            );
+            assert!(
+                reach >= truth && reach < 10.0 + 1e-9,
+                "{slope}: {reach} {truth}"
+            );
+            // what stands in the other nappe is not past the end
+            let other = boxed(at(-0.1, -0.4, 9.9), at(0.1, -0.39, 10.1));
+            assert_eq!(end.has_past(&other), slope < 20.5);
+        }
         // a torus bounds no convex solid, and the body on the wrong side is no end
         let ring: Surface = Torus::new(frame, mm(4.0), mm(1.0), Sense::Forward)
             .unwrap()
