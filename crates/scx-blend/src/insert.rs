@@ -7169,6 +7169,90 @@ pub(crate) fn blend_asked(
     if let Some(refused) = else_refused {
         return Err(refused);
     }
+    // the whole rim of a cylinder chamfered beside nets that are proved its plane and its wall is
+    // chamfered on those (row PF12055), chosen before anything is planned; its answer stands. What the
+    // reading took is the blend's, which has the rest of the budget whichever body it is made on
+    let mut own = cx.budget();
+    let found = crate::closed_rim::on_forms(body, asks, &mut own, cx);
+    let spent = own.used();
+    drop(own);
+    let found = found.inspect_err(|_| cx.scratch.note_unreported(spent))?;
+    after_spending(spent, cx, |cx| match found {
+        Some((vertex, on)) => rim_on_forms(body, asks, opts, (vertex, &on), earlier, cx),
+        None => blend_beside(body, asks, opts, earlier, cx),
+    })
+}
+
+/// The chamfer of a closed rim through `vertex`, with its nets on the forms `on`
+/// ([`crate::closed_rim`]), told of `body`: its history from `body`'s own faces and edges, and an edge's
+/// record that was stated again on a form among the raises.
+fn rim_on_forms(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    (vertex, on): (VertexId, &crate::flat::OnPlanes),
+    earlier: Earlier<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let mut own = cx.budget();
+    let put = crate::flat::put_on_under(body, on, &mut own, cx)
+        .map_err(|cause| {
+            if crate::carry_on::stops(cause.kind()) {
+                crate::carry_on::stopped(cause.kind(), cx)
+            } else {
+                InsertError::Flatten { vertex, cause }
+            }
+        })
+        .and_then(|(there, first)| {
+            let raised = crate::closed_rim::raises([body, &there], on, &mut own, cx)?;
+            Ok((there, first, raised))
+        });
+    let spent = own.used();
+    drop(own);
+    let (there, first, raised) = put.inspect_err(|_| cx.scratch.note_unreported(spent))?;
+    let blended = after_spending(spent, cx, |cx| blend_asked(&there, asks, opts, earlier, cx))?;
+    let Blended {
+        mut done,
+        made,
+        corners,
+        ends: _,
+    } = blended;
+    // told on what the blend leaves
+    let work = done.report.work;
+    let mut telling = Budget::new(cx.settings.budget.saturating_sub(work));
+    let told = crate::closed_rim::raised_from(
+        &mut done.report.raised,
+        raised,
+        &done.body,
+        &mut telling,
+        cx,
+    )
+    .and_then(|()| {
+        let both = [&first, &done.changes];
+        crate::closed_rim::pay_to_tell(both, corners.len(), &mut telling, cx)
+    });
+    let last = telling.used();
+    // the blend built, and no report carries it now
+    told.inspect_err(|_| cx.scratch.note_unreported(work.saturating_add(last)))?;
+    cx.scratch.note_charged(last);
+    done.report.work += last;
+    let corners = made_corner::traced(corners, &first);
+    let changes = first.then(done.changes, &done.body, |o| o);
+    Ok(Blended::new(
+        Done::new(done.body, changes, done.report),
+        made,
+        corners,
+    ))
+}
+
+/// [`blend_asked`] past its readings of the picks as flats and closed rims of nets.
+fn blend_beside(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    earlier: Earlier<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // a run of picked edges ending on the wall of an opening, nets that are proved a cylinder
     // and the planes and cylinders beside it, is blended on those (row PF7107): chosen from the
     // faces alone, whatever the size, before anything is planned; its answer stands
