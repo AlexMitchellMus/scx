@@ -459,18 +459,20 @@ pub(crate) fn ends_and_supports_of(
 ) -> Result<(Vec<SquareEnd>, Vec<FaceId>), BodyqError> {
     let mut out: Vec<SquareEnd> = Vec::new();
     let mut on_supports = Vec::new();
+    let among: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let mut known: BTreeSet<FaceId> = BTreeSet::new();
     for &blend in faces {
         for (end, last) in ends_about(body, blend) {
             let Some(read) = whole(body, end, last, budget, stop)? else {
                 continue;
             };
             let (Read::End(one) | Read::Support(one)) = read;
-            if one.blend != blend || one.supports.iter().any(|s| faces.contains(s)) {
+            if one.blend != blend || one.supports.iter().any(|s| among.contains(s)) {
                 continue;
             }
             if matches!(read, Read::Support(_)) {
                 on_supports.push(blend);
-            } else if !out.iter().any(|o| o.face == end) {
+            } else if known.insert(end) {
                 out.push(one);
             }
         }

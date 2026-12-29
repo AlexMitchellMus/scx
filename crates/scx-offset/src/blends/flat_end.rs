@@ -593,6 +593,96 @@ fn owned(
     Ok(out)
 }
 
+/// Which of the old faces asked for each new one came of. Each old face is looked up in the changes
+/// once, however many ends ask for it: a support of many blends can be in as many pieces.
+struct CameOf<'a> {
+    index: &'a KeptIndex<FaceId>,
+    read: BTreeSet<FaceId>,
+    of: BTreeMap<FaceId, BTreeSet<FaceId>>,
+}
+
+impl<'a> CameOf<'a> {
+    const fn new(index: &'a KeptIndex<FaceId>) -> Self {
+        Self {
+            index,
+            read: BTreeSet::new(),
+            of: BTreeMap::new(),
+        }
+    }
+
+    /// Reads what became of `olds`: a unit each, and one a new face of those not read before.
+    fn read(
+        &mut self,
+        olds: impl IntoIterator<Item = FaceId>,
+        (budget, stop): (&mut Budget, &Stop),
+    ) -> Result<(), OffsetError> {
+        for old in olds {
+            looked(budget, 1, stop)?;
+            if !self.read.insert(old) {
+                continue;
+            }
+            for now in self.index.of(old) {
+                looked(budget, 1, stop)?;
+                self.of.entry(now).or_default().insert(old);
+            }
+        }
+        Ok(())
+    }
+
+    /// The first `most` of `olds`, all of them read, that `now` came of. The shorter of the two lists
+    /// is walked and asked of the other, a unit a face, found or not.
+    fn among(
+        &self,
+        now: FaceId,
+        olds: &BTreeSet<FaceId>,
+        most: usize,
+        (budget, stop): (&mut Budget, &Stop),
+    ) -> Result<Vec<FaceId>, OffsetError> {
+        looked(budget, 1, stop)?;
+        let mut out = Vec::new();
+        let Some(of) = self.of.get(&now) else {
+            return Ok(out);
+        };
+        let (short, long) = if of.len() < olds.len() {
+            (of, olds)
+        } else {
+            (olds, of)
+        };
+        for f in short {
+            looked(budget, 1, stop)?;
+            if long.contains(f) {
+                out.push(*f);
+                if out.len() == most {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// How many of the faces `at` a new end, on `supports`, came of those around an old one, `at_old`:
+/// first those that are no support of either, then all. The stop tells before the supports, which two
+/// ends may share.
+fn shared(
+    (at, supports): (&BTreeSet<FaceId>, [FaceId; 2]),
+    (at_old, on_old): (&BTreeSet<FaceId>, &BTreeSet<FaceId>),
+    came: &CameOf<'_>,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<(usize, usize), OffsetError> {
+    let (mut stops, mut both) = (0, 0);
+    for &f in at {
+        if came.among(f, at_old, 1, (&mut *budget, stop))?.is_empty() {
+            continue;
+        }
+        both += 1;
+        if !supports.contains(&f) && (came.among(f, on_old, 1, (&mut *budget, stop))?).is_empty() {
+            stops += 1;
+        }
+    }
+    Ok((stops, both))
+}
+
 /// Writes in `changes` that each face and edge of the keys is the old one it leads to, and no piece of
 /// another: one reading of what was created and split, a unit each.
 fn rename(
@@ -644,6 +734,7 @@ pub(super) fn name_square<K>(
         return Ok(BTreeSet::new());
     }
     let index = (out.changes.faces).kept_index(|n| looked(budget, n, stop))?;
+    let mut came = CameOf::new(&index);
     let mut beside: BTreeMap<usize, BTreeSet<FaceId>> = BTreeMap::new();
     let owned = owned(now.iter().map(|e| e.blend), new, (budget, stop))?;
     let mut seen: BTreeSet<usize> = BTreeSet::new();
@@ -675,38 +766,42 @@ pub(super) fn name_square<K>(
             let on: Vec<(usize, &SquareEnd)> = (ours.iter().copied())
                 .filter(|(_, n)| n.away.dot(old.away) > 0.0)
                 .collect();
-            let mut shared = Vec::new();
+            let mut may = Vec::new();
             if let &[(i, _)] = on.as_slice() {
-                shared.push((i, (0, 0)));
+                may.push((i, (0, 0)));
             } else if !on.is_empty() {
                 // both ends of a wide round on a long arc lean the same way, at different walls
                 let at_old = around(body, &old, budget, stop)?;
-                let by: BTreeSet<FaceId> = at_old.iter().flat_map(|&f| index.of(f)).collect();
-                let on_it: BTreeSet<FaceId> =
-                    (old.supports.iter()).flat_map(|&f| index.of(f)).collect();
+                let on_old = BTreeSet::from(old.supports);
+                came.read(at_old.iter().chain(&on_old).copied(), (&mut *budget, stop))?;
                 for (i, n) in on {
                     if let Entry::Vacant(at) = beside.entry(i) {
                         at.insert(around(&out.body, n, budget, stop)?);
                     }
                     let Some(at) = beside.get(&i) else { continue };
-                    looked(budget, at.len(), stop)?;
-                    let both = at.intersection(&by);
-                    // the stop tells before the supports, which the two may share
-                    let stops = both
-                        .clone()
-                        .filter(|f| !on_it.contains(*f) && !n.supports.contains(*f));
-                    shared.push((i, (stops.count(), both.count())));
+                    let by = shared(
+                        (at, n.supports),
+                        (&at_old, &on_old),
+                        &came,
+                        (&mut *budget, stop),
+                    )?;
+                    may.push((i, by));
                 }
             }
             olds.push(old);
-            may_be.push(shared);
+            may_be.push(may);
         }
     }
     // every match before any name is written: the names are read from the changes
     let mut named = Vec::new();
     for (old, to) in olds.iter().zip(decided(&may_be)) {
         if let Some(end) = to.and_then(|i| now.get(i)) {
-            let edges = same_edges((body, old), (&out.body, end), &index, (&mut *budget, stop))?;
+            let edges = same_edges(
+                (body, old),
+                (&out.body, end),
+                &mut came,
+                (&mut *budget, stop),
+            )?;
             named.push((old, end, edges));
         }
     }
@@ -726,13 +821,13 @@ pub(super) fn name_square<K>(
 }
 
 /// The edges of the square end `now`, its last piece's among them, each with the edge of `old` it is:
-/// with the blend, or with what the same face became (`index`), where one edge alone is.
+/// with the blend, or with what the same face became (`came`), where one edge alone is.
 fn same_edges(
     (body, old): (&Brep, &SquareEnd),
     (after, now): (&Brep, &SquareEnd),
-    index: &KeptIndex<FaceId>,
+    came: &mut CameOf<'_>,
     (budget, stop): (&mut Budget, &Stop),
-) -> Result<Vec<(EdgeId, EdgeId)>, OffsetError> {
+) -> Result<BTreeMap<EdgeId, EdgeId>, OffsetError> {
     let beside = |b: &Brep, end: FaceId, budget: &mut Budget| {
         let mut out: Vec<(EdgeId, FaceId)> = Vec::new();
         for u in b.face(end).into_iter().flat_map(scx_brep::Face::uses) {
@@ -748,28 +843,70 @@ fn same_edges(
         Ok::<_, OffsetError>(out)
     };
     // the blend's own faces, told by their place in it and not by a name
-    let own = |end: &SquareEnd, f: FaceId| -> Option<usize> {
-        [Some(end.blend), end.over, Some(end.face)]
-            .iter()
-            .position(|&x| x == Some(f))
-    };
-    let mut out_of: Vec<(EdgeId, EdgeId)> = Vec::new();
+    let own = |end: &SquareEnd| [Some(end.blend), end.over, Some(end.face)];
+    let mut out = BTreeMap::new();
     let last = old.over.zip(now.over);
     for (from, to) in std::iter::once((old.face, now.face)).chain(last) {
         let was = beside(body, from, budget)?;
-        for (e, g) in beside(after, to, budget)? {
-            looked(budget, was.len(), stop)?;
-            let mut same = was.iter().filter(|&&(_, h)| {
-                own(now, g) == own(old, h) && (own(now, g).is_some() || index.of(h).any(|x| x == g))
-            });
-            if let (Some(&(o, _)), None) = (same.next(), same.next())
-                && !out_of.iter().any(|&(x, _)| x == e)
-            {
-                out_of.push((e, o));
-            }
+        let is = beside(after, to, budget)?;
+        let same = same_beside(
+            (&was, own(old)),
+            (&is, own(now)),
+            came,
+            (&mut *budget, stop),
+        )?;
+        for (e, o) in same {
+            out.entry(e).or_insert(o);
         }
     }
-    Ok(out_of)
+    Ok(out)
+}
+
+/// The edges `is` of a new face, each with the one of the old face's `was` whose other face became its
+/// own, where one alone did: an edge goes with the face across it. `own` are the blend's own faces on
+/// either side, which stand for each other by their places.
+///
+/// One unit an edge, and what is asked of `came` for each face across, once.
+fn same_beside(
+    (was, own_old): (&[(EdgeId, FaceId)], [Option<FaceId>; 3]),
+    (is, own_now): (&[(EdgeId, FaceId)], [Option<FaceId>; 3]),
+    came: &mut CameOf<'_>,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<BTreeMap<EdgeId, EdgeId>, OffsetError> {
+    let place = |own: &[Option<FaceId>; 3], f: FaceId| own.iter().position(|&x| x == Some(f));
+    // the one edge to each face across, none where there are more
+    let mut edge_to: BTreeMap<FaceId, Option<EdgeId>> = BTreeMap::new();
+    for &(e, f) in was {
+        looked(budget, 1, stop)?;
+        (edge_to.entry(f).and_modify(|e| *e = None)).or_insert(Some(e));
+    }
+    let others: BTreeSet<FaceId> = (edge_to.keys().copied())
+        .filter(|&f| place(&own_old, f).is_none())
+        .collect();
+    came.read(others.iter().copied(), (&mut *budget, stop))?;
+    let mut known: BTreeMap<FaceId, Option<EdgeId>> = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    for &(e, f) in is {
+        looked(budget, 1, stop)?;
+        let edge = match known.entry(f) {
+            Entry::Occupied(at) => *at.get(),
+            Entry::Vacant(at) => {
+                let across = if let Some(k) = place(&own_now, f) {
+                    own_old.get(k).copied().flatten()
+                } else {
+                    match came.among(f, &others, 2, (&mut *budget, stop))?.as_slice() {
+                        &[one] => Some(one),
+                        _ => None,
+                    }
+                };
+                *at.insert(across.and_then(|g| edge_to.get(&g).copied().flatten()))
+            }
+        };
+        if let Some(o) = edge {
+            out.entry(e).or_insert(o);
+        }
+    }
+    Ok(out)
 }
 
 /// Whether a blend made again of `asks` passed the face it ought to stop at and took the edge beyond
@@ -1016,6 +1153,96 @@ mod tests {
         assert_eq!(miss, None);
         let fins: usize = body.edges().map(|e| 1 + e.fins().len()).sum();
         assert!(cost > fins as u64, "{cost} {fins}");
+    }
+
+    /// Many rounds on one support that is split at each of them, two ends to a round: what became of the
+    /// support is read once, and each end asks it of the few faces around it.
+    #[test]
+    fn a_support_split_at_every_round_is_read_once() {
+        let id = FaceId::from_raw;
+        let cost = |n: u32| {
+            // the support 0 in the pieces n + k, round k's own wall k + 1 and the stops of its ends as
+            // they were
+            let mut changes = Changes::default();
+            changes.faces.split = vec![Split {
+                from: id(0),
+                pieces: (0..n).map(|k| id(4 * n + k)).collect(),
+            }];
+            let made = paid(|budget, stop| {
+                let index = (changes.faces).kept_index(|w| looked(budget, w, stop))?;
+                let mut came = CameOf::new(&index);
+                let mut out = Vec::new();
+                for k in 0..n {
+                    let on_old = BTreeSet::from([id(0), id(1 + k)]);
+                    let stops = [id(n + 1 + k), id(2 * n + 1 + k)];
+                    let supports = [id(4 * n + k), id(1 + k)];
+                    let at_old = BTreeSet::from([id(0), id(1 + k), stops[0]]);
+                    came.read(at_old.iter().chain(&on_old).copied(), (&mut *budget, stop))?;
+                    for s in stops {
+                        let at = BTreeSet::from([supports[0], supports[1], s]);
+                        out.push(shared(
+                            (&at, supports),
+                            (&at_old, &on_old),
+                            &came,
+                            (&mut *budget, stop),
+                        )?);
+                    }
+                }
+                Ok(out)
+            });
+            // the end at the same stop has it and both supports, the other the supports alone
+            let want = [(1, 3), (0, 2)].repeat(n as usize);
+            assert_eq!(made.0, want);
+            made.1
+        };
+        let (a, b) = (cost(12), cost(24));
+        assert!(b <= 2 * a, "{a} {b}");
+    }
+
+    /// One old edge to a wall that is in many pieces now, a new edge to each: every new edge is the old
+    /// one's. None is where the wall across was another, and all of them are paid for to say so. So it
+    /// is with many old edges, each to a wall of its own that went into the same one.
+    #[test]
+    fn an_edge_against_many_pieces_is_asked_once_for_each() {
+        let (id, edge) = (FaceId::from_raw, EdgeId::from_raw);
+        let own = [Some(id(1)), None, Some(id(2))];
+        let cost = |n: u32| {
+            let mut changes = Changes::default();
+            changes.faces.split = vec![Split {
+                from: id(3),
+                pieces: (0..n).map(|k| id(10 + k)).collect(),
+            }];
+            // and the walls past them, all of the one face 5
+            changes.faces.created = (0..n)
+                .map(|k| (id(10 + n + k), Origins::new(vec![Origin::Face(id(5))])))
+                .collect();
+            let is: Vec<(EdgeId, FaceId)> = (0..n).map(|k| (edge(100 + k), id(10 + k))).collect();
+            let ask = |was: &[(EdgeId, FaceId)], is: &[(EdgeId, FaceId)]| {
+                paid(|budget, stop| {
+                    let index = (changes.faces).kept_index(|w| looked(budget, w, stop))?;
+                    let mut came = CameOf::new(&index);
+                    same_beside((was, own), (is, own), &mut came, (budget, stop))
+                })
+            };
+            let (hit, one) = ask(&[(edge(1), id(3))], &is);
+            assert_eq!(hit, is.iter().map(|&(e, _)| (e, edge(1))).collect());
+            let (miss, late) = ask(&[(edge(1), id(5))], &is);
+            assert!(miss.is_empty());
+            // two edges to the one wall: neither is told
+            let (tie, _) = ask(&[(edge(1), id(3)), (edge(2), id(3))], &is);
+            assert!(tie.is_empty());
+            // the blend's own face is told by its place
+            let (blend, _) = ask(&[(edge(1), id(3)), (edge(2), id(1))], &[(edge(9), id(1))]);
+            assert_eq!(blend, BTreeMap::from([(edge(9), edge(2))]));
+            // as many old edges as new, no two with a face in common
+            let far: Vec<(EdgeId, FaceId)> =
+                (0..n).map(|k| (edge(200 + k), id(1000 + k))).collect();
+            let (none, wide) = ask(&far, &is);
+            assert!(none.is_empty());
+            [one, late, wide]
+        };
+        let (a, b) = (cost(12), cost(24));
+        assert!(a.iter().zip(&b).all(|(a, b)| *b <= 2 * a), "{a:?} {b:?}");
     }
 
     /// Two old ends whose best new end is the same one: neither is named, whichever comes first, and a
