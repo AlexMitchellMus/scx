@@ -1409,6 +1409,30 @@ mod tests {
         assert_eq!(past.unwrap(), LineHit::Miss);
     }
 
+    /// A ray without a direction is its origin: it meets the box where that is in the padded box, and
+    /// enters it at 0.
+    #[test]
+    fn a_ray_of_no_direction_is_its_origin() {
+        let b = bx(0.0, 0.0, 0.0, 1.0, 2.0, 3.0);
+        for zero in [Vec3::ZERO, -Vec3::ZERO] {
+            for on in [
+                p(0.5, 1.0, 1.5),
+                p(0.0, 0.0, 0.0),
+                p(1.0, 2.0, 3.0),
+                p(1.00005, 1.0, 1.0),
+            ] {
+                assert_eq!(b.ray_entry(on, zero, 0.0), Some(0.0), "{on:?}");
+                assert!(b.meets_ray(on, zero, 0.0), "{on:?}");
+            }
+            for off in [p(1.001, 1.0, 1.0), p(0.5, -0.001, 1.0), p(0.5, 1.0, 1e300)] {
+                assert_eq!(b.ray_entry(off, zero, 0.0), None, "{off:?}");
+                assert!(!b.meets_ray(off, zero, 0.0), "{off:?}");
+                assert!(!b.can_meet_ray(off, zero), "{off:?}");
+            }
+            assert!(b.can_meet_ray(p(1.0, 2.0, 3.0), zero));
+        }
+    }
+
     /// The length of a tiny direction is not lost: a box is never entered past the ray's first
     /// point in it, whatever the direction's length.
     #[test]

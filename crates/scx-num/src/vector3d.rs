@@ -1055,7 +1055,14 @@ impl Vec3 {
             return false;
         }
         // SE(sNorm.Unitize()): a zero normal becomes (0,0,1).
-        let norm = bound1.cross(binormal1).unit_or_z();
+        let across = bound1.cross_direction(binormal1);
+        let norm = if across.length_squared().is_finite() {
+            across.unit_or_z()
+        } else {
+            across
+                .length_and_unit()
+                .map_or(Self::Z, |(_, unit)| unit.into())
+        };
         // A failed projection is not a turn onto the first boundary.
         let Ok(mut sector_angle) = norm.ccw_angle_between(bound1, bound2) else {
             return false;
@@ -1370,22 +1377,34 @@ impl Vec3 {
 
     /// Counter-clockwise angle in radians, in `[-PI, PI]`, from `start` to `end`
     /// after projecting both into the plane normal to `self` (`CCWAngleBetween`).
-    /// Returns `0` when either vector is parallel to `self`.
+    /// Returns `0` when either vector is parallel to `self`. The vectors can be of any finite
+    /// size.
     ///
     /// # Errors
     ///
-    /// Propagates [`Vec3::angle_between`] on the projected vectors.
+    /// [`NumError::InvalidInput`] for a vector that is not finite, whatever the other two are.
     pub fn ccw_angle_between(self, start: Self, end: Self) -> Result<f64> {
-        let start_proj = self.cross(start).cross(self);
-        if start_proj.length_squared() < 100.0 * EFF_ZERO_SQ {
-            return Ok(0.0);
-        }
-        let end_proj = self.cross(end).cross(self);
-        if end_proj.length_squared() < 100.0 * EFF_ZERO_SQ {
-            return Ok(0.0);
-        }
-
-        let mut proj_ang = start_proj.angle_between(end_proj)?;
+        const SHORT: f64 = 100.0 * EFF_ZERO_SQ;
+        let across = |v: Self| self.cross(v).cross(self);
+        let (mut start_proj, mut end_proj) = (across(start), across(end));
+        let squares = (start_proj.length_squared(), end_proj.length_squared());
+        let plain = |square: f64| square >= SHORT && crate::dense::in_plain_range(square);
+        // perf: a component that is not finite makes the square so, so the inputs are not looked at
+        let mut proj_ang = if plain(squares.0) && plain(squares.1) {
+            start_proj.angle_of_products(end_proj, squares)
+        } else {
+            if !(self.is_finite() && start.is_finite() && end.is_finite()) {
+                return Err(NumError::InvalidInput {
+                    operation: "geom::vector3d::Vec3::ccw_angle_between",
+                    reason: Invalid::NotFinite,
+                });
+            }
+            let (Some(s), Some(e)) = (self.part_across(start), self.part_across(end)) else {
+                return Ok(0.0);
+            };
+            (start_proj, end_proj) = (s, e);
+            start_proj.angle_between(end_proj)?
+        };
 
         // The magnitude can survive a product that overflows or rounds to zero
         // here. Recover the sign of the same triple product in those cases.
@@ -1405,6 +1424,46 @@ impl Vec3 {
             proj_ang = -proj_ang;
         }
         Ok(proj_ang)
+    }
+
+    /// The part of the finite `v` across the finite `self`, times the square of `self`'s length, or
+    /// a multiple of it where that leaves the range. `None` where it is too short to tell a
+    /// direction: below `10 * EFF_ZERO` as it stands.
+    #[cold]
+    fn part_across(self, v: Self) -> Option<Self> {
+        let part = self.cross(v).cross(self);
+        if part.is_finite() {
+            return (part.length_squared() >= 100.0 * EFF_ZERO_SQ).then_some(part);
+        }
+        // The two sizes together are past the range, so all but a zero is long as it stands.
+        let n = self.in_mid_range();
+        let part = n.cross(v.in_mid_range()).in_mid_range().cross(n);
+        (part != Self::ZERO).then_some(part)
+    }
+
+    /// `self`, finite, by a power of two that brings its largest component near `2^500`: the products
+    /// of two such stay in the range, and components far smaller than the largest are kept.
+    fn in_mid_range(self) -> Self {
+        const MID: f64 = f64::from_bits((1023 + 500) << 52);
+        let largest = self.max_dimension();
+        let scale = crate::dense::unit_scale(largest);
+        // One factor for a large vector, so that nothing is lost on the way down; for a small one
+        // it could leave the range.
+        if largest > 1.0 {
+            self * (scale * MID)
+        } else {
+            self * scale * MID
+        }
+    }
+
+    /// The cross product of two finite vectors, or a multiple of it where it leaves the range.
+    fn cross_direction(self, o: Self) -> Self {
+        let c = self.cross(o);
+        if c.is_finite() {
+            c
+        } else {
+            self.in_mid_range().cross(o.in_mid_range()).in_mid_range()
+        }
     }
 
     /// The turn about unit axis `self` that brings `normal` square to `line`, folded into
@@ -1429,7 +1488,7 @@ impl Vec3 {
             if m > 0.0 { v / m } else { v }
         };
         let (normal, line) = (scaled(normal), scaled(line));
-        let target = self.cross(line);
+        let target = self.cross_direction(line);
         if self.cross(normal).length_squared() < 100.0 * EFF_ZERO_SQ
             || target.length_squared() < 100.0 * EFF_ZERO_SQ
         {
@@ -1642,6 +1701,119 @@ mod tests {
         }
         assert!(Vec3::X.is_inside_sector(Vec3::Z, Vec3::Z, Vec3::X));
         assert_eq!(Vec3::Z.ccw_angle_between(Vec3::Z, Vec3::X).unwrap(), 0.0);
+    }
+
+    /// A turn is told by the directions, whatever the sizes: the projections across the axis left
+    /// the range from an axis of about 1e154 on, and at a unit axis beside vectors near the largest.
+    #[test]
+    fn a_turn_is_told_at_any_finite_size() {
+        let half = PI / 2.0;
+        let turn = |n: Vec3, a, b| n.ccw_angle_between(a, b).unwrap();
+        for s in [1.0, 1e150, 1e200, 1e300, f64::MAX] {
+            for l in [1.0, 1e-3, 1e200, f64::MAX] {
+                let (x, y) = (Vec3::X * l, Vec3::Y * l);
+                let up = Vec3::Z * s;
+                assert_eq!(turn(up, x, y), half, "{s} {l}");
+                assert_eq!(turn(up, y, x), -half, "{s} {l}");
+                assert_eq!(turn(-up, x, y), -half, "{s} {l}");
+                assert_eq!(up.square_turn(x, x).unwrap(), half, "{s} {l}");
+                assert_eq!(up.square_turn(x, y).unwrap(), 0.0, "{s} {l}");
+                // along the axis there is no turn, however long the two are
+                assert_eq!(turn(up, up, y), 0.0, "{s} {l}");
+            }
+        }
+        let n = Vec3::new(0.5_f64.sqrt(), 0.5_f64.sqrt(), 0.0);
+        for s in [1.0, 1e200, f64::MAX] {
+            let (a, b) = (Vec3::new(s, -s, 0.0), Vec3::new(0.0, 0.0, s));
+            for (got, want) in [
+                (turn(n, a, b), -half),
+                (turn(n, b, a), half),
+                (turn(-n, a, b), half),
+            ] {
+                assert!((got - want).abs() < 1e-15, "{s}: {got} for {want}");
+            }
+        }
+        let n = Vec3::new(f64::MAX, f64::MAX, 0.0);
+        assert_eq!(turn(n, n, Vec3::Z), 0.0);
+        assert_eq!(turn(n, Vec3::Z, n), 0.0);
+        // almost along the axis, but long across it, and beside components far smaller
+        let n = Vec3::new(-1e300, -2.5, 0.0);
+        assert_eq!(turn(n, Vec3::X * 1e-9, Vec3::new(-1e300, 3.0, 0.0)), PI);
+        assert_eq!(
+            turn(Vec3::new(0.0, -f64::MAX, 1000.0), Vec3::Y, Vec3::X),
+            -half
+        );
+        let quarter = turn(
+            Vec3::new(1e300, 1.0, 1e-12),
+            Vec3::X,
+            Vec3::new(1e300, 1.0, 1.0),
+        );
+        assert!((quarter + half).abs() < 1e-11, "{quarter}");
+        // too short across the axis in the vectors' own units
+        assert_eq!(turn(Vec3::Z, Vec3::X * 0.9e-11, Vec3::Y), 0.0);
+        assert_eq!(turn(Vec3::Z, Vec3::X * 1.1e-11, Vec3::Y), half);
+        assert_eq!(turn(Vec3::Z * 1e-200, Vec3::X * 1e300, Vec3::Y), 0.0);
+    }
+
+    /// A vector that is not finite is refused, also beside one along the axis.
+    #[test]
+    fn a_turn_with_a_vector_not_finite_is_refused() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for bad in [Vec3::X * bad, Vec3::new(1.0, bad, 0.0)] {
+                for (n, a, b) in [
+                    (Vec3::Z, Vec3::Z, bad),
+                    (Vec3::Z, bad, Vec3::Z),
+                    (Vec3::Z, Vec3::X, bad),
+                    (bad, Vec3::X, Vec3::Y),
+                    (bad, Vec3::ZERO, Vec3::ZERO),
+                ] {
+                    let e = n.ccw_angle_between(a, b).unwrap_err();
+                    assert!(matches!(
+                        e,
+                        NumError::InvalidInput {
+                            reason: Invalid::NotFinite,
+                            ..
+                        }
+                    ));
+                }
+            }
+        }
+    }
+
+    /// A sector of exactly 0 holds its one direction and no other; a quarter holds what is inside
+    /// it. The same at sizes whose products leave the range.
+    #[test]
+    fn a_sector_of_zero_and_a_direction_inside_one() {
+        let at = |x: f64, y: f64| Vec3::new(x, y, 0.0);
+        for s in [1.0, 1e100, 1e200, 1e300] {
+            let (x, y) = (Vec3::X * s, Vec3::Y * s);
+            assert!(x.is_inside_sector(x, y, x), "{s}");
+            for out in [at(1.0, 1.0), at(0.0, 1.0), at(-1.0, 0.0), at(1.0, -1.0)] {
+                assert!(!(out * s).is_inside_sector(x, y, x), "{s} {out:?}");
+            }
+            for (v, inside) in [
+                (at(1.0, 1.0), true),
+                (at(1.0, 0.01), true),
+                (at(0.01, 1.0), true),
+                (at(-0.01, 1.0), false),
+                (at(1.0, -0.01), false),
+                (at(-1.0, -1.0), false),
+            ] {
+                assert_eq!((v * s).is_inside_sector(x, y, y), inside, "{s} {v:?}");
+                // the other way round it is the rest of the turn
+                assert_eq!((v * s).is_inside_sector(x, -y, y), !inside, "{s} {v:?}");
+            }
+        }
+        // the two that give the normal are almost along one line, and it is long all the same
+        let end = Vec3::new(1.0, 0.0, 1.0);
+        for off in [3.0, 3e-10] {
+            let (from, to) = (
+                Vec3::new(0.0, -f64::MAX, off),
+                Vec3::new(off, f64::MAX, 0.0),
+            );
+            assert!((end - Vec3::Y).is_inside_sector(from, to, end), "{off}");
+            assert!(!(end + Vec3::Y).is_inside_sector(from, to, end), "{off}");
+        }
     }
 
     #[test]

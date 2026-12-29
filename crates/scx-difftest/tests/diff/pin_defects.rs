@@ -7050,21 +7050,16 @@ fn true_turn(n: V, s: V, e: V) -> Option<(f64, f64)> {
     let turn = scx_num::fmath::atan2(dot3(cross3(p, q), u), dot3(p, q));
     Some((turn, ANGLE_SLACK * (1.0 + 1.0 / lp + 1.0 / lq)))
 }
-/// The products `|n|² |s|` may pass the range, where an error is right.
-fn turn_may_refuse(n: V, s: V, e: V) -> bool {
-    let n = biggest(&n);
-    !(n * n * biggest(&s).max(biggest(&e)) * 64.0).is_finite()
-}
 /// `Vec3::ccw_angle_between(start, end)` about an axis, as [`v3_angle_between`]. The check: the
-/// signed turn between the parts across the axis; an error only for a vector not finite or
-/// products past the range. `bug:angle-of-extreme-vector`.
+/// signed turn between the parts across the axis; an error exactly for a vector not finite.
+/// `bug:angle-of-extreme-vector`.
 pub fn v3_ccw_angle_between() -> PinDefect<(V, V, V), AngleR> {
     PinDefect {
         reason: "the pin's products of an extreme vector leave the range",
         applies: Applies::Disagreeing,
         check: |&(n, s, e), r| match r {
             Err(scx_num::NumError::InvalidInput { .. })
-                if turn_may_refuse(n, s, e) || !(finite(&n) && finite(&s) && finite(&e)) =>
+                if !(finite(&n) && finite(&s) && finite(&e)) =>
             {
                 Ok(())
             }
@@ -7092,8 +7087,7 @@ pub fn v3_square_turn() -> PinDefect<(V, V, V), AngleR> {
             let sines = [len3(across(u, a)), len3(target)];
             if let Err(scx_num::NumError::InvalidInput { .. }) = r {
                 let along = sines.iter().any(|s| s * len3(n) <= 2e-11);
-                let past = turn_may_refuse(n, [1.0; 3], [biggest(&n), 0.0, 0.0]);
-                return if along || past {
+                return if along {
                     Ok(())
                 } else {
                     Err(format!("the turn is told, not {r:?}"))
