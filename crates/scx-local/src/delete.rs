@@ -97,8 +97,8 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Raise, Report};
 use scx_brep::{
-    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, Given,
-    LoopRecord, ShellId, UseGeom, VertexId, VertexRecord,
+    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, FirstUses,
+    Given, LoopRecord, ShellId, Start, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::plane_of::PlaneError;
 use scx_curve::proximity::Overlap;
@@ -123,7 +123,7 @@ use scx_nurbs_surface::hull::Hull;
 use scx_nurbs_surface::patch_tree::patch_box;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{Contact, IntersectionCurve};
-use scx_surface::{Cylinder, Plane, RecognizeKinds, Surface, SurfaceError};
+use scx_surface::{Cylinder, PcurveStart, Plane, RecognizeKinds, Surface, SurfaceError};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::reach::SupportReach;
@@ -146,7 +146,10 @@ pub(crate) mod extended;
 mod flat;
 mod frustum;
 mod held;
+mod interrupted;
 mod lens;
+mod lone;
+pub use lone::one_band_alone;
 mod mouths;
 mod notch;
 mod pierced;
@@ -206,6 +209,7 @@ mod through;
 mod tips;
 mod touched_rim;
 mod underside;
+mod whole_arcs;
 
 /// Nothing is skipped by a deletion: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -716,7 +720,7 @@ fn delete_ending(
             };
             match lost {
                 Some(stays) => Err(end_panels::stays(stays)),
-                None => Ok(ends.say(done, body, faces)),
+                None => ends.say(done, body, faces, cx.stop),
             }
         }
         Err(e) => Err(counted(budget, cx, |b, stop| {
@@ -1021,6 +1025,7 @@ fn planning<'a, 'b>(
         owed: Vec::new(),
         traced: Vec::new(),
         feet: crate::feet::Feet::default(),
+        first: FirstUses::default(),
         sampled: None,
         fits: BTreeMap::new(),
         definitions: Vec::new(),
@@ -1519,6 +1524,13 @@ struct Plan {
     touched: BTreeSet<FaceId>,
     /// Gap edges kept: each becomes the seam between two neighbours on one surface.
     kept: BTreeSet<EdgeId>,
+    /// Existing dividers continued to the rim, not requested fusions.
+    dividers: BTreeSet<EdgeId>,
+    /// The wall patches along the part of an interrupted rim that stands which lie wholly outside
+    /// the present piece's fill, seen from the axis ([`interrupted`]).
+    beside: BTreeSet<FaceId>,
+    /// A sheet's neighbours whose loops run against the cap's ([`interrupted::orient`]).
+    sheet_turn: BTreeSet<FaceId>,
     /// Edges the heal may join across though no closure moved them (a fused pair's spokes).
     open: BTreeSet<EdgeId>,
     /// Faces that meet a gap only at a ridge junction (their two ridge edges slide along the
@@ -1660,7 +1672,19 @@ fn plan(
     cx: &mut Cx<'_>,
 ) -> Result<Plan, LocalError> {
     let body = work.body;
-    let bounds = bounds(work, gone)?;
+    let (mut bounds, round) = bounds(work, gone)?;
+    let sheet_turn = if rebuild == Rebuild::Extend
+        && loops.is_empty()
+        && round
+        && bounds
+            .first()
+            .and_then(|b| body.face(b.face))
+            .is_some_and(|f| f.record().sides[0] == f.record().sides[1])
+    {
+        interrupted::orient(work, gone, &mut bounds)?.unwrap_or_default()
+    } else {
+        BTreeSet::new()
+    };
     if bounds.is_empty() {
         return Err(DeleteRefusal::NoNeighbours.into());
     }
@@ -1673,7 +1697,10 @@ fn plan(
     let mut by_piece: BTreeMap<usize, Vec<Vec<Bound>>> = BTreeMap::new();
     // The cycles capped, each with how: by a plane, or on its deleted face's own surface.
     let mut capped_cycles: BTreeMap<(usize, usize), Rebuild> = BTreeMap::new();
-    let mut plan = Plan::default();
+    let mut plan = Plan {
+        sheet_turn,
+        ..Plan::default()
+    };
     for (c, r) in cycles.into_iter().zip(rebuilds) {
         let first = c.first().copied().ok_or(LocalDefect::Boundary)?;
         let g = gap_face(body, gone, first)?;
@@ -1705,6 +1732,7 @@ fn plan(
         work.held = Held::of(body, &faces);
         let held = work.held;
         let caps = plan.caps.len();
+        plan.beside.clear();
         let of = |want: Option<Rebuild>| -> Vec<Vec<Bound>> {
             cycles
                 .iter()
@@ -1769,13 +1797,22 @@ fn plan(
             }
         };
         // A cycle on its deleted face's own surface adds that face's box to the others'.
-        let added = match own {
+        let mut added = match own {
             Some(o) if !rest.is_empty() => {
                 Reach::whole(added.parts.iter().fold(o, |a, b| a.union(*b)))
             }
             _ => added,
         };
         let cap = plan.caps.len() > caps;
+        // Between flat faces alone no such rim is missing, and nothing is paid for it.
+        if !cap
+            && round
+            && to_cap.is_empty()
+            && to_own.is_empty()
+            && !faces.iter().any(|f| plan.opened.contains(f))
+        {
+            interrupted::rim(work, &faces, &to_run, &mut plan, &mut added)?;
+        }
         let mut hull = *nth(&added.parts, 0)?;
         for p in &added.parts {
             hull = hull.union(*p);
@@ -1822,11 +1859,12 @@ fn plan(
         // a neighbour's plane at the patch's height) overlap by twice it; a true overlap
         // under four zones (rounding room) is below the resolution.
         let touch = -4.0 * work.res.zone().mm();
-        let ridges = &plan.ridges;
+        let (ridges, beside) = (&plan.ridges, &plan.beside);
         let others = || {
             body.faces().filter(|f| {
                 !gone.contains(&f.id())
                     && !neighbours.contains(&f.id())
+                    && !beside.contains(&f.id())
                     && !ridges.contains(&f.id())
             })
         };
@@ -4428,7 +4466,7 @@ fn box_corners(b: &Extent3d) -> Vec<Point3> {
 }
 
 /// The neighbours' uses of gap edges, by neighbour, loop and position.
-fn bounds(work: &Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Vec<Bound>, LocalError> {
+fn bounds(work: &Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<(Vec<Bound>, bool), LocalError> {
     let body = work.body;
     let mut neighbours = BTreeSet::new();
     for &g in gone {
@@ -4449,8 +4487,10 @@ fn bounds(work: &Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Vec<Bound>, Lo
         }
     }
     let mut out = Vec::new();
+    let mut round = false;
     for &n in &neighbours {
         let face = body.face(n).ok_or_else(|| absent(n.into()))?;
+        round |= matches!(face.surface(), Surface::Cylinder(_) | Surface::Cone(_));
         let flip = out_reversed(body, n)?;
         for (lp, l) in face.record().loops.iter().enumerate() {
             for (pos, u) in l.uses.iter().enumerate() {
@@ -4470,7 +4510,7 @@ fn bounds(work: &Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Vec<Bound>, Lo
             }
         }
     }
-    Ok(out)
+    Ok((out, round))
 }
 
 /// At first contact the circular rim of a taper and its wall trim
@@ -6882,8 +6922,20 @@ fn ring_fuse(
 /// which then holds the second face's edges within the tolerance over the whole span.
 fn one_surface(work: &Work<'_, '_>, fa: FaceId, fb: FaceId) -> Result<bool, LocalError> {
     let face = |f: FaceId| work.body.face(f).ok_or_else(|| absent(f.into()));
-    let (a, b) = (face(fa)?.surface(), face(fb)?.surface());
-    Ok(match (a, b) {
+    let (a, b) = (face(fa)?, face(fb)?);
+    Ok(same_surface(a.surface(), b.surface(), work.tol, || {
+        Some([a.bounding_box()?, b.bounding_box()?])
+    }))
+}
+
+/// [`one_surface`] of two surfaces, `boxes` those of the two faces: read for two cones alone.
+fn same_surface(
+    a: &Surface,
+    b: &Surface,
+    tol: f64,
+    boxes: impl FnOnce() -> Option<[Extent3d; 2]>,
+) -> bool {
+    match (a, b) {
         (Surface::Plane(p), Surface::Plane(q)) => one_plane(p, q),
         (Surface::Cylinder(p), Surface::Cylinder(q)) => {
             p.radius().mm() == q.radius().mm()
@@ -6892,12 +6944,12 @@ fn one_surface(work: &Work<'_, '_>, fa: FaceId, fb: FaceId) -> Result<bool, Loca
         }
         (Surface::Cone(p), Surface::Cone(q)) => {
             let Some(flip) = on_axis(p.frame(), q.frame()) else {
-                return Ok(false);
+                return false;
             };
             // The normal points away from the axis in one sense and toward it in the other,
             // whichever way the frame's z runs, as a cylinder's does.
             if q.sense() != p.sense() {
-                return Ok(false);
+                return false;
             }
             let slope = if flip {
                 -q.slope_along_z()
@@ -6905,8 +6957,8 @@ fn one_surface(work: &Work<'_, '_>, fa: FaceId, fb: FaceId) -> Result<bool, Loca
                 q.slope_along_z()
             };
             // The heights both faces reach along the first frame's z: their boxes' corners.
-            let (Some(ba), Some(bb)) = (face(fa)?.bounding_box(), face(fb)?.bounding_box()) else {
-                return Ok(false);
+            let Some([ba, bb]) = boxes() else {
+                return false;
             };
             let bx = ba.union(bb);
             let (o, z) = (p.frame().origin(), *p.frame().z());
@@ -6923,18 +6975,18 @@ fn one_surface(work: &Work<'_, '_>, fa: FaceId, fb: FaceId) -> Result<bool, Loca
             }
             // Rounded heights only widen or shift the span by an ulp of the box; the margin
             // keeps it a superset.
-            let m = work.tol + 1e-9 * (span[0].abs() + span[1].abs());
+            let m = tol + 1e-9 * (span[0].abs() + span[1].abs());
             cones_within(
                 p,
                 q.radius().mm(),
                 slope,
                 q.frame().origin(),
                 [span[0] - m, span[1] + m],
-                work.tol,
+                tol,
             )
         }
         _ => false,
-    })
+    }
 }
 
 /// Whether planes `p` and `q` are one, exactly on their stored numbers: equal normals and
@@ -7424,6 +7476,11 @@ fn collapse(
         .into());
     };
     let k = runs.len();
+    if given.0.is_empty()
+        && let Some(patch) = interrupted::close(work, faces, &runs, plan)?
+    {
+        return Ok(patch);
+    }
     // a round narrowing to nothing at both ends closes along the neighbours' meeting, its
     // tips kept (the pin's `lens_plan`, tried first as the pin tries it)
     if k == 2
@@ -8870,6 +8927,8 @@ struct BandPlan {
     merges: BTreeMap<VertexId, VertexId>,
     places: BTreeMap<VertexId, Point3>,
     spokes: Extended,
+    /// An open band's two ends: where its two junctions merge, and their spokes.
+    ends: Vec<(Point3, [EdgeId; 2])>,
 }
 
 /// Plans a band's closure (LO14): a strip of deleted faces between one cap face and a chain
@@ -8888,8 +8947,9 @@ struct BandPlan {
 ///   `side_1` again, a plane a notch cuts (PF735), where the two new edges keep apart on their
 ///   line ([`follows`]).
 ///
-/// `None` when the gap is not such a band or a meet is missing; every rotation of an open
-/// cycle is tried and exactly one must close ([`DeleteUnsupported::Ambiguous`] otherwise).
+/// `None` when the gap is not such a band or a meet is missing. Every rotation of an open cycle
+/// is tried. Of several that close, the one whose places the spokes of every other run on past is
+/// the closure ([`band_met_first`]); without one it is [`DeleteUnsupported::Ambiguous`].
 fn band(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
@@ -8914,15 +8974,25 @@ fn band(
             };
             let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
             let runs = seamed(body, &gone, runs)?;
-            band_try(work, faces, &runs, Some(cap), plan)?
+            band_try(work, faces, &runs, (Some(cap), false), plan)?
         }
         [c] => {
             let Some(runs) = runs_of(c) else {
                 return Ok(None);
             };
             let n = runs.len();
+            let round: Vec<FaceId> = runs.iter().map(|r| r.face).collect();
+            let plane = |f: FaceId| {
+                body.face(f)
+                    .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
+            };
+            let mut step = || metered(work.budget, work.stop, 1);
+            let starts = match lone::orders(&round, plane, &mut step)? {
+                lone::Orders::Every => (0..n).map(|t| (t, false)).collect(),
+                lone::Orders::Only(starts) => starts,
+            };
             let mut hits = Vec::new();
-            for t in 0..n {
+            for (t, back) in starts {
                 let mut rot: Vec<Run> = Vec::with_capacity(n);
                 for i in 0..n {
                     let r = nth(&runs, (t + i) % n)?;
@@ -8932,17 +9002,21 @@ fn band(
                         junction: r.junction,
                     });
                 }
-                if let Some(f) = band_try(work, faces, &rot, None, plan)? {
+                if let Some(f) = band_try(work, faces, &rot, (None, back), plan)? {
                     hits.push(f);
                 }
             }
             if hits.len() > 1 {
-                return Err(DeleteUnsupported::Ambiguous {
-                    faces: faces.to_vec(),
-                }
-                .into());
+                let Some(first) = band_met_first(work, &hits)? else {
+                    return Err(DeleteUnsupported::Ambiguous {
+                        faces: faces.to_vec(),
+                    }
+                    .into());
+                };
+                Some(hits.swap_remove(first))
+            } else {
+                hits.pop()
             }
-            hits.pop()
         }
         _ => None,
     };
@@ -9050,13 +9124,105 @@ fn band(
     Ok(Some((parts, drawn)))
 }
 
+/// Of an open band's rotations that close, the one the spokes meet first (row PF11365): every
+/// other has two spokes that run on past one of its places, where the two end already
+/// ([`passes_junction`]), and it has none past a place of theirs. `None` where there is no such
+/// one, or a passing is not decided.
+fn band_met_first(
+    work: &mut Work<'_, '_>,
+    found: &[BandPlan],
+) -> Result<Option<usize>, LocalError> {
+    let mut first = None;
+    for (i, a) in found.iter().enumerate() {
+        let mut met = true;
+        for (_, b) in found.iter().enumerate().filter(|(j, _)| *j != i) {
+            met = passes_ends(work, &b.spokes, &a.ends)? == Proved::Yes
+                && passes_ends(work, &a.spokes, &b.ends)? == Proved::No;
+            if !met {
+                break;
+            }
+        }
+        if met && first.replace(i).is_some() {
+            return Ok(None);
+        }
+    }
+    Ok(first)
+}
+
+/// Whether one band's `trims` run on past one of another's `ends`, both of the spokes that end there
+/// ([`passes_junction`]). The other's remaining places take one spoke each, and can't be passed so.
+///
+/// One unit for each question, and what [`inside_trim`] reads for its answer.
+fn passes_ends(
+    work: &mut Work<'_, '_>,
+    trims: &Extended,
+    ends: &[(Point3, [EdgeId; 2])],
+) -> Result<Proved, LocalError> {
+    let mut open = false;
+    for &(place, spokes) in ends {
+        let mut both = Proved::Yes;
+        for spoke in spokes {
+            metered(work.budget, work.stop, 1)?;
+            let (curve, span) = trims.get(&spoke).ok_or(LocalDefect::Boundary)?;
+            match inside_trim(work, curve, *span, place)? {
+                Proved::Yes => {}
+                Proved::Open => both = Proved::Open,
+                Proved::No => {
+                    both = Proved::No;
+                    break;
+                }
+            }
+        }
+        match both {
+            Proved::Yes => return Ok(Proved::Yes),
+            Proved::Open => open = true,
+            Proved::No => {}
+        }
+    }
+    Ok(if open { Proved::Open } else { Proved::No })
+}
+
+/// Of the places in `near`, each with how far it moves the two junctions of a band's end together,
+/// the one that moves them least. `None` where there is none, or another place moves them alike,
+/// within four tolerances: that tells nothing. One place found twice is one, as where a closed
+/// curve starts.
+///
+/// One unit for each place.
+fn least_moved(
+    near: &[(f64, Point3)],
+    tol: f64,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Option<Point3>, LocalError> {
+    let mut best: Option<(f64, Point3)> = None;
+    for &(moved, q) in near {
+        metered(budget, stop, 1)?;
+        if best.is_none_or(|(least, _)| moved < least) {
+            best = Some((moved, q));
+        }
+    }
+    let Some((least, place)) = best else {
+        return Ok(None);
+    };
+    // the places are paid for: on a long list the stop alone is asked again
+    for some in near.chunks(256) {
+        stop.check().map_err(|_| LocalError::Stopped)?;
+        let alike =
+            |&(moved, q): &(f64, Point3)| moved - least <= 4.0 * tol && q.distance(place) > tol;
+        if some.iter().any(alike) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(place))
+}
+
 /// One band closure of `runs` (with `cap` the cap's cycle, closed; else `runs[0]` is the cap
-/// and `runs[1]`, `runs[n - 1]` the ends), or `None` (docs of [`band`]).
+/// and `runs[1]`, `runs[n - 1]` the ends), or `None` (docs of [`band`]). `back` where an open band's
+/// last side is its first again ([`lone::orders`]).
 fn band_try(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     runs: &[Run],
-    cap: Option<&Vec<Bound>>,
+    (cap, back): (Option<&Vec<Bound>>, bool),
     plan: &Plan,
 ) -> Result<Option<BandPlan>, LocalError> {
     let body = work.body;
@@ -9077,35 +9243,18 @@ fn band_try(
     // The cap and the sides: surfaces the sections and hits take; sides distinct, but an open
     // chain may come back to the plane it left (a notch in one of the sides it goes round).
     let mut seen = BTreeSet::from([cap_face]);
-    let mut back = false;
     let mut again = false;
     for &i in &sides {
         let f = nth(runs, i)?.face;
-        if !seen.insert(f) {
-            if cap.is_some() {
-                // Two sides may cross on the cap too, which only the region gate of a plane or
-                // a flat net reads ([`bounds_region`]).
-                let s = work.surface_of(cap_face)?;
-                if !matches!(s, Surface::Plane(_)) && crate::loops::flat_net(s, work.tol).is_none()
-                {
-                    return Ok(None);
-                }
-                again = true;
-                continue;
-            }
-            back = i == n - 2
-                && f == nth(runs, 2)?.face
-                && matches!(work.surface_of(f)?, Surface::Plane(_));
-            if !back {
+        // (an open chain's own were read before: [`lone::orders`])
+        if !seen.insert(f) && cap.is_some() {
+            // Two sides may cross on the cap too, which only the region gate of a plane or a flat
+            // net reads ([`bounds_region`]).
+            let s = work.surface_of(cap_face)?;
+            if !matches!(s, Surface::Plane(_)) && crate::loops::flat_net(s, work.tol).is_none() {
                 return Ok(None);
             }
-        }
-    }
-    if cap.is_none() {
-        for i in [1, n - 1] {
-            if seen.contains(&nth(runs, i)?.face) {
-                return Ok(None);
-            }
+            again = true;
         }
     }
     for f in &seen {
@@ -9188,6 +9337,7 @@ fn band_try(
     let mut merges = BTreeMap::new();
     let mut places = BTreeMap::new();
     let mut moved = BTreeMap::new();
+    let mut ends = Vec::new();
     // The chain's points and vertices: one per side end.
     let mut chain: Vec<(VertexId, Point3)> = Vec::with_capacity(sides.len() + 1);
     if cap.is_some() {
@@ -9207,7 +9357,11 @@ fn band_try(
         }
     } else {
         // An end: junctions `a` (cap | end) and `b` (end | side) merge where spoke `a` meets
-        // the side `x` (also on spoke `b`).
+        // the side `x` (also on spoke `b`). Of several such places it is the one that moves the
+        // two junctions least together: `a` alone may stand as far from the wrong one as from
+        // the right one (the tip of a rim round's flat end lies in the plane through the
+        // cylinder's axis, as in [`meet_edge`]). Two that move them alike tell nothing
+        // ([`least_moved`]).
         let mut end = |work: &mut Work<'_, '_>,
                        a: usize,
                        b: usize,
@@ -9217,10 +9371,22 @@ fn band_try(
             let Some(p) = meet(work, a, &sx)? else {
                 return Ok(None);
             };
-            if work.foot_on(&nth(&spokes, b)?.1, p)?.foot().distance > tol {
-                return Ok(None);
-            }
             let (ja, jb) = (nth(runs, a)?.junction, nth(runs, b)?.junction);
+            let (oa, ob) = (point(ja)?, point(jb)?);
+            // perf: the spoke's crossings are found once more, for those past the nearest
+            let mut near: Vec<(f64, Point3)> = Vec::new();
+            let all = work.hits(&nth(&spokes, a)?.1, &sx, oa, &corners)?;
+            for q in if all.len() > 1 { all } else { vec![p] } {
+                // an analytic spoke's foot charges nothing itself
+                metered(work.budget, work.stop, 1)?;
+                if work.foot_on(&nth(&spokes, b)?.1, q)?.foot().distance <= tol {
+                    near.push((q.distance(oa) + q.distance(ob), q));
+                }
+            }
+            let Some(p) = least_moved(&near, tol, (work.budget, work.stop))? else {
+                return Ok(None);
+            };
+            ends.push((p, [nth(&spokes, a)?.0, nth(&spokes, b)?.0]));
             let keep = ja.min(jb);
             for j in [ja, jb] {
                 moved.insert(j, p);
@@ -9238,11 +9404,41 @@ fn band_try(
             return Ok(None);
         };
         chain.push(first);
+        let mut junctions = BTreeSet::new();
+        for r in runs {
+            metered(work.budget, work.stop, 1)?;
+            junctions.insert(r.junction);
+        }
         for i in 2..n - 2 {
-            let Some(p) = meet(work, i, &cap_s)? else {
+            let Some(mut p) = meet(work, i, &cap_s)? else {
                 return Ok(None);
             };
             let j = nth(runs, i)?.junction;
+            // The spoke's own other end, where it stays, may be on the cap's surface too (a chamfer
+            // cut across the cap's cylinder): nothing of the spoke would be left there, and it is the
+            // next place it runs on to that counts.
+            let (spoke, curve) = nth(&spokes, i)?;
+            let ends = body
+                .edge(*spoke)
+                .ok_or_else(|| absent((*spoke).into()))?
+                .ends();
+            let far = ends.into_iter().find(|v| *v != j);
+            let stays = far.filter(|v| !junctions.contains(v));
+            if let Some(far) = stays.map(&point).transpose()?
+                && p.distance(far) <= tol
+            {
+                let mut next = None;
+                for q in work.hits(curve, &cap_s, point(j)?, &corners)? {
+                    metered(work.budget, work.stop, 1)?;
+                    if next.is_none() && q.distance(far) > tol {
+                        next = Some(q);
+                    }
+                }
+                let Some(q) = next else {
+                    return Ok(None);
+                };
+                p = q;
+            }
             places.insert(j, p);
             moved.insert(j, p);
             chain.push((j, p));
@@ -9338,6 +9534,7 @@ fn band_try(
         merges,
         places,
         spokes: extended,
+        ends,
     }))
 }
 
@@ -11636,14 +11833,22 @@ fn meet_edge(
     // the one whose middle is nearest the middle of either run's gap edge. One run's gap edge
     // may run far along the strip, its middle off the arc's side (a plane run along a slot
     // whose bore is the other run: extended_surface_7_LShape_I); the bore's own rim is on it.
+    // A run's first edge may be the short foot of a stop at an arc's end, or a short piece of the
+    // arc, nearer the arc the other way round (a deep chamfer three quarters round a post,
+    // PF10718): where both runs are arcs about the new edge's axis, whole arcs are read
+    // ([`whole_arcs::replaced`]).
     // The junctions' centroid is not that side when the strip turns more than half way round
     // (a round of three quarters of a post's rim, the pin's #17650): its ends' centroid lies
     // off the short arc's middle. With seams carried, the arc through their new points.
     let (curve, ivl) = if lifted.is_empty() {
-        let near = [
-            edge_middle(body, gap_edge)?,
-            edge_middle(body, self::gap_edge(body, nth(runs, at(t + 2))?)?)?,
-        ];
+        let sides = [nth(runs, t)?, nth(runs, at(t + 2))?];
+        let near = match whole_arcs::replaced(work, sides, &pc.curve, [pb, pa])? {
+            Some(mids) => mids,
+            None => [
+                edge_middle(body, gap_edge)?,
+                edge_middle(body, self::gap_edge(body, nth(runs, at(t + 2))?)?)?,
+            ],
+        };
         let Some(a) = arc_near(work, &pc.curve, pb, pa, &near)? else {
             return Ok(None);
         };
@@ -12550,7 +12755,7 @@ fn apply(
         // The edits run the way out; a face with its material in front takes each run of
         // new uses backwards and reversed. Each run stands for a block of uses taken out
         // around its position, so it lands in place either way.
-        let flip = out_reversed(body, *face)?;
+        let flip = out_reversed(body, *face)? || plan.sheet_turn.contains(face);
         draft
             .edit_face(*face, |r| {
                 for (lp, ed) in eds {
@@ -12602,7 +12807,7 @@ fn apply(
     }
     for NewLoop { face, first, uses } in &plan.loops {
         let mut run = uses.clone();
-        if out_reversed(body, *face)? {
+        if out_reversed(body, *face)? || plan.sheet_turn.contains(face) {
             run.reverse();
             for (_, sense) in &mut run {
                 *sense = sense.reversed();
@@ -12774,14 +12979,28 @@ fn apply(
     // are fitted (FT6), as the face replacement's are. Analytic faces try exact trims first.
     let mut raised = Vec::new();
     for &f in &touched {
-        pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)
-            .map_err(|e| wound(f, e))?;
+        pcurves(
+            &mut draft,
+            f,
+            (body, plan, &new_ids),
+            cx,
+            budget,
+            &mut raised,
+        )
+        .map_err(|e| wound(f, e))?;
     }
     // A cap's loop runs counter-clockwise about the way out (its uses are the deleted face's
     // read the way out), so its region is bounded about that normal: a loop that bounds a
     // hole about the plane's normal turns the plane over.
     for (f, cap, frame) in caps {
-        pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
+        pcurves(
+            &mut draft,
+            f,
+            (body, plan, &new_ids),
+            cx,
+            budget,
+            &mut raised,
+        )?;
         let rec = draft.face(f).ok_or_else(|| absent(f.into()))?.record();
         match rec.is_bounded_region() {
             Some(true) => {}
@@ -12790,7 +13009,14 @@ fn apply(
                 draft
                     .edit_face(f, |r| r.surface = turned)
                     .ok_or_else(|| absent(f.into()))?;
-                pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
+                pcurves(
+                    &mut draft,
+                    f,
+                    (body, plan, &new_ids),
+                    cx,
+                    budget,
+                    &mut raised,
+                )?;
             }
             None => return Err(DeleteUnsupported::LoopSense { face: cap.of }.into()),
         }
@@ -12798,7 +13024,14 @@ fn apply(
     // A patch piece's loops are the piece's as it lay on its ring, so its region is bounded
     // about its surface's normal as there.
     for (f, cap) in pieces {
-        pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
+        pcurves(
+            &mut draft,
+            f,
+            (body, plan, &new_ids),
+            cx,
+            budget,
+            &mut raised,
+        )?;
         let rec = draft.face(f).ok_or_else(|| absent(f.into()))?.record();
         if rec.is_bounded_region() != Some(true) {
             return Err(DeleteUnsupported::LoopSense { face: cap.of }.into());
@@ -12825,8 +13058,15 @@ fn apply(
             rec.surface = own;
         } else if let Some(kept) = continued_to_uses(&changed, &own, budget)? {
             rec.surface = kept;
-            pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)
-                .map_err(|e| wound(f, e))?;
+            pcurves(
+                &mut draft,
+                f,
+                (body, plan, &new_ids),
+                cx,
+                budget,
+                &mut raised,
+            )
+            .map_err(|e| wound(f, e))?;
         }
     }
     let mut open: BTreeSet<EdgeId> = plan.spokes.keys().copied().collect();
@@ -12838,6 +13078,7 @@ fn apply(
         .map(scx_brep::Edge::id)
         .filter(|e| !open.contains(e) && !edges.contains(e))
         .collect();
+    protected.extend(&plan.dividers);
     for &i in &plan.splits {
         protected.insert(*nth(&new_ids, i)?);
     }
@@ -13351,7 +13592,7 @@ fn wound(f: FaceId, e: LocalError) -> LocalError {
 fn pcurves(
     draft: &mut Draft,
     f: FaceId,
-    (plan, new_ids): (&Plan, &[EdgeId]),
+    (body, plan, new_ids): (&Brep, &Plan, &[EdgeId]),
     cx: &mut Cx<'_>,
     budget: &mut Budget,
     raised: &mut Vec<Raise>,
@@ -13394,8 +13635,20 @@ fn pcurves(
             })
             .flatten()
             .collect();
+        let starts = if plan.wide.contains_key(&f) {
+            known_starts(body, draft, f)
+        } else {
+            Vec::new()
+        };
         let fit = draft
-            .write_pcurves_fitting_given(f, &given, cx.doc, cx.settings.proofs, budget, cx.stop)
+            .write_pcurves_fitting_from(
+                f,
+                (&given, &starts),
+                cx.doc,
+                cx.settings.proofs,
+                budget,
+                cx.stop,
+            )
             .map_err(fit_error)?;
         raised.extend(fit.into_iter().filter_map(|u| u.raise));
     } else {
@@ -13416,6 +13669,52 @@ fn pcurves(
         }
     }
     Ok(())
+}
+
+/// Where the uses of face `f` of `draft` run on its surface, `body`'s own one continued past the
+/// face: a use of an edge `body` has there on the same curve, at the first parameter both have.
+/// The continued surface keeps the face's uv, so its old pcurve says where. A new edge, and one
+/// taken along another curve, has no such place.
+pub(crate) fn known_starts(body: &Brep, draft: &Draft, f: FaceId) -> Vec<Start> {
+    let (Some(old), Some(new)) = (body.face(f), draft.face(f)) else {
+        return Vec::new();
+    };
+    let had: BTreeMap<_, _> = old
+        .uses()
+        .map(|w| ((w.record().edge, w.sense() == Sense::Forward), w))
+        .collect();
+    let start = |u: &EdgeUse| {
+        let was = had.get(&(u.edge, u.sense == Sense::Forward))?;
+        let edge = draft.edge(u.edge)?;
+        let was_edge = was.edge();
+        let (EdgeShape::Curve { curve, interval }, EdgeShape::Curve { curve: own, .. }) =
+            (edge.shape()?, was_edge.shape())
+        else {
+            return None;
+        };
+        let UseGeom::Pcurve {
+            curve: pc,
+            interval: had,
+        } = was.geom()
+        else {
+            return None;
+        };
+        let at = interval.min().max(had.min());
+        (curve == own && at <= interval.max().min(had.max())).then(|| Start {
+            edge: u.edge,
+            sense: u.sense,
+            from: PcurveStart {
+                at,
+                uv: pc.point(at),
+            },
+        })
+    };
+    let loops = &new.record().loops;
+    loops
+        .iter()
+        .flat_map(|l| &l.uses)
+        .filter_map(start)
+        .collect()
 }
 
 /// Whether face `f` of `draft` needs the fitting pcurve writer: its surface is not analytic

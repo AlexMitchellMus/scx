@@ -30,8 +30,7 @@ point equal_side_nurbs
   expect match
 
 point design
-  note The design's sizes, 1 then 2 where the two rounds meet at the leaning edge. A failure: refused from side 1.2 on, though 2 builds there alone.
-  row PF9585
+  note The design's sizes, 1 then 2 where the two rounds meet at the leaning edge: the second reaches past the first and ends on it and on the wall below it (PF9585).
   mode sample
   param back 1.0
   param front 1.0
@@ -42,5 +41,18 @@ point design
   param tilt_y -5.0
   param tilt_z 1.0
   pin {"area":null,"kind":"pin","name":"NoRoom","node":7,"outcome":"NoRoom","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_too_large","node":7,"outcome":"blend_too_large","rank":0,"volume":null}
+  expect truth 6728.653508146 tol 0.00001 bug blend-past-the-one-beside-it-refused
+
+point other_lean
+  note A user's other lean, -9, 1 and 2 degrees with 0.5 then 1: the second round reaches past the first here at sizes no larger than 1 (PF9585).
+  mode sample
+  param back 0.5
+  param front 1.0
+  param nurbs off
+  param right 2.0
+  param side 1.0
+  param tilt_x -9.0
+  param tilt_y 1.0
+  param tilt_z 2.0
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":7,"outcome":"NoRoom","rank":0,"volume":null}
+  expect truth 6756.11145687 tol 0.00001 bug blend-past-the-one-beside-it-refused

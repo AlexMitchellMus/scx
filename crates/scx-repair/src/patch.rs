@@ -181,9 +181,9 @@ use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
 use scx_forms::fill::linkage::surface_jet;
 use scx_make::{
     ArcForm, CurvatureJump, FIRST_SIDE_STATIONS, InnerJoin, IsoAchieved, IsoLayout, IsoSpec,
-    MatchedAcross, MatchedSpec, MatchedStation, Neighbour, PatchError, PatchSide, RingBreak,
-    RingEdge, Tangency, coons, dome_loop, fill_matched_held, iso_fill, n_sided, n_sided_tangent,
-    ring_breaks, stands_as_height_field,
+    MatchedAcross, MatchedSpec, MatchedStation, Neighbour, PatchError, PatchRefusal, PatchSide,
+    RingBreak, RingEdge, Tangency, coons, dome_loop, fill_matched_held, iso_fill, n_sided,
+    n_sided_tangent, ring_breaks, stands_as_height_field,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -199,7 +199,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_stitch::{SignPending, StitchError, StitchUnsupported, Want, open_edges, stitch};
 use scx_surface::{Aim, Bracket, GapError, Short, pcurve_edge_gap};
-use scx_surface::{Plane, Surface};
+use scx_surface::{KeptSide, Plane, Surface};
 
 use crate::error::{PatchCause, RepairCause, RepairDefect, RepairError};
 use crate::heal::OnItemFailure;
@@ -1474,6 +1474,8 @@ struct MatchSide<'a> {
 struct FaceAcross<'a> {
     surface: &'a Surface,
     pcurve: &'a Curve2,
+    /// The whole edge's interval: a side may be cut from a part of it.
+    over: Extent1d,
     fin: Sense,
     /// G2: the face's normal curvature is asked too.
     bend: bool,
@@ -1521,6 +1523,7 @@ impl<'a> MatchSide<'a> {
             across: self.across.as_ref().map(|f| FaceAcross {
                 surface: f.surface,
                 pcurve: f.pcurve,
+                over: f.over,
                 fin: f.fin,
                 bend: f.bend,
                 jet: f.jet,
@@ -1553,55 +1556,65 @@ impl<'a> MatchSide<'a> {
         d.normalized().map(UnitVec3::as_vec)
     }
 
-    /// The station at `t`: the point and what the face across asks (G1, G2), and, for the
-    /// largest curvature beside the loop, the face's largest principal curvature there (0
-    /// where G2 is not asked).
-    fn station(&self, t: f64, corner: bool) -> Option<(MatchedStation, f64)> {
+    /// The station at `t` of side `k`: the point and what the face across asks (G1, G2), and,
+    /// for the largest curvature beside the loop, the face's largest principal curvature there
+    /// (0 where G2 is not asked).
+    ///
+    /// The face is read on its own side of the edge ([`KeptSide`]): where it ends at a knot of
+    /// its surface, the piece past that is no part of it (issue #1479).
+    fn station(
+        &self,
+        k: usize,
+        t: f64,
+        corner: bool,
+    ) -> Result<(MatchedStation, f64), PatchRefusal> {
         let s = self.at(t);
-        let side = self.side(s);
         let point = self.curve.point(s);
-        let Some(face) = &self.across else {
-            let station = MatchedStation {
-                point,
-                across: None,
-                corner,
-                clash: false,
-            };
-            return Some((station, 0.0));
+        let mut station = MatchedStation {
+            point,
+            across: None,
+            corner,
+            clash: false,
         };
-        let uv = face.pcurve.point(s);
-        let sides = [Approach::Above; 2];
-        let normal = face.surface.normal(uv, sides)?.as_vec();
+        let Some(face) = &self.across else {
+            return Ok((station, 0.0));
+        };
+        let most = face.jet.unwrap_or(if face.bend { 2 } else { 1 });
+        let (surface, uv) = (face.surface, face.pcurve.point(s));
+        let own = KeptSide::at(surface, face.pcurve, face.over, face.fin, s, most)
+            .map_err(|_| PatchRefusal::NoSide { curve: k })?;
         // The face's boundary runs the edge by its use's sense, counter-clockwise about the
         // face's front: away from the face is the boundary's right, `boundary x normal`.
-        let along = self.curve.jet::<1>(s, side).d[0] * face.fin.sign();
-        let leave = along.cross(normal).normalized()?.as_vec();
-        let (bend, largest) = if face.bend {
-            let b = face.surface.normal_curvature(uv, sides, leave)?;
-            (Some(b.along), b.largest)
-        } else {
-            (None, 0.0)
+        let along = self.curve.jet::<1>(s, self.side(s)).d[0] * face.fin.sign();
+        let sides = own
+            .sides_across(surface, uv, along)
+            .map_err(|_| PatchRefusal::NoSide { curve: k })?;
+        let read = || {
+            let normal = surface.normal(uv, sides)?.as_vec();
+            let leave = along.cross(normal).normalized()?.as_vec();
+            let (bend, largest) = if face.bend {
+                let b = surface.normal_curvature(uv, sides, leave)?;
+                (Some(b.along), b.largest)
+            } else {
+                (None, 0.0)
+            };
+            // The face as a height over its tangent plane to the order asked (the pin's
+            // `Beside::across`, `surface_jet` for a G2 to G4 edge of its general fill).
+            let jet = match face.jet {
+                Some(order) => Some(surface_jet(surface, uv, sides, normal, leave, order)?),
+                None => None,
+            };
+            let across = MatchedAcross {
+                leave,
+                normal,
+                bend,
+                jet,
+            };
+            Some((across, largest))
         };
-        // The face as a height over its tangent plane to the order asked (the pin's
-        // `Beside::across`, `surface_jet` for a G2 to G4 edge of its general fill).
-        let jet = match face.jet {
-            Some(order) => Some(surface_jet(face.surface, uv, sides, normal, leave, order)?),
-            None => None,
-        };
-        Some((
-            MatchedStation {
-                point,
-                across: Some(MatchedAcross {
-                    leave,
-                    normal,
-                    bend,
-                    jet,
-                }),
-                corner,
-                clash: false,
-            },
-            largest,
-        ))
+        let (across, largest) = read().ok_or(PatchRefusal::Neighbour(k))?;
+        station.across = Some(across);
+        Ok((station, largest))
     }
 }
 
@@ -1697,6 +1710,7 @@ fn place_matched(
             Some(FaceAcross {
                 surface: face.surface(),
                 pcurve,
+                over: *interval,
                 fin: u.sense(),
                 bend: g2,
                 jet: None,
@@ -1711,22 +1725,22 @@ fn place_matched(
     }
     let n = sides.len();
     let corner = corners(&sides)?;
-    let no_station = |k: usize| {
+    let no_station = |refusal: PatchRefusal| {
         Fail::Item(PatchCause::Patch {
             edges: edges.clone(),
-            cause: PatchError::Refused(scx_make::PatchRefusal::Neighbour(k)),
+            cause: PatchError::Refused(refusal),
         })
     };
     let mut stations = |k: usize, ts: &[f64]| -> Result<Vec<MatchedStation>, PatchError> {
         let side = sides
             .get(k)
-            .ok_or(PatchError::Refused(scx_make::PatchRefusal::Neighbour(k)))?;
+            .ok_or(PatchError::Refused(PatchRefusal::Neighbour(k)))?;
         ts.iter()
             .map(|&t| {
                 let at_corner = t == 0.0 && corner.get(k).copied().unwrap_or(false);
-                side.station(t, at_corner)
+                side.station(k, t, at_corner)
                     .map(|s| s.0)
-                    .ok_or(PatchError::Refused(scx_make::PatchRefusal::Neighbour(k)))
+                    .map_err(PatchError::Refused)
             })
             .collect()
     };
@@ -1865,13 +1879,13 @@ fn place_matched(
             |k: usize, ts: &[f64]| -> Result<Vec<MatchedStation>, PatchError> {
                 let side = pieces
                     .get(k)
-                    .ok_or(PatchError::Refused(scx_make::PatchRefusal::Neighbour(k)))?;
+                    .ok_or(PatchError::Refused(PatchRefusal::Neighbour(k)))?;
                 ts.iter()
                     .map(|&t| {
                         let at_corner = t == 0.0 && piece_corner.get(k).copied().unwrap_or(false);
-                        side.station(t, at_corner)
+                        side.station(k, t, at_corner)
                             .map(|s| s.0)
-                            .ok_or(PatchError::Refused(scx_make::PatchRefusal::Neighbour(k)))
+                            .map_err(PatchError::Refused)
                     })
                     .collect()
             };
@@ -1960,8 +1974,8 @@ fn place_matched(
     for (k, side) in sides.iter().enumerate().filter(|_| g2) {
         for i in 0..16 {
             let (_, l) = side
-                .station(f64::from(i) / 16.0, false)
-                .ok_or_else(|| no_station(k))?;
+                .station(k, f64::from(i) / 16.0, false)
+                .map_err(&no_station)?;
             largest = largest.max(l);
         }
     }
@@ -1970,7 +1984,7 @@ fn place_matched(
         // tolerance is a share of a round's).
         return Err(Fail::Item(PatchCause::Patch {
             edges,
-            cause: PatchError::Refused(scx_make::PatchRefusal::MatchSpec),
+            cause: PatchError::Refused(PatchRefusal::MatchSpec),
         }));
     }
     let spec = MatchedSpec {

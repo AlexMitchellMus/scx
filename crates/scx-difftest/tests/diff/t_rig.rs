@@ -804,7 +804,8 @@ struct ResultTruth {
 /// The `18823` rows with one (row `PF1992`): the same integral over the case's own groove
 /// (t_fillets' `TRUTHS`); the cases' figures stand the chamfer at the pin's distance across the
 /// groove. The two windows named `bands-overlap-refused` that build now have no result recorded
-/// to judge here, so they land `input no result built`, and t_fillets judges their volume.
+/// to judge here, so they land `input no result built`, and t_fillets judges their volume. So does
+/// the round 2.8 of the window of `27668` (row `PF9585`), whose volume scx-blend's `past_first_blend` holds.
 ///
 /// One wall-foot setting, stop by default (row `PF5612`, Brett D69 12-18): a window's top edge
 /// chamfered past its filled inner corners (row `PF4948`) stops on the walls across those corners

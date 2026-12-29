@@ -5,7 +5,7 @@
 
 **Purpose:** Layer 0 of solidcorex: plain numbers.
 
-**Layer:** 0 · **Path:** `scx_num` · **Depends on:** std only · **Public items:** 1139 (1139 with a doc comment)
+**Layer:** 0 · **Path:** `scx_num` · **Depends on:** std only · **Public items:** 1140 (1140 with a doc comment)
 
 ### Entry-point functions
 
@@ -142,7 +142,7 @@
 | `scx_num::math::three_point_circle_2d` | `fn three_point_circle_2d(s: [f64; 2], e: [f64; 2], t: [f64; 2]) -> Result<ThreePointArc2, ArcRefusal>` | [math.rs](../../crates/scx-num/src/math.rs) | Not upstream: the circle through `s`, `e` and `t`: its centre, radius and the sweep (radians) of the arc from `s` to `e` that passes through `t`. |
 | `scx_num::math::unit_2d` | `fn unit_2d(v: [f64; 2]) -> Option<[f64; 2]>` | [math.rs](../../crates/scx-num/src/math.rs) | Not upstream: `v` made unit, `None` only for the zero vector or one not finite. |
 | `scx_num::math::unit_between_2d` | `fn unit_between_2d(from: [f64; 2], to: [f64; 2]) -> Result<[f64; 2], ArcRefusal>` | [math.rs](../../crates/scx-num/src/math.rs) | Not upstream: the unit direction from `from` to `to`. |
-| `scx_num::mesh_edit::crossing` | `fn crossing(a: [f64; 3], b: [f64; 3], axis: usize) -> Option<[f64; 3]>` | [mesh_edit.rs](../../crates/scx-num/src/mesh_edit.rs) | Where the segment from `a` to `b` crosses the coordinate plane `axis = 0` (the parameter clamped to the segment, the `axis` coordinate exactly zero); `None` for an axis out of range, a point not finite, or a segment in the plane. |
+| `scx_num::mesh_edit::crossing` | `fn crossing(a: [f64; 3], b: [f64; 3], axis: usize) -> Option<[f64; 3]>` | [mesh_edit.rs](../../crates/scx-num/src/mesh_edit.rs) | Where the segment from `a` to `b` crosses the coordinate plane `axis = 0` (the parameter clamped to the segment, the `axis` coordinate exactly zero); `None` for an axis out of range, a point not finite, a segment in the plane, or a crossing that overflows (only for an end near `f64::MAX`). |
 | `scx_num::mesh_edit::deform` | `fn deform(point: Point3, shape: Point3, reference: Point3, weight: f64) -> Option<Point3>` | [mesh_edit.rs](../../crates/scx-num/src/mesh_edit.rs) | `point` moved by `weight` of the shape's offset `shape - reference`; `None` where that is not finite. |
 | `scx_num::mesh_edit::mirror` | `fn mirror(mut point: [f64; 3], axis: usize, seam_limit: f64) -> ([f64; 3], bool)` | [mesh_edit.rs](../../crates/scx-num/src/mesh_edit.rs) | `point` reflected in the coordinate plane `axis = 0`, and whether it lies within `seam_limit` of the plane, where it is put on the plane and merges with its mirror. |
 | `scx_num::mesh_edit::mirror_seam_limit` | `fn mirror_seam_limit(frame: &Affine, axis: usize, tolerance: f64) -> Option<f64>` | [mesh_edit.rs](../../crates/scx-num/src/mesh_edit.rs) | The distance from the coordinate plane `axis = 0` of the placement within which a point and its mirror lie `tolerance` apart in object space: `tolerance / (2 \|image of axis\|)`. |
@@ -534,7 +534,7 @@
 | `Extent3d::evaluate` | `fn evaluate(&self, nx: f64, ny: f64, nz: f64) -> Point3` | [extent3d.rs](../../crates/scx-num/src/extent3d.rs) | The point at normalised coordinates `(nx, ny, nz)`: `0` gives the minimum, `1` the maximum (exactly), values outside `[0, 1]` extrapolate (`Evaluate`). |
 | `Extent3d::union` | `fn union(self, other: Self) -> Self` | [extent3d.rs](../../crates/scx-num/src/extent3d.rs) | The smallest box containing both boxes (`Union`). |
 | `Extent3d::intersect` | `fn intersect(self, other: Self) -> Option<Self>` | [extent3d.rs](../../crates/scx-num/src/extent3d.rs) | The overlap of two boxes, `None` when they are disjoint (`Intersect`). |
-| `Extent3d::max_distance_squared` | `fn max_distance_squared(&self, other: &Self) -> f64` | [extent3d.rs](../../crates/scx-num/src/extent3d.rs) | Squared diagonal of the union: the largest squared distance between two points of the two boxes (`MaximumDistanceSquared`). |
+| `Extent3d::max_distance_squared` | `fn max_distance_squared(&self, other: &Self) -> f64` | [extent3d.rs](../../crates/scx-num/src/extent3d.rs) | Squared diagonal of the union: an upper bound, to rounding, on the squared distance between two points of the two boxes (`MaximumDistanceSquared`). |
 | `Extent3d::min_distance_squared` | `fn min_distance_squared(&self, other: &Self) -> f64` | [extent3d.rs](../../crates/scx-num/src/extent3d.rs) | Smallest squared distance between a point of each box; `0` when they touch or overlap (`MinimumDistanceSquared`). |
 | `Extent3d::max_distance` | `fn max_distance(&self, other: &Self) -> f64` | [extent3d.rs](../../crates/scx-num/src/extent3d.rs) | Square root of `Extent3d::max_distance_squared` (`MaximumDistance`). |
 | `Extent3d::max_distance_to_point` | `fn max_distance_to_point(&self, p: Point3) -> f64` | [extent3d.rs](../../crates/scx-num/src/extent3d.rs) | (not upstream) The largest distance from `p` to a point of the box: the distance to the farthest of its eight corners, which on each axis is the bound farther from `p`. |
@@ -617,7 +617,7 @@
 | `Ivl::mig` | `fn mig(self) -> f64` | [interval.rs](../../crates/scx-num/src/interval.rs) | `sm_Mig`: the least magnitude in it, 0 where it holds 0. |
 | `Ivl::mid` | `fn mid(self) -> f64` | [interval.rs](../../crates/scx-num/src/interval.rs) | `sm_Mid`: its middle. |
 | `Ivl::hull` | `fn hull(self, b: Self) -> Self` | [interval.rs](../../crates/scx-num/src/interval.rs) | `sm_Hull`: the smallest interval holding both. |
-| `Ivl::meet` | `fn meet(self, b: Self) -> Option<Self>` | [interval.rs](../../crates/scx-num/src/interval.rs) | The part common to both, or `None` where they do not meet. An end that is NaN sets no bound: the other's stands. |
+| `Ivl::meet` | `fn meet(self, b: Self) -> Option<Self>` | [interval.rs](../../crates/scx-num/src/interval.rs) | The part common to both, or `None` where they do not meet. An end that is NaN sets no bound: the other's stands. Where both lower or both upper ends are NaN there is `None`. |
 | `Ivl::narrowed` | `fn narrowed(self, b: Self) -> Self` | [interval.rs](../../crates/scx-num/src/interval.rs) | `self` cut down to `b`, a second enclosure of the same quantity: two such meet, and where rounding alone puts them apart `self` stands. |
 | `Ivl::difference` | `fn difference(x: f64, y: f64) -> Self` | [interval.rs](../../crates/scx-num/src/interval.rs) | Enclose the exact difference of two binary64 inputs. Keep exact results as point intervals and widen only toward the residual otherwise. Nonfinite input or overflow returns the whole line. |
 | `Ivl::pointwise_min` | `fn pointwise_min(self, b: Self) -> Self` | [interval.rs](../../crates/scx-num/src/interval.rs) | Enclose the smaller of a value in each interval. Selecting endpoints involves no rounding. This is distinct from intersecting the intervals. |
@@ -909,6 +909,7 @@
 | `Rational::signum` | `fn signum(&self) -> i8` | [rational.rs](../../crates/scx-num/src/rational.rs) | `-1`, `0` or `1`. |
 | `Rational::negated` | `fn negated(&self) -> Self` | [rational.rs](../../crates/scx-num/src/rational.rs) | `-self`. |
 | `Rational::abs` | `fn abs(&self) -> Self` | [rational.rs](../../crates/scx-num/src/rational.rs) | `\|self\|`. |
+| `Rational::bits` | `fn bits(&self) -> usize` | [rational.rs](../../crates/scx-num/src/rational.rs) | The bits its numerator and denominator take together. Exact sums and products take time that grows with the square of it, so a loop that adds many should charge by it. |
 | `Rational::try_mul` | `fn try_mul(&self, other: &Self) -> Result<Self, Refusal>` | [rational.rs](../../crates/scx-num/src/rational.rs) | `self * other`, exactly. |
 | `Rational::try_div` | `fn try_div(&self, other: &Self) -> Result<Self, Refusal>` | [rational.rs](../../crates/scx-num/src/rational.rs) | `self / other`, exactly; `Refusal::DivideByZero` where `other` is zero. |
 | `Rational::try_add` | `fn try_add(&self, other: &Self) -> Result<Self, Refusal>` | [rational.rs](../../crates/scx-num/src/rational.rs) | `self + other`, exactly. |
@@ -968,7 +969,7 @@
 | `TmN::range` | `fn range(&self) -> Ivl` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | The range over `[-1, 1]`: the polynomial's, bounded term by term, plus the remainder. |
 | `TmN::at` | `fn at(&self, t: f64) -> Ivl` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | The enclosure at one `t` in `[-1, 1]`: `sum_j c_j t^j + rem`. |
 | `TmN::recip` | `fn recip(self) -> Self` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | `1 / f`: the whole line where f's range over `[-1, 1]` holds 0. |
-| `TmN::sqrt_tm` | `fn sqrt_tm(self) -> Self` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | `sqrt(f)` where f's range over `[-1, 1]` is positive; otherwise the square roots of that range's non-negative part (as `Ivl::sqrt`), a constant. |
+| `TmN::sqrt_tm` | `fn sqrt_tm(self) -> Self` | [taylor_model.rs](../../crates/scx-num/src/taylor_model.rs) | `sqrt(f)` where f's range over `[-1, 1]` is positive; otherwise the square roots of that range's non-negative part (as `Ivl::sqrt`, the whole line if it has none), a constant. |
 | `scx_num::tol::SmallTopoType` | `enum SmallTopoType` | [tol.rs](../../crates/scx-num/src/tol.rs) | Control flags for small-topology tolerances (`SmSmallTopoType`). |
 | `SmallTopoType::code` | `const fn code(self) -> i32` | [tol.rs](../../crates/scx-num/src/tol.rs) | Upstream enum value (`SM_ST_NORMAL_SIZE` = 0 .. `SM_ST_NO_CHANGE` = 4). |
 | `SmallTopoType::from_code` | `const fn from_code(code: i32) -> Option<Self>` | [tol.rs](../../crates/scx-num/src/tol.rs) | The flag with upstream value `code`, if any. |

@@ -452,15 +452,17 @@ fn no_offset_reports_more_work_than_its_limit() {
     // one side of a cut is made, which looks through its sections for a ring's strip: one unit for
     // up to 64 looks (PF9842).
     // Each move also checks the flat rim: one pick, one cap and four edges.
+    // An offset looks for rounds that rest on an edge along the floor, 5 units: the pick and its 4 uses.
+    // Each reads for a second stop passed after it (row PF11267): 18 units, or 27.
     let pinned = [
-        ("slot past a bore", "offset", 564, 0),
-        ("slot past a bore", "move", 925, 6),
-        ("pocket past a bore", "offset", 467, 20),
-        ("pocket past a bore", "move", 793, 0),
-        ("slot over a bore", "offset", 378, 0),
-        ("slot over a bore", "move", 568, 0),
-        ("slot", "offset", 505, 0),
-        ("slot", "move", 264, 0),
+        ("slot past a bore", "offset", 596, 0),
+        ("slot past a bore", "move", 952, 0),
+        ("pocket past a bore", "offset", 490, 2),
+        ("pocket past a bore", "move", 811, 0),
+        ("slot over a bore", "offset", 410, 0),
+        ("slot over a bore", "move", 595, 0),
+        ("slot", "offset", 537, 0),
+        ("slot", "move", 291, 0),
     ];
     assert_eq!(costs, pinned);
 }

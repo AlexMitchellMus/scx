@@ -78,6 +78,11 @@ pub(crate) struct FaceCells {
 }
 
 impl FaceCells {
+    /// Whether the boundary's cell is filled.
+    pub(crate) fn has_boundary(&self) -> bool {
+        self.boundary.get().is_some()
+    }
+
     /// Whether no cell is filled or seeded: a reset would change nothing.
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
@@ -102,6 +107,11 @@ impl FaceCells {
     /// to carry.
     pub(crate) fn can_seed(&self) -> bool {
         self.boundary.get().is_some() || self.seed.is_some()
+    }
+
+    /// What an edit left for the first reads.
+    pub(crate) fn seed(&self) -> Option<&Seed> {
+        self.seed.as_deref()
     }
 
     /// Whether an edit left a seed.
@@ -217,28 +227,7 @@ impl FaceCell for Boundary {
     }
 
     fn fill(rec: &FaceRecord) -> Self {
-        Self::made(rec, rec.cells.seed.as_deref())
-    }
-}
-
-impl Boundary {
-    /// Fills `rec`'s boundary cell, asking `on` before every enclosure; `false`, the cell left
-    /// empty, as soon as `on` answers `false`. The bits kept are those [`FaceCell::of`] fills.
-    pub(crate) fn fill_while(rec: &FaceRecord, on: &mut impl FnMut() -> bool) -> bool {
-        let slot = Self::slot(&rec.cells);
-        if slot.get().is_some() {
-            return true;
-        }
-        let mut whole = true;
-        let made = Self::made_while(rec, rec.cells.seed.as_deref(), &mut |_| {
-            whole = whole && on();
-            whole
-        });
-        if whole {
-            // a concurrent reader can only have kept the same bits
-            slot.get_or_init(|| Box::new(made));
-        }
-        whole
+        Self::made(rec, rec.cells.seed())
     }
 }
 

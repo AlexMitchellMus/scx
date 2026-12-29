@@ -63,11 +63,24 @@ pub enum TaperRefusal {
     Folds {
         /// The segment.
         segment: SegmentRef,
-        /// About the height above the span's start where it folds: the radius over the
-        /// slope.
+        /// About the height above the span's start where it folds: the radius over the slope. An
+        /// estimate: a shorter span may fold too.
         at: Length,
-        /// The radius of curvature where the fold was found.
+        /// About the least radius of curvature on the side the wall leans to, near where the fold
+        /// was found ([`scx_num::cert::Owed::FoldWall`]); another part of the segment, or another
+        /// segment, may turn tighter.
         radius: Length,
+    },
+    /// The drafted wall of a cubic or a Bézier does not fold below the span's end, but ends so
+    /// close to its fold that its top rim is not established to have the speed and the radius of
+    /// curvature an edge of its size needs ([`scx_surface::ProceduralError::TightRow`]). The bound
+    /// holds for every rigid placement in exact arithmetic, so the lowest heights refused have rims
+    /// the check would pass.
+    Rim {
+        /// The segment.
+        segment: SegmentRef,
+        /// The rim's height above the span's start.
+        at: Length,
     },
     /// A direction not square to the profile's plane ([`span_along`](crate::span_along)):
     /// the drafted extrusion runs along the plane's normal, and a direction only picks the
@@ -196,6 +209,10 @@ impl TaperError {
                     at,
                     radius,
                 },
+                TaperRefusal::Rim { segment, at } => TaperRefusal::Rim {
+                    segment: last(segment),
+                    at,
+                },
                 TaperRefusal::Runs { why } => TaperRefusal::Runs {
                     why: why.renamed(last),
                 },
@@ -261,6 +278,7 @@ impl TaperError {
                 TaperRefusal::Resolution { .. } => "Resolution",
                 TaperRefusal::Span { .. } => "Span",
                 TaperRefusal::Folds { .. } => "Folds",
+                TaperRefusal::Rim { .. } => "Rim",
                 TaperRefusal::Oblique { .. } => "Oblique",
                 TaperRefusal::Runs { .. } => "Runs",
             },
@@ -307,6 +325,11 @@ impl fmt::Display for TaperError {
                 "the drafted wall of a segment folds at about height {} mm (radius {} mm)",
                 at.mm(),
                 radius.mm()
+            ),
+            Self::Refused(TaperRefusal::Rim { at, .. }) => write!(
+                f,
+                "the drafted wall of a segment is so close to its fold at height {} mm that its rim is not established to turn gently enough for an edge",
+                at.mm()
             ),
             Self::Refused(TaperRefusal::Oblique { cos }) => write!(
                 f,

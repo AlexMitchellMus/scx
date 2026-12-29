@@ -1108,3 +1108,86 @@ fn a_foot_on_the_line_a_net_repeats_at_keeps_its_end() {
         }
     }
 }
+
+/// The part of a net asked how far it is from a point pays and polls before it reads: a tube of six
+/// flat walls, 5,000 spans up it, a point 0.03 off the first wall. Of one span the knots are searched and one
+/// patch is cut; of all none is, for they are too many; and nothing is read past the grant or a stop.
+#[test]
+fn a_clip_is_read_only_as_it_is_paid_for() {
+    const SPANS: u32 = 5000;
+    let ring = [
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [0.0, 0.0],
+    ];
+    let up_it = |j: u32| f64::from(j) / f64::from(SPANS);
+    let points = (ring.iter())
+        .flat_map(|&[x, z]| (0..=SPANS).map(move |j| [x, x + up_it(j), z]))
+        .collect();
+    let u = [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 6.0];
+    let v = [0.0].into_iter().chain((0..=SPANS).map(up_it)).chain([1.0]);
+    let n = NurbsSurface::new(
+        KnotVector::new(1, u.to_vec()).unwrap(),
+        KnotVector::new(1, v.collect()).unwrap(),
+        Net::new(7, SPANS as usize + 1, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let p = Point3::new(0.0, 0.50005, 0.03);
+    let ask = |spans: [u32; 2], d: f64, grant: u64, stop: &Stop| {
+        let [from, to] = spans.map(up_it);
+        let clip = Extent2d::from_bounds(0.0, from, 0.9, to).unwrap();
+        let (mut knots, mut patches) = (0_u64, 0_u64);
+        let mut seen = |read| match read {
+            Read::Knot => knots += 1,
+            Read::Patch => patches += 1,
+        };
+        let mut budget = Budget::new(grant);
+        let told = clip_farther_than(&n, &clip, (p, d), &mut budget, stop, &mut seen);
+        (told, knots, patches, budget.used())
+    };
+    let (run, stopped) = (Stop::new(), Stop::new());
+    stopped.set();
+    // a search over 5,003 knots reads 14 of them at most
+    let one = [2500, 2501];
+    for (d, far) in [(0.02, true), (0.031, false)] {
+        let (told, knots, patches, _) = ask(one, d, 1 << 20, &run);
+        assert_eq!(told.unwrap(), Some(far), "{d}");
+        assert!(knots <= 2 * 14 && patches == 1, "{d}: {knots} {patches}");
+    }
+    // sixteen spans: as many patches, each cut in its turn
+    let (told, knots, patches, whole) = ask([2492, 2508], 0.02, 1 << 20, &run);
+    assert_eq!(told.unwrap(), Some(true));
+    assert!(knots <= 17 * 14 && patches == 16, "{knots} {patches}");
+    // of all the spans: declined at the most, no patch cut
+    let all = [0, SPANS];
+    let (told, knots, patches, paid) = ask(all, 0.02, 1 << 20, &run);
+    assert_eq!(told.unwrap(), None);
+    assert!(
+        knots <= 258 * 14 && patches == 0 && paid <= 258,
+        "{knots} {patches} {paid}"
+    );
+    for spans in [one, [2492, 2508], all] {
+        let (told, knots, patches, used) = ask(spans, 0.02, 1 << 20, &stopped);
+        assert!(matches!(told, Err(SurfaceError::Stopped)));
+        assert!(
+            (knots, patches) == (0, 0) && used <= 1,
+            "{spans:?}: {knots} {patches}"
+        );
+        let (told, knots, patches, _) = ask(spans, 0.02, 0, &run);
+        assert!(matches!(told, Err(SurfaceError::Exhausted(_))));
+        assert_eq!((knots, patches), (0, 0), "{spans:?}");
+    }
+    for grant in 0..whole {
+        let (told, knots, patches, _) = ask([2492, 2508], 0.02, grant, &run);
+        assert!(matches!(told, Err(SurfaceError::Exhausted(_))), "{grant}");
+        assert!(
+            knots <= 14 * grant && patches <= grant,
+            "{grant}: {knots} {patches}"
+        );
+    }
+}

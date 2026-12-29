@@ -41,9 +41,9 @@ interleaved-grids-4 3702
 interleaved-grids-8 15432
 lo-delete-boss 0
 lo-dome-box-top 28
-lo-move-top-in 8
-lo-move-top-out 8
-lo-move-wall-out 8
+lo-move-top-in 35
+lo-move-top-out 26
+lo-move-wall-out 26
 lo-remove-top 0
 lo-untrim-top-hole 0
 s7-all-intersect-3-cubes 580
@@ -51,9 +51,9 @@ s7-all-subtract-2-cubes 697
 s7-all-union-3-cubes 601
 s7-all-union-chain-3-spheres 73
 s7-all-union-chain-5-boxes 1332
-s7-blend-box-edge 77
+s7-blend-box-edge 72
 # PF9840: 55 before; the lists walked for a ring between two rims are paid for, a face that is none too
-s7-blend-cylinder-rim 76
+s7-blend-cylinder-rim 74
 s7-boolean-union-3-spheres-folded 73
 s7-combine-symmetric-difference 176
 s7-cut-circle-in-top-face 8

@@ -35,6 +35,7 @@ mod draft;
 pub mod error;
 mod fill_shells;
 pub mod finish;
+mod first_uses;
 pub mod id;
 mod inner;
 pub mod iso_face;
@@ -47,6 +48,7 @@ mod meeting;
 pub mod need;
 pub mod op;
 mod part;
+mod paying;
 pub mod pcurve;
 mod pinch;
 mod proof;
@@ -63,7 +65,7 @@ mod use_proof;
 mod view;
 
 pub use body::{FaceNode, FaceTree};
-pub use boundary::UvSide;
+pub use boundary::{PaidRegion, UvSide};
 pub use brep::Brep;
 pub use changes::{
     Carry, Changes, Coincidence, EntityChanges, KeptIndex, LineageError, Merge, Operand, Origin,
@@ -79,11 +81,13 @@ pub use draft::{
 pub use error::{Absent, TableFull};
 pub use fill_shells::FillShellsError;
 pub use finish::{FinishCause, GeometryCause, OrientationCause, StructureCause, Unfinished};
+pub use first_uses::FirstUses;
 pub use id::{EdgeId, Entity, EntityKind, FaceId, IdMap, RegionId, ShellId, VertexId};
 pub use line_piece::LinePiece;
 pub use locus::{Located, Locus};
 pub use meeting::{EdgeMeeting, MeetingOff};
 pub use part::{Contact, PartError, RegionContact, compound};
+pub use pcurve::Start;
 pub use pcurve::{
     Between, ExactLoop, FitCause, FittedUse, Given, KeptUses, PROJECTED_GAP_WIDTH,
     PcurveWriteError, Projected, Written, between_samples, between_sections, chart_gap,

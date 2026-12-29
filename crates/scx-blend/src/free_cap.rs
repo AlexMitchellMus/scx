@@ -80,12 +80,16 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
+use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::piece_bounds::enclosed_piece;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::{Definition, OnSurface, Surface, SurfaceError, curve_on_surface};
+use scx_surface::{
+    Aim, Definition, GapError, OnSurface, Short, Surface, SurfaceError, curve_on_surface,
+    curve_surface_gap,
+};
 
 use crate::corner::{self, Cap, EndPlane, Spoke, SpokeKind};
 use crate::flat::Halt;
@@ -3303,13 +3307,14 @@ pub(crate) fn on_end_plane(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> 
 /// nothing says which one ends the round.
 ///
 /// The check is [`curve_on_surface`] over the face's uv box grown to the feet of the edge's
-/// ends, so it reaches the surface past the face: an exact answer (proved, or every event
-/// isolated near), not a sampled one. A check that fails (a defect in the isolation) answers no
-/// hold: the free cap's end, as before.
+/// ends, so it reaches the surface past the face (an edge of the face itself is held, unasked): an exact answer (proved, or every event
+/// isolated near), not a sampled one. A check left undecided answers no hold where a point
+/// of the edge stands off the surface ([`stands_off`]), and is refused where none does; one that
+/// fails otherwise (a defect in the isolation) answers no hold: the free cap's end, as before.
 ///
 /// # Errors
 ///
-/// [`PlanError::Exhausted`] and [`PlanError::Stopped`].
+/// [`PlanError::HoldUndecided`], [`PlanError::Exhausted`] and [`PlanError::Stopped`].
 fn holding_end_face(
     body: &Brep,
     others: &[EdgeId],
@@ -3415,6 +3420,10 @@ fn holds_side(
     let (Some(face), Some(side)) = (body.face(f), side_edge_of(body, others, supports, g)) else {
         return Ok(false);
     };
+    // an edge of the face itself (the two end faces are one, about a seam) lies on it
+    if side.fins().any(|fin| fin.face == f) {
+        return Ok(true);
+    }
     let s = face.surface();
     let (EdgeShape::Curve { curve, interval }, Some(uv_box)) = (side.shape(), face.uv_box()) else {
         return Ok(false);
@@ -3436,8 +3445,61 @@ fn holds_side(
         Ok(OnSurface::Proved(_) | OnSurface::Isolated(_)) => Ok(true),
         Err(SurfaceError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
         Err(SurfaceError::Stopped) => Err(PlanError::Stopped),
+        Err(SurfaceError::Undecided { .. }) => {
+            match stands_off((curve, interval), s, body.resolution(), budget, stop) {
+                Ok(true) => Ok(false),
+                Err(SurfaceError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
+                Err(SurfaceError::Stopped) => Err(PlanError::Stopped),
+                Ok(false) | Err(_) => Err(PlanError::HoldUndecided {
+                    face: f,
+                    edge: side.id(),
+                }),
+            }
+        }
         Ok(_) | Err(_) => Ok(false),
     }
+}
+
+/// Whether `curve` over `interval` is proved to leave the surface `s` by more than the
+/// approximation tolerance: `s` then does not hold the whole of it. `false` proves nothing. Asked
+/// where [`curve_on_surface`] is undecided.
+///
+/// On a net one of nine points of the curve, its ends among them, has to be proved farther than that
+/// from every point of the net, the point's own rounding taken off
+/// ([`Surface::curve_point_farther_than`]); the distance of the foot an inversion gives is no
+/// such proof. On the other kinds it is the certified lower end of the curve's largest distance
+/// ([`curve_surface_gap`]).
+///
+/// # Errors
+///
+/// As [`Surface::invert`].
+pub(crate) fn stands_off(
+    (curve, interval): (&Curve, &Extent1d),
+    s: &Surface,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SurfaceError> {
+    let tol = res.approx().mm();
+    if !matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)) {
+        return match curve_surface_gap(curve, interval, s, Aim::near(tol), budget, stop) {
+            Ok(gap) => Ok(gap.lower() > tol),
+            Err(GapError::Undecided { reached, why }) => match why {
+                Short::Exhausted(x) => Err(SurfaceError::Exhausted(x)),
+                Short::Stopped => Err(SurfaceError::Stopped),
+                _ => Ok(reached.lower() > tol),
+            },
+            Err(_) => Ok(false),
+        };
+    }
+    let (lo, hi) = (interval.min(), interval.max());
+    for i in 0..=8_u32 {
+        let t = (lo + (hi - lo) * f64::from(i) / 8.0).clamp(lo, hi);
+        if s.curve_point_farther_than(curve, t, tol, budget, stop)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// How a round ends at two plane end faces.
@@ -6609,6 +6671,78 @@ mod tests {
             .unwrap()
             .corners();
         [agree(a, b, over, 1e-5), agree(b, a, over, 1e-5)]
+    }
+
+    /// t2's review 1320V (PF9162): two lines wholly on a net's surface, whose undecided search asked
+    /// [`stands_off`] and was told no hold. Nothing proves either off the surface.
+    #[test]
+    fn a_line_on_the_surface_is_never_told_to_stand_off_it() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let net = |u: [f64; 2], rows: [[f64; 3]; 4]| -> Surface {
+            let ends = |[a, b]: [f64; 2]| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+            let net = Net::new(2, 2, rows.to_vec()).unwrap();
+            NurbsSurface::new(ends(u), ends([0.0, 1.0]), net, None)
+                .unwrap()
+                .into()
+        };
+        let line = |[x, y, z]: [f64; 3], [a, b, c]: [f64; 3]| -> Curve {
+            scx_curve::Line::new(Point3::new(x, y, z), Vec3::new(a, b, c))
+                .unwrap()
+                .into()
+        };
+        let res = Resolution::default();
+        let told = |curve: &Curve, over: Extent1d, s: &Surface| {
+            let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+            let u = match s.domain().u {
+                scx_num::domain::ParamDomain::Bounded(u) => u,
+                other => panic!("{other:?}"),
+            };
+            let on = Extent2d::from_bounds(u.min(), 0.0, u.max(), 1.0).unwrap();
+            let search = curve_on_surface(curve, &over, s, &on, res, budget, &stop);
+            assert!(
+                matches!(search, Err(SurfaceError::Undecided { .. })),
+                "{search:?}"
+            );
+            stands_off((curve, &over), s, res, budget, &stop).unwrap()
+        };
+        // one unit in the last place wide in `u`: no `u` lies between the sides, 1 mm either way of
+        // the line, and an inversion's foot is on one of them
+        let thin = net(
+            [1.0, 1.0_f64.next_up()],
+            [
+                [-1.0, 0.0, 0.0],
+                [-1.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+            ],
+        );
+        let up = line([0.0; 3], [0.0, 1.0, 0.0]);
+        assert!(!told(&up, Extent1d::new(0.0, 1.0).unwrap(), &thin));
+        // `x = 3 y, z = 0` is the net's own line at `v = 1/2`; 2^37 down its parameter a point of the
+        // curve is evaluated 9.6e-6 mm off it
+        let leaning = net(
+            [0.0, 1.0],
+            [
+                [-2.0, -1.0, -1.0],
+                [-4.0, -1.0, 1.0],
+                [4.0, 2.0, -1.0],
+                [8.0, 2.0, 1.0],
+            ],
+        );
+        let h = 137_438_953_472.0; // 2^37
+        let far = line([-3.0 * h, -h, 0.0], [3.0, 1.0, 0.0]);
+        let over = Extent1d::new(h, h + 1.000_244_140_625).unwrap();
+        assert!(!told(&far, over, &leaning));
+        // a line that does leave is told to, on a net and on a plane
+        let off = line([0.0, 0.0, 0.0], [0.0, 1.0, 0.01]);
+        let one = Extent1d::new(0.0, 1.0).unwrap();
+        let level = Surface::Plane(scx_surface::Plane::new(frame([0.0; 3], [0.0, 0.0, 1.0])));
+        for s in [&thin, &level] {
+            let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+            assert!(stands_off((&off, &one), s, res, budget, &stop).unwrap());
+            assert!(!stands_off((&up, &one), s, res, budget, &stop).unwrap());
+        }
     }
 
     fn frame(at: [f64; 3], z: [f64; 3]) -> scx_num::frame::Frame {

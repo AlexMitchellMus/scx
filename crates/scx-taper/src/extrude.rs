@@ -155,7 +155,8 @@ pub fn span_along(frame: &Frame, direction: Vec3, distance: Length) -> Result<Sp
 ///   [`TaperRefusal::Resolution`] for a region built at another resolution than `doc`'s;
 ///   [`TaperRefusal::Span`] for heights not finite or not more than the resolution apart;
 ///   [`TaperRefusal::Folds`] where an ellipse arc's or a cubic's drafted wall folds below
-///   the end.
+///   the end; [`TaperRefusal::Rim`] where one ends so close to its fold that its rim is not
+///   established to turn gently enough for an edge.
 /// - Unsupported: [`TaperUnsupported::CornerParts`] where a corner [`Corner::Extend`]
 ///   continues parts below the end; [`TaperUnsupported::Past`] where walls meet and the
 ///   section at the event makes no regions (a hole touching the outer loop at a point);

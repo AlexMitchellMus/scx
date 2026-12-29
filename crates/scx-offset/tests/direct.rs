@@ -19,6 +19,7 @@ use scx_surface::{Surface, blend::Section};
 
 mod apex;
 mod arc;
+mod band_end;
 mod bar;
 mod blend_end;
 mod carry;
@@ -42,6 +43,7 @@ mod rim;
 mod rim_net;
 mod ringed;
 mod round;
+mod steep;
 mod stops;
 mod taper;
 mod termination;

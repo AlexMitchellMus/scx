@@ -49,14 +49,17 @@
 //! **A net** (a law, a curvature section, row `PF822`) is met as its exact NURBS form
 //! ([`crate::geom::exact_net`]): the same points at the same `uv`.
 //!
-//! **Not decided here.** A pair the crossing does not settle in [`WORK`] units: the end is
-//! trimmed as before.
+//! **Not decided.** Where the search has no answer for a pair, undecided or not settled in the
+//! [`WORK`] units a pair gets, the edge may cross the rib: the end is trimmed as before, and the
+//! blend owes that answer (`CrossingUndecided`). A touch found on the rib stands where only its
+//! crossings are not told apart, by the search or within those units: it is met, as every touch is,
+//! and the end is not trimmed over it.
 
 mod given_up;
 
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, Vertex, VertexId};
 use scx_curve::{Curve, CurveError, Inversion, Line};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -66,6 +69,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{CurveSurfaceHit, Surface, SurfaceError, intersect_curve};
 
+use crate::apart::Open;
 use crate::chain::read;
 use crate::geom::{bounds, exact_net, padded, padded_in_period};
 use crate::{
@@ -83,7 +87,7 @@ pub(crate) enum Fit {
 }
 
 /// The first end of `faces` (the blend faces of each chain of `plan`) whose section does not
-/// lie on its end face.
+/// lie on its end face, or the panels where all do, and whether a crossing asked on the way was left undecided.
 ///
 /// # Errors
 ///
@@ -97,7 +101,8 @@ pub(crate) fn overflow(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Fit, InsertError> {
+) -> Result<(Fit, bool), InsertError> {
+    let mut undecided = false;
     let mut panels = Vec::new();
     let consumed = rolls.consumed_sides(body, budget, stop)?;
     for (chain, (planned, faces)) in plan.chains().iter().zip(faces).enumerate() {
@@ -160,7 +165,7 @@ pub(crate) fn overflow(
                         .copied()
                         .flatten()
                         .and_then(|tb| body.vertex(tb.far))
-                        .map(scx_brep::Vertex::point);
+                        .map(Vertex::point);
                     let Some(mut at) = At::new(body, blend, rib, along, v.point(), reach, res)
                     else {
                         continue;
@@ -195,18 +200,20 @@ pub(crate) fn overflow(
                         || (planned.bend() == Bend::Convex
                             && at.cut_off(face, nth == 0, vertex, turn, budget, stop)?)
                     {
-                        return Ok(Fit::Overflows(Overflow::End {
+                        let end = Overflow::End {
                             chain,
                             vertex,
                             face: id,
                             met,
-                        }));
+                        };
+                        return Ok((Fit::Overflows(end), undecided | at.undecided));
                     }
+                    undecided |= at.undecided;
                 }
             }
         }
     }
-    Ok(Fit::Clear(panels))
+    Ok((Fit::Clear(panels), undecided))
 }
 
 /// The end of a round on a ledge ([`crate::free_cap::ledge_plane`]) that no free cap closes: the
@@ -305,11 +312,7 @@ pub(crate) fn past_side_edge(
         Some([a, b]) if b == vertex && a != vertex => a,
         _ => return Ok(None),
     };
-    for e in body
-        .vertex(other)
-        .into_iter()
-        .flat_map(scx_brep::Vertex::edges)
-    {
+    for e in body.vertex(other).into_iter().flat_map(Vertex::edges) {
         stop.check()?;
         budget.charge(1)?;
         if e.fins().any(|n| n.face == face) {
@@ -350,7 +353,7 @@ fn climbs_out(
     );
     let (true, Some(far), Some(m)) = (
         line,
-        body.vertex(w).map(scx_brep::Vertex::point),
+        body.vertex(w).map(Vertex::point),
         end_plane(body, e, w),
     ) else {
         return false;
@@ -433,7 +436,7 @@ fn beside<'a>(
 }
 
 /// Whether `edge` is a seam of the end face `face` (module docs, **Not asked**).
-fn seam_of(edge: Edge<'_>, face: scx_brep::FaceId) -> bool {
+fn seam_of(edge: Edge<'_>, face: FaceId) -> bool {
     edge.fins().len() == 2 && edge.fins().all(|f| f.face == face)
 }
 
@@ -470,6 +473,8 @@ struct At<'a> {
     on_blend: Extent2d,
     /// The end's vertex, which the blend cuts off.
     vertex: Point3,
+    /// Whether a crossing was left undecided.
+    undecided: bool,
     reach: f64,
     res: Resolution,
 }
@@ -513,6 +518,7 @@ impl<'a> At<'a> {
             along,
             on_blend,
             vertex,
+            undecided: false,
             reach,
             res,
         })
@@ -524,7 +530,7 @@ impl<'a> At<'a> {
     /// point, #3062): that crossing is the end's own, wherever along the edge a grazing round
     /// reads it, and only its others are asked.
     fn leaves(
-        &self,
+        &mut self,
         near: Vec<Edge<'_>>,
         shared: &[EdgeId],
         budget: &mut Budget,
@@ -546,7 +552,7 @@ impl<'a> At<'a> {
     /// off ([`given_up`]). [`At::leaves`] has checked crossings first. `first` for the end's cut
     /// at rail 0's end.
     fn cut_off(
-        &self,
+        &mut self,
         face: Face<'_>,
         first: bool,
         vertex: VertexId,
@@ -560,7 +566,7 @@ impl<'a> At<'a> {
         let at = (face.id(), first);
         let from = given_up::seen_from(self.body, at, vertex, turn, budget, stop)?
             .and_then(|v| self.body.vertex(v))
-            .map_or(self.vertex, scx_brep::Vertex::point);
+            .map_or(self.vertex, Vertex::point);
         let Some(corner) = Extent3d::from_point(from).map(|b| b.union(self.along)) else {
             return Ok(false);
         };
@@ -621,22 +627,35 @@ impl<'a> At<'a> {
 
     /// Whether `curve` over `interval`, on the end face's surface, meets the rib between its
     /// ends, its crossing nearest the rib's ends left out where `own` ([`At::leaves`]). A
-    /// crossing not settled answers no (module docs).
+    /// crossing not settled answers no, and is noted (module docs).
     fn meets(
-        &self,
+        &mut self,
         curve: &Curve,
         interval: &Extent1d,
         own: bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, InsertError> {
+        let capped = budget.remaining() >= WORK;
         let mut share = Budget::new(WORK.min(budget.remaining()));
         let met = self.meets_within(curve, interval, own, &mut share, stop);
         budget.charge(share.used())?;
         match met {
             Ok(met) => Ok(met),
             Err(Unsettled::Stopped) => Err(InsertError::Stopped),
-            Err(Unsettled::Crossing) => Ok(false),
+            // the caller's budget ran out, not the pair's own units
+            Err(Unsettled::Spent(x) | Unsettled::Touch(Some(x))) if !capped => {
+                Err(InsertError::Exhausted(x))
+            }
+            // noted: met is the safe side for an end, but no proof
+            Err(Unsettled::Touch(_)) => {
+                self.undecided = true;
+                Ok(true)
+            }
+            Err(Unsettled::Spent(_) | Unsettled::Crossing) => {
+                self.undecided = true;
+                Ok(false)
+            }
         }
     }
 
@@ -709,7 +728,7 @@ impl<'a> At<'a> {
         share: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, Unsettled> {
-        let at = crate::apart::crossings(
+        let at = match crate::apart::crossings(
             curve,
             interval,
             &self.surface,
@@ -718,8 +737,12 @@ impl<'a> At<'a> {
             self.res,
             share,
             stop,
-        )
-        .map_err(|_| Unsettled::Stopped)?;
+        ) {
+            Ok(at) => at,
+            Err(Open::Undecided) => return Err(Unsettled::Touch(None)),
+            Err(Open::Exhausted(x)) => return Err(Unsettled::Touch(Some(x))),
+            Err(Open::Stopped) => return Err(Unsettled::Stopped),
+        };
         let none = at.is_empty();
         for (_, p) in at {
             if self.inside(p, share, stop)? {
@@ -765,6 +788,11 @@ fn near(
 /// A crossing that gave no answer.
 enum Unsettled {
     Crossing,
+    /// A touch stands on the rib, and the crossings it is made of are not told apart: undecided, or
+    /// the units given ran out on the way.
+    Touch(Option<Exhausted>),
+    /// The units given ran out.
+    Spent(Exhausted),
     Stopped,
 }
 
@@ -772,6 +800,7 @@ impl From<SurfaceError> for Unsettled {
     fn from(e: SurfaceError) -> Self {
         match e {
             SurfaceError::Stopped => Self::Stopped,
+            SurfaceError::Exhausted(x) => Self::Spent(x),
             _ => Self::Crossing,
         }
     }
@@ -781,8 +810,84 @@ impl From<CurveError> for Unsettled {
     fn from(e: CurveError) -> Self {
         match e {
             CurveError::Stopped => Self::Stopped,
+            CurveError::Exhausted(x) => Self::Spent(x),
             _ => Self::Crossing,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_curve::{Curve2, Line2};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+
+    /// The caller's budget running out inside the fine search of a touch is the caller's to hear, and
+    /// only the pair's own units are booked as undecided (t2's review 1320V, PF9162).
+    #[test]
+    fn only_the_pairs_own_units_are_booked() {
+        let (line, over, [round, net], on) = crate::apart::tests::grazed();
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let body = scx_make::block(
+            &Frame::WORLD,
+            [mm(1.0), mm(1.0), mm(1.0)],
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let side = Line::new(Point3::new(3.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+        let rib = Rib {
+            curve: side.into(),
+            over: Extent1d::new(-0.5, 0.5).unwrap(),
+            on_blend: Curve2::Line(
+                Line2::through(Point2::new(0.0, 0.0), Point2::new(0.0, 1.0)).unwrap(),
+            ),
+            on_face: None,
+            sampled: None,
+            grown: None,
+            stands: None,
+            standoff: None,
+            corner: None,
+        };
+        let ask = |surface: &Surface, units: u64| {
+            let mut at = At {
+                body: &body,
+                edge: body.edges().next().unwrap().id(),
+                surface: surface.clone(),
+                rib: &rib,
+                ends: [-0.5, 0.5].map(|t| rib.curve().point(t)),
+                own: None,
+                along: Extent3d::hull([Point3::new(2.0, -1.0, -1.0), Point3::new(4.0, 1.0, 1.0)])
+                    .unwrap(),
+                on_blend: on,
+                vertex: Point3::new(3.0, 0.0, 0.5),
+                undecided: false,
+                reach: 1e-3,
+                res: Resolution::default(),
+            };
+            let mut budget = Budget::new(units);
+            let got = at.meets(&line, &over, false, &mut budget, &Stop::new());
+            (got, at.undecided, budget.used())
+        };
+        let (met, undecided, units) = ask(&round, 1 << 30);
+        assert!(met.unwrap() && !undecided && units < WORK, "{units}");
+        for short in 0..units {
+            let (got, undecided, _) = ask(&round, short);
+            assert!(
+                matches!(got, Err(InsertError::Exhausted(_))) && !undecided,
+                "{short} of {units}: {got:?}"
+            );
+        }
+        // on the net the fine search takes more than a pair has: the touch stands, noted, but for a
+        // caller with less
+        let (met, undecided, units) = ask(&net, 1 << 30);
+        assert!(met.unwrap() && undecided && units >= WORK, "{units}");
+        let (got, undecided, _) = ask(&net, WORK - 1);
+        assert!(matches!(got, Err(InsertError::Exhausted(_))) && !undecided);
     }
 }
 

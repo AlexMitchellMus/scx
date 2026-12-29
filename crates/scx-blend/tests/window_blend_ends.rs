@@ -485,6 +485,66 @@ fn a_blend_runs_on_to_a_corner_that_draws_back() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The same corners on nets: a side that is a flat net ends a blend that fits as its plane does, or the blend is
+/// refused. Row `PF9585` read only a plane as flat, and ran on to the corner (117.1085 for 116.1365).
+#[test]
+fn a_blend_that_fits_on_nets_is_never_run_on_to_a_corner_that_draws_back() {
+    let mut wrong = Vec::new();
+    for (m, k) in [(0.0, -0.3), (-0.2, -0.3)] {
+        let w = Window {
+            m: [m; 2],
+            at: 1.0,
+            k,
+        };
+        let nets = scx_bodyq::nurbs_twin(&w.body(), &[]).unwrap().body;
+        for (is_round, across) in [(false, Across::Chamfer), (true, Across::Round)] {
+            if let Ok(done) = blended(&nets, 2.8, is_round, WallFoot::Stop, Proofs::Sample) {
+                let (took, want) = (vol(&nets) - vol(&done), w.taken(2.8, across, true));
+                if (took - want).abs() > 1e-4 {
+                    wrong.push(format!("{m} {k} round {is_round}: {took} for {want}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Sides that narrow, on nets: the blend's edges on them are lines, so the volume is read beside a strip of ceiling
+/// 0.001 wide too, and the check decides every pair of faces. Edges marched there (row `PF9585`, before its review)
+/// gave neither.
+#[test]
+fn a_blend_on_nets_whose_sides_narrow_is_written_so_that_its_volume_is_read() {
+    let mut wrong = Vec::new();
+    for (at, m, k, d, is_round) in [
+        (2.6, -0.5, 1.05, 2.999, false),
+        (2.6, -0.5, -0.3, 2.999, false),
+        (2.6, -0.5, -0.3, 2.999, true),
+        (2.6, -0.2, -0.3, 2.999, false),
+        (2.6, -0.2, -0.3, 2.999, true),
+        (1.0, -0.5, -0.3, 2.0, true),
+    ] {
+        let w = Window { m: [m; 2], at, k };
+        let nets = scx_bodyq::nurbs_twin(&w.body(), &[]).unwrap().body;
+        let done = blended(&nets, d, is_round, WallFoot::Stop, Proofs::Sample).unwrap();
+        let across = if is_round {
+            Across::Round
+        } else {
+            Across::Chamfer
+        };
+        let blend = (d, across, true);
+        let what = format!("{w:?} {d} round {is_round}");
+        judge(
+            &what,
+            [&nets, &done],
+            w.taken(d, across, true),
+            w,
+            blend,
+            &mut wrong,
+        );
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Row `PF6593` (t2): sides narrowing at 1 and corners drawing back, through the slope at which the
 /// foot leaves the wall square to the way it came in. The side comes to the wall's far face on
 /// either side of it, so it bounds the blend: at 1.25 chamfer 5 takes 312, where the plane's end
@@ -1700,6 +1760,76 @@ fn a_blend_beside_a_slanted_recess_says_how_far_it_runs_at_its_own_setback() {
                 let right = |by: &[f64]| matches!(by, [by] if (by - past).abs() <= 1e-5);
                 if !said[0].is_empty() || !right(&said[1]) {
                     wrong.push(format!("{what}: said {said:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF11453`: the step of [`a_blend_beside_a_step_ends_on_the_side_s_plane`] behind sides that
+/// lean `m` for each 1 in, alike or not, at both ends or beside a whole side. The blend ends on the
+/// sides' planes, all behind them given back, in the edge's own span too where they narrow. With
+/// `s` the sum of the slopes a chamfer of 5 takes `int_0^3 (5 - x)(30 + s x) dx = 315 + 13.5 s`; a round of 5
+/// keeps the ceiling's far edge, `int_0^3 (sqrt(21) - sqrt(25 - (5 - x)^2))(30 + s x) dx`. Before, the cut went on
+/// square from the edge's end past the step: 312.833 for 301.5 at slope -0.5.
+#[test]
+fn a_blend_beside_a_step_ends_on_the_plane_of_a_side_that_narrows() {
+    // `int sqrt(25 - u^2) du` and `int u sqrt(25 - u^2) du` from 2 to 5
+    let root = 21.0_f64.sqrt();
+    let area =
+        0.5 * (25.0 * core::f64::consts::FRAC_PI_2 - 2.0 * root - 25.0 * scx_num::fmath::asin(0.4));
+    let moment = 21.0 * root / 3.0;
+    let mut wrong = Vec::new();
+    for (m, both, at) in [
+        ([-0.2, -0.2], true, 1.0),
+        ([-0.5, -0.5], true, 1.0),
+        ([-0.5, -0.5], true, WALL - 1e-5),
+        ([-0.8, -0.8], true, 1.0),
+        ([-3.0, -3.0], true, 1.0),
+        ([-0.2, -0.8], true, 2.6),
+        ([-0.5, 0.3], true, 1.0),
+        ([-0.5, -0.8], false, 1.0),
+        ([0.0, 0.0], true, 1.0),
+        ([0.3, 0.3], true, 1.0),
+    ] {
+        let stepped = |m: f64| {
+            vec![
+                [-1.0, 15.0 - m],
+                [at, 15.0 + m * at],
+                [at, 40.0],
+                [4.0, 40.0],
+            ]
+        };
+        let whole = |m: f64| vec![[-1.0, 15.0 - m], [4.0, 15.0 + 4.0 * m]];
+        let other = if both { stepped(m[1]) } else { whole(m[1]) };
+        let mut plan: Vec<[f64; 2]> = stepped(m[0]).iter().map(|&[x, y]| [x, -y]).collect();
+        plan.extend(other.iter().rev());
+        let b = cut(
+            &block([0.0, -30.0, 0.0], [WALL, 60.0, CEILING + OVER]),
+            &extrude_xy(polygon(&plan), Vec::new(), 15.0, CEILING),
+        );
+        let s = m[0] + m[1];
+        for (is_round, want) in [
+            (false, 315.0 + 13.5 * s),
+            (
+                true,
+                30.0 * (3.0 * root - area) + s * (4.5 * root - 5.0 * area + moment),
+            ),
+        ] {
+            for foot in [WallFoot::Stop, WallFoot::CutUnder] {
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let what = format!("{m:?} {both} {at} round {is_round} {foot:?} {proofs:?}");
+                    match blended(&b, 5.0, is_round, foot, proofs) {
+                        Ok(done) => {
+                            sound(&what, &done);
+                            let took = vol(&b) - vol(&done);
+                            if (took - want).abs() >= 1e-6 {
+                                wrong.push(format!("{what}: {took} against {want}"));
+                            }
+                        }
+                        Err(e) => wrong.push(format!("{what}: {e:?}")),
+                    }
                 }
             }
         }

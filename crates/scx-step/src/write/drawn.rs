@@ -154,7 +154,7 @@ pub struct View {
 }
 
 /// A piece of the drawn PMI of a part, by its place in its list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Piece {
     /// A plane.
     Plane(usize),
@@ -169,14 +169,15 @@ pub enum Piece {
 }
 
 impl Piece {
-    /// Whether `other` goes where this piece does.
-    pub(super) fn takes(self, other: Self) -> bool {
-        self == other
-            || matches!(
-                (self, other),
-                (Self::Callout(a), Self::Placeholder(b)) | (Self::View(a), Self::DefaultView(b))
-                    if a == b
-            )
+    /// The pieces that take this one with them: itself, and for a placeholder its callout, for a
+    /// default view the view.
+    pub(super) fn takers(self) -> impl Iterator<Item = Self> {
+        let whole = match self {
+            Self::Placeholder(k) => Some(Self::Callout(k)),
+            Self::DefaultView(k) => Some(Self::View(k)),
+            Self::Plane(_) | Self::Callout(_) | Self::View(_) => None,
+        };
+        [Some(self), whole].into_iter().flatten()
     }
 }
 

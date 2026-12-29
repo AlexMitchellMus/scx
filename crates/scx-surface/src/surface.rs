@@ -29,7 +29,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use scx_curve::{Chart, ChartKind};
+use scx_curve::{Chart, ChartKind, Curve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Licence, Unproved};
 use scx_num::domain::UvDomain;
@@ -38,6 +38,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::jet::{CurveJet, SurfaceJet};
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
@@ -848,6 +849,65 @@ impl Surface {
         )
     }
 
+    /// Where `p`, a point on this surface within `tol`, lies on the part of it that holds `uv`: a
+    /// net that turns back over itself passes `p` twice, and [`Self::invert`] finds either
+    /// place. The foot is walked to from `uv` by steps each proved to cross no line the surface
+    /// turns back at (`part_foot`); no step is retried another way. `None` where that part is not
+    /// proved to pass `p` within `tol`, and for a kind with a closed form, which has no such part:
+    /// theirs is [`Self::invert`]'s.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::invert`].
+    pub fn known_foot(
+        &self,
+        p: Point3,
+        (uv, tol): (Point2, Length),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Point2>, SurfaceError> {
+        if !matches!(self, Self::Nurbs(_) | Self::Procedural(_)) {
+            return Ok(None);
+        }
+        let foot = crate::part_foot::part_foot(self, p, uv, budget, stop)?;
+        Ok(foot.filter(|(_, off)| *off <= tol.mm()).map(|(at, _)| at))
+    }
+
+    /// The foot of `p` on the part of this surface that holds `uv`, to read the surface's side or
+    /// normal at: `uv` says which part and no more, as a pcurve lies off its edge by up to its
+    /// recorded bound, and a normal read there is off by that over the radius.
+    ///
+    /// A net's, and a procedural surface's that is exactly its net, is [`Self::known_foot`]'s, and `None` where that has none: its nearest point may
+    /// be on a part that faces the other way, so it is not taken instead. A kind with a closed form
+    /// has [`Self::invert`]'s. So has any other procedural surface whose normals have no enclosure at
+    /// `uv` ([`Self::normal_direction_over`]): an exception, with no promise of the side.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::invert`].
+    pub fn foot_by(
+        &self,
+        p: Point3,
+        (uv, tol): (Point2, Length),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Point2>, SurfaceError> {
+        let walked = match self {
+            Self::Nurbs(_) => true,
+            Self::Procedural(p) => {
+                p.exact_net().is_some()
+                    || Extent2d::from_point(uv)
+                        .and_then(|r| self.normal_direction_over(r))
+                        .is_some()
+            }
+            _ => false,
+        };
+        if walked {
+            return self.known_foot(p, (uv, tol), budget, stop);
+        }
+        Ok(Some(self.invert(p, None, None, budget, stop)?.foot().at))
+    }
+
     /// [`Self::invert`] in a decision site's sampled arm (research 105; the licence is the
     /// arm's): on a NURBS surface the pin's global point solve, seeds and Newton with no
     /// region bounded (`nurbs_invert::sampled_invert`, `tol` the caller's tolerance, as the
@@ -1015,6 +1075,28 @@ impl Surface {
             },
             _ => Ok(false),
         }
+    }
+
+    /// Whether the point of `curve` at `t` is proved farther than `d` from every point of the
+    /// surface: [`Self::all_farther_than`] of the point as evaluated, `d` widened by how far off the
+    /// curve's own point that may be. `false` proves nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::invert`].
+    pub fn curve_point_farther_than(
+        &self,
+        curve: &Curve,
+        t: f64,
+        d: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SurfaceError> {
+        let Some((p, off)) = nurbs_invert::enclosed_point(curve, t) else {
+            return Ok(false);
+        };
+        let d = (Ivl::from(d) + Ivl::from(off)).hi;
+        self.all_farther_than(p, d, budget, stop)
     }
 
     /// Enclosures of the foot's `u` and `v` that [`Self::invert`] gives for every point
@@ -1734,9 +1816,7 @@ pub(crate) mod tests {
         let nurbs_surface = Surface::from(Arc::clone(&n));
         assert!(std::ptr::eq(nurbs_surface.net().unwrap(), &raw const *n));
 
-        let line = scx_curve::Curve::Line(
-            scx_curve::Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::X).unwrap(),
-        );
+        let line = Curve::Line(scx_curve::Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::X).unwrap());
         let unit = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
         let proc = Arc::new(
             Procedural::new(crate::Extrusion::new(&line, unit, Vec3::Z, unit).unwrap()).unwrap(),

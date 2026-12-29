@@ -35,11 +35,16 @@ fn alike_with(
     points: impl IntoIterator<Item = Point3>,
     inside: Option<Point3>,
 ) -> Option<bool> {
+    // a net here has one sheet, so a point's foot is its place
+    let place = |p: Point3| {
+        let inv = old.invert(p, None, None, &mut Budget::unlimited(), &Stop::new());
+        (p, inv.unwrap().foot().at)
+    };
     faces_alike(
         old,
         new,
-        points,
-        || inside,
+        points.into_iter().map(place),
+        || inside.map(place),
         Resolution::DEFAULT.zone(),
         &mut Budget::unlimited(),
         &Stop::new(),
@@ -294,8 +299,37 @@ fn a_shallow_face_is_read_at_its_own_inner_point() {
         let new = chord_net(at);
         let (turned, _) = new.reversed(ParamAxis::U);
         for (new, says) in [(new, true), (turned, false)] {
-            let got = alike_with(face.surface(), &new, side_points(face), Some(inside));
+            let got = alike_with(
+                face.surface(),
+                &new,
+                side_points(face).map(|(p, _)| p),
+                Some(inside),
+            );
             assert_eq!(got, Some(says), "{at}");
         }
     }
+}
+
+/// A quarter of a rod and the plane its side runs into (row PF11200): where the rod's normal lies in the
+/// plane the two stand square to each other, which says nothing, and the next point decides.
+#[test]
+fn a_point_where_the_new_surface_stands_square_does_not_decide() {
+    let rod = Cylinder::new(Frame::WORLD, Length::from_mm(2.0), Sense::Forward).unwrap();
+    let rod = Surface::Cylinder(rod);
+    let (side, top) = (
+        Point3::new(2.0, 0.0, 0.0),
+        Point3::new(1.0, 3.0_f64.sqrt(), 0.0),
+    );
+    // the plane across y, facing along it
+    let up = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let plane = Surface::Plane(scx_surface::Plane::new(up.unwrap()));
+    assert_eq!(alike(&rod, &plane, [side]), None);
+    assert_eq!(alike(&rod, &plane, [side, top]), Some(true));
+    assert_eq!(alike(&rod, &plane, [top, side]), Some(true));
+    let (turned, _) = plane.reversed(ParamAxis::U);
+    assert_eq!(alike(&rod, &turned, [side, top]), Some(false));
 }

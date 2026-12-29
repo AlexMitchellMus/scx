@@ -1,0 +1,523 @@
+// Written for solidcorex. Apache-2.0.
+//! Full rounds between walls split into panels on one plane (PR 840, row PF11235): the body is
+//! the one the walls give unsplit, however the part is turned, wherever an opening lies and
+//! however thin a panel is.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::FRAC_PI_2;
+
+use scx_blend::full_trace::{Failure, trace};
+use scx_blend::{BlendedFull, FullAsk, FullError, blend_full};
+use scx_boolean::{Tool, split_faces};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::math::Affine;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Segment, Sense};
+use scx_surface::{Cylinder, Plane, Surface};
+
+use crate::sc::b3::{
+    block, cut, cylinder, edge_near, extrude_on, frame, full_clean, p3, polygon, union, vol,
+    with_cx,
+};
+
+/// What the round between walls 10 apart takes or adds over 40.
+const ROUND: f64 = 40.0 * 25.0 * (2.0 - FRAC_PI_2);
+
+/// The rib 40 long, 10 wide and 20 high, or the groove of that section, and the height of its
+/// middle face.
+fn body(groove: bool) -> (Brep, f64) {
+    if groove {
+        let stock = block([-20.0, -25.0, -10.0], [20.0, 25.0, 20.0]);
+        (
+            cut(&stock, &block([-21.0, -5.0, 0.0], [21.0, 5.0, 21.0])),
+            0.0,
+        )
+    } else {
+        (block([-20.0, -5.0, 0.0], [20.0, 5.0, 20.0]), 20.0)
+    }
+}
+
+/// The two walls and the middle face between them, at `z`.
+fn faces(b: &Brep, z: f64) -> [FaceId; 3] {
+    let rims = [-5.0, 5.0].map(|y| b.edge(edge_near(b, p3(0.0, y, z), 1e-6)).unwrap());
+    let on = |k: usize| rims[k].fins().map(|f| f.face);
+    let middle = on(0).find(|f| on(1).any(|g| g == *f)).unwrap();
+    let wall = |k: usize| on(k).find(|f| *f != middle).unwrap();
+    [wall(0), wall(1), middle]
+}
+
+/// The plane across the run at `x`.
+fn across(x: f64) -> Surface {
+    Surface::Plane(Plane::new(frame(p3(x, 0.0, 0.0), Vec3::X, Vec3::Y)))
+}
+
+/// `b` with its walls split by `cuts`, and the ask over all the panels.
+fn split(b: &Brep, ids: [FaceId; 3], cuts: [&[Surface]; 2]) -> (Brep, FullAsk) {
+    let mut out = b.clone();
+    let mut groups = ids.map(|f| vec![f]);
+    for (k, cuts) in cuts.iter().enumerate() {
+        if cuts.is_empty() {
+            continue;
+        }
+        let tools: Vec<_> = cuts.iter().map(Tool::Surface).collect();
+        let done = with_cx(|cx| split_faces(&out, &groups[k], &tools, cx)).unwrap();
+        groups = groups.map(|g| {
+            let kept = g.iter().flat_map(|f| done.changes.faces.kept(*f));
+            kept.collect()
+        });
+        out = done.body;
+    }
+    let [a, c, middle] = groups;
+    let sides = [a, c];
+    (out, FullAsk { sides, middle })
+}
+
+fn run(b: &Brep, ask: &FullAsk) -> Result<BlendedFull, FullError> {
+    with_cx(|cx| blend_full(b, std::slice::from_ref(ask), cx))
+}
+
+fn turned(b: &Brep, d: f64) -> Brep {
+    let (doc, mut draft) = (Document::default(), b.clone().into_draft());
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let map = Affine::translation(Vec3::new(d, -2.0 * d, 0.3 * d)) * turn;
+    draft.transform(&map, &doc).unwrap();
+    draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// Built clean in both orders of the walls and of the panels, the middle gone, `added` more.
+fn built(b: &Brep, ask: &FullAsk, added: f64, what: &str) {
+    let mut other = ask.clone();
+    other.sides.swap(0, 1);
+    other.sides[0].reverse();
+    for ask in [ask, &other] {
+        let out = run(b, ask).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let done = &out.done.body;
+        full_clean(done, what);
+        assert!(
+            done.face(ask.middle[0]).is_none(),
+            "{what}: the middle stays"
+        );
+        let got = vol(done) - vol(b);
+        assert!((got - added).abs() < 1e-6, "{what}: {got} for {added}");
+    }
+}
+
+/// The numbers of a turned part are rounded: its walls are square to the middle and its panels
+/// on one plane to the last bits only.
+#[test]
+fn a_turned_part_with_split_walls_is_built_like_the_one_it_was() {
+    for groove in [false, true] {
+        let (b, z) = body(groove);
+        let added = if groove { ROUND } else { -ROUND };
+        let cuts = [across(2.0), across(-7.0)];
+        let (s, ask) = split(&b, faces(&b, z), [&cuts, &[across(3.0)]]);
+        built(&s, &ask, added, "as drawn");
+        for d in [0.0, 1e4] {
+            built(&turned(&s, d), &ask, added, &format!("turned, {d} out"));
+        }
+    }
+}
+
+/// Panels a little wider than the resolution, inside the run and at its end.
+#[test]
+fn a_panel_as_thin_as_the_resolution_is_no_gap() {
+    for groove in [false, true] {
+        let (b, z) = body(groove);
+        let added = if groove { ROUND } else { -ROUND };
+        for cuts in [[2.0, 2.000_015], [2.0, 2.001], [2.0, 19.999_985]] {
+            let (s, ask) = split(&b, faces(&b, z), [&cuts.map(across), &[]]);
+            built(&s, &ask, added, &format!("cuts at {cuts:?}"));
+        }
+    }
+}
+
+/// An opening of the wall on the line of contact does not count, at the middle of a panel, where
+/// a trace has a station, or beside it: the body is the unsplit wall's.
+#[test]
+fn an_opening_does_not_count_wherever_it_lies() {
+    let (b, z) = body(false);
+    for x in [11.0, 14.0, -9.0] {
+        let c = cut(&b, &cylinder([x, -30.0, 15.0], [0.0, 1.0, 0.0], 1.2, 30.0));
+        let ids = faces(&c, z);
+        let plain = FullAsk {
+            sides: [vec![ids[0]], vec![ids[1]]],
+            middle: vec![ids[2]],
+        };
+        let whole = run(&c, &plain).unwrap();
+        let added = vol(&whole.done.body) - vol(&c);
+        let (s, ask) = split(&c, ids, [&[across(2.0)], &[]]);
+        built(&s, &ask, added, &format!("an opening at {x}"));
+    }
+}
+
+/// Every panel is asked for its own depth, also where a split and no edge of the wall ends it.
+#[test]
+fn each_panel_must_reach_the_contact() {
+    let step = cut(&body(false).0, &block([5.0, -6.0, -1.0], [21.0, 6.0, 16.0]));
+    let cuts = [across(5.0)];
+    let (s, ask) = split(&step, faces(&step, 20.0), [&cuts, &cuts]);
+    let (b, z) = body(false);
+    let level = Surface::Plane(Plane::new(frame(p3(0.0, 0.0, 18.0), Vec3::Z, Vec3::X)));
+    let (t, high) = split(&b, faces(&b, z), [&[level], &[]]);
+    for (b, ask, depth) in [(&s, &ask, 4.0), (&t, &high, 2.0)] {
+        let e = run(b, ask).unwrap_err();
+        let FullError::TooShort { face, reaches, .. } = e else {
+            panic!("{e:?}")
+        };
+        assert!(ask.sides.iter().flatten().any(|f| *f == face));
+        assert!((reaches.mm() - depth).abs() < 1e-9, "{reaches:?}");
+    }
+}
+
+/// A bar 60 long under a flat top and two walls `z +- slope y + drift x = slope`.
+fn low_roof(slope: f64, drift: f64) -> (Brep, FullAsk) {
+    let mut bar = block([0.0, -8.0, -5.0], [60.0, 8.0, 0.0]);
+    for side in [-1.0, 1.0] {
+        let out = Vec3::new(drift, side * slope, 1.0).normalized().unwrap();
+        let along = Vec3::new(slope, -side * drift, 0.0).normalized().unwrap();
+        let down = Vec3::from(out).cross(along.into());
+        let above = frame(p3(0.0, side, 0.0), along.into(), down);
+        let square = polygon(&[[-50.0, 0.0], [50.0, 0.0], [50.0, 50.0], [-50.0, 50.0]]);
+        bar = cut(&bar, &extrude_on(&above, square, Vec::new(), -10.0, 80.0));
+    }
+    let rims = [-1.0, 1.0].map(|y| bar.edge(edge_near(&bar, p3(30.0, y, 0.0), 1e-3)).unwrap());
+    let on = |k: usize| rims[k].fins().map(|f| f.face);
+    let middle = on(0).find(|f| on(1).any(|g| g == *f)).unwrap();
+    let sides = [0, 1].map(|k| vec![on(k).find(|f| *f != middle).unwrap()]);
+    let middle = vec![middle];
+    (bar, FullAsk { sides, middle })
+}
+
+/// Between a top and two walls that fall by 0.02 the ball has a radius of 100: where the walls
+/// drift by 6e-7 over the length, less than a tenth of the resolution, it changes by 0.003 and
+/// its feet move by 6e-5. The trace says so and offers no constant radius. The same walls drawn
+/// straight are one section, and so are square walls with that drift.
+#[test]
+fn a_drift_that_the_contacts_enlarge_is_no_translated_section() {
+    let slope = 0.02;
+    let radius = |x: f64, drift: f64| {
+        let d = (1.0 + slope * slope + drift * drift).sqrt();
+        (slope - drift * x) / (d - 1.0)
+    };
+    for drift in [1e-8, 0.0, -1e-8] {
+        let (b, ask) = low_roof(slope, drift);
+        let mut other = ask.clone();
+        other.sides.swap(0, 1);
+        for ask in [&ask, &other] {
+            let t = trace(&b, ask, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            for s in &t.stations {
+                let want = radius(s.centre.x, drift);
+                assert!((s.radius.mm() - want).abs() < 1e-5, "{drift:e}: {s:?}");
+            }
+            let ends = [t.stations[0], *t.stations.last().unwrap()];
+            let change = (ends[0].radius.mm() - ends[1].radius.mm()).abs();
+            assert!(
+                (change - 0.003 * drift.abs() * 1e8).abs() < 2e-5,
+                "{change}"
+            );
+            assert_eq!(t.rounds.is_some(), drift == 0.0, "{drift:e}");
+        }
+    }
+    // a rib 10 wide that narrows by 6e-7 to each side: nothing enlarges it
+    for lean in [1e-8, -1e-8] {
+        let (mut b, _) = body(false);
+        for side in [-1.0, 1.0] {
+            let out = Vec3::new(lean, side, 0.0).normalized().unwrap();
+            let down = Vec3::from(out).cross(Vec3::Z);
+            let beyond = frame(p3(0.0, side * 4.0, 0.0), Vec3::Z, down);
+            let square = polygon(&[[-50.0, 0.0], [50.0, 0.0], [50.0, 50.0], [-50.0, 50.0]]);
+            b = cut(&b, &extrude_on(&beyond, square, Vec::new(), -10.0, 30.0));
+        }
+        let rims = [-4.0, 4.0].map(|y| b.edge(edge_near(&b, p3(0.0, y, 20.0), 1e-5)).unwrap());
+        let on = |k: usize| rims[k].fins().map(|f| f.face);
+        let middle = on(0).find(|f| on(1).any(|g| g == *f)).unwrap();
+        let sides = [0, 1].map(|k| vec![on(k).find(|f| *f != middle).unwrap()]);
+        let middle = vec![middle];
+        let ask = FullAsk { sides, middle };
+        let t = trace(&b, &ask, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert!(t.rounds.is_some(), "{lean:e}");
+    }
+}
+
+/// A rib with `n` panels to each wall, 15 deep and in order along the run, and under them a
+/// strip nobody asks for: its panel at one end.
+fn long_strip(n: u32) -> (Brep, FullAsk, FaceId) {
+    let (b, z) = body(false);
+    let mut cuts: Vec<Surface> = (1..n)
+        .map(|k| across(-20.0 + 40.0 * f64::from(k) / f64::from(n)))
+        .collect();
+    cuts.push(Surface::Plane(Plane::new(frame(
+        p3(0.0, 0.0, 5.0),
+        Vec3::Z,
+        Vec3::X,
+    ))));
+    let (s, mut ask) = split(&b, faces(&b, z), [&cuts, &cuts]);
+    let high = |f: &FaceId| {
+        let uses = s.face(*f).unwrap().uses();
+        uses.map(|u| u.edge().start().point().z).fold(0.0, f64::max) > 19.0
+    };
+    let low = ask.sides[0].iter().copied().find(|f| !high(f)).unwrap();
+    for side in &mut ask.sides {
+        side.retain(high);
+        // along the run, whatever order the split left them in
+        let place = |f: &FaceId| {
+            let uses = s.face(*f).unwrap().uses();
+            uses.map(|u| u.edge().start().point().x)
+                .fold(f64::INFINITY, f64::min)
+        };
+        side.sort_by(|f, g| place(f).total_cmp(&place(g)));
+        assert_eq!(side.len(), n as usize);
+    }
+    (s, ask, low)
+}
+
+fn within(b: &Brep, ask: &FullAsk, limit: u64, stop: &Stop) -> Result<BlendedFull, FullError> {
+    let (doc, settings) = (Document::default(), Settings::new().with_budget(limit));
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+    blend_full(b, std::slice::from_ref(ask), &mut cx)
+}
+
+/// The least grant with which `run` does not end for want of one.
+fn needed(run: impl Fn(u64) -> bool) -> u64 {
+    let (mut short, mut enough) = (0, 1_u64 << 40);
+    while enough - short > 1 {
+        let limit = u64::midpoint(short, enough);
+        *(if run(limit) { &mut enough } else { &mut short }) = limit;
+    }
+    enough
+}
+
+/// Twice the panels are twice the reading, also where the last one is missing or lies below the
+/// edge, and what is missing is told.
+#[test]
+fn a_long_split_strip_is_read_in_proportion() {
+    let free = Stop::new();
+    let mut costs = Vec::new();
+    for n in [16, 32] {
+        let (s, ask, low) = long_strip(n);
+        let mut lost = ask.clone();
+        lost.sides[0].pop();
+        let mut below = lost.clone();
+        below.sides[0].push(low);
+        let last = |ask: &FullAsk| within(&s, ask, u64::MAX, &free).unwrap_err();
+        let e = last(&lost);
+        assert!(matches!(e, FullError::Trace(Failure::Ends)), "{e:?}");
+        let e = last(&below);
+        assert!(matches!(e, FullError::Between { .. }), "{e:?}");
+        costs.push([&lost, &below].map(|ask| {
+            needed(|limit| {
+                let e = within(&s, ask, limit, &free).unwrap_err();
+                e.kind() != ErrorKind::Exhausted
+            })
+        }));
+        if n == 16 {
+            built(&s, &ask, -ROUND, "sixteen panels");
+        }
+    }
+    for k in 0..2 {
+        let [few, many] = [costs[0][k], costs[1][k]];
+        assert!(many > few && 5 * many < 11 * few, "{costs:?}");
+    }
+}
+
+/// Every grant short of what a small strip needs ends its reading as a spent budget, and a stop
+/// as a stop.
+#[test]
+fn every_short_grant_on_a_small_strip_is_told() {
+    let free = Stop::new();
+    let (s, ask, low) = long_strip(2);
+    let mut below = ask.clone();
+    below.sides[0].pop();
+    let mut lost = below.clone();
+    below.sides[0].push(low);
+    lost.sides[1].reverse();
+    for ask in [&below, &lost] {
+        let kind = |limit: u64| within(&s, ask, limit, &free).unwrap_err().kind();
+        let need = needed(|limit| kind(limit) != ErrorKind::Exhausted);
+        for limit in 0..need {
+            assert_eq!(kind(limit), ErrorKind::Exhausted, "{limit} of {need}");
+        }
+    }
+    let path = |limit: u64| trace(&s, &ask, &mut Budget::new(limit), &free);
+    let need = needed(|limit| path(limit).is_ok());
+    for limit in 0..need {
+        let e = path(limit).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {need}: {e:?}");
+    }
+    let set = Stop::new();
+    set.set();
+    let e = within(&s, &ask, u64::MAX, &set).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Cancelled);
+    let e = trace(&s, &ask, &mut Budget::unlimited(), &set).unwrap_err();
+    assert_eq!(e, Failure::Stopped);
+}
+
+/// `b` with the plane of `face` moved out by `by`, its corners and edges where they were.
+fn offset_plane(b: &Brep, face: FaceId, by: f64) -> Brep {
+    let (doc, mut draft) = (Document::default(), b.clone().into_draft());
+    let g = draft.face_mut(face).unwrap();
+    let Surface::Plane(p) = &g.surface else {
+        panic!("a plane")
+    };
+    let f = *p.frame();
+    let at = f.origin() + f.z().as_vec() * by;
+    g.surface = Surface::Plane(Plane::new(
+        Frame::new(at, f.z().into(), f.x().into()).unwrap(),
+    ));
+    draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The walls of a low roof in two panels each, the plane of the second 2^-29 beside the first
+/// while its corners lie on that: 1.9e-9 between walls falling by a 64th is 1.5e-5 of the
+/// radius, so no constant one is offered, whichever panel is named first. Where the planes are
+/// the same one is.
+#[test]
+fn a_step_between_the_planes_counts_and_not_the_corners() {
+    let step = 1.0 / f64::from(1 << 29);
+    let (b, whole) = low_roof(1.0 / 64.0, 0.0);
+    let ids = [whole.sides[0][0], whole.sides[1][0], whole.middle[0]];
+    let cut = [across(30.0)];
+    let (s, mut ask) = split(&b, ids, [&cut, &cut]);
+    let far = |f: &FaceId| {
+        let uses = s.face(*f).unwrap().uses();
+        uses.map(|u| u.edge().start().point().x).fold(0.0, f64::max) > 31.0
+    };
+    for side in &mut ask.sides {
+        side.sort_by_key(far);
+        assert_eq!(side.len(), 2);
+    }
+    let mut stepped = s.clone();
+    for side in &ask.sides {
+        stepped = offset_plane(&stepped, side[1], step);
+    }
+    let mut other = ask.clone();
+    for side in &mut other.sides {
+        side.reverse();
+    }
+    for ask in [&ask, &other] {
+        for (b, offered) in [(&s, true), (&stepped, false)] {
+            let t = trace(b, ask, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            assert_eq!(t.rounds.is_some(), offered);
+        }
+    }
+}
+
+/// The same between a flat top and two round walls that the ball nearly fits, whose axes lean
+/// down along the run: by 4.7e-10 over it the ball stays in place, by 6e-8 it changes by 5e-5.
+#[test]
+fn leaning_cylinders_are_read_through_the_contacts() {
+    // the ball of 40 touches the walls of radius 50 at `lean` to each side
+    let lean = 0.05;
+    let (side, low) = (10.0 * fmath::sin(lean), -40.0 - 10.0 * fmath::cos(lean));
+    let edge = (2500.0 - low * low).sqrt() - side;
+    let foot = low + (2500.0 - (8.0 + side) * (8.0 + side)).sqrt();
+    let p = |y: f64, z: f64| Point2::new(y, z);
+    let outline = vec![
+        Segment::line(p(-8.0, -5.0), p(8.0, -5.0)),
+        Segment::line(p(8.0, -5.0), p(8.0, foot)),
+        Segment::arc(p(-side, low), p(8.0, foot), p(edge, 0.0), Sense::Forward),
+        Segment::line(p(edge, 0.0), p(-edge, 0.0)),
+        Segment::arc(p(side, low), p(-edge, 0.0), p(-8.0, foot), Sense::Forward),
+        Segment::line(p(-8.0, foot), p(-8.0, -5.0)),
+    ];
+    let along = frame(Point3::ORIGIN, Vec3::X, Vec3::Y);
+    let b = extrude_on(&along, outline, Vec::new(), 0.0, 60.0);
+    let rims = [-edge, edge].map(|y| b.edge(edge_near(&b, p3(30.0, y, 0.0), 1e-6)).unwrap());
+    let on = |k: usize| rims[k].fins().map(|f| f.face);
+    let middle = on(0).find(|f| on(1).any(|g| g == *f)).unwrap();
+    let [left, right] = [0, 1].map(|k| on(k).find(|f| *f != middle).unwrap());
+    let ask = FullAsk {
+        sides: [vec![left], vec![right]],
+        middle: vec![middle],
+    };
+    for (power, offered) in [(None, true), (Some(31), true), (Some(24), false)] {
+        let (doc, mut draft) = (Document::default(), b.clone().into_draft());
+        let by = power.map_or(0.0, |n| 1.0 / f64::from(1_u32 << n));
+        for face in ask.sides.iter().flatten() {
+            let g = draft.face_mut(*face).unwrap();
+            let Surface::Cylinder(c) = &g.surface else {
+                panic!("a cylinder")
+            };
+            let (f, radius) = (*c.frame(), c.radius());
+            assert!(
+                f.origin().x.abs() < 1e-12,
+                "the axis is held where the run starts"
+            );
+            let axis = Vec3::from(f.z());
+            let lean = axis - Vec3::Z * (axis.x.signum() * by / 60.0);
+            let moved = Frame::new(f.origin(), lean, f.x().into()).unwrap();
+            g.surface = Surface::Cylinder(Cylinder::new(moved, radius, c.sense()).unwrap());
+        }
+        let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let mut other = ask.clone();
+        other.sides.swap(0, 1);
+        for ask in [&ask, &other] {
+            let t = trace(&body, ask, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            let ends = [&t.stations[0], t.stations.last().unwrap()].map(|s| s.radius.mm());
+            // it is 40 at the end where the axes are held, whichever comes first
+            assert!((ends[0].max(ends[1]) - 40.0).abs() < 1e-8, "{ends:?}");
+            let grown = by / (1.0 - fmath::cos(0.05));
+            assert!(
+                ((ends[1] - ends[0]).abs() - grown).abs() < 1e-5,
+                "{by:e}: {ends:?}"
+            );
+            assert_eq!(t.rounds.is_some(), offered, "{by:e}");
+        }
+    }
+}
+
+/// A wall the middle does not meet is looked for around it, and its outline is paid for first,
+/// however long: here the end of a slab with a saw's teeth, under a rib.
+#[test]
+fn a_wall_that_is_not_met_is_paid_for() {
+    let free = Stop::new();
+    let cost = |teeth: u32| {
+        let mut saw = vec![[20.0, 0.0], [-20.0, 0.0]];
+        for k in 0..teeth {
+            let x = |k: f64| -20.0 + 40.0 * k / f64::from(teeth);
+            saw.push([x(f64::from(k)), -5.0]);
+            saw.push([x(f64::from(k) + 0.5), -4.0]);
+        }
+        saw.push([20.0, -5.0]);
+        // drawn in x and z, along -y
+        let on = frame(Point3::ORIGIN, -Vec3::Y, Vec3::X);
+        let slab = extrude_on(&on, polygon(&saw), Vec::new(), -30.0, 30.0);
+        let b = union(&slab, &block([-20.0, -5.0, 0.0], [20.0, 5.0, 20.0]));
+        let [wall, _, middle] = faces(&b, 20.0);
+        let end = b.edge(edge_near(&b, p3(0.0, -30.0, 0.0), 1e-6)).unwrap();
+        let uses = |f: FaceId| b.face(f).unwrap().uses().count();
+        let end = end.fins().map(|f| f.face).max_by_key(|f| uses(*f)).unwrap();
+        let ask = FullAsk {
+            sides: [vec![end], vec![wall]],
+            middle: vec![middle],
+        };
+        let e = within(&b, &ask, u64::MAX, &free).unwrap_err();
+        assert!(
+            matches!(e, FullError::Apart { face } if face == end),
+            "{e:?}"
+        );
+        let kind = |limit: u64| within(&b, &ask, limit, &free).unwrap_err().kind();
+        let need = needed(|limit| kind(limit) != ErrorKind::Exhausted);
+        assert!(need > uses(end) as u64, "{need}");
+        for limit in need.saturating_sub(20)..need {
+            assert_eq!(kind(limit), ErrorKind::Exhausted, "{limit} of {need}");
+        }
+        (need, uses(end) as u64)
+    };
+    let ((few, short), (many, long)) = (cost(10), cost(1000));
+    assert!(long > 2000);
+    assert_eq!(many - few, long - short);
+}

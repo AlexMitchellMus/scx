@@ -299,7 +299,7 @@ fn back(ex: &Exchange) -> (callouts::Read, views::Views) {
     let v = views::read(ex, &opts, &drawn);
     assert!(drawn.skipped.is_empty(), "{:?}", drawn.skipped);
     assert!(v.skipped.is_empty(), "{:?}", v.skipped);
-    let bad = counts::check(&counts::stated(ex, &opts), &drawn, &v);
+    let bad = counts::check(&counts::stated(ex, &opts).stated, &drawn, &v);
     assert!(bad.is_empty(), "{bad:?}");
     (drawn, v)
 }
@@ -1351,7 +1351,7 @@ fn callouts_about_nothing_are_their_part_s() {
     let opts = WriteOptions::default().drawing(drawn(0)).drawing(drawn(1));
     let w = run(|cx| write(&[part("A", Some(1)), part("B", None)], 0, &opts, cx)).unwrap();
     let ex = w.into_parts().0.exchange;
-    assert_eq!(counts::stated(&ex, &ReadOptions::default()).len(), 4);
+    assert_eq!(counts::stated(&ex, &ReadOptions::default()).stated.len(), 4);
     let (read, _) = back(&ex);
     let shapes: Vec<_> = read.callouts.iter().map(|c| c.shape.unwrap()).collect();
     assert_eq!(shapes.len(), 2);
@@ -1743,4 +1743,26 @@ fn shown_in(ex: &Exchange, imp: &Import) -> (usize, Vec<(usize, usize)>) {
     let shown = v.shown(ex, &imp.read, &imp.built);
     let counts = shown.values().map(|s| (s.bodies.len(), s.meshes.len()));
     (v.views.len(), counts.collect())
+}
+
+/// Requests for bodies there are not are listed before all else, and change nothing of what the
+/// file needs its edition for.
+#[test]
+fn requests_for_no_body_leave_the_needs_as_they_are() {
+    let (b, pmi, given) = everything();
+    let plain = third().drawing(given);
+    let ball = scx_p21::part42::geom::Solid::Sphere {
+        radius: 1.0,
+        centre: [0.0; 3],
+    };
+    let asked = (1..200).fold(plain.clone(), |o, k| o.with_primitive(0, k, ball));
+    let (without, with) = (
+        put(&b, pmi.clone(), &plain).unwrap(),
+        put(&b, pmi, &asked).unwrap(),
+    );
+    assert!(!without.needing.is_empty());
+    assert_eq!(with.needing, without.needing);
+    assert_eq!(with.omitted.len(), without.omitted.len() + 199);
+    assert_eq!(with.omitted[199..], without.omitted[..]);
+    assert_eq!(with.into_parts().0.text, without.into_parts().0.text);
 }

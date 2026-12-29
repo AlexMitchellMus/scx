@@ -38,6 +38,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::NurbsSurface;
 use std::f64::consts::FRAC_PI_2;
 
+use crate::blend::ExactRound;
 use crate::error::{Size, SurfaceError, positive};
 use crate::{Procedural, ProceduralError, Revolution};
 
@@ -350,6 +351,46 @@ impl Revolution {
             }
         };
         Some(view)
+    }
+}
+
+impl SpindleView {
+    /// The spindle torus `surface` is a band of, on one side of the axis: an arc revolved about an
+    /// axis its circle reaches past ([`Revolution::spindle`]), or a round whose ball circles its axis
+    /// nearer than its own radius ([`ExactRound::Spindle`]), whose face keeps the blend's net (row
+    /// `PF11237`). `None` for any other surface, an arc that crosses the axis, and a net that is not
+    /// proved to lie on the torus within the roundings a revolved circle is read to.
+    #[must_use]
+    pub fn of(surface: &crate::Surface) -> Option<Self> {
+        let crate::Surface::Procedural(p) = surface else {
+            return None;
+        };
+        match p.definition() {
+            crate::Definition::Revolution(r) => {
+                r.spindle().filter(|v| v.generator_part().is_some())
+            }
+            crate::Definition::Blend(b) => {
+                let Some(ExactRound::Spindle(k)) = b.base().blend().exact() else {
+                    return None;
+                };
+                let scale = b.scale()?;
+                let (frame, _) = k.frame().transformed(b.place())?;
+                let (major, minor) = (k.major().mm() * scale, k.minor().mm() * scale);
+                let size = major + minor + (frame.origin() - Point3::ORIGIN).length();
+                let read = 8.0 * FLAT_PART * size;
+                // (a bound that is not proved is infinite)
+                (b.bound() <= read).then_some(Self {
+                    frame,
+                    major,
+                    minor,
+                    ax: minor,
+                    bx: 0.0,
+                    miss: b.bound() + read,
+                    generator: Some(TorusPart::Apple),
+                })
+            }
+            _ => None,
+        }
     }
 }
 

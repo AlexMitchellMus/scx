@@ -152,6 +152,33 @@ fn a_rims_blend_runs_over_a_rounds_tangent_line_and_back() {
     }
 }
 
+/// Two more holes in the top, one of them past the first from the round: they stay in the top, which
+/// the blend's rail leaves and comes back to. Each takes its own cylinder and nothing else.
+#[test]
+fn a_rims_blend_over_a_round_beside_other_holes() {
+    let (mut body, _) = holed(4.5, 10.0);
+    let mut less = 0.0;
+    for (x, y, r) in [(30.0, 25.0, 3.0), (40.0, 8.0, 2.0)] {
+        let doc = Document::default();
+        let hole = up(Point3::new(x, y, -1.0));
+        let hole = cylinder(&hole, mm(r), mm(12.0), &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let cx = &mut PlainCx::new();
+        body = boolean(&body, &hole, BooleanOp::Subtract, &mut cx.cx(&doc))
+            .unwrap()
+            .body;
+        less += core::f64::consts::PI * r * r * 10.0;
+    }
+    let rim = edge(&body, |q| {
+        (fmath::hypot(q.x - 10.0, q.y - 25.0) - 5.0).abs() < 1e-7 && (q.z - 10.0).abs() < 1e-9
+    });
+    let size = Size::Radius(mm(1.0));
+    let out = blended(&body, rim, size, Section::Circle, Proofs::Prove).unwrap();
+    let (got, truth) = (vol(&out), 23_990.198_225 - less);
+    assert!((got - truth).abs() < 1e-3, "{got}, not {truth}");
+}
+
 /// The hole r 2, its blend 1.1: the rail, 3.1 from the hole's axis, is off the top over more
 /// than a quarter turn (the tangent line 2.1 from the axis: 94.7 degrees). With the rim's own
 /// vertex turned 45 degrees either way its middle and one quarter are off and the other quarter

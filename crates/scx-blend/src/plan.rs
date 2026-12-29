@@ -2999,6 +2999,11 @@ pub struct Plan {
     stops: bool,
     /// Row `PF10807`: the pairs of vertices whose new ones stay two ([`Reads::opened`]).
     opened: Vec<[VertexId; 2]>,
+    /// [`Reads::wall_foot`].
+    wall_foot: crate::WallFoot,
+    /// Row `PF9585`: the ends where a rail runs on over a hollow edge past the end of the blend
+    /// beside it ([`crate::past_first`]).
+    past_firsts: BTreeMap<(EdgeId, VertexId), crate::past_first::PastFirst>,
     /// Row `PF7319`: the proof owed where a run's smooth crossings, or its stall past an End's
     /// cap, were read in `f64` ([`ends_read`]).
     ends_owed: Option<Owed>,
@@ -3089,6 +3094,7 @@ impl Plan {
                 crate::EndStyle::AsBefore
             },
             opened: self.opened.as_slice(),
+            wall_foot: self.wall_foot,
         }
     }
 
@@ -3133,7 +3139,12 @@ impl Plan {
         self.ledge_end(v, e)?.cap.as_deref()
     }
 
+    /// None where a rail runs on past the blend beside the round (row `PF9585`): that blend's own
+    /// tangent plane, run on below its foot, is no face of the wall there.
     fn ledge_end(&self, v: VertexId, e: EdgeId) -> Option<&crate::free_cap::LedgeEnd> {
+        if self.past_first(e, v).is_some() {
+            return None;
+        }
         self.ledges.iter().find(|l| l.vertex == v && l.edge == e)
     }
 
@@ -3289,6 +3300,16 @@ impl Plan {
         })
     }
 
+    /// The end of the round of `e` at `v` where a rail runs on past the blend beside it (row
+    /// `PF9585`).
+    pub(crate) fn past_first(
+        &self,
+        e: EdgeId,
+        v: VertexId,
+    ) -> Option<crate::past_first::PastFirst> {
+        self.past_firsts.get(&(e, v)).copied()
+    }
+
     /// The overflows, in chain order and then run order.
     #[must_use]
     pub fn overflows(&self) -> &[Overflow] {
@@ -3384,6 +3405,8 @@ pub struct Reads<'a> {
     /// The pairs of vertices made of one by opening a line two rounds touch along
     /// ([`crate::BlendOptions`], row `PF10807`).
     pub opened: &'a [[VertexId; 2]],
+    /// What a blend does at the foot of a wall ([`crate::BlendOptions::wall_foot`]).
+    pub wall_foot: crate::WallFoot,
 }
 
 /// Reads of these proofs under the default [`SurfaceExtension`].
@@ -3395,6 +3418,7 @@ impl From<Proofs> for Reads<'_> {
             listed: &[],
             ends: crate::EndStyle::AsBefore,
             opened: &[],
+            wall_foot: crate::WallFoot::Stop,
         }
     }
 }
@@ -3893,6 +3917,7 @@ fn plan_body(
         listed,
         ends: style,
         opened,
+        wall_foot,
     } = reads;
     let earlier = Earlier {
         stops: style.stops(),
@@ -4063,6 +4088,7 @@ fn plan_body(
     let mut retried = stood.retried;
     // what a run's end reads owe, where they were read in `f64` (row PF7319)
     let mut ends_owed = None;
+    let mut past_firsts = BTreeMap::new();
     let mut touch_owed = false;
     let analytic = stood.value;
     let bridges = bridges_in(body, &order, &ask_of, asks, &links, &analytic, tolerance);
@@ -4993,6 +5019,14 @@ fn plan_body(
                                         budget,
                                         stop,
                                     )?
+                                    || (wall_foot.is_stop()
+                                        && bend_of.get(&run.at_vertex(body, v))
+                                            == Some(&Bend::Convex)
+                                        && past_first_blend(body, run, (&ls, l), v, (size, tolerance.mm()), budget, stop)?
+                                            .is_some_and(|p| {
+                                                past_firsts.insert((p.edge, p.vertex), p);
+                                                true
+                                            }))
                                     || rolled_back(body, &rolled_over, run, l, v, budget, stop)?
                                     || joins_rolled_link(body, &t, k, &rolled_over, l, v)?
                                     || match beyond_end_section(body, run, l, v, budget, stop)? {
@@ -5321,6 +5355,8 @@ fn plan_body(
         meets: earlier.ends.to_vec(),
         made: earlier.faces.to_vec(),
         stops: earlier.stops,
+        wall_foot,
+        past_firsts,
         ends_owed,
         touch_owed,
         rolls_owed,
@@ -8542,6 +8578,21 @@ fn past_end_faces(
         Err(TraceError::Stopped) => Err(PlanError::Stopped),
         Err(_) => Ok(false),
     }
+}
+
+/// Row `PF9585`: `l`, where it runs on over a hollow edge past the end of the blend beside `run` at `v`,
+/// the two faces there cutting it in turn ([`crate::past_first::at`]).
+fn past_first_blend(
+    body: &Brep,
+    run: &Run,
+    leaves: (&[Leave], &Leave),
+    v: VertexId,
+    sizes: (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<crate::past_first::PastFirst>, PlanError> {
+    let e = run.at_vertex(body, v);
+    crate::past_first::at(body, (run, e), leaves, v, sizes, budget, stop)
 }
 
 /// Whether the end faces the two rails of `run` leave onto at `v` (`ls`), folded along `fold`, cut

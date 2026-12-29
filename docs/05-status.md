@@ -679,7 +679,7 @@ place leaves that table in the change that does.
 
 ### `RuledCorner`
 
-- Proof owed: a bound within the zone between the face and the drafted wall over the face, or the face replaced by the drafted walls trimmed by their certified intersection (the SSI seam). Since row `PF8846` a wall whose crossed corners all meet lines is no longer ruled: it is the drafted wall trimmed by the curve it meets the line's plane in. What still owes this is a wall that crosses an arc's, a cubic's or a Bézier's, an arc's own ruled wall, one that folds at the joint (row `PF2845`), and one whose trimmed corner is not proved. The departure grows with the square of the offset and the profile's curvature: 0.0092 mm on an arch 8 wide and 3 high drafted 5 degrees over 5 mm.
+- Proof owed: a bound within the zone between the face and the drafted wall over the face, or the face replaced by the drafted walls trimmed by their certified intersection (the SSI seam). Since row `PF8846` a wall whose crossed corners all meet lines is no longer ruled: it is the drafted wall trimmed by the curve it meets the line's plane in. What still owes this is a wall that crosses an arc's, a cubic's or a Bézier's, an arc's own ruled wall, and one whose trimmed corner is not proved. A wall that folds is refused (row `PF7924`). The departure grows with the square of the offset and the profile's curvature: 0.0092 mm on an arch 8 wide and 3 high drafted 5 degrees over 5 mm.
 - Pin method: `solidcore::primitive::primitive_creation::p3::ruled::ruled_surface_from_offset` (`solidcore-kernel/src/primitive/primitive_creation/p3/ruled.rs:81`)
 - Sites: 1: `scx-taper/src/extrude/general.rs (draft_face)`
 - Cases: none
@@ -693,7 +693,7 @@ place leaves that table in the change that does.
 
 ### `RuledFarCurve`
 
-- Proof owed: a certified bound of the distance from the fitted curve to the rulings' ends over the whole edge (not only at the fit's samples), or the exact image of the edge where the rulings make one (an affine map is already taken exactly). The close strips of the law extension (`scx_surfacing::ruled::ruled_strip_close`, the pin's `ruled_surface_close`) owe the same: their far curve is the pin's least-squares fit to the rulings' ends alone (Greville abscissae and `CLOSE_PER_SPAN` points per span), the edge's spans halved while it strays past the tolerance at `STRAY_SAMPLES` + 1 parameters (`scx_surface::ruled_strip::strays`); between those samples nothing is measured.
+- Proof owed: a certified bound of the distance from the fitted curve to the rulings' ends over the whole edge, between those places too, or the exact image of the edge where the rulings make one (an affine map is already taken exactly).
 - Pin method: `crates/kernel/src/surface_ruled.rs::far_curves` (application code)
 - Sites: 1: `scx-surfacing/src/ruled.rs (built)`
 - Cases: none
@@ -730,7 +730,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a certified minimum of the side's radius of curvature over the box.
 - Pin method: `solidcore::offset::construction::sheets::largest_wall_among` (`solidcore-kernel/src/offset/construction/sheets.rs:6552`)
-- Sites: 1: `scx-surface/src/procedural/offset.rs (fold)`
+- Sites: 2: `scx-surface/src/procedural/draft.rs (fold)`, `scx-surface/src/procedural/offset.rs (fold)`
 - Cases: none
 
 ### `SplinePoleSampled`
@@ -1361,6 +1361,13 @@ place leaves that table in the change that does.
 - Proof owed: that proof (row PF11465).
 - Pin method: none (no pin twin)
 - Sites: 1: `scx-blend/src/insert.rs (clear_of_walls)`
+- Cases: none
+
+### `RuledStripClear`
+
+- Proof owed: a proof that no two places of the strip are one point in space.
+- Pin method: `crates/kernel/src/surface_ruled.rs::crossed_face_loops` (application code)
+- Sites: 1: `scx-surfacing/src/ruled.rs (built)`
 - Cases: none
 
 ## Deferred proofs and sample sites (research 99, 105)

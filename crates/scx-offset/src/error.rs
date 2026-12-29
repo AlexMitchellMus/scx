@@ -644,6 +644,13 @@ pub enum ShellWhy {
         /// One of the thread's flanks.
         face: FaceId,
     },
+    /// A pocket's wall in one plane with the outside of the body beside it (row `PF11361`), such that
+    /// its thickness is not told apart from the cavity over that outside: no prism is made for it, as
+    /// beside a wall that is not square to it, and the pocket grown whole would take out both.
+    WallInCap {
+        /// The pocket's wall.
+        face: FaceId,
+    },
     /// Open faces beside each other are one ball in pieces, each held as a net or a sphere of its own,
     /// and this one could not be put on the sphere of the others (row `PF7670`): opened apart, the
     /// cavity would end on each alone, a sound solid with a wrong volume.
@@ -1593,6 +1600,7 @@ impl scx_brep::Located for ShellWhy {
             | Self::OpeningLost { face }
             | Self::LandedCut { face }
             | Self::ThreadTurnsMeet { face }
+            | Self::WallInCap { face }
             | Self::SplitBall { face } => face.loci(),
             Self::OverhangsRound { vertex } => vertex.loci(),
             Self::Shells | Self::NoCavity => Vec::new(),

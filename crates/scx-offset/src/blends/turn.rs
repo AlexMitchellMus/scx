@@ -18,7 +18,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{SurfaceError, recognize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 mod end_bevel;
 pub(super) mod mixed;
@@ -27,6 +27,7 @@ mod stop;
 use super::mitre::{Mitred, Neighbour, rounding, stored};
 use super::onward::{self, Allowance, Opened};
 use super::relied::{Claim, Relied};
+use super::resting::Rest;
 pub(crate) use reclip::Recut;
 pub(crate) use stop::a_round_stops;
 
@@ -124,17 +125,22 @@ pub(crate) fn left_behind(
     let carried = turn.map_or(&[][..], |t| &t.carried);
     let run: Vec<_> = carried.iter().map(Neighbour::of).collect();
     let mut budget = cx.budget();
-    let mut relied = Vec::new();
+    let (mut relied, mut on_edges) = (Vec::new(), Vec::new());
     Ok(LeftBehind {
         pairs: cx.metered(&mut budget, |cx| {
-            uncarried(body, faces, carried, &mut relied, cx)
+            uncarried(body, faces, carried, (&mut relied, &mut on_edges), cx)
         })?,
         mitred: cx.metered(&mut budget, |cx| {
             cut_at_mitre(body, faces, &run, &mut relied, cx)
         })?,
         relied,
+        on_edges,
     })
 }
+
+/// A round that rests on an edge, and the faces past that edge, each with the edge's pieces which
+/// bound it.
+pub(crate) type OnEdge = (FaceId, BTreeMap<FaceId, Vec<scx_brep::EdgeId>>);
 
 /// What an edit of some faces may leave behind; which of it does is told by the edit.
 #[derive(Debug, Clone, Default)]
@@ -142,20 +148,28 @@ pub(crate) struct LeftBehind {
     /// A round that is not carried, and a named face it rolls on.
     pub(crate) pairs: Vec<(FaceId, FaceId)>,
     pub(crate) mitred: Vec<Mitred>,
+    /// A round that rests on an edge of a named face, once, and the faces past that edge, each with
+    /// the edge's pieces which bound it.
+    pub(crate) on_edges: Vec<OnEdge>,
     /// What the walls the edit builds are to be held to ([`Relied::hold`]).
     pub(crate) relied: Vec<Relied>,
 }
 
-/// [`left_behind`], given the blends that are carried.
+/// [`left_behind`]'s pairs, given the blends that are carried. The rounds that rest on an edge of one of
+/// `faces`, a face past the edge, on a ledge the body tells go to `on_edges`: moving that face takes the
+/// edge from under the ball.
 pub(super) fn uncarried(
     body: &Brep,
     faces: &[FaceId],
     carried: &[Carried],
-    relied: &mut Vec<Relied>,
+    (relied, on_edges): (&mut Vec<Relied>, &mut Vec<OnEdge>),
     cx: &mut Cx<'_>,
 ) -> Result<Vec<(FaceId, FaceId)>, OffsetError> {
     let mut budget = cx.budget();
     let mut left = Vec::new();
+    // how each round beside them rests, read once
+    let mut rests: BTreeMap<FaceId, Option<Rest>> = BTreeMap::new();
+    let mut under: BTreeSet<FaceId> = BTreeSet::new();
     for &side in faces {
         for round in beside(body, side) {
             if carried.iter().any(|c| c.face == round)
@@ -169,7 +183,26 @@ pub(super) fn uncarried(
                 if faces.contains(&round) {
                     cut_off(body, round, side, faces, relied, cx)
                 } else {
-                    rolls_on(body, round, side, relied, cx)
+                    if rolls_on(body, round, side, relied, cx)? {
+                        return Ok(true);
+                    }
+                    // or rests on an edge, with no second face to be tangent to (row PF11200)
+                    let rest = match rests.entry(round) {
+                        Entry::Occupied(o) => o.into_mut(),
+                        Entry::Vacant(v) => {
+                            let mut budget = cx.budget();
+                            v.insert(charged(cx, &mut budget, |budget, stop| {
+                                super::resting::read(body, round, budget, stop)
+                            })?)
+                        }
+                    };
+                    let Some(rest) = rest else {
+                        return Ok(false);
+                    };
+                    if rest.ledge.is_some() && rest.past.contains_key(&side) {
+                        under.insert(round);
+                    }
+                    Ok(rest.wall == side)
                 }
             })?;
             if stays {
@@ -177,6 +210,16 @@ pub(super) fn uncarried(
             }
         }
     }
+    // (each was read above, for more than this)
+    charged(cx, &mut budget, |budget, stop| {
+        for round in under {
+            super::feet::pay((&mut *budget, stop))?;
+            if let Some(rest) = rests.remove(&round).flatten() {
+                on_edges.push((round, rest.past));
+            }
+        }
+        Ok(())
+    })?;
     Ok(left)
 }
 
@@ -317,10 +360,15 @@ pub(crate) fn reach_of<'a>(
             return Ok(None);
         }
     }
-    range.outward(budget, stop).map_err(|e| match e {
+    range.outward(budget, stop).map_err(unread_range)
+}
+
+/// The error of an [`AxialRange::outward`] that was stopped or ran out.
+pub(super) fn unread_range(e: CurveError) -> OffsetError {
+    match e {
         CurveError::Stopped => OffsetError::Stopped,
         _ => OffsetError::Exhausted,
-    })
+    }
 }
 
 /// `f` on `budget`, its work noted in the scratch, by which the callers' own budgets are charged.
