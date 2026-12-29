@@ -287,9 +287,9 @@ impl ParamDomain {
     /// The range `[lo, hi]` of a periodic direction moved by whole periods into the one
     /// from its `base`: the whole period when the range spans one, starts too far out for its
     /// turns to be counted (`2^51` periods from the base) or cannot be moved without an
-    /// overflow, else the range shifted, split in two where it runs over the period's end, each end rounded outward and kept
-    /// within the period. `None` for a direction that is not periodic, a range already in
-    /// the period, or one not finite.
+    /// overflow, else the range shifted, split in two where it runs over the period's end, each
+    /// end rounded outward and kept within the period. `None` for a direction that is not
+    /// periodic, a range already in the period, or one not finite.
     ///
     /// The parts hold every parameter of the range taken into the period, so an enclosure
     /// of a periodic kind over them holds its values over the range. Where the range is

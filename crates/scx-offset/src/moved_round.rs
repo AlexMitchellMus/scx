@@ -495,9 +495,8 @@ pub(crate) fn run_on(
         }
         // a range on another copy is read where the net's own knots are, on both sides of the
         // cut where it passes one: the end pieces are continued past those knots alone
-        let home = net.param_domain(axis).wrapped(a, b);
         let mut out = Vec::new();
-        for (a, b) in home.unwrap_or_else(|| vec![(a, b)]) {
+        for (a, b) in (net.parts_read(axis, Ivl::new(a, b))?.iter()).map(|t| (t.lo, t.hi)) {
             if repeats && !(d.min() <= a && b <= d.max()) {
                 return None;
             }
@@ -1156,6 +1155,40 @@ mod tests {
                 assert!(read(lo, hi).1, "{swapped} [{lo}, {hi}]");
             }
         }
+    }
+
+    /// A net is read a rounding off the exact copy of a parameter: seven periods out, on the steep
+    /// line between two others a few roundings away, which the exact copy lies past. The steep
+    /// line is asked.
+    #[test]
+    fn a_net_run_on_is_asked_where_it_is_read() {
+        let (t, steep) = (20.83771586844583, 0.30438253511249397_f64);
+        let beside = [-4.0, 4.0].map(|k| steep + k * (steep.next_up() - steep));
+        let ring = KnotVector::new(
+            1,
+            vec![
+                -1.0 / 3.0,
+                -1.0 / 3.0,
+                beside[0],
+                steep,
+                beside[1],
+                2.6,
+                2.6,
+            ],
+        );
+        let rows = [
+            (0.0, 0.0, 1.0),
+            (1.0, 0.0, 1.0),
+            (1.0, 1.0, 100.0),
+            (0.0, 1.0, 1.0),
+            (0.0, 0.0, 1.0),
+        ];
+        let net = closed_net(&ring.unwrap(), &rows, false);
+        assert!(net.period_meets_knots(ParamAxis::U));
+        assert_eq!(net.home(ParamAxis::U, t, Approach::Above).0, steep);
+        let over = Extent2d::from_bounds(t, 0.0, t, 1.01).unwrap();
+        let (_, on) = run_on(&net, &over, Vec3::Z).unwrap();
+        assert!(1.0 <= on.along && on.along < 1.0 + 1e-9, "{}", on.along);
     }
 
     /// Row `PF8713`, review 1296D: a closed net from `-2^40` to `2^-14`, whose period rounds to
