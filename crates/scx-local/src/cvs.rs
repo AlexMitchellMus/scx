@@ -71,7 +71,7 @@ use core::fmt;
 use scx_brep::op::{Cx, Done, Report, marked, note_owed};
 use scx_brep::{
     Absent, Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceSide, Fin,
-    FinishCause, FitCause, Given, OrientationCause, PcurveWriteError, UseGeom, VertexId,
+    FinishCause, FitCause, OrientationCause, PcurveWriteError, UseGeom, VertexId,
 };
 use scx_curve::{AngleAxis, Curve, Curve2, CurveError, Line, Line2};
 use scx_make::{EditableError, EditableUnsupported, editable_sheet};
