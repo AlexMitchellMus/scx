@@ -14,6 +14,8 @@ autotests = false
 [dependencies]
 # Newton and Krawczyk's test on the crossing with a NURBS face across (BL7n).
 scx-algo = { path = "../scx-algo", version = "=0.2.0" }
+# The sets of edges built together, where two picks are opposite each other at a corner (PF11575).
+scx-base = { path = "../scx-base", version = "=0.2.0" }
 scx-brep = { path = "../scx-brep", version = "=0.2.0" }
 # The carry-on route: points on faces, the piece holding a point, a wall's straying (the pin's
 # `blend_running_out`).
@@ -47,7 +49,6 @@ scx-repair = { path = "../scx-repair", version = "=0.2.0" }
 
 # The bodies the truth tests trace (layers.txt [testkit]).
 [dev-dependencies]
-scx-base = { path = "../scx-base" }
 # Determinism: a repeat run gives the same record bytes (BL10's truth).
 scx-record = { path = "../scx-record" }
 # Open sheets for the lamina tests: walls with their caps taken off, gathered (#24959).
