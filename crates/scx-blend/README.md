@@ -15,6 +15,13 @@ Fillets and chamfers on the edges of a body.
 
 - `blend`: a body and a list of `BlendAsk`s, each with its edges, a `Size` and a section.
 - `blend_with`: the same with `BlendOptions`, for setbacks and corner choices.
+- [`blend_full`](src/full.rs): two walls and a middle face to replace, with the size
+  determined by the three contacts. For a straight wedge the two walls may lean at
+  different angles. The ball continues past the ends and the original end planes,
+  square to the middle, cut the cone. `radii` covers centres projected inside the
+  middle. `construction_radii` also covers the stations needed to reach both wall
+  contacts. A tip narrower than the supported ball gives `TooNarrow`. A wall that
+  stops above the contact gives `TooShort` and names the wall.
 - `blend_open`: leaves the setback corners as holes and returns them.
 - `plan` and `classify`: what a blend would do at each corner, without building it.
 - `vertex_chamfers`, `corner_cuts`.

@@ -44,11 +44,13 @@
 //! neither may take any of the other's line. The order of the asks does not matter. A face that
 //! one ask replaces can be in no other ([`FullError::AskedTwice`]).
 //!
-//! **Wedges and rings.** Two straight walls square to the middle, with square-cut ends,
-//! give a cone. The ball rolls far enough to reach both ends of each wall. The end planes
-//! trim the cone, and only centres projected inside those planes count towards the design
-//! radii. Two complete coaxial cylindrical walls about a flat annulus give a torus of
-//! constant section.
+//! **Wedges and rings.** Two straight, converging rims give a cone even when the walls
+//! lean at different angles. Both end planes must be square to the middle, but need
+//! not be parallel to one another. The ball rolls past the ends until all three contacts
+//! reach the cuts. The end planes trim the cone. Only centres projected inside those
+//! planes count towards the design radii. If the rims meet on the middle face, the last
+//! ball would have zero radius ([`FullError::TooNarrow`]). Two complete coaxial cylindrical
+//! walls about a flat annulus give a torus of constant section.
 //!
 //! **Split walls.** For one ask on a straight strip with a single flat middle,
 //! square walls on either side may each be split into faces of the same plane.
@@ -473,7 +475,7 @@ impl Full {
             return Ok(Self {
                 faces,
                 edges: sides.map(|wall| shared(body, middle, wall)),
-                plan: exact_plan(body, faces, FullError::Ring, budget, stop)?,
+                plan: exact_plan(body, faces, FullError::Ring, [1.0; 2], budget, stop)?.0,
                 contacts: Contacts::Ring(centre),
             });
         }
@@ -486,16 +488,19 @@ impl Full {
         let turn = a.along.cross(b.along);
         let angle = fmath::atan2(turn.length(), a.along.dot(b.along).abs());
         if full_exact::drift(body, middle, [a.along, b.along]) > STRAY * zone {
-            let plan = exact_plan(body, faces, FullError::Wedge { angle }, budget, stop)?;
-            let [first, second] = plan.rounds.as_slice() else {
+            let (plan, rails) = exact_plan(
+                body,
+                faces,
+                FullError::Wedge { angle },
+                [a.lean, b.lean],
+                budget,
+                stop,
+            )?;
+            let [first, second] = rails.as_slice() else {
                 return Err(FullError::NotPlaced);
             };
             let falls = (b.at - a.at).dot(walls[0].out) < 0.0;
-            let down = if falls { -top.out } else { top.out };
-            let contacts = [
-                vec![Contact::wedge(body, first, down, falls)?],
-                vec![Contact::wedge(body, second, down, falls)?],
-            ];
+            let contacts = [first, second].map(|rail| vec![Contact::wedge(*rail, zone, falls)]);
             return Ok(Self {
                 faces,
                 edges: [a.edges, b.edges],
@@ -600,9 +605,10 @@ fn exact_plan(
     body: &Brep,
     faces: Named,
     unsupported: FullError,
+    [first, second]: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Plan, FullError> {
+) -> Result<(Plan, Vec<full_exact::Rail>), FullError> {
     for wall in faces.sides {
         let face = body.face(wall).ok_or(FullError::NoFace { face: wall })?;
         for outline in face.loops() {
@@ -620,7 +626,18 @@ fn exact_plan(
             face,
             reaches,
             needed,
-            radius: needed,
+            radius: {
+                let lean = if face == faces.sides[0] {
+                    first
+                } else {
+                    second
+                };
+                if (lean - 1.0).abs() <= f64::EPSILON {
+                    needed
+                } else {
+                    Length::from_mm(needed.mm() / lean)
+                }
+            },
         },
         Refusal::TooNarrow(radius) => FullError::TooNarrow { radius },
         Refusal::Other => unsupported,
@@ -953,6 +970,7 @@ impl Corner {
                 width: [from.min(sides[0][1]), to.max(sides[1][1])],
                 needed,
                 slope: 0.0,
+                radius: None,
                 falls,
             });
         }
@@ -1034,43 +1052,33 @@ struct Contact {
     needed: f64,
     /// Change in depth per unit of run. Zero for parallel edges.
     slope: f64,
+    /// Ball at the deep end of a wedge. For a leaning wall its radius differs from the depth.
+    radius: Option<f64>,
     /// Whether the walls fall away from the middle face: a rib's round, not a groove's.
     falls: bool,
 }
 
 impl Contact {
-    /// The planner proved the entire line on the wall for a wedge with vertical ends.
-    /// The contact depth is affine, so clipping against another strip still takes
-    /// just the two ends of the line.
-    fn wedge(body: &Brep, ask: &BlendAsk, down: Vec3, falls: bool) -> Result<Self, FullError> {
-        let ([id], Size::Law(law)) = (ask.edges.as_slice(), &ask.size) else {
-            return Err(FullError::NotPlaced);
-        };
-        let [a, b] = *law.values(0) else {
-            return Err(FullError::NotPlaced);
-        };
-        let edge = body.edge(*id).ok_or(FullError::NotPlaced)?;
-        let (p, q) = (edge.start().point(), edge.end().point());
-        let (at, to) = if a >= b { (p, q) } else { (q, p) };
-        let run = to - at;
-        let length = run.length();
-        let along = run.normalized().ok_or(FullError::NotPlaced)?.into();
-        let line = [0.0, length];
-        Ok(Self {
+    /// The planner clipped the contact against the ends in the wall's own plane.
+    fn wedge(rail: full_exact::Rail, zone: f64, falls: bool) -> Self {
+        let [high, low] = rail.radii;
+        let line = [0.0, rail.length];
+        Self {
             under: Under {
-                at,
-                along,
-                down,
+                at: rail.at,
+                along: rail.along,
+                down: rail.down,
                 stretch: line,
-                near: NEAR * body.resolution().zone().mm(),
+                near: NEAR * zone,
             },
             own: 0,
             line,
-            width: line,
-            needed: a.max(b),
-            slope: -(a - b).abs() / length,
+            width: rail.width,
+            needed: high * rail.lean,
+            slope: (low - high) * rail.lean / rail.length,
+            radius: Some(high),
             falls,
-        })
+        }
     }
 
     fn depth(&self, place: f64) -> f64 {
@@ -1318,10 +1326,9 @@ fn shared_walls(
             let on_wall = c.on_wall((face, filled), zone, budget, stop)?;
             // The longest contact on one wedge wall can be short of the other
             // wall's maximum when an end cuts the wedge obliquely.
-            let radius = if c.slope == 0.0 {
-                rounds.get(i).ok_or(FullError::NotPlaced)?.plan.design[0]
-            } else {
-                Length::from_mm(c.needed)
+            let radius = match c.radius {
+                Some(r) => Length::from_mm(r),
+                None => rounds.get(i).ok_or(FullError::NotPlaced)?.plan.design[0],
             };
             let short = |reaches: f64| {
                 Err(FullError::TooShort {
@@ -1643,6 +1650,7 @@ mod tests {
             width: [0.0, 10.0],
             needed: 20.0,
             slope: 0.0,
+            radius: None,
             falls: true,
         };
         let rec = face.record();

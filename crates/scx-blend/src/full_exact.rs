@@ -2,7 +2,8 @@
 //! Edge laws for the two analytic full rounds with a flat middle face (issue 669).
 //!
 //! A ball whose centre projects to an end of the middle is not, in general, the ball
-//! whose contact with a wall reaches that end. The laws are parametrised by the latter.
+//! whose contact with a wall reaches that end. Each law uses stations on its own rim.
+//! On a leaning wall the contact at the cut can lie beyond the rim's last station.
 //! The rolling-ball builder continues the rulings to the cuts by the original end planes.
 //! Neither the solid nor the radius range shown to the designer grows with that run.
 
@@ -17,6 +18,10 @@ use scx_surface::blend::{LawRound, Measure, Section};
 use crate::between::material;
 use crate::full::{STRAY, extent};
 use crate::{BlendAsk, EdgeLaw, Size, radius_supported};
+
+mod leaning;
+pub(crate) use leaning::Rail;
+use leaning::Side;
 
 /// One middle face, bounded by two walls and either two plane ends or no ends.
 #[derive(Debug, Clone)]
@@ -78,7 +83,7 @@ fn plane(body: &Brep, face: FaceId) -> Result<Vec3, Refusal> {
 /// Read a complete annulus or a straight-sided wedge. Each side is one wall. A caller
 /// can dispatch [`Refusal::Other`] to the ordinary parallel or traced construction.
 pub fn plan(body: &Brep, walls: [FaceId; 2], middle: FaceId) -> Result<Plan, Refusal> {
-    read(body, walls, middle, None)
+    read(body, walls, middle, None).map(|(plan, _)| plan)
 }
 
 /// How much the middle face's width changes over it between walls along `along`, two unit
@@ -101,7 +106,7 @@ pub(crate) fn read(
     walls: [FaceId; 2],
     middle: FaceId,
     together: Option<bool>,
-) -> Result<Plan, Refusal> {
+) -> Result<(Plan, Vec<Rail>), Refusal> {
     let [a, b] = walls;
     if a == b || a == middle || b == middle {
         return Err(Refusal::Other);
@@ -120,7 +125,15 @@ pub(crate) fn read(
         .uses()
         .count();
     match count {
-        2 => ring(body, walls, edges, normal),
+        2 => ring(body, walls, edges, normal).map(|plan| (plan, Vec::new())),
+        // The two straight rims of a triangular middle already meet on it.
+        // The last ball would have radius zero, regardless of the two leans.
+        3 if edges.into_iter().all(line)
+            && edges[0].ends().iter().any(|v| edges[1].ends().contains(v))
+            && walls.into_iter().all(|wall| plane(body, wall).is_ok()) =>
+        {
+            Err(Refusal::TooNarrow(Length::from_mm(0.0)))
+        }
         4 => wedge(body, walls, edges, (middle, normal), together),
         _ => Err(Refusal::Other),
     }
@@ -235,17 +248,15 @@ fn range(a: f64, b: f64) -> [Length; 2] {
     [a.min(b), a.max(b)].map(Length::from_mm)
 }
 
-// In a section parallel to the middle let i,j be the inward unit normals to its
-// two edges. At the station P of edge A the projection of the centre is P + r i.
-// Its distance to B is r as well, so r = (P - B).j / (1 - i.j). This is affine
-// along either edge. A linear RollingBall law is an exact cone (BL56c).
+// A linear rolling-ball law between two planes gives the exact cone (BL56c).
+// Each edge has its own station parameter, but both laws follow the same centres.
 fn wedge(
     body: &Brep,
     walls: [FaceId; 2],
     edges: [Edge<'_>; 2],
     (middle, normal): (FaceId, Vec3),
     together: Option<bool>,
-) -> Result<Plan, Refusal> {
+) -> Result<(Plan, Vec<Rail>), Refusal> {
     let zone = body.resolution().zone().mm();
     let [a, b] = edges;
     let [na, nb] = [plane(body, walls[0])?, plane(body, walls[1])?];
@@ -256,9 +267,7 @@ fn wedge(
         .flatten()
         .flat_map(|p| corners.iter().flatten().map(|q| (*q - *p).length()))
         .fold(0.0, f64::max);
-    if !edges.into_iter().all(line)
-        || na.dot(normal).abs().max(nb.dot(normal).abs()) * length > zone
-    {
+    if !edges.into_iter().all(line) {
         return Err(Refusal::Other);
     }
     let together = together.unwrap_or_else(|| {
@@ -275,10 +284,8 @@ fn wedge(
         return Err(Refusal::Step);
     }
     let [i, j, down] = [na, nb, normal].map(|n| if rib { -n } else { n });
-    let divisor = 1.0 - i.dot(j);
-    if divisor <= 0.0 {
-        return Err(Refusal::Other);
-    }
+    let (left, right) = (Side::new(i, down)?, Side::new(j, down)?);
+    let mut ends = Vec::new();
     let mut design = Vec::new();
     let ids = edges.map(Edge::id);
     for e in body
@@ -306,13 +313,14 @@ fn wedge(
         } else {
             return Err(Refusal::Other);
         };
-        // At an end the projected centre divides pq in the ratio of the
-        // distances from p to B and q to A. This is the design value.
-        let (x, y) = ((p - q).dot(j), (q - p).dot(i));
+        ends.push(end);
+        // Divide each distance by that corner's setback per unit radius.
+        // On pq the two resulting linear functions agree at the design ball.
+        let (x, y) = ((p - q).dot(right.across), (q - p).dot(left.across));
         if x <= zone || y <= zone {
             return Err(Refusal::Other);
         }
-        design.push(x * y / (x + y));
+        design.push(x * y / (x * left.lean + y * right.lean));
     }
     let &[lo, hi] = design.as_slice() else {
         return Err(Refusal::Other);
@@ -320,17 +328,22 @@ fn wedge(
     let mut least = lo.min(hi);
     let mut most = lo.max(hi);
     let mut rounds = Vec::new();
-    for (face, e, across, other) in [(walls[0], a, j, pb), (walls[1], b, i, pa)] {
-        let radius = |p: Point3| (p - other).dot(across) / divisor;
-        let values = [e.start().point(), e.end().point()].map(radius);
-        for r in values {
-            least = least.min(r);
-            most = most.max(r);
+    let mut rails = Vec::new();
+    for (face, e, side, opposite, other) in [
+        (walls[0], a, left, right, pb),
+        (walls[1], b, right, left, pa),
+    ] {
+        let values = side.law(opposite, e, other)?;
+        let smallest = least.min(values[0]).min(values[1]);
+        if !radius_supported(smallest, zone) {
+            return Err(Refusal::TooNarrow(Length::from_mm(smallest)));
         }
-        if !radius_supported(least, zone) {
-            return Err(Refusal::TooNarrow(Length::from_mm(least)));
-        }
-        check_wall(body, face, e.id(), down, e.start().point(), radius)?;
+        let rail = side.rail(body, face, e, &ends, values)?;
+        // The builder continues the rulings to the ends. Report the radii at
+        // the actual wall cuts, which can lie past the edge-law endpoints.
+        least = least.min(rail.radii[1]);
+        most = most.max(rail.radii[0]);
+        rails.push(rail);
         let law = EdgeLaw::new(
             Measure::Radius,
             LawRound::RollingBall,
@@ -344,46 +357,12 @@ fn wedge(
             section: Section::Circle,
         });
     }
-    Ok(Plan {
-        rounds,
-        design: range(lo, hi),
-        construction: range(least, most),
-    })
-}
-
-// The available depth less the contact depth is affine on every straight edge.
-// Check both ends of each lower edge, not the greatest depth of the entire wall.
-fn check_wall(
-    body: &Brep,
-    face: FaceId,
-    rim: EdgeId,
-    down: Vec3,
-    origin: Point3,
-    radius: impl Fn(Point3) -> f64,
-) -> Result<(), Refusal> {
-    let zone = body.resolution().zone().mm();
-    let outer = wall_outline(body, face, rim)?;
-    let mut lower = false;
-    for e in outer.uses().map(scx_brep::Use::edge) {
-        if e.id() == rim {
-            continue;
-        }
-        if !line(e) {
-            return Err(Refusal::Other);
-        }
-        let [p, q] = [e.start().point(), e.end().point()];
-        let depth_at = |p: Point3| (p - origin).dot(down);
-        if depth_at(p).abs() <= zone || depth_at(q).abs() <= zone {
-            if (p - q).cross(down).length() > zone {
-                return Err(Refusal::Other);
-            }
-            continue;
-        }
-        lower = true;
-        for point in [p, q] {
-            let have = depth_at(point);
-            depth(face, have, radius(point - down * have), zone)?;
-        }
-    }
-    if lower { Ok(()) } else { Err(Refusal::Other) }
+    Ok((
+        Plan {
+            rounds,
+            design: range(lo, hi),
+            construction: range(least, most),
+        },
+        rails,
+    ))
 }
