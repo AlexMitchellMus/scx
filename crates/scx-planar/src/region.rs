@@ -3,6 +3,7 @@
 //! polycurves, the segments of one open or closed run end to end ([`Polycurve`]), validated as a
 //! loop is.
 
+use core::convert::Infallible;
 use scx_algo::box_tree::BoxTree;
 use scx_num::certified::Verdict;
 use scx_num::extent2d::Extent2d;
@@ -286,7 +287,7 @@ impl Polycurve {
         let loops = [l];
         let [l] = &loops;
         check_degenerate(l, r)
-            .and_then(|()| check_contacts(&loops, r, &[]))
+            .and_then(|()| check_contacts(&loops, r, &[], || Ok(())).map_err(Short::refusal))
             .map_err(|e| as_given(e, &loops, &from))?;
         let ([l], [from]) = (loops, from);
         Ok(Self {
@@ -380,6 +381,29 @@ impl Region {
         Self::build(outer, holes, res, false)
     }
 
+    /// [`Region::new`] for a caller that pays for its work: `go_on` is asked for every segment
+    /// before anything is read of them, and as the pairs of segments that may touch are looked for
+    /// and settled, a list that can grow as the square of the segments.
+    ///
+    /// # Errors
+    ///
+    /// The outer error is `go_on`'s, given as soon as it fails; the inner is as [`Region::new`]'s.
+    pub fn new_until<E>(
+        outer: Vec<Segment>,
+        holes: Vec<Vec<Segment>>,
+        res: Resolution,
+        mut go_on: impl FnMut() -> Result<(), E>,
+    ) -> Result<Result<Self, PlanarError>, E> {
+        for _ in outer.iter().chain(holes.iter().flatten()) {
+            go_on()?;
+        }
+        match Self::parts_until(outer, holes, res, false, &[], go_on) {
+            Ok(parts) => Ok(Ok(parts.region)),
+            Err(Short::Refused(why)) => Ok(Err(why)),
+            Err(Short::Halted(e)) => Err(e),
+        }
+    }
+
     /// [`Region::new`], where loops may also meet at pinches (PF1656): a hole touching the
     /// outer loop, or another hole, at one point. A pinch is a point exactly where a segment
     /// of each of two or more loops starts, each loop passing it once (the pin's
@@ -431,6 +455,18 @@ impl Region {
         pinched: bool,
         may_lobe: &[bool],
     ) -> Result<Parts, PlanarError> {
+        Self::parts_until(outer, holes, res, pinched, may_lobe, || Ok(())).map_err(Short::refusal)
+    }
+
+    /// [`Region::parts`], given up where `go_on` fails: it is asked as [`contacts_until`] asks.
+    fn parts_until<E>(
+        outer: Vec<Segment>,
+        holes: Vec<Vec<Segment>>,
+        res: Resolution,
+        pinched: bool,
+        may_lobe: &[bool],
+        go_on: impl FnMut() -> Result<(), E>,
+    ) -> Result<Parts, Short<E>> {
         let mut loops: Vec<Pending> = core::iter::once(Pending {
             id: LoopId::Outer,
             segments: outer,
@@ -451,19 +487,23 @@ impl Region {
             from.push(close(l, r)?);
             exact_forms(l, r);
         }
-        Self::checked(&loops, r, pinched, may_lobe)
-            .map_err(|e| as_given(e, &loops, &from))
-            .and_then(|(pinches, lobe)| Self::assembled(loops, from, res, &pinches, &lobe))
+        let (pinches, lobe) =
+            Self::checked(&loops, r, pinched, may_lobe, go_on).map_err(|e| match e {
+                Short::Refused(why) => Short::Refused(as_given(why, &loops, &from)),
+                halted @ Short::Halted(_) => halted,
+            })?;
+        Ok(Self::assembled(loops, from, res, &pinches, &lobe)?)
     }
 
     /// The checks of [`Region::parts`] on loops closed exactly: their pinches, and which holes
     /// are lobes.
-    fn checked(
+    fn checked<E>(
         loops: &[Pending],
         r: f64,
         pinched: bool,
         may_lobe: &[bool],
-    ) -> Result<(Vec<Point2>, Vec<bool>), PlanarError> {
+        go_on: impl FnMut() -> Result<(), E>,
+    ) -> Result<(Vec<Point2>, Vec<bool>), Short<E>> {
         for l in loops {
             check_degenerate(l, r)?;
         }
@@ -473,7 +513,7 @@ impl Region {
         } else {
             Vec::new()
         };
-        check_contacts(loops, r, &pinches)?;
+        check_contacts(loops, r, &pinches, go_on)?;
         if !pinches.is_empty() {
             let segs: Vec<(LoopId, &[Segment])> = loops
                 .iter()
@@ -494,7 +534,7 @@ impl Region {
                 };
                 let mut refs = loops.iter().filter_map(through);
                 if let (Some(a), Some(b)) = (refs.next(), refs.next()) {
-                    return Err(PlanarError::Touching { a, b });
+                    return Err(PlanarError::Touching { a, b }.into());
                 }
             }
         }
@@ -1187,7 +1227,7 @@ fn check_degenerate(l: &Pending, res: f64) -> Result<(), PlanarError> {
 /// box spans the same `x`, a comb on its side). Every box is finite (the numbers are checked
 /// first); were one not, every pair is a candidate.
 pub(crate) fn candidate_pairs(boxes: &[[f64; 4]]) -> Vec<(usize, usize)> {
-    match candidate_pairs_until(boxes, || Ok::<(), core::convert::Infallible>(())) {
+    match candidate_pairs_until(boxes, || Ok::<(), Infallible>(())) {
         Ok(pairs) => pairs,
         Err(never) => match never {},
     }
@@ -1269,9 +1309,7 @@ pub(crate) fn contacts(
     res: f64,
     pinches: &[Point2],
 ) -> Vec<(Contact, SegmentRef, SegmentRef)> {
-    match contacts_until(loops, res, pinches, || {
-        Ok::<(), core::convert::Infallible>(())
-    }) {
+    match contacts_until(loops, res, pinches, || Ok::<(), Infallible>(())) {
         Ok(found) => found,
         Err(never) => match never {},
     }
@@ -1368,9 +1406,36 @@ fn sliver(l: &Pending, res: f64) -> bool {
     greater(gap2, Iv::exact(res).sq()) != Verdict::Yes
 }
 
-fn check_contacts(loops: &[Pending], res: f64, pinches: &[Point2]) -> Result<(), PlanarError> {
+/// Why the checks of a region ended early: what is wrong with it, or the caller's halt.
+enum Short<E> {
+    Refused(PlanarError),
+    Halted(E),
+}
+
+impl<E> From<PlanarError> for Short<E> {
+    fn from(why: PlanarError) -> Self {
+        Self::Refused(why)
+    }
+}
+
+impl Short<Infallible> {
+    /// What is wrong with the region, of checks that nothing halts.
+    fn refusal(self) -> PlanarError {
+        match self {
+            Self::Refused(why) => why,
+            Self::Halted(never) => match never {},
+        }
+    }
+}
+
+fn check_contacts<E>(
+    loops: &[Pending],
+    res: f64,
+    pinches: &[Point2],
+    go_on: impl FnMut() -> Result<(), E>,
+) -> Result<(), Short<E>> {
     let mut worst: Option<(Contact, SegmentRef, SegmentRef)> = None;
-    for (c, a, b) in contacts(loops, res, pinches) {
+    for (c, a, b) in contacts_until(loops, res, pinches, go_on).map_err(Short::Halted)? {
         let better = match worst {
             None => true,
             Some((wc, wa, wb)) => c > wc || (c == wc && (a, b) < (wa, wb)),
@@ -1380,8 +1445,8 @@ fn check_contacts(loops: &[Pending], res: f64, pinches: &[Point2]) -> Result<(),
         }
     }
     match worst {
-        Some((Contact::Crossing, a, b)) => Err(PlanarError::Crossing { a, b }),
-        Some((_, a, b)) => Err(PlanarError::Touching { a, b }),
+        Some((Contact::Crossing, a, b)) => Err(PlanarError::Crossing { a, b }.into()),
+        Some((_, a, b)) => Err(PlanarError::Touching { a, b }.into()),
         None => Ok(()),
     }
 }

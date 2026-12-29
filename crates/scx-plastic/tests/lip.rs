@@ -23,7 +23,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_plastic::{Caused, FeatureError, Lip, LipCause, Rim, raise_band, rim_band};
+use scx_plastic::{Caused, FeatureError, Lip, LipCause, Rim, Stage, raise_band, rim_band};
 
 fn doc() -> Document {
     Document::default()
@@ -525,8 +525,17 @@ fn a_band_up_to_the_rim_keeps_its_short_sides() {
         area,
         "the band up to the rim",
     );
-    // moved out by more than the short side holds, that side is closed
-    assert_eq!(band(1.0).unwrap_err(), LipCause::OffsetClosesEdge);
+    // moved out by less than the short side holds it is still there, by more it is closed
+    let mitres = 5.0 - 2.0 * (2.0_f64.sqrt() - 1.0);
+    for free in [1e-9, 1e-6, 1e-4] {
+        let want = area + free * round + free * free * mitres;
+        let got = band(free).unwrap().region.area();
+        near(got, want, &format!("{free} past the rim"));
+    }
+    for free in [3e-4, 1.0] {
+        let got = band(free).unwrap_err();
+        assert_eq!(got, LipCause::OffsetClosesEdge, "{free} past the rim");
+    }
 }
 
 /// A short side between two round corners is moved as a whole: a band goes round it at any width
@@ -543,5 +552,143 @@ fn a_band_keeps_a_short_side_between_round_corners() {
             let want = area(20.0, y, 1.0) - area(20.0 - w, y - w, 1.0 - w);
             near(band.region.area(), want, &format!("{y}, {w} wide"));
         }
+    }
+}
+
+/// What a lip leaves of a cut corner is kept while it is no thinner than the resolution, whatever
+/// the body's size, and is closed below it.
+#[test]
+fn a_band_keeps_an_edge_down_to_the_resolution() {
+    let at = (18.0, 0.0, 4.0);
+    // 1200 less the cut corners, less the far edge's rectangle and its own cut corners
+    let want = |cut: f64, w: f64, left: f64| {
+        1200.0 - 2.0 * cut * cut - ((40.0 - 2.0 * w) * (30.0 - 2.0 * w) - 2.0 * left * left)
+    };
+    let cut_rim = |cut: f64| {
+        let opening = polygon(&[(-16.0, -11.0), (-16.0, 11.0), (16.0, 11.0), (16.0, -11.0)]);
+        rim(polygon(&chamfered(20.0, 15.0, cut)), opening, 4.0)
+    };
+    let took = 2.0 - 2.0_f64.sqrt();
+    let on = |length: f64| {
+        let left = length / 2.0_f64.sqrt();
+        (cut_rim(took + left), took + left, left)
+    };
+    for length in [3e-4, 5e-5, 2e-5, 1.01e-5] {
+        let (body, cut, left) = on(length);
+        let got = both(&body, at, 1.0, Rim::Outer);
+        near(
+            got.unwrap(),
+            want(cut, 1.0, left),
+            &format!("{length} left"),
+        );
+    }
+    for length in [9.9e-6, 5e-6, 0.0, -1e-4] {
+        let got = both(&on(length).0, at, 1.0, Rim::Outer);
+        assert_eq!(got, Err("offset_closes_edge".to_owned()), "{length} left");
+    }
+    // corners cut by 1: the bevel ends at this width
+    let gone = 1.0 / took;
+    let body = cut_rim(1.0);
+    for before in [0.001, 0.000_25] {
+        let w = gone - before;
+        let got = both(&body, at, w, Rim::Outer).unwrap();
+        near(
+            got,
+            want(1.0, w, before * took),
+            &format!("{before} before"),
+        );
+    }
+    let got = both(&body, at, gone + 0.000_25, Rim::Outer);
+    assert_eq!(got, Err("offset_closes_edge".to_owned()));
+}
+
+/// Where just the resolution is left of an edge the band is raised with it, once the corners round
+/// to no less. Where they round to a hair less, the offset still keeps the edge, but the body's own
+/// check refuses it by name, and the footprint is no region, which takes no side of just the
+/// resolution. PF11884 lifts that; then both have the area asked for here.
+#[test]
+fn a_band_that_leaves_just_the_resolution_is_raised() {
+    let opening = polygon(&[(-16.0, -11.0), (-16.0, 11.0), (16.0, 11.0), (16.0, -11.0)]);
+    let on = |length: f64| {
+        let left = length / 2.0_f64.sqrt();
+        let cut = 2.0 - 2.0_f64.sqrt() + left;
+        let body = rim(polygon(&chamfered(20.0, 15.0, cut)), opening.clone(), 4.0);
+        (body, cut, left)
+    };
+    let up = |body: &Brep| raised(body, &lip((18.0, 0.0, 4.0), 1.0, 3.0, Rim::Outer));
+    // more by a hundred-millionth of itself, past the rounding of the corners
+    let (body, cut, left) = on(1e-5 * (1.0 + 1e-8));
+    let added = (volume(&up(&body).unwrap()) - volume(&body)) / 3.0;
+    let want = 1200.0 - 2.0 * cut * cut - (38.0 * 28.0 - 2.0 * left * left);
+    near(added, want, "the resolution left");
+    let body = on(1e-5).0;
+    let refused = cause(up(&body).unwrap_err());
+    assert!(matches!(refused, LipCause::Finish(_)), "{refused:?}");
+    let at = Point3::new(18.0, 0.0, 4.0);
+    let drawn = rim_band(&body, at, 1.0, 0.0, Rim::Outer, &doc());
+    assert_eq!(drawn.unwrap_err(), LipCause::Profile);
+}
+
+/// The outline of a comb, teeth 6 wide, 4 apart and 20 high on a base 20 high, the last tooth
+/// `neck` wide in the lower half of it.
+fn comb(teeth: u32, neck: f64) -> Vec<(f64, f64)> {
+    let end = 10.0 * f64::from(teeth) - 4.0;
+    let mut c = vec![(0.0, 0.0), (end, 0.0)];
+    for i in (1..teeth).rev() {
+        let x = 10.0 * f64::from(i);
+        let from = if i + 1 == teeth {
+            None
+        } else {
+            Some((x + 6.0, 20.0))
+        };
+        c.extend(from);
+        c.extend([(x + 6.0, 40.0), (x, 40.0), (x, 20.0)]);
+    }
+    if neck < 6.0 {
+        c.extend([(neck, 20.0), (neck, 30.0), (6.0, 30.0)]);
+    } else {
+        c.push((6.0, 20.0));
+    }
+    c.extend([(6.0, 40.0), (0.0, 40.0)]);
+    c
+}
+
+/// A lip on a small budget, or stopped, ends there by its cause: also where its far edge crosses
+/// itself, and where a long far edge is clear all the way.
+#[test]
+fn the_check_of_the_far_edge_is_paid_for_and_stops() {
+    let go = |body: &Brep, budget: u64, stopped: bool| {
+        let doc = doc();
+        let (settings, mut scratch) = (Settings::new().with_budget(budget), Scratch::new());
+        let stop = Stop::new();
+        if stopped {
+            stop.set();
+        }
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        raise_band(body, &lip((2.0, 2.0, 4.0), 1.6, 3.0, Rim::Outer), &mut cx)
+            .map(|_| ())
+            .map_err(|e| (e.step().stage, e.name()))
+    };
+    let spent = Err((Stage::Select, "budget_exhausted"));
+    for (teeth, neck) in [(4, 3.0), (60, 3.0), (4, 6.0), (60, 6.0)] {
+        let outline = comb(teeth, neck);
+        let edges = outline.len() as u64;
+        let hole = polygon(&[(9.0, 6.0), (9.0, 14.0), (12.0, 14.0), (12.0, 6.0)]);
+        let body = rim(polygon(&outline), hole, 4.0);
+        let what = format!("{teeth} teeth, {neck}");
+        // 1.6 from either side is more than a neck of 3, and less than a tooth of 6
+        let whole = go(&body, u64::MAX, false);
+        if neck < 3.2 {
+            assert_eq!(whole, Err((Stage::Select, "profile")), "{what}");
+            // the crossing is at the last edges, found for work that goes with their number
+            assert_eq!(go(&body, 40 * edges, false), whole, "{what}");
+        } else {
+            assert_eq!(whole, Ok(()), "{what}");
+        }
+        for budget in [0, edges, 2 * edges, 3 * edges] {
+            assert_eq!(go(&body, budget, false), spent, "{what}, {budget}");
+        }
+        let stopped = Err((Stage::Select, "cancelled"));
+        assert_eq!(go(&body, u64::MAX, true), stopped, "{what}");
     }
 }
