@@ -7,10 +7,13 @@
 //! points hold it without its being named, in either order of the feet.
 
 use scx_num::interval::Ivl;
+use scx_num::ring::Ring;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
-use super::{Hom, Layout, OFF_LINES, Radii, exact_controls, section_controls, station_solved_on};
+use super::{
+    Hom, Layout, OFF_LINES, Over, Radii, Ser, exact_controls, section_controls, station_solved_on,
+};
 use crate::blend::section::SectionMemo;
 use crate::blend::{Blend, Station};
 
@@ -20,8 +23,8 @@ use crate::blend::{Blend, Station};
 const HALVINGS: usize = 10;
 
 /// The Taylor coefficients of the station taken: a touch circle's centre is read by the
-/// centre's first derivative along the spine.
-const ORDER: usize = 2;
+/// centre's first derivative along the spine, and the heights' own rate is read with it.
+const ORDER: usize = 3;
 
 /// The surface of an end face a section is held to ([`Blend::section_behind`]).
 #[derive(Debug, Clone, Copy)]
@@ -76,23 +79,57 @@ impl Blend {
         wall: &SectionWall,
         clear: f64,
     ) -> bool {
-        let Some((ts, x, ov)) = self.stretch(over, mid, ends) else {
+        let Some(whole) = self.stretch(over, mid, ends) else {
             return false;
         };
+        let o = mid.centre() - Point3::ORIGIN;
+        let Some(forms) = self.wall_forms(&whole, o, wall, clear) else {
+            return false;
+        };
+        // the same at `mid` alone, on the same branch: its root lies in the box that holds one
+        let m = mid.t();
+        let middle = self
+            .stretch([m.next_down(), m.next_up()], mid, [mid, mid])
+            .filter(|(_, _, ov)| {
+                (ov.root.iter().zip(&whole.2.region)).all(|(a, b)| b.lo <= a.lo && a.hi <= b.hi)
+            })
+            .and_then(|at| self.wall_forms(&at, o, wall, clear));
+        let step = whole.0 - Ivl::from(m);
+        forms.iter().enumerate().all(|(i, form)| {
+            let at = middle.as_ref().and_then(|f| f.get(i));
+            let tight: Vec<Ivl> = form
+                .iter()
+                .enumerate()
+                .map(|(k, c)| {
+                    // the value at the middle and the rate from there keep what a height's parts
+                    // have in common along the spine: the bound closes with the stretch squared
+                    at.and_then(|f| f.get(k))
+                        .and_then(|v| c.at(0).meet(v.at(0) + c.at(1) * step))
+                        .unwrap_or_else(|| c.at(0))
+                })
+                .collect();
+            below_zero(&tight, HALVINGS)
+        })
+    }
+
+    /// [`forms`] over a stretch of stations ([`Blend::stretch`]), as series in the spine's
+    /// parameter about each of its places.
+    fn wall_forms(
+        &self,
+        (ts, x, ov): &(Ivl, [f64; 4], Over),
+        o: Vec3,
+        wall: &SectionWall,
+        clear: f64,
+    ) -> Option<Vec<Vec<Ser>>> {
         let layout = self.halved_layout();
         let order = match layout {
             Layout::Smooth(_) => super::KNOT_ORDER,
             _ => ORDER,
         };
-        let o = mid.centre() - Point3::ORIGIN;
-        station_solved_on(self, ts, Approach::Above, x, OFF_LINES, &ov, order)
-            .and_then(|sol| {
-                exact_controls(self, layout, &sol, o, Radii::Apart, &mut SectionMemo::new()).ok()
-            })
-            .is_some_and(|q| {
-                let q: Vec<_> = q.iter().map(|h| h.map(|c| c.at(0))).collect();
-                behind(&q, layout, o, wall, clear)
-            })
+        let sol = station_solved_on(self, *ts, Approach::Above, *x, OFF_LINES, ov, order)?;
+        let memo = &mut SectionMemo::new();
+        let q = exact_controls(self, layout, &sol, o, Radii::Apart, memo).ok()?;
+        forms(&q, layout, o, wall, clear, Ser::constant)
     }
 
     /// The net's form, a circle in its two halves: they hold at any angle short of a half turn.
@@ -105,10 +142,26 @@ impl Blend {
 }
 
 /// Whether the section of the homogeneous control points `q` about `o`, for every value they
-/// hold, lies on the material's side of `wall` by more than `clear`: a polynomial with the sign
-/// of its height over the wall moved back by `clear` is below zero, and its weight above it.
+/// hold, lies on the material's side of `wall` by more than `clear`: each of its [`forms`] is
+/// below zero.
 fn behind(q: &[Hom<Ivl>], layout: Layout, o: Vec3, wall: &SectionWall, clear: f64) -> bool {
-    let zero = Ivl::from(0.0);
+    forms(q, layout, o, wall, clear, |x| x)
+        .is_some_and(|f| f.iter().all(|c| below_zero(c, HALVINGS)))
+}
+
+/// The Bernstein coefficients of the polynomials down the section of the homogeneous control
+/// points `q` about `o` that are all below zero where it lies on the material's side of `wall` by
+/// more than `clear`: for each of its pieces the height over the wall moved back by `clear`, and
+/// the weight, turned. `None` for no such wall.
+fn forms<T: Ring>(
+    q: &[Hom<T>],
+    layout: Layout,
+    o: Vec3,
+    wall: &SectionWall,
+    clear: f64,
+    lift: impl Fn(Ivl) -> T,
+) -> Option<Vec<Vec<T>>> {
+    let zero = T::lift(0.0);
     let from = |origin: Point3| o.map(Ivl::from) - (origin - Point3::ORIGIN).map(Ivl::from);
     // the first and last control points of each piece down the section
     let pieces: &[[usize; 2]] = if layout == Layout::TwoArcs {
@@ -116,15 +169,14 @@ fn behind(q: &[Hom<Ivl>], layout: Layout, o: Vec3, wall: &SectionWall, clear: f6
     } else {
         &[[0, layout.controls() - 1]]
     };
-    pieces.iter().all(|&[a, b]| {
-        let Some(q) = q.get(a..=b) else {
-            return false;
-        };
-        let weight: Vec<Ivl> = q.iter().map(|h| zero - h[3]).collect();
-        let height: Vec<Ivl> = match *wall {
+    let mut all = Vec::with_capacity(2 * pieces.len());
+    for &[a, b] in pieces {
+        let q = q.get(a..=b)?;
+        all.push(match *wall {
             // the height, times the normal's length
             SectionWall::Plane { origin, out } => {
-                let base = from(origin).dot(out) + Ivl::from(clear) * out.norm();
+                let base = lift(from(origin).dot(out) + Ivl::from(clear) * out.norm());
+                let out = out.map(&lift);
                 q.iter()
                     .map(|&[x, y, z, w]| Vec3::new(x, y, z).dot(out) + w * base)
                     .collect()
@@ -137,41 +189,46 @@ fn behind(q: &[Hom<Ivl>], layout: Layout, o: Vec3, wall: &SectionWall, clear: f6
                 radius,
                 within,
             } => {
-                let base = from(origin);
                 let held = Ivl::from(radius) + Ivl::from(if within { -clear } else { clear });
                 if held.lo <= 0.0 {
-                    return false;
+                    return None;
                 }
-                let square = held.square() * axis.dot(axis);
-                let arm: Vec<(Vec3<Ivl>, Ivl)> = q
+                let base = from(origin).map(&lift);
+                let square = lift(held.square() * axis.dot(axis));
+                let axis = axis.map(&lift);
+                let arm: Vec<(Vec3<T>, T)> = q
                     .iter()
-                    .map(|&[x, y, z, w]| ((Vec3::new(x, y, z) + base * w).cross(axis), w))
+                    .map(|&[x, y, z, w]| {
+                        let at = Vec3::new(x + base.x * w, y + base.y * w, z + base.z * w);
+                        (at.cross(axis), w)
+                    })
                     .collect();
                 product(&arm, |&(a, w), &(b, v)| {
                     let past = a.dot(b) - w * v * square;
                     if within { past } else { zero - past }
                 })
             }
-        };
-        below_zero(&height, HALVINGS) && below_zero(&weight, HALVINGS)
-    })
+        });
+        all.push(q.iter().map(|h| zero - h[3]).collect());
+    }
+    Some(all)
 }
 
 /// The Bernstein coefficients of `sum f(a_i, a_j) B_i B_j`, the `B` those of as many controls as
 /// `a` has.
-fn product<T>(a: &[T], f: impl Fn(&T, &T) -> Ivl) -> Vec<Ivl> {
+fn product<A, T: Ring>(a: &[A], f: impl Fn(&A, &A) -> T) -> Vec<T> {
     // small whole numbers: exact
     let choose = |n: usize, k: usize| (0..k).fold(1, |c, i| c * (n - i) / (i + 1)) as f64;
     let d = a.len().saturating_sub(1);
-    let mut out = vec![Ivl::from(0.0); 2 * d + 1];
+    let mut out = vec![T::lift(0.0); 2 * d + 1];
     for (i, x) in a.iter().enumerate() {
         for (y, (j, to)) in a.iter().zip(out.iter_mut().skip(i).enumerate()) {
-            *to = *to + Ivl::from(choose(d, i) * choose(d, j)) * f(x, y);
+            *to = *to + T::lift(choose(d, i) * choose(d, j)) * f(x, y);
         }
     }
     out.iter()
         .enumerate()
-        .map(|(k, &c)| c / Ivl::from(choose(2 * d, k)))
+        .map(|(k, &c)| c / T::lift(choose(2 * d, k)))
         .collect()
 }
 
