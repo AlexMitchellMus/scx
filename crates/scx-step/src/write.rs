@@ -44,6 +44,7 @@
 //! - **Scans.** [Point clouds](WriteOptions::with_scans) follow their part's
 //!   placements. Coordinates and normal directions stay local. Normals, colours and
 //!   intensities can travel together or separately in AP242 edition 2 or later.
+//!   An optional [scanner](Scanner) records the acquisition frame separately.
 //! - **Composite parts.** [`write_composite`] takes the layers of the parts beside them: laminate
 //!   tables, plies, cores, materials and fibre directions ([`composite`]).
 //!
@@ -126,7 +127,7 @@ pub use mesh::{Mesh, MeshCause, MeshFace, MeshLinks, UnresolvedMeshLink};
 pub use nets::{KeptNets, NetPlace, NewItem, Unnamed, WrittenNet, WrittenNets};
 pub use primitive::PrimitiveCause;
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
-pub use scan::{Scan, ScanCause, ScanChannel};
+pub use scan::{Scan, ScanCause, ScanChannel, Scanner};
 pub use style::{BadColour, Colour, OccurrenceStyle, StyleFault, style};
 pub use sweep::{Sweep, SweepCause};
 pub use topology::{Layout, Piece, layout, sheet};
@@ -640,7 +641,8 @@ pub struct Written {
     /// Each mesh written, by its index in [`WriteOptions::meshes`], and its
     /// `TESSELLATED_SOLID` or `TESSELLATED_SHELL`.
     pub meshes: Vec<(usize, u64)>,
-    /// Each scan by its index in [`WriteOptions::scans`] and its `POINT_CLOUD_DATASET`.
+    /// Each scan by its index in [`WriteOptions::scans`] and its representation item
+    /// (`SCAN_3D_MODEL` with a scanner, otherwise the point cloud dataset).
     pub scans: Vec<(usize, u64)>,
     /// The edges, vertices and procedural faces (their nets' gaps, PF1477) written whose
     /// accuracy is worse than the resolution.

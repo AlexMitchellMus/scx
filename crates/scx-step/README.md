@@ -95,18 +95,18 @@ are all supplied values. Nonzero direction ratios give unit normals on read. A s
 or long list, a non-finite direction ratio or a non-finite intensity refuses the write
 with the scan index and the affected channel.
 
-To check a scan export, give two acquisitions the same local points and different
-devices, axes and intensities. Move the part and follow each device reference back
-to its own dataset. The device axes stay local. With a quarter turn about Z and a
-translation of 30 mm along X, the point (3, 0, 0) reaches (30, 3, 0) mm. Removing
-one device must leave both sets of samples and the other device intact.
+Set `scan.scanner` to `Some(write::Scanner::new(name, identification, location))`
+to record the device. Its frame is local to the scan. The origin and optional
+positive `uncertainty` are in millimetres. Only the part placement moves the points.
+`Written::scans` gives the id of the `SCAN_3D_MODEL` that links the device to its
+dataset. Without a device it gives the dataset id directly.
 
 `WriteOptions::with_scans` takes the scans and a total limit. Three points with all
 three channels cost twelve entries, even if the part occurs twice. All files of a
 split export share the limit. The reader's separate ceiling on points still applies.
 AP242 editions 2 to 4 hold any combination of these channels in one dataset. Edition
 1 leaves out the entire scan and reports it, or refuses the write in strict mode or
-if no geometry would remain. Acquisition device records are outside this interface.
+if no geometry would remain.
 
 ## Cubic Bézier triangles in AP242
 
