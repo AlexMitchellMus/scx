@@ -45,7 +45,15 @@ fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
 
 /// Two unit blocks that share the line `x = y = 1`.
 fn blocks() -> Brep {
-    let (a, b) = (block([0.0; 3], [1.0; 3]), block([1.0, 1.0, 0.0], [1.0; 3]));
+    blocks_at(0.0)
+}
+
+/// [`blocks`] moved up by `z`.
+fn blocks_at(z: f64) -> Brep {
+    let (a, b) = (
+        block([0.0, 0.0, z], [1.0; 3]),
+        block([1.0, 1.0, z], [1.0; 3]),
+    );
     op(&a, &b, BooleanOp::Union)
 }
 
@@ -189,7 +197,12 @@ fn cut_at(body: &Brep, e: EdgeId, at: &[f64]) -> Brep {
 
 /// The blocks apart, with the edge of each on the line.
 fn apart() -> (Brep, Vec<EdgeId>) {
-    let body = blocks();
+    apart_at(0.0)
+}
+
+/// [`apart`] moved up by `z`.
+fn apart_at(z: f64) -> (Brep, Vec<EdgeId>) {
+    let body = blocks_at(z);
     let line = on_line(&body)[0];
     let split = with_cx(|cx| split_touching_edge(&body, line, TouchSide::Material, cx));
     let split = split.unwrap().unwrap();
@@ -238,6 +251,43 @@ fn cuts_within_the_zone_are_one_and_a_longer_run_is_refused() {
         with_cx(|cx| join_touching_edges(&run, &on_line(&run), cx)).unwrap_err(),
         LocalError::Refused(LocalRefusal::Fans(FanRefusal::Order))
     );
+}
+
+/// Cuts on the two sides `d` apart, on blocks moved up by `z`: far from the origin a point's rounding
+/// may store the two a little further apart than the curve is long between them. They are one place, two,
+/// or refused, and never an edge shorter than the zone.
+#[test]
+fn cuts_about_the_zone_apart_leave_no_short_edge_far_from_the_origin() {
+    let far = f64::from(1_u32 << 28);
+    for (d, z, want) in [
+        (5e-6, 0.0, Some(2)),
+        (5e-6, 65536.0, Some(2)),
+        (5e-6, far, Some(2)),
+        (9.99e-6, 0.0, Some(2)),
+        (9.99e-6, 65536.0, Some(2)),
+        (9.99e-6, far, None),
+        (9.999_999e-6, 0.0, Some(2)),
+        (9.999_999e-6, 65536.0, None),
+        (9.999_999e-6, far, None),
+        (12e-6, 0.0, Some(3)),
+        (12e-6, 65536.0, Some(3)),
+        (12e-6, far, Some(3)),
+    ] {
+        let (body, sides) = apart_at(z);
+        let near = cut_at(&cut_at(&body, sides[0], &[0.25]), sides[1], &[0.25 + d]);
+        let line = on_line(&near);
+        assert_eq!(line.len(), 4, "{d} at {z}");
+        let back = with_cx(|cx| join_touching_edges(&near, &line, cx));
+        let Some(want) = want else {
+            let order = LocalError::Refused(LocalRefusal::Fans(FanRefusal::Order));
+            assert_eq!(back.unwrap_err(), order, "{d} at {z}");
+            continue;
+        };
+        let back = back.unwrap().unwrap().body;
+        assert_eq!(on_line(&back).len(), want, "{d} at {z}");
+        let found = with_cx(|cx| scx_check::check(&back, cx, Scope::Full)).unwrap();
+        assert!(found.list.is_empty(), "{d} at {z}: {found:?}");
+    }
 }
 
 /// `f` on a grant of `limit` units, with what its scratch was charged.
