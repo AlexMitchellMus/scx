@@ -564,6 +564,66 @@ fn a_torus_box_s_cut_curves_round_at_every_size_with_proofs() {
     at_every_size(Proofs::Prove, &sizes);
 }
 
+/// The two upper cut curves of the upright at `(-half, half)` alone, rounded 0.25 (row `PF11522`):
+/// the two cut curves beyond, not asked for, run on past their old ends to the rounds. Each ends
+/// a few units in the last place off the last knot of its own curve, and the curve joined there
+/// kept a span of that length: no tangent, or a kink, at the old vertex (13 of these sizes had it
+/// before the row under Sample, 15.3 to 15.7 built with it since). Clean, with no such span in
+/// any edge.
+fn two_curves(proofs: Proofs, halves: &[f64]) {
+    for &half in halves {
+        let b = body_of(half);
+        let mut picks = picks_of(half).0;
+        picks.retain(|p| {
+            p[2] > 0.0 && ((p[0] == -half && p[1] > 0.0) || (p[1] == half && p[0] < 0.0))
+        });
+        assert_eq!(picks.len(), 2);
+        let ask = scx_blend::BlendAsk {
+            edges: edges_at(&b, &picks),
+            size: scx_blend::Size::Radius(mm(0.25)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        let done = with_proofs(proofs, |cx| {
+            scx_blend::blend_with(&b, &[ask], &scx_blend::BlendOptions::default(), cx)
+        });
+        let body = done
+            .map_err(|e| format!("half {half}: {e}"))
+            .unwrap()
+            .done
+            .body;
+        let report = with_cx(|cx| scx_check::check(&body, cx, Scope::Full).unwrap());
+        assert!(report.is_clean(), "half {half}: {report:?}");
+        assert_eq!(report.class, Class::Solid);
+        for e in body.edges() {
+            if let scx_brep::EdgeShape::Curve { curve, .. } = e.shape()
+                && let scx_curve::Curve::Nurbs(n) = curve
+            {
+                let spans = n
+                    .knots()
+                    .iter()
+                    .zip(n.knots().iter().skip(1))
+                    .map(|(a, b)| b - a);
+                let least = spans.filter(|&w| w > 0.0).fold(f64::INFINITY, f64::min);
+                assert!(least > 1e-9, "half {half}, {}: {least:e}", e.id());
+            }
+        }
+        if half == 15.4 {
+            // solidcore's
+            assert!((vol(&body) - 8_197.546_618).abs() < 1e-4, "{}", vol(&body));
+        }
+    }
+}
+
+#[test]
+fn two_cut_curves_of_a_torus_box_round_with_no_fault_where_the_others_run_on() {
+    two_curves(Proofs::Sample, &[15.4, 15.7, 16.0, 17.0]);
+}
+
+#[test]
+fn two_cut_curves_of_a_torus_box_round_with_no_fault_where_the_others_run_on_proving() {
+    two_curves(Proofs::Prove, &[15.5, 17.0]);
+}
+
 /// The same in a mirror, its curves asked for in the other order: every rib's rounds change
 /// sides and each turn's branch may be read from its other end. The rib leaves its side point
 /// 90.6 degrees off the chord to the rails' crossing (89.4 the other way), so its way there is
