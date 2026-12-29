@@ -10042,6 +10042,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF10754): builds both sizes and, leaning, up to 10.95, where the wall's contact reaches the boss's top; larger ones are refused as too large.
 - Evidence: crates/scx-blend/tests/foot_in_arcs_past_sides.rs.
 
+### `sharp-foot-round-past-a-plates-edge-refused`
+
+**A foot's round is refused where two walls' bands meet past the plate's edge.**
+
+- Input: a cube of 20, on its top a boss 10 high, its walls leaning in 5 degrees, its foot rounded: a triangle in the circle of radius 6 (its corner reaches the edge at r 2.183), or a square of 12 (r 4.365).
+- Truth: the mitred round both kernels build on the top, kept within the cube's sides carried on up, one integral over the height: triangle 8380.506185 (r 2.4), 8402.530465 (r 3), 8519.740304 (r 5); square 9481.392499 (r 5).
+- solidcore (58b1877ee3, run on the case lab): the triangle fails from r 2.4 on (`BlendFailed`) and builds at 2 (8368.977902). An older one (12-20) answers the same, and refuses the square at r 5 (`TooLarge`).
+- scx (PF10771): builds these, each equal to the integral.
+- Evidence: crates/scx-blend/tests/sharp_foot_past_sides.rs.
+
 ### `pin-three-rounds-over-a-groove-floor-short`
 
 **A round that goes from a groove's floor over the round in its foot and up a wall takes too much.**
