@@ -9763,6 +9763,7 @@ fn blend_turned(
     }
     // rule B's ties build past their bands' meeting (rows PF3326, PF3953, PF4209)
     let carry = opts.taken_whole == TakenWhole::Carry;
+    let began = Began::now(cx);
     let built = match blend_after(body, asks, opts, earlier, cx) {
         // row PF4208: an overflow (row BL16) where two asked edges' bands meet on a face they
         // share below the asked size is too large for that face, not unported: the pin
@@ -9796,16 +9797,17 @@ fn blend_turned(
         }
         built => built,
     };
-    answered(built, body, asks, opts, cx)
+    answered(built, body, asks, opts, began, cx)
 }
 
 /// What [`blend_turned`] answers for `built`: a failed build that the pin names a size for is
-/// refused with that size, any other as it is.
+/// refused with that size, any other as it is. The build `began` there.
 fn answered(
     built: Result<Blended, InsertError>,
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    began: Began,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let carry = opts.taken_whole == TakenWhole::Carry;
@@ -10035,13 +10037,14 @@ fn answered(
         ) => {
             let corners = body.edge(edge).map_or_else(Vec::new, |x| x.ends().to_vec());
             // row PF1992: a held chamfer's stations fold where its foot stands farther off the edge
-            // than the edge's radius of curvature there: its size alone, no fit named
+            // than the edge's radius of curvature there. For an equal chamfer the size at which
+            // it first does, sampled, is named less the margin, with where (row PF11519)
             let held = matches!(e, InsertError::Plan(_))
                 && (asks.iter().find(|a| a.edges.contains(&edge)))
                     .is_some_and(|a| a.size.held_law(a.section));
             Err(match corners_fit(body, asks, &corners, cx) {
                 Ok(Some(refused)) => refused,
-                Ok(None) if held => InsertError::too_large(edge, 0.0),
+                Ok(None) if held => bend_refused(body, asks, edge, began, cx),
                 Ok(None) => e,
                 Err(stopped) => stopped,
             })
@@ -11072,6 +11075,79 @@ fn shared_vertices(body: &Brep, asks: &[BlendAsk]) -> Vec<VertexId> {
         }
     }
     shared
+}
+
+/// The refusal of a held chamfer whose foot runs back along `edge` ([`bend_named`]). It is part of
+/// the blend, which `began` before it was built: it has what that left of the budget, and what it
+/// spends is noted.
+fn bend_refused(
+    body: &Brep,
+    asks: &[BlendAsk],
+    edge: EdgeId,
+    began: Began,
+    cx: &mut Cx<'_>,
+) -> InsertError {
+    let mut left = cx.budget();
+    left.record(worked(cx).saturating_sub(began.work));
+    let named = crate::balance::noted(&mut left, cx, |budget, cx| {
+        let zone = cx.doc.resolution().approx();
+        bend_named(body, asks, edge, zone, budget, cx.stop)
+    });
+    named.unwrap_or_else(|stopped| stopped)
+}
+
+/// The refusal of a held chamfer whose foot runs back along `edge`: where it is an equal one, the
+/// sampled bend fit ([`crate::fit::bend_fit`]) less the accuracy margin, and where that foot stands
+/// still, checked by planning the asks at it; else no size. At a size short of the bend another wall
+/// may be in the chamfer's way already (`crossed_bores`' waist), and none is named. The check is a
+/// screen: a plan at the size does not show that it builds, nor the fit that no larger one does.
+/// perf: PF11519: one more plan, on this refusal only.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn bend_named(
+    body: &Brep,
+    asks: &[BlendAsk],
+    edge: EdgeId,
+    zone: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<InsertError, InsertError> {
+    let none = InsertError::too_large(edge, 0.0);
+    // the asks read for the edge, and copied below
+    stop.check()?;
+    budget.charge(asks.iter().map(|a| 1 + a.edges.len() as u64).sum())?;
+    let asked = asks.iter().find(|a| a.edges.contains(&edge));
+    let (Some(e), Some(crate::Size::Chamfer(crate::Chamfer::Equal(d)))) =
+        (body.edge(edge), asked.map(|a| &a.size))
+    else {
+        return Ok(none);
+    };
+    let Some((fit, site)) = crate::fit::bend_fit(body, edge, d.mm(), budget, stop)? else {
+        return Ok(none);
+    };
+    let mut least = LeastFit::default();
+    let (accuracy, open) = (crate::chain::accuracy(body, e), crate::fit::Bound::Open);
+    least.offer(edge, d.mm(), fit, accuracy, site, open);
+    let Some(refused) = least.refusal() else {
+        return Ok(none);
+    };
+    let InsertError::TooLarge { fits, .. } = refused else {
+        return Ok(refused);
+    };
+    if fits <= 0.0 {
+        return Ok(none);
+    }
+    let mut at_fit = asks.to_vec();
+    for a in at_fit.iter_mut().filter(|a| a.edges.contains(&edge)) {
+        a.size = crate::Size::Chamfer(crate::Chamfer::Equal(Length::from_mm(fits)));
+    }
+    match crate::plan::plan(body, &at_fit, zone, budget, stop) {
+        Ok(_) => Ok(refused),
+        Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => Err(InsertError::Plan(e)),
+        Err(_) => Ok(none),
+    }
 }
 
 /// The pin's `FilletExecutive::refuse_corner_past_its_face` (#20359): two rounds that roll
@@ -13243,7 +13319,18 @@ pub(crate) fn along_every_link(body: &Brep, chain: &crate::Chain, face: FaceId) 
 /// Row `BL63d`: the chain of a plan of several chains that [`off_not_line`] would take
 /// alone: `e` is the crease's `NotLine` refusal, the plan's one `Off` overflow is that chain's,
 /// the chain is convex and the face it runs off is a face of every link of it.
-fn off_among(body: &Brep, plan: &Plan, asks: &[BlendAsk], e: &InsertError) -> Option<usize> {
+///
+/// # Errors
+///
+/// A spent budget or a stop: each overflow, and each edge of that chain, is paid for before it is read.
+pub(crate) fn off_among(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    e: &InsertError,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<usize>, InsertError> {
     if plan.chains().len() < 2
         || !matches!(
             e,
@@ -13253,21 +13340,31 @@ fn off_among(body: &Brep, plan: &Plan, asks: &[BlendAsk], e: &InsertError) -> Op
             }
         )
     {
-        return None;
+        return Ok(None);
     }
-    let mut offs = plan.overflows().iter().filter_map(|o| match o {
-        Overflow::Off { chain, face, .. } => Some((*chain, *face)),
-        _ => None,
-    });
-    let (chain, face) = offs.next()?;
-    if offs.next().is_some() {
-        return None;
+    let mut off = None;
+    for o in plan.overflows() {
+        crate::flat::pay(1, budget, stop)?;
+        let Overflow::Off { chain, face, .. } = o else {
+            continue;
+        };
+        if off.replace((*chain, *face)).is_some() {
+            return Ok(None);
+        }
     }
-    let one = plan.chains().get(chain)?;
-    (one.bend() == Bend::Convex
-        && chord_ask(asks, one.ask())
-        && along_every_link(body, one.chain(), face))
-    .then_some(chain)
+    let Some((chain, face)) = off else {
+        return Ok(None);
+    };
+    let Some(one) = plan.chains().get(chain) else {
+        return Ok(None);
+    };
+    if one.bend() != Bend::Convex || !chord_ask(asks, one.ask()) {
+        return Ok(None);
+    }
+    for _ in one.chain().links().iter().flat_map(|l| l.pieces().iter()) {
+        crate::flat::pay(1, budget, stop)?;
+    }
+    Ok(along_every_link(body, one.chain(), face).then_some(chain))
 }
 
 /// Whether ask `ask` of `asks` is a chamfer (a [`scx_surface::blend::Section::Chord`]), the one section the
@@ -13296,6 +13393,11 @@ fn others_then_trimmed(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Blended>, InsertError> {
+    #[cfg(test)]
+    crate::crease_trim::corners::seen::enter(
+        crate::crease_trim::corners::seen::Route::OthersFirst,
+        cx.stop,
+    );
     let Some(round) = plan.chains().get(off) else {
         return Ok(None);
     };
@@ -14876,7 +14978,7 @@ fn finish_plan(
             Rolled::Refused(why) => refused = why,
         }
     }
-    let made = passes(body, &plan, &routes, asks, opts, cx, budget)
+    let made = passes(body, &plan, &routes, asks, opts, cx, budget, in_scratch)
         .and_then(|made| clear_of_walls((body, &plan, asks), made, budget, cx));
     match made {
         // a concave chain whose end face is split on its own plane, as a Roll-over's first pass
@@ -17569,7 +17671,8 @@ fn corner_point(body: &Brep, v: VertexId) -> Option<Point3> {
 }
 
 /// [`blend_once`]'s `plan` through its `routes`: one pass, or at a Mixed corner the concave
-/// rounds' and then the convex ones'.
+/// rounds' and then the convex ones'. `in_scratch` is left with what of `budget` a step has noted
+/// in the scratch itself.
 #[allow(clippy::too_many_arguments)]
 fn passes(
     body: &Brep,
@@ -17579,6 +17682,7 @@ fn passes(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
+    in_scratch: &mut u64,
 ) -> Result<Blended, InsertError> {
     let tolerance = cx.doc.resolution().approx();
     if !routes
@@ -17664,6 +17768,41 @@ fn passes(
             .ok_or(e),
             tried => tried,
         };
+        // row PF11521: chamfers that turn into each other at sharp corners, one of them not a line
+        // between planes, a foot over an edge of its face: that trim's too, each region taken
+        // away in turn. Chosen from the plan and the crease's refusal, which built nothing: a plan
+        // with a chain off its face that no corner turns at is row BL63d's below, any other it
+        // takes is its alone, and keeps the refusal where the trim comes to nothing
+        // perf: PF11521: only on that refusal, the corners' other edges read once
+        let tried = match tried {
+            Err(
+                e @ InsertError::Unrolled {
+                    why: RollWhy::NotLine { .. },
+                    ..
+                },
+            ) if crate::crease_trim::corners::meet(
+                body,
+                plan,
+                asks,
+                off_among(body, plan, asks, &e, budget, cx.stop)?,
+                budget,
+                cx.stop,
+            )
+            .map_err(InsertError::Plan)? =>
+            {
+                let noted = cx.scratch.charged();
+                let reads = (opts.reads(cx.settings.proofs), cx.promotes());
+                let made =
+                    crate::crease_trim::corners::corners_trim(body, plan, asks, reads, budget, cx);
+                // on `budget` already
+                *in_scratch += cx.scratch.charged().saturating_sub(noted);
+                match made? {
+                    Some(made) => Ok(made),
+                    None => return Err(e),
+                }
+            }
+            tried => tried,
+        };
         let (out, changes, made, corners) = match tried {
             // row BL63c: a round off its face from the start whose links are not lines
             // between planes is traced past its face and cut at the creases on sampled
@@ -17716,7 +17855,7 @@ fn passes(
                 }
                 // row BL63d: the same round with other chains apart from it: they are blended
                 // first, then the round is trimmed on that body
-                if let Some(off) = off_among(body, plan, asks, &e) {
+                if let Some(off) = off_among(body, plan, asks, &e, budget, cx.stop)? {
                     return match others_then_trimmed(body, plan, asks, off, opts, cx, budget)? {
                         Some(b) => Ok(settled(b, cx, mark)),
                         None => Err(e),
@@ -43677,7 +43816,8 @@ mod tests {
                 None,
             ));
             let asks = core::slice::from_ref(&ask);
-            answered(built, &cube, asks, &BlendOptions::default(), &mut cx)
+            let began = crate::insert::Began::now(&cx);
+            answered(built, &cube, asks, &BlendOptions::default(), began, &mut cx)
                 .unwrap_err()
                 .name()
         };

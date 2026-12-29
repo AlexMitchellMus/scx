@@ -1642,6 +1642,34 @@ mod tests {
                 "turn {turn}: {said:?}"
             );
             assert_eq!(owing, walls, "turn {turn}");
+            // review 1384V: whatever the grant, a pair left open for want of it says so, among the far
+            // pairs and the partners alike, and is never one the test could not decide
+            let all: Vec<_> = pairs.keys().copied().collect();
+            for (far, partners) in [(&all[..], &[][..]), (&[][..], &all[..])] {
+                let ask = |grant: u64| {
+                    let (mut budget, go) = (Budget::new(grant), Stop::new());
+                    let got = far_crossings(out, far, partners, March::PROVED, &mut budget, &go);
+                    (got.unwrap(), budget.used())
+                };
+                let (got, whole) = ask(u64::MAX);
+                assert!(got.0.is_empty() && got.1.is_empty(), "turn {turn}: {got:?}");
+                let step = usize::try_from(whole / 24 + 1).unwrap();
+                let mut lost = 0;
+                for grant in (0..whole).step_by(step).chain([whole - 1]) {
+                    let ((found, open), _) = ask(grant);
+                    assert!(found.is_empty(), "turn {turn}, {grant}: {found:?}");
+                    assert!(open.iter().all(|o| o.1), "turn {turn}, {grant}: {open:?}");
+                    lost += open.len();
+                }
+                assert!(lost >= all.len(), "turn {turn}: {lost}");
+                // and the check of the whole blend: the budget's end, or its answer at any grant
+                for grant in (0..4 * whole).step_by(4 * step) {
+                    let (said, owing) = owed(Budget::new(grant));
+                    let known = matches!(said, Ok(()) | Err(InsertError::Exhausted(_)));
+                    assert!(known, "turn {turn}, {grant}: {said:?}");
+                    assert!(owing.is_subset(&walls), "turn {turn}, {grant}: {owing:?}");
+                }
+            }
         }
     }
 

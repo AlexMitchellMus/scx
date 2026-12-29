@@ -1606,3 +1606,97 @@ point rim_round_1_3_nurbs
   expect ahead
   twin pin PF11516 verdict right=analytic
   equivalence required the same solid, its faces and curves stored as NURBS
+
+point rim_chamfer_past_next_edge
+  note The bore's rim chamfered 2.9 with the top edges of the flats beside it, a foot over the next edge: 70873.448644, an integral over the plan without a kernel, each foot along its own face (ruling D59). The pin's flats stand 5 straight across the bore, so its body is 3.17 less.
+  row PF11521
+  mode sample
+  param corner none
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 7.5
+  param flat none
+  param hole chamfer
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 2.9
+  param nurbs off
+  param side chamfer
+  param side_size 5.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10326.698552793181,"edges":45,"faces":17,"outcome":"valid","rank":4,"vertices":30,"volume":70870.27486810164}
+  expect truth 70873.448644 tol 0.0001 bug chamfer-section-chord-setback
+
+point rim_chamfer_past_next_edge_nurbs
+  note NURBS twin of rim_chamfer_past_next_edge: The bore's rim chamfered 2.9 with the top edges of the flats beside it, a foot over the next edge: 70873.448644, an integral over the plan without a kernel, each foot along its own face (ruling D59). The pin's flats stand 5 straight across the bore, so its body is 3.17 less.
+  row PF11521
+  mode sample
+  param corner none
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 7.5
+  param flat none
+  param hole chamfer
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 2.9
+  param nurbs on
+  param side chamfer
+  param side_size 5.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10326.698213164034,"edges":45,"faces":17,"outcome":"valid","rank":4,"vertices":30,"volume":70870.27486810352}
+  expect truth 70873.448644 tol 0.0001 bug chamfer-section-chord-setback
+
+point rim_chamfer_past_bend
+  note Brett's report, a measured failure: past about 2.6933 the bore's rim bends too tightly for the foot on the bore. Refused with the sampled bend fit less the accuracy margin, checked by planning (2.683288). The chamfer takes all its sections take (ruling 12-29), not built yet. The pin refuses from 1.5.
+  row PF11519
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param flat none
+  param hole chamfer
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 2.7
+  param nurbs off
+  param side none
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":7,"outcome":"blend_too_large","rank":0,"volume":null}
+
+point rim_chamfer_past_bend_nurbs
+  note NURBS twin of rim_chamfer_past_bend: Brett's report, a measured failure: past about 2.6933 the bore's rim bends too tightly for the foot on the bore. Refused with the sampled bend fit less the accuracy margin, checked by planning (2.683288). The chamfer takes all its sections take (ruling 12-29), not built yet. The pin refuses from 1.5.
+  row PF11519
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param flat none
+  param hole chamfer
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 2.7
+  param nurbs on
+  param side none
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":7,"outcome":"blend_too_large","rank":0,"volume":null}

@@ -151,7 +151,7 @@ pub(crate) fn proved_plane(
 
 /// Pays for the first read of `f`'s box before it is made: one unit for each use, and one for each pole of its
 /// image, or of the 3-D spline its image is a chart of.
-fn pay_boundary(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+pub(crate) fn pay_boundary(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
     for u in f.uses() {
         pay(1 + u.geom().stored_points(), budget, stop)?;
     }
@@ -180,7 +180,7 @@ pub(crate) fn pay_wall(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<
 
 /// A box that holds all of `f` ([`Face::uv_reach_by`]), `paid` told of the refinement of its boundary
 /// ([`Face::uv_box_by`]) before what the reach reads of it.
-fn reach_paid(
+pub(crate) fn reach_paid(
     f: Face<'_>,
     mut paid: impl FnMut(u64) -> Result<(), Halt>,
 ) -> Result<Option<Extent2d>, Halt> {
@@ -890,7 +890,7 @@ fn plane_over(
 }
 
 /// [`plane_over`] with the proved bound.
-fn plane_bound_over(
+pub(crate) fn plane_bound_over(
     s: &Surface,
     over: &Extent2d,
     acc: Accuracy,
@@ -2541,7 +2541,7 @@ fn edge_stays(before: &Brep, after: &Brep, edge: EdgeId, tol: f64) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_brep::{Document, UseGeom};
@@ -2600,12 +2600,9 @@ mod tests {
         whole_wall(f, acc, budget, stop)
     }
 
-    /// PF11516 (t2 1382H): a flat net between a cubic wave and the same wave a hair above it. Its boundary is
-    /// refined for far more than its stored numbers come to: their price alone, one unit more, or a grant
-    /// that ends in the refinement, or a stop there, ends the read with nothing kept, and a boundary read
-    /// before is paid for as one read now.
-    #[test]
-    fn a_thin_walls_boundary_is_paid_for_to_its_end() {
+    /// A flat net between a cubic wave and the same wave a hair above it, its boundary not read yet: that
+    /// is refined for far more than its stored numbers come to.
+    pub(crate) fn thin_wall() -> (Brep, FaceId) {
         let doc = Document::default();
         let settings = Settings::new();
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -2633,13 +2630,22 @@ mod tests {
         let made = scx_make::face(&plane, &scx_make::Bound::Region(region), &mut cx).unwrap();
         let id = made.faces;
         let over = made.body.face(id).unwrap().uv_box().unwrap();
-        let net = Arc::new(plane.to_nurbs(&over).unwrap());
-        let cold = || {
-            let mut fresh = made.body.edit();
-            fresh.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::clone(&net));
-            let done = fresh.finish_unoriented(&doc);
-            done.map_err(|u| u.cause).unwrap().0
-        };
+        let mut fresh = made.body.edit();
+        fresh.face_mut(id).unwrap().surface =
+            Surface::Nurbs(Arc::new(plane.to_nurbs(&over).unwrap()));
+        let done = fresh.finish_unoriented(&doc);
+        (done.map_err(|u| u.cause).unwrap().0, id)
+    }
+
+    /// PF11516 (t2 1382H): the boundary of [`thin_wall`]: its stored numbers'
+    /// price alone, one unit more, or a grant
+    /// that ends in the refinement, or a stop there, ends the read with nothing kept, and a boundary read
+    /// before is paid for as one read now.
+    #[test]
+    fn a_thin_walls_boundary_is_paid_for_to_its_end() {
+        let stop = Stop::new();
+        let id = thin_wall().1;
+        let cold = || thin_wall().0;
         let kept = |b: &Brep| b.face(id).unwrap().uv_box_is_read();
         let b = cold();
         let mut stored = Budget::unlimited();
