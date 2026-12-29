@@ -118,6 +118,18 @@ Patches that cross are not looked for. The ordinary import
 still reports an unsupported face because it cannot infer a producer's
 order. No exact or hybrid solid is built.
 
+## Datum precedence after an assembly edit
+
+Read a position tolerance's `Tolerance::datums` in order, primary first. Each entry is one
+compartment. Several references in a single compartment form a common datum. The order of
+the part's datum features and their Part 21 entity numbers do not give their precedence.
+
+The [shared plate tests](tests/write/shared_plate.rs) place one plate at 20 and 80 mm.
+They carry the imported PMI onto the plate with `pmi::on_bodies`, move the second use to
+85 mm and read the new AP242 edition 3 file. The same 8 mm bore has a different position
+requirement under A | B | C and A | C | B. Reversing the records or renumbering their
+references leaves the requirement unchanged.
+
 ## How it fits
 
 - Builds on [scx-num](../scx-num/README.md), [scx-nurbs](../scx-nurbs/README.md),
