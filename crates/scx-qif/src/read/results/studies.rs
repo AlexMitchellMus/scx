@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The plan and reports named by a simple study (QIF 3.0 `QIFStatistics`, issues 2534 and 2549).
+//! The plan and reports named by a simple study (QIF 3.0 `QIFStatistics`, issues 2534, 2549 and 2561).
 
 use super::{At, BTreeSet, Reader, ResourceError, Results, Skipped, Status, Unread};
 
@@ -13,6 +13,9 @@ pub struct SimpleStudyPlan {
     /// The intended sample count. A missing or unreadable count is named in
     /// [`Results::skipped`]. No result supplies a default.
     pub number_of_samples: Option<u64>,
+    /// Planned samples per subgroup, if stated. An unreadable or repeated
+    /// size is named in [`Results::skipped`] with the plan's ID.
+    pub subgroup_size: Option<u64>,
 }
 
 /// What a simple study's `StudyId` names. Only [`Self::Simple`] establishes a local link.
@@ -58,6 +61,9 @@ pub struct SimpleStudy {
     /// The reported positive sample count, independent of the number of reports.
     /// A missing or unreadable count is named in [`Results::skipped`].
     pub number_of_samples: Option<u64>,
+    /// Reported samples per subgroup, independent of the plan. An unreadable
+    /// or repeated size is named in [`Results::skipped`] with the result's ID.
+    pub subgroup_size: Option<u64>,
     /// The source choice, in the order the study gives it.
     pub inputs: StudyInputs,
 }
@@ -133,9 +139,23 @@ fn samples(at: Option<At<'_, '_>>) -> Option<u64> {
     at.and_then(|c| c.text().parse().ok()).filter(|n| *n > 0)
 }
 
+fn subgroup_size(record: At<'_, '_>, number: u32, unread: &mut Unread) -> Option<u64> {
+    let size = match record.only("SubgroupSize") {
+        Ok(None) => return None,
+        Ok(field) => samples(field),
+        Err(_) => None,
+    };
+    if size.is_none() {
+        unread.add(Some(record.name()), "SubgroupSize", Some(number));
+    }
+    size
+}
+
 fn plan(plan: At<'_, '_>, number: u32, unread: &mut Unread) -> SimpleStudyPlan {
-    for field in plan.children().filter(|c| c.name() != "NumberOfSamples") {
-        unread.add(Some(plan.name()), field.name(), Some(number));
+    for field in plan.children() {
+        if !matches!(field.name(), "NumberOfSamples" | "SubgroupSize") {
+            unread.add(Some(plan.name()), field.name(), Some(number));
+        }
     }
     let count = samples(plan.only("NumberOfSamples").ok().flatten());
     if count.is_none() {
@@ -144,6 +164,7 @@ fn plan(plan: At<'_, '_>, number: u32, unread: &mut Unread) -> SimpleStudyPlan {
     SimpleStudyPlan {
         id: number,
         number_of_samples: count,
+        subgroup_size: subgroup_size(plan, number, unread),
     }
 }
 
@@ -198,7 +219,7 @@ impl Reader<'_, '_> {
         let mut inputs = StudyInputs::Omitted;
         for part in study.children() {
             match part.name() {
-                "Status" | "StudyId" | "NumberOfSamples" => continue,
+                "Status" | "StudyId" | "NumberOfSamples" | "SubgroupSize" => continue,
                 "ResultsIds" if inputs == StudyInputs::Omitted => {
                     inputs = StudyInputs::ResultsIds {
                         declared: part.given("n").and_then(|n| n.parse().ok()),
@@ -229,6 +250,7 @@ impl Reader<'_, '_> {
             plan: self.plan_reference(study),
             status: status(study.only("Status").ok().flatten(), number, skipped),
             number_of_samples: count,
+            subgroup_size: subgroup_size(study, number, unread),
             inputs,
         }
     }

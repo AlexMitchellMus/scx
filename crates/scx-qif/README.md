@@ -152,6 +152,13 @@ otherwise.
 Malformed XML, text beside elements inside the statistics lists and the reader's limits
 still end the read, readings included.
 
+A simple plan and its result each have an optional `subgroup_size`. For
+example, twelve samples can be planned in groups of three and reported
+in groups of four. Neither size supplies the other or affects input
+completeness. An omitted size gives `None`. A zero, unreadable or repeated
+size also gives `None` and is named in `Results::skipped` with the record
+ID and the path `SimpleStudyPlan/SubgroupSize` or `SimpleStudyResults/SubgroupSize`.
+
 ## How it fits
 
 - Builds on [scx-num](../scx-num/README.md), [scx-p21](../scx-p21/README.md),

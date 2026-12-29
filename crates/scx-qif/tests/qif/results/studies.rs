@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The reports and plan of a simple statistical study (issues 2534 and 2549).
+//! The reports and plan of a simple statistical study (issues 2534, 2549 and 2561).
 
 use super::{MM, OWN, STANDARD, all, characteristics, item, measured, read, results};
 use scx_qif::read::{Results, Skipped, Status, StudyInput, StudyInputs, StudyPlanReference};
@@ -533,6 +533,137 @@ fn two_statistics_give_the_plans_and_studies_of_both() {
     let r = results(apart.as_bytes()).unwrap();
     check_report(&r, StudyPlanReference::Simple(131));
     assert_eq!(r.study_plans.len(), 1);
+}
+
+const BY_TWO: &str = "<SubgroupSize>2</SubgroupSize>";
+const BY_THREE: &str = "<SubgroupSize>3</SubgroupSize>";
+const BY_FOUR: &str = "<SubgroupSize>4</SubgroupSize>";
+
+fn grouped(planned: &str, reported: &str, link: u32, reverse: bool) -> String {
+    let plan = |id: u32, size: &str| {
+        format!(
+            r#"<SimpleStudyPlan id="{id}">
+            <NumberOfSamples>12</NumberOfSamples>{size}</SimpleStudyPlan>"#
+        )
+    };
+    let mut plans = [plan(130, BY_TWO), plan(131, planned)];
+    if reverse {
+        plans.reverse();
+    }
+    let inputs = format!("<StudyId>{link}</StudyId>{BOTH}");
+    let result = study(120, &inputs, "12").replace(
+        "</SimpleStudyResults>",
+        &format!("{reported}</SimpleStudyResults>"),
+    );
+    let reports = [report(90, "0007", "0.060"), report(91, "0008", "0.102")];
+    document(&reports, &[result]).replace(
+        "<Statistics>",
+        &format!(
+            r#"<Statistics><StatisticalStudyPlans n="2">{}</StatisticalStudyPlans>"#,
+            plans.concat()
+        ),
+    )
+}
+
+fn check_groups(r: &Results, link: u32, planned: Option<u64>, reported: Option<u64>) {
+    let [s] = &r.studies[..] else { panic!("{r:?}") };
+    assert_eq!(s.id, 120);
+    assert_eq!(s.plan, StudyPlanReference::Simple(link));
+    assert_eq!(r.study_plans.len(), 2);
+    let plan = r.study_plans.iter().find(|p| p.id == link).unwrap();
+    assert_eq!(plan.number_of_samples, Some(12));
+    assert_eq!(plan.subgroup_size, planned);
+    assert_eq!(s.number_of_samples, Some(12));
+    assert_eq!(s.subgroup_size, reported);
+    assert_eq!(s.status, Some(Status::Pass));
+    assert_eq!(
+        entries(&s.inputs),
+        [StudyInput::ResultSet(91), StudyInput::ResultSet(90)]
+    );
+    assert!(s.inputs.is_complete());
+    assert_eq!(r.sets[0].measurements[0].value, Some(0.060));
+    assert_eq!(r.sets[1].measurements[0].value, Some(0.102));
+}
+
+#[test]
+fn the_plan_and_result_keep_their_own_subgroup_sizes() {
+    for (name, link, reverse, size) in [
+        ("subgroups", 131, false, 3),
+        ("subgroups-reversed", 131, true, 3),
+        ("subgroups-changed", 130, false, 2),
+    ] {
+        let r = read(name, grouped(BY_THREE, BY_FOUR, link, reverse));
+        check_groups(&r, link, Some(size), Some(4));
+        assert!(r.skipped.is_empty());
+    }
+}
+
+#[test]
+fn an_omitted_subgroup_size_is_neither_supplied_nor_skipped() {
+    let padded = "<SubgroupSize>\t +003\r\n</SubgroupSize>";
+    for (plan, report, expected_plan, expected_report) in [
+        ("", BY_FOUR, None, Some(4)),
+        (BY_THREE, "", Some(3), None),
+        ("", "", None, None),
+        (padded, BY_FOUR, Some(3), Some(4)),
+        (BY_THREE, padded, Some(3), Some(3)),
+    ] {
+        let xml = grouped(plan, report, 131, false);
+        let r = results(xml.as_bytes()).unwrap();
+        check_groups(&r, 131, expected_plan, expected_report);
+        assert!(r.skipped.is_empty());
+    }
+}
+
+#[test]
+fn a_bad_subgroup_size_is_named_only_on_its_own_record() {
+    for bad in [
+        "<SubgroupSize>0</SubgroupSize>",
+        "<SubgroupSize>-1</SubgroupSize>",
+        "<SubgroupSize>many</SubgroupSize>",
+        "<SubgroupSize>&#160;3</SubgroupSize>",
+        "<SubgroupSize/>",
+        "<SubgroupSize>18446744073709551616</SubgroupSize>",
+        "<SubgroupSize>3</SubgroupSize><SubgroupSize>5</SubgroupSize>",
+    ] {
+        let xml = grouped(bad, BY_FOUR, 131, false);
+        let r = results(xml.as_bytes()).unwrap();
+        check_groups(&r, 131, None, Some(4));
+        assert!(
+            matches!(&r.skipped[..], [Skipped::Part { set: None, name, of }]
+            if name == "SimpleStudyPlan/SubgroupSize" && of == &[131])
+        );
+
+        let xml = grouped(BY_THREE, bad, 131, false);
+        let r = results(xml.as_bytes()).unwrap();
+        check_groups(&r, 131, Some(3), None);
+        assert!(
+            matches!(&r.skipped[..], [Skipped::Part { set: None, name, of }]
+            if name == "SimpleStudyResults/SubgroupSize" && of == &[120])
+        );
+    }
+}
+
+#[test]
+fn subgroup_sizes_cannot_make_a_missing_report_complete() {
+    let bad = "<SubgroupSize>0</SubgroupSize>";
+    for (plan, report) in [
+        (BY_THREE, BY_FOUR),
+        ("", ""),
+        (bad, BY_FOUR),
+        (BY_THREE, bad),
+    ] {
+        let doc = grouped(plan, report, 131, false);
+        let xml = doc.replace("<Id>91</Id>", "<Id>92</Id>");
+        let r = results(xml.as_bytes()).unwrap();
+        let s = &r.studies[0];
+        assert_eq!(
+            entries(&s.inputs),
+            [StudyInput::Missing(92), StudyInput::ResultSet(90)]
+        );
+        assert!(!s.inputs.is_complete());
+        assert_eq!(s.status, Some(Status::Pass));
+    }
 }
 
 /// The report's own number has to be the one a link asks for. With a no-break space beside it
