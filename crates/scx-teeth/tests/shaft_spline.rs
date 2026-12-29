@@ -16,7 +16,7 @@ use scx_teeth::shaft_spline::{
     cutter_radius, fit_to_shaft_within, module_for_major_radius, plan, same_size, tool_margin,
 };
 use scx_teeth::straight::{Serration, StraightFit, TipCorner};
-use scx_teeth::{HubFit, InvoluteRack, TeethError, TeethRefusal};
+use scx_teeth::{HubFit, InvoluteRack, TeethError, TeethRefusal, TooMany};
 
 fn run(n: &SplineNumbers) -> Result<SplinePlan, PlanError> {
     plan(n, &mut Budget::unlimited(), &Stop::new())
@@ -614,5 +614,34 @@ fn plausible_and_hostile_numbers_give_a_plan_or_a_named_refusal() {
             &mut Budget::new(10_000),
             &Stop::new(),
         );
+    }
+}
+
+/// More teeth than a plan may list are refused by the count, for every form and without a budget
+/// that ends, before the list is made.
+#[test]
+fn too_many_teeth_are_refused_before_they_are_listed() {
+    for form in [
+        SplineForm::Involute(involute()),
+        SplineForm::Straight(straight()),
+        SplineForm::Serration(serration()),
+    ] {
+        for teeth in [1 + (1 << 20), u32::MAX] {
+            let got = plan(
+                &numbers(form, teeth),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            assert!(
+                matches!(
+                    got,
+                    Err(PlanError::Teeth {
+                        change: Some(SplineQuantity::Teeth),
+                        cause: TeethError::TooMany(TooMany { teeth: n, .. }),
+                    }) if n == teeth
+                ),
+                "{teeth}: {got:?}"
+            );
+        }
     }
 }

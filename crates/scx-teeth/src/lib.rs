@@ -43,7 +43,7 @@ pub mod straight;
 mod view;
 
 pub use chords::{Chain, Sampled};
-pub use error::{Member, Proof, Quantity, TeethError, TeethRefusal};
+pub use error::{MOST_ITEMS, Member, Proof, Quantity, TeethError, TeethRefusal, TooMany};
 pub use hub::{HubFit, HubForm, HubSpaces, hub_for, spline_pair};
 pub use involute::{inv, roll_angle};
 pub use join::Join;

@@ -17,12 +17,13 @@ use scx_gears::{
 use scx_gears_scx::Scx;
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Region;
 use scx_teeth::section::outline_loop;
-use scx_teeth::{InvoluteRack, Outline, TeethError, TeethRefusal, ViewError};
+use scx_teeth::{InvoluteRack, Outline, TeethError, TeethRefusal, TooMany, ViewError};
 
 type Out = Result<ToothedBody<Scx>, FeatureError<Scx, ToothedCause<Scx>>>;
 
@@ -440,10 +441,11 @@ fn a_bore_or_a_rim_at_the_root_circle() {
     }
 }
 
-/// A count of teeth no wheel has is still a number: it is read as it stands, and the budget
-/// refuses it before the outline's memory is taken.
+/// A count of teeth no wheel has is still a number: it is read as it stands, and it is refused
+/// before the outline's memory is taken, by a budget that ends and by the limit on the outline
+/// where the settings are the default ones, without an end.
 #[test]
-fn a_hostile_tooth_count_ends_at_the_budget() {
+fn a_hostile_tooth_count_is_refused_by_name() {
     let p = |teeth| {
         GearParams::new(
             InvoluteRack::spur(1e-3, teeth),
@@ -474,6 +476,21 @@ fn a_hostile_tooth_count_ends_at_the_budget() {
             ),
             "{form:?}: {e:?}"
         );
+        let e = run(|cx| back.build::<Scx>(plain(), cx)).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                FeatureError::Op {
+                    cause: ToothedCause::View(ViewError::TooMany(TooMany {
+                        teeth: u32::MAX,
+                        ..
+                    })),
+                    ..
+                }
+            ),
+            "{form:?}, default settings: {e:?}"
+        );
+        assert_eq!(e.kind(), ErrorKind::Exhausted);
     }
     let e = p(0).build::<Scx>(plain(), &mut cx).unwrap_err();
     assert!(

@@ -165,14 +165,16 @@ impl GearParams {
     /// Its z axis gives the extrusion direction. Its x axis runs through the middle of a tooth
     /// of an external gear, and through the middle of a space of an internal one.
     ///
-    /// The work and the memory grow with the count of teeth, which a saved record may give as
-    /// any `u32`. The context's budget bounds both, and by default it has no limit: set one
-    /// before building a record from an unknown source.
+    /// A saved record may give any `u32` as its count of teeth. One whose outline would pass
+    /// [`scx_teeth::MOST_ITEMS`] is refused before memory is taken for it, whatever the budget.
+    /// Under that the work still grows with the count, and the context's budget, which bounds
+    /// each step, has no limit by default: set one before building from an unknown source.
     ///
     /// # Errors
     ///
     /// [`ToothedCause::Teeth`] at [`Stage::Params`] if the rack cannot make the requested
-    /// teeth. Once the teeth are known, the same errors as [`gear`].
+    /// teeth. Once the teeth are known, the same errors as [`gear`], among them
+    /// [`ViewError::TooMany`] in [`ToothedCause::View`] for too many teeth.
     pub fn build<K: Kernel>(
         &self,
         frame: Frame,
