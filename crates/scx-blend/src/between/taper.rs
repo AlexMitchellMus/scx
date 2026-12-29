@@ -21,7 +21,7 @@ use core::f64::consts::PI;
 use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeShape, Entity, FaceId, Origin, RegionId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Origin, RegionId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -335,18 +335,26 @@ impl Gap {
         Some([(lo, deep), (lo, -deep), (hi, deep), (hi, -deep)].map(|(x, y)| Point2::new(x, y)))
     }
 
-    /// What stands on side `i`'s wall under the filling: its rims there and what else cuts it.
+    /// What stands on side `i`'s wall under the filling of `tracks` between two heights: its rims
+    /// there and what else cuts it. Without tracks, the rims across the line that faces the
+    /// other wall, which every filling covers.
     fn over(
         &self,
         body: &Brep,
         (wall, i): (&Wall<'_>, usize),
-        tracks: &[Track; 2],
+        under: Option<(&[Track; 2], [f64; 2])>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Read, BetweenError> {
         let zone = body.resolution().zone().mm();
         let tol = zone * STRAY;
         let (centre, toward) = self.axis(i);
+        let strip = |z: f64| {
+            let (tracks, [low, high]) = under?;
+            (z >= low - zone && z <= high + zone)
+                .then(|| self.strip(tracks, i, z))
+                .flatten()
+        };
         let mut out = Read {
             rims: Vec::new(),
             beside: Vec::new(),
@@ -372,7 +380,7 @@ impl Gap {
                 };
                 if let (Some(across), Curve::Circle(c)) = (other, curve) {
                     let z = self.seat.height(c.frame().origin());
-                    let strip = self.strip(tracks, i, z);
+                    let strip = strip(z);
                     // past the saddle the wall is still read towards the other one
                     let on = strip.unwrap_or_else(|| Strip {
                         centre,
@@ -404,6 +412,9 @@ impl Gap {
                     }
                 }
                 stop.check()?;
+                if under.is_none() {
+                    continue;
+                }
                 budget
                     .charge(READ as u64)
                     .map_err(BetweenError::Exhausted)?;
@@ -414,7 +425,7 @@ impl Gap {
                     let z = self.seat.height(p);
                     let d = p - self.seat.origin;
                     let q = Vec2::new(d.dot(self.seat.x) - centre.x, d.dot(self.seat.y));
-                    let under = self.strip(tracks, i, z).is_some_and(|s| {
+                    let under = strip(z).is_some_and(|s| {
                         let angle = |v: Vec2| fmath::atan2(v.y, v.x * toward);
                         let [front, behind] = s.contacts.map(|c| angle(c - centre));
                         let slack = zone / s.shape.radius();
@@ -808,6 +819,21 @@ impl Named {
     }
 }
 
+/// The rim that ends the stretch `levels` short of the heights a law is `placed` on.
+fn rim_inside(
+    reads: &[Read; 2],
+    (levels, placed): ([f64; 2], [f64; 2]),
+    zone: f64,
+) -> Option<EdgeId> {
+    let (z, _) = levels
+        .into_iter()
+        .zip(placed)
+        .find(|(z, want)| (z - want).abs() > zone)?;
+    let rims = reads.iter().flat_map(|r| &r.rims);
+    rims.min_by(|a, b| (a.height - z).abs().total_cmp(&(b.height - z).abs()))
+        .map(|r| r.edge)
+}
+
 /// `blend` with its supports the other way round.
 pub(super) fn swapped(blend: &Blend) -> Option<Blend> {
     let [a, b] = blend.supports().clone();
@@ -865,34 +891,49 @@ pub(super) fn fill(
         (Err(e), false) => return Err(e.clone()),
     };
     let tracks = sizes.map(|r| gap.track(r));
-    let reads = [
-        gap.over(body, (wall_a, 0), &tracks, budget, cx.stop)?,
-        gap.over(body, (wall_b, 1), &tracks, budget, cx.stop)?,
-    ];
-    let [read_a, read_b] = &reads;
-    let levels = Gap::levels([read_a, read_b], &tracks, zone)?;
-    // A varying ball used the largest control for the wall read. Its facing strip
-    // contains every smaller one. From here use the actual contacts, including at the rims.
-    let law = near
-        .first()
-        .and_then(|n| n.from)
-        .map(|from| {
+    let mut read = |under: Option<(&[Track; 2], [f64; 2])>| -> Result<[Read; 2], BetweenError> {
+        Ok([
+            gap.over(body, (wall_a, 0), under, budget, cx.stop)?,
+            gap.over(body, (wall_b, 1), under, budget, cx.stop)?,
+        ])
+    };
+    let common = |[a, b]: &[Read; 2]| Gap::levels([a, b], &tracks, zone);
+    let all = [f64::NEG_INFINITY, f64::INFINITY];
+    // How wide a varying ball's filling is at a height follows from the common height, on which
+    // its law is placed. So that is read first, where the walls face each other: whatever the
+    // radius, the filling covers that line. What stands beside it is judged by the law's own
+    // contacts at its height, never by those of a wider ball.
+    let law = match near.first().and_then(|n| n.from) {
+        None => None,
+        Some(from) => {
             let request = asks.get(first).ok_or(BetweenError::NoAsks)?;
-            height::place(
-                gap.pair(levels[0]),
-                &request.size,
-                first,
-                gap.seat.height(from),
-                levels,
-                zone,
-            )
-        })
-        .transpose()?;
+            let levels = match common(&read(None)?) {
+                Ok(levels) if levels[1].is_finite() => levels,
+                // walls that have no common height have no law either: the largest ball's strip
+                // tells what they end on
+                _ => {
+                    let widest = read(Some((&tracks, all)))?;
+                    return Err(common(&widest).err().unwrap_or(BetweenError::Apart));
+                }
+            };
+            let start = gap.seat.height(from);
+            let pair = gap.pair(levels[0]);
+            let law = height::place(pair, &request.size, first, start, levels, zone)?;
+            Some((law, levels))
+        }
+    };
     let tracks = tracks.map(|track| Track {
-        law: law.as_ref(),
+        law: law.as_ref().map(|(law, _)| law),
         ..track
     });
-    let rounds = if let Some(law) = &law {
+    let reads = read(Some((&tracks, law.as_ref().map_or(all, |l| l.1))))?;
+    let levels = common(&reads)?;
+    if let Some((_, placed)) = &law
+        && let Some(edge) = rim_inside(&reads, (levels, *placed), zone)
+    {
+        return Err(BetweenError::WallCut { edge });
+    }
+    let rounds = if let Some((law, _)) = &law {
         let both = Rounds::Two(tracks);
         // The two arcs are mirrors, so the caps cut both over the same heights.
         let over = super::sheet::reach(&both, 0, levels).ok_or(BetweenError::LawExtent)?;

@@ -7,18 +7,21 @@
 use std::sync::Arc;
 
 use scx_blend::{BetweenAsk, BetweenError, EdgeLaw, MadeBetween, MadeBlend, Size};
-use scx_bodyq::{Tangency, tangent_all_along};
+use scx_bodyq::{Tangency, nurbs_twin, tangent_all_along};
 use scx_brep::op::Outcome;
 use scx_brep::{Brep, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
 use scx_surface::blend::{LawRound, Measure, Size as DefSize, StationCache};
 
 use crate::between_faces::{ask, bosses, centre, refused, run, section_area, walls};
 use crate::between_tapered::{TURN, frustum};
-use crate::sc::b3::{block, close, full_clean, mm, p2, p3, shells, union, vol};
+use crate::sc::b3::{
+    block, close, cut, extrude_on, full_clean, mm, p2, p3, plane_xy, polygon, shells, union, vol,
+};
 
 fn sides(body: &Brep, [a, b]: [f64; 2], d: f64) -> [Vec<FaceId>; 2] {
     [walls(body, [0.0, 0.0], a), walls(body, [d, 0.0], b)]
@@ -230,5 +233,237 @@ fn nonzero_end_slopes_cut_the_caps_between_unequal_bosses() {
             assert!((s.centre() - want).length() < b.resolution().zone().mm());
             assert!(s.feet()[0].x > s.feet()[1].x);
         }
+    }
+}
+
+/// A radius law `c` at the fraction `u` of the height.
+fn at(c: &[f64], u: f64) -> f64 {
+    let mut b = c.to_vec();
+    for k in (1..b.len()).rev() {
+        for i in 0..k {
+            b[i] = b[i] * (1.0 - u) + b[i + 1] * u;
+        }
+    }
+    b[0]
+}
+
+/// The volume between two walls of `radii` whose axes stand `d` apart and the balls of `law`
+/// over the height `h`, by its own integration: at a height `z` the filling reaches as far out
+/// as the innermost of all the balls leaves it, whichever height their centres stand at.
+fn volume(radii: [f64; 2], d: f64, h: f64, law: &[f64]) -> f64 {
+    const NODES: [(f64, f64); 5] = [
+        (-0.906_179_845_938_664, 0.236_926_885_056_189),
+        (-0.538_469_310_105_683, 0.478_628_670_499_366),
+        (0.0, 0.568_888_888_888_889),
+        (0.538_469_310_105_683, 0.478_628_670_499_366),
+        (0.906_179_845_938_664, 0.236_926_885_056_189),
+    ];
+    let over = |n: usize, f: &dyn Fn(f64) -> f64| -> f64 {
+        let n_f = n as f64;
+        (0..n)
+            .flat_map(|i| NODES.map(|(t, w)| f((i as f64 + 0.5 + 0.5 * t) / n_f) * 0.5 * w / n_f))
+            .sum()
+    };
+    let edge = |x: f64, z: f64| {
+        let y = |c: f64| {
+            let r = at(law, c / h);
+            let [cx, cy] = centre(radii, d, r);
+            let deep = r * r - (x - cx) * (x - cx) - (z - c) * (z - c);
+            if deep < 0.0 { 1e9 } else { cy - deep.sqrt() }
+        };
+        let far = 0.6 * at(law, z / h);
+        let step = far / 30.0;
+        let near = (-30..=30)
+            .map(|i| z + step * f64::from(i))
+            .min_by(|a, b| y(*a).total_cmp(&y(*b)))
+            .unwrap();
+        let (mut lo, mut hi) = (near - step, near + step);
+        for _ in 0..70 {
+            let third = 0.381_966_011_250_105 * (hi - lo);
+            if y(lo + third) < y(hi - third) {
+                hi -= third;
+            } else {
+                lo += third;
+            }
+        }
+        y(f64::midpoint(lo, hi))
+    };
+    let [ra, rb] = radii;
+    over(16, &|u| {
+        let (z, r) = (u * h, at(law, u));
+        let [x, _] = centre(radii, d, r);
+        let (from, to) = (x * ra / (ra + r), d - (d - x) * rb / (rb + r));
+        // over each wall the places crowd towards its side, where its height has a root
+        let a = over(8, &|s| {
+            let x = ra - (ra - from) * s * s;
+            (edge(x, z) - (ra * ra - x * x).max(0.0).sqrt()) * 2.0 * s * (ra - from)
+        });
+        let b = over(8, &|s| {
+            let x = d - rb + (to - d + rb) * s * s;
+            let wall = (rb * rb - (d - x) * (d - x)).max(0.0).sqrt();
+            (edge(x, z) - wall) * 2.0 * s * (to - d + rb)
+        });
+        let gap = d - ra - rb;
+        2.0 * h * (a + b + over(8, &|s| edge(ra + gap * s, z) * gap))
+    })
+}
+
+#[test]
+fn the_added_volume_is_what_every_ball_leaves() {
+    // a constant ball first: its own area times the height
+    let radii = [15.0; 2];
+    close(
+        volume(radii, 40.0, 30.0, &[10.0; 2]),
+        30.0 * section_area(radii, 40.0, [10.0; 2]),
+        1e-8,
+        "the integration",
+    );
+    for (radii, d, law) in [
+        ([15.0, 15.0], 40.0, vec![8.0, 10.0]),
+        ([15.0, 15.0], 40.0, vec![10.0, 7.0, 9.0]),
+        ([15.0, 15.0], 40.0, vec![8.0, 12.0, 8.5, 9.0]),
+        ([15.0, 10.0], 35.0, vec![8.0, 10.0]),
+    ] {
+        let b = bosses(radii, d, [30.0, 41.0]);
+        let want = volume(radii, d, 30.0, &law);
+        let turned: Vec<_> = law.iter().rev().copied().collect();
+        for (start, values) in [(0.0, &law), (30.0, &turned)] {
+            let what = format!("{radii:?} {values:?} from {start}");
+            let request = varying(&b, sides(&b, radii, d), start, values);
+            let out = run(&b, &[request]).unwrap();
+            full_clean(out.body(), &what);
+            close(vol(out.body()) - vol(&b), want, 1e-6, &what);
+        }
+    }
+}
+
+#[test]
+fn the_same_round_between_spline_copies() {
+    let b = bosses([15.0; 2], 40.0, [30.0; 2]);
+    let request = varying(&b, sides(&b, [15.0; 2], 40.0), 0.0, &[8.0, 10.0]);
+    let net = nurbs_twin(&b, &[]).unwrap().body;
+    let out = run(&net, std::slice::from_ref(&request)).unwrap();
+    full_clean(out.body(), "twin");
+    let want = volume([15.0; 2], 40.0, 30.0, &[8.0, 10.0]);
+    close(vol(out.body()) - vol(&net), want, 1e-6, "twin");
+    for m in &out.made {
+        for (wall, f) in request.sides.iter().zip(m.between()) {
+            assert!(wall.contains(&f));
+        }
+    }
+}
+
+/// `b` with a notch 0.25 wide and 2 high in the first wall's front, at an angle from the line
+/// towards the second wall, about the height `z`.
+fn notched(b: &Brep, degrees: f64, z: f64) -> Brep {
+    let turn = degrees.to_radians();
+    let (c, s) = (fmath::cos(turn), fmath::sin(turn));
+    let on = |r: f64, w: f64| [r * c - w * s, r * s + w * c];
+    let outline = [
+        on(14.0, -0.125),
+        on(16.0, -0.125),
+        on(16.0, 0.125),
+        on(14.0, 0.125),
+    ];
+    let tool = extrude_on(&plane_xy(), polygon(&outline), Vec::new(), z - 1.0, z + 1.0);
+    cut(b, &tool)
+}
+
+/// At the height 5 the ball of 8 to 10 mm touches at 31.0 degrees from the bottom start and at
+/// 35.8 from the top, at 25 the other way round. The widest ball touches at 36.9 at any height.
+#[test]
+fn a_notch_counts_where_the_round_reaches_it() {
+    let plain = bosses([15.0; 2], 40.0, [30.0; 2]);
+    for (degrees, z, clear) in [
+        (35.0, 5.0, [true, false]),
+        (35.0, 25.0, [false, true]),
+        (30.0, 5.0, [false, false]),
+        (38.0, 5.0, [true, true]),
+    ] {
+        let b = notched(&plain, degrees, z);
+        for (start, clear) in [0.0, 30.0].into_iter().zip(clear) {
+            let what = format!("{degrees} degrees at {z}, from {start}");
+            // the notch parts the wall's rim nowhere, but may part its face
+            let request = varying(&b, sides(&b, [15.0; 2], 40.0), start, &[8.0, 10.0]);
+            if !clear {
+                let e = refused(&b, &[request]);
+                assert!(
+                    matches!(
+                        e,
+                        BetweenError::InTheWay { .. } | BetweenError::WallCut { .. }
+                    ),
+                    "{what}: {e:?}"
+                );
+                continue;
+            }
+            let out = run(&b, &[request]).unwrap();
+            full_clean(out.body(), &what);
+            let want = volume([15.0; 2], 40.0, 30.0, &[8.0, 10.0]);
+            close(vol(out.body()) - vol(&b), want, 1e-6, &what);
+        }
+    }
+}
+
+/// Over a radius that rises to a peak the balls' touching circles close up on the side of the
+/// gap, until they cross at `10, 10 + 3.371, 10` mm over 6 mm (found apart from this crate, by
+/// the height of the circles' points against the height of the centre).
+#[test]
+fn a_round_that_would_turn_over_on_itself_is_refused() {
+    let (radii, d) = ([15.0; 2], 31.0);
+    let b = bosses(radii, d, [6.0; 2]);
+    for (peak, folds) in [(13.3, false), (13.45, true), (15.0, true)] {
+        let law = [10.0, peak, 10.0];
+        let request = varying(&b, sides(&b, radii, d), 0.0, &law);
+        if folds {
+            let e = refused(&b, &[request]);
+            assert!(matches!(e, BetweenError::LawExtent), "{peak}: {e:?}");
+            continue;
+        }
+        let out = run(&b, &[request]).unwrap();
+        full_clean(out.body(), "just short of a fold");
+        let want = volume(radii, d, 6.0, &law);
+        close(
+            vol(out.body()) - vol(&b),
+            want,
+            1e-6,
+            "just short of a fold",
+        );
+    }
+}
+
+#[test]
+fn a_law_these_walls_do_not_take_is_named() {
+    let b = bosses([15.0; 2], 40.0, [30.0; 2]);
+    let sides = sides(&b, [15.0; 2], 40.0);
+    let request = varying(&b, sides.clone(), 0.0, &[8.0, 10.0]);
+    let Size::Law(law) = &request.size else {
+        panic!("no law")
+    };
+    let values = [8.0, 10.0].map(mm);
+    let other = |measure, round| {
+        let law = EdgeLaw::new(measure, round, &values, law.from()).unwrap();
+        BetweenAsk {
+            size: Size::Law(Arc::new(law)),
+            ..request.clone()
+        }
+    };
+    let near = BetweenAsk {
+        near: Some(p3(20.0, 5.0, 3.0)),
+        ..request.clone()
+    };
+    for asks in [
+        vec![other(Measure::ChordWidth, LawRound::RollingBall)],
+        vec![other(Measure::Radius, LawRound::CrossSection)],
+        vec![near],
+        vec![request.clone(), request.clone()],
+        vec![request.clone(), ask(sides.clone(), 8.0)],
+    ] {
+        let e = refused(&b, &asks);
+        assert!(matches!(e, BetweenError::SizeKind { .. }), "{e:?}");
+    }
+    for bad in [-1.0, f64::NAN, f64::INFINITY] {
+        let values = [8.0, bad].map(scx_num::units::Length::from_mm);
+        let made = EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &values, law.from());
+        assert!(made.is_err(), "{bad}");
     }
 }
