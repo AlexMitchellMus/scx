@@ -15,7 +15,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use super::{
-    Contacts, Corner, Flat, Full, FullAsk, FullError, Limit, Named, STRAY, across, extent,
+    Contact, Contacts, Corner, Flat, Full, FullAsk, FullError, Ivl, Named, STRAY, across, extent,
     one_solid, outlines, pay,
 };
 use crate::full_exact::Plan;
@@ -116,9 +116,8 @@ pub(super) fn read(
             }
             *short = !rims.contains_key(&face) || {
                 let on = corner(body, &rims, &panel, &other, budget)?;
-                on.reach(body, (&top, &panel), falls, radius, budget, stop)?
-                    .0
-                    < radius - zone
+                let (reaches, _) = on.reach(body, (&top, &panel), falls, radius, budget, stop)?;
+                reaches < radius - zone
             };
             if *short {
                 break;
@@ -147,13 +146,18 @@ pub(super) fn read(
                 return Err(unsupported);
             }
             let on = corner(whole.0, &whole_rims, &panel, &other, budget)?;
-            let (reaches, _, limit) =
+            let (reaches, contacts) =
                 on.reach(whole.0, (&top, &panel), falls, radius, budget, stop)?;
             if reaches < radius - zone {
-                let short = joined.as_ref().zip(limit);
-                let short = short.and_then(|(w, by)| short_at(&w.body, by, radius - zone));
-                let face = match short {
-                    Some(p) => panel_at(body, named, p, budget, stop)?.unwrap_or(face),
+                let face = match &joined {
+                    Some(w) => w.ends_at(
+                        body,
+                        named,
+                        (face, &on, &contacts),
+                        radius - zone,
+                        budget,
+                        stop,
+                    )?,
                     None => face,
                 };
                 return Err(FullError::TooShort {
@@ -238,83 +242,6 @@ fn rounding(p: Point3, q: Point3, way: Vec3) -> f64 {
     4.0 * f64::EPSILON * (along(p) + along(q) + (p - q).length())
 }
 
-/// How many pieces a curved edge is looked at in, where a panel is only to be named.
-const PIECES: u32 = 64;
-
-/// The corners of the edge drawn in straight pieces.
-fn drawn(edge: &Edge<'_>) -> Vec<Point3> {
-    match edge.shape() {
-        EdgeShape::Curve { curve, interval } if curve.as_line().is_none() => (0..=PIECES)
-            .map(|k| {
-                let t = interval.min() + interval.length() * f64::from(k) / f64::from(PIECES);
-                curve.point(t.min(interval.max()))
-            })
-            .collect(),
-        _ => vec![edge.start().point(), edge.end().point()],
-    }
-}
-
-/// A place on the edge that limits the wall under its run, less than `limit` down: the
-/// middle of the first stretch of the edge that is.
-fn short_at(body: &Brep, by: Limit, limit: f64) -> Option<Point3> {
-    let edge = body.edge(by.edge)?;
-    let points = drawn(&edge);
-    let shares = |p: Point3, q: Point3| {
-        let ([s, y], [t, z]) = (by.under.place(p), by.under.place(q));
-        let [from, to] = by.under.stretch;
-        // the share of the piece between the ends of the run, then of it above the limit
-        let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
-        for (a, b, least, most) in [(s, t, from, to), (y, z, f64::NEG_INFINITY, limit)] {
-            if a == b {
-                if a < least || a > most {
-                    return None;
-                }
-                continue;
-            }
-            let (u, v) = ((least - a) / (b - a), (most - a) / (b - a));
-            (lo, hi) = (lo.max(u.min(v)), hi.min(u.max(v)));
-        }
-        (lo <= hi).then(|| p + (q - p) * f64::midpoint(lo, hi))
-    };
-    points.windows(2).find_map(|w| match *w {
-        [p, q] => shares(p, q),
-        _ => None,
-    })
-}
-
-/// The panel of `named` whose own outline is nearest to `p`, the splits between two of them
-/// aside: the one that ends there.
-fn panel_at(
-    body: &Brep,
-    named: &[FaceId],
-    p: Point3,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<FaceId>, FullError> {
-    pay(named.len(), budget, stop)?;
-    let all: BTreeSet<FaceId> = named.iter().copied().collect();
-    let mut least = (f64::INFINITY, None);
-    for &face in named {
-        for edge in outlines(body, face, budget, stop)?.into_iter().flatten() {
-            if across(&edge, face).is_some_and(|f| all.contains(&f)) {
-                continue;
-            }
-            let points = drawn(&edge);
-            pay(points.len(), budget, stop)?;
-            for w in points.windows(2) {
-                let &[a, b] = w else { continue };
-                let run = b - a;
-                let share = ((p - a).dot(run) / run.dot(run)).clamp(0.0, 1.0);
-                let off = (p - (a + run * share)).length();
-                if off < least.0 {
-                    least = (off, Some(face));
-                }
-            }
-        }
-    }
-    Ok(least.1)
-}
-
 /// The part of a square wall from the middle face to the ball's line of contact.
 struct Band {
     at: Point3,
@@ -324,11 +251,33 @@ struct Band {
     rounds: f64,
 }
 
+/// Where an outer edge of a panel ends the wall.
+struct Ending {
+    panel: FaceId,
+    edge: EdgeId,
+    depth: Ivl,
+    /// How much of the run it is under.
+    wide: f64,
+}
+
+impl Ending {
+    /// The one of `all` least far down. Of those as far down within `near`, and like it surely
+    /// less than `line`, the one along the run: a step's upright begins where its ledge does,
+    /// and is the end of the sound wall beside it.
+    fn least(mut all: Vec<Self>, line: f64, near: f64) -> Option<Self> {
+        let depth = all.iter().map(|e| e.depth.hi).min_by(f64::total_cmp)?;
+        all.retain(|e| e.depth.hi <= depth || (e.depth.lo <= depth + near && e.depth.hi < line));
+        all.into_iter().max_by(|a, b| a.wide.total_cmp(&b.wide))
+    }
+}
+
 /// A working copy with the panels joined across the splits the ball reaches.
 /// The middle keeps its id on this copy.
 pub(super) struct Walls {
     body: Brep,
     changes: Changes,
+    /// The splits taken out, by their ids on the part.
+    splits: BTreeSet<EdgeId>,
     /// Where a slant runs on below the contact, put that part back on the wall.
     cuts: Vec<(FaceId, Vec<Cut>)>,
 }
@@ -464,6 +413,7 @@ impl Band {
         let walls = Walls {
             body,
             changes,
+            splits,
             cuts: cuts.into_iter().collect(),
         };
         Ok((Some(ask), Some(walls)))
@@ -524,6 +474,98 @@ struct Shared {
 }
 
 impl Walls {
+    /// The panel of `named` where the joined wall `face` reaches least far down: the one with
+    /// the edge that ends it there. The edges the wall was joined from are read on `body`, the
+    /// part itself, under the same runs and as [`Corner::reach`] reads the joined ones, so an
+    /// edge knows its panel and its own depth. Only one that surely ends above the contact is
+    /// told, less than `line` down; where none does, the wall is not read.
+    fn ends_at(
+        &self,
+        body: &Brep,
+        named: &[FaceId],
+        (face, corner, contacts): (FaceId, &Corner, &[Contact]),
+        line: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<FaceId, FullError> {
+        let faces = self.changes.faces.kept_index(|n| pay(n, budget, stop))?;
+        let edges = self.changes.edges.kept_index(|n| pay(n, budget, stop))?;
+        // the outer edges of the panels, each with the joined edge it is a piece of
+        let mut pieces = Vec::new();
+        for &panel in named {
+            pay(1, budget, stop)?;
+            if !faces.of(panel).any(|f| f == face) {
+                continue;
+            }
+            for e in outlines(body, panel, budget, stop)?.into_iter().flatten() {
+                if !self.splits.contains(&e.id())
+                    && let Some(now) = edges.of(e.id()).next()
+                    && corner.edges.binary_search(&now).is_err()
+                {
+                    pieces.push((panel, e, now));
+                }
+            }
+        }
+        let wall = outlines(&self.body, face, budget, stop)?;
+        let mut least: Option<Ending> = None;
+        for (run, contact) in corner.runs(&self.body).into_iter().zip(contacts) {
+            pay(wall.iter().map(Vec::len).sum(), budget, stop)?;
+            let ends = run.map(scx_brep::Vertex::id);
+            // the bounds that count, and which of them leave the ends of the run
+            let bounds = wall.iter().enumerate();
+            let bounds: BTreeMap<EdgeId, bool> = bounds
+                .filter(|&(i, _)| i == 0 || i == contact.own)
+                .flat_map(|(_, l)| l)
+                .map(|e| (e.id(), e.ends().iter().any(|v| ends.contains(v))))
+                .collect();
+            let under = &contact.under;
+            let mut shallow = Vec::new();
+            let mut deepest: Option<Ending> = None;
+            for (panel, e, now) in &pieces {
+                pay(1, budget, stop)?;
+                let Some(&leaves) = bounds.get(now) else {
+                    continue;
+                };
+                let Some([least, most]) = under.edge_depths(e, budget, stop)? else {
+                    continue;
+                };
+                if most.lo <= 0.0 {
+                    continue;
+                }
+                let [s, t] = [e.start(), e.end()].map(|v| {
+                    let [place, _] = under.place(v.point());
+                    place.clamp(under.stretch[0], under.stretch[1])
+                });
+                let ending = |depth| Ending {
+                    panel: *panel,
+                    edge: e.id(),
+                    depth,
+                    wide: (t - s).abs(),
+                };
+                if deepest.as_ref().is_none_or(|d| most.hi > d.depth.hi) {
+                    deepest = Some(ending(most));
+                }
+                if !leaves {
+                    shallow.push(ending(least));
+                }
+            }
+            let ends_run = Ending::least(shallow, line, under.near)
+                .into_iter()
+                .chain(deepest)
+                .reduce(|a, b| if b.depth.hi < a.depth.hi { b } else { a });
+            if let Some(e) = ends_run
+                && least.as_ref().is_none_or(|l| e.depth.hi < l.depth.hi)
+            {
+                least = Some(e);
+            }
+        }
+        match least {
+            Some(e) if e.depth.hi < line => Ok(e.panel),
+            Some(e) => Err(FullError::Unread { edge: e.edge }),
+            None => Err(FullError::NotPlaced),
+        }
+    }
+
     /// Build once on the same walls whose outer edges passed the reach check.
     /// Keep the history relative to the original panels.
     pub(super) fn blend(
