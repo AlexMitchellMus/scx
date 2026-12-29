@@ -4158,10 +4158,10 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
 /// The rounding of a direction on a body that leans any way (#1983).
 pub(crate) const PLACED: f64 = 64.0 * f64::EPSILON;
 
-/// Whether the distance from `a` to `b` along `across` holds two radii, to `within` and the
-/// rounding of that distance: of each coordinate as much as goes into it, and of the radii. How
-/// far out the body stands along a direction that `across` does not have says nothing.
-pub(crate) fn holds_diameter(a: Point3, b: Point3, across: Vec3, radius: f64, within: f64) -> bool {
+/// Whether the distance from `a` to `b` along `across` holds two radii to `within`, as far as
+/// it is read: for a start that the feet and the march then prove or refuse, never for two rounds
+/// apart (the crease has a proof of its own).
+fn holds_diameter(a: Point3, b: Point3, across: Vec3, radius: f64, within: f64) -> bool {
     let long = across.length();
     let share = |a: f64, b: f64, n: f64| a.abs().max(b.abs()) * n.abs();
     let read = share(a.x, b.x, across.x) + share(a.y, b.y, across.y) + share(a.z, b.z, across.z);
