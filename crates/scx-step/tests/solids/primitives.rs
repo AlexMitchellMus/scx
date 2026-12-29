@@ -37,6 +37,25 @@ fn a_block() {
     holds(record, 6, 6000.0, 2200.0, [5.0, 10.0, 15.0]);
 }
 
+/// The first import leaves exactly 212 units for the second on the same scratch.
+#[test]
+fn two_blocks_on_one_budget() {
+    let records = PLAIN.records() + "#40=BLOCK('',#30,12.,20.,25.);";
+    let ex = exchange(&part(Unit::Mm, "#40", &records));
+    let opts = ReadOptions::default();
+    // Besides the check, the build reads one node and goes through the tree to join it.
+    let first = run(|cx| import(&ex, &opts, cx)).unwrap();
+    let full = first.built[0].findings.spent.work + 2;
+    let mut work = Budget::new(full + 212);
+    run(|cx| {
+        for used in [full, full + 212] {
+            let got = cx.metered(&mut work, |cx| import(&ex, &opts, cx)).unwrap();
+            assert_eq!(got.built.len(), 1, "{:?}", got.unbuilt);
+            assert_eq!(work.used(), used);
+        }
+    });
+}
+
 /// Of radius 5, 20 high, up from the centre of its lower face.
 #[test]
 fn a_cylinder() {
