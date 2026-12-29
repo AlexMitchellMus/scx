@@ -14,7 +14,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::NurbsSurface;
-use scx_surface::certificate::{Node, SpanBound, span_bound};
+use scx_surface::certificate::{Node, SpanBound, line_bound};
 
 use super::closed::{band, is_ring};
 use super::definition::SectionBlendDefinition;
@@ -39,7 +39,8 @@ pub struct BlendSide<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SeamGap {
     /// A proved bound of the distance between the blend's boundary and the edge's curve
-    /// (`scx_surface::certificate::span_bound` against the edge's exact NURBS form).
+    /// (`scx_surface::certificate::line_bound` against the edge's exact NURBS form: of the
+    /// boundary itself, not of the nearest point of the blend).
     Proved(Length),
     /// No bound is proved: the edge's curve has no exact NURBS form here (an ellipse,
     /// parabola or hyperbola), or the certificate found none.
@@ -216,7 +217,8 @@ fn seam_gap(
 }
 
 /// The proved gap between `curve` over `over` and the surface's side `u`, whose `v` goes from
-/// `va` to `vb` along it.
+/// `va` to `vb` along it. Measured on that side alone ([`line_bound`]): where the side strays
+/// from the edge along the blend, the edge is still near the blend's inside.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn piece_gap(
     surface: &NurbsSurface<3>,
@@ -239,7 +241,7 @@ pub(super) fn piece_gap(
         t: rail.domain().max(),
         uv: Point2::new(u, vb),
     };
-    Ok(match span_bound(surface, &rail, a, b, tol, budget, stop)? {
+    Ok(match line_bound(surface, &rail, a, b, tol, budget, stop)? {
         SpanBound::Bounded(l) => SeamGap::Proved(l),
         SpanBound::Unbounded => SeamGap::Unproved,
     })

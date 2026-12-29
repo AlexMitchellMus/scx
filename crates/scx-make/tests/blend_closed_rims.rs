@@ -23,18 +23,20 @@ use scx_check::{Class, Scope};
 use scx_curve::Curve;
 use scx_make::loft::{Leave, loft_sheet};
 use scx_make::{
-    BlendSide, Bound, EdgeBlend, EndOrder, PatchSide, SeamGap, SheetBlendError, SheetBlendRefusal,
-    SheetBlendUnsupported, blend_edges, cylinder, face,
+    BlendSide, Bound, EdgeBlend, EndOrder, PatchSide, SeamGap, SectionBlendDefinition,
+    SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, blend_edges, cylinder, face,
 };
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve, fit};
+use scx_nurbs_surface::ParamAxis;
 use scx_planar::{Region, Segment};
 use scx_surface::{Cylinder, Plane, Surface};
 
@@ -651,6 +653,108 @@ fn the_ends_may_hold_different_orders() {
     }
 }
 
+/// How far each boundary of a band between circles of `radii` about the z axis strays from its
+/// circle, read at 501 places, is no more than its seam's gap. The gaps.
+fn told_by_the_gaps(e: &EdgeBlend, radii: [f64; 2], what: &str) -> [f64; 2] {
+    [0, 1].map(|i| {
+        let SeamGap::Proved(gap) = e.seams[i].gap else {
+            panic!("{what}: {:?}", e.seams);
+        };
+        let strays = (0..=500).map(|k| {
+            let q = jet(e, i as f64, f64::from(k) / 500.0, Approach::Above)[0];
+            (fmath::hypot(q.x, q.y) - radii[i]).abs()
+        });
+        let most = strays.fold(0.0, f64::max);
+        assert!(most <= gap.mm(), "{what}, seam {i}: {most} beyond {gap:?}");
+        gap.mm()
+    })
+}
+
+/// The flat sector of `z = 0` between the circles of radii `r0` and `r1`, over three quarters of
+/// a turn.
+fn sector(r0: f64, r1: f64) -> Brep {
+    let doc = Document::default();
+    let (o, on) = (Point2::new(0.0, 0.0), Point2::new);
+    let sides = vec![
+        Segment::line(on(r0, 0.0), on(r1, 0.0)),
+        Segment::arc(o, on(r1, 0.0), on(0.0, -r1), Sense::Forward),
+        Segment::line(on(0.0, -r1), on(0.0, -r0)),
+        Segment::arc(o, on(0.0, -r0), on(r0, 0.0), Sense::Reversed),
+    ];
+    let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+    ));
+    face(&plane, &Bound::Region(region), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// Between two rings of one plane, and between two open arcs of it, a boundary read at a few
+/// stations strays from its rim along the band: where it leaves the rim on the band's inside, the
+/// rim lies on the band. The gap is the boundary's distance all the same, at either seam.
+#[test]
+fn a_flat_bands_gaps_are_its_boundaries() {
+    let rings = [flat_ring(4.0, 10.0), flat_ring(20.0, 30.0)];
+    let arcs = [sector(4.0, 10.0), sector(20.0, 30.0)];
+    let circle = |b: &Brep, r: f64| {
+        let on = |e: &scx_brep::Edge<'_>| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } => (c.radius().mm() - r).abs() < 1e-9,
+            _ => false,
+        };
+        b.edges().find(on).unwrap().id()
+    };
+    for (what, [inner, outer]) in [("rings", &rings), ("arcs", &arcs)] {
+        let rims = [(inner, 10.0), (outer, 20.0)];
+        for [a, b] in [rims, [rims[1], rims[0]]] {
+            let doc = Document::default();
+            let side = |(body, r)| BlendSide {
+                body,
+                edge: circle(body, r),
+                order: EndOrder::G1,
+            };
+            for n in [4, 5, 9, 17] {
+                let what = format!("{what} from {} at {n} stations", a.1);
+                let cx = &mut PlainCx::new();
+                let e = blend_edges(side(a), side(b), n, [0.0; 2], &mut cx.cx(&doc));
+                let e = e.unwrap_or_else(|e| panic!("{what}: {e}"));
+                let gaps = told_by_the_gaps(&e, [a.1, b.1], &what);
+                // four stations round a ring of radius 10 leave it by more than a quarter
+                assert!(n > 5 || gaps.iter().all(|&g| g > 1e-3), "{what}: {gaps:?}");
+            }
+        }
+    }
+}
+
+/// The surface a closed definition is made with is the one it rebuilds and the face's: with the
+/// period round the rims, so that the definition is told to be its own.
+#[test]
+fn a_closed_definitions_surface_is_the_one_it_rebuilds() {
+    let [(a, ea), (b, eb)] = issue([15.0, 22.0], 1, 37.0, true);
+    let e = blended([&a, &b], [ea, eb], EndOrder::G1).unwrap();
+    let d = &e.definition;
+    let (again, made) =
+        SectionBlendDefinition::new_closed(d.sections().to_vec(), d.orders(), d.crown()).unwrap();
+    assert_eq!(&again, d);
+    assert_eq!(made.surface.period(ParamAxis::V), Some(1.0));
+    assert_eq!(made.surface.period(ParamAxis::U), None);
+    assert_eq!(again.rebuild().unwrap(), made.surface);
+    assert!(again.recertify(&made.surface).unwrap());
+    let face = e.made.body.face(e.made.faces).unwrap();
+    let Surface::Nurbs(on) = face.surface() else {
+        panic!("a band on another surface");
+    };
+    assert_eq!(**on, made.surface);
+    // moved, the period goes along
+    let by = Affine::translation(Vec3::new(1.0, 2.0, 3.0));
+    let moved = made.surface.transformed(&by).unwrap();
+    assert!(again.transformed(by).recertify(&moved).unwrap());
+    assert!(!again.recertify(&moved).unwrap());
+}
+
 /// A rim read at a few stations: never a wrong band given as a right one. What is built says how
 /// far it is from the rims, and what cannot be is refused.
 #[test]
@@ -667,17 +771,7 @@ fn few_stations_are_told_by_the_gap_or_refused() {
         let cx = &mut PlainCx::new();
         match blend_edges(side(&a, ea), side(&b, eb), n, [0.0; 2], &mut cx.cx(&doc)) {
             Ok(e) => {
-                let SeamGap::Proved(gap) = e.seams[1].gap else {
-                    panic!("{n} stations: {:?}", e.seams);
-                };
-                // the band's rim is nowhere farther from the circle than the bound says
-                let strays = (0..500).map(|k| {
-                    let q = jet(&e, 1.0, f64::from(k) / 500.0, Approach::Above)[0];
-                    (fmath::hypot(q.x, q.y) - 22.0).abs()
-                });
-                let most = strays.fold(0.0, f64::max);
-                assert!(most <= gap.mm(), "{n} stations: {most} beyond {gap:?}");
-                gaps.push(gap.mm());
+                gaps.push(told_by_the_gaps(&e, [15.0, 22.0], &format!("{n} stations")));
             }
             // three stations, the last the first again, are two points: a line there and back
             Err(e) => {
@@ -687,7 +781,10 @@ fn few_stations_are_told_by_the_gap_or_refused() {
             }
         }
     }
-    assert!(gaps.windows(2).all(|w| w[1] < w[0]), "{gaps:?}");
+    assert_eq!(gaps.len(), 5);
+    for i in 0..2 {
+        assert!(gaps.windows(2).all(|w| w[1][i] < w[0][i]), "{gaps:?}");
+    }
 }
 
 /// A rim blended to itself, and one beside an edge its body does not have: refused, as what they

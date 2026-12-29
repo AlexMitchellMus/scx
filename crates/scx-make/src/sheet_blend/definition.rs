@@ -45,8 +45,8 @@ impl SectionBlendDefinition {
     }
 
     /// [`Self::new`] round closed sections, each one's last station its first again (as
-    /// [`section_blend_closed`]). The surface it stands for repeats round them, as the one a face
-    /// is given does ([`NurbsSurface::with_smooth_periods`]).
+    /// [`section_blend_closed`]). Its surface repeats round them, as the one a face is given does
+    /// ([`NurbsSurface::with_smooth_periods`]).
     ///
     /// # Errors
     ///
@@ -76,13 +76,15 @@ impl SectionBlendDefinition {
         Ok((own, blended))
     }
 
+    /// The blend, round closed sections with its period: the one surface [`Self::new_closed`] and
+    /// [`Self::rebuild`] give.
     fn blended(&self) -> Result<Blended, SheetBlendError> {
-        let blend = if self.closed {
-            section_blend_closed
-        } else {
-            section_blend
-        };
-        Ok(blend(&self.sections, self.orders, self.crown)?)
+        if !self.closed {
+            return Ok(section_blend(&self.sections, self.orders, self.crown)?);
+        }
+        let mut blended = section_blend_closed(&self.sections, self.orders, self.crown)?;
+        blended.surface = Arc::unwrap_or_clone(Arc::new(blended.surface).with_smooth_periods());
+        Ok(blended)
     }
 
     /// Whether the sections are rings the blend runs round.
@@ -136,9 +138,6 @@ impl SectionBlendDefinition {
     /// does not map the surface.
     pub fn rebuild(&self) -> Result<NurbsSurface<3>, SheetBlendError> {
         let mut surface = self.blended()?.surface;
-        if self.closed {
-            surface = Arc::unwrap_or_clone(Arc::new(surface).with_smooth_periods());
-        }
         for (index, a) in self.motions.iter().enumerate() {
             surface = surface
                 .transformed(a)
