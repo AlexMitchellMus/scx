@@ -13796,11 +13796,7 @@ pub(crate) fn oriented(corners: &[Point3], rings: Vec<Vec<usize>>) -> Vec<Vec<us
 pub(crate) fn own(c: Changes, table: &[(FaceId, EdgeId)]) -> (Changes, BTreeSet<FaceId>) {
     let table: Vec<Owned> = table
         .iter()
-        .map(|&(round, e)| Owned {
-            rounds: vec![(round, e)],
-            others: BTreeMap::new(),
-            edge: Some(e),
-        })
+        .map(|&(round, e)| Owned::one(round, e))
         .collect();
     own_tools(c, &table)
 }
@@ -13844,9 +13840,20 @@ pub(crate) struct Owned {
     edge: Option<EdgeId>,
 }
 
+impl Owned {
+    /// An operand of one round, `face`, made along `edge` as its other faces are.
+    pub(crate) fn one(face: FaceId, edge: EdgeId) -> Self {
+        Self {
+            rounds: vec![(face, edge)],
+            others: BTreeMap::new(),
+            edge: Some(edge),
+        }
+    }
+}
+
 /// [`own`], operand `i + 1` given by `table[i]` with any number of rounds (row `PF6256`: a
 /// [`Tool`] that holds several regions).
-fn own_tools(mut c: Changes, table: &[Owned]) -> (Changes, BTreeSet<FaceId>) {
+pub(crate) fn own_tools(mut c: Changes, table: &[Owned]) -> (Changes, BTreeSet<FaceId>) {
     let round = |op: Operand, f: FaceId| {
         let t = op.index().checked_sub(1).and_then(|i| table.get(i))?;
         t.rounds.iter().find(|(g, _)| *g == f).map(|(_, e)| *e)

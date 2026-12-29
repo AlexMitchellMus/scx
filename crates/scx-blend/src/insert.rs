@@ -13137,6 +13137,11 @@ fn others_then_trimmed(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Blended>, InsertError> {
+    #[cfg(test)]
+    crate::crease_trim::corners::seen::enter(
+        crate::crease_trim::corners::seen::Route::OthersFirst,
+        cx.stop,
+    );
     let Some(round) = plan.chains().get(off) else {
         return Ok(None);
     };
@@ -14717,7 +14722,7 @@ fn finish_plan(
             Rolled::Refused(why) => refused = why,
         }
     }
-    let made = passes(body, &plan, &routes, asks, opts, cx, budget)
+    let made = passes(body, &plan, &routes, asks, opts, cx, budget, in_scratch)
         .and_then(|made| clear_of_walls((body, &plan, asks), made, budget, cx));
     match made {
         // a concave chain whose end face is split on its own plane, as a Roll-over's first pass
@@ -17382,7 +17387,8 @@ fn corner_point(body: &Brep, v: VertexId) -> Option<Point3> {
 }
 
 /// [`blend_once`]'s `plan` through its `routes`: one pass, or at a Mixed corner the concave
-/// rounds' and then the convex ones'.
+/// rounds' and then the convex ones'. `in_scratch` is left with what of `budget` a step has noted
+/// in the scratch itself.
 #[allow(clippy::too_many_arguments)]
 fn passes(
     body: &Brep,
@@ -17392,6 +17398,7 @@ fn passes(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
+    in_scratch: &mut u64,
 ) -> Result<Blended, InsertError> {
     let tolerance = cx.doc.resolution().approx();
     if !routes
@@ -17475,6 +17482,41 @@ fn passes(
                 cx,
             )?
             .ok_or(e),
+            tried => tried,
+        };
+        // row PF11521: chamfers that turn into each other at sharp corners, one of them not a line
+        // between planes, a foot over an edge of its face: that trim's too, each region taken
+        // away in turn. Chosen from the plan and the crease's refusal, which built nothing: a plan
+        // with a chain off its face that no corner turns at is row BL63d's below, any other it
+        // takes is its alone, and keeps the refusal where the trim comes to nothing
+        // perf: PF11521: only on that refusal, the corners' other edges read once
+        let tried = match tried {
+            Err(
+                e @ InsertError::Unrolled {
+                    why: RollWhy::NotLine { .. },
+                    ..
+                },
+            ) if crate::crease_trim::corners::meet(
+                body,
+                plan,
+                asks,
+                off_among(body, plan, asks, &e),
+                budget,
+                cx.stop,
+            )
+            .map_err(InsertError::Plan)? =>
+            {
+                let noted = cx.scratch.charged();
+                let reads = (opts.reads(cx.settings.proofs), cx.promotes());
+                let made =
+                    crate::crease_trim::corners::corners_trim(body, plan, asks, reads, budget, cx);
+                // on `budget` already
+                *in_scratch += cx.scratch.charged().saturating_sub(noted);
+                match made? {
+                    Some(made) => Ok(made),
+                    None => return Err(e),
+                }
+            }
             tried => tried,
         };
         let (out, changes, made, corners) = match tried {

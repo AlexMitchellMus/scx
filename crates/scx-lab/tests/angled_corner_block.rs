@@ -374,3 +374,53 @@ fn a_bore_rims_round_is_cut_by_a_free_form_end_wall() {
         }
     }
 }
+
+/// PF11521: the breakout edges chamfered 5 over a cut chamfered 7.5, then the bore's rim chamfered
+/// with the top edges of those two flats: five chamfers that turn into each other at sharp corners.
+/// From between 1 and 1.5 a foot runs over the next edge. The truth is integrated over the plan with
+/// no kernel, each foot the size along its own face and each chamfer run on past its corners until
+/// it is out of the material; its two grids agree within 2e-5. Past 4.5 the rim itself is too tight.
+#[test]
+fn chamfers_round_the_rims_corners_run_over_each_others_edges() {
+    let truths = [
+        (0.5, 70_918.948_323),
+        (1.0, 70_914.929_932),
+        (1.5, 70908.121635),
+        (2.0, 70_898.432_877),
+        (2.5, 70_885.773_882),
+        (2.9, 70_873.448_644),
+        (3.5, 70_851.193_532),
+        (4.0, 70_829.101_568),
+        (4.4, 70_809.047_745),
+    ];
+    let mut off = Vec::new();
+    for (size, truth) in truths {
+        for nurbs in ["off", "on"] {
+            for mode in [Mode::Sample, Mode::Prove] {
+                let text = |t: &str| Value::Text(t.to_string());
+                let p: Point = [
+                    ("corner", text("none")),
+                    ("cut", text("chamfer")),
+                    ("cut_size", Value::Num(7.5)),
+                    ("side", text("chamfer")),
+                    ("side_size", Value::Num(5.0)),
+                    ("hole", text("chamfer")),
+                    ("hole_size", Value::Num(size)),
+                    ("nurbs", text(nurbs)),
+                ]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+                let (m, _) = run_mode_body(&load(CASE, &p).unwrap_or_default(), mode);
+                let near = m.volume.is_some_and(|(v, _)| (v - truth).abs() < 5e-5);
+                if !near || !m.findings.is_empty() {
+                    off.push(format!(
+                        "{size} nurbs {nurbs} {mode:?}: {:?} for {truth}, {:?}",
+                        m.volume, m.outcome
+                    ));
+                }
+            }
+        }
+    }
+    assert!(off.is_empty(), "{off:#?}");
+}

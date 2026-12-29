@@ -15,7 +15,8 @@
 //! solved on the face its foot lies on ([`crate::trace::chords_at`]), the stations halved
 //! where the sheet strays from its chords. Each section of `W` is
 //! the triangle of the chord between the feet, run on a little past both feet, and a point
-//! beyond the edge on the line from the ball's centre through the chord's middle; `W` is
+//! beyond the edge on the line from the ball's centre through the chord's middle (for a chamfer
+//! held from the edge, from there through the edge's own point, row `PF11521`); `W` is
 //! the loft through them, cut at each end of the chain by its end face's plane. Where a foot
 //! rolls over a seam onto the next face (its rail turns a corner there, where the support's
 //! curvature jumps), a station is solved on the seam
@@ -37,8 +38,8 @@
 //! `PF829`): a proved distance between the sheet and its chords.
 //!
 //! **Refused**, leaving the crease's own refusal: more than one chain (row `BL63d`: the
-//! insert blends a plan's other chains first and trims the chain alone on that body), a
-//! concave chain, a face the chain runs off that is not a face of every link (decided on the
+//! insert blends a plan's other chains first and trims the chain alone on that body; chamfers that
+//! turn into each other at sharp corners go to [`corners`], row `PF11521`), a concave chain, a face the chain runs off that is not a face of every link (decided on the
 //! topology before the trace past it, row `BL63c-cost`), a chain with no trace past its
 //! face, an end vertex with no one plane end face, a section that does not solve, a loft or
 //! Boolean that does not finish, or a sheet off its chords by more than the tolerance.
@@ -54,6 +55,7 @@
 //! does not take the plan. Bands that touch, and cuts that take no corner, go on to the
 //! Boolean.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_boolean::{BooleanOp, boolean};
@@ -71,11 +73,14 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 use scx_surface::{Surface, SurfaceError};
 
+use crate::balance::Share;
 use crate::crease::{oriented, own};
 use crate::trace::Chord;
 use crate::{Bend, InsertError, MadeCorner, MadeFace, Plan};
 
 pub(crate) type Creased = (Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>);
+
+pub(crate) mod corners;
 
 /// The intervals each run's stations start from.
 const START: usize = 16;
@@ -92,8 +97,20 @@ const CLOSER: usize = 4;
 const MOST: usize = 1200;
 /// How far each chord is run on past its feet, as a share of its length.
 const PAST_FEET: f64 = 0.1;
-/// How far past the chord's middle the section's apex stands, in chord lengths.
+/// How far past the chord's middle the section's apex stands, in chord lengths: past
+/// the edge itself where the section is held from it.
 const APEX: f64 = 2.0;
+const SHARES: Shares = Shares {
+    feet: PAST_FEET,
+    apex: APEX,
+};
+
+/// How far a section's triangle runs past the feet and beyond the edge, in chord lengths.
+#[derive(Debug, Clone, Copy)]
+struct Shares {
+    feet: f64,
+    apex: f64,
+}
 
 /// The crease trim of `plan` (traced past its face, [`crate::plan::plan_past`]) on `body`
 /// (the module docs); `None` where it does not take the plan. `kept` are the faces of the
@@ -137,7 +154,8 @@ pub(crate) fn crease_trim(
     if chain.one_edge_each().is_err() {
         return Ok(None);
     }
-    let Some((runs, stations, corners)) = started(body, chain, trace, tol, budget, cx)? else {
+    let Some((runs, stations, corners)) = started(body, chain, trace, None, tol, budget, cx)?
+    else {
         return Ok(None);
     };
     let chords = in_order(&runs, &stations, tol);
@@ -145,35 +163,13 @@ pub(crate) fn crease_trim(
         return Ok(None);
     };
     // the chain's end vertices and their end faces' planes, each keeping the chain's side
-    let links = chain.links();
-    let (Some(first), Some(last)) = (links.first(), links.last()) else {
+    let Some(first) = chain.links().first() else {
         return Ok(None);
     };
-    let end_of = |e: EdgeId, start: bool, forward: bool| {
-        body.edge(e).map(|x| {
-            let [a, b] = x.ends();
-            if start == forward { a } else { b }
-        })
-    };
-    let (Some(v0), Some(v1)) = (
-        end_of(first.lead(), true, first.is_forward()),
-        end_of(last.lead(), false, last.is_forward()),
-    ) else {
+    let Some((ends, chain_faces)) = ends_of(body, chain, trace) else {
         return Ok(None);
     };
-    let mut chain_faces: Vec<FaceId> = Vec::new();
-    for l in links {
-        if let Some(x) = body.edge(l.lead()) {
-            chain_faces.extend(x.fins().map(|f| f.face));
-        }
-    }
-    for r in trace.runs() {
-        chain_faces.extend(r.faces());
-    }
-    let (Some(p0), Some(p1)) = (
-        end_plane(body, v0, &chain_faces, within),
-        end_plane(body, v1, &chain_faces, within),
-    ) else {
+    let [Some(p0), Some(p1)] = ends.map(|v| end_plane(body, v, &chain_faces, within)) else {
         return Ok(None);
     };
     if let Some((face, other, at)) =
@@ -196,50 +192,24 @@ pub(crate) fn crease_trim(
         all,
         middle,
         off,
-    }) = sheet(body, &runs, stations, &corners, tol, budget, cx)?
+    }) = sheet(
+        body,
+        &runs,
+        stations,
+        &corners,
+        SHARES,
+        (tol, Share::Apart),
+        budget,
+        cx,
+    )?
     else {
         return Ok(None);
     };
 
-    // the slab between the end planes, about the loft
-    let Some((at, rings)) = slab(&all, p0, p1) else {
+    let Some(w) = between_ends(&lofted.body, &all, [p0, p1], Share::Apart, budget, cx)? else {
         return Ok(None);
     };
-    let slab = match polyhedron(&at, &rings, cx) {
-        Ok(made) => made.body,
-        Err(e) if crate::carry_on::stops(e.kind()) => {
-            return Err(crate::carry_on::stopped(e.kind(), cx));
-        }
-        Err(_) => return Ok(None),
-    };
-    budget.charge(1)?;
-    let w = match boolean(&lofted.body, &slab, BooleanOp::Intersect, cx) {
-        Ok(w) => w,
-        Err(e) if crate::carry_on::stops(e.kind()) => {
-            return Err(crate::carry_on::stopped(e.kind(), cx));
-        }
-        Err(_) => return Ok(None),
-    };
-    let w = w.body;
-    let probe = middle;
-    // the face holding the probe: a spent budget or a set stop ends the trim (PF1489); any other
-    // refusal of an inversion is a face that does not hold it
-    let mut round = None;
-    for f in w.faces() {
-        let inv = match f.surface().invert(probe, None, None, budget, cx.stop) {
-            Ok(inv) => inv,
-            Err(SurfaceError::Exhausted(x)) => return Err(x.into()),
-            Err(SurfaceError::Stopped) => return Err(Stopped.into()),
-            Err(_) => continue,
-        };
-        if (f.surface().point(inv.foot().at) - probe).length() <= tol
-            && !matches!(f.surface(), Surface::Plane(_))
-        {
-            round = Some(f.id());
-            break;
-        }
-    }
-    let Some(round) = round else {
+    let Some(round) = chord_wall(&w, middle, false, tol, budget, cx)? else {
         return Ok(None);
     };
     budget.charge(1)?;
@@ -263,46 +233,8 @@ pub(crate) fn crease_trim(
     if made_faces.is_empty() {
         return Ok(None);
     }
-    // every edge of the blend's faces recorded sampled, owed the sheet's bound
-    let Some(acc) = Accuracy::new(Length::from_mm(off.max(f64::EPSILON))) else {
-        return Ok(None);
-    };
-    let record = Arc::new(Recorded {
-        acc,
-        basis: Basis::Sampled {
-            owed: Owed::CreaseTrim,
-        },
-    });
-    let mut edges: Vec<EdgeId> = Vec::new();
-    for f in &made_faces {
-        if let Some(face) = done.body.face(*f) {
-            for lp in face.loops() {
-                edges.extend(lp.uses().map(|u| u.record().edge));
-            }
-        }
-    }
-    edges.sort_unstable();
-    edges.dedup();
-    let mut draft = done.body.edit();
-    for e in &edges {
-        if let Some(g) = draft.edge_mut(*e) {
-            let keep = g
-                .accuracy
-                .as_deref()
-                .is_some_and(|r| r.acc.length().mm() > acc.length().mm());
-            let new_record = Some(if keep {
-                let r = g.accuracy.as_deref().copied().unwrap_or(*record);
-                Arc::new(Recorded {
-                    acc: r.acc,
-                    basis: record.basis,
-                })
-            } else {
-                Arc::clone(&record)
-            });
-            scx_brep::op::rewrite(&mut g.accuracy, new_record);
-        }
-    }
-    let Ok((out, _)) = draft.finish(cx.doc) else {
+    let offs: Vec<(FaceId, f64)> = made_faces.iter().map(|&f| (f, off)).collect();
+    let Some(out) = recorded(&done.body, &offs, cx) else {
         return Ok(None);
     };
     let blend = trace
@@ -326,6 +258,149 @@ pub(crate) fn crease_trim(
     Ok(Some((out, changes, made, Vec::new())))
 }
 
+/// The end vertices of the open `chain`, in its order, and the faces beside its links and its
+/// `trace`'s runs.
+fn ends_of(
+    body: &Brep,
+    chain: &crate::Chain,
+    trace: &crate::Trace,
+) -> Option<([VertexId; 2], Vec<FaceId>)> {
+    let links = chain.links();
+    let (first, last) = (links.first()?, links.last()?);
+    let end_of = |e: EdgeId, start: bool, forward: bool| {
+        body.edge(e).map(|x| {
+            let [a, b] = x.ends();
+            if start == forward { a } else { b }
+        })
+    };
+    let ends = [
+        end_of(first.lead(), true, first.is_forward())?,
+        end_of(last.lead(), false, last.is_forward())?,
+    ];
+    let mut faces: Vec<FaceId> = Vec::new();
+    for l in links {
+        if let Some(x) = body.edge(l.lead()) {
+            faces.extend(x.fins().map(|f| f.face));
+        }
+    }
+    for r in trace.runs() {
+        faces.extend(r.faces());
+    }
+    Some((ends, faces))
+}
+
+/// The part of the loft `lofted`, `all` its sections' corners, that both `ends` keep. `share` is
+/// whose budget the slab and the Boolean are on.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn between_ends(
+    lofted: &Brep,
+    all: &[Point3],
+    [p0, p1]: [Cut; 2],
+    share: Share,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    let Some((at, rings)) = slab(all, p0, p1) else {
+        return Ok(None);
+    };
+    // the maker charges the scratch itself
+    let slab = match share.run(budget, cx, |cx| polyhedron(&at, &rings, cx), |_| 0)? {
+        Ok(made) => made.body,
+        Err(e) if crate::carry_on::stops(e.kind()) => {
+            return Err(crate::carry_on::stopped(e.kind(), cx));
+        }
+        Err(_) => return Ok(None),
+    };
+    budget.charge(1)?;
+    cx.stop.check()?;
+    let kept = share.run(
+        budget,
+        cx,
+        |cx| boolean(lofted, &slab, BooleanOp::Intersect, cx),
+        |r| r.as_ref().map_or(0, |d| d.report.work),
+    )?;
+    match kept {
+        Ok(w) => Ok(Some(w.body)),
+        Err(e) if crate::carry_on::stops(e.kind()) => Err(crate::carry_on::stopped(e.kind(), cx)),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The face of `w` that holds `probe`, the middle of its middle section's chord, and is no plane unless `flat`:
+/// a spent budget or a set stop ends the trim (PF1489); any other refusal of an inversion is a
+/// face that does not hold it.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn chord_wall(
+    w: &Brep,
+    probe: Point3,
+    flat: bool,
+    tol: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<FaceId>, InsertError> {
+    for f in w.faces() {
+        let inv = match f.surface().invert(probe, None, None, budget, cx.stop) {
+            Ok(inv) => inv,
+            Err(SurfaceError::Exhausted(x)) => return Err(x.into()),
+            Err(SurfaceError::Stopped) => return Err(Stopped.into()),
+            Err(_) => continue,
+        };
+        if (f.surface().point(inv.foot().at) - probe).length() <= tol
+            && (flat || !matches!(f.surface(), Surface::Plane(_)))
+        {
+            return Ok(Some(f.id()));
+        }
+    }
+    Ok(None)
+}
+
+/// `body` with every edge of the blend's faces recorded sampled, owed its sheet's bound: `made` is
+/// each face with its sheet's, an edge between two owing the larger; `None` where the draft does
+/// not finish.
+fn recorded(body: &Brep, made: &[(FaceId, f64)], cx: &Cx<'_>) -> Option<Brep> {
+    let mut edges: BTreeMap<EdgeId, f64> = BTreeMap::new();
+    for &(f, off) in made {
+        let off = off.max(f64::EPSILON);
+        for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+            let most = edges.entry(u.record().edge).or_insert(off);
+            *most = most.max(off);
+        }
+    }
+    let mut draft = body.edit();
+    for (e, off) in edges {
+        let acc = Accuracy::new(Length::from_mm(off))?;
+        let record = Arc::new(Recorded {
+            acc,
+            basis: Basis::Sampled {
+                owed: Owed::CreaseTrim,
+            },
+        });
+        if let Some(g) = draft.edge_mut(e) {
+            let keep = g
+                .accuracy
+                .as_deref()
+                .is_some_and(|r| r.acc.length().mm() > acc.length().mm());
+            let new_record = Some(if keep {
+                let r = g.accuracy.as_deref().copied().unwrap_or(*record);
+                Arc::new(Recorded {
+                    acc: r.acc,
+                    basis: record.basis,
+                })
+            } else {
+                Arc::clone(&record)
+            });
+            scx_brep::op::rewrite(&mut g.accuracy, new_record);
+        }
+    }
+    draft.finish(cx.doc).ok().map(|(out, _)| out)
+}
+
 /// The sheet lofted through a chain's sampled sections, and how far it is from them.
 struct Sheet {
     lofted: scx_make::Made<scx_make::loft::LoftFaces>,
@@ -342,12 +417,14 @@ type Taken<'a> = (&'a crate::trace::Run, bool);
 
 /// The runs of `trace` along `chain`, the first stations of each, [`START`] intervals of it
 /// and its seam sections among them, and each run's seam sections' parameters (the corners);
-/// `None` where a link has no run or a section does not solve.
+/// `None` where a link has no run or a section does not solve. `over`: the part of a lone run they
+/// are taken over, all it reaches where not given.
 #[allow(clippy::type_complexity)]
 fn started<'a>(
     body: &Brep,
     chain: &crate::Chain,
     trace: &'a crate::Trace,
+    over: Option<[f64; 2]>,
     tol: f64,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -363,7 +440,7 @@ fn started<'a>(
     let mut corners: Vec<Vec<f64>> = Vec::with_capacity(runs.len());
     for (run, _) in &runs {
         let [lo, hi] = match crate::trace::station_reach(body, run) {
-            Ok(over) => over,
+            Ok(reach) => over.unwrap_or(reach),
             Err(crate::TraceError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
             Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
             Err(_) => return Ok(None),
@@ -659,7 +736,8 @@ fn sheet(
     runs: &[Taken<'_>],
     mut stations: Vec<Vec<(f64, Chord)>>,
     corners: &[Vec<f64>],
-    tol: f64,
+    shares: Shares,
+    (tol, share): (f64, Share),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Sheet>, InsertError> {
@@ -670,7 +748,7 @@ fn sheet(
     for round in 0..ROUNDS {
         let chords = in_order(runs, &stations, tol);
         let at = corners_in_order(runs, &stations, corners, tol);
-        let Some((lofted, all, middle)) = lofted(&chords, &at, budget, cx)? else {
+        let Some((lofted, all, middle)) = lofted(&chords, &at, shares, share, budget, cx)? else {
             return Ok(None);
         };
         // the chord wall: the last wall, one face per piece between corners. A wall collapsed
@@ -791,21 +869,30 @@ fn read_at(
 
 /// The distances of `points` from the chord wall `wall` (its faces' surfaces, one per piece
 /// between corners): the least over them. `None` where a distance is not found.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
 fn distances(
     wall: &[&Surface],
     points: &[Point3],
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<Vec<f64>> {
+) -> Result<Option<Vec<f64>>, InsertError> {
     let mut least: Option<Vec<f64>> = None;
     for s in wall {
-        let offs = s.distances_along(points, budget, stop).ok()?;
+        let offs = match s.distances_along(points, budget, stop) {
+            Ok(offs) => offs,
+            Err(SurfaceError::Exhausted(x)) => return Err(x.into()),
+            Err(SurfaceError::Stopped) => return Err(Stopped.into()),
+            Err(_) => return Ok(None),
+        };
         least = Some(match least {
             None => offs,
             Some(l) => l.into_iter().zip(offs).map(|(a, b)| a.min(b)).collect(),
         });
     }
-    least
+    Ok(least)
 }
 
 /// Reads `wall`, the sheet of `round`, against the sections of the intervals still to be
@@ -842,7 +929,7 @@ fn read(
             }
         }
         budget.charge(u64::try_from(points.len()).unwrap_or(u64::MAX))?;
-        let Some(offs) = distances(wall, &points, budget, cx.stop) else {
+        let Some(offs) = distances(wall, &points, budget, cx.stop)? else {
             return Ok(false);
         };
         let mut offs = offs.into_iter();
@@ -905,7 +992,7 @@ fn peak(
             .flat_map(|c| [c.feet[0], mid(c), c.feet[1]])
             .collect();
         budget.charge(u64::try_from(points.len()).unwrap_or(u64::MAX))?;
-        let Some(offs) = distances(wall, &points, budget, cx.stop) else {
+        let Some(offs) = distances(wall, &points, budget, cx.stop)? else {
             return Ok(false);
         };
         for (t, off) in ts.iter().zip(offs.chunks(3)) {
@@ -1033,6 +1120,8 @@ const CHORD_WALL: usize = 2;
 fn lofted(
     chords: &[Chord],
     corners: &[usize],
+    shares: Shares,
+    share: Share,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<
@@ -1058,8 +1147,7 @@ fn lofted(
     let mut sections = Vec::with_capacity(chords.len());
     let mut all: Vec<Point3> = Vec::with_capacity(3 * chords.len());
     for (i, c) in chords.iter().enumerate() {
-        let tri = triangle(c);
-        let Some(tri) = tri else {
+        let Some(tri) = triangle_by(c, shares) else {
             return Ok(None);
         };
         let [a, b, apex] = tri;
@@ -1090,9 +1178,11 @@ fn lofted(
         ));
         all.extend([a, b, apex]);
     }
+    // the round's walk of its sections, then the loft, which charges the scratch itself
     cx.stop.check()?;
-    budget.charge(1)?;
-    let lofted = match loft(&sections, &Loft::new().with_corners(corners.to_vec()), cx) {
+    budget.charge(chords.len() as u64)?;
+    let rule = Loft::new().with_corners(corners.to_vec());
+    let lofted = match share.run(budget, cx, |cx| loft(&sections, &rule, cx), |_| 0)? {
         Ok(lofted) => lofted,
         Err(e) if crate::carry_on::stops(e.kind()) => {
             return Err(crate::carry_on::stopped(e.kind(), cx));
@@ -1111,19 +1201,30 @@ fn mid(c: &Chord) -> Point3 {
 /// The section triangle of `c`: its chord run on past both feet, and the apex beyond the
 /// edge (module docs).
 fn triangle(c: &Chord) -> Option<[Point3; 3]> {
+    triangle_by(c, SHARES)
+}
+
+/// [`triangle`] by the `shares` of the chord's length it runs past the feet and beyond the edge.
+fn triangle_by(c: &Chord, shares: Shares) -> Option<[Point3; 3]> {
     let [f0, f1] = c.feet;
     let along = f1 - f0;
     let len = along.length();
     let m = mid(c);
-    let out = m - c.centre;
+    let out = if c.on_edge {
+        c.centre - m
+    } else {
+        m - c.centre
+    };
     let reach = out.length();
     if !(len > 0.0 && reach > 0.0 && len.is_finite() && reach.is_finite()) {
         return None;
     }
+    // past the corner a held section's feet may stand closer together than the edge is off them
+    let beyond = shares.apex * len + if c.on_edge { reach } else { 0.0 };
     Some([
-        f0 - along * PAST_FEET,
-        f1 + along * PAST_FEET,
-        m + out * (APEX * len / reach),
+        f0 - along * shares.feet,
+        f1 + along * shares.feet,
+        m + out * (beyond / reach),
     ])
 }
 
@@ -1363,6 +1464,7 @@ mod tests {
         Chord {
             centre: Point3::new(x, 1.0, 1.0),
             feet: if swapped { [b, a] } else { [a, b] },
+            on_edge: false,
         }
     }
 
@@ -1380,9 +1482,16 @@ mod tests {
             let doc = Document::default();
             let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let (made, _, _) = lofted(&chords, &[], &mut Budget::unlimited(), &mut cx)
-                .unwrap()
-                .unwrap();
+            let (made, _, _) = lofted(
+                &chords,
+                &[],
+                SHARES,
+                Share::Apart,
+                &mut Budget::unlimited(),
+                &mut cx,
+            )
+            .unwrap()
+            .unwrap();
             let wall = made.body.face(*made.faces.walls.last().unwrap()).unwrap();
             for c in &chords {
                 let on = wall
@@ -1404,9 +1513,16 @@ mod tests {
         let doc = Document::default();
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let (made, _, _) = lofted(&chords, &[4], &mut Budget::unlimited(), &mut cx)
-            .unwrap()
-            .unwrap();
+        let (made, _, _) = lofted(
+            &chords,
+            &[4],
+            SHARES,
+            Share::Apart,
+            &mut Budget::unlimited(),
+            &mut cx,
+        )
+        .unwrap()
+        .unwrap();
         // three walls (the triangle's sides), each cut at the corner
         let walls = &made.faces.walls;
         assert_eq!(walls.len(), 6);
@@ -1415,7 +1531,9 @@ mod tests {
             .map(|&f| made.body.face(f).unwrap().surface())
             .collect();
         let points: Vec<Point3> = chords.iter().map(mid).collect();
-        let offs = distances(&wall, &points, &mut Budget::unlimited(), &stop).unwrap();
+        let offs = distances(&wall, &points, &mut Budget::unlimited(), &stop)
+            .unwrap()
+            .unwrap();
         for (k, d) in offs.iter().enumerate() {
             assert!(*d < 1e-9, "chord {k}: {d}");
         }
@@ -1485,5 +1603,26 @@ mod tests {
         assert_eq!(on, [Some(7), Some(7), None, None, None, None]);
         let held: Vec<usize> = between.iter().map(|b| b.sections.len()).collect();
         assert_eq!(held, [1, 1, 1, 0, 0, 1]);
+    }
+
+    /// Row `PF11521`: the section's apex stands beyond the edge, on the open side of the chord, both
+    /// where the centre is a ball's in the material and where it is the edge's own point.
+    #[test]
+    fn the_apex_stands_beyond_the_edge_from_either_centre() {
+        // the material below z = 0 and left of x = 0, its edge along y through the origin
+        let feet = [Point3::new(-1.0, 0.0, 0.0), Point3::new(0.0, 0.0, -1.0)];
+        let ball = Point3::new(-1.0, 0.0, -1.0);
+        for (centre, on_edge) in [(ball, false), (Point3::ORIGIN, true)] {
+            let section = Chord {
+                centre,
+                feet,
+                on_edge,
+            };
+            let apex = triangle(&section).map(|[_, _, apex]| apex);
+            assert!(
+                apex.is_some_and(|a| a.x > 0.0 && a.z > 0.0),
+                "on the edge {on_edge}: {apex:?}"
+            );
+        }
     }
 }

@@ -1606,3 +1606,49 @@ point rim_round_1_3_nurbs
   expect ahead
   twin pin PF11516 verdict right=analytic
   equivalence required the same solid, its faces and curves stored as NURBS
+
+point rim_chamfer_past_next_edge
+  note The bore's rim chamfered 2.9 with the top edges of the flats beside it, a foot over the next edge: 70873.448644, an integral over the plan without a kernel, each foot along its own face (ruling D59). The pin's flats stand 5 straight across the bore, so its body is 3.17 less.
+  row PF11521
+  mode sample
+  param corner none
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 7.5
+  param flat none
+  param hole chamfer
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 2.9
+  param nurbs off
+  param side chamfer
+  param side_size 5.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10326.698552793181,"edges":45,"faces":17,"outcome":"valid","rank":4,"vertices":30,"volume":70870.27486810164}
+  expect truth 70873.448644 tol 0.0001 bug chamfer-section-chord-setback
+
+point rim_chamfer_past_next_edge_nurbs
+  note NURBS twin of rim_chamfer_past_next_edge: The bore's rim chamfered 2.9 with the top edges of the flats beside it, a foot over the next edge: 70873.448644, an integral over the plan without a kernel, each foot along its own face (ruling D59). The pin's flats stand 5 straight across the bore, so its body is 3.17 less.
+  row PF11521
+  mode sample
+  param corner none
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 7.5
+  param flat none
+  param hole chamfer
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 2.9
+  param nurbs on
+  param side chamfer
+  param side_size 5.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10326.698213164034,"edges":45,"faces":17,"outcome":"valid","rank":4,"vertices":30,"volume":70870.27486810352}
+  expect truth 70873.448644 tol 0.0001 bug chamfer-section-chord-setback
