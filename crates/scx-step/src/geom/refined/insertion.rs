@@ -117,23 +117,31 @@ fn local<const N: usize>(e: &Instance, knots: &[f64]) -> Result<[f64; N]> {
 }
 
 impl Axis {
-    pub(super) fn coefficients(&self, e: &Instance, knots: &[f64]) -> Result<Vec<Q>> {
+    /// The coefficients of the local function `e` along this axis, each told to `made` before the
+    /// next is worked out: knots far apart in size make them long, and slow.
+    pub(super) fn coefficients<E: From<Fault>>(
+        &self,
+        e: &Instance,
+        knots: &[f64],
+        mut made: impl FnMut(&Q) -> core::result::Result<(), E>,
+    ) -> core::result::Result<Vec<Q>, E> {
+        let mut told = |c: Result<Q>| {
+            let c = c?;
+            made(&c)?;
+            Ok(c)
+        };
         match self.degree {
             2 => {
                 let k = local(e, knots)?;
-                self.inner
-                    .array_windows()
-                    .map(|&pair| insert(k, pair))
-                    .collect()
+                let pairs = self.inner.array_windows();
+                pairs.map(|&pair| told(insert(k, pair))).collect()
             }
             3 => {
                 let k = local(e, knots)?;
-                self.inner
-                    .array_windows()
-                    .map(|&triple| cubic(k, triple))
-                    .collect()
+                let triples = self.inner.array_windows();
+                triples.map(|&triple| told(cubic(k, triple))).collect()
             }
-            _ => Err(Fault::Unsupported),
+            _ => Err(Fault::Unsupported.into()),
         }
     }
 }

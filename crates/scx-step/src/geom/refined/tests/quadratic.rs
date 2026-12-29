@@ -135,7 +135,10 @@ fn an_interior_function_on_an_uneven_grid_has_exact_coefficients() {
     let knots = [1., 2., 3., 4., 5., 7., 9., 11.];
     let mut plan = insertion::Plan::new(knots.len(), 2);
     plan.include(term, knots.len()).unwrap();
-    let got = plan.axis(&knots).coefficients(term, &knots).unwrap();
+    let got = plan
+        .axis(&knots)
+        .coefficients(term, &knots, |_| Ok::<_, Fault>(()))
+        .unwrap();
     let ratio = |a, b| Q::from_u128(a).try_div(&Q::from_u128(b)).unwrap();
     assert_eq!(
         got,

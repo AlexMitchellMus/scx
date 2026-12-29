@@ -167,7 +167,9 @@ fn an_interior_cubic_has_exact_coefficients_at_repeated_knots() {
     }
     let axis = plan.axis(&knots);
     assert_eq!(axis.mult, [4, 1, 2, 1, 1, 1, 3, 1, 4]);
-    let got = axis.coefficients(ex.get(901).unwrap(), &knots).unwrap();
+    let got = axis
+        .coefficients(ex.get(901).unwrap(), &knots, |_| Ok::<_, Fault>(()))
+        .unwrap();
     let ratio = |a, b| Q::from_u128(a).try_div(&Q::from_u128(b)).unwrap();
     assert_eq!(
         got,
@@ -337,6 +339,189 @@ fn the_interior_edit_survives_an_exchange_as_an_ordinary_spline() {
             close(x, 9.0 * u);
             close(y, 6.0 * v);
             close(height, z);
+        }
+    }
+}
+
+/// One axis can have half of all nodes in one row. What makes a coefficient long is paid as it is
+/// made, and the stop is asked for at each.
+#[test]
+fn a_long_row_of_coefficients_is_paid_for_and_can_be_stopped() {
+    let ex = file("#901=LOCAL_B_SPLINE('',3,(1,3),(4,1));", 3);
+    let e = ex.get(901).unwrap();
+    let run = |knots: [f64; 3], limit, stop: &Stop| {
+        let mut plan = insertion::Plan::new(knots.len(), 3);
+        plan.include(e, knots.len()).unwrap();
+        let mut rec = Recognize {
+            accuracy: Accuracy::ZERO,
+            hull: None,
+            budget: &mut Budget::new(limit),
+            stop,
+        };
+        along(&plan.axis(&knots), e, &knots, &mut rec).map(|c| c.len())
+    };
+    let stop = Stop::new();
+    assert!(matches!(run([0.0, 0.5, 1.0], 0, &stop), Ok(5)));
+    let far = [0.0, 1e-300, 1.0];
+    assert!(matches!(run(far, 0, &stop), Err(Halt::Exhausted(_))));
+    assert!(matches!(run(far, 1000, &stop), Ok(5)));
+    stop.set();
+    assert!(matches!(
+        run([0.0, 0.5, 1.0], 0, &stop),
+        Err(Halt::Cancelled)
+    ));
+}
+
+/// The closed prism under a patch whose sides are straight: `corners` as for `sheet`, the bottom
+/// `depth` below the first of them. The four walls and the bottom are planes.
+fn prism(surface: &str, corners: &[([f64; 3], [f64; 2]); 4], depth: f64, pcurves: bool) -> String {
+    let mut data = sheet(surface, corners, pcurves);
+    let mut walls = String::from("#12,#707");
+    let mut round = Vec::new();
+    for (k, &([x, y, z], _)) in corners.iter().enumerate() {
+        let next = (k + 1) % 4;
+        let ([p, q, _], _) = corners[next];
+        // The records of the sheet's side, of this wall and of the next.
+        let side = 100 + 20 * k;
+        let (b, c) = (500 + 40 * k, 500 + 40 * next);
+        let far = ((p - x) * (p - x) + (q - y) * (q - y)).sqrt();
+        let (nx, ny) = ((q - y) / far, (x - p) / far);
+        for (i, text) in [
+            (
+                0,
+                format!("CARTESIAN_POINT('',({x:?},{y:?},{:?}))", z - depth),
+            ),
+            (1, format!("VERTEX_POINT('',#{b})")),
+            (2, format!("LINE('',#{b},#{})", side + 3)),
+            (
+                3,
+                format!("EDGE_CURVE('',#{},#{},#{},.T.)", b + 1, c + 1, b + 2),
+            ),
+            (4, format!("LINE('',#{b},#702)")),
+            (
+                5,
+                format!("EDGE_CURVE('',#{},#{},#{},.T.)", b + 1, side + 1, b + 4),
+            ),
+            (6, format!("ORIENTED_EDGE('',*,*,#{},.T.)", b + 3)),
+            (7, format!("ORIENTED_EDGE('',*,*,#{},.T.)", c + 5)),
+            (8, format!("ORIENTED_EDGE('',*,*,#{},.F.)", side + 6)),
+            (9, format!("ORIENTED_EDGE('',*,*,#{},.F.)", b + 5)),
+            (
+                10,
+                format!(
+                    "EDGE_LOOP('',(#{},#{},#{},#{}))",
+                    b + 6,
+                    b + 7,
+                    b + 8,
+                    b + 9
+                ),
+            ),
+            (11, format!("FACE_OUTER_BOUND('',#{},.T.)", b + 10)),
+            (12, format!("DIRECTION('',({nx:?},{ny:?},0.))")),
+            (
+                13,
+                format!("AXIS2_PLACEMENT_3D('',#{b},#{},#{})", b + 12, side + 2),
+            ),
+            (14, format!("PLANE('',#{})", b + 13)),
+            (
+                15,
+                format!("ADVANCED_FACE('',(#{}),#{},.T.)", b + 11, b + 14),
+            ),
+            (16, format!("ORIENTED_EDGE('',*,*,#{},.F.)", b + 3)),
+        ] {
+            writeln!(data, "#{}={text};", b + i).unwrap();
+        }
+        write!(walls, ",#{}", b + 15).unwrap();
+        round.push(format!("#{}", b + 16));
+    }
+    round.reverse();
+    write!(
+        data,
+        "#700=DIRECTION('',(0.,0.,1.));
+#701=DIRECTION('',(0.,0.,-1.));
+#702=VECTOR('',#700,1.);
+#703=AXIS2_PLACEMENT_3D('',#500,#701,#102);
+#704=PLANE('',#703);
+#705=EDGE_LOOP('',({}));
+#706=FACE_OUTER_BOUND('',#705,.T.);
+#707=ADVANCED_FACE('',(#706),#704,.T.);
+",
+        round.join(",")
+    )
+    .unwrap();
+    for (old, new) in [
+        (
+            "MANIFOLD_SURFACE_SHAPE_REPRESENTATION",
+            "ADVANCED_BREP_SHAPE_REPRESENTATION",
+        ),
+        (
+            "SHELL_BASED_SURFACE_MODEL('',(#11))",
+            "MANIFOLD_SOLID_BREP('',#11)",
+        ),
+        (
+            "OPEN_SHELL('',(#12))",
+            &format!("CLOSED_SHELL('',({walls}))"),
+        ),
+    ] {
+        assert_eq!(data.matches(old).count(), 1);
+        data = data.replace(old, new);
+    }
+    data
+}
+
+/// The patch as the top of a block 9 x 6 x 5 mm: its four sides are edges of plane walls, and the
+/// solid closes with no gap. The coarse bump adds 9 * 6 / 4 mm3 (4 mm times two cubics of mean
+/// 1/4), the raised child 9 * 6 * 3/128 (2 mm times 3/8, two cubics of means 1/4 and 1/8).
+#[test]
+fn a_cubic_patch_closes_a_solid_with_its_plane_neighbours() {
+    let patch = corner(0.0).replace("(#910,#911,#911,#911,", "(#911,#911,#911,#910,");
+    let corners = [
+        ([0.0, 0.0, 0.0], [0.0, 0.0]),
+        ([9.0, 0.0, 0.0], [1.0, 0.0]),
+        ([9.0, 6.0, 0.0], [1.0, 1.0]),
+        ([0.0, 6.0, 0.0], [0.0, 1.0]),
+    ];
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    for pcurves in [false, true] {
+        let ex = file(&prism(&patch, &corners, 5.0, pcurves), 7);
+        let first = import(&ex, &ReadOptions::default(), &mut cx).unwrap();
+        assert!(first.unbuilt.is_empty(), "{:?}", first.unbuilt);
+        let body = &first.built[0].body;
+        let written = write_bodies(
+            "block",
+            &[Body::new("block", body)],
+            &WriteOptions::default(),
+            &mut cx,
+        );
+        let text = written.unwrap().into_parts().0.text;
+        let again = parse(&text).unwrap().exchange;
+        let second = import(&again, &ReadOptions::default(), &mut cx).unwrap();
+        for got in [&first, &second] {
+            let [built] = &got.built[..] else {
+                panic!("{:?}", got.unbuilt)
+            };
+            assert!(built.findings.is_clean(), "{:?}", built.findings.list);
+            let body = &built.body;
+            assert_eq!(
+                [
+                    body.faces().len(),
+                    body.edges().len(),
+                    body.vertices().len()
+                ],
+                [6, 12, 8]
+            );
+            let volume = scx_mass::volume(
+                body,
+                scx_mass::RelAccuracy::new(1e-10).unwrap(),
+                &mut Scratch::default(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let truth = 270.0 + 54.0 * 35.0 / 128.0;
+            assert!((volume.value - truth).abs() < 1e-7, "{}", volume.value);
         }
     }
 }

@@ -29,6 +29,7 @@ const MAX_PRODUCTS: usize = 65_536;
 type Result<T> = core::result::Result<T, Fault>;
 
 /// Why an expansion ended without a surface.
+#[derive(Debug)]
 enum Halt {
     Fault(Fault),
     Exhausted(Exhausted),
@@ -342,16 +343,13 @@ impl<'a> Input<'a> {
             let (hu, hv) = (local_basis(ex, pu)?, local_basis(ex, pv)?);
             let (us, vs) = match &axes {
                 None => (hat(hu, &u)?, hat(hv, &v)?),
-                Some((a, b)) => (a.coefficients(hu, &u)?, b.coefficients(hv, &v)?),
+                Some((a, b)) => (along(a, hu, &u, rec)?, along(b, hv, &v, rec)?),
             };
             let scale = Q::from_f64(scale)?;
             let weight = Q::from_f64(w)?;
             for (row, a) in net.iter_mut().zip(us) {
                 if a.is_zero() {
                     continue;
-                }
-                if rec.stop.is_set() {
-                    return Err(Halt::Cancelled);
                 }
                 let factor = a.try_mul(&scale)?;
                 for (node, b) in row.iter_mut().zip(&vs) {
@@ -366,9 +364,6 @@ impl<'a> Input<'a> {
         let mut points = Vec::with_capacity(rows);
         let mut weights = self.weights.map(|_| Vec::with_capacity(rows));
         for row in net {
-            if rec.stop.is_set() {
-                return Err(Halt::Cancelled);
-            }
             let mut ps = Vec::with_capacity(cols);
             let mut ws = Vec::new();
             for node in row {
@@ -487,8 +482,29 @@ struct Node {
     weight: Q,
 }
 
-/// Charge the work of a node beyond the one unit paid for each of its terms before the start.
+/// The coefficients of `e` along `axis`: what the long ones cost is paid as they are made.
+fn along(
+    axis: &insertion::Axis,
+    e: &Instance,
+    knots: &[f64],
+    rec: &mut Recognize<'_>,
+) -> core::result::Result<Vec<Q>, Halt> {
+    axis.coefficients(e, knots, |c| pay(rec, long(c.bits())))
+}
+
+/// What arithmetic on a number of so many bits costs beyond the unit paid: the time grows with
+/// the square of its length.
+fn long(bits: usize) -> u64 {
+    let words = bits as u64 / 128;
+    words * words / 64
+}
+
+/// Charge the work of a node or a coefficient beyond the one unit paid for each term of a node
+/// before the start. One row of the grid can hold half of all nodes, so each asks for the stop.
 fn pay(rec: &mut Recognize<'_>, units: u64) -> core::result::Result<(), Halt> {
+    if rec.stop.is_set() {
+        return Err(Halt::Cancelled);
+    }
     if units == 0 {
         return Ok(());
     }
@@ -500,12 +516,11 @@ const FINISH: u64 = 4;
 
 impl Node {
     /// What the next term costs beyond its one unit. Terms whose knots share no factor make the
-    /// exact sums longer and longer, and the time grows with the square of their length.
+    /// exact sums longer and longer ([`long`]).
     fn growth(&self) -> u64 {
         // The sum can come out short while the coordinates stay long.
         let all = [&self.sum, &self.weight].into_iter().chain(&self.xyz);
-        let words = all.map(Q::bits).max().map_or(0, |bits| bits as u64 / 128);
-        words * words / 64
+        all.map(Q::bits).max().map_or(0, long)
     }
 
     fn empty() -> Self {
