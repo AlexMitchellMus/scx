@@ -8,17 +8,31 @@
 //! both sides of it and the faces go out, nor where it is none and they go in. A post that a face
 //! raised past its top has swallowed is such a one, every side of it.
 //!
-//! No plane is read for that. Where each polygon of the raw offset stands apart from a loop's box, or
-//! keeps to one side of the loop's corners, it does not cut their hull, and the raw offset is the same
-//! all over the hull. Loops that nothing of it touches and that share a corner lie in the same part of
-//! space, so one reading does for all of them: the sum of the solid angles the raw offset's polygons
-//! are seen under. A loop that a polygon may cut is not decided here, and its plane is read in full.
+//! No plane is read for that. The raw offset is the same all over the hull of a loop's corners where
+//! none of its polygons cuts the hull, and one winding number at one point of the hull then tells it.
+//!
+//! - **Clear.** The polygon's box is apart from the loop's, or every corner of the loop is on one side of
+//!   the polygon's plane, by two zones more than the polygon's own corners are off that plane and all of it
+//!   may be rounded ([`off_plane`]). A corner of the loop is the point asked at, as it is stored.
+//!   Loops with nothing but such polygons round them that share a corner are in one part of space, and one
+//!   reading does for all of them.
+//! - **Touching.** The loop is on one side but for what the polygon's corners and the rounding leave open,
+//!   and the planes lean enough that what may be past it is a strip of the loop's plane less than [`ON`] of
+//!   a zone wide, in which there is no face. The point asked at is the middle of the corners, its own
+//!   rounding counted, and is well off each polygon touched.
+//! - **All else** may be a cut, as is a loop that goes past a polygon's plane by less than the zone:
+//!   where that leans little against the loop's it may run well inside the loop. The loop's plane is read in full.
+//!
+//! The winding number is the sum of the solid angles the polygons of the loop's solid are seen under. It
+//! is a whole number where those polygons close by themselves, which is asked for each solid. What
+//! rounding can do to each angle is summed with it; where that leaves the number open, or the polygons do
+//! not close, the plane is read in full too.
 
 use scx_base::union_find;
 
 use super::{
-    APART, BTreeMap, Budget, CORNERS, Given, OffsetError, Pl, Poly, Ring, Soup, Stop, Vec3, ZERO,
-    get, read, solid_angle,
+    APART, BTreeMap, BTreeSet, Budget, CORNERS, Given, ON, OffsetError, Pl, Poly, RegionId, Ring,
+    Soup, Stop, Vec3, ZERO, get, read,
 };
 
 /// The box of some corners.
@@ -29,16 +43,17 @@ struct Reach {
 }
 
 impl Reach {
-    fn of(pts: impl Iterator<Item = Vec3>) -> Self {
-        let far = f64::INFINITY;
-        let none = Self {
-            lo: Vec3::new(far, far, far),
-            hi: Vec3::new(-far, -far, -far),
-        };
-        pts.fold(none, |b, p| Self {
-            lo: Vec3::new(b.lo.x.min(p.x), b.lo.y.min(p.y), b.lo.z.min(p.z)),
-            hi: Vec3::new(b.hi.x.max(p.x), b.hi.y.max(p.y), b.hi.z.max(p.z)),
-        })
+    const NONE: Self = Self {
+        lo: Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY),
+        hi: Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
+    };
+
+    const fn with(self, p: Vec3) -> Self {
+        let (lo, hi) = (self.lo, self.hi);
+        Self {
+            lo: Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z)),
+            hi: Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z)),
+        }
     }
 
     /// Whether some axis parts the two by more than `by`.
@@ -50,21 +65,53 @@ impl Reach {
     }
 }
 
+/// A polygon of the raw offset: its box, its plane, and how far its corners may be off that.
+struct Sheet {
+    reach: Reach,
+    pl: Pl,
+    off: f64,
+}
+
 /// How a loop stands to the raw offset.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Stands {
-    /// Nothing of it touches the loop.
+    /// Nothing of it is near the loop.
     Clear,
-    /// It touches the loop from one side.
-    Beside,
-    /// It may cut the loop, or runs along it too near for its middle to be read.
+    /// It touches the loop from one side, well off this point of the loop's hull.
+    Touched(Vec3),
+    /// It may cut the loop.
     Cut,
+}
+
+/// How far `p` is along the normal from `pl`, and a bound on the rounding of that: three products and
+/// three sums, each good to half an `EPSILON` of the terms' sizes.
+fn off_plane(pl: &Pl, p: Vec3) -> (f64, f64) {
+    let size = (pl.n.x * p.x).abs() + (pl.n.y * p.y).abs() + (pl.n.z * p.z).abs() + pl.c.abs();
+    (pl.n.dot(p) - pl.c, 4.0 * f64::EPSILON * size)
+}
+
+/// `each` of `items`, [`CORNERS`] at most between two polls, each charged before it is read.
+fn walk<T>(
+    items: impl ExactSizeIterator<Item = T>,
+    budget: &mut Budget,
+    stop: &Stop,
+    mut each: impl FnMut(T),
+) -> Result<(), OffsetError> {
+    let mut left = items.len();
+    for (i, item) in items.enumerate() {
+        if i % CORNERS == 0 {
+            read(budget, left.min(CORNERS), stop)?;
+            left = left.saturating_sub(CORNERS);
+        }
+        each(item);
+    }
+    Ok(())
 }
 
 impl Soup {
     /// Of `rings`, loops of `given` on planes that no polygon is on, whether each changes nothing there
-    /// ([the module](self)). Each corner of the raw offset is charged, each loop a unit for each
-    /// polygon and its corners for each one near it, and each reading the raw offset's corners.
+    /// ([the module](self)). Each walk over the raw offset's corners is charged, each loop a unit for each
+    /// polygon and its corners for each one near it.
     ///
     /// # Errors
     ///
@@ -80,132 +127,222 @@ impl Soup {
         if rings.is_empty() {
             return Ok(Vec::new());
         }
-        let mut sheets: Vec<(Reach, Pl)> = Vec::with_capacity(self.polys.len());
+        let mut sheets: Vec<Sheet> = Vec::with_capacity(self.polys.len());
         for (poly, &key) in self.polys.iter().zip(&self.on) {
-            read(budget, poly.pts.len(), stop)?;
-            let reach = Reach::of(poly.pts.iter().map(|&p| self.point(p)));
-            sheets.push((reach, get(&self.planes, key, Pl { n: ZERO, c: 0.0 })));
+            let pl = get(&self.planes, key, Pl { n: ZERO, c: 0.0 });
+            let (mut reach, mut off) = (Reach::NONE, 0.0_f64);
+            walk(poly.pts.iter(), budget, stop, |&p| {
+                let p = self.point(p);
+                let (s, by) = off_plane(&pl, p);
+                reach = reach.with(p);
+                off = off.max(s.abs() + by);
+            })?;
+            sheets.push(Sheet { reach, pl, off });
         }
+        let open = self.open(budget, stop)?;
         let mut stands: Vec<Stands> = Vec::with_capacity(rings.len());
         for ring in rings {
-            stands.push(stands_to(ring, &sheets, tol, budget, stop)?);
+            stands.push(if open.contains(&ring.of) {
+                read(budget, 1, stop)?;
+                Stands::Cut
+            } else {
+                stands_to(ring, &sheets, tol, budget, stop)?
+            });
         }
-        // The loops nothing touches, those that share a corner together.
+        // The loops nothing is near, those that share a corner together.
         let mut part: Vec<usize> = (0..rings.len()).collect();
-        let mut at: BTreeMap<_, usize> = BTreeMap::new();
+        let mut at: BTreeMap<(RegionId, usize), usize> = BTreeMap::new();
         for (i, ring) in rings.iter().enumerate() {
-            if get(&stands, i, Stands::Cut) != Stands::Clear {
-                continue;
-            }
-            read(budget, ring.ids.len(), stop)?;
-            for &id in &ring.ids {
-                let first = *at.entry((ring.of, id)).or_insert(i);
-                union_find::join(&mut part, first, i);
+            read(budget, 1, stop)?;
+            if matches!(stands.get(i), Some(Stands::Clear)) {
+                walk(ring.ids.iter(), budget, stop, |&id| {
+                    let first = *at.entry((ring.of, id)).or_insert(i);
+                    union_find::join(&mut part, first, i);
+                })?;
             }
         }
         // A root is the first of its part, so it is read before the others ask.
         let mut idle: Vec<bool> = Vec::with_capacity(rings.len());
-        for (i, ring) in rings.iter().enumerate() {
+        for (i, (ring, how)) in rings.iter().zip(&stands).enumerate() {
+            read(budget, 1, stop)?;
             let root = union_find::root(&mut part, i);
-            idle.push(if get(&stands, i, Stands::Cut) == Stands::Cut {
-                false
-            } else if root < i {
-                get(&idle, root, false)
-            } else {
-                let turns = self.turns_round(ring, budget, stop)?;
-                let whole = (turns - turns.round()).abs() < 0.25;
-                let stock = turns.round() >= 1.0;
-                whole && stock == given.out
+            let q = match how {
+                Stands::Cut => None,
+                Stands::Clear => ring.pts.first().copied(),
+                Stands::Touched(q) => Some(*q),
+            };
+            idle.push(match q {
+                Some(_) if root < i => get(&idle, root, false),
+                Some(q) => {
+                    let turns = self.turns_round(ring.of, q, tol, budget, stop)?;
+                    turns.is_some_and(|n| (n >= 1.0) == given.out)
+                }
+                None => false,
             });
         }
         Ok(idle)
     }
 
-    /// How often the polygons of the solid that `ring` is of wind round the middle of its corners.
-    fn turns_round(
-        &self,
-        ring: &Ring,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<f64, OffsetError> {
-        let q = middle(ring);
-        let mut sum = 0.0;
-        for poly in self.polys.iter().filter(|p| p.of == ring.of) {
-            sum += self.seen(poly, q, budget, stop)?;
+    /// The solids whose own polygons do not close: [`Soup::closed`] asks it of all together.
+    fn open(&self, budget: &mut Budget, stop: &Stop) -> Result<BTreeSet<RegionId>, OffsetError> {
+        let mut count: BTreeMap<(RegionId, usize, usize), i64> = BTreeMap::new();
+        for poly in &self.polys {
+            let mut from = poly.pts.last().copied().unwrap_or(0);
+            walk(poly.pts.iter(), budget, stop, |&to| {
+                let way = if from < to { 1 } else { -1 };
+                *count
+                    .entry((poly.of, from.min(to), from.max(to)))
+                    .or_insert(0) += way;
+                from = to;
+            })?;
         }
-        Ok(sum / (4.0 * std::f64::consts::PI))
+        let mut open = BTreeSet::new();
+        walk(count.iter(), budget, stop, |(&(of, ..), &n)| {
+            if n != 0 {
+                open.insert(of);
+            }
+        })?;
+        Ok(open)
     }
 
-    /// The solid angle `poly` is seen under from `q`, by the fan from its first corner. [`CORNERS`] at
-    /// most are walked between two polls.
-    fn seen(
+    /// How often the polygons of the solid `of` wind round `q`; `None` where the rounding leaves it open.
+    fn turns_round(
+        &self,
+        of: RegionId,
+        q: Vec3,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, OffsetError> {
+        let mut seen = Seen::default();
+        for poly in &self.polys {
+            read(budget, 1, stop)?;
+            if poly.of == of {
+                self.see(poly, q, &mut seen, budget, stop)?;
+            }
+        }
+        let whole = 4.0 * std::f64::consts::PI;
+        let turns = seen.sum / whole;
+        let nearest = turns.round();
+        // Each corner is seen from `q` to the rounding of one difference: as if it stood that much off its
+        // place, alike in every polygon it is of, so what is seen is closed too. That may not bring it to `q`.
+        let steady = seen.far * f64::EPSILON <= ON * tol;
+        let sure = (turns - nearest).abs() + seen.open / whole < 0.25;
+        Ok((steady && sure).then_some(nearest))
+    }
+
+    /// Adds `poly` as seen from `q`, by the fan from its first corner.
+    fn see(
         &self,
         poly: &Poly,
         q: Vec3,
+        seen: &mut Seen,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<f64, OffsetError> {
-        let to = |p: usize| self.point(p) - q;
-        let Some((&first, rest)) = poly.pts.split_first() else {
-            return Ok(0.0);
-        };
-        let (o, mut last, mut sum) = (to(first), None, 0.0);
-        for some in rest.chunks(CORNERS) {
-            read(budget, some.len(), stop)?;
-            for &p in some {
-                let p = to(p);
-                if let Some(before) = last {
-                    sum += solid_angle(o, before, p);
-                }
-                last = Some(p);
+    ) -> Result<(), OffsetError> {
+        let mut first: Option<(Vec3, f64)> = None;
+        let mut last: Option<(Vec3, f64)> = None;
+        walk(poly.pts.iter(), budget, stop, |&p| {
+            let to = self.point(p) - q;
+            let to = (to, to.length());
+            seen.far = seen.far.max(to.1);
+            if let (Some(a), Some(b)) = (first, last) {
+                seen.add(a, b, to);
             }
-        }
-        Ok(sum)
+            if first.is_none() {
+                first = Some(to);
+            } else {
+                last = Some(to);
+            }
+        })
     }
 }
 
-fn middle(ring: &Ring) -> Vec3 {
-    let sum = ring.pts.iter().fold(ZERO, |s, &p| s + p);
-    sum * (1.0 / ring.pts.len().max(1) as f64)
+/// Solid angles summed, what rounding may have done to them, and the farthest corner seen.
+#[derive(Default)]
+struct Seen {
+    sum: f64,
+    open: f64,
+    far: f64,
 }
 
-/// How `ring` stands to the raw offset's polygons, each with its box and its plane.
+impl Seen {
+    /// The triangle of three corners, each with its distance (Van Oosterom and Strackee 1983, as
+    /// [`super::solid_angle`]). Its two parts are sums of products no larger than the three distances
+    /// together, good to 32 `EPSILON` of that. Where the numerator may be of either sign and the
+    /// denominator is not surely positive, the triangle may be on either side: that leaves it open.
+    fn add(&mut self, (a, la): (Vec3, f64), (b, lb): (Vec3, f64), (c, lc): (Vec3, f64)) {
+        let size = la * lb * lc;
+        let num = a.dot(b.cross(c));
+        let den = size + a.dot(b) * lc + a.dot(c) * lb + b.dot(c) * la;
+        let by = 32.0 * f64::EPSILON * size;
+        let clear = num.abs().max(den) - by;
+        // The sum's own rounding, too: a turn at most each time.
+        self.open += if clear > 0.0 && clear.is_finite() {
+            2.0 * by / clear + 32.0 * f64::EPSILON
+        } else {
+            f64::INFINITY
+        };
+        self.sum += 2.0 * scx_num::fmath::atan2(num, den);
+    }
+}
+
+/// The middle of `ring`'s corners and how far rounding may have put it from there: summed from the first
+/// corner, so that how far out the loop lies counts once.
+fn middle(ring: &Ring, budget: &mut Budget, stop: &Stop) -> Result<(Vec3, f64), OffsetError> {
+    let o = get(&ring.pts, 0, ZERO);
+    let (mut sum, mut span) = (ZERO, 0.0_f64);
+    walk(ring.pts.iter(), budget, stop, |&p| {
+        sum = sum + (p - o);
+        span = span.max((p - o).length());
+    })?;
+    let k = ring.pts.len().max(1) as f64;
+    let q = o + sum * (1.0 / k);
+    let out = o.length() + span;
+    Ok((q, 2.0 * f64::EPSILON * ((k + 4.0) * span + out)))
+}
+
+/// How `ring` stands to the raw offset's polygons.
 fn stands_to(
     ring: &Ring,
-    sheets: &[(Reach, Pl)],
+    sheets: &[Sheet],
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Stands, OffsetError> {
-    read(budget, ring.pts.len(), stop)?;
-    let (reach, q) = (Reach::of(ring.pts.iter().copied()), middle(ring));
-    let mut stands = Stands::Clear;
+    let mut reach = Reach::NONE;
+    walk(ring.pts.iter(), budget, stop, |&p| reach = reach.with(p))?;
+    let mut touched: Option<(Vec3, f64)> = None;
     for some in sheets.chunks(CORNERS) {
         read(budget, some.len(), stop)?;
-        for (sheet, pl) in some {
-            // The raw offset's corners stand within a zone of their planes.
-            if reach.apart(sheet, 2.0 * tol) {
+        for sheet in some.iter().filter(|s| !reach.apart(&s.reach, 2.0 * tol)) {
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            walk(ring.pts.iter(), budget, stop, |&p| {
+                let (s, by) = off_plane(&sheet.pl, p);
+                (lo, hi) = (lo.min(s - by), hi.max(s + by));
+            })?;
+            if lo.max(-hi) > sheet.off + 2.0 * tol {
                 continue;
             }
-            read(budget, ring.pts.len(), stop)?;
-            let (lo, hi) = ring
-                .pts
-                .iter()
-                .map(|&p| pl.n.dot(p) - pl.c)
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), s| {
-                    (lo.min(s), hi.max(s))
-                });
-            if lo > 2.0 * tol || hi < -2.0 * tol {
-                continue;
-            }
-            let one_side = lo >= -tol || hi <= tol;
-            if !one_side || (pl.n.dot(q) - pl.c).abs() <= APART * tol {
+            // How far the loop may be past the polygon, on the side it has less of.
+            let side = if hi > -lo { 1.0 } else { -1.0 };
+            let past = (-lo).min(hi).max(0.0) + sheet.off;
+            let lean = ring.n.cross(sheet.pl.n).length();
+            let (q, by) = match touched {
+                Some(q) => q,
+                None => middle(ring, budget, stop)?,
+            };
+            let (s, round) = off_plane(&sheet.pl, q);
+            let clear = side * s - round - by - sheet.off > APART * tol;
+            // Not the other way round: what is no number is a cut.
+            if past <= ON * tol * lean && by <= tol && clear {
+                touched = Some((q, by));
+            } else {
                 return Ok(Stands::Cut);
             }
-            stands = Stands::Beside;
         }
     }
-    Ok(stands)
+    Ok(touched.map_or(Stands::Clear, |t| Stands::Touched(t.0)))
 }
 
 #[cfg(test)]
@@ -279,6 +416,7 @@ mod tests {
             (level(30, [10.0, 14.0], 5.0), Some(false)),
             (level(40, [5.0, 14.0], 5.0), None),
             (level(50, [5.0, 10.0 + 1e-4], 5.0), None),
+            (level(80, [5.0, 10.0 + 9e-7], 5.0), None),
             (level(60, [-1.0, 11.0], 5.0), None),
             (level(70, [2.0, 8.0], 11.0), Some(false)),
         ];
@@ -303,13 +441,245 @@ mod tests {
                 told(rings, &mut all, &stop).unwrap();
                 all.used()
             };
-            // 24 corners of the block, 18 of them walked from the first of each side.
-            assert_eq!(used(&of[..1]), 24 + 4 + 6 + 4 + 18);
-            assert_eq!(used(&of[..2]), 24 + 2 * (4 + 6 + 4) + 18);
+            // The block's 24 corners by box and by edge, its 12 edges; then for each loop its box, the 6
+            // sides, a unit and its corners and a unit; and one reading of the 6 sides for the two.
+            let (block, each, reading) = (24 + 24 + 12, 4 + 6 + 1 + 4 + 1, 6 + 24);
+            assert_eq!(used(&of[..1]), block + each + reading);
+            assert_eq!(used(&of[..2]), block + 2 * each + reading);
             let set = Stop::new();
             set.set();
             let late = told(&of, &mut Budget::unlimited(), &set);
             assert_eq!(late, Err(OffsetError::Stopped));
+        }
+    }
+
+    /// The block from `lo` to `hi`, as a raw offset.
+    fn brick(lo: Vec3, hi: Vec3) -> Soup {
+        let mut s = cube();
+        let at = |t: f64, lo: f64, hi: f64| if t > 5.0 { hi } else { lo };
+        for p in &mut s.points {
+            *p = Vec3::new(
+                at(p.x, lo.x, hi.x),
+                at(p.y, lo.y, hi.y),
+                at(p.z, lo.z, hi.z),
+            );
+        }
+        let c = [-lo.z, hi.z, -lo.y, hi.y, -lo.x, hi.x];
+        for (pl, c) in s.planes.iter_mut().zip(c) {
+            pl.c = c;
+        }
+        s
+    }
+
+    fn ring(pts: Vec<Vec3>, n: Vec3) -> Ring {
+        Ring {
+            ids: (0..pts.len()).collect(),
+            pts,
+            src: Src::Face(FaceId::from_raw(9)),
+            of: RegionId::OUTSIDE,
+            n,
+        }
+    }
+
+    fn told(soup: &Soup, out: bool, rings: &[&Ring], tol: f64) -> Vec<bool> {
+        let given = Given {
+            out,
+            rings: Vec::new(),
+        };
+        let (mut all, stop) = (Budget::unlimited(), Stop::new());
+        soup.idle(&given, rings, tol, &mut all, &stop).unwrap()
+    }
+
+    /// 2^30 out a loop of 1,600 corners stands 2.4e-5 over a block's top, and the sum of its corners' places
+    /// is rounded by more. It is out of the block, whichever loop on its plane is asked first; and one as
+    /// much under the top is in it.
+    #[test]
+    fn a_loop_far_out_is_not_moved_by_the_sum_of_its_corners() {
+        let z = 2_f64.powi(30) + 1.0 + 511.0 * 2_f64.powi(-22);
+        let round = |z: f64| {
+            let at = |k: u32| {
+                let t = std::f64::consts::TAU * f64::from(k) / 1600.0;
+                let (s, c) = scx_num::fmath::sin_cos(t);
+                Vec3::new(5.0 + 2.0 * c, 5.0 + 2.0 * s, z)
+            };
+            ring((0..1600).map(at).collect(), Vec3::Z)
+        };
+        let top = |h: f64| brick(Vec3::new(0.0, 0.0, h - 10.0), Vec3::new(10.0, 10.0, h));
+        let (far, mut other) = (round(z), level(5000, [6.5, 7.5], z));
+        let (above, below) = (top(z - 0.000_024), top(z + 0.000_024));
+        for rings in [[&far, &other], [&other, &far]] {
+            assert_eq!(told(&above, true, &rings, 1e-5), [false; 2]);
+            assert_eq!(told(&above, false, &rings, 1e-5), [true; 2]);
+            assert_eq!(told(&below, true, &rings, 1e-5), [true; 2]);
+            assert_eq!(told(&below, false, &rings, 1e-5), [false; 2]);
+        }
+        // Sharing a corner's number, the two are read once.
+        other.ids = vec![0, 5001, 5002, 5003];
+        assert_eq!(told(&above, true, &[&other, &far], 1e-5), [false; 2]);
+        assert_eq!(told(&below, true, &[&other, &far], 1e-5), [true; 2]);
+    }
+
+    /// A rectangle that leans by 2e-4 over 6 comes up to the block's top at its high side. Touching it, it
+    /// is in the block. Past it by less than the zone it is not told, as the top runs well inside
+    /// it; nor under it by less than that beside a corner of the top that stands off its plane.
+    #[test]
+    fn a_shallow_crossing_is_a_cut() {
+        let mut cube = cube();
+        let lean = |d: f64| {
+            let (low, high) = (10.0 - 2e-4, 10.0 + d);
+            let pts = vec![
+                Vec3::new(2.0, 2.0, low),
+                Vec3::new(8.0, 2.0, high),
+                Vec3::new(8.0, 8.0, high),
+                Vec3::new(2.0, 8.0, low),
+            ];
+            let n = Vec3::new(low - high, 0.0, 6.0);
+            ring(pts, n / n.length())
+        };
+        for (d, want) in [
+            (0.0, true),
+            (1e-9, false),
+            (1e-6, false),
+            (9e-6, false),
+            (1e-5, false),
+            (1.1e-5, false),
+            (3e-5, false),
+            (1e-3, false),
+        ] {
+            assert_eq!(told(&cube, true, &[&lean(d)], 1e-5), [want], "{d}");
+            assert_eq!(told(&cube, false, &[&lean(d)], 1e-5), [false], "{d}");
+        }
+        cube.points[7].z -= 5e-6;
+        assert_eq!(told(&cube, true, &[&lean(0.0)], 1e-5), [false]);
+    }
+
+    /// Two solids that close only together: neither's winding number is whole, and nothing is told of
+    /// either. A third that closes by itself is told.
+    #[test]
+    fn a_solid_that_does_not_close_by_itself_is_not_told() {
+        let mut soup = cube();
+        let [left, whole] = [1, 2].map(RegionId::from_raw);
+        soup.polys[0].of = left;
+        let second = cube().polys.into_iter().map(|p| Poly { of: whole, ..p });
+        soup.polys.extend(second);
+        soup.on.extend(0..6);
+        assert!(soup.closed());
+        for (of, want) in [(RegionId::OUTSIDE, false), (left, false), (whole, true)] {
+            let mut inner = level(0, [2.0, 8.0], 5.0);
+            inner.of = of;
+            assert_eq!(told(&soup, true, &[&inner], 1e-6), [want]);
+        }
+    }
+
+    /// Loops drawn at random, level and leaning, near the sides of a block that is turned and set far out,
+    /// their corners a few zones to either side of the planes. One told to do nothing going out has every
+    /// corner in the block but for a 64th of a zone, and going in has no point of its hull in it.
+    #[test]
+    fn no_loop_near_a_side_is_told_wrongly() {
+        let mut draw = scx_base::hash::Rng::new(11_837);
+        let mut some = move || (draw.next_u64() >> 11) as f64 / 2_f64.powi(53);
+        let (tol, mut told_in, mut told_out) = (1e-5, 0, 0);
+        for i in 0..40_000_u32 {
+            let far = [0.0, 1e3, 1e5, 1e7][(i % 4) as usize];
+            let o = Vec3::new(some() - 0.5, some() - 0.5, some() - 0.5) * (2.0 * far);
+            let t = if i % 8 < 4 { 0.0 } else { some() };
+            let (s, c) = scx_num::fmath::sin_cos(t);
+            // Turned about z, then about x.
+            let turn = |p: Vec3| {
+                let p = Vec3::new(c * p.x - s * p.y, s * p.x + c * p.y, p.z);
+                Vec3::new(p.x, c * p.y - s * p.z, s * p.y + c * p.z)
+            };
+            let mut soup = cube();
+            for p in &mut soup.points {
+                *p = o + turn(*p);
+            }
+            for (pl, poly) in soup.planes.iter_mut().zip(&soup.polys) {
+                pl.n = turn(pl.n);
+                pl.c = pl.n.dot(get(&soup.points, poly.pts[0], ZERO));
+            }
+            // A corner on the bottom or the top of the box the loop is drawn in, or a hair to a side of it.
+            let hair = |r: f64| (r - 0.5) * [0.0, 1e-8, 4e-6, 4e-5, 1.0][(i / 8 % 5) as usize];
+            let end = |r: f64| if r < 0.5 { 0.0 } else { 10.0 };
+            let (a, b) = (some() * 4.0, 6.0 + some() * 4.0);
+            let base = end(some());
+            let heights = [
+                base + hair(some()),
+                base + hair(some()),
+                if some() < 0.5 { base } else { 5.0 } + hair(some()),
+            ];
+            let b = if some() < 0.3 { 10.0 + hair(some()) } else { b };
+            // Three corners set the plane, and the fourth is on it.
+            let [p, q, r] = [
+                Vec3::new(a, a, heights[0]),
+                Vec3::new(b, a, heights[1]),
+                Vec3::new(b, b, heights[2]),
+            ];
+            let own = [p, q, r, p + (r - q)];
+            let n = (q - p).cross(r - q);
+            let loop_ = ring(own.map(|p| o + turn(p)).to_vec(), turn(n / n.length()));
+            // How far in the block a place is, by its planes: less than none outside.
+            let deep = |p: Vec3| {
+                let to = soup.planes.iter().map(|pl| pl.c - pl.n.dot(p));
+                to.fold(f64::INFINITY, f64::min)
+            };
+            let slack = tol / 64.0 + 1e-15 * far * 8.0;
+            if told(&soup, true, &[&loop_], tol)[0] {
+                told_in += 1;
+                let least = loop_.pts.iter().map(|&p| deep(p)).fold(1.0, f64::min);
+                assert!(least >= -slack, "{i}: {least:e}");
+            }
+            if told(&soup, false, &[&loop_], tol)[0] {
+                told_out += 1;
+                let [p, q, _, r] = loop_.pts[..] else {
+                    unreachable!()
+                };
+                for k in 0..=20 {
+                    for l in 0..=20 {
+                        let to = [k, l].map(|k| f64::from(k) / 20.0);
+                        let at = p + (q - p) * to[0] + (r - p) * to[1];
+                        assert!(deep(at) <= slack, "{i}: {:e}", deep(at));
+                    }
+                }
+            }
+        }
+        assert!(told_in > 1000 && told_out > 300, "{told_in} {told_out}");
+    }
+
+    /// A stop that comes while one long loop is walked is heard within [`CORNERS`] of its corners, and the
+    /// walk is paid as it goes.
+    #[test]
+    fn a_long_loop_is_paid_and_heard_on_the_way() {
+        let n = 5 * CORNERS;
+        let (stop, mut read) = (Stop::new(), 0);
+        let made = walk(0..n, &mut Budget::unlimited(), &stop, |i| {
+            read += 1;
+            if i == 1500 {
+                stop.set();
+            }
+        });
+        assert_eq!((made, read), (Err(OffsetError::Stopped), 2 * CORNERS));
+        let (mut short, mut read) = (Budget::new(1500), 0);
+        let made = walk(0..n, &mut short, &Stop::new(), |_| read += 1);
+        assert_eq!((made, read), (Err(OffsetError::Exhausted), CORNERS));
+        // Every walk over a loop goes by it: no more of a long one is paid at once.
+        let round = |k: usize| {
+            let (s, c) = scx_num::fmath::sin_cos(std::f64::consts::TAU * k as f64 / n as f64);
+            Vec3::new(5.0 + 5.0 * c, 5.0 + 5.0 * s, 5.0)
+        };
+        let long = ring((0..n).map(round).collect(), Vec3::Z);
+        let given = Given {
+            out: true,
+            rings: Vec::new(),
+        };
+        let cube = cube();
+        let ask = |budget: &mut Budget| cube.idle(&given, &[&long], 1e-6, budget, &Stop::new());
+        let mut all = Budget::unlimited();
+        assert_eq!(ask(&mut all), Ok(vec![true]));
+        for part in 1..60 {
+            let limit = all.used() * part / 60;
+            let mut short = Budget::new(limit);
+            assert_eq!(ask(&mut short), Err(OffsetError::Exhausted));
+            assert!(short.used() <= limit + 1);
         }
     }
 }

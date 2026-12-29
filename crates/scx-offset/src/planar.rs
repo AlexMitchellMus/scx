@@ -1423,8 +1423,11 @@ impl Soup {
         }
         // Most of them change nothing there, and their planes are not read.
         let idle = self.idle(given, &alone, tol, budget, stop)?;
-        for (ring, _) in alone.iter().zip(idle).filter(|r| !r.1) {
-            read(budget, groups.len() + 1, stop)?;
+        for (ring, still) in alone.iter().zip(idle) {
+            read(budget, if still { 1 } else { groups.len() + 1 }, stop)?;
+            if still {
+                continue;
+            }
             if let Some((m, c)) = on(ring, &groups) {
                 groups.push(Group {
                     m,
