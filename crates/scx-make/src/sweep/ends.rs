@@ -31,15 +31,15 @@ use scx_boolean::{BooleanError, BooleanOp, boolean_with};
 use scx_brep::op::Cx;
 use scx_brep::op::MergeFaces;
 use scx_brep::{Brep, Changes, FaceId, Origin, VertexId};
-use scx_num::budget::{Budget, Stopped};
+use scx_num::budget::{Budget, Stop as Stopping, Stopped};
 use scx_num::certified::gamma;
 use scx_num::frame::Frame;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_planar::{Region, RegionBooleanError, Segment};
 
-use super::cornered::{capped, left_of, taken_all};
-use super::walls::crossing::{Asks, Swept, clear};
+use super::cornered::{Every, left_of};
+use super::walls::crossing::{Asks, Swept, charge, clear};
 use super::walls::{self, SweepFaces};
 use super::within::{Within, part};
 use super::{PathFrame, Placement, Shape, placements};
@@ -191,12 +191,18 @@ fn halves(
         BooleanError::Cancelled => MakeError::Stopped(Stopped),
         e => MakeError::Unsupported(Unsupported::EndsJoin(e)),
     })?;
-    let mut faces = carried(
+    let mut budget = cx.budget();
+    let mut asks = Asks::new(&mut budget);
+    let union = (&joined.body, &joined.changes);
+    let faces = carried(
         [&first, &second],
-        &joined.body,
-        &joined.changes,
+        union,
         res.zone().mm(),
-    )?;
+        &mut asks,
+        cx.stop,
+    );
+    cx.scratch.note_charged(budget.used().min(budget.limit()));
+    let mut faces = faces?;
     // what the union itself left out, already on its body's entities (PF3374)
     faces
         .warnings
@@ -348,12 +354,14 @@ fn extent(profile: &Region) -> Option<(Point2, Point2)> {
 ///
 /// # Errors
 ///
-/// [`Unsupported::EndsWallLost`] for a wall no face is left of.
+/// [`Unsupported::EndsWallLost`] for a wall no face is left of; [`Unsupported::CrossingWork`] where
+/// `asks`, which pays for each change and each wall before it is read, is spent.
 fn carried(
     [head, tail]: [&Made<SweepFaces>; 2],
-    body: &Brep,
-    changes: &Changes,
+    (body, changes): (&Brep, &Changes),
     zone: f64,
+    asks: &mut Asks<'_>,
+    stop: &Stopping,
 ) -> Result<SweepFaces, MakeError> {
     // where operand `k`'s vertex went: as the union says, else the united body's vertex within
     // the zone of it (one vertex under the resolution; the union does not say so when the
@@ -369,8 +377,9 @@ fn carried(
         })
     };
     let (head, tail) = (&head.faces, &tail.faces);
-    let first = |f: FaceId| changes.faces.kept(f);
-    let second = |g: FaceId| taken_all(changes, g);
+    let every = Every::of(&changes.faces, asks, stop)?;
+    let first = |f: FaceId| every.left(f);
+    let second = |g: FaceId| every.right(g);
     let sides = head
         .walls
         .iter()
@@ -383,13 +392,16 @@ fn carried(
     let mut walls = Vec::with_capacity(head.walls.len() + tail.walls.len());
     for (k, (side, map)) in sides.enumerate() {
         let lost = || MakeError::Unsupported(Unsupported::EndsWallLost { piece: k });
-        let left = |w: &Wall| left_of(w, map).ok_or_else(lost);
-        let loops = side.iter().map(|lp| lp.iter().map(left).collect());
+        let mut left = |w: &Wall| {
+            charge(asks, w.count().max(1) as u64, stop)?;
+            left_of(w, map).ok_or_else(lost)
+        };
+        let loops = side.iter().map(|lp| lp.iter().map(&mut left).collect());
         walls.push(loops.collect::<Result<Vec<Vec<Wall>>, MakeError>>()?);
     }
     Ok(SweepFaces {
-        start: capped(&head.start, &[], changes),
-        end: capped(&[], &tail.end, changes),
+        start: every.capped(&head.start, &[]),
+        end: every.capped(&[], &tail.end),
         walls,
         corners: Vec::new(),
         basis: None,

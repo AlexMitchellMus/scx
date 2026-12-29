@@ -138,11 +138,11 @@ use scx_boolean::{
 use scx_brep::op::MergeFaces;
 use scx_brep::op::{Cx, Done, Report, Warning, WarningKind};
 use scx_brep::{
-    Absent, Brep, Changes, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, Operand, Origin,
-    Tracked, Use, VertexId,
+    Absent, Brep, Changes, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, KeptIndex, Operand,
+    Origin, Tracked, Use, VertexId,
 };
 use scx_curve::Curve;
-use scx_num::budget::{Budget, Exhausted, Stop as Halt, Stopped};
+use scx_num::budget::{Exhausted, Stop as Halt, Stopped};
 use scx_num::cert::Recorded;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
@@ -2413,7 +2413,7 @@ pub(super) fn solid_of(body: &Brep) -> Option<Entity> {
 }
 
 /// Where vertex `v` of the one body an edit changed went: the vertex it merged into, else
-/// one made from it, else itself unless removed (the vertex analogue of `kept_in`).
+/// one made from it, else itself unless removed (the vertex analogue of [`kept`]).
 fn vertex_kept_in(changes: &Changes, v: VertexId) -> Option<VertexId> {
     let vs = &changes.vertices;
     if let Some(m) = vs.merged.iter().find(|m| m.absorbed.contains(&v)) {
@@ -2491,25 +2491,54 @@ fn kept_all(changes: &Changes, f: FaceId) -> Vec<FaceId> {
     changes.faces.kept(f)
 }
 
-/// Every face of a Boolean's right operand's (operand 1) face `g` in its result: each piece
-/// made of it and the face it merged into.
-pub(super) fn taken_all(changes: &Changes, g: FaceId) -> Vec<FaceId> {
-    let o = Origin::Operand(Operand::from_raw(1), Entity::Face(g));
-    changes
-        .faces
-        .created
-        .iter()
-        .filter(|(_, os)| os.contains(o))
-        .map(|(id, _)| *id)
-        .chain(
-            changes
-                .faces
-                .merged
-                .iter()
-                .filter(|m| m.taken.contains(&o))
-                .map(|m| m.survivor),
-        )
-        .collect()
+/// Every face a union made of each face of its two operands, its changes read once: what
+/// [`kept_all`] finds of one by searching them all, and for the right operand (operand 1) each
+/// piece made of a face and the face it merged into.
+pub(super) struct Every {
+    left: KeptIndex<FaceId>,
+    right: BTreeMap<FaceId, Vec<FaceId>>,
+}
+
+impl Every {
+    /// Each entry is paid for from `asks` before it is read.
+    pub(super) fn of(
+        changes: &EntityChanges<FaceId>,
+        asks: &mut Asks<'_>,
+        stop: &Halt,
+    ) -> Result<Self, MakeError> {
+        let left = changes.kept_index(|n| crossing::charge(asks, n as u64, stop))?;
+        let mut right: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+        let created = changes.created.iter().map(|(id, os)| (*id, os.iter()));
+        let merged = changes.merged.iter().map(|m| (m.survivor, m.taken.iter()));
+        for (to, origins) in created.chain(merged) {
+            for o in origins {
+                crossing::charge(asks, 1, stop)?;
+                if let Origin::Operand(k, Entity::Face(g)) = *o
+                    && k == Operand::from_raw(1)
+                {
+                    right.entry(g).or_default().push(to);
+                }
+            }
+        }
+        Ok(Self { left, right })
+    }
+
+    pub(super) fn left(&self, f: FaceId) -> Vec<FaceId> {
+        self.left.of(f).collect()
+    }
+
+    pub(super) fn right(&self, g: FaceId) -> Vec<FaceId> {
+        self.right.get(&g).cloned().unwrap_or_default()
+    }
+
+    /// Every face the union made of the caps `a` (its left operand's) and `b` (its right's), each
+    /// once, in order.
+    pub(super) fn capped(&self, a: &[FaceId], b: &[FaceId]) -> Vec<FaceId> {
+        let left = a.iter().flat_map(|&f| self.left(f));
+        let made = left.chain(b.iter().flat_map(|&g| self.right(g)));
+        let mut seen = BTreeSet::new();
+        made.filter(|&f| seen.insert(f)).collect()
+    }
 }
 
 /// A path piece's index and its walls that may be buried, `[loop][segment]`.
@@ -2570,18 +2599,9 @@ pub(super) fn left_of(w: &Wall, map: &dyn Fn(FaceId) -> Vec<FaceId>) -> Option<W
 
 /// `walls` carried by `map`, every face made of a face. A wall no face is left of is
 /// [`Wall::Buried`] ([`united`]) where `may` holds it (by piece, loop and segment), and
-/// [`Unsupported::CornerWallLost`] elsewhere.
+/// [`Unsupported::CornerWallLost`] elsewhere. Each wall is paid for by `pay` as it is reached, before
+/// a face of it is read: a unit for each face it names, and one for a wall of none.
 fn through(
-    walls: Vec<PieceWalls>,
-    map: &dyn Fn(FaceId) -> Vec<FaceId>,
-    may: &dyn Fn(usize, usize, usize) -> bool,
-) -> Result<Vec<PieceWalls>, MakeError> {
-    through_paid(walls, map, may, &mut |_| Ok(()))
-}
-
-/// [`through`], each wall paid for by `pay` as it is reached, before a face of it is read: a unit
-/// for each face it names, and one for a wall of none.
-fn through_paid(
     walls: Vec<PieceWalls>,
     map: &dyn Fn(FaceId) -> Vec<FaceId>,
     may: &dyn Fn(usize, usize, usize) -> bool,
@@ -3209,18 +3229,13 @@ pub(super) fn open(
     path: &Path,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
-    // a sheet's pieces are not asked
-    let mut none = Budget::new(0);
-    let mut asks = Asks::new(&mut none);
-    match swept(
-        Profile::Chain(profile),
-        joins,
-        plane,
-        path,
-        false,
-        &mut asks,
-        cx,
-    )? {
+    // a sheet's pieces are not asked whether they meet: it pays for reading where its faces went
+    let mut budget = cx.budget();
+    let mut asks = Asks::new(&mut budget);
+    let chain = Profile::Chain(profile);
+    let made = swept(chain, joins, plane, path, false, &mut asks, cx);
+    cx.scratch.note_charged(budget.used().min(budget.limit()));
+    match made? {
         Swept::Made(made) => Ok(made),
         Swept::Meet(met) => Err(met.refusal()),
     }
@@ -4602,11 +4617,12 @@ fn swept(
             own(run.entry, &made.faces.start),
             own(run.exit, &made.faces.end),
         ];
-        let mut clear = |body: &Brep,
-                         walls: &[PieceWalls],
-                         [start, end]: &[Vec<FaceId>; 2],
-                         keeps: &dyn Fn(Point3) -> bool,
-                         cx: &mut Cx<'_>|
+        let clear = |body: &Brep,
+                     walls: &[PieceWalls],
+                     [start, end]: &[Vec<FaceId>; 2],
+                     keeps: &dyn Fn(Point3) -> bool,
+                     asks: &mut Asks<'_>,
+                     cx: &mut Cx<'_>|
          -> Result<Asked, MakeError> {
             let Some(back) = &back else {
                 return Ok(Asked::Clear);
@@ -4832,7 +4848,7 @@ fn swept(
                     // a run that crosses itself in what the cut leaves is no operand: found
                     // before the cut. A crossing in what the cut takes away, or one not
                     // decided, is asked of the cut run.
-                    match clear(&made.body, &walls, &caps, &survives, cx)? {
+                    match clear(&made.body, &walls, &caps, &survives, asks, cx)? {
                         Asked::Meet(met) if met.proved() => return Ok(Swept::Meet(met)),
                         Asked::Meet(_) => {}
                         Asked::Clear => uncut_clear = true,
@@ -4904,25 +4920,15 @@ fn swept(
                 (body, steps, said)
             }
         };
-        let map = |f: FaceId| {
-            let mut at = Some(f);
-            for (k, ch) in map_changes.iter().enumerate() {
-                let b = if k + 1 == map_changes.len() {
-                    Some(&body)
-                } else {
-                    None
-                };
-                at = at.and_then(|g| match b {
-                    Some(b) => kept(b, ch, g),
-                    None => kept_in(ch, g),
-                });
-            }
-            at
-        };
+        let mut pay = |n: usize| crossing::charge(asks, n as u64, cx.stop);
+        let every = map_changes
+            .iter()
+            .map(|ch| ch.faces.kept_index(&mut pay))
+            .collect::<Result<Vec<_>, MakeError>>()?;
         let map_all = |f: FaceId| {
             let mut at = vec![f];
-            for ch in &map_changes {
-                at = at.into_iter().flat_map(|g| kept_all(ch, g)).collect();
+            for went in &every {
+                at = at.into_iter().flat_map(|g| went.of(g)).collect();
             }
             at
         };
@@ -4942,9 +4948,10 @@ fn swept(
         // mitres cut (PF3469): the mitre-trimmed body keeps none of a wall that lies wholly
         // behind its run's mitres (an arc's inner wall next to a chord within the section's
         // reach)
-        let mut walls = through(walls, &map_all, &|piece, l, g| {
+        let may = |piece: usize, l: usize, g: usize| {
             meet.get(piece).copied().unwrap_or(false) || behind_at(piece, l, g)
-        })?;
+        };
+        let mut walls = through(walls, &map_all, &may, &mut pay)?;
         walls.sort_by_key(|(piece, _)| *piece);
         // (a mitre near the path's own end may leave its end face in several pieces)
         let caps = caps.map(|fs| {
@@ -4952,7 +4959,8 @@ fn swept(
             let left = fs.into_iter().flat_map(&map_all);
             left.filter(|&f| seen.insert(f)).collect::<Vec<_>>()
         });
-        if !uncut_clear && let Asked::Meet(met) = clear(&body, &walls, &caps, &|_| true, cx)? {
+        if !uncut_clear && let Asked::Meet(met) = clear(&body, &walls, &caps, &|_| true, asks, cx)?
+        {
             return Ok(Swept::Meet(met));
         }
         let [start, end] = caps;
@@ -5124,7 +5132,7 @@ fn swept(
                 let mut it = parts.into_iter();
                 while let Some(a) = it.next() {
                     match it.next() {
-                        Some(b) => next.push(unite(a, b, &bury, cx)?),
+                        Some(b) => next.push(unite(a, b, &bury, asks, cx)?),
                         None => next.push(a),
                     }
                 }
@@ -5187,7 +5195,7 @@ fn swept(
                     loose: Vec::new(),
                 }
             }));
-            sewn(parts, cx)?
+            sewn(parts, asks, cx)?
         }
     };
     // the sweep of one region along one path is one solid: a union in more than one has lost
@@ -5399,29 +5407,6 @@ fn mitre_face(
         .collect();
     let rect = Region::new(outer, Vec::new(), res).map_err(MakeError::from)?;
     Ok(sheet(&[rect], frame, cx)?.body)
-}
-
-/// Where face `f` of a step's input went, when the step's result is not at hand: the face
-/// it merged into, else the face made from it (as [`kept`] reads them); `f` itself when the
-/// step names no change to it.
-fn kept_in(changes: &Changes, f: FaceId) -> Option<FaceId> {
-    if let Some(m) = changes
-        .faces
-        .merged
-        .iter()
-        .find(|m| m.absorbed.contains(&f))
-    {
-        return Some(m.survivor);
-    }
-    if let Some((id, _)) = changes
-        .faces
-        .created
-        .iter()
-        .find(|(_, os)| os.contains(Origin::Face(f)))
-    {
-        return Some(*id);
-    }
-    (!changes.faces.removed.contains(&f)).then_some(f)
 }
 
 /// The `sheets` of `parts` without the walls that cut them at the corners `on` holds, each rim such
@@ -5763,7 +5748,7 @@ fn joined_on_locus(
             p.warnings.len(),
         ];
         let mut pay = |n: usize| crossing::charge(asks, n as u64, cx.stop);
-        let walls = through_paid(p.walls, &all, bury, &mut pay)?;
+        let walls = through(p.walls, &all, bury, &mut pay)?;
         out.walls.extend(walls);
         crossing::charge(asks, rest.iter().sum::<usize>() as u64, cx.stop)?;
         out.start.extend(p.start.into_iter().filter_map(map));
@@ -5805,7 +5790,7 @@ fn joined_on_locus(
         let mut pay = |n: usize| crossing::charge(asks, n as u64, cx.stop);
         let every = ch.faces.kept_index(&mut pay)?;
         let all = |f: FaceId| every.of(f).collect::<Vec<_>>();
-        out.walls = through_paid(out.walls, &all, &|_, _, _| false, &mut pay)?;
+        out.walls = through(out.walls, &all, &|_, _, _| false, &mut pay)?;
         let rest = [
             out.start.len(),
             out.end.len(),
@@ -5836,7 +5821,7 @@ fn joined_on_locus(
 /// The cut runs of an open sweep stitched into one sheet. Their cut edges meet on their
 /// mitre planes (decided up front by [`meets`]); an edge the stitch leaves open there is a
 /// defect, never a slit left in the sheet.
-fn sewn(parts: Vec<Part>, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
+fn sewn(parts: Vec<Part>, asks: &mut Asks<'_>, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
     if parts.len() == 1 {
         return parts
             .into_iter()
@@ -5870,7 +5855,8 @@ fn sewn(parts: Vec<Part>, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
             }
         };
         let every = |f: FaceId| map(f).into_iter().collect::<Vec<_>>();
-        walls.extend(through(p.walls, &every, &|_, _, _| false)?);
+        let mut pay = |n: usize| crossing::charge(asks, n as u64, cx.stop);
+        walls.extend(through(p.walls, &every, &|_, _, _| false, &mut pay)?);
         at_corners.extend(descended(p.at_corners, &every));
         warnings.extend(warned(
             p.warnings,
@@ -5892,22 +5878,6 @@ fn sewn(parts: Vec<Part>, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
     })
 }
 
-/// Every face a union of `a` and `b` made of the cap faces `a` (its left operand) and `b`
-/// hold, each once, in order.
-pub(super) fn capped(a: &[FaceId], b: &[FaceId], changes: &Changes) -> Vec<FaceId> {
-    let mut out: Vec<FaceId> = Vec::new();
-    let made = a
-        .iter()
-        .flat_map(|&f| kept_all(changes, f))
-        .chain(b.iter().flat_map(|&g| taken_all(changes, g)));
-    for f in made {
-        if !out.contains(&f) {
-            out.push(f);
-        }
-    }
-    out
-}
-
 /// `a` and `b` united, their walls and caps carried. A wall of a piece `bury` holds that the
 /// union leaves no face of is [`Wall::Buried`] ([`united`]: round a closed path whose sides
 /// meet, PF3072, and a line whose mitres meet and its neighbours, PF3073); of any other piece it is
@@ -5916,11 +5886,13 @@ pub(super) fn capped(a: &[FaceId], b: &[FaceId], changes: &Changes) -> Vec<FaceI
 ///
 /// # Errors
 ///
-/// [`Unsupported::CornerWallLost`] as above; the union's own.
+/// [`Unsupported::CornerWallLost`] as above; the union's own; [`Unsupported::CrossingWork`] where
+/// `asks`, which pays for reading where the faces went, is spent.
 pub(super) fn unite(
     a: Part,
     b: Part,
     bury: &dyn Fn(usize, usize, usize) -> bool,
+    asks: &mut Asks<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Part, MakeError> {
     // the faces the two hold of one mitre's cut: one plane made both, whatever their coordinates say
@@ -5953,10 +5925,17 @@ pub(super) fn unite(
     )
     .map_err(joined)?;
     let (body, changes): (&Brep, &Changes) = (&done.body, &done.changes);
-    let left = |f: FaceId| kept_all(changes, f);
-    let right = |g: FaceId| taken_all(changes, g);
-    let mut walls = through(a.walls, &left, bury)?;
-    walls.extend(through(b.walls, &right, bury)?);
+    let every = Every::of(&changes.faces, asks, cx.stop)?;
+    let left = |f: FaceId| every.left(f);
+    let right = |g: FaceId| every.right(g);
+    let rest = [&a, &b].map(|p| {
+        let loose = p.loose.iter().flat_map(|(_, w)| w).map(Vec::len);
+        loose.sum::<usize>() + p.start.len() + p.end.len() + p.at_corners.len() + p.warnings.len()
+    });
+    crossing::charge(asks, rest.iter().sum::<usize>() as u64, cx.stop)?;
+    let mut pay = |n: usize| crossing::charge(asks, n as u64, cx.stop);
+    let mut walls = through(a.walls, &left, bury, &mut pay)?;
+    walls.extend(through(b.walls, &right, bury, &mut pay)?);
     let mut loose = loosely(a.loose, &left);
     loose.extend(loosely(b.loose, &right));
     let mut at_corners = descended(a.at_corners, &left);
@@ -5984,15 +5963,15 @@ pub(super) fn unite(
         warnings,
         // every face of each cap either holds, once (a bend's two sides' caps may merge
         // into one face across the axis)
-        start: capped(&a.start, &b.start, changes),
-        end: capped(&a.end, &b.end, changes),
+        start: every.capped(&a.start, &b.start),
+        end: every.capped(&a.end, &b.end),
         body: done.body,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    //! Where a union puts its left operand's faces ([`kept_all`], [`capped`]).
+    //! Where a union puts its left operand's faces ([`kept_all`], [`Every`]).
 
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -6000,6 +5979,7 @@ mod tests {
     use scx_boolean::boolean_with;
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
+    use scx_num::budget::Budget;
 
     /// A stop as a section of many pieces is read is the answer of what was to be read.
     #[test]
@@ -6810,12 +6790,8 @@ mod tests {
             let one = || read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut budget = Budget::new(limit);
             let mut asks = Asks::new(&mut budget);
-            let carried = through_paid(
+            let carried = through(
                 walls,
-                &|f| {
-                    one();
-                    Some(f)
-                },
                 &|f| {
                     one();
                     vec![f]
@@ -6877,7 +6853,10 @@ mod tests {
             at_corners: Vec::new(),
             warnings: Vec::new(),
         };
-        let united = unite(part(top.body), part(rod.body), &|_, _, _| false, cx).unwrap();
+        let mut budget = Budget::unlimited();
+        let mut asks = Asks::new(&mut budget);
+        let bury = |_: usize, _: usize, _: usize| false;
+        let united = unite(part(top.body), part(rod.body), &bury, &mut asks, cx).unwrap();
         assert!(
             united
                 .warnings
@@ -6886,6 +6865,12 @@ mod tests {
             "{:?}",
             united.warnings
         );
+    }
+
+    /// What [`Every`] reads of `changes`.
+    fn every(changes: &Changes) -> Every {
+        let mut budget = Budget::unlimited();
+        Every::of(&changes.faces, &mut Asks::new(&mut budget), &Halt::new()).unwrap()
     }
 
     /// A 10 x 4 x 4 block united with a 2 x 6 x 2 bar through the middle of its bottom face
@@ -6917,7 +6902,7 @@ mod tests {
         let mut got = kept_all(&done.changes, bottom);
         got.sort();
         assert_eq!(got, pieces);
-        let mut caps = capped(&[bottom], &[], &done.changes);
+        let mut caps = every(&done.changes).capped(&[bottom], &[]);
         caps.sort();
         assert_eq!(caps, pieces);
         // a face the union leaves alone is itself
@@ -6973,7 +6958,43 @@ mod tests {
             assert_eq!(joined, flat(&done.body, 2, 0.0, x(9.0)));
             assert_eq!(kept_all(&done.changes, first), [joined], "{mirrored}");
             assert_eq!(kept_all(&done.changes, second), [joined], "{mirrored}");
-            assert_eq!(capped(&[first], &[], &done.changes), [joined]);
+            assert_eq!(every(&done.changes).capped(&[first], &[]), [joined]);
+        }
+    }
+
+    /// Reading where a union's faces went is paid for change by change.
+    #[test]
+    fn where_faces_went_is_paid_for_as_it_is_read() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let a = boxed([0.0; 3], [10.0, 4.0, 4.0], cx);
+        let b = boxed([4.0, -1.0, -1.0], [2.0, 6.0, 2.0], cx);
+        let merge = MergeFaces::AcrossOperandEdges;
+        let done = boolean_with(&a.body, &b.body, BooleanOp::Union, merge, cx).unwrap();
+        let read = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let went = Every::of(
+                &done.changes.faces,
+                &mut Asks::new(&mut budget),
+                &Halt::new(),
+            );
+            (went.ok(), budget.used())
+        };
+        let (went, whole) = read(u64::MAX);
+        let went = went.unwrap();
+        for f in a.body.faces().map(scx_brep::Face::id) {
+            assert_eq!(went.left(f), kept_all(&done.changes, f), "{f:?}");
+        }
+        // every face of the body comes of one of the two
+        let left = a.body.faces().flat_map(|f| went.left(f.id()));
+        let right = b.body.faces().flat_map(|f| went.right(f.id()));
+        let named: BTreeSet<FaceId> = left.chain(right).collect();
+        let held: BTreeSet<FaceId> = done.body.faces().map(scx_brep::Face::id).collect();
+        assert_eq!(named, held);
+        assert!(whole > 0);
+        for limit in 0..whole {
+            assert!(read(limit).0.is_none(), "{limit} of {whole}");
         }
     }
 }
