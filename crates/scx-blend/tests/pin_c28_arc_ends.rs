@@ -492,17 +492,21 @@ fn two_blends_that_end_on_the_two_sides_of_one_arc_share_its_open_turn() {
 }
 
 /// The pin's `a_blend_past_the_arc_it_ends_on_is_refused_as_too_large`: at 11 the rail passes over
-/// the whole circle, and a chamfer of 10, whose rail is the plate's far side, is refused too. The
-/// round of 10 is tangent there, a body: the integral at 10.
+/// the whole circle. At 10 the rail is the plate's far side, level with the edge across the arc's axis:
+/// a body, the integral at 10, for the round, which is tangent there, and for the chamfer, which the
+/// pin refuses (row PF12130).
 #[test]
 fn a_blend_past_the_arc_it_ends_on_is_refused_as_too_large() {
     let b = plate(35.0);
-    for (ch, d) in [(true, 10.0), (true, 11.0), (false, 11.0)] {
-        let r = blended(&b, &[NEAR], ch, d, Proofs::Prove);
-        too_large(&format!("chamfer {ch} {d}"), r, 9.99);
+    for ch in [true, false] {
+        let r = blended(&b, &[NEAR], ch, 11.0, Proofs::Prove);
+        too_large(&format!("chamfer {ch} 11"), r, 9.99);
+        for proofs in BOTH {
+            let r = blended(&b, &[NEAR], ch, 10.0, proofs);
+            let what = format!("chamfer {ch} 10 {proofs:?}");
+            took(&what, &b, r, taken_beside_the_arc(ch, 10.0), 7);
+        }
     }
-    let r = blended(&b, &[NEAR], false, 10.0, Proofs::Prove);
-    took("round 10", &b, r, taken_beside_the_arc(false, 10.0), 7);
 }
 
 /// The plate a metre long, and short ones whose far side `x = to` cuts the arc's cylinder (its far
