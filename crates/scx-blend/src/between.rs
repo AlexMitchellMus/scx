@@ -615,19 +615,24 @@ fn fill_as_asked(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Filled, BetweenError> {
+    let nets = !sides.iter().any(Vec::is_empty)
+        && sides.iter().flatten().all(|&id| {
+            body.face(id)
+                .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        });
     if let Some(a) = gap.iter().find(|a| a.from.is_some()) {
         if gap.len() != 1 || taper::is_tapered(body, sides) {
             return Err(BetweenError::SizeKind { ask: a.ask });
+        }
+        if nets {
+            return spline::fill(body, sides, gap, asks, budget, cx);
         }
         return taper::fill(body, sides, gap, asks, budget, cx);
     }
     if sides.iter().any(Vec::is_empty) {
         return Err(BetweenError::NoFaces);
     }
-    if sides.iter().flatten().all(|&id| {
-        body.face(id)
-            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
-    }) {
+    if nets {
         return spline::fill(body, sides, gap, asks, budget, cx);
     }
     if taper::is_tapered(body, sides) {
