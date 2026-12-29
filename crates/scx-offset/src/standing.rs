@@ -37,7 +37,6 @@ use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, EdgeId, Entity, EntityChanges, Face, FaceId, FaceSide, Origin};
 use scx_local::TANGENT_ANGLE;
 use scx_num::budget::{Budget, Stop};
-use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
