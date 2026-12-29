@@ -42,10 +42,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_base::union_find;
 use scx_bodyq::{AtEdge, BodyqError, Partner, partners};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
-use scx_brep::op::{Cx, Done, Mm, Raise, Report, Warning, WarningKind, carried};
+use scx_brep::op::{Became, Cx, Done, Mm, Raise, Report, Warning, WarningKind};
 use scx_brep::{
-    Brep, Changes, Draft, Edge, EdgeShape, Entity, EntityChanges, EntityKind, FaceId, Operand,
-    Origin, RegionId, ShellRecord, UseGeom, Voids,
+    Brep, Changes, Draft, Edge, EdgeShape, Entity, EntityChanges, EntityKind, Face, FaceId,
+    Operand, Origin, RegionId, ShellRecord, UseGeom, Voids,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -70,6 +70,15 @@ fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
     stop.check().map_err(|_| OffsetError::Stopped)?;
     let n = u64::try_from(n).unwrap_or(u64::MAX);
     budget.charge(n).map_err(|_| OffsetError::Exhausted)
+}
+
+/// [`pay`] for a face's outline, loop by loop before the loop is read.
+fn pay_face(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
+    pay(1, budget, stop)?;
+    for l in f.loops() {
+        pay(1 + l.uses().len(), budget, stop)?;
+    }
+    Ok(())
 }
 
 /// `f` on what is left of `budget`; `nested` gains what it noted on the scratch itself, however it
@@ -165,7 +174,7 @@ fn without_others(
     pay(slots(body), budget, cx.stop)?;
     let mut others = BTreeSet::new();
     for f in body.faces() {
-        pay(1 + f.uses().count(), budget, cx.stop)?;
+        pay_face(f, budget, cx.stop)?;
         if !part.contains(&f.id()) {
             others.insert(f.id());
         }
@@ -198,7 +207,7 @@ fn copied(
     let (mut edges, mut vertices) = (BTreeSet::new(), BTreeSet::new());
     for &f in part {
         let f = body.face(f).ok_or_else(defect)?;
-        pay(1 + f.uses().count(), budget, cx.stop)?;
+        pay_face(f, budget, cx.stop)?;
         edges.extend(f.uses().map(|u| u.edge().id()));
     }
     let mut draft = Draft::new();
@@ -217,6 +226,7 @@ fn copied(
     up_to(&mut draft, EntityKind::Vertex, next, body.vertex_slots())?;
     next = 0;
     for &e in &edges {
+        pay(1, budget, cx.stop)?;
         let rec = body.edge(e).ok_or_else(defect)?.geometry().clone();
         up_to(&mut draft, EntityKind::Edge, next, e.index())?;
         draft.add_edge(rec).map_err(|_| defect())?;
@@ -228,7 +238,9 @@ fn copied(
         .map_err(|_| defect())?;
     next = 0;
     for &f in part {
-        let mut rec = body.face(f).ok_or_else(defect)?.record().clone();
+        let face = body.face(f).ok_or_else(defect)?;
+        pay_face(face, budget, cx.stop)?;
+        let mut rec = face.record().clone();
         rec.sides = [shell; 2];
         up_to(&mut draft, EntityKind::Face, next, f.index())?;
         draft.add_face(rec).map_err(|_| defect())?;
@@ -297,16 +309,12 @@ fn parts(
                 sense: u.sense(),
             })
             .collect();
-        let mut mine = Budget::new(each.min(budget.remaining()));
-        let read = partners(curve, *interval, &on, &mut mine, stop);
-        // a stop is told before a budget that ran out by the last unit asked for
-        if matches!(read, Err(BodyqError::Cancelled)) {
-            return Err(OffsetError::Stopped);
-        }
-        budget
-            .charge(mine.used())
-            .map_err(|_| OffsetError::Exhausted)?;
-        let read = read.map_err(|_| defect())?;
+        let read = partners(curve, *interval, &on, each, budget, stop);
+        let read = read.map_err(|e| match e {
+            BodyqError::Cancelled => OffsetError::Stopped,
+            BodyqError::Exhausted { .. } => OffsetError::Exhausted,
+            _ => defect(),
+        })?;
         if read.contains(&Partner::Unclear) {
             return Err(refused(SharedWhy::Unclear));
         }
@@ -366,28 +374,34 @@ fn joined(
     })?;
     let read = entries(&a.changes) + entries(&b.changes) + entries(&both.changes);
     pay(read, budget, cx.stop)?;
-    let on_body = |of: Report<Thickened>, from| {
-        let raised = of.raised.iter().flat_map(|r| {
+    let mut on_body = |of: Report<Thickened>, from| {
+        if of.warnings.is_empty() && of.raised.is_empty() {
+            return Ok(of);
+        }
+        // the union's history is read once, however many the warnings are
+        let mut ask = |n| pay(n, budget, cx.stop);
+        let to = Became::read(from, &both.changes, &both.body, &mut ask)?;
+        let mut warnings = Vec::new();
+        for w in &of.warnings {
+            let now = to.of(w.entity);
+            ask(1 + now.len())?;
+            warnings.extend(now.into_iter().map(|entity| Warning { entity, ..*w }));
+        }
+        let mut raised = Vec::new();
+        for r in &of.raised {
             // a raise goes where its entity went, as a warning on it does
-            let at = Warning {
-                entity: r.entity,
-                kind: WarningKind::AccuracyRaised,
-            };
-            let to = carried(&[at], from, &both.changes, &both.body);
-            to.into_iter().map(|w| Raise {
-                entity: w.entity,
-                ..*r
-            })
-        });
-        let raised = raised.collect();
-        Report {
-            warnings: carried(&of.warnings, from, &both.changes, &both.body),
+            let now = to.of(r.entity);
+            ask(1 + now.len())?;
+            raised.extend(now.into_iter().map(|entity| Raise { entity, ..*r }));
+        }
+        Ok::<_, OffsetError>(Report {
+            warnings,
             raised,
             ..of
-        }
+        })
     };
-    let report = on_body(a.report, None)
-        .then(on_body(b.report, Some(NEXT)))
+    let report = on_body(a.report, None)?
+        .then(on_body(b.report, Some(NEXT))?)
         .then(both.report.kind());
     let changes = a.changes.reunite(&b.changes, both.changes, &both.body);
     let mut done = Done::new(both.body, changes, report);
@@ -500,12 +514,7 @@ mod tests {
         let before = free.used();
         let stands = copied(&sheet, rib, &mut free, &run).unwrap();
         let ids = |b: &Brep| b.edges().map(|e| (e.id(), e.ends())).collect::<Vec<_>>();
-        assert!(
-            stands
-                .faces()
-                .map(scx_brep::Face::id)
-                .eq(rib.iter().copied())
-        );
+        assert!(stands.faces().map(Face::id).eq(rib.iter().copied()));
         assert!(ids(&stands).iter().all(|e| ids(&sheet).contains(e)));
         assert_eq!((ids(&stands).len(), slots(&stands)), (4, slots(&sheet)));
         for grant in [0, 1, free.used() - before - 1] {

@@ -193,7 +193,6 @@ impl Build<'_> {
                 continue;
             };
             budget.charge(uses.len() as u64)?;
-            let mut mine = Budget::new(each.min(budget.remaining()));
             let images: Vec<_> = uses
                 .iter()
                 .map(|u| match u.geom() {
@@ -211,13 +210,12 @@ impl Build<'_> {
                     sense: u.sense(),
                 })
                 .collect();
-            let read = partners(curve, *interval, &on, &mut mine, stop);
-            // a stop is told before a budget that ran out by the last unit asked for
-            if matches!(read, Err(BodyqError::Cancelled)) {
-                return Err(StitchError::Cancelled);
-            }
-            budget.charge(mine.used())?;
-            let partners = read.map_err(|_| lost())?;
+            let read = partners(curve, *interval, &on, each, budget, stop);
+            let partners = read.map_err(|e| match e {
+                BodyqError::Cancelled => StitchError::Cancelled,
+                BodyqError::Exhausted { limit } => StitchError::Exhausted { limit },
+                _ => lost(),
+            })?;
             for (i, of) in partners.iter().enumerate() {
                 let &Partner::One(j) = of else {
                     continue;

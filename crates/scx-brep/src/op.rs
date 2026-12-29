@@ -28,8 +28,8 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::{
-    Brep, Changes, Document, EdgeId, Entity, EntityChanges, FaceId, LoopRecord, Operand, Origin,
-    RegionId, Tracked, VertexId,
+    Brep, Changes, Document, EdgeId, Entity, EntityChanges, FaceId, KeptIndex, LoopRecord, Operand,
+    Origin, RegionId, Tracked, VertexId,
 };
 
 /// Whether an operation may merge two faces on one surface across an edge an operand already
@@ -2963,6 +2963,99 @@ pub fn carried(
         .collect()
 }
 
+/// Where the entities of one part went in a union, as [`carried`] tells it of each warning, with
+/// the union's history read once for all that is asked.
+#[derive(Debug)]
+pub struct Became<'a> {
+    out: &'a Brep,
+    went: Went,
+}
+
+/// What [`Became`] reads of a history: the edited body's own entities, or an operand's.
+#[derive(Debug)]
+enum Went {
+    Own(KeptIndex<FaceId>, KeptIndex<EdgeId>, KeptIndex<VertexId>),
+    Operand(BTreeMap<Entity, BTreeSet<Entity>>),
+}
+
+impl<'a> Became<'a> {
+    /// The history `changes` of a union with the result `out`, for the entities of its operand 0
+    /// (`None`), or of the operand given. `charge` is asked for each entry before it is read.
+    ///
+    /// # Errors
+    ///
+    /// The first `charge` gives.
+    pub fn read<E>(
+        from: Option<Operand>,
+        changes: &Changes,
+        out: &'a Brep,
+        mut charge: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        fn kind<I: Tracked, E>(
+            k: &EntityChanges<I>,
+            from: Operand,
+            to: &mut BTreeMap<Entity, BTreeSet<Entity>>,
+            charge: &mut impl FnMut(usize) -> Result<(), E>,
+        ) -> Result<(), E> {
+            let mut goes = |o: &Origin, y: I| {
+                if let Origin::Operand(k, e) = *o
+                    && k == from
+                {
+                    to.entry(e).or_default().insert(y.into());
+                }
+            };
+            for (y, origins) in &k.created {
+                charge(1)?;
+                for o in origins {
+                    charge(1)?;
+                    goes(o, *y);
+                }
+            }
+            for m in &k.merged {
+                charge(1)?;
+                for o in &m.taken {
+                    charge(1)?;
+                    goes(o, m.survivor);
+                }
+            }
+            for c in &k.coincident {
+                charge(1)?;
+                goes(&Origin::Operand(c.operand, c.entity.into()), c.onto);
+            }
+            Ok(())
+        }
+        let went = if let Some(from) = from {
+            let mut to = BTreeMap::new();
+            kind(&changes.faces, from, &mut to, &mut charge)?;
+            kind(&changes.edges, from, &mut to, &mut charge)?;
+            kind(&changes.vertices, from, &mut to, &mut charge)?;
+            Went::Operand(to)
+        } else {
+            Went::Own(
+                changes.faces.kept_index(&mut charge)?,
+                changes.edges.kept_index(&mut charge)?,
+                changes.vertices.kept_index(&mut charge)?,
+            )
+        };
+        Ok(Self { out, went })
+    }
+
+    /// What `entity` became: nothing where it did not reach the result.
+    #[must_use]
+    pub fn of(&self, entity: Entity) -> Vec<Entity> {
+        let own = matches!(self.went, Went::Own(..));
+        match (entity, &self.went) {
+            (Entity::Region(r), _) if own && self.out.region(r).is_some() => vec![entity],
+            (Entity::Shell(s), _) if own && self.out.shell(s).is_some() => vec![entity],
+            (Entity::Region(_) | Entity::Shell(_), _) => vec![Entity::Region(RegionId::OUTSIDE)],
+            (Entity::Face(f), Went::Own(k, _, _)) => k.of(f).map(Into::into).collect(),
+            (Entity::Edge(e), Went::Own(_, k, _)) => k.of(e).map(Into::into).collect(),
+            (Entity::Vertex(v), Went::Own(_, _, k)) => k.of(v).map(Into::into).collect(),
+            (_, Went::Operand(to)) => (to.get(&entity).into_iter().flatten().copied()).collect(),
+        }
+    }
+}
+
 /// A finished operation.
 #[derive(Debug, Clone)]
 pub struct Done<C> {
@@ -3524,6 +3617,80 @@ pub trait Outcome {
 mod tests {
     use super::*;
     use crate::{Draft, FaceId, VertexId};
+
+    /// Read once, a union's history tells of every entity what [`carried`] tells of a warning on it.
+    /// The reading asks for each entry, and what is asked after it, a late miss with the rest, reads
+    /// no entry again (review 1381H): as many units as entries, at every count.
+    #[test]
+    fn a_unions_history_is_read_once_for_every_warning() {
+        let doc = Document::default();
+        let out = Draft::new().finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let id = FaceId::from_raw;
+        let tool = Operand::from_raw(1);
+        let theirs = |f: u32| Origin::Operand(tool, Entity::Face(id(f)));
+        let changes = |n: u32| {
+            let made = |f: u32, of: Vec<Origin>| (id(f), crate::Origins::new(of));
+            let mut faces = EntityChanges {
+                created: (0..n)
+                    .map(|k| made(5000 + k, vec![Origin::Face(id(k)), theirs(k)]))
+                    .collect(),
+                removed: (0..n).map(id).collect(),
+                merged: vec![crate::Merge {
+                    survivor: id(4000),
+                    absorbed: vec![id(4001)],
+                    taken: vec![theirs(7), theirs(4002)],
+                }],
+                coincident: vec![crate::Coincidence {
+                    operand: tool,
+                    entity: id(8),
+                    onto: id(4000),
+                }],
+                ..EntityChanges::default()
+            };
+            faces.created.push(made(9000, vec![theirs(3), theirs(4)]));
+            Changes {
+                faces,
+                ..Changes::default()
+            }
+        };
+        let on = |entity| Warning {
+            entity,
+            kind: WarningKind::Coincident,
+        };
+        for n in [10, 100, 1000] {
+            let changes = changes(n);
+            for from in [None, Some(tool)] {
+                let mut asked = 0;
+                let read = Became::read(from, &changes, &out, |k| {
+                    asked += k;
+                    Ok::<_, ()>(())
+                });
+                let read = read.unwrap();
+                // two origins each and the entry itself, and the few beside them
+                assert!(asked <= 3 * n as usize + 12, "{n}: {asked}");
+                let faces = [0, 3, 7, 8, 9, 4000, 4001, 4002, 9999];
+                let whole = [
+                    Entity::Region(RegionId::OUTSIDE),
+                    Entity::Region(RegionId::from_raw(9)),
+                    Entity::Edge(EdgeId::from_raw(2)),
+                ];
+                for e in faces.map(|f| Entity::Face(id(f))).into_iter().chain(whole) {
+                    let one = carried(&[on(e)], from, &changes, &out);
+                    let one: Vec<Entity> = one.iter().map(|w| w.entity).collect();
+                    assert_eq!(read.of(e), one, "{n} {from:?} {e:?}");
+                }
+                // a caller's end between any two entries ends the reading there
+                for end in [0, 1, asked / 2, asked - 1] {
+                    let mut left = end;
+                    let ended = Became::read(from, &changes, &out, |k| {
+                        left = usize::checked_sub(left, k).ok_or("the end")?;
+                        Ok::<_, &str>(())
+                    });
+                    assert!(ended.is_err(), "{end} of {asked}");
+                }
+            }
+        }
+    }
 
     /// A first step cuts wall 1 in two, one piece keeping the number, gives wall 4 the number 12
     /// and leaves wall 7 alone. What the second uses up is told by those walls: wall 1 once, when

@@ -70,21 +70,52 @@ enum Seen {
 /// cross has two pairs.
 ///
 /// Every two uses are read, each pair paid for and `stop` asked before it is: a unit, and what is
-/// stored of the edge and of each face's image that the reading starts from. Where `budget` ends,
-/// no further pair is read and those left are open: only two uses whose every pair was read before
-/// that are still said to run on into each other.
+/// stored of the edge and of each face's image that the reading starts from.
+///
+/// The reading has `share` units of `budget`. Where they end, no further pair is read and those left
+/// are open: only two uses whose every pair was read before that are still said to run on into each
+/// other. No more than the share is then booked on `budget`: the charge that failed may be for more,
+/// and nothing was done for it.
 ///
 /// # Errors
 ///
-/// [`BodyqError::Cancelled`] when `stop` is set, and [`tangent_between`]'s refusals. A pair whose
-/// surfaces it does not support, or past the end of `budget`, is left open, not an error.
+/// [`BodyqError::Cancelled`] when `stop` is set, before a budget that ran out is told;
+/// [`BodyqError::Exhausted`] where `budget` had no more than the reading used up, whatever its share;
+/// and [`tangent_between`]'s refusals. A pair whose surfaces it does not support is left open.
 pub fn partners(
+    curve: &Curve,
+    interval: Extent1d,
+    uses: &[AtEdge<'_>],
+    share: u64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Partner>, BodyqError> {
+    let alone = share < budget.remaining();
+    let mut own = Budget::new(share.min(budget.remaining()));
+    let found = read_pairs(curve, interval, uses, &mut own, stop);
+    budget.record(if alone {
+        own.used().min(own.limit())
+    } else {
+        own.used()
+    });
+    let (found, whole) = found?;
+    if whole || alone {
+        Ok(found)
+    } else {
+        Err(BodyqError::Exhausted {
+            limit: budget.limit(),
+        })
+    }
+}
+
+/// [`partners`] on `budget`, and whether it reached every pair.
+fn read_pairs(
     curve: &Curve,
     interval: Extent1d,
     uses: &[AtEdge<'_>],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Partner>, BodyqError> {
+) -> Result<(Vec<Partner>, bool), BodyqError> {
     let held = |c: &Curve| match c {
         Curve::Nurbs(n) => n.knots().len(),
         _ => 0,
@@ -133,11 +164,13 @@ pub fn partners(
 }
 
 /// [`partners`] of `uses` by what `ask` says of two of them, `None` where it can read no more: it
-/// is not asked again, and the pairs left are open. At most one place is kept for each use.
+/// is not asked again, the pairs left are open, and the second answer is `false`. At most one place is
+/// kept for each use.
 fn pair_off<T, E>(
     uses: &[T],
     mut ask: impl FnMut(&T, &T) -> Result<Option<RunsOn>, E>,
-) -> Result<Vec<Partner>, E> {
+) -> Result<(Vec<Partner>, bool), E> {
+    let mut whole = true;
     let mut seen = vec![Seen::None; uses.len()];
     'read: for (i, a) in uses.iter().enumerate() {
         for (j, b) in uses.iter().enumerate().skip(i + 1) {
@@ -146,6 +179,7 @@ fn pair_off<T, E>(
                 for s in seen.iter_mut().skip(i) {
                     *s = Seen::Unclear;
                 }
+                whole = false;
                 break 'read;
             };
             if runs == RunsOn::Refuted {
@@ -163,7 +197,7 @@ fn pair_off<T, E>(
         }
     }
     let one = |i: usize, j: usize| seen.get(j) == Some(&Seen::One(i));
-    Ok(seen
+    let found = seen
         .iter()
         .enumerate()
         .map(|(i, s)| match *s {
@@ -171,13 +205,14 @@ fn pair_off<T, E>(
             Seen::One(j) if one(i, j) => Partner::One(j),
             _ => Partner::Unclear,
         })
-        .collect())
+        .collect();
+    Ok((found, whole))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_curve::Line;
+    use scx_curve::{Circle, Line};
     use scx_num::frame::Frame;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_surface::Plane;
@@ -207,25 +242,28 @@ mod tests {
             .collect()
     }
 
+    /// The uses `on` a straight edge read on `share` of `budget`.
     fn read(
         on: &[AtEdge<'_>],
+        share: u64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Partner>, BodyqError> {
         let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
-        partners(&line, Extent1d::new(0.0, 1.0).unwrap(), on, budget, stop)
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        partners(&line, over, on, share, budget, stop)
     }
 
     /// A thousand sheets on one line are 499,500 pairs. What is granted is what is read: nothing on
-    /// no grant, and a share that ends is not gone past by more than the unit that was refused.
+    /// no grant, and no more than a share that ends.
     #[test]
     fn a_grant_that_ends_ends_the_search() {
         let planes = fan(1000, 170.0);
         let on = uses(&planes, &[Sense::Forward]);
         for grant in [0, 1, 7, 5000] {
-            let mut budget = Budget::new(grant);
-            let found = read(&on, &mut budget, &Stop::new()).unwrap();
-            assert!(budget.used() <= grant + 2, "{grant}: {}", budget.used());
+            let mut budget = Budget::unlimited();
+            let found = read(&on, grant, &mut budget, &Stop::new()).unwrap();
+            assert!(budget.used() <= grant, "{grant}: {}", budget.used());
             assert!(found.iter().skip(5).all(|p| *p == Partner::Unclear));
         }
     }
@@ -235,12 +273,13 @@ mod tests {
         let many: Vec<usize> = (0..1000).collect();
         for grant in [0, 1, 998, 999, 1000, 2500] {
             let mut asked = 0;
-            let found = pair_off(&many, |_, _| {
+            let (found, whole_read) = pair_off(&many, |_, _| {
                 asked += 1;
                 Ok::<_, ()>((asked <= grant).then_some(RunsOn::Refuted))
             })
             .unwrap();
             assert_eq!(asked, grant + 1);
+            assert!(!whole_read);
             // the uses whose every pair was read run on into none
             let whole = [999, 1997].iter().filter(|&&r| r <= grant).count();
             let none = found.iter().take_while(|p| **p == Partner::None).count();
@@ -261,6 +300,7 @@ mod tests {
                 Ok::<_, ()>((asked <= grant).then(|| says(a, b)))
             })
             .unwrap()
+            .0
         };
         let two = |x: usize, y: usize| {
             move |a, b| {
@@ -315,7 +355,7 @@ mod tests {
         let same = vec![fan(1, 0.0).remove(0); 40];
         let on = uses(&same, &[Sense::Forward, Sense::Reversed]);
         for grant in [0, u64::MAX] {
-            let found = read(&on, &mut Budget::new(grant), &stop);
+            let found = read(&on, grant, &mut Budget::new(grant), &stop);
             assert!(matches!(found, Err(BodyqError::Cancelled)), "{found:?}");
         }
     }
@@ -326,11 +366,50 @@ mod tests {
         let same = vec![fan(1, 0.0).remove(0); 40];
         let on = uses(&same, &[Sense::Forward, Sense::Reversed]);
         let mut budget = Budget::unlimited();
-        let found = read(&on, &mut budget, &Stop::new()).unwrap();
+        let found = read(&on, u64::MAX, &mut budget, &Stop::new()).unwrap();
         assert!(budget.used() >= 780, "{}", budget.used());
         assert!(found.iter().all(|p| *p == Partner::Unclear));
-        let mut budget = Budget::new(100);
-        read(&on, &mut budget, &Stop::new()).unwrap();
-        assert!(budget.used() <= 102, "{}", budget.used());
+        let mut budget = Budget::unlimited();
+        read(&on, 100, &mut budget, &Stop::new()).unwrap();
+        assert!(budget.used() <= 100, "{}", budget.used());
+    }
+
+    /// A round edge's pair costs a unit to begin and two in its proof (review 1381H). A share of two
+    /// ends in the proof: two are booked, not three, and the caller goes on with the rest. A caller
+    /// with no more than that has run out itself, and a stop is told before either.
+    #[test]
+    fn a_share_that_ends_in_a_proof_books_no_more_than_the_share() {
+        let mm = scx_num::units::Length::from_mm;
+        let round = Circle::new(Frame::WORLD, mm(5.0), Sense::Forward).unwrap();
+        let tube = scx_surface::Cylinder::new(Frame::WORLD, mm(5.0), Sense::Forward).unwrap();
+        let of = [
+            Surface::Cylinder(tube),
+            Surface::Plane(Plane::new(Frame::WORLD)),
+        ];
+        let on = uses(&of, &[Sense::Forward, Sense::Reversed]);
+        let turn = Extent1d::new(0.0, core::f64::consts::TAU).unwrap();
+        let ask = |share: u64, had: u64, stop: &Stop| {
+            let mut budget = Budget::new(had);
+            let found = partners(&Curve::Circle(round), turn, &on, share, &mut budget, stop);
+            (found, budget.used())
+        };
+        let clear = Stop::new();
+        let (found, used) = ask(3, 9, &clear);
+        assert_eq!((found.unwrap(), used), (vec![Partner::None; 2], 3));
+        for had in [3, 5, 1000] {
+            let (found, used) = ask(2, had, &clear);
+            assert_eq!((found.unwrap(), used), (vec![Partner::Unclear; 2], 2));
+        }
+        for (share, had) in [(2, 2), (5, 2), (2, 1), (1, 0)] {
+            let found = ask(share, had, &clear).0;
+            let out = matches!(found, Err(BodyqError::Exhausted { limit }) if limit == had);
+            assert!(out, "{share} of {had}: {found:?}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        for (share, had) in [(2, 5), (2, 2), (0, 0)] {
+            let found = ask(share, had, &stop).0;
+            assert!(matches!(found, Err(BodyqError::Cancelled)), "{found:?}");
+        }
     }
 }
