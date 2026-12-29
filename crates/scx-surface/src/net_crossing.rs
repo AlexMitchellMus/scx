@@ -254,7 +254,9 @@ fn evaluation_gap(curve: &Curve, t: f64, point: Point3) -> f64 {
 /// past an end is at that end where the end is proved within `reach` of the net, the distance at which
 /// the caller takes a point and the net to touch: the answer's bound is that distance (row `PF10049`:
 /// two blocks side by side on nets 7e5 mm out, an edge of one starting 1.2e-10 mm past the
-/// other's wall, by a coordinate's rounding). With a `reach` of zero the interval is kept to.
+/// other's wall, by a coordinate's rounding). So is one proved in a box about the end that is wider
+/// than `reach`, as of a curve that crosses the net at some 1e-5 rad 1e4 mm out: where the end itself is
+/// that near the net, that distance is its bound. With a `reach` of zero the interval is kept to.
 ///
 /// A start whose curve point lies on the net at `uv` within the gap a certified foot is
 /// known to (`GAP_REL` of the control net's diagonal, as `Surface::invert` proves it) is the
@@ -293,8 +295,31 @@ pub fn net_crossing(
         });
     }
     let root = net_root(curve, net, t, uv)?;
-    root.over(curve, interval)
-        .or_else(|| at_end(root.crossing, curve, interval, reach))
+    let x = root
+        .over(curve, interval)
+        .or_else(|| at_end(root.crossing, curve, interval, reach))?;
+    let ends = x.t == interval.min() || x.t == interval.max();
+    if !ends || x.bound <= reach {
+        return Some(x);
+    }
+    // The box of a root is as long as the two run beside each other within its rounding: at an end
+    // the distance asked is the end's own.
+    let bound = x.bound.min(apart(net, curve, &x)?);
+    Some(NetCrossing { bound, ..x })
+}
+
+/// No less than the distance from the curve's point at `x.t` to the net's at `x.uv`; `None` where the
+/// two are not enclosed.
+fn apart(net: &NurbsSurface<3>, curve: &Curve, x: &NetCrossing) -> Option<f64> {
+    let o = [x.point.x, x.point.y, x.point.z];
+    let (f, _) = system(
+        &Read::plain(net),
+        curve,
+        &[x.uv.x, x.uv.y, x.t].map(Ivl::from),
+        o,
+    )?;
+    let off = f.iter().fold(0.0_f64, |m, d| m + d.mag() * d.mag());
+    Some((off * (1.0 + 8.0 * f64::EPSILON)).sqrt().next_up() + evaluation_gap(curve, x.t, x.point))
 }
 
 /// The crossing `x` of `curve`, proved past an end of `interval`, at that end: `None` where the end is
