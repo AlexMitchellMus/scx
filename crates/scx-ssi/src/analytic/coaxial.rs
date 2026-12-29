@@ -134,18 +134,37 @@ impl Revolution {
         })
     }
 
+    /// Where the place at height `v` of `other`'s axis stands along this one and how far off it,
+    /// enclosed from the axes as stored: an origin far from the walls leaves a height as large to take
+    /// off, and at 2^33 the two rounded by themselves are 1.9e-6 off.
+    fn foot(&self, other: &Self, v: Ivl) -> [Ivl; 2] {
+        let (o, c) = (self.axes.o, other.axes.o);
+        let from = Vec3::new(
+            Ivl::difference(c.x, o.x),
+            Ivl::difference(c.y, o.y),
+            Ivl::difference(c.z, o.z),
+        );
+        let (p, z) = (
+            from + other.axes.z.map(Ivl::from) * v,
+            self.axes.z.map(Ivl::from),
+        );
+        // (an axis is stored a unit vector to a rounding, which counts over the length)
+        [p.dot(z) / z.norm_squared(), p.cross(z).norm() / z.norm()]
+    }
+
     /// The heights of its extent that `other`'s axis runs along too, between the feet of `other`'s
-    /// ends; `None` where they share none, or do not run along each other.
-    fn shared_heights(&self, other: &Self) -> Option<[f64; 2]> {
-        if other.axes.z.dot(self.axes.z).abs() < 0.5 {
+    /// ends: those that surely are, and those that may be, which differ by what the feet round.
+    /// `None` where none surely is, or where the two do not run along each other.
+    fn shared_heights(&self, other: &Self) -> Option<[[f64; 2]; 2]> {
+        let along = other.axes.z.dot(self.axes.z);
+        if along.abs() < 0.5 {
             return None;
         }
-        let [v, w] = other
-            .heights
-            .map(|v| on_axis(&self.axes, other.axes.o + other.axes.z * v).0);
+        let [v, w] = other.heights.map(|v| self.foot(other, Ivl::from(v))[0]);
+        let (low, high) = if along < 0.0 { (w, v) } else { (v, w) };
         let [p, q] = self.heights;
-        let on = [p.max(v.min(w)), q.min(v.max(w))];
-        (on[0] < on[1]).then_some(on)
+        let sure = [p.max(low.hi), q.min(high.lo)];
+        (sure[0] < sure[1]).then_some([sure, [p.max(low.lo), q.min(high.hi)]])
     }
 
     /// A cylinder of radius `r` over the heights `on` and `room` past them, as far as it goes.
@@ -1616,7 +1635,9 @@ fn shared(a: &Revolution, b: &Revolution, tol: f64) -> Option<OnAxis> {
 ///
 /// Only where the lean draws a crossing there: a post that stands clear in a hole a hair wider all the
 /// way down, or cuts all round into one a hair narrower, has a step all round and is read as before.
-/// So the axes must part by the radii's difference at a height where both walls stand all round.
+/// So the axes must part by the radii's difference at a height where both walls stand all round, for
+/// sure: read off origins 2^33 away, axes 1e-7 apart seemed 1.9e-6 apart, and a gap all round a
+/// crossing. Where the rounding leaves that open the walls are read as before.
 ///
 /// Both walls are cut to those heights and read there as any pair is ([`shared`], [`revolved`]). A
 /// place of one wall past them is farther than the tolerance from every place of the other, so what
@@ -1631,39 +1652,58 @@ fn one_over_stretch(
     let (Form::Cylinder { r: q }, Form::Cylinder { r }) = (ra.form, rb.form) else {
         return None;
     };
-    let (on_a, on_b) = (ra.shared_heights(rb)?, rb.shared_heights(ra)?);
-    let tilt = (rb.axes.z - ra.axes.z * rb.axes.z.dot(ra.axes.z).signum()).length();
+    let ([on_a, may_a], [on_b, may_b]) = (ra.shared_heights(rb)?, rb.shared_heights(ra)?);
+    let (za, zb) = (ra.axes.z, rb.axes.z);
+    let za = za * zb.dot(za).signum();
+    let tilt = Vec3::new(
+        Ivl::difference(zb.x, za.x),
+        Ivl::difference(zb.y, za.y),
+        Ivl::difference(zb.z, za.z),
+    )
+    .norm()
+    .hi;
     // A place of a wall stands off the foot of its height on the other's axis by the lean's share of
     // its distance from its own axis.
     let rise = tilt * q.max(r);
     let (ca, cb) = (
-        ra.cut_to(on_a, tol + rise, q),
-        rb.cut_to(on_b, tol + rise, r),
+        ra.cut_to(may_a, tol + rise, q),
+        rb.cut_to(may_b, tol + rise, r),
     );
     // Cylinders slide on themselves along the axis. The slide grows with the radius and moves no
     // wall: it only shifts one wall's heights against the other's, which `heights_met` puts back.
     let far = (ca.reach - q).max(cb.reach - r);
-    let slide = rise + 0.5 * tilt * tilt * far;
+    // A height read off the other's axis rounds by as much as its foot does.
+    let blur =
+        [(on_a, may_a), (on_b, may_b)].map(|(sure, may)| (sure[0] - may[0]).max(may[1] - sure[1]));
+    let slide = rise + 0.5 * tilt * tilt * far + blur[0].max(blur[1]);
     // The overlap's outline is out by the slide and the tolerance at most at either end: at least
     // half of what it holds is on both walls. Of the heights both have, without the room.
     let length = (on_a[1] - on_a[0]).min(on_b[1] - on_b[0]);
     if length <= 4.0 * (tol + slide) {
         return None;
     }
-    // How far the axes part at an end of the heights where both walls stand all round.
+    // How far the axes surely part at an end of the heights where both walls stand all round: a crossing
+    // is claimed by it, so it is bounded from below, and in doubt there is none.
     let parted = |of: &Revolution, on: &Revolution, [v, w]: [f64; 2]| {
-        let from = of.axes.o - on.axes.o;
-        let [v, w] = [v + rise, w - rise].map(|v| along_and_off(on.axes.z, from + of.axes.z * v).1);
+        let ends = [
+            Ivl::from(v) + Ivl::from(rise),
+            Ivl::from(w) - Ivl::from(rise),
+        ];
+        let [v, w] = ends.map(|v| on.foot(of, v)[1].lo);
         v.max(w)
     };
-    let step = (r - q).abs();
-    if parted(ra, rb, on_a).min(parted(rb, ra, on_b)) < step {
+    if parted(ra, rb, on_a).min(parted(rb, ra, on_b)) < Ivl::difference(r, q).mag() {
         return None;
     }
     let sized = zone_for_size(2.0 * q.min(r)).mm();
     let limit = if sized < zone { sized } else { tol };
-    let wall = axes_apart(&ca, &cb) + tilt * tilt * q.max(r);
-    if wall + step > limit {
+    // How far they part at most: the distance is convex along them, so greatest at an end.
+    let apart = |of: &Revolution, on: &Revolution| {
+        let [v, w] = of.heights.map(|v| on.foot(of, Ivl::from(v))[1].hi);
+        v.max(w)
+    };
+    let wall = apart(&ca, &cb).max(apart(&cb, &ca)) + tilt * tilt * q.max(r);
+    if wall + (r - q).abs() > limit {
         return None;
     }
     match revolved(a, b, &ca, &cb, tol, fmath::hypot(wall, slide)) {

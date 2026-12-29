@@ -350,6 +350,53 @@ fn walls_that_face_each_other_cross_only_where_both_are() {
     }
 }
 
+/// PF11682: two walls whose origins lie `out` down their axes, which meet where the walls begin and lean
+/// 1e-6 apart. The second is a tenth high, where the axes part by 1e-7, and `wider`: 1e-6 or 3e-6 wider
+/// it stands clear all round. From 2^33 out the axes, read by taking a height that large off a place,
+/// seemed 1.9e-6 apart, and the gap a crossing.
+#[test]
+fn a_gap_all_round_is_no_crossing_however_far_the_origins() {
+    let t = Accuracy::new(mm(1e-9)).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let wall = |angle: f64, r: f64, out: f64, long: f64| {
+        let along = Vec3::new(fmath::sin(angle), 0.0, fmath::cos(angle));
+        let zero = Point3::new(0.0, 0.0, 0.0);
+        let n = Frame::new(zero, along, Vec3::Y).unwrap().z().as_vec();
+        let f = Frame::new(zero - n * out, along, Vec3::Y).unwrap();
+        assert_eq!(f.z().as_vec(), n);
+        let s = Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap());
+        let round = core::f64::consts::TAU * r;
+        (s, ext([0.0, round], [out, out + long]))
+    };
+    for out in [4_294_967_296.0, 8_589_934_592.0] {
+        let (a, ae) = wall(0.1, 2.0, out, 100.0);
+        for wider in [1e-6, 3e-6] {
+            let (b, be) = wall(0.1 + 1e-6, 2.0 + wider, out, 0.1);
+            for (one, one_e, other, other_e) in [(&a, &ae, &b, &be), (&b, &be, &a, &ae)] {
+                let ask = |facing| {
+                    let rims = Rims {
+                        facing,
+                        ..Rims::default()
+                    };
+                    kind(&intersect_rims(
+                        one,
+                        one_e,
+                        other,
+                        other_e,
+                        [t, t],
+                        res,
+                        rims,
+                    ))
+                };
+                let got = ask(true);
+                let what = format!("{wider:e} wider, {out} out: {got:?}");
+                assert!(!matches!(got, Kind::Coincident(_)), "{what}");
+                assert_eq!(got, ask(false), "{what}");
+            }
+        }
+    }
+}
+
 /// PF11682: how far two walls that face each other may stand apart and still be one goes by their
 /// size. A post in a hole as deep as half its radius, the hole leaning so that they stand `apart` at
 /// its end: one wall at half the zone a part of that diameter is read at, two at 4e-6, though that is

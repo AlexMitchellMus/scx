@@ -334,7 +334,7 @@ pub(crate) fn rims([a, b]: [Face<'_>; 2], res: Resolution) -> analytic::Rims {
 /// the other's away from it ([`analytic::Rims::facing`]). `false` for any other pair, and for a face
 /// with material on both sides or neither.
 ///
-/// perf: a point and a normal of each cylinder; no boundary is read, since a cylinder's normal points
+/// perf: a normal of each cylinder; no boundary is read, since a cylinder's normal points
 /// away from its axis everywhere or nowhere.
 pub(crate) fn facing([a, b]: [Face<'_>; 2]) -> bool {
     let inward = |face: Face<'_>| {
@@ -348,9 +348,8 @@ pub(crate) fn facing([a, b]: [Face<'_>; 2]) -> bool {
         }
         let uv = Point2::new(0.0, 0.0);
         let normal = face.surface().normal(uv, [scx_nurbs::Approach::Above; 2])?;
-        let z = c.frame().z().as_vec();
-        let out = face.surface().point(uv) - c.frame().origin();
-        let away = (out - z * out.dot(z)).dot(normal.as_vec()) > 0.0;
+        // (`u` counts from the frame's x axis, which is the way off the axis there)
+        let away = normal.dot(c.frame().x().as_vec()) > 0.0;
         Some(away == back)
     };
     match (inward(a), inward(b)) {
