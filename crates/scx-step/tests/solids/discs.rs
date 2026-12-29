@@ -2534,6 +2534,224 @@ fn a_wide_disc_along_a_line_whose_way_is_not_told() {
     }
 }
 
+/// How far (mm) the rims of the caps of the disc of `radius` (mm) in `text` lean from square to `ways`,
+/// where the path sets out and where it ends, by the planes of the caps; and how far the reader says
+/// that it moved the solid.
+fn lean(text: &str, ways: [Vec3; 2], radius: f64) -> Result<(f64, f64), BuildError> {
+    use scx_surface::Surface;
+
+    let got = read(text);
+    let [b] = got.built.as_slice() else {
+        let [unbuilt] = &got.unbuilt[..] else {
+            panic!("{:?}", got.unbuilt)
+        };
+        return Err(unbuilt.why.clone());
+    };
+    assert!(b.findings.list.is_empty() && b.findings.undecided.is_empty());
+    let mut caps = Vec::new();
+    for face in b.body.faces() {
+        if let Surface::Plane(plane) = face.surface() {
+            let at = plane.frame().origin().to_vec().dot(ways[0]);
+            caps.push((at, plane.frame().z().as_vec()));
+        }
+    }
+    caps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(caps.len(), 2);
+    let off = |((_, normal), way): (&(f64, Vec3), Vec3)| {
+        radius * normal.cross(way.normalized().unwrap().as_vec()).length()
+    };
+    let off = caps.iter().zip(ways).map(off).fold(0.0, f64::max);
+    let by = b.notes.iter().find_map(|n| match n {
+        Note::DirectrixMoved { by, .. } => Some(*by),
+        _ => None,
+    });
+    Ok((off, by.unwrap_or(0.0)))
+}
+
+/// The curve #`of` moved by `at` and scaled by `scale`, turned about where it is zero so that x goes
+/// along (2, 2, -1) and z along (2, -1, 2) where `turned`.
+fn replica(d: &mut Drawing, of: u64, at: [f64; 3], scale: f64, turned: bool) -> u64 {
+    let at = d.point(at);
+    let (x, z) = if turned {
+        let [x, z] = [[2.0, 2.0, -1.0], [2.0, -1.0, 2.0]].map(list);
+        let x = d.add(&format!("DIRECTION('',{x})"));
+        let z = d.add(&format!("DIRECTION('',{z})"));
+        (format!("#{x}"), format!("#{z}"))
+    } else {
+        ("$".to_owned(), "$".to_owned())
+    };
+    let by = d.add(&format!(
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',{x},$,#{at},{scale:?},{z})"
+    ));
+    d.add(&format!("CURVE_REPLICA('',#{of},#{by})"))
+}
+
+/// A direction of the parent of a [`replica`] that is turned, on the replica.
+fn turn(v: [f64; 3]) -> Vec3 {
+    let [x, y, z] = v;
+    (Vec3::new(2.0, 2.0, -1.0) * x + Vec3::new(-1.0, 2.0, 2.0) * y + Vec3::new(2.0, -1.0, 2.0) * z)
+        / 3.0
+}
+
+/// A spline of degree one and three points, `points`, over [0, 2].
+fn bent_line(d: &mut Drawing, points: &[[f64; 3]; 3]) -> u64 {
+    let points = d.list(points);
+    d.add(&format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',1,({points}),.UNSPECIFIED.,.F.,.F.,(2,1,2),(0.,1.,2.),\
+         .UNSPECIFIED.)"
+    ))
+}
+
+/// A short way, little longer than the zone.
+const SHORT: [f64; 3] = [0.000_019_2, 0.0, 0.000_019_1];
+
+/// The same a hundred times as long, longer than what a file allows that says nothing of it: a path that
+/// is no longer than that closes.
+const LONGER: [f64; 3] = [0.001_92, 0.0, 0.001_91];
+
+/// The points of a replica are rounded where they come to, also those at its knots: what that leans a
+/// wide disc by is told where it is more than the zone, and past what the file allows it is refused. One
+/// that is not moved is just what the file says.
+#[test]
+fn a_replica_far_out_is_rounded_at_its_knots_too() {
+    let text = |short: [f64; 3], far: f64, radius: f64| {
+        let mut d = Drawing::new(PLAIN);
+        let of = bent_line(&mut d, &[[0.0; 3], short, [1.0, 0.0, 1.0]]);
+        let path = replica(&mut d, of, [far, 0.0, 0.0], 1.0, false);
+        part(
+            Unit::Mm,
+            "#40",
+            &d.disc(40, path, (radius, None), [0.0, 1.0]),
+        )
+    };
+    let ways = |[x, y, z]: [f64; 3]| [Vec3::new(x, y, z); 2];
+    let silent = |short: [f64; 3], far: f64, radius: f64| within(&text(short, far, radius), None);
+    for radius in [0.1, 100.0, 1e4] {
+        for (text, short) in [
+            (text(SHORT, 0.0, radius), SHORT),
+            (silent(LONGER, 0.0, radius), LONGER),
+        ] {
+            let (off, by) = lean(&text, ways(short), radius).unwrap();
+            assert!(off < 1e-9 * radius.max(1.0) && by == 0.0, "{off} {by}");
+        }
+    }
+    // The file allows 1e-6 mm, so the zone.
+    let (off, by) = lean(&text(SHORT, 1e6, 0.1), ways(SHORT), 0.1).unwrap();
+    assert!(off > 5e-8 && off < 1e-7 && by == 0.0, "{off} {by}");
+    for (far, radius) in [(1e6, 100.0), (1e6, 1e4), (1e7, 100.0)] {
+        let why = why_not(&text(SHORT, far, radius));
+        assert_eq!(why.name(), "step_directrix_unsure", "{far} {radius}");
+    }
+    // And here 1e-3.
+    let (off, by) = lean(&silent(LONGER, 3e8, 100.0), ways(LONGER), 100.0).unwrap();
+    assert!(off > 3e-4 && by >= off && by < 1e-3, "{off} {by}");
+    let why = why_not(&silent(LONGER, 3e8, 1e4));
+    assert_eq!(why.name(), "step_directrix_unsure", "{why:?}");
+}
+
+/// What the points of a curve lose where they are moved, turned, scaled, moved there and back or read
+/// in inches is never kept quiet, through trims and composite curves, before a knot and after it, and
+/// for a short arc: a cap leans by no more than is said, or than the zone where nothing is.
+#[test]
+fn what_a_place_rounds_is_told() {
+    let far = [1e8, -2e8, 3e7];
+    let back = far.map(|a: f64| -a);
+    let first = [[0.0; 3], LONGER, [1.0, 0.0, 1.0]];
+    let last = [[-1.0, 0.0, -1.0], [0.0; 3], LONGER];
+    let short = Vec3::new(LONGER[0], LONGER[1], LONGER[2]);
+    let places = ["moved", "turned", "scaled", "back", "inches"];
+    let kinds = ["first", "last", "trimmed", "points", "composite", "arc"];
+    let mut told = 0;
+    for place in places {
+        for kind in kinds {
+            let mut built = 0;
+            for wide in [0.01, 0.1, 1.0, 10.0, 100.0, 1e4] {
+                let unit = if place == "inches" {
+                    Unit::Inch
+                } else {
+                    Unit::Mm
+                };
+                let mut d = Drawing::new(PLAIN);
+                // An arc of 80 is a third long: its ways are those of its legs.
+                let (half, high) = (0.1, 5e-4);
+                let arc = [[0.0; 3], [half, 0.0, half], [2.0 * half, high, 2.0 * half]];
+                let of = match kind {
+                    "last" => bent_line(&mut d, &last),
+                    "arc" => spline_from(&mut d, 2, &arc, [0.0, 1.0]),
+                    _ => bent_line(&mut d, &first),
+                };
+                // A narrow tube round an arc is not made so far out, and that is said.
+                let times = if kind == "arc" { 0.01 } else { 1.0 };
+                let [far, back] = [far, back].map(|p| p.map(|a| a * times));
+                let path = match place {
+                    "moved" | "inches" => replica(&mut d, of, far, 1.0, false),
+                    "turned" => replica(&mut d, of, far, 1.0, true),
+                    "scaled" => replica(&mut d, of, far, 1.7, true),
+                    _ => {
+                        let there = replica(&mut d, of, far, 1.0, false);
+                        replica(&mut d, there, back, 1.0, false)
+                    }
+                };
+                let turned = place == "turned" || place == "scaled";
+                let way = |v: [f64; 3]| {
+                    if turned {
+                        turn(v)
+                    } else {
+                        Vec3::new(v[0], v[1], v[2])
+                    }
+                };
+                let (path, span) = match kind {
+                    "last" => (path, [1.0, 2.0]),
+                    "trimmed" => (d.trimmed(path, 0.0, 1.0), [0.0, 1.0]),
+                    "points" => {
+                        let scale = if place == "scaled" { 1.7 } else { 1.0 };
+                        let base = if place == "back" { [0.0; 3] } else { far };
+                        let to = way(LONGER) * scale;
+                        let to = [base[0] + to.x, base[1] + to.y, base[2] + to.z];
+                        let ends = d.list(&[base, to]);
+                        let (p, q) = ends.split_once(',').unwrap();
+                        let path = d.add(&format!(
+                            "TRIMMED_CURVE('',#{path},({p}),({q}),.T.,.CARTESIAN.)"
+                        ));
+                        (path, [0.0, 1.0])
+                    }
+                    "composite" => (d.composite(&[(path, true)], false), [0.0, 1.0]),
+                    _ => (path, [0.0, 1.0]),
+                };
+                if kind == "arc" && wide > 10.0 {
+                    continue;
+                }
+                let ways = if kind == "arc" {
+                    let end = [half, high, half];
+                    [way(arc[1]), way(end)]
+                } else if turned {
+                    [way(LONGER); 2]
+                } else {
+                    [short; 2]
+                };
+                let text = part(unit, "#40", &d.disc(40, path, (wide, None), span));
+                match lean(&within(&text, None), ways, wide * unit.mm()) {
+                    Ok((off, by)) => {
+                        assert!(off <= by.max(1e-5), "{place} {kind} {wide}: {off} {by}");
+                        built += 1;
+                        told += usize::from(by > 0.0);
+                    }
+                    Err(why) => {
+                        let unsure = why.name() == "step_directrix_unsure";
+                        let cause = DirectrixFault::Wall;
+                        let wall =
+                            matches!(&why, BuildError::Directrix { cause: c, .. } if *c == cause);
+                        let known = unsure || (kind == "arc" && (wall || why.name() == "finish"));
+                        assert!(known, "{place} {kind} {wide}: {why:?}");
+                    }
+                }
+            }
+            assert!(built > 0, "{place} {kind}");
+        }
+    }
+    assert!(told > 0);
+}
+
 /// A spline of two points whose knots are far from zero and near one another is swept along from where
 /// its own ends put it, not from where a line would come to that starts at zero: both caps are there.
 /// Of a replica of one that is not told.

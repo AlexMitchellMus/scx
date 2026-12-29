@@ -343,6 +343,8 @@ impl Shared {
 struct Source<'a> {
     reader: Reader<'a>,
     plane: bool,
+    /// Whether the lengths of the file are in another unit, so that each is rounded to millimetres.
+    scaled: bool,
 }
 
 impl<'a> Source<'a> {
@@ -351,6 +353,7 @@ impl<'a> Source<'a> {
         Self {
             reader: Reader::new(ex, context.units),
             plane: false,
+            scaled: context.units.len != 1.0,
         }
     }
 
@@ -478,6 +481,7 @@ impl<'a> Work<'a> {
             let source = Source {
                 reader: Reader::new(self.ex, units),
                 plane: set.plane,
+                scaled: units.len != 1.0,
             };
             (source, Pieces::new())
         });
@@ -676,6 +680,7 @@ impl<'a> Work<'a> {
         let (mut own, mut all) = (cx.budget(), self.budget);
         let mut feet = Feet {
             near,
+            scaled: reader.scaled,
             budget: all.as_mut().unwrap_or(&mut own),
             stop: cx.stop,
         };

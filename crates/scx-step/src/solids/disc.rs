@@ -25,13 +25,13 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::{Point2, UnitVec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_p21::{Exchange, P21Error};
 use scx_planar::{Region, Segment};
 
 use crate::curves::directrix::{self, Stretch};
 use crate::curves::{self, allowed};
-use crate::geom::bounded::CurvePiece;
+use crate::geom::bounded::{CurvePiece, uneven};
 use crate::import::{BuildError, DirectrixFault, Note};
 use crate::units::Resolved;
 
@@ -152,6 +152,16 @@ impl Disc {
             && self.radii.1.is_none()
             && let Some(path) = s.quadratic(zone)
         {
+            // The slowest it runs in its own parameter.
+            let speed = path.speed.lo / s.piece.range.length();
+            let lean = match &s.piece.curve {
+                Curve::Nurbs(n) => sway(n, s.piece.range.mid(), speed, s.rounded) * radius,
+                _ => 0.0,
+            };
+            let ends = ends + lean + s.rounded.length();
+            if ends.is_nan() || ends > near {
+                return Err(fault(s.entity, DirectrixFault::Unsure));
+            }
             return quadratic::tube(&path, radius, [ends, near], cx, work, node, s.entity);
         }
         // Two points of a polyline that are one, or what a rounded parameter leaves of a curve: as
@@ -181,8 +191,8 @@ impl Disc {
             if lean > near - moved {
                 return Err(kind());
             }
-            // So does a line from the way that its ends, as they are rounded, are from one another.
-            lean = lean.max(tilt(&s.piece) * radius);
+            // So does one from the way of the file's own points, where those it is made of are rounded.
+            lean = lean.max(off + tilt(&s.piece, s.rounded) * radius + s.rounded.length());
             if lean.is_nan() || lean > near - moved {
                 return Err(fault(s.entity, DirectrixFault::Unsure));
             }
@@ -361,58 +371,110 @@ fn leaning(piece: &CurvePiece, circle: &Circle) -> Option<f64> {
     Some(most)
 }
 
-/// The greatest angle that the ends of `piece`, where it is straight, may lean it by for what they are
-/// rounded by: the shorter it is, the more. Any angle where they do not tell its way at all.
-///
-/// Each coordinate is rounded by itself, so one that is zero all along leans nothing.
-fn tilt(piece: &CurvePiece) -> f64 {
+/// The greatest angle that `piece` may lean by, at an end or a knot of it, for what the points that it is
+/// made of are `rounded` by, and where it is straight for what its own ends are: the shorter it is, the
+/// more. Any angle where they do not tell its way at all.
+fn tilt(piece: &CurvePiece, rounded: Vec3) -> f64 {
     let [from, to] = piece.ends();
-    // The largest numbers that each coordinate of the end at `t` was made of.
-    let made_of = |t: f64| match &piece.curve {
+    let long = from.distance(to);
+    let range = piece.range;
+    // The largest numbers that each coordinate of its two ends was made of, and how far the points that
+    // say its way are apart.
+    let (ends, leg) = match &piece.curve {
         Curve::Line(line) => {
-            let along = line.direction().map(|d| (d * t).abs());
-            Some(line.origin().to_vec().map(f64::abs) + along)
+            let reach = range.min().abs() + range.max().abs();
+            let ends = size(line.origin().to_vec()) * 2.0 + size(line.direction()) * reach;
+            (ends, long)
         }
         Curve::Nurbs(n) if n.degree() == 1 => {
             let knots = n.knots();
-            let next = knots.partition_point(|k| *k <= t);
-            let on = next.checked_sub(1).and_then(|k| knots.get(k)) == Some(&t);
-            // A point of the file itself.
-            if on && n.weights().is_none() {
-                return Some(Vec3::ZERO);
-            }
-            let end = next.min(n.points().len()).max(2);
+            let after = |t: f64| knots.partition_point(|k| *k <= t);
+            let end = after(range.mid()).min(n.points().len()).max(2);
             let Some([p, q]) = n.points().get(end - 2..end) else {
-                return Some(Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY));
+                return f64::INFINITY;
             };
-            let [p, q] = [p, q].map(|p| Point3::from_array(*p).to_vec().map(f64::abs));
-            Some(p + q)
+            let [p, q] = [p, q].map(|p| Point3::from_array(*p));
+            let made_of = |t: f64| {
+                // One of the points that it is made of.
+                let on = after(t).checked_sub(1).and_then(|k| knots.get(k)) == Some(&t);
+                if on && n.weights().is_none() {
+                    Vec3::ZERO
+                } else {
+                    size(p.to_vec()) + size(q.to_vec())
+                }
+            };
+            (made_of(range.min()) + made_of(range.max()), p.distance(q))
         }
-        _ => None,
+        Curve::Nurbs(n) => {
+            let mut most = 0.0_f64;
+            for part in curves::between_knots(piece) {
+                for (t, side) in [(part.min(), Approach::Above), (part.max(), Approach::Below)] {
+                    let [along] = piece.curve.jet::<1>(t, side).d;
+                    most = most.max(sway(n, part.mid(), along.length(), rounded));
+                }
+            }
+            return most;
+        }
+        _ => return 0.0,
     };
-    let ends = made_of(piece.range.min()).zip(made_of(piece.range.max()));
-    let Some((a, b)) = ends else {
-        return 0.0;
-    };
-    let Some(way) = (to - from).normalized() else {
-        return f64::INFINITY;
-    };
-    let (way, most) = (way.as_vec(), a + b);
-    let off: f64 = [
-        (most.x, fmath::hypot(way.y, way.z)),
-        (most.y, fmath::hypot(way.z, way.x)),
-        (most.z, fmath::hypot(way.x, way.y)),
-    ]
-    .into_iter()
-    .filter(|(_, across)| *across > 0.0)
-    .map(|(most, across)| most * across)
-    .sum();
-    let part = off * 4.0 * f64::EPSILON / from.distance(to);
+    let own = across(ends, from, to) * 4.0 * f64::EPSILON / long;
+    sine(own + across(rounded, from, to) * 2.0 / leg)
+}
+
+/// The size of each coordinate of `v`.
+fn size(v: Vec3) -> Vec3 {
+    v.map(f64::abs)
+}
+
+/// The angle whose sine is `part`: any where that is no sine.
+fn sine(part: f64) -> f64 {
     if part < 1.0 {
         fmath::asin(part)
     } else {
         f64::INFINITY
     }
+}
+
+/// How far across the way between two points one of them may be, where each coordinate is off by as much
+/// as `off` has. Each is rounded by itself, so one that is the same all along leans nothing.
+fn across(off: Vec3, from: Point3, to: Point3) -> f64 {
+    let Some(way) = (to - from).normalized() else {
+        return f64::INFINITY;
+    };
+    let way = way.as_vec();
+    [
+        (off.x, fmath::hypot(way.y, way.z)),
+        (off.y, fmath::hypot(way.z, way.x)),
+        (off.z, fmath::hypot(way.x, way.y)),
+    ]
+    .into_iter()
+    .filter(|(_, across)| *across > 0.0)
+    .map(|(off, across)| off * across)
+    .sum()
+}
+
+/// The greatest angle that the way of `n` is off by on the span of `t`, where it runs no slower than
+/// `speed` and its points are `rounded`. Its velocity is a sum of the points whose factors, all their
+/// signs left out, come to no more than twice the degree over the span; with weights, to as many times
+/// that as twice the greatest of them has the least.
+fn sway(n: &NurbsCurve<3>, t: f64, speed: f64, rounded: Vec3) -> f64 {
+    let off = rounded.length();
+    if off == 0.0 {
+        return 0.0;
+    }
+    let knots = n.knots();
+    let next = knots.partition_point(|k| *k <= t);
+    let span = next.checked_sub(1).and_then(|k| knots.get(k));
+    let Some((from, to)) = span.zip(knots.get(next)) else {
+        return f64::INFINITY;
+    };
+    let degree = u32::try_from(n.degree()).map_or(f64::INFINITY, f64::from);
+    let weights = if n.weights().is_some() {
+        2.0 * uneven(n)
+    } else {
+        1.0
+    };
+    sine(off * weights * 2.0 * degree / (to - from) / speed)
 }
 
 /// Where `piece` starts.
@@ -495,16 +557,24 @@ fn aligned(pieces: &[Piece], radius: f64, near: f64) -> Option<(Vec<Piece>, f64)
             Some(before) => (end(before), before.tangents()?.1),
             None => (at, along),
         };
+        // One that is there already is not rounded again.
+        if to == at && way == along {
+            out.push(*piece);
+            continue;
+        }
         let by = angle(along, way);
         // A half turn has no axis, nor has none.
         let axis = along.as_vec().cross(way.as_vec()).normalized();
         let turn = axis.map_or(Rotation::IDENTITY, |axis| Rotation::about(axis, by));
         let place = |p: Point3| to + turn.apply(p - at);
-        let (moved, across) = match *piece {
+        let (moved, wide, lean) = match *piece {
             Piece::Line { to: end, .. } => {
                 let long = at.distance(end);
                 let end = to + way.as_vec() * long;
-                (Piece::Line { from: to, to: end }, long)
+                // Its way is that between two points that are rounded where they are now.
+                let made_of = size(to.to_vec()) + size(end.to_vec());
+                let lean = sine(across(made_of, to, end) * 4.0 * f64::EPSILON / long);
+                (Piece::Line { from: to, to: end }, long, lean)
             }
             Piece::Arc {
                 centre,
@@ -518,15 +588,94 @@ fn aligned(pieces: &[Piece], radius: f64, near: f64) -> Option<(Vec<Piece>, f64)
                     start: to,
                     angle,
                 };
-                (moved, 2.0 * at.distance(centre))
+                (moved, 2.0 * at.distance(centre), 0.0)
             }
             Piece::Helix { .. } => return None,
         };
-        most = most.max(at.distance(to) + by * (across + radius));
+        most = most.max(at.distance(to) + by * (wide + radius) + lean * radius);
         if most > near {
             return None;
         }
         out.push(moved);
     }
     Some((out, most))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_nurbs::KnotVector;
+
+    use super::*;
+
+    /// A degree, the knots, and the weights where there are any.
+    type Case<'a> = (usize, &'a [f64], Option<&'a [f64]>);
+
+    /// Whichever way each coordinate of each point is off, a spline leans by no more than is said at
+    /// its ends and its knot, of degree one, two and three, with weights and without, and not by much
+    /// less than the bound where it is straight.
+    #[test]
+    fn a_piece_leans_by_no_more_than_its_points_are_off() {
+        let off = Vec3::new(1e-6, 3e-6, 2e-6);
+        let points = [
+            [0.0, 0.0, 0.0],
+            [0.01, 0.002, 0.0],
+            [0.02, 0.005, 0.001],
+            [0.03, 0.009, 0.003],
+        ];
+        let cases: [Case<'_>; 5] = [
+            (1, &[0.0, 0.0, 1.0, 1.0], None),
+            (2, &[0.0, 0.0, 0.0, 2.0, 2.0, 2.0], None),
+            (2, &[0.0, 0.0, 0.0, 2.0, 2.0, 2.0], Some(&[1.0, 0.6, 1.0])),
+            (2, &[0.0, 0.0, 0.0, 1.0, 3.0, 3.0, 3.0], None),
+            (
+                3,
+                &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                Some(&[1.0, 2.0, 0.5, 1.0]),
+            ),
+        ];
+        for (degree, knots, weights) in cases {
+            let count = knots.len() - degree - 1;
+            let made = |signs: usize| {
+                let mut signs = signs;
+                let mut moved = |at: f64, by: f64| {
+                    let by = if signs % 2 == 1 { by } else { -by };
+                    signs /= 2;
+                    at + by
+                };
+                let by = off.to_array();
+                let of = points.iter().take(count);
+                let of = of.map(|p| [0, 1, 2].map(|k| moved(p[k], by[k]))).collect();
+                let knots = KnotVector::new(degree, knots.to_vec()).unwrap();
+                let made = NurbsCurve::new(knots, of, weights.map(<[f64]>::to_vec)).unwrap();
+                let range = Extent1d::new(made.domain().min(), made.domain().max()).unwrap();
+                CurvePiece {
+                    curve: Curve::Nurbs(Arc::new(made)),
+                    range,
+                }
+            };
+            // The points between, which none of these is.
+            let ways = |piece: &CurvePiece| -> Vec<UnitVec3> {
+                let parts = curves::between_knots(piece);
+                let ends =
+                    parts.flat_map(|r| [(r.min(), Approach::Above), (r.max(), Approach::Below)]);
+                let way = |(t, side)| piece.curve.jet::<1>(t, side).d[0].normalized().unwrap();
+                ends.map(way).collect()
+            };
+            // Two that are off to opposite sides are twice as far from one another.
+            let all = 1_usize << (3 * count);
+            let mut most = 0.0_f64;
+            let mut least = f64::INFINITY;
+            for signs in 0..all / 2 {
+                let [one, other] = [made(signs), made(all - 1 - signs)];
+                least = least.min(tilt(&one, off)).min(tilt(&other, off));
+                let apart = ways(&one).into_iter().zip(ways(&other));
+                most = apart.fold(most, |most, (a, b)| most.max(angle(a, b)));
+            }
+            assert!(most / 2.0 <= least * 1.001, "{degree}: {most} {least}");
+            assert!(least < 40.0 * most, "{degree}: {most} {least}");
+            assert!(degree > 1 || least < most, "{most} {least}");
+        }
+    }
 }
