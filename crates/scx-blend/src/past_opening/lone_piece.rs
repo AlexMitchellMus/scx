@@ -55,7 +55,7 @@ use super::{
 use crate::carry_on::{failed, stopped, stops};
 use crate::insert::{Blended, InsertError};
 use crate::plan::{Character, character};
-use crate::{Bend, BlendAsk, BlendOptions, Size};
+use crate::{Bend, BlendAsk, BlendOptions, Chamfer, Size};
 
 /// Why the end beside an opening is not built ([`InsertError::BesideOpening`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -72,7 +72,8 @@ pub enum BesideWhy {
     /// plane does not halve. The largest size (a radius, a chord or a chamfer's distance) that
     /// stays on the wall.
     WallEnds {
-        /// That size.
+        /// That size: a radius, a chord or a chamfer's distance, or the larger of a chamfer's two
+        /// lengths, the other in proportion.
         fits: Length,
     },
     /// Something of the part stands in the opening.
@@ -143,6 +144,8 @@ pub(crate) struct LoneEnd {
     /// The edge's two faces cut square to it, and its bend.
     sides: [Side; 2],
     bend: Bend,
+    /// What sets the section's feet, and the size's reach.
+    size: (Feet, f64),
     /// Whether the opening is filled first: a flat wall carried on needs none.
     fill: bool,
     /// How near two places about this opening are one ([`allowance`]).
@@ -312,10 +315,12 @@ impl Side {
     }
 }
 
-/// The centre of the ball of radius `r` that touches both sides near the edge, on the material's
-/// side of them (`bend` convex) or off it: Newton's steps from the flat sides' answer.
-fn ball(sides: &[Side; 2], e: Vec3, r: f64, bend: Bend) -> Option<Vec3> {
-    let at = if bend == Bend::Convex { -r } else { r };
+/// The point near the edge that stands `off` each side, on the material's side of them (`bend`
+/// convex) or off it: the centre of a ball that touches both, where the two are one length. Newton's
+/// steps from the flat sides' answer.
+fn stands_off(sides: &[Side; 2], e: Vec3, off: [f64; 2], bend: Bend) -> Option<Vec3> {
+    let [a0, a1] = off.map(|r| if bend == Bend::Convex { -r } else { r });
+    let r = off[0].abs().max(off[1].abs());
     let [s0, s1] = sides;
     let (n0, n1) = (s0.out(Vec3::ZERO)?, s1.out(Vec3::ZERO)?);
     // the point at distances `a`, `b` along the normals `n`, `m`
@@ -324,11 +329,11 @@ fn ball(sides: &[Side; 2], e: Vec3, r: f64, bend: Bend) -> Option<Vec3> {
         let q = (m.cross(e) * a + e.cross(n) * b) * (1.0 / det);
         (q.x.is_finite() && q.y.is_finite() && q.z.is_finite()).then_some(q)
     };
-    let mut q = meet(n0, at, n1, at)?;
+    let mut q = meet(n0, a0, n1, a1)?;
     for _ in 0..50 {
         let (f0, f1) = (s0.foot(q)?, s1.foot(q)?);
         let (m0, m1) = (s0.out(f0)?, s1.out(f1)?);
-        let (d0, d1) = (at - (q - f0).dot(m0), at - (q - f1).dot(m1));
+        let (d0, d1) = (a0 - (q - f0).dot(m0), a1 - (q - f1).dot(m1));
         q += meet(m0, d0, m1, d1)?;
         if d0.abs().max(d1.abs()) <= 1e-13 * r {
             return Some(q);
@@ -337,41 +342,151 @@ fn ball(sides: &[Side; 2], e: Vec3, r: f64, bend: Bend) -> Option<Vec3> {
     None
 }
 
-/// The corners of a polygon that holds the section of the blend of `size` (its `reach`) along
-/// `e`: the edge, the rails, and on a curved side the point where its tangents at the edge and at
+/// What sets the two feet of a blend's section on the sides of its edge, the same all along it: the
+/// lengths of its size as shares of the size's reach, in the order of the sides.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Feet {
+    /// The feet of the point that stands these off the sides: a ball's centre, or the point a
+    /// chamfer by its offsets, or a conic between two distances, is held by.
+    Off([f64; 2]),
+    /// Each foot the chord of this length from the edge, along its side.
+    Along([f64; 2]),
+    /// Equally far from the edge, the reach between them.
+    Apart,
+    /// The foot on side `on` the reach from the edge, along that side; the other where the line that
+    /// leaves it at `angle` to that side, seen from the edge, meets the other side.
+    Angled { angle: f64, on: usize },
+}
+
+impl Feet {
+    /// The feet of `ask` at its edge `edge` along `e`, whose faces `faces` have the sides `sides`, and
+    /// the reach: a radius, a chord, a chamfer's distance or the larger of its two. `None` for a size
+    /// that varies, and one that gives no section there: the blend itself says why.
+    pub(super) fn of(
+        ask: &BlendAsk,
+        edge: EdgeId,
+        faces: [FaceId; 2],
+        sides: &[Side; 2],
+    ) -> Option<(Self, f64)> {
+        if let Some(reach) = constant(&ask.size) {
+            let feet = match ask.size {
+                Size::Radius(_) => Self::Off([1.0; 2]),
+                Size::ChordWidth(_) => Self::Apart,
+                _ => Self::Along([1.0; 2]),
+            };
+            return Some((feet, reach));
+        }
+        let Size::Chamfer(chamfer) = ask.size else {
+            return None;
+        };
+        let reach = match chamfer {
+            Chamfer::Equal(d) | Chamfer::DistanceAngle { distance: d, .. } => d.mm(),
+            Chamfer::Distances { first, second, .. } | Chamfer::Offsets { first, second, .. } => {
+                first.mm().max(second.mm())
+            }
+        };
+        let [d0, d1] = into(sides, Bend::Concave)?;
+        let wedge = fmath::atan2(d0.cross(d1).length(), d0.dot(d1));
+        // read for its errors too: a size that gives none is the blend's to refuse
+        let at = ask.size.at_wedge(edge, faces, wedge, ask.section).ok()?;
+        let share = |lengths: [f64; 2]| lengths.map(|l| l / reach);
+        let feet = match chamfer {
+            _ if !ask.size.held_law(ask.section) => Self::Off(share(at.offsets)),
+            Chamfer::DistanceAngle { angle, along, .. } => Self::Angled {
+                angle,
+                on: usize::from(faces[0] != along),
+            },
+            _ => Self::Along(share(at.setbacks)),
+        };
+        Some((feet, reach))
+    }
+}
+
+/// How far the blend of `size` reaches, about whose section `about` stands: at an angle its other foot
+/// may lie many times its distance off.
+fn widest((feet, reach): (Feet, f64), about: &[Vec3]) -> f64 {
+    match feet {
+        Feet::Angled { .. } => about.iter().map(|c| c.length()).fold(reach, f64::max),
+        _ => reach,
+    }
+}
+
+/// The directions from the edge into each side, square to the edge.
+fn into(sides: &[Side; 2], bend: Bend) -> Option<[Vec3; 2]> {
+    let (n0, n1) = (sides[0].out(Vec3::ZERO)?, sides[1].out(Vec3::ZERO)?);
+    let away = if bend == Bend::Convex { -1.0 } else { 1.0 };
+    let into = |n: Vec3, m: Vec3| -> Option<Vec3> {
+        Some(Vec3::from((m - n * m.dot(n)).normalized()?) * away)
+    };
+    Some([into(n0, n1)?, into(n1, n0)?])
+}
+
+/// The point of `side` the chord `back` from the edge, `d` the way into the side there: a curved side's
+/// rail lies the same way along it.
+fn along(side: &Side, d: Vec3, back: f64) -> Option<Vec3> {
+    match *side {
+        Side::Flat(_) => Some(d * back),
+        Side::Arc(c, r, _) => {
+            let turn = 2.0 * fmath::asin((0.5 * back / r).min(1.0));
+            let out: Vec3 = (-c).normalized()?.into();
+            Some(c + (out * fmath::cos(turn) + d * fmath::sin(turn)) * r)
+        }
+    }
+}
+
+/// Where the line from the foot `from` on the side `near` first meets the side `far`, leaving `near` at
+/// `angle` to its tangent there toward the edge, into the blend.
+fn across_at([near, far]: [&Side; 2], from: Vec3, angle: f64, bend: Bend) -> Option<Vec3> {
+    let n = near.out(from)?;
+    let back: Vec3 = (n * from.dot(n) - from).normalized()?.into();
+    let within = if bend == Bend::Convex { -n } else { n };
+    let way = back * fmath::cos(angle) + within * fmath::sin(angle);
+    let run = match *far {
+        Side::Flat(m) => -from.dot(m) / way.dot(m),
+        Side::Arc(c, r, _) => {
+            let (half, over) = ((from - c).dot(way), (from - c).length_squared() - r * r);
+            let root = (half * half - over).sqrt();
+            [-half - root, -half + root]
+                .into_iter()
+                .filter(|t| *t > 0.0)
+                .fold(f64::NAN, f64::min)
+        }
+    };
+    (run.is_finite() && run > 0.0).then(|| from + way * run)
+}
+
+/// The corners of a polygon that holds the section of the blend whose `feet` lie so (at its `reach`)
+/// along `e`: the edge, the rails, and on a curved side the point where its tangents at the edge and at
 /// the rail meet. `None` where the section is not read.
 pub(super) fn about(
     sides: &[Side; 2],
     e: Vec3,
-    (size, reach): (&Size, f64),
+    (feet, reach): (Feet, f64),
     bend: Bend,
 ) -> Option<Vec<Vec3>> {
-    let rails: [Vec3; 2] = if matches!(size, Size::Radius(_)) {
-        let q = ball(sides, e, reach, bend)?;
-        [sides[0].foot(q)?, sides[1].foot(q)?]
+    let [s0, s1] = sides;
+    let rails: [Vec3; 2] = if let Feet::Off(off) = feet {
+        let q = stands_off(sides, e, off.map(|r| r * reach), bend)?;
+        [s0.foot(q)?, s1.foot(q)?]
     } else {
-        // from the edge into each side
-        let (n0, n1) = (sides[0].out(Vec3::ZERO)?, sides[1].out(Vec3::ZERO)?);
-        let away = if bend == Bend::Convex { -1.0 } else { 1.0 };
-        let into = |n: Vec3, m: Vec3| -> Option<Vec3> {
-            Some(Vec3::from((m - n * m.dot(n)).normalized()?) * away)
-        };
-        let (d0, d1) = (into(n0, n1)?, into(n1, n0)?);
-        let back = if matches!(size, Size::ChordWidth(_)) {
-            0.5 * reach / fmath::sin(0.5 * fmath::atan2(d0.cross(d1).length(), d0.dot(d1)))
-        } else {
-            reach
-        };
-        // a curved side's rail lies the same way along it: its chord is the distance
-        let on = |s: &Side, d: Vec3| match *s {
-            Side::Flat(_) => Some(d * back),
-            Side::Arc(c, r, _) => {
-                let turn = 2.0 * fmath::asin((0.5 * back / r).min(1.0));
-                let out: Vec3 = (-c).normalized()?.into();
-                Some(c + (out * fmath::cos(turn) + d * fmath::sin(turn)) * r)
+        let [d0, d1] = into(sides, bend)?;
+        match feet {
+            Feet::Angled { angle, on: 0 } => {
+                let from = along(s0, d0, reach)?;
+                [from, across_at([s0, s1], from, angle, bend)?]
             }
-        };
-        [on(&sides[0], d0)?, on(&sides[1], d1)?]
+            Feet::Angled { angle, .. } => {
+                let from = along(s1, d1, reach)?;
+                [across_at([s1, s0], from, angle, bend)?, from]
+            }
+            Feet::Apart => {
+                let half = 0.5 * fmath::atan2(d0.cross(d1).length(), d0.dot(d1));
+                let back = 0.5 * reach / fmath::sin(half);
+                [along(s0, d0, back)?, along(s1, d1, back)?]
+            }
+            Feet::Along([b0, b1]) => [along(s0, d0, b0 * reach)?, along(s1, d1, b1 * reach)?],
+            Feet::Off(_) => return None,
+        }
     };
     let mut out = vec![Vec3::ZERO];
     for (s, rail) in sides.iter().zip(rails) {
@@ -525,10 +640,10 @@ fn read_ends(
     let mut out = Vec::new();
     let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     // each edge's own size: what else the call asks does not matter to its end
-    let sizes: BTreeMap<EdgeId, (&Size, f64)> = asks
+    let asked_of: BTreeMap<EdgeId, &BlendAsk> = asks
         .iter()
-        .filter_map(|a| Some((a, constant(&a.size)?)))
-        .flat_map(|(a, reach)| a.edges.iter().map(move |e| (*e, (&a.size, reach))))
+        .filter(|a| !matches!(a.size, Size::Law(_)))
+        .flat_map(|a| a.edges.iter().map(move |e| (*e, a)))
         .collect();
     // an end on one wall besides the edge's two faces, round it or not: read off the topology, so
     // that a blend with no such end pays nothing more
@@ -536,7 +651,7 @@ fn read_ends(
     ends.extend(
         free_ends(body, &picked)
             .into_iter()
-            .filter(|(e, _, _, wall)| sizes.contains_key(e) && may_end_beside(body, *e, *wall)),
+            .filter(|(e, _, _, wall)| asked_of.contains_key(e) && may_end_beside(body, *e, *wall)),
     );
     if ends.is_empty() {
         return Ok(out);
@@ -558,9 +673,10 @@ fn read_ends(
         Err(_) => return Ok(out),
     };
     for (e, v, faces, wall) in ends {
-        let Some(&(size, reach)) = sizes.get(&e) else {
+        let Some(&ask) = asked_of.get(&e) else {
             continue;
         };
+        let reach = ask.size.scale().mm();
         let Some(past) = past
             .iter()
             .find(|p| p.edge == e)
@@ -669,7 +785,10 @@ fn read_ends(
             Err(x) if stops(x.kind()) => return Err(InsertError::Plan(x)),
             Ok(_) | Err(_) => continue,
         };
-        let Some(about) = about(&sides, onward, (size, reach), bend) else {
+        let Some(size) = Feet::of(ask, e, faces, &sides) else {
+            continue;
+        };
+        let Some(about) = about(&sides, onward, size, bend) else {
             continue;
         };
         let far = body.vertex(leaves).map(|v| (v.point() - at).dot(onward));
@@ -680,7 +799,7 @@ fn read_ends(
             wall,
             sides: faces,
             section: sides,
-            round: matches!(size, Size::Radius(_)),
+            round: matches!(ask.size, Size::Radius(_)),
             at,
             onward,
             run: [back.fold(0.0, f64::min), far.unwrap_or(gap) - near],
@@ -765,6 +884,7 @@ fn read_ends(
                     far,
                     sides,
                     bend,
+                    size,
                     fill: false,
                     near,
                     fine,
@@ -813,7 +933,7 @@ fn read_ends(
             body,
             (origin, axis, radius, tan),
             past,
-            (reach, near),
+            (widest(size, &about), near),
             true,
             cx,
         )? {
@@ -844,6 +964,7 @@ fn read_ends(
             far,
             sides,
             bend,
+            size,
             fill: true,
             near,
             fine,
@@ -1476,19 +1597,14 @@ struct Filling {
 }
 
 impl LoneEnd {
-    /// The least and greatest height along the axis `(origin, axis)` at which the blend of size
-    /// `reach` meets the wall or the end's plane: every line of it at the plane (linear over the
+    /// The least and greatest height along the axis `(origin, axis)` at which the blend, at the size
+    /// `reach`, meets the wall or the end's plane: every line of it at the plane (linear over the
     /// section, so read at the corners about it), and where the axis leans along the edge, up to
     /// `slack` to either side along the line. `None` where the section is not read.
-    fn heights(
-        &self,
-        (size, reach): (&Size, f64),
-        (origin, axis): (Point3, Vec3),
-        slack: f64,
-    ) -> Option<[f64; 2]> {
+    fn heights(&self, reach: f64, (origin, axis): (Point3, Vec3), slack: f64) -> Option<[f64; 2]> {
         let (on, m) = self.plane;
         let half = axis.dot(self.onward).abs() * slack;
-        let corners = about(&self.sides, self.onward, (size, reach), self.bend)?;
+        let corners = about(&self.sides, self.onward, (self.size.0, reach), self.bend)?;
         Some(
             corners
                 .iter()
@@ -1503,19 +1619,15 @@ impl LoneEnd {
     /// The fillings of the opening at this end: its wall's, and where the blend reaches past that
     /// wall's end, those of the walls about the same axis farther in. One plane halves the gap of
     /// all of them only where the axis is square to the edge.
-    fn fillings(
-        &self,
-        body: &Brep,
-        (size, reach): (&Size, f64),
-        cx: &Cx<'_>,
-    ) -> Result<Vec<PastOpening>, BesideWhy> {
+    fn fillings(&self, body: &Brep, cx: &Cx<'_>) -> Result<Vec<PastOpening>, BesideWhy> {
+        let (reach, wide) = (self.size.1, widest(self.size, &self.about));
         // a wall's gap widens away from a cone's apex; the edge's own is the widest a line of the
         // blend meets on a wall that narrows from it, and twice that is past any other here
         let slack = self.gap;
         let Some(Quadric::Cone { origin, axis, .. }) = Quadric::of(body, self.wall) else {
             return Err(BesideWhy::NotBuilt);
         };
-        let at = |reach: f64| self.heights((size, reach), (origin, axis), slack);
+        let at = |reach: f64| self.heights(reach, (origin, axis), slack);
         let need = at(reach).ok_or(BesideWhy::NotBuilt)?;
         let deep = |f: FaceId| match Quadric::of(body, f) {
             // the heights about another wall of the same axis, from its own origin and way
@@ -1529,7 +1641,7 @@ impl LoneEnd {
             _ => None,
         };
         let first = self
-            .plan(body, self.wall, need, reach, cx)
+            .plan(body, self.wall, need, wide, cx)
             .ok_or(BesideWhy::NotBuilt)?;
         let stays =
             |reach: f64| at(reach).is_some_and(|[lo, hi]| lo > first.kept[0] && hi < first.kept[1]);
@@ -1547,7 +1659,7 @@ impl LoneEnd {
             seen.push(f);
             let deeper = deep(f)
                 .filter(|_| square)
-                .and_then(|need| self.plan(body, f, need, reach, cx));
+                .and_then(|need| self.plan(body, f, need, wide, cx));
             let Some(deeper) = deeper else {
                 // a floor, or a wall the plane does not halve
                 let (mut lo, mut hi) = (0.0, reach);
@@ -2138,10 +2250,7 @@ fn on_quadrics(
         if !l.fill || plans.iter().any(|p| p.walls.contains(&l.wall)) {
             continue;
         }
-        let Some((ask, reach)) = ask_of(l.edge).and_then(|a| Some((a, constant(&a.size)?))) else {
-            return Ok(Err((l.edge, l.wall, BesideWhy::NotBuilt)));
-        };
-        match l.fillings(body, (&ask.size, reach), cx) {
+        match l.fillings(body, cx) {
             Ok(fillings) => {
                 for p in fillings {
                     if !planned(&plans, &p.walls) {
@@ -2577,7 +2686,7 @@ mod tests {
             assert_eq!(edges.len(), 1);
             [BlendAsk {
                 edges,
-                size: Size::Chamfer(crate::Chamfer::Equal(mm(1.0))),
+                size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
                 section: scx_surface::blend::Section::Chord,
             }]
         };

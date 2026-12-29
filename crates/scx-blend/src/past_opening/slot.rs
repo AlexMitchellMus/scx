@@ -37,7 +37,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 
-use super::lone_piece::{BesideWhy, Forms, Side, about, allowance, resolved};
+use super::lone_piece::{BesideWhy, Feet, Forms, Side, about, allowance, resolved};
 use super::{
     FIND, MARGIN, PastOpening, Quadric, Step, alike, constant, end_onward, faces_of, free_ends,
 };
@@ -488,7 +488,7 @@ fn read_pairs(
             guessed: false,
             under: false,
         };
-        let slot = reader.slot((a, b, way), (&a.ask.size, reach), cx)?;
+        let slot = reader.slot((a, b, way), reach, cx)?;
         // one that is read, and one the blend passes under whose ends along the run are not (a
         // floor that steps): the ordinary blend would stop at either wall, and may end wrong
         if reader.guessed && (slot.is_some() || reader.under) {
@@ -569,7 +569,7 @@ impl Reader<'_> {
     fn slot(
         &mut self,
         (a, b, way): (&End<'_>, &End<'_>, Way),
-        (size, reach): (&crate::Size, f64),
+        reach: f64,
         cx: &Cx<'_>,
     ) -> Step<Slot> {
         let body = self.body;
@@ -643,7 +643,10 @@ impl Reader<'_> {
             Err(x) if stops(x.kind()) => return Err(InsertError::Plan(x)),
             Ok(_) | Err(_) => return Ok(None),
         };
-        let Some(corners) = about(&sides, a.onward, (size, reach), bend) else {
+        let Some(size) = Feet::of(a.ask, a.edge, a.faces, &sides) else {
+            return Ok(None);
+        };
+        let Some(corners) = about(&sides, a.onward, size, bend) else {
             return Ok(None);
         };
         // the walk from wall to wall, over each edge of the first
