@@ -70,6 +70,7 @@
 //! Anything else is `None` (not this path's input) or a typed refusal.
 
 mod ends;
+mod shown;
 mod stages;
 
 pub(crate) use stages::BETWEEN;
@@ -932,6 +933,8 @@ impl Soup {
         // The edges that come out the other way round, by more than a move that ends at a closing leaves:
         // without one nothing has closed.
         let mut turns: BTreeSet<EdgeId> = BTreeSet::new();
+        // Those of them between faces that stay ([`shown`]).
+        let mut passed: Vec<shown::Turned> = Vec::new();
         // Each use's corners at its start and end, by (edge, face).
         let mut ends: BTreeMap<(EdgeId, FaceId), (usize, usize)> = BTreeMap::new();
         // Each corner of four faces read once, so every face round it takes one split.
@@ -955,6 +958,9 @@ impl Soup {
                 let k = uses.len();
                 // The plane across each use.
                 let mut across = Vec::with_capacity(k);
+                // Whether the face across moves; the plane that stands across a bend between two faces
+                // of one plane does not.
+                let mut goes = Vec::with_capacity(k);
                 for u in &uses {
                     let e = u.edge();
                     let Some(other) = e
@@ -981,6 +987,7 @@ impl Soup {
                         })
                     };
                     across.push(key);
+                    goes.push(other.d != 0.0 && !coplanar(&me, &other));
                 }
                 // Corners at each use's start: one, or two where the neighbours are parallel.
                 let mut at_start: Vec<(usize, usize)> = Vec::with_capacity(k);
@@ -1086,7 +1093,28 @@ impl Soup {
                     let along = u.end().point() - u.start().point();
                     let to = get(&b.points, end, ZERO) - get(&b.points, second, ZERO);
                     if to.dot(along) < -APART * tol * along.length() {
-                        turns.insert(u.edge().id());
+                        let new = turns.insert(u.edge().id());
+                        let (i0, i1) = ((i + k - 1) % k, (i + 1) % k);
+                        let still = |j: usize| !get(&goes, j, true);
+                        let one = |j: usize| {
+                            let (a, b) = get(&at_start, j, (0, 1));
+                            a == b
+                        };
+                        if new
+                            && (me.d != 0.0 || !still(i))
+                            && still(i0)
+                            && still(i1)
+                            && one(i)
+                            && one(i1)
+                        {
+                            let plane = |key| get(&b.planes, key, Pl { n: ZERO, c: 0.0 });
+                            passed.push(shown::Turned {
+                                sides: [plane(fk), plane(get(&across, i, 0))],
+                                ends: [i0, i1].map(|j| plane(get(&across, j, 0))),
+                                to: [second, end].map(|p| get(&b.points, p, ZERO)),
+                                back: turned,
+                            });
+                        }
                     }
                 }
                 let way = from.iter().zip(&pts).zip(&stands).map(|((&v, &p), &off)| {
@@ -1193,6 +1221,9 @@ impl Soup {
         };
         soup.welded = soup.weld(tol, told);
         if !soup.closed() {
+            return Err(topology(asks));
+        }
+        if soup.shows(&passed, tol, budget, stop)? {
             return Err(topology(asks));
         }
         soup.joined = soup.gaps(&b.joined, told);
@@ -1324,6 +1355,44 @@ impl Soup {
     /// An upper bound on the polygon's area ([`fan`]).
     fn fan_area(&self, poly: &Poly) -> f64 {
         fan(&poly.pts.iter().map(|&p| self.point(p)).collect::<Vec<_>>())
+    }
+
+    /// Whether a piece that the raw offset counts wrong beside one of `passed` shows in what would be built,
+    /// at any of the places it is read at ([`shown`]).
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Exhausted`], each place charged the corners of the raw offset and of the body as given;
+    /// [`OffsetError::Stopped`].
+    fn shows(
+        &self,
+        passed: &[shown::Turned],
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
+        for piece in passed.iter().filter_map(|t| t.piece(tol)) {
+            for q in piece.places() {
+                let raw = self.polys.iter().map(|p| {
+                    let at = |&i: &usize| get(&self.points, i, ZERO);
+                    (p.pts.len(), p.pts.iter().map(at))
+                });
+                if !piece.shows(turns_round(raw, q, budget, stop)?) {
+                    continue;
+                }
+                // Moved in, nothing is built outside the body as given; moved out, all inside it stays.
+                let Some(given) = &self.given else {
+                    return Ok(true);
+                };
+                let rings = given.rings.iter();
+                let was = rings.map(|r| (r.pts.len(), r.pts.iter().copied()));
+                let was = turns_round(was, q, budget, stop)? > 0.5;
+                if given.keeps(true, was) != given.keeps(false, was) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Every edge of the polygons is matched by one running the other way.
@@ -2810,6 +2879,28 @@ fn chain(
         best.2.extend(samples);
     }
     Ok(Some(faces))
+}
+
+/// How often `loops`, each with how many corners it has, wind round `q`, up to rounding.
+fn turns_round<P: Iterator<Item = Vec3>>(
+    loops: impl Iterator<Item = (usize, P)>,
+    q: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, OffsetError> {
+    let mut sum = 0.0;
+    for (n, pts) in loops {
+        spend(budget, stop, n)?;
+        let mut pts = pts.map(|p| p - q);
+        let (Some(o), Some(mut a)) = (pts.next(), pts.next()) else {
+            continue;
+        };
+        for b in pts {
+            sum += solid_angle(o, a, b);
+            a = b;
+        }
+    }
+    Ok(sum / (4.0 * core::f64::consts::PI))
 }
 
 /// The solid angle of triangle `a b c` seen from the origin (Van Oosterom and Strackee).
