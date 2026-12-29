@@ -1078,8 +1078,9 @@ fn ends_of_many_faces_are_read_once_each_and_paid_for() {
         }]);
         let (cause, all) = go(&b, u64::MAX, false);
         assert_eq!(cause, none);
-        // of each line, on either end: the two sides of its edge, and one face more
-        assert_eq!(all, one + 6 * u64::from(n));
+        // of each line, on either end: the two sides of its edge, and one face more, whose slope is
+        // read and sorted
+        assert_eq!(all, one + 8 * u64::from(n));
         assert_eq!(go(&b, all, false), (none, all));
         for grant in [one, all / 2, all - 1] {
             let (cause, spent) = go(&b, grant, false);

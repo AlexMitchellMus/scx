@@ -67,7 +67,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_record::{ReadError, Record, Sink, Source, WriteError, tags};
 use scx_surface::{Cylinder, Surface};
 
-use crate::slopes::furthest_sums;
+use crate::slopes::greatest;
 use crate::{Fabricated, Kind, Parameters, Stage, prove};
 
 /// The largest radius, gap or run-on, in mm.
@@ -1030,12 +1030,15 @@ fn edge_relief(
         };
         let low = slopes(past_start, -t, at_start)?;
         let high = slopes(past_end, t, at_end)?;
-        let mut most = f64::NEG_INFINITY;
-        for g in furthest_sums(&low, &high, [wa.into, t.cross(wa.into)]) {
-            meter.pay(1)?;
-            most = most.max(furthest(g, walls, centre, r));
-        }
-        inside += most;
+        let across = [wa.into, t.cross(wa.into)];
+        let most = greatest(
+            &low,
+            &high,
+            across,
+            |work| meter.pay(work),
+            |g| furthest(g, walls, centre, r),
+        )?;
+        inside += most.unwrap_or(0.0);
     }
     if height <= zone || inside <= zone {
         return Err(Why::Corner(Corner::Overhang).into());
