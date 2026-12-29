@@ -4,7 +4,8 @@
 // one side of the rib's foot, 40 - past on the other.
 // - The rib leans `lean` degrees from upright and is `high` along itself. Above the floor's top it
 //   is 2 wall thick and high - wall / cos(lean) long, so that much is added to the floor.
-// - high <= wall (upright): the rib is wholly inside the floor and adds nothing.
+// - high <= wall (upright), where neither end overhangs: the rib is wholly inside the floor and
+//   adds nothing.
 // - An upright rib nearer to an end of the floor than `wall` stands out over that end: by
 //   wall - past, or by wall - (40 - past) at the other. Beside the floor, below its top, it is as
 //   deep as the smaller of `high` and `wall`.

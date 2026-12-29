@@ -1187,7 +1187,10 @@ fn joint(
     // most a corner turns: past it the strips turn back on each other
     let most = core::f64::consts::PI - 1e-6;
     // the line halfway between the two normals takes rulings along them into each other by
-    // half a turn, the long way: the flat sector between them is meant there
+    // half a turn, the long way: the flat sector between them is meant there. The answer jumps at
+    // that limit: normals leaning alike out of the plane square to each other by less than some
+    // 3.5e-7 get the sector, past it the cone about this line. A reference asked for goes first
+    // either way
     axes.extend(unit(ea.normal + eb.normal).filter(|ax| turn_about(*ax).abs() < most));
     let axis = axes
         .into_iter()

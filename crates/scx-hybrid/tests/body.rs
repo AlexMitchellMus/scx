@@ -556,7 +556,8 @@ fn formulas_near_a_cylinder_or_a_torus_are_refused() -> Result<(), BodyError> {
     }
     for (name, make) in refused {
         let near = build(make)?;
-        // far from the shape, so that nothing but the formula is left to refuse
+        // far from the bounded shapes (an endless cylinder along x still meets it), so that the formula
+        // is what is left to refuse
         let far = leaf(Node::Sphere {
             center: [20., 0., 0.],
             radius: 1.,

@@ -576,7 +576,8 @@ fn one_surface(
     })
 }
 
-/// The most edge uses of a part of a sphere [`held`] takes: its region is built in one step that
+/// The most drawn segments of a part of a sphere [`held`] takes, counted once ends that lie close
+/// together are made one, so the face can have more uses: its region is built in one step that
 /// cannot be stopped, and asks for each hole after the whole outer loop.
 const MOST_HELD: usize = 1 << 10;
 

@@ -358,6 +358,7 @@ fn every_match_between_planes_is_its_closed_form() {
             let out = got.unwrap_or_else(|e| panic!("{m:?}, {up}: {e}"));
             assert!(kinds(&out).iter().all(|k| *k == "plane"), "{m:?}, {up}");
             assert!((vol(&out) - 36.0).abs() <= 1e-9, "{m:?}, {up}");
+            assert_eq!(points(&body).len(), points(&out).len());
             for (p, q) in points(&body).into_iter().zip(points(&out)) {
                 near(q, image(p), 1e-12);
             }
@@ -399,7 +400,9 @@ fn every_match_onto_a_hill_is_its_closed_form() {
             };
             let out = run(&body, &map, Faces::All, 1e-3)
                 .unwrap_or_else(|e| panic!("{m:?}, {scale}: {e}"));
+            assert!(certified(&out).0 > 0, "{m:?}, {scale}");
             assert_eq!(certified(&out).1, 0, "{m:?}, {scale}");
+            assert_eq!(points(&body).len(), points(&out).len());
             for (p, q) in points(&body).into_iter().zip(points(&out)) {
                 near(at(&map, p).unwrap(), image(p.x, p.y), 1e-9);
                 near(q, image(p.x, p.y), 1e-3);

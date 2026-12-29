@@ -710,7 +710,7 @@ rational caps and proves overlap even though no boundary crosses it.
 ### Moving rotor after a revision change
 
 The [CPU regression](tests/motion_rebind.rs) uses a synthetic lower saddle
-at y = −2.7 mm. The STEP housing stays fixed. A cylinder of radius 4.25 mm
+at y = −2.7 mm. The synthetic housing stays fixed. A cylinder of radius 4.25 mm
 turns about a Y axis 0.20 mm below the centre of a 4.50 mm opening. The
 test reads the offset and radius from the registered cylinder. Its inscribed
 ball has the same disk at the section plane. The saddle has constant cross

@@ -10641,7 +10641,7 @@ fn a_wall_goes_with_its_caps_its_holes_and_either_way_round() {
 
 /// A rod 3 mm in radius and 5 high whose rims are closed curves cut at two points: its caps are
 /// loops of two edges on one curve between the same two vertices. `spline`: each rim one closed
-/// rational spline (whose two arcs give the same interval), else a circle.
+/// rational spline (whose halves have different spans of its parameter), else a circle.
 fn rod_with_split_rims(spline: bool) -> Exchange {
     let mut w = W::default();
     let (r, h) = (3.0, 5.0);

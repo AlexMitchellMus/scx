@@ -121,7 +121,10 @@ applies to the approximation. The file keeps the original control net.
 Edition 1 and out-of-range indices refuse the write. So do patches that can't
 be faceted together: a side drawn together to a point, two sides through the
 same points in the same direction, and patches that meet along two sides.
-Patches that cross are not looked for. The ordinary import
+The last, a pillow of two patches, can be a sound surface: it is our own
+triangulation that cannot keep its corners apart. These three are all that is
+looked for. Patches that cross, overlap in part or touch at a point are not,
+and no fineness of the triangles is promised to work. The ordinary import
 still reports an unsupported face because it cannot infer a producer's
 order. No exact or hybrid solid is built.
 

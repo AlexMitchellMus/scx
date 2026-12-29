@@ -537,7 +537,8 @@ fn moved(rec: Option<&Arc<Recorded>>, apart: f64) -> Option<Option<Arc<Recorded>
 /// How far the net `b` lies from `a` at any parameter of `region`, at most
 /// ([`NurbsSurface::apart_over`]), paid before it is read. `None` where there is no bound, and where the
 /// grid the two nets' knots make together takes more than [`BUDGET`]'s work ([`comparison`]): a
-/// comparison is not stopped once begun, so that is the most of it done past a stop.
+/// comparison is not stopped once begun. The limit is on the priced common grid alone: the scan and the
+/// sort of the knots and the comparison of lines have none, and grow with the nets.
 ///
 /// # Errors
 ///
