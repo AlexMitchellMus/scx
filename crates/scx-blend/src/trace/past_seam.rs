@@ -11,19 +11,25 @@
 //!
 //! The run up to the rail's own crossing is not touched: its foot leaves the face before the spine
 //! does, else there is no such piece.
+//!
+//! A spine is not the walls' curve past the place where a wall that is a net ends: there the run went
+//! on along a tangent line, off its walls. Whether the crossing lies there is asked of the run and its
+//! faces before anything is built ([`walls_ended`]); such a piece keeps the run's spine (row `PF11973`).
+//! Any other crossing takes the next wall or refuses the piece.
 
-use scx_brep::Brep;
+use scx_brep::{Brep, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::{RolledOff, Spine, Support};
 use scx_surface::{Surface, SurfaceError};
 
-use super::{RUN_ROOM, along_tangent, one_place, room};
+use super::{RUN_ROOM, along_tangent, foot_past, one_place, room};
 use crate::TraceError;
 use crate::link_edge::LinkEdge;
 use crate::rib_march::{Miss, Onward, onward};
@@ -71,7 +77,7 @@ impl<'a> Seam<'a> {
     }
 
     /// How far `q` stands from the seam on the side of the face rolled off, negative past the seam.
-    /// `None` where the seam has no foot of it.
+    /// `None` where the seam has no foot of it: not known, neither side.
     fn behind(&self, q: Point3, budget: &mut Budget) -> Result<Option<f64>, TraceError> {
         budget.charge(1)?;
         self.stop.check().map_err(|_| TraceError::Stopped)?;
@@ -131,18 +137,176 @@ fn foot_on(
     }
 }
 
+/// The refusal of a spine whose crossing at `t` is not placed or not followed on from.
+const fn lost(e: &LinkEdge<'_>, t: f64) -> TraceError {
+    TraceError::SeamCrossing { edge: e.named(), t }
+}
+
+/// Whether the crossing at `cross`, past the open end `from`, lies where the run's `spine` is no curve
+/// of its walls because one that is a net ended. Three facts of the run as it is, none of them the
+/// outcome of anything built from the crossing:
+///
+/// - the spine was not followed as far: it is a fitted edge's curve with no followed piece there, or
+///   the tangent line past the last one ([`super::met_past`]);
+/// - at the last place it was followed to it stands on a side of the net of one of `faces`, and its
+///   tangent leaves the net over that side (the side the edge itself runs along is none);
+/// - at the crossing it stands off one of the two walls, each net read on past its end, by more than
+///   `tol`.
+///
+/// Where a wall has no foot of either point the third is not known, and the answer is no: the caller
+/// builds the piece or refuses it.
+fn walls_ended(
+    body: &Brep,
+    spine: &Spine,
+    (end, from, cross): (usize, f64, f64),
+    faces: [FaceId; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let after = end == 1;
+    let dir = if after { 1.0 } else { -1.0 };
+    let pieces = if after { spine.after() } else { spine.before() };
+    if !matches!(spine.own(), Curve::Nurbs(_)) {
+        return Ok(false);
+    }
+    // a followed curve's end is the joint its tangent line starts at; with no line after it, its own
+    let last = match pieces.last() {
+        None => from,
+        Some(p) => match &p.curve {
+            Curve::Nurbs(n) => {
+                let d = n.domain();
+                let ends = [p.t(d.min()), p.t(d.max())];
+                if after {
+                    ends[0].max(ends[1])
+                } else {
+                    ends[0].min(ends[1])
+                }
+            }
+            _ => p.joint,
+        },
+    };
+    if (cross - last) * dir <= 0.0 {
+        return Ok(false);
+    }
+    let back = if after {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    let mut ended = false;
+    let mut off = false;
+    for f in faces {
+        let Some(wall) = body.face(f).map(scx_brep::Face::surface) else {
+            return Ok(false);
+        };
+        budget.charge(1)?;
+        let foot = match wall.invert(spine.point(last), None, None, budget, stop) {
+            Ok(i) => i.foot().at,
+            Err(SurfaceError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+            Err(SurfaceError::Stopped) => return Err(TraceError::Stopped),
+            Err(_) => return Ok(false),
+        };
+        let q = spine.point(cross);
+        let stands = match wall {
+            Surface::Nurbs(n) => {
+                let jet = spine.jet::<1>(last, back);
+                ended |= leaves(wall, &n.domain(), foot, jet.d[0] * (cross - last));
+                budget.charge(1)?;
+                room::continued(n).and_then(|to| foot_past(wall, q, foot, to))
+            }
+            _ => foot_on(wall, q, foot, budget, stop)?.map(|uv| wall.point(uv).distance(q)),
+        };
+        let Some(stands) = stands else {
+            return Ok(false);
+        };
+        off |= stands > tol;
+    }
+    Ok(ended && off)
+}
+
+/// Whether the step `by` in space from `foot`, which stands on a side of the domain `d` of the net
+/// `wall`, goes out over that side: to a millionth of the domain's size, as
+/// [`crate::rib_march::onward`] ends at one.
+fn leaves(wall: &Surface, d: &Extent2d, foot: Point2, by: Vec3) -> bool {
+    let j = wall.jet::<1>(foot, [Approach::Above; 2]);
+    let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
+        return false;
+    };
+    let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
+    let (a, b) = (by.dot(su), by.dot(sv));
+    let det = e * g - f * f;
+    let step = Vec2::new((a * g - b * f) / det, (b * e - a * f) / det);
+    let out = |x: f64, dx: f64, lo: f64, hi: f64| {
+        let slack = 1e-6 * (hi - lo);
+        (x >= hi - slack && dx > slack) || (x <= lo + slack && dx < -slack)
+    };
+    out(foot.x, step.x, d.x_min(), d.x_max()) || out(foot.y, step.y, d.y_min(), d.y_max())
+}
+
+/// Where a reading that stands above zero short of the seam and below it past it changes sign.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Crossed {
+    /// No two readings stand on the seam's two sides, the one short of it first.
+    No,
+    /// Between this place, read past it, and its neighbour, read short of it.
+    At(f64),
+    /// Between two readings, at or beside this place, which is not read.
+    Unread(f64),
+}
+
+/// The first crossing of `read` between `from` and `far`, found at [`STATIONS`] steps and halved. Both
+/// ends of the bracket stay places that were read.
+fn crossing(
+    [from, far]: [f64; 2],
+    mut read: impl FnMut(f64) -> Result<Option<f64>, TraceError>,
+) -> Result<Crossed, TraceError> {
+    let mut near = None;
+    let mut crossed = None;
+    for i in 0..=STATIONS {
+        let t = from + (far - from) * f64::from(i) / f64::from(STATIONS);
+        let Some(behind) = read(t)? else {
+            continue;
+        };
+        if behind > 0.0 {
+            near = Some(t);
+        } else if let Some(near) = near {
+            crossed = Some([near, t]);
+            break;
+        }
+    }
+    let Some([mut a, mut b]) = crossed else {
+        return Ok(Crossed::No);
+    };
+    for _ in 0..HALVINGS {
+        let m = f64::midpoint(a, b);
+        if m == a || m == b {
+            break;
+        }
+        // a place not read is on neither side: the crossing may lie on either hand of it
+        match read(m)? {
+            Some(behind) if behind > 0.0 => a = m,
+            Some(_) => b = m,
+            None => return Ok(Crossed::Unread(m)),
+        }
+    }
+    Ok(Crossed::At(b))
+}
+
 /// `spine` of edge `e`, run past its end `end` (0 or 1) at `from` and read as far as `limit`, with
 /// what lies past its crossing of the seam of `lead` on the curve `onto`, the support across the
 /// seam, meets `kept` in; and the spine parameter of the crossing. `feet` are parameters on `onto`
-/// and `kept` near there. `None` where the spine does not cross the seam.
+/// and `kept` near there; `faces` are the run's, whose supports `walls` are. `None` where no two
+/// readings of the spine stand on the seam's two sides, and where the crossing lies past the place a
+/// net of the run's ended at ([`walls_ended`]).
 ///
 /// The curve is followed as [`super::met_past`]'s is, sampled, under the same
 /// [`Owed::ChamferAlong`](scx_num::cert::Owed::ChamferAlong) of its run.
 ///
 /// # Errors
 ///
-/// [`TraceError::SpineOffWall`] where it crosses and the curve is not followed from there; a spent
-/// budget or a stop.
+/// [`TraceError::SeamCrossing`] where it crosses and the crossing is not placed between two readings,
+/// or the curve is not followed from there; a spent budget or a stop.
 // perf: PF11737, on a held chamfer's piece to an open end: 65 points of its spine read against the
 // seam, and where they cross it one more march of some 10 to 40 steps
 #[allow(clippy::too_many_arguments)]
@@ -152,6 +316,7 @@ pub(super) fn over(
     spine: &Spine,
     (end, from, limit): (usize, f64, f64),
     lead: &RolledOff,
+    faces: [FaceId; 2],
     [onto, kept]: [&Support; 2],
     feet: [Point2; 2],
     tol: f64,
@@ -178,33 +343,13 @@ pub(super) fn over(
     }
     budget.charge(u64::from(STATIONS))?;
     let seam = Seam::new(lead, one_place(body), budget, stop)?;
-    let at = |i: u32| from + (far - from) * f64::from(i) / f64::from(STATIONS);
-    let mut near = None;
-    let mut crossed = None;
-    for i in 0..=STATIONS {
-        let t = at(i);
-        let Some(behind) = seam.behind(spine.point(t), budget)? else {
-            continue;
-        };
-        if behind > 0.0 {
-            near = Some(t);
-        } else if let Some(near) = near {
-            crossed = Some([near, t]);
-            break;
-        }
-    }
-    let Some([mut a, mut b]) = crossed else {
-        return Ok(None);
+    let b = match crossing([from, far], |t| seam.behind(spine.point(t), budget))? {
+        Crossed::No => return Ok(None),
+        Crossed::At(t) => t,
+        Crossed::Unread(t) => return Err(lost(e, t)),
     };
-    for _ in 0..HALVINGS {
-        let m = f64::midpoint(a, b);
-        if m == a || m == b {
-            break;
-        }
-        match seam.behind(spine.point(m), budget)? {
-            Some(behind) if behind > 0.0 => a = m,
-            _ => b = m,
-        }
+    if walls_ended(body, spine, (end, from, b), faces, tol, budget, stop)? {
+        return Ok(None);
     }
     // a wall that is a net ends at its seam, and the curve followed on it with it: that joint is
     // the crossing, no sliver is left between the two
@@ -239,19 +384,14 @@ pub(super) fn over(
         Approach::Above
     };
     let q = spine.jet::<1>(cross, side);
-    let off_wall = || TraceError::SpineOffWall {
-        edge: e.named(),
-        t: cross,
-        off: f64::INFINITY,
-    };
-    let cut = cut.map_err(|_| off_wall())?;
+    let cut = cut.map_err(|_| lost(e, cross))?;
     let [a_uv, b_uv] = feet;
     let walls = [onto.surface(), kept.surface()];
     let (Some(a_uv), Some(b_uv)) = (
         foot_on(walls[0], q.point, a_uv, budget, stop)?,
         foot_on(walls[1], q.point, b_uv, budget, stop)?,
     ) else {
-        return Err(off_wall());
+        return Err(lost(e, cross));
     };
     let domains = walls.map(|s| match s {
         Surface::Nurbs(n) => room::continued(n),
@@ -270,7 +410,7 @@ pub(super) fn over(
         stop,
     ) {
         Ok(Onward::Runs { on, .. }) => on,
-        Ok(_) | Err(Miss::Declined) => return Err(off_wall()),
+        Ok(_) | Err(Miss::Declined) => return Err(lost(e, cross)),
         Err(Miss::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
         Err(Miss::Stopped) => return Err(TraceError::Stopped),
     };
@@ -278,7 +418,7 @@ pub(super) fn over(
     let last = on.over.max();
     let joined = cut
         .joined(after, cross, on.curve, on.over.min(), true, gap)
-        .map_err(|_| off_wall())?;
+        .map_err(|_| lost(e, cross))?;
     let joined = joined.tangent_at_last_joint(after).0;
     let pieces = if after {
         joined.after()
@@ -292,3 +432,6 @@ pub(super) fn over(
     };
     Ok(Some((out, cross)))
 }
+
+#[cfg(test)]
+mod tests;

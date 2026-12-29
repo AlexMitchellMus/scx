@@ -1228,14 +1228,15 @@ pub(crate) fn runs_on_across(
 /// cutters nearer each other than the search tolerance ([`FIND`]) but not one within the
 /// resolution are two surfaces.
 pub(crate) fn one_surface(body: &Brep, f: FaceId, g: FaceId) -> bool {
-    let Some(size) = body.bounding_box().map(|b| b.min().distance(b.max())) else {
-        return f == g;
+    if f == g {
+        return true;
+    }
+    let Some((a, b)) = Quadric::of(body, f).zip(Quadric::of(body, g)) else {
+        return false;
     };
-    let zone = body.resolution().zone().mm();
-    f == g
-        || Quadric::of(body, f)
-            .zip(Quadric::of(body, g))
-            .is_some_and(|(a, b)| a.same(&b, zone, size))
+    // the box is read last, for two quadrics alone: the first read of it fills every face's
+    let size = body.bounding_box().map(|b| b.min().distance(b.max()));
+    size.is_some_and(|size| a.same(&b, body.resolution().zone().mm(), size))
 }
 
 /// Whether the picked run `loose` is a piece of the rim `e` that the opening past `e`'s end `v`

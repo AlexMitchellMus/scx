@@ -7,11 +7,17 @@
 //! stands off by as much of the feet's distance as their share of the chord.
 //!
 //! Such a blend is refused once it stands off by more than the body's zone ([`checked`]), and built
-//! where it does not. Read on the finished faces: a point on a face's boundary is a station and a
-//! share of its chord, and a chord is in the part from the kept foot as far as that boundary. So the
-//! farthest any point stands off is found on the boundary. The other foot is the one of the same
-//! blend with the next face for its support, led over the first wall
+//! where none does as far as it is read. Read on the finished faces: a point on a face's boundary is a
+//! station and a share of its chord, and a chord is in the part from the kept foot as far as that
+//! boundary. So the farthest any point stands off is on the boundary. The other section is the one of
+//! the same blend with the next face for its support, led over the first wall
 //! ([`scx_surface::blend::RolledOff`]): both walls' own surfaces are compared, no angle or volume.
+//!
+//! The boundary is sampled, at the ends of [`PARTS`] parts of each stretch and by halving beside the
+//! farthest of them: a shift is a measured one, no bound of the greatest. A chamfer held along a wall
+//! that is no plane owes [`Owed::ChamferAlong`] already; between two planes ([`Blend::held_along`] is
+//! false) nothing of the face is sampled but this, so it is owed where a foot passed a seam and was let
+//! stand ([`checked`]).
 //!
 //! The same faces are asked whether a foot runs back against the edge (row `PF11737`): on a wall that
 //! bends round the edge it does from the size at which it stands still, and the body then has a cusp
@@ -27,15 +33,16 @@
 
 use std::sync::Arc;
 
-use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide};
+use scx_brep::op::{Cx, record_owed, sampled_warnings};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, BlendNet, RolledOff, Side, Support};
+use scx_surface::blend::{Blend, BlendNet, RolledOff, Side, Size, Support};
 use scx_surface::{Definition, Surface, SurfaceError};
 
 use crate::insert::{Blended, MadeBlend};
@@ -50,16 +57,11 @@ const HALVINGS: u32 = 12;
 /// The share of the chord from which a boundary runs along the foot.
 const ON_FOOT: f64 = 1.0 - 1e-9;
 
-/// The most the two feet stand apart for each unit the first is past the seam's line: each has run on
-/// from the seam by the same length, no more than a quarter turn's arc over its height.
-const FEET_APART: f64 = 4.0;
-
-/// The most a quarter turn's arc is longer than its chord, with room: how far from the edge and the
-/// foot the line between them may cross, for each unit they are apart.
-const REACH: f64 = 1.6;
-
 /// The mean rate between two parts under which the least one between them may be below zero.
 const SLOW: f64 = 0.2;
+
+/// The work a section's length read over a wall is paid for as: its station and its quadrature.
+const LENGTH_WORK: u64 = 64;
 
 /// The residual a foot has settled at, far under any zone.
 const SETTLED: f64 = 1e-9;
@@ -91,11 +93,34 @@ impl Seam {
         at.is_finite() && !(0.0..=self.length).contains(&at)
     }
 
-    /// How far `q` stands from the line.
-    fn off(&self, q: Point3) -> f64 {
-        let d = q - self.line.origin();
-        (d - self.line.direction() * d.dot(self.line.direction())).length()
+    /// The length a foot at `foot`, held `along` from `from` over the wall, may at most have left when
+    /// its section, square to `run`, comes to the line: the whole length less the straight way to the
+    /// line's point in the section, which no way over a wall is shorter than. `None` where the line is
+    /// not between the two: the way to that point and on to the foot is then longer than `along`, by more
+    /// than `slack`, whatever the wall's shape. A wall that turns less than some 147 degrees in the
+    /// section and still comes to the foot some other way is told so; past that one may be taken for a
+    /// passed seam, and is then solved.
+    fn left(&self, from: Point3, foot: Point3, run: Vec3, along: f64, slack: f64) -> Option<f64> {
+        let dir = self.line.direction();
+        let at = (from - self.line.origin()).dot(run) / dir.dot(run);
+        let x = self.line.origin() + dir * at;
+        let left = along + slack - from.distance(x);
+        (left >= x.distance(foot)).then_some(left)
     }
+}
+
+/// A foot past a seam's line.
+#[derive(Debug, Clone, Copy)]
+struct Past {
+    /// Its station and the share of the chord toward it.
+    station: f64,
+    share: f64,
+    /// How far past the line it stands.
+    by: f64,
+    /// The most the face can stand off there: each of the two feet, on the wall carried on and on the
+    /// next face, has the same length left from the line on, so they are no farther apart than twice
+    /// that. Without bound where the other foot turns with this one ([`Size::Angled`]).
+    most: f64,
 }
 
 /// `made`, the blend of `body`, where no foot past a seam's end puts it off by more than the zone.
@@ -121,8 +146,21 @@ pub(crate) fn checked(
     let read = each_face(body, &made, &mut budget, cx.stop);
     let work = budget.used().saturating_sub(spent);
     cx.scratch.note_charged(work);
-    read?;
+    let let_stand = read?;
     made.done.report.work += work;
+    if let_stand.is_empty() {
+        return Ok(made);
+    }
+    let mark = cx.scratch.owed_mark();
+    for f in let_stand {
+        cx.scratch.owe(Owed::ChamferAlong, Some(Entity::Face(f)));
+    }
+    let done = &mut made.done;
+    let unplaced = record_owed(&mut done.body, cx.scratch, mark).unwrap_or_default();
+    done.report.warnings.extend(unplaced);
+    done.report.warnings.extend(sampled_warnings(&done.body));
+    done.report.warnings.sort();
+    done.report.warnings.dedup();
     Ok(made)
 }
 
@@ -136,12 +174,15 @@ struct Sheet<'a> {
 /// A place on a face's boundary: the edge's use and its parameter.
 type Place<'a> = (scx_brep::Use<'a>, f64);
 
+/// Every face of `made` a chamfer held from its edge lies on, read; those let stand with a foot past a
+/// seam whose own rails owe nothing.
 fn each_face(
     body: &Brep,
     made: &Blended,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), InsertError> {
+) -> Result<Vec<FaceId>, InsertError> {
+    let mut let_stand = Vec::new();
     for m in &made.made {
         let MadeBlend::Rolled(of) = &m.blend else {
             continue;
@@ -163,17 +204,26 @@ fn each_face(
             net: b.base(),
             flip: b.flip(),
         };
-        sheet.runs_on(body, m.edge, budget, stop)?;
+        let along = sheet.net.blend().held_along();
+        // between two planes the edge is a line and both feet run along it at its own rate
+        if along {
+            sheet.runs_on(body, m.edge, budget, stop)?;
+        }
+        let mut passed = false;
         for k in 0..2 {
-            let Some(wall) = sheet.wall(k, budget)?.filter(|&f| body.face(f).is_some()) else {
+            let wall = sheet.wall(k, budget, stop)?;
+            let Some(wall) = wall.filter(|&f| body.face(f).is_some()) else {
                 continue;
             };
             for seam in seams(body, wall, budget, stop)? {
-                sheet.judged(body, (m.edge, wall, k), &seam, budget, stop)?;
+                passed |= sheet.judged(body, (m.edge, wall, k), &seam, budget, stop)?;
             }
         }
+        if passed && !along {
+            let_stand.push(m.face);
+        }
     }
-    Ok(())
+    Ok(let_stand)
 }
 
 impl<'a> Sheet<'a> {
@@ -195,17 +245,28 @@ impl<'a> Sheet<'a> {
     }
 
     /// The face of the part along the foot on support `k`: the one across the boundary there.
-    fn wall(&self, k: usize, budget: &mut Budget) -> Result<Option<FaceId>, InsertError> {
+    fn wall(
+        &self,
+        k: usize,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<FaceId>, InsertError> {
         for u in self.face.loops().flat_map(scx_brep::Loop::uses) {
-            budget.charge(1)?;
+            pay(1, budget, stop)?;
             let EdgeShape::Curve { interval, .. } = u.edge().shape() else {
                 continue;
             };
             let on = [interval.min(), interval.mid(), interval.max()]
                 .iter()
                 .all(|&t| self.read((u, t), k).1 > ON_FOOT);
-            if on && let Some(f) = u.edge().fins().find(|f| f.face != self.face.id()) {
-                return Ok(Some(f.face));
+            if !on {
+                continue;
+            }
+            for f in u.edge().fins() {
+                pay(1, budget, stop)?;
+                if f.face != self.face.id() {
+                    return Ok(Some(f.face));
+                }
             }
         }
         Ok(None)
@@ -229,6 +290,8 @@ impl<'a> Sheet<'a> {
         let zone = body.resolution().zone().mm();
         let spine = self.net.blend().spine();
         for u in self.face.loops().flat_map(scx_brep::Loop::uses) {
+            // a use along neither foot is paid for as well
+            pay(1, budget, stop)?;
             let EdgeShape::Curve { interval, .. } = u.edge().shape() else {
                 continue;
             };
@@ -241,8 +304,7 @@ impl<'a> Sheet<'a> {
             }) else {
                 continue;
             };
-            stop.check().map_err(|_| InsertError::Stopped)?;
-            budget.charge(u64::from(PARTS) + 1)?;
+            pay(u64::from(PARTS) + 1, budget, stop)?;
             let mut least: Option<(f64, f64)> = None;
             let mut before = None;
             for i in 0..=PARTS {
@@ -317,24 +379,167 @@ impl<'a> Sheet<'a> {
         Ok(over.is_finite().then_some(over))
     }
 
-    /// How far past `seam` the foot on support `k` is at `at`, with the station and the share there;
-    /// `None` where it is not past it beyond its end, or the section does not start on the wall short of it.
-    fn past(&self, at: Place<'a>, seam: &Seam, k: usize) -> Option<(f64, f64, f64)> {
-        let (t, share) = self.read(at, k);
+    /// The foot on support `k` at `at`, where it is past `seam` beyond the seam's end; `None` where it is
+    /// not, or its section does not come to the line on the way.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop, where the foot is one an angle leads to and its length is read.
+    fn past(
+        &self,
+        at: Place<'a>,
+        (seam, k, zone): (&Seam, usize, f64),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Past>, InsertError> {
+        let (station, share) = self.read(at, k);
         let uv = at.0.uv_at(at.1);
         let u = if self.flip[0] { -uv.x } else { uv.x };
         let foot = self.point(u, 1.0, k);
-        let on = self.net.blend().spine().jet::<1>(t, Approach::Above);
-        let from = on.point;
-        let past = -seam.behind(foot);
-        // the seam's line crosses the section between the two, no farther from either than the foot
-        // is from the edge: not a line the wall comes round to on its other side
-        let near = REACH * foot.distance(from);
-        let crosses = seam.behind(from) > 0.0 && seam.off(foot) <= near && seam.off(from) <= near;
-        (past > 0.0 && crosses && seam.beyond(from, on.d[0])).then_some((past, t, share))
+        let own = self.net.blend();
+        let on = own.spine().jet::<1>(station, Approach::Above);
+        let (from, run) = (on.point, on.d[0]);
+        let by = -seam.behind(foot);
+        if !(by > 0.0 && seam.behind(from) > 0.0 && seam.beyond(from, run)) {
+            return Ok(None);
+        }
+        // the length the foot is held at over the wall; the foot an angle leads to is held at none, and
+        // its own is read
+        let along = match own.size() {
+            Size::Chords(d) => d.get(k).map(|d| d.mm()),
+            Size::Angled { distance, on, .. } if *on == k => Some(distance.mm()),
+            _ => {
+                pay(LENGTH_WORK, budget, stop)?;
+                let feet = [self.point(u, 1.0, 0), self.point(u, 1.0, 1)];
+                let room = 1e-6 * (1.0 + station.abs());
+                seeds(own, feet, budget, stop)?.and_then(|[a, b]| {
+                    let uv = if k == 0 { a } else { b };
+                    own.held_to(k, foot, uv, [station; 2], [room; 2])
+                })
+            }
+        };
+        let left = match along {
+            Some(along) => seam.left(from, foot, run, along, zone),
+            None => Some(f64::INFINITY),
+        };
+        let Some(left) = left else {
+            return Ok(None);
+        };
+        let most = match own.size() {
+            Size::Chords(_) => share * 2.0 * left,
+            _ => f64::INFINITY,
+        };
+        Ok(Some(Past {
+            station,
+            share,
+            by,
+            most,
+        }))
     }
 
-    /// Whether the feet on support `k`, on `wall`, keep the face within the zone past `seam`.
+    /// [`Self::past`] where the foot is not on the part: `covered` are the stations it is at.
+    fn open(
+        &self,
+        at: Place<'a>,
+        of: (&Seam, usize, f64),
+        covered: &[[f64; 2]],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Past>, InsertError> {
+        let (station, _) = self.read(at, of.1);
+        let after = covered.partition_point(|c| c[0] <= station);
+        let last = after.checked_sub(1).and_then(|i| covered.get(i));
+        if last.is_some_and(|c| station <= c[1]) {
+            return Ok(None);
+        }
+        self.past(at, of, budget, stop)
+    }
+
+    /// The stretches of the face's boundary where what is past `seam` is the wall itself, for the foot on
+    /// support `k`: a use, by its place in the boundary, whose opening the wall reaches past the line at.
+    /// With them the stations the foot stands on the wall's own edge at, ends in order: there the foot is
+    /// on the part, whatever line it has passed.
+    ///
+    /// An opening is a run of uses along neither foot. It is told by its own corner on this foot and no
+    /// other's: a wall cut back in one place and not in another ends at the seam in the first alone.
+    fn on_wall(
+        &self,
+        seam: &Seam,
+        k: usize,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Vec<bool>, Vec<[f64; 2]>), InsertError> {
+        let mut clear = Vec::new();
+        let mut covered: Vec<[f64; 2]> = Vec::new();
+        for l in self.face.loops() {
+            // per use, whether it runs along a foot, and what its corners on this foot say
+            let mut uses: Vec<(bool, Option<bool>)> = Vec::new();
+            for u in l.uses() {
+                pay(5, budget, stop)?;
+                let EdgeShape::Curve { interval, .. } = u.edge().shape() else {
+                    uses.push((false, None));
+                    continue;
+                };
+                let ends = [interval.min(), interval.max()];
+                let along = |j: usize| {
+                    [ends[0], interval.mid(), ends[1]]
+                        .iter()
+                        .all(|&t| self.read((u, t), j).1 > ON_FOOT)
+                };
+                if along(k) {
+                    let [a, b] = ends.map(|t| self.read((u, t), k).0);
+                    covered.push([a.min(b), a.max(b)]);
+                    uses.push((true, None));
+                } else if along(1 - k) {
+                    uses.push((true, None));
+                } else {
+                    let mut says = None;
+                    for t in ends {
+                        if self.read((u, t), k).1 > ON_FOOT {
+                            let p = self.past((u, t), (seam, k, zone), budget, stop)?;
+                            says = both(says, Some(p.is_some_and(|p| p.by > zone)));
+                        }
+                    }
+                    uses.push((false, says));
+                }
+            }
+            // each opening's uses say the same: from a foot's use on, once round
+            let n = uses.len();
+            let first = uses.iter().position(|u| u.0).unwrap_or(0);
+            let base = clear.len();
+            clear.resize(base + n, false);
+            let mut opening: Vec<usize> = Vec::new();
+            let mut says = None;
+            for i in (0..n).map(|i| (first + i) % n).chain([first]) {
+                let (foot, corner) = uses.get(i).copied().unwrap_or((true, None));
+                if foot || (i == first && !opening.is_empty()) {
+                    for j in opening.drain(..) {
+                        if let Some(slot) = clear.get_mut(base + j) {
+                            *slot = says == Some(true);
+                        }
+                    }
+                    says = None;
+                } else {
+                    opening.push(i);
+                    says = both(says, corner);
+                }
+            }
+        }
+        covered.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        // joined where they touch, so a station is in the last that starts below it or in none
+        let mut joined: Vec<[f64; 2]> = Vec::new();
+        for [a, b] in covered {
+            match joined.last_mut() {
+                Some(last) if a <= last[1] => last[1] = last[1].max(b),
+                _ => joined.push([a, b]),
+            }
+        }
+        Ok((clear, joined))
+    }
+
+    /// Whether a foot on support `k`, on `wall`, is past `seam` where the wall is not, and the face stands
+    /// off by no more than the zone for it wherever that is read.
     ///
     /// # Errors
     ///
@@ -346,67 +551,72 @@ impl<'a> Sheet<'a> {
         seam: &Seam,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(), InsertError> {
+    ) -> Result<bool, InsertError> {
         let zone = body.resolution().zone().mm();
+        let (clear, covered) = self.on_wall(seam, k, zone, budget, stop)?;
+        let of = (seam, k, zone);
         let mut found: Vec<(Place<'a>, f64)> = Vec::new();
-        for u in self.face.loops().flat_map(scx_brep::Loop::uses) {
+        let mut passed = false;
+        let uses = self.face.loops().flat_map(scx_brep::Loop::uses);
+        for (u, clear) in uses.zip(clear) {
+            pay(1, budget, stop)?;
             let EdgeShape::Curve { interval, .. } = u.edge().shape() else {
                 continue;
             };
+            if clear {
+                continue;
+            }
             let part = (interval.max() - interval.min()) / f64::from(PARTS);
-            stop.check().map_err(|_| InsertError::Stopped)?;
-            budget.charge(u64::from(PARTS) + 1)?;
+            pay(u64::from(PARTS) + 1, budget, stop)?;
             for i in 0..=PARTS {
                 let at = (
                     u,
                     (interval.min() + part * f64::from(i)).min(interval.max()),
                 );
-                let Some((past, _, share)) = self.past(at, seam, k) else {
+                let p = self.open(at, of, &covered, budget, stop)?;
+                let Some(p) = p.filter(|p| p.share <= ON_FOOT) else {
                     continue;
                 };
-                // the wall itself is there past the seam's line, its foot on it: the seam does not
-                // end the wall
-                if share > ON_FOOT {
-                    if past > zone {
-                        return Ok(());
-                    }
-                } else if share * FEET_APART * past > zone {
+                passed = true;
+                if p.most > zone {
                     found.push((at, part));
                 }
             }
         }
         if found.is_empty() {
-            return Ok(());
+            return Ok(passed);
         }
         let undecided = || InsertError::PastSeamEndUndecided {
             edge,
             seam: seam.edge,
         };
-        let next = self.led_over(body, wall, k, seam).ok_or_else(undecided)?;
+        let next = self
+            .led_over(body, wall, k, seam, budget, stop)?
+            .ok_or_else(undecided)?;
+        let mut off_at = |at| match self.open(at, of, &covered, budget, stop)? {
+            Some(p) => self.off(at, p, &next, budget, stop)?.ok_or_else(undecided),
+            None => Ok(0.0),
+        };
         let mut worst: Option<(Place<'a>, f64, f64)> = None;
         for (at, part) in found {
-            let off = self
-                .off(at, seam, k, &next, budget, stop)?
-                .ok_or_else(undecided)?;
+            let off = off_at(at)?;
             if worst.is_none_or(|(_, _, w)| off > w) {
                 worst = Some((at, part, off));
             }
         }
         let Some(((u, at), mut part, mut off)) = worst else {
-            return Ok(());
+            return Ok(passed);
         };
         // the farthest place is between two of the parts
         let mut at = at;
         let EdgeShape::Curve { interval, .. } = u.edge().shape() else {
-            return Ok(());
+            return Ok(passed);
         };
         for _ in 0..HALVINGS {
             part *= 0.5;
             for t in [at - part, at + part] {
                 let t = t.clamp(interval.min(), interval.max());
-                let there = self
-                    .off((u, t), seam, k, &next, budget, stop)?
-                    .ok_or_else(undecided)?;
+                let there = off_at((u, t))?;
                 if there > off {
                     (at, off) = (t, there);
                 }
@@ -419,47 +629,71 @@ impl<'a> Sheet<'a> {
                 off,
             });
         }
-        Ok(())
+        Ok(passed)
     }
 
-    /// How far the face stands off at `at` from the one whose foot on support `k` is on the next face
-    /// ([`Self::led_over`]); `None` where a foot is not found.
+    /// How far the face stands off at `at`, whose foot is `p`, from the one whose foot is on the next
+    /// face ([`Self::led_over`]): the two chords' points at one share, both feet of each solved. `None`
+    /// where a foot is not found.
     fn off(
         &self,
         at: Place<'a>,
-        seam: &Seam,
-        k: usize,
+        p: Past,
         next: &Blend,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<f64>, InsertError> {
-        let Some((_, t, share)) = self.past(at, seam, k) else {
-            return Ok(Some(0.0));
-        };
         let uv = at.0.uv_at(at.1);
-        let u = if self.flip[0] { -uv.x } else { uv.x };
+        let [fu, fv] = self.flip;
+        let u = if fu { -uv.x } else { uv.x };
+        let v = if fv { -uv.y } else { uv.y };
         let feet = [self.point(u, 1.0, 0), self.point(u, 1.0, 1)];
-        let own = self.net.blend();
         let mut read = |blend: &Blend| -> Result<Option<Point3>, InsertError> {
             let Some(seeds) = seeds(blend, feet, budget, stop)? else {
                 return Ok(None);
             };
-            budget.charge(1)?;
-            let settled = blend.feet_settled_from(t, seeds).ok();
+            pay(1, budget, stop)?;
+            let settled = blend.feet_settled_from(p.station, seeds).ok();
             Ok(settled.filter(|f| f.residual <= SETTLED).map(|f| {
                 let [first, second] = f.feet;
-                if k == 0 { first } else { second }
+                first + (second - first) * v
             }))
         };
-        let (Some(a), Some(b)) = (read(own)?, read(next)?) else {
+        let (Some(a), Some(b)) = (read(self.net.blend())?, read(next)?) else {
             return Ok(None);
         };
-        Ok(Some(share * a.distance(b)))
+        Ok(Some(a.distance(b)))
     }
 
     /// The blend with support `k`, on `wall`, taken on over `seam`: the foot is on the next face, its
-    /// distance measured over the wall as far as the seam's line and on.
-    fn led_over(&self, body: &Brep, wall: FaceId, k: usize, seam: &Seam) -> Option<Blend> {
+    /// distance measured over the wall as far as the seam's line and on. `None` where there is none.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop, before a net is carried on.
+    fn led_over(
+        &self,
+        body: &Brep,
+        wall: FaceId,
+        k: usize,
+        seam: &Seam,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Blend>, InsertError> {
+        let [s0, s1] = self.net.blend().supports();
+        let off = if k == 0 { s0 } else { s1 };
+        let onto = body.face(seam.onto).map(scx_brep::Face::surface);
+        // each net is copied whole to be carried on
+        for s in onto.into_iter().chain([off.surface()]) {
+            if let Surface::Nurbs(n) = s {
+                pay(n.points().points().len() as u64, budget, stop)?;
+            }
+        }
+        Ok(self.led(body, wall, k, seam))
+    }
+
+    /// [`Self::led_over`], paid for.
+    fn led(&self, body: &Brep, wall: FaceId, k: usize, seam: &Seam) -> Option<Blend> {
         let own = self.net.blend();
         let next = body.face(seam.onto)?;
         let [s0, s1] = own.supports();
@@ -496,6 +730,22 @@ impl<'a> Sheet<'a> {
     }
 }
 
+/// `work` units taken from `budget`, before they are done, and the stop asked.
+fn pay(work: u64, budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    budget.charge(work).map_err(InsertError::Exhausted)
+}
+
+/// What two of an opening's corners say of the wall there: that it goes on past the line only where
+/// every one that says anything does.
+const fn both(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a && b),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
+}
+
 /// The parameters of `feet` on `blend`'s supports, to start its station from; `None` where one has none.
 fn seeds(
     blend: &Blend,
@@ -528,22 +778,27 @@ fn seams(
         return Ok(out);
     };
     let within = body.resolution().zone().mm();
+    // an edge with one fin on the wall is in its loops once, so none is met twice
     for u in face.loops().flat_map(scx_brep::Loop::uses) {
-        budget.charge(1)?;
+        pay(1, budget, stop)?;
         let x = u.edge();
         let EdgeShape::Curve { curve, interval } = x.shape() else {
             continue;
         };
-        let mut fins = x.fins().filter(|f| f.face != wall);
-        let (Some(other), None) = (fins.next(), fins.next()) else {
+        // two fins, one on the wall: any other edge is no seam between two faces
+        let (2, Some(first), Some(second)) = (x.fins().len(), x.fins().next(), x.fins().nth(1))
+        else {
             continue;
         };
-        let (Ok(fin), false) = (
-            crate::chain::fin_sense(body, x.id(), wall),
-            out.iter().any(|s| s.edge == x.id()),
-        ) else {
-            continue;
+        let (own, other) = if first.face == wall {
+            (first, second)
+        } else {
+            (second, first)
         };
+        if own.face != wall || other.face == wall {
+            continue;
+        }
+        let fin = own.sense;
         let line = curve.line_within_paid(*interval, within, || {
             stop.check().map_err(|_| InsertError::Stopped)?;
             budget.charge(1).map_err(InsertError::Exhausted)
@@ -591,3 +846,6 @@ fn seams(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests;

@@ -1510,7 +1510,8 @@ pub enum InsertError {
         edge: EdgeId,
         /// The smooth edge.
         seam: EdgeId,
-        /// The farthest a point of the chamfer in the part would stand off, in mm.
+        /// The farthest a point of the chamfer in the part was measured to stand off, in mm: read at
+        /// places of its boundary, no bound of the farthest there is.
         off: f64,
     },
     /// As [`InsertError::PastSeamEnd`], where the foot on the face across the seam is not found, so
@@ -2662,8 +2663,8 @@ impl fmt::Display for InsertError {
             Self::PastSeamEnd { off, .. } => write!(
                 f,
                 "past the edge's open end the chamfer runs beyond the end of a smooth edge of its \
-                 wall, onto the next face, which is not built there: it would stand {off:.1e} mm \
-                 off (row PF11877)"
+                 wall, onto the next face, which is not built there: a point of it would \
+                 stand {off:.1e} mm off (row PF11877)"
             ),
             Self::PastSeamEndUndecided { .. } => write!(
                 f,

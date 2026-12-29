@@ -1072,34 +1072,30 @@ fn march_piece(
     };
     // row PF11737: past an open end the spine may cross the seam as well. From there on it is the
     // curve the face rolled onto meets the kept one in, and no section starts on the face rolled off
-    // Its sections are measured from there: that it stands on both walls is read at every span
+    // Its sections are measured from there: that it stands on both walls is read at every span. A
+    // crossing past the end of a net of the run's is none of its walls' curve, and is passed over
+    // ([`super::past_seam`]); any other that is not followed refuses the piece
     let mut followed_past = [false; 2];
     let (pair, spine) = match (at.to, edge_t.get(at.end), pick(&pair, swap).leads().last()) {
         (Toward::End, Some(&t_v), Some(lead))
             if held_from_spine
                 && at.beyond.is_none()
                 && seam_edge.is_some()
-                && !splits_one(body, *pick(&run.faces(), swap), at.onto) =>
+                && !splits_one(body, *pick(&run.faces(), swap), at.onto, budget, stop)? =>
         {
             let supports = [pick(&pair, swap), pick(&pair, keep)];
             let feet = [*pick(&seeds, swap), *pick(&seeds, keep)];
             let past = (at.end, t_v, limit);
-            let nets = [&*lead.surface, pick(&pair, keep).surface()]
-                .iter()
-                .any(|w| matches!(w, scx_surface::Surface::Nurbs(_)));
-            match super::past_seam::over(
-                body, &e, &spine, past, lead, supports, feet, tol, budget, stop,
-            ) {
-                Ok(Some((spine, cross))) => {
+            let faces = run.faces();
+            let crossed = super::past_seam::over(
+                body, &e, &spine, past, lead, faces, supports, feet, tol, budget, stop,
+            )?;
+            match crossed {
+                Some((spine, cross)) => {
                     followed_past = [at.end == 0, at.end == 1];
                     (led_until(pair, swap, at.end, cross), spine)
                 }
-                Ok(None) => (pair, spine),
-                // a net ends with its face, at the open end: the spine is its tangent line from there,
-                // off both walls, and where it passes the seam no curve of theirs starts. The piece
-                // keeps the run's spine
-                Err(TraceError::SpineOffWall { .. }) if nets => (pair, spine),
-                Err(cause) => return Err(cause),
+                None => (pair, spine),
             }
         }
         _ => (pair, spine),
@@ -2178,9 +2174,27 @@ pub(super) fn at_seam_vertex(
 
 /// Whether faces `f` and `g` are two parts of one surface: at the edge between them the wall goes on
 /// unchanged, and the spine keeps the edge's own exact curve (row PF11737).
-fn splits_one(body: &Brep, f: FaceId, g: FaceId) -> bool {
+///
+/// # Errors
+///
+/// A spent budget or a stop, before two nets are compared point by point.
+fn splits_one(
+    body: &Brep,
+    f: FaceId,
+    g: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    use scx_surface::Surface;
+    stop.check().map_err(|_| TraceError::Stopped)?;
+    budget.charge(1)?;
     let of = |f| body.face(f).map(scx_brep::Face::surface);
-    of(f) == of(g) || crate::past_opening::one_surface(body, f, g)
+    if let (Some(Surface::Nurbs(a)), Some(Surface::Nurbs(b))) = (of(f), of(g)) {
+        let points = a.points().points().len().min(b.points().points().len());
+        budget.charge(points as u64)?;
+        return Ok(a == b);
+    }
+    Ok(of(f) == of(g) || crate::past_opening::one_surface(body, f, g))
 }
 
 /// `pair` with the leads of support `swap` ended at the spine parameter `cross` toward the run's
