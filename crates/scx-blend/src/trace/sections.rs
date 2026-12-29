@@ -594,7 +594,7 @@ impl Rolling<'_> {
             sampled: None,
             exits: None,
             exit_past_end: None,
-            to_crossing: [0.0; 2],
+            to_crossing: [super::Past::default(); 2],
             fold: None,
             rim: self.run.rim(),
             on_meeting: self.run.on_meeting,
