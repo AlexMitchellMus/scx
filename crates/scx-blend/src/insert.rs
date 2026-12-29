@@ -9675,18 +9675,17 @@ const fn of_the_ask(e: &InsertError) -> bool {
 /// Whether `e` ends the build of two overlapping bands for a reason their first contact explains
 /// ([`RimPair::first`]).
 const fn of_contact(e: &InsertError) -> bool {
-    of_the_ask(e)
-        && matches!(
-            e,
-            InsertError::Corner { .. }
-                | InsertError::Crease { .. }
-                | InsertError::Unrolled { .. }
-                | InsertError::BandsCross { .. }
-                | InsertError::Geom {
-                    cause: GeomError::RunOut { .. },
-                    ..
-                }
-        )
+    matches!(
+        e,
+        InsertError::Corner { .. }
+            | InsertError::Crease { .. }
+            | InsertError::Unrolled { .. }
+            | InsertError::BandsCross { .. }
+            | InsertError::Geom {
+                cause: GeomError::RunOut { .. },
+                ..
+            }
+    )
 }
 
 /// What [`blend_turned`] answers for `built`: a failed build that the pin names a size for is
@@ -9701,18 +9700,20 @@ fn answered(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let carry = opts.taken_whole == TakenWhole::Carry;
+    let rims = rims.filter(|r| r.asked(asks));
     match built {
         Err(e) if bound_read_short(&e) => Err(e),
         // two whole rims' chamfers let past the contact of their bands for the crease trim to cut
-        // (#649), and it did not: the size at which they first touch, read before the build. A stop,
-        // a spent budget and a defect stay what they are, and so does a cause the contact does not
-        // explain; a rail that runs out over a third hole's rim is one it does
-        Err(e) if rims.is_some_and(|r| r.asked(asks)) && of_contact(&e) => {
-            Err(rims.map_or(e, |r| {
-                let (fits, edge, site) = r.first;
-                InsertError::too_large_at(edge, fits, Some(site))
-            }))
-        }
+        // (#649): a stop, a spent budget and a defect stay what they are, however deep they are
+        // held, before any size or seam below is looked for
+        Err(e) if rims.is_some() && !of_the_ask(&e) => Err(e),
+        // and where the trim did not cut them, the size at which they first touch, read before the
+        // build, answers a cause that contact explains; a rail that runs out over a third hole's rim
+        // is one
+        Err(e) if rims.is_some() && of_contact(&e) => Err(rims.map_or(e, |r| {
+            let (fits, edge, site) = r.first;
+            InsertError::too_large_at(edge, fits, Some(site))
+        })),
         // row PF4468: a face's loop that does not close (pt-5c7dea35bcda192d under Sample,
         // its chain traced sampled from a vanishing end; the pin refuses it at its fit in
         // every mode) is a failed build as these are, and takes the same fits
@@ -47279,6 +47280,11 @@ mod fit_named {
         let geom = |cause| InsertError::Geom { chain: 0, cause };
         let crease = |cause| InsertError::Crease { chain: 0, cause };
         let edge = edges[0];
+        let vertex = disc.edge(edge).unwrap().start().id();
+        let rib = |cause| InsertError::RibUse {
+            vertex,
+            cause: Box::new(cause),
+        };
         let run_out = || GeomError::RunOut {
             edge,
             face,
@@ -47297,6 +47303,15 @@ mod fit_named {
                 ErrorKind::Exhausted,
             ),
             (crease(CreaseError::NoRound), ErrorKind::Defect),
+            // what the older search for a size takes whatever holds it
+            (rib(InsertError::Side { edge }), ErrorKind::Defect),
+            (rib(InsertError::Stopped), ErrorKind::Cancelled),
+            (rib(InsertError::Exhausted(spent)), ErrorKind::Exhausted),
+            (rib(geom(GeomError::DebtLost { edge })), ErrorKind::Defect),
+            (InsertError::Rib { vertex }, ErrorKind::Defect),
+            (InsertError::Loop { face }, ErrorKind::Defect),
+            (InsertError::Stopped, ErrorKind::Cancelled),
+            (InsertError::Exhausted(spent), ErrorKind::Exhausted),
             (
                 geom(GeomError::NeedsFitter { face }),
                 ErrorKind::Unsupported,
@@ -47307,6 +47322,11 @@ mod fit_named {
             let got = super::answered(Err(e.clone()), &disc, &asks, &opts, Some(&pair), &mut cx);
             assert_eq!(got.map(|_| ()), Err(e));
         }
+        // any other call's search is as it was: it finds a size for the wrapped defect
+        let side = Err(rib(InsertError::Side { edge }));
+        let opts = BlendOptions::default();
+        let got = super::answered(side, &disc, &asks, &opts, None, &mut cx).map(|_| ());
+        assert!(matches!(got, Err(InsertError::TooLarge { .. })), "{got:?}");
         for e in [geom(run_out()), crease(CreaseError::PastEnds)] {
             let opts = BlendOptions::default();
             let mut answer = |asks: &[crate::BlendAsk], rims| {
