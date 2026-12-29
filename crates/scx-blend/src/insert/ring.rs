@@ -419,23 +419,23 @@ impl<'a> RingReader<'a> {
             let Some(at) = self.point(v) else {
                 return Ok(None);
             };
-            let (mut one, mut untold) = (None, false);
+            let (mut one, mut refused) = (None, None);
             for &w in &olds {
                 self.pay(1, budget)?;
                 let ways =
                     [(&news_way, v), (&olds_way, w)].map(|(x, v)| x.get(&v).copied().flatten());
                 let allowed = allowance(self.draft, [v, w], self.res);
-                let said = self.point(w).map_or(Some(false), |p| {
+                let said = self.point(w).map_or(Feet::Two, |p| {
                     one_foot([at, p], ways, within, allowed, self.res)
                 });
-                if said == Some(true) {
+                if said == Feet::One {
                     one = Some(w);
                     break;
                 }
-                untold |= said.is_none();
+                refused = refused.or_else(|| said.refusal(self.face));
             }
-            if one.is_none() && untold {
-                return Err(InsertError::SeamFeet { face: self.face });
+            if let (None, Some(why)) = (one, refused) {
+                return Err(why);
             }
             let Some(w) = one else { continue };
             let [keep, gone] = (self.survivor)([w, v], budget)?;
@@ -750,9 +750,33 @@ fn surely_longer(curve: &Curve, run: Extent1d, allowed: f64) -> bool {
         .any(|x| over(x, allowed))
 }
 
+/// What the feet of two seams on a ring's two rims are, once the ring goes ([`one_foot`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Feet {
+    /// One point.
+    One,
+    /// Two points.
+    Two,
+    /// One or two: their stored places do not say.
+    Untold,
+    /// One along the rims, but farther from each other than the rims are one within: the ring between
+    /// them is wider than the resolution, and is no ring of no width.
+    RingBetween,
+}
+
+impl Feet {
+    /// Why a blend that leaves such feet on the ring `face` is refused; `None` where it need not be.
+    pub(super) fn refusal(self, face: FaceId) -> Option<InsertError> {
+        match self {
+            Self::One | Self::Two => None,
+            Self::Untold => Some(InsertError::SeamFeet { face }),
+            Self::RingBetween => Some(InsertError::RingBetween { face }),
+        }
+    }
+}
+
 /// Whether the feet `at` of two seams on a ring's two rims are one point of the one rim that is left
-/// (row `PF11782`), `ways` how each rim runs on there ([`ways_of`]), the rims one `within` that. `None`
-/// where the stored points do not say.
+/// (row `PF11782`), `ways` how each rim runs on there ([`ways_of`]), the rims one `within` that.
 ///
 /// The rims are one within the reach, which is more than the resolution: across the rim the feet may be
 /// the ring's width apart and are one point still. Along it they are two places as any two are, the
@@ -766,17 +790,25 @@ fn surely_longer(curve: &Curve, run: Extent1d, allowed: f64) -> bool {
 /// the points as they are stored are farther apart than `allowed` for certain ([`allowance`]): a
 /// distance that is the resolution as far as its rounding tells may be stored on either side of it.
 /// Where it tells no better than [`NOT_TOLD`] of the resolution, there is no answer either.
+///
+/// Feet that are one along the rims and still more than `within` from each other lie on rims farther apart
+/// than the resolution (`within` is at least twice it): one point for both would take a ring away that is
+/// wide enough to stay (D190), so there is none ([`Feet::RingBetween`]).
 pub(super) fn one_foot(
     at: [Point3; 2],
     ways: [Option<Way>; 2],
     within: f64,
     allowed: f64,
     res: Resolution,
-) -> Option<bool> {
+) -> Feet {
     let [p, q] = at;
     let apart = q - p;
     let [Some(a), Some(b)] = ways else {
-        return Some(apart.length() <= within);
+        return if apart.length() <= within {
+            Feet::One
+        } else {
+            Feet::Two
+        };
     };
     let zone = res.zone().mm();
     let said = [a, b].map(|way| {
@@ -794,11 +826,15 @@ pub(super) fn one_foot(
         }
     });
     if said.contains(&Some(true)) {
-        Some(true)
+        if apart.length() <= within {
+            Feet::One
+        } else {
+            Feet::RingBetween
+        }
     } else if said.contains(&None) || !surely_apart(at, allowed) {
-        None
+        Feet::Untold
     } else {
-        Some(false)
+        Feet::Two
     }
 }
 
@@ -1156,7 +1192,12 @@ pub(super) mod tests {
         let one = |p: [f64; 3], along: f64, across: f64, ways| {
             let [x, y, z] = p;
             let q = Point3::new(x + along, y + across, z);
-            one_foot([Point3::new(x, y, z), q], ways, 2e-5, res.zone().mm(), res)
+            match one_foot([Point3::new(x, y, z), q], ways, 2e-5, res.zone().mm(), res) {
+                Feet::One => Some(true),
+                Feet::Two => Some(false),
+                Feet::Untold => None,
+                Feet::RingBetween => panic!("a ring between {p:?} and {q:?}"),
+            }
         };
         let gaps = [
             (0.0, true),
@@ -1170,7 +1211,7 @@ pub(super) mod tests {
                 // both ways round, on lines and on circles of 10 m
                 for ways in [[x(1.0, 0.0); 2], [x(1.0, 1e4), x(-1.0, 1e4)]] {
                     let what = format!("{along} {ways:?}");
-                    for across in [0.0, 1.9e-5] {
+                    for across in [0.0, 1.7e-5] {
                         assert_eq!(one([0.0; 3], along, across, ways), Some(is_one), "{what}");
                     }
                     // however far out square to the rim
@@ -1208,7 +1249,11 @@ pub(super) mod tests {
         }
         // no farther apart than one of them is accurate: not two, and not one either
         let feet = [Point3::ORIGIN, Point3::new(1.5e-5, 0.0, 0.0)];
-        for (allowed, said) in [(1.4e-5, Some(false)), (1.5e-5, None), (1e-4, None)] {
+        for (allowed, said) in [
+            (1.4e-5, Feet::Two),
+            (1.5e-5, Feet::Untold),
+            (1e-4, Feet::Untold),
+        ] {
             assert_eq!(one_foot(feet, round, 2e-5, allowed, res), said, "{allowed}");
         }
         // steps of 1e-6: the same point is one, half as much again as the resolution is two, and
@@ -1253,6 +1298,30 @@ pub(super) mod tests {
         for (d, longer) in [(1e-5, false), (1e-5_f64.next_up(), true)] {
             let run = Extent1d::new(0.0, d).unwrap();
             assert_eq!(surely_longer(&line, run, 1e-5), longer);
+        }
+    }
+
+    /// Review 1395R: feet nearer than the resolution along the rims are one only where they are no more
+    /// than the rims' reach from each other. Farther, the ring between the rims is wider than the
+    /// resolution and is not taken away; under it, a ring 9e-6 wide is, at the same spacings.
+    #[test]
+    fn feet_across_a_ring_that_stays_are_not_one() {
+        let res = Resolution::default();
+        let ways = [Some(Way {
+            dir: Vec3::new(0.0, 1.0, 0.0),
+            size: 11.0,
+        }); 2];
+        for up in [0.0, 268_435_456.0] {
+            for along in [9e-6, 9.5e-6] {
+                for along in [along, -along] {
+                    for (wide, said) in [(9e-6, Feet::One), (1.9e-5, Feet::RingBetween)] {
+                        let at =
+                            [[11.0, 0.0], [11.0 + wide, along]].map(|[x, y]| Point3::new(x, y, up));
+                        let got = one_foot(at, ways, 2e-5, res.zone().mm(), res);
+                        assert_eq!(got, said, "{up} {along:e} {wide:e}");
+                    }
+                }
+            }
         }
     }
 

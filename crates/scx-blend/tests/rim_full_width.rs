@@ -1292,3 +1292,42 @@ fn feet_the_resolution_apart_are_refused_by_name() {
         }
     }
 }
+
+/// Review 1395R: a round 1.9e-5 short of the ring leaves a ring wider than the resolution, which is a
+/// face of the body. With the two seams nearer than the resolution along it, the blend is refused by
+/// name; it is not built without that face, as it was for a while. The control is a round 9e-6 short: what
+/// is left there is thinner than the resolution and goes, for five faces at the same spacings.
+#[test]
+fn a_ring_wider_than_the_resolution_is_not_taken_away_under_near_seams() {
+    for k in [0.01, 1., 1000.] {
+        for gap in [9e-6, 9.5e-6] {
+            for gap in [gap, -gap] {
+                // slow there, as in [`a_ring_goes_however_near_the_two_seams_are`]
+                if k == 1000. && gap != 9.5e-6 {
+                    continue;
+                }
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let what = format!("{k} {gap:e} {proofs:?}");
+                    let body = bored_boss(k, gap / (11. * k), 0.);
+                    let body = blended(&body, 20. * k, k, 10., (1., true), proofs).unwrap();
+                    let round = |short: f64| {
+                        blended(&body, 20. * k, k, 14., (3. - short / k, false), proofs)
+                    };
+                    let e = round(1.9e-5).unwrap_err();
+                    assert!(
+                        matches!(e, InsertError::RingBetween { .. }),
+                        "{what}: {e:?}"
+                    );
+                    let b = round(9e-6).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert_eq!(b.faces().len(), 5, "{what}");
+                    let want = 1920. * PI
+                        - off_rim(10., 1., 1., true)
+                        - off_rim(14., -1., 3. - 9e-6 / k, false);
+                    // the ring that went is that much of the round's rim, and no deeper
+                    let v = vol(&b) / (k * k * k);
+                    assert!((v - want).abs() <= 100. * 9e-6 / k, "{what}: {v} {want}");
+                }
+            }
+        }
+    }
+}

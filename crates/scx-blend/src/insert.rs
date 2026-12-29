@@ -1439,6 +1439,13 @@ pub enum InsertError {
         /// The face the ring is, or the rims lie on.
         face: FaceId,
     },
+    /// The blend leaves a ring wider than the resolution of a flat face, and the seams of the two walls
+    /// beside it end nearer than the resolution along it: neither one vertex nor two is right for them,
+    /// and the ring is not taken away (row `PF11782`, review 1395R).
+    RingBetween {
+        /// The face the ring is.
+        face: FaceId,
+    },
     /// Whether the step face at a round's end, a net, stays on the end cap's plane is not decided,
     /// so neither is whether the cap would cover it (row `PF7720`).
     StepFace {
@@ -2334,6 +2341,7 @@ impl InsertError {
             | Self::SeamUndecided { .. }
             | Self::StepFace { .. }
             | Self::SeamFeet { .. }
+            | Self::RingBetween { .. }
             | Self::AtPole { .. } => ErrorKind::Unsupported,
             Self::RollRefused { why, .. } => why.kind(),
             Self::RestUnsettled { gap: Err(e), .. } => e.kind(),
@@ -2424,6 +2432,7 @@ impl InsertError {
             Self::SeamUndecided { .. } => "blend_seam_undecided",
             Self::StepFace { .. } => "blend_step_face",
             Self::SeamFeet { .. } => "blend_seam_feet",
+            Self::RingBetween { .. } => "blend_ring_between",
             Self::RollRefused { .. } => "blend_roll_refused",
             Self::Touching { .. } => "blend_touching_faces",
             Self::RimCone { .. } => "blend_rim_cone",
@@ -2906,6 +2915,10 @@ impl fmt::Display for InsertError {
             Self::StepFace { .. } => write!(
                 f,
                 "whether the step face at the round's end stays on the end's plane is not decided (row PF7720)"
+            ),
+            Self::RingBetween { .. } => write!(
+                f,
+                "the blend leaves a ring wider than the resolution, and two seams end on it nearer to each other than that (row PF11782)"
             ),
             Self::SeamFeet { .. } => write!(
                 f,
@@ -32516,7 +32529,7 @@ impl Insert<'_> {
         // edge at a tangency (the drum's rim round whose rail meets the boss's rim there): the
         // point is held once, and `at` reaches it as its own
         let stop = self.stop;
-        let untold = std::sync::OnceLock::new();
+        let refused = std::sync::OnceLock::new();
         let found = taken(
             &self.verts,
             [at, across],
@@ -32529,14 +32542,14 @@ impl Insert<'_> {
                     let &(on, its) = self.rims.get(&n.id)?;
                     (n.at != at && Some(on) == face).then_some([Some(way), Some(its)])
                 });
-                let one = other.map_or(Some(true), |ways| {
+                let feet = other.map_or(ring::Feet::One, |ways| {
                     let allowed = ring::allowance(self.draft, [n.id; 2], self.res);
                     ring::one_foot([p, n.point], ways, whole, allowed, self.res)
                 });
-                if one.is_none() {
-                    untold.get_or_init(|| ());
+                if let Some(why) = face.and_then(|face| feet.refusal(face)) {
+                    refused.get_or_init(|| why);
                 }
-                (one == Some(true)).then_some(d)
+                (feet == ring::Feet::One).then_some(d)
             },
             |work| {
                 stop.check().map_err(|_| InsertError::Stopped)?;
@@ -32547,8 +32560,8 @@ impl Insert<'_> {
             Untaken::Pair(v) => self.two_at_one(v, p),
             Untaken::Cut(e) => e,
         })?;
-        if let (None, true, Some(face)) = (&found, untold.get().is_some(), face) {
-            return Err(InsertError::SeamFeet { face });
+        if let (None, Some(why)) = (&found, refused.into_inner()) {
+            return Err(why);
         }
         if let Some((k, own)) = found
             && let Some(n) = self.verts.get_mut(k)
@@ -39372,9 +39385,11 @@ impl Insert<'_> {
                     _ => None,
                 });
                 let allowed = ring::allowance(self.draft, [a, b], self.res);
-                let one = ring::one_foot([pa, pb], ways, self.reach + more, allowed, self.res)
-                    .ok_or(InsertError::SeamFeet { face })?;
-                if !one {
+                let feet = ring::one_foot([pa, pb], ways, self.reach + more, allowed, self.res);
+                if let Some(why) = feet.refusal(face) {
+                    return Err(why);
+                }
+                if feet == ring::Feet::Two {
                     self.arc_ring(face, corners, touched, new_edges, &mut made, budget)?;
                     // Already proved a ring of no width. If the pieces did not match,
                     // leaving the face standing is not an option.
@@ -42694,6 +42709,7 @@ impl scx_brep::Located for InsertError {
             | Self::LoopSense { face }
             | Self::EndTurnsRound { face }
             | Self::SeamFeet { face }
+            | Self::RingBetween { face }
             | Self::EndFaceStops { face } => face.loci(),
             Self::Side { edge }
             | Self::RunOutDefect { edge, .. }
@@ -42817,6 +42833,7 @@ impl InsertError {
             | Self::LoopSense { face }
             | Self::EndTurnsRound { face }
             | Self::SeamFeet { face }
+            | Self::RingBetween { face }
             | Self::EndFaceStops { face } => face.loci(),
             Self::Flatten { vertex, .. }
             | Self::Fans { vertex, .. }
