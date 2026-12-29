@@ -1597,6 +1597,7 @@ fn mesh_face(
 ) -> Result<(), TessError> {
     points.flat_areas = None;
     points.structured = None;
+    points.quad_tris = None;
     match work {
         Work::Plane(plane, fill) => {
             points.shape = spec.planar_min_angle();
@@ -2696,14 +2697,30 @@ fn grid_face(
             kind: SurfaceKind::of(surface),
         }));
     }
-    if !(whole || bare && is_strip(s, surface, &chart, &|c| bound(c).ok())) {
+    let mut quad_done = false;
+    if !whole && grid.is_sampled() && bare && !s.pole.contains(&true) {
+        let (lo, hi) = grid.bounds();
+        let tol = (grid.chord() * 1e-4).max(grid.zone);
+        let extrusion = crate::grid::extrusion_axis_of(surface, tol);
+        if crate::curved::structured_quad(s, surface, lo, hi, &|c| bound(c).ok()) {
+            quad_done = true;
+            // On an exact straight extrusion (e.g. a straight G2 blend of any degree), the
+            // boundary-aligned tensor-product grid is already optimal in both principal curvature
+            // directions; isotropic angle shaping would insert staggered Steiner points across the
+            // curved cross-section and worsen normal error and zebra smoothness.
+            if extrusion.is_some() {
+                s.shape = None;
+            }
+        }
+    }
+    if !(whole || quad_done || bare && is_strip(s, surface, &chart, &|c| bound(c).ok())) {
         grid.lattice(surface, s, budget)
             .map_err(|needed| crate::grid::too_many(face_index(id), needed, budget))?;
     }
     // A crease not kept as edges leaves both bounds unproved across it: the chord's Taylor
     // form needs the surface C1 along a triangle, the angle its normal continuous. After the
     // lattice, so the lattice's points on a crease become its stops.
-    if !whole && grid.constrain(surface, s).is_err() {
+    if !whole && !quad_done && grid.constrain(surface, s).is_err() {
         return Err(TessError::Unsupported(TessUnsupported::FaceKind {
             face: face_index(id),
             kind: SurfaceKind::of(surface),
@@ -2713,7 +2730,7 @@ fn grid_face(
     // splits both, then read back off the triangles.
     if let Some(g) = guides {
         g.place(mesh, lines, face, s, grid, budget, stop)?;
-    } else {
+    } else if !quad_done {
         grid.remember_lattice(surface, s, first);
     }
     let from = mesh.triangles.len();
