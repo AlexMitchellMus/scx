@@ -186,14 +186,17 @@ fn the_balls_seam_and_poles_may_lie_anywhere() {
     }
 }
 
-/// Two rims that touch at one point, each one closed edge through it.
+/// Two rims that touch at one point: one of them one closed edge through it, the other in two arcs,
+/// the ball's seam ending on it as well.
 #[test]
-fn two_closed_rims_that_touch_once_meet_in_one_line() {
+fn two_rims_that_touch_once_meet_in_one_line() {
     for proofs in BOTH {
         let what = format!("{proofs:?}");
         let corner = [[-20.0; 3], [20.0, 10.0, 10.0]];
         let p = part(proofs, corner, 200.0_f64.sqrt(), UPRIGHT);
-        assert_eq!(p.rims.concat().len(), 2, "{what}");
+        let mut arcs: Vec<usize> = p.rims.iter().map(Vec::len).collect();
+        arcs.sort_unstable();
+        assert_eq!(arcs, [1, 2], "{what}");
         let got = rounded(proofs, &p.body, p.rims.concat(), 1.0);
         let got = got.unwrap_or_else(|e| panic!("{what}: {e}"));
         is_right(&got, 10_469.137_91, &what);
