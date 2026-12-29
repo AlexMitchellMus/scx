@@ -375,6 +375,16 @@ fn two(v: &Value, what: &str) -> Read<(f64, f64)> {
     }
 }
 
+/// What a move does at a plate, by the name of the choice. A call taken before there was one holds that.
+fn at_plate(v: &Value) -> Read<scx_local::AtPlate> {
+    if is_null(v) {
+        return Ok(scx_local::AtPlate::AsBefore);
+    }
+    v.as_str()
+        .and_then(scx_local::AtPlate::from_code)
+        .ok_or_else(|| format!("at_plate: {v:?}").into())
+}
+
 fn is_null(v: &Value) -> bool {
     matches!(v, Value::Null)
 }
@@ -922,7 +932,9 @@ impl Loaded {
             }
             Op::MoveFaces => {
                 let by = self.motion(get(o, "motion"))?;
-                scx_local::move_faces(self.body("body")?, &faces(get(o, "faces"))?, by, &mut cx)
+                let at = at_plate(get(o, "at_plate"))?;
+                let picks = faces(get(o, "faces"))?;
+                scx_local::move_faces_with(self.body("body")?, &picks, by, at, &mut cx)
                     .map(|d| body_answer(d.body))
                     .map_err(|e| by_debug_name!(e))
             }
@@ -1393,6 +1405,16 @@ mod tests {
         for d in Derived::ALL {
             assert_eq!(Derived::named(d.name()), Some(d));
         }
+    }
+
+    #[test]
+    fn a_move_taken_before_there_was_a_choice_at_the_plate_is_as_before() {
+        use scx_local::AtPlate;
+        assert_eq!(at_plate(&Value::Null).unwrap(), AtPlate::AsBefore);
+        for at in [AtPlate::CutIn, AtPlate::Stop, AtPlate::AsBefore] {
+            assert_eq!(at_plate(&Value::Text(at.code().into())).unwrap(), at);
+        }
+        assert!(at_plate(&Value::Text("Stop".into())).is_err());
     }
 
     /// A recorded blend states the style of its ends (row PF7967); one captured before there was one was

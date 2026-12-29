@@ -770,6 +770,9 @@ impl fmt::Display for MoveUnsupported {
             }
             Self::SpindleOffset { .. } => "a face's offset would be a spindle torus",
             Self::ClipSection { .. } => "the tilted section could not be closed",
+            Self::StopAtPlate { .. } => {
+                "stopping this tilt at the plate is not built yet; cutting into the plate may be"
+            }
             Self::ClipBudget { .. } => "the budget ran out before the tilted section closed",
             Self::CarryExhausted => "the budget ran out before the parallel ends could turn",
             Self::TangencyUndecided { .. } => {
