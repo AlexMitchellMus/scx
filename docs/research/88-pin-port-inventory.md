@@ -177876,3 +177876,12 @@ A sheet of several faces round one axis could be extended past the room its othe
 - **Measured**, union, common and difference in both orders and both modes, volumes against closed forms and a Full check: spindle grooves in sectors 576 of 576, a leaning ball mill's cuts 216 of 216.
 - **Left, refused by name:** the halves of a domed rod whose seam lies inside one of them (the second part). And row PF11683: a sector of 350 degrees joined with the 10 left, the seam opposite the side between them, under Prove; some overlapping sectors in one mode or the other; a piece cut out over the seam of a turned rod and put back, under Sample; some halves of a rod turned in one with its dome, under Prove. There the net's certified search ends without an answer.
 - Tests: `seam_walls.rs` in `scx-local`, `eval_tp.rs` in `scx-surface`. sampled: none new. retries: none.
+
+## PF11487 and PF11675 as built (2026-12-29), PRs #2413 and #2420 (maxwxyz): a tolerance is written with its own filter
+
+- `Tolerance::filtration` says what to write with a frame: nothing, the file's own specifications (`FromFile`, set by `on_bodies`), or a whole typed list (`Filters`). A typed list takes the place of the file's records, also where their net is handed back; nothing is written of a list that is empty, unread or cut short. What is lost is `Omitted::Filter` with its record and frame, and strict export refuses before the first instance. In edition 1 the tolerance stays and its filter is listed. QIF has no form for a filter and lists it (`Unsaid::Filtration`). The rules are in docs/research/100.
+- A filter is of the frame, not of its value: a frame whose value alone is edited keeps the specification it was read with, as `Filtration::FromFile` says. Set another list, or an empty one, to change that.
+- A typed list is written in millimetres. A filter that goes back in its net keeps the unit it had.
+- Ours: a test on a part used twice in a file in inches, whole and with a file for each part. Another value of one filter changes one line of the file.
+- The order of the datums of a position tolerance stays A | C | B when one use of its part is moved, whatever the order and the numbers of the records (#2420, a test).
+- Tests: scx-step `write/filters.rs`, `write/shared_plate.rs`; scx-qif `requirements.rs`. sampled: none. retries: none. slow-downs: none measured; a walk over the frames of each written tolerance.

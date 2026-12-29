@@ -440,3 +440,143 @@ fn gps_filters_on_a_lower_frame_have_their_own_owner_and_loss() {
     let ex = loss(&part, &options().in_edition(Ap242Edition::First), &want);
     assert!(all_of(&ex, "GPS_FILTRATION_SPECIFICATION").is_empty());
 }
+
+/// Every filter by the name of its tolerance: the numbers its lengths have, in which unit.
+fn stated(ex: &Exchange) -> Vec<(String, f64, Vec<(f64, f64)>)> {
+    let read = read_pmi(ex);
+    assert!(read.skipped.is_empty());
+    let [part] = read.parts.as_slice() else {
+        panic!("{read:?}");
+    };
+    let both = part.pmi.tolerances.iter().zip(&part.ids.tolerances);
+    let mut all: Vec<_> = both
+        .map(|(t, frame)| {
+            let lengths = frame.filters.iter().flat_map(|f| &f.parameters);
+            let lengths = lengths.map(|p| match p {
+                FilterParameter::Length(l) => (l.value(), l.mm_per_unit()),
+                _ => panic!("{p:?}"),
+            });
+            (t.name.clone(), t.value_mm, lengths.collect())
+        })
+        .collect();
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    all
+}
+
+/// A plate used twice, in a file in inches. The filter of A is edited in millimetres: B's goes
+/// back with the inches it was read with, and of all other records not one byte is another. The
+/// same holds with a file for each part, and for what is read from the result.
+#[test]
+fn an_edited_filter_changes_one_record_of_a_placed_part_in_inches() {
+    const INCH: f64 = 25.4;
+    fn twice(plate: Part<'_>) -> [Part<'_>; 2] {
+        let place = |x| Child::new(1, at([x, 0.0, 0.0]));
+        let top = Part {
+            name: "Top",
+            children: vec![place(0.0), place(1500.0)],
+            ..Part::default()
+        };
+        [top, plate]
+    }
+    let b = block([0.0; 3], SIZE);
+    let parts = twice(typed(&b));
+    let w = run(|cx| write(&parts, 0, &options(), cx)).unwrap();
+    let source = crate::ball_rims::in_inches(&w.into_parts().0.text);
+    let was = Was::new(parse(&source).unwrap().exchange);
+    let mm = 0.020 * INCH;
+    let want = |a: (f64, f64), b_mm: f64| {
+        let name = |s: &str| s.to_owned();
+        [
+            (name("A"), mm, vec![a]),
+            (name("B"), b_mm, vec![(2.5, INCH)]),
+            (name("C"), mm, vec![]),
+        ]
+    };
+    assert_eq!(stated(&was.ex), want((0.8, INCH), mm));
+
+    let read = read_pmi(&was.ex);
+    let was_a = was.part().pmi.tolerances.iter().position(|t| t.name == "A");
+    let was_a = was_a.unwrap();
+    let filters = &read.parts[0].ids.tolerances[was_a].filters;
+    let of = |a: Option<f64>, b_mm: f64| {
+        let mut plate = was.part();
+        if let Some(a) = a {
+            let mut filters = filters.clone();
+            filters[0].parameters[0] = length(a);
+            plate.pmi.tolerances[was_a].filtration = Filtration::Filters(filters);
+        }
+        let mut all = plate.pmi.tolerances.iter_mut();
+        all.find(|t| t.name == "B").unwrap().value_mm = b_mm;
+        twice(plate)
+    };
+    let kept = KeptNets::new(Arc::clone(&was.nets), |anchor| match was.now(anchor)? {
+        NewItem::Record { record, .. } => Some(NewItem::Record { part: 1, record }),
+        _ => None,
+    });
+    let opts = keeping(kept).refusing_unwritable();
+    let whole = |parts: &[Part<'_>]| {
+        let w = run(|cx| write(parts, 0, &opts, cx)).unwrap();
+        assert!(w.omitted.is_empty(), "{:?}", w.omitted);
+        w.into_parts().0.text
+    };
+    let split = |parts: &[Part<'_>]| {
+        let names = FileNames::of_parts("top.stp", parts);
+        let files = run(|cx| write_files(parts, 0, &names, &opts, cx)).unwrap();
+        assert!(files.structure.omitted.is_empty());
+        let [plate] = <[_; 1]>::try_from(files.parts).unwrap();
+        assert!(plate.written.omitted.is_empty());
+        plate.written.into_parts().0.text
+    };
+    let ways: [&dyn Fn(&[Part<'_>]) -> String; 2] = [&whole, &split];
+    for text in ways {
+        // As it was read, all from the file's own records.
+        let ex = parse(&text(&of(None, mm))).unwrap().exchange;
+        assert_eq!(stated(&ex), want((0.8, INCH), mm));
+
+        let before = text(&of(Some(2.0), mm));
+        let after = text(&of(Some(1.0), mm));
+        assert_eq!(before.lines().count(), after.lines().count());
+        let lines = before.lines().zip(after.lines());
+        let changed: Vec<_> = lines.filter(|(a, b)| a != b).collect();
+        let [(old, new)] = changed.as_slice() else {
+            panic!("{changed:?}");
+        };
+        assert!(old.contains("=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(2.),"));
+        assert_eq!(old.replace("(2.)", "(1.)"), *new);
+        let ex = parse(&after).unwrap().exchange;
+        assert_eq!(stated(&ex), want((1.0, 1.0), mm));
+        no_stale_length(&ex);
+
+        // Another value of B alone keeps the filter that B was read with.
+        let ex = parse(&text(&of(Some(1.0), 0.3))).unwrap().exchange;
+        assert_eq!(stated(&ex), want((1.0, 1.0), 0.3));
+    }
+
+    // Both uses are there, and what was written is read and written once more.
+    let next = Was::new(parse(&whole(&of(Some(1.0), mm))).unwrap().exchange);
+    assert_eq!(next.imp.read.products.placed.len(), 2);
+    let (w, last) = next.again();
+    assert!(w.omitted.is_empty(), "{:?}", w.omitted);
+    assert_eq!(stated(&last.ex), want((1.0, 1.0), mm));
+
+    // Without the records of the file the split file says the same as the whole one.
+    let names = FileNames::of_parts("top.stp", &of(None, mm));
+    let files = run(|cx| write_files(&of(None, mm), 0, &names, &options(), cx)).unwrap();
+    let lost = files.parts[0].written.omitted.iter();
+    let lost: Vec<_> = lost.map(|(_, o)| o.clone()).collect();
+    let w = run(|cx| write(&of(None, mm), 0, &options(), cx)).unwrap();
+    assert_eq!(lost.len(), 2);
+    assert_eq!(
+        lost,
+        w.omitted.into_iter().map(|(_, o)| o).collect::<Vec<_>>()
+    );
+    let strict = options().refusing_unwritable();
+    let refused = run(|cx| write_files(&of(None, mm), 0, &names, &strict, cx)).unwrap_err();
+    assert!(matches!(
+        refused,
+        WriteError::Pmi {
+            cause: PmiCause::Filter { .. },
+            ..
+        }
+    ));
+}
