@@ -405,6 +405,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 **Differences by choice**
 
 - [`round-hole-moved-to-its-axis-refused`](#round-hole-moved-to-its-axis-refused): a round hole's or boss's wall moved to its axis or past it is refused; scx takes the hole or the boss away and says so.
+- [`slim-ellipse-called-too-sharp`](#slim-ellipse-called-too-sharp): an exact ellipse a hundred times longer than wide fails the curve check; scx reads its radius against the resolution.
 - [`no-round-join`](#no-round-join): offset walls come back sharp.
 - [`mitred-round-turn`](#mitred-round-turn): a round turning a sharp corner is mitred by default.
 - [`closing-round-to-tolerance`](#closing-round-to-tolerance): a round that closes to a point at its end is good to the tolerance, not to rounding.
@@ -4592,6 +4593,17 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - solidcore (pin a892a8b7ea, run, release): 25 s and 110,234 triangles at 0.055, the smallest angle 9.4e-7 rad; 14.8 s and 22,492 at a chord of 1. With a second circle of radius 10, 5.8 s and 29,806. Without the angle 30 ms and 4,030.
 - scx (PF11286): did not end at all; now 5,536 triangles, the smallest angle 1.0e-3 rad (`crates/scx-tess/src/shape.rs`: a face whose flips join its two sheets over and over is shaped again from its start, held to the chord).
 - Row: PF11286. Evidence: scx-make `tests/horn_mesh.rs` `shaping_a_slender_horn_ends_and_names_its_limit`. Seen: pin a892a8b7ea.
+
+### `slim-ellipse-called-too-sharp`
+
+**An exact ellipse about a hundred times longer than wide fails the curve check, however large its tightest radius is.** The rule finds kinks and folds in fitted curves, whose control points are all it can go by, and is right for those.
+
+- Input: a prism 5 high on an ellipse of semi-axes 100 and 0.95, drawn as rational quadratic arcs.
+- Truth: the tightest radius is `b^2 / a` = 0.009025 mm, 902 times the resolution; the curve is regular and the volume is `5 pi a b`.
+- solidcore (pin 6589c047a1, by reading, not run; nurbs/b_spline_curve/p3.rs `assert_valid`): the least radius must be a ten-thousandth of the control box over `max(length of the parameter interval, 1)` (`bounded_radius_tol`), here 0.02.
+- scx: in the full check a regular rational quadratic or an ellipse is compared with the body's resolution over the part in use, by a proof on the stored numbers. Fitted and general curves, and the repair, keep solidcore's rule.
+- Evidence: scx-local `tests/dome.rs` `resolved_ellipse_profiles_and_shallow_domes` and `an_unresolved_ellipse_tip_stays_a_radius_fault`; scx-step `tests/trimmed_edges.rs` `ellipse_radius_is_checked_on_the_imported_arc`.
+- Row: PF10721 (#743). Seen: pin 6589c047a1.
 
 ## Suspected
 
