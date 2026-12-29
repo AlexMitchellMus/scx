@@ -172,7 +172,7 @@ use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Origins, UvSide, VertexId,
 };
 
-use scx_curve::{Circle, Curve, Inversion, Line};
+use scx_curve::{Circle, Curve, Line};
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, Turn, extrude, polyhedron, revolve};
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -9014,7 +9014,6 @@ fn touched_walls(
     let Some(t) = r.turned.filter(|t| t.whole) else {
         return Ok(out);
     };
-    let size = |p: Point3| p.to_vec().length();
     for (f, foot) in r.faces.iter().zip(r.feet) {
         let Some(flat) = body.face(*f) else {
             continue;
@@ -9026,8 +9025,12 @@ fn touched_walls(
         let rail = (between(r.start, t.centre) + held(foot))
             .norm_squared()
             .sqrt();
-        // how far a circle of radius `by` about `axis` stands off the flat's own
-        let lean = |axis: Vec3, by: Ivl| by * held(axis).cross(normal).norm_squared().sqrt();
+        let rail = Rail {
+            centre: t.centre,
+            axis: t.axis,
+            radius: rail,
+            normal,
+        };
         for u in flat.uses() {
             stop.check()?;
             budget.charge(1)?;
@@ -9042,51 +9045,14 @@ fn touched_walls(
             if edge.id() == r.edge {
                 continue;
             }
-            let (centre, axis) = (c.frame().origin(), Vec3::from(c.frame().z()));
-            let radius = Ivl::from(c.radius().mm());
-            let d = between(centre, t.centre).norm_squared().sqrt();
-            // the resolution, and what the few roundings of these centres and radii add to a gap
-            // of exactly that
-            let read = size(centre) + size(t.centre) + radius.hi + rail.hi;
-            let band = zone + 32.0 * f64::EPSILON * read;
-            // round one centre the rail misses the rim or runs along it
-            if d.lo <= band {
-                continue;
-            }
-            let off = lean(axis, radius) + lean(t.axis, rail);
-            let touches = |far: Ivl| {
-                let gap = d - far;
-                gap.lo - off.hi >= -band && gap.hi + off.hi <= band
-            };
-            // the way from the rim's centre to the touch: on from the rail's where the rim lies
-            // within it, else back towards it
-            let way = if touches(rail - radius) {
-                centre - t.centre
-            } else if touches(radius - rail) || touches(rail + radius) {
-                t.centre - centre
-            } else {
+            let Some(touch) = rail.touch(c, interval, zone) else {
                 continue;
             };
-            let at = centre + way * (c.radius().mm() / way.length());
-            if !arc_comes_to(c, interval, at, band) {
-                continue;
-            }
-            // the rail's own point of the touch, from its centre
-            let Some(out_to) = between(at, t.centre).unit() else {
-                continue;
-            };
-            let touch = times(out_to, rail);
             for g in edge.fins() {
                 stop.check()?;
                 budget.charge(1)?;
                 let own = match body.face(g.face).map(scx_brep::Face::surface) {
-                    Some(Surface::Cylinder(w)) => {
-                        let axis = Vec3::from(w.frame().z());
-                        let from = between(t.centre, w.frame().origin()) + touch;
-                        let aside = from.cross(held(axis)).norm_squared().sqrt();
-                        let off = Ivl::from((aside - Ivl::from(w.radius().mm())).mag());
-                        (off + lean(axis, radius) + lean(t.axis, rail)).hi <= band
-                    }
+                    Some(Surface::Cylinder(w)) => rail.stands(&touch, w),
                     _ => false,
                 };
                 if own {
@@ -9098,17 +9064,95 @@ fn touched_walls(
     Ok(out)
 }
 
-/// Whether the arc `over` of `c` comes within `near` of `at`: shown by a parameter of the arc whose
-/// point is read again. A parameter far out is rounded to its last digit, which may be a good part
-/// of the arc, so that an angle just past an end can fall on it.
-fn arc_comes_to(c: &Circle, over: &Extent1d, at: Point3, near: f64) -> bool {
-    let foot = match c.invert(at, Some(over)) {
-        Inversion::Inside(f) | Inversion::Outside(f) => f.at,
-    };
-    [foot, over.min(), over.max()]
+/// The whole circle a round's rail runs on a flat of the unit `normal`.
+struct Rail {
+    centre: Point3,
+    axis: Vec3,
+    radius: Ivl,
+    normal: Vec3<Ivl>,
+}
+
+/// Where a [`Rail`] touches a rim.
+struct RimTouch {
+    /// The rail's own point of the touch, from the rail's centre.
+    at: Vec3<Ivl>,
+    /// The rim's radius.
+    radius: Ivl,
+    /// The resolution, and what rounding adds to a gap of exactly that.
+    band: f64,
+}
+
+impl Rail {
+    /// How far a circle of radius `by` about `axis` stands off the flat's own.
+    fn lean(&self, axis: Vec3, by: Ivl) -> Ivl {
+        by * held(axis).cross(self.normal).norm_squared().sqrt()
+    }
+
+    /// Where the rail touches the rim `over` of `c`, from within or from outside, to within `zone`:
+    /// the whole enclosed gap, the lean of either counted, and shown on the arc itself
+    /// ([`arc_comes_to`]). All of it is read from the two centres' difference, so where the two
+    /// lie in space, along their axes or across them, buys no allowance.
+    fn touch(&self, c: &Circle, over: &Extent1d, zone: f64) -> Option<RimTouch> {
+        let centre = c.frame().origin();
+        let radius = Ivl::from(c.radius().mm());
+        let apart = between(centre, self.centre);
+        let d = apart.norm_squared().sqrt();
+        // the few roundings of the distance and the radii in the gap
+        let band = zone + 32.0 * f64::EPSILON * (d.hi + radius.hi + self.radius.hi);
+        // round one centre the rail misses the rim or runs along it
+        if d.lo <= band {
+            return None;
+        }
+        let off = self.lean(Vec3::from(c.frame().z()), radius) + self.lean(self.axis, self.radius);
+        let touches = |far: Ivl| {
+            let gap = d - far;
+            gap.lo - off.hi >= -band && gap.hi + off.hi <= band
+        };
+        // the way from the rim's centre to the touch: on from the rail's where the rim lies
+        // within it, else back towards it
+        let way = if touches(self.radius - radius) {
+            centre - self.centre
+        } else if touches(radius - self.radius) || touches(self.radius + radius) {
+            self.centre - centre
+        } else {
+            return None;
+        };
+        let foot = way * (c.radius().mm() / way.length());
+        if !arc_comes_to(c, over, foot, band) {
+            return None;
+        }
+        let at = times((apart + held(foot)).unit()?, self.radius);
+        Some(RimTouch { at, radius, band })
+    }
+
+    /// Whether the cylinder `w` stands square to the flat at the touch: its axis, its radius and
+    /// the leans share the touch's one allowance.
+    fn stands(&self, touch: &RimTouch, w: &scx_surface::Cylinder) -> bool {
+        let axis = Vec3::from(w.frame().z());
+        let from = between(self.centre, w.frame().origin()) + touch.at;
+        let aside = from.cross(held(axis)).norm_squared().sqrt();
+        let off = Ivl::from((aside - Ivl::from(w.radius().mm())).mag());
+        let leans = self.lean(axis, touch.radius) + self.lean(self.axis, self.radius);
+        (off + leans).hi <= touch.band
+    }
+}
+
+/// Whether the arc `over` of `c` comes within `near` of the point `foot` from its centre: shown by
+/// a parameter of the arc whose point is read again, from the centre too. A parameter far out is
+/// rounded to its last digit, which may be a good part of the arc, so that an angle just past an
+/// end can fall on it.
+fn arc_comes_to(c: &Circle, over: &Extent1d, foot: Vec3, near: f64) -> bool {
+    let (x, y) = (Vec3::from(c.frame().x()), Vec3::from(c.frame().y()));
+    let (r, turned) = (c.radius().mm(), c.sense().sign());
+    let angle = fmath::atan2(turned * foot.dot(y), foot.dot(x));
+    let from_start = (angle - over.min()).rem_euclid(std::f64::consts::TAU);
+    [over.min() + from_start, over.min(), over.max()]
         .into_iter()
         .filter(|t| over.min() <= *t && *t <= over.max())
-        .any(|t| (c.point(t) - at).length() <= near)
+        .any(|t| {
+            let on = x * (r * fmath::cos(t)) + y * (turned * r * fmath::sin(t));
+            (on - foot).length() <= near
+        })
 }
 
 /// [`changed_off`] against `ok` and `also` together, in one reading of the edits: `pay` is asked for
@@ -13759,6 +13803,40 @@ mod tests {
         }
     }
 
+    /// A rail of radius 14.5 and a bore of radius 5 at any height on their common axis direction: a
+    /// gap of the resolution is a touch from either side, and a hair more is none, however far from
+    /// the origin the flat lies. The wall stands at the touch, and one as far off as the gap is
+    /// wide again does not.
+    #[test]
+    fn a_touch_is_no_wider_for_a_flat_far_from_the_origin() {
+        let mm = Length::from_mm;
+        let zone = Document::default().resolution().zone().mm();
+        let over = Extent1d::new(-1.5, 1.5).unwrap();
+        for z in [0.0, 5.0, 1e5, f64::from(1 << 28), f64::from(1 << 30)] {
+            let rail = Rail {
+                centre: Point3::new(0.0, 0.0, z),
+                axis: Vec3::Z,
+                radius: Ivl::from(14.5),
+                normal: held(Vec3::Z),
+            };
+            let bore = |x: f64| Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            let wall =
+                |x: f64| scx_surface::Cylinder::new(bore(x), mm(5.0), Sense::Forward).unwrap();
+            let gaps = [(1.0, true), (1.000_05, false), (1.1, false), (2.0, false)];
+            for (gap, touches) in gaps.into_iter().flat_map(|(g, t)| [(g, t), (-g, t)]) {
+                let x = 9.5 + gap * zone;
+                let rim = Circle::new(bore(x), mm(5.0), Sense::Forward).unwrap();
+                let touch = rail.touch(&rim, &over, zone);
+                assert_eq!(touch.is_some(), touches, "{z} {gap}");
+                if let Some(touch) = touch {
+                    assert!(rail.stands(&touch, &wall(x)), "{z} {gap}");
+                    assert!(!rail.stands(&touch, &wall(9.5 + 1.000_05 * gap * zone)));
+                    assert!(!rail.stands(&touch, &wall(9.5 + 2.0 * gap * zone)));
+                }
+            }
+        }
+    }
+
     /// The arc of the rim of radius 5 round `(9.5, 0)` that starts at a parameter of `2^47` and
     /// ends short of the point `(14.5, 0)`, where a unit in the last place is a 32nd: that point's
     /// angle rounds onto its end, and it is not there. An arc through the point comes to it, also
@@ -13770,11 +13848,11 @@ mod tests {
         let at = Point3::new(14.5, 0.0, 5.0);
         let comes = |from: f64, sweep: f64| {
             let over = Extent1d::new(from, from + sweep).unwrap();
-            arc_comes_to(&rim, &over, at, 1e-5)
+            arc_comes_to(&rim, &over, at - f.origin(), 1e-5)
         };
         let far = f64::from(1 << 24) * f64::from(1 << 23);
         let over = Extent1d::new(far, far + 3.0625).unwrap();
-        assert!(matches!(rim.invert(at, Some(&over)), Inversion::Inside(_)));
+        assert!(rim.invert(at, Some(&over)).is_inside());
         assert!((rim.point(far + 3.0625) - at).length() > 0.07);
         assert!(!comes(far, 3.0625));
         assert!(comes(-1.0, 2.0) && comes(5.5, 1.5) && comes(6e6, 6.0));
