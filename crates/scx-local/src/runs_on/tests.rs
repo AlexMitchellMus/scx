@@ -8,7 +8,7 @@ use scx_brep::Document;
 use scx_brep::op::{NoTrace, Scratch, Settings};
 use scx_make::{Span, extrude_joined};
 use scx_num::error::ErrorKind;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_nurbs::KnotVector;
@@ -559,6 +559,154 @@ fn only_the_stretch_over_a_hole_is_exempt() {
         // Along the side of the square post, and on past it.
         let told = beside(&square, &line([0., 2., 24.], Vec3::X), [-15., 15.], meter).unwrap();
         assert!(near(&told, &[[-15., -2.], [2., 15.]]), "{told:?}");
+    });
+}
+
+/// A circle that is nearly a round hole's rim stands on it only where it is within the resolution of it: its centre and its
+/// radius count together, and where the closed edge starts says nothing. A post cut flat has no rim along the flat.
+#[test]
+fn a_circle_near_a_round_rim_is_exempt_only_within_the_resolution() {
+    with_cx(|cx| {
+        let plate = between([-20., -20., 0.], [20., 20., 20.], cx);
+        let at = Frame::new(Point3::new(0., 0., 20.), Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let post = scx_make::cylinder(&at, mm(2.), mm(5.), cx).unwrap().body;
+        let round = boolean(&plate, &post, BooleanOp::Union, cx).unwrap().body;
+        let off = between([1., -5., 10.], [5., 5., 30.], cx);
+        let cut = boolean(&post, &off, BooleanOp::Subtract, cx).unwrap().body;
+        let cut = boolean(&plate, &cut, BooleanOp::Union, cx).unwrap().body;
+        // Its mirror image, whose rim may run the other way about its axis.
+        let over = Vec3::X * 0.6 + Vec3::Y * 0.8;
+        let over = scx_num::math::Affine::reflection(Point3::ORIGIN, over).unwrap();
+        let mut image = cut.edit();
+        image.transform(&over, cx.doc).unwrap();
+        let (image, _) = image.finish(cx.doc).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let meter = &mut Meter::new(&mut budget, &stop);
+        let mut kept = |body: &Brep, d: f64, r: f64, start: Vec3| {
+            let at = Frame::new(Point3::new(d, 0., 24.), Vec3::Z, start).unwrap();
+            let circle = scx_curve::Circle::new(at, mm(r), Sense::Forward)
+                .unwrap()
+                .into();
+            let told = beside(body, &circle, [0., core::f64::consts::TAU], meter).unwrap();
+            let long: f64 = told.iter().map(|([a, b], _)| b - a).sum();
+            (told, long)
+        };
+        for start in [Vec3::X, Vec3::Y, Vec3::X * 0.6 - Vec3::Y * 0.8] {
+            for d in [0., 4e-6] {
+                assert_eq!(kept(&round, d, 2. + d, start).0, [], "{d} {start:?}");
+            }
+            // At the angle t from the way of the shift the circle is d (1 + cos t) outside the rim.
+            for d in [9e-6, 11e-6] {
+                let (told, long) = kept(&round, d, 2. + d, start);
+                let want = 2. * scx_num::fmath::acos(1e-5 / d - 1.);
+                assert!((long - want).abs() < 1e-2, "{d} {start:?}: {told:?}");
+                assert!(told.iter().all(|x| !x.1), "{d} {start:?}: {told:?}");
+            }
+            // The third of the circle that stands past the flat.
+            for body in [&cut, &image] {
+                let (told, long) = kept(body, 0., 2., start);
+                let third = core::f64::consts::TAU / 3.;
+                assert!((long - third).abs() < 1e-4, "{start:?}: {told:?}");
+                assert!(told.iter().all(|x| !x.1), "{start:?}: {told:?}");
+            }
+        }
+        // A piece shorter than twice the resolution, its middle on the rim and its far end off it.
+        let across = line([0., 0., 24.], Vec3::X);
+        let told = beside(&round, &across, [2. + 1e-6, 2. + 18e-6], meter).unwrap();
+        let [([a, b], false)] = told[..] else {
+            panic!("{told:?}")
+        };
+        assert!((a - 2. - 1e-5).abs() < 3e-6 && b == 2. + 18e-6, "{told:?}");
+    });
+}
+
+/// Two readings of one corner are one cut, and no length goes with them: what lies between is left to the piece beside it.
+/// A stretch whose ends are near each other is not short for that.
+#[test]
+fn cuts_closer_than_the_resolution_are_one() {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let meter = &mut Meter::new(&mut budget, &stop);
+    let straight = line([0., 0., 0.], Vec3::X);
+    let mut told = |curve: &scx_curve::Curve, cuts: &[f64]| {
+        gone_round::apart(curve, cuts, 1e-5, meter).unwrap()
+    };
+    let e = 1e-14;
+    assert_eq!(
+        told(&straight, &[0., e, 2., 2. + e, 5. - e, 5.]),
+        [0., 2., 5.]
+    );
+    // Short pieces in a row are a long one together.
+    let row = [0., 6e-6, 1.2e-5, 1.8e-5, 1.];
+    assert_eq!(told(&straight, &row), [0., 1.2e-5, 1.]);
+    assert_eq!(told(&straight, &[0., 4e-6]), [0., 4e-6]);
+    let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let round = scx_curve::Circle::new(at, Length::from_mm(2.), Sense::Forward);
+    let round = round.unwrap().into();
+    let turn = core::f64::consts::TAU;
+    assert_eq!(told(&round, &[0., turn - 1e-9, turn]), [0., turn]);
+}
+
+/// A curve of 4,000 spans over a square hole, out of it only near its end. Each box round a stretch of it is paid for by
+/// the spans it walks, before it is made; a short grant is spent and a late stop is a stop.
+#[test]
+fn a_dense_curve_is_paid_for_by_its_spans() {
+    with_cx(|cx| {
+        let plate = between([-20., -20., 0.], [20., 20., 20.], cx);
+        let square = between([-2., -2., 20.], [2., 2., 25.], cx);
+        let body = boolean(&plate, &square, BooleanOp::Union, cx).unwrap().body;
+        let curve = |spans: usize| -> scx_curve::Curve {
+            let inner = (1..spans).map(|i| i as f64 / spans as f64);
+            let knots = [0.; 4].into_iter().chain(inner).chain([1.; 4]).collect();
+            let n = spans + 3;
+            let points = (0..n)
+                .map(|i| [-1.9 + 4.4 * i as f64 / (n - 1) as f64, 0.3, 24.])
+                .collect();
+            let knots = KnotVector::new(3, knots).unwrap();
+            scx_nurbs::NurbsCurve::new(knots, points, None)
+                .unwrap()
+                .into()
+        };
+        let top = body.face(facing(&body, Vec3::Z, 20.)).unwrap();
+        let read =
+            |curve: &scx_curve::Curve, meter: &mut Meter<'_>, late: Option<(usize, &Stop)>| {
+                let holes = over_holes::Holes::of(&body, top, meter)?;
+                let feet = AtomicUsize::new(0);
+                let foot = |p: Point3| {
+                    let n = 1 + feet.fetch_add(1, Ordering::Relaxed);
+                    if let Some((_, stop)) = late.filter(|x| x.0 == n) {
+                        stop.set();
+                    }
+                    Point3::new(p.x, p.y, 20.)
+                };
+                holes.beside(curve, [0., 1.], Vec3::Z, foot, 1e-5, meter)
+            };
+        let stop = Stop::new();
+        let work = |spans: usize| {
+            let (curve, mut all) = (curve(spans), Budget::unlimited());
+            let told = read(&curve, &mut Meter::new(&mut all, &stop), None).unwrap();
+            let [([a, b], false)] = told[..] else {
+                panic!("{told:?}")
+            };
+            assert!((curve.point(a).x - 2.).abs() < 2e-5 && b == 1., "{told:?}");
+            all.used()
+        };
+        let (few, many) = (work(4), work(4000));
+        // The whole of it at least once, and each halving down to the hole's side reads half as much again.
+        assert!(many > few + 4000 && many < few + 5 * 4000, "{few} {many}");
+        let dense = curve(4000);
+        for grant in [0, 1, many / 4, many / 2, many - 1] {
+            let mut short = Budget::new(grant);
+            let e = read(&dense, &mut Meter::new(&mut short, &stop), None).unwrap_err();
+            assert!(spent(&e) && short.used() <= grant + 4100, "{grant}: {e:?}");
+        }
+        read(&dense, &mut Meter::new(&mut Budget::new(many), &stop), None).unwrap();
+        for after in [1, 5, 20] {
+            let (late, mut all) = (Stop::new(), Budget::unlimited());
+            let meter = &mut Meter::new(&mut all, &late);
+            let e = read(&dense, meter, Some((after, &late))).unwrap_err();
+            assert!(matches!(e, LocalError::Stopped), "{after}: {e:?}");
+        }
     });
 }
 

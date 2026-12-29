@@ -304,6 +304,74 @@ fn a_corner_level_with_another_face_moved_is_not_passed_by_it() {
     }
 }
 
+/// Another such slot, whose side goes further: out by 15.4 it comes past the other arm by 5.5.
+#[test]
+fn a_side_far_past_the_other_arm_is_said_in_each_pose() {
+    let ring = [
+        [0., 0.],
+        [24., 0.],
+        [24., 12.],
+        [18.398423097894394, 12.],
+        [17.332058823764847, 5.279652697594189],
+        [14.18248513755778, 2.8856225692944384],
+        [8., 2.685622569294438],
+        [8.430526542322998, 12.],
+        [0., 12.],
+    ];
+    let want = [
+        [0., 0.],
+        [24., 0.],
+        [24., 12.],
+        [23.863628526392112, 12.],
+        [24.576212246965227, 27.416642348185036],
+        [0., 27.416642348185036],
+    ];
+    for pose in poses() {
+        builds_posed(&ring, &[6, 7], 15.416642348185036, pose, &want, &[(6, 2)]);
+    }
+}
+
+/// A side pushed in to the far edge of the next one, which it uses up, with one end of the prism pushed in too. The
+/// edge further along the outline loses the stretch that the prism's end passed, and no more: nothing is said of the side.
+#[test]
+fn what_the_end_of_the_prism_took_is_not_said_of_a_side() {
+    let ring = [
+        [0.0, 0.0],
+        [26.0, 0.0],
+        [25.714613506801815, 3.0070572967897906],
+        [21.919121191670104, 3.5742550901556784],
+        [21.278835532148364, 5.026375312200946],
+        [17.68313497274348, 5.166400116138512],
+        [17.541480223617217, 7.0081592167643745],
+        [13.51768277968055, 6.573230477856139],
+        [13.880411854320265, 10.673595346622076],
+        [0.0, 10.505705226518458],
+    ];
+    let by = Length::from_mm(-2.931852194267832);
+    let (body, sides) = prism(&ring);
+    let caps: Vec<FaceId> = body
+        .faces()
+        .filter(|f| f.outward_flat().is_some_and(|(_, n)| n.z.abs() > 0.9))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(caps.len(), 2);
+    for cap in caps {
+        for asks in [[(sides[2], by), (cap, by)], [(cap, by), (sides[2], by)]] {
+            let made = with_cx(Proofs::Prove, |cx| {
+                offset_faces(&body, &asks, Join::Extend, cx).unwrap()
+            });
+            let mut kinds = made.report.warnings.iter().map(|w| w.kind);
+            let runs_on = |k| {
+                matches!(
+                    k,
+                    WarningKind::EndRunsOn { .. } | WarningKind::EndRunsOnUnread
+                )
+            };
+            assert!(!kinds.any(runs_on), "{:?}", made.report.warnings);
+        }
+    }
+}
+
 /// The control: a tread and a riser that meet, in each of the poses, with nothing said.
 #[test]
 fn a_tread_and_a_riser_that_meet_say_nothing_in_any_pose() {

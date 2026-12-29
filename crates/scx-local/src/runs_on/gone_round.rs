@@ -42,7 +42,7 @@ use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::same_surface;
 
-use super::over_holes::Holes;
+use super::over_holes::{Holes, corners, walked};
 use super::{End, Meter, Went, flat, star, straight};
 use crate::error::LocalError;
 
@@ -81,7 +81,6 @@ pub(super) enum Sweep {
 }
 
 impl Sweep {
-    /// Whether the face may have passed `p`.
     /// Whether it has passed `p` (module docs), `None` where that is not told.
     fn passed(
         &self,
@@ -540,9 +539,11 @@ impl<'a> End<'a> {
             }
         }
         let line = straight(e);
+        // A crossing with a plane reads a freeform curve through.
+        let walk = walked(curve, [lo, hi]);
         let mut sure = finished.flat;
         for &(at, n) in &finished.planes {
-            meter.spend(1)?;
+            meter.spend(walk)?;
             match crossings(curve, *interval, line, at, n) {
                 Some(ts) => cuts.extend(ts),
                 None => sure = false,
@@ -550,6 +551,7 @@ impl<'a> End<'a> {
         }
         cuts.retain(|t| (lo..=hi).contains(t));
         cuts.sort_by(f64::total_cmp);
+        let cuts = apart(curve, &cuts, self.zone, meter)?;
         let shares: &[f64] = if sure { &[0.5] } else { &[0.25, 0.5, 0.75] };
         let mut rims = None;
         let mut told = Covered::No;
@@ -569,10 +571,6 @@ impl<'a> End<'a> {
             }
         }
         for ([a, b], doubt) in stretches {
-            // What is shorter than the resolution is no lip.
-            if curve.point(a).distance(curve.point(0.5 * (a + b))) <= self.zone {
-                continue;
-            }
             for s in shares {
                 let at = a + s * (b - a);
                 let p = curve.point(at);
@@ -599,7 +597,7 @@ impl<'a> End<'a> {
                 } else {
                     let mut all = Vec::new();
                     for &(at, n) in &finished.rims {
-                        meter.spend(1)?;
+                        meter.spend(walk)?;
                         all.extend(
                             crossings(curve, *interval, line, at, n)
                                 .into_iter()
@@ -612,10 +610,15 @@ impl<'a> End<'a> {
                 // Where the piece may not be covered whole, what is known is the point.
                 let mut asked = vec![at];
                 if sure {
+                    // perf: two searches, and the crossings between are paid for before they are read.
                     let from = rims.partition_point(|&t| t <= a);
-                    let inner = rims.iter().skip(from).copied().take_while(|&t| t < b);
+                    let to = rims.partition_point(|&t| t < b);
+                    let inner = rims.get(from..to).unwrap_or_default();
+                    meter.spend(2 + inner.len())?;
+                    let inner = inner.iter().copied();
                     let stops: Vec<f64> = [a].into_iter().chain(inner).chain([b]).collect();
-                    meter.spend(stops.len())?;
+                    // A crossing at the cut itself bounds no piece: its middle would be that corner.
+                    let stops = apart(curve, &stops, self.zone, meter)?;
                     asked = stops
                         .windows(2)
                         .map(|w| w.iter().sum::<f64>() * 0.5)
@@ -635,6 +638,39 @@ impl<'a> End<'a> {
         }
         Ok(told)
     }
+}
+
+/// `cuts`, in their order, without those that a stretch no longer than `zone` parts from the one before, all of it: two
+/// readings of one corner are one cut. The first and the last stay, so that no length of the curve is left out: what
+/// lay between two such cuts goes with the piece beside it.
+pub(super) fn apart(
+    curve: &Curve,
+    cuts: &[f64],
+    zone: f64,
+    meter: &mut Meter<'_>,
+) -> Result<Vec<f64>, LocalError> {
+    let mut out: Vec<f64> = Vec::with_capacity(cuts.len());
+    for &t in cuts {
+        let Some(&from) = out.last() else {
+            out.push(t);
+            continue;
+        };
+        if from < t {
+            let at = curve.point(from);
+            if corners(curve, [from, t], meter)?.any(|c| c.distance(at) > zone) {
+                out.push(t);
+            }
+        }
+    }
+    if let Some(&end) = cuts.last()
+        && out.last() != Some(&end)
+    {
+        if out.len() > 1 {
+            out.pop();
+        }
+        out.push(end);
+    }
+    Ok(out)
 }
 
 /// Where `curve` over `over`, a line as `line` says, crosses the plane through `at` square to `n`. `None` where
