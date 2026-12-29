@@ -255,6 +255,7 @@ mod hell_chamfer;
 mod hell_rim_chamfer;
 mod hex_nut_corner;
 mod high_dome;
+mod hole_in_a_pin;
 mod hole_rim;
 mod hole_rim_mitre;
 mod hole_rim_on_chamfer;
