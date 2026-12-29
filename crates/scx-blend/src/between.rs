@@ -27,6 +27,11 @@
 //! envelope, using the same polynomial past the ends where necessary. A roll-through
 //! names a height from the chosen end ([`BetweenError::RollsThroughAt`]).
 //!
+//! **Spline walls.** Both sides may be NURBS copies of straight bosses ([`spline`]).
+//! Two convex spline profiles extruded from the same floor to separate coplanar caps
+//! also admit a pair of rounds at one radius, asked without a near point. Their
+//! contact bounds cover the whole height ([`MadeBetween::contact_bound`]).
+//!
 //! **Tapered walls.** A side may be faces of one cone about such an axis instead ([`taper`]),
 //! beside a boss, not beside a flat wall.
 //! The ball then climbs along the walls, and where they draw apart upwards it can cross over
@@ -118,6 +123,7 @@ mod lid;
 mod ridge;
 mod section;
 mod sheet;
+mod spline;
 mod taper;
 mod track;
 mod wall;
@@ -205,6 +211,7 @@ pub struct MadeBetween {
     between: [FaceId; 2],
     ask: usize,
     blend: MadeBlend,
+    contact: Option<[Length; 2]>,
 }
 
 impl MadeBetween {
@@ -225,6 +232,14 @@ impl MadeBetween {
     #[must_use]
     pub const fn ask(&self) -> usize {
         self.ask
+    }
+
+    /// For an extruded spline profile, upper bounds on the separation of the round
+    /// and each supporting wall along the complete contact lines, in [`Self::between`]
+    /// order. Other constructions, including recognized cylinders, return `None`.
+    #[must_use]
+    pub const fn contact_bound(&self) -> Option<[Length; 2]> {
+        self.contact
     }
 
     /// The blend definition.
@@ -258,9 +273,10 @@ struct Asked {
 /// within `cx.doc`'s resolution. Asks that name the same two sides, in either order, are for one
 /// gap; gaps are filled one after another in the order they are first asked.
 ///
-/// "Between" is the gap between two walls that stand apart, each a straight boss wall. It is not
-/// the round along the edge two faces share: [`blend`](crate::blend) makes that one, and sides
-/// that share an edge are refused here ([`BetweenError::SharedEdge`]).
+/// "Between" is the gap between two walls that stand apart. For spline walls use
+/// two cylindrical copies or two convex extrusions as described in the module docs.
+/// For the round along a shared edge use [`blend`](crate::blend). Sides that cross
+/// at an edge are refused here ([`BetweenError::SharedEdge`]).
 ///
 /// The filling ends at the lower of two tops. Tops within the document's resolution of each
 /// other may come out as one face on one plane (the module docs, "Where it ends").
@@ -273,8 +289,9 @@ struct Asked {
 ///   an edge they do not merely touch in, one round alone, a ball that does not reach or rolls
 ///   through (naming a radius that fills the gap, where one was found), walls no ball touches
 ///   or that stand over no common height, another face in the way, no floor under the filling;
-/// - unsupported: a side that is neither a straight or tapered boss wall nor a flat wall along a
-///   straight one's axis, two flat sides, axes that lean to each other, an end on a face that is
+/// - [`BetweenError::Contact`] when refinement cannot prove both contacts of a spline round,
+/// - unsupported: a wall outside the spline and boss pairs above, a flat wall away from
+///   a straight boss, two flat sides, axes that lean to each other, an end on a face that is
 ///   none of those the module docs name or on two that cross in the gap, an end between tapered
 ///   walls that is not square to them, another size or section, an edge that parts a wall in the
 ///   gap, such as a groove's, which leaves two stretches of height to choose from, a ridge
@@ -604,6 +621,15 @@ fn fill_as_asked(
         }
         return taper::fill(body, sides, gap, asks, budget, cx);
     }
+    if sides.iter().any(Vec::is_empty) {
+        return Err(BetweenError::NoFaces);
+    }
+    if sides.iter().flatten().all(|&id| {
+        body.face(id)
+            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    }) {
+        return spline::fill(body, sides, gap, asks, budget, cx);
+    }
     if taper::is_tapered(body, sides) {
         return taper::fill(body, sides, gap, asks, budget, cx);
     }
@@ -763,6 +789,7 @@ impl Place<'_> {
                 between: feet.map(|(on, _)| on),
                 ask,
                 blend: MadeBlend::Rolled(blend),
+                contact: None,
             });
         }
         Ok(Filled {

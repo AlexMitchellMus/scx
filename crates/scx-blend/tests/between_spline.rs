@@ -1,0 +1,223 @@
+// Written for solidcorex. Apache-2.0.
+//! Issue 610. A cylinder stored as a spline and a pair of quartic walls
+//! whose contact points and added volume are known independently.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+use core::f64::consts::PI;
+
+use scx_base::error::ErrorKind;
+use scx_blend::{BetweenError, MadeBlend, blend_between};
+use scx_bodyq::{nurbs_twin, nurbs_twin_of};
+use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId, Located};
+use scx_num::budget::Stop;
+use scx_num::fmath;
+use scx_num::vector3d::Vec3;
+use scx_nurbs::Approach;
+use scx_planar::Segment;
+use scx_surface::Surface;
+
+use crate::between_faces::{ask, refused, run, tangent_to_both, walls};
+use crate::between_lids::{post, stood};
+use crate::sc::b3::{close, extrude_on, full_clean, mm, p2, p3, plane_xy, shells, vol};
+
+#[test]
+fn the_same_added_volume_through_the_seam() {
+    let foot = fmath::atan2(15.0, 20.0);
+    for (left, right) in [
+        (0.0, PI),
+        (foot, PI - foot),
+        (-foot, PI + foot),
+        (0.3, 1.9),
+        (PI, 0.0),
+    ] {
+        let what = format!("seams at {left}, {right}");
+        let plain = stood(&[
+            post(0.0, 15.0, [0.0, 30.0], left),
+            post(40.0, 15.0, [0.0, 30.0], right),
+        ]);
+        let sides = [
+            walls(&plain, [0.0, 0.0], 15.0),
+            walls(&plain, [40.0, 0.0], 15.0),
+        ];
+        let ids = [sides[0][0], sides[1][0]];
+        let asks = [ask(sides, 10.0)];
+        let straight = run(&plain, &asks).unwrap();
+        let added = vol(straight.body()) - vol(&plain);
+        close(added, 3_748.963_723, 1e-6, &what);
+        let net = nurbs_twin_of(&plain, &ids).unwrap();
+        assert_eq!(net.rewritten.len(), 2);
+        let out = run(&net.body, &asks).unwrap();
+        full_clean(out.body(), &what);
+        close(vol(out.body()) - vol(&net.body), added, 1e-6, &what);
+        assert_eq!(out.made.len(), 2);
+        assert_ne!(out.made[0].face(), out.made[1].face());
+        for made in &out.made {
+            assert_eq!(made.between(), ids);
+            assert_eq!(made.ask(), 0);
+            tangent_to_both(out.body(), made, 10.0, &what);
+        }
+    }
+}
+
+#[test]
+fn a_twin_with_net_caps_and_plate() {
+    let plain = stood(&[
+        post(0.0, 15.0, [0.0, 30.0], 0.0),
+        post(40.0, 15.0, [0.0, 30.0], PI),
+    ]);
+    let sides = [
+        walls(&plain, [40.0, 0.0], 15.0),
+        walls(&plain, [0.0, 0.0], 15.0),
+    ];
+    let net = nurbs_twin(&plain, &[]).unwrap().body;
+    let out = run(&net, &[ask(sides, 10.0)]).unwrap();
+    full_clean(out.body(), "whole twin");
+    close(
+        vol(out.body()) - vol(&net),
+        3_748.963_723,
+        1e-6,
+        "whole twin",
+    );
+}
+
+/// x = ±g(y) for g = 9/4 + 7 y²/72 + y⁴/5184 over -9..9.
+/// The five Bernstein coefficients below use y = 18 u - 9.
+/// g(6) = 6 and g'(6) = 4/3. At y = ±6 the outward normals point
+/// to (0, ±14), ten millimetres from either wall.
+fn profiles() -> (Brep, [FaceId; 2]) {
+    let one = |sign: f64| {
+        let x = 11.390_625 * sign;
+        let mut rim = Segment::bezier(&[
+            p2(x, -9.0),
+            p2(0.984_375 * sign, -4.5),
+            p2(0.890_625 * sign, 0.0),
+            p2(0.984_375 * sign, 4.5),
+            p2(x, 9.0),
+        ])
+        .unwrap();
+        if sign > 0.0 {
+            rim = rim.reversed();
+        }
+        let a = p2(sign * 28.0, rim.end().y);
+        let b = p2(sign * 28.0, rim.start().y);
+        extrude_on(
+            &plane_xy(),
+            vec![
+                rim,
+                Segment::line(rim.end(), a),
+                Segment::line(a, b),
+                Segment::line(b, rim.start()),
+            ],
+            vec![],
+            0.0,
+            30.0,
+        )
+    };
+    let body = stood(&[one(-1.0), one(1.0)]);
+    let face = |sign: f64| {
+        body.faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Nurbs(_))
+                    && f.surface().point(p2(0.5, 15.0)).x * sign > 0.0
+            })
+            .unwrap()
+            .id()
+    };
+    let ids = [face(-1.0), face(1.0)];
+    (body, ids)
+}
+
+#[test]
+fn both_actual_contacts_between_the_ends_are_inside_the_reported_bounds() {
+    let (b, [left, right]) = profiles();
+    // Four integrals of g over 0..6 less two circular segments of half-chord 6.
+    let added = 30.0 * (4.0 * (13.5 + 7.0 + 0.3) + 96.0 - 200.0 * fmath::asin(0.6));
+    for ids in [[left, right], [right, left]] {
+        let out = run(&b, &[ask(ids.map(|id| vec![id]), 10.0)]).unwrap();
+        let body = out.body();
+        full_clean(body, "quartic walls");
+        assert_eq!(shells(body), 1);
+        close(vol(body) - vol(&b), added, 1e-6, "quartic walls");
+        assert_eq!(out.made.len(), 2);
+        let mut signs = Vec::new();
+        for m in &out.made {
+            assert_eq!(m.between(), ids);
+            assert_eq!(m.ask(), 0);
+            let round = body.face(m.face()).unwrap();
+            let Surface::Cylinder(c) = round.surface() else {
+                panic!("missing round")
+            };
+            assert_eq!(c.radius(), mm(10.0));
+            let sign = c.frame().origin().y.signum();
+            signs.push(sign);
+            let MadeBlend::Rolled(def) = m.blend() else {
+                panic!("missing definition")
+            };
+            let bounds = m.contact_bound().unwrap();
+            for ((id, support), limit) in ids.into_iter().zip(def.supports()).zip(bounds) {
+                let kept = out.done.changes.faces.kept(id);
+                assert_eq!(kept.len(), 2);
+                assert!(limit <= body.resolution().approx());
+                let edge = round
+                    .uses()
+                    .find(|u| u.edge().fins().any(|f| kept.contains(&f.face)))
+                    .unwrap();
+                let wall = edge
+                    .edge()
+                    .uses_on(|f| kept.contains(&f.id()))
+                    .next()
+                    .unwrap();
+                assert_eq!(support.surface(), b.face(id).unwrap().surface());
+                let x = if id == left { -6.0 } else { 6.0 };
+                for z in [0.0, 3.7, 11.3, 16.9, 27.1, 30.0] {
+                    let p = round.surface().point(edge.uv_at(z));
+                    let q = wall.face().surface().point(wall.uv_at(z));
+                    assert!(p.distance(q) <= limit.mm(), "{p:?} {q:?} {limit:?}");
+                    assert!(q.distance(p3(x, sign * 6.0, z)) < 1e-8);
+                    let n =
+                        |s: &Surface, uv| Vec3::from(s.normal(uv, [Approach::Above; 2]).unwrap());
+                    assert!(
+                        (n(round.surface(), edge.uv_at(z))
+                            + n(support.surface(), support.rail().point(z)))
+                        .length()
+                            < 1e-8
+                    );
+                    assert!(def.spine().point(z).distance(p3(0.0, 14.0 * sign, z)) < 1e-8);
+                }
+            }
+        }
+        assert!(signs.contains(&1.0) && signs.contains(&-1.0));
+    }
+}
+
+#[test]
+fn failed_refinement_names_the_wall_and_the_allowance() {
+    let (b, ids) = profiles();
+    let e = refused(&b, &[ask(ids.map(|id| vec![id]), 1.0)]);
+    let BetweenError::Contact { face, limit } = e else {
+        panic!("{e:?}")
+    };
+    assert!(ids.contains(&face));
+    assert_eq!(limit, b.resolution().approx());
+    assert_eq!(e.loci(), face.loci());
+    assert!(e.to_string().contains("contact"));
+}
+
+#[test]
+fn proof_shares_the_operations_budget_and_stop() {
+    let (b, ids) = profiles();
+    let asks = [ask(ids.map(|id| vec![id]), 10.0)];
+    let within = |stop: &Stop| {
+        let settings = Settings::new().with_budget(1);
+        let doc = Document::default();
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        blend_between(&b, &asks, &mut cx).unwrap_err().kind()
+    };
+    let stop = Stop::new();
+    assert_eq!(within(&stop), ErrorKind::Exhausted);
+    stop.set();
+    assert_eq!(within(&stop), ErrorKind::Cancelled);
+}
