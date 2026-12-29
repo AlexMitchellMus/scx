@@ -8171,9 +8171,12 @@ pub(crate) fn spindle_torus(s: &Surface, over: &Extent2d) -> Option<scx_surface:
 ///   ([`general::SpindlePair::meridians_cross_by`]): the crossing of the seams is a point of both
 ///   faces, and one place with the touch. The general method takes the node there; the traced form
 ///   keeps it beside the point, with a piece of branch between them shorter than the resolution;
-/// - a rim of a face's extent runs by it within the resolution, and the face has no vertex there:
-///   the extent reaches it and the face, a tip whose rim is its valleys' lowest point, does not. At
-///   a vertex the crossing's branches end on the face itself;
+/// - a rim of a face's extent runs by it within the resolution, the face has no vertex there, and the
+///   rim is an end of the surface itself, past which no window opens ([`opened`]). Any other such rim is
+///   opened past the touch ([`spindle_windows`]), the node is inside the window as any other, and the
+///   branches are cut where they cross the face's own edges: a tip whose rim is its valleys' lowest
+///   point does not reach the touch its extent does (PF11523). At a vertex the crossing's branches
+///   end on the face itself;
 /// - its widest circle, where its net is cut, does so but not through it to rounding: two parts
 ///   whose centres stand a hair apart along an axis.
 fn spindle_pair(
@@ -8221,7 +8224,14 @@ fn spindle_pair(
                 *slot = seam;
             }
             let rise = |v: f64| (at(over.x_min(), v) - torus.origin).dot(torus.axis);
-            let rims = [rise(over.y_min()), rise(over.y_max())];
+            let ends = [over.y_min(), over.y_max()];
+            let shut = opened(s, over, [true; 2]).map_or([true; 2], |[low, high]| {
+                [low >= over.y_min(), high <= over.y_max()]
+            });
+            let rims = (ends.into_iter().zip(shut))
+                .filter(|(_, shut)| *shut)
+                .map(|(v, _)| rise(v));
+            let rims: Vec<f64> = rims.collect();
             let by_a_line = |p: Point3| {
                 let widest = pair.off_parallel(p, k, 0.0);
                 seam.is_some_and(|q| pair.off_meridian(p, k, q) <= one_place)
@@ -8334,6 +8344,19 @@ fn up_to_corners(f: Face<'_>, over: Extent2d) -> Extent2d {
 /// work, far more than the squares that hold the node and far less than the face's other half.
 const PAST: f64 = 0.125;
 
+/// The ends of `over` along the axis of `s`, each moved out by [`PAST`] of the extent where `past` says
+/// so, as far as the surface runs; `None` where that has no ends.
+fn opened(s: &Surface, over: &Extent2d, past: [bool; 2]) -> Option<[f64; 2]> {
+    let ParamDomain::Bounded(whole) = s.domain().v else {
+        return None;
+    };
+    let [low, high] = past.map(|p| if p { PAST * over.y_length() } else { 0.0 });
+    Some([
+        (over.y_min() - low).max(whole.min()),
+        (over.y_max() + high).min(whole.max()),
+    ])
+}
+
 /// The windows two faces are traced over: their boxes, but for a pair read by the difference of its
 /// tori's forms ([`spindle_pair`]) a face's extent along its axis is opened by [`PAST`] of itself
 /// at an end of its box that runs through a place the two touch at.
@@ -8364,23 +8387,15 @@ fn spindle_windows(
     let mut out = boxes;
     for (k, ((f, over), torus)) in faces.iter().zip(&mut out).zip(pair.tori()).enumerate() {
         let s = f.surface();
-        let ParamDomain::Bounded(whole) = s.domain().v else {
-            continue;
-        };
         let by_a_touch = |v: f64| {
             let on = s.point(Point2::new(over.x_min(), v)) - torus.origin;
             let rise = on.dot(torus.axis);
             (touches.iter()).any(|t| pair.off_parallel(t.at, k, rise) <= zone)
         };
-        let past = PAST * over.y_length();
-        let low = if by_a_touch(over.y_min()) { past } else { 0.0 };
-        let high = if by_a_touch(over.y_max()) { past } else { 0.0 };
-        if let Some(wide) = Extent2d::from_bounds(
-            over.x_min(),
-            (over.y_min() - low).max(whole.min()),
-            over.x_max(),
-            (over.y_max() + high).min(whole.max()),
-        ) && low + high > 0.0
+        let past = [by_a_touch(over.y_min()), by_a_touch(over.y_max())];
+        if past != [false; 2]
+            && let Some([low, high]) = opened(s, over, past)
+            && let Some(wide) = Extent2d::from_bounds(over.x_min(), low, over.x_max(), high)
         {
             *over = wide;
         }
