@@ -88,6 +88,9 @@ pub(crate) struct FaceIntegral {
     pub(crate) edges: f64,
     /// Whether every gap the closure rests on is proved ([`crate::Mass::gaps_proved`]).
     pub(crate) gaps_proved: bool,
+    /// The area of the strips between the trims and the edges, each as wide as its gap is recorded
+    /// or was seen ([`crate::axial::strip_area`]).
+    pub(crate) strips: f64,
     /// [`Owed::StripArea`] where a strip's area error is no bound ([`crate::Mass::area_owed`]).
     pub(crate) area_owed: Option<Owed>,
     /// [`Owed::ScxRetry`] where [`integrate`]'s second attempt made the integral:
@@ -3518,7 +3521,20 @@ fn attempt(
     let periods = (domain.u.period(), domain.v.period());
     let Boundary {
         pieces, corners, ..
-    } = pieces_over(face, periods, &near.trims, strip, |_| Ok(()))?;
+    } = pieces_over(
+        face,
+        periods,
+        &near.trims,
+        // In its own frame a patch is read to its trims alone: what its recorded gaps can carry
+        // there is in its error ([`crate::axial`]), and the edges stand in the world.
+        |u| native.is_none().then(|| strip(u)).flatten(),
+        |_| Ok(()),
+    )?;
+    let corners = if native.is_none() {
+        corners
+    } else {
+        Vec::new()
+    };
 
     // Each piece's samples: the extents, the base, the lengths and the crossings.
     let mut sampled = Vec::with_capacity(pieces.len());
@@ -3551,6 +3567,7 @@ fn attempt(
     let mut error = [0.0; MAX_COMPONENTS];
     let mut edges = 0.0;
     let mut gaps_proved = true;
+    let mut strips = 0.0;
     let mut area_owed = None;
     if pieces.is_empty() || !(u_lo <= u_hi && v_lo <= v_hi) {
         return Ok(FaceIntegral {
@@ -3562,6 +3579,7 @@ fn attempt(
             error,
             edges: 0.0,
             gaps_proved: true,
+            strips: 0.0,
             area_owed: None,
             owed: None,
         });
@@ -4036,6 +4054,7 @@ fn attempt(
             } = strip_error(surface, (p, &ends), &strip, found, asked, meter)
                 .map_err(|f| fail(at, f))?;
             gaps_proved &= proved;
+            strips += crate::axial::strip_area(wide, length);
             if !covered {
                 area_owed = Some(Owed::StripArea);
             }
@@ -4163,6 +4182,7 @@ fn attempt(
         error,
         edges,
         gaps_proved,
+        strips,
         area_owed,
         owed: missed.then_some(Owed::MissedRun),
     })
@@ -5262,6 +5282,7 @@ mod tests {
             error: [0.0; MAX_COMPONENTS],
             edges: 0.0,
             gaps_proved: true,
+            strips: 0.0,
             area_owed: Some(Owed::StripArea),
             owed: None,
         };

@@ -6,13 +6,15 @@
 //! of magnitude. Put zero height on the floor, even when the cone was built
 //! from its apex. Turn the moments only after integrating the local field.
 
-use scx_brep::{Brep, Face, FaceId, FaceSide, UseGeom};
-use scx_curve::Curve2;
+use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId, FaceSide, UseGeom};
+use scx_curve::{Curve, Curve2};
+use scx_num::cert::Recorded;
 use scx_num::frame::{AXIS_TOLERANCE, Frame};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cone, Sphere, Surface};
 
 use crate::body::volume_sign;
+use crate::closure;
 use crate::face::FaceIntegral;
 use crate::integrand::{MONOMIALS, Set};
 use crate::kronrod::MAX_COMPONENTS;
@@ -29,6 +31,10 @@ pub(crate) struct Axial {
     pub(crate) level: f64,
     /// How far the stored floor can stand from the zero of the field.
     floor_error: f64,
+    /// The highest any point of the body stands from the zero of the field, where a use of it
+    /// records a gap; zero for a body with none. What a face's strips can carry of the volume is
+    /// their area times this.
+    stands: f64,
     surface: Surface,
     size: f64,
     /// The farthest two points of the body can be apart, by the ball or by its box.
@@ -107,16 +113,23 @@ impl Axial {
         if !wall {
             return Ok(None);
         }
-        // Preserve the usual strip and corner closure wherever any use
-        // or edge records a gap. Inspect each use once, including its edge.
+        // A gap recorded on a use or its edge leaves a strip between the faces, no wider than the
+        // gap and as long as the edge. In this frame no more flows through it than its area times
+        // the height it stands at. Inspect each use once, including its edge.
+        let mut strips = 0.0_f64;
         let mut charted = false;
         let offset = floor.filter(|&(_, at)| at != frame.origin());
         let mut rim = None;
         for g in body.faces() {
             for u in g.uses() {
                 step()?;
-                if u.bound().is_some() || u.edge().accuracy().is_some() {
-                    return Ok(None);
+                let of = |r: Option<&Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
+                let gap = of(u.bound()) + of(u.edge().accuracy());
+                if gap > 0.0 {
+                    let Some(length) = length(u.edge()) else {
+                        return Ok(None);
+                    };
+                    strips += strip_area(gap, length);
                 }
                 if let Some((cap, _)) = offset
                     && g.id() == f.id()
@@ -145,7 +158,35 @@ impl Axial {
             (Some(_), None) => return Ok(None),
             (None, _) => None,
         };
-        Ok(Self::patch(body, f, frame, floor))
+        let Some(mut own) = Self::patch(body, f, frame, floor) else {
+            return Ok(None);
+        };
+        if strips > 0.0 {
+            let Some(height) = own.height(f) else {
+                return Ok(None);
+            };
+            own.stands = height;
+            // Read in the world a flux rounds by the size of the coordinates times the box's
+            // sides. Where the strips can carry more than that, as beside an ordinary body, the
+            // usual closure along them is the closer reading, and is taken instead.
+            if strips * height > in_world(body) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(own))
+    }
+
+    /// No point of the body stands farther from the floor along the axis: the walls run between
+    /// the floor and the patch's trims.
+    fn height(&self, f: Face<'_>) -> Option<f64> {
+        Some(match &self.surface {
+            Surface::Cone(c) => {
+                let v = f.uv_box()?.y_interval();
+                let at = |v: f64| (v * c.sense().sign() - self.level).abs();
+                at(v.min()).max(at(v.max())) + self.floor_error
+            }
+            _ => self.size,
+        })
     }
 
     /// The shared rim gives the floor's height h in the cone chart. Moving the
@@ -192,6 +233,7 @@ impl Axial {
             frame: zero,
             level,
             floor_error,
+            stands: 0.0,
             surface,
             size,
             reach,
@@ -202,6 +244,29 @@ impl Axial {
         (face.id() == self.id).then_some((&self.surface, self.size))
     }
 
+    /// Whether `face` is the patch and a use of the body records a gap: the patch's trims alone
+    /// then say nothing of how its edges stand, and its area is read in the world as well
+    /// ([`Self::close`]).
+    pub(crate) fn open(&self, face: Face<'_>) -> bool {
+        self.stands > 0.0 && face.id() == self.id
+    }
+
+    /// Takes from `world`, the patch's area read in the world and closed onto its edges, all that
+    /// is of the area and its edges. After [`Self::restore`], which takes the strips' share of the
+    /// volume from them.
+    pub(crate) fn close(set: Set, world: &FaceIntegral, r: &mut FaceIntegral) {
+        r.gaps_proved &= world.gaps_proved;
+        if set.area_terms() > 0 {
+            (r.value[0], r.error[0]) = (world.value[0], world.error[0]);
+            r.edges = world.edges;
+            r.area_owed = world.area_owed;
+        }
+        r.owed = r.owed.or(world.owed);
+    }
+
+    /// `strips` is the area of the strips between `face`'s trims and its edges, each as wide as its
+    /// gap is recorded or was seen.
+    ///
     /// Keep a passive wall's area terms. On the active face restore the
     /// integrals in world axes. Gives the way from `about` to the point they are
     /// then about, for the usual shift.
@@ -210,6 +275,7 @@ impl Axial {
         face: Face<'_>,
         set: Set,
         about: Point3,
+        strips: f64,
         r: &mut FaceIntegral,
     ) -> Vec3 {
         let active = face.id() == self.id;
@@ -241,6 +307,18 @@ impl Axial {
             if !active || constant {
                 *v = 0.0;
                 *e = 0.0;
+            }
+        }
+        if self.stands > 0.0 && strips > 0.0 {
+            // No more passes through a strip than its area times the height it stands at, each
+            // further degree of a moment at most `reach` more. A patch's area moments lack its
+            // strips too; a passive face's are closed as ever.
+            for (i, (e, k)) in r.error.iter_mut().zip(set.powers()).enumerate() {
+                if i >= start && k > 0 {
+                    *e += (1..k).fold(strips * self.stands, |a, _| a * self.reach);
+                } else if i < start && active {
+                    *e += (0..k).fold(strips, |a, _| a * self.reach);
+                }
             }
         }
         if !active {
@@ -300,6 +378,34 @@ impl Axial {
     }
 }
 
+/// The area of a strip no wider than `gap` along an edge `length` long, its two ends, where the
+/// trims need not meet, included.
+pub(crate) fn strip_area(gap: f64, length: f64) -> f64 {
+    gap * (length + 4.0 * gap)
+}
+
+/// The length of a line, circle or ellipse arc, rounded up; `None` for any other edge.
+fn length(edge: Edge<'_>) -> Option<f64> {
+    match edge.shape() {
+        EdgeShape::Collapsed => Some(0.0),
+        EdgeShape::Curve { curve, interval } => {
+            let (a, b) = (interval.min(), interval.max());
+            matches!(curve, Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_))
+                .then(|| closure::speed_of(curve, a, b) * (b - a) * (1.0 + gamma(8)))
+        }
+    }
+}
+
+/// The rounding of a flux read in world coordinates, at least: one of the farthest coordinate
+/// times the area of the box's largest side.
+fn in_world(body: &Brep) -> f64 {
+    body.bounding_box().map_or(0.0, |b| {
+        let side = b.max_length();
+        let far = b.max().to_vec().max_dimension();
+        f64::EPSILON * far.max(b.min().to_vec().max_dimension()).max(side) * side * side
+    })
+}
+
 /// What a reference off by `d` along each axis adds to the errors: `d` times the moment a degree
 /// lower, with the field's power of `z`.
 fn lever(d: f64, r: &mut FaceIntegral) {
@@ -343,14 +449,15 @@ fn turn(rows: [Vec3; 3], v: &mut [f64; MAX_COMPONENTS]) {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::panic)]
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::float_cmp)]
 
     use std::sync::Arc;
 
     use scx_brep::op::Scratch;
-    use scx_brep::{Brep, Document, EdgeShape};
+    use scx_brep::{Brep, Document};
+    use scx_curve::Circle;
     use scx_num::budget::{Budget, Stop};
-    use scx_num::cert::{Basis, Recorded};
+    use scx_num::cert::Basis;
     use scx_num::units::{Accuracy, Length};
     use scx_testkit::bodies::made::bored_cone;
 
@@ -417,6 +524,83 @@ mod tests {
         assert_eq!(top.value, read(&mut Scratch::new(), 4.0).value);
         let change = 4.0 * core::f64::consts::PI * (25.0 - 4.0);
         assert!((base.value[1] - top.value[1] - change).abs() <= base.error[1] + top.error[1]);
+    }
+
+    /// A cone's rim standing `4e-10` off its surface, near the origin, where the body is read in the
+    /// world, and ten kilometres up its axis, where its flux is read about the floor. Both say how far
+    /// the edges are off, as [`crate::area`] does, and close the area onto them. The strip beside the
+    /// rim counts at the gap that is there, though its record says less.
+    #[test]
+    fn a_rim_off_the_cone_is_told_wherever_the_flux_is_read() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let acc = RelAccuracy::new(1e-8).unwrap();
+        let read = |z: f64, off: f64, record: f64| {
+            let frame = Frame::WORLD.offset(z).unwrap();
+            let whole = bored_cone(&frame, mm(5.0), mm(2.0), mm(4.0), &doc).unwrap();
+            let b = if off == 0.0 {
+                whole
+            } else {
+                let mut d = whole.clone().into_draft();
+                let rim = whole
+                    .edges()
+                    .find_map(|e| match e.shape() {
+                        EdgeShape::Curve {
+                            curve: Curve::Circle(c),
+                            interval,
+                        } if c.radius().mm() == 5.0 => Some((e.id(), *c, *interval)),
+                        _ => None,
+                    })
+                    .unwrap();
+                let (id, c, interval) = rim;
+                let wider = Circle::new(*c.frame(), mm(5.0 + off), c.sense()).unwrap();
+                let edge = d.edge_mut(id).unwrap();
+                edge.shape = EdgeShape::Curve {
+                    curve: Curve::Circle(wider),
+                    interval,
+                };
+                edge.accuracy = Some(Arc::new(Recorded {
+                    acc: Accuracy::new(mm(record)).unwrap(),
+                    basis: Basis::Measured,
+                }));
+                d.finish(&doc).map_err(|u| u.cause).unwrap().0
+            };
+            let own = Axial::of(&b, || Ok::<(), ()>(())).unwrap();
+            assert_eq!(own.is_some(), off == 0.0 || z > 0.0, "{z}, {off}");
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut budget = Budget::unlimited();
+            let a = crate::area(&b, acc, &mut scratch, &mut budget, &stop).unwrap();
+            let v = volume(&b, acc, &mut scratch, &mut budget, &stop).unwrap();
+            let m = mass(&b, &MassSpec::new(acc), &mut scratch, &mut budget, &stop).unwrap();
+            assert_eq!(m.area_edges, a.edges, "{z}, {off}");
+            assert!((m.area - a.value).abs() <= f64::EPSILON * a.value * 8.0);
+            assert_eq!(m.gaps_proved, a.gaps_proved, "{z}, {off}");
+            let exact = core::f64::consts::PI * 36.0;
+            for (got, error) in [(v.value, v.error), (m.volume, m.error.volume)] {
+                // the body itself is that much larger, as its rim or its cone is meant
+                let either = off * core::f64::consts::TAU * 5.0 * 4.0;
+                assert!(
+                    (got - exact).abs() <= error + either,
+                    "{z}, {off}: {got} ± {error}"
+                );
+            }
+            (m, v.error)
+        };
+        // off along the cone's normal by 0.8 of it, along the whole rim; the floor holds the rim
+        let expect = 0.8 * 4e-10 * core::f64::consts::TAU * 5.0;
+        for z in [0.0, 1e7] {
+            let (plain, _) = read(z, 0.0, 0.0);
+            assert_eq!((plain.area_edges, plain.gaps_proved), (0.0, true));
+            for record in [5e-10, 1e-10] {
+                let (m, v) = read(z, 4e-10, record);
+                let edges = m.area_edges;
+                assert!((edges - expect).abs() <= 1e-3 * expect, "{z}: {edges:e}");
+                if z > 0.0 {
+                    // at least the rim's strip times the way up to the top
+                    assert!(m.error.volume >= 4.0 * expect && v >= 4.0 * expect);
+                }
+            }
+        }
     }
 
     /// Every record read is a step, on a body turned down at its last edge as on one taken, and the

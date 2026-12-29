@@ -11,6 +11,7 @@ use scx_check::{Scope, check};
 use scx_make::{block, cone, cylinder, sphere};
 use scx_mass::{Mass, MassError, MassSpec, Placement, RelAccuracy, mass, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Basis;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -195,12 +196,26 @@ fn cone_ring(
 
 /// Check the two integrals separately. The rounding allowance scales with the
 /// area of the annulus and the coordinates stored, never with the empty disc.
-fn ring_reading(b: &Brep, [r, h, bore]: [f64; 3], far: f64, case: &str) -> (f64, f64) {
+///
+/// `gap` is the only gap a use may record, and only as one nobody proved.
+fn ring_reading(b: &Brep, [r, h, bore]: [f64; 3], far: f64, gap: f64, case: &str) -> (f64, f64) {
     let acc = RelAccuracy::new(1e-9).unwrap();
     let g = r - bore;
     let exact = PI * h * g * g * (1.0 - 2.0 * g / (3.0 * r));
     let area = PI * g * (r + bore);
-    let limit = 16.0 * f64::EPSILON * (r + h + far) * area;
+    for u in b.faces().flat_map(scx_brep::Face::uses) {
+        let Some(r) = u.bound() else { continue };
+        let (at, basis) = (r.acc.length().mm(), &r.basis);
+        assert!(
+            at <= gap && matches!(basis, Basis::Deferred { .. }),
+            "{case}: {at:e} {basis:?}"
+        );
+    }
+    assert!(b.edges().all(|e| e.accuracy().is_none()), "{case}");
+    // Such a gap can carry no more than the strips along the six rims, as high as the ring; with
+    // none recorded nothing is allowed for.
+    let strips = 6.01 * 2.0 * PI * r * gap * h * g / r;
+    let limit = 16.0 * f64::EPSILON * (r + h + far) * area + strips;
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let budget = || Budget::new(1 << 32);
@@ -220,12 +235,13 @@ fn a_thin_ring_measures_the_same_from_the_apex_or_the_base() {
     let doc = Document::default();
     let sizes = [30000.0, 40000.0, 30000.0 - 2e-5];
     let angle = 0.6131;
-    for proofs in [Proofs::Sample, Proofs::Prove] {
+    // what a sampled Boolean records on a use it did not prove; a proved one records nothing
+    for (proofs, gap) in [(Proofs::Sample, 9.765_625e-9), (Proofs::Prove, 0.0)] {
         for seams in [[0.0, angle], [angle, 0.0], [0.0, 0.0], [angle, angle]] {
             for apex in [false, true] {
                 let b = cone_ring(doc, proofs, sizes, seams, apex);
                 let case = format!("{proofs:?}, seams {seams:?}, apex first {apex}");
-                let (m, v) = ring_reading(&b, sizes, 0.0, &case);
+                let (m, v) = ring_reading(&b, sizes, 0.0, gap, &case);
                 // With coincident seams some moves fail the independent shell
                 // orientation check before measurement (#2473). Exercise all
                 // three moves for both orders of the distinct seams.
@@ -239,7 +255,8 @@ fn a_thin_ring_measures_the_same_from_the_apex_or_the_base() {
                 };
                 for a in moves {
                     let copy = moved(&b, a, doc);
-                    let (x, y) = ring_reading(&copy, sizes, a.translation_part().length(), &case);
+                    let (x, y) =
+                        ring_reading(&copy, sizes, a.translation_part().length(), gap, &case);
                     assert!((x - m).abs() <= 1e-9 * m, "{case} {a:?}: {m} to {x}");
                     assert!((y - v).abs() <= 1e-9 * v, "{case} {a:?}: {v} to {y}");
                 }
