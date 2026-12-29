@@ -1807,3 +1807,25 @@ fn a_leaning_mirror_swaps_the_sides_at_any_size() {
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
+
+/// #1460: a mirror stretched so far after a turn that its determinant's products vanish is refused
+/// as singular and the draft left as it was, not taken for a map that is no mirror.
+#[test]
+fn a_mirror_stretched_too_far_after_a_turn_is_refused() {
+    let b = body(Kind::Block, 0, 2);
+    let stretch = Affine::from_axes(
+        Vec3::X * -1e150,
+        Vec3::Y * 1e-150,
+        Vec3::Z * 1e-150,
+        Point3::ORIGIN,
+    );
+    let mut d = b.edit();
+    let said = d.transform(&(stretch * rigid()), &doc());
+    assert_eq!(said, Err(TransformError::MapSingular));
+    let (same, _) = d.finish(&doc()).unwrap();
+    assert!(
+        same.faces()
+            .zip(b.faces())
+            .all(|(f, g)| f.record() == g.record())
+    );
+}

@@ -630,6 +630,11 @@ fn on_surfaces(rec: Arc<Recorded>) -> Arc<Recorded> {
 /// number at all (#1460). So the image of each axis is first scaled by the power of two that takes
 /// its largest entry to 1 or more and below 2: exact but for entries far below that one, and no
 /// change of the sign.
+///
+/// The products are then no smaller than those of [`Affine::is_regular`], which scales all three
+/// images by one power of two, and round by no more than it allows for. So where the sign could
+/// be lost still, one row of the map so far above the others that the products vanish or the
+/// images nearly in one plane, the map isn't proved regular and never comes here.
 fn mirrors(a: &Affine) -> bool {
     let [x, y, z] = [a.x_axis(), a.y_axis(), a.z_axis()].map(|v| {
         let largest = v.to_array().iter().fold(0.0_f64, |m, c| m.max(c.abs()));
@@ -2615,5 +2620,42 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
+    }
+
+    /// Scales that differ after a turn: every image has its large entry in one row, and the
+    /// products vanish where the other two rows are small enough. Each such map is refused as not
+    /// proved regular before a mirror is asked for, and of those that pass each is told right.
+    #[test]
+    fn a_mirror_that_stretches_after_a_turn_is_told_or_refused() {
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(0.3, -0.5, 0.8), 0.74)
+            .unwrap_or(Affine::IDENTITY);
+        assert_ne!(turn, Affine::IDENTITY);
+        let after = |[x, y, z]: [f64; 3]| {
+            Affine::from_axes(Vec3::X * x, Vec3::Y * y, Vec3::Z * z, Point3::ORIGIN) * turn
+        };
+        assert!(!after([-1e150, 1e-150, 1e-150]).is_regular(0.0).is_yes());
+        let (mut told, mut refused) = (0, 0);
+        for i in 0..=165 {
+            for j in 0..=165 {
+                // the small rows down to 1e-330 of the large one
+                let small = [i, j].map(|e| fmath::powi(10.0, 150 - 2 * e));
+                for large in 0..3 {
+                    for sign in [-1.0, 1.0] {
+                        let mut rows = [0.0; 3];
+                        rows[(large + 1) % 3] = small[1];
+                        rows[(large + 2) % 3] = small[0];
+                        rows[large] = sign * 1e150;
+                        let a = after(rows);
+                        if a.is_regular(0.0).is_yes() {
+                            told += 1;
+                            assert_eq!(mirrors(&a), sign < 0.0, "{rows:?}");
+                        } else {
+                            refused += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(told > 50_000 && refused > 50_000, "{told} {refused}");
     }
 }
