@@ -644,12 +644,10 @@ fn aligned(pieces: &[Piece], radius: f64, near: f64) -> Option<(Vec<Piece>, f64)
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::Ordering::Relaxed;
 
     use scx_nurbs::KnotVector;
 
     use super::*;
-    use crate::geom::bounded::tests::LOOKED_AT;
 
     /// What `tilt` says, with nothing that ends it.
     fn free(piece: &CurvePiece, rounded: Rounded) -> f64 {
@@ -710,17 +708,13 @@ mod tests {
             scaled: false,
             budget: &mut budget,
             stop: &stop,
+            looked_at: 0,
         };
-        LOOKED_AT.store(0, Relaxed);
         let made = pieces(&moved, &mut feet).unwrap();
         let [drawn] = &made[..] else {
             panic!("{made:?}")
         };
-        (
-            drawn.piece.clone(),
-            drawn.written.rounded,
-            LOOKED_AT.load(Relaxed),
-        )
+        (drawn.piece.clone(), drawn.written.rounded, feet.looked_at)
     }
 
     /// The weights are looked at once, where the curve is made, and each range between knots is paid
@@ -741,7 +735,6 @@ mod tests {
             let lean = tilt(&long, rounded, &mut spend).unwrap();
             assert!(lean > 0.0 && lean < 1e-6, "{lean}");
             assert_eq!(spent, 2 * count);
-            assert_eq!(LOOKED_AT.load(Relaxed), looked, "again");
         }
     }
 

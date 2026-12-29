@@ -683,6 +683,8 @@ impl<'a> Work<'a> {
             scaled: reader.scaled,
             budget: all.as_mut().unwrap_or(&mut own),
             stop: cx.stop,
+            #[cfg(test)]
+            looked_at: 0,
         };
         let pieces = if let Some(p) = e.record("EDGE_CURVE") {
             let curve = reference(id, p, 3)?;

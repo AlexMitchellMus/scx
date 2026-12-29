@@ -103,6 +103,9 @@ pub(crate) struct Feet<'a> {
     pub scaled: bool,
     pub budget: &'a mut Budget,
     pub stop: &'a Stop,
+    /// How many weights were looked at for [`Rounded::uneven`].
+    #[cfg(test)]
+    pub looked_at: usize,
 }
 
 impl Feet<'_> {
@@ -161,7 +164,7 @@ pub(crate) fn pieces(c: &geom::Curve, feet: &mut Feet<'_>) -> Made {
                 ends: [trim_1, trim_2].map(|t| point_of(t)),
                 curve: is_own(under),
                 off: off_1.max(off_2),
-                rounded: placed(under, feet.scaled)?.1,
+                rounded: placed(under, feet)?.1,
             };
             between(g, ends, written, *sense == same, feet.near)
         }
@@ -185,7 +188,7 @@ pub(crate) fn pieces(c: &geom::Curve, feet: &mut Feet<'_>) -> Made {
                     let Curve::Nurbs(n) = curve(c)? else {
                         return Err(NotMade::Bad(GeomCause::Unbounded));
                     };
-                    written.rounded = rounded(c, &n, feet.scaled);
+                    written.rounded = rounded(c, &n, feet);
                     if n.knot_vector().is_clamped() {
                         let of = |p: Option<&[f64; 3]>| p.map(|p| Point3::from_array(*p));
                         written.ends = [of(n.points().first()), of(n.points().last())];
@@ -234,15 +237,15 @@ fn at_own_parameter(c: &geom::Curve) -> Result<Curve, NotMade> {
 }
 
 /// The curve of `c`, and how far the points that it is made of are off ([`Written::rounded`]).
-fn placed(c: &geom::Curve, scaled: bool) -> Result<(Curve, Rounded), NotMade> {
+fn placed(c: &geom::Curve, feet: &mut Feet<'_>) -> Result<(Curve, Rounded), NotMade> {
     match c {
-        geom::Curve::SurfaceCurve { curve_3d, .. } => placed(curve_3d, scaled),
-        geom::Curve::Trimmed { basis, .. } => placed(basis, scaled),
+        geom::Curve::SurfaceCurve { curve_3d, .. } => placed(curve_3d, feet),
+        geom::Curve::Trimmed { basis, .. } => placed(basis, feet),
         geom::Curve::Replica {
             parent,
             transformation: o,
         } => {
-            let (from, off) = placed(parent, scaled)?;
+            let (from, off) = placed(parent, feet)?;
             let map = crate::products::operator(o).ok_or(NotMade::Bad(GeomCause::Placement))?;
             let to = replica_curve(&from, o)?;
             let off = carried(&map, off, &from, &to);
@@ -251,7 +254,7 @@ fn placed(c: &geom::Curve, scaled: bool) -> Result<(Curve, Rounded), NotMade> {
         _ => {
             let made = curve(c)?;
             let off = match &made {
-                Curve::Nurbs(n) => rounded(c, n, scaled),
+                Curve::Nurbs(n) => rounded(c, n, feet),
                 _ => Rounded::default(),
             };
             Ok((made, off))
@@ -261,17 +264,17 @@ fn placed(c: &geom::Curve, scaled: bool) -> Result<(Curve, Rounded), NotMade> {
 
 /// How far the points of `made`, the spline or the polyline `c` of the file, are off
 /// ([`Written::rounded`]).
-fn rounded(c: &geom::Curve, made: &NurbsCurve<3>, scaled: bool) -> Rounded {
+fn rounded(c: &geom::Curve, made: &NurbsCurve<3>, feet: &mut Feet<'_>) -> Rounded {
     let given = match c {
         geom::Curve::BSpline(b) => &b.points,
         geom::Curve::Polyline(points) => points,
         _ => return Rounded::default(),
     };
-    let uneven = uneven(made);
+    let uneven = uneven(made, feet);
     // Some may be left out, or where the knots do not end the curve be others, between those given.
     let mut rest = given.iter();
     let own = made.points().iter().all(|p| rest.any(|g| g == p));
-    let unit = if scaled { 1.0 } else { 0.0 };
+    let unit = if feet.scaled { 1.0 } else { 0.0 };
     let steps = if own {
         0.0
     } else {
@@ -294,13 +297,19 @@ fn rounded(c: &geom::Curve, made: &NurbsCurve<3>, scaled: bool) -> Rounded {
 }
 
 /// How many times its least weight the greatest of `n` is ([`Rounded::uneven`]).
-fn uneven(n: &NurbsCurve<3>) -> Option<f64> {
+#[cfg_attr(
+    not(test),
+    expect(unused_variables, reason = "tests count what is looked at")
+)]
+fn uneven(n: &NurbsCurve<3>, feet: &mut Feet<'_>) -> Option<f64> {
     let (lo, hi) = n
         .weights()?
         .iter()
         .fold((f64::INFINITY, 0.0_f64), |(lo, hi), w| {
             #[cfg(test)]
-            tests::LOOKED_AT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            {
+                feet.looked_at += 1;
+            }
             (lo.min(w.abs()), hi.max(w.abs()))
         });
     Some(hi / lo)
@@ -498,7 +507,7 @@ impl<'c> Base<'c> {
         feet: &mut Feet<'_>,
     ) -> Made {
         let g = at_own_parameter(self.curve)?;
-        let (_, rounded) = placed(self.curve, feet.scaled)?;
+        let (_, rounded) = placed(self.curve, feet)?;
         let [(t1, off_1), (t2, off_2)] = [self.at(&g, ts[0], feet)?, self.at(&g, ts[1], feet)?];
         let ends = [t1, t2];
         let written = Written {
@@ -671,13 +680,4 @@ pub(crate) fn made_of(p: &CurvePiece) -> usize {
 /// Whether the search for a foot ended by the caller's stop.
 pub(crate) fn stopped(e: &NotMade) -> bool {
     matches!(e, NotMade::Bad(GeomCause::Curve(CurveError::Stopped)))
-}
-
-#[cfg(test)]
-pub(crate) mod tests {
-    use std::sync::atomic::AtomicUsize;
-
-    /// How many weights were looked at for [`Rounded::uneven`](super::Rounded::uneven), by a test that
-    /// has the process to itself.
-    pub(crate) static LOOKED_AT: AtomicUsize = AtomicUsize::new(0);
 }

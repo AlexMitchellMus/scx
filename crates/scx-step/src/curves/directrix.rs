@@ -321,6 +321,8 @@ impl Directrix<'_> {
                 scaled: self.source.scaled,
                 budget: &mut left,
                 stop: cx.stop,
+                #[cfg(test)]
+                looked_at: 0,
             };
             let pieces = bounded::pieces(&part, &mut feet);
             self.work.budget = Some(left);
