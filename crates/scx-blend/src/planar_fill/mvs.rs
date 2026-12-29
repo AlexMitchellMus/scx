@@ -19,6 +19,7 @@ use scx_algo::bernstein::{Bernstein2, binomial};
 use scx_num::dense::{AffineSolutions, affine_solutions, least_squares, triangular_factor};
 use scx_num::fmath;
 use scx_num::matrix::Matrix;
+use scx_num::qp::{DenseRows, QpOutcome, dual_qp};
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 
 use super::{
@@ -36,10 +37,17 @@ const ALPHA_ONE_CONVEXITY: f64 = 5.0 / 16.0;
 /// Fuller symmetric quintic spring curve parameter (`7/16`) tried when tight one-convexity
 /// setbacks require a gentler corner transition alongside `O(v^4)` plane contact matching.
 const ALPHA_ONE_CONVEXITY_TIGHT: f64 = 7.0 / 16.0;
-/// Symmetric quintic spring curve parameter (`7/16`, inner control points 7/8 of the way to
-/// rail crossing `X`) for mixed-convexity corners: sweeps cleanly outside reflex corners with
-/// milder Gaussian curvature than `1/2`.
-const ALPHA_MIXED: f64 = 7.0 / 16.0;
+/// Symmetric quintic spring curve parameter (`5/16`, the unique minimum-bending-energy spring
+/// curve, `w_x ≈ 0.488`) for mixed-convexity corners.
+const ALPHA_MIXED: f64 = ALPHA_ONE_CONVEXITY;
+/// Default central polynomial degree for mixed-convexity corners: degree 8 gives the
+/// non-recoil quadratic programme enough freedom to eliminate both the backward undercut and
+/// S-curve inflection without concentrating bending at the central saddle.
+const MVS_MIXED_DEGREE: usize = 8;
+/// Dimensionless triharmonic-to-bending energy ratio used on mixed-convexity corners:
+/// bending energy (`int |D^2 S|^2 dA`) suppresses the Gibbs recoil of pure triharmonic energy,
+/// while a small scale-invariant third-derivative term keeps curvature variation smooth.
+const MIXED_D3_RATIO: f64 = 0.015;
 /// Columns per side constrained to lie on each adjacent face plane (G2 contact).
 const FACE_COLS: usize = 3;
 /// Columns per side constrained when the round's end section itself has 4 columns on each face
@@ -288,6 +296,87 @@ fn sections_have_face_cols(sides: &[FillSide], cols: usize, tolerance: f64) -> b
         })
 }
 
+/// Returns each side's convexity (`Some(true)` convex, `Some(false)` concave, `None` sharp edge)
+/// from the signed distance of its section midpoint to its first face.
+fn side_convexities(sides: &[FillSide]) -> Vec<Option<bool>> {
+    sides
+        .iter()
+        .map(|side| {
+            if side.section.len() <= 1 {
+                return None;
+            }
+            let q = side.section.len().checked_sub(1)?;
+            let half = (0..q).fold(1.0, |h, _| h * 0.5);
+            let mut mid = [0.0; 4];
+            for (c, h) in side.section.iter().enumerate() {
+                let s = binomial(q, c) * half;
+                for (m, x) in mid.iter_mut().zip(h) {
+                    *m += s * x;
+                }
+            }
+            let [x, y, z, w] = mid;
+            Some(side.face.distance(Point3::new(x / w, y / w, z / w)) < 0.0)
+        })
+        .collect()
+}
+
+/// Identifies odd-convexity sides whose convexity differs from both adjacent sides, returning
+/// `(side_index, flare_sign)` with `+1.0` for a convex round flaring outward toward concave
+/// neighbors and `-1.0` for a concave round flaring inward toward convex neighbors.
+fn odd_convexity_sides(sides: &[FillSide]) -> Vec<(usize, f64)> {
+    let n = sides.len();
+    let convex = side_convexities(sides);
+    let mut out = Vec::new();
+    for m in 0..n {
+        if let (Some(c), Some(prev), Some(next)) = (
+            convex.get(m).copied().flatten(),
+            convex.get((m + n - 1) % n).copied().flatten(),
+            convex.get((m + 1) % n).copied().flatten(),
+        ) && c != prev
+            && c != next
+        {
+            out.push((m, if c { 1.0 } else { -1.0 }));
+        }
+    }
+    out
+}
+
+/// Evaluates the unit outward normal of round `side`'s end section at parameter `v` in `[0, 1]`,
+/// orthogonal to `side.toward` and oriented to agree with the bisector of its two adjacent faces.
+fn section_outward_normal(
+    rail: &Rail,
+    toward: Vec3,
+    f0_normal: Vec3,
+    f1_normal: Vec3,
+    v: f64,
+) -> Option<Vec3> {
+    let q = rail.h0.len().checked_sub(1)?;
+    let bv = bern_val(q, v);
+    let bv1 = bern_deriv(q, v, 1);
+    let mut h = [0.0; 4];
+    let mut hd = [0.0; 4];
+    for ((&pt, &b0), &b1) in rail.h0.iter().zip(&bv).zip(&bv1) {
+        for c in 0..4 {
+            h[c] += b0 * pt[c];
+            hd[c] += b1 * pt[c];
+        }
+    }
+    let w = h[3];
+    if w.abs() < 1e-12 {
+        return None;
+    }
+    let p = Vec3::new(h[0] / w, h[1] / w, h[2] / w);
+    let dp = Vec3::new(
+        (hd[0] - p.x * hd[3]) / w,
+        (hd[1] - p.y * hd[3]) / w,
+        (hd[2] - p.z * hd[3]) / w,
+    );
+    let n = toward.cross(dp);
+    let ref_dir = f0_normal + f1_normal;
+    let n = if n.dot(ref_dir) >= 0.0 { n } else { -n };
+    n.normalized().map(scx_num::math::UnitVec3::as_vec)
+}
+
 /// 3D variational Minimum-Variation Surface (MVS) order-2 (G2) fill for a planar corner of
 /// arbitrary convexity.
 ///
@@ -304,9 +393,14 @@ pub(crate) fn mvs_fill_g2(
 ) -> Result<PlanarFill, FillError> {
     if certify::axis(sides).is_none() {
         let mut last = Err(refuse(PlanarFillRefusal::NetTurnsBack));
-        for degree in MVS_DEGREE..=9 {
-            match mvs_fill_g2_one(sides, tolerance, work, ALPHA_MIXED, degree, FACE_COLS) {
-                Err(FillError::Planar(PlanarFillRefusal::NetTurnsBack)) => continue,
+        for degree in [MVS_MIXED_DEGREE, 9, 7, MVS_DEGREE] {
+            match mvs_fill_g2_one(sides, tolerance, work, ALPHA_MIXED, degree, FACE_COLS, true) {
+                Err(FillError::Planar(
+                    PlanarFillRefusal::NetTurnsBack
+                    | PlanarFillRefusal::MayFold
+                    | PlanarFillRefusal::NoInteriorMap
+                    | PlanarFillRefusal::ReachesFace,
+                )) => continue,
                 other => {
                     last = other;
                     break;
@@ -322,6 +416,7 @@ pub(crate) fn mvs_fill_g2(
         ALPHA_ONE_CONVEXITY,
         MVS_DEGREE,
         FACE_COLS,
+        false,
     );
     if let Ok(ref fill) = first
         && fill.shaped
@@ -335,7 +430,7 @@ pub(crate) fn mvs_fill_g2(
             (ALPHA_ONE_CONVEXITY_TIGHT, 8),
             (ALPHA_ONE_CONVEXITY, 7),
         ] {
-            match mvs_fill_g2_one(sides, tolerance, work, alpha, degree, FACE_COLS_G3) {
+            match mvs_fill_g2_one(sides, tolerance, work, alpha, degree, FACE_COLS_G3, false) {
                 Ok(fill) if fill.shaped => return Ok(fill),
                 Ok(fill) => {
                     if fallback.is_err() {
@@ -358,6 +453,7 @@ fn mvs_fill_g2_one(
     alpha: f64,
     d: usize,
     face_cols: usize,
+    is_mixed: bool,
 ) -> Result<PlanarFill, FillError> {
     let n = sides.len();
     if n < 3 {
@@ -635,11 +731,29 @@ fn mvs_fill_g2_one(
         return Err(refuse(PlanarFillRefusal::NoInteriorMap));
     }
 
-    // Assemble scale-invariant 3rd-derivative MVS energy rows in the affine subspace.
+    // Assemble scale-invariant energy rows in the affine subspace.
+    // On one-convexity corners, minimize pure triharmonic MVS energy `int |D^3 S|^2 dA`.
+    // On mixed-convexity corners, minimize scale-invariant thin-plate bending energy
+    // `int |D^2 S|^2 dA` plus `MIXED_D3_RATIO * mean_chord * int |D^3 S|^2 dA` (suppressing
+    // triharmonic recoil and keeping saddle curvature mild at any model scale).
     let free = directions.len();
     let cols = free + 1;
     let mut e_flat: Vec<f64> = Vec::new();
+    let sqrt2 = sqrt(2.0);
     let sqrt3 = sqrt(3.0);
+    #[allow(clippy::cast_precision_loss)]
+    let mean_chord: f64 = springs
+        .b3d
+        .iter()
+        .zip(springs.b3d.iter().cycle().skip(1))
+        .map(|(&b, &bn)| (bn - b).length())
+        .sum::<f64>()
+        / (n as f64);
+    let (d2_weight, d3_weight) = if is_mixed {
+        (1.0 / mean_chord.max(1.0e-6), MIXED_D3_RATIO)
+    } else {
+        (0.0, 1.0)
+    };
 
     let push_energy_row = |e_flat: &mut Vec<f64>,
                            c: usize,
@@ -655,14 +769,17 @@ fn mvs_fill_g2_one(
         Ok(())
     };
 
-    // Setback patch MVS energy (physical-length third-derivative seminorm: int |D^3 S|^2 dA).
+    // Setback patch energy (physical-length seminorms: D^3 and, for mixed corners, D^2).
     for sb in &sb_builds {
         let qv = sb.qv;
         let area_rt = sqrt(sb.lu * sb.lv);
-        let w_uuu = area_rt / (sb.lu * sb.lu * sb.lu);
-        let w_uuv = sqrt3 * area_rt / (sb.lu * sb.lu * sb.lv);
-        let w_uvv = sqrt3 * area_rt / (sb.lu * sb.lv * sb.lv);
-        let w_vvv = area_rt / (sb.lv * sb.lv * sb.lv);
+        let w_uuu = d3_weight * area_rt / (sb.lu * sb.lu * sb.lu);
+        let w_uuv = d3_weight * sqrt3 * area_rt / (sb.lu * sb.lu * sb.lv);
+        let w_uvv = d3_weight * sqrt3 * area_rt / (sb.lu * sb.lv * sb.lv);
+        let w_vvv = d3_weight * area_rt / (sb.lv * sb.lv * sb.lv);
+        let w_uu = d2_weight * area_rt / (sb.lu * sb.lu);
+        let w_uv = d2_weight * sqrt2 * area_rt / (sb.lu * sb.lv);
+        let w_vv = d2_weight * area_rt / (sb.lv * sb.lv);
         // the fixed rows' points, one coordinate at a time
         let mut base_coords: [Vec<f64>; 3] = Default::default();
         for (c, coord) in base_coords.iter_mut().enumerate() {
@@ -692,7 +809,7 @@ fn mvs_fill_g2_one(
                 let inv_w4 = inv_w2 * inv_w2;
                 let s = sqrt(wu * wv);
 
-                // the 1D v-weights of the 4 third-derivative functionals
+                // the 1D v-weights of the derivative functionals
                 let mut kv0 = Vec::with_capacity(qv + 1);
                 let mut kv1 = Vec::with_capacity(qv + 1);
                 let mut kv2 = Vec::with_capacity(qv + 1);
@@ -713,14 +830,10 @@ fn mvs_fill_g2_one(
                             * inv_w4,
                     );
                 }
-                let ops: [(&[f64], &[f64], f64); 4] = [
-                    (&bu3, &kv0, s * w_uuu),
-                    (&bu2, &kv1, s * w_uuv),
-                    (&bu1, &kv2, s * w_uvv),
-                    (&bu, &kv3, s * w_vvv),
-                ];
-                for (u_op, v_op, mult) in ops {
-                    // rows 3..=5 move with the monomials, rows 0..=2 are the fixed base
+                let mut push_op = |u_op: &[f64],
+                                   v_op: &[f64],
+                                   mult: f64|
+                 -> Result<(), FillError> {
                     let (u_fixed, u_moved) = u_op.split_at(3.min(u_op.len()));
                     let zv: Vec<f64> = sb
                         .z_mono
@@ -741,23 +854,36 @@ fn mvs_fill_g2_one(
                             .fold(0.0, |acc, (&ui, row)| acc + ui * dot_from(0.0, v_op, row));
                         push_energy_row(&mut e_flat, c, &zv, e0_val, mult)?;
                     }
+                    Ok(())
+                };
+                if d3_weight > 0.0 {
+                    for (u_op, v_op, mult) in [
+                        (bu3.as_slice(), kv0.as_slice(), s * w_uuu),
+                        (bu2.as_slice(), kv1.as_slice(), s * w_uuv),
+                        (bu1.as_slice(), kv2.as_slice(), s * w_uvv),
+                        (bu.as_slice(), kv3.as_slice(), s * w_vvv),
+                    ] {
+                        push_op(u_op, v_op, mult)?;
+                    }
+                }
+                if d2_weight > 0.0 {
+                    for (u_op, v_op, mult) in [
+                        (bu2.as_slice(), kv0.as_slice(), s * w_uu),
+                        (bu1.as_slice(), kv1.as_slice(), s * w_uv),
+                        (bu.as_slice(), kv2.as_slice(), s * w_vv),
+                    ] {
+                        push_op(u_op, v_op, mult)?;
+                    }
                 }
             }
         }
     }
 
-    // Central patches MVS energy (rotation-invariant triharmonic seminorm on the regular n-gon).
+    // Central patches energy (rotation-invariant seminorms on the regular n-gon).
     let quads = central_quads(&verts)?;
-    #[allow(clippy::cast_precision_loss)]
-    let mean_chord: f64 = springs
-        .b3d
-        .iter()
-        .zip(springs.b3d.iter().cycle().skip(1))
-        .map(|(&b, &bn)| (bn - b).length())
-        .sum::<f64>()
-        / (n as f64);
     let l_c = (mean_chord / chord_2d).max(1.0e-6);
-    let wc_scale = 1.0 / (l_c * l_c);
+    let wc_scale = d3_weight / (l_c * l_c);
+    let wc_bend = d2_weight / l_c;
     for &(vq, mq, mp) in &quads {
         for &(u, wu) in &GAUSS5 {
             for &(v, wv) in &GAUSS5 {
@@ -809,14 +935,52 @@ fn mvs_fill_g2_one(
                         0.0
                     });
                 }
-                for (arr, mult) in [
-                    (&dxxx, s),
-                    (&dxxy, sqrt3 * s),
-                    (&dxyy, sqrt3 * s),
-                    (&dyyy, s),
-                ] {
-                    for c in 0..3 {
-                        push_energy_row(&mut e_flat, c, arr, 0.0, mult)?;
+                if d3_weight > 0.0 {
+                    for (arr, mult) in [
+                        (&dxxx, s),
+                        (&dxxy, sqrt3 * s),
+                        (&dxyy, sqrt3 * s),
+                        (&dyyy, s),
+                    ] {
+                        for c in 0..3 {
+                            push_energy_row(&mut e_flat, c, arr, 0.0, mult)?;
+                        }
+                    }
+                }
+                if d2_weight > 0.0 {
+                    let sb2 = sqrt(wu * wv * jac) * wc_bend;
+                    let mut dxx = Vec::with_capacity(nm);
+                    let mut dxy = Vec::with_capacity(nm);
+                    let mut dyy = Vec::with_capacity(nm);
+                    #[allow(clippy::cast_precision_loss)]
+                    for &(a, b) in &mono {
+                        let (fa, fb) = (a as f64, b as f64);
+                        dxx.push(if a >= 2 {
+                            fa * (fa - 1.0)
+                                * fmath::powi(x, (a - 2) as i32)
+                                * fmath::powi(y, b as i32)
+                        } else {
+                            0.0
+                        });
+                        dxy.push(if a >= 1 && b >= 1 {
+                            fa * fb
+                                * fmath::powi(x, (a - 1) as i32)
+                                * fmath::powi(y, (b - 1) as i32)
+                        } else {
+                            0.0
+                        });
+                        dyy.push(if b >= 2 {
+                            fb * (fb - 1.0)
+                                * fmath::powi(x, a as i32)
+                                * fmath::powi(y, (b - 2) as i32)
+                        } else {
+                            0.0
+                        });
+                    }
+                    for (arr, mult) in [(&dxx, sb2), (&dxy, sqrt2 * sb2), (&dyy, sb2)] {
+                        for c in 0..3 {
+                            push_energy_row(&mut e_flat, c, arr, 0.0, mult)?;
+                        }
                     }
                 }
             }
@@ -835,8 +999,67 @@ fn mvs_fill_g2_one(
     }
     let m_mat = Matrix::from_row_major(rhs.len(), free, m_flat)
         .map_err(|_| defect("the MVS fill's reduced matrix"))?;
-    let Some(t_sol) = least_squares(&m_mat, &rhs, 1.0e-12) else {
+    let Some(least) = least_squares(&m_mat, &rhs, 1.0e-12) else {
         return Err(refuse(PlanarFillRefusal::NoInteriorMap));
+    };
+
+    // Non-undercut / non-recoil second-difference inequalities on mixed-convexity setback patches.
+    // Because each setback patch's weight `W(u, v) = w_m(v) > 0` is constant in `u`, the linear
+    // inequality `(Q_{r+2}(v) - 2 Q_{r+1}(v) + Q_r(v)) . d >= 0` in the affine unknowns `t` is
+    // exact and keeps `dQ/du . d` monotonically non-decreasing (no backward recoil, no overhang,
+    // and no S-curve inflection).
+    let (c_flat, c_rhs) = if is_mixed {
+        mixed_non_recoil_rows(
+            &local,
+            &rails,
+            &springs,
+            &sb_builds,
+            &quads,
+            &mono,
+            d,
+            nm,
+            nvars,
+            &origin,
+            &directions,
+        )?
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    let t_sol = if c_rhs.is_empty() {
+        least
+    } else {
+        let met = c_flat.chunks(free).zip(&c_rhs).all(|(row, &b)| {
+            let at_v: f64 = row.iter().zip(&least).map(|(a, t)| a * t).sum();
+            at_v - b >= -graph::QP_TOL * (1.0 + b.abs())
+        });
+        if met {
+            least
+        } else {
+            let (mut gm, mut g) = (vec![0.0; free * free], vec![0.0; free]);
+            for (row, rr) in m_mat.as_slice().chunks(free).zip(&rhs) {
+                for ((gi, gmi), &ri) in g.iter_mut().zip(gm.chunks_mut(free)).zip(row) {
+                    *gi -= ri * rr;
+                    for (gij, &rj) in gmi.iter_mut().zip(row) {
+                        *gij += ri * rj;
+                    }
+                }
+            }
+            let gm_mat = Matrix::from_row_major(free, free, gm)
+                .map_err(|_| defect("the MVS fill's QP Hessian"))?;
+            let c_mat = Matrix::from_row_major(c_rhs.len(), free, c_flat)
+                .map_err(|_| defect("the MVS fill's QP constraints"))?;
+            let rows = DenseRows::new(&c_mat, &c_rhs).ok_or(defect("the MVS fill's QP rows"))?;
+            match dual_qp(&gm_mat, &g, &rows, 1.0e-11)
+                .map_err(|_| defect("the MVS fill's quadratic programme"))?
+                .outcome
+            {
+                QpOutcome::Solved(t) => t,
+                QpOutcome::Infeasible { .. } | QpOutcome::NotDefinite => {
+                    return Err(refuse(PlanarFillRefusal::NoInteriorMap));
+                }
+            }
+        }
     };
 
     let mut x_sol = origin;
@@ -964,4 +1187,218 @@ fn central_quads(verts: &[P2]) -> Result<Vec<(P2, P2, P2)>, FillError> {
             Ok((vq, mq, mp))
         })
         .collect()
+}
+
+/// Assembles linear second-difference non-recoil constraints `C t >= b` for every setback patch
+/// of a mixed-convexity corner.
+///
+/// On an odd-convexity side (differing in convexity from both adjacent sides), the flare sign is
+/// `+1` for a convex round flaring outward toward concave neighbors and `-1` for a concave round
+/// flaring inward toward convex neighbors. On every other side, the flare sign is taken from the
+/// projection of the linear spring chord `b_m (1 - v) + b_{m+1} v - Q_0(v)` onto the round's unit
+/// outward normal `n(v)` whenever that projection is clearly nonzero.
+#[allow(clippy::too_many_arguments)]
+fn mixed_non_recoil_rows(
+    local: &[FillSide],
+    rails: &[Rail],
+    springs: &Springs,
+    sb_builds: &[SetbackBuild],
+    quads: &[(P2, P2, P2)],
+    mono: &[(usize, usize)],
+    d: usize,
+    nm: usize,
+    nvars: usize,
+    origin: &[f64],
+    directions: &[Vec<f64>],
+) -> Result<(Vec<f64>, Vec<f64>), FillError> {
+    let n = local.len();
+    let odd_list = odd_convexity_sides(local);
+    let mut c_flat = Vec::new();
+    let mut c_rhs = Vec::new();
+    const V_LO: f64 = 0.25;
+    const V_HI: f64 = 0.75;
+    const V_STEPS: usize = 6;
+
+    for m in 0..n {
+        let sb = at(sb_builds, m)?;
+        let rail = at(rails, m)?;
+        let side = at(local, m)?;
+        let f0n = side.face.normal;
+        let f1n = at(local, (m + 1) % n)?.face.normal;
+        let n_mid = (f0n + f1n)
+            .normalized()
+            .map(scx_num::math::UnitVec3::as_vec);
+        let qv = sb.qv;
+        let bm = *at(&springs.b3d, m)?;
+        let bn = *at(&springs.b3d, (m + 1) % n)?;
+        let odd_sign = odd_list.iter().find(|&&(om, _)| om == m).map(|&(_, s)| s);
+        let row0 = sb
+            .base
+            .chunks(qv + 1)
+            .next()
+            .ok_or(defect("a setback patch's base row"))?;
+
+        for k in 0..=V_STEPS {
+            #[allow(clippy::cast_precision_loss)]
+            let v = V_LO + (V_HI - V_LO) * (k as f64) / (V_STEPS as f64);
+            let vw = bern_val(qv, v);
+            let Some(nv) = section_outward_normal(rail, side.toward, f0n, f1n, v).or(n_mid) else {
+                continue;
+            };
+            let flare_sign = if let Some(s) = odd_sign {
+                s
+            } else {
+                let b_lin = bm * (1.0 - v) + bn * v;
+                let mut h0v = [0.0; 4];
+                for (pt, &wv) in row0.iter().zip(&vw) {
+                    for c in 0..4 {
+                        h0v[c] += wv * pt[c];
+                    }
+                }
+                let q0v = Vec3::new(h0v[0] / h0v[3], h0v[1] / h0v[3], h0v[2] / h0v[3]);
+                let chord = b_lin - q0v;
+                let proj = chord.dot(nv);
+                if proj.abs() <= 0.1 * chord.length() {
+                    continue;
+                }
+                proj.signum()
+            };
+            let d_arr = (nv * flare_sign).to_array();
+            // Enforce (Q_{ri+2}(v) - 2 Q_{ri+1}(v) + Q_{ri}(v)) . (flare_sign * nv) >= 0 for ri = 1..=3.
+            // Because Q_2 - Q_1 is along `toward` (orthogonal to `nv`), ri = 1 simplifies to
+            // (Q_3(v) - Q_2(v)) . dir >= 0 (no initial recoil).
+            for ri in 1..=3usize {
+                let weights_u: [(usize, f64); 3] = [(ri, 1.0), (ri + 1, -2.0), (ri + 2, 1.0)];
+                let mut base_val = 0.0;
+                for (c, &dc) in d_arr.iter().enumerate() {
+                    if dc == 0.0 {
+                        continue;
+                    }
+                    let mut sum_u = 0.0;
+                    for (r_idx, wu) in weights_u {
+                        let row = sb
+                            .base
+                            .chunks(qv + 1)
+                            .nth(r_idx)
+                            .ok_or(defect("a setback patch's base row"))?;
+                        let val_v: f64 = vw.iter().zip(row).map(|(&wv, pt)| wv * pt[c]).sum();
+                        sum_u += wu * val_v;
+                    }
+                    base_val += dc * sum_u;
+                }
+                let mut grad_x = vec![0.0; nvars];
+                for (j, zj) in sb.z_mono.iter().enumerate() {
+                    let mut sum_u = 0.0;
+                    for (r_idx, wu) in weights_u {
+                        if r_idx < 3 {
+                            continue;
+                        }
+                        let row = zj
+                            .chunks(qv + 1)
+                            .nth(r_idx)
+                            .ok_or(defect("a setback patch's monomial row"))?;
+                        sum_u += wu * dot_from(0.0, &vw, row);
+                    }
+                    if sum_u == 0.0 {
+                        continue;
+                    }
+                    for (c, &dc) in d_arr.iter().enumerate() {
+                        *at_mut(&mut grad_x, c * nm + j)? = dc * sum_u;
+                    }
+                }
+                let o_val = base_val + dot_from(0.0, &grad_x, origin);
+                for dir in directions {
+                    c_flat.push(dot_from(0.0, &grad_x, dir));
+                }
+                c_rhs.push(-o_val);
+            }
+        }
+    }
+    // Same-convexity face containment: for any face between two rounds of the same convexity,
+    // keep every free setback control point and every central patch control point on the
+    // material side of that face plane so `saddle::clear_of_faces` holds directly.
+    let convex = side_convexities(local);
+    let before_conv = convex.iter().cycle().skip(n.saturating_sub(1));
+    for (m, ((side, after), before)) in local.iter().zip(&convex).zip(before_conv).enumerate() {
+        let (Some(a), Some(b)) = (*after, *before) else {
+            continue;
+        };
+        if a != b {
+            continue;
+        }
+        // `out = +1` for convex-convex (stay inside: `(p - pt).n <= 0`), `-1` for concave-concave.
+        let sign = if a { -1.0 } else { 1.0 };
+        let n_dir = side.face.normal * sign;
+        let d_arr = n_dir.to_array();
+        let rhs_plane = (side.face.point - Point3::ORIGIN).dot(n_dir);
+
+        // Setback patches: rows 3..=5, all columns (skipping columns pinned onto this exact plane).
+        for (sm, sb) in sb_builds.iter().enumerate() {
+            let qv = sb.qv;
+            let is_low_face = sm == m;
+            let is_high_face = (sm + 1) % n == m;
+            for ri in 3..=ACROSS_G2 {
+                for ci in 0..=qv {
+                    if (is_low_face && ci < FACE_COLS) || (is_high_face && ci > qv - FACE_COLS) {
+                        continue;
+                    }
+                    let w_ci = *at(&sb.w_row, ci)?;
+                    let idx = ri * (qv + 1) + ci;
+                    let mut grad_x = vec![0.0; nvars];
+                    for (j, zj) in sb.z_mono.iter().enumerate() {
+                        let zv = *at(zj, idx)?;
+                        if zv == 0.0 {
+                            continue;
+                        }
+                        for (c, &dc) in d_arr.iter().enumerate() {
+                            *at_mut(&mut grad_x, c * nm + j)? = dc * zv;
+                        }
+                    }
+                    let o_val = dot_from(0.0, &grad_x, origin);
+                    for dir in directions {
+                        c_flat.push(dot_from(0.0, &grad_x, dir));
+                    }
+                    c_rhs.push(w_ci * rhs_plane - o_val);
+                }
+            }
+        }
+
+        // Central patches: all Bernstein control points on each bilinear quad.
+        for &(vq, mq, mp) in quads {
+            let bilinear = |c: [f64; 4]| Bernstein2::new(1, 1, c.to_vec()).map_err(algebra);
+            let sx = bilinear([0.0, mp[0], mq[0], vq[0]])?;
+            let sy = bilinear([0.0, mp[1], mq[1], vq[1]])?;
+            let (px, py) = (powers(&sx, d)?, powers(&sy, d)?);
+            let basis_eval: Vec<Vec<f64>> = mono
+                .iter()
+                .map(|&(aa, bb)| {
+                    Ok(product(&px, &py, aa, bb)?
+                        .elevate(d, d)
+                        .map_err(algebra)?
+                        .coefficients()
+                        .to_vec())
+                })
+                .collect::<Result<_, FillError>>()?;
+            let n_pts = (d + 1) * (d + 1);
+            for pi in 0..n_pts {
+                let mut grad_x = vec![0.0; nvars];
+                for (j, bz) in basis_eval.iter().enumerate() {
+                    let zv = *at(bz, pi)?;
+                    if zv == 0.0 {
+                        continue;
+                    }
+                    for (c, &dc) in d_arr.iter().enumerate() {
+                        *at_mut(&mut grad_x, c * nm + j)? = dc * zv;
+                    }
+                }
+                let o_val = dot_from(0.0, &grad_x, origin);
+                for dir in directions {
+                    c_flat.push(dot_from(0.0, &grad_x, dir));
+                }
+                c_rhs.push(rhs_plane - o_val);
+            }
+        }
+    }
+
+    Ok((c_flat, c_rhs))
 }

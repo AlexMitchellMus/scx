@@ -97,11 +97,12 @@ fn the_step_is_filled_with_equal_curvature_across_its_inner_sides() {
     let fill = filled(&sides);
     assert_eq!(fill.degree, 8);
     // mixed-convexity corners route through `mvs::mvs_fill_g2`, keeping the reflex face's
-    // spring curve sweeping cleanly outward with exact symmetry across `x = z`
+    // spring curve sweeping cleanly outward with exact symmetry across `x = z` and zero
+    // setback undercut / recoil
     let centre: [f64; 3] = [
-        0.246_700_230_835_634_53,
-        0.889_238_769_435_972_9,
-        0.246_700_230_835_637_3,
+        0.275_568_335_926_400_5,
+        1.291_410_313_974_197_7,
+        0.275_568_335_926_466_23,
     ];
     assert!((centre[0] - centre[2]).abs() < 1e-12);
     for (a, b) in fill.nets[3].pts[0].iter().zip(centre) {

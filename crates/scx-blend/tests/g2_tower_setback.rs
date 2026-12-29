@@ -242,6 +242,108 @@ fn gaussian_k_range(b: &Brep, faces: &[FaceId]) -> (f64, f64) {
     (kmin, kmax)
 }
 
+/// Outward normal `n_z` minimum across all mixed tower corner faces, the maximum Gaussian
+/// curvature on the vertical convex setback patch, and the symmetry slice
+/// `(z, r_diag, n_rad, n_z, K)` along `x = -y`.
+fn tower_normal_and_slice(b: &Brep, faces: &[FaceId]) -> (f64, f64, usize, Vec<[f64; 5]>) {
+    let out_dir = Vec3::new(1.0, -1.0, 1.0);
+    let mut min_nz = f64::INFINITY;
+    let mut vert_max_k = f64::NEG_INFINITY;
+    let mut neg_count = 0usize;
+    let mut slice = Vec::new();
+    for &f in faces {
+        let s = b.face(f).unwrap().surface();
+        // Determine outward orientation of this patch using the center of the patch.
+        let jmid = s.jet::<1>(Point2::new(0.5, 0.5), [Approach::Above; 2]);
+        let nmid = jmid.get(1, 0).unwrap().cross(jmid.get(0, 1).unwrap());
+        let sign = if nmid.dot(out_dir) >= 0.0 { 1.0 } else { -1.0 };
+        let pt_u0 = s
+            .jet::<0>(Point2::new(0.0, 0.5), [Approach::Above; 2])
+            .get(0, 0)
+            .unwrap();
+        let pt_u1 = s
+            .jet::<0>(Point2::new(1.0, 0.5), [Approach::Above; 2])
+            .get(0, 0)
+            .unwrap();
+        let pt_d1 = s
+            .jet::<0>(Point2::new(1.0, 1.0), [Approach::Above; 2])
+            .get(0, 0)
+            .unwrap();
+        let is_setback_sym = (pt_u0.x + pt_u0.y).abs() < 1e-4 && (pt_u1.x + pt_u1.y).abs() < 1e-4;
+        let is_central_sym = !is_setback_sym && (pt_d1.x + pt_d1.y).abs() < 1e-4;
+        for iu in 0..=40 {
+            let u = f64::from(iu) / 40.0;
+            for iv in 0..=40 {
+                let v = f64::from(iv) / 40.0;
+                let jet = s.jet::<2>(Point2::new(u, v), [Approach::Above; 2]);
+                let su = jet.get(1, 0).unwrap();
+                let sv = jet.get(0, 1).unwrap();
+                let n = su.cross(sv) * sign;
+                let nl = n.length();
+                if nl < 1e-12 {
+                    continue;
+                }
+                let nh = n / nl;
+                if nh.z < min_nz {
+                    min_nz = nh.z;
+                }
+                if nh.z < -0.005 {
+                    neg_count += 1;
+                }
+                if is_setback_sym && iu > 0 && iu < 40 && iv > 0 && iv < 40 {
+                    let suu = jet.get(2, 0).unwrap();
+                    let suv = jet.get(1, 1).unwrap();
+                    let svv = jet.get(0, 2).unwrap();
+                    let kg = (suu.dot(nh) * svv.dot(nh) - suv.dot(nh) * suv.dot(nh))
+                        / (su.dot(su) * sv.dot(sv) - su.dot(sv) * su.dot(sv));
+                    vert_max_k = vert_max_k.max(kg);
+                }
+            }
+        }
+        // Sample the symmetry slice along x + y == 0 (u varying at v = 0.5 for setback patch,
+        // or along u == v for central patch).
+        if is_setback_sym || is_central_sym {
+            let steps = 10;
+            for k in 0..=steps {
+                let u = f64::from(k) / f64::from(steps);
+                let uv = if is_setback_sym {
+                    Point2::new(u, 0.5)
+                } else {
+                    Point2::new(u, u)
+                };
+                let jet = s.jet::<2>(uv, [Approach::Above; 2]);
+                let pt = jet.get(0, 0).unwrap();
+                if (pt.x + pt.y).abs() > 1e-4 {
+                    continue;
+                }
+                let su = jet.get(1, 0).unwrap();
+                let sv = jet.get(0, 1).unwrap();
+                let suu = jet.get(2, 0).unwrap();
+                let suv = jet.get(1, 1).unwrap();
+                let svv = jet.get(0, 2).unwrap();
+                let n = su.cross(sv) * sign;
+                let nl = n.length();
+                if nl < 1e-12 {
+                    continue;
+                }
+                let nh = n / nl;
+                let r_diag = (pt.x - pt.y) * core::f64::consts::FRAC_1_SQRT_2;
+                let n_rad = (nh.x - nh.y) * core::f64::consts::FRAC_1_SQRT_2;
+                let l = suu.dot(nh);
+                let m = suv.dot(nh);
+                let nn = svv.dot(nh);
+                let e = su.dot(su);
+                let ff = su.dot(sv);
+                let g = sv.dot(sv);
+                let kg = (l * nn - m * m) / (e * g - ff * ff);
+                slice.push([pt.z, r_diag, n_rad, nh.z, kg]);
+            }
+        }
+    }
+    slice.sort_by(|a, b| b[0].total_cmp(&a[0]));
+    (min_nz, vert_max_k, neg_count, slice)
+}
+
 fn vol(b: &Brep) -> f64 {
     let accuracy = RelAccuracy::new(1e-10).unwrap();
     volume(
@@ -415,17 +517,38 @@ fn tower_convex_and_mixed_corners_mvs_and_planar() {
             let tseams = all_seams_g2(&gt);
             let tsym = off_symmetry(&gt, tfaces, &tower_mirror);
             let tmid = check_tower_deck_spring(&gt.done.body, tfaces);
+            let (min_nz, vert_max_k, neg_nz, slice) = tower_normal_and_slice(&gt.done.body, tfaces);
             assert_eq!(tseams, 24);
             assert!(tsym < 1e-12, "tower sym {tsym}");
-            assert!(tkmin > -0.6, "tower {fill:?} sb={sb} min_K={tkmin}");
+            assert!(
+                tmid.x > 10.15 && tmid.y < -10.15,
+                "tower {fill:?} sb={sb} deck spring midpoint too close to corner: {tmid:?}"
+            );
+            assert!(
+                min_nz >= -0.005,
+                "tower {fill:?} sb={sb} undercut min_nz={min_nz} (neg={neg_nz})"
+            );
+            assert!(
+                vert_max_k <= 0.01,
+                "tower {fill:?} sb={sb} vertical setback bump max_K={vert_max_k}"
+            );
+            assert!(tkmax <= 0.045, "tower {fill:?} sb={sb} max_K={tkmax}");
+            assert!(tkmin >= -0.70, "tower {fill:?} sb={sb} min_K={tkmin}");
             println!(
-                "TOWER  {fill:?} sb={sb:.1}: K=[{tkmin:+.5},{tkmax:+.5}] mid=({:.3},{:.3},{:.3}) owed={} seams={tseams} sym={tsym:.2e} vol={:.6}",
+                "TOWER  {fill:?} sb={sb:.1}: K=[{tkmin:+.5},{tkmax:+.5}] vert_max_K={vert_max_k:+.5} min_nz={min_nz:+.5} (neg={neg_nz}) mid=({:.3},{:.3},{:.3}) owed={} seams={tseams} sym={tsym:.2e} vol={:.6}",
                 tmid.x,
                 tmid.y,
                 tmid.z,
                 towed.len(),
                 vol(&gt.done.body)
             );
+            if fill == Order2Fill::MinimumVariation {
+                for [z, r_diag, n_rad, n_z, kg] in slice {
+                    println!(
+                        "  slice sb={sb:.1}: z={z:7.4} r_diag={r_diag:7.4} n_rad={n_rad:+.4} n_z={n_z:+.5} K={kg:+.5}"
+                    );
+                }
+            }
         }
     }
 }

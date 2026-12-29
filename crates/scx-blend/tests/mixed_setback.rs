@@ -220,8 +220,9 @@ fn curvature_rounds_of_both_convexities_meet_in_one_fill() {
     }
     // the volume by this file's own quadrature, and scx's to nine places: mixed-convexity
     // corners route through `mvs::mvs_fill_g2`, sweeping the reflex face's spring curve cleanly
-    // outward toward the rail crossing instead of folding inward across the corner vertex
-    // (the old unconstrained planar fill gave 8_999.292_855; the pin's hooked fill 8_997.306_466).
+    // outward toward the rail crossing with non-recoil setback monotonicity (the old
+    // unconstrained planar fill gave 8_999.292_855; the pin's hooked fill 8_997.306_466;
+    // the unconstrained MVS fill 8_996.130_051).
     let a = 4.0 - core::f64::consts::PI;
     let planes =
         15.0 * (200.0 - a) + 15.0 * 400.0 + 20.0 * (450.0 + a) + 10.0 * 600.0 + 10.0 * (300.0 - a);
@@ -230,7 +231,7 @@ fn curvature_rounds_of_both_convexities_meet_in_one_fill() {
     let own = (planes + rounds + fill_flux(b, &got, out)) / 3.0;
     let v = vol(b);
     assert!((v / own - 1.0).abs() < 1e-9, "{v} {own}");
-    assert!((v / 8_996.130_051 - 1.0).abs() < 1e-9, "{v}");
+    assert!((v / 8_995.145_187 - 1.0).abs() < 1e-9, "{v}");
     let again = run(&body, &asks).unwrap();
     assert_eq!(
         scx_record::encode(b).unwrap(),
