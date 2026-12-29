@@ -445,6 +445,145 @@ fn a_slanted_riser_takes_the_round_beside_a_third_pick_too() {
     }
 }
 
+/// A block 40 x 60 under two slanted planes through y = 22 and y = 38 at the wall x = 40, what
+/// is between them (`ridge`) or outside them 24 high and the rest 20, over a boss from y = 10 to
+/// 50 whose round ends at 17.
+fn two_risers([ka, kb]: [f64; 2], ridge: bool) -> Brep {
+    let side = |y: f64, k: f64, up: f64| {
+        let along = Vec3::new(1., k, 0.) * up;
+        let x = if up > 0. { -60. } else { 140. };
+        let at = Point3::new(x, y + k * (x - 40.), 20.);
+        let f = Frame::new(at, Vec3::Z, along).unwrap();
+        run(|cx| scx_make::block(&f, [200., 100., 50.].map(mm), cx))
+            .unwrap()
+            .body
+    };
+    let high = block([0.; 3], [40., 60., 24.]);
+    let cut = |b: &Brep, t: &Brep| op(b, t, BooleanOp::Subtract);
+    let stepped = if ridge {
+        cut(&cut(&high, &side(22., ka, -1.)), &side(38., kb, 1.))
+    } else {
+        let between = op(
+            &side(22., ka, 1.),
+            &side(38., kb, -1.),
+            BooleanOp::Intersect,
+        );
+        cut(&high, &between)
+    };
+    let boss = block([40., 10., 5.], [48., 50., 15.]);
+    rounded(&joined(&[stepped, boss]), 40., 15., 2.)
+}
+
+/// Two slanted risers that move by different distances, with the low ends beside them: the round
+/// keeps what the high part still backs, and the order of the picks changes neither the body nor
+/// what is said of it.
+#[test]
+fn two_slanted_risers_have_no_order() {
+    for ks in [[0.1, -0.1], [0.1, 0.1], [-0.05, 0.1]] {
+        for ridge in [true, false] {
+            let b = two_risers(ks, ridge);
+            let riser = |y: f64, k: f64| {
+                b.faces()
+                    .find(|f| {
+                        f.uses().all(|u| {
+                            let p = u.start().point();
+                            (p.y - y - k * (p.x - 40.)).abs() < 1e-9 && p.z >= 20. - 1e-9
+                        })
+                    })
+                    .unwrap()
+                    .id()
+            };
+            let mut asks = vec![(riser(22., ks[0]), mm(-1.)), (riser(38., ks[1]), mm(-3.))];
+            let lows = b
+                .faces()
+                .filter(|f| f.uses().all(|u| (u.start().point().z - 20.).abs() < 1e-9));
+            asks.extend(lows.map(|f| (f.id(), mm(-7.))));
+            assert_eq!(asks.len(), if ridge { 4 } else { 3 });
+            let way = if ridge { 1. } else { -1. };
+            let [sa, sb] = [(ks[0], 1.), (ks[1], 3.)].map(|(k, d)| d * (1. + k * k).sqrt());
+            let (lo, hi) = (22. + way * sa, 38. - way * sb);
+            let between = 40. * (hi - lo) - 800. * (ks[1] - ks[0]);
+            let (high, runs) = if ridge {
+                (between, vec![(lo, hi)])
+            } else {
+                (2400. - between, vec![(10., lo), (hi, 50.)])
+            };
+            let left: f64 = runs.iter().map(|(a, z)| z - a).sum();
+            let want = 2400. * 13. + 11. * high + 3200. + fill(left);
+            let n = asks.len();
+            for proofs in MODES {
+                let mut first: Option<String> = None;
+                for turn in 0..2 * n {
+                    let mut picks = asks.clone();
+                    picks.rotate_left(turn % n);
+                    if turn >= n {
+                        picks.reverse();
+                    }
+                    let how = format!("{ks:?}, ridge {ridge}, {proofs:?}, {picks:?}");
+                    let made = under(proofs, |cx| offset_faces(&b, &picks, Join::Extend, cx))
+                        .unwrap_or_else(|e| panic!("{how}: {e:?}"));
+                    let full = under(proofs, |cx| {
+                        scx_check::check(&made.body, cx, scx_check::Scope::Full)
+                    })
+                    .unwrap();
+                    assert!(full.is_clean(), "{how}: {full:?}");
+                    let v = volume(&made.body);
+                    assert!((v - want).abs() < 1e-6, "{how}: {v} for {want}");
+                    let mut found: Vec<(f64, f64)> = made
+                        .body
+                        .faces()
+                        .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+                        .map(|f| {
+                            f.uses()
+                                .map(|u| u.start().point().y)
+                                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, z), y| {
+                                    (a.min(y), z.max(y))
+                                })
+                        })
+                        .collect();
+                    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    assert_eq!(found.len(), runs.len(), "{how}: {found:?}");
+                    for (f, r) in found.iter().zip(&runs) {
+                        let off = (f.0 - r.0).abs().max((f.1 - r.1).abs());
+                        assert!(off < 1e-6, "{how}: {found:?} for {runs:?}");
+                    }
+                    let faces: Vec<_> = made.body.faces().map(scx_brep::Face::id).collect();
+                    let told = format!("{faces:?} {:?} {:?}", made.changes.faces, made.warnings());
+                    assert_eq!(first.get_or_insert_with(|| told.clone()), &told, "{how}");
+                }
+            }
+        }
+    }
+}
+
+/// A grant too small for the move ends it as spent, at whatever step it runs out.
+#[test]
+fn a_short_grant_ends_the_move_of_a_slanted_riser() {
+    let b = two_risers([0.1, -0.1], false);
+    let asks: Vec<_> = b
+        .faces()
+        .filter(|f| f.uses().all(|u| u.start().point().z >= 20. - 1e-9))
+        .filter(|f| f.uses().any(|u| u.start().point().z < 20. + 1e-9))
+        .map(|f| (f.id(), mm(-1.)))
+        .collect();
+    assert_eq!(asks.len(), 3);
+    let within = |settings: Settings| {
+        let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        offset_faces(&b, &asks, Join::Extend, &mut cx).map(|d| d.report.work)
+    };
+    let whole = within(Settings::new()).unwrap();
+    let mut short = 0;
+    for part in 0..16 {
+        if let Err(e) = within(Settings::new().with_budget(whole * part / 16)) {
+            let kind = e.kind();
+            assert_eq!(kind, scx_num::error::ErrorKind::Exhausted, "{part}: {e:?}");
+            short += 1;
+        }
+    }
+    assert!(short > 1, "{short}");
+}
+
 #[test]
 fn a_side_pulled_along_the_round_takes_only_what_loses_its_wall() {
     for k in [-0.1, 0.1, 0.01, 0.] {

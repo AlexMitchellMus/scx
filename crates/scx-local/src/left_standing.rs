@@ -479,6 +479,8 @@ pub fn say_left_standing<K>(
             });
         }
     }
+    // Of two that end equally far off the lower face is named, whichever was picked first.
+    ways.sort_by_key(|w| w.id);
     let mut passed: Vec<(usize, FaceId, f64)> = Vec::new();
     if !ways.is_empty() {
         for face in body.faces().filter(|f| !picks.contains(&f.id())) {

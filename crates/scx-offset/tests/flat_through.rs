@@ -448,15 +448,19 @@ fn no_offset_reports_more_work_than_its_limit() {
     // Both read what the move closes on the way: 85, and 53 for a pocket.
     // And it reads the walls beside the floor for one passed whole (row PF11257), each up to its first edge
     // that is not: 17 to 67 units.
+    // Both read what lies past the floor's walls (row PF9399): the faces beside each face once, a
+    // unit for a face, for a side of an edge and for each neighbour looked at. That is 90 for the
+    // floor's own level, 29 for picks that go along and 34 for rounds past the walls, 153, and
+    // 66, 21 and 22 for a pocket, 109.
     let pinned = [
-        ("slot past a bore", "offset", 860, 0),
-        ("slot past a bore", "move", 1199, 0),
-        ("pocket past a bore", "offset", 609, 2),
-        ("pocket past a bore", "move", 905, 0),
-        ("slot over a bore", "offset", 562, 0),
-        ("slot over a bore", "move", 730, 0),
-        ("slot", "offset", 643, 0),
-        ("slot", "move", 426, 0),
+        ("slot past a bore", "offset", 1013, 0),
+        ("slot past a bore", "move", 1352, 0),
+        ("pocket past a bore", "offset", 718, 2),
+        ("pocket past a bore", "move", 1014, 0),
+        ("slot over a bore", "offset", 715, 0),
+        ("slot over a bore", "move", 883, 0),
+        ("slot", "offset", 796, 0),
+        ("slot", "move", 579, 0),
     ];
     assert_eq!(costs, pinned);
 }
