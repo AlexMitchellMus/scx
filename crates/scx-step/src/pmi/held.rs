@@ -28,17 +28,61 @@ use super::{
 /// of two of its counts.
 pub(crate) const MAX_HELD: usize = 64;
 
-/// The word of a modifier a record can hold: one of an enumeration, not past what is kept of a
-/// text.
-fn short(modifier: &Param) -> Option<&str> {
-    word(modifier).filter(|w| is_word(w))
+/// A bare enumeration is accepted in either list. A typed one must name the enumeration
+/// of its own attribute, even when both enumerations have the same word.
+#[derive(Default)]
+pub(super) struct ModifierWord<'a> {
+    pub(super) word: &'a str,
+    pub(super) wrong_type: Option<&'a str>,
+}
+
+impl<'a> ModifierWord<'a> {
+    fn read(modifier: &'a Param, expected: &[&str]) -> Self {
+        let Some(word) = word(modifier) else {
+            return Self::default();
+        };
+        let wrong_type = match modifier {
+            Param::Typed { name, .. } if !expected.contains(&name.as_str()) => Some(name.as_str()),
+            _ => None,
+        };
+        Self { word, wrong_type }
+    }
+
+    pub(super) fn tolerance(m: &'a Param) -> Self {
+        Self::read(m, &["GEOMETRIC_TOLERANCE_MODIFIER"])
+    }
+
+    /// The attribute is a select, `DATUM_REFERENCE_MODIFIER`. Its values are written by the type
+    /// chosen, but a file that gives the select's own name names this attribute and no other.
+    pub(super) fn datum(m: &'a Param) -> Self {
+        let own = [
+            "SIMPLE_DATUM_REFERENCE_MODIFIER",
+            "DATUM_REFERENCE_MODIFIER",
+        ];
+        Self::read(m, &own)
+    }
+
+    pub(super) fn valued(v: &'a Instance) -> Self {
+        let Some(kind) = v.params().first() else {
+            return Self::default();
+        };
+        Self::read(kind, &["DATUM_REFERENCE_MODIFIER_TYPE"])
+    }
+
+    fn held(self) -> Option<&'a str> {
+        (self.wrong_type.is_none() && is_word(self.word)).then_some(self.word)
+    }
 }
 
 /// The modifiers the record of the tolerance `e` holds: those of its first [`MAX_HELD`] that have
 /// a word, each once, a word of no table as it is; of Ⓜ and Ⓛ the first.
 pub(super) fn held_modifiers(e: &Instance) -> Vec<ToleranceModifier> {
     let mut out: Vec<ToleranceModifier> = Vec::new();
-    for m in modifiers(e).iter().take(MAX_HELD).filter_map(short) {
+    let words = modifiers(e)
+        .iter()
+        .take(MAX_HELD)
+        .map(ModifierWord::tolerance);
+    for m in words.filter_map(ModifierWord::held) {
         let m = ToleranceModifier::of(m);
         let second = m.material().is_some() && out.iter().any(|o| o.material().is_some());
         if !second && !out.contains(&m) {
@@ -74,17 +118,20 @@ impl Reader<'_> {
         self.length(p).filter(|v| *v > 0.0)
     }
 
+    /// Only this entity carries a datum modifier's kind and length.
+    pub(super) fn valued_modifier(&self, m: &Param) -> Option<&Instance> {
+        self.find(m.as_ref_id()?)
+            .filter(|v| v.name() == "DATUM_REFERENCE_MODIFIER_WITH_VALUE")
+    }
+
     /// The modifier `m` of a datum reference, where a record can hold it: a word, or a kind and
     /// its positive value.
     pub(super) fn datum_modifier(&self, m: &Param) -> Option<DatumModifier> {
-        let Some(valued) = m.as_ref_id() else {
-            return short(m).map(DatumModifier::of);
+        let Some(v) = self.valued_modifier(m) else {
+            return ModifierWord::datum(m).held().map(DatumModifier::of);
         };
-        let v = self
-            .find(valued)
-            .filter(|v| v.name() == "DATUM_REFERENCE_MODIFIER_WITH_VALUE")?;
         Some(DatumModifier::Valued {
-            kind: DatumValue::of(v.params().first().and_then(short)?),
+            kind: DatumValue::of(ModifierWord::valued(v).held()?),
             value_mm: self.size(v.params().get(1))?,
         })
     }
