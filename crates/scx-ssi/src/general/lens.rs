@@ -9,7 +9,7 @@
 //! every point of it is within the coincidence of the field surface.
 //!
 //! Let `B` be the box of the chain's vertices in the net side's uv and `G` that box grown
-//! by half its larger side on every side (and clipped to the extent). The trace claims every
+//! by half its own size each way (and clipped to the extent). The trace claims every
 //! zero of the field over the extent (topology up to the coincidence, 73 §4.6), so when no
 //! other chain's box, no critical cell and no coincident region meets `G`, the loop is the
 //! only zero there: the field has one sign `s` outside the loop in `G` and the other inside.
@@ -25,11 +25,14 @@
 //! A loop deeper than the coincidence fails the proof by its own depth, and fails it at
 //! once: the value `s g + c W^k` at the vertices' centroid, or at the middle of a square the
 //! coefficients do not settle, proved negative, keeps the loop. So does any proof not
-//! closed within [`LEVELS`] halvings below `G`'s size or [`SQUARES`] squares, and any
+//! closed within [`LEVELS`] halvings below twice the loop's size each way or [`SQUARES`] squares
+//! (a square is halved in the parameter it is coarser in against the loop), and any
 //! piece of `G` no pair names (it is apart from the field side by the survey's boxes, so a
 //! lens reaching it is deep). A loop within the shifts and the net's distance of the
 //! coincidence (`c` is `m (tol - shift - delta)`, not `m tol`) stays traced: the proof errs
-//! only towards the trace.
+//! only towards the trace. `c` is taken over what `G` holds of the piece, so that `m` is the
+//! gradient at the loop: over a quarter of a rod it is so much less that a lens half as deep as
+//! the coincidence stayed traced (PF11532).
 //!
 //! A loop about a corner of a net side that is periodic (a torus's `u = v = 0`, say) is
 //! cut by the seams into open chains whose ends lie on the extent's rims. Where the extent
@@ -57,12 +60,16 @@ use super::net::Net;
 use super::zeros::{Chain, Claim, Near, Open, RIM_ULPS, casteljau_err, strict_sign};
 use crate::error::SsiError;
 
-/// Halvings below `G`'s larger side past which a square the coefficients do not settle
+/// Halvings below twice the loop's size, in each parameter, past which a square the coefficients do not settle
 /// leaves the loop traced.
 const LEVELS: u32 = 6;
 
 /// Newton steps towards the lens's deepest point.
 const NEWTON: usize = 8;
+
+/// The share of the coincidence a touch's lens is within: the callers' coincidence holds the rounding
+/// of places too, and a lens of exactly the resolution stays (D190).
+const SHY: f64 = 1.0 - 1e-6;
 
 /// Squares per loop past which the proof leaves the loop traced.
 const SQUARES: usize = 4096;
@@ -423,8 +430,13 @@ fn one(
     stop: &Stop,
 ) -> Result<Option<Point2>, SsiError> {
     let side = longer(&b);
+    // The loop's own size each way: a lens of two rods leaning by a degree is 70 times as long
+    // as it is wide (PF11532). Half of it is the margin about the loop, so that `G` does not
+    // reach over what lies beside a slim loop; a square is halved where it is the coarser.
+    let least = side / f64::from(1_u32 << LEVELS);
+    let own_size = [b.x_length(), b.y_length()].map(|x| x.max(least));
     let Some(g_box) = (side > 0.0)
-        .then(|| b.expanded(0.5 * side))
+        .then(|| b.expanded_vec(Vec2::new(0.5 * own_size[0], 0.5 * own_size[1])))
         .flatten()
         .and_then(|g| g.intersect(tiling.window))
         .filter(|g| tiling.fits(g))
@@ -479,7 +491,20 @@ fn one(
             let net = Net::of(around.ns, uv)?;
             let g = around.form.field(&net)?;
             let wk = net.weight_power(around.form.degree())?;
-            let c = bounds(around.form, bbox, &net, around.tol)?.coincident;
+            let whole = bounds(around.form, bbox, &net, around.tol)?.coincident;
+            // perf: PF11532: one more net over what `G` holds of the piece, per loop: over a
+            // quarter of a rod the least gradient is far below the one at the loop.
+            let near = parts
+                .iter()
+                .map(|&(_, part, t)| {
+                    let part = moved(&part, Vec2::ZERO - t)?.intersect(*uv)?;
+                    let mut held = Net::of(around.ns, &part)?;
+                    held.delta = held.delta.max(net.delta);
+                    let bbox = around.ns.box_over(part)?;
+                    Some(bounds(around.form, &bbox, &held, around.tol)?.coincident)
+                })
+                .try_fold(f64::INFINITY, |c, x| Some(c.min(x?)));
+            let c = near.map_or(whole, |x| whole.max(x)) * SHY;
             (c > 0.0).then_some((g, wk, c))
         };
         let Some((g, wk, c)) = built() else {
@@ -537,7 +562,6 @@ fn one(
         }
         best = Some((sg.mid() / w.mid(), centroid));
     }
-    let floor = longer(&g_box) / f64::from(1_u32 << LEVELS);
     let mut squares = 0_usize;
     for f in &fields {
         let mut stack = vec![(f.uv, f.g.clone(), f.wk.clone())];
@@ -565,28 +589,44 @@ fn one(
             if inner && best.is_none_or(|(d, _)| depth < d) {
                 best = Some((depth, mid));
             }
-            if longer(&rect) <= floor || squares >= SQUARES {
+            let coarse = [
+                0.5 * rect.x_length() / own_size[0],
+                0.5 * rect.y_length() / own_size[1],
+            ];
+            let floor = 1.0 / f64::from(1_u32 << LEVELS);
+            if coarse[0].max(coarse[1]) <= floor || squares >= SQUARES {
                 return Ok(None);
             }
-            for (hu, hv) in [
-                (Half::Lower, Half::Lower),
-                (Half::Upper, Half::Lower),
-                (Half::Lower, Half::Upper),
-                (Half::Upper, Half::Upper),
-            ] {
-                let pick = |h: Half, lo: f64, hi: f64| {
-                    let m = 0.5 * (lo + hi);
-                    match h {
-                        Half::Lower => (lo, m),
-                        Half::Upper => (m, hi),
-                    }
-                };
-                let (x0, x1) = pick(hu, rect.x_min(), rect.x_max());
-                let (y0, y1) = pick(hv, rect.y_min(), rect.y_max());
-                let Some(r) = Extent2d::from_bounds(x0, y0, x1, y1) else {
-                    return Ok(None);
-                };
-                stack.push((r, g.quarter(hu, hv), wk.quarter(hu, hv)));
+            let m = rect.mid();
+            let us: &[(Option<Half>, f64, f64)] = &[
+                (Some(Half::Lower), rect.x_min(), m.x),
+                (Some(Half::Upper), m.x, rect.x_max()),
+            ];
+            let vs: &[(Option<Half>, f64, f64)] = &[
+                (Some(Half::Lower), rect.y_min(), m.y),
+                (Some(Half::Upper), m.y, rect.y_max()),
+            ];
+            let (whole_u, whole_v) = (
+                [(None, rect.x_min(), rect.x_max())],
+                [(None, rect.y_min(), rect.y_max())],
+            );
+            let us = if coarse[1] >= 2.0 * coarse[0] {
+                &whole_u
+            } else {
+                us
+            };
+            let vs = if coarse[0] >= 2.0 * coarse[1] {
+                &whole_v
+            } else {
+                vs
+            };
+            for &(hu, x0, x1) in us {
+                for &(hv, y0, y1) in vs {
+                    let Some(r) = Extent2d::from_bounds(x0, y0, x1, y1) else {
+                        return Ok(None);
+                    };
+                    stack.push((r, part_of(&g, hu, hv), part_of(&wk, hu, hv)));
+                }
             }
         }
     }
@@ -606,6 +646,23 @@ fn one(
             (p.y - t.y).clamp(ne.y_min(), ne.y_max()),
         )
     }))
+}
+
+/// The half `u` by the half `v` of the square of `p`, `None` all of that parameter.
+fn part_of(p: &Bounded, u: Option<Half>, v: Option<Half>) -> Bounded {
+    let half = |p: &Bounded, h: Half| {
+        let [lower, upper] = p.halves_u();
+        match h {
+            Half::Lower => lower,
+            Half::Upper => upper,
+        }
+    };
+    match (u, v) {
+        (Some(u), Some(v)) => p.quarter(u, v),
+        (Some(u), None) => half(p, u),
+        (None, Some(v)) => half(&p.transpose_uv(), v).transpose_uv(),
+        (None, None) => p.clone(),
+    }
 }
 
 /// `g`, `W^k` (each with its rounding) and the coincidence bound at `uv`, from the first
@@ -630,33 +687,42 @@ fn longer(b: &Extent2d) -> f64 {
     d.x.max(d.y)
 }
 
-/// From `start`, a point of the lens, the stationary point of `s g` that Newton's method on
-/// its gradient reaches within `G` and its piece, while `s g` keeps falling: the lens's
-/// deepest point, where the closed forms answer a touch. `start` when the first step fails.
-/// (`W^k` is left out: the point is only chosen here, and placed and checked by the caller.)
+/// From `start`, a point of the lens, the stationary point of `s g / W^k` that Newton's method
+/// reaches within `G` and its piece, while the value keeps falling: the lens's deepest point,
+/// where the closed forms answer a touch. `start` when the first step fails. (Without `W^k` the
+/// point lay 2.3e-4 up the wall of a rod leaning by a degree, 5e-6 deep, and was no longer the
+/// place where the other wall's seam touches: PF11532.)
 fn deepest(fields: &[Field], start: Point2, s: f64, g_box: &Extent2d) -> Point2 {
     let Some(f) = fields.iter().find(|f| f.uv.contains_point(start, 0.0)) else {
         return start;
     };
-    let g = &f.g.f;
-    let (gu, gv) = (g.deriv_u(), g.deriv_v());
-    let (guu, guv, gvv) = (gu.deriv_u(), gu.deriv_v(), gv.deriv_v());
+    // `[d/du, d/dv, d2/du2, d2/dudv, d2/dv2]` of `g` and of `W^k`.
+    let parts = [&f.g.f, &f.wk.f].map(|h| {
+        let (hu, hv) = (h.deriv_u(), h.deriv_v());
+        let (huu, huv, hvv) = (hu.deriv_u(), hu.deriv_v(), hv.deriv_v());
+        [hu, hv, huu, huv, hvv]
+    });
+    let ratio = |u: f64, v: f64| f.g.f.eval(u, v) / f.wk.f.eval(u, v);
     let (x0, y0) = (f.uv.x_min(), f.uv.y_min());
     let (wx, wy) = (f.uv.x_length(), f.uv.y_length());
     let to_uv = |(a, b): (f64, f64)| Point2::new(x0 + a * wx, y0 + b * wy);
     let mut at = ((start.x - x0) / wx, (start.y - y0) / wy);
-    let mut low = s * g.eval(at.0, at.1);
+    let mut low = s * ratio(at.0, at.1);
     for _ in 0..NEWTON {
         let (u, v) = at;
-        let (p, q) = (gu.eval(u, v), gv.eval(u, v));
-        let (h11, h12, h22) = (guu.eval(u, v), guv.eval(u, v), gvv.eval(u, v));
+        // Where `g / W^k` is least, `g - r W^k` has no slope, `r` its value there.
+        let r = ratio(u, v);
+        let [g, w] = parts.each_ref().map(|h| h.each_ref().map(|d| d.eval(u, v)));
+        let ([p, q, h11, h12, h22], [wu, wv, wuu, wuv, wvv]) = (g, w);
+        let (p, q) = (p - r * wu, q - r * wv);
+        let (h11, h12, h22) = (h11 - r * wuu, h12 - r * wuv, h22 - r * wvv);
         let det = h11 * h22 - h12 * h12;
         if det.is_nan() || det == 0.0 {
             break;
         }
         let next = (u - (h22 * p - h12 * q) / det, v - (h11 * q - h12 * p) / det);
         let inside = (0.0..=1.0).contains(&next.0) && (0.0..=1.0).contains(&next.1);
-        let value = s * g.eval(next.0, next.1);
+        let value = s * ratio(next.0, next.1);
         if !inside || !g_box.contains_point(to_uv(next), 0.0) || value.is_nan() || value > low {
             break;
         }
