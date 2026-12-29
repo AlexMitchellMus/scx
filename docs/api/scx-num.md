@@ -5,7 +5,7 @@
 
 **Purpose:** Layer 0 of solidcorex: plain numbers.
 
-**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md) · **Public items:** 1145 (1145 with a doc comment)
+**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md) · **Public items:** 1146 (1146 with a doc comment)
 
 ### Entry-point functions
 
@@ -37,6 +37,7 @@
 | `scx_num::certified::unit_error` | `fn unit_error() -> f64` | [certified.rs](../../crates/scx-num/src/certified.rs) | The error of each component of a unit vector made by `unit` from a given `v`: `v / \|v\|`, the squared length within `gamma_3`, then the root and the quotient, within `gamma_4` absolute (a unit vector's components being at most 1); a vector whose squared length rounds to 1 is kept as it is, as near. |
 | `scx_num::certified::unit_error_of` | `fn unit_error_of(ec: f64, c_length: f64) -> f64` | [certified.rs](../../crates/scx-num/src/certified.rs) | The error of each component of a unit vector made by `unit` from a `c` whose components are each within `ec` of exact: `\|delta c\| <= 2 ec` (`sqrt 3 < 2`) moves the direction by at most `2 \|delta c\| / \|c\|`, then `unit_error`'s rounding. |
 | `scx_num::coincident` | `fn coincident(res: Resolution, a: Accuracy, b: Accuracy) -> Length` | [units.rs](../../crates/scx-num/src/units.rs) | The distance within which two places, on entities of accuracies `a` and `b`, are one place for an operation of resolution `res`: the largest of the three (`docs/09-tolerances.md` §3.1, solidcore's `coincidence_tol_3d`). |
+| `scx_num::de_casteljau::split_by` | `fn split_by<T: Clone>(control: &[T], mut blend: impl FnMut(&T, &T) -> T) -> [Vec<T>; 2]` | [de_casteljau.rs](../../crates/scx-num/src/de_casteljau.rs) | Splits a Bézier control polygon (or Bernstein coefficient list) into its lower and upper pieces by de Casteljau's algorithm, combining adjacent entries with `blend(left, right)`. |
 | `scx_num::dense::affine_solutions` | `fn affine_solutions(a: &Matrix, b: &[f64], tolerance: f64) -> Option<AffineSolutions>` | [dense.rs](../../crates/scx-num/src/dense.rs) | Every solution of `A x = b`, by elimination with complete pivoting on the rows scaled to a largest entry of 1: `None` where the equations left without a pivot miss by more than `tolerance` (in those rows' scale), where `A` has no columns, where `b` is not as long as `A` has rows, where a value of `A`, `b` or the solutions is not finite, or where the directions together are too large to store (`crate::limits::MAX_ALLOC_BYTES`). |
 | `scx_num::dense::least_squares` | `fn least_squares(a: &Matrix, b: &[f64], tolerance: f64) -> Option<Vec<f64>>` | [dense.rs](../../crates/scx-num/src/dense.rs) | The `x` at which `\|A x - b\|` is least, by Householder QR: `None` for fewer rows than columns, for a `b` not as long as `A` has rows, where a value of `A`, `b` or `x` is not finite, and where `A`'s columns are dependent (a diagonal entry of the triangle at most `tolerance` of the largest). |
 | `scx_num::dense::triangular_factor` | `fn triangular_factor(a: &Matrix) -> Option<Matrix>` | [dense.rs](../../crates/scx-num/src/dense.rs) | The upper triangle `R` of `A`'s QR factors, square: `\|R x\| = \|A x\|` for every `x`, so a least squares over the rows of `A` is one over the rows of `R`. |
@@ -1188,6 +1189,7 @@
 | `scx_num::cert` | [cert.rs](../../crates/scx-num/src/cert.rs) | Certificates: a stored claim, its proved bound, how it was proved and what it was computed from, and the accuracy record that carries one. |
 | `scx_num::certified` | [certified.rs](../../crates/scx-num/src/certified.rs) | Certified comparisons: a computed quantity with a bound on the rounding of computing it, and the three-way answer of comparing it with a tolerance. |
 | `scx_num::consts` | [consts.rs](../../crates/scx-num/src/consts.rs) | Shared numeric constants, one definition each. |
+| `scx_num::de_casteljau` | [de_casteljau.rs](../../crates/scx-num/src/de_casteljau.rs) | In-place de Casteljau subdivision of Bézier control polygons and Bernstein coefficient lists. |
 | `scx_num::dense` | [dense.rs](../../crates/scx-num/src/dense.rs) | Two dense solvers for small systems that are not square: every solution of `A x = b` (`affine_solutions`, elimination with complete pivoting) and the least squares solution of an overdetermined one (`least_squares`, Householder QR; `triangular_factor` its triangle, for several over one matrix). |
 | `scx_num::domain` | [domain.rs](../../crates/scx-num/src/domain.rs) | Parameter domains, and finite working ranges for parameters that have no end. |
 | `scx_num::eft` | [eft.rs](../../crates/scx-num/src/eft.rs) | Error-free transformations: a sum or product of two doubles as the rounded result and its exact rounding error, `a ∘ b = s + e` exactly. |
