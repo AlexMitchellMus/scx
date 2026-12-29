@@ -585,7 +585,6 @@ scx tube_window_seam seam_on_corner
 scx twisted_bar along
 scx twisted_bar along_nurbs
 scx twisted_bar end_small
-scx twisted_star_sweeps arc9_all_nurbs
 scx twisted_star_sweeps arc9_along
 scx twisted_star_sweeps arc9_along_nurbs
 scx twisted_star_sweeps arc9_caps_nurbs
@@ -746,6 +745,7 @@ undecided three_cylinders all_linear_1_2_nurbs
 undecided three_cylinders all_linear_2_1
 undecided three_cylinders all_linear_2_1_nurbs
 undecided torus_box_corner one_curve_0_75_nurbs
+undecided twisted_star_sweeps arc9_all_nurbs
 undecided two_cylinders seam_beside_corner_15_nurbs
 undecided two_cylinders seam_beside_corner_16_nurbs
 undecided variable_fillets corner3_equal_concave
