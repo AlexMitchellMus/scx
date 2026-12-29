@@ -185,40 +185,57 @@ impl Region {
         res: Resolution,
     ) -> Result<Drawn, PlanarError> {
         let r = res.zone().mm();
-        Self::drawn_reading(outer, holes, Reading { tol: r, near: r }, res)
+        let read = Reading { tol: r, near: r };
+        let given = numbered(outer, holes)?;
+        let Some(met) = crate::drawn_touches::met(&given, r) else {
+            return Self::drawn_loops(given, read, res, |at| at);
+        };
+        let name = |at: SegmentRef| {
+            let of = match at.in_loop {
+                LoopId::Outer => met.from.first(),
+                LoopId::Hole(k) => met.from.get(k + 1),
+            };
+            let segment = of.and_then(|l| l.get(at.segment)).copied();
+            SegmentRef {
+                segment: segment.unwrap_or(at.segment),
+                ..at
+            }
+        };
+        Self::drawn_loops(met.loops, read, res, name).map_err(|e| e.renamed(name))
     }
 
     /// [`Region::drawn`] with the loops read at `read` ([`Reading`]): each loop closed within
     /// `read.near` and split where it passes a point twice by `read`'s rule; the region's
-    /// checks are at `res`.
+    /// checks are at `res`. A touch part way along a segment is not looked for: `read` says which
+    /// points of such loops are one, past the resolution too, and two corners it reads as one can
+    /// each lie nearer than the resolution to the side at the other.
     pub(crate) fn drawn_reading(
         outer: Vec<Segment>,
         holes: Vec<Vec<Segment>>,
         read: Reading,
         res: Resolution,
     ) -> Result<Drawn, PlanarError> {
+        Self::drawn_loops(numbered(outer, holes)?, read, res, |at| at)
+    }
+
+    /// The region of [`Region::drawn`] and [`Region::drawn_reading`], of loops whose numbers are
+    /// checked ([`numbered`]). `name` gives the segment given that one of `given` is or is a piece
+    /// of; what the region records is by it, and an error names the segments of `given`.
+    fn drawn_loops(
+        given: Vec<Pending>,
+        read: Reading,
+        res: Resolution,
+        name: impl Fn(SegmentRef) -> SegmentRef,
+    ) -> Result<Drawn, PlanarError> {
         let r = res.zone().mm();
-        let given: Vec<(LoopId, Vec<Segment>)> = core::iter::once((LoopId::Outer, outer))
-            .chain(
-                holes
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, h)| (LoopId::Hole(i), h)),
-            )
-            .collect();
         let mut loops: Vec<Built> = Vec::with_capacity(given.len());
         // the circles taken out, each with the loop it came from and its place there
         let mut out: Vec<(Segment, SegmentRef)> = Vec::new();
         // the holes split off a loop passing a point twice, and the points it was split at
         let mut extra: Vec<Built> = Vec::new();
         let mut seams: Vec<Point2> = Vec::new();
-        for (id, segments) in given {
-            let mut l = Pending {
-                id,
-                segments,
-                open: false,
-            };
-            check_numbers(&l, false)?;
+        for mut l in given {
+            let id = l.id;
             let circle = |s: &Segment| matches!(s, Segment::Circle { .. });
             let n = l.segments.len();
             let circles = l.segments.iter().filter(|s| circle(s)).count();
@@ -327,6 +344,10 @@ impl Region {
             given_holes,
         };
         let (region, lobes, joints) = built.map_err(|e| map.error(e))?;
+        let from: Vec<Vec<SegmentRef>> = from
+            .iter()
+            .map(|l| l.iter().map(|&at| name(at)).collect())
+            .collect();
         // the region's loops: the outer loop and the holes that are not lobes
         let is_lobe = |k: usize| lobes.iter().any(|&(i, _)| i == k);
         let main_from: Vec<Vec<SegmentRef>> = from
@@ -393,6 +414,21 @@ impl Region {
             joints,
         })
     }
+}
+
+/// The loops given, each with its name, their numbers checked.
+fn numbered(outer: Vec<Segment>, holes: Vec<Vec<Segment>>) -> Result<Vec<Pending>, PlanarError> {
+    core::iter::once((LoopId::Outer, outer))
+        .chain((0..).map(LoopId::Hole).zip(holes))
+        .map(|(id, segments)| {
+            let l = Pending {
+                id,
+                segments,
+                open: false,
+            };
+            check_numbers(&l, false).map(|()| l)
+        })
+        .collect()
 }
 
 /// [`close`], giving the index every segment had.

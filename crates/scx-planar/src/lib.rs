@@ -73,6 +73,7 @@ pub mod control_spline;
 mod cross;
 mod curve_regions;
 mod drawn;
+mod drawn_touches;
 mod ellipse_arc;
 mod erode;
 pub mod error;
