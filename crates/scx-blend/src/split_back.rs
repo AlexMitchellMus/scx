@@ -499,6 +499,7 @@ impl scx_brep::Located for BackError {
 }
 
 mod floor;
+mod nets;
 mod zone;
 
 pub(crate) use floor::floor_splits;
