@@ -23,11 +23,14 @@
 //! **Deterministic.** Bores are visited in `(body, bore)` order, cells in key order, groups
 //! in root order; stacks are sorted by their start points.
 
+use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::eft::two_sum;
+use scx_num::expansion::{self, Expansion};
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -202,6 +205,9 @@ pub struct Stacks {
 struct Line {
     point: Vec3,
     axis: Vec3,
+    /// The point and axis its members' extents are held against each other along: they do not
+    /// depend on which of the round holes comes first.
+    frame: (Vec3, Vec3),
     members: Vec<usize>,
 }
 
@@ -242,6 +248,12 @@ impl Meter<'_> {
         }
         *n += 1;
         Ok(())
+    }
+
+    /// Pays for one comparison in exact numbers, which is the work of about 16 units.
+    fn exact(&mut self) -> Result<(), BodyqError> {
+        self.budget.charge(16)?;
+        Ok(self.stop.check()?)
     }
 }
 
@@ -328,10 +340,20 @@ pub fn stack_bores(
             footless.push(r);
         }
     }
-    let on_one_line = |i: usize, j: usize| {
-        bore(i).zip(bore(j)).is_some_and(|(a, b)| {
-            axes_parallel(a, b, o.axis_tolerance) && within(a, b, o.axis_tolerance)
-        })
+    let on_one_line = |i: usize, j: usize, meter: &mut Meter<'_>| -> Result<bool, BodyqError> {
+        // two that lie further apart than the largest number have no place on one line to give
+        let far = |a: &Bore, b: &Bore| !(a.point - b.point).is_finite();
+        let Some((a, b)) = bore(i).zip(bore(j)) else {
+            return Ok(false);
+        };
+        if !finite(a) || !finite(b) || far(a, b) {
+            return Ok(false);
+        }
+        if let Some(one) = one_line_rounded(a, b, o.axis_tolerance) {
+            return Ok(one);
+        }
+        meter.exact()?;
+        Ok(one_line_exact(a, b, o.axis_tolerance))
     };
     let mut lines = Lines::of(&near, centre, o.axis_tolerance, &mut meter)?;
     for (few, many) in std::mem::take(&mut lines.pairs) {
@@ -345,7 +367,7 @@ pub fn stack_bores(
                     continue;
                 }
                 meter.tick()?;
-                if on_one_line(i, j) {
+                if on_one_line(i, j, &mut meter)? {
                     union_find::join(&mut parent, i, j);
                 }
             }
@@ -354,7 +376,7 @@ pub fn stack_bores(
     for &i in &footless {
         for &j in &rounds {
             meter.tick()?;
-            if i != j && on_one_line(i, j) {
+            if i != j && on_one_line(i, j, &mut meter)? {
                 union_find::join(&mut parent, i, j);
             }
         }
@@ -367,6 +389,15 @@ pub fn stack_bores(
             continue;
         };
         let (p, axis) = (first.point.to_vec(), canonical(*first.axis));
+        let least = members.iter().filter_map(|&i| bore(i)).min_by(|a, b| {
+            let (a, b) = (place(a), place(b));
+            let by = a.iter().zip(&b).map(|(a, b)| a.total_cmp(b));
+            by.fold(Ordering::Equal, Ordering::then)
+        });
+        let frame = least.map_or((p, axis), |l| {
+            let way = if l.axis.dot(axis) < 0.0 { -1.0 } else { 1.0 };
+            (l.point.to_vec(), *l.axis * way)
+        });
         let mut members = members;
         for &s in &slots {
             meter.tick()?;
@@ -394,6 +425,7 @@ pub fn stack_bores(
         lines.push(Line {
             point: p,
             axis,
+            frame,
             members,
         });
     }
@@ -440,9 +472,12 @@ pub fn stack_bores(
         for (c, half, i) in spans {
             if lo.max(c - half) > hi.min(c + half) && !run.is_empty() {
                 let mid = lo / 2.0 + hi / 2.0;
+                let point = first.point.to_vec() + *sa.along * mid;
+                let axis = canonical(*first.axis);
                 lines.push(Line {
-                    point: first.point.to_vec() + *sa.along * mid,
-                    axis: canonical(*first.axis),
+                    point,
+                    axis,
+                    frame: (point, axis),
                     members: std::mem::take(&mut run),
                 });
                 lo = f64::NEG_INFINITY;
@@ -454,9 +489,12 @@ pub fn stack_bores(
         }
         if !run.is_empty() {
             let mid = lo / 2.0 + hi / 2.0;
+            let point = first.point.to_vec() + *sa.along * mid;
+            let axis = canonical(*first.axis);
             lines.push(Line {
-                point: first.point.to_vec() + *sa.along * mid,
-                axis: canonical(*first.axis),
+                point,
+                axis,
+                frame: (point, axis),
                 members: run,
             });
         }
@@ -466,29 +504,30 @@ pub fn stack_bores(
     let mut in_stack = vec![false; refs.len()];
     let mut out = Vec::new();
     for line in &lines {
-        let mut pieces: Vec<(f64, f64, usize)> = Vec::new();
+        let mut pieces: Vec<([End; 2], usize)> = Vec::new();
         for &m in &line.members {
             if let Some(h) = bore(m) {
-                let (t0, t1) = extent(h, line.point, line.axis);
-                pieces.push((t0, t1, m));
+                pieces.push((ends(h, line.frame.0, line.frame.1), m));
             }
         }
-        pieces.sort_by(|a, b| {
-            a.0.total_cmp(&b.0)
-                .then(a.1.total_cmp(&b.1))
-                .then(a.2.cmp(&b.2))
+        pieces.sort_by(|([a0, a1], a), ([b0, b1], b)| {
+            a0.total_cmp(b0).then(a1.total_cmp(b1)).then(a.cmp(b))
         });
         let mut runs: Vec<Vec<(f64, f64, usize)>> = Vec::new();
-        let mut reach_end = f64::NEG_INFINITY;
-        for piece in pieces {
-            match runs.last_mut() {
-                Some(run) if piece.0 <= reach_end + o.touching => {
-                    run.push(piece);
-                    reach_end = reach_end.max(piece.1);
+        let mut reach_end: Option<End> = None;
+        for ([from, to], m) in pieces {
+            let Some(h) = bore(m) else { continue };
+            let (t0, t1) = extent(h, line.point, line.axis);
+            match (runs.last_mut(), &mut reach_end) {
+                (Some(run), Some(end)) if from.touches(end, o.touching) => {
+                    run.push((t0, t1, m));
+                    if end.total_cmp(&to).is_lt() {
+                        *end = to;
+                    }
                 }
                 _ => {
-                    runs.push(vec![piece]);
-                    reach_end = piece.1;
+                    runs.push(vec![(t0, t1, m)]);
+                    reach_end = Some(to);
                 }
             }
         }
@@ -601,6 +640,10 @@ fn reach(h: &Bore) -> f64 {
 fn axes_parallel(a: &Bore, b: &Bore, tol: f64) -> bool {
     parallel(*a.axis, *b.axis, reach(a).max(reach(b)), tol)
 }
+
+/// What the rounding of a cross product or a sum along a line is under, for each unit of the
+/// lengths in it: 36 half units in the last place.
+const ROUNDING: f64 = 4e-15;
 
 /// Where round bores' lines are looked for: at their feet, their nearest points to the middle of
 /// all the bores, one direction at a time.
@@ -877,9 +920,9 @@ fn end_of(b: &Bore, centre: Vec3) -> Vec3 {
 }
 
 /// Whether a bore's line is near enough to `centre` to work out its foot to a quarter of `tol`
-/// ([`across`] rounds by less than 4e-15 of the distance), and its end is a number.
+/// ([`across`] rounds by less than [`ROUNDING`] of the distance), and its end is a number.
 fn has_foot(b: &Bore, centre: Vec3, tol: f64) -> bool {
-    norm(b.point.to_vec() - centre) * 4e-15 <= 0.25 * tol
+    norm(b.point.to_vec() - centre) * ROUNDING <= 0.25 * tol
         && norm(end_of(b, centre)) <= 0.25 * f64::MAX
 }
 
@@ -977,20 +1020,138 @@ fn extent(h: &Bore, p: Vec3, axis: Vec3) -> (f64, f64) {
     }
 }
 
-/// Whether each of two round bores' ends is within `tol` of the other's line. Skewed lines drift
+/// An end of a bore along a line, `at + rest`, so that a length far along the line keeps its part
+/// past the last digit.
+#[derive(Clone, Copy)]
+struct End {
+    at: f64,
+    rest: f64,
+    /// What the coordinates it is made of may be off by, as decimals are: a few last places, and
+    /// never more than [`End::OFF`].
+    off: f64,
+}
+
+impl End {
+    const OFF: f64 = 1e-9;
+
+    fn total_cmp(&self, o: &Self) -> Ordering {
+        self.at.total_cmp(&o.at).then(self.rest.total_cmp(&o.rest))
+    }
+
+    /// Whether this end is no more than `touching` past `before`.
+    fn touches(&self, before: &Self, touching: f64) -> bool {
+        (self.at - before.at) + (self.rest - before.rest) <= touching + self.off + before.off
+    }
+}
+
+/// The [`extent`] of a bore along `axis`, measured from `p`. Where rounding would tell by more
+/// than [`End::OFF`] it is worked out exactly and rounded once, into two numbers.
+fn ends(h: &Bore, p: Vec3, axis: Vec3) -> [End; 2] {
+    let long = norm(h.point.to_vec() - p) + h.t[0].abs().max(h.t[1].abs());
+    let off = 1e-15 * long;
+    if off <= End::OFF || !finite(h) || !p.is_finite() {
+        let (t0, t1) = extent(h, p, axis);
+        return [t0, t1].map(|at| End { at, rest: 0.0, off });
+    }
+    let along = expansion::vec3(axis);
+    let base = expansion::dot3(&expansion::difference3(h.point, p.to_point()), &along);
+    let share = expansion::dot3(&expansion::vec3(*h.axis), &along);
+    let end = |t: f64| {
+        let exact = base.add(&share.mul(&Expansion::of(t)));
+        let one = Expansion::of(1.0);
+        let at = exact.quotient(&one);
+        let rest = if at.is_finite() {
+            exact.sub(&Expansion::of(at)).quotient(&one)
+        } else {
+            0.0
+        };
+        let (sum, left) = two_sum(at, rest);
+        let (at, rest) = if left.is_finite() {
+            (sum, left)
+        } else {
+            (at, 0.0)
+        };
+        End {
+            at,
+            rest,
+            off: End::OFF,
+        }
+    };
+    let [t0, t1] = if share.sign() < 0 {
+        [h.t[1], h.t[0]]
+    } else {
+        h.t
+    };
+    [end(t0), end(t1)]
+}
+
+/// A round bore's place, in numbers to order bores by.
+fn place(b: &Bore) -> [f64; 8] {
+    let (p, a) = (b.point, *b.axis);
+    [p.x, p.y, p.z, a.x, a.y, a.z, b.t[0], b.t[1]]
+}
+
+/// Whether two round bores are on one line: their axes part by no more than `tol` over the longer
+/// one's extent, and each one's ends are within `tol` of the other's line. Skewed lines drift
 /// apart along the axis, so one measurement at a frame origin can read tight while the bores sit
 /// apart. Both bores' own ends are measured, so the answer is the same whichever comes first.
 ///
-/// The offset of the origins and the drift of the axes are measured square to the line each by
-/// itself, before the drift is taken `t` times: projecting the end itself would leave the rounding
-/// of its whole length along the line, a tenth of a millimetre at 2^49 mm.
-fn within(a: &Bore, b: &Bore, tol: f64) -> bool {
-    let near = |of: &Bore, line: &Bore| {
-        let offset = (of.point - line.point).cross(*line.axis);
-        let drift = of.axis.cross(*line.axis);
-        of.t.iter().all(|&t| norm(offset + drift * t) <= tol)
+/// `None` where rounding could decide it, and [`one_line_exact`] has to: far along a slanted line
+/// the products whose difference is the distance are rounded by a tenth of a millimetre.
+fn one_line_rounded(a: &Bore, b: &Bore, tol: f64) -> Option<bool> {
+    // whether `length`, of terms about `size`, is no more than `tol`
+    let fits = |length: f64, size: f64| {
+        let doubt = ROUNDING * (size + tol);
+        let sure = length + doubt <= tol || length - doubt > tol;
+        sure.then_some(length <= tol)
     };
-    near(a, b) && near(b, a)
+    let long = reach(a).max(reach(b));
+    let mut doubtful = false;
+    match fits(norm(a.axis.cross(*b.axis)) * long, long) {
+        Some(false) => return Some(false),
+        Some(true) => {}
+        None => doubtful = true,
+    }
+    for (of, line) in [(a, b), (b, a)] {
+        // Square to the line each by itself, so that a length along it cancels before the drift
+        // is taken `t` times.
+        let between = of.point - line.point;
+        let offset = between.cross(*line.axis);
+        let drift = of.axis.cross(*line.axis);
+        for t in of.t {
+            match fits(norm(offset + drift * t), norm(between) + t.abs()) {
+                Some(false) => return Some(false),
+                Some(true) => {}
+                None => doubtful = true,
+            }
+        }
+    }
+    (!doubtful).then_some(true)
+}
+
+/// [`one_line_rounded`]'s question in exact numbers, for bores whose places are numbers.
+fn one_line_exact(a: &Bore, b: &Bore, tol: f64) -> bool {
+    use expansion::{add3, cross3, difference3, dot3, scale3, vec3};
+    let square = |x: &Expansion| x.mul(x);
+    // whether |v| is no more than `tol` times the root of `unit`, the square of what stands for 1
+    let limit = square(&Expansion::of(tol));
+    let fits =
+        |v: &expansion::ExactVec3, unit: &Expansion| dot3(v, v).sub(&limit.mul(unit)).sign() <= 0;
+    let (u, v) = (vec3(*a.axis), vec3(*b.axis));
+    let (uu, vv) = (dot3(&u, &u), dot3(&v, &v));
+    let part = cross3(&u, &v);
+    let parallel = [a, b].iter().all(|h| {
+        let long = Expansion::difference(h.t[1], h.t[0]);
+        fits(&scale3(&part, &long), &uu.mul(&vv))
+    });
+    let near = |of: &Bore, way: &expansion::ExactVec3, line: &Bore, along, unit| {
+        let between = difference3(of.point, line.point);
+        of.t.iter().all(|&t| {
+            let end = add3(&between, &scale3(way, &Expansion::of(t)));
+            fits(&cross3(&end, along), unit)
+        })
+    };
+    parallel && near(a, &u, b, &v, &vv) && near(b, &v, a, &u, &uu)
 }
 
 /// Two slots on one axis line: parallel, the same way across, one centre line, overlapping.

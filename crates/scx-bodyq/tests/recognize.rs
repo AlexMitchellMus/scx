@@ -1347,6 +1347,133 @@ fn two_holes_far_along_a_slanted_line_stack() {
     }
 }
 
+/// Two parallel holes whose lines are 0.102 mm apart are no stack at a tolerance of 0.1, however
+/// far out the second one's point is: the offset is a difference of products of 2^49, exact.
+#[test]
+fn a_small_offset_between_far_points_is_measured_exactly() {
+    let axis = Vec3::new(1.0, 1.0, 1.0).normalized().unwrap();
+    let big = fmath::powi(2.0, 49);
+    for (k, by, one) in [
+        (0.0, 0.0, 1),
+        (0.0, 0.125, 0),
+        (0.0, 0.25, 0),
+        (big / 2.0, 0.0, 1),
+        // 0.051 off
+        (big / 2.0, 0.0625, 1),
+        (big / 2.0, 0.125, 0),
+        (big / 2.0, 0.25, 0),
+        (big, 0.0, 1),
+        (big, 0.125, 0),
+        (big, 0.25, 0),
+        (big + 0.375, 0.0, 1),
+        (big + 0.375, 0.125, 0),
+        (big + 0.375, 0.25, 0),
+    ] {
+        let at = |point: [f64; 3], t: [f64; 2]| Bore {
+            axis,
+            ..hole(point, t, 4.0)
+        };
+        let long = 2.0 * (k + 10.0);
+        let (a, b) = (at([0.0; 3], [0.0, 5.0]), at([k + by, k, k], [-long, long]));
+        for pair in [[a, b], [b, a]] {
+            let s = stacks(&[&pair[..1], &pair[1..]], &opts());
+            assert_eq!(s.stacks.len(), one, "{by} beside at {k}");
+        }
+    }
+}
+
+/// The same with axes that differ in their last digits, whose drift over 2^49 mm is about the
+/// tolerance: the answer is that of the exact distances, `|w|^2 - (w . l)^2 / |l|^2`.
+#[test]
+fn a_far_drift_of_unequal_axes_is_measured_exactly() {
+    use scx_num::expansion::{Expansion, add3, difference3, dot3, scale3, vec3};
+    let mut rng = scx_base::hash::Rng::new(13);
+    let mut some = |to: f64| to * rng.next_signed_unit();
+    // the ends may lie anywhere along the line
+    let o = StackOptions::new(mm(1e6), mm(0.1)).unwrap();
+    let limit = Expansion::of(0.1).mul(&Expansion::of(0.1));
+    let near = |of: &Bore, line: &Bore| {
+        let l = vec3(*line.axis);
+        of.t.iter().all(|&t| {
+            let along = scale3(&vec3(*of.axis), &Expansion::of(t));
+            let w = add3(&difference3(of.point, line.point), &along);
+            let (ww, wl, ll) = (dot3(&w, &w), dot3(&w, &l), dot3(&l, &l));
+            ww.sub(&limit).mul(&ll).sub(&wl.mul(&wl)).sign() <= 0
+        })
+    };
+    let mut stacked = 0;
+    for round in 0..600 {
+        let base = Vec3::new(1.0 + some(0.5), 1.0 + some(0.5), 1.0 + some(0.5));
+        let ulps = Vec3::new(some(4e-16), some(4e-16), some(4e-16));
+        let far = fmath::powi(2.0, 47 + round % 3);
+        let one = |axis: Vec3, point: [f64; 3], t: [f64; 2]| Bore {
+            axis: axis.normalized().unwrap(),
+            ..hole(point, t, 4.0)
+        };
+        let a = one(base, [0.0; 3], [far, far + 5.0]);
+        let beside = [some(0.05), some(0.05), some(0.05)];
+        let b = one(base + ulps, beside, [far + 5.0, far + 10.0]);
+        let want = usize::from(near(&a, &b) && near(&b, &a));
+        stacked += want;
+        for pair in [[a, b], [b, a]] {
+            let s = stacks(&[&pair[..1], &pair[1..]], &o);
+            assert_eq!(s.stacks.len(), want, "round {round}: {pair:?}");
+        }
+    }
+    assert!((100..500).contains(&stacked), "{stacked} of 600 stack");
+}
+
+/// How far apart two holes are along their line is measured the same whichever comes first, also
+/// where one's own place on it rounds the gap away.
+#[test]
+fn a_gap_far_along_the_line_is_the_same_in_either_order() {
+    for k in [8.0, fmath::powi(2.0, 49)] {
+        for (gap, one) in [(0.0, 1), (0.031_25, 1), (0.0625, 0), (0.125, 0)] {
+            let a = hole([0.0; 3], [k - 5.0, k], 4.0);
+            let b = hole([0.0, 0.0, k], [gap, gap + 5.0], 4.0);
+            let turned = Bore {
+                axis: -b.axis,
+                t: [-gap - 5.0, -gap],
+                ..b
+            };
+            for pair in [[a, b], [b, a], [a, turned], [turned, a]] {
+                let s = stacks(&[&pair[..1], &pair[1..]], &opts());
+                assert_eq!(s.stacks.len(), one, "{gap} apart at {k}");
+            }
+        }
+    }
+    // Decimals a hair past the tolerance by their own rounding still touch.
+    let (a, b) = (
+        hole([0.0; 3], [0.0, 10.0], 4.0),
+        hole([0.0; 3], [10.05, 15.0], 4.0),
+    );
+    assert_eq!(stacks(&[&[a], &[b]], &opts()).stacks.len(), 1);
+    // Leaning holes, whose gap depends on whose axis it is measured along.
+    let mut rng = scx_base::hash::Rng::new(17);
+    let mut some = |to: f64| to * rng.next_signed_unit();
+    let mut stacked = 0;
+    for round in 0..2000 {
+        let a = tilted([0.0; 3], [0.0, 1.0], [some(0.03), some(0.03)]);
+        let z = 1.05 + some(2e-3);
+        let b = tilted([0.05, 0.0, z], [0.0, 1.0], [some(0.03), some(0.03)]);
+        let c = tilted([0.0, 0.03, 2.0 * z], [0.0, 1.0], [some(0.03), some(0.03)]);
+        let sets = |order: [usize; 3]| {
+            let of = order.map(|i| [a, b, c][i]);
+            let s = stacks(&[&of[..1], &of[1..2], &of[2..]], &opts());
+            let set = |s: &scx_bodyq::Stack| -> BTreeSet<usize> {
+                s.layers.iter().map(|l| order[l.body]).collect()
+            };
+            s.stacks.iter().map(set).collect::<BTreeSet<_>>()
+        };
+        let first = sets([0, 1, 2]);
+        stacked += first.len();
+        for order in [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            assert_eq!(sets(order), first, "round {round}, {order:?}");
+        }
+    }
+    assert!((500..1900).contains(&stacked), "{stacked} stacks of 2000");
+}
+
 /// A hole whose point lies far off along its line and one whose point is at hand are looked for
 /// by the same foot: they are one line where their walls meet.
 #[test]
