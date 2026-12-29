@@ -51,6 +51,11 @@ them.
 - Tessellated shapes, kept as meshes beside the bodies.
 - AP242 scan points with optional normals, RGB colours and intensities. A scan stays in
   the part's frame, however often the part is placed. It contributes no body or volume.
+- Named sets of free curves. In AP242 editions 2 and 3, each use has its own trim and
+  direction. Two uses can share a line. Removing one leaves any gap open and keeps the
+  other use intact. A set expresses neither path connectivity nor a length constraint.
+  A construction axis along the line belongs to `Part::construction`. It shares the
+  line's origin and direction and has no end points or edges of its own.
 - Colours, layers, materials, persistent identifiers, geometric validation properties, and semantic
   PMI (dimensions, tolerances and datums).
 - What no reader takes: named in the report, and given on request as records that a caller can keep,
