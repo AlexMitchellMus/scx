@@ -13,7 +13,7 @@
 
 use scx_curve::Curve;
 use scx_num::interval::{Ivl, norm3_upper};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
@@ -72,20 +72,7 @@ impl Poles<'_> {
 
     /// The point at `args` of the blossom over the knot span `span`, of the line `across`.
     fn blossom(&self, blossom: &Blossom, across: usize) -> Option<Pole> {
-        let first = blossom.first;
-        let poles = first..=first + blossom.degree;
-        let mut left: Vec<Pole> = poles.map(|i| self.at(i, across)).collect::<Option<_>>()?;
-        let mut shares = blossom.shares.iter();
-        for round in 1..=blossom.degree {
-            for k in 0..=blossom.degree - round {
-                let share = *shares.next()?;
-                let [a, b] = left.get_mut(k..k + 2)? else {
-                    return None;
-                };
-                *a = between(a, b, share);
-            }
-        }
-        left.first().copied()
+        blossom.of(|i| self.at(i, across))
     }
 }
 
@@ -133,6 +120,57 @@ impl Blossom {
             shares,
         })
     }
+
+    /// The point the scheme ends at, from the poles by their place.
+    fn of(&self, pole: impl Fn(usize) -> Option<Pole>) -> Option<Pole> {
+        let poles = self.first..=self.first + self.degree;
+        let mut left: Vec<Pole> = poles.map(pole).collect::<Option<_>>()?;
+        let mut shares = self.shares.iter();
+        for round in 1..=self.degree {
+            for k in 0..=self.degree - round {
+                let share = *shares.next()?;
+                let [a, b] = left.get_mut(k..k + 2)? else {
+                    return None;
+                };
+                *a = between(a, b, share);
+            }
+        }
+        left.first().copied()
+    }
+}
+
+/// The knot at which the span of the domain with `t` in it starts; the last span has its end too.
+fn span_at(knots: &[f64], degree: usize, t: f64) -> Option<usize> {
+    let end = *knots.get(knots.len().checked_sub(degree + 1)?)?;
+    let after = if t < end {
+        knots.partition_point(|k| *k <= t)
+    } else {
+        knots.partition_point(|k| *k < end)
+    };
+    after.checked_sub(1).filter(|i| *i >= degree)
+}
+
+/// Encloses how far `p` is from the point of `curve`, which is as it is written, at `t`, mm. `None`
+/// where nothing is proved.
+///
+/// The poles are taken from `p` before they are weighed and mixed, so the rounding is that of the
+/// curve near `p`, wherever the two are.
+pub(super) fn of_vertex(curve: &NurbsCurve<3>, p: Point3, t: f64) -> Option<Ivl> {
+    let kv = curve.knot_vector();
+    let (knots, degree) = (kv.knots(), kv.degree());
+    let (lo, hi) = kv.ends();
+    // a reader has nothing of it past its ends
+    let t = t.clamp(lo, hi);
+    let blossom = Blossom::new(knots, degree, span_at(knots, degree, t)?, |_| t)?;
+    let [x, y, z, w] = blossom.of(|i| {
+        let w = match curve.weights() {
+            Some(w) => *w.get(i)?,
+            None => 1.0,
+        };
+        Some(read(*curve.points().get(i)?, w, geometry::pt(p)))
+    })?;
+    let off = Vec3::new(x, y, z).norm() / w;
+    (w.lo > 0.0 && off.is_finite()).then_some(off)
 }
 
 /// The knots at which a span of the domain starts.
@@ -155,16 +193,15 @@ fn apart(is: &Pole, written: &Pole, within: &[Ivl; 3]) -> [Ivl; 3] {
     [of(x, gx, qx), of(y, gy, qy), of(z, gz, qz)]
 }
 
-/// The box of `points` from `o`.
-fn around<'p>(points: impl Iterator<Item = &'p [f64; 3]>, o: [f64; 3]) -> [Ivl; 3] {
-    let from = |p: &[f64; 3]| read(*p, 1.0, o);
-    let hull = |a: Option<[Ivl; 3]>, [x, y, z, _]: Pole| {
-        Some(a.map_or([x, y, z], |a| [a[0].hull(x), a[1].hull(y), a[2].hull(z)]))
-    };
-    points
-        .map(from)
-        .fold(None, hull)
-        .unwrap_or([Ivl::whole(); 3])
+/// The box of `points` from `o`. They are paid for.
+fn around(points: &[[f64; 3]], o: [f64; 3], work: &Work<'_>) -> Look<[Ivl; 3]> {
+    let mut all: Option<[Ivl; 3]> = None;
+    for (k, p) in points.iter().enumerate() {
+        work.poll(k)?;
+        let [x, y, z, _] = read(*p, 1.0, o);
+        all = Some(all.map_or([x, y, z], |a| [a[0].hull(x), a[1].hull(y), a[2].hull(z)]));
+    }
+    Ok(all.unwrap_or([Ivl::whole(); 3]))
 }
 
 fn first_of(net: &NurbsSurface<3>) -> Look<[f64; 3]> {
@@ -181,12 +218,12 @@ pub(super) fn of_line(
     gap: f64,
     work: &mut Work<'_>,
 ) -> Look<f64> {
+    // the points are gone through for what is written of them, and for their box
+    work.pay(2 * line.points().len() as u64)?;
     let line = geometry::curve_written(line).map_err(|_| UNDECIDED)?;
     let kv = net.knot_vector(axis);
     let (knots, degree) = (kv.knots(), kv.degree());
-    work.pay(knots.len() as u64)?;
-    let span = spans_of(knots, degree).filter(|(_, [a, _])| *a <= at);
-    let (span, _) = span.last().ok_or(UNDECIDED)?;
+    let span = span_at(knots, degree, at).ok_or(UNDECIDED)?;
     let from = first_of(net)?;
     let poles = Poles {
         net,
@@ -195,7 +232,7 @@ pub(super) fn of_line(
         from,
     };
     let blossom = Blossom::new(knots, degree, span, |_| at).ok_or(UNDECIDED)?;
-    let within = around(line.points().iter(), from);
+    let within = around(line.points(), from, work)?;
     let mut middles = Vec::with_capacity(poles.across());
     let (mut spread, mut lightest) = (0.0_f64, f64::INFINITY);
     let mut hull = 0.0_f64;
@@ -274,6 +311,12 @@ pub(super) fn of_net(
     moved: &NurbsSurface<3>,
     work: &mut Work<'_>,
 ) -> Look<f64> {
+    // the points are gone through for what is written of them, and for their box
+    let all = moved
+        .points()
+        .nrows()
+        .saturating_mul(moved.points().ncols()) as u64;
+    work.pay(all.saturating_mul(2))?;
     let moved = geometry::surface_written(moved).map_err(|_| UNDECIDED)?;
     let (was, now) = (net.knot_vector(axis), moved.knot_vector(axis));
     let degree = was.degree();
@@ -294,7 +337,8 @@ pub(super) fn of_net(
     let (seam, end) = now.ends();
     let near = 2.0 * f64::EPSILON * seam.abs().max(end.abs());
     let (mut above, mut below) = (Vec::new(), Vec::new());
-    for (span, [a, b]) in spans_of(was.knots(), degree) {
+    for (k, (span, [a, b])) in spans_of(was.knots(), degree).enumerate() {
+        work.poll(k)?;
         if b <= seam + near {
             below.push((span, [a, b]));
         } else if a >= seam - near {
@@ -305,12 +349,15 @@ pub(super) fn of_net(
         }
     }
     above.extend(below);
-    let new: Vec<_> = spans_of(now.knots(), degree).collect();
+    let mut new = Vec::with_capacity(above.len());
+    for (k, span) in spans_of(now.knots(), degree).enumerate() {
+        work.poll(k)?;
+        new.push(span);
+    }
     if above.len() != new.len() {
         return Err(UNDECIDED);
     }
-    work.pay((moved.points().nrows() * moved.points().ncols()) as u64)?;
-    let within = around(moved.points().points().iter(), from);
+    let within = around(moved.points().points(), from, work)?;
     let mut most = 0.0_f64;
     for ((span, [a, b]), (at, [c, d])) in above.into_iter().zip(new) {
         for r in 0..=degree {

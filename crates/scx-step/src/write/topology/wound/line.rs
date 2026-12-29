@@ -21,6 +21,7 @@ use scx_p21::part42::geom as g;
 use scx_surface::Surface;
 
 use super::super::geometry;
+use super::written::Written;
 use super::{BLOCK, Look, UNDECIDED, Work, loss, other, pair, spans};
 
 /// A line of a surface at one value of a parameter.
@@ -28,6 +29,8 @@ use super::{BLOCK, Look, UNDECIDED, Work, loss, other, pair, spans};
 pub(super) struct CutLine {
     /// The curve the writer gets, whose parameter is the surface's other one.
     pub curve: Curve,
+    /// It as the file has it, for a point that has to be on it.
+    written: Written,
     form: Form,
     axis: ParamAxis,
     at: f64,
@@ -42,7 +45,6 @@ enum Form {
         centre: Point3,
         x: Vec3,
         y: Vec3,
-        z: Vec3,
         r: f64,
         /// The surface's parameter a quarter turn before `x`, at `x` and a quarter after.
         quarters: [f64; 3],
@@ -123,7 +125,6 @@ impl CutLine {
                     centre: position.origin.into(),
                     x,
                     y: z.cross(x),
-                    z,
                     r: radius,
                     quarters,
                 }
@@ -131,6 +132,7 @@ impl CutLine {
             _ => Form::Spline { off },
         };
         Ok(Self {
+            written: Written::new(&curve, work)?,
             curve,
             form,
             axis,
@@ -155,27 +157,10 @@ impl CutLine {
         }
     }
 
-    /// How far `p`, a point met at `b`, is from the written curve, mm. A spline's is that to its
-    /// point at `b`, never less.
-    pub fn off(&self, p: Point3, b: f64) -> f64 {
-        match self.form {
-            Form::Line { origin, way } => {
-                let d = p - origin;
-                (d - way * (d.dot(way) / way.dot(way))).length()
-            }
-            Form::Circle { centre, z, r, .. } => {
-                let d = p - centre;
-                let h = d.dot(z);
-                scx_num::fmath::hypot(h, (d - z * h).length() - r)
-            }
-            Form::Spline { .. } => {
-                let domain = self.curve.domain();
-                let b = domain
-                    .period()
-                    .map_or(b, |p| b - domain.turns(b).unwrap_or(0.0) * p);
-                p.distance(self.curve.point(b))
-            }
-        }
+    /// A bound of how far `p`, a point met at `b`, is from the written curve, mm, by the numbers of
+    /// both ([`Written::off`]).
+    pub fn off(&self, p: Point3, b: f64, work: &mut Work<'_>) -> Look<f64> {
+        self.written.off(p, b, work)
     }
 
     /// The most that the written curve is off the line of the surface between `b0` and `b1`, mm.
@@ -230,7 +215,7 @@ impl CutLine {
     pub fn clears(&self, p: Point3, gap: f64, work: &mut Work<'_>) -> Look<bool> {
         work.step()?;
         if !matches!(self.form, Form::Spline { .. }) {
-            return Ok(self.off(p, 0.0) > gap);
+            return Ok(self.written.from(p, 0.0, work)?.lo > gap);
         }
         let ends = match &self.curve {
             Curve::Nurbs(n) => n.knot_vector().ends(),

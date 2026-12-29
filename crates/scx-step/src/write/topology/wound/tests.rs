@@ -8,10 +8,13 @@ use scx_brep::{
     Brep, Document, EdgeGeom, EdgeShape, EdgeUse, FaceId, FaceSide, LoopRecord, UseGeom, VertexId,
     VertexRecord,
 };
-use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
+use scx_curve::{
+    Chart, ChartKind, Circle, Curve, Curve2, Ellipse, Hyperbola, Line, OnChart, Parabola,
+};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -22,6 +25,7 @@ use scx_surface::{Cone, Cylinder, Surface, Torus};
 
 use super::super::{Item, Named, Out, geometry};
 use super::line::CutLine;
+use super::written::Written;
 use super::{
     Arc, BodyCause, Cuts, Ended, Fault, Image, Node, Source, Uncut, Way, Work, crossings, cuts,
     loss, place, widest,
@@ -115,7 +119,9 @@ fn a_line_far_from_the_origin_stays_on_its_surface() {
                     let p = on([u, v]);
                     let off = from_record(&line, p);
                     assert!(off <= rounding, "2^{power}, {u}, {v}: {off}");
-                    assert!((line.off(p, v) - off).abs() <= rounding);
+                    // a bound of it, the rounding of a metre's enclosure over it
+                    let bound = line.off(p, v, &mut work).ok().unwrap();
+                    assert!((bound - off).abs() <= 4.0 * rounding, "{bound}, {off}");
                 }
                 let strays = line.strays([-1000.0, 1000.0], on, &mut work);
                 assert!(strays.ok().unwrap() <= 2.0 * rounding);
@@ -358,6 +364,18 @@ fn a_stop_ends_the_cuts_and_their_writing() {
 /// The second review's net: lines of degree 1 round a box a millimetre wide at `(k, 0)`, cubics up it.
 /// The poles of its row `row` are off their place by `d` in X, one way and the other.
 fn crooked(k: f64, d: f64, row: usize) -> NurbsSurface<3> {
+    boxed(
+        k,
+        3,
+        |i, z| {
+            if i == row { [0.0, d, -d, 0.0][z] } else { 0.0 }
+        },
+    )
+}
+
+/// A box a millimetre wide at `(k, 0)`: lines of degree 1 round it and one Bezier curve of `degree` up it,
+/// its poles a millimetre apart and `by` their row and their place up it off in X.
+fn boxed(k: f64, degree: usize, by: impl Fn(usize, usize) -> f64) -> NurbsSurface<3> {
     let xy = [
         (0.0, -1.0),
         (0.0, 0.0),
@@ -371,14 +389,16 @@ fn crooked(k: f64, d: f64, row: usize) -> NurbsSurface<3> {
     ];
     let mut points = Vec::new();
     for (i, (x, y)) in xy.into_iter().enumerate() {
-        for (z, by) in [0.0, d, -d, 0.0].into_iter().enumerate() {
-            points.push([k + x + if i == row { by } else { 0.0 }, y, z as f64]);
+        for z in 0..=degree {
+            points.push([k + x + by(i, z), y, z as f64]);
         }
     }
     let u = [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 8.0];
     let u = KnotVector::new(1, u.to_vec()).unwrap();
-    let v = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
-    let net = NurbsSurface::new(u, v, Net::new(9, 4, points).unwrap(), None).unwrap();
+    let mut v = vec![0.0; degree + 1];
+    v.extend(vec![1.0; degree + 1]);
+    let v = KnotVector::new(degree, v).unwrap();
+    let net = NurbsSurface::new(u, v, Net::new(9, degree + 1, points).unwrap(), None).unwrap();
     net.with_period(ParamAxis::U).unwrap()
 }
 
@@ -416,6 +436,102 @@ fn a_spline_that_misses_between_exact_points_is_seen() {
             "{strays} for {miss}"
         );
     }
+}
+
+/// The third review's patch: it leans by one unit in the last place `d` over a millimetre. The line at 1.5
+/// and an edge that crosses it a quarter of the way up are on it without a loss, and the point met on
+/// both is one and the same: `d / 4` from the two of them as they are written. That is over the
+/// resolution at `2^39`, under it at `2^37`, and nothing on a patch that does not lean.
+#[test]
+fn a_rounded_vertex_between_two_written_curves_is_seen() {
+    for (power, leans, far) in [(39, true, true), (37, true, false), (39, false, false)] {
+        let k = scx_num::fmath::powi(2.0, power) + 2.0;
+        let d = if leans { k.next_up() - k } else { 0.0 };
+        let surface = boxed(k, 1, |_, z| if z == 1 { d } else { 0.0 });
+        let surface = Surface::Nurbs(std::sync::Arc::new(surface));
+        let up = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let ends = vec![[k, 0.75, 0.0], [k + d, 1.75, 1.0]];
+        let edge = Curve::from(NurbsCurve::new(up, ends, None).unwrap());
+        let (stop, mut budget) = (Stop::new(), Budget::unlimited());
+        let mut work = Work {
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let on = |[u, v]: [f64; 2]| surface.point(Point2::new(u, v));
+        let line = CutLine::new(&surface, ParamAxis::U, 1.5, on, RESOLUTION, &mut work);
+        let line = line.ok().unwrap();
+        assert!(line.loss() < 1e-12);
+        let p = edge.point(0.25);
+        assert_eq!(p, Point3::new(k, 1.0, 0.25));
+        assert_eq!(p, line.curve.point(0.25));
+        let edge = Written::new(&edge, &mut work).ok().unwrap();
+        let by_line = line.off(p, 0.25, &mut work).ok().unwrap();
+        let by_edge = edge.off(p, 0.25, &mut work).ok().unwrap();
+        for off in [by_line, by_edge] {
+            let is = 0.25 * d;
+            assert!(is <= off && off <= is * (1.0 + 1e-9) + 1e-12, "{off}, {is}");
+            assert_eq!(off > RESOLUTION, far, "2^{power}, {leans}: {off}");
+        }
+    }
+}
+
+/// A point put off each kind of curve, square to it, is found that far off, at the origin and a
+/// kilometre out; and a spline's weights are those it is written with.
+#[test]
+fn how_far_a_point_is_from_each_kind_of_curve() {
+    let (stop, mut budget) = (Stop::new(), Budget::unlimited());
+    let mut work = Work {
+        budget: &mut budget,
+        stop: &stop,
+    };
+    for out in [0.0, 1e6] {
+        let z = Vec3::new(0.6, 0.0, 0.8);
+        let at = Frame::new(Point3::new(out, -out, out), z, Vec3::Y).unwrap();
+        let [a, b] = [10.0, 4.0].map(Length::from_mm);
+        let circle = Circle::new(at, a, Sense::Reversed).unwrap();
+        let quarter = Extent1d::new(0.1, 1.4).unwrap();
+        let curves = [
+            Curve::from(Line::new(at.origin(), Vec3::new(8.0, 3.0, -6.0)).unwrap()),
+            Curve::from(circle),
+            Curve::from(Ellipse::new(at, a, b, Sense::Forward).unwrap()),
+            Curve::from(Ellipse::new(at, b, a, Sense::Reversed).unwrap()),
+            Curve::from(Hyperbola::new(at, a, b, Sense::Reversed).unwrap()),
+            Curve::from(Parabola::new(at, b, Sense::Reversed).unwrap()),
+            Curve::from(Curve::from(circle).nurbs_over(quarter).unwrap()),
+        ];
+        for (k, curve) in curves.iter().enumerate() {
+            let written = Written::new(curve, &mut work).ok().unwrap();
+            for t in [0.15, 0.7, 1.3] {
+                for by in [0.0, 1e-5, 0.1] {
+                    let p = curve.point(t) + z * by;
+                    let off = written.off(p, t, &mut work).ok().unwrap();
+                    let rounding = 1e-12 + 1e-15 * out;
+                    assert!((off - by).abs() <= rounding, "{k}, {out}, {t}: {off}, {by}");
+                }
+            }
+        }
+    }
+}
+
+/// A thread moved `2^20` along its axis, where its height is rounded: the lines run the way it was moved and
+/// lose nothing, but the edges they cross miss the new vertices by up to a unit in the last place. The
+/// faces are cut where the file's uncertainty is more than that, and stay whole where it is less.
+#[test]
+fn a_vertex_rounded_off_its_edge_leaves_the_face_whole() {
+    let doc = Document::default();
+    let up = scx_num::fmath::powi(2.0, 20);
+    let unit = up * f64::EPSILON;
+    let mut draft = square(2.0, &doc).edit();
+    let map = Affine::translation(Vec3::new(0.0, 0.0, up));
+    draft.transform(&map, &doc).unwrap();
+    let b = draft.finish(&doc).unwrap().0;
+    let cut = found(&b, RESOLUTION, &mut Budget::unlimited());
+    assert_eq!((cut.faces.len(), cut.uncut.len()), (2, 0));
+    let most = cut.nodes.iter().map(|n| n.off).fold(0.0, f64::max);
+    assert!(0.1 * unit < most && most < 2.0 * unit, "{most} for {unit}");
+    let cut = found(&b, 0.05 * unit, &mut Budget::unlimited());
+    assert_eq!((cut.faces.len(), cut.uncut.len()), (0, 2));
+    assert!(cut.uncut.values().all(|u| *u == Uncut::NoClearLine));
 }
 
 /// A net with its seam moved to such a place has the rounded row, and one with it elsewhere is as it was.

@@ -30,8 +30,10 @@
 //! **The cuts.** Every edge a line crosses is written in parts, the same curve between new
 //! vertices on it, and by the same parts for both of its faces. Crossings are proved single by
 //! enclosures of the pcurve's derivative. Along a line they enter and leave the face by turns, or
-//! the face is not cut ([`Uncut::Undecided`]). A new vertex is on the edge's own curve; how far
-//! it is from the lines written is its accuracy, listed where past the resolution.
+//! the face is not cut ([`Uncut::Undecided`]). A new vertex is the point of the edge's own curve in
+//! the numbers there are, so it is on neither the edge nor the line but near both. How far it is from each,
+//! as they are written, is enclosed ([`written`]) and has to be within the file's uncertainty. The most
+//! of these bounds is its accuracy, listed where past the resolution.
 //!
 //! **What stays.** A loop that is a point stays where it is a pole the cuts end at; with any other
 //! the face is not cut, and neither is one whose seam has a vertex that something else uses.
@@ -60,11 +62,13 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use self::line::{CutLine, middle, reach};
+use self::written::Written;
 use super::super::error::BodyCause;
 use super::{Fault, Named, point, spindle};
 
 mod line;
 mod loss;
+mod written;
 
 /// Halvings of an edge before a stretch of it counts as one that turns along the cut.
 const HALVINGS: u32 = 40;
@@ -76,8 +80,9 @@ const LINES: usize = 2;
 /// cut: one that needs more runs beside it for thousands of times their distance.
 const BESIDE: u32 = 1 << 12;
 
-/// The knot spans one enclosure goes over, at most, and the entries one pass takes before the stop is
-/// looked at again.
+/// The knot spans one enclosure goes over, at most, and the entries the passes of this module take
+/// between two looks at the stop. A call that goes through a whole net or curve elsewhere (a knot
+/// inserted, the poles as they are written) is paid for before it, and ends before the next look.
 const BLOCK: u64 = 1 << 8;
 
 /// Why a face that winds round its surface is written whole.
@@ -88,7 +93,7 @@ pub enum Uncut {
     SeamNamed,
     /// The lines to cut along are not clear of the face's vertices and of the places where its edges
     /// turn by the file's uncertainty, do not meet the edges they cross within it, or may be farther than
-    /// it from the surface as it is written.
+    /// it from the surface as it is written, or a new vertex may be from the edge it is put on.
     NoClearLine,
     /// A record kept from a file that was read ([`KeptNets`](super::super::KeptNets)) is on the face, or
     /// on an edge that would be cut. It names one item, and the pieces are several.
@@ -107,7 +112,8 @@ pub(super) enum Source {
     Stretch(FaceId, usize),
 }
 
-/// A new vertex and its distance from the lines it is on, the most of them, mm.
+/// A new vertex and a bound of its distance from the edge and the lines it ends, as they are written,
+/// mm.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Node {
     pub at: Point3,
@@ -938,9 +944,21 @@ impl Search<'_, '_> {
         let base = out.nodes.len();
         let mut now: Vec<usize> = (0..nodes.len()).map(|k| base + k).collect();
         let mut new: Vec<(Source, f64, usize)> = Vec::new();
+        // each new vertex by the curves it ends, as they are written: the most of them
+        let mut off: BTreeMap<usize, f64> = BTreeMap::new();
         // every pass from here on is paid for, and looks at the stop
         for (&source, cuts) in &own {
             let there = splits.get(&source);
+            let curve = match source {
+                Source::Edge(edge) => {
+                    let edge = body.edge(edge).ok_or(UNDECIDED)?;
+                    let EdgeShape::Curve { curve, .. } = &edge.geometry().shape else {
+                        return Err(UNDECIDED);
+                    };
+                    Some((curve, Written::new(curve, &mut work)?))
+                }
+                Source::Stretch(..) => None,
+            };
             let mut last = f64::NEG_INFINITY;
             for (k, &(t, node)) in cuts.values().enumerate() {
                 work.poll(k)?;
@@ -952,13 +970,7 @@ impl Search<'_, '_> {
                     .flatten()
                 {
                     let there = out.nodes.get(old).ok_or(UNDECIDED)?.at;
-                    let Source::Edge(edge) = source else {
-                        return Err(UNDECIDED);
-                    };
-                    let edge = body.edge(edge).ok_or(UNDECIDED)?;
-                    let EdgeShape::Curve { curve, .. } = &edge.geometry().shape else {
-                        return Err(UNDECIDED);
-                    };
+                    let (curve, _) = curve.as_ref().ok_or(UNDECIDED)?;
                     if near.is_none()
                         && there.distance(at) <= uncertainty
                         && negligible(curve, s, t, at, uncertainty, &mut work)?
@@ -974,20 +986,27 @@ impl Search<'_, '_> {
                 last = t;
                 *now.get_mut(node).ok_or(UNDECIDED)? = old;
                 if near.is_none() {
+                    // the edge's parts end there, on the edge as it is written
+                    if let Some((_, edge)) = &curve {
+                        let by = edge.off(at, t, &mut work)?;
+                        if by.is_nan() || by > uncertainty {
+                            return Err(UNCLEAR);
+                        }
+                        off.insert(old, by);
+                    }
                     new.push((source, t, old));
                 }
             }
         }
         let renamed = |n: usize| now.get(n).copied().ok_or(UNDECIDED);
         // every line at a vertex that stays, measured there
-        let mut off: BTreeMap<usize, f64> = BTreeMap::new();
-        let mut on_line = |line: &CutLine, node: usize, b: f64| -> Look<()> {
+        let mut on_line = |line: &CutLine, node: usize, b: f64, work: &mut Work<'_>| -> Look<()> {
             let stays = renamed(node)?;
             let at = match stays.checked_sub(base) {
                 Some(k) => nodes.get(k),
                 None => out.nodes.get(stays),
             };
-            let by = line.off(at.ok_or(UNDECIDED)?.at, b);
+            let by = line.off(at.ok_or(UNDECIDED)?.at, b, work)?;
             if by.is_nan() || by > uncertainty {
                 return Err(UNCLEAR);
             }
@@ -1000,10 +1019,10 @@ impl Search<'_, '_> {
             let line = lines.get(stretch.line).ok_or(UNDECIDED)?;
             for (end, &b) in stretch.ends.iter().zip(b) {
                 match end {
-                    End::Node(n) => on_line(line, *n, b)?,
+                    End::Node(n) => on_line(line, *n, b, &mut work)?,
                     End::Vertex(v) => {
                         let p = points.iter().find(|p| p.0 == *v).ok_or(UNDECIDED)?;
-                        let by = line.off(p.1, b);
+                        let by = line.off(p.1, b, &mut work)?;
                         if by.is_nan() || by > uncertainty {
                             return Err(UNCLEAR);
                         }
@@ -1013,7 +1032,7 @@ impl Search<'_, '_> {
             let across = own.get(&Source::Stretch(face.id(), k));
             for (k, &(t, node)) in across.into_iter().flat_map(BTreeMap::values).enumerate() {
                 work.poll(k)?;
-                on_line(line, node, t)?;
+                on_line(line, node, t, &mut work)?;
             }
         }
         for (k, end) in stretches.iter_mut().flat_map(|s| &mut s.ends).enumerate() {
