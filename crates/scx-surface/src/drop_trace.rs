@@ -311,8 +311,21 @@ impl Tracer<'_> {
 
     /// The next station from `cur` by `h`, or `None` where it is no good point (the pin's
     /// `next_point` and `span_deviation`), with the span's deviation and the tangent's turn.
-    fn next(&mut self, cur: &Station, h: f64) -> Result<Option<(Station, f64, f64)>, DropFitError> {
+    /// One within the shortest step of `end` is at `end`: the steps' roundings add up, and what
+    /// they left of the run became a span of its own, 1e-14 long and with a kink.
+    fn next(
+        &mut self,
+        cur: &Station,
+        h: f64,
+        end: f64,
+    ) -> Result<Option<(Station, f64, f64)>, DropFitError> {
         let t = cur.t + h;
+        let t = if (end - t).abs() <= self.least {
+            end
+        } else {
+            t
+        };
+        let h = t - cur.t;
         let guess = Point2::new(cur.uv.x + h * cur.duv.x, cur.uv.y + h * cur.duv.y);
         let uv = self.foot(t, guess)?;
         let Some(next) = self.at(t, uv, Approach::Below, Some(cur)) else {
@@ -390,7 +403,7 @@ impl Tracer<'_> {
             let mut step = h.min(end - cur.t);
             let mut halved = false;
             let found = loop {
-                if let Some(f) = self.next(&cur, step)? {
+                if let Some(f) = self.next(&cur, step, end)? {
                     break f;
                 }
                 step *= 0.5;
@@ -405,7 +418,7 @@ impl Tracer<'_> {
             if !halved && dev < self.tol / 8.0 && turn < TURN / 2.0 {
                 while cur.t + 2.0 * used <= end + self.least {
                     let longer = (2.0 * used).min(end - cur.t);
-                    match self.next(&cur, longer)? {
+                    match self.next(&cur, longer, end)? {
                         Some((n, _, _)) if n.t > next.t => {
                             next = n;
                             used = longer;

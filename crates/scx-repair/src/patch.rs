@@ -199,6 +199,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_stitch::{SignPending, StitchError, StitchUnsupported, Want, open_edges, stitch};
+use scx_surface::certificate::SpanBound;
 use scx_surface::{Aim, Bracket, GapError, Short, pcurve_edge_gap};
 use scx_surface::{KeptSide, Plane, Surface};
 
@@ -1432,6 +1433,7 @@ fn place(
             brep: sheet,
             inner: &inner,
             pieces: None,
+            off: Vec::new(),
             face_sides,
             within: zone.mm(),
         },
@@ -2020,6 +2022,17 @@ fn place_matched(
         };
         // One patch is joined by its corners; the others by their pieces, each run's in its
         // order.
+        let mut bounds = made.faces.sides.iter();
+        let off = per_edge
+            .iter()
+            .map(|c| {
+                let mine = bounds.by_ref().take(*c);
+                mine.fold(0.0_f64, |m, b| match b {
+                    SpanBound::Bounded(x) => m.max(x.mm()),
+                    SpanBound::Unbounded => m,
+                })
+            })
+            .collect();
         let by_run = (layout != IsoLayout::One).then(|| {
             let mut borders = made.faces.borders.iter();
             per_edge
@@ -2035,6 +2048,7 @@ fn place_matched(
                 brep: made.body,
                 inner: &[],
                 pieces: by_run,
+                off,
                 face_sides,
                 within: tol.max(zone.mm()),
             },
@@ -2561,6 +2575,9 @@ struct Sheet<'a> {
     /// the sheet gives them (an isoparametric fill about a centre or in a ring); `None` where
     /// they are found from the hole's corners.
     pieces: Option<Vec<Vec<EdgeId>>>,
+    /// For each run, how far (millimetres) the maker proved its sides to stand off the edge at
+    /// the edge's own parameter run evenly along them; none where it states nothing.
+    off: Vec<f64>,
     face_sides: [scx_brep::ShellId; 2],
     /// How far (millimetres) the sheet may stand off the hole's edges: the fill's tolerance,
     /// at least the zone.
@@ -2918,6 +2935,7 @@ fn join_in(
                 curve: c,
                 interval: *interval,
                 pcurve: pc,
+                off: s.off.get(i).copied().unwrap_or(0.0),
             };
             let (pcurve, gap) =
                 rim::pcurve_on((r.edge, &curve, on), &side, uv, s.within, res, budget, stop)
