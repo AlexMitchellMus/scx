@@ -6817,7 +6817,7 @@ fn shared_seam(body: &Brep, o: EdgeId, blended: &[EdgeId]) -> bool {
 /// Whether `o` stands between two faces each of which one of the two `blended` edges runs
 /// along, the other on the other (row `PF5210`): the two pieces of the support both rounds
 /// share, where it is split.
-fn split_support(body: &Brep, o: EdgeId, blended: &[EdgeId]) -> bool {
+pub(crate) fn split_support(body: &Brep, o: EdgeId, blended: &[EdgeId]) -> bool {
     let faces = |e: EdgeId| -> Option<Vec<FaceId>> {
         body.edge(e).map(|x| x.fins().map(|f| f.face).collect())
     };

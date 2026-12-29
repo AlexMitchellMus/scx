@@ -7332,6 +7332,12 @@ fn blend_uncut(
     // for the edge's next piece; where the route is taken, the fill's Booleans, three per notch,
     // the blend on the filled part and the cut
     let before = cx.scratch.charged();
+    // two edges opposite each other at a corner, with no wall in common, that the corner's closed
+    // form does not take: one after the other ([`crate::opposite`], row `PF11575`), read from the
+    // corner before the build
+    if let Some(made) = opposite_in_turns(body, asks, opts, earlier, cx)? {
+        return Ok(made);
+    }
     let mut forms = crate::past_opening::lone_piece::Forms::default();
     let ends = crate::past_opening::lone_piece::lone_ends(body, asks, &mut forms, cx)?;
     let spent = cx.scratch.charged().saturating_sub(before);
@@ -8913,26 +8919,74 @@ fn crossing_in_turns(
             Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
             Ok(None) | Err(_) => continue,
         };
-        let Blended {
-            done,
-            made,
-            corners,
-            ends: _,
-        } = done;
-        // the pin's rounds in turns, tried after the blend's refusal (RD64, PF1612)
-        let mut out = done.body;
-        for m in &made {
-            cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
-        }
-        let _ = record_owed(&mut out, cx.scratch, mark);
-        let report = reported(&out, done.report.work);
-        return Ok(Some(Blended::new(
-            Done::new(out, done.changes, report),
-            made,
-            corners,
-        )));
+        return Ok(Some(owing_retry(done, mark, cx)));
     }
     Ok(None)
+}
+
+/// (pin #42478, `touching_at_corners`) The asks whose edges are opposite each other at a corner,
+/// built one after the other ([`crate::opposite`]). Rounds that the first order does not build
+/// are built the other way round, the pin's own retry (`crossing_in_turns`): every face of those
+/// turns owes [`Owed::PinRetry`]. `None` where the asks have no such edges, or where the turns
+/// refuse: the blend's own refusal then names the corner.
+///
+/// # Errors
+///
+/// A spent budget or a stop, in the choice or a turn.
+fn opposite_in_turns(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    earlier: Earlier<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    let before = cx.scratch.charged();
+    let Some(crate::opposite::Turns { turns, either_way }) =
+        crate::opposite::turns(body, asks, opts, cx)?
+    else {
+        return Ok(None);
+    };
+    // the choice, and a first order that refuses, are counted in the report and in the budget
+    let spent = |cx: &Cx<'_>| cx.scratch.charged().saturating_sub(before);
+    let whole = cx.settings.budget;
+    let build = |turns: &[Vec<BlendAsk>], cx: &mut Cx<'_>| {
+        let read = spent(cx);
+        let mut left = Budget::new(whole.saturating_sub(read));
+        cx.metered(&mut left, |cx| {
+            in_turns(body, asks, turns, read, Later::Carried, opts, earlier, cx)
+        })
+    };
+    let mark = cx.scratch.owed_mark();
+    match build(&turns, cx) {
+        Ok(Some(made)) => return Ok(Some(made)),
+        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
+        Ok(None) | Err(_) if either_way => {}
+        Ok(None) | Err(_) => return Ok(None),
+    }
+    let back: Vec<Vec<BlendAsk>> = turns.into_iter().rev().collect();
+    match build(&back, cx) {
+        Ok(Some(made)) => Ok(Some(owing_retry(made, mark, cx))),
+        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
+        Ok(None) | Err(_) => Ok(None),
+    }
+}
+
+/// `done` with every face its blends made owing [`Owed::PinRetry`]: turns built after a refusal,
+/// as the pin builds them (RD64, `PF1612`). `mark` is the scratch's before the first of them.
+fn owing_retry(done: Blended, mark: scx_brep::op::OwedMark, cx: &mut Cx<'_>) -> Blended {
+    let Blended {
+        done,
+        made,
+        corners,
+        ends: _,
+    } = done;
+    let mut out = done.body;
+    for m in &made {
+        cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
+    }
+    let _ = record_owed(&mut out, cx.scratch, mark);
+    let report = reported(&out, done.report.work);
+    Blended::new(Done::new(out, done.changes, report), made, corners)
 }
 
 /// (pin #27832, `pinched_wall_in_turns`) Rounds refused at a corner where their chain passes
