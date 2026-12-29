@@ -1902,6 +1902,8 @@ fn instances(
                         cause,
                     },
                     Fault::Exchange(e) => e.into(),
+                    // Only the trial of a sweep's face ends so, and it writes no body.
+                    Fault::Ended => WriteError::Cancelled,
                 })?
             };
             let items: Vec<u64> = written

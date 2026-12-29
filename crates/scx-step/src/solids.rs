@@ -40,7 +40,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::error::{EntityCause, InvalidValue};
-use scx_p21::part42::geom::{Axis1, Placement, Solid};
+use scx_p21::part42::geom::{Axis1, Placement, Solid, Swept};
 use scx_p21::part42::read::Reader;
 use scx_p21::product::{BodyKind, body_kind};
 use scx_p21::{Exchange, P21Error};
@@ -54,10 +54,11 @@ use crate::import::{BuildError, Note, SourceSolid};
 use crate::units::Resolved;
 use crate::{ImportedBody, ShellPlan, SolidOrSheet};
 use area::Area;
+pub(crate) use area::ahead;
 use disc::Disc;
 use touch::{Axis, Near, Touch};
 use tree::Count;
-pub(crate) use tree::{ByFaces, Met};
+pub(crate) use tree::{ByFaces, ENTRIES, Met};
 pub use tree::{MAX_TREE_DEPTH, MAX_TREE_NODES, MAX_TREE_WORK};
 
 /// What a body is planned as: what it is, and its shells.
@@ -280,8 +281,17 @@ pub(crate) fn sweep_profile(
     let mut met = Met::default();
     let stopped = || cx.stop.is_set();
     let mut count = Count::for_build(source.entity, &mut met, &stopped, work);
-    let area = area::read(ex, swept, &mut reader, &mut count).ok()?;
+    // Unlike an import, a trial is one more read of the file, and each body can ask for one.
+    let (Swept::Area(root) | Swept::Face(root)) = swept;
+    ahead(ex, root, &mut |entries| count.charge(entries)).ok()?;
+    let mut area = area::read(ex, swept, &mut reader, &mut count).ok()?;
+    area.priced = true;
     let (region, _) = area.region(ex, context, cx, work).ok()?;
+    // `sheet_joined` goes through the segments and charges nothing for them.
+    for l in std::iter::once(region.region.outer()).chain(region.region.holes()) {
+        cx.stop.check().ok()?;
+        work.charge(l.segments().len() as u64).ok()?;
+    }
     // Keep the spans of one curve on one edge, just as the sweep does on its wall.
     let joins = region.joins.into_iter().map(Some).collect();
     let made = cx.metered(work, |cx| {

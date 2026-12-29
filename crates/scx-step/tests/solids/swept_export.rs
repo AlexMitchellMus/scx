@@ -460,6 +460,35 @@ fn equal_sweeps_stay_two_bodies_beside_an_ordinary_one() {
     assert_eq!(kinds(&out.into_parts().0.text), rows(want));
 }
 
+/// A trial on too little ends where that is spent: the ordinary file, to the byte, and why.
+#[test]
+fn a_spent_trial_keeps_the_ordinary_file() {
+    let (body, sweep) = box_sweep();
+    let doc = Document::default();
+    let out = |limit: u64, opts: &WriteOptions| {
+        let (stop, mut scratch) = (Stop::new(), Scratch::default());
+        let settings = Settings::new().with_budget(limit);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        write_bodies("part", &[Body::new(NAME, &body)], opts, &mut cx).unwrap()
+    };
+    let plain = WriteOptions::default().without_validation();
+    let opts = plain.clone().with_sweep(0, 0, sweep);
+    let cause = SweepCause::Unverified;
+    let mut enough = false;
+    for limit in 0..200 {
+        let got = out(limit, &opts);
+        if got.omitted.is_empty() {
+            enough = true;
+            continue;
+        }
+        assert!(!enough, "{limit}: less was enough");
+        assert_eq!(got.omitted, [(0, Omitted::Sweep { body: 0, cause })]);
+        let ordinary = out(limit, &plain).into_parts().0.text;
+        assert_eq!(got.into_parts().0.text, ordinary, "{limit}");
+    }
+    assert!(enough && !out(0, &opts).omitted.is_empty());
+}
+
 #[test]
 fn a_stop_ends_the_trial_of_a_sweep() {
     let (body, sweep) = box_sweep();

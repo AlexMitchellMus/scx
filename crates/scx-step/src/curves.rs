@@ -36,6 +36,7 @@ use crate::geom::bounded::{self, Drawn, Feet, Written};
 use crate::presentation::{Style, curve_styles};
 use crate::products::World;
 use crate::skeleton::{boolean, get, reference, refs, refs_while, wrong};
+use crate::solids::ENTRIES;
 use crate::units::{Resolved, Uncertainty};
 use crate::unused::CURVES;
 use crate::{BuildError, ImportWarning};
@@ -289,6 +290,7 @@ pub(crate) fn make(
         readers: BTreeMap::new(),
         followed: 0,
         budget: None,
+        priced: false,
     };
     let mut out = Vec::with_capacity(sets.len());
     for set in sets {
@@ -383,6 +385,8 @@ struct Work<'a> {
     followed: usize,
     /// What the ends of all the curves are found on. `None`: each on the limit of the settings.
     budget: Option<Budget>,
+    /// Whether what is followed is charged to the budget as well.
+    priced: bool,
 }
 
 /// One thing a set holds.
@@ -408,6 +412,7 @@ impl<'a> Work<'a> {
             readers: BTreeMap::new(),
             followed: 0,
             budget: Some(budget),
+            priced: false,
         }
     }
 
@@ -432,6 +437,10 @@ impl<'a> Work<'a> {
         self.followed = self.followed.saturating_add(n);
         if self.followed > MAX_CURVES {
             return Err(Fault::Full);
+        }
+        if let Some(budget) = self.budget.as_mut().filter(|_| self.priced) {
+            let units = u64::try_from(n.div_ceil(ENTRIES)).unwrap_or(u64::MAX);
+            budget.charge(units).map_err(BuildError::Exhausted)?;
         }
         Ok(())
     }
@@ -674,6 +683,7 @@ impl<'a> Work<'a> {
             return Ok(out);
         }
         let (mut own, mut all) = (cx.budget(), self.budget);
+        let before = all.map_or(0, |b| b.used());
         let mut feet = Feet {
             near,
             budget: all.as_mut().unwrap_or(&mut own),
@@ -718,6 +728,10 @@ impl<'a> Work<'a> {
             self.follow(weight(bounded::drawn_with(&curve)))?;
             bounded::pieces(&curve, &mut feet)
         };
+        // What was followed meanwhile is charged to `self.budget`, the rest to its copy.
+        if let (Some(all), Some(own)) = (&mut all, self.budget) {
+            all.record(own.used().saturating_sub(before));
+        }
         self.budget = all;
         pieces.map_err(|why| {
             Fault::Of(if bounded::stopped(&why) {
@@ -850,7 +864,8 @@ pub(crate) struct Bound {
 }
 
 /// The pieces of `bounds`, one after another, read in the units of `context`: each made as a free
-/// curve of a set is, but all on what is left of `budget`. At most [`MAX_CURVES`] in all.
+/// curve of a set is, but all on what is left of `budget`. At most [`MAX_CURVES`] in all; what is
+/// counted for that is charged to `budget` too where it is `priced`, a unit for [`ENTRIES`].
 ///
 /// # Errors
 ///
@@ -859,10 +874,12 @@ pub(crate) fn pieces(
     ex: &Exchange,
     context: &Resolved,
     bounds: &[Bound],
+    priced: bool,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Vec<Drawn>, BuildError> {
     let mut work = Work::on(ex, *budget);
+    work.priced = priced;
     let made = bounding(&mut work, context, bounds, cx);
     // What was done is done, whether they are all made or not.
     *budget = work.budget.unwrap_or(*budget);
@@ -1035,6 +1052,7 @@ ENDSEC;\nEND-ISO-10303-21;\n"
                 readers,
                 followed: 0,
                 budget,
+                priced: false,
             };
             let mut asked = 0;
             let made = work.list_while(1, "COMPOSITE_CURVE", 1, || {

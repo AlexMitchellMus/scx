@@ -118,7 +118,7 @@ pub(crate) struct Met {
 }
 
 /// How many entries of lists, or nodes gone through again, are one unit of a build's work.
-const ENTRIES: usize = 64;
+pub(crate) const ENTRIES: usize = 64;
 
 /// The build that a tree is read again for.
 struct Again<'a> {
@@ -172,7 +172,7 @@ impl<'a> Count<'a> {
     /// # Errors
     ///
     /// Any, where the build ends here: [`Again::ended`] has why, and [`read_again`] gives that.
-    fn charge(&mut self, entries: usize) -> Result<(), P21Error> {
+    pub(super) fn charge(&mut self, entries: usize) -> Result<(), P21Error> {
         let Some(build) = &mut self.build else {
             return Ok(());
         };
