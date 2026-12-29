@@ -241,6 +241,7 @@ scx foot_over_split_lines over_inner
 scx foot_over_split_lines over_outer
 scx foot_over_split_lines square_over_outer
 scx foot_over_split_lines triangle_over_inner
+scx foot_over_split_lines triangle_past_the_top
 scx groove_tip_in_sphere chamfer_runs_round
 scx groove_tip_in_sphere cyl_above_sstar
 scx groove_tip_in_sphere cyl_above_sstar_nurbs
