@@ -178113,3 +178113,22 @@ A shaft of 15 between flats at x = 6 and x = -3, the edge at x = 6 chamfered 1.8
 - **Cost.** `build::whole::Group` reads the group's uses once for every step of `splice` that asks which edges lie inside, a unit before each 64th face, use or edge it reads, the frame check too, with a look at the stop flag, so a small group costs what it did; both searches pay a unit a step and look at the flag every 1,024. Slits are looked up in an index, so a seam of `n` edges among `2n` takes steps in proportion to `n`.
 - Tests: `turned_wedges.rs` in `scx-local`, `build/whole/tests.rs`. sampled: none. retries: none.
 - solidcore bug: `bug:pin-wide-ball-wedges-united-hold-nothing`.
+
+
+## PF11845 as built (12-29): a ball's seam runs on where a turned quarter joins under its end
+
+- **Case.** A ball from four quarters (half discs cut at the height 0), the lower two turned against the upper two. Two messages, one cause: `the result's draft did not close`, and at a later join `a piece could not be placed`. Far out and leaning a few such unions gave a body without a volume and no refusal.
+- **Cause.** Two upper quarters make half a ball whose seam runs from the pole to the rim. A lower quarter joined on under the seam's end takes that vertex off the boundary: the pole's passes and the seam up to it and back close a loop of their own that bounds nothing, beside the face's boundary. The boundary passes the other pole, so it does not wind, and the first walk took the loops as they were. `seam_through` carries a seam on along its own line only, and no edge lies there.
+- **solidcore's route.** As for PF11801 (`complete_merged_face_seam`): the surface's own seam across the merged face, a new edge.
+- **As built.** `build::whole::Group::seam`, asked before the walk. Without its poles a ball is a tube, and a face that comes to both of its ends is written only once it is cut from the one to the other; an end is the pole, or the boundary the pole lies on. The cut is a run of the pieces' own edges from the one to the other: along a seam that is there for nothing (an edge one piece uses twice, or, for pieces in one frame, one used a period apart), then the shortest way, edges by the survivor's seam line first where the group has no boundary. The walk (`Seams::Cut`) keeps the run as slits and takes every other edge inside out, a hanging seam too. Where one boundary passes both poles no cut is needed. It covers PF11801's group with no boundary as well. A bounded group is asked only on a sphere where every pole passed is the ball's own; one with a pole inside and more than one boundary goes the old way.
+- **The pole's edge.** Two pieces that do not meet at the pole can share its collapsed edge. Beside a cut each keeps its own pass, in order round the pole: crossed from one to the other like an edge inside, the walk left out the pieces between (quarters that overlap, `pcurve_loop_winds`).
+- **Difference.** The seam of a ball from turned quarters goes down one quarter's side, along the equator and down another's; solidcore's ball keeps four faces.
+- sampled: none. retries: none; a half ball from two quarters no longer goes through the slit search (`Owed::ScxRetry`).
+
+## PF11846 as built (12-29): opposite wedges of one cone touch at its apex alone
+
+- **Case.** A cone from wedges, two that do not touch side by side joined first: `were not intersected: a region ... is neither proved apart nor loop-free`.
+- **Cause.** The two walls are one cone and their angles apart. `coaxial::overlap` read the angle over all their heights at once; where these reach the apex the least distance from the axis is 0 and the reading says neither touch nor gap, so the pair went to the general method, which cannot trace a surface against itself.
+- **As built.** The walls are read piece by piece of the height (`polar`), as two pieces of one ball have been up to its pole since PF6263, and where it is one cone to the rounding every distance there has: wedges in frames of their own come by their axis through products of their own. The answer is the touch within the tolerance about the apex.
+- sampled: none. retries: none.
+- Tests: `turned_wedges.rs` in `scx-local`, `build/whole/tests.rs`, `analytic/tests.rs` in `scx-ssi`.
