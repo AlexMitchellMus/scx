@@ -55,7 +55,8 @@
 //! side a front wall goes past, the moved face would end on it instead: that is no swept space. What stands
 //! past the wall's end is a face nobody picked, and stays (ruling D129): the side of a cut that
 //! uncovers it may stand where it is bounded by the wall's own far edge ([`far_edges`]), as over the
-//! foot of a boss.
+//! foot of a boss. Not over the roof of a notch that ends on a bevel along the moved face
+//! ([`ends_beside`]): what stands there is the tip of the part the face cuts back, and the move is refused.
 //!
 //! **A mouth in a wall beside the face.** A bore through a pocket's wall changes nothing of its own
 //! where the floor is raised past it: the space ends on the wall, and closes the bore there. But the
@@ -667,7 +668,9 @@ fn far_edges(
         if !short && rail(body, e, walls, cx)?.map_err(LocalDefect::Tangency)? {
             return Ok(BTreeSet::new());
         }
-        if short || read.is_some_and(|r| starts_on_the_way(&r, zone)) {
+        let starts = read.is_some_and(|r| starts_on_the_way(&r, zone));
+        let mut meter = Meter::new(walls, cx.stop);
+        if short || starts && !ends_beside(body, pick, (wall, e), (at, up), &mut meter)? {
             far.insert(e);
         }
     }
@@ -678,6 +681,35 @@ fn far_edges(
 /// them, off the face: the wall ends there too. One that starts on the face goes on beside it.
 fn starts_on_the_way([gone, left]: &[HeightReach; 2], zone: f64) -> bool {
     gone.least.lo > zone && left.least.hi < -zone
+}
+
+/// Whether the edge `e` of `wall` ends, before the plane `at`, on another face beside the moved one, as a
+/// notch's roof does on a bevel along the moved face. What stands behind such an edge is no post
+/// with an end of its own but a lip of the very part the moved face cuts back, its tip left in front of the
+/// new plane. An end that rounding leaves open counts.
+fn ends_beside(
+    body: &Brep,
+    pick: &Pick<'_>,
+    (wall, e): (FaceId, EdgeId),
+    (at, up): (&Plane, bool),
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    let z = pick.from.frame().z().as_vec();
+    let way = if up { z } else { -z };
+    for v in body.edge(e).into_iter().flat_map(Edge::ends) {
+        let Some(v) = body.vertex(v) else { continue };
+        if height(v.point(), at.frame().origin(), way).lo > 0.0 {
+            continue;
+        }
+        for x in v.edges() {
+            meter.spend(looks(x))?;
+            let other = |g: FaceId| g != wall && pick.beside.contains(&g);
+            if x.fins().any(|y| other(y.face)) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The plane of face `f` of `body`.
