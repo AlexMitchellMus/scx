@@ -282,9 +282,12 @@ impl<'b> ChainLine<'b> {
         Ok(self.seat(&at.station())?.normal)
     }
 
-    /// The edge's own leave direction at a point of the chain, a unit vector.
-    pub(super) fn out_of(&self, at: &ChainPoint) -> Result<Vec3, SheetBlendError> {
-        Ok(self.seat(&at.station())?.own)
+    /// The way out across the chain from `face` beside it at a point of it, a unit vector.
+    pub(super) fn out_of(&self, face: FaceId, at: &ChainPoint) -> Result<Vec3, SheetBlendError> {
+        across(
+            &self.walk.on_face(self.body, face, &at.station())?,
+            self.out,
+        )
     }
 
     /// Whether the chain closes.

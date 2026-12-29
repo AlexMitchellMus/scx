@@ -30,7 +30,7 @@ pub struct ChainWay {
 
 /// The vector area of a closed ring of points (half the sum of the cross products of
 /// neighbours about the first point).
-fn loop_area(ring: &[Point3]) -> Vec3 {
+pub(super) fn loop_area(ring: &[Point3]) -> Vec3 {
     let Some(&o) = ring.first() else {
         return Vec3::new(0.0, 0.0, 0.0);
     };
@@ -46,6 +46,10 @@ fn loop_area(ring: &[Point3]) -> Vec3 {
 /// Whether the second ring runs against the first, each given by its stations
 /// ([`ChainLine::even`], the last the first again): by their area vectors, or `None` where they
 /// stand almost at right angles and those cannot say (the pin's `pair_with`).
+///
+/// Said by the rings' planes alone, so for two whose blend bends by less than a right angle: round
+/// a bend back beside the first they run opposite ways, and this says the same.
+/// [`blend_edges`](crate::blend_edges) reads the way along its own sections.
 #[must_use]
 pub fn rings_run_against(a: &[(Point3, Vec3)], b: &[(Point3, Vec3)]) -> Option<bool> {
     let ring = |s: &[(Point3, Vec3)]| {

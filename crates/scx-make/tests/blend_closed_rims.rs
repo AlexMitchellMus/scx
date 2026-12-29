@@ -438,6 +438,79 @@ fn a_square_bend_is_paired_though_the_rims_ways_round_do_not_say() {
     }
 }
 
+/// Round bends past a right angle, up to the tube that comes back beside itself, where the rims lie
+/// in one plane and run opposite ways round: the inside of the bend goes to its inside, and the
+/// band doesn't cross itself.
+#[test]
+fn a_bend_back_is_joined_inside_to_inside() {
+    for degrees in [95.0_f64, 101.6, 120.0, 150.0, 180.0] {
+        let (sin, cos) = fmath::sin_cos(degrees.to_radians());
+        // the bend's centre is at x = 20, and the far tube leaves along its end
+        let far = Stand {
+            at: p(20.0 - 20.0 * cos, 0.0, 20.0 * sin),
+            axis: Vec3::new(sin, 0.0, cos),
+            zero: Vec3::Y,
+        };
+        let low = tube(UPRIGHT, 5.0, [-10.0, 0.0], 0.0, false);
+        let from = rim(&low, Point3::ORIGIN, Vec3::Z);
+        for order in [EndOrder::G0, EndOrder::G1, EndOrder::G2] {
+            // by straight lines, rims in one plane have only a flat band that lies on itself
+            if order == EndOrder::G0 && degrees == 180.0 {
+                continue;
+            }
+            let mut first = None;
+            for (turn, back) in [(0.0, false), (37.0, true), (200.0, false)] {
+                let what = format!("{degrees} degrees, {order:?}, turned {turn}, back {back}");
+                let high = tube(far, 5.0, [0.0, 10.0], turn, back);
+                let to = rim(&high, far.at, far.axis);
+                let e = blended([&low, &high], [from, to], order).unwrap();
+                holds_round(&e, &what);
+                for k in 0..97 {
+                    let v = f64::from(k) / 97.0;
+                    let [q0, q1] = [0.0, 1.0].map(|u| jet(&e, u, v, Approach::Above)[0]);
+                    // how far each stands out from the bend's centre
+                    let out = 20.0 - fmath::hypot(q1.x - 20.0, q1.z);
+                    assert!((q0.y - q1.y).abs() < 1e-5, "{what}: {q0:?} to {q1:?}");
+                    assert!((q0.x - out).abs() < 1e-5, "{what}: {q0:?} to {q1:?}");
+                }
+                let got = area_of(&e.made.body);
+                let one = *first.get_or_insert(got);
+                assert!((got - one).abs() < 1e-5, "{what}: {got} against {one}");
+            }
+        }
+    }
+}
+
+/// From a drum to one twice as wide, as far off as the radii differ, the wall and the flat end lead
+/// equally far: the band leaves the wall, wherever the rims start and whichever is named first.
+#[test]
+fn where_wall_and_flat_end_lead_as_far_the_band_leaves_the_wall() {
+    let doc = Document::default();
+    let drum = |z: f64, r: f64, turn: f64| {
+        let (sin, cos) = fmath::sin_cos(turn.to_radians());
+        let at = Frame::new(p(0.0, 0.0, z), Vec3::Z, Vec3::new(cos, sin, 0.0)).unwrap();
+        cylinder(&at, mm(r), mm(20.0), &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    };
+    for [r0, r1] in [[20.0, 40.0], [7.3, 19.7]] {
+        let foot = 20.0 + r1 - r0;
+        let truth = turned_area(r0, 20.0, r1, foot);
+        for (t0, t1) in [(0.0, 0.0), (1.3, 0.0), (37.0, 90.0), (71.0, 5.0)] {
+            let (low, high) = (drum(0.0, r0, t0), drum(foot, r1, t1));
+            let (a, b) = (
+                rim(&low, p(0.0, 0.0, 20.0), Vec3::Z),
+                rim(&high, p(0.0, 0.0, foot), Vec3::Z),
+            );
+            for (bodies, rims) in [([&low, &high], [a, b]), ([&high, &low], [b, a])] {
+                let e = blended(bodies, rims, EndOrder::G1).unwrap();
+                let got = area_of(&e.made.body);
+                assert!((got - truth).abs() < 2e-3, "{t0} {t1}: {got} not {truth}");
+            }
+        }
+    }
+}
+
 /// On the tubes' NURBS copies, whose walls end at their seam, the band is the same.
 #[test]
 fn nets_of_the_tubes_give_the_same_band() {

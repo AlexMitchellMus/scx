@@ -85,10 +85,12 @@ pub struct EdgeBlend {
 /// against the edge's own curve under `budget`.
 ///
 /// **Closed edges.** Between two edges that each close on themselves the blend is one band all
-/// the way round, without a crease at its seam. The second runs the same way round as the first,
-/// from the point nearest the first's start by all the stations together, so neither where an
-/// edge starts nor which way it runs changes the band. Of several faces beside a closed edge the
-/// blend leaves the one that leads furthest towards the other edge all round.
+/// the way round, without a crease at its seam. The second runs the way round that the band
+/// carries over from the first, also round a bend back beside it, and from the point nearest the
+/// first's start by all the stations together, so neither where an edge starts nor which way it
+/// runs changes the band. Of several faces beside a closed edge the blend leaves the one that
+/// leads furthest towards the other edge all round; where two lead as far, the one most square to
+/// the edge's own plane.
 ///
 /// # Errors
 ///

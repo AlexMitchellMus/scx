@@ -2,9 +2,11 @@
 //! [`blend_edges`](super::blend_edges) between two closed edges: one band all the way round.
 //!
 //! **Pairing.** The first rim is read from its own vertex, the way its edge runs. The second runs
-//! the same way round, from the point that puts its stations closest to the first's
-//! ([`rings_run_against`], [`ChainLine::nearest_start`], as `scx-surfacing` pairs two rings), so
-//! that neither where a rim's edge starts nor which way it was drawn turns the band.
+//! the way round that the band itself carries over from the first ([`carried`]), from the point
+//! that puts its stations closest to the first's ([`ChainLine::nearest_start`]), so that neither
+//! where a rim's edge starts nor which way it was drawn turns the band. The rims' own planes
+//! ([`rings_run_against`](super::rings::rings_run_against)) are not asked: round a bend of more
+//! than a right angle they say the wrong way, and the band crossed itself.
 //!
 //! **The seam.** The stations' last is their first, and every section and derivative is the
 //! periodic cubic through them ([`section_blend_closed`](crate::section_blend_closed)): the band
@@ -26,13 +28,13 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::NurbsSurface;
-use scx_surface::Surface;
+use scx_surface::{Surface, SurfaceError};
 
 use super::chain::{ChainLine, ChainPoint};
 use super::definition::SectionBlendDefinition;
 use super::edges::{BlendSide, EdgeBlend, Seam, SeamGap, piece_gap, tilt};
 use super::error::{SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, refused};
-use super::rings::{ChainWay, rings_run_against};
+use super::rings::{ChainWay, loop_area};
 use crate::blend::{EndOrder, SectionFrame};
 
 /// The fewest stations round a rim: three apart, and the first again.
@@ -48,6 +50,35 @@ pub(super) fn is_ring(side: &BlendSide<'_>) -> bool {
         let [s, t] = e.ends();
         s == t && matches!(e.shape(), EdgeShape::Curve { .. })
     })
+}
+
+/// The turns a section's direction is followed in, from one rim to the other.
+const SECTION_STEPS: usize = 16;
+
+/// A point of a rim and its unit tangent the way the band runs ([`ChainLine::even`]).
+type Station = (Point3, Vec3);
+
+/// The second rim run one way round, from the start nearest the first's.
+struct Pairing {
+    /// How well the band carries the first's way round over to it ([`carried`]).
+    carried: f64,
+    /// The summed distance between the rims' stations.
+    apart: f64,
+    way: ChainWay,
+    /// The face each rim is left by.
+    faces: [FaceId; 2],
+}
+
+impl Pairing {
+    /// Whether it joins the rims better than `other`: their ways round agree better, or as well
+    /// to within `even` and their stations stand closer.
+    fn before(&self, other: &Self, even: f64) -> bool {
+        if (self.carried - other.carried).abs() <= even {
+            self.apart < other.apart
+        } else {
+            self.carried > other.carried
+        }
+    }
 }
 
 /// One rim of the band.
@@ -89,29 +120,53 @@ pub(super) fn band(
     let (la, lb) = (ring(&from, 0, res)?, ring(&to, 1, res)?);
     cx.stop.check().map_err(crate::MakeError::from)?;
     let count = stations.clamp(*PAIRED.start(), *PAIRED.end());
-    let on = |line: &ChainLine<'_>| -> Result<ChainWay, SheetBlendError> {
-        Ok(ChainWay {
-            from: line.start()?,
-            backwards: false,
-        })
+    let wa = ChainWay {
+        from: la.start()?,
+        backwards: false,
     };
-    let wa = on(&la)?;
     let at_a = la.even(wa, count)?;
-    let ways: &[bool] = match rings_run_against(&at_a, &lb.even(on(&lb)?, count)?) {
-        Some(false) => &[false],
-        Some(true) => &[true],
-        None => &[false, true],
-    };
-    let wb = lb.nearest_start(&at_a, ways)?;
-    let at_b = lb.even(wb, count)?;
+    let mut best: Option<Pairing> = None;
+    for backwards in [false, true] {
+        cx.stop.check().map_err(crate::MakeError::from)?;
+        // the starts at the stations and those between them, each read against every station
+        budget
+            .charge(2 * count as u64)
+            .map_err(SurfaceError::Exhausted)?;
+        let wb = lb.nearest_start(&at_a, &[backwards])?;
+        let at_b = lb.even(wb, count)?;
+        let left = [
+            leaving(&la, wa, from.order, [&at_a, &at_b], res)?,
+            leaving(&lb, wb, to.order, [&at_b, &at_a], res)?,
+        ];
+        let [(face_a, out_a), (face_b, out_b)] = left;
+        let pairing = Pairing {
+            carried: carried([&at_a, &at_b], [&out_a, &out_b], crown),
+            apart: apart(&at_a, &at_b),
+            way: wb,
+            faces: [face_a, face_b],
+        };
+        if best
+            .as_ref()
+            .is_none_or(|b| pairing.before(b, even(&at_a, &at_b, res)))
+        {
+            best = Some(pairing);
+        }
+    }
+    let Pairing {
+        way: wb,
+        faces: [face_a, face_b],
+        ..
+    } = best.ok_or(SheetBlendError::Defect {
+        why: "a way round the second rim",
+    })?;
     let rims = [
         Rim {
-            line: leaving(la, wa, &at_b)?,
+            line: la.left_by(face_a),
             side: from,
             way: wa,
         },
         Rim {
-            line: leaving(lb, wb, &at_a)?,
+            line: lb.left_by(face_b),
             side: to,
             way: wb,
         },
@@ -164,45 +219,141 @@ fn ring<'b>(
     Ok(line)
 }
 
-/// `line` leaving the face the band continues: of the faces beside the rim, the one whose way out
-/// across it runs furthest towards the other rim's stations `to`, summed over its own, so that no
-/// one point of the rim decides, nor where it starts.
-fn leaving<'b>(
-    line: ChainLine<'b>,
+/// The face beside `line` that the band continues, and the way out across it at each of the rim's
+/// own stations `own`: of the faces there, the one that leads furthest towards the other rim's
+/// stations `to`, summed over them all, so that no one point of the rim decides, nor where it
+/// starts. Two lead as far where moving a rim by the resolution could turn the choice, as at a
+/// drum's edge whose flat end and wall lead to a rim twice as wide at that height: then it is the
+/// one that stands most square to the rim's own plane, the wall. Held in position alone, a band
+/// whose face says no way out leaves straight for the other rim.
+fn leaving(
+    line: &ChainLine<'_>,
     way: ChainWay,
-    to: &[(Point3, Vec3)],
-) -> Result<ChainLine<'b>, SheetBlendError> {
-    let faces = line.beside().to_vec();
-    if let [_] = faces.as_slice() {
-        return Ok(line);
-    }
+    order: EndOrder,
+    [own, to]: [&[Station]; 2],
+    res: Resolution,
+) -> Result<(FaceId, Vec<Vec3>), SheetBlendError> {
+    let runs: Vec<Vec3> = own
+        .iter()
+        .zip(to)
+        .map(|((p, _), (q, _))| (*q - *p).normalized().map_or(Vec3::ZERO, Vec3::from))
+        .collect();
+    let n = own.len().saturating_sub(1);
     let sign = if way.backwards { -1.0 } else { 1.0 };
-    let n = to.len().saturating_sub(1);
-    let mut best: Option<(f64, FaceId)> = None;
-    let mut line = line;
-    for face in faces {
-        line = line.left_by(face);
-        let towards = || -> Result<f64, SheetBlendError> {
-            let mut sum = 0.0;
-            for (k, (q, _)) in to.iter().take(n).enumerate() {
+    let outs = |face: FaceId| -> Result<Vec<Vec3>, SheetBlendError> {
+        (0..own.len())
+            .map(|k| {
                 #[allow(clippy::cast_precision_loss)] // a count of stations
-                let share = k as f64 / n as f64;
-                let at = line.exactly(way.from.along() + sign * line.length() * share)?;
-                let run = (*q - at.point())
-                    .normalized()
-                    .map_or(Vec3::ZERO, Vec3::from);
-                sum += line.out_of(&at)?.dot(run);
-            }
-            Ok(sum)
+                let share = (k % n) as f64 / n as f64;
+                line.out_of(
+                    face,
+                    &line.exactly(way.from.along() + sign * line.length() * share)?,
+                )
+            })
+            .collect()
+    };
+    if let [face] = line.beside() {
+        return match outs(*face) {
+            Err(e) if order != EndOrder::G0 || e.ends_the_choice() => Err(e),
+            read => Ok((*face, read.unwrap_or(runs))),
         };
-        match towards() {
-            Ok(s) if best.is_none_or(|(b, _)| s > b) => best = Some((s, face)),
+    }
+    let ring: Vec<Point3> = own.iter().map(|(p, _)| *p).collect();
+    let square = loop_area(&ring).normalized().map_or(Vec3::ZERO, Vec3::from);
+    #[allow(clippy::cast_precision_loss)] // a count of stations
+    let even = n as f64 * even(own, to, res);
+    let mut best: Option<(f64, f64, FaceId, Vec<Vec3>)> = None;
+    for &face in line.beside() {
+        let outs = match outs(face) {
+            Ok(outs) => outs,
             Err(e) if e.ends_the_choice() => return Err(e),
-            Ok(_) | Err(_) => {}
+            Err(_) => continue,
+        };
+        let sum = |by: &dyn Fn(usize) -> Vec3| -> f64 {
+            let round = outs.iter().take(n).enumerate();
+            round.map(|(k, o)| o.dot(by(k))).sum()
+        };
+        let far = sum(&|k| runs.get(k).copied().unwrap_or(Vec3::ZERO));
+        let upright = sum(&|_| square).abs();
+        let further = best.as_ref().is_none_or(|&(f, u, ..)| {
+            if (far - f).abs() <= even {
+                upright > u + even
+            } else {
+                far > f
+            }
+        });
+        if further {
+            best = Some((far, upright, face, outs));
         }
     }
-    let (_, face) = best.ok_or(refused(SheetBlendRefusal::NoFace))?;
-    Ok(line.left_by(face))
+    match (best, line.beside().first()) {
+        (Some((.., face, outs)), _) => Ok((face, outs)),
+        (None, Some(&face)) if order == EndOrder::G0 => Ok((face, runs)),
+        _ => Err(refused(SheetBlendRefusal::NoFace)),
+    }
+}
+
+/// How well the band carries the first rim's way round over to the second's, from `-1` to `1`:
+/// the first's tangent at each station taken along the section there, turned only as the section
+/// itself turns, against the second's, the mean over the stations. A tube that bends round onto
+/// itself, whose two rims lie side by side in one plane, runs round them opposite ways as seen
+/// from above, where one cup within another is joined at the lip the same way round; the rims'
+/// planes alone don't tell the two apart.
+///
+/// The section is the cubic of tangents at the ends, `crown` its speeds
+/// ([`section_blend`](crate::section_blend)), at every order: what a higher one adds near the ends
+/// does not change which way it goes, and a band held in position alone is paired as one that
+/// leaves the faces, or the inside of a bend would go to its outside there.
+fn carried([a, b]: [&[Station]; 2], [out_a, out_b]: [&[Vec3]; 2], crown: [f64; 2]) -> f64 {
+    let n = a.len().saturating_sub(1);
+    let mut sum = 0.0;
+    for (((p, t), (q, s)), (oa, ob)) in a.iter().zip(b).zip(out_a.iter().zip(out_b)).take(n) {
+        let chord = *q - *p;
+        let [ma, mb] = crown.map(|c| chord.length() / 3.0 * (1.0 + c));
+        let (da, db) = (*oa * ma, *ob * -mb);
+        // the cubic's direction at `x`
+        let along = |x: f64| {
+            let y = 1.0 - x;
+            (da * (y * (1.0 - 3.0 * x)) + chord * (6.0 * x * y) + db * (x * (3.0 * x - 2.0)))
+                .normalized()
+                .map(Vec3::from)
+        };
+        let (mut turned, mut from) = (*t, along(0.0));
+        for k in 1..=SECTION_STEPS {
+            #[allow(clippy::cast_precision_loss)] // a few steps
+            let to = along(k as f64 / SECTION_STEPS as f64);
+            if let (Some(f), Some(t)) = (from, to) {
+                turned = swung(turned, f, t);
+            }
+            from = to.or(from);
+        }
+        sum += turned.dot(*s);
+    }
+    #[allow(clippy::cast_precision_loss)] // a count of stations
+    let mean = sum / n as f64;
+    mean
+}
+
+/// `v` turned as the least turn from the unit vector `from` to `to` does.
+fn swung(v: Vec3, from: Vec3, to: Vec3) -> Vec3 {
+    let (w, c) = (from.cross(to), from.dot(to));
+    if c <= -1.0 {
+        return v;
+    }
+    let x = w.cross(v);
+    v + x + w.cross(x) * (1.0 / (1.0 + c))
+}
+
+/// How far a direction from one rim to the other turns where a rim is moved by the resolution, at
+/// most: choices closer than that are even.
+fn even(a: &[Station], b: &[Station], res: Resolution) -> f64 {
+    let near = a.iter().zip(b).map(|(p, q)| p.0.distance(q.0));
+    res.zone().mm() / near.fold(f64::INFINITY, f64::min)
+}
+
+/// The summed distance of two rims' stations.
+fn apart(a: &[Station], b: &[Station]) -> f64 {
+    a.iter().zip(b).map(|(p, q)| p.0.distance(q.0)).sum()
 }
 
 /// The edge of the band's face along the side `u` of its surface's square.
