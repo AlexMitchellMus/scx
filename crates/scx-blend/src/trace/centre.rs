@@ -325,7 +325,10 @@ pub(super) fn end_ball(
 /// A station proves contact with supporting surfaces. At the change of
 /// support each foot must also belong to the trimmed face, including its
 /// boundary where the plane and cylinder meet along a ruling. A foot on a periodic chart is
-/// read on the turn the face lies on ([`super::side_told`]).
+/// read on the turn the face lies on ([`super::side_told_within`]).
+///
+/// perf: each face's region and the look at the foot, paid for by what they read, and where the
+/// foot is not told inside the face's edges one by one, on the same budget.
 fn touches_faces(
     body: &Brep,
     run: &Run,
@@ -335,13 +338,12 @@ fn touches_faces(
     stop: &Stop,
 ) -> Result<bool, TraceError> {
     for ((id, uv), foot) in run.faces().into_iter().zip(ball.uv()).zip(ball.feet()) {
-        // paid and polled before the face's region is read, also where the foot is off it
         budget.charge(1)?;
         stop.check()?;
         let Some(face) = body.face(id) else {
             return Ok(false);
         };
-        if super::side_told(face, uv) != Some(UvSide::Inside)
+        if super::side_told_within(face, uv, budget, stop)? != Some(UvSide::Inside)
             && !super::foot_on_boundary(body, id, foot, tol, budget, stop)?
         {
             return Ok(false);
@@ -641,55 +643,8 @@ pub(super) fn joined(
     Ok(true)
 }
 
-/// Two supporting planes still give an exact station beyond the block.
-/// The end of the block belongs to both faces, the extension to neither.
-#[test]
-#[allow(clippy::unwrap_used)]
-fn a_ball_on_the_extended_planes_is_not_a_join() {
-    let mm = Length::from_mm;
-    let body = scx_testkit::bodies::made::block(
-        &Frame::WORLD,
-        [mm(10.0); 3],
-        &scx_brep::Document::default(),
-    )
-    .unwrap()
-    .body;
-    let edge = body.edges().next().unwrap().id();
-    let chain = Chain::new(&body, &[edge]).unwrap();
-    let tol = body.resolution().approx();
-    let mut budget = Budget::unlimited();
-    let stop = Stop::new();
-    let traced = super::trace(
-        &body,
-        &chain,
-        &crate::Size::Radius(mm(1.0)),
-        Section::Circle,
-        tol,
-        &mut budget,
-        &stop,
-    )
-    .unwrap();
-    let run = traced.runs().first().unwrap();
-    let blend = run.blend();
-    let (_, [start, end]) = curve_of(&body, edge).unwrap();
-    for (t, want) in [(start, true), (start - (end - start) * 0.1, false)] {
-        let ball = blend
-            .station_from(t, blend.supports().each_ref().map(|s| s.rail().point(t)))
-            .unwrap();
-        assert_eq!(
-            touches_faces(&body, run, &ball, tol.mm(), &mut budget, &stop).unwrap(),
-            want
-        );
-        // each face is paid for and the stop polled before its region is read, on a miss too
-        assert!(matches!(
-            touches_faces(&body, run, &ball, tol.mm(), &mut Budget::new(0), &stop),
-            Err(TraceError::Exhausted(_))
-        ));
-        let stopped = Stop::new();
-        stopped.set();
-        assert!(matches!(
-            touches_faces(&body, run, &ball, tol.mm(), &mut budget, &stopped),
-            Err(TraceError::Stopped)
-        ));
-    }
-}
+#[cfg(test)]
+#[path = "centre_tests.rs"]
+mod tests;
+#[cfg(test)]
+pub(super) use tests::sets_the_stop;

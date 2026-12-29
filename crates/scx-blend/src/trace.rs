@@ -4772,6 +4772,30 @@ pub(crate) fn side_told(face: scx_brep::Face<'_>, uv: Point2) -> Option<UvSide> 
     face.contains_uv(wrapped(face, Extent2d::from_point(uv)?, None).mid())
 }
 
+/// [`side_told`] for a caller that pays for all of it or may stop it: the face's region
+/// ([`scx_brep::Face::read_region_within`]) before anything of the face is read, then each step
+/// of the look at the point where the face's box puts it ([`scx_brep::Face::contains_uv_by`]).
+/// The answer is the same.
+fn side_told_within(
+    face: scx_brep::Face<'_>,
+    uv: Point2,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<UvSide>, TraceError> {
+    let Some(cell) = Extent2d::from_point(uv) else {
+        return Ok(None);
+    };
+    #[cfg(test)]
+    centre::sets_the_stop(stop, budget.used());
+    crate::graze::region(face, budget, stop)?;
+    face.contains_uv_by(wrapped(face, cell, None).mid(), |units| {
+        budget.charge(units)?;
+        #[cfg(test)]
+        centre::sets_the_stop(stop, budget.used());
+        Ok(stop.check()?)
+    })
+}
+
 /// Where the whole of the uv box `cell` of `face`'s surface lies against the face's region
 /// ([`scx_brep::Face::side_of_cell`]), moved by whole periods of the surface toward the
 /// face's uv box first; [`UvSide::Near`] where the region cannot tell.
