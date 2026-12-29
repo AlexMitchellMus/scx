@@ -13,7 +13,7 @@ use common::{doc, mm, with_cx};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_brep::op::PlainCx;
-use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, ReplaceRefusal, move_faces};
+use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, move_faces};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
@@ -142,6 +142,8 @@ fn an_underside_goes_on_past_where_a_leaning_bar_leaves_the_block() {
 /// that first step is refused by name, or every step after it is right.
 #[test]
 fn an_underside_does_not_stop_a_hair_short_of_a_bar_as_wide_as_the_block() {
+    const GAP: &str = "Refused(Replace(GapDoesNotClose { faces: [FaceId(4), FaceId(3)], cause: \
+                       FaceCloses { face: FaceId(4) } }))";
     let mut bad: Vec<String> = Vec::new();
     let least = 1e-5 / 12.0;
     for (slope, tilt, short, refused) in [
@@ -168,11 +170,11 @@ fn an_underside_does_not_stop_a_hair_short_of_a_bar_as_wide_as_the_block() {
         let of = format!("{slope} {tilt} {short}");
         let there = match tried(&block, -1.0, 0.0, first) {
             Ok(there) => there,
-            // Less short than the resolution, the bar's end may be named as a gap instead.
-            Err(LocalError::Refused(
-                LocalRefusal::Move(MoveRefusal::PassesEnd { .. })
-                | LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose { .. }),
-            )) => continue,
+            Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::PassesEnd { .. }))) => continue,
+            // This one the replacement refuses, by the same two faces.
+            Err(e) if (slope, tilt, short) == (0.2, 0.0, 3e-6) && format!("{e:?}") == GAP => {
+                continue;
+            }
             Err(e) => {
                 bad.push(format!("{of}: {e:?}"));
                 continue;
