@@ -1,0 +1,163 @@
+// Written for solidcorex. Apache-2.0.
+//! A cap moved in until next to nothing is left of two bevels that meet on it (row PF11477). A block
+//! has a bevel along the cap's top edge and one along its side edge, so they share the ridge that runs
+//! from the cap to the block's far corner. Moved in to `left` short of where both end, the cap keeps a
+//! strip of each, and the top one's own end is an edge longer than `left` by the bevel's slope. At the section
+//! tolerance, twice the resolution, that edge was read as closed. What is left stays from the
+//! resolution on (Brett's D190); the volume tells nothing of it, so the faces, edges and corners are
+//! counted. The start has 8 faces and 17 edges, 11 corners: three edges at each but the ridge's far end, where
+//! four meet. No corner reaches another before the cap is where the bevels end, so that is what
+//! each such step has too.
+#![allow(clippy::unwrap_used)]
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
+use scx_local::Motion;
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::math::Affine;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::direct;
+
+fn with<R>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let (doc, set) = (Document::default(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &set, &mut scratch, &stop, &NoTrace))
+}
+
+/// A slab of 200 whose bottom is the plane through `at` with the normal `n`.
+fn slab(at: Point3, n: Vec3, cx: &mut Cx<'_>) -> Brep {
+    let x = n.cross(Vec3::X).normalized().unwrap().as_vec();
+    let corner = at - x * 100.0 - n.cross(x) * 100.0;
+    let frame = Frame::new(corner, n, x).unwrap();
+    scx_make::block(&frame, [Length::from_mm(200.0); 3], cx)
+        .unwrap()
+        .body
+}
+
+/// A block of 20 about the origin, bevelled along its edges at x = 10, z = 10 and at x = 10, y = 10: `a` along x and
+/// `b` on the cap at x = 10; placed by `map`.
+fn bevelled(a: f64, b: f64, map: &Affine, cx: &mut Cx<'_>) -> Brep {
+    let at = Frame::new(Point3::new(-10.0, -10.0, -10.0), Vec3::Z, Vec3::X).unwrap();
+    let mut body = scx_make::block(&at, [Length::from_mm(20.0); 3], cx)
+        .unwrap()
+        .body;
+    let long = a.hypot(b);
+    let (up, side) = (Vec3::new(b, 0.0, a), Vec3::new(b, a, 0.0));
+    let rails = [
+        (Point3::new(10.0 - a, 0.0, 10.0), up),
+        (Point3::new(10.0 - a, 10.0, 0.0), side),
+    ];
+    for (rail, n) in rails {
+        let tool = slab(rail, n * (1.0 / long), cx);
+        body = boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body;
+    }
+    let mut draft = body.compact().0.into_draft();
+    let doc = Document::default();
+    draft.transform(map, &doc).unwrap();
+    draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+fn cap(body: &Brep, map: &Affine) -> FaceId {
+    let out = map.apply_vec(Vec3::X);
+    let is = |f: &scx_brep::Face<'_>| {
+        f.outward_flat()
+            .is_some_and(|(_, n)| n.dot(out) > 0.999_999)
+    };
+    body.faces().find(is).unwrap().id()
+}
+
+/// The block up to `left` past where the bevels end: each cross-section there is a square of `20 - x b / a`.
+fn by_hand(a: f64, b: f64, left: f64) -> f64 {
+    let (k, over) = (b / a, left.min(a));
+    400.0 * (20.0 - a) + 400.0 * over - 20.0 * k * over * over + k * k * over.powi(3) / 3.0
+}
+
+fn counts(b: &Brep) -> [usize; 3] {
+    [b.faces().count(), b.edges().count(), b.vertices().count()]
+}
+
+/// A clean solid of `volume`, and its counts.
+fn held(b: &Brep, volume: f64, within: f64, what: &str) -> [usize; 3] {
+    with(Proofs::Prove, |cx| {
+        let check = scx_check::check(b, cx, scx_check::Scope::Full).unwrap();
+        assert!(check.is_clean(), "{what}: {check:?}");
+    });
+    let accuracy = scx_mass::RelAccuracy::new(1e-12).unwrap();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mass = scx_mass::volume(b, accuracy, &mut scratch, &mut Budget::unlimited(), &stop);
+    let is = mass.unwrap().value;
+    assert!((is - volume).abs() < within, "{what}: {is} for {volume}");
+    counts(b)
+}
+
+const WITH_BEVELS: [usize; 3] = [8, 17, 11];
+const BLOCK: [usize; 3] = [6, 12, 8];
+
+/// Home, turned, and turned far out, with how near the volume is asked there.
+fn places() -> [(Affine, f64); 3] {
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(0.3, -0.5, 1.1), 1.234).unwrap();
+    let far = Affine::from_axes(
+        turn.x_axis(),
+        turn.y_axis(),
+        turn.z_axis(),
+        Point3::new(1e5, -0.7e5, 0.4e5),
+    );
+    [(Affine::IDENTITY, 1e-8), (turn, 1e-8), (far, 1e-6)]
+}
+
+#[test]
+fn what_is_left_of_two_bevels_stays_from_the_resolution_on() {
+    for (a, b) in [(1.0, 1.0), (3.0, 1.0), (1.0, 3.0), (0.2, 0.2)] {
+        for (i, (map, within)) in places().iter().enumerate() {
+            let body = with(Proofs::Prove, |cx| bevelled(a, b, map, cx));
+            assert_eq!(counts(&body), WITH_BEVELS);
+            for (left, stays) in [
+                (1e-6, false),
+                (1e-5, true),
+                (1.1e-5, true),
+                (1.4e-5, true),
+                (1.9e-5, true),
+                (2e-5, true),
+            ] {
+                let what = format!("{a} by {b}, place {i}, {left}");
+                let by = Motion::Offset(Length::from_mm(left - a));
+                let made = with(Proofs::Prove, |cx| {
+                    direct::move_faces(&body, &[cap(&body, map)], by, cx).unwrap()
+                });
+                let has = held(&made.body, by_hand(a, b, left), *within, &what);
+                assert_eq!(has, if stays { WITH_BEVELS } else { BLOCK }, "{what}");
+            }
+        }
+    }
+}
+
+/// From there the cap goes on past the strips, which are gone then, and back out, where the bevels are
+/// whole again.
+#[test]
+fn a_cap_goes_on_and_back_from_what_is_left() {
+    for (a, b) in [(1.0, 1.0), (3.0, 1.0)] {
+        for (i, (map, within)) in places().iter().enumerate() {
+            let step = |body: &Brep, by: f64| {
+                let by = Motion::Offset(Length::from_mm(by));
+                with(Proofs::Prove, |cx| {
+                    direct::move_faces(body, &[cap(body, map)], by, cx)
+                        .unwrap()
+                        .body
+                })
+            };
+            let left = 1e-5;
+            let body = with(Proofs::Prove, |cx| bevelled(a, b, map, cx));
+            let short = step(&body, left - a);
+            let what = format!("{a} by {b}, place {i}");
+            let on = step(&short, -0.1);
+            let volume = 400.0 * (20.0 - a + left - 0.1);
+            assert_eq!(held(&on, volume, *within, &what), BLOCK, "{what}, on");
+            let back = step(&short, a - left);
+            let whole = held(&back, by_hand(a, b, a), *within, &what);
+            assert_eq!(whole, WITH_BEVELS, "{what}, back");
+        }
+    }
+}
