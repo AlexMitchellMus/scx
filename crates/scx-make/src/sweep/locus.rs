@@ -448,7 +448,8 @@ impl Locus {
 pub(super) struct Mitre {
     locus: Locus,
     pieces: Vec<Segment>,
-    /// Whether it leaves the plane halving the corner by more than the zone.
+    /// Whether it may leave the plane halving the corner by more than the zone as far in as the
+    /// profile reaches; `false` is proved for the whole of it there, and the plane is the mitre.
     pub(super) curved: bool,
     /// No less than how far what it takes from a run comes over that plane, along the run.
     pub(super) off: f64,
@@ -767,21 +768,40 @@ impl Corner {
         let halving = self.halving()?;
         let off = |p: Vec2| halving.cross(p).abs();
         let (mut pieces, mut curved, mut p) = (Vec::new(), false, Vec2::new(0.0, 0.0));
-        let mut most = 0.0_f64;
+        // (the level the stretch starts at)
+        let (mut from, mut most) = (0.0_f64, 0.0_f64);
         let [a, b] = &locus.sides;
         for s in &locus.stretches {
             let [i, j] = s.feet;
-            if (s.end - p).length() > JOINED {
-                let piece = locus_piece(a.get(i)?, b.get(j)?, p, s.end, zone)?;
-                curved |= off(s.end).max(off(piece.point_at(0.5).to_vec())) > zone;
-                // (a conic lies in the triangle of its ends and the apex)
+            // (a conic lies in the triangle of its ends and the apex)
+            let farthest = |piece: &Segment| {
                 let apex = match piece {
                     Segment::Conic { apex, .. } => off(apex.to_vec()),
                     _ => 0.0,
                 };
-                most = most.max(off(s.end)).max(apex);
+                off(piece.end().to_vec()).max(apex)
+            };
+            if (s.end - p).length() > JOINED {
+                let (on, by) = (a.get(i)?, b.get(j)?);
+                let piece = locus_piece(on, by, p, s.end, zone)?;
+                // the cut goes on past what the profile reaches, where it takes nothing
+                let inside = if s.to > inner && inner > from {
+                    let end = locus.at(inner).map_or(s.end, |(_, end)| end);
+                    if (end - p).length() > JOINED {
+                        farthest(&locus_piece(on, by, p, end, zone)?)
+                    } else {
+                        0.0
+                    }
+                } else if inner > from {
+                    farthest(&piece)
+                } else {
+                    0.0
+                };
+                curved |= inside > zone;
+                most = most.max(farthest(&piece));
                 pieces.push(piece);
             }
+            from = s.to;
             p = s.end;
         }
         let [i, j] = locus.stretches.last()?.feet;
@@ -996,6 +1016,32 @@ mod tests {
             let mitre = c.unwrap().mitre(inner, [None, None], zone).unwrap();
             mitre.apart(1.0, inner, zone)
         })
+    }
+
+    /// The locus of a line and an arc of radius `r` at a right angle is `d^2 / (2 sqrt(2) r)` off the
+    /// plane at `d` inside. The plane is the mitre where that is within the resolution at the profile's
+    /// own reach; the cut goes on by a twentieth past it, where it is not at either radius.
+    #[test]
+    fn the_plane_is_the_mitre_where_the_locus_is_within_the_resolution_of_it_over_the_profile() {
+        let zone = Resolution::DEFAULT.zone().mm();
+        let o = Point3::ORIGIN;
+        for (r, curved) in [(36_000.0, false), (34_500.0, true)] {
+            let line = Piece::Line {
+                from: Point3::new(-20.0, 0.0, 0.0),
+                to: o,
+            };
+            let arc = Piece::Arc {
+                centre: Point3::new(r, 0.0, 0.0),
+                axis: -UnitVec3::Z,
+                start: o,
+                angle: 15.0 / r,
+            };
+            let ways = (UnitVec3::X, UnitVec3::Y);
+            let c = Corner::new(o, ways, [line].iter(), [arc].iter(), zone).unwrap();
+            let mitre = c.mitre(1.0, [None, None], zone).unwrap();
+            assert_eq!(mitre.curved, curved, "{r}");
+            assert!(mitre.off > zone, "{r}: {}", mitre.off);
+        }
     }
 
     /// The plane halving the corner runs from it to `(-3, 3)`. An arc to the right leaves it for

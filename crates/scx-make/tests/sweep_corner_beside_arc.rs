@@ -950,6 +950,12 @@ fn a_corner_whose_walls_meet_on_the_plane_is_built() {
                 false,
                 Shape::Bar(0.0, 2.0, 1.5),
             ),
+            // (the curve within the resolution of the plane)
+            (
+                vec![Go::Line(40.0), c, Go::Arc(36_000.0, 40.0 / 36_000.0)],
+                false,
+                Shape::Bar(-1.0, 1.0, 3.0),
+            ),
         ] {
             let b = built(&path, closed, shape, proofs)
                 .unwrap_or_else(|e| panic!("{proofs:?} {path:?} {shape:?}: {e}"));

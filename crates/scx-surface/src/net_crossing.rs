@@ -46,9 +46,10 @@ pub struct NetCrossing {
     pub point: Point3,
     /// For a proved root, how far, in mm, the crossing may lie from `point`: the reach of the
     /// proved box's `t` side through the curve's derivative over it, and how far `point` may
-    /// lie from the curve's own at `t` (its evaluation's rounding). For a start, how far the
-    /// net's point at `uv` may lie from `point`; that says nothing of how far along the curve
-    /// a crossing is, or that there is one.
+    /// lie from the curve's own at `t` (its evaluation's rounding). For a start, and for an end
+    /// of the interval where that is less, how far the net's point at `uv` may lie from `point`;
+    /// that says nothing of how far along the curve a crossing is, or, for a start, that there is
+    /// one.
     pub bound: f64,
 }
 

@@ -1337,7 +1337,7 @@ fn a_pipe_round_a_corner_of_rounded_points_builds() {
 
 /// Case 2 of SolidCraft's test at its every size, and either side of where its mitre stops.
 #[test]
-#[ignore = "slow: eight to twenty minutes, the full check of seventeen bodies"]
+#[ignore = "slow: half a minute, the full check of seventeen bodies"]
 fn a_pipe_round_a_corner_of_rounded_points_builds_at_every_diameter() {
     rounded_corner_builds(|_| true);
 }

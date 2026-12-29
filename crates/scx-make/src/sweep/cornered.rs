@@ -1929,13 +1929,18 @@ impl Located {
 /// on one of its smooth sides, whose locus is known (module `locus`), leaves the plane halving the corner, stays beside
 /// the path's own pieces and leaves the profile. One that runs on past the end of a short side is
 /// left to [`cut_flat_wrong`]. `sections` places the profile at each piece's start.
+///
+/// And those whose locus is proved within the resolution of the plane over all the profile reaches,
+/// the runs meeting nowhere else: the plane is the mitre there (decided here, before any cut), and what
+/// it takes is no loss to judge.
 fn located(
     pieces: &[(Piece, f64)],
     all: &Cuts,
     sections: &[Section<'_>],
     res: Resolution,
-) -> Result<BTreeMap<usize, Located>, MakeError> {
+) -> Result<(BTreeMap<usize, Located>, Vec<OnLocus>), MakeError> {
     let zone = res.zone().mm();
+    let mut on_plane = Vec::new();
     let is_arc = |i: usize| matches!(pieces.get(i), Some((Piece::Arc { .. }, _)));
     let mut out = BTreeMap::new();
     for i in 0..pieces.len() {
@@ -1976,16 +1981,28 @@ fn located(
             )?,
         ];
         let (inward, axis) = (corner.inward(m.to), corner.axis());
-        let Some(mitre) = corner.mitre(sec.reach(m.at, inward), past, zone) else {
+        let inner = sec.reach(m.at, inward);
+        let Some(mitre) = corner.mitre(inner, past, zone) else {
             continue;
         };
-        if !mitre.curved || mitre.past_end {
+        if mitre.past_end {
+            continue;
+        }
+        let outer = sec.reach(m.at, -inward).max(0.0);
+        let apart = mitre.apart(outer, inner, zone);
+        if !mitre.curved {
+            if apart && mitre.ends_inside.is_none() {
+                on_plane.push(OnLocus {
+                    corner: m.corner,
+                    off: mitre.off,
+                    outlines: None,
+                });
+            }
             continue;
         }
         let (up, down) = (sec.reach(m.at, axis), sec.reach(m.at, -axis));
         let pad = 0.05 * (up + down).max(0.0) + 1e-3;
         let own = sec.lead(&m, false)?;
-        let outer = sec.reach(m.at, -inward).max(0.0);
         let outline = |side| -> Result<Region, MakeError> {
             let segs = mitre
                 .outline(side, outer, Some(own))
@@ -2003,7 +2020,7 @@ fn located(
                 cuts,
                 outer,
                 axis,
-                apart: mitre.apart(outer, sec.reach(m.at, inward), zone),
+                apart,
                 mitre,
             },
         );
@@ -2020,7 +2037,7 @@ fn located(
             .ends_inside
             .is_none_or(|e| ends.iter().any(|&(o, p)| o != k && p.distance(e) <= zone))
     });
-    Ok(out)
+    Ok((out, on_plane))
 }
 
 /// By loop and segment of the section `sec`, placed at the start of a piece of length `length`,
@@ -3416,7 +3433,7 @@ fn swept(
             > zone
     });
     // the corners whose runs meet on a locus (PF10913): decided from the path and the section
-    let located = match (profile, cuts(path, res, &meet, true)) {
+    let (located, on_plane) = match (profile, cuts(path, res, &meet, true)) {
         (Profile::Region(_), Some(all)) if !turned_round => {
             let sections: Vec<Section<'_>> = stations
                 .iter()
@@ -3424,7 +3441,7 @@ fn swept(
                 .collect();
             located(&pieces, &all, &sections, res)?
         }
-        _ => BTreeMap::new(),
+        _ => (BTreeMap::new(), Vec::new()),
     };
     let Some(mut c) = cuts(path, res, &meet, every) else {
         return whole_path(profile, joins, plane, path, asks, cx);
@@ -4265,7 +4282,8 @@ fn swept(
                     .filter(|k| !at.contains(k) && !located.contains_key(k))
             })
             .collect();
-        let on_locus: Vec<OnLocus> = located.iter().map(|(&k, l)| l.known(k)).collect();
+        let mut on_locus: Vec<OnLocus> = located.iter().map(|(&k, l)| l.known(k)).collect();
+        on_locus.extend(on_plane.into_iter().filter(|o| !spared.contains(&o.corner)));
         flat = flat_cuts_right(path, r, (x, y), (&spared, &on_locus), asks, cx)?;
     }
     // by piece of a run cut by its mitres, by loop and segment: whether the mitre-trimmed body
