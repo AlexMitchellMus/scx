@@ -252,6 +252,7 @@ impl Piece<'_> {
             path: Path::Curve {
                 curve: near,
                 sign: self.sign(),
+                original: None,
             },
             lo: 0.0,
             hi: length,
