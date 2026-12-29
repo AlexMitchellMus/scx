@@ -55,7 +55,9 @@ use super::{
 use crate::carry_on::{failed, stopped, stops};
 use crate::insert::{Blended, InsertError};
 use crate::plan::{Character, character};
-use crate::{Bend, BlendAsk, BlendOptions, Chamfer, Size};
+use crate::{Bend, BlendAsk, BlendOptions, Chamfer, CornerKind, EndKind, Size};
+
+pub(crate) mod ledge;
 
 /// Why the end beside an opening is not built ([`InsertError::BesideOpening`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -123,8 +125,8 @@ impl std::fmt::Display for BesideWhy {
 /// beside the opening.
 #[derive(Debug, Clone)]
 pub(crate) struct LoneEnd {
-    /// The piece of the edge past the opening.
-    next: EdgeId,
+    /// The piece of the edge past the opening; `None` at an end past a ledge ([`ledge`]).
+    next: Option<EdgeId>,
     /// The picked edge.
     pub(crate) edge: EdgeId,
     /// Its end at the opening.
@@ -886,7 +888,7 @@ fn read_ends(
             if carry != Carry::Faces {
                 out.push(LoneEnd {
                     edge: e,
-                    next,
+                    next: Some(next),
                     v,
                     wall,
                     gap,
@@ -965,7 +967,7 @@ fn read_ends(
         }
         out.push(LoneEnd {
             edge: e,
-            next,
+            next: Some(next),
             v,
             wall,
             gap,
@@ -2125,8 +2127,25 @@ pub(crate) fn beside_openings(
         return made_beside(body, asks, opts, at, spent, cx);
     };
     let why = BesideWhy::Folds;
+    // an end past a ledge is at no opening: it is refused as the corner it is
+    let ledges: Vec<(EdgeId, FaceId, VertexId)> =
+        at.0.iter()
+            .filter(|l| l.next.is_none())
+            .map(|l| (l.edge, l.wall, l.v))
+            .collect();
     cx.once(|cx| made_beside(body, asks, opts, at, spent, cx))
         .unwrap_or(Err(InsertError::BesideOpening { edge, wall, why }))
+        .map_err(|e| match e {
+            InsertError::BesideOpening { edge, wall, .. }
+                if let Some(l) = ledges.iter().find(|l| (l.0, l.1) == (edge, wall)) =>
+            {
+                InsertError::Corner {
+                    vertex: l.2,
+                    kind: CornerKind::End(EndKind::RunsOut),
+                }
+            }
+            e => e,
+        })
 }
 
 /// [`beside_openings`], not inside another flat end.
@@ -2226,7 +2245,7 @@ fn bends_one_way(bends: &mut BTreeMap<FaceId, Bend>, wall: FaceId, bend: Bend) -
 /// filling makes one edge of the pick and the piece past the opening, so each edge of the blend
 /// would come from both: a saved pick of the unpicked piece would find the blend's rails.
 fn own_pieces(changes: &mut Changes, out: &Brep, body: &Brep, ends: &[LoneEnd]) {
-    for (next, near) in ends.iter().map(|l| (l.next, l.near)) {
+    for (next, near) in ends.iter().filter_map(|l| Some((l.next?, l.near))) {
         let Some(e) = body.edge(next) else { continue };
         let [Some(a), Some(b)] = e
             .ends()
@@ -2815,6 +2834,51 @@ mod tests {
             }
         }
         (found, work)
+    }
+
+    /// An end past a ledge pays for every edge of the side its blend's foot stands on.
+    #[test]
+    fn a_ledge_pays_for_the_side_that_goes_on_under_it() {
+        let read = |teeth: u32| {
+            let block = |at: [[f64; 2]; 2], low: f64, high: f64, cx: &mut Cx<'_>| {
+                let [[x0, y0], [x1, y1]] = at;
+                let outline = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+                let frame = Frame::new(
+                    Point3::new(0.0, 0.0, low),
+                    Vec3::new(0.0, 0.0, 1.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                );
+                prism(&outline, frame.unwrap(), high - low, cx)
+            };
+            let body = in_cx(|cx| {
+                let mut body = block([[3.0, 0.0], [90.0, 20.0]], -20.0, 0.0, cx);
+                for i in 0..teeth {
+                    let x = 12.0 + 6.0 * f64::from(i);
+                    let slot = block([[x, -1.0], [x + 3.0, 21.0]], -21.0, -12.0, cx);
+                    body = boolean(&body, &slot, BooleanOp::Subtract, cx).unwrap().body;
+                }
+                let over = block([[0.0, 0.0], [90.0, 20.0]], 0.0, 9.0, cx);
+                boolean(&body, &over, BooleanOp::Union, cx).unwrap().body
+            });
+            let middle = Point3::new(0.0, 0.0, 4.5);
+            let mut edges = body.edges().map(scx_brep::Edge::id);
+            let edge = edges
+                .find(|e| edge_middle(&body, *e).is_some_and(|p| p.distance(middle) < 1e-9))
+                .unwrap();
+            let asks = [BlendAsk {
+                edges: vec![edge],
+                size: Size::Radius(Length::from_mm(5.0)),
+                section: scx_surface::blend::Section::Circle,
+            }];
+            let (ends, work) = paid(|budget, cx| {
+                ledge::read(&body, &asks, (&[], &[]), &mut Forms::default(), budget, cx)
+            });
+            assert_eq!(ends.0.len(), 1);
+            (work, body.edges().count() as u64)
+        };
+        let ((few, edges), (many, more)) = (read(2), read(9));
+        // each slot leaves half its edges in the two sides, of which one is walked
+        assert!(many >= few + (more - edges) / 4, "{few} {many}");
     }
 
     /// Two lengths on every other piece of an edge many bores part, past them all: what lies past each

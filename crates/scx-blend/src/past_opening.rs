@@ -692,6 +692,56 @@ fn free_ends(body: &Brep, picked: &[EdgeId]) -> Vec<(EdgeId, VertexId, [FaceId; 
     out
 }
 
+/// Where a point stands on a face: within it, on its boundary or off it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stands {
+    In,
+    Rim,
+    Out,
+}
+
+/// Where `p` stands on the face `f`, its boundary taken `clear` wide on either side; on the boundary
+/// where it is not told.
+///
+/// # Errors
+///
+/// The kind of a spent budget or a stop.
+pub(crate) fn stands(
+    body: &Brep,
+    f: FaceId,
+    p: Point3,
+    clear: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Stands, scx_num::error::ErrorKind> {
+    let within = match face_contains(body, f, p, budget, stop) {
+        Ok(within) => within,
+        Err(x) if stops(x.kind()) => return Err(x.kind()),
+        Err(_) => return Ok(Stands::Rim),
+    };
+    let mut edges = Vec::new();
+    for u in body
+        .face(f)
+        .into_iter()
+        .flat_map(scx_brep::Face::loops)
+        .flat_map(scx_brep::Loop::uses)
+    {
+        budget
+            .charge(1)
+            .map_err(|_| scx_num::error::ErrorKind::Exhausted)?;
+        stop.check()
+            .map_err(|_| scx_num::error::ErrorKind::Cancelled)?;
+        edges.push(u.edge().id());
+    }
+    match closest_to_point(body, &[], &edges, p, budget, stop) {
+        Ok(Some(c)) if c.distance.mm() <= clear => Ok(Stands::Rim),
+        Ok(_) if within => Ok(Stands::In),
+        Ok(_) => Ok(Stands::Out),
+        Err(x) if stops(x.kind()) => Err(x.kind()),
+        Err(_) => Ok(Stands::Rim),
+    }
+}
+
 /// The faces across the boundary edges of the faces `group`, none of them in it.
 fn neighbours_of(body: &Brep, group: &[FaceId]) -> Vec<FaceId> {
     let mut out = Vec::new();

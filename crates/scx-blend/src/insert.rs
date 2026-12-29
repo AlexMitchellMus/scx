@@ -7333,7 +7333,7 @@ fn blend_uncut(
     // the blend on the filled part and the cut
     let before = cx.scratch.charged();
     let mut forms = crate::past_opening::lone_piece::Forms::default();
-    let ends = crate::past_opening::lone_piece::lone_ends(body, asks, &mut forms, cx)?;
+    let mut ends = crate::past_opening::lone_piece::lone_ends(body, asks, &mut forms, cx)?;
     let spent = cx.scratch.charged().saturating_sub(before);
     // two picked pieces of one edge parted by a slot the blend reaches past, under its floor or
     // past its end: one blend with the slot cut through it, chosen likewise
@@ -7341,6 +7341,14 @@ fn blend_uncut(
     // other on flat walls, the forms of the faces about the slot; where the route is taken, the
     // fill's Booleans, the blend on the filled part and the cut
     let slots = crate::past_opening::slot::slots(body, asks, &mut forms, spent, cx)?;
+    // an end whose blend passes the end face on a side that goes on under it (row PF12084)
+    // perf: PF12084: `ledge_ends`'s own; where the route is taken, two Booleans for the notch, the
+    // blend and the union; after an ordinary blend whose end could not be read, its faces' edges
+    let known = (&ends[..], &slots[..]);
+    let (ledges, open) = crate::past_opening::lone_piece::ledge::ledge_ends(
+        body, asks, known, before, &mut forms, cx,
+    )?;
+    ends.extend(ledges);
     if !(ends.is_empty() && slots.is_empty()) {
         let spent = cx.scratch.charged().saturating_sub(charged);
         let at = (ends, slots, forms);
@@ -7354,15 +7362,18 @@ fn blend_uncut(
     // operation's budget, and its report counts both
     let read = cx.scratch.charged().saturating_sub(before);
     let charged = charged + read;
-    if read == 0 {
-        return blend_ends_read(body, asks, opts, earlier, charged, cx);
-    }
-    let mut left = Budget::new(cx.settings.budget.saturating_sub(read));
-    let mut made = cx.metered(&mut left, |cx| {
-        blend_ends_read(body, asks, opts, earlier, charged, cx)
-    })?;
-    made.done.report.work += read;
-    Ok(made)
+    let made = if read == 0 {
+        blend_ends_read(body, asks, opts, earlier, charged, cx)?
+    } else {
+        let mut left = Budget::new(cx.settings.budget.saturating_sub(read));
+        let mut made = cx.metered(&mut left, |cx| {
+            blend_ends_read(body, asks, opts, earlier, charged, cx)
+        })?;
+        made.done.report.work += read;
+        made
+    };
+    // where such an end was not read, a blend that ran on under its end face is no answer
+    crate::past_opening::lone_piece::ledge::held(body, made, &open, before, cx)
 }
 
 /// [`blend_uncut`] past the routes chosen before the blend that a pick's own ends decide.
