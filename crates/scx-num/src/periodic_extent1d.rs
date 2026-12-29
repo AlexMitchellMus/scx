@@ -62,6 +62,9 @@
 //! - `is_contained_by` returns `true` when `self` is empty and `false` when `self` is full
 //!   and `other` is not; upstream omitted `self.is_empty()`, letting empty `[BIG_DOUBLE, -BIG_DOUBLE]`
 //!   take the seam-crossing branch.
+//! - `is_contained_by` finds the point on the seam `[period, 0]`, or an arc that is past the seam by
+//!   less than `sz`, in an extent that starts or ends at the seam; upstream finds nothing that crosses
+//!   the seam in an extent that does not.
 //! - `add_interval` sets the full period where two spans that do not cross the seam run together
 //!   from `0` to `period`, and where the union leaves out no more than `sz`, wherever on the circle:
 //!   upstream gives `[0, period]` without the flag, an extent with a gap or a point, and takes a span
@@ -91,9 +94,10 @@ use crate::tol::{self, ScaledZero};
 ///   [`Self::from_parts`], unchecked: `add_interval` then takes it for a span, while
 ///   [`Self::contains_value`] and [`Self::complement`] take it for a point, as upstream does.
 /// - `min == 0`, `max == period`: the full period when [`Self::is_full_period`],
-///   otherwise a point on the seam. Only [`Self::from_parts`] makes the latter, and only
-///   [`Self::add_interval`] takes it for that point: the rest read its ends as they stand,
-///   as upstream does.
+///   otherwise a point on the seam. Only [`Self::from_parts`] makes the latter, and
+///   [`Self::set_min_max`] of a point for a period shorter than its scaled zero. Only
+///   [`Self::add_interval`] takes it for the point on the seam: the rest read its ends as they
+///   stand, as upstream does.
 /// - `min == period`, `max == 0`: the point on the seam, for every method.
 /// - Empty: `min == BIG_DOUBLE`, `max == -BIG_DOUBLE`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -517,7 +521,10 @@ impl PeriodicExtent1d {
     }
 
     /// True when this extent lies inside `other` (equal extents contain each other;
-    /// both should have the same period) (`IsContainedBy`).
+    /// both should have the same period), to the period's scaled zero (`IsContainedBy`). The point on
+    /// the seam `[period, 0]` lies in every extent that starts at `0` or ends at the period. One
+    /// stored as `[0, 0]` or `[period, period]` is read as that value alone, as
+    /// [`Self::contains_value`] reads it.
     #[must_use]
     pub fn is_contained_by(&self, other: &Self) -> bool {
         let sz = self.period.scaled_zero();
@@ -544,9 +551,16 @@ impl PeriodicExtent1d {
 
         // when this Ivl Crosses Seam
         if self.crosses_seam() {
-            // only a seam crossing Ivl can contain another seam crossing Ivl
             if !other.crosses_seam() {
-                return false;
+                // `0` and the period are one place: one end of this Ivl is in the other, and what
+                // is across the seam from it is past the other's end by less than the zero.
+                // (by `contains_value`, so that `are_disjoint` does not call the two apart)
+                let turn = self.period;
+                let from_zero =
+                    (self.min - turn > other.min - sz) && other.contains_value(self.max);
+                let to_period =
+                    (self.max < (other.max - turn) + sz) && other.contains_value(self.min);
+                return turn > 0.0 && (from_zero || to_period);
             }
             return (self.max < other.max + sz) && (self.min > other.min - sz);
         }
@@ -744,6 +758,7 @@ mod tests {
         assert!(pe(0.9, 0.1).is_contained_by(&pe(0.8, 0.2)));
         assert!(pe(0.85, 0.9).is_contained_by(&pe(0.8, 0.2)));
         assert!(!pe(0.8, 0.2).is_contained_by(&pe(0.1, 0.9)));
+        assert!(!pe(0.9, 0.1).is_contained_by(&pe(0.0, 0.95)));
         assert!(pe(0.1, 0.2).are_disjoint(&pe(0.3, 0.4)));
         assert!(!pe(0.1, 0.3).are_disjoint(&pe(0.3, 0.4)));
         assert!(!pe(0.1, 0.9).are_disjoint(&pe(0.3, 0.4)));
@@ -860,6 +875,36 @@ mod tests {
         assert!(!full.is_contained_by(&cross));
         assert!(!full.is_contained_by(&seam_pt));
         assert!(full.is_contained_by(&full));
+    }
+
+    #[test]
+    fn the_point_on_the_seam_is_in_an_extent_that_ends_there() {
+        let sz = 1.0_f64.scaled_zero();
+        for (min, max) in [(1.0, 0.0), (1.0 - 0.25 * sz, 0.25 * sz)] {
+            let seam = pe(min, max);
+            for (a, b) in [(0.0, 0.5), (0.5, 1.0), (0.0, 0.0), (1.0, 1.0), (0.9, 0.1)] {
+                assert!(seam.is_contained_by(&pe(a, b)), "{seam:?} in [{a}, {b}]");
+                assert!(!seam.are_disjoint(&pe(a, b)), "{seam:?} and [{a}, {b}]");
+            }
+            for (a, b) in [(0.1, 0.9), (2.0 * sz, 1.0 - 2.0 * sz), (0.5, 0.5)] {
+                assert!(!seam.is_contained_by(&pe(a, b)), "{seam:?} in [{a}, {b}]");
+            }
+        }
+        // past the seam by less than the zero, on either side of it
+        assert!(pe(0.6, 0.5 * sz).is_contained_by(&pe(0.5, 1.0)));
+        assert!(pe(1.0 - 0.5 * sz, 0.4).is_contained_by(&pe(0.0, 0.5)));
+        assert!(!pe(0.6, 1.5 * sz).is_contained_by(&pe(0.5, 1.0)));
+        assert!(!pe(1.0 - 1.5 * sz, 0.4).is_contained_by(&pe(0.0, 0.5)));
+        // beside the seam by more than `contains_value` allows: apart, in either order
+        let (seam, near) = (pe(1.0, 0.0), pe(0.5, 0.999999999998));
+        assert!(!seam.is_contained_by(&near));
+        assert!(seam.are_disjoint(&near) && near.are_disjoint(&seam));
+        // a period shorter than its zero
+        let short = |min, max| PeriodicExtent1d::from_parts(min, max, 1e-13, false);
+        assert!(short(1e-13, 0.0).is_contained_by(&short(0.0, 5e-14)));
+        assert!(short(1e-13, 0.0).is_contained_by(&short(5e-14, 1e-13)));
+        assert!(!pe(0.4, 0.5 * sz).is_contained_by(&pe(0.5, 1.0)));
+        assert!(!pe(1.0 - 0.5 * sz, 0.6).is_contained_by(&pe(0.0, 0.5)));
     }
 
     #[test]
