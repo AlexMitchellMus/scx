@@ -797,6 +797,10 @@ fn stands_at(n: &NurbsSurface<3>, uv: Point2, point: Point3, tol: f64) -> bool {
 ///
 /// The step is counted, not asked to be nothing: a net closed to a last place would else have its
 /// other end searched for every box that is a rounding too wide.
+///
+/// The strip is read on the net's own knots ([`NurbsSurface::own_parts`]), and `pay` is asked for the
+/// spans of each block of it before they are read ([`span_blocks`]): it may be a few roundings long
+/// and still hold thousands of them. Where its place on the knots is not told, it is not little.
 // perf: the two end rows, paid for, then the partials over the strip only where the step leaves room.
 fn reaches_little<E>(
     n: &NurbsSurface<3>,
@@ -811,21 +815,34 @@ fn reaches_little<E>(
         return Ok(false);
     };
     let wide = Ivl::from(past.hi) - Ivl::from(past.lo);
+    // A strip a period long would pass the step more than once.
+    if n.period(axis).is_none_or(|p| wide.hi >= p) {
+        return Ok(false);
+    }
     let across = axis.opposite();
-    let own = n.own_parts(across, other).unwrap_or_else(|| vec![other]);
-    for (over, spans) in own.into_iter().flat_map(|t| span_blocks(n, across, t)) {
-        pay(spans)?;
-        let (uv, order) = match axis {
-            ParamAxis::U => ([past, over], (1, 0)),
-            ParamAxis::V => ([over, past], (0, 1)),
-        };
-        let Ok(jet) = n.partials_over_lifted::<1>(uv, About::Middle) else {
-            return Ok(false);
-        };
-        let little = (jet.get(order.0, order.1))
-            .is_some_and(|d| (dot(d, d).sqrt() * wide + Ivl::from(step)).hi <= 0.5 * tol);
-        if !little {
-            return Ok(false);
+    let beside = match n.period(across) {
+        Some(_) => n.own_parts(across, other),
+        None => Some(vec![other]),
+    };
+    let Some((strip, beside)) = n.own_parts(axis, past).zip(beside) else {
+        return Ok(false);
+    };
+    for (along, rows) in strip.into_iter().flat_map(|t| span_blocks(n, axis, t)) {
+        for (over, spans) in (beside.iter()).flat_map(|&t| span_blocks(n, across, t)) {
+            pay(rows * spans)?;
+            let (uv, order) = match axis {
+                ParamAxis::U => ([along, over], (1, 0)),
+                ParamAxis::V => ([over, along], (0, 1)),
+            };
+            let Ok(jet) = n.partials_over_continued::<1>(uv, 0, About::Middle) else {
+                return Ok(false);
+            };
+            // each block's partial over the whole of the strip's length, which holds the way through all
+            let little = (jet.get(order.0, order.1))
+                .is_some_and(|d| (dot(d, d).sqrt() * wide + Ivl::from(step)).hi <= 0.5 * tol);
+            if !little {
+                return Ok(false);
+            }
         }
     }
     Ok(true)
@@ -7002,6 +7019,84 @@ mod tests {
             asked(true, true, rows + late),
             (Err(()), rows + late, rows + paid)
         );
+    }
+
+    /// A square tube closed along `axis`, `cells` of its spans in the first `2^-42` of it, one span
+    /// along the other direction.
+    #[allow(clippy::unwrap_used)]
+    fn dense_past_the_cut(axis: ParamAxis, cells: usize) -> NurbsSurface<3> {
+        let d = 1024.0 * f64::EPSILON;
+        let fine = (0..=cells).map(|i| i as f64 * d / cells as f64);
+        let mut knots = vec![0.0];
+        knots.extend(fine.clone().chain([0.25, 0.5, 0.75, 1.0, 1.0]));
+        let round: Vec<[f64; 2]> = fine
+            .map(|x| [x, 0.0])
+            .chain([[1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]])
+            .collect();
+        let long = scx_nurbs::KnotVector::new(1, knots).unwrap();
+        let short = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let (count, ends) = (round.len(), [0.0, 1.0]);
+        let (ku, kv, net) = match axis {
+            ParamAxis::U => {
+                let points = (round.iter()).flat_map(|&[x, z]| ends.map(|y| [x, y, z]));
+                let net = scx_nurbs_surface::Net::new(count, 2, points.collect());
+                (long, short, net)
+            }
+            ParamAxis::V => {
+                let points =
+                    (ends.iter()).flat_map(|&y| round.iter().map(move |&[x, z]| [x, y, z]));
+                let net = scx_nurbs_surface::Net::new(2, count, points.collect());
+                (short, long, net)
+            }
+        };
+        let n = NurbsSurface::new(ku, kv, net.unwrap(), None).unwrap();
+        n.with_period(axis).unwrap()
+    }
+
+    /// A strip a few roundings past a cut that holds ten thousand spans is paid for a few at a time,
+    /// along either parameter: a short budget ends it at the first block it does not hold, and a stop
+    /// at the block it comes at. It is as little as the same strip of one span.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_spans_of_a_strip_past_a_cut_are_paid_for_as_they_are_read() {
+        let past = 1.0 + 1024.0 * f64::EPSILON;
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let se = match axis {
+                ParamAxis::U => Extent2d::from_bounds(0.5, 0.0, past, 1.0),
+                ParamAxis::V => Extent2d::from_bounds(0.0, 0.5, 1.0, past),
+            }
+            .unwrap();
+            // the two end rows, then the strip
+            for (cells, blocks) in [(1, 1), (10_000, 1_250)] {
+                let n = dense_past_the_cut(axis, cells);
+                let all = 1 + blocks;
+                // `last` the call a stop comes at: what came of it, the calls and the units left
+                let asked = |grant: u64, last: u64| {
+                    let (stop, mut budget, mut calls) = (Stop::new(), Budget::new(grant), 0);
+                    let mut pay = |units| {
+                        assert!(units <= SPANS_AT_ONCE as u64, "{units} at once");
+                        calls += 1;
+                        if calls == last {
+                            stop.set();
+                        }
+                        paid(&mut budget, &stop)(units)
+                    };
+                    let told = seam_parts(&n, &se, 1e-6, &mut pay).map(|parts| parts.is_none());
+                    (told, calls)
+                };
+                let (units, never) = (1 + cells as u64, u64::MAX);
+                assert_eq!(asked(units, never), (Ok(true), all), "{axis:?} {cells}");
+                let (short, calls) = asked(units - 1, never);
+                assert!(
+                    matches!(short, Err(SurfaceError::Exhausted(_))),
+                    "{short:?}"
+                );
+                assert_eq!(calls, all, "{axis:?} {cells}");
+                for last in [2, 1 + blocks.div_ceil(2), all] {
+                    assert_eq!(asked(units, last), (Err(SurfaceError::Stopped), last));
+                }
+            }
+        }
     }
 
     /// A box that comes to a cut from above alone has the net's two end rows compared, and a search
