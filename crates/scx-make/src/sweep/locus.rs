@@ -524,9 +524,27 @@ impl Mitre {
     /// own piece is there where it is inside the other, or on its own side of the plane halving the
     /// corner. A point of both pieces cannot be on both sides so told.
     ///
-    /// Along the piece each level of the profile leaves the cut to its own side, and as the lines and
-    /// circles stand, over no more than half a turn, comes back at most once. So a place past the cut
-    /// where it is on its own side has it there all the way.
+    /// A place where a level is on its own side vouches for all of the way to it from the cut, for a
+    /// level that runs the way the piece does: on an arc it stops short of the centre, or its spoke
+    /// would turn round there, and nothing is told. Follow it from the corner and take each test as a
+    /// function of the way gone: the other piece's level against `d`, or against 0, as the signed
+    /// distance to its line, or as the squared distance to its centre against the square of the radius
+    /// that level has there, signed; and the halving plane's as a projection.
+    /// - Along a line each is linear or quadratic: rising all the way, or rising and then falling.
+    /// - Along an arc each is `C + A cos t + B sin t`, `t` the angle gone. `B > 0`, as the level sets
+    ///   out into its own side: its slope at the corner is that of the two tangents, to which the
+    ///   move along the normal adds nothing. It stands where `tan t = B / A`, once short of half a
+    ///   turn, and there it is greatest. Past half a turn it has a least place too, so no more than
+    ///   that is asked.
+    ///
+    /// So a test that is not below zero where it starts, and is above it at the place, is so all
+    /// between. They start: inside, on the cut, where the two levels are one; outside, on the outer
+    /// half at the corner; and the second goes over from the plane's test to the other piece's where
+    /// both hold at one place.
+    ///
+    /// Between the levels tried at a place: the other piece's level less the own is concave in it, so
+    /// least at an end, but against a circle seen from outside. There it changes by no more than twice
+    /// the way to the nearest level tried.
     fn own_to(&self, side: Side, past: f64, (outer, inner): (f64, f64), zone: f64) -> Option<f64> {
         let (a, b) = (self.piece(Side::Before)?, self.piece(Side::After)?);
         let halving = (a.normals()[0] + b.normals()[0]).normalized()?.as_vec();
@@ -534,6 +552,14 @@ impl Mitre {
             Side::Before => (a, b),
             Side::After => (b, a),
         };
+        // (a spoke that runs through the centre turns round there)
+        let turns = |r: &Round| {
+            let most = if r.toward > 0.0 { inner } else { outer };
+            most >= r.radius - zone
+        };
+        if step.round.as_ref().is_some_and(turns) {
+            return Some(0.0);
+        }
         // the levels are the two pieces' own only where the cut stands on both
         if self.locus.at(inner)?.0 != [0, 0] {
             return Some(0.0);
