@@ -25,6 +25,7 @@
 //! distance does not decide, waits ([`Waits::Seamless`]), never a body of no volume.
 
 use core::f64::consts::TAU;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -42,7 +43,8 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Aim, Pole, Sphere, Surface, curve_curve_gap, pcurve_of};
 
 use super::{
-    Assembler, BLOCK, EdgeIn, Result, STEPS, Work, poles, reversed, revolution, seam_curve, with,
+    Assembler, BLOCK, EdgeIn, Result, STEPS, Steps, Work, poles, reversed, revolution, seam_curve,
+    with,
 };
 use crate::import::{BuildError, Waits};
 
@@ -94,13 +96,48 @@ pub(super) fn slit_path_paid<E: Copy + PartialEq>(
 /// Loops of uses: an edge, and the way it runs.
 type Loops<E> = Vec<Vec<(E, Sense)>>;
 
+/// A loop's place while slits are spliced: as given until it is joined, `None` once it went into
+/// another.
+type Slot<'l, E> = Option<Cow<'l, [(E, Sense)]>>;
+
+/// Adds `part` to `to`, the stop looked at (`pay` asked for nothing) before each block.
+fn copy<T: Copy>(
+    to: &mut Vec<T>,
+    part: &[T],
+    pay: &mut impl FnMut(usize) -> Result<()>,
+) -> Result<()> {
+    for block in part.chunks(BLOCK) {
+        pay(0)?;
+        to.extend_from_slice(block);
+    }
+    Ok(())
+}
+
+/// Where in `l` the first use for which `is` holds stands, 0 where none does; the stop looked at as
+/// [`copy`] does.
+fn place_of<T: Copy>(
+    l: &[T],
+    is: impl Fn(T) -> bool,
+    pay: &mut impl FnMut(usize) -> Result<()>,
+) -> Result<usize> {
+    for (k, block) in l.chunks(BLOCK).enumerate() {
+        pay(0)?;
+        if let Some(i) = block.iter().position(|&u| is(u)) {
+            return Ok(k * BLOCK + i);
+        }
+    }
+    Ok(0)
+}
+
 /// `loops` with each slit spliced in whose two turns are vertices of two other loops
 /// ([`Assembler::seam_slits`]), the first in order first; `None` where there is none. `start_of`
 /// gives the vertex a use starts at.
 ///
 /// The loops at each vertex are listed once and kept as loops are joined, so a slit is asked again
 /// only when the loops at one of its vertices change. `pay` is asked for the uses of each block of
-/// at most [`BLOCK`] before they are looked at.
+/// at most [`BLOCK`] before they are looked at, and for nothing before each block of a walk that is
+/// paid for already, which looks at the stop alone. A loop is copied only once it is joined, or where
+/// some other is.
 fn spliced<E: Copy + PartialEq, V: Copy + Ord>(
     loops: &[Vec<(E, Sense)>],
     start_of: &impl Fn((E, Sense)) -> Option<V>,
@@ -112,18 +149,25 @@ fn spliced<E: Copy + PartialEq, V: Copy + Ord>(
     };
     // The slits, by loop: the vertices of their two turns.
     let mut slits: BTreeMap<usize, [V; 2]> = BTreeMap::new();
+    // Those to ask for the loops beside them.
+    let mut ask: BTreeSet<usize> = BTreeSet::new();
+    let mut steps = Steps::default();
     for (k, l) in loops.iter().enumerate() {
-        slits.extend(
-            slit_path_paid(l, pay)?
-                .and_then(|p| turns(&p))
-                .map(|t| (k, t)),
-        );
+        steps.next(pay)?;
+        if let Some(t) = slit_path_paid(l, pay)?.and_then(|p| turns(&p)) {
+            slits.insert(k, t);
+            ask.insert(k);
+        }
     }
     if slits.is_empty() {
         return Ok(None);
     }
     let mut on: BTreeMap<V, BTreeSet<usize>> = BTreeMap::new();
+    // A joined loop takes the earlier place (the outer bound first, as given).
+    let mut slots: Vec<Slot<'_, E>> = Vec::with_capacity(loops.len());
     for (k, l) in loops.iter().enumerate() {
+        steps.next(pay)?;
+        slots.push(Some(Cow::Borrowed(l)));
         for block in l.chunks(BLOCK) {
             pay(block.len())?;
             for v in block.iter().filter_map(|&u| start_of(u)) {
@@ -131,12 +175,11 @@ fn spliced<E: Copy + PartialEq, V: Copy + Ord>(
             }
         }
     }
-    // A joined loop takes the earlier place (the outer bound first, as given).
-    let mut slots: Vec<Option<Vec<(E, Sense)>>> = loops.iter().cloned().map(Some).collect();
-    let (mut left, mut ask) = (slots.len(), slits.keys().copied().collect::<BTreeSet<_>>());
+    let mut left = slots.len();
     while left > 2
         && let Some(s) = ask.pop_first()
     {
+        steps.next(pay)?;
         let Some(&[va, vb]) = slits.get(&s) else {
             continue;
         };
@@ -150,31 +193,35 @@ fn spliced<E: Copy + PartialEq, V: Copy + Ord>(
         let mut take = |k: usize| slots.get_mut(k).and_then(Option::take).unwrap_or_default();
         let (l0, l1, slit) = (take(a), take(b), take(s));
         pay(l0.len() + l1.len() + slit.len())?;
-        let path = slit_path(&slit).unwrap_or_default();
-        let at = |l: &[(E, Sense)], v: V| {
-            let first = l.iter().position(|&u| start_of(u) == Some(v));
-            first.unwrap_or_default()
-        };
-        let (i0, i1) = (at(&l0, va), at(&l1, vb));
-        let back = path.iter().rev().map(|&(e, sense)| (e, sense.reversed()));
-        let merged: Vec<(E, Sense)> = l0
-            .iter()
-            .take(i0)
-            .copied()
-            .chain(path.iter().copied())
-            .chain(l1.iter().skip(i1).chain(l1.iter().take(i1)).copied())
-            .chain(back)
-            .chain(l0.iter().skip(i0).copied())
-            .collect();
+        let path = slit_path_paid(&slit, &mut |_| pay(0))?.unwrap_or_default();
+        let i0 = place_of(&l0, |u| start_of(u) == Some(va), pay)?;
+        let i1 = place_of(&l1, |u| start_of(u) == Some(vb), pay)?;
+        let mut merged = Vec::with_capacity(l0.len() + l1.len() + slit.len());
+        copy(&mut merged, l0.get(..i0).unwrap_or_default(), pay)?;
+        copy(&mut merged, &path, pay)?;
+        copy(&mut merged, l1.get(i1..).unwrap_or_default(), pay)?;
+        copy(&mut merged, l1.get(..i1).unwrap_or_default(), pay)?;
+        for block in path.rchunks(BLOCK) {
+            pay(0)?;
+            merged.extend(block.iter().rev().map(|&(e, sense)| (e, sense.reversed())));
+        }
+        copy(&mut merged, l0.get(i0..).unwrap_or_default(), pay)?;
         let (kept, gone) = (a.min(b), a.max(b));
         let moved = if gone == a { &l0 } else { &l1 };
-        for v in moved.iter().chain(&slit).filter_map(|&u| start_of(u)) {
+        for &u in moved.iter().chain(slit.iter()) {
+            steps.next(pay)?;
+            let Some(v) = start_of(u) else { continue };
             let here = on.entry(v).or_default();
             here.remove(&s);
             here.remove(&gone);
             here.insert(kept);
             pay(here.len())?;
-            ask.extend(here.iter().filter(|k| slits.contains_key(k)));
+            for &k in here.iter() {
+                steps.next(pay)?;
+                if slits.contains_key(&k) {
+                    ask.insert(k);
+                }
+            }
         }
         for k in [s, gone] {
             slits.remove(&k);
@@ -187,11 +234,26 @@ fn spliced<E: Copy + PartialEq, V: Copy + Ord>(
             ask.insert(kept);
         }
         if let Some(slot) = slots.get_mut(kept) {
-            *slot = Some(merged);
+            *slot = Some(Cow::Owned(merged));
         }
         left -= 2;
     }
-    Ok((left < loops.len()).then(|| slots.into_iter().flatten().collect()))
+    if left == loops.len() {
+        return Ok(None);
+    }
+    let mut joined = Vec::with_capacity(left);
+    for l in slots.into_iter().flatten() {
+        steps.next(pay)?;
+        joined.push(match l {
+            Cow::Owned(l) => l,
+            Cow::Borrowed(l) => {
+                let mut own = Vec::with_capacity(l.len());
+                copy(&mut own, l, pay)?;
+                own
+            }
+        });
+    }
+    Ok(Some(joined))
 }
 
 /// A circle as its centre, unit normal and radius.
@@ -1008,9 +1070,13 @@ mod tests {
     use scx_base::hash::Rng;
     use scx_num::frame::Sense;
 
-    use super::{slit_path, spliced};
+    use super::super::BuildError;
+    use super::{BLOCK, Loops, slit_path, spliced};
 
     type Use = (usize, Sense);
+
+    /// Each time something was paid: how much, and how many starts of uses were asked for by then.
+    type Looks = Vec<(usize, usize)>;
 
     /// Loops over edges given by their two vertices.
     #[derive(Default)]
@@ -1143,5 +1209,94 @@ mod tests {
         let [one, two] = [of(1_000), of(2_000)];
         assert_eq!(two, one.map(|n| 2 * n));
         assert!(one.iter().all(|&n| n <= 6 * 1_000), "{one:?}");
+    }
+
+    /// What [`spliced`] does of `drawn`: each time it pays, how much, and how many starts of uses it
+    /// had asked for by then.
+    fn looks(drawn: &Drawn) -> (Option<Loops<usize>>, Looks, usize) {
+        let (mut looks, asked) = (Vec::new(), AtomicUsize::new(0));
+        let start_of = |u| {
+            asked.fetch_add(1, Ordering::Relaxed);
+            Some(drawn.start_of(u))
+        };
+        let out = spliced(&drawn.loops, &start_of, &mut |n| {
+            looks.push((n, asked.load(Ordering::Relaxed)));
+            Ok(())
+        });
+        (out.unwrap(), looks, asked.into_inner())
+    }
+
+    /// The stop is looked at every block of a walk that is paid for already: through slits that
+    /// touch nothing, through the slits at one vertex, and through a splice of long loops.
+    #[test]
+    fn a_splice_looks_at_the_stop_all_along() {
+        const LONG: usize = 5 * BLOCK;
+        // Slits apart: once all is indexed nothing is paid, and each is asked in vain.
+        let mut apart = Drawn::default();
+        for k in 0..LONG {
+            apart.slit(&[2 * k, 2 * k + 1], 0);
+        }
+        let (out, seen, _) = looks(&apart);
+        assert!(out.is_none());
+        let last = seen.iter().rposition(|&(n, _)| n > 0).unwrap();
+        assert!(seen.len() - last > LONG / BLOCK, "{}", seen.len() - last);
+
+        // A slit between two long rings, its ends far along each.
+        let ring = |drawn: &mut Drawn, from: usize| {
+            let mut at: Vec<usize> = (from..from + LONG).collect();
+            at.push(from);
+            let l = drawn.run(&at);
+            drawn.loops.push(l);
+        };
+        let mut long = Drawn::default();
+        ring(&mut long, 0);
+        ring(&mut long, LONG);
+        long.slit(&[LONG - 1, 2 * LONG - 1], 0);
+        let (out, seen, asked) = looks(&long);
+        assert_eq!(out.unwrap()[0].len(), 2 * LONG + 2);
+        let paid = seen.iter().position(|&(n, _)| n == 2 * LONG + 2).unwrap();
+        let mut last = seen[paid].1;
+        for &(_, at) in &seen[paid + 1..] {
+            assert!(at - last <= BLOCK, "{last} {at}");
+            last = at;
+        }
+        assert!(asked - last <= BLOCK, "{last} {asked}");
+        // Both ends are found after nearly all of both rings; no start is asked for while they are
+        // copied, a block a look.
+        let found = seen[paid].1 + 2 * LONG;
+        let copied = seen.iter().filter(|&&(n, at)| n == 0 && at == found);
+        assert!(copied.count() >= 2 * LONG / BLOCK);
+        // A stop in the midst of that ends it there: nothing more is asked for.
+        let (mut looked, asked) = (0, AtomicUsize::new(0));
+        let start_of = |u| {
+            asked.fetch_add(1, Ordering::Relaxed);
+            Some(long.start_of(u))
+        };
+        let ended = spliced(&long.loops, &start_of, &mut |_| {
+            looked += usize::from(asked.load(Ordering::Relaxed) == found);
+            if looked > LONG / BLOCK {
+                return Err(BuildError::Cancelled);
+            }
+            Ok(())
+        });
+        assert_eq!(ended, Err(BuildError::Cancelled));
+        assert_eq!(asked.into_inner(), found);
+
+        // Many slits at one vertex of a ring, and one from there to another ring: the slits there are
+        // asked again once it is spliced in, all of them on that vertex's account.
+        let mut hub = Drawn::default();
+        let one = hub.run(&[0, 1, 0]);
+        hub.loops.push(one);
+        let two = hub.run(&[2, 3, 2]);
+        hub.loops.push(two);
+        hub.slit(&[0, 2], 0);
+        for k in 0..LONG {
+            hub.slit(&[0, 4 + k], 0);
+        }
+        let (out, seen, _) = looks(&hub);
+        assert_eq!(out.unwrap().len(), LONG + 1);
+        let many = seen.iter().position(|&(n, _)| n > LONG).unwrap();
+        let after = seen[many + 1..].iter().take_while(|&&(n, _)| n == 0);
+        assert!(after.count() >= LONG / BLOCK);
     }
 }

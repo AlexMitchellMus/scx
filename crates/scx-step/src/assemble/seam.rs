@@ -522,10 +522,44 @@ pub(super) struct Work<'w> {
     /// How often the stop was looked at, and the look before which a test has it set.
     #[cfg(test)]
     looks: (usize, Option<usize>),
+    /// How much was gone through at each place, and the step at one before which a test has the stop
+    /// set.
+    #[cfg(test)]
+    walked: (BTreeMap<Walk, usize>, Option<(Walk, usize)>),
+}
+
+/// The places [`Work::walks`] counts.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Walk {
+    /// The uses of a spline's rims, read to keep a seam clear of them.
+    Rims,
+    /// The points of a face's `VERTEX_LOOP`s.
+    Points,
+    /// The uses of a face's slits, whose edges are counted in the body.
+    Mine,
+    /// The same uses, asked for their count.
+    Counted,
 }
 
 /// The most uses of a loop that are gone through between two looks at the stop.
 const BLOCK: usize = 4096;
+
+/// The steps of a walk that is paid for already, or costs next to nothing: it looks at the stop
+/// before the first and then before every [`BLOCK`].
+#[derive(Default)]
+struct Steps(usize);
+
+impl Steps {
+    /// Before the next step: `pay` is asked for no units, which looks at the stop alone.
+    fn next(&mut self, pay: &mut impl FnMut(usize) -> Result<()>) -> Result<()> {
+        if self.0.is_multiple_of(BLOCK) {
+            pay(0)?;
+        }
+        self.0 += 1;
+        Ok(())
+    }
+}
 
 impl<'w> Work<'w> {
     fn new(budget: &'w mut Budget, stop: &'w Stop) -> Self {
@@ -536,6 +570,18 @@ impl<'w> Work<'w> {
             right: BTreeMap::new(),
             #[cfg(test)]
             looks: (0, None),
+            #[cfg(test)]
+            walked: (BTreeMap::new(), None),
+        }
+    }
+
+    /// Counts one step at `walk`, for the tests.
+    #[cfg(test)]
+    fn walks(&mut self, walk: Walk) {
+        let steps = self.walked.0.entry(walk).or_default();
+        *steps += 1;
+        if self.walked.1 == Some((walk, *steps)) {
+            self.stop.set();
         }
     }
 

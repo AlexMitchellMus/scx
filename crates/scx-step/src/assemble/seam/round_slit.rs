@@ -48,8 +48,8 @@ use scx_surface::{Sphere, Surface};
 use super::about::Perpendicular;
 use super::slit::{slit_path, slit_path_paid};
 use super::{
-    Assembler, BLOCK, Result, Seam, Work, closed_at_two_poles, poles, revolution, spline_ends,
-    through_pole,
+    Assembler, BLOCK, Result, Seam, Steps, Work, closed_at_two_poles, poles, revolution,
+    spline_ends, through_pole,
 };
 use crate::import::{BuildError, Note, Waits};
 
@@ -379,11 +379,11 @@ impl Assembler<'_> {
             return Ok(SplineRead::NotAsked);
         };
         let mut slits: Vec<(usize, Vec<(EdgeId, Sense)>)> = Vec::new();
-        let mut rims: Vec<EdgeId> = Vec::new();
+        let mut steps = Steps::default();
         for (li, l) in f.loops.iter().enumerate() {
-            match slit_path_paid(l, &mut |n| work.charge(n))? {
-                Some(path) => slits.push((li, path)),
-                None => rims.extend(l.iter().map(|&(e, _)| e)),
+            steps.next(&mut |n| work.charge(n))?;
+            if let Some(path) = slit_path_paid(l, &mut |n| work.charge(n))? {
+                slits.push((li, path));
             }
         }
         if slits.is_empty() {
@@ -395,10 +395,21 @@ impl Assembler<'_> {
             return Ok(SplineRead::Open);
         };
         let none = Ok(SplineRead::Closed(ends));
-        if (ends[0] - ends[1]).length() <= self.allowance() || !self.points_at(&f.points, ends) {
+        if (ends[0] - ends[1]).length() <= self.allowance()
+            || !self.points_at(&f.points, ends, work)?
+        {
             return none;
         }
-        slits.retain(|(_, path)| self.runs_between(path, ends));
+        // The other loops are the rims.
+        let told: Vec<usize> = slits.iter().map(|&(li, _)| li).collect();
+        let mut through = Vec::new();
+        for slit in slits {
+            steps.next(&mut |n| work.charge(n))?;
+            if self.runs_between(&slit.1, ends) {
+                through.push(slit);
+            }
+        }
+        let slits = through;
         if slits.is_empty() {
             return none;
         }
@@ -412,7 +423,7 @@ impl Assembler<'_> {
         let surface = Surface::Nurbs(Arc::clone(&n));
         let seam = slits.iter().find(|(_, path)| {
             self.column_of(path, &surface, &n, work)
-                .is_some_and(|_| self.keeps_clear(&rims, path, work))
+                .is_some_and(|_| self.keeps_clear(&f.loops, &told, path, work))
         });
         let Some(&(seam, _)) = seam else {
             return none;
@@ -446,20 +457,47 @@ impl Assembler<'_> {
 
     /// Whether each of `points` is at one of `poles`. A `VERTEX_LOOP` there crosses no seam. One
     /// anywhere else declines it: how near it the point is is not asked, and the face waits for that
-    /// point anyway ([`Waits::VertexLoop`]).
-    fn points_at(&self, points: &[VertexId], poles: [Point3; 2]) -> bool {
+    /// point anyway ([`Waits::VertexLoop`]). The points are charged to the work's budget block by block
+    /// before they are looked at.
+    fn points_at(
+        &self,
+        points: &[VertexId],
+        poles: [Point3; 2],
+        work: &mut Work<'_>,
+    ) -> Result<bool> {
         let reach = self.allowance();
         let at_a_pole = |p: Point3| poles.iter().any(|q| (p - *q).length() <= reach);
-        let mut points = points.iter();
-        points.all(|&v| self.point_of(v).is_some_and(at_a_pole))
+        for block in points.chunks(BLOCK) {
+            work.charge(block.len())?;
+            for &v in block {
+                #[cfg(test)]
+                work.walks(super::Walk::Points);
+                if !self.point_of(v).is_some_and(at_a_pole) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
-    /// Whether each edge of `rims`, those of a face's loops that are no slits, is proved farther than
-    /// the allowance from `path`, a cut from pole to pole ([`scx_curve::Curve::meetings`]): a loop
+    /// Whether each edge of the rims, those of a face's `loops` that are not `slits` (by index,
+    /// ascending), is proved farther than the allowance from `path`, a cut from pole to pole ([`scx_curve::Curve::meetings`]): a loop
     /// that goes round the poles crosses it.
-    fn keeps_clear(&self, rims: &[EdgeId], path: &[(EdgeId, Sense)], work: &mut Work<'_>) -> bool {
+    fn keeps_clear(
+        &self,
+        loops: &[Vec<(EdgeId, Sense)>],
+        slits: &[usize],
+        path: &[(EdgeId, Sense)],
+        work: &mut Work<'_>,
+    ) -> bool {
         let reach = self.allowance();
-        for &e in rims {
+        let rims = loops
+            .iter()
+            .enumerate()
+            .filter(|(li, _)| slits.binary_search(li).is_err());
+        for &(e, _) in rims.flat_map(|(_, l)| l) {
+            #[cfg(test)]
+            work.walks(super::Walk::Rims);
             for &(c, _) in path {
                 let (Some(x), Some(y)) = (self.edge_in(e), self.edge_in(c)) else {
                     return false;
@@ -531,7 +569,9 @@ impl Assembler<'_> {
         }
         let mut slits: Vec<usize> = Vec::new();
         let mut rim = spline == SplineRead::Seamed;
+        let mut steps = Steps::default();
         for (li, l) in f.loops.iter().enumerate() {
+            steps.next(&mut |n| work.charge(n))?;
             if self.encloses_nothing(l, sphere, work)? {
                 slits.push(li);
             } else {
@@ -558,24 +598,32 @@ impl Assembler<'_> {
         if slits.is_empty() {
             return Ok(Vec::new());
         }
-        let mine: BTreeSet<EdgeId> = slits
-            .iter()
-            .filter_map(|&li| f.loops.get(li))
-            .flatten()
-            .map(|&(e, _)| e)
-            .collect();
+        // The slits' uses are paid for: the stop alone is looked at, here and once they are counted.
+        let mut mine: BTreeSet<EdgeId> = BTreeSet::new();
+        for &(e, _) in slits.iter().filter_map(|&li| f.loops.get(li)).flatten() {
+            steps.next(&mut |n| work.charge(n))?;
+            #[cfg(test)]
+            work.walks(super::Walk::Mine);
+            mine.insert(e);
+        }
         let uses = self.uses_of(&mine, work)?;
-        let Some(f) = self.faces.get(fi) else {
-            return Ok(Vec::new());
-        };
-        Ok(slits
-            .into_iter()
-            .filter(|&li| {
-                f.loops
-                    .get(li)
-                    .is_some_and(|l| l.iter().all(|(e, _)| uses.get(e) == Some(&2)))
-            })
-            .collect())
+        let mut inner = Vec::new();
+        for li in slits {
+            let mut own = f.loops.get(li).is_some();
+            for (e, _) in f.loops.get(li).into_iter().flatten() {
+                steps.next(&mut |n| work.charge(n))?;
+                #[cfg(test)]
+                work.walks(super::Walk::Counted);
+                own = uses.get(e) == Some(&2);
+                if !own {
+                    break;
+                }
+            }
+            if own {
+                inner.push(li);
+            }
+        }
+        Ok(inner)
     }
 
     /// Takes from `slits` (indices in `loops`) each that could be the seam between `poles`: one
@@ -612,15 +660,22 @@ impl Assembler<'_> {
                 }
             }
         }
-        let reached: BTreeSet<(usize, usize)> = at_pole
-            .into_iter()
-            .map(|(k, i)| (union_find::root(&mut parent, k), i))
-            .collect();
-        let mut places = 0..;
-        slits.retain(|_| {
-            let run = places.next().map(|k| union_find::root(&mut parent, k));
-            run.is_some_and(|run| (0..2).any(|i| !reached.contains(&(run, i))))
-        });
+        // Paid for above, both walks.
+        let mut steps = Steps::default();
+        let mut reached: BTreeSet<(usize, usize)> = BTreeSet::new();
+        for (k, i) in at_pole {
+            steps.next(&mut |n| work.charge(n))?;
+            reached.insert((union_find::root(&mut parent, k), i));
+        }
+        let mut kept = Vec::new();
+        for (k, &li) in slits.iter().enumerate() {
+            steps.next(&mut |n| work.charge(n))?;
+            let run = union_find::root(&mut parent, k);
+            if (0..2).any(|i| !reached.contains(&(run, i))) {
+                kept.push(li);
+            }
+        }
+        *slits = kept;
         Ok(())
     }
 
@@ -833,6 +888,7 @@ impl Assembler<'_> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     use scx_brep::Document;
@@ -846,7 +902,7 @@ mod tests {
     use scx_surface::{Sphere, Surface};
 
     use super::super::super::{Assembler, BoundSpec, EdgeSpec, FaceSpec, ShellSpec};
-    use super::super::{BuildError, Result, Work};
+    use super::super::{BLOCK, BuildError, Result, Walk, Work};
     use super::{ParamAxis, SplineRead};
     use crate::import::Note;
     use crate::{ShellRole, SolidOrSheet, Uncertainty};
@@ -1233,6 +1289,72 @@ mod tests {
                 });
             }
         }
+    }
+
+    /// The stop is heard within a block of where it is set, in each walk that asks no more budget: the
+    /// slits' uses gathered, and asked for their count where every slit's edge is used elsewhere too,
+    /// so that none goes.
+    #[test]
+    fn a_stop_is_heard_in_the_last_walks_too() {
+        let slits: Vec<_> = (0..30)
+            .flat_map(|k| (-90..89).map(move |t| (5 * k, [t, t + 1])))
+            .collect();
+        let run = |stop_at: Option<(Walk, usize)>| {
+            with_slits(false, 0, &slits, [false, true], |asm| {
+                asm.faces[1].loops = asm.faces[0].loops[1..].to_vec();
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let mut work = Work::new(&mut budget, &stop);
+                work.walked.1 = stop_at;
+                (classed(asm, &mut work), work.walked.0)
+            })
+        };
+        let n = slits.len();
+        let all = BTreeMap::from([(Walk::Mine, 2 * n), (Walk::Counted, n)]);
+        assert_eq!(run(None), (Ok(Vec::new()), all));
+        for (walk, at) in [(Walk::Mine, 100), (Walk::Mine, 5_000), (Walk::Counted, 100)] {
+            let (out, walked) = run(Some((walk, at)));
+            assert_eq!(out, Err(BuildError::Cancelled), "{walk:?} {at}");
+            let here = walked[&walk];
+            assert!((at..=at + BLOCK).contains(&here), "{walk:?} {at}: {here}");
+            assert_eq!(walked.contains_key(&Walk::Counted), walk == Walk::Counted);
+        }
+    }
+
+    /// A rim of an odd number of uses is no slit by that alone. It is not read or copied before a slit
+    /// is paid for, nor where no slit goes from pole to pole; where one does, it is read then. The
+    /// `VERTEX_LOOP`s are paid for before they are looked at.
+    #[test]
+    fn a_long_rim_is_not_read_before_it_is_needed() {
+        const LONG: usize = 2 * BLOCK + 1;
+        let run = |slit: [i32; 2], points: usize, grant: u64| {
+            with_slits(false, 0, &[(0, slit)], [false; 2], |asm| {
+                let of = asm.faces[0].loops[0][0];
+                asm.faces[0].loops[0] = vec![of; LONG];
+                let pole = asm.start_of(asm.faces[0].loops[1][0]).unwrap();
+                asm.faces[0].points = vec![pole; points];
+                let (mut budget, stop) = (Budget::new(grant), Stop::new());
+                let mut work = Work::new(&mut budget, &stop);
+                let out = asm.seam_slit_outer(0, &mut work);
+                let (looks, walked) = (work.looks.0, work.walked.0);
+                (out, looks, walked, budget.used())
+            })
+        };
+        let (out, looks, walked, _) = run([-90, 90], 0, 0);
+        assert!(matches!(out, Err(BuildError::Exhausted(_))), "{out:?}");
+        assert!(looks <= 2 && walked.is_empty(), "{looks} {walked:?}");
+        let (out, _, walked, _) = run([-90, 30], 0, 1 << 40);
+        assert!(matches!(out, Ok(SplineRead::Closed(_))), "{out:?}");
+        assert!(walked.is_empty(), "{walked:?}");
+        let (out, _, walked, _) = run([-90, 90], 0, 1 << 40);
+        assert_eq!(out, Ok(SplineRead::Seamed));
+        assert_eq!(walked, BTreeMap::from([(Walk::Rims, LONG)]));
+
+        let (out, _, walked, paid) = run([-90, 30], LONG, 1 << 40);
+        assert!(matches!(out, Ok(SplineRead::Closed(_))), "{out:?}");
+        assert_eq!(walked, BTreeMap::from([(Walk::Points, LONG)]));
+        let (out, _, walked, _) = run([-90, 30], LONG, paid - 1);
+        assert!(matches!(out, Err(BuildError::Exhausted(_))), "{out:?}");
+        assert_eq!(walked, BTreeMap::from([(Walk::Points, 2 * BLOCK)]));
     }
 
     /// Slits that hang together in long chains are looked at once each: ten chains cost at most ten
