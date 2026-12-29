@@ -6,12 +6,14 @@
 //! one may cross a small hole.
 //!
 //! - A stretch is told whole where every rim is further from the foot of its middle than it reaches from there. On a
-//!   rim it is where that distance and the reach together are within the resolution, or where it runs along one
-//!   straight rim edge. A round one along a round rim is told by how far its foot is off the rim's circle at the
-//!   middle and how much that can change over it: centre, radius, lean and what the rim leaves open count together
-//!   ([`Cling`]). Else it is halved.
+//!   rim it is where that distance and the reach together are within the resolution. A line along a straight rim, and
+//!   a circle along a round one, is told by how far off the rim's line or circle it can be over the stretch: for circles
+//!   centre, radius, lean and what the rim leaves open count together ([`Cling`]). Else it is halved.
 //! - A piece far shorter than the resolution that is still not told crosses the border of the exemption. It goes with
 //!   a stretch beside it that is not exempt, and where there is none it is kept, with doubt.
+//! - What exempts a stretch is measured from the rim itself, and enclosed ([`Cling`]), or it allows for what
+//!   the coordinates of a point are rounded by where the body stands ([`grain`]). Where they are too coarse to
+//!   tell, the stretch is kept, with doubt.
 //! - What is not told after [`ASKS`] stretches of one edge is [`Over::Unread`], and no exemption.
 //! - Work: a box round a stretch is paid for by the spans of the curve that it walks ([`walked`]), before it is made.
 use std::f64::consts::{PI, TAU};
@@ -22,16 +24,17 @@ use scx_curve::{Curve, CurveError};
 use scx_num::budget::Exhausted;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 
-use super::{Meter, straight};
+use super::Meter;
 use crate::error::LocalError;
 
 /// How many stretches of one edge are asked for.
 const ASKS: usize = 256;
 
 /// The part of the resolution that a stretch still not told is not halved below.
-const BORDER: f64 = 0.125;
+pub(super) const BORDER: f64 = 0.125;
 
 /// How many times the resolution a stretch reaches that is halved on where it may run along a rim.
 const SHORT: f64 = 8.;
@@ -88,21 +91,43 @@ pub(super) fn walked(curve: &Curve, [a, b]: [f64; 2]) -> usize {
     1 + n.degree() + to.saturating_sub(from)
 }
 
-/// The corners of a box round `curve` over `[a, b]`, paid for before it is made.
+/// Some roundings, as a part of what is rounded.
+const FEW: f64 = 32. * f64::EPSILON;
+
+/// What the coordinates of a point computed near `points` may be rounded by.
+pub(super) fn grain(points: &[Point3]) -> f64 {
+    let most = |m: f64, p: &Point3| m.max(p.x.abs()).max(p.y.abs()).max(p.z.abs());
+    FEW * points.iter().fold(0., most)
+}
+
+/// `curve` over `[a, b]` as seen from `about`, enclosed: for a line or a conic to the size of what is between them, not of
+/// their coordinates.
+fn from(curve: &Curve, [a, b]: [f64; 2], about: Point3) -> Vec3<Ivl> {
+    if matches!(curve, Curve::Nurbs(_)) && a < b {
+        // perf: the hull is tighter than the interval evaluation.
+        return curve.enclose_over(a, b) - about.map(Ivl::from);
+    }
+    curve.point_about(Ivl::new(a, b), about)
+}
+
+/// `v` without its part along `ahead`, enclosed.
+fn level(v: Vec3<Ivl>, ahead: Vec3) -> Vec3<Ivl> {
+    let ahead = ahead.map(Ivl::from);
+    v - ahead * (v.dot(ahead) / ahead.norm_squared())
+}
+
+/// The corners, as seen from `about`, of a box round `curve` over `[a, b]`, paid for before it is made.
 pub(super) fn corners(
     curve: &Curve,
     [a, b]: [f64; 2],
+    about: Point3,
     meter: &mut Meter<'_>,
-) -> Result<impl Iterator<Item = Point3> + use<>, LocalError> {
+) -> Result<impl Iterator<Item = Vec3> + use<>, LocalError> {
     meter.spend(walked(curve, [a, b]))?;
-    let c = curve.enclose_over(a, b);
+    let c = from(curve, [a, b], about);
     Ok((0..8).map(move |i| {
-        let of = |bit: usize, lo: f64, hi: f64| if i & bit == 0 { lo } else { hi };
-        Point3::new(
-            of(1, c.x.lo, c.x.hi),
-            of(2, c.y.lo, c.y.hi),
-            of(4, c.z.lo, c.z.hi),
-        )
+        let of = |bit: usize, x: Ivl| if i & bit == 0 { x.lo } else { x.hi };
+        Vec3::new(of(1, c.x), of(2, c.y), of(4, c.z))
     }))
 }
 
@@ -157,7 +182,9 @@ impl<'a> Holes<'a> {
         for e in &rims {
             boxes.push(match e.shape() {
                 EdgeShape::Curve { curve, interval } => {
-                    around(corners(curve, [interval.min(), interval.max()], meter)?)
+                    let over = [interval.min(), interval.max()];
+                    let all = corners(curve, over, Point3::ORIGIN, meter)?;
+                    around(all.map(Vec3::to_point))
                 }
                 EdgeShape::Collapsed => around([e.start().point()].into_iter()),
             });
@@ -248,14 +275,18 @@ impl<'a> Holes<'a> {
         meter: &mut Meter<'_>,
     ) -> Result<Option<Over>, LocalError> {
         let m = 0.5 * (a + b);
-        // How far a foot of the stretch may be from that of its middle.
-        let around = corners(curve, [a, b], meter)?;
+        // The middle as it is rounded: what is said of it is said of a point beside the curve, and `reach` counts from there.
         let at = curve.point(m);
-        let reach = around
-            .map(|c| (c - at) - ahead * (c - at).dot(ahead))
+        let reach = corners(curve, [a, b], at, meter)?
+            .map(|c| c - ahead * c.dot(ahead))
             .map(Vec3::length)
             .fold(0., f64::max);
+        let from = at;
         let at = foot(at);
+        let edge = self.centre + Vec3::new(1., 1., 1.) * self.radius;
+        let grain = grain(&[from, at, self.centre, edge]);
+        // How far a foot of the stretch may be from that of its middle, as that is rounded.
+        let reach = reach + grain;
         if at.distance(self.centre) > self.radius + reach + zone {
             return Ok(Some(Over::Beside));
         }
@@ -276,12 +307,12 @@ impl<'a> Holes<'a> {
             if to < x - far {
                 continue;
             }
-            let round = Cling::of(curve, [a, b], e, at, ahead);
-            if let Some(c) = &round {
+            if let Some(c) = Cling::of(curve, [a, b], e, ahead) {
                 if c.within(zone) {
                     return Ok(Some(Over::Hole));
                 }
-                if c.clear(zone) {
+                // The side is asked of the middle as it is rounded, which must not be across the rim.
+                if c.clear(zone + grain) {
                     continue;
                 }
             }
@@ -301,7 +332,11 @@ impl<'a> Holes<'a> {
         if reach <= BORDER * zone {
             return Ok(Some(Over::Border));
         }
-        if gap > zone || Cling::of(curve, [a, b], rim, at, ahead).is_some() {
+        // Halving comes to nothing below what the coordinates are rounded by.
+        if reach <= 2. * grain {
+            return Ok(Some(Over::Unread));
+        }
+        if gap > zone || Cling::of(curve, [a, b], rim, ahead).is_some() {
             return Ok(None);
         }
         // The middle is on a rim. It may run along it.
@@ -311,10 +346,6 @@ impl<'a> Holes<'a> {
                 Some(_) => return Ok(None),
                 None => return Ok(Some(Over::Unread)),
             }
-        }
-        // Between its ends a straight one is no further from a straight rim than there.
-        if curve.as_line().is_some() && straight(rim) {
-            return Ok(Some(Over::Hole));
         }
         // A short one, as at a corner of the hole, is told by a few more halvings. For a long one that may run along
         // the rim they would not end.
@@ -362,27 +393,27 @@ fn pay(meter: &mut Meter<'_>, n: u64) -> Result<(), LocalError> {
     meter.spend(usize::try_from(n).unwrap_or(usize::MAX))
 }
 
-/// A stretch of a circle beside a round rim, both seen along the end's way.
+/// A stretch beside a rim, both seen along the end's way: a circle beside a round one, or a line beside a straight one.
 ///
-/// With the foot at `q` from the rim's centre, `e` how far the two centres are apart, `R` the circle's radius
-/// and `k`, `s` the cosine and the sine of its lean, `|q|` is in `[R k - e, R + e]`, and over a unit of angle it changes by no more
-/// than `R (e + R s^2 / 2) / (R k - e)`.
+/// All of it is enclosed, and taken from the rim's centre or its start: a point's own coordinates would be rounded by
+/// where the body stands, and not by how large the hole is.
 struct Cling {
-    /// How far off the rim's circle the feet are, at the least and at the most, outside it being more than 0.
-    off: [f64; 2],
-    /// How far the feet run on past the ends of the rim along its circle, at the most.
+    /// How far off the rim's circle or line the feet are, at the least and at the most, one side being more than 0.
+    off: Ivl,
+    /// How far the feet run on past the ends of the rim along it, at the most.
     past: f64,
 }
 
 impl Cling {
-    /// `None` where one of the two is no circle, or the feet may come to the rim's centre.
-    fn of(
-        curve: &Curve,
-        [a, b]: [f64; 2],
-        rim: Edge<'_>,
-        foot: Point3,
-        ahead: Vec3,
-    ) -> Option<Self> {
+    /// `None` for any other pair, and where that is not told.
+    fn of(curve: &Curve, over: [f64; 2], rim: Edge<'_>, ahead: Vec3) -> Option<Self> {
+        Self::round(curve, over, rim, ahead).or_else(|| Self::straight(curve, over, rim, ahead))
+    }
+
+    /// Two circles. With the foot at `q` from the rim's centre, `e` how far the two centres are apart, `R` the circle's
+    /// radius and `k`, `s` the cosine and the sine of its lean, `|q|` is in `[R k - e, R + e]`, and over a unit of angle it
+    /// changes by no more than `R (e + R s^2 / 2) / (R k - e)`. `None` too where the feet may come to the rim's centre.
+    fn round(curve: &Curve, [a, b]: [f64; 2], rim: Edge<'_>, ahead: Vec3) -> Option<Self> {
         let Curve::Circle(c) = curve else {
             return None;
         };
@@ -393,49 +424,96 @@ impl Cling {
         else {
             return None;
         };
-        let level = |v: Vec3| v - ahead * v.dot(ahead);
-        let lean = |z: Vec3| (z.dot(ahead).abs(), z.cross(ahead).length());
-        let (size, rim_size) = (c.radius().mm(), r.radius().mm());
-        let e = level(c.frame().origin() - r.frame().origin()).length();
+        let lean = |z: Vec3| {
+            let (z, ahead) = (z.map(Ivl::from), ahead.map(Ivl::from));
+            (z.dot(ahead), z.cross(ahead).norm())
+        };
+        let most = |x: f64| Ivl::new(0., x);
+        let (size, rim_size) = (Ivl::from(c.radius().mm()), Ivl::from(r.radius().mm()));
+        let centre = r.frame().origin();
+        let apart = c.frame().origin().map(Ivl::from) - centre.map(Ivl::from);
+        let e = level(apart, ahead).norm();
         let (k, s) = lean(c.frame().z().into());
-        let least = size * k - e;
-        if least <= 0. {
+        // The frames are square, and `ahead` a unit, to some roundings.
+        let slack = Ivl::from(FEW) * (size + rim_size);
+        let least = (size * Ivl::from(k.mig()) - e - slack).lo;
+        if least.is_nan() || least <= 0. {
             return None;
         }
-        let half = 0.5 * (b - a);
-        let q = level(foot - r.frame().origin());
-        let (at, drift) = (q.length(), half * size * (e + 0.5 * size * s * s) / least);
+        // From the middle as it is rounded to either end.
+        let m = 0.5 * (a + b);
+        let half = Ivl::difference(b, m).hi.max(Ivl::difference(m, a).hi);
+        let speed = size / Ivl::from(least);
+        let q = level(from(curve, [m, m], centre), ahead);
+        let at = q.norm();
+        let drift = Ivl::from(half) * speed * (e + Ivl::from(0.5) * size * s.square());
         // The rim leans too: its feet are off its own circle by its radius times 1 - k, and turned by no more
         // than the square of its lean.
-        let (rk, rs) = lean(r.frame().z().into());
-        let own = rim_size * rs * rs / (1. + rk);
-        let off = [
-            least.max(at - drift) - rim_size - own,
-            (size + e).min(at + drift) - rim_size + own,
-        ];
-        let turn = fmath::atan2(
-            r.sense().sign() * q.dot(r.frame().y().into()),
-            q.dot(r.frame().x().into()),
-        );
+        let (_, rs) = lean(r.frame().z().into());
+        let own = most((rim_size * rs.square() + slack).hi);
+        let lo = (Ivl::from(least.max((at - drift).lo)) - rim_size - own).lo;
+        let hi = (Ivl::from((size + e).hi.min((at + drift).hi)) - rim_size + own).hi;
+        // The way to the middle foot is known as well as the foot is for its distance.
+        let [x, y] = [r.frame().x(), r.frame().y()].map(|v| q.dot(Vec3::from(v).map(Ivl::from)));
+        let wide_of = |v: Ivl| v.hi - v.lo;
+        let turn = fmath::atan2(r.sense().sign() * y.mid(), x.mid());
+        let blur = 2. * (wide_of(x) + wide_of(y)) / least;
         let (mid, wide) = (
             0.5 * (interval.min() + interval.max()),
             0.5 * (interval.max() - interval.min()),
         );
-        let from = (turn - mid).rem_euclid(TAU);
-        let from = from.min(TAU - from) + half * size / least + rs * rs;
-        let past = (from - wide).min(PI - wide).max(0.) * rim_size;
-        Some(Self { off, past })
+        let round = (turn - mid).rem_euclid(TAU);
+        let few = FEW * (TAU + mid.abs());
+        let round = round.min(TAU - round) + blur + few;
+        let run = round + ((Ivl::from(half) * speed) + rs.square()).hi;
+        // No place on the circle is further from both ends of the rim than the middle of what it leaves open.
+        let past = (run - wide).min(PI - wide + few).max(0.);
+        let past = (Ivl::from(past) * rim_size).hi;
+        (lo <= hi && past.is_finite()).then_some(Self {
+            off: Ivl::new(lo, hi),
+            past,
+        })
+    }
+
+    /// Two lines. How far one is off the other, and along it, runs evenly between the ends of the stretch.
+    fn straight(curve: &Curve, over: [f64; 2], rim: Edge<'_>, ahead: Vec3) -> Option<Self> {
+        let EdgeShape::Curve {
+            curve: line,
+            interval,
+        } = rim.shape()
+        else {
+            return None;
+        };
+        curve.as_line()?;
+        line.as_line()?;
+        let start = rim.start().point();
+        let at = |c: &Curve, t: f64| level(from(c, [t, t], start), ahead);
+        let (p, q) = (at(line, interval.min()), at(line, interval.max()));
+        let long = (q - p).norm();
+        let way = (q - p).unit()?;
+        let side = ahead.map(Ivl::from).cross(way);
+        let (mut off, mut past): (Option<Ivl>, f64) = (None, 0.);
+        for t in over {
+            let v = at(curve, t) - p;
+            // `ahead` is a unit to some roundings.
+            let slack = FEW * v.norm().hi;
+            let (o, along) = (v.dot(side) + Ivl::new(-slack, slack), v.dot(way));
+            if !o.is_finite() || !along.is_finite() {
+                return None;
+            }
+            off = Some(off.map_or(o, |x| x.hull(o)));
+            past = past.max(-along.lo).max((along - long).hi);
+        }
+        off.map(|off| Self { off, past })
     }
 
     /// Whether every foot is within `zone` of the rim.
     fn within(&self, zone: f64) -> bool {
-        let [lo, hi] = self.off;
-        hi.max(-lo) + self.past <= zone
+        (Ivl::from(self.off.mag()) + Ivl::from(self.past)).hi <= zone
     }
 
     /// Whether every foot is further than `zone` from the rim, on one side of it.
     fn clear(&self, zone: f64) -> bool {
-        let [lo, hi] = self.off;
-        lo > zone || hi < -zone
+        self.off.lo > zone || self.off.hi < -zone
     }
 }

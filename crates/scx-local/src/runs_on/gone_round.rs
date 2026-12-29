@@ -42,7 +42,7 @@ use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::same_surface;
 
-use super::over_holes::{Holes, corners, walked};
+use super::over_holes::{BORDER, Holes, corners, grain, walked};
 use super::{End, Meter, Went, flat, star, straight};
 use crate::error::LocalError;
 
@@ -81,23 +81,23 @@ pub(super) enum Sweep {
 }
 
 impl Sweep {
-    /// Whether it has passed `p` (module docs), `None` where that is not told.
+    /// Whether it has passed the point of `curve` at `t` (module docs), `None` where that is not told.
     fn passed(
         &self,
         body: &Brep,
-        p: Point3,
+        (curve, t): (&Curve, f64),
         meter: &mut Meter<'_>,
     ) -> Result<Option<bool>, LocalError> {
         let Self::Flat(face, at, ahead, far) = *self else {
             return Ok(Some(true));
         };
         let zone = body.resolution().zone();
-        let off = (p - at).dot(ahead);
+        let off = height(curve, t, at, ahead);
         if off.abs() > zone.mm() {
             return Ok(Some(off > 0. && off < far - zone.mm()));
         }
         meter.spend(1)?;
-        match scx_bodyq::point_on_face(body, face, p, zone, meter.budget, meter.stop) {
+        match scx_bodyq::point_on_face(body, face, curve.point(t), zone, meter.budget, meter.stop) {
             Ok(on) => Ok(Some(on.is_some())),
             Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
             Err(BodyqError::Exhausted { limit }) => {
@@ -118,7 +118,10 @@ struct Finished<'m> {
     holes: Holes<'m>,
     proofs: Proofs,
     /// The planes that bound what the end put in or took out: its own, moved, and those beside it.
-    planes: Vec<(Point3, Vec3)>,
+    /// Each a point, the normal, and how far along it from there the plane stands.
+    planes: Vec<(Point3, Vec3, f64)>,
+    /// Whether the coordinates here are too coarse to place a point to the resolution.
+    coarse: bool,
     /// The way of the other faces moved.
     others: &'m [Sweep],
     /// Whether every face beside what the end became is flat.
@@ -185,7 +188,11 @@ impl<'a> End<'a> {
             before: self.body,
             holes: Holes::of(self.body, self.face, meter)?,
             proofs,
-            planes: vec![(self.at + self.ahead * self.travel, self.ahead)],
+            planes: vec![(self.at, self.ahead, self.travel)],
+            coarse: [self.body, made].iter().any(|b| {
+                let over = b.bounding_box().map(|x| [x.min(), x.max()]);
+                over.is_none_or(|x| grain(&x) > BORDER * self.zone)
+            }),
             others,
             flat: true,
             ends: Vec::new(),
@@ -421,6 +428,8 @@ impl<'a> End<'a> {
                 continue;
             };
             let middle = curve.point(0.5 * (interval.min() + interval.max()));
+            // A point stands off by more than its coordinates are rounded by, or it says nothing.
+            let grain = grain(&[e.start().point(), e.end().point(), middle]);
             for p in [e.start().point(), middle] {
                 meter.spend(1)?;
                 let foot = match scx_bodyq::face_uv(on, g, p, meter.budget, meter.stop) {
@@ -432,6 +441,10 @@ impl<'a> End<'a> {
                         continue;
                     }
                 };
+                if foot.gap.mm() <= self.zone + grain {
+                    told = false;
+                    continue;
+                }
                 let off = p - foot.point;
                 let normal = scx_bodyq::outward_normal(on, g, foot.uv).ok().flatten();
                 if normal.is_some_and(|n| (off - n * off.dot(n)).length() <= self.zone) {
@@ -523,6 +536,9 @@ impl<'a> End<'a> {
         if made.edge(e.id()).is_some_and(|x| ends(x) == ends(e)) {
             return Ok(Covered::No);
         }
+        if finished.coarse {
+            return Ok(Covered::Unread);
+        }
         let (lo, hi) = (interval.min(), interval.max());
         let mut cuts = vec![lo, hi];
         for v in made.vertices() {
@@ -542,9 +558,9 @@ impl<'a> End<'a> {
         // A crossing with a plane reads a freeform curve through.
         let walk = walked(curve, [lo, hi]);
         let mut sure = finished.flat;
-        for &(at, n) in &finished.planes {
+        for &plane in &finished.planes {
             meter.spend(walk)?;
-            match crossings(curve, *interval, line, at, n) {
+            match crossings(curve, *interval, line, plane) {
                 Some(ts) => cuts.extend(ts),
                 None => sure = false,
             }
@@ -574,7 +590,7 @@ impl<'a> End<'a> {
             for s in shares {
                 let at = a + s * (b - a);
                 let p = curve.point(at);
-                if self.before(p) >= self.travel - self.zone {
+                if height(curve, at, self.at, self.ahead) >= self.travel - self.zone {
                     continue;
                 }
                 match finished.solid_at(p, meter)? {
@@ -599,7 +615,7 @@ impl<'a> End<'a> {
                     for &(at, n) in &finished.rims {
                         meter.spend(walk)?;
                         all.extend(
-                            crossings(curve, *interval, line, at, n)
+                            crossings(curve, *interval, line, (at, n, 0.))
                                 .into_iter()
                                 .flatten(),
                         );
@@ -627,7 +643,7 @@ impl<'a> End<'a> {
                 for t in asked {
                     let p = curve.point(t);
                     let foot = p + self.ahead * (self.travel - self.before(p));
-                    match finished.answers(p, foot, meter)? {
+                    match finished.answers((curve, t), foot, meter)? {
                         Some(true) => return Ok(Covered::Own),
                         Some(false) if told == Covered::No => told = Covered::Other,
                         Some(false) => {}
@@ -655,11 +671,10 @@ pub(super) fn apart(
             out.push(t);
             continue;
         };
-        if from < t {
-            let at = curve.point(from);
-            if corners(curve, [from, t], meter)?.any(|c| c.distance(at) > zone) {
-                out.push(t);
-            }
+        if from < t
+            && corners(curve, [from, t], curve.point(from), meter)?.any(|c| c.length() > zone)
+        {
+            out.push(t);
         }
     }
     if let Some(&end) = cuts.last()
@@ -673,11 +688,22 @@ pub(super) fn apart(
     Ok(out)
 }
 
-/// Where `curve` over `over`, a line as `line` says, crosses the plane through `at` square to `n`. `None` where
-/// that is not known.
-fn crossings(curve: &Curve, over: Extent1d, line: bool, at: Point3, n: Vec3) -> Option<Vec<f64>> {
+/// How far the point of `curve` at `t` stands along `n` from `at`, without the coordinates of that point: they are rounded
+/// by where the body stands.
+fn height(curve: &Curve, t: f64, at: Point3, n: Vec3) -> f64 {
+    curve.point_about(t, at).dot(n)
+}
+
+/// Where `curve` over `over`, a line as `line` says, crosses the plane square to `n` that stands `up` along it from
+/// `at`. `None` where that is not known.
+fn crossings(
+    curve: &Curve,
+    over: Extent1d,
+    line: bool,
+    (at, n, up): (Point3, Vec3, f64),
+) -> Option<Vec<f64>> {
     let (lo, hi) = (over.min(), over.max());
-    let off = |t: f64| (curve.point(t) - at).dot(n);
+    let off = |t: f64| height(curve, t, at, n) - up;
     if line {
         let (a, b) = (off(lo), off(hi));
         return Some(if a * b < 0. {
@@ -701,7 +727,7 @@ fn crossings(curve: &Curve, over: Extent1d, line: bool, at: Point3, n: Vec3) -> 
         out.retain(|t| *t <= hi);
         return Some(out);
     }
-    match curve.plane_crossings(over, at, n)? {
+    match curve.plane_crossings(over, at + n * up, n)? {
         0 => Some(Vec::new()),
         1 => {
             // It runs one way there: halved to where the sign turns.
@@ -756,7 +782,7 @@ impl Finished<'_> {
                     if read.insert(f) {
                         let plane = flat(self.body, f, &mut known, meter)?;
                         self.flat &= plane.is_some();
-                        self.planes.extend(plane);
+                        self.planes.extend(plane.map(|(at, n)| (at, n, 0.)));
                     }
                 }
             }
@@ -764,10 +790,10 @@ impl Finished<'_> {
         Ok(())
     }
 
-    /// Whether the end answers for the covered point `p`, whose foot on it is `foot`; `None` where that is not told.
+    /// Whether the end answers for the covered point `p` of an edge, whose foot on it is `foot`; `None` where that is not told.
     fn answers(
         &self,
-        p: Point3,
+        p: (&Curve, f64),
         foot: Point3,
         meter: &mut Meter<'_>,
     ) -> Result<Option<bool>, LocalError> {

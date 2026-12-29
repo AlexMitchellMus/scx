@@ -621,6 +621,123 @@ fn a_circle_near_a_round_rim_is_exempt_only_within_the_resolution() {
     });
 }
 
+/// `body` moved by `by`, which its coordinates hold exactly where they are whole numbers.
+fn carried_out(body: &Brep, by: Vec3, cx: &Cx<'_>) -> Brep {
+    let mut draft = body.edit();
+    let by = scx_num::math::Affine::translation(by);
+    draft.transform(&by, cx.doc).unwrap();
+    draft.finish(cx.doc).unwrap().0
+}
+
+/// The places that a verdict must not hang on: at home, and as far out as a double still holds the case, each way.
+fn places(far: f64) -> Vec<Vec3> {
+    let ways = [Vec3::X, Vec3::Y, Vec3::Z, Vec3::X + Vec3::Y];
+    let out = ways.into_iter().flat_map(|w| [w * far, w * -far]);
+    [Vec3::ZERO].into_iter().chain(out).collect()
+}
+
+/// [`beside`] on the top of a plate with one post, wherever it stands.
+fn beside_at(
+    body: &Brep,
+    by: Vec3,
+    curve: &scx_curve::Curve,
+    over: [f64; 2],
+) -> Vec<([f64; 2], bool)> {
+    let up = |f: &Face<'_>| f.outward_flat().is_some_and(|(_, n)| n.z > 0.9);
+    let top = body
+        .faces()
+        .find(|f| up(f) && f.record().loops.len() == 2)
+        .unwrap();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let meter = &mut Meter::new(&mut budget, &stop);
+    let holes = over_holes::Holes::of(body, top, meter).unwrap();
+    let foot = |p: Point3| Point3::new(p.x, p.y, 20. + by.z);
+    holes
+        .beside(curve, over, Vec3::Z, foot, 1e-5, meter)
+        .unwrap()
+}
+
+/// A circle outside a round rim by more than the resolution is kept whole wherever the body stands, and one within it is
+/// over the hole. Far out no coordinate of a point between holds the difference: it is taken from the rim's own centre.
+#[test]
+fn a_round_edge_far_out_is_told_from_the_rims_centre() {
+    with_cx(|cx| {
+        let plate = between([-20., -20., 0.], [20., 20., 20.], cx);
+        let at = Frame::new(Point3::new(0., 0., 20.), Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let post = scx_make::cylinder(&at, mm(2.), mm(5.), cx).unwrap().body;
+        let home = boolean(&plate, &post, BooleanOp::Union, cx).unwrap().body;
+        let power = |n: i32| (0..n.abs()).fold(1., |x, _| if n > 0 { x * 2. } else { x / 2. });
+        let circle = |by: Vec3, off: Vec3, start: Vec3, r: f64| -> scx_curve::Curve {
+            let at = Point3::new(0., 0., 24.) + by + off;
+            let at = Frame::new(at, Vec3::Z, start).unwrap();
+            scx_curve::Circle::new(at, mm(r), Sense::Forward)
+                .unwrap()
+                .into()
+        };
+        let mut wrong = Vec::new();
+        for (far, e, h) in [
+            (power(40), power(-12), 0.000_064),
+            (power(33), power(-16), 0.000_010_3),
+        ] {
+            for by in places(far) {
+                let body = carried_out(&home, by, cx);
+                // Its middle nearest to the rim's, and all of it more than the resolution outside.
+                for way in [Vec3::X, Vec3::Y, Vec3::X * -1., Vec3::Y * -1.] {
+                    let told = beside_at(
+                        &body,
+                        by,
+                        &circle(by, way * e, way, 2. + h - e),
+                        [-0.01, 0.01],
+                    );
+                    let long: f64 = told.iter().map(|([a, b], _)| b - a).sum();
+                    if (long - 0.02).abs() > 1e-12 {
+                        wrong.push(format!("{by:?} {way:?} by {e}: {told:?}"));
+                    }
+                }
+                let turn = core::f64::consts::TAU;
+                for (gap, out) in [(0., false), (5e-6, false), (0.0002, true)] {
+                    let round = circle(by, Vec3::ZERO, Vec3::Y, 2. + gap);
+                    let told = beside_at(&body, by, &round, [0., turn]);
+                    let long: f64 = told.iter().map(|([a, b], _)| b - a).sum();
+                    if (long - if out { turn } else { 0. }).abs() > 1e-9 {
+                        wrong.push(format!("{by:?} gap {gap}: {told:?}"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    });
+}
+
+/// The same for a straight edge along the side of a square post: on it, and outside it by the least step that a double
+/// has there.
+#[test]
+fn a_straight_edge_far_out_is_told_from_the_rims_line() {
+    with_cx(|cx| {
+        let plate = between([-20., -20., 0.], [20., 20., 20.], cx);
+        let square = between([-2., -2., 20.], [2., 2., 25.], cx);
+        let home = boolean(&plate, &square, BooleanOp::Union, cx).unwrap().body;
+        let far = (0..40).fold(1., |x, _| x * 2.);
+        let step = 1. / 4096.;
+        let mut wrong = Vec::new();
+        for by in places(far) {
+            let body = carried_out(&home, by, cx);
+            for (side, along) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::X)] {
+                for (gap, out) in [(0., false), (step, true)] {
+                    let at = Point3::new(0., 0., 24.) + by + side * (2. + gap);
+                    let told = beside_at(&body, by, &line([at.x, at.y, at.z], along), [-2., 2.]);
+                    let long: f64 = told.iter().map(|([a, b], _)| b - a).sum();
+                    if (long - if out { 4. } else { 0. }).abs() > 1e-9 {
+                        wrong.push(format!("{by:?} {side:?} gap {gap}: {told:?}"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    });
+}
+
 /// Two readings of one corner are one cut, and no length goes with them: what lies between is left to the piece beside it.
 /// A stretch whose ends are near each other is not short for that.
 #[test]
@@ -761,7 +878,7 @@ fn a_dense_rim_is_read_once_and_paid_for() {
             assert!(spent(&e) && short.used() <= grant + 2100, "{grant}: {e:?}");
         }
         read(&many, &mut Meter::new(&mut Budget::new(b), &stop), None).unwrap();
-        for after in [1, 100, 5000] {
+        for after in [1, 100, 1500] {
             let (late, mut all) = (Stop::new(), Budget::unlimited());
             let meter = &mut Meter::new(&mut all, &late);
             let e = read(&many, meter, Some((after, &late))).unwrap_err();

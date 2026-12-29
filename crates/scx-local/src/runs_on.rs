@@ -1153,7 +1153,8 @@ impl<'a> End<'a> {
                 let to = goes * (-stood / rise);
                 let on_way = stood <= self.zone;
                 let on_edge = run.dot(goes) < 0. && to.length() <= run.length() + self.zone;
-                let mouth = (v.point() + to - m.corner).dot(m.away) <= self.zone * m.away.length();
+                let mouth =
+                    ((v.point() - m.corner) + to).dot(m.away) <= self.zone * m.away.length();
                 if (on_way || on_edge) && mouth {
                     return Ok(Told::Yes);
                 }
