@@ -295,14 +295,20 @@ pub(crate) fn turn_slack() -> f64 {
     TAU * gamma(64)
 }
 
-/// The whole turns `interval` is, at least one and at most [`MAX_TURNS`]: to [`turn_slack`] and what
-/// storing its ends rounds off. Far from 0 that says little, and where the ends lie must agree too.
+/// The turns nearest to `interval`, at least one and at most [`MAX_TURNS`]: past that the length does
+/// not tell where the arc ends.
+fn nearest_turns(interval: Extent1d) -> Option<f64> {
+    let turns = (interval.length() / TAU).round();
+    (1.0..=MAX_TURNS as f64).contains(&turns).then_some(turns)
+}
+
+/// The whole turns `interval` is ([`nearest_turns`]): to [`turn_slack`] and what storing its ends
+/// rounds off. Far from 0 that says little, and where the ends lie must agree too.
 pub(crate) fn whole_turns(interval: Extent1d) -> Option<f64> {
-    let length = interval.length();
-    let turns = (length / TAU).round();
+    let turns = nearest_turns(interval)?;
     let stored = gamma(2) * interval.min().abs().max(interval.max().abs());
-    let whole = (length - turns * TAU).abs() <= turn_slack() + stored;
-    ((1.0..=MAX_TURNS as f64).contains(&turns) && whole).then_some(turns)
+    let whole = (interval.length() - turns * TAU).abs() <= turn_slack() + stored;
+    whole.then_some(turns)
 }
 
 /// How far apart the ends of a turn of radius `radius` may lie where nothing counts the distance:
@@ -315,9 +321,9 @@ fn uncounted(radius: f64) -> f64 {
 /// form is built from its own start: an angle taken to degrees keeps its size, and what that rounds,
 /// a last place of the angle, would turn the whole arc.
 ///
-/// An arc longer than a turn is one turn where it is [`whole_turns`] and its own `ends` lie at most
-/// `most` apart. Any other has no form: it runs on past its start, and only what it has over a turn
-/// would be built.
+/// An arc longer than a turn is one turn where its own `ends` lie at most `most` apart, whatever
+/// angle that is on its radius, and it is of no more than [`MAX_TURNS`]. Any other has no form: it
+/// runs on past its start, and only what it has over a turn would be built.
 fn from_start(
     x: Vec3,
     y: Vec3,
@@ -328,7 +334,7 @@ fn from_start(
     let [start, end] = ends;
     let sweep = if interval.length() <= TAU {
         interval.length().to_degrees()
-    } else if whole_turns(interval).is_some() && start.distance(end) <= most {
+    } else if nearest_turns(interval).is_some() && start.distance(end) <= most {
         360.0
     } else {
         return Err(FormFault::Interval);
@@ -347,8 +353,8 @@ pub(crate) fn circle_form(c: &Circle, interval: Extent1d) -> Result<NurbsCurve<3
 }
 
 /// The rational quadratic form of circle `c` over `interval` with its knots over `[0, 1]`
-/// (its spans' joints at exact fractions there, whatever the interval). Whole turns, whose ends may
-/// lie `most` apart, are one turn from their start.
+/// (its spans' joints at exact fractions there, whatever the interval). An arc longer than a turn
+/// whose ends lie at most `most` apart is one turn from its start.
 ///
 /// # Errors
 ///
@@ -469,8 +475,8 @@ mod tests {
         }
     }
 
-    /// A turn, or a whole number of them, is one turn from its start. One longer by more than its
-    /// rounding has no form, nor one of so many turns that its length no longer tells.
+    /// A turn, or a whole number of them, is one turn from its start. One whose ends lie apart has no
+    /// form, nor one of so many turns that its length no longer tells.
     #[test]
     fn a_form_past_its_start_is_a_whole_turn_or_none() {
         let c = Circle::new(Frame::WORLD, Length::from_mm(20.0), Sense::Forward).unwrap();
@@ -486,6 +492,8 @@ mod tests {
             [0.9, 0.9 + TAU],
             [101.3, 101.3 + TAU],
             [0.0, 2.0 * TAU],
+            // 2e-11 mm apart.
+            [0.0, TAU + 1e-12],
         ] {
             for form in forms([a, b]) {
                 let form = form.unwrap();
@@ -496,7 +504,8 @@ mod tests {
         }
         let most = MAX_TURNS as f64;
         for on in [
-            [0.0, TAU + 1e-12],
+            // 2e-8 mm apart on the circle, 8e-9 mm on the ellipse, and nothing here counts it.
+            [0.0, TAU + 1e-9],
             [0.0, 360.0099_f64.to_radians()],
             [0.0, 360.0101_f64.to_radians()],
             [0.0, 720.0099_f64.to_radians()],
@@ -519,6 +528,22 @@ mod tests {
         for form in forms([0.0, 359.9899_f64.to_radians()]) {
             let form = form.unwrap();
             assert_ne!(form.points().first(), form.points().last());
+        }
+    }
+
+    /// What an overrun may be is asked of the distance it leaves, not of its angle.
+    #[test]
+    fn an_overrun_closes_by_the_distance_of_its_ends() {
+        let most = 2.5e-6;
+        for radius in [0.01, 20.0, 1e6] {
+            let c = Circle::new(Frame::WORLD, Length::from_mm(radius), Sense::Forward).unwrap();
+            for turns in [1.0, 2.0] {
+                let over = |mm: f64| Extent1d::new(0.0, turns * TAU + mm / radius).unwrap();
+                let form = circle_form_within(&c, over(0.99 * most), most).unwrap();
+                assert_eq!(form.points().first(), form.points().last());
+                let past = circle_form_within(&c, over(1.01 * most), most);
+                assert_eq!(past, Err(FormFault::Interval), "{radius} {turns}");
+            }
         }
     }
 

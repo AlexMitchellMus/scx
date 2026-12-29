@@ -635,7 +635,7 @@ fn an_arc_short_of_a_turn_is_no_circle() {
 }
 
 /// An arc that runs on past its own start is no strip of what it has over, and no circle: it is
-/// refused, on either ring, a turn or many over and however little its ends miss each other by.
+/// refused, on either ring, where its ends lie further apart than a quarter of the resolution.
 #[test]
 fn an_arc_past_its_own_start_is_refused() {
     let hair = 1e11 + 0.9;
@@ -644,7 +644,6 @@ fn an_arc_past_its_own_start_is_refused() {
         [0.0, 360.0099_f64.to_radians()],
         [0.0, 360.0101_f64.to_radians()],
         [0.0, 720.0099_f64.to_radians()],
-        [0.0, TAU + 1e-12],
         // 5e-5 mm apart on 20 mm: the last places of the start.
         [hair, hair + TAU],
         // 36 and 39 mm apart, which no last place of the length tells.
@@ -664,6 +663,38 @@ fn an_arc_past_its_own_start_is_refused() {
             // On 8 mm the ends of the far start are 2.1e-5 mm apart: still past the limit.
             let named = LoftRefusal::Form { section, curve: 0 };
             assert_eq!(refused(&sections, 1), named, "{a} {b}");
+        }
+    }
+}
+
+/// A ring drawn a hair past a turn closes while its ends lie within a quarter of the resolution, and
+/// the sheet states the distance; past that it is refused. No angle says which: the radius does.
+#[test]
+fn a_hair_past_a_turn_closes_by_the_distance_of_its_ends() {
+    let most = 2.5e-6;
+    for size in [0.05, 1.0, 1e4] {
+        for section in [0, 1] {
+            let r = size * [20.0, 8.0][section];
+            for over in [1e-12, 1e-10, 1e-8, 0.99 * most / r, 1.01 * most / r] {
+                let mut to = [TAU; 2];
+                to[section] += over;
+                let sections = [
+                    vec![arc(20.0 * size, 0.0, 0.0, to[0])],
+                    vec![arc(8.0 * size, 16.0 * size, 0.0, to[1])],
+                ];
+                if over * r > most {
+                    let named = LoftRefusal::Form { section, curve: 0 };
+                    assert_eq!(refused(&sections, 1), named, "{size} {over}");
+                    continue;
+                }
+                let m = made(&sections, 1, Scope::Full);
+                assert_eq!(counts(&m.body), ([1, 3, 2], 2));
+                near(area_of(&m.body), 560.0 * PI * size * size, 1e-9);
+                let through = m.faces.certificate.through;
+                // (the length itself is stored to a last place of a turn)
+                let stated = (over - 1e-15) * r * 0.999..=m.body.resolution().zone().mm();
+                assert!(stated.contains(&through), "{size} {over}: {through}");
+            }
         }
     }
 }
