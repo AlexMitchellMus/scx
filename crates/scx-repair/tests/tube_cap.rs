@@ -289,8 +289,9 @@ fn cause(e: &RepairError) -> &PatchError {
     cause
 }
 
-/// One short arc and one long are refused by name at G2, on an upright tube (every space folds)
-/// and on a cone (a solve is singular). Whole, the same rims are capped above.
+/// One short arc and one long are refused by name at G2, on an upright tube (every space folds,
+/// or a solve is singular first: rounding decides which) and on a cone (a solve is singular).
+/// Whole, the same rims are capped above.
 #[test]
 fn a_rim_in_a_short_and_a_long_arc_is_refused_by_name() {
     let from = [0.2, 1.0];
@@ -298,7 +299,9 @@ fn a_rim_in_a_short_and_a_long_arc_is_refused_by_name() {
     assert!(
         matches!(
             cause(&e),
-            PatchError::Unsupported(PatchUnsupported::IsoShort { folded: true, .. })
+            PatchError::Unsupported(
+                PatchUnsupported::IsoShort { folded: true, .. } | PatchUnsupported::IsoSingular
+            )
         ),
         "{e:?}"
     );
