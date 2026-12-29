@@ -1463,13 +1463,13 @@ impl Assembler<'_> {
             return Ok(());
         }
         self.seam_slits(fi);
-        self.seam_slit_outer(fi, work);
+        let spline_seam = self.seam_slit_outer(fi, work);
         // A sphere face's inner slits (the pin's `drop_inner_slits`, row PF5714), classed
         // before anything is built: beside a verified seam they are left out at once; beside
         // a rim that winds, once the winding is known; else they say the face's side first
         // ([`Self::sphere_round_slit`]). On any other surface a slit says nothing of the side,
         // and is left out at once (the pin's #37222).
-        let inner = self.inner_slits(fi, work)?;
+        let inner = self.inner_slits(fi, spline_seam, work)?;
         if !inner.is_empty()
             && self.faces.get(fi).is_some_and(|f| {
                 !matches!(f.surface, Surface::Sphere(_))
