@@ -177876,3 +177876,15 @@ A sheet of several faces round one axis could be extended past the room its othe
 - **Measured**, union, common and difference in both orders and both modes, volumes against closed forms and a Full check: spindle grooves in sectors 576 of 576, a leaning ball mill's cuts 216 of 216.
 - **Left, refused by name:** the halves of a domed rod whose seam lies inside one of them (the second part). And row PF11683: a sector of 350 degrees joined with the 10 left, the seam opposite the side between them, under Prove; some overlapping sectors in one mode or the other; a piece cut out over the seam of a turned rod and put back, under Sample; some halves of a rod turned in one with its dome, under Prove. There the net's certified search ends without an answer.
 - Tests: `seam_walls.rs` in `scx-local`, `eval_tp.rs` in `scx-surface`. sampled: none new. retries: none.
+
+## PF11590 as built (2026-12-29)
+
+Two overlapping sectors of a disc with a ball groove about its axis joined with the right volume and a slit in the ball's face, from the rim to the pole. It came where the first operand's piece of the ball reached the ball's seam, inside it or at its far end.
+
+- **Cause** (scx-boolean `build.rs`, `on_one_net`): the merge took any edge whose two uses lie a period apart, within one operand's pieces, for that face's seam (PF970's thread crest) and kept it. Pieces of a ball face over the seam are written a period apart as well, so a plain cut was kept. `take_out_slits` takes no slit whose runs end at a pole.
+- **The pin**: `complete_merged_face_seam` puts a seam into a merged face only where one is crossed or missing. It builds every union asked, 1,080 of 1,080.
+- **Built**: `goes_round` counts the whole periods between the pieces across every edge inside, along both parameters. Where places for the pieces exist that bring all those edges together, the face lies in one unrolled copy of the surface and every such edge goes, one on the seam line too. Where a ring of pieces leaves a period over, the seam stays as before. A pole's edge is not read: pieces pass a pole each at its own place.
+- **A second fault, in the face that does go round** (two sectors of 200 degrees): the walk ran from the piece on one side of the kept seam to the piece on the other through the pole edge they share, and the pole's other passes were left as a loop that winds. Such pieces now pass the pole one by one.
+- Tests: scx-local `groove_sectors.rs`; `goes_round_tests` in `build.rs` (order of pieces and edges, both parameters, the exact grant, one short, a stop).
+- sampled: none. retries: none. slow-downs: a unit of budget and one walk over the edges of a merged group whose pieces lie a period apart.
+- Left: the same sectors as NURBS twins are refused, "a new loop needs a fitted pcurve", before and after.
