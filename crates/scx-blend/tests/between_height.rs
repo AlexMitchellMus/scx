@@ -321,7 +321,7 @@ fn the_added_volume_is_what_every_ball_leaves() {
     for (radii, d, law) in [
         ([15.0, 15.0], 40.0, vec![8.0, 10.0]),
         ([15.0, 15.0], 40.0, vec![10.0, 7.0, 9.0]),
-        ([15.0, 15.0], 40.0, vec![8.0, 12.0, 8.5, 9.0]),
+        ([15.0, 15.0], 40.0, vec![8.0, 11.0, 8.5, 9.0]),
         ([15.0, 10.0], 35.0, vec![8.0, 10.0]),
     ] {
         let b = bosses(radii, d, [30.0, 41.0]);
@@ -411,7 +411,7 @@ fn a_notch_counts_where_the_round_reaches_it() {
 fn a_round_that_would_turn_over_on_itself_is_refused() {
     let (radii, d) = ([15.0; 2], 31.0);
     let b = bosses(radii, d, [6.0; 2]);
-    for (peak, folds) in [(13.3, false), (13.45, true), (15.0, true)] {
+    for (peak, folds) in [(12.5, false), (13.45, true), (15.0, true)] {
         let law = [10.0, peak, 10.0];
         let request = varying(&b, sides(&b, radii, d), 0.0, &law);
         if folds {

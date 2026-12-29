@@ -142,23 +142,45 @@ fn extrema(law: &Law, lo: f64, hi: f64) -> Vec<f64> {
 }
 
 /// Cut a characteristic arc by a cap. Its middle may meet the plane on a ball
-/// a little beyond the overlap. Extend the same polynomial and require a bracket
-/// before calling the root finder (which otherwise accepts the nearer endpoint).
+/// a little beyond the overlap. Walk the same polynomial from the plane to the first place
+/// where the arc's point has crossed it: a longer step can pass over balls that touch both
+/// walls to a height where none does. `None` where they end before that.
 pub(super) fn at_level(above: impl Fn(f64) -> Option<f64>, z: f64, radius: f64) -> Option<f64> {
+    /// The steps to a radius, and how many radii are walked.
+    const STEPS: u32 = 32;
+    const RADII: u32 = 2;
     let offset = above(z)?;
-    let mut step = 2.0 * offset;
-    for _ in 0..f64::MANTISSA_DIGITS {
-        let other = z - step;
-        if other == z {
-            return Some(z);
+    if offset == 0.0 {
+        return Some(z);
+    }
+    let step = -offset.signum() * radius / f64::from(STEPS);
+    let mut from = z;
+    for k in 1..=STEPS * RADII {
+        let to = z + step * f64::from(k);
+        if above(to)?.is_sign_positive() != offset.is_sign_positive() {
+            return root(above, from.min(to), from.max(to));
         }
-        if above(other)?.is_sign_positive() != offset.is_sign_positive() {
-            return root(above, z.min(other), z.max(other));
-        }
-        if step.abs() >= radius {
-            break;
-        }
-        step *= 2.0;
+        from = to;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::at_level;
+
+    /// The arc's point is at the plane for the centre 3 below it, and the balls end 4 below:
+    /// twice the distance to the plane is past them. Mirrored, the same.
+    #[test]
+    fn the_cut_is_found_short_of_the_last_ball() {
+        for way in [1.0, -1.0] {
+            let above = |h: f64| (h * way >= -4.0).then_some(h + 3.0 * way);
+            let at = at_level(above, 0.0, 10.0).unwrap();
+            assert!((at + 3.0 * way).abs() < 1e-12, "{at}");
+            let short = |h: f64| (h * way >= -2.0).then_some(h + 3.0 * way);
+            assert_eq!(at_level(short, 0.0, 10.0), None);
+        }
+    }
 }
