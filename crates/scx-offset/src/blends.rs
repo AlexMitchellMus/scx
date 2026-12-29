@@ -3521,6 +3521,19 @@ fn carried_mitres(
     turns
 }
 
+/// [`charged`], the work added to `work` as well, which the report tells: once, however `f` ends.
+fn tallied<T>(
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    work: &mut u64,
+    f: impl FnOnce(&mut Budget, &Stop) -> Result<T, OffsetError>,
+) -> Result<T, OffsetError> {
+    let before = budget.used();
+    let made = charged(cx, budget, f);
+    *work += budget.used() - before;
+    made
+}
+
 fn rebuild<K>(
     body: &Brep,
     own: &OwnSurfaces,
@@ -3776,12 +3789,10 @@ fn rebuild<K>(
         // it does (row PF3892, `EdgeOverflow::RollPast`)
         let whose = |e: EdgeId| owners.get(&e).or_else(|| stretched.get(&e));
         // before the blend: one blend of rounds made one after another is another corner
-        let spent = budget.used();
-        let parted = link::parted(body, &moved, &blend_asks, whose, &mut budget, cx.stop);
-        let read = budget.used() - spent;
-        cx.scratch.note_charged(read);
-        styling += read;
-        if let Some((f, why)) = parted? {
+        let parted = tallied(cx, &mut budget, &mut styling, |budget, stop| {
+            link::parted(body, &moved, &blend_asks, whose, budget, stop)
+        })?;
+        if let Some((f, why)) = parted {
             return Err(unsupported(f, why));
         }
         let ends = flat_end::Ends::of(&moved, &blend_asks, whose, (carried, &shown), cx)?;
@@ -3849,13 +3860,15 @@ fn rebuild<K>(
             let of = edges.iter().filter_map(|e| owners.get(e)).flatten();
             new.push((*f, of.copied().collect()));
         }
-        let next = flat_end::onto_next(
-            (body, carried),
-            (&moved, &changes),
-            &blend_asks,
-            (&done, &new),
-            (&mut budget, cx.stop),
-        )?;
+        let next = tallied(cx, &mut budget, &mut styling, |budget, stop| {
+            flat_end::onto_next(
+                (body, carried),
+                (&moved, &changes),
+                &blend_asks,
+                (&done, &new),
+                (budget, stop),
+            )
+        })?;
         if let Some((asked, edge)) = next {
             let whose = owners.get(&asked).or_else(|| stretched.get(&asked));
             let whose = whose.and_then(|of| of.first().copied());
@@ -3866,29 +3879,15 @@ fn rebuild<K>(
         let mut out = Done::new(moved, changes, report).then(done.kind());
         // first, so that a flat end stands as its own in the check of the cuts
         flat_end::name(body, carried, &new, &mut out, cx)?;
-        let ends = flat_end::name_square(body, carried, &new, &mut out, (&mut budget, cx.stop))?;
-        let before = budget.used();
-        let held = cuts::held(
-            body,
-            carried,
-            &new,
-            (&out.body, &out.changes),
-            (&mut budget, cx.stop),
-        );
-        let held = held.and_then(|()| {
-            hanging::refused(
-                body,
-                carried,
-                &new,
-                (&out.body, &out.changes),
-                (&mut budget, cx.stop),
-            )
-        });
-        let work = budget.used() - before;
-        cx.scratch.note_charged(work);
-        out.report
-            .extend(scx_brep::op::Report::empty(work + styling));
-        held?;
+        let ends = tallied(cx, &mut budget, &mut styling, |budget, stop| {
+            flat_end::name_square(body, carried, &new, &mut out, (budget, stop))
+        })?;
+        tallied(cx, &mut budget, &mut styling, |budget, stop| {
+            let built = (&out.body, &out.changes);
+            cuts::held(body, carried, &new, built, (&mut *budget, stop))?;
+            hanging::refused(body, carried, &new, built, (budget, stop))
+        })?;
+        out.report.extend(scx_brep::op::Report::empty(styling));
         restore(body, carried, (&new, &ends), &mut out);
         out.report.warnings.extend(unasked);
         out

@@ -389,3 +389,85 @@ fn a_turn_whose_round_would_pass_the_stop_onto_the_next_arc_is_refused() {
         }
     }
 }
+
+/// The look at the ends of a round made again is counted once on both ways out: a meter round the turn
+/// reads what the report tells where it is built, and where it is refused by name one unit less than
+/// that no longer gives the name.
+#[test]
+fn a_turn_is_paid_once_built_or_refused() {
+    use scx_num::budget::Budget;
+    let doc = Document::default();
+    let cases = [
+        (0.12, Vec3::X, 0.008, 0.49, None),
+        (0.12, Vec3::X, 0.008, 0.8, Some("RunsOn")),
+        (
+            -0.03,
+            Vec3::new(0.2, 0.1, 1.),
+            -1e-4,
+            0.25,
+            Some("FoldsBack"),
+        ),
+    ];
+    for (lean, axis, angle, r, refused) in cases {
+        let mut pc = PlainCx::new();
+        let stock = blank(lean, &mut pc.cx(&doc));
+        let (b, wall) = low_arc(&stock, lean > 0., r, &mut pc.cx(&doc));
+        let by = Motion::Rotate {
+            point: Point3::ORIGIN,
+            axis: axis.normalized().unwrap(),
+            angle,
+        };
+        let turned = |cx: &mut Cx<'_>| direct::move_faces(&b, &[wall], by, cx);
+        let mut full = PlainCx::new();
+        let made = turned(&mut full.cx(&doc));
+        let work = full.charged();
+        match (&made, refused) {
+            (Ok(d), None) => assert_eq!(d.report.work, work),
+            (Err(e), Some(why)) => assert!(format!("{e:?}").contains(why), "{e:?}"),
+            _ => panic!("{r} {:?}", made.map(|d| d.report.work)),
+        }
+        // a caller's own budget round it
+        let mut budget = Budget::new(u64::MAX);
+        let mut own = PlainCx::new();
+        let again = (own.cx(&doc)).metered(&mut budget, |cx| turned(cx).is_ok());
+        assert_eq!((again, budget.used()), (refused.is_none(), work));
+        for grant in [work - 1, work / 2] {
+            let mut short = PlainCx::with_budget(grant);
+            let out = turned(&mut short.cx(&doc)).map(|_| ());
+            // the last check of a built body names the two faces it had no budget left for
+            let short = format!("{:?}", out.unwrap_err());
+            assert!(
+                short.contains("Exhausted"),
+                "{r} {grant} of {work}: {short}"
+            );
+        }
+    }
+}
+
+/// A round on the low arc of a [`blank`] at positive `y`, right or left, and the curved wall it is on.
+fn low_arc(b: &Brep, right: bool, r: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    let arc = b
+        .edges()
+        .find(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            let p = curve.point(interval.mid());
+            matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
+                && p.z < -5.
+                && p.y > 5.
+                && (p.x > 0.) == right
+        })
+        .unwrap();
+    let wall = arc
+        .fins()
+        .map(|f| f.face)
+        .find(|f| matches!(b.face(*f).unwrap().surface(), Surface::Cylinder(_)))
+        .unwrap();
+    let ask = BlendAsk {
+        edges: vec![arc.id()],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    (scx_blend::blend(b, &[ask], cx).unwrap().done.body, wall)
+}
