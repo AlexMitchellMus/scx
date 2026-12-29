@@ -571,14 +571,10 @@ pub(super) fn write<'a>(
         if m.part != anchors.part {
             continue;
         }
-        // A mesh of no body has no links and no items: `none` stays empty.
+        // A mesh of no body has no links and no items: nothing of `none` is asked for.
         let mut none = OfBody::default();
         let of = match m.body {
-            Some(b) => {
-                let of = bodies.entry(b).or_default();
-                of.look(w, b, m, anchors)?;
-                of
-            }
+            Some(b) => bodies.entry(b).or_insert_with(|| OfBody::new(b)),
             None => &mut none,
         };
         let item = one(w, k, m, anchors, of, &mut out, cx)?;
@@ -605,39 +601,56 @@ pub(super) fn write<'a>(
 }
 
 /// What one body of the part has in the file, for all meshes of it: each list is gone through once,
-/// when the first mesh needs it.
+/// when something is first asked of it.
 #[derive(Default)]
 struct OfBody {
-    /// The `ADVANCED_FACE` of each face. One of two regions is written for each; the first has the
-    /// face's colour.
+    /// Its index in the part.
+    body: usize,
     faces: Option<BTreeMap<FaceId, u64>>,
     edges: Option<BTreeMap<EdgeId, EdgeTargets>>,
-    /// Its solids, and the shells of its surface models.
-    items: Option<(Vec<u64>, Vec<u64>)>,
+    items: Option<Items>,
+}
+
+/// The solids of a body, and the shells of its surface models.
+#[derive(Default)]
+struct Items {
+    solids: Vec<u64>,
+    shells: Vec<u64>,
 }
 
 impl OfBody {
-    /// Finds what the mesh `m` of the body `body` needs and no mesh before it did.
-    fn look(
-        &mut self,
-        w: &Writer,
-        body: usize,
-        m: &Mesh,
-        anchors: &Anchors<'_>,
-    ) -> Result<(), WriteError> {
-        if self.faces.is_none() && m.faces.iter().any(|f| f.face.or(f.plane).is_some()) {
+    fn new(body: usize) -> Self {
+        Self {
+            body,
+            ..Self::default()
+        }
+    }
+
+    /// The `ADVANCED_FACE` of the face `id`. One of two regions is written for each; the first has
+    /// the face's colour.
+    fn face(&mut self, id: FaceId, anchors: &Anchors<'_>) -> Result<Option<u64>, WriteError> {
+        if self.faces.is_none() {
             let mut faces = BTreeMap::new();
-            let written = anchors.faces.get(body).into_iter().flatten();
+            let written = anchors.faces.get(self.body).into_iter().flatten();
             each(written, anchors.stopped, |&(face, id)| {
                 faces.entry(face).or_insert(id);
                 Ok(())
             })?;
             self.faces = Some(faces);
         }
-        if self.edges.is_none() && m.edges.iter().any(|e| e.edge.or(e.line).is_some()) {
+        Ok(self.faces.as_ref().and_then(|all| all.get(&id).copied()))
+    }
+
+    fn edge(
+        &mut self,
+        id: EdgeId,
+        w: &Writer,
+        anchors: &Anchors<'_>,
+    ) -> Result<Option<&EdgeTargets>, WriteError> {
+        if self.edges.is_none() {
             let curve = |id| w.get(id)?.params().get(3)?.as_ref_id();
             let mut edges = BTreeMap::<EdgeId, EdgeTargets>::new();
-            let written = anchors.edges.get(body).into_iter().flatten();
+            let written = anchors.edges.get(self.body).into_iter().flatten();
             each(written, anchors.stopped, |&(edge, id)| {
                 edges
                     .entry(edge)
@@ -655,23 +668,31 @@ impl OfBody {
             })?;
             self.edges = Some(edges);
         }
+        Ok(self.edges.as_ref().and_then(|all| all.get(&id)))
+    }
+
+    fn items(&mut self, w: &Writer, anchors: &Anchors<'_>) -> Result<&Items, WriteError> {
         if self.items.is_none() {
-            let (mut solids, mut shells) = (Vec::new(), Vec::new());
-            let written = anchors.items.get(body).into_iter().flatten();
+            let mut found = Items::default();
+            let written = anchors.items.get(self.body).into_iter().flatten();
             each(written, anchors.stopped, |&item| {
                 match w.get(item) {
+                    // One model can list any number of shells.
                     Some(e) if e.name() == "SHELL_BASED_SURFACE_MODEL" => {
                         let of = e.params().get(1).and_then(Param::as_list);
-                        shells.extend(of.into_iter().flatten().filter_map(Param::as_ref_id));
+                        each(of.into_iter().flatten(), anchors.stopped, |shell| {
+                            found.shells.extend(shell.as_ref_id());
+                            Ok(())
+                        })?;
                     }
-                    Some(_) => solids.push(item),
+                    Some(_) => found.solids.push(item),
                     None => {}
                 }
                 Ok(())
             })?;
-            self.items = Some((solids, shells));
+            self.items = Some(found);
         }
-        Ok(())
+        Ok(self.items.get_or_insert_default())
     }
 }
 
@@ -704,7 +725,7 @@ fn one(
     k: usize,
     m: &Mesh,
     anchors: &Anchors<'_>,
-    written: &OfBody,
+    written: &mut OfBody,
     out: &mut Out<'_>,
     cx: &Cx<'_>,
 ) -> Result<u64, WriteError> {
@@ -715,12 +736,10 @@ fn one(
             None => Param::Unset,
             Some(id) => {
                 let at = Entity::Face(id);
-                let &entity = written.faces.as_ref().and_then(|all| all.get(&id)).ok_or(
-                    WriteError::Mesh {
-                        mesh: k,
-                        cause: MeshCause::NotItsFace { at },
-                    },
-                )?;
+                let entity = written.face(id, anchors)?.ok_or(WriteError::Mesh {
+                    mesh: k,
+                    cause: MeshCause::NotItsFace { at },
+                })?;
                 r(if f.plane.is_some() {
                     geometry(w, k, entity, at, 2, "PLANE")?
                 } else {
@@ -740,12 +759,10 @@ fn one(
             None => Param::Unset,
             Some(id) => {
                 let at = Entity::Edge(id);
-                let targets = written.edges.as_ref().and_then(|all| all.get(&id)).ok_or(
-                    WriteError::Mesh {
-                        mesh: k,
-                        cause: MeshCause::NotItsEdge { at },
-                    },
-                )?;
+                let targets = written.edge(id, w, anchors)?.ok_or(WriteError::Mesh {
+                    mesh: k,
+                    cause: MeshCause::NotItsEdge { at },
+                })?;
                 let entity = if edge.line.is_some() {
                     targets.common_curve_owner
                 } else {
@@ -775,9 +792,13 @@ fn one(
         Ok(())
     })?;
     let bounds = !m.faces.is_empty() && m.outer != OuterLink::Set && bounds_solid(m, cx);
-    let (solids, shells) = match &written.items {
-        Some((solids, shells)) => (solids.as_slice(), shells.as_slice()),
-        None => Default::default(),
+    // Only an outer link and the triangles of a solid ask what the body is written as.
+    let linked = !matches!(m.outer, OuterLink::FacesOnly | OuterLink::Set) && !m.faces.is_empty();
+    let none = Items::default();
+    let Items { solids, shells } = if m.body.is_some() && (linked || bounds) {
+        written.items(w, anchors)?
+    } else {
+        &none
     };
     // The mesh of a surface is a shell though it closes: the body has no material.
     let solid = bounds && (m.body.is_none() || !solids.is_empty());
@@ -785,10 +806,8 @@ fn one(
     // from there, and one tied to the shell of a surface model, or to nothing, does not.
     let body = m.body.and_then(|b| anchors.bodies.get(b));
     let colour = body.and_then(|b| b.colour);
-    let (link, colour) = match (solid, solids, shells) {
-        _ if matches!(m.outer, OuterLink::FacesOnly | OuterLink::Set) || m.faces.is_empty() => {
-            (Param::Unset, colour)
-        }
+    let (link, colour) = match (solid, solids.as_slice(), shells.as_slice()) {
+        _ if !linked => (Param::Unset, colour),
         (true, &[one], []) => (r(one), None),
         (false, [], &[one]) => (r(one), colour),
         _ => (Param::Unset, colour),
@@ -976,7 +995,12 @@ mod tests {
         edges: Vec<Vec<(EdgeId, u64)>>,
     }
 
+    /// Its surface model has the one shell.
     fn sheets(n: u32) -> Sheets {
+        with_shells(n, 1)
+    }
+
+    fn with_shells(n: u32, shells: usize) -> Sheets {
         let mut w = Writer::new();
         let mut add = |kind: &str, params| w.add_distinct(Instance::simple(kind, params)).unwrap();
         let mut out = (Vec::new(), Vec::new());
@@ -994,8 +1018,9 @@ mod tests {
                 out.1.push((id, add("EDGE_CURVE", edge)));
             }
         }
-        let shell = add("OPEN_SHELL", vec![s(""), Param::Unset]);
-        let model = vec![s(""), refs(&[shell])];
+        let shell = |_| add("OPEN_SHELL", vec![s(""), Param::Unset]);
+        let shells: Vec<u64> = (0..shells).map(shell).collect();
+        let model = vec![s(""), refs(&shells)];
         let model = add("SHELL_BASED_SURFACE_MODEL", model);
         Sheets {
             w,
@@ -1009,6 +1034,16 @@ mod tests {
         /// Writes `meshes` with a stop that is set after `free` looks at it: the answer, and how
         /// many looks it took.
         fn write(self, meshes: &[Mesh], free: usize) -> (Result<Writer, WriteError>, usize) {
+            let (out, w, looks) = self.write_some(meshes, free);
+            (out.map(|()| w), looks)
+        }
+
+        /// [`Self::write`], with what was made of the file before a refusal too.
+        fn write_some(
+            self,
+            meshes: &[Mesh],
+            free: usize,
+        ) -> (Result<(), WriteError>, Writer, usize) {
             let (doc, mut plain) = (Document::default(), PlainCx::new());
             let cx = plain.cx(&doc);
             let looks = AtomicUsize::new(0);
@@ -1026,8 +1061,8 @@ mod tests {
             };
             let kept: Vec<usize> = (0..meshes.len()).collect();
             let mut w = self.w;
-            let out = write(&mut w, meshes, &kept, &anchors, &cx).map(|_| w);
-            (out, looks.into_inner())
+            let out = write(&mut w, meshes, &kept, &anchors, &cx).map(|_| ());
+            (out, w, looks.into_inner())
         }
     }
 
@@ -1064,8 +1099,8 @@ mod tests {
             let blocks = (sheets_n / block) as usize;
             let wires: Vec<_> = (0..meshes_n).map(|_| wire(0)).collect();
             let (out, looks) = sheets(sheets_n).write(&wires, ALL);
-            // Of four edges a sheet, and the one surface model. No list of faces: none is named.
-            assert_eq!(looks, 4 * blocks + 1 + wires.len());
+            // Of four edges a sheet. A wire asks for no face, solid or shell.
+            assert_eq!(looks, 4 * blocks + wires.len());
             let w = out.unwrap();
             let link = |id: u64| {
                 let e = w.get(id).filter(|e| e.name() == "TESSELLATED_EDGE")?;
@@ -1077,14 +1112,15 @@ mod tests {
 
             let faces: Vec<_> = (0..meshes_n).map(triangle).collect();
             let (out, looks) = sheets(sheets_n).write(&faces, ALL);
-            assert_eq!(looks, blocks + 1 + faces.len());
+            // The surface model and its shell, once too.
+            assert_eq!(looks, blocks + 2 + faces.len());
             assert!(out.is_ok());
 
             // What the body does not have is found out by the last mesh, at the same price.
             let mut late = wires;
             late.push(wire(4 * sheets_n));
             let (out, looks) = sheets(sheets_n).write(&late, ALL);
-            assert_eq!(looks, 4 * blocks + 1 + late.len());
+            assert_eq!(looks, 4 * blocks + late.len());
             let cause = MeshCause::NotItsEdge {
                 at: Entity::Edge(EdgeId::from_raw(4 * sheets_n)),
             };
@@ -1098,14 +1134,106 @@ mod tests {
     fn a_stop_is_heard_while_the_lists_are_gone_through() {
         let block = BLOCK as u32;
         let both = [wire(0), triangle(0)];
-        // Four blocks of edges, the model, the wire, the block of faces, the triangle.
-        for free in 0..=8 {
+        // The wire, four blocks of edges, the triangle, the block of faces, the model, its shell.
+        for free in 0..=9 {
             let (out, looks) = sheets(block).write(&both, free);
-            assert_eq!(looks, 8.min(free + 1));
+            assert_eq!(looks, 9.min(free + 1));
             match out {
-                Err(e) => assert_eq!((e, free < 8), (WriteError::Cancelled, true)),
-                Ok(_) => assert_eq!(free, 8),
+                Err(e) => assert_eq!((e, free < 9), (WriteError::Cancelled, true)),
+                Ok(_) => assert_eq!(free, 9),
             }
+        }
+    }
+
+    fn count(w: &Writer, kind: &str) -> usize {
+        let ids = 1..=w.len() as u64;
+        ids.filter(|&id| w.get(id).is_some_and(|e| e.name() == kind))
+            .count()
+    }
+
+    /// The strips of a mesh are gone through once, as they are written: those before the first that
+    /// names an edge are not searched ahead of the stop, nor are all of them where none does.
+    #[test]
+    fn strips_without_a_link_are_not_searched_ahead_of_the_stop() {
+        const PREFIX: usize = 2 * BLOCK;
+        let mut m = wire(0);
+        let last = m.edges.pop().unwrap();
+        m.edges = vec![MeshEdge::new(vec![0, 1]); PREFIX];
+        for link in [false, true] {
+            m.edges.push(if link {
+                last.clone()
+            } else {
+                MeshEdge::new(vec![0, 1])
+            });
+            // A look before each of three blocks, and one for the body's edges at the link.
+            let strips = m.edges.len();
+            let looks_due = 3 + usize::from(link);
+            for free in 0..=looks_due {
+                let (out, w, looks) = sheets(1).write_some(std::slice::from_ref(&m), free);
+                assert_eq!(looks, looks_due.min(free + 1));
+                let made = if free == looks_due {
+                    assert!(out.is_ok());
+                    strips
+                } else {
+                    assert_eq!(out.unwrap_err(), WriteError::Cancelled);
+                    // The last look is asked at the linked strip, which is not made yet.
+                    (free * BLOCK).min(strips - 1)
+                };
+                assert_eq!(count(&w, "TESSELLATED_EDGE"), made, "{link} {free}");
+            }
+            m.edges.pop();
+        }
+    }
+
+    /// The shells of one surface model are gone through with looks at the stop, and only for a
+    /// mesh that asks for them: not for a wire or a set.
+    #[test]
+    fn a_stop_is_heard_among_the_shells_of_one_surface_model() {
+        let shells = 2 * BLOCK + 1;
+        let mesh = triangle(0);
+        // The triangle, the faces, the model, three blocks of its shells.
+        for free in 0..=6 {
+            let sheets = with_shells(1, shells);
+            let (out, looks) = sheets.write(std::slice::from_ref(&mesh), free);
+            assert_eq!(looks, 6.min(free + 1));
+            match out {
+                Err(e) => assert_eq!((e, free < 6), (WriteError::Cancelled, true)),
+                Ok(w) => assert_eq!((count(&w, "TESSELLATED_SHELL"), free), (1, 6)),
+            }
+        }
+        let mut set = mesh;
+        set.outer = OuterLink::Set;
+        set.edges = wire(0).edges;
+        for (m, kind, due) in [
+            (wire(0), "TESSELLATED_WIRE", 2),
+            (set, "TESSELLATED_GEOMETRIC_SET", 4),
+        ] {
+            let (out, looks) = with_shells(1, shells).write(&[m], ALL);
+            assert_eq!((count(&out.unwrap(), kind), looks), (1, due));
+        }
+    }
+
+    /// Triangles that bound a solid are one only for a body that has a solid, also where the mesh
+    /// has no outer link to write.
+    #[test]
+    fn a_closed_mesh_without_an_outer_link_is_what_its_body_is() {
+        let corners = [[0., 0., 0.], [8., 0., 0.], [0., 6., 0.], [0., 0., 5.]];
+        let positions = corners.map(|[x, y, z]| Point3::new(x, y, z)).to_vec();
+        let face = MeshFace::new(vec![[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]]);
+        let mut m = Mesh::new("corner", positions, vec![face]);
+        m.body = Some(0);
+        m.outer = OuterLink::FacesOnly;
+        for (solid, kind) in [(true, "TESSELLATED_SOLID"), (false, "TESSELLATED_SHELL")] {
+            let mut body = sheets(1);
+            if solid {
+                let brep = vec![s(""), Param::Unset];
+                let brep = Instance::simple("MANIFOLD_SOLID_BREP", brep);
+                body.items = vec![vec![body.w.add_distinct(brep).unwrap()]];
+            }
+            let w = body.write(std::slice::from_ref(&m), ALL).0.unwrap();
+            let mut all = (1..=w.len() as u64).filter_map(|id| w.get(id));
+            let item = all.find(|e| e.name() == kind).unwrap();
+            assert_eq!(item.params().last(), Some(&Param::Unset));
         }
     }
 
