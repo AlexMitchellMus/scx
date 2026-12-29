@@ -60,6 +60,26 @@ fn bevelled(a: f64, b: f64, map: &Affine, cx: &mut Cx<'_>) -> Brep {
     placed(&body.compact().0, map)
 }
 
+fn boxed(lo: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>) -> Brep {
+    let at = Point3::new(lo[0], lo[1], lo[2]);
+    let at = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+    let made = scx_make::block(&at, size.map(Length::from_mm), cx);
+    made.unwrap().body
+}
+
+/// The block of 20 with its back half 2 higher and one bevel over both heights, `a` along x on 1 down the cap.
+fn stepped(a: f64, cx: &mut Cx<'_>) -> Brep {
+    let whole = boxed([-10.0; 3], [20.0, 20.0, 22.0], cx);
+    let front = boxed([-20.0, -20.0, 10.0], [40.0, 20.0, 10.0], cx);
+    let step = boolean(&whole, &front, BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let n = Vec3::new(1.0, 0.0, a) * (1.0 / fmath::hypot(1.0, a));
+    let tool = slab(Point3::new(10.0 - a, 0.0, 10.0), n, cx);
+    let made = boolean(&step, &tool, BooleanOp::Subtract, cx).unwrap();
+    made.body.compact().0
+}
+
 fn placed(body: &Brep, map: &Affine) -> Brep {
     let (mut draft, doc) = (body.clone().into_draft(), Document::default());
     draft.transform(map, &doc).unwrap();
@@ -227,23 +247,7 @@ fn a_strip_that_runs_out_ends_in_the_corner_that_stood_still() {
 #[test]
 fn a_cap_passes_a_bevel_s_edge_on_a_tread_turned_and_back() {
     let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(0.3, -0.5, 1.1), 1.234).unwrap();
-    let body = with(Proofs::Prove, |cx| {
-        let mut boxed = |lo: [f64; 3], size: [f64; 3]| {
-            let at = Point3::new(lo[0], lo[1], lo[2]);
-            let at = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
-            let made = scx_make::block(&at, size.map(Length::from_mm), cx);
-            made.unwrap().body
-        };
-        let whole = boxed([-10.0; 3], [20.0, 20.0, 22.0]);
-        let front = boxed([-20.0, -20.0, 10.0], [40.0, 20.0, 10.0]);
-        let step = boolean(&whole, &front, BooleanOp::Subtract, cx)
-            .unwrap()
-            .body;
-        let n = Vec3::new(1.0, 0.0, 1.0) * (1.0 / 2.0_f64.sqrt());
-        let tool = slab(Point3::new(9.0, 0.0, 10.0), n, cx);
-        let made = boolean(&step, &tool, BooleanOp::Subtract, cx).unwrap();
-        made.body.compact().0
-    });
+    let body = with(Proofs::Prove, |cx| stepped(1.0, cx));
     let body = placed(&placed(&body, &turn), &turn.inverse().unwrap());
     let same = Affine::IDENTITY;
     for left in [1e-5, 1.1e-5, 1.5e-5, 3e-5, 1e-4, 1e-3] {
@@ -260,6 +264,100 @@ fn a_cap_passes_a_bevel_s_edge_on_a_tread_turned_and_back() {
             let volume = 200.0 * (18.9 + left) + 10.0 * back;
             assert_eq!(held(&on, volume, 1e-8, &format!("{left}")), [9, 21, 14]);
         }
+    }
+}
+
+/// Review 1390E: the cap's new plane given by a point 1e5 off along it is the same plane, and makes the same body, on
+/// the block with two bevels.
+#[test]
+fn where_on_its_plane_the_target_is_given_does_not_matter() {
+    let same = Affine::IDENTITY;
+    let two = with(Proofs::Prove, |cx| bevelled(1.0, 1.0, &same, cx));
+    for left in [1e-5, 1.5e-5, 1e-3] {
+        for at in [[0.0, 0.0], [1e5, 0.0], [0.0, -1e5], [7e4, 7e4]] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let at = Point3::new(9.0 + left, at[0], at[1]);
+                let on = Plane::new(Frame::new(at, Vec3::X, Vec3::Y).unwrap());
+                let to = [(cap(&two, &same), Surface::Plane(on))];
+                let made = with(proofs, |cx| direct::replace_faces(&two, &to, cx));
+                let made = made.unwrap_or_else(|e| panic!("{left}, {at:?}: {e}")).body;
+                let what = format!("{left}, {at:?}");
+                assert_eq!(
+                    held(&made, by_hand(1.0, 1.0, left), 1e-8, &what),
+                    WITH_BEVELS
+                );
+            }
+        }
+    }
+}
+
+/// Review 1390E: the stepped block's cap in to 1e-5 before the bevel's end and leaning over z by a hair, either way.
+/// By hand: each half's section over x is its height, less `1 / a` a millimetre from where the bevel starts on it.
+/// The lean turns the cap about its middle and takes `lean` times the first moment in z of the cap's section,
+/// under 1e-5 here at 1e-9 (20 wide, to z = 10 both sides but for the bevel's hair).
+#[test]
+fn a_cap_leaning_by_a_hair_over_a_step_and_its_bevel() {
+    let left = 1e-5;
+    for a in [1.0, 3.0] {
+        let body = with(Proofs::Prove, |cx| stepped(a, cx));
+        for lean in [1e-12, 1e-9, -1e-12, -1e-9] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let n = Vec3::new(1.0, 0.0, lean).normalized().unwrap().as_vec();
+                let on = Frame::new(Point3::new(10.0 - a + left, 0.0, 0.0), n, Vec3::Y).unwrap();
+                let to = [(
+                    cap(&body, &Affine::IDENTITY),
+                    Surface::Plane(Plane::new(on)),
+                )];
+                let made = with(proofs, |cx| direct::replace_faces(&body, &to, cx));
+                let what = format!("{a} by 1, {lean}");
+                let made = made.unwrap_or_else(|e| panic!("{what}: {e}")).body;
+                let long = 20.0 - a + left;
+                let below = |over: f64| over * over / (2.0 * a);
+                let volume = 10.0 * (20.0 * long - below(left))
+                    + 10.0 * (22.0 * long - below(2.0 * a + left));
+                assert_eq!(held(&made, volume, 1e-8, &what), [9, 21, 14], "{what}");
+            }
+        }
+    }
+}
+
+/// Review 1390E: a post on the block's top ends at x = 8.8, short of a bevel 1 by 1. Cap and bevel go in together by
+/// 1 less 1e-5, and the bevel runs in under the post, to x = 7.586. What the bevel sweeps ends on the post's
+/// foot (row PF8580), so the post stays as it is over the bevel: 8.8 by 2 by 4 over the top.
+#[test]
+fn a_cap_and_its_bevel_run_in_under_a_post() {
+    let by = 1.0 - 1e-5;
+    let n = Vec3::new(1.0, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
+    let body = with(Proofs::Prove, |cx| {
+        let block = boxed([-10.0; 3], [20.0; 3], cx);
+        let post = boxed([0.0, -3.0, 5.0], [8.8, 2.0, 9.0], cx);
+        let both = boolean(&block, &post, BooleanOp::Union, cx).unwrap().body;
+        let tool = slab(Point3::new(9.0, 0.0, 10.0), n, cx);
+        let clear = boxed([8.9, -20.0, -20.0], [20.0, 40.0, 40.0], cx);
+        let tool = boolean(&tool, &clear, BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let made = boolean(&both, &tool, BooleanOp::Subtract, cx).unwrap();
+        made.body.compact().0
+    });
+    let bevel = body
+        .faces()
+        .find(|f| f.outward_flat().is_some_and(|(_, m)| m.dot(n) > 0.999_999));
+    // The post's end faces the same way as the cap.
+    let cap = body.faces().find(|f| {
+        f.outward_flat()
+            .is_some_and(|(p, m)| p.x > 9.9 && m.x > 0.999_999)
+    });
+    let (cap, bevel) = (cap.unwrap().id(), bevel.unwrap().id());
+    let ways = [Proofs::Prove, Proofs::Sample].map(|p| [(p, [cap, bevel]), (p, [bevel, cap])]);
+    for (proofs, ids) in ways.into_iter().flatten() {
+        let made = with(proofs, |cx| {
+            let by = Motion::Offset(Length::from_mm(-by));
+            direct::move_faces(&body, &ids, by, cx).unwrap().body
+        });
+        let run = 1.0 - by + by * core::f64::consts::SQRT_2;
+        let volume = 400.0 * (20.0 - by) - 10.0 * run * run + 70.4;
+        assert_eq!(held(&made, volume, 1e-8, "under a post"), [13, 31, 20]);
     }
 }
 
