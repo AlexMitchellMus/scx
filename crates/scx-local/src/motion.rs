@@ -611,7 +611,8 @@ fn with_foot(
         }
         Ok(done)
     };
-    if let Some(asks) = level_asks(body, faces, by)? {
+    let asks = level_asks(body, faces, by, &mut Meter::new(budget, cx.stop))?;
+    if let Some(asks) = asks {
         let squeezed = step(
             budget,
             cx,
@@ -637,7 +638,10 @@ fn with_foot(
     let swept = step(
         budget,
         cx,
-        |cx| swept(body, &with, by, map.as_ref(), cx),
+        |cx| {
+            let mut search = Search::new(cx.budget());
+            swept(body, &with, by, map.as_ref(), &mut search, cx)
+        },
         |swept| match swept {
             Swept::Made(done) => done.report.work,
             Swept::Clear | Swept::Unread => 0,
