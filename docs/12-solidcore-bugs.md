@@ -10560,3 +10560,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 97225bb2a3, every fix on, run): a body of 6 faces, the flat among them. Removed: 103.659500 mm3, which is each rim's round by hand, added up. Its check at the level `All` reports no failure. The same with 1.2 and 2.3, with G2 rounds and with chamfers, from 5e-6 to 1e-3 too much.
 - scx: refused by name past 2e-5 (`TooLarge`, `BandsCross`); up to there plain rounds end on one circle.
 - Row: PF11386. Evidence: scx-blend `tests/rim_full_width.rs`, `rounds_that_need_more_than_the_wall_holds_are_refused`.
+
+### `tight-round-of-a-slanted-slot-shape-refused`
+
+**A round nearly as large as the round ends of a slanted slot-shaped boss is refused, though it fits.**
+
+- Input: a bar 10 long and 8 wide with half-round ends of radius 4, cut by a slope of 30, 45 or 60 degrees that falls 25 degrees off the bar's length; the slope's rim rounded by 3.8.
+- Truth: the rolling ball's cut, by an integral apart from both kernels: 11976.529925 is left at 45 degrees (the bar from -80 up, the slope 20 high over the first straight side's start).
+- solidcore (6589c047a1, every fix on, run): refuses all three. It builds them where the slope falls along or square to the bar, and at 25 degrees up to 3.2.
+- scx: builds them, clean, within 1e-5 of the integral.
+- Row: PF11593. Evidence: scx-blend `tests/slope_joins.rs`, `an_ellipse_beside_an_ellipse_and_in_a_ring`.
