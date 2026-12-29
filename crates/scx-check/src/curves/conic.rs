@@ -73,6 +73,13 @@ pub(crate) fn on_plane(e: &Ellipse2, plane: &Frame, over: Extent1d, zone: f64) -
 /// axes are only approximately unit or perpendicular.
 fn axes(u: &Vector, v: &Vector, over: Extent1d, zone: f64) -> Radius {
     let (xx, yy, xy) = (dot(u, u), dot(v, v), dot(u, v));
+    // perf: the same comparison in intervals first (twice the smaller eigenvalue below)
+    let [x2, y2, both] = [&xx, &yy, &xy].map(E::enclosure);
+    let least = x2 + y2 - ((x2 - y2).square() + both.square() * Ivl::from(4.0)).sqrt();
+    let turn = (x2 * y2 - both.square()) * Ivl::from(zone).square() * Ivl::from(8.0);
+    if least.is_positive() && (least.square() * least).lo >= turn.hi {
+        return Radius::Clear;
+    }
     let det = xx.mul(&yy).sub(&square(&xy));
     if det.sign() <= 0 {
         return open();
@@ -312,13 +319,96 @@ fn span(
     Ok(result)
 }
 
+/// How often [`surely_clear`] halves a span before it leaves it to the exact proof.
+const HALVINGS: u32 = 6;
+
+/// Whether intervals already prove the span regular and its radius at least `zone`: `velocity` and
+/// the hull test of [`span`] on enclosures. False says nothing.
+///
+/// perf: some 20 thousand instructions a span where the exact proof takes 1 to 24 million, which
+/// is left to the spans near the limit.
+fn surely_clear(
+    controls: &[Control; 3],
+    [left, a, b, right]: [f64; 4],
+    [lo, hi]: [f64; 2],
+    zone: f64,
+) -> bool {
+    let two = Ivl::from(2.0);
+    let read = controls.each_ref().map(|c| {
+        let [x, y, z] = c.p.each_ref().map(E::enclosure);
+        (Vec3::new(x, y, z), c.w.enclosure())
+    });
+    // moved to the first control, exactly by a double, so that a place far out costs no width
+    let (first, weight) = read[0];
+    let origin = first.map(|x| Ivl::from(x.mid() / weight.mid()));
+    let [p, q, r] = read.map(|(p, w)| (p - origin * w, w));
+    let gap = Ivl::difference;
+    let (u, v) = (gap(b, left), gap(right, a));
+    let total = u * v * gap(b, a);
+    let blossom = |s: f64, t: f64| {
+        let x = gap(b, s) * gap(b, t) * v / total;
+        let z = gap(s, a) * gap(t, a) * u / total;
+        let y = Ivl::from(1.0) - x - z;
+        (p.0 * x + q.0 * y + r.0 * z, p.1 * x + q.1 * y + r.1 * z)
+    };
+    let [p, q, r] = if (lo, hi) == (a, b) && (left, right) == (a, b) {
+        [p, q, r]
+    } else {
+        [blossom(lo, lo), blossom(lo, hi), blossom(hi, hi)]
+    };
+    let k = (q.0.cross(r.0) * p.1 - p.0.cross(r.0) * q.1 + p.0.cross(q.0) * r.1).norm_squared()
+        * Ivl::from(16.0);
+    if !k.is_positive() || ![p.1, q.1, r.1].iter().all(|w| w.is_positive()) {
+        return false;
+    }
+    let leg = |a: (Vec3<Ivl>, Ivl), b: (Vec3<Ivl>, Ivl)| b.0 * a.1 - a.0 * b.1;
+    let limit = (Ivl::from(zone).square() * k).hi;
+    let mut stack = vec![(
+        [
+            (leg(p, q) * two, p.1),
+            (leg(p, r), q.1),
+            (leg(q, r) * two, r.1),
+        ],
+        0,
+    )];
+    let mid = |a: (Vec3<Ivl>, Ivl), b: (Vec3<Ivl>, Ivl)| {
+        let half = Ivl::from(0.5);
+        ((a.0 + b.0) * half, (a.1 + b.1) * half)
+    };
+    while let Some(([a, b, c], depth)) = stack.pop() {
+        let [x, y, z] = [a, b, c].map(|(d, w)| d / w);
+        let clears = |q: Ivl| q.is_positive() && (q.square() * q).lo >= limit;
+        // an end below the limit is a point of the curve: no halving clears it
+        if !clears(x.norm_squared()) || !clears(z.norm_squared()) {
+            return false;
+        }
+        if [y.norm_squared(), x.dot(y), x.dot(z), y.dot(z)]
+            .into_iter()
+            .all(clears)
+        {
+            continue;
+        }
+        if depth == HALVINGS {
+            return false;
+        }
+        let (left, right) = (mid(a, b), mid(b, c));
+        let centre = mid(left, right);
+        stack.push(([a, left, centre], depth + 1));
+        stack.push(([centre, right, c], depth + 1));
+    }
+    true
+}
+
+/// An active span: its ends, its knots and its controls as stored ([`piece`] cuts them).
+type Active = ([f64; 2], [f64; 4], [Control; 3]);
+
 /// Visit exactly the active spans in knot order. Skip the unused prefix
 /// by binary search. Interior knots have multiplicity at most two.
 fn pieces<const N: usize>(
     curve: &NurbsCurve<N>,
     over: Extent1d,
     lift: impl Fn([f64; N]) -> Vector,
-) -> Option<impl Iterator<Item = (f64, f64, [Control; 3])>> {
+) -> Option<impl Iterator<Item = Active>> {
     let (points, weights) = (curve.weighted_points()?, curve.weights()?);
     if curve.degree() != 2 || over.min() < curve.domain().min() || over.max() > curve.domain().max()
     {
@@ -352,7 +442,7 @@ fn pieces<const N: usize>(
                     control(points[1], weights[1]),
                     control(points[2], weights[2]),
                 ];
-                Some((lo, hi, piece(&controls, *knots, lo, hi)))
+                Some(([lo, hi], *knots, controls))
             }),
     )
 }
@@ -401,11 +491,12 @@ pub(super) fn circular(
     let within = |a: &E, b: &E| a.sub(b).sign() <= 0 && a.add(b).sign() >= 0;
     let radial = |q: &E, w: &E| within(&q.sub(&square(&r).mul(w)), &r.mul(&eps).mul(w));
     let mut seen = false;
-    for (_, _, mut controls) in spans {
+    for ([lo, hi], knots, controls) in spans {
         stop.check().map_err(|_| CheckError::Cancelled)?;
         budget
             .charge(1)
             .map_err(|e| CheckError::Exhausted { limit: e.limit })?;
+        let mut controls = piece(&controls, knots, lo, hi);
         for p in &mut controls {
             p.p = sub(&p.p, &scale(&centre, &p.w));
             if !within(&dot(&p.p, &normal), &eps.mul(&p.w)) {
@@ -447,9 +538,16 @@ fn quadratic<const N: usize>(
         return Ok(None);
     };
     let mut result = None;
-    for (lo, hi, controls) in spans {
+    for ([lo, hi], knots, controls) in spans {
         stop.check().map_err(|_| CheckError::Cancelled)?;
-        let Some((d, k)) = velocity(controls) else {
+        if surely_clear(&controls, knots, [lo, hi], zone) {
+            if budget.charge(1).is_err() {
+                return Ok(Some(Radius::Open(ShapeOpen::Exhausted)));
+            }
+            result.get_or_insert(Radius::Clear);
+            continue;
+        }
+        let Some((d, k)) = velocity(piece(&controls, knots, lo, hi)) else {
             return Ok(None);
         };
         let answer = span(d, &k, &square(&E::of(zone)), lo, hi, budget, stop)?;
@@ -523,6 +621,56 @@ mod tests {
             assert!(matches!(read(full, z.next_up()), Radius::Below { .. }));
             assert_eq!(read(cut, z.next_up()), Radius::Clear);
             assert!(matches!(read(full, z.next_up()), Radius::Below { .. }));
+        }
+    }
+
+    /// The interval reading of a quarter ellipse, turned and moved 1 m out, clears it up to a
+    /// hundredth short of its least radius over the part in use, and never past it. The least is
+    /// `b^2 / a` at the tip, and with the tip cut off `|(a sin t, b cos t)|^3 / (a b)` at the cut.
+    #[test]
+    fn the_interval_reading_clears_what_is_not_near_the_limit() {
+        use scx_num::fmath::hypot;
+        use scx_num::vector3d::Point3;
+        let f = Frame::new(
+            Point3::new(1000., -300., 40.),
+            Vec3::new(0.1, 0.2, 1.),
+            Vec3::new(1., 0.3, 0.1),
+        )
+        .unwrap();
+        for (a, b) in [(5., 5.), (5., 3.), (100., 0.95), (100., 0.02), (1000., 9.)] {
+            let at = |x: f64, y: f64| {
+                let p = f.origin() + *f.x() * x + *f.y() * y;
+                [p.x, p.y, p.z]
+            };
+            let w = core::f64::consts::FRAC_1_SQRT_2;
+            let curve = NurbsCurve::new(
+                KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+                vec![at(a, 0.), at(a, b), at(0., b)],
+                Some(vec![1., w, 1.]),
+            )
+            .unwrap();
+            for from in [0., 0.25] {
+                // the quarter's angle at the parameter `from`
+                let (x, y): (f64, f64) = (
+                    (1. - from) * (1. - from) + 2. * w * from * (1. - from),
+                    from * from + 2. * w * from * (1. - from),
+                );
+                let l = hypot(x, y);
+                let speed = hypot(a * y / l, b * x / l);
+                let least = speed * speed * speed / (a * b);
+                let over = Extent1d::new(from, 1.).unwrap();
+                for (zone, clears) in [(0.99 * least, true), (1.001 * least, false)] {
+                    let mut spans = pieces(&curve, over, |p| p.map(E::of)).unwrap();
+                    let (ends, knots, controls) = spans.next().unwrap();
+                    assert_eq!(
+                        surely_clear(&controls, knots, ends, zone),
+                        clears,
+                        "{a} {b} from {from} at {zone}"
+                    );
+                    let read = spatial(&curve, over, zone, &mut Budget::unlimited(), &Stop::new());
+                    assert_eq!(read.unwrap().unwrap() == Radius::Clear, clears);
+                }
+            }
         }
     }
 

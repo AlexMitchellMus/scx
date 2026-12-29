@@ -245,7 +245,8 @@ pub(crate) fn run_on(
         // again and match is the scan (module docs, the memo).
         let zone = res.zone().mm();
         // The conic decision reads the original homogeneous data and the exact
-        // interval. Keep it out of the memo keyed by enclosing knot spans.
+        // interval. Keep it out of the memo keyed by enclosing knot spans, which holds the
+        // other tests' scan under a key of its own.
         let radius = match conic::spatial(curve, interval, zone, &mut sub, stop)? {
             Some(radius) => {
                 let radius = sections.edge_radius(edge, radius, &mut sub, stop)?;
@@ -254,12 +255,13 @@ pub(crate) fn run_on(
             None => None,
         };
         let conic = radius.is_some();
-        let key = if let Some(radius) = radius {
+        let mut key = kept_bits(curve, [lo, hi], check.ends, zone, proofs);
+        if let Some(radius) = radius {
             record_radius(&mut out, id, radius);
-            None
-        } else {
-            kept_bits(curve, [lo, hi], check.ends, zone, proofs)
-        };
+            if let Some(bits) = &mut key {
+                bits.push(1);
+            }
+        }
         let mut miss = None;
         let mut kept = None;
         if let Some(bits) = key {
