@@ -480,6 +480,22 @@ pub(crate) fn recorded(r: Option<&Recorded>) -> Option<Accuracy> {
 /// when its record would raise the reach, so a rim with no records costs a pass over its
 /// uses.
 pub(crate) fn accuracy_near(face: Face<'_>, bx: &Extent3d) -> Option<Accuracy> {
+    match accuracy_near_paid(face, bx, || Ok::<(), Infallible>(())) {
+        Ok(worst) => worst,
+        Err(never) => match never {},
+    }
+}
+
+/// [`accuracy_near`], `pay` asked before each use of the rim is read.
+///
+/// # Errors
+///
+/// Those of `pay`.
+pub(crate) fn accuracy_near_paid<E>(
+    face: Face<'_>,
+    bx: &Extent3d,
+    mut pay: impl FnMut() -> Result<(), E>,
+) -> Result<Option<Accuracy>, E> {
     let mut worst = face.accuracy();
     let mut take = |r: Option<&Recorded>, at: &dyn Fn() -> Option<Extent3d>| {
         if let Some(r) = r
@@ -492,6 +508,7 @@ pub(crate) fn accuracy_near(face: Face<'_>, bx: &Extent3d) -> Option<Accuracy> {
     let mut edges = std::collections::BTreeSet::new();
     let mut vertices = std::collections::BTreeSet::new();
     for u in face.uses() {
+        pay()?;
         let e = u.edge();
         if !edges.insert(e.id()) {
             continue;
@@ -503,7 +520,7 @@ pub(crate) fn accuracy_near(face: Face<'_>, bx: &Extent3d) -> Option<Accuracy> {
             }
         }
     }
-    worst
+    Ok(worst)
 }
 
 /// The nearest point of a face's surface to `p`, its uv placed in the face's uv box, and

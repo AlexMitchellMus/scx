@@ -64,6 +64,7 @@ fn point(at: Point3, on: On, gap: f64) -> Point {
         tangent: false,
         banded: false,
         crossed: 0.0,
+        inside: Vec::new(),
     }
 }
 

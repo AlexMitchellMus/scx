@@ -2163,6 +2163,7 @@ fn merged(body: &Brep, view: Face<'_>, marks: &[Mark]) -> Vec<Point> {
                 tangent: false,
                 banded: false,
                 crossed: 0.0,
+                inside: Vec::new(),
             });
             continue;
         }
@@ -2189,6 +2190,7 @@ fn merged(body: &Brep, view: Face<'_>, marks: &[Mark]) -> Vec<Point> {
             tangent: false,
             banded: false,
             crossed: 0.0,
+            inside: Vec::new(),
         });
     }
     out

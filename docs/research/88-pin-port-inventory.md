@@ -178120,7 +178120,8 @@ A bead's shaped end is a net whose rim edges are recorded to 0.01. It stands up 
   the net off the net's edges (`Point::inside`, read from the contacts themselves: the merged point alone does not say which wall).
 
 `flush_with_a_bowed_wall.rs` (scx-make) has the first without a weld. `passes.rs` (scx-weld) lays seven beads in three passes, each
-against its own volume from the section and the ends' laws, the three together against the bead.
+against its own volume from the section and the ends' laws (within 1e-3 of it), the three together against the bead (within 1e-6
+of the bead).
 
 Left: passes under an arc in the same wide corner, and passes that end a hair past the bead's tip, are refused by name
 ("edge on surface"): the curve-net search ends at a box as wide as the pair's 0.01.

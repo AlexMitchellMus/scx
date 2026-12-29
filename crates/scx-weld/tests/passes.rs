@@ -350,7 +350,9 @@ const ONE_TAPERED: [BeadEnd; 2] = [BeadEnd::Round, BeadEnd::Taper];
 /// The bead of `length` with its section and crown as `l` says, in three passes that stand
 /// `past` out of each end: each pass the bead's share of the section and of its ends, by both
 /// orders and in both proof modes, the three together the bead; and what the pass and the
-/// bead are less each other and together. With `nets`, the same with the passes' round walls as nets.
+/// bead are less each other and together. The allowances are relative: a pass within a thousandth of
+/// its own volume by the section and the ends' laws (the shaped ends are fitted to 0.01), and the sums
+/// within a millionth of the bead's volume. With `nets`, the same with the passes' round walls as nets.
 fn laid(l: Layout, length: f64, ends: [BeadEnd; 2], past: f64, nets: bool) {
     let crown = match l.bow {
         b if b > 0.0 => Crown::Convex(mm(b)),
