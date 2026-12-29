@@ -17,6 +17,7 @@
 )]
 
 use core::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -27,9 +28,10 @@ use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::{Frame, Sense};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
+use scx_surface::{Procedural, Surface};
 
 const BOTH: [Proofs; 2] = [Proofs::Sample, Proofs::Prove];
 
@@ -449,6 +451,85 @@ fn a_quarter_that_lies_in_the_body_leaves_it_as_it_was() {
             assert_body("a quarter within", &body, 125.0 * PI);
         }
     }
+}
+
+/// A blind hole in the side of one quarter: once the ball is closed its face holds both poles and
+/// a boundary that has nothing to do with them.
+#[test]
+fn quarters_of_a_ball_with_a_hole_in_its_side_join() {
+    let at = [p(0.0, 2.0), p(1.0, 2.0), p(1.0, 9.0), p(0.0, 9.0)];
+    let sides = (0..4)
+        .map(|i| Segment::line(at[i], at[(i + 1) % 4]))
+        .collect();
+    let slant = Vec3::new(0.0, 0.6, 0.8);
+    let drill = wedge(
+        &Section(sides, 0.0),
+        Place(Point3::ORIGIN, slant, Vec3::X),
+        (0.0, 360.0),
+        false,
+    );
+    // The drill's length from 2 to the ball, over its disc.
+    let hole = TAU / 3.0 * (125.0 - 24.0 * 24_f64.sqrt()) - TAU;
+    let mut parts = quarters(UPRIGHT, 90.0, false);
+    parts[0] = op(
+        "drilled",
+        &parts[0],
+        &drill,
+        BooleanOp::Subtract,
+        Proofs::Prove,
+    );
+    assert_body("drilled", &parts[0], 125.0 * PI / 3.0 - hole);
+    for order in ORDERS {
+        for proofs in BOTH {
+            let what = format!("a hole {order:?} {proofs:?}");
+            let body = joined(&what, &order.map(|i| &parts[i]), proofs);
+            assert_body(&what, &body, 500.0 * PI / 3.0 - hole);
+            assert_eq!(counts(&body)[..2], [1, 3], "{what}");
+        }
+    }
+}
+
+/// The pieces a Boolean leaves of a wall with no closed form hold that wall's own surface, not a
+/// copy: a merge of such pieces knows them by it (`scx-boolean`, `build::frame`).
+#[test]
+fn pieces_of_an_elliptic_ring_share_its_surface() {
+    let (left, right) = (p(4.0, 0.0), p(8.0, 0.0));
+    let half = |start, end| Segment::Ellipse {
+        centre: p(6.0, 0.0),
+        major: Vec2::new(2.0, 0.0),
+        ratio: 0.5,
+        start,
+        end,
+        sense: Sense::Forward,
+    };
+    let ring = Section(vec![half(right, left), half(left, right)], 0.0);
+    let ring = wedge(&ring, UPRIGHT, (0.0, 360.0), false);
+    let walls = |b: &Brep| -> Vec<Arc<Procedural>> {
+        b.faces()
+            .filter_map(|f| match f.surface() {
+                Surface::Procedural(s) => Some(Arc::clone(s)),
+                _ => None,
+            })
+            .collect()
+    };
+    let at = [p(0.0, -9.0), p(9.0, -9.0), p(9.0, 9.0), p(0.0, 9.0)];
+    let sides = (0..4)
+        .map(|i| Segment::line(at[i], at[(i + 1) % 4]))
+        .collect();
+    let slab = Section(sides, 0.0);
+    let own = walls(&ring);
+    assert!(!own.is_empty());
+    let mut body = ring;
+    for from in [30.0, 210.0] {
+        let tool = wedge(&slab, UPRIGHT, (from, 20.0), false);
+        body = op("ring", &body, &tool, BooleanOp::Subtract, Proofs::Sample);
+        let left = walls(&body);
+        assert!(left.len() >= own.len());
+        for wall in left {
+            assert!(own.iter().any(|o| Arc::ptr_eq(o, &wall)), "cut at {from}");
+        }
+    }
+    assert_eq!(counts(&body)[0], 2);
 }
 
 /// The ball's seam turns along the quarters' equator; the ball is cut across it and joined again.

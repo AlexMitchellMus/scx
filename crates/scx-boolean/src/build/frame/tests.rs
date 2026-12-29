@@ -6,8 +6,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use scx_num::error::ErrorKind;
+use scx_num::units::Length;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::Net;
+use scx_surface::{Offset, Procedural};
 
 use super::*;
 
@@ -60,6 +62,56 @@ fn a_net_is_compared_a_record_at_a_time() {
             assert_eq!(got.kind(), ErrorKind::Exhausted, "{limit} of {whole}");
         }
         assert!(ask(&a, &copy, whole).0.unwrap());
+    }
+}
+
+/// The offset by 1 of a flat base of `n` by 2 points over the unit square, the last of them `up`
+/// high, its net the square of 2 by 2 points at the height 1.
+fn offset(n: u32, up: f64) -> Surface {
+    let flat = |n: u32, z: f64, up: f64| {
+        let at: Vec<f64> = (0..n).map(|i| f64::from(i) / f64::from(n - 1)).collect();
+        let mut points: Vec<[f64; 3]> = at
+            .iter()
+            .flat_map(|&x| [0.0, 1.0].map(|y| [x, y, z]))
+            .collect();
+        points.last_mut().unwrap()[2] += up;
+        let knots = [&[0.0][..], &at, &[1.0]].concat();
+        NurbsSurface::new(
+            KnotVector::new(1, knots).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(at.len(), 2, points).unwrap(),
+            None,
+        )
+        .unwrap()
+    };
+    let made = Offset::from_net(
+        Surface::Nurbs(Arc::new(flat(n, 0.0, up))),
+        Length::from_mm(1.0),
+        flat(2, 1.0, 0.0),
+        1e-6,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    Surface::Procedural(Arc::new(Procedural::new(made.unwrap()).unwrap()))
+}
+
+/// A dense definition under a net of four points is never read, equal or parted by its last point:
+/// one object is the same as itself, two objects are not, at no grant and with the stop set.
+#[test]
+fn a_definition_larger_than_its_net_is_not_read() {
+    for n in [50, 100] {
+        let a = offset(n, 0.0);
+        for (b, same) in [
+            (a.clone(), true),
+            (offset(n, 0.0), false),
+            (offset(n, 1e-9), false),
+        ] {
+            let (mut budget, stop) = (Budget::new(0), Stop::new());
+            stop.set();
+            let got = same_surface(&a, &b, &mut Pace::new(&mut budget, &stop));
+            assert_eq!((got.unwrap(), budget.used()), (same, 0), "{n}");
+        }
+        assert!(a == offset(n, 0.0) && a != offset(n, 1e-9));
     }
 }
 

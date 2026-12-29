@@ -208,3 +208,31 @@ fn a_run_keeps_to_the_seam_that_is_there() {
     assert_eq!(ask(&ids(n..2 * n - 1)), Some(ids(12..13)));
     assert_eq!(ask(&ids(13..14)), Some(ids(12..13)));
 }
+
+/// A boundary is one simple loop: not two apart, not two that touch at a vertex. One edge that
+/// closes on itself is a loop too.
+#[test]
+fn two_loops_that_touch_are_not_one() {
+    let ring = |at: &[usize]| -> Vec<[usize; 2]> {
+        (0..at.len())
+            .map(|i| [at[i], at[(i + 1) % at.len()]])
+            .collect()
+    };
+    for (edges, one) in [
+        (ring(&[2, 3, 4]), true),
+        (ring(&[2]), true),
+        (ring(&[2, 3]), true),
+        ([ring(&[2, 3, 4]), ring(&[5, 6, 7])].concat(), false),
+        ([ring(&[2, 3, 4]), ring(&[4, 5, 6])].concat(), false),
+        (vec![], false),
+    ] {
+        let mut rim: BTreeMap<VertexId, Vec<VertexId>> = BTreeMap::new();
+        for &[a, b] in &edges {
+            rim.entry(v(a)).or_default().push(v(b));
+            rim.entry(v(b)).or_default().push(v(a));
+        }
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let got = lone_loop(&rim, &mut Pace::new(&mut budget, &stop)).unwrap();
+        assert_eq!(got, one.then(|| rim.keys().copied().collect()), "{edges:?}");
+    }
+}

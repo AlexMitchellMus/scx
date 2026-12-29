@@ -23,7 +23,8 @@
 //! A seam the pieces have stays where it is as far as a run can use it, then the shortest way on;
 //! edges by the survivor's own seam line go before others where the group has no boundary. That
 //! line is a preference alone, read at the middle of each use: it chooses among runs that all
-//! serve, and says nothing of where the rest of an edge lies. The walk keeps the run as slits, each used both ways, takes every other
+//! serve, and says nothing of where the rest of an edge lies.
+//! The walk keeps the run as slits, each used both ways, takes every other
 //! edge inside out, a hanging seam too, and the exact writer places a slit's two uses a period
 //! apart, wherever round the surface they lie, as it does for [`handles`](super::handles).
 
@@ -220,8 +221,8 @@ impl Group {
     /// as slits, all others inside it going (module docs).
     ///
     /// Asked of a group that covers its whole surface and passes two poles, and of one on a ball
-    /// that comes to both of its poles, or to one inside its only boundary. `None` for any other,
-    /// and where no run is found. Where the pieces lie in one `frame` an edge used a period apart is
+    /// that comes to both of its poles, whatever other boundary it has, or to one inside its only
+    /// boundary, a single simple loop. `None` for any other, and where no run is found. Where the pieces lie in one `frame` an edge used a period apart is
     /// a seam they have.
     ///
     /// # Errors
@@ -363,16 +364,11 @@ impl Group {
                 })
             }
             // The other pole lies past the boundary: past the only one there is.
-            [Some(p), None] | [None, Some(p)] if !on_rim(Some(p)) => {
-                let Some((&v, _)) = rim.first_key_value() else {
-                    return Ok(None);
-                };
-                let goals = beside(&rim, v, pace)?;
-                Ok((goals.len() == rim.len()).then(|| Between::Cut {
+            [Some(p), None] | [None, Some(p)] if !on_rim(Some(p)) => Ok(lone_loop(&rim, pace)?
+                .map(|goals| Between::Cut {
                     from: one(p),
                     goals,
-                }))
-            }
+                })),
             _ => Ok(None),
         }
     }
@@ -387,6 +383,25 @@ enum Between {
     },
     /// One boundary passes both poles.
     Nothing,
+}
+
+/// The vertices of the boundary `rim` where it is one simple loop: connected, two of its edges at
+/// each vertex. `None` for two loops, apart or touching at a vertex.
+fn lone_loop(
+    rim: &BTreeMap<VertexId, Vec<VertexId>>,
+    pace: &mut Pace<'_>,
+) -> Result<Option<BTreeSet<VertexId>>, BooleanError> {
+    for next in rim.values() {
+        pace.look()?;
+        if next.len() != 2 {
+            return Ok(None);
+        }
+    }
+    let Some((&v, _)) = rim.first_key_value() else {
+        return Ok(None);
+    };
+    let met = beside(rim, v, pace)?;
+    Ok((met.len() == rim.len()).then_some(met))
 }
 
 /// The vertices of the boundary `rim` that `v` lies on, `v` alone where it lies on none.

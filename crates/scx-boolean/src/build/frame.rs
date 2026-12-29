@@ -39,7 +39,8 @@ impl Frame {
         stop: &Stop,
     ) -> Result<Self, BooleanError> {
         let mut pace = Pace::new(budget, stop);
-        let mut on = BTreeSet::new();
+        let back = |f: FaceId| kept.get(&f).map(|k| k.back);
+        let (mut on, mut one) = (BTreeSet::new(), true);
         let first = m.draft.face(survivor);
         for &f in faces {
             pace.look()?;
@@ -47,12 +48,11 @@ impl Frame {
                 && (f == survivor || same_surface(a.surface(), b.surface(), &mut pace)?)
             {
                 on.insert(f);
+                one &= back(f) == back(survivor);
+            } else {
+                one = false;
             }
         }
-        let back = |f: FaceId| kept.get(&f).map(|k| k.back);
-        let one = faces
-            .iter()
-            .all(|&f| on.contains(&f) && back(f) == back(survivor));
         Ok(Self { on, one })
     }
 
@@ -68,24 +68,15 @@ impl Frame {
 }
 
 /// `a == b`, a net read a record at a time. Two holders of one net are the same without a look.
+///
+/// Two procedural surfaces are the same only as one shared object. A definition can hold far more
+/// than its net does (an offset its base, that base's base) and nothing here pays for reading it.
+/// A merge loses nothing by it: it joins faces on a procedural surface only where they are pieces
+/// of one operand face ([`super::merge`]), which share that face's object.
 fn same_surface(a: &Surface, b: &Surface, pace: &mut Pace<'_>) -> Result<bool, BooleanError> {
     match (a, b) {
         (Surface::Nurbs(a), Surface::Nurbs(b)) => Ok(Arc::ptr_eq(a, b) || same_net(a, b, pace)?),
-        // The nets first, which part most that differ. Two of one net are compared whole, their
-        // definitions too: once for the group, paid as the net again, the stop flag not looked at
-        // inside.
-        (Surface::Procedural(a), Surface::Procedural(b)) => {
-            if Arc::ptr_eq(a, b) {
-                return Ok(true);
-            }
-            if !same_net(a.net(), b.net(), pace)? {
-                return Ok(false);
-            }
-            for _ in a.net().points().points() {
-                pace.look()?;
-            }
-            Ok(a == b)
-        }
+        (Surface::Procedural(a), Surface::Procedural(b)) => Ok(Arc::ptr_eq(a, b)),
         _ => Ok(a == b),
     }
 }
