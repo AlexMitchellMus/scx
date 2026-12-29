@@ -6,10 +6,10 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use core::f64::consts::PI;
+use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_brep::Document;
-use scx_brep::op::PlainCx;
+use scx_brep::op::{PlainCx, WarningKind};
 use scx_make::{MakeError, Path, PathFrame, Piece, Shape, Stop, Unsupported, frames, sweep};
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -127,5 +127,158 @@ fn a_half_of_a_path_names_the_whole_paths_piece() {
         ];
         assert_eq!(wall_lost(&refusal(bar, &path, 3)), 2, "half {half}");
         assert_eq!(wall_lost(&refusal(bar, &path, 0)), 5, "half {half}");
+    }
+}
+
+/// The rounded rectangle or L of `corners`, `(x, z, radius)` each, closed, from the first one on:
+/// a line and, where its end is rounded, the arc there.
+fn rounded(corners: &[[f64; 3]]) -> Vec<Piece> {
+    let n = corners.len();
+    let at = |k: usize| {
+        let [x, z, _] = corners[k % n];
+        Point3::new(x, 0.0, z)
+    };
+    // every turn is a quarter: the round leaves its radius before the corner and after it
+    let short = |k: usize| corners[k % n][2];
+    let mut out = Vec::new();
+    for k in 0..n {
+        let way = (at(k + 1) - at(k)).normalized().unwrap().as_vec();
+        let on = (at(k + 2) - at(k + 1)).normalized().unwrap().as_vec();
+        let (from, to) = (at(k) + way * short(k), at(k + 1) - way * short(k + 1));
+        out.push(Piece::Line { from, to });
+        if short(k + 1) > 0.0 {
+            out.push(Piece::Arc {
+                centre: to + on * short(k + 1),
+                axis: way.cross(on).normalized().unwrap(),
+                start: to,
+                angle: FRAC_PI_2,
+            });
+        }
+    }
+    out
+}
+
+/// The path `round` started at its piece `k`, or `part` of the way along it, a line.
+fn started(round: &[Piece], k: usize, part: f64) -> Option<Vec<Piece>> {
+    let mut pieces = round.to_vec();
+    pieces.rotate_left(k);
+    if part > 0.0 {
+        let Piece::Line { from, to } = pieces[0] else {
+            return None;
+        };
+        let middle = from + (to - from) * part;
+        pieces[0] = Piece::Line { from: middle, to };
+        pieces.push(Piece::Line { from, to: middle });
+    }
+    Some(pieces)
+}
+
+/// `outer` swept along `pieces`, its `x` to the side `up` turned a quarter about the way there.
+fn swept(outer: &[[f64; 2]], pieces: &[Piece], up: Vec3) -> Result<Vec<WarningKind>, MakeError> {
+    let doc = Document::default();
+    let at = |k: usize| Point2::new(outer[k % outer.len()][0], outer[k % outer.len()][1]);
+    let sides = (0..outer.len()).map(|k| Segment::line(at(k), at(k + 1)));
+    let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+    let path = Path::new(pieces, doc.resolution()).unwrap();
+    let start = frames(&path, &[Stop::At(0.0)]).unwrap()[0];
+    let way = start.tangent.as_vec();
+    let plane = Frame::new(start.at, way, up.cross(way)).unwrap();
+    let plain = PathFrame::Shaped(Shape::PLAIN);
+    let made = sweep(&region, &plane, &path, &plain, &mut PlainCx::new().cx(&doc))?;
+    Ok(made.faces.warnings.iter().map(|w| w.kind).collect())
+}
+
+/// A closed path started inside a line is swept from its first corner. A corner refused there
+/// (`CornerCurved`) is named by the given path's number: round an L, the sharp one after its round
+/// of 2, wherever the path starts.
+#[test]
+fn a_corner_refused_round_a_closed_path_is_one_place_from_every_start() {
+    let ell = rounded(&[
+        [0.0, 0.0, 0.0],
+        [0.0, 12.0, 2.0],
+        [5.0, 12.0, 0.0],
+        [5.0, 5.0, 1.0],
+        [12.0, 5.0, 0.0],
+        [12.0, 0.0, 0.0],
+    ]);
+    let bar = [[1.35, 0.0], [4.5, 0.0], [4.5, 1.0], [1.35, 1.0]];
+    for k in 0..ell.len() {
+        for part in [0.0, 0.31, 0.5] {
+            let Some(pieces) = started(&ell, k, part) else {
+                continue;
+            };
+            let at = match swept(&bar, &pieces, Vec3::Y).unwrap_err() {
+                MakeError::Unsupported(Unsupported::CornerCurved { corner }) => {
+                    corner_at(&pieces, corner)
+                }
+                other => panic!("from {part} of piece {k}: {other:?}"),
+            };
+            let off = at.distance(Point3::new(5.0, 0.0, 12.0));
+            assert!(off < 1e-9, "from {part} of piece {k}: {at:?}");
+        }
+    }
+}
+
+/// Where the corner numbered `corner` of the closed path `pieces` lies: the sharp joints counted
+/// along the path from its first piece, the closing one last.
+fn corner_at(pieces: &[Piece], corner: usize) -> Point3 {
+    let start = |p: &Piece| match *p {
+        Piece::Line { from, .. } => from,
+        Piece::Arc { start, .. } | Piece::Helix { start, .. } => start,
+    };
+    let n = pieces.len();
+    let sharp = |i: usize| {
+        let (into, out) = (&pieces[i - 1], &pieces[i % n]);
+        let (a, b) = (into.tangents().unwrap().1, out.tangents().unwrap().0);
+        (a.as_vec() - b.as_vec()).length() > 1e-6
+    };
+    let i = (1..=n).filter(|&i| sharp(i)).nth(corner).unwrap();
+    start(&pieces[i % n])
+}
+
+/// An arc standing on the plane of three lines that close it, mirrored in the middle: the corners
+/// at the arc's two ends are cut on their planes and warned of (`CornerCutFlat`), by the given
+/// path's numbers wherever it starts.
+#[test]
+fn a_corner_warned_of_round_a_closed_path_is_one_place_from_every_start() {
+    let (sin, cos) = fmath::sin_cos(0.4);
+    let (radius, half) = (20.0, 20.0 * sin);
+    let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+    let line = |from: Point3, to: Point3| Piece::Line { from, to };
+    let roof = [
+        Piece::Arc {
+            centre: Point3::new(0.0, 0.0, -radius * cos),
+            axis: Vec3::Y.normalized().unwrap(),
+            start: p(-half, 0.0),
+            angle: 0.8,
+        },
+        line(p(half, 0.0), p(half, 25.0)),
+        line(p(half, 25.0), p(-half, 25.0)),
+        line(p(-half, 25.0), p(-half, 0.0)),
+    ];
+    let bar = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    for k in 0..4 {
+        for part in [0.0, 0.31, 0.5] {
+            let Some(pieces) = started(&roof, k, part) else {
+                continue;
+            };
+            let up = if k == 0 { Vec3::Y } else { Vec3::Z };
+            let mut ends: Vec<f64> = swept(&bar, &pieces, up)
+                .unwrap()
+                .iter()
+                .map(|kind| match *kind {
+                    WarningKind::CornerCutFlat { corner } => {
+                        let at = corner_at(&pieces, corner);
+                        assert!(at.y.abs() < 1e-9, "from {part} of piece {k}: {at:?}");
+                        at.x
+                    }
+                    other => panic!("from {part} of piece {k}: {other:?}"),
+                })
+                .collect();
+            ends.sort_by(f64::total_cmp);
+            let right =
+                matches!(ends[..], [a, b] if (a + half).abs() < 1e-9 && (b - half).abs() < 1e-9);
+            assert!(right, "from {part} of piece {k}: {ends:?}");
+        }
     }
 }

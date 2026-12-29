@@ -90,7 +90,8 @@ impl<'a> Within<'a> {
             _ => 0.0,
         };
         let (a, b) = span(self.whole, self.piece(q));
-        a + along * (b - a)
+        // a piece's end is the next one's start, to the bit
+        if along >= 1.0 { b } else { a + along * (b - a) }
     }
 
     /// `e`, met sweeping the part, as a sweep of the whole path names it.
@@ -109,6 +110,10 @@ pub(super) fn renumbered(w: Warning, corner: impl Fn(usize) -> usize) -> Warning
     match w.kind {
         WarningKind::CornerNotMitred { corner: k } => Warning {
             kind: WarningKind::CornerNotMitred { corner: corner(k) },
+            ..w
+        },
+        WarningKind::CornerCutFlat { corner: k } => Warning {
+            kind: WarningKind::CornerCutFlat { corner: corner(k) },
             ..w
         },
         _ => w,
@@ -185,6 +190,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The end of a part is the fraction its next piece starts at, to the bit: `1/3 + (5/6 - 1/3)`
+    /// is not `5/6`.
+    #[test]
+    fn a_part_ends_where_the_next_piece_starts() {
+        let pieces = lines(&[[0.0, 0.0], [2.0, 0.0], [5.0, 0.0], [6.0, 0.0]]);
+        let whole = path(&pieces);
+        let part = path(&pieces[1..2]);
+        let next = whole.joints().nth(2).unwrap().1;
+        let w = Within::new(&whole, &part, 1..2);
+        assert_eq!(w.fraction(1.0).to_bits(), next.to_bits());
+        assert_eq!(w.fraction(0.0), whole.joints().nth(1).unwrap().1);
     }
 
     /// A run past a closed path's start: its corner there is the path's closing one, and a place
@@ -310,6 +328,7 @@ mod tests {
             },
             Unsupported::HelixPiece { piece: p },
             Unsupported::CornerOnArc { corner: k },
+            Unsupported::CornerCurved { corner: k },
             Unsupported::EndsWallLost { piece: p },
             Unsupported::CornerWallLost { piece: p },
         ];
@@ -377,11 +396,17 @@ mod tests {
         let whole = path(&pieces);
         let part = path(&pieces[2..6]);
         let w = Within::new(&whole, &part, 2..6);
-        let warning = |corner| Warning {
-            entity: Entity::Region(RegionId::OUTSIDE),
-            kind: WarningKind::CornerNotMitred { corner },
-        };
-        assert_eq!(w.warning(warning(0)), warning(1));
-        assert_eq!(w.warning(warning(1)), warning(2));
+        let kinds: [fn(usize) -> WarningKind; 2] = [
+            |corner| WarningKind::CornerNotMitred { corner },
+            |corner| WarningKind::CornerCutFlat { corner },
+        ];
+        for kind in kinds {
+            let warning = |corner| Warning {
+                entity: Entity::Region(RegionId::OUTSIDE),
+                kind: kind(corner),
+            };
+            assert_eq!(w.warning(warning(0)), warning(1));
+            assert_eq!(w.warning(warning(1)), warning(2));
+        }
     }
 }

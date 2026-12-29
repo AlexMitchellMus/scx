@@ -3694,8 +3694,13 @@ fn swept(
         // SolidCraft's `cornered` sweeps each run by `swept_run`); its leads are lines on
         // its tangents, so the bend is smooth to them
         let by_sides = match profile {
-            Profile::Region(r) => every && bent::takes(r, &frame, &route, zone, false)?,
-            Profile::Chain(_) => false,
+            Profile::Region(r) if every => {
+                let run = p.run.pieces.iter().copied();
+                let leads = [p.entry.is_some(), p.exit.is_some()];
+                bent::takes(r, &frame, &route, zone, false)
+                    .map_err(|e| Within::new(path, &route, run).with_leads(leads).error(e))?
+            }
+            Profile::Region(_) | Profile::Chain(_) => false,
         };
         let mut boxes = Vec::with_capacity(2);
         let mut leads_past: Vec<LeadCut> = Vec::with_capacity(2);
@@ -4738,16 +4743,17 @@ fn swept(
                 }
                 // the leads swept alone, each its own part: the lead cut by its cutter, its
                 // corner's outer wedge (PF3954)
-                // (named by the piece it leads to, or from)
+                // (named by the piece it leads to, or from, and by where the two meet)
                 let last = run.pieces.last().copied().unwrap_or(s);
-                for (alone, c, m, piece, x, beside) in [
+                let starts = |i: usize| pieces.get(i).map_or(1.0, |p| p.1);
+                for (alone, c, m, piece, x, (beside, meets)) in [
                     (
                         alone_in,
                         leads_past.first(),
                         entry,
                         entry_lead(start.0, t0, pre),
                         start.1,
-                        s,
+                        (s, starts(s)),
                     ),
                     (
                         alone_out,
@@ -4755,7 +4761,7 @@ fn swept(
                         exit,
                         exit_lead(end.0, t1, post),
                         end.1,
-                        last,
+                        (last, starts(last + 1)),
                     ),
                 ] {
                     let (true, Some(c), Some(m), Piece::Line { from: origin, to }) =
@@ -4773,7 +4779,7 @@ fn swept(
                         &path.alike(&[piece], res)?,
                         doc,
                     )
-                    .map_err(|e| e.renumbered(|_| beside, |corner| corner, |at| at))?;
+                    .map_err(|e| e.renumbered(|_| beside, |corner| corner, |_| meets))?;
                     let span = crate::extrude::Span::new(Length::ZERO, Length::from_mm(c.height));
                     let cutters =
                         [crate::extrude::extrude(&outline_of(&c.cut)?, &c.frame, span, cx)?.body];

@@ -558,6 +558,8 @@ fn renumber_frame(
         | FrameError::InPlane { index }
         | FrameError::HelixCrossing { index } => *index = piece(*index),
         FrameError::NoCorner(k) => *k = corner(*k),
+        // `Pieces`, `Piece`, `Normal`, and `Fraction`, a number that is no place on a path; the
+        // enum is another crate's, which leaves no match of it whole
         _ => {}
     }
 }
@@ -593,7 +595,8 @@ impl MakeError {
     /// caller's, a part of it or the same restated. Two pieces, or two fractions, stay in order.
     ///
     /// A variant that names a place along a path has an arm here; the regions and segments the
-    /// others name are none.
+    /// others name are none. The matches name every variant, so a new one has to be put on one
+    /// side or the other.
     #[must_use]
     pub(crate) fn renumbered(
         self,
@@ -622,22 +625,83 @@ impl MakeError {
                     (*first, *second) = (a.min(b), a.max(b));
                 }
                 Refusal::Path(f) => renumber_frame(f, piece, corner),
-                _ => {}
+                Refusal::Size { .. }
+                | Refusal::Profile(_)
+                | Refusal::Span { .. }
+                | Refusal::Resolution { .. }
+                | Refusal::Annulus { .. }
+                | Refusal::ZeroRadii
+                | Refusal::NoRegions
+                | Refusal::UvBox { .. }
+                | Refusal::SideTooShort { .. }
+                | Refusal::SelfIntersecting { .. }
+                | Refusal::Polyhedron(_)
+                | Refusal::NurbsSolid(_)
+                | Refusal::Cavity(_)
+                | Refusal::CircleHull(_)
+                | Refusal::Law(_)
+                | Refusal::Screw(_)
+                | Refusal::Blended(_)
+                | Refusal::CrossesAxis { .. }
+                | Refusal::Turn { .. }
+                | Refusal::Placement { .. }
+                | Refusal::ClosedTurned { .. }
+                | Refusal::WedgeTop { .. } => {}
             },
             Self::Unsupported(u) => match u {
                 Unsupported::HelixPiece { piece: p }
                 | Unsupported::WallsBesideAxis { piece: p, .. }
                 | Unsupported::EndsWallLost { piece: p }
                 | Unsupported::CornerWallLost { piece: p } => *p = piece(*p),
-                Unsupported::CornerOnArc { corner: k } => *k = corner(*k),
-                _ => {}
+                Unsupported::CornerOnArc { corner: k }
+                | Unsupported::CornerCurved { corner: k } => {
+                    *k = corner(*k);
+                }
+                Unsupported::Profile(_)
+                | Unsupported::Segment(_)
+                | Unsupported::ObliqueTrim(_)
+                | Unsupported::RegionsMeet { .. }
+                | Unsupported::RegionsTouch { .. }
+                | Unsupported::RegionUnion(_)
+                | Unsupported::NurbsFace
+                | Unsupported::FittedSurface
+                | Unsupported::NeedsKind { .. }
+                | Unsupported::RailsAtCorner
+                | Unsupported::OpenFrameAtCorner
+                | Unsupported::JoinedRun { .. }
+                | Unsupported::CircleHull(_)
+                | Unsupported::SpindleTorus { .. }
+                | Unsupported::EllipseTouch { .. }
+                | Unsupported::SplitWall { .. }
+                | Unsupported::EndsJoin(_)
+                | Unsupported::SkinHole(_)
+                | Unsupported::EndsOverlap(_)
+                | Unsupported::CornerJoin(_)
+                | Unsupported::CrossingWork(_)
+                | Unsupported::BendCut(_)
+                | Unsupported::CornerSew { .. }
+                | Unsupported::CornerSeamOpen { .. }
+                | Unsupported::BlendedJoin { .. } => {}
             },
             Self::Defect(d) => match d {
                 Defect::CornerUnrun { corner: k } => *k = corner(*k),
                 Defect::Station(f) => renumber_frame(f, piece, corner),
-                _ => {}
+                Defect::Curve(_)
+                | Defect::Absent(_)
+                | Defect::Interval
+                | Defect::PlaneFrame
+                | Defect::Surface(_)
+                | Defect::Pcurve(_)
+                | Defect::NoSolid
+                | Defect::Finish(_)
+                | Defect::RegionUnion => {}
             },
-            _ => {}
+            Self::Full(_)
+            | Self::Stopped(_)
+            | Self::Loft(_)
+            | Self::SplineBody(_)
+            | Self::Sew(_)
+            | Self::SewUnsupported(_) => {}
         }
         e
     }
