@@ -19,15 +19,19 @@ pub(crate) trait Number:
     + Sum
 {
     const ZERO: Self;
+    const ONE: Self;
     const TWO: Self;
     fn root(self) -> Self;
     fn is_zero(self) -> bool;
+    /// The absolute value.
+    fn size(self) -> Self;
     /// `self > o`, not for a NaN.
     fn above(self, o: Self) -> bool;
 }
 
 impl Number for f64 {
     const ZERO: Self = 0.0;
+    const ONE: Self = 1.0;
     const TWO: Self = 2.0;
     #[inline]
     fn root(self) -> Self {
@@ -36,6 +40,10 @@ impl Number for f64 {
     #[inline]
     fn is_zero(self) -> bool {
         self == 0.0
+    }
+    #[inline]
+    fn size(self) -> Self {
+        self.abs()
     }
     #[inline]
     fn above(self, o: Self) -> bool {
@@ -91,6 +99,7 @@ impl From<f64> for Wide {
 
 impl Number for Wide {
     const ZERO: Self = Self { m: 0.0, e: 0 };
+    const ONE: Self = Self { m: 1.0, e: 0 };
     const TWO: Self = Self { m: 1.0, e: 1 };
     fn root(self) -> Self {
         // the root of `[1, 4)`, half the even exponent left
@@ -99,6 +108,12 @@ impl Number for Wide {
     }
     fn is_zero(self) -> bool {
         self.m == 0.0
+    }
+    fn size(self) -> Self {
+        Self {
+            m: self.m.abs(),
+            e: self.e,
+        }
     }
     fn above(self, o: Self) -> bool {
         // a rounded difference keeps its sign

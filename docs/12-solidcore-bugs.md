@@ -3830,8 +3830,8 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - Input: one equation in one unknown, `2^-64 x = 2^-1013`, for one. No caller found makes such a system.
 - Truth: `2^-949`.
 - solidcore (`blend_setback.rs`, `least_squares`): `-2^-949`. The product of the reflection's vector with the right-hand side is below the range of the doubles and counts as 0. Where the squares of a column are below the range the columns are called dependent, and where they are above it the answer is not finite.
-- scx: the solution to rounding, at any size (`dense::least_squares`, `dense::triangular_factor`). Version 0.3.0 and those before answered as solidcore does.
-- Evidence: `least_squares_holds_at_any_size` and `entries_far_apart_are_all_kept` in scx-num.
+- scx (`dense::least_squares`, `dense::triangular_factor`): no product is lost to the range, so the answer has the errors of a Householder QR and no others. They are small against the columns and the right-hand side, not against each unknown: where the columns are near to dependent, or an unknown is small beside the others, it can still be without a right digit. Version 0.3.0 and those before answered as solidcore does.
+- Evidence: `least_squares_holds_at_any_size`, `entries_far_apart_are_all_kept` and `a_small_projection_is_not_lost` in scx-num.
 - Seen: pin 6589c047a1, from its source.
 
 ### `non-finite-input-answered`

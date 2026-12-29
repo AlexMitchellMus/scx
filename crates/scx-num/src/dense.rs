@@ -120,8 +120,10 @@ pub fn affine_solutions(a: &Matrix, b: &[f64], tolerance: f64) -> Option<AffineS
 /// The `x` at which `|A x - b|` is least, by Householder QR: `None` for fewer rows than
 /// columns, for a `b` not as long as `A` has rows, where a value of `A`, `b` or `x` is not
 /// finite, and where `A`'s columns are dependent (a diagonal entry of the triangle at most
-/// `tolerance` of the largest). The entries may have any size: products of them that leave the
-/// range are taken in [`Wide`].
+/// `tolerance` of the largest). The entries may have any size: where a product would leave the
+/// range, the reduction goes on in [`Wide`]. The result has the errors of a Householder QR,
+/// small against the columns and `b`, and not against each value of `x`: with columns near to
+/// dependent it can be without a right digit, and a `tolerance` of 0 does not refuse them.
 #[must_use]
 pub fn least_squares(a: &Matrix, b: &[f64], tolerance: f64) -> Option<Vec<f64>> {
     let (m, n) = (a.num_rows(), a.num_columns());
@@ -134,15 +136,13 @@ pub fn least_squares(a: &Matrix, b: &[f64], tolerance: f64) -> Option<Vec<f64>> 
         return None;
     }
     // the columns, the right-hand side last
-    let mut columns = columns_of(a);
-    columns.push(b.to_vec());
-    let mut system = Reduction::new(columns, n);
+    let mut system = Reduction::new(columns_of(a, b), m, n);
     if plain && system.solve(tolerance)? {
-        return system.solution();
+        return Some(system.solution());
     }
     let mut system = system.widened();
     system.solve(tolerance)?;
-    let x: Vec<f64> = system.solution()?.into_iter().map(Wide::double).collect();
+    let x: Vec<f64> = system.solution().into_iter().map(Wide::double).collect();
     finite(&x).then_some(x)
 }
 
@@ -161,7 +161,7 @@ pub fn triangular_factor(a: &Matrix) -> Option<Matrix> {
     if !plain && !finite(a.as_slice()) {
         return None;
     }
-    let mut system = Reduction::new(columns_of(a), n);
+    let mut system = Reduction::new(columns_of(a, &[]), m, n);
     let out = if plain && system.reflect()? {
         system.triangle(|x| x)?
     } else {
@@ -176,40 +176,63 @@ pub fn triangular_factor(a: &Matrix) -> Option<Matrix> {
     Matrix::from_row_major(n, n, out).ok()
 }
 
-fn columns_of(a: &Matrix) -> Vec<Vec<f64>> {
+/// The columns of `a` one after the other, and `last` after them.
+fn columns_of(a: &Matrix, last: &[f64]) -> Vec<f64> {
     let n = a.num_columns();
-    (0..n)
-        .map(|j| {
-            // perf: `skip(j)` in place of the slice costs a small system 3%
-            let from = a.as_slice().get(j..).unwrap_or_default();
-            from.iter().step_by(n).copied().collect()
-        })
-        .collect()
+    let mut columns = Vec::with_capacity(a.as_slice().len() + last.len());
+    for j in 0..n {
+        // perf: `skip(j)` in place of the slice costs a small system 3%
+        let from = a.as_slice().get(j..).unwrap_or_default();
+        columns.extend(from.iter().step_by(n));
+    }
+    columns.extend(last);
+    columns
 }
 
 /// The numbers a [`Reduction`] is made in.
-trait Reduced: Number {
+trait Reduced: Number + From<f64> {
     /// Whether `self`, the sum of the squares of a column, is large enough to reflect with.
     fn squares_hold(self) -> bool;
-    /// Whether the products of `self`, a value of the solution, with the triangle hold.
+    /// Whether `self`, a sum of products, is so large that those below the range do not count.
+    fn sum_holds(self) -> bool;
+    /// Whether `self`, the result of a product or a quotient of numbers other than 0, is not
+    /// below the range.
+    fn holds(self) -> bool;
+    /// A factor above this takes its reflection through without a look at the values: with a
+    /// vector whose squares sum to `square`, its sum of products holds ([`Self::sum_holds`]), and
+    /// so do its products with values from `least` on.
+    fn enough(square: Self, least: Self) -> Self;
+    /// Whether `self`, a [`Reduction::least`], is too low to tell much.
+    fn is_low(self) -> bool;
+    /// Whether the products of `self`, a value of the solution, with the triangle stay below
+    /// the top of the range.
     fn products_hold(self) -> bool;
+    /// Whether every value is one that a reduction can start with ([`PRODUCTS_RANGE`]).
+    fn can_start(x: &[Self]) -> bool;
 }
 
 /// `2^-R` and `2^R`, `R` = 350: a reduction starts in doubles where every entry of its columns
-/// is 0 or of a size between them, and goes on in doubles while a column that it reflects with
-/// has a length of at least `2^-R` too.
+/// is 0 or of a size between them.
 ///
-/// No product that counts then leaves the range. A matrix has at most `2^27` values
-/// ([`crate::limits::MAX_ALLOC_BYTES`]), so at most `2^14` columns, and a reflection keeps
-/// lengths but for rounding:
-/// - a column stays below `2^(R + 15)`, a sum of products below `2^(2 R + 33)`, and the factor
-///   of a reflection below `2^(2 R + 17)`: nothing overflows;
-/// - a product that underflows is off by `2^-1075`. Over a column, divided by the square of a
-///   reflection's vector and times that vector, this is less than `2^(27 - 1074 + R)`, and after
-///   all reflections less than `2^(R - 1033)`. A column that is not 0 was at least `2^-R` long,
-///   so it moves by less than `2^(2 R - 1033) = 2^-333` of its length, against `2^-53` for one
-///   rounding. The products of the back substitution move the right-hand side by less still.
+/// It goes on in doubles while no product or quotient leaves the range, asked before a column
+/// is changed. So the doubles give what [`Wide`] would, but for what a sum loses to terms
+/// below the range, which is far less than its rounding:
+/// - **Above.** A matrix has at most `2^27` values ([`crate::limits::MAX_ALLOC_BYTES`]), so at
+///   most `2^14` columns, and a reflection keeps lengths but for rounding. A column stays below
+///   `2^(R + 15)`, and one that is reflected with is at least `2^-R` long
+///   ([`Reduced::squares_hold`]). A sum of products is then below `2^(2 R + 33)`, and the factor
+///   of a reflection below `2^(2 R + 17)`.
+/// - **Sums.** `2^27` products below the range are off by `2^-1048` together: `2^-148` of a sum
+///   from `2^-900` on. For a smaller one each product is asked.
+/// - **Updates.** [`Reduction::least`] is a size that no value other than 0 is below. Where the
+///   factor times it may leave the range ([`Reduced::enough`]), each product is asked. The difference of two doubles from `l` on is 0 or at
+///   least `2^-53 l`, which gives the next `least` with no look at the values. Where that has
+///   become low, the values are looked at again.
+/// - **Back substitution.** Each quotient and each product is asked.
 const PRODUCTS_RANGE: [u64; 2] = [(1023 - 350) << 52, (1023 + 350) << 52];
+
+/// The least size in [`PRODUCTS_RANGE`].
+const LEAST_AT_START: f64 = f64::from_bits(PRODUCTS_RANGE[0]);
 
 /// Whether every value is 0 or of a size in [`PRODUCTS_RANGE`].
 fn in_products_range(x: &[f64]) -> bool {
@@ -231,10 +254,36 @@ impl Reduced for f64 {
         self >= LEAST
     }
     #[inline]
+    fn sum_holds(self) -> bool {
+        // 2^-900
+        const LEAST: f64 = f64::from_bits((1023 - 900) << 52);
+        self.abs() >= LEAST
+    }
+    #[inline]
+    fn holds(self) -> bool {
+        self.abs() >= f64::MIN_POSITIVE
+    }
+    #[inline]
+    fn enough(square: Self, least: Self) -> Self {
+        // the factor is twice the sum over `square`; each with a power of two to spare for the
+        // roundings, and infinite for a `least` of 0
+        const SUM: f64 = f64::from_bits((1023 - 898) << 52);
+        (SUM / square).max(2.0 * f64::MIN_POSITIVE / least)
+    }
+    #[inline]
+    fn is_low(self) -> bool {
+        // 2^-950: a factor down to 2^-72 still tells
+        const LOW: f64 = f64::from_bits((1023 - 950) << 52);
+        self < LOW
+    }
+    #[inline]
     fn products_hold(self) -> bool {
         // 2^600: a product with the triangle is below 2^965, and so is a sum of 2^14 of them
         const MOST: f64 = f64::from_bits((1023 + 600) << 52);
         self.abs() <= MOST
+    }
+    fn can_start(x: &[Self]) -> bool {
+        in_products_range(x)
     }
 }
 
@@ -243,17 +292,35 @@ impl Reduced for Wide {
         // one not finite is carried on, and the result refused
         !self.is_zero()
     }
+    fn sum_holds(self) -> bool {
+        true
+    }
+    fn holds(self) -> bool {
+        true
+    }
+    fn enough(_: Self, _: Self) -> Self {
+        Self::ZERO
+    }
+    fn is_low(self) -> bool {
+        false
+    }
     fn products_hold(self) -> bool {
+        true
+    }
+    fn can_start(_: &[Self]) -> bool {
         true
     }
 }
 
-/// A Householder QR under way, by columns. In doubles it stops where a value would leave their
-/// range, and [`Self::widened`] goes on from there: no step is done twice.
+/// A Householder QR under way, by columns. In doubles it stops before a step in which a value
+/// would leave their range, and [`Self::widened`] goes on from there: no step is done twice.
 struct Reduction<T> {
-    /// The columns to reduce and, for a solve, the right-hand side last. The rows of the
-    /// triangle above its diagonal are left in them.
-    columns: Vec<Vec<T>>,
+    /// The columns to reduce one after the other and, for a solve, the right-hand side last.
+    /// The rows of the triangle above its diagonal are left in them.
+    // perf: in one allocation; one for each column makes a small system a third dearer
+    columns: Vec<T>,
+    /// The length of a column.
+    height: usize,
     /// The triangle's diagonal, for the columns done.
     diagonal: Vec<T>,
     /// How many of the columns are to be reduced.
@@ -261,80 +328,186 @@ struct Reduction<T> {
     /// How many values of the solution are still to be found, from the last; it takes the
     /// place of the right-hand side.
     left: usize,
+    /// A size that no value still to be reduced, other than 0, is below.
+    least: T,
+    /// The lowest that `least` was: no value of the triangle above its diagonal, other than 0,
+    /// is below it.
+    lowest: T,
+    /// The reflection to go on with.
+    begun: Option<Mirror<T>>,
+}
+
+/// A reflection under way.
+struct Mirror<T> {
+    /// The diagonal entry that its column gives.
+    to: T,
+    /// The sum of the squares of its vector, which is in the place of its column.
+    square: T,
+    /// The least size of a factor other than 0 so far, at most 1.
+    smallest: T,
+    /// How many of the columns after its own it has been applied to.
+    others: usize,
+}
+
+impl<T: Reduced> Mirror<T> {
+    /// The reflection of `column` onto the first axis, its vector put in the place of `column`.
+    /// `squares` is the sum of the squares of `column`.
+    fn new(column: &mut [T], squares: T) -> Option<Self> {
+        let size = squares.root();
+        // away from the column, so that nothing cancels
+        let first = column.first_mut()?;
+        let to = if first.above(T::ZERO) { -size } else { size };
+        *first = *first - to;
+        Some(Self {
+            to,
+            square: column.iter().map(|&x| x * x).sum(),
+            smallest: T::ONE,
+            others: 0,
+        })
+    }
+}
+
+/// Goes on with `mirror`, whose vector is `v`, over the columns `others` from row `k` on, each
+/// asked before it is changed. `Some(false)` before one that the numbers do not hold. No value of
+/// `v` or `others` other than 0 is below `least`.
+// perf: a call of its own keeps the loops' values in registers
+#[inline(never)]
+fn reflect_others<T: Reduced>(
+    mirror: &mut Mirror<T>,
+    v: &[T],
+    others: &mut [T],
+    k: usize,
+    least: T,
+) -> Option<bool> {
+    let square = mirror.square;
+    let mut smallest = mirror.smallest;
+    // perf: one comparison a column; its values are looked at only where that does not tell
+    let enough = T::enough(square, least);
+    let height = v.len() + k;
+    for x in others.chunks_exact_mut(height).skip(mirror.others) {
+        let x = x.get_mut(k..)?;
+        let along = v.iter().zip(&*x).map(|(&v, &x)| v * x).sum::<T>();
+        let s = T::TWO * along / square;
+        let size = s.size();
+        if size.above(enough) {
+            smallest = if smallest.above(size) { size } else { smallest };
+        } else if !values_hold(v, x, along, size) {
+            mirror.smallest = smallest;
+            return Some(false);
+        } else if smallest.above(size) && !along.is_zero() {
+            smallest = size;
+        }
+        for (x, &v) in x.iter_mut().zip(v) {
+            *x = *x - s * v;
+        }
+        mirror.others += 1;
+    }
+    mirror.smallest = smallest;
+    Some(true)
+}
+
+/// The question of [`reflect_others`] asked of the values: whether the products that `along` sums,
+/// the factor of the size `s` and its products with `v` are in the range.
+#[cold]
+#[inline(never)]
+fn values_hold<T: Reduced>(v: &[T], x: &[T], along: T, s: T) -> bool {
+    let summed = along.sum_holds()
+        || v.iter()
+            .zip(x)
+            .all(|(&v, &x)| v.is_zero() || x.is_zero() || (v * x).holds());
+    let taken = s.holds() && v.iter().all(|&v| v.is_zero() || (s * v).holds());
+    summed && (along.is_zero() || taken)
 }
 
 impl<T: Reduced> Reduction<T> {
-    fn new(columns: Vec<Vec<T>>, count: usize) -> Self {
+    fn new(columns: Vec<T>, height: usize, count: usize) -> Self {
         Self {
             columns,
+            height,
             diagonal: Vec::with_capacity(count),
             count,
             left: count,
+            least: T::from(LEAST_AT_START),
+            lowest: T::from(LEAST_AT_START),
+            begun: None,
         }
     }
 
     /// The reflections that clear the columns below their diagonal, each applied to every
     /// column after its own. A zero column is left as it is, its diagonal zero. `Some(false)`
-    /// before a column whose squares the numbers do not hold.
+    /// before the reflection of a column that the numbers do not hold.
     fn reflect(&mut self) -> Option<bool> {
         for k in self.diagonal.len()..self.count {
-            let (done, rest) = self.columns.split_at_mut_checked(k + 1)?;
-            let column = done.last_mut()?.get_mut(k..)?;
-            let squares = column.iter().map(|&x| x * x).sum::<T>();
-            if !squares.squares_hold() {
-                if column.iter().any(|x| !x.is_zero()) {
-                    return Some(false);
+            let (done, rest) = self.columns.split_at_mut_checked((k + 1) * self.height)?;
+            let column = done.get_mut(k * self.height + k..)?;
+            let begun = self.begun.take();
+            let mut mirror = if let Some(begun) = begun {
+                begun
+            } else {
+                let squares = column.iter().map(|&x| x * x).sum::<T>();
+                if !squares.squares_hold() {
+                    if column.iter().any(|x| !x.is_zero()) {
+                        return Some(false);
+                    }
+                    self.diagonal.push(T::ZERO);
+                    continue;
                 }
-                self.diagonal.push(T::ZERO);
-                continue;
-            }
-            let size = squares.root();
-            // reflected onto the first axis, away from the column so that nothing cancels
-            let first = column.first_mut()?;
-            let to = if first.above(T::ZERO) { -size } else { size };
-            *first = *first - to;
-            let square = column.iter().map(|&x| x * x).sum::<T>();
-            for other in rest {
-                let other = other.get_mut(k..)?;
-                let along = column.iter().zip(&*other).map(|(&v, &x)| v * x).sum::<T>();
-                let s = T::TWO * along / square;
-                for (x, &v) in other.iter_mut().zip(&*column) {
-                    *x = *x - s * v;
+                if self.least.is_low()
+                    && T::can_start(column)
+                    && rest
+                        .chunks_exact(self.height)
+                        .all(|x| x.get(k..).is_some_and(T::can_start))
+                {
+                    self.least = T::from(LEAST_AT_START);
                 }
+                Mirror::new(column, squares)?
+            };
+            if !reflect_others(&mut mirror, column, rest, k, self.least)? {
+                self.begun = Some(mirror);
+                return Some(false);
             }
-            self.diagonal.push(to);
+            self.least = mirror.smallest * self.least * T::from(f64::EPSILON / 2.0);
+            if self.lowest.above(self.least) {
+                self.lowest = self.least;
+            }
+            self.diagonal.push(mirror.to);
         }
         Some(true)
     }
 
     /// The least squares solution in place of the last column: `None` where the columns are
     /// dependent by `tolerance`, `Some(false)` where a value leaves the numbers' range.
-    fn solve(&mut self, tolerance: f64) -> Option<bool>
-    where
-        T: From<f64>,
-    {
+    fn solve(&mut self, tolerance: f64) -> Option<bool> {
         if self.diagonal.len() < self.count && !self.reflect()? {
             return Some(false);
         }
-        let size = |d: T| if T::ZERO.above(d) { -d } else { d };
         let largest = self.diagonal.iter().fold(T::ZERO, |m, &d| {
-            let d = size(d);
+            let d = d.size();
             if d.above(m) { d } else { m }
         });
         let least = T::from(tolerance) * largest;
-        if !self.diagonal.iter().all(|&d| size(d).above(least)) {
+        if !self.diagonal.iter().all(|&d| d.size().above(least)) {
             return None;
         }
-        let (x, columns) = self.columns.split_last_mut()?;
+        let (columns, x) = self
+            .columns
+            .split_at_mut_checked(self.count * self.height)?;
+        let x = x.get_mut(..self.count)?;
         while let Some(k) = self.left.checked_sub(1) {
             let (before, here) = x.split_at_mut_checked(k)?;
             let here = here.first_mut()?;
             let value = *here / *self.diagonal.get(k)?;
-            if !value.products_hold() {
+            let column = columns.get(k * self.height..)?.get(..k)?;
+            let product_lost = |r: &[T]| {
+                !(value * self.lowest).holds()
+                    && r.iter().any(|&r| !r.is_zero() && !(r * value).holds())
+            };
+            let lost = !here.is_zero() && (!value.holds() || product_lost(column));
+            if lost || !value.products_hold() {
                 return Some(false);
             }
             *here = value;
-            for (b, &r) in before.iter_mut().zip(columns.get(k)?) {
+            for (b, &r) in before.iter_mut().zip(column) {
                 *b = *b - r * value;
             }
             self.left = k;
@@ -343,10 +516,10 @@ impl<T: Reduced> Reduction<T> {
     }
 
     /// The solution that [`Self::solve`] left.
-    fn solution(mut self) -> Option<Vec<T>> {
-        let mut x = self.columns.pop()?;
+    fn solution(mut self) -> Vec<T> {
+        let mut x = self.columns.split_off(self.count * self.height);
         x.truncate(self.count);
-        Some(x)
+        x
     }
 
     /// The triangle that [`Self::reflect`] left, square, by rows, zero below its diagonal.
@@ -355,7 +528,11 @@ impl<T: Reduced> Reduction<T> {
         let mut out = vec![0.0; n * n];
         for (i, (row, &d)) in out.chunks_mut(n).zip(&self.diagonal).enumerate() {
             *row.get_mut(i)? = double(d);
-            for (x, column) in row.iter_mut().zip(&self.columns).skip(i + 1) {
+            for (x, column) in row
+                .iter_mut()
+                .zip(self.columns.chunks_exact(self.height))
+                .skip(i + 1)
+            {
                 *x = double(*column.get(i)?);
             }
         }
@@ -369,10 +546,19 @@ impl Reduction<f64> {
     fn widened(self) -> Reduction<Wide> {
         let wide = |x: Vec<f64>| x.into_iter().map(Wide::from).collect::<Vec<_>>();
         Reduction {
-            columns: self.columns.into_iter().map(wide).collect(),
+            columns: wide(self.columns),
             diagonal: wide(self.diagonal),
+            height: self.height,
             count: self.count,
             left: self.left,
+            least: self.least.into(),
+            lowest: self.lowest.into(),
+            begun: self.begun.map(|m| Mirror {
+                to: m.to.into(),
+                square: m.square.into(),
+                smallest: m.smallest.into(),
+                others: m.others,
+            }),
         }
     }
 }
@@ -636,6 +822,43 @@ mod tests {
                 (r[1].abs() - want[1]).abs() <= 1e-300 && r[2] == 0.0,
                 "{r:?}"
             );
+        }
+    }
+
+    /// A small right-hand side square to the long part of the columns: its solution comes from
+    /// factors, updates and quotients that a double gives as 0, each of them seen before it is
+    /// used. The same at another power of two.
+    #[test]
+    fn a_small_projection_is_not_lost() {
+        let p = |e: i64| scale_by_pow2(1.0, e);
+        for scale in [-100, 0, 100] {
+            let solve = |n: usize, a: &[f64], b: &[f64; 3], tolerance| {
+                let at = |x: &[f64]| x.iter().map(|x| x * p(scale)).collect::<Vec<_>>();
+                least_squares(&matrix(3, n, &at(a)), &at(b), tolerance).unwrap()
+            };
+            let near = |x: f64, want: f64| (x / want - 1.0).abs() <= 1e-15;
+            // rows (g, h), (0, h), (0, s): the second value is s²/(h² + s²), the first -h/g of it
+            for (e, g, tolerance) in [
+                (268, 0, 1e-100),
+                (269, 0, 1e-100),
+                (269, 249, 1e-10),
+                (260, 240, 1e-10),
+            ] {
+                let (h, s) = (p(e), p(-268));
+                let x = solve(2, &[p(g), h, 0.0, h, 0.0, s], &[0.0, 0.0, s], tolerance);
+                let y = -536 - 2 * e;
+                assert!(near(x[0], -p(y + e - g)), "{e} {scale}: {x:?}");
+                assert_eq!(x[1], p(y), "{e} {scale}");
+            }
+            // rows (1, h, 0), (0, h, s), (0, 0, h) with s = 1/h: (s³, -s⁴, s²)
+            for e in [200, 268, 269, 280, 300] {
+                let (h, s) = (p(e), p(-e));
+                let a = [1.0, h, 0.0, 0.0, h, s, 0.0, 0.0, h];
+                let x = solve(3, &a, &[0.0, 0.0, s], 1e-100);
+                assert!(near(x[0], p(-3 * e)), "{e} {scale}: {x:?}");
+                assert_eq!(x[1], -p(-4 * e), "{e} {scale}");
+                assert!(near(x[2], p(-2 * e)), "{e} {scale}: {x:?}");
+            }
         }
     }
 
