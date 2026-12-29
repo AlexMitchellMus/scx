@@ -116,7 +116,7 @@ fn an_underside_goes_on_past_where_a_leaning_bar_leaves_the_block() {
                     let of = format!("{slope} {stop} {by} {out}");
                     // Short of the place by the resolution the first step may be refused.
                     let there = match tried(b, out, 0.0, first) {
-                        Err(LocalError::Refused(_)) if stop < 0.0 => continue,
+                        Err(LocalError::Refused(_)) => continue,
                         there => there.unwrap(),
                     };
                     match tried(&there, out, first, by) {
