@@ -178334,3 +178334,12 @@ Written from the maths; solidcore's own source was read for the question alone.
 - A way that leans on its axis by next to nothing is still searched over its turns: a half turn changes the width by up to four times the lean, and whether the points turn at all is read across the axis, not times the lean.
 - Every reading of the points or of the whole outline is paid for before it is done. To begin with the points are read in blocks of 4,096; a step of a cell reads all it holds at once, paid before.
 - Tests: scx-sheetmetal `tests/panel_drill.rs` (closed forms of slanted, round, oval, cubic and notched rims, turned, moved and far out) and scx-algo `tests/least_width.rs` (closed forms, small random sets against every way a least width can face, any order, any turn, far out, 100,000 points short of budget and stopped). sampled: none. retries: none. slow-downs: none (new calls).
+
+## PF11608 as built (12-29): a round that grows from zero ends at a mitre of two walls (issue #2402)
+
+- **Cause.** Since PF10625 the point where an end's cuts meet is held against the blend's other end (`pinched_end::none_pinched`): its edges, or its cap's plane. A size of zero leaves neither, only the vertex, and an end with nothing to read was refused as pinched.
+- **Now** the point is held against where the two rails end, when both are shown to end within one point of the body (`off_point`). Their gap is taken off the distance. An end of some width with no edges yet stays refused.
+- **Measured**, removed volumes against an integral made without the kernel, both laws, both modes: 0 to 0.5, 1, 2, 2.5, 3 and 3.15 to 1e-6; the mirror image, NURBS twins, unlike cylinders, leaning planes. Starts of 0.001, 0.1 and 1, and 3 to 0, keep theirs.
+- **Left, refused by name as before:** from 3.2 on the rails run past the top of the walls, from zero as from 0.001. A zero inside a law is the law's own refusal.
+- Pin: ends such a round on one of the two walls (docs/12, `blend-end-wall-by-order-round-the-vertex`).
+- Tests: `grow_from_zero.rs`, `pinched_end`'s `a_zero_end_is_one_point`. sampled: none new. retries: none.

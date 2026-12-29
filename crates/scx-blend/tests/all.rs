@@ -243,6 +243,7 @@ mod groove_rim_round_nurbs;
 mod groove_tip;
 mod groove_tip_sphere_twin;
 mod groove_waist_rim_chamfer;
+mod grow_from_zero;
 mod hair_off_end;
 mod half_tee;
 mod half_width;
