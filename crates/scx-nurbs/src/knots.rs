@@ -519,7 +519,7 @@ impl fmt::Display for KnotVector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
 
     fn kv(p: usize, k: &[f64]) -> KnotVector {
         KnotVector::new(p, k.to_vec()).unwrap()
