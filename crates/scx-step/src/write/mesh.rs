@@ -686,15 +686,25 @@ pub(super) fn write<'a>(
     Ok(out)
 }
 
-/// Adds the edges of the body `body` that the edges of `meshes` are linked to, or to whose line, to
+/// The meshes that have edges, by the part and body they are of.
+pub(super) fn with_edges(meshes: &[Mesh]) -> BTreeMap<(usize, usize), Vec<&Mesh>> {
+    let mut by_body: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for m in meshes.iter().filter(|m| !m.edges.is_empty()) {
+        if let Some(body) = m.body {
+            by_body.entry((m.part, body)).or_default().push(m);
+        }
+    }
+    by_body
+}
+
+/// Adds the edges that the edges of `meshes`, all of one body, are linked to, or to whose line, to
 /// `named`: such a link takes one entity, so the cuts of a face leave these edges whole.
 pub(super) fn name_edges(
-    meshes: &[Mesh],
-    body: usize,
+    meshes: &[&Mesh],
     named: &mut Named,
     stopped: &dyn Fn() -> bool,
 ) -> Result<(), WriteError> {
-    for m in meshes.iter().filter(|m| m.body == Some(body)) {
+    for m in meshes {
         each(&m.edges, stopped, |e| {
             if let Some(id) = e.edge.or(e.line) {
                 named.edges.insert(id);

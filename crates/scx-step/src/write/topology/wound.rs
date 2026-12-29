@@ -89,14 +89,16 @@ const BLOCK: u64 = 1 << 8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Uncut {
-    /// The part's PMI, an identifier or a net is on the face's seam, which the pieces do not have.
+    /// The part's PMI, an identifier, a net or a mesh's link is on the face's seam, which the pieces do not
+    /// have.
     SeamNamed,
     /// The lines to cut along are not clear of the face's vertices and of the places where its edges
     /// turn by the file's uncertainty, do not meet the edges they cross within it, or may be farther than
     /// it from the surface as it is written, or a new vertex may be from the edge it is put on.
     NoClearLine,
     /// A record kept from a file that was read ([`KeptNets`](super::super::KeptNets)) is on the face, or
-    /// on an edge that would be cut. It names one item, and the pieces are several.
+    /// on an edge that would be cut, or a mesh is linked to such an edge. Each names one item, and the
+    /// pieces are several.
     Retained,
     /// Where the lines cross the face's edges is not proved, the surface's seam cannot be moved
     /// to a line, or the pieces would lose a point the face has inside it.
