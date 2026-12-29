@@ -20076,9 +20076,9 @@ fn once(
             // its own route sizes: kept on the rim it needs no ball between the two faces (row
             // PF7062)
             let groove = crate::groove_rim::takes(body, plan, cx.doc.resolution().approx().mm());
-            // nor of concave bands on a plate, meeting on mitres or running on into each other: the
-            // trim cuts them at the plate's sides, which the pin does not build where they meet past
-            // them (row PF10771)
+            // nor of concave bands on a plate, meeting on mitres, running on into each other or ending
+            // on a face: the trim cuts them at the plate's sides, which the pin does not build where
+            // they pass them (row PF10771)
             let plate = match overflow {
                 Overflow::Off { face, .. } => {
                     routes.iter().all(|(_, r)| {
@@ -20087,6 +20087,7 @@ fn once(
                             CornerRoute::Built(
                                 CornerEvent::Turn(TurnKind::Mitre)
                                     | CornerEvent::Join(JoinKind::Plain)
+                                    | CornerEvent::End(EndKind::OnEndFace)
                             )
                         )
                     }) && crate::crease::plate(
