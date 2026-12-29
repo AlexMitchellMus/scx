@@ -449,6 +449,25 @@ pub fn square_ends_of(
     ends_and_supports_of(body, faces, budget, stop).map(|(ends, _)| ends)
 }
 
+/// Whether one of `supports` is among `faces`, which are made a set in `among` when that is first
+/// asked: a unit a face, before it is put in, and nothing where no end is found to ask it of.
+fn on_asked(
+    supports: [FaceId; 2],
+    faces: &[FaceId],
+    among: &mut Option<BTreeSet<FaceId>>,
+    step: &mut Step<'_>,
+) -> Result<bool, BodyqError> {
+    if among.is_none() {
+        let mut set = BTreeSet::new();
+        for &f in faces {
+            step(1)?;
+            set.insert(f);
+        }
+        *among = Some(set);
+    }
+    Ok((among.iter()).any(|set| supports.iter().any(|s| set.contains(s))))
+}
+
 /// [`square_ends_of`], and those of `faces` with a flat support that only the smooth way they leave it
 /// tells from an end ([`leads_off`]).
 pub(crate) fn ends_and_supports_of(
@@ -459,15 +478,20 @@ pub(crate) fn ends_and_supports_of(
 ) -> Result<(Vec<SquareEnd>, Vec<FaceId>), BodyqError> {
     let mut out: Vec<SquareEnd> = Vec::new();
     let mut on_supports = Vec::new();
-    let among: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let mut among = None;
     let mut known: BTreeSet<FaceId> = BTreeSet::new();
     for &blend in faces {
+        stop.check().map_err(|_| BodyqError::Cancelled)?;
         for (end, last) in ends_about(body, blend) {
             let Some(read) = whole(body, end, last, budget, stop)? else {
                 continue;
             };
             let (Read::End(one) | Read::Support(one)) = read;
-            if one.blend != blend || one.supports.iter().any(|s| among.contains(s)) {
+            if one.blend != blend
+                || on_asked(one.supports, faces, &mut among, &mut |n| {
+                    paid(budget, stop, n)
+                })?
+            {
                 continue;
             }
             if matches!(read, Read::Support(_)) {
@@ -976,6 +1000,62 @@ mod tests {
             assert_eq!(used, at + 1);
         }
         whole
+    }
+
+    /// A long list of faces is made a set where an end is found to ask it of, a unit each: with the
+    /// chamfer last, and with its support last, which makes the end none of theirs. Out of money, or
+    /// stopped, on the way, that is the answer and no more of it is read. With no end nothing is made
+    /// or paid, and the stop is asked all the same.
+    #[test]
+    fn a_long_list_of_faces_is_paid_where_an_end_asks_it() {
+        const N: u32 = 200;
+        let b = corner();
+        let (end, chamfer, [support, _], _) = named(&b);
+        let absent: Vec<FaceId> = (0..N).map(|k| FaceId::from_raw(1000 + k)).collect();
+        let list = |last: &[FaceId]| [&absent, last].concat();
+        for (faces, found) in [
+            (list(&[chamfer]), vec![end]),
+            (list(&[chamfer, support]), vec![]),
+            (list(&[]), vec![]),
+        ] {
+            let go = Stop::new();
+            let mut all = Budget::new(u64::MAX);
+            let ends = super::square_ends_of(&b, &faces, &mut all, &go).unwrap();
+            assert_eq!(ends.iter().map(|e| e.face).collect::<Vec<_>>(), found);
+            if faces.contains(&chamfer) {
+                assert!(all.used() >= faces.len() as u64);
+            } else {
+                assert_eq!(all.used(), 0);
+            }
+            for grant in 0..all.used() {
+                let short = super::square_ends_of(&b, &faces, &mut Budget::new(grant), &go);
+                assert!(
+                    matches!(short, Err(BodyqError::Exhausted { .. })),
+                    "{grant}"
+                );
+            }
+            let halt = Stop::new();
+            halt.set();
+            let halted = super::square_ends_of(&b, &faces, &mut Budget::new(u64::MAX), &halt);
+            assert!(matches!(halted, Err(BodyqError::Cancelled)));
+        }
+        // and at every entry of the set in turn
+        for (faces, hit) in [(list(&[support]), true), (list(&[]), false)] {
+            let on = [support, chamfer];
+            let ask = |step: &mut super::Step<'_>| super::on_asked(on, &faces, &mut None, step);
+            assert_eq!(ends_early(ask, hit), faces.len() as u64);
+        }
+        // made once: asked again it costs nothing
+        let mut among = None;
+        for costs in [u64::from(N), 0] {
+            let mut paid = 0;
+            let miss = super::on_asked([end, chamfer], &absent, &mut among, &mut |n| {
+                paid += n;
+                Ok(())
+            });
+            assert!(!miss.unwrap());
+            assert_eq!(paid, costs);
+        }
     }
 
     /// Row PF10396. A chamfer of 1 by 1 whose end leans reads as 1 by 1, whichever support is named

@@ -544,6 +544,19 @@ fn looked(budget: &mut Budget, work: usize, stop: &Stop) -> Result<(), OffsetErr
     (budget.charge(work as u64)).map_err(|_| OffsetError::Exhausted)
 }
 
+/// `ids` as a set, a unit for each before it is put in.
+fn set_of<I: Ord>(
+    ids: impl IntoIterator<Item = I>,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<BTreeSet<I>, OffsetError> {
+    let mut out = BTreeSet::new();
+    for id in ids {
+        looked(budget, 1, stop)?;
+        out.insert(id);
+    }
+    Ok(out)
+}
+
 /// Which old end is which new one, from the new ends each old one may be, with what they share with
 /// it: the one that shares the most. None where two share as much, and none for a new end that is the
 /// best of two old ones: nothing tells which it is.
@@ -728,7 +741,11 @@ pub(super) fn name_square<K>(
     out: &mut Done<K>,
     (budget, stop): (&mut Budget, &Stop),
 ) -> Result<BTreeSet<FaceId>, OffsetError> {
-    let made: Vec<FaceId> = new.iter().map(|(f, _)| *f).collect();
+    let mut made: Vec<FaceId> = Vec::new();
+    for (f, _) in new {
+        looked(budget, 1, stop)?;
+        made.push(*f);
+    }
     let now = scx_blend::square_ends_of(&out.body, &made, budget, stop).map_err(spent)?;
     if now.is_empty() {
         return Ok(BTreeSet::new());
@@ -924,7 +941,8 @@ pub(super) fn onto_next<K>(
     (after, made): (&Done<K>, &[(FaceId, Vec<FaceId>)]),
     (budget, stop): (&mut Budget, &Stop),
 ) -> Result<Option<(EdgeId, EdgeId)>, OffsetError> {
-    let asked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let edges = asks.iter().flat_map(|a| a.edges.iter().copied());
+    let asked = set_of(edges, (&mut *budget, stop))?;
     let mut next = Vec::new();
     for e in asked.iter().filter_map(|&e| moved.edge(e)) {
         looked(budget, 1 + e.fins().len(), stop)?;
@@ -960,7 +978,7 @@ pub(super) fn onto_next<K>(
     }
     let faces = (after.changes.faces).kept_index(|n| looked(budget, n, stop))?;
     let edges = (after.changes.edges).kept_index(|n| looked(budget, n, stop))?;
-    let blends: BTreeSet<FaceId> = made.iter().map(|(f, _)| *f).collect();
+    let blends = set_of(made.iter().map(|(f, _)| *f), (&mut *budget, stop))?;
     // what each support is now, read once
     let mut stands: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
     for &(.., f) in &next {
@@ -1010,7 +1028,7 @@ pub(super) fn onto_next<K>(
     }
     // an edge a carried blend had on `body` is that blend's, and no edge it passes onto
     let was = (before.edges).kept_index(|n| looked(budget, n, stop))?;
-    let taken: BTreeSet<FaceId> = carried.iter().map(|c| c.face).collect();
+    let taken = set_of(carried.iter().map(|c| c.face), (&mut *budget, stop))?;
     let mut others = BTreeSet::new();
     for e in body.edges() {
         looked(budget, 1 + e.fins().len(), stop)?;
@@ -1243,6 +1261,25 @@ mod tests {
         };
         let (a, b) = (cost(12), cost(24));
         assert!(a.iter().zip(&b).all(|(a, b)| *b <= 2 * a), "{a:?} {b:?}");
+    }
+
+    /// A long list is paid for as it is put in a set: out of money or stopped, no more of it is read.
+    #[test]
+    fn a_list_is_paid_as_it_is_put_in_a_set() {
+        let ids: Vec<FaceId> = (0..50).map(FaceId::from_raw).collect();
+        let (set, cost) = paid(|budget, stop| set_of(ids.iter().copied(), (budget, stop)));
+        assert_eq!((set.len(), cost), (50, 50));
+        let halt = Stop::new();
+        let mut read = 0;
+        let some = ids.iter().copied().inspect(|_| {
+            read += 1;
+            if read == 20 {
+                halt.set();
+            }
+        });
+        let out = set_of(some, (&mut Budget::new(u64::MAX), &halt));
+        assert!(matches!(out, Err(OffsetError::Stopped)));
+        assert_eq!(read, 20);
     }
 
     /// Two old ends whose best new end is the same one: neither is named, whichever comes first, and a
