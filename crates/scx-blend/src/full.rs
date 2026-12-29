@@ -571,7 +571,7 @@ impl Full {
         for ((corner, wall), contacts) in [&a, &b].into_iter().zip(&walls).zip(&mut contacts) {
             let needed = radius * corner.lean;
             let reaches;
-            (reaches, *contacts) =
+            (reaches, *contacts, _) =
                 corner.reach(body, (&top, wall), falls[0], needed, budget, stop)?;
             if reaches < needed - zone {
                 return Err(FullError::TooShort {
@@ -853,7 +853,8 @@ impl Corner {
     /// How far down the wall goes on under each run of the corner, at its shortest, and where
     /// the ball touches it there, `needed` down. A sloping end cuts the round short, but need
     /// not leave room for the ball at the very end. Even then the wall must reach the ball
-    /// somewhere under the run. `falls`: whether the walls fall away from the middle face.
+    /// somewhere under the run. With them, what ends it there. `falls`: whether the walls
+    /// fall away from the middle face.
     // perf: every edge of the wall is read for every run on it
     fn reach(
         &self,
@@ -863,17 +864,18 @@ impl Corner {
         needed: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(f64, Vec<Contact>), FullError> {
+    ) -> Result<(f64, Vec<Contact>, Option<Limit>), FullError> {
         let zone = body.resolution().zone().mm();
         let up = top.out - wall.out * top.out.dot(wall.out);
         let down = match up.normalized() {
             Some(up) if falls => Vec3::from(up) * -1.0,
             Some(up) => up.into(),
-            None => return Ok((0.0, Vec::new())),
+            None => return Ok((0.0, Vec::new(), None)),
         };
         let wall_outlines = outlines(body, wall.face, budget, stop)?;
         let mut reaches = f64::INFINITY;
         let mut contacts = Vec::new();
+        let mut limit = None;
         for run in self.runs(body) {
             let [from, to] = run.map(|v| (v.point() - self.at).dot(self.along));
             let ends_of_run = run.map(Vertex::id);
@@ -899,9 +901,12 @@ impl Corner {
                 self.side(outline, &under, run[1], needed, budget, stop)?,
             ];
             // the wall must come this far down
-            let limit = needed - zone;
+            let line = needed - zone;
             let mut deepest = Ivl::from(0.0);
             let mut first = Ivl::from(f64::INFINITY);
+            // the edges that give the two
+            let mut by = [None; 2];
+            let mut width = 0.0;
             // an edge whose depth is not known well enough to tell
             let mut unsure = None;
             let bounds = wall_outlines
@@ -931,8 +936,11 @@ impl Corner {
                     }
                     continue;
                 }
-                if deep.lo < limit && limit <= deep.hi {
+                if deep.lo < line && line <= deep.hi {
                     unsure = Some(e.id());
+                }
+                if deep.hi > deepest.hi {
+                    by[0] = Some(e.id());
                 }
                 deepest = pointwise_max(deepest, deep);
                 // The edges leaving the ends of the run trim the round. They count for
@@ -940,20 +948,33 @@ impl Corner {
                 if e.ends().iter().any(|v| ends_of_run.contains(v)) {
                     continue;
                 }
-                if shallow.lo < limit && limit <= shallow.hi {
+                if shallow.lo < line && line <= shallow.hi {
                     unsure = Some(e.id());
+                }
+                // Of edges as shallow, the one along the run: a step's upright begins where its
+                // ledge does, and is the end of the sound wall beside it.
+                let [s, t] =
+                    ends.map(|p| under.place(p)[0].clamp(under.stretch[0], under.stretch[1]));
+                let wide = (t - s).abs();
+                if shallow.lo < first.lo - zone || (shallow.lo < first.lo + zone && wide > width) {
+                    (by[1], width) = (Some(e.id()), wide);
                 }
                 first = first.pointwise_min(shallow);
             }
             let [short, long] = [deepest.lo.min(first.lo), deepest.hi.min(first.hi)];
             if let Some(edge) = unsure
-                && short < limit
-                && limit <= long
+                && short < line
+                && line <= long
             {
                 return Err(FullError::Unread { edge });
             }
             // both on one side of the limit, so the middle is too
-            reaches = reaches.min(Ivl::new(short, long).mid());
+            let depth = Ivl::new(short, long).mid();
+            if depth < reaches {
+                reaches = depth;
+                let edge = if first.lo < deepest.lo { by[1] } else { by[0] };
+                limit = edge.map(|edge| Limit { under, edge });
+            }
             contacts.push(Contact {
                 under,
                 own,
@@ -964,7 +985,7 @@ impl Corner {
                 falls,
             });
         }
-        Ok((reaches, contacts))
+        Ok((reaches, contacts, limit))
     }
 
     /// The side of the wall from `end` of a run on, down to the ball's line of contact, `needed`
@@ -1024,6 +1045,14 @@ impl Corner {
         }
         Ok([here, within(far)])
     }
+}
+
+/// What ends a wall where it reaches least far down.
+#[derive(Debug, Clone, Copy)]
+struct Limit {
+    /// The run it is under.
+    under: Under,
+    edge: EdgeId,
 }
 
 /// The line along which a ball touches a wall under one run of its corner, and so the strip of

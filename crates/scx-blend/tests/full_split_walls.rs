@@ -16,7 +16,7 @@ use scx_blend::full_trace::{Failure, trace};
 use scx_blend::{BlendedFull, FullAsk, FullError, blend_full};
 use scx_boolean::{Tool, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
@@ -826,4 +826,145 @@ fn every_short_grant_on_a_joined_wall_is_told() {
     set.set();
     let e = within(&s, &ask, u64::MAX, &set).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Cancelled);
+}
+
+/// `b` with a vertex drawn on the edge through each of `at`.
+fn with_vertices(b: &Brep, at: &[Point3]) -> Brep {
+    let (doc, mut b) = (Document::default(), b.clone());
+    for p in at {
+        let edge = b
+            .edges()
+            .find(|e| {
+                let ends = [e.start().point(), e.end().point()];
+                let past = ends.map(|q| (*p - q).length()).iter().sum::<f64>();
+                past - (ends[1] - ends[0]).length() < 1e-9
+            })
+            .unwrap();
+        let share = (*p - edge.start().point()).length()
+            / (edge.end().point() - edge.start().point()).length();
+        let EdgeShape::Curve { interval, .. } = edge.shape() else {
+            panic!("a curve")
+        };
+        let t = interval.min() + interval.length() * share;
+        let (id, mut draft) = (edge.id(), b.clone().into_draft());
+        draft.split_edge(id, t).unwrap();
+        b = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    }
+    b
+}
+
+/// A vertex drawn on an edge of the part, below the contact, is the part's own: it stays, as
+/// itself, whether the splits above it are joined or none is, on the other wall, under the split
+/// one, down its end between the ends of two splits, and beside another.
+#[test]
+fn vertices_that_end_no_split_stay() {
+    let (b, z) = body(false);
+    let own = [
+        p3(0.0, 5.0, 0.0),
+        p3(-3.0, 5.0, 0.0),
+        p3(4.0, -5.0, 0.0),
+        p3(20.0, 5.0, 3.0),
+        p3(20.0, -5.0, 8.0),
+        p3(20.0, -5.0, 7.0),
+    ];
+    // two slants from the ball's reach end 10 and 14 down, one on each side of the last two
+    let slants = [along(14.5, -0.225), along(12.0, -0.3)];
+    let level = |depth: f64| vec![along(z - depth, 0.0)];
+    for (cuts, joins) in [
+        (vec![], false),
+        (level(6.0), false),
+        (level(2.0), true),
+        (slants.to_vec(), true),
+    ] {
+        let (s, ask) = split(&b, faces(&b, z), [&cuts, &[]]);
+        let s = with_vertices(&s, &own);
+        built(&s, &ask, -ROUND, "with vertices of its own");
+        let out = run(&s, &ask).unwrap().done;
+        for p in own {
+            let near = |v: &scx_brep::Vertex<'_>| (v.point() - p).length() < 1e-9;
+            let id = s.vertices().find(near).unwrap().id();
+            let kept = out.changes.vertices.kept(id);
+            assert_eq!(kept.len(), 1, "{p:?} under {} splits, {joins}", cuts.len());
+            assert!(near(&out.body.vertex(kept[0]).unwrap()), "{p:?}");
+        }
+    }
+}
+
+/// The panel told as too short is the one that ends above the contact, or the one over it, and
+/// not another whose split only happens to lie as deep: on either side, over a round arch, and
+/// either of two over one ledge.
+#[test]
+fn the_panel_told_is_where_the_wall_ends() {
+    for side in [1.0, -1.0] {
+        let span = |a: f64, b: f64| if side > 0.0 { [a, b] } else { [-b, -a] };
+        let block_at = |x: [f64; 2], z: f64| block([x[0], -6.0, -1.0], [x[1], 6.0, z]);
+        let ledge = cut(&body(false).0, &block_at(span(5.0, 21.0), 16.0));
+        let arch = cut(&body(false).0, &block_at(span(6.0, 14.0), 12.0));
+        let arch = cut(
+            &arch,
+            &cylinder([side * 10.0, -30.0, 12.0], [0.0, 1.0, 0.0], 4.0, 60.0),
+        );
+        for b in [&ledge, &arch] {
+            let halves = split(b, faces(b, 20.0), [&[across(0.0)], &[]]);
+            let on = |c: &[Point3], way: f64| c.iter().all(|p| p.x * way > -1e-9);
+            let part = split_some(halves, 0, &along(18.0, 0.0), |c| on(c, side));
+            let (s, ask) = split_some(part, 0, &along(16.0, 0.0), |c| on(c, -side));
+            assert_eq!(ask.sides[0].len(), 4);
+            let mut other = ask.clone();
+            other.sides[0].reverse();
+            for ask in [&ask, &other] {
+                let e = run(&s, ask).unwrap_err();
+                let FullError::TooShort { face, reaches, .. } = e else {
+                    panic!("{e:?}")
+                };
+                assert!((reaches.mm() - 4.0).abs() < 1e-6, "{reaches:?}");
+                assert!(ask.sides[0].contains(&face));
+                assert!(on(&corners(&s, face), side), "{side}: {face:?}");
+            }
+        }
+        // both panels over the one ledge end as deep: either is right, the sound part is not
+        let cuts = [across(side * 5.0), across(side * 12.0), along(18.0, 0.0)];
+        let (s, ask) = split(&ledge, faces(&ledge, 20.0), [&cuts, &[]]);
+        let e = run(&s, &ask).unwrap_err();
+        let FullError::TooShort { face, reaches, .. } = e else {
+            panic!("{e:?}")
+        };
+        assert!((reaches.mm() - 4.0).abs() < 1e-9);
+        let c = corners(&s, face);
+        assert!(c.iter().all(|p| p.x * side > 5.0 - 1e-9), "{face:?}");
+    }
+}
+
+/// A rib whose wall is cut by `n` slants from its top to its foot, all through the contact, or
+/// into `n` strips below it.
+fn many_cuts(n: u32, slants: bool) -> (Brep, FullAsk) {
+    let (b, z) = body(false);
+    let place = |k: u32| f64::from(k) / f64::from(n - 1);
+    let cuts: Vec<Surface> = (0..n)
+        .map(|k| {
+            if slants {
+                along(15.0 - 2.0 * (-12.0 + 29.0 * place(k)), 2.0)
+            } else {
+                along(z - 6.0 - 12.0 * place(k), 0.0)
+            }
+        })
+        .collect();
+    split(&b, faces(&b, z), [&cuts, &[]])
+}
+
+/// Twice the splits are about twice the work, joined and put back, or left where they are.
+#[test]
+fn many_splits_are_joined_in_proportion() {
+    for slants in [true, false] {
+        let work = [16, 32].map(|n| {
+            let (s, ask) = many_cuts(n, slants);
+            assert_eq!(ask.sides[0].len(), n as usize + 1);
+            built(&s, &ask, -ROUND, "many splits");
+            run(&s, &ask).unwrap().done.report.work
+        });
+        assert!(
+            work[1] > work[0] && 5 * work[1] < 12 * work[0],
+            "slants {slants}: {work:?}"
+        );
+    }
 }

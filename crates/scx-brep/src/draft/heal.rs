@@ -1576,19 +1576,32 @@ impl Draft {
     ) -> Result<Healed, Absent> {
         self.live_protected(protected)?;
         let mut stars = Stars::of(&self.t);
-        Ok(self.join_edges_with(protected, &BTreeSet::new(), &mut stars, *doc))
+        Ok(self.join_edges_with(protected, &BTreeSet::new(), None, &mut stars, *doc))
     }
 
-    /// [`Self::join_edges`] at every vertex but those `kept`.
+    /// [`Draft::join_edges`] at the vertices `at` alone, those no longer live left out: every
+    /// other vertex stays, one between two such joins too. A run of them on one curve is
+    /// joined at once. A pair that is left is named with its [`Why`].
+    pub fn join_edges_among(&mut self, at: &BTreeSet<VertexId>, doc: &Document) -> Healed {
+        let mut stars = Stars::of(&self.t);
+        let none = BTreeSet::new();
+        self.join_edges_with(&none, &BTreeSet::new(), Some(at), &mut stars, *doc)
+    }
+
+    /// [`Self::join_edges`] at every vertex but those `kept`, and at none but `only`.
     fn join_edges_with(
         &mut self,
         protected: &BTreeSet<EdgeId>,
         kept: &BTreeSet<VertexId>,
+        only: Option<&BTreeSet<VertexId>>,
         stars: &mut Stars,
         doc: Document,
     ) -> Healed {
         let mut out = Healed::default();
-        let ids: Vec<VertexId> = self.t.vertices.iter().map(|(id, _)| id).collect();
+        let ids: Vec<VertexId> = match only {
+            Some(only) => only.iter().copied().collect(),
+            None => self.t.vertices.iter().map(|(id, _)| id).collect(),
+        };
         let mut done: BTreeSet<VertexId> = BTreeSet::new();
         for v in ids {
             if self.t.vertices.get(v).is_none() || done.contains(&v) || kept.contains(&v) {
@@ -1601,7 +1614,7 @@ impl Draft {
             }
             // A chain is joined at once; one that is left for a reason, or a ring, goes pair
             // by pair, in the order of the vertices, which says why.
-            let Some(chain) = self.chain_at(v, protected, stars) else {
+            let Some(chain) = self.chain_at(v, protected, only, stars) else {
                 self.join_one(v, protected, stars, &mut out, doc);
                 continue;
             };
@@ -1669,7 +1682,7 @@ impl Draft {
         let mut all = Healed::default();
         loop {
             let faces = self.merge_faces_with(&protected, *doc, &mut stars);
-            let edges = self.join_edges_with(&protected, kept, &mut stars, *doc);
+            let edges = self.join_edges_with(&protected, kept, None, &mut stars, *doc);
             for j in &edges.edges {
                 protected.remove(&j.absorbed);
             }
@@ -2485,15 +2498,23 @@ impl Draft {
 
     /// The maximal chain of joinable pairs through `v`, `None` when `v` is not between
     /// joinable edges, the chain is a closed ring or it is one join (the single join does
-    /// that).
-    fn chain_at(&self, v: VertexId, protected: &BTreeSet<EdgeId>, stars: &Stars) -> Option<Chain> {
+    /// that). It ends at a vertex that is not among `only`.
+    fn chain_at(
+        &self,
+        v: VertexId,
+        protected: &BTreeSet<EdgeId>,
+        only: Option<&BTreeSet<VertexId>>,
+        stars: &Stars,
+    ) -> Option<Chain> {
+        let open = |v: &VertexId| only.is_none_or(|o| o.contains(v));
         let start = self.link(v, protected, stars).ok()?;
         let mut edges: VecDeque<EdgeId> = VecDeque::from([start.first, start.second]);
         let mut verts: VecDeque<VertexId> = VecDeque::from([v]);
         let mut seen: BTreeSet<VertexId> = BTreeSet::from([v]);
         let mut at = start.ends[1];
         let mut last = start.second;
-        while let Ok(l) = self.link(at, protected, stars)
+        while open(&at)
+            && let Ok(l) = self.link(at, protected, stars)
             && l.first == last
         {
             if !seen.insert(at) {
@@ -2506,7 +2527,8 @@ impl Draft {
         }
         let mut at = start.ends[0];
         let mut head = start.first;
-        while let Ok(l) = self.link(at, protected, stars)
+        while open(&at)
+            && let Ok(l) = self.link(at, protected, stars)
             && l.second == head
         {
             if !seen.insert(at) {
