@@ -18,11 +18,12 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_planar::{InnerLine, Segment};
+use scx_planar::{InnerLine, PlanarError, Region, Segment};
 use scx_ssi::general::Implicit;
 use scx_surface::Surface;
 /// Face `face`'s loops as plane segments, outer first, one segment a use: `None` when the face
@@ -859,6 +860,7 @@ impl Lobes {
         let mut ends: BTreeMap<VertexId, Vec<[Point2; 2]>> = BTreeMap::new();
         let mut out = Vec::new();
         for lobe in &self.lobes {
+            let lobe = whole_arcs(lobe);
             let n = lobe.len();
             let mut segs = Vec::new();
             for (i, &(seg, at)) in lobe.iter().enumerate() {
@@ -891,6 +893,112 @@ impl Lobes {
         let apart = ends.values().map(nearest).fold(0.0, f64::max);
         Some((out, apart))
     }
+}
+
+/// `lobe` with the arcs of one circle or one ellipse that run on through a vertex no other
+/// corner shares read as one: a hole's seam just beside the shared vertex leaves a piece shorter
+/// than the cut. An ellipse once round, which one segment does not hold, is two halves.
+fn whole_arcs(lobe: &[(Segment, Option<VertexId>)]) -> Vec<(Segment, Option<VertexId>)> {
+    let mut out: Vec<(Segment, Option<VertexId>)> = Vec::with_capacity(lobe.len());
+    let first = lobe.iter().position(|l| l.1.is_some()).unwrap_or(0);
+    let (before, from) = lobe.split_at(first);
+    for &(seg, at) in from.iter().chain(before) {
+        if at.is_none()
+            && let Some((last, _)) = out.last_mut()
+            && let Some(one) = run_on(last, &seg)
+        {
+            *last = one;
+        } else {
+            out.push((seg, at));
+        }
+    }
+    let halves = |(seg, at): (Segment, Option<VertexId>)| match seg {
+        Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            start,
+            end,
+            sense,
+        } if start == end => {
+            let far = centre + (centre - start);
+            let half = |a, b| Segment::ellipse(centre, major, ratio, [a, b], sense);
+            vec![(half(start, far), at), (half(far, end), None)]
+        }
+        _ => vec![(seg, at)],
+    };
+    out.into_iter().flat_map(halves).collect()
+}
+
+/// `a` and `b` as one segment, where they are arcs of one circle or one ellipse run the same way.
+fn run_on(a: &Segment, b: &Segment) -> Option<Segment> {
+    match (*a, *b) {
+        (
+            Segment::Arc {
+                centre,
+                start,
+                sense,
+                ..
+            },
+            Segment::Arc {
+                centre: c,
+                end,
+                sense: s,
+                ..
+            },
+        ) if c == centre && s == sense => Some(Segment::arc(centre, start, end, sense)),
+        (
+            Segment::Ellipse {
+                centre,
+                major,
+                ratio,
+                start,
+                sense,
+                ..
+            },
+            Segment::Ellipse {
+                centre: c,
+                major: m,
+                ratio: r,
+                end,
+                sense: s,
+                ..
+            },
+        ) if c == centre && m == major && r.to_bits() == ratio.to_bits() && s == sense => {
+            Some(Segment::ellipse(centre, major, ratio, [start, end], sense))
+        }
+        _ => None,
+    }
+}
+
+/// The region `loops` bound, the outer first. What is exactly the resolution stays: a wall that
+/// thick is one, so the region is read at the resolution less the rounding of the loops' own
+/// coordinates, by which the wall's stored places may stand nearer.
+///
+/// # Errors
+///
+/// As [`Region::new`]; [`PlanarError::Touching`] and the like only where the loops are nearer.
+pub fn region_of(mut loops: Vec<Vec<Segment>>, res: Resolution) -> Result<Region, PlanarError> {
+    let zone = res.zone().mm();
+    let places = loops
+        .iter()
+        .flatten()
+        .flat_map(|s| [s.start(), s.end()])
+        .flat_map(|p| [p.x, p.y]);
+    let held = Length::from_mm(zone - rounding_at(places, zone));
+    let res = Resolution::new(held).unwrap_or(res);
+    let outer = if loops.is_empty() {
+        Vec::new()
+    } else {
+        loops.remove(0)
+    };
+    Region::new(outer, loops, res)
+}
+
+/// How far places of these coordinates may stand off by rounding, half the resolution at most.
+pub(crate) fn rounding_at(coordinates: impl Iterator<Item = f64>, zone: f64) -> f64 {
+    let size = coordinates.fold(1.0_f64, |m, x| m.max(x.abs()));
+    (64.0 * f64::EPSILON * size).min(0.5 * zone)
 }
 
 /// `seg` less the length `s` at its start and its end, where asked: `None` where it is not
@@ -3380,7 +3488,7 @@ pub(crate) mod tests {
                         .collect()
                 })
                 .collect();
-            scx_planar::Region::new(loops.remove(0), holes, res)
+            Region::new(loops.remove(0), holes, res)
                 .unwrap()
                 .holds_lines(&lines)
         };
@@ -3442,7 +3550,7 @@ pub(crate) mod tests {
                 mut loops, lines, ..
             } = fold_lines(vec![uses], tol).unwrap();
             assert_eq!((loops[0].len(), lines.len()), (6, 2));
-            scx_planar::Region::new(loops.remove(0), Vec::new(), res)
+            Region::new(loops.remove(0), Vec::new(), res)
                 .unwrap()
                 .holds_lines(&lines)
         };

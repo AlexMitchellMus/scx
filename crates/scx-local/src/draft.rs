@@ -121,6 +121,7 @@ use scx_surface::{
     SurfaceError, intersect_curve,
 };
 
+use crate::crossing::AtTouch;
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::motion::TANGENT_ANGLE;
 use crate::motion::{AtPlate, Tilt, Tilted, closing_end, stop_named, tilted};
@@ -835,21 +836,13 @@ fn draft_open(
     // A face whose loops now cross is rebuilt from the stretches that bound it, the pin's
     // `resolve_crossing_loops` on its offset faces (`crossing` module docs), before the
     // checks read the body.
-    let crossed: Vec<FaceId> = touched
-        .iter()
-        .copied()
-        .filter(|&f| crate::crossing::loops_cross(&replaced.body, f))
-        .collect();
-    let (replaced, caps) = match crate::crossing::resolve_crossing_loops(
-        &replaced.body,
-        &touched,
-        &BTreeSet::new(),
-        cx,
-    )? {
+    let (rebuilt, cut) = crate::crossing::resolved(&replaced.body, &touched, &BTreeSet::new(), cx)?;
+    let (replaced, caps) = match rebuilt {
         Some(r) => {
             // The faces rebuilt: their surfaces cap the band the drafted faces sweep.
-            let caps: Vec<Surface> = crossed
+            let caps: Vec<Surface> = touched
                 .iter()
+                .filter(|&&f| cut.contains(&f) || crate::crossing::loops_cross(&replaced.body, f))
                 .filter(|&&f| !crate::crossing::loops_cross(&r.body, f))
                 .filter_map(|&f| r.body.face(f).map(|x| x.surface().clone()))
                 .collect();
@@ -1715,25 +1708,16 @@ pub fn missed_wall(
     Ok(None)
 }
 
-/// The break-through check on the replaced body `new` (module docs): the work done. `met` is a
-/// face the drafted ones meet in a point no vertex of it stands at: a closed hole's cap.
-fn break_through(
-    old: &Brep,
-    new: &Brep,
-    moves: &[(FaceId, Move)],
-    angle: f64,
-    (caps, met): (&[Surface], Option<FaceId>),
-    cx: &mut Cx<'_>,
-) -> Result<u64, LocalError> {
-    let res = new.resolution();
-    let mut budget = cx.budget();
-    let mut work = Work {
-        body: new,
+/// What the break-through check reads the sections of `body` with.
+fn reading<'a, 'b>(body: &'a Brep, budget: &'b mut Budget, stop: &'b Stop) -> Work<'a, 'b> {
+    let res = body.resolution();
+    Work {
+        body,
         new: BTreeMap::new(),
         res,
         tol: res.xsect().mm(),
-        budget: &mut budget,
-        stop: cx.stop,
+        budget,
+        stop,
         calls: 0,
         balls: BTreeMap::new(),
         carry: None,
@@ -1766,7 +1750,37 @@ fn break_through(
         stage: crate::replace::Stage::Final,
         cut: BTreeSet::new(),
         distances: crate::delete::Distances::Automatic,
-    };
+    }
+}
+
+/// Whether the two faces `walls` of `body` meet anywhere but at the touch `at`.
+pub(crate) fn walls_meet(
+    body: &Brep,
+    walls: [FaceId; 2],
+    at: &AtTouch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    sections_meet(
+        &mut reading(body, budget, stop),
+        walls[0],
+        walls[1],
+        Some(at),
+    )
+}
+
+/// The break-through check on the replaced body `new` (module docs): the work done. `met` is a
+/// face the drafted ones meet in a point no vertex of it stands at: a closed hole's cap.
+fn break_through(
+    old: &Brep,
+    new: &Brep,
+    moves: &[(FaceId, Move)],
+    angle: f64,
+    (caps, met): (&[Surface], Option<FaceId>),
+    cx: &mut Cx<'_>,
+) -> Result<u64, LocalError> {
+    let mut budget = cx.budget();
+    let mut work = reading(new, &mut budget, cx.stop);
     let drafted: BTreeSet<FaceId> = moves.iter().map(|(f, _)| *f).collect();
     // Each face of the replaced body keeps the same vertices and grown
     // box throughout. Read each once, on first use, in the body's order.
@@ -1809,7 +1823,7 @@ fn break_through(
                 (Some(a), Some(b)) => a.intersect(b).is_some(),
                 _ => true,
             };
-            if (meet && sections_meet(&mut work, d, gid)?)
+            if (meet && sections_meet(&mut work, d, gid, None)?)
                 || in_band(&mut work, d, &old_surface, signs, (gid, verts), caps, seen)?
             {
                 // the refusal's point, read only once it is certain (no work on a draft that
@@ -1906,8 +1920,13 @@ fn on_face(work: &mut Work<'_, '_>, f: FaceId, p: Point3) -> Result<bool, LocalE
     ))
 }
 
-/// Whether the surfaces of `d` and `g` meet inside both faces.
-fn sections_meet(work: &mut Work<'_, '_>, d: FaceId, g: FaceId) -> Result<bool, LocalError> {
+/// Whether the surfaces of `d` and `g` meet inside both faces, away from their touch `at`.
+fn sections_meet(
+    work: &mut Work<'_, '_>,
+    d: FaceId,
+    g: FaceId,
+    at: Option<&AtTouch>,
+) -> Result<bool, LocalError> {
     let body = work.body;
     let (df, gf) = (
         body.face(d).ok_or(LocalRefusal::NoFace(d))?,
@@ -1964,7 +1983,7 @@ fn sections_meet(work: &mut Work<'_, '_>, d: FaceId, g: FaceId) -> Result<bool, 
         },
     };
     let on_both = |work: &mut Work<'_, '_>, p: Point3| -> Result<bool, LocalError> {
-        Ok(on_face(work, d, p)? && on_face(work, g, p)?)
+        Ok(at.is_none_or(|t| !t.holds(p)) && on_face(work, d, p)? && on_face(work, g, p)?)
     };
     for &p in &points {
         if on_both(work, p)? {

@@ -197,8 +197,8 @@ use shared_corner::{Choice, CornerEdge};
 
 use crate::feet::Feet;
 use crate::loops::{
-    BoxVerdict, Lobes, UvLoops, loops_apart, plane_held_loops, plane_loops, uv_boxes_apart,
-    uv_loops,
+    BoxVerdict, Lobes, UvLoops, loops_apart, plane_held_loops, plane_loops, region_of,
+    uv_boxes_apart, uv_loops,
 };
 use crate::turns::past;
 
@@ -2329,7 +2329,7 @@ fn judged(
 /// The refusal, where they are found to cross or touch.
 fn plane_holds(face: Face<'_>, crossings: Crossings, res: Resolution) -> Result<bool, LocalError> {
     let f = face.id();
-    let Some(mut loops) = plane_held_loops(face) else {
+    let Some(loops) = plane_held_loops(face) else {
         return Ok(false);
     };
     if loops.is_empty() || loops_apart(&loops, LOOP_BOX_PAD * res.zone().mm()) {
@@ -2339,8 +2339,7 @@ fn plane_holds(face: Face<'_>, crossings: Crossings, res: Resolution) -> Result<
         touches_hold(f, &lobes, res)?;
         return Ok(true);
     }
-    let outer = loops.remove(0);
-    match Region::new(outer, loops, res) {
+    match region_of(loops, res) {
         Err(PlanarError::Crossing { a, b } | PlanarError::Touching { a, b })
             if a.in_loop == b.in_loop =>
         {

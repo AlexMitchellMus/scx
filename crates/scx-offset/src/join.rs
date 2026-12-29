@@ -62,7 +62,7 @@ use scx_check::{Finding, Placed, Undecided};
 use scx_curve::Curve;
 use scx_local::{
     LocalCause, LocalDefect, LocalError, LocalRefusal, MoveRefusal, Offsetting, ReplaceRefusal,
-    ReplaceUnsupported, touching_loops_hold,
+    ReplaceUnsupported, region_of, touching_loops_hold,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, DecisionSite, Owed, Proofs};
@@ -74,7 +74,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_planar::{LoopId, PlanarError, Region, Segment, SegmentRef, touching_pairs};
+use scx_planar::{LoopId, PlanarError, Segment, SegmentRef, touching_pairs};
 use scx_ssi::SsiError;
 use scx_surface::{Procedural, SideMargins, Surface};
 
@@ -3486,7 +3486,7 @@ fn plane_loops_hold(body: &Brep, f: FaceId) -> Loops {
     if one && crate::polygons::convex_ring(&outer, res.zone().mm()) {
         return Loops::Hold;
     }
-    let read = Region::new(outer, holes, res);
+    let read = region_of(core::iter::once(outer).chain(holes).collect(), res);
     if read.is_ok() || touching_loops_hold(body, f) == Some(true) {
         return Loops::Hold;
     }
@@ -3928,7 +3928,8 @@ mod tests {
                 start: corner(i),
                 end: corner((i + 1) % 40),
             });
-            let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+            let region =
+                scx_planar::Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
             let span = scx_make::Span::new(Length::from_mm(0.), Length::from_mm(3.));
             let world = scx_num::frame::Frame::WORLD;
             let prism = scx_make::extrude(&region, &world, span, &mut cx).unwrap();

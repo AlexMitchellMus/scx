@@ -62,8 +62,9 @@
 //!    pcurves are written again.
 //!
 //! **Not built yet** (the face is left as it is, and the caller's check of the loops refuses
-//! it as before): loops that
-//! cross at a vertex or touch (the pin's `walls_touch`, `loop_touches_at`), a lens of more than two stretches or
+//! it as before): loops that cross at a vertex; loops that touch where the walls below do not
+//! part, as two upright walls on one line (the pin's `walls_touch`), those that do being joined
+//! ([`touching`], row PF10293); a lens of more than two stretches or
 //! whose walls part on both sides, a lens whose walls pass through each other along more than
 //! one face other than one wall's chain one face deep ([`chain`], PF1283), a curve other
 //! than a line or a circle in the face, and the cavity's floor under an
@@ -98,7 +99,9 @@ use scx_surface::{Plane, Surface};
 
 use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError};
-use crate::loops::{draft_plane_loops, plane_point, plane_use_pieces, use_segment};
+use crate::loops::{
+    draft_plane_loops, plane_point, plane_use_pieces, region_of, rounding_at, use_segment,
+};
 use crate::replace::{NewCurve, Work};
 
 mod chain;
@@ -106,10 +109,12 @@ mod itself;
 mod past_opening;
 mod plane_itself;
 mod through;
+mod touching;
 
 pub(crate) use itself::{Itself, resolve_loops_crossing_themselves};
 pub use past_opening::cut_past_opening;
 pub use plane_itself::{Cavity, resolve_plane_loops_crossing_themselves};
+pub(crate) use touching::AtTouch;
 
 /// The result kind of [`resolve_crossing_loops`]: its report has nothing besides its work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,19 +145,31 @@ pub fn resolve_crossing_loops(
     moved: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Resolved>>, LocalError> {
-    let mut made: Option<Done<Resolved>> = None;
+    resolved(body, faces, moved, cx).map(|(made, _)| made)
+}
+
+/// [`resolve_crossing_loops`], and the faces whose walls cut each other though their loops,
+/// overlapping by less than the resolution, do not cross ([`touching`]).
+pub(crate) fn resolved(
+    body: &Brep,
+    faces: &BTreeSet<FaceId>,
+    moved: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<(Option<Done<Resolved>>, BTreeSet<FaceId>), LocalError> {
+    let mut cut: BTreeSet<FaceId> = BTreeSet::new();
+    let mut made = touching::joined(body, faces, &mut cut, cx)?;
     let mut seen: BTreeSet<FaceId> = BTreeSet::new();
     loop {
         let now = made.as_ref().map_or(body, |d| &d.body);
         let Some(f) = faces
             .iter()
             .copied()
-            .find(|&f| !seen.contains(&f) && loops_cross(now, f))
+            .find(|&f| !seen.contains(&f) && (cut.contains(&f) || loops_cross(now, f)))
         else {
             break;
         };
         seen.insert(f);
-        let Some(next) = resolve_face(now, f, moved, cx)? else {
+        let Some(next) = resolve_face(now, f, moved, cut.contains(&f), cx)? else {
             continue;
         };
         made = Some(match made {
@@ -164,7 +181,7 @@ pub fn resolve_crossing_loops(
             }
         });
     }
-    Ok(made)
+    Ok((made, cut))
 }
 
 /// Whether plane face `f`'s loops are proved to cross one another (not one loop itself).
@@ -380,7 +397,7 @@ fn self_crossings(
 /// only as apart from another or touching it, so two loops touching at such a segment are
 /// taken as crossing too: [`resolve_face`] finds where the edges meet and leaves a face whose
 /// loops only touch as it is.
-fn segments_cross(mut loops: Vec<Vec<Segment>>, res: Resolution) -> bool {
+fn segments_cross(loops: Vec<Vec<Segment>>, res: Resolution) -> bool {
     // Which segments are general, by loop (outer first).
     let general: Vec<Vec<bool>> = loops
         .iter()
@@ -404,8 +421,7 @@ fn segments_cross(mut loops: Vec<Vec<Segment>>, res: Resolution) -> bool {
             .and_then(|g| g.get(r.segment))
             .is_some_and(|&g| g)
     };
-    let outer = loops.remove(0);
-    match Region::new(outer, loops, res) {
+    match region_of(loops, res) {
         Err(PlanarError::Crossing { a, b }) => a.in_loop != b.in_loop,
         Err(PlanarError::Touching { a, b }) => {
             a.in_loop != b.in_loop && (is_general(&a) || is_general(&b))
@@ -452,6 +468,7 @@ fn resolve_face(
     body: &Brep,
     f: FaceId,
     moved: &BTreeSet<FaceId>,
+    cut: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Resolved>>, LocalError> {
     let res = body.resolution();
@@ -490,7 +507,14 @@ fn resolve_face(
     let mut budget = cx.budget();
     let stop = cx.stop;
 
-    // 1. Crossings.
+    // 1. Crossings. Where the walls are known to cut each other, edges that overlap by less than
+    // the resolution cross too: only what their places' rounding does not tell from a touch is one.
+    let touch = if cut {
+        let places = segs.iter().flatten().flat_map(|s| [s.start(), s.end()]);
+        rounding_at(places.flat_map(|p| [p.x, p.y]), zone)
+    } else {
+        zone
+    };
     let mut found: Vec<Crossing> = Vec::new();
     for (i, li) in pieces.iter().enumerate() {
         for (j, lj) in pieces.iter().enumerate().skip(i + 1) {
@@ -514,7 +538,7 @@ fn resolve_face(
                     // as the pin's `global_curve_intersect` finds every pair's.
                     let meets = match (a.as_slice(), b.as_slice()) {
                         ([a], [b]) if is_carrier(a, ca) && is_carrier(b, cb) => {
-                            let Some(meets) = carrier_meets((a, ca), (b, cb), zone) else {
+                            let Some(meets) = carrier_meets((a, ca), (b, cb), touch) else {
                                 return Ok(None);
                             };
                             meets
@@ -1355,7 +1379,7 @@ fn curve_crossings(
 }
 
 /// Where the carriers of two plane segments (lines and circles) meet, transversally: `None`
-/// for a pair that touches, runs along each other within `zone`, or is of another kind. Each
+/// for a pair that touches or runs along each other within `zone`, or is of another kind. Each
 /// segment comes with its edge's curve: an arc's circle has the curve's own radius, not the
 /// distance of the arc's (vertex) end from the centre, which may stand off the circle by the
 /// vertex's gap (PF1194; the pin's `crossings_of` evaluates the edge's own curve).

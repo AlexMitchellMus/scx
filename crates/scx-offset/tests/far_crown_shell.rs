@@ -162,8 +162,8 @@ fn a_round_of_which_something_is_left_stays_far_out() {
 }
 
 /// The block with uprights of 0.02091. Where they and the top's round are used up, or enough of
-/// them is left, it is hollowed far out as at the origin. By 0.0209 it is not, there or here: 1e-5
-/// of the uprights is left.
+/// them is left, it is hollowed far out as at the origin. By 0.0209, where 1e-5 of the uprights is
+/// left and stays (D190), it is hollowed at the origin alone.
 #[test]
 fn rounds_used_up_together_go_far_out_as_at_the_origin() {
     for at in [[0.0; 3], [1e5, -2e5, 5e4]] {
@@ -174,6 +174,11 @@ fn rounds_used_up_together_go_far_out_as_at_the_origin() {
             let (made, said) = hollowed(&body, low, t).unwrap();
             assert_eq!((made.faces().len(), said), (faces, 0), "{at:?} {t}");
         }
-        assert!(hollowed(&body, low, 0.0209).is_err(), "{at:?}");
+        let left = hollowed(&body, low, 0.0209).map(|(made, said)| (made.faces().len(), said));
+        if at == [0.0; 3] {
+            assert_eq!(left, Ok((27, 0)));
+        } else {
+            assert!(left.is_err(), "{at:?}");
+        }
     }
 }
