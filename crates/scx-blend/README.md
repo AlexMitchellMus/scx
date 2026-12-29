@@ -37,6 +37,30 @@ Fillets and chamfers on the edges of a body.
 To find or remove fillets that are already on a body, use the `blend` module of
 [scx-local](../scx-local/README.md).
 
+## Contact on a curved full round
+
+Give `blend_full` one `FullAsk` with a face on each side and a middle face.
+On an open strip with two parallel plane cuts, a translated section on planes
+and cylinders can give a cylinder. Circular rims can give a torus. The edge
+builder trims the two halves against the original ends. This path requires
+one four-sided loop on each support. A contact beyond a cut is measured
+on the extended support and is not an extra piece of wall.
+
+Read `BlendedFull.contact_bounds` in side A, side B, middle order. Each
+length bounds the absolute difference between the centre's signed distance
+to that support and the signed ball radius. The bound covers the chords of
+the trace and the centre paths of the actual cylinders or tori returned.
+A missing entry (`None` on other construction paths) gives no such number.
+
+For a trace alone, `full_trace::bounded` interpolates centre and radius
+linearly between stations. It encloses the radial error over each span
+with interval arithmetic, solving for another station if necessary.
+For a cylinder the squared radial distance minus the squared target is
+quadratic. All three Bernstein coefficients matter, even when both ends
+are exact. An unproved contact names the support in `Failure::Unproved`.
+This check also works for changing radii. A general varying-radius fitted
+surface still needs its own proof and trims. The builder refuses that case.
+
 ## How it fits
 
 - Builds on [scx-num](../scx-num/README.md), [scx-nurbs](../scx-nurbs/README.md),

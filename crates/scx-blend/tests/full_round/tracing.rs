@@ -3,10 +3,11 @@
 
 use super::*;
 use crate::sc::b3::{edge_at, frame, full_clean, p3, with_cx};
-use scx_blend::full_trace::{Failure, Trace, trace};
+use scx_blend::full_trace::{Failure, Trace, bounded, trace};
 use scx_blend::{Bend, FullAsk, FullError, blend_full};
 use scx_boolean::{Tool, split_faces};
 use scx_brep::FaceId;
+use scx_brep::op::Outcome;
 use scx_surface::{Plane, Surface};
 
 fn faces(b: &Brep, y: [f64; 2], z: f64) -> [FaceId; 3] {
@@ -250,6 +251,35 @@ fn cylindrical_walls_along_the_run_give_a_translated_round() {
         };
         close(radius.mm(), 215. / 32.);
         assert_eq!(ask.edges.len(), 2);
+        // Integrate the difference of the two circular segments above
+        // their common tangent point. Neither volume comes from the trace.
+        let r = 215.0 / 32.0;
+        let y = 10.0 + 26.0 * (10.0 - r) / (26.0 - r);
+        let area = |a: f64, h: f64| (h * (a * a - h * h).sqrt() + a * a * fmath::asin(h / a)) * 0.5;
+        let old = area(26.0, 10.0) - area(26.0, y - 10.0) - 19.0 * (20.0 - y);
+        let new = area(r, r) - area(r, y - (20.0 - r));
+        let removed = 80.0 * (old - new);
+        close(removed, 417.232_789_660_18);
+        let built = with_cx(|cx| blend_full(&body, &[request(ids)], cx)).unwrap();
+        full_clean(built.body(), "the two cylindrical walls");
+        close(vol(&body) - vol(built.body()), removed);
+        assert!(
+            built
+                .contact_bounds
+                .unwrap()
+                .iter()
+                .all(|b| b.mm() <= body.resolution().zone().mm())
+        );
+        assert!(built.made.iter().all(|m| m.between()[1] == ids[2]));
+        for made in &built.made {
+            let Surface::Cylinder(c) = built.body().face(made.face()).unwrap().surface() else {
+                panic!("straight centre line")
+            };
+            close(c.radius().mm(), r);
+            let p = c.frame().origin();
+            close(p.x, 0.0);
+            close(p.y, 20.0 - r);
+        }
     }
 }
 
@@ -277,6 +307,24 @@ fn a_curved_wall_gives_the_three_tangent_feet_in_either_order() {
     for ids in [[a, c, m], [c, a, m]] {
         let traced = path(&b, ids);
         assert!(traced.rounds.is_none());
+        // The variable-radius chord has a certified radial error even
+        // though it does not define a constant-radius edge round.
+        let proof = bounded(&b, &request(ids), &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let limit = b.resolution().zone().mm();
+        assert!(proof.contact_bounds.iter().all(|e| e.mm() <= limit));
+        let arc = usize::from(ids[1] == c);
+        for span in proof.trace.stations.windows(2) {
+            for t in [0.125, 0.375, 0.875] {
+                let p = span[0].centre + (span[1].centre - span[0].centre) * t;
+                let r = span[0].radius.mm() * (1.0 - t) + span[1].radius.mm() * t;
+                let from_axis = (p.x * p.x + (p.y + 10.0) * (p.y + 10.0)).sqrt();
+                let mut errors = [(p.y - r).abs(), (p.y - r).abs(), (20.0 - p.z - r).abs()];
+                errors[arc] = (25.0 - from_axis - r).abs();
+                for (error, bound) in errors.into_iter().zip(proof.contact_bounds) {
+                    assert!(error <= bound.mm() + 1e-13);
+                }
+            }
+        }
         assert!(matches!(
             with_cx(|cx| blend_full(&b, &[request(ids)], cx)),
             Err(FullError::NotFlat { face }) if face == c
@@ -373,4 +421,69 @@ fn a_kink_a_missing_wall_or_a_spent_budget_is_not_a_trace() {
         trace(&b, &groups, &mut budget, &stop).unwrap_err(),
         Failure::Stopped
     );
+}
+
+/// A genuinely curved centre line. The middle runs on the circle R26,
+/// the side planes are 4 apart. The contact on the middle reaches each
+/// end before either plane contact does. Trim the torus at x = ±10.
+#[test]
+fn a_curved_centre_line_builds_a_bounded_face_between_parallel_cuts() {
+    let b = extruded(
+        vec![
+            Segment::line(p2(-10., 0.), p2(10., 0.)),
+            Segment::line(p2(10., 0.), p2(10., 24.)),
+            Segment::arc(
+                p2(0., 0.),
+                p2(10., 24.),
+                p2(-10., 24.),
+                scx_planar::Sense::Forward,
+            ),
+            Segment::line(p2(-10., 24.), p2(-10., 0.)),
+        ],
+        &Frame::WORLD,
+        0.,
+        4.,
+    );
+    let [a, c, m] = at_rims(&b, [0., 4.].map(|z| p3(0., 26., z)));
+    for ids in [[a, c, m], [c, a, m]] {
+        let ask = request(ids);
+        let out = with_cx(|cx| blend_full(&b, std::slice::from_ref(&ask), cx)).unwrap();
+        full_clean(out.body(), "round on the open arc");
+        let bounds = out.contact_bounds.unwrap();
+        assert!(
+            bounds
+                .iter()
+                .all(|e| e.mm().is_finite() && e.mm() <= b.resolution().zone().mm())
+        );
+        assert!(bounds[2].mm() > 0.0);
+        assert_eq!(out.radii, vec![[mm(2.0); 2]]);
+        assert!(!out.made.is_empty());
+        for made in &out.made {
+            let Surface::Torus(t) = out.body().face(made.face()).unwrap().surface() else {
+                panic!("a circular centre line")
+            };
+            close(t.major().mm(), 24.0);
+            close(t.minor().mm(), 2.0);
+            close(t.frame().origin().z, 2.0);
+            assert_eq!(made.between()[1], m);
+        }
+        // A(r) = 10 sqrt(r²-100) + r² asin(10/r) is the plan area.
+        // Integrate A(26) - A(24+sqrt(4-z²)) over -2 <= z <= 2
+        // using z = 2 sin(t). 24 and 48 point quadrature agree to 1e-11.
+        assert!((vol(&b) - vol(out.body()) - 35.280_004_493_598).abs() < 1e-5);
+        let mut budget = Budget::unlimited();
+        let stop = Stop::new();
+        let checked = bounded(&b, &ask, &mut budget, &stop).unwrap();
+        let mut short = Budget::new(budget.used() - 1);
+        assert!(matches!(
+            bounded(&b, &ask, &mut short, &stop),
+            Err(Failure::Exhausted(_))
+        ));
+        stop.set();
+        assert_eq!(
+            bounded(&b, &ask, &mut budget, &stop).unwrap_err(),
+            Failure::Stopped
+        );
+        assert!(checked.trace.stations.iter().any(|s| s.beyond_end[2]));
+    }
 }

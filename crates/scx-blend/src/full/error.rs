@@ -117,7 +117,7 @@ pub enum FullError {
         /// The first face past the one read.
         face: FaceId,
     },
-    /// The contacts of a split wall could not be followed.
+    /// The contacts of a full round could not be followed.
     Trace(crate::full_trace::Failure),
     /// A curve's extent was not read.
     Curve(CurveError),
@@ -271,7 +271,7 @@ impl fmt::Display for FullError {
                     "these faces do not form a supported split wall or middle"
                 )
             }
-            Self::Trace(e) => write!(f, "the split wall could not be traced: {e}"),
+            Self::Trace(e) => write!(f, "the full round could not be traced: {e}"),
             Self::Curve(e) => write!(f, "an edge's extent is not read: {e}"),
             Self::Blend(e) => write!(f, "the middle face's edges are not rounded: {e}"),
             Self::NotPlaced => write!(f, "a face made is of none of the edges asked"),
