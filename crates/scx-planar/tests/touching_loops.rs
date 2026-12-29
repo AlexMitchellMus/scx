@@ -144,21 +144,102 @@ fn an_outline_that_touches_its_own_side_shuts_a_hole_off() {
     assert_eq!(region.holes().len(), 1);
 }
 
-/// A gap or an overlap of less than the resolution is a touch; a wall of more is a wall, and one of
-/// exactly the resolution, which no rounded reading tells from less, is refused as before. An overlap
-/// of more is two loops that cross.
+/// A gap or an overlap the drawing has, under the resolution, is no touch: to close it would move a
+/// side. Refused, as one of exactly the resolution is; a wall of more is a wall, and an overlap of
+/// more is two loops that cross.
 #[test]
-fn a_gap_under_the_resolution_is_a_touch() {
-    let with = |gap: f64| drawn(vec![slot(), circle(33.0, 29.0 + gap, 5.0, 0.0)]);
-    for gap in [1e-12, 1e-9, 1e-7, 5e-6, 9.9e-6] {
+fn a_gap_under_the_resolution_is_refused() {
+    let with = |gap: f64| {
+        let on_slot = drawn(vec![slot(), circle(33.0, 29.0 + gap, 5.0, 0.0)]);
+        let circles = drawn(vec![
+            circle(36.0 + gap, 20.0, 2.0, 0.4),
+            circle(24.0, 20.0, 10.0, PI),
+        ]);
+        [on_slot, circles]
+    };
+    for gap in [1e-11, 1e-9, 1e-7, 5e-6, 9.9e-6] {
         for gap in [gap, -gap] {
-            let drawn = with(gap).unwrap_or_else(|e| panic!("gap {gap}: {e}"));
-            assert_eq!(drawn.region().pinches().len(), 1, "gap {gap}");
+            for got in with(gap) {
+                // an overlap can be proved to cross
+                let crosses = matches!(got, Err(PlanarError::Crossing { .. })) && gap < 0.0;
+                let touches = matches!(got, Err(PlanarError::Touching { .. }));
+                assert!(crosses || touches, "gap {gap}: {got:?}");
+            }
         }
     }
-    assert!(matches!(with(1e-5), Err(PlanarError::Touching { .. })));
-    assert!(with(1.01e-5).unwrap().region().pinches().is_empty());
-    assert!(matches!(with(-1.1e-5), Err(PlanarError::Crossing { .. })));
+    for got in with(1e-5) {
+        assert!(matches!(got, Err(PlanarError::Touching { .. })));
+    }
+    for got in with(1.01e-5) {
+        assert!(got.unwrap().region().pinches().is_empty());
+    }
+    for got in with(-1.1e-5) {
+        assert!(matches!(got, Err(PlanarError::Crossing { .. })));
+    }
+}
+
+/// Neither where a circle starts nor which is given first says where the touch is, or what the
+/// region bounds.
+#[test]
+fn a_touch_is_the_same_from_every_seam_and_order() {
+    let seams = [0.0, 0.4, 0.6131, PI / 2.0, PI, -PI / 2.0];
+    for a in seams {
+        for b in seams {
+            let (small, large) = (circle(36.0, 20.0, 2.0, a), circle(24.0, 20.0, 10.0, b));
+            for holes in [vec![small.clone(), large.clone()], vec![large, small]] {
+                let region = drawn(holes).unwrap().into_region().unwrap();
+                assert_eq!(region.pinches(), &[p(34.0, 20.0)], "seams {a} {b}");
+                let area = 4000.0 - 104.0 * PI;
+                assert!((region.area() - area).abs() < 1e-11, "seams {a} {b}");
+            }
+        }
+    }
+}
+
+/// Many touches, each on its own: every one is found.
+#[test]
+fn many_pairs_that_touch_are_each_pinched() {
+    let side = 20;
+    let outline = poly(&[(0.0, 0.0), (240.0, 0.0), (240.0, 120.0), (0.0, 120.0)]);
+    let holes = (0..side * side).flat_map(|k| {
+        let (x, y) = (12.0 * f64::from(k % side), 6.0 * f64::from(k / side));
+        [
+            circle(x + 3.0, y + 3.0, 2.0, 0.4),
+            circle(x + 7.0, y + 3.0, 2.0, 2.0),
+        ]
+    });
+    let drawn = Region::drawn(outline, holes.collect(), Resolution::default()).unwrap();
+    assert_eq!(drawn.region().pinches().len(), 400);
+    let area = 28_800.0 - 3200.0 * PI;
+    assert!((drawn.region().area() - area).abs() < 1e-8);
+}
+
+/// Hatching whose boxes all overlap has more pairs than touches are looked for among: the region is
+/// still built, and one touch in it is refused as before instead of being given a vertex.
+#[test]
+fn a_touch_among_too_many_pairs_is_refused() {
+    let outline = || poly(&[(0.0, 0.0), (200.0, 0.0), (200.0, 100.0), (0.0, 100.0)]);
+    let hatch = |lines: i32| -> Vec<Vec<Segment>> {
+        let line = |k: i32| {
+            let x = 10.0 + 0.1 * f64::from(k);
+            poly(&[
+                (x, 10.0),
+                (x + 0.05, 10.0),
+                (x + 80.05, 90.0),
+                (x + 80.0, 90.0),
+            ])
+        };
+        (0..lines).map(line).collect()
+    };
+    let touch = [circle(170.0, 20.0, 5.0, 0.0), circle(180.0, 20.0, 5.0, 0.0)];
+    let with = |lines: i32, touch: &[Vec<Segment>]| {
+        let holes = hatch(lines).into_iter().chain(touch.iter().cloned());
+        Region::drawn(outline(), holes.collect(), Resolution::default())
+    };
+    assert_eq!(with(20, &touch).unwrap().region().pinches().len(), 1);
+    assert!(with(400, &[]).is_ok());
+    let got = with(400, &touch);
+    assert!(matches!(got, Err(PlanarError::Touching { .. })), "{got:?}");
 }
 
 /// A curve of another kind: a cubic whose middle meets the slot's side.

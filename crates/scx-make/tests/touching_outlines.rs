@@ -25,7 +25,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_planar::{Drawn, Region, Segment};
+use scx_planar::{Drawn, PlanarError, Region, Segment};
 use scx_surface::Surface;
 
 const H: f64 = 6.0;
@@ -317,32 +317,44 @@ fn the_holes_cut_one_by_one_leave_the_same_solid() {
     }
 }
 
-/// A gap or an overlap under the resolution, as a sketch's solver leaves one: a touch, the solid
-/// within the resolution of the one drawn, every circle still one wall.
+/// Two circles, the touch the start of neither: wherever each starts and whichever is given first,
+/// the edge stands at the one point, the region's area by the height is the solid's volume, and both
+/// are the closed form's. With a gap or an overlap under the resolution there is no region to extrude.
 #[test]
-fn outlines_that_touch_within_the_resolution_extrude_to_one_solid() {
+fn seams_and_order_leave_the_solid_as_it_is() {
     let res = Document::default().resolution();
-    for gap in [1e-12, 1e-9, 1e-7, 5e-6, 9.9e-6] {
-        for gap in [gap, -gap] {
-            let on_slot = vec![HOME.slot(), HOME.circle([33.0, 29.0 + gap], 5.0, 0.0)];
-            let circles = vec![
-                HOME.circle([20.0, 20.0], 6.0, 0.0),
-                HOME.circle([31.0 + gap, 20.0], 5.0, 1.0),
-            ];
-            let slot = 22.0 * 8.0 + 41.0 * PI;
-            for (holes, cut, walls) in [(on_slot, slot, 10), (circles, 61.0 * PI, 6)] {
-                let drawn = Region::drawn(HOME.plate(), holes, res).unwrap();
-                let span = Span::new(Length::ZERO, Length::from_mm(H));
-                for joined in [false, true] {
-                    let what = format!("gap {gap}");
-                    let body = with_cx(Proofs::Prove, |cx| made(&drawn, span, joined, &what, cx));
-                    assert_eq!(body.faces().len(), walls + 2, "{what}");
-                    // No wall stands off by more than the gap: those beside the touch are the
-                    // slot's side, 22 long, or two circles, 22 pi round.
-                    let off = volume(&body) - (4000.0 - cut) * H;
-                    let most = gap.abs() * 22.0 * PI * H + 1e-8;
-                    assert!(off.abs() <= most, "{what}: {off}, at most {most}");
+    let truth = 4000.0 - 104.0 * PI;
+    let holes = |gap: f64, a: f64, b: f64| {
+        let small = HOME.circle([36.0 + gap, 20.0], 2.0, a);
+        let large = HOME.circle([24.0, 20.0], 10.0, b);
+        [vec![small.clone(), large.clone()], vec![large, small]]
+    };
+    for (a, b) in [(0.4, 0.0), (0.4, PI), (PI, 0.0), (0.0, PI), (2.0, -1.0)] {
+        for holes in holes(0.0, a, b) {
+            let drawn = Region::drawn(HOME.plate(), holes, res).unwrap();
+            let area = drawn.region().area();
+            assert!((area - truth).abs() < 1e-11, "seams {a} {b}: {area}");
+            let span = Span::new(Length::ZERO, Length::from_mm(H));
+            for joined in [false, true] {
+                let what = format!("seams {a} {b}");
+                let body = with_cx(Proofs::Prove, |cx| made(&drawn, span, joined, &what, cx));
+                let v = volume(&body);
+                assert!((v - area * H).abs() < 1e-8, "{what}: {v}, area {area}");
+                assert_eq!(body.faces().len(), 8, "{what}");
+                let edge = body.edges().find(|e| e.fins().len() > 2).unwrap();
+                for v in edge.ends() {
+                    let p = body.vertex(v).unwrap().point();
+                    assert_eq!((p.x, p.y), (34.0, 20.0), "{what}");
                 }
+            }
+        }
+        for gap in [1e-9, -1e-9, 5e-6, -5e-6] {
+            for holes in holes(gap, a, b) {
+                let got = Region::drawn(HOME.plate(), holes, res);
+                // an overlap can be proved to cross
+                let crosses = matches!(got, Err(PlanarError::Crossing { .. })) && gap < 0.0;
+                let touches = matches!(got, Err(PlanarError::Touching { .. }));
+                assert!(crosses || touches, "gap {gap}: {got:?}");
             }
         }
     }
