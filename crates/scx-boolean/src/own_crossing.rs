@@ -558,7 +558,8 @@ impl OwnCrossings {
     /// # Errors
     ///
     /// The budget spent or a stop asked.
-    // perf: one pass over the face's edges, once a face; a unit an edge.
+    // perf: once a face, however many pairs it is in: two passes over its edges, for the straight seams and for the
+    // widest record. A unit an edge pays for both.
     fn wall(
         &mut self,
         ops: Operands<'_>,
@@ -721,6 +722,36 @@ impl OwnCrossings {
                     .is_some_and(|w| w.contains(&f))
             })
             .map(|(_, at)| at.as_slice())
+    }
+
+    /// Whether the seam `e` of `side` and the edge `x` of the other side, a seam too, cross each other's walls at one
+    /// place by `p`: two seams at one angle beside the walls' common normal meet on a branch of the section. Each is
+    /// apart from the other's wall but for its own crossings ([`Self::pierced`]), and where those are within `reach`
+    /// of each other and of `p`, the two seams and the section meet in one point, which is on both.
+    // perf: a map lookup each, two crossings at most each, only for a seam beside what bounds a wall it is apart from.
+    pub(crate) fn cross_at_one(
+        &self,
+        ops: Operands<'_>,
+        side: Side,
+        [e, x]: [EdgeId; 2],
+        p: Point3,
+        reach: f64,
+    ) -> bool {
+        let told = |side: Side, e: EdgeId, x: EdgeId| {
+            let line = ops.of(side).edge(e).and_then(|ed| match ed.shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Line(l),
+                    ..
+                } => Some(l),
+                _ => None,
+            });
+            let wall = (ops.of(side.other()).edge(x)).and_then(|x| Some(x.fins().next()?.face));
+            let at = wall.and_then(|f| self.pierced(side, e, f));
+            line.into_iter()
+                .flat_map(move |l| at.unwrap_or_default().iter().map(|&t| l.point(t)))
+                .filter(move |q| q.distance(p) <= reach)
+        };
+        told(side, e, x).any(|q| told(side.other(), x, e).any(|w| w.distance(q) <= reach))
     }
 
     /// Whether a point on `on`, the entities of each side through it, is where a seam of one of the

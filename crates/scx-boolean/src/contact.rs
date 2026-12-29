@@ -5733,6 +5733,8 @@ fn on_face(
                 // the axes, dropped).
                 // PF6253: a seam through the face beside its rim, apart from the wall that rim
                 // bounds, is on neither the rim nor a vertex of it.
+                // PF9974: but where that rim is a seam that crosses this one's wall at the same place, the
+                // two and the section meet in it, and the point is on both.
                 // PF7022: but where both walls end in a chamfer there, the two chamfers' own edges cross
                 // the curve the lens closes on, and may cross it at one place by both corners.
                 let past_both = touched.apart().meets_past_both(side, ed, fc);
@@ -5745,6 +5747,7 @@ fn on_face(
                             let rim = ops.of(fside).edge(x.0);
                             let walls = rim.iter().flat_map(|r| r.fins()).map(|fin| fin.face);
                             !touched.apart().edge(side, e, walls)
+                                || (touched.apart()).cross_at_one(ops, side, [e, x.0], point, x.3)
                         });
                         list.is_empty()
                     }

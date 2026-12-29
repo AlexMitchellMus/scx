@@ -613,3 +613,42 @@ fn the_seams_of_two_leaning_bars_at_one_neck_are_read_together() {
         }
     }
 }
+
+/// PF9974: two bars of one radius square to each other on axes that meet, their seams beside the node on top at one
+/// angle, either way round. Both seams cross the section on one of its branches at the same point, and dip into the
+/// other bar by less than the resolution before that. The point was on neither: each seam is apart from the other
+/// bar's wall but for its own crossings, and there the other's seam was taken for a part of that wall. The common part
+/// and the union were refused, `the pcurve writer refused a traced loop`. The last pair's crossings are 7.4e-6 apart,
+/// within the resolution, and are one point too.
+#[test]
+fn two_seams_that_cross_the_section_at_one_point_are_cut_there() {
+    for (r, a, b) in [
+        (1.0, 5.236e-4, 5.236e-4),
+        (1.0, 5.236e-4, -5.236e-4),
+        (12.0, 1e-3, 1e-3),
+        (4.0, 1.7e-3, 1.7e-3 + 1.3e-6),
+    ] {
+        let rod = 6.0 * core::f64::consts::PI * r * r * r;
+        let common = 16.0 * r * r * r / 3.0;
+        let x = bar(r, Vec3::X, Vec3::Z, 0.0, a);
+        let y = bar(r, Vec3::Y, Vec3::Z, 0.0, b);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (op, want) in [
+                (BooleanOp::Intersect, common),
+                (BooleanOp::Union, 2.0 * rod - common),
+            ] {
+                let what = format!("r {r}, seams {a} and {b}, {op:?}, {proofs:?}");
+                let body = with(proofs, |cx| boolean(&x, &y, op, cx))
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                    .body;
+                let found = with(Proofs::Prove, |cx| check(&body, cx, Scope::Full)).unwrap();
+                assert!(found.is_clean(), "{what}: {found:?}");
+                let mut budget = Budget::unlimited();
+                let to = RelAccuracy::new(1e-9).unwrap();
+                let v = volume(&body, to, &mut Scratch::new(), &mut budget, &Stop::new());
+                let v = v.unwrap_or_else(|e| panic!("{what}: {e:?}")).value;
+                assert!((v - want).abs() < 1e-8 * want, "{what}: {v} against {want}");
+            }
+        }
+    }
+}
