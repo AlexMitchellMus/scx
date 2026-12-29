@@ -2922,15 +2922,10 @@ pub fn carried(
         let Some(from) = from else {
             return k.kept(id).into_iter().map(Into::into).collect();
         };
-        let origin = Origin::Operand(from, id.into());
-        let made = k.created.iter().filter(|(_, o)| o.contains(origin));
-        let took = k.merged.iter().filter(|m| m.taken.contains(&origin));
         let on = |c: &&crate::Coincidence<I>| c.operand == from && c.entity == id;
-        let mut out: Vec<Entity> = made
-            .map(|(y, _)| (*y).into())
-            .chain(took.map(|m| m.survivor.into()))
-            .chain(k.coincident.iter().filter(on).map(|c| c.onto.into()))
-            .collect();
+        let onto = k.coincident.iter().filter(on).map(|c| c.onto);
+        let became = k.from_operand(from, id).chain(onto);
+        let mut out: Vec<Entity> = became.map(Into::into).collect();
         out.sort_unstable();
         out.dedup();
         out

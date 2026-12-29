@@ -5,7 +5,7 @@
 
 **Purpose:** The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both.
 
-**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 790 (790 with a doc comment)
+**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 791 (791 with a doc comment)
 
 ### Entry-point functions
 
@@ -318,6 +318,7 @@
 | `EntityChanges::origins` | `fn origins(&self, id: I) -> Option<&Origins>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | The origins of the new entity `id`. |
 | `EntityChanges::touch` | `fn touch(&self, id: I) -> Option<Touch>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | How the kept entity `id` was touched. |
 | `EntityChanges::kept` | `fn kept(&self, id: I) -> Vec<I>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | Every entity of the edited body's kind that `id`, an entity of the body the edit was given, went to, each once: `id` while it is live (neither removed nor absorbed; a split keeps `id` on one piece), the entity it merged into, each piece of its split, each new entity that names it as an origin, and each survivor that took in a piece of it (`Merge::taken`: where such a piece is all that is left, `id` is removed and no split lists it). |
+| `EntityChanges::from_operand` | `fn from_operand(&self, operand: Operand, id: I) -> impl Iterator<Item = I> + '_` | [changes.rs](../../crates/scx-brep/src/changes.rs) | Every entity of the result that `id`, an entity of the operand `operand`, went to, each once: each new entity that names it as an origin, then each survivor that took in a piece of it (`Merge::taken`), both in the order of their ids. |
 | `EntityChanges::kept_index` | `fn kept_index<E>(&self, mut charge: impl FnMut(usize) -> Result<(), E>) -> Result<KeptIndex<I>, E>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | `EntityChanges::kept` for many entities: the records read once, where `kept` searches them all for each. |
 | `EntityChanges::split_of` | `fn split_of(&self, from: I) -> Option<&Split<I>>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | The split of `from`. |
 | `EntityChanges::map_origins` | `fn map_origins(&mut self, mut map: impl FnMut(Origin) -> Vec<Origin>)` | [changes.rs](../../crates/scx-brep/src/changes.rs) | Replace every origin in `created` and `merged` (`Merge::taken`) with what `map` returns, maintaining canonical ordering and `Merge::taken` invariants, and clear `coincident`. |
