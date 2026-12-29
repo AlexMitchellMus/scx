@@ -102,6 +102,7 @@ mod moved_past_wider_upright;
 mod moved_pole;
 mod moved_round;
 mod moved_round_mitre;
+mod moved_with_rounds;
 mod near_records;
 mod net_cap_on_its_ends;
 mod notch_mouth;
