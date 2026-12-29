@@ -413,6 +413,30 @@ impl Region {
         Self::build(outer, holes, res, false)
     }
 
+    /// [`Region::new`] for a caller that pays for its work: `go_on` is asked for every segment
+    /// before anything is read of them, and as the pairs of segments that may touch are looked for
+    /// and settled, a list that can grow as the square of the segments.
+    ///
+    /// # Errors
+    ///
+    /// The outer error is `go_on`'s, given as soon as it fails; the inner is as [`Region::new`]'s.
+    pub fn new_until<E>(
+        outer: Vec<Segment>,
+        holes: Vec<Vec<Segment>>,
+        res: Resolution,
+        mut go_on: impl FnMut() -> Result<(), E>,
+    ) -> Result<Result<Self, PlanarError>, E> {
+        for _ in outer.iter().chain(holes.iter().flatten()) {
+            go_on()?;
+        }
+        let mut pay = |units: u64| (0..units).try_for_each(|_| go_on());
+        match Self::paid(outer, holes, res, false, &mut pay) {
+            Ok(region) => Ok(Ok(region)),
+            Err(Halt::Refused(why)) => Ok(Err(why)),
+            Err(Halt::Ended(e)) => Err(e),
+        }
+    }
+
     /// [`Region::new`], where loops may also meet at pinches (PF1656): a hole touching the
     /// outer loop, or another hole, at one point. A pinch is a point exactly where a segment
     /// of each of two or more loops starts, each loop passing it once (the pin's

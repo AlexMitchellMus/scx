@@ -14,15 +14,16 @@
 //! - **The band's far edge** is the loop moved `width` into the face (to its left, the face
 //!   being on the left of its boundary), each line and arc moved and the corners of lines
 //!   extended or cut back to their crossing (a mitre). An arc moves along its radius; an arc
-//!   meeting another edge at a corner, or one whose offset closes it, is refused.
+//!   meeting another edge at a corner, and an arc or a line that the offset closes, are refused,
+//!   and so is a far edge that crosses itself.
 //! - **Where the far edge lies** against the face's other loop is decided by
 //!   [`scx_planar::placement`]: clear of it on the face's side (the rest of the face is the
 //!   strip between), or past it (the band overhangs and the rest is the underside of the
 //!   overhang, facing the other way). A far edge along the other loop everywhere
 //!   ([`LipCause::BandFillsRim`]) or meeting it in places only
 //!   ([`LipCause::BandCrossesRim`]) leaves no sound face beside the band: refused.
-//! - **The result** is a proved body: [`exit_since`](crate::exit_since) runs the contract on
-//!   it, so a wrong placement is a refused body, never an unproved one. Nothing is owed.
+//! - **The result** is a proved body: the contract runs on it, on what the check of the far
+//!   edge left of the budget, so a wrong placement is a refused body, never an unproved one. Nothing is owed.
 //!
 //! [`rim_band`] gives the same band's footprint as a planar region (the band's loop and its
 //! far edge `free` beyond the loop's outside, so a groove cutter crosses the wall): lines and
@@ -48,10 +49,11 @@ use scx_brep::{
 };
 use scx_check::Contacts;
 use scx_curve::{Circle, Curve, Line};
+use scx_num::budget::{Budget, Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{LoopPlacement, PlacementError, Region, Segment, placement};
@@ -59,7 +61,7 @@ use scx_surface::{Cylinder, Plane, Surface};
 
 use crate::error::Feature;
 use crate::error::{Caused, FeatureError, Stage, StepName};
-use crate::exit::{Featured, exit_since};
+use crate::exit::{Featured, exit_spending};
 
 /// Which of the rim face's two loops the band runs along.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -111,6 +113,9 @@ pub enum LipCause {
     ZeroEdge,
     /// The offset closes an arc of the loop: the band is wider than its radius.
     OffsetClosesArc,
+    /// The offset closes an edge of the loop: the corners at its ends take its length, or leave
+    /// less of it than the resolution.
+    OffsetClosesEdge,
     /// Two edges at a corner are parallel, so their offsets have no crossing.
     ParallelEdges,
     /// An arc meets another edge at a corner that is not tangent (pin: unsupported).
@@ -127,10 +132,26 @@ pub enum LipCause {
     Placement(PlacementError),
     /// A profile of the band is not a region (it crosses itself).
     Profile,
+    /// The step's budget ran out while the band's far edge was checked against itself.
+    Exhausted(Exhausted),
+    /// The caller stopped the operation.
+    Cancelled,
     /// Writing the band's faces failed (the draft refused).
     Build,
     /// The edited body did not finish.
     Finish(FinishCause),
+}
+
+impl From<Exhausted> for LipCause {
+    fn from(e: Exhausted) -> Self {
+        Self::Exhausted(e)
+    }
+}
+
+impl From<Stopped> for LipCause {
+    fn from(_: Stopped) -> Self {
+        Self::Cancelled
+    }
 }
 
 impl Caused for LipCause {
@@ -142,12 +163,15 @@ impl Caused for LipCause {
             | Self::NotARim
             | Self::ZeroEdge
             | Self::OffsetClosesArc
+            | Self::OffsetClosesEdge
             | Self::ParallelEdges
             | Self::ArcOffPlane
             | Self::BandFillsRim
             | Self::BandCrossesRim
             | Self::Profile => ErrorKind::Refused,
             Self::ArcAtCorner | Self::RimCurve(_) | Self::Placement(_) => ErrorKind::Unsupported,
+            Self::Exhausted(e) => e.kind(),
+            Self::Cancelled => ErrorKind::Cancelled,
             Self::Build | Self::Finish(_) => ErrorKind::Defect,
         }
     }
@@ -160,6 +184,7 @@ impl Caused for LipCause {
             Self::NotARim => "not_a_rim",
             Self::ZeroEdge => "zero_edge",
             Self::OffsetClosesArc => "offset_closes_arc",
+            Self::OffsetClosesEdge => "offset_closes_edge",
             Self::ParallelEdges => "parallel_edges",
             Self::ArcAtCorner => "arc_at_corner",
             Self::ArcOffPlane => "arc_off_plane",
@@ -168,6 +193,8 @@ impl Caused for LipCause {
             Self::BandCrossesRim => "band_crosses_rim",
             Self::Placement(_) => "placement",
             Self::Profile => "profile",
+            Self::Exhausted(e) => e.name(),
+            Self::Cancelled => "cancelled",
             Self::Build => "build",
             Self::Finish(_) => "finish",
         }
@@ -227,7 +254,25 @@ impl Piece {
 
 /// The face's loop moved `w` into the face (to the left of its edges, as a face's boundary has
 /// its inside on the left), corners mitred where the offsets don't already meet.
-fn offset_loop(pieces: &[Piece], n: Vec3, w: f64, tol: f64) -> Result<Vec<Piece>, LipCause> {
+///
+/// Lines meet at the crossing of their offsets, unless they run on into each other; an end beside
+/// an arc meets one within `tol` of it. A line is closed where nothing is left of it, or less than
+/// `least`, the resolution: a side of just the resolution stays. What is left is the sum of moves
+/// along the line, each rounded at the coordinates' size and, at a corner, over the sine of its
+/// angle, so a side short of `least` by no more than that rounding is not less.
+fn offset_loop(
+    pieces: &[Piece],
+    n: Vec3,
+    w: f64,
+    tol: f64,
+    least: f64,
+) -> Result<Vec<Piece>, LipCause> {
+    let size = pieces
+        .iter()
+        .flat_map(|p| [p.a.length(), p.b.length()])
+        .fold(w.abs(), f64::max);
+    let grain = 16.0 * f64::EPSILON * size;
+    let mut unsure = vec![2.0 * grain; pieces.len()];
     let left = |a: Vec3, b: Vec3| n.cross(b - a).normalized();
     let mut out: Vec<Piece> = Vec::new();
     for p in pieces {
@@ -261,22 +306,19 @@ fn offset_loop(pieces: &[Piece], n: Vec3, w: f64, tol: f64) -> Result<Vec<Piece>
         let (Some(pi), Some(pj)) = (out.get(i).copied(), out.get(j).copied()) else {
             continue;
         };
-        if (pi.b - pj.a).length() < tol {
-            if let Some(x) = out.get_mut(j) {
-                x.a = pi.b;
-            }
+        let (Some(wi), Some(wj)) = (pieces.get(i), pieces.get(j)) else {
             continue;
-        }
+        };
+        let meet = (pi.b - pj.a).length() < tol;
+        // The ways the edges ran: a moved line keeps its own, but may have been cut to nothing at
+        // its other end.
+        let (d1, d2) = (wi.b - wi.a, wj.b - wj.a);
+        let cr = d1.cross(d2);
+        let sine = cr.length() / (d1.length() * d2.length());
         match (pi.arc, pj.arc) {
-            (None, None) => {
-                let (d1, d2) = (pi.b - pi.a, pj.b - pj.a);
-                let w0 = pj.a - pi.a;
-                let cr = d1.cross(d2);
-                let den = cr.length_squared();
-                if den < 1e-24 {
-                    return Err(LipCause::ParallelEdges);
-                }
-                let t = w0.cross(d2).dot(cr) / den;
+            // A crossing the numbers place to within the resolution.
+            (None, None) if sine * least > grain => {
+                let t = (pj.a - pi.a).cross(d2).dot(cr) / cr.length_squared();
                 let x = pi.a + d1 * t;
                 if let Some(e) = out.get_mut(i) {
                     e.b = x;
@@ -284,9 +326,29 @@ fn offset_loop(pieces: &[Piece], n: Vec3, w: f64, tol: f64) -> Result<Vec<Piece>
                 if let Some(e) = out.get_mut(j) {
                     e.a = x;
                 }
+                for k in [i, j] {
+                    if let Some(u) = unsure.get_mut(k) {
+                        *u += grain / sine;
+                    }
+                }
             }
-            _ => return Err(LipCause::ArcAtCorner),
+            // One line in two pieces, or a line and an arc along each other.
+            (None, None) if !meet || d1.dot(d2) <= 0.0 => return Err(LipCause::ParallelEdges),
+            _ if !meet => return Err(LipCause::ArcAtCorner),
+            _ => {
+                if let Some(x) = out.get_mut(j) {
+                    x.a = pi.b;
+                }
+            }
         }
+    }
+    let closed = |((was, is), unsure): ((&Piece, &Piece), &f64)| {
+        let d = was.b - was.a;
+        let left = (is.b - is.a).dot(d) / d.length();
+        was.arc.is_none() && (left <= 0.0 || left < least - unsure)
+    };
+    if pieces.iter().zip(&out).zip(&unsure).any(closed) {
+        return Err(LipCause::OffsetClosesEdge);
     }
     Ok(out)
 }
@@ -518,7 +580,9 @@ fn profile(frame: &Frame, pieces: &[Piece]) -> Vec<Segment> {
 /// [`LipCause`]: sizes that are not finite and positive ([`Size`](LipCause::Size)), a body
 /// that is not one shell, no planar face at `at`, a face that is no rim, a rim edge that is
 /// not a line or a circular arc, an offset the loop cannot take, and a footprint that is
-/// not a region.
+/// not a region. A footprint with a side of just the resolution is none yet
+/// ([`Profile`](LipCause::Profile), row PF11884), though [`raise_band`] raises that band where
+/// its corners round to no less.
 pub fn rim_band(
     body: &Brep,
     at: Point3,
@@ -532,13 +596,14 @@ pub fn rim_band(
     }
     let r = read_rim(body, vec3(at))?;
     let tol = (extent(body) * 1e-5).max(1e-7);
+    let least = doc.resolution().zone().mm();
     let along = match rim {
         Rim::Outer => &r.outer.0,
         Rim::Inner => &r.inner.0,
     };
     let plane = Frame::new(at, r.n, r.x).ok_or(LipCause::NoFace)?;
-    let into = profile(&plane, &offset_loop(along, r.n, width, tol)?);
-    let away = profile(&plane, &offset_loop(along, r.n, -free, tol)?);
+    let into = profile(&plane, &offset_loop(along, r.n, width, tol, least)?);
+    let away = profile(&plane, &offset_loop(along, r.n, -free, tol, least)?);
     let (outer, inner) = match rim {
         Rim::Outer => (away, into),
         Rim::Inner => (into, away),
@@ -720,13 +785,33 @@ fn plane_loops(
 /// [`FeatureError::Op`] with a [`LipCause`]: a width or height that is not above `1e-6` mm and
 /// finite at [`Stage::Params`]; a body that is not one shell, no planar face at the point, a
 /// face that is no rim, or a rim or offset the band cannot follow at [`Stage::Select`]; a band
-/// as wide as the rim or crossing its other loop in part at [`Stage::Select`]; the draft's
+/// whose far edge crosses itself, as wide as the rim or crossing its other loop in part at
+/// [`Stage::Select`]; the draft's
 /// refusals at [`Stage::Make`]. [`FeatureError::Contract`] when the result fails the contract.
+///
+/// The check of the far edge and the contract spend one budget, which the report states and a
+/// caller that meters its own ([`Cx::metered`]) is charged, also where the band is refused.
 pub fn raise_band(body: &Brep, lip: &Lip, cx: &mut Cx<'_>) -> Result<Featured<NoItems>, Failure> {
+    let mut budget = cx.budget();
+    let made = band_on(body, lip, &mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`raise_band`] on `budget`.
+fn band_on(
+    body: &Brep,
+    lip: &Lip,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Featured<NoItems>, Failure> {
     let (width, height) = (lip.width, lip.height);
     if !(width > 1e-6 && height > 1e-6 && width.is_finite() && height.is_finite()) {
         return Err(fail(Stage::Params, LipCause::Size));
     }
+    cx.stop
+        .check()
+        .map_err(|why| fail(Stage::Select, why.into()))?;
     if body.shells().filter(|s| s.region().is_solid()).count() != 1 {
         return Err(fail(Stage::Select, LipCause::NotOneShell));
     }
@@ -742,11 +827,30 @@ pub fn raise_band(body: &Brep, lip: &Lip, cx: &mut Cx<'_>) -> Result<Featured<No
     } else {
         (r.inner.clone(), r.outer.clone())
     };
-    let moved = offset_loop(&below, n, width, tol).map_err(sel)?;
+    // A unit for each edge before it is moved and copied, then as the check below goes.
+    let mut go_on = || -> Result<(), LipCause> {
+        cx.stop.check()?;
+        Ok(budget.charge(1)?)
+    };
+    for _ in &below {
+        go_on().map_err(sel)?;
+    }
+    let least = cx.doc.resolution().zone().mm();
+    let moved = offset_loop(&below, n, width, tol, least).map_err(sel)?;
     // Where the band's far edge lies against the face's other loop, from the two loops' exact
     // lines and arcs, loops within `tol` (from the body's size) meeting.
     let plane = Frame::new(lip.at, n, r.x).ok_or_else(|| sel(LipCause::NoFace))?;
     let (far, other_loop) = (profile(&plane, &moved), profile(&plane, &other_pieces));
+    // A far edge that crosses or touches itself bounds no band (across a neck, say). A region has
+    // no side and no gap of just the resolution and a band may: they are asked for less by what
+    // the corners' coordinates round to, and no more.
+    let reach = moved.iter().map(|p| p.a.length()).fold(size, f64::max);
+    let grain = (64.0 * f64::EPSILON * reach).min(1e-6 * least);
+    let hair =
+        Resolution::new(Length::from_mm(least - grain)).ok_or_else(|| sel(LipCause::Profile))?;
+    Region::new_until(far.clone(), Vec::new(), hair, go_on)
+        .map_err(sel)?
+        .map_err(|_| sel(LipCause::Profile))?;
     let placed = placement(&far, &other_loop, tol).map_err(|e| sel(LipCause::Placement(e)))?;
     // The band's edge follows the outer loop (the other is the hole) or the hole (the other is
     // the outer loop): it clears the other loop on the face's side, or reaches past it.
@@ -876,5 +980,5 @@ pub fn raise_band(body: &Brep, lip: &Lip, cx: &mut Cx<'_>) -> Result<Featured<No
         .finish(&cx.doc.clone())
         .map_err(|un| make(LipCause::Finish(un.cause)))?;
     let done = Done::new(brep, changes, Report::empty(0));
-    exit_since(Feature::Lip, body, done, cx, Contacts::Refused)
+    exit_spending(Feature::Lip, body, done, cx, Contacts::Refused, budget)
 }
