@@ -1576,6 +1576,156 @@ fn an_elliptic_footprint_past_the_band_takes_the_blend_as_it_is() {
     }
 }
 
+/// #2064. Cut the cube first, then replace the top and right side by the quarter
+/// cylinder about x = z = -10. Either end now has a rim with two distinct vertices.
+fn quarter_with_cut(tool: &Brep) -> Brep {
+    let b = op(&block([-10.0; 3], [20.0; 3]), tool, BooleanOp::Subtract);
+    round(&b, vec![pick(&b, [10.0, 0.0, 10.0])], 20.0)
+        .unwrap()
+        .done
+        .body
+}
+
+fn dimple(r: f64, z: f64) -> Brep {
+    made::sphere(&at([0.0, 0.0, z], UP), mm(r), &Document::default())
+        .unwrap()
+        .body
+}
+
+/// Volumes by sections along y. The section radius at distance d from the rounded
+/// end is 20 - r + sqrt(r² - (r - d)²) up to d = r, then 20. Subtract the lens
+/// with the ball's disc of radius sqrt(100 - y²), centres sqrt(829) apart.
+#[test]
+fn either_quarter_rim_keeps_the_dimple_until_the_round_removes_it() {
+    use scx_brep::op::{Cx, NoTrace, Proofs, Settings};
+    let b = quarter_with_cut(&dimple(10.0, 17.0));
+    let doc = Document::default();
+    for (y, r, want, faces, proofs) in [
+        (-10.0, 14.77, 5_044.599_187, 7, Proofs::Prove),
+        (-10.0, 15.0, 5_011.071_822, 7, Proofs::Prove),
+        (10.0, 15.0, 5_011.071_822, 7, Proofs::Prove),
+        (-10.0, 15.0, 5_011.071_822, 7, Proofs::Sample),
+        (-10.0, 17.0, 4_703.173_329, 7, Proofs::Prove),
+        (-10.0, 19.0, 4_365.811_731, 6, Proofs::Prove),
+    ] {
+        let ask = BlendAsk {
+            edges: vec![pick(&b, [4.142_136, y, 4.142_136])],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let out = blend(&b, &[ask], &mut cx).unwrap().done.body;
+        sound(&out);
+        assert_eq!(out.faces().count(), faces, "y {y}, r {r}, {proofs:?}");
+        assert_near_closed_form(volume_of(&out), want);
+    }
+}
+
+/// The other balls in #2064, 0.1 mm past their respective limits. The same
+/// sections give the volumes with centre distance hypot(10, z + 10).
+#[test]
+fn the_rim_round_follows_the_mouth_as_the_ball_gets_smaller() {
+    for (r, z, want) in [
+        (9.0, 16.0, 5_087.902_379),
+        (8.0, 15.0, 5_145.619_221),
+        (6.0, 13.0, 5_263.438_498),
+        (4.0, 11.5, 5_494.269_087),
+    ] {
+        let b = quarter_with_cut(&dimple(r, z));
+        let edge = pick(&b, [4.142_136, -10.0, 4.142_136]);
+        let gap = fmath::hypot(10.0, z + 10.0) - 20.0;
+        let limit = 10.0 + (r * r - gap * gap).sqrt();
+        let out = round(&b, vec![edge], limit + 0.1).unwrap().done.body;
+        sound(&out);
+        assert_near_closed_form(volume_of(&out), want);
+    }
+}
+
+/// The chamfer clears the ball altogether. The remaining quarter frustum runs
+/// from radius 5 to 20 in 15 mm, followed by 5 mm of the original cylinder.
+#[test]
+fn a_quarter_rim_chamfer_can_take_the_whole_dimple() {
+    let b = quarter_with_cut(&dimple(10.0, 17.0));
+    let ask = BlendAsk {
+        edges: vec![pick(&b, [4.142_136, -10.0, 4.142_136])],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(15.0))),
+        section: Section::Chord,
+    };
+    let out = blend(&b, &[ask], &mut PlainCx::new().cx(&Document::default()))
+        .unwrap()
+        .done
+        .body;
+    sound(&out);
+    assert_near_closed_form(volume_of(&out), PI * (2625.0 + 2000.0) / 4.0);
+}
+
+/// A blind drill r 4 from z = 2 through the top. Its mouth ends at y = 4,
+/// 14 mm from the rim. Integrate the wall height above the floor over the drill disc.
+#[test]
+fn a_quarter_rim_keeps_a_drilled_hole() {
+    let tool = cylinder([0.0, 0.0, 2.0], UP, 4.0, 12.0);
+    let b = quarter_with_cut(&tool);
+    let edge = pick(&b, [4.142_136, -10.0, 4.142_136]);
+    for (r, want) in [(14.01, 4_952.158_604), (15.0, 4_821.833_372)] {
+        let out = round(&b, vec![edge], r).unwrap().done.body;
+        sound(&out);
+        assert_near_closed_form(volume_of(&out), want);
+    }
+}
+
+/// Trim a drum to three different sweeps without a first round. The extra quarters
+/// each add the same volume and never touch the ball. Also cut the ball last.
+#[test]
+fn a_quarter_half_and_three_quarter_rim_keep_the_same_dimple() {
+    let drum = cylinder([-10.0; 3], [0.0, 1.0, 0.0], 20.0, 20.0);
+    let ball = dimple(10.0, 17.0);
+    for (corner, size, op_kind, quarters, want) in [
+        (
+            [-10.0, -15.0, -10.0],
+            [25.0, 30.0, 25.0],
+            BooleanOp::Intersect,
+            1,
+            5_011.071_822,
+        ),
+        (
+            [-35.0, -15.0, -10.0],
+            [50.0, 30.0, 25.0],
+            BooleanOp::Intersect,
+            2,
+            10_031.451_447,
+        ),
+        (
+            [-10.0, -15.0, -35.0],
+            [25.0, 30.0, 25.0],
+            BooleanOp::Subtract,
+            3,
+            15_051.831_071,
+        ),
+    ] {
+        let piece = op(&drum, &block(corner, size), op_kind);
+        let mid = f64::from(quarters) * PI / 4.0;
+        let roll = |b: &Brep| {
+            let edge = pick(
+                b,
+                [
+                    20.0 * fmath::cos(mid) - 10.0,
+                    -10.0,
+                    20.0 * fmath::sin(mid) - 10.0,
+                ],
+            );
+            round(b, vec![edge], 15.0).unwrap().done.body
+        };
+        let first = roll(&op(&piece, &ball, BooleanOp::Subtract));
+        let last = op(&roll(&piece), &ball, BooleanOp::Subtract);
+        sound(&first);
+        sound(&last);
+        assert_near_closed_form(volume_of(&first), want);
+        assert_near_closed_form(volume_of(&last), want);
+    }
+}
+
 /// A 20 x 10 cylinder with a blind radial hole r `r` along +y at height `zc`, from y 17 out
 /// through the side, its top rim rounded r 3.
 fn ring_with_radial_hole(zc: f64, r: f64) -> Result<Blended, InsertError> {

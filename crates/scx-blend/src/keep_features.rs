@@ -33,9 +33,10 @@
 //!
 //! **Decided before the blend** ([`ahead`]), on the pin's step 1 and the band's closed form:
 //! an asked edge whose round is the same in every section (of one size; a law's is read as
-//! below), either straight between two faces each a plane or a cylinder about a line along it, or a closed
-//! circle on a plane square to its axis whose other face turns about that axis (a rim); on
-//! each of its faces, a loop holding no asked edge whose rim edges are all concave (a boss) or
+//! below), either straight between two faces each a plane or a cylinder about a line along it,
+//! or a closed circle on a plane square to its axis whose other face turns about that axis
+//! (a rim), or an arc of such a rim for cuts on a cylinder under a convex blend of one size.
+//! On the support, a loop holding no asked edge whose rim edges are all concave (a boss) or
 //! all convex (a cut), its faces cut off from the rest of the body by the rim, or a cut that runs
 //! on through the body to other mouths, each told a hole in its face (row `PF8643`: its void goes
 //! from mouth to mouth, and each is run out); a support that is a net proved a plane or a cylinder
@@ -47,7 +48,8 @@
 //! line, for a rim strictly between the edge's circle and the contact's; on a cylinder along
 //! a straight edge, between its ends and on the far side from the axis of the plane through
 //! the edge and the contact ruling (the arc between them); on a cylinder or cone about a
-//! rim's axis, between the heights of the edge's circle and the contact's (PF1076). A law's
+//! rim's axis, between the heights of the edge's circle and the contact's (PF1076). For a
+//! rim arc the mouth must also lie on the arc's side of its chord, clear of both ends. A law's
 //! band on a plane keeps a footprint between the edge's ends that starts, across from the
 //! edge, inside the law's greatest width over the footprint's span along the edge (a bound
 //! from the law's certified range there) and runs on past the contact line as it likes:
@@ -821,6 +823,13 @@ pub(crate) fn ahead(
             if nets && bend == Bend::Convex {
                 continue;
             }
+            // Only a cut wholly under a convex arc of constant size. A contact crossing
+            // the mouth belongs to the trim, even close to the far side of the mouth.
+            if matches!(along, Along::Arc { .. })
+                && (bend != Bend::Convex || matches!(ask.size, Size::Law(_)))
+            {
+                continue;
+            }
             // a concave edge reads its contact only with a loop on a face of the edge whose
             // first rim edge is sharp (a boss's or a cut's)
             if bend == Bend::Concave {
@@ -1050,7 +1059,9 @@ pub(crate) fn ahead(
                     // perf: PF7372: one more reading of a footprint that is not whole in the
                     // band of a convex constant round
                     let touch_band = match law {
-                        None if !whole && !concave => band.reaching(foot, zone),
+                        None if !whole && !concave && !matches!(along, Along::Arc { .. }) => {
+                            band.reaching(foot, zone)
+                        }
                         _ => None,
                     };
                     let touches = match &touch_band {
@@ -1483,7 +1494,7 @@ fn clear_station(
         boxes.iter().all(|b| {
             let (normal, out) = match along {
                 Along::Line(dir) => (dir, None),
-                Along::Ring { centre, axis } => {
+                Along::Ring { centre, axis } | Along::Arc { centre, axis, .. } => {
                     (axis.cross(p - centre), Some((centre, p - centre)))
                 }
             };
@@ -1520,6 +1531,13 @@ enum Along {
         /// Its axis.
         axis: Vec3,
     },
+    /// A finite rim on a cylinder. The radius to its middle distinguishes the two
+    /// arcs with the same ends, even for a half turn or an interval across the seam.
+    Arc {
+        centre: Point3,
+        axis: Vec3,
+        middle: Vec3,
+    },
 }
 
 impl Along {
@@ -1546,9 +1564,6 @@ impl Along {
         let Curve::Circle(c) = curve else {
             return None;
         };
-        if ends[0] != ends[1] {
-            return None;
-        }
         let (centre, z) = (c.frame().origin(), c.frame().z());
         let axis = Vec3::from(z);
         let radius = c.radius().mm();
@@ -1560,8 +1575,23 @@ impl Along {
         let about = |s: &Surface| {
             scx_surface::turns_about(s, centre, z, Length::from_mm(zone), Length::from_mm(radius))
         };
-        ((square(sa) && about(sb)) || (square(sb) && about(sa)))
-            .then_some(Self::Ring { centre, axis })
+        if !((square(sa) && about(sb)) || (square(sb) && about(sa))) {
+            return None;
+        }
+        if ends[0] == ends[1] {
+            return Some(Self::Ring { centre, axis });
+        }
+        if interval.length() >= core::f64::consts::TAU
+            || !(matches!(sa, Surface::Cylinder(_)) || matches!(sb, Surface::Cylinder(_)))
+        {
+            return None;
+        }
+        let middle = (curve.point(interval.mid()) - centre).normalized()?;
+        Some(Self::Arc {
+            centre,
+            axis,
+            middle: middle.into(),
+        })
     }
 }
 
@@ -1652,7 +1682,8 @@ fn still_feet(
 /// The band on a support (a plane where `plane`, else `surface`) of a round running `along`
 /// the edge `a`..`b` with its contact there at `foot` (module docs): a strip or a ring on a
 /// plane, an arc on a cylinder along a straight edge, a slab on a cylinder or cone about a
-/// rim's axis; `None` on any other support. A law's band (`near`, at its greatest value over
+/// rim's axis, clipped at both end rulings for an arc on a cylinder. `None` on any other
+/// support. A law's band (`near`, at its greatest value over
 /// a footprint, [`widest`]) is read on its near side ([`Across`]).
 fn band_of(
     along: Along,
@@ -1679,6 +1710,15 @@ fn band_of(
         (Along::Ring { centre, axis }, false, Surface::Cylinder(_) | Surface::Cone(_)) => {
             Some(Band::slab(centre, axis, a, foot, near))
         }
+        (
+            Along::Arc {
+                centre,
+                axis,
+                middle,
+            },
+            false,
+            Surface::Cylinder(_),
+        ) if !near => Some(Band::rim_arc(centre, axis, middle, a, b, foot)),
         _ => None,
     }
 }
@@ -1793,7 +1833,8 @@ enum Band {
     /// about a line along the edge (along the edge between its ends, and on the far side from
     /// the axis of the plane through the edge and the contact line: on the cylinder that is
     /// the arc between them, short of a half turn), and a rim round's on a cylinder or cone
-    /// about the rim's axis (along the axis between the rim's circle and the contact's).
+    /// about the rim's axis (along the axis between the rim's circle and the contact's,
+    /// and on the arc's side of the chord for a partial rim on a cylinder).
     Slabs {
         /// The point the slabs are measured from, on the support.
         at: Point3,
@@ -2017,6 +2058,32 @@ impl Band {
             } else {
                 Across::Whole
             },
+        }
+    }
+
+    /// On the cylinder, the plane through the end rulings cuts out precisely the arc
+    /// on the side of its middle. The projection of either end on that radius is
+    /// R cos(half the sweep), negative for a major arc. Test the whole mouth against
+    /// that plane as well as against the two heights (#2064).
+    fn rim_arc(
+        centre: Point3,
+        axis: Vec3,
+        middle: Vec3,
+        a: Point3,
+        b: Point3,
+        foot: Point3,
+    ) -> Self {
+        let chord = (a - centre).dot(middle).max((b - centre).dot(middle));
+        let h = (a - centre).dot(axis);
+        let k = (foot - centre).dot(axis);
+        Self::Slabs {
+            at: centre,
+            x: axis,
+            slabs: vec![
+                (middle, [chord, f64::INFINITY]),
+                (axis, [h.min(k), h.max(k)]),
+            ],
+            across: Across::Whole,
         }
     }
 
@@ -7734,6 +7801,127 @@ impl scx_brep::Located for KeepError {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// #2064: an edge of the mouth runs on the cylinder, between the two heights.
+    /// Its whole arc has to clear both end rulings, even when both vertices do.
+    #[test]
+    fn a_rim_arc_stops_at_both_ends() {
+        use core::f64::consts::{FRAC_PI_4, TAU};
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let cx = plain.cx(&doc);
+        let zone = doc.resolution().zone().mm();
+        let at = Point3::new(0.0, 0.0, 10.0);
+        let frame = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+        let circle = Curve::Circle(
+            scx_curve::Circle::new(frame, Length::from_mm(20.0), Sense::Forward).unwrap(),
+        );
+        for half in [FRAC_PI_4, 2.0 * FRAC_PI_4, 3.0 * FRAC_PI_4] {
+            let end = |t| circle.point(t) - Vec3::Z * 10.0;
+            let band = Band::rim_arc(
+                Point3::ORIGIN,
+                Vec3::Z,
+                Vec3::X,
+                end(-half),
+                end(half),
+                Point3::new(20.0, 0.0, 15.0),
+            );
+            let inside = |lo, hi| {
+                let mut reach = Reach::of(&band);
+                reaches(
+                    &band,
+                    (&circle, Extent1d::new(lo, hi).unwrap()),
+                    (circle.point(lo), circle.point(hi)),
+                    zone,
+                    &mut reach,
+                    &mut cx.budget(),
+                    &cx,
+                )
+                .unwrap()
+                .unwrap();
+                band.holds(&reach, zone)
+            };
+            assert!(inside(-half + 0.01, half - 0.01));
+            assert!(!inside(-half, 0.0));
+            assert!(!inside(0.0, half));
+            assert!(!inside(-half - 0.01, -half + 0.01));
+            assert!(!inside(half - 0.01, half + 0.01));
+            assert!(!inside(half - 0.01, TAU - half + 0.01));
+        }
+    }
+
+    /// #2064: classify the real mouths just either side of the farthest point.
+    /// Below it the contact crosses the mouth, so test the decision here without
+    /// prescribing how the separate trim handles that crossing.
+    #[test]
+    fn a_drum_arc_takes_a_cut_only_after_passing_its_whole_mouth() {
+        use core::f64::consts::FRAC_PI_2;
+        use scx_surface::blend::Section;
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mm = Length::from_mm;
+        let p = Point2::new;
+        let rect = [p(0.0, -10.0), p(20.0, -10.0), p(20.0, 10.0), p(0.0, 10.0)];
+        let sides = (0..4)
+            .map(|i| Segment::line(rect[i], rect[(i + 1) % 4]))
+            .collect();
+        let section = Region::new(sides, vec![], doc.resolution()).unwrap();
+        let on = Frame::new(Point3::new(-10.0, 0.0, -10.0), -Vec3::Z, Vec3::X).unwrap();
+        let tool = |z| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let drill = scx_make::cylinder(&tool(2.0), mm(4.0), mm(12.0), cx)
+            .unwrap()
+            .body;
+        let mut tools = vec![(drill, 14.0)];
+        for (r, z) in [
+            (10.0, 17.0),
+            (9.0, 16.0),
+            (8.0, 15.0),
+            (6.0, 13.0),
+            (4.0, 11.5),
+        ] {
+            let ball = scx_make::sphere(&tool(z), mm(r), cx).unwrap().body;
+            let gap = fmath::hypot(10.0, z + 10.0) - 20.0;
+            tools.push((ball, 10.0 + (r * r - gap * gap).sqrt()));
+        }
+        for quarters in 1..=3 {
+            let turn = scx_make::Turn::Partial {
+                from: 0.0,
+                to: f64::from(quarters) * FRAC_PI_2,
+            };
+            let drum = scx_make::revolve(&section, &on, turn, cx).unwrap().body;
+            for (cut, limit) in &tools {
+                let body = boolean(&drum, cut, BooleanOp::Subtract, cx).unwrap().body;
+                let rims: Vec<_> = body
+                    .edges()
+                    .filter(|e| {
+                        matches!(e.shape(), EdgeShape::Curve { curve: Curve::Circle(c), .. }
+                        if (c.radius().mm() - 20.0).abs() < 1e-9)
+                    })
+                    .map(scx_brep::Edge::id)
+                    .collect();
+                assert_eq!(rims.len(), 2);
+                for edge in rims {
+                    for delta in [-0.01, 0.01] {
+                        let ask = BlendAsk {
+                            edges: vec![edge],
+                            size: Size::Radius(mm(limit + delta)),
+                            section: Section::Circle,
+                        };
+                        let kept =
+                            ahead(&body, &[ask], crate::WallFoot::Stop, &mut cx.budget(), cx)
+                                .unwrap()
+                                .value;
+                        assert_eq!(
+                            kept.is_some(),
+                            delta > 0.0,
+                            "{quarters} quarters, {edge:?}, {limit} + {delta}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     /// The prism over the polygon `p`, `high` along `up` from `at`.
     fn prism_of(p: &[[f64; 2]], at: Point3, up: Vec3, high: f64) -> Brep {
