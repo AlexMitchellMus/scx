@@ -85,7 +85,8 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 /// The motion that `m`, written as `written`, comes from: a rotation, mirrored if `m` mirrors,
 /// times its scale, which is 1 where the digits allow it. None where no such motion is written as
-/// `m`, and where `m` is one already to the last digits of a number.
+/// `m`, and where `m` is one already as it is written, to the last digits of a number: that one
+/// keeps its scale, however near to 1 it is.
 ///
 /// A writer rounds every entry to its last digit, or keeps it in single precision, or cuts the
 /// digits past the last off: one of these for the whole matrix. The motion given is written as `m`
@@ -100,7 +101,7 @@ pub(super) fn motion(m: &M3, written: [[&str; 3]; 3]) -> Option<M3> {
     let m = m.map(|row| row.map(|x| x / largest));
     let one = 1.0 / largest;
     let square = m.iter().map(|r| dot(*r, *r)).sum::<f64>() / 3.0;
-    if is_motion(&m, square, one * one) {
+    if is_motion(&m, square) {
         return None;
     }
     // Each entry is within `WIDEST` of its motion's, so the nearest motion is no further than that
@@ -209,9 +210,8 @@ fn fitting(m: &M3, ends: &Ends, scale: Option<f64>) -> Option<M3> {
     None
 }
 
-/// Whether `m` is a rotation times the root of `square` as far as numbers go, and `square` is
-/// `one` or plainly another scale's.
-fn is_motion(m: &M3, square: f64, one: f64) -> bool {
+/// Whether `m` is a rotation times the root of `square`, as far as numbers go.
+fn is_motion(m: &M3, square: f64) -> bool {
     let columns = turned(m);
     let mut off = 0.0_f64;
     for (i, a) in columns.iter().enumerate() {
@@ -219,6 +219,5 @@ fn is_motion(m: &M3, square: f64, one: f64) -> bool {
             off = off.max((dot(*a, *b) - if i == j { square } else { 0.0 }).abs());
         }
     }
-    let near = (square - one).abs();
-    off <= 1e-12 * square && (near <= 1e-12 * one || near > 4.0 * WIDEST * one)
+    off <= 1e-12 * square
 }

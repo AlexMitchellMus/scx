@@ -2862,10 +2862,18 @@ fn a_matrix_of_few_digits_is_the_motion_it_was_rounded_from() {
     }
     // the same shear on a turn
     cases.push((vec![sheared(turn, 1e-4)], Digits::After(6), None));
-    // ones that a writer has as the last number under 1, cut off
-    let quarter = slanted([0.0, 0.0, 1.0], 0.5 * PI, [1.0 - 1e-15; 3]);
-    for n in [4, 6] {
-        cases.push((vec![quarter], Digits::Cut(n), Some(1.0)));
+    // one scale as it is written is that scale, as near to 1 as it is: by itself, on a turn by a
+    // quarter and in a mirror
+    let small = [0.9999; 3];
+    let quarter = slanted([0.0, 0.0, 1.0], 0.5 * PI, small);
+    for m in [
+        slanted(d, 0.0, small),
+        quarter,
+        slanted(d, 0.0, [0.9999, 0.9999, -0.9999]),
+    ] {
+        for how in [Digits::After(4), Digits::Short(4), Digits::After(9)] {
+            cases.push((vec![m], how, Some(0.9999)));
+        }
     }
     // two ones short are a turn by a hair about the third axis; one alone is a stretch
     let hair = slanted([0.0, 0.0, 1.0], 2e-5, [1.0; 3]);
@@ -2888,7 +2896,12 @@ fn a_matrix_of_few_digits_is_the_motion_it_was_rounded_from() {
             Digits::Cut(6),
             Digits::Single,
         ] {
-            cases.push((vec![m], how, Some(1.0)));
+            // by a hair and cut off at four places nothing is left of the turn: one scale
+            let scale = match how {
+                Digits::Cut(4) if angle < 1e-4 => 0.9999,
+                _ => 1.0,
+            };
+            cases.push((vec![m], how, Some(scale)));
         }
     }
     for (chain, how, scale) in cases {

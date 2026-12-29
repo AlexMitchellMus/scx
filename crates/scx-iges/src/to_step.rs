@@ -39,6 +39,7 @@ use std::sync::Arc;
 
 use scx_base::union_find;
 use scx_brep::op::Cx;
+use scx_num::expansion::{Expansion, cross3, dot3};
 use scx_num::fmath;
 use scx_p21::exchange::{Exchange, FileDescription, FileName, Header, Instance, Param, Record};
 use scx_p21::part42::geom::{
@@ -171,9 +172,9 @@ impl Xf {
         self.det().0 < 0.0
     }
     /// The determinant, as a number and the power of two it is to be multiplied by: it need not
-    /// be a number itself, nor the products it is made of. Each column and then each row is
-    /// divided by the power of two of its largest entry, so that no term that counts is lost
-    /// whatever the sizes of the axes' images and whichever way they lie.
+    /// be a number itself, nor the products it is made of. Each column and then each row is first
+    /// divided by the power of two of its largest entry. Where the products nearly cancel, what is
+    /// left of them in doubles can be nothing or have the wrong sign, and they are taken exactly.
     fn det(&self) -> (f64, i32) {
         let mut power = 0;
         let mut whole = |v: V3| {
@@ -184,7 +185,16 @@ impl Xf {
         let [[xa, xb, xc], [ya, yb, yc], [za, zb, zc]] = self.columns().map(&mut whole);
         let rows = [[xa, ya, za], [xb, yb, zb], [xc, yc, zc]];
         let [a, b, c] = rows.map(&mut whole);
-        (dot(a, cross(b, c)), power)
+        let det = dot(a, cross(b, c));
+        let ([b0, b1, b2], [c0, c1, c2]) = (b.map(f64::abs), c.map(f64::abs));
+        let products = [b1 * c2 + b2 * c1, b2 * c0 + b0 * c2, b0 * c1 + b1 * c0];
+        let all = dot(a.map(f64::abs), products);
+        if !all.is_finite() || (all > 1e-200 && det.abs() > 1e-3 * all) {
+            return (det, power);
+        }
+        let [a, b, c] = [a, b, c].map(|v| v.map(Expansion::of));
+        let det = dot3(&a, &cross3(&b, &c)).quotient(&Expansion::of(1.0));
+        (det, power)
     }
     /// The length scale (cube root of the determinant's size).
     fn scale(&self) -> f64 {
@@ -2418,4 +2428,42 @@ pub fn import(
     let tr = to_step(&f)?;
     let imp = scx_step::import(&tr.exchange, opts, cx)?;
     Ok((imp, tr))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A map whose axes go to nearly one line, or whose rows are nearly one, keeps its side and its
+    /// scale: the products of its determinant cancel to less than their own rounding.
+    #[test]
+    fn a_determinant_that_nearly_cancels_keeps_its_sign() {
+        let u = fmath::powi(2.0, -27);
+        let rows = [
+            [1.0, 1.0, 1.0],
+            [1.0 + u, 1.0 + 2.0 * u, 1.0],
+            [1.0 + 2.0 * u, 1.0 + 3.0 * u, 1.0],
+        ];
+        let [[a, b, c], [d, e, f], [g, h, i]] = rows;
+        let columns = [[a, d, g], [b, e, h], [c, f, i]];
+        for m in [rows, columns] {
+            for side in [1.0, -1.0] {
+                // turned over, and at another size
+                let map = |k: f64| Xf(m.map(|[a, b, c]| [k * a, k * b, k * side * c, 0.0]));
+                for k in [1.0, fmath::powi(2.0, 300), fmath::powi(2.0, -300)] {
+                    let x = map(k);
+                    assert_eq!(x.mirrors(), side > 0.0, "{m:?} by {k}, {side}");
+                    let scale = k * fmath::powi(2.0, -18);
+                    assert!((x.scale() / scale - 1.0).abs() < 1e-14, "{m:?} by {k}");
+                }
+            }
+        }
+        // two rows the same: no side and no scale
+        let flat = Xf([
+            [1.0, 2.0, 3.0, 0.0],
+            [1.0, 2.0, 3.0, 0.0],
+            [0.1, 0.7, 0.3, 0.0],
+        ]);
+        assert_eq!((flat.mirrors(), flat.scale()), (false, 0.0));
+    }
 }
