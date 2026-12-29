@@ -136,6 +136,35 @@ fn a_rods_line_across_the_top_circle_touches_it_at_both_crossings() {
     }
 }
 
+/// Where the ring's own angle is counted from does not matter: with its axes along the world's the contact
+/// lies at a whole quarter turn from its seam, also half a turn on.
+#[test]
+fn a_contact_at_a_quarter_turn_of_the_ring_is_found() {
+    let rod = lying(BIG, 0.0);
+    for x in [X, Vec3::Y, X * -1.0, Vec3::Y * -1.0, v(0.8, 0.6, 0.0)] {
+        for z in [Z, Z * -1.0] {
+            let ring = torus(
+                frame(p(0.0, 0.0, 0.0), z, x),
+                BIG,
+                RING,
+                Sense::Forward,
+                TURN,
+                TURN,
+            );
+            for (a, b) in [(&ring, &rod), (&rod, &ring)] {
+                let Closed::Solved(Intersection::Pieces { points, .. }) = solve(a, b) else {
+                    panic!("{x:?} {z:?}");
+                };
+                assert_eq!(points.len(), 1, "{x:?} {z:?}");
+                let off = (points[0].point - p(0.0, BIG, RING)).length();
+                // Axes no doubles hold turn the place by the root of their rounding.
+                let far = if x.x.abs() == 0.8 { 1e-6 } else { 1e-12 };
+                assert!(off < far, "{x:?} {z:?}: {off}");
+            }
+        }
+    }
+}
+
 /// Off the circle outward by `e` the line passes the ring at a height; the walls part by `(sqrt(8^2
 /// + e^2) - 8)`, `e^2 / 16`: a touch while that is within `1e-5`, up to `e = 0.0126`.
 #[test]
