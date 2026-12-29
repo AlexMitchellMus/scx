@@ -44,6 +44,9 @@ fn numbers(p: &Param) -> Vec<f64> {
     l.map(|x| x.as_f64().unwrap()).collect()
 }
 
+/// The uncertainty the files state, mm.
+const NEAR: f64 = 1.0e-5;
+
 /// What the check counted.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
@@ -58,6 +61,9 @@ pub struct Seen {
     pub rings: usize,
     /// The faces that use an edge twice.
     pub slit: usize,
+    /// The width of the widest loop of each round face with no seam, by its entity, in turns: that
+    /// of its angle, but for a ring the lesser of the two angles' ones.
+    pub widths: BTreeMap<u64, f64>,
 }
 
 struct File {
@@ -86,6 +92,14 @@ impl File {
         [o, x, cross(z, x), z]
     }
 
+    /// The point and the direction of a `LINE`, by its records and not its vertices.
+    fn line(&self, id: u64) -> [V; 2] {
+        let l = self.get(id).params();
+        let way = self.coords(rid(&self.get(rid(&l[2])).params()[1]));
+        let length = dot(way, way).sqrt();
+        [self.coords(rid(&l[1])), way.map(|x| x / length)]
+    }
+
     /// The points of the `EDGE_CURVE` `edge` from its first vertex to its second.
     fn edge(&mut self, edge: u64) -> Vec<V> {
         let e = self.get(edge).params().to_vec();
@@ -93,11 +107,25 @@ impl File {
         let (a, z) = (self.vertex(rid(&e[1])), self.vertex(rid(&e[2])));
         let c = rid(&e[3]);
         match self.get(c).name() {
-            "LINE" => vec![a, z],
+            "LINE" => {
+                let [o, way] = self.line(c);
+                for p in [a, z] {
+                    let off = cross(sub(p, o), way);
+                    let off = dot(off, off).sqrt();
+                    assert!(off < NEAR, "#{edge}: a vertex {off} off its line");
+                }
+                vec![a, z]
+            }
             "CIRCLE" => {
                 let p = self.get(c).params().to_vec();
                 let [o, x, y, _] = self.placement(rid(&p[1]));
                 let r = p[2].as_f64().unwrap();
+                for p in [a, z] {
+                    let d = sub(p, o);
+                    let h = dot(d, cross(x, y));
+                    let off = fmath::hypot(h, fmath::hypot(dot(d, x), dot(d, y)) - r);
+                    assert!(off < NEAR, "#{edge}: a vertex {off} off its circle");
+                }
                 let angle = |q: V| fmath::atan2(dot(sub(q, o), y), dot(sub(q, o), x));
                 let from = angle(a);
                 let mut by = (angle(z) - from).rem_euclid(TAU);
@@ -249,6 +277,15 @@ pub fn check(text: &str) -> Seen {
                 let e = file.get(edge).params();
                 let (a, z) = (rid(&e[1]), rid(&e[2]));
                 ends.push(if along { (a, z) } else { (z, a) });
+                if kind == Some(0) {
+                    let c = rid(&file.get(edge).params()[3]);
+                    if file.get(c).name() == "LINE" {
+                        let axis = file.placement(rid(&surface.params()[1]))[3];
+                        let lean = cross(file.line(c)[1], axis);
+                        let lean = dot(lean, lean).sqrt();
+                        assert!(lean < 1e-12, "#{edge} leans {lean} from the axis");
+                    }
+                }
                 if kind.is_some() {
                     let mut run = file.edge(edge);
                     if !along {
@@ -337,6 +374,13 @@ pub fn check(text: &str) -> Seen {
             assert!(seamed || wide < TAU * (1.0 + 1e-9), "#{f}: {wide} wide");
             if !seamed {
                 seen.widest = seen.widest.max(wide / TAU);
+                let least = if kind == 3 {
+                    wide.min(width(0)).min(width(1))
+                } else {
+                    wide
+                };
+                let of = seen.widths.entry(f).or_default();
+                *of = of.max(least / TAU);
             }
             let twice: f64 = at
                 .windows(2)

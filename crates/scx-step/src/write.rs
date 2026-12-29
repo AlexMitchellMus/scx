@@ -624,8 +624,9 @@ pub struct Written {
     /// accuracy is worse than the resolution.
     pub accuracies: Vec<EntityAccuracy>,
     /// Each face that winds round its surface for more than a whole turn and is written as one
-    /// `ADVANCED_FACE` all the same, and why. Other such faces, a thread's, are written in pieces
-    /// of less than a turn each: [`faces`](Self::faces) has every piece under the one face, and
+    /// `ADVANCED_FACE` all the same, and why: a record that is kept may name it or an edge of it
+    /// ([`Uncut::Retained`]). Other such faces, a thread's, are written in pieces of at most half a
+    /// turn each: [`faces`](Self::faces) has every piece under the one face, and
     /// [`edges`](Self::edges) every part of an edge the cuts cross. The file is as true of a face
     /// not cut, but a reader may misread its turns, so this is no reason for
     /// [`OnUnwritable::Refuse`] to refuse it.

@@ -1,0 +1,269 @@
+// Written for solidcorex. Apache-2.0.
+//! The curves a face is cut along, as the file has them: the lines, circles and splines of the
+//! surface at one value of a parameter, checked against the surface over each stretch written, and
+//! against every point that has to be on one or clear of it.
+//!
+//! A `LINE` holds a point and a direction and the reader goes on from there. So the direction is
+//! the cylinder's own axis, or the cone's generator at that angle, and never the difference of
+//! two points: far from the origin those are rounded, and a thousand times that error is at the
+//! other end of the stretch.
+
+use scx_curve::{Circle, Curve, Line};
+use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
+use scx_p21::part42::geom as g;
+use scx_surface::Surface;
+
+use super::super::geometry;
+use super::{Look, UNDECIDED, Work, other, pair, spans};
+
+/// A line of a surface at one value of a parameter.
+#[derive(Clone, Debug)]
+pub(super) struct CutLine {
+    /// The curve the writer gets, whose parameter is the surface's other one.
+    pub curve: Curve,
+    form: Form,
+    axis: ParamAxis,
+    at: f64,
+}
+
+/// The curve by the numbers in the file.
+#[derive(Clone, Copy, Debug)]
+enum Form {
+    /// The point at 0 and the way for 1.
+    Line {
+        origin: Point3,
+        way: Vec3,
+    },
+    Circle {
+        centre: Point3,
+        x: Vec3,
+        y: Vec3,
+        z: Vec3,
+        r: f64,
+        /// The surface's parameter a quarter turn before `x`, at `x` and a quarter after.
+        quarters: [f64; 3],
+    },
+    Spline,
+}
+
+impl CutLine {
+    /// The line of `surface` at `at` of `axis`, the way the other parameter grows. `on` gives the
+    /// surface's points.
+    pub fn new(
+        surface: &Surface,
+        axis: ParamAxis,
+        at: f64,
+        on: impl Fn([f64; 2]) -> Point3,
+        work: &mut Work<'_>,
+    ) -> Look<Self> {
+        work.step()?;
+        let p = |b: f64| on(pair(axis, at, b));
+        let circle = |quarters: [f64; 3], centre: Point3| {
+            let [_, a, quarter] = quarters.map(p);
+            let (x, y) = (a - centre, quarter - centre);
+            let frame = Frame::new(centre, x.cross(y), x).ok_or(UNDECIDED)?;
+            let r = Length::from_mm(x.length());
+            let circle = Circle::new(frame, r, Sense::Forward).map_err(|_| UNDECIDED)?;
+            Look::Ok((Curve::from(circle), quarters))
+        };
+        let (curve, quarters) = match surface {
+            Surface::Cylinder(_) | Surface::Cone(_) => {
+                let jet = surface.jet::<1>(Point2::new(at, 0.0), [Approach::Above; 2]);
+                let way = jet.get(0, 1).ok_or(UNDECIDED)?;
+                let line = Line::new(p(0.0), way).map_err(|_| UNDECIDED)?;
+                (Curve::from(line), [0.0; 3])
+            }
+            Surface::Sphere(s) => {
+                let [Some(low), Some(high)] = surface.pole_lines() else {
+                    return Err(UNDECIDED);
+                };
+                let quarters = [low.v, 0.5 * (low.v + high.v), high.v];
+                circle(quarters, s.frame().origin())?
+            }
+            Surface::Torus(_) => {
+                let domain = surface.domain();
+                let round = match other(axis) {
+                    ParamAxis::U => domain.u.period(),
+                    ParamAxis::V => domain.v.period(),
+                };
+                let round = round.ok_or(UNDECIDED)?;
+                let (a, z) = (p(0.0), p(0.5 * round));
+                circle([0.75 * round, 0.0, 0.25 * round], a + (z - a) * 0.5)?
+            }
+            _ => {
+                let net = surface.net().ok_or(UNDECIDED)?;
+                let points = net.points();
+                work.pay(points.nrows().saturating_mul(points.ncols()) as u64)?;
+                let kv = net.knot_vector(axis);
+                let (lo, hi) = kv.ends();
+                let at = lo + (at - lo).rem_euclid(hi - lo);
+                let iso = net.iso(axis, at).map_err(|_| UNDECIDED)?;
+                (Curve::from(iso), [0.0; 3])
+            }
+        };
+        let form = match geometry::curve(&curve).map_err(|_| UNDECIDED)? {
+            g::Curve::Line { origin, vector } => Form::Line {
+                origin: origin.into(),
+                way: Vec3::from(vector.orientation) * vector.magnitude,
+            },
+            g::Curve::Circle { position, radius } => {
+                let of = |a: Option<g::P3>| Vec3::from(a.unwrap_or([f64::NAN; 3]));
+                let (x, z) = (of(position.ref_direction), of(position.axis));
+                Form::Circle {
+                    centre: position.origin.into(),
+                    x,
+                    y: z.cross(x),
+                    z,
+                    r: radius,
+                    quarters,
+                }
+            }
+            _ => Form::Spline,
+        };
+        Ok(Self {
+            curve,
+            form,
+            axis,
+            at,
+        })
+    }
+
+    pub const fn axis(&self) -> ParamAxis {
+        self.axis
+    }
+
+    pub const fn at(&self) -> f64 {
+        self.at
+    }
+
+    /// How far `p`, a point met at `b`, is from the written curve, mm. A spline's is that to its
+    /// point at `b`, never less.
+    pub fn off(&self, p: Point3, b: f64) -> f64 {
+        match self.form {
+            Form::Line { origin, way } => {
+                let d = p - origin;
+                (d - way * (d.dot(way) / way.dot(way))).length()
+            }
+            Form::Circle { centre, z, r, .. } => {
+                let d = p - centre;
+                let h = d.dot(z);
+                scx_num::fmath::hypot(h, (d - z * h).length() - r)
+            }
+            Form::Spline => {
+                let domain = self.curve.domain();
+                let b = domain
+                    .period()
+                    .map_or(b, |p| b - domain.turns(b).unwrap_or(0.0) * p);
+                p.distance(self.curve.point(b))
+            }
+        }
+    }
+
+    /// The most that the written curve is off the line of the surface between `b0` and `b1`, mm.
+    /// `on` gives the surface's points.
+    ///
+    /// Two lines run apart in proportion, so the ends tell it. The difference of two circles over
+    /// one angle is `a + b cos + c sin`, which three points give, and it is no longer than the
+    /// three together. A spline and the net it was taken from have the same knots: their ends and
+    /// middles are looked at.
+    pub fn strays(
+        &self,
+        [b0, b1]: [f64; 2],
+        on: impl Fn([f64; 2]) -> Point3,
+        work: &mut Work<'_>,
+    ) -> Look<f64> {
+        work.step()?;
+        let off = |p: Point3, b: f64| p - on(pair(self.axis, self.at, b));
+        let most = match self.form {
+            Form::Line { origin, way } => {
+                let gap = |b: f64| off(origin + way * b, b).length();
+                gap(b0).max(gap(b1))
+            }
+            Form::Circle {
+                centre,
+                x,
+                y,
+                r,
+                quarters: [before, at, after],
+                ..
+            } => {
+                let low = off(centre - y * r, before);
+                let mid = off(centre + x * r, at);
+                let high = off(centre + y * r, after);
+                let still = (low + high) * 0.5;
+                still.length() + (mid - still).length() + ((high - low) * 0.5).length()
+            }
+            Form::Spline => {
+                let Curve::Nurbs(n) = &self.curve else {
+                    return Err(UNDECIDED);
+                };
+                work.pay(n.knots().len() as u64)?;
+                let kv = n.knot_vector();
+                let ends = kv.breakpoints().map(|k| k.0);
+                let all = ends.chain(kv.span_midpoints());
+                all.map(|b| off(self.curve.point(b), b).length())
+                    .fold(0.0, f64::max)
+            }
+        };
+        if most.is_finite() {
+            Ok(most)
+        } else {
+            Err(UNDECIDED)
+        }
+    }
+
+    /// Whether every point of the curve is farther than `gap` from `p`. Not where that is not
+    /// proved.
+    pub fn clears(&self, p: Point3, gap: f64, work: &mut Work<'_>) -> Look<bool> {
+        work.step()?;
+        if !matches!(self.form, Form::Spline) {
+            return Ok(self.off(p, 0.0) > gap);
+        }
+        let ends = match &self.curve {
+            Curve::Nurbs(n) => n.knot_vector().ends(),
+            _ => return Err(UNDECIDED),
+        };
+        let mut left = vec![[ends.0, ends.1]];
+        while let Some([a, b]) = left.pop() {
+            work.pay(spans(&self.curve, a, b))?;
+            let on = self.curve.enclose_over(a, b);
+            if away(&on, p) > gap {
+                continue;
+            }
+            let mid = 0.5 * (a + b);
+            let near = self.curve.point(mid).distance(p) <= gap;
+            if near || reach(&on) <= 0.25 * gap || mid <= a || mid >= b {
+                return Ok(false);
+            }
+            left.extend([[a, mid], [mid, b]]);
+        }
+        Ok(true)
+    }
+}
+
+fn sides(of: &Point3<Ivl>) -> [Ivl; 3] {
+    [of.x, of.y, of.z]
+}
+
+/// How far `p` is from the box `of`, at least.
+fn away(of: &Point3<Ivl>, p: Point3) -> f64 {
+    let d = |i: Ivl, x: f64| (i.lo - x).max(x - i.hi).max(0.0);
+    Vec3::new(d(of.x, p.x), d(of.y, p.y), d(of.z, p.z)).length()
+}
+
+/// Half the diagonal of the box `of`.
+pub(super) fn reach(of: &Point3<Ivl>) -> f64 {
+    let [x, y, z] = sides(of).map(|i| 0.5 * (i.hi - i.lo));
+    Vec3::new(x, y, z).length()
+}
+
+/// The middle of the box `of`.
+pub(super) fn middle(of: &Point3<Ivl>) -> Point3 {
+    Point3::from(sides(of).map(|i| 0.5 * (i.lo + i.hi)))
+}

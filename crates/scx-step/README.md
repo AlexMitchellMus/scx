@@ -31,10 +31,14 @@ them.
   `Omitted::Primitive`. Ask for it only where the reader is known to take such solids: another
   program can leave the body out and not say so, as Open CASCADE 7.8.1 and 8.0.1 do.
 - A face that winds round its surface for more than a whole turn, such as the cylinder of a thread, is
-  written in pieces of less than a turn, and the edges its cuts cross in parts. The body in memory
+  written in pieces of at most half a turn, and the edges its cuts cross in parts. The body in memory
   is not changed. A reader finds the pieces as faces of their own, and this crate's reader keeps them
-  so: the volume is the same, the number of faces is not. `Written::uncut` lists such a face that
-  was written whole, and why. No `PCURVE` is written.
+  so: the volume is the same, the number of faces is not. More than a turn is by more than the file's
+  uncertainty, so a face of just one turn is written whole, but not on a ball: its file has no seam,
+  and a face that takes up the whole turn leaves a reader no place for one. `Written::uncut` lists
+  such a face that was written whole, and why: a record kept from a file that was read is on it, for
+  one, which can name one item only. A mesh of a face in pieces is linked to the surface they are on,
+  as the link takes one item: it no longer says which part of the surface. No `PCURVE` is written.
 - Assemblies: each part is built once, and the product tree places it. Parts in external files are
   joined from text the caller has read.
 - Part 21 point references. For a delivery whose REFERENCE entries name Cartesian points,

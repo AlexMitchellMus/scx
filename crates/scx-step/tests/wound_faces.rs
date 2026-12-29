@@ -10,22 +10,29 @@
     clippy::indexing_slicing
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_brep::op::{PlainCx, Scratch};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{
+    Brep, Document, EdgeGeom, EdgeShape, EdgeUse, Face, FaceId, LoopRecord, UseGeom, VertexRecord,
+};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Sense;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_p21::exchange::Param;
+use scx_p21::exchange::{Instance, Param};
 use scx_step::ids::Version;
-use scx_step::pmi::{Datum, Item, On, Standard};
+use scx_step::nets::{self, Limits};
+use scx_step::pmi::{Datum, Dimension, Item, Location, Measured, On, Standard};
 use scx_step::write::{
-    Body, Colour, FaceName, Identifier, Ids, Part, Target, Uncut, WriteOptions, Written, write,
-    write_bodies,
+    Body, Colour, FaceName, Identifier, Ids, KeptNets, Mesh, MeshFace, NewItem, Part, Target,
+    Uncut, WriteOptions, Written, write, write_bodies,
 };
 use scx_step::{ReadOptions, import};
+use scx_surface::Surface;
 
 #[path = "wound/bodies.rs"]
 mod bodies;
@@ -73,8 +80,18 @@ fn sound(b: &Brep) -> Seen {
 fn sound_within_a_turn(b: &Brep) -> Seen {
     let w = written(b);
     assert!(w.uncut.is_empty(), "{:?}", w.uncut);
+    let mut entities: BTreeMap<FaceId, Vec<u64>> = BTreeMap::new();
+    for &(face, entity) in &w.faces[0][0] {
+        entities.entry(face).or_default().push(entity);
+    }
     let text = &w.into_parts().0.text;
     let seen = check(text);
+    // every piece of a face that is cut is half a turn wide at most, in a direction it is cut in
+    for piece in entities.values().filter(|e| e.len() > 1).flatten() {
+        if let Some(width) = seen.widths.get(piece) {
+            assert!(*width < 0.5 + 1e-9, "#{piece}: {width}");
+        }
+    }
     assert!(seen.widest < 1.0 + 1e-9, "{seen:?}");
     let doc = doc();
     let mut cx = PlainCx::new();
@@ -227,6 +244,68 @@ fn a_groove_on_a_ball_and_on_a_ring() {
             &groove,
             &doc,
         ));
+    }
+}
+
+/// A groove on a ring whose land is cut again along the other direction. No line of that crosses the
+/// strip between two turns, which keeps its loop as an outer one, with a small hole in it too.
+#[test]
+fn a_ring_cut_both_ways() {
+    let doc = doc();
+    let p = [(26.0, -3.5), (31.0, -3.5), (31.0, -2.5), (26.0, -2.5)];
+    let groove = coil(&p, 3.0, 2.2, 0.0, O, &doc);
+    let b = less(&ring(Vec3::Z, Vec3::X, 20.0, 8.0, &doc), &groove, &doc);
+    let pieces = |b: &Brep| {
+        let land = |f: &Face<'_>| matches!(f.surface(), Surface::Torus(_));
+        let land = b.faces().find(land).unwrap().id();
+        let w = written(b);
+        w.faces[0][0].iter().filter(|x| x.0 == land).count()
+    };
+    // two lines one way give five at most: the two halves with a strip each, and the end's
+    assert_eq!(pieces(&b), 7);
+    let seen = sound(&b);
+    // half a turn on, in the middle of the strip over it: the hole goes through this side only
+    let from = Point3::new(-20.0, 0.0, 0.0);
+    let holed = less(&b, &rod(from, -Vec3::X, Vec3::Z, 0.3, 20.0, &doc), &doc);
+    assert_eq!(pieces(&holed), 7);
+    assert_eq!(sound(&holed).round, seen.round + 1);
+}
+
+/// A vertex inside the land, a loop of its own, on no line of a cut. The pieces would lose it, so the
+/// land stays whole with its point and is listed; the groove's floor is cut as ever.
+#[test]
+fn a_point_inside_a_wound_face_is_not_lost() {
+    let doc = doc();
+    let plain = square(2.0, &doc);
+    for turn in [0.1, 0.4, 0.8] {
+        let on = |f: &Face<'_>| {
+            let Surface::Cylinder(k) = f.surface() else {
+                return false;
+            };
+            k.radius().mm() == 10.0
+        };
+        let land = plain.faces().find(on).unwrap();
+        let (land, surface) = (land.id(), land.surface().clone());
+        let u = turn * surface.domain().u.period().unwrap();
+        // the point at the height 8.5: the wall's own height runs straight along it
+        let [low, one] = [0.0, 1.0].map(|v| surface.point(Point2::new(u, v)).z);
+        let uv = Point2::new(u, (8.5 - low) / (one - low));
+        let at = surface.point(uv);
+        let mut draft = plain.edit();
+        let v = draft.add_vertex(VertexRecord::new(at)).unwrap();
+        let point = EdgeGeom::new(EdgeShape::Collapsed, [v, v]);
+        let point = draft.add_edge(point).unwrap();
+        let own = EdgeUse::new(point, Sense::Forward, UseGeom::Point(uv));
+        let own = LoopRecord::new(vec![own]);
+        draft.edit_face(land, |f| f.loops.push(own)).unwrap();
+        let (b, _) = draft.finish(&doc).unwrap();
+        let w = written(&b);
+        let count = |f| w.faces[0][0].iter().filter(|x| x.0 == f).count();
+        let entity = w.faces[0][0].iter().find(|x| x.0 == land).unwrap().1;
+        assert_eq!(w.uncut, [(entity, Uncut::Undecided)]);
+        assert_eq!(count(land), 1);
+        assert!(b.faces().any(|f| count(f.id()) > 3));
+        assert!(w.into_parts().0.text.contains("VERTEX_LOOP"));
     }
 }
 
@@ -390,6 +469,13 @@ fn what_names_a_wound_face_names_every_piece() {
             item: Item::Face(face),
         }],
     });
+    let one = |item| vec![On { body: 0, item }];
+    let ends = b.edge(edge).unwrap().ends().map(|v| one(Item::Vertex(v)));
+    let [from, to] = ends;
+    let location = Location::default();
+    let mut along = Dimension::new(Measured::Distance { location, from, to }, 100.0);
+    along.path = one(Item::Edge(edge));
+    part.pmi.dimensions.push(along);
     let doc = doc();
     let mut cx = PlainCx::new();
     let w = write(&[part], 0, &options, &mut cx.cx(&doc)).unwrap();
@@ -430,13 +516,175 @@ fn what_names_a_wound_face_names_every_piece() {
         identified.is_superset(&of_edge),
         "an identifier of the edge"
     );
-    // the datum's feature is all of them
-    let usages = [
-        named("GEOMETRIC_ITEM_SPECIFIC_USAGE"),
-        named("ITEM_IDENTIFIED_REPRESENTATION_USAGE"),
-    ];
-    let usages: BTreeSet<u64> = usages.into_iter().flatten().flatten().collect();
-    assert!(usages.is_superset(&pieces), "a datum");
+    // the feature of this datum has them all, and the dimension's own path the edge's
+    let one = |kind: &str| {
+        let mut all = ex.instances().filter(|(_, e)| e.has(kind));
+        let found = all.next().unwrap();
+        assert!(all.next().is_none(), "{kind}");
+        found
+    };
+    let on = |aspect: u64| -> BTreeSet<u64> {
+        let usage = |e: &&(u64, &Instance)| {
+            e.1.has("GEOMETRIC_ITEM_SPECIFIC_USAGE")
+                || e.1.has("ITEM_IDENTIFIED_REPRESENTATION_USAGE")
+        };
+        let of = ex.instances().filter(|e| usage(&e));
+        let of = of.map(|(_, e)| refs(&e.records()[0].params));
+        let of = of.filter(|r| r.contains(&aspect)).flatten();
+        of.filter(|id| pieces.contains(id) || of_edge.contains(id))
+            .collect()
+    };
+    assert_eq!(on(one("DATUM_FEATURE").0), pieces, "a datum");
+    let path = one("DIMENSIONAL_LOCATION_WITH_PATH").1.records();
+    let path = path.iter().flat_map(|r| &r.params).next_back().unwrap();
+    assert_eq!(on(path.as_ref_id().unwrap()), of_edge, "a path");
+}
+
+/// A record kept from a file that was read names one entity. The face it is on, or each face that would
+/// cut the edge it is on, stays whole and is listed, so no record is about a part of what it was on.
+#[test]
+fn what_a_kept_record_names_is_never_cut() {
+    let doc = doc();
+    let b = square(2.0, &doc);
+    let plain = written(&b);
+    let parts = |all: &[(FaceId, u64)], f| all.iter().filter(|x| x.0 == f).count();
+    let cut: BTreeSet<FaceId> = b.faces().map(|f| f.id()).collect();
+    let cut: BTreeSet<FaceId> = cut
+        .into_iter()
+        .filter(|f| parts(&plain.faces[0][0], *f) > 1)
+        .collect();
+    assert_eq!(cut.len(), 2);
+    let face = *cut.first().unwrap();
+    let count = |e| plain.edges[0][0].iter().filter(|x| x.0 == e).count();
+    let edge = b.edges().map(|e| e.id()).max_by_key(|e| count(*e)).unwrap();
+    assert!(count(edge) > 3);
+
+    // a requirement on something of a box, which is this face or this edge now
+    let text = written(&turned(
+        &[(1.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0)],
+        O,
+        &doc,
+    ));
+    let text = text.into_parts().0.text;
+    let ex = scx_p21::parse(&text).unwrap().exchange;
+    for (kind, item) in [
+        (
+            "ADVANCED_FACE",
+            NewItem::Face {
+                part: 0,
+                body: 0,
+                face,
+            },
+        ),
+        (
+            "EDGE_CURVE",
+            NewItem::Edge {
+                part: 0,
+                body: 0,
+                edge,
+            },
+        ),
+    ] {
+        let anchor = ex.instances().find(|(_, e)| e.name() == kind).unwrap().0;
+        let (data, end) = text.rsplit_once("ENDSEC;").unwrap();
+        let record = format!("#900001=REQUIREMENT_ASSIGNED_OBJECT($,(#{anchor}));");
+        let ex = scx_p21::parse(&format!("{data}{record}\nENDSEC;{end}")).unwrap();
+        let nets = nets::read(&ex.exchange, &ReadOptions::default(), &Limits::default()).unwrap();
+        let kept = KeptNets::new(Arc::new(nets), |_| Some(item));
+        let options = WriteOptions::default()
+            .without_validation()
+            .keeping(kept)
+            .refusing_unwritable();
+        let mut cx = PlainCx::new();
+        let w = write_bodies("part", &[Body::new("part", &b)], &options, &mut cx.cx(&doc));
+        let w = w.unwrap();
+        assert!(w.omitted.is_empty(), "{:?}", w.omitted);
+        // the edge is between a cut face and a wall, or between two cut ones
+        let on: BTreeSet<FaceId> = match item {
+            NewItem::Face { .. } => [face].into(),
+            _ => {
+                let of = b.edge(edge).unwrap().fins().map(|f| f.face);
+                of.filter(|f| cut.contains(f)).collect()
+            }
+        };
+        assert!(!on.is_empty());
+        for f in &cut {
+            assert_eq!(parts(&w.faces[0][0], *f) == 1, on.contains(f), "{kind}");
+        }
+        let entity = |f| w.faces[0][0].iter().find(|x| x.0 == f).unwrap().1;
+        let listed: BTreeSet<u64> = on.iter().map(|f| entity(*f)).collect();
+        assert!(w.uncut.iter().all(|u| u.1 == Uncut::Retained));
+        assert_eq!(w.uncut.iter().map(|u| u.0).collect::<BTreeSet<_>>(), listed);
+        let one = match item {
+            NewItem::Face { .. } => *listed.first().unwrap(),
+            _ => {
+                let of: Vec<u64> = w.edges[0][0]
+                    .iter()
+                    .filter(|x| x.0 == edge)
+                    .map(|x| x.1)
+                    .collect();
+                assert_eq!(of.len(), 1);
+                of[0]
+            }
+        };
+        let file = w.into_parts().0;
+        let ex = &file.exchange;
+        let mut kept = ex
+            .instances()
+            .filter(|(_, e)| e.has("REQUIREMENT_ASSIGNED_OBJECT"));
+        assert_eq!(refs(kept.next().unwrap().1.params()), [one]);
+        check(&file.text);
+    }
+}
+
+/// The mesh of a face that is cut has one link: the surface that its pieces are on, and where a closed
+/// net is written twice, that of the first piece. It says which surface, and not which part of it.
+#[test]
+fn a_mesh_of_a_wound_face_is_linked_to_its_surface() {
+    let doc = doc();
+    let p = [(9.0, 3.0), (11.0, 3.0), (11.0, 4.0), (9.0, 4.0)];
+    let barrel = less(&barrel(&doc), &coil(&p, 2.0, 2.5, 0.0, O, &doc), &doc);
+    for (b, surfaces, kind) in [
+        (square(2.0, &doc), 1, "CYLINDRICAL_SURFACE"),
+        (barrel, 2, "B_SPLINE_SURFACE"),
+    ] {
+        let plain = written(&b);
+        let drawn = plain.clone().into_parts().0.exchange;
+        let pieces = |f| plain.faces[0][0].iter().filter(move |x| x.0 == f);
+        let of_kind = |id: u64| {
+            let on = drawn.get(id).unwrap().params()[2].as_ref_id().unwrap();
+            let e = drawn.get(on).unwrap();
+            e.has(kind) || e.name().starts_with(kind)
+        };
+        let faces = b.faces().map(|f| f.id());
+        let face = faces
+            .filter(|f| pieces(*f).count() > 1 && pieces(*f).all(|x| of_kind(x.1)))
+            .max_by_key(|f| pieces(*f).count())
+            .unwrap();
+        let mut of = MeshFace::new(vec![[0, 1, 2]]);
+        of.face = Some(face);
+        let corners = vec![O, Point3::new(1.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)];
+        let mut mesh = Mesh::new("mesh", corners, vec![of]);
+        mesh.body = Some(0);
+        let options = WriteOptions::default().with_meshes([mesh]);
+        let mut cx = PlainCx::new();
+        let w = write_bodies("part", &[Body::new("part", &b)], &options, &mut cx.cx(&doc)).unwrap();
+        let on: Vec<u64> = w.faces[0][0]
+            .iter()
+            .filter(|x| x.0 == face)
+            .map(|x| x.1)
+            .collect();
+        let ex = w.into_parts().0.exchange;
+        let surface = |id: u64| ex.get(id).unwrap().params()[2].as_ref_id().unwrap();
+        let all: BTreeSet<u64> = on.iter().map(|id| surface(*id)).collect();
+        assert_eq!(all.len(), surfaces);
+        let mut linked = ex
+            .instances()
+            .filter(|(_, e)| e.name().ends_with("TRIANGULATED_FACE"));
+        let link = refs(linked.next().unwrap().1.params());
+        assert!(link.contains(&surface(on[0])), "{link:?}");
+        assert!(on.iter().all(|id| !link.contains(id)));
+    }
 }
 
 /// A piece has no seam, so a face with an identifier on its seam stays whole and is listed, and

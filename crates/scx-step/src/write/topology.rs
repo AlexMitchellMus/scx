@@ -46,7 +46,6 @@ use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::part42::geom::{self as g, Placement};
 use scx_p21::part42::write as p42;
@@ -161,6 +160,10 @@ fn firsts<I: Copy>(written: &[(I, u64)], rest: &BTreeMap<u64, Vec<u64>>) -> Vec<
 pub(crate) struct Named {
     pub edges: BTreeSet<EdgeId>,
     pub vertices: BTreeSet<VertexId>,
+    /// The faces and edges that a kept record names, which takes one entity: they are not written
+    /// in parts.
+    pub single_faces: BTreeSet<FaceId>,
+    pub single_edges: BTreeSet<EdgeId>,
 }
 
 /// The state of one item (a solid or the sheets): what is written once for each entity.
@@ -177,12 +180,12 @@ struct Item<'a> {
     search: (&'a mut Budget, &'a Stop),
     vertices: BTreeMap<VertexId, u64>,
     /// Each `EDGE_CURVE` by its edge and the radial sector it bounds ([`sector`]).
-    edges: BTreeMap<(EdgeId, usize), Vec<u64>>,
+    edges: BTreeMap<(EdgeId, usize), Arc<[u64]>>,
     /// How the faces that wind round their surfaces are cut, and what of the cuts is written.
     cuts: &'a wound::Cuts,
     nodes: BTreeMap<usize, u64>,
     lines: BTreeMap<(FaceId, usize), u64>,
-    stretches: BTreeMap<(FaceId, usize), Vec<u64>>,
+    stretches: BTreeMap<(FaceId, usize), Arc<[u64]>>,
     /// Whether an edge of more than two uses has an `EDGE_CURVE` for each sector ([`sector`]):
     /// not in a piece whose faces are not all of a shell, where one edge joins them.
     sectors: bool,
@@ -726,9 +729,9 @@ impl<'a> Item<'a> {
     ///
     /// An edge that a cut of a face crosses is written in parts, on one curve: they are given
     /// in the order the edge runs.
-    fn edge(&mut self, edge: Edge<'_>, at: usize) -> Result<Vec<u64>> {
+    fn edge(&mut self, edge: Edge<'_>, at: usize) -> Result<Arc<[u64]>> {
         if let Some(ids) = self.edges.get(&(edge.id(), at)) {
-            return Ok(ids.clone());
+            return Ok(Arc::clone(ids));
         }
         let EdgeShape::Curve { curve, .. } = edge.geometry().shape.clone() else {
             return Err(BodyCause::Unwritable {
@@ -746,20 +749,21 @@ impl<'a> Item<'a> {
         let c = p42::curve(self.w, &curve)?;
         let ids = self.parts(wound::Source::Edge(edge.id()), [start, end], c)?;
         let accuracy = edge.accuracy().map(|a| a.acc.length().mm());
-        for &id in &ids {
+        for &id in &*ids {
             self.out.edges.push((edge.id(), id, accuracy));
         }
-        self.edges.insert((edge.id(), at), ids.clone());
+        self.edges.insert((edge.id(), at), Arc::clone(&ids));
         Ok(ids)
     }
 
     /// The `EDGE_CURVE`s on the curve `c` from `ends[0]` to `ends[1]`, cut at `source`'s new
     /// vertices.
-    fn parts(&mut self, source: wound::Source, ends: [u64; 2], c: u64) -> Result<Vec<u64>> {
+    fn parts(&mut self, source: wound::Source, ends: [u64; 2], c: u64) -> Result<Arc<[u64]>> {
         let cuts = self.cuts;
         let mut ids = Vec::new();
         let mut from = ends[0];
         for &(_, node) in cuts.splits.get(&source).into_iter().flatten() {
+            self.polled()?;
             let to = self.node(node)?;
             ids.push(self.edge_curve(from, to, c)?);
             from = to;
@@ -770,7 +774,13 @@ impl<'a> Item<'a> {
         {
             self.out.rest.insert(*first, rest.to_vec());
         }
-        Ok(ids)
+        Ok(ids.into())
+    }
+
+    /// Asks the stop while the cuts are written. The budget has paid for them where they were looked for.
+    fn polled(&self) -> Result<()> {
+        let stopped = |_| BodyCause::Sign(scx_mass::MassError::Cancelled);
+        Ok(self.search.1.check().map_err(stopped)?)
     }
 
     fn edge_curve(&mut self, start: u64, end: u64, c: u64) -> Result<u64> {
@@ -800,9 +810,9 @@ impl<'a> Item<'a> {
     }
 
     /// The `EDGE_CURVE`s of the stretch `k` of a cut line of `face`, along the line.
-    fn stretch(&mut self, face: FaceId, cut: &wound::Cut, k: usize) -> Result<Vec<u64>> {
+    fn stretch(&mut self, face: FaceId, cut: &wound::Cut, k: usize) -> Result<Arc<[u64]>> {
         if let Some(ids) = self.stretches.get(&(face, k)) {
-            return Ok(ids.clone());
+            return Ok(Arc::clone(ids));
         }
         let missing = || Fault::Body(BodyCause::NotFinite);
         let stretch = cut.stretches.get(k).ok_or_else(missing)?;
@@ -827,7 +837,7 @@ impl<'a> Item<'a> {
             };
         }
         let ids = self.parts(wound::Source::Stretch(face, k), ends, c)?;
-        self.stretches.insert((face, k), ids.clone());
+        self.stretches.insert((face, k), Arc::clone(&ids));
         Ok(ids)
     }
 
@@ -836,6 +846,7 @@ impl<'a> Item<'a> {
         let natural_out = side == FaceSide::Back;
         let mut oriented = Vec::new();
         for run in runs {
+            self.polled()?;
             let ids = match run.source {
                 wound::Source::Stretch(f, k) => self.stretch(f, cut, k)?,
                 wound::Source::Edge(e) => {
@@ -857,12 +868,14 @@ impl<'a> Item<'a> {
             };
             let from = place(run.nodes[0])?.map_or(0, |i| i + 1);
             let to = place(run.nodes[1])?.unwrap_or(ids.len() - 1);
-            let mut parts = ids.get(from..=to).unwrap_or_default().to_vec();
+            // a run with nothing in it would leave the loop open
+            let parts = ids.get(from..=to).filter(|p| !p.is_empty());
+            let parts = parts.ok_or(Fault::Body(BodyCause::NotFinite))?;
             let along = run.along == natural_out;
-            if !run.along {
-                parts.reverse();
-            }
-            for e in parts {
+            for k in 0..parts.len() {
+                self.polled()?;
+                let k = if run.along { k } else { parts.len() - 1 - k };
+                let &e = parts.get(k).ok_or(Fault::Body(BodyCause::NotFinite))?;
                 oriented.push(self.w.add_distinct(Instance::simple(
                     "ORIENTED_EDGE",
                     vec![s(), Param::Derived, Param::Derived, r(e), boolean(along)],
@@ -938,29 +951,15 @@ impl<'a> Item<'a> {
         if let Some(cut) = cut {
             // No piece may run across the seam of a closed net, which has no period in the file:
             // the pieces of each side have the net with its seam on the other.
-            let seams = cut
-                .seam
-                .filter(|_| !matches!(surface, g::Surface::DegenerateTorus { .. }));
             let mut written: BTreeMap<usize, u64> = BTreeMap::new();
             let mut surf_of = |w: &mut _, side: usize| -> Result<u64> {
-                let key = if seams.is_some() { side } else { 0 };
+                let net = cut.nets.as_ref().and_then(|n| n.get(side));
+                let key = if net.is_some() { side } else { 0 };
                 if let Some(&id) = written.get(&key) {
                     return Ok(id);
                 }
-                let id = match seams.and_then(|(axis, at)| Some((axis, *at.get(side)?))) {
-                    Some((axis, at)) => {
-                        let moved = face.surface().net().and_then(|n| {
-                            let d = n.domain();
-                            let (lo, span) = match axis {
-                                ParamAxis::U => (d.min().x, d.max().x - d.min().x),
-                                ParamAxis::V => (d.min().y, d.max().y - d.min().y),
-                            };
-                            n.seam_moved(axis, lo + (at - lo).rem_euclid(span)).ok()
-                        });
-                        let moved = moved.ok_or_else(|| unwritable(Unwritable::Surface))?;
-                        let moved = Surface::Nurbs(Arc::new(moved));
-                        p42::surface(w, &geometry::surface(&moved).map_err(unwritable)?)?
-                    }
+                let id = match net {
+                    Some(net) => p42::surface(w, &geometry::surface(net).map_err(unwritable)?)?,
                     None => p42::surface(w, &surface)?,
                 };
                 written.insert(key, id);
@@ -1031,12 +1030,11 @@ impl<'a> Item<'a> {
                 } else {
                     0
                 };
-                let mut parts = self.edge(edge, at)?;
+                let parts = self.edge(edge, at)?;
                 let along = (u.sense() == Sense::Forward) == natural_out;
-                if !along {
-                    parts.reverse();
-                }
-                for e in parts {
+                for k in 0..parts.len() {
+                    let k = if along { k } else { parts.len() - 1 - k };
+                    let Some(&e) = parts.get(k) else { continue };
                     oriented.push(self.w.add_distinct(Instance::simple(
                         "ORIENTED_EDGE",
                         vec![s(), Param::Derived, Param::Derived, r(e), boolean(along)],
@@ -1061,7 +1059,7 @@ impl<'a> Item<'a> {
             );
         }
         let id = self.advanced_face(face.id(), bounds, surf, same_sense)?;
-        if let Some((_, why)) = cuts.uncut.iter().find(|(f, _)| *f == face.id()) {
+        if let Some(why) = cuts.uncut.get(&face.id()) {
             self.out.uncut.push((id, *why));
         }
         Ok(vec![id])
