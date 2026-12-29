@@ -1899,10 +1899,10 @@ fn convex_on_planes(body: &Brep, plan: &Plan, corner: &Corner, route: &CornerRou
 }
 
 /// Where one round ends at `corner` between two end faces ([`Corner::same_side`]): each with the
-/// support it goes on from, and whether the edge they share leaves the corner towards the round. That edge then meets the round
-/// past its rails' ends; where it leaves the other way the end faces stand out from the supports.
-/// Towards the round is towards the middle between the two supports, square to the round's edge:
-/// each support's own way in is read from its side edge there.
+/// support it goes on from, and whether the edge they share leaves the corner towards the round.
+/// That edge then meets the round past its rails' ends; where it leaves the other way the end faces
+/// stand out from the supports. Towards the round is towards the middle between the two supports,
+/// square to the round's edge: each support's own way in is read from its side edge there.
 fn end_between(body: &Brep, corner: &Corner) -> Option<([[FaceId; 2]; 2], bool)> {
     let [edge] = corner.blended() else {
         return None;
@@ -1924,12 +1924,13 @@ fn end_between(body: &Brep, corner: &Corner) -> Option<([[FaceId; 2]; 2], bool)>
 
 /// Whether the round that ends at `corner` between two end faces ([`end_between`]) is the planes'
 /// to build or refuse: its net would be run on to be cut past its rails' ends, and the end faces
-/// are flat and bend away from their supports. The supports are put on their planes whole, so the same is asked of the round's
-/// other end where that lies between two end faces too.
+/// are flat and bend away from their supports. The supports are put on their planes whole, so the
+/// same is asked of the round's other end where that lies between two end faces too.
 ///
 /// Beside a curved end face, one that goes straight on from its support, and where the end faces
-/// stand out from the supports, the round keeps its net: the planes' ends there refuse, or take more or less than the part has to lose (a chamfer of 1.5 before
-/// end faces of radius 150 that start 1 degree down took 110.5 mm3 for 50.4, its net the 50.4).
+/// stand out from the supports, the round keeps its net: the planes' ends there refuse, or take
+/// more or less than the part has to lose (a chamfer of 1.5 before walls of radius 150 that steepen
+/// from 1 degree took 9.7 mm3 for 29.1, its net the 29.1).
 ///
 /// perf: each support and end face read once as a plane, at such an end alone
 ///

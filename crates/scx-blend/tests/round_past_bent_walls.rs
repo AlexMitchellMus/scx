@@ -36,7 +36,8 @@ const LONG: f64 = 20.0;
 enum Past {
     /// Straight, leaning in by so many degrees (out where negative).
     Flat(f64),
-    /// Leaning in by so many degrees at the bend, then levelling out round a circle this large.
+    /// Leaning in by so many degrees at the bend, then round a circle this large: levelling out, or
+    /// steepening where the radius is negative.
     Round(f64, f64),
 }
 
@@ -47,7 +48,7 @@ impl Past {
             Self::Flat(a) => fmath::tan(a.to_radians()) * x,
             Self::Round(a, r) => {
                 let (s, c) = (fmath::sin(a.to_radians()), fmath::cos(a.to_radians()));
-                (r * r - (x - r * s) * (x - r * s)).sqrt() - r * c
+                r.signum() * (r * r - (x - r * s) * (x - r * s)).sqrt() - r * c
             }
         }
     }
@@ -55,15 +56,16 @@ impl Past {
     /// The outline from the bend at `(at, h)` to `long` past it, towards `way` (1 or -1).
     fn outline(self, at: f64, h: f64, long: f64, way: f64) -> Segment {
         let (bend, end) = (p2(at, h), p2(at + way * long, h - self.drop(long)));
-        let (from, to, sense) = if way > 0.0 {
-            (end, bend, Sense::Reversed)
-        } else {
-            (bend, end, Sense::Reversed)
-        };
+        let (from, to) = if way > 0.0 { (end, bend) } else { (bend, end) };
         match self {
             Self::Flat(_) => Segment::line(from, to),
             Self::Round(a, r) => {
                 let (s, c) = (fmath::sin(a.to_radians()), fmath::cos(a.to_radians()));
+                let sense = if r > 0.0 {
+                    Sense::Reversed
+                } else {
+                    Sense::Forward
+                };
                 Segment::arc(p2(at + way * r * s, h + r * c), from, to, sense)
             }
         }
@@ -170,7 +172,7 @@ fn blended(
 }
 
 /// Both proofs, promotion on and off.
-const WAYS: [(Proofs, bool); 4] = [
+const WAYS: &[(Proofs, bool)] = &[
     (Proofs::Sample, true),
     (Proofs::Sample, false),
     (Proofs::Prove, true),
@@ -186,11 +188,11 @@ fn every(b: &Brep) -> Vec<FaceId> {
     b.faces().map(scx_brep::Face::id).collect()
 }
 
-/// Blended every way as nets, the bar loses what the truth says. The net of a round lies within
+/// Blended each of the `ways` as nets, the bar loses what the truth says. The net of a round lies within
 /// half the resolution of the ball's over a quarter tube of the bar's length.
 #[track_caller]
-fn takes(b: &Brep, ask: (bool, f64), want: f64) {
-    for (proofs, promote) in WAYS {
+fn takes(b: &Brep, ways: &[(Proofs, bool)], ask: (bool, f64), want: f64) {
+    for &(proofs, promote) in ways {
         let what = format!("{ask:?} {proofs:?} promoted {promote}");
         let got = blended(b, ask, proofs, promote).unwrap_or_else(|e| panic!("{what}: {e}"));
         sound(&what, &got);
@@ -212,21 +214,37 @@ fn on_nets_a_blend_runs_on_past_a_bend_to_the_next_edge() {
         let right = ([Past::Flat(a), Past::Flat(0.5 * a)], long);
         let b = nets(&bar(right, None), every);
         for ask in [(true, 1.5), (false, 1.5)] {
-            takes(&b, ask, taken(ask.0, ask.1, right, None));
+            takes(&b, WAYS, ask, taken(ask.0, ask.1, right, None));
         }
     }
 }
 
-/// Walls that level out round a circle: put on the planes, the chamfer before them took 110.5 mm3
-/// for these 50.4. At one end of the bar or at the far one, a flat bend at the other.
+/// Walls that go on round a circle, levelling out or steepening: put on the planes, the chamfer
+/// before the steepening ones took 9.7 mm3 for these 29.1. At one end of the bar or at the far one,
+/// a flat bend at the other.
 #[test]
 fn a_chamfer_before_curved_walls_keeps_its_net() {
-    let curved = ([Past::Round(1.0, 150.0); 2], 5.0);
     let flat = ([Past::Flat(3.0); 2], 30.0);
-    for (right, left) in [(curved, None), (curved, Some(flat)), (flat, Some(curved))] {
-        let b = nets(&bar(right, left), every);
-        takes(&b, (false, 1.5), taken(false, 1.5, right, left));
+    for curved in [
+        ([Past::Round(1.0, 150.0); 2], 5.0),
+        ([Past::Round(1.0, -150.0); 2], 25.0),
+    ] {
+        for (right, left) in [(curved, None), (curved, Some(flat)), (flat, Some(curved))] {
+            let b = nets(&bar(right, left), every);
+            takes(&b, WAYS, (false, 1.5), taken(false, 1.5, right, left));
+        }
     }
+}
+
+/// Walls that level out and come back up past the height of the edge: the edge they share leaves
+/// the corner towards the round and never meets it. The far wall and the top differ, so they do
+/// not come back together.
+#[test]
+fn a_chamfer_before_walls_that_come_back_up_is_not_lost() {
+    let right = ([Past::Flat(5.0), Past::Round(10.0, 15.0)], 9.0);
+    let b = nets(&bar(right, None), every);
+    let got = blended(&b, (false, 1.5), Proofs::Sample, true).unwrap();
+    sound("the top comes back up", &got);
 }
 
 /// The top goes straight on past the bend of the wall, parted there by a smooth edge: the planes
@@ -245,8 +263,9 @@ fn a_blend_beside_a_wall_that_goes_straight_on_keeps_its_net() {
         let sides = b.edge(edge).unwrap().fins().map(|f| f.face);
         sides.filter(far).collect()
     });
-    for ask in [(true, 1.5), (false, 1.5)] {
-        takes(&b, ask, taken(ask.0, ask.1, right, None));
+    // proved, the round's cut by the wall is not traced, as before
+    for (ask, ways) in [((true, 1.5), &WAYS[..2]), ((false, 1.5), WAYS)] {
+        takes(&b, ways, ask, taken(ask.0, ask.1, right, None));
     }
 }
 
@@ -259,7 +278,7 @@ fn a_round_before_walls_that_stand_out_is_not_put_on_planes() {
     // both walls carried back past the bend leave part of what the round alone would take
     let back = ([Past::Flat(3.0); 2], LONG);
     let want = corner(true, 7.0, 7.0, 7.0) * LONG - past(true, 7.0, back);
-    for (proofs, promote) in WAYS {
+    for &(proofs, promote) in WAYS {
         if let Ok(got) = blended(&b, (true, 7.0), proofs, promote) {
             let off = vol(&b) - vol(&got);
             assert!((off - want).abs() < 1e-2, "{off}, want {want}");

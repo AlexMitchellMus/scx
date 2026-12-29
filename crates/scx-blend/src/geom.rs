@@ -5965,7 +5965,8 @@ fn cut_span(ends: &[FaceEnd; 2], wide: Extent1d, tol: f64, leader: Leader) -> Ex
 /// `end` may meet the round: to the farthest crossing of the flat below, 0 where none is read.
 /// `None` unless every one meets it past them. One does that leaves the corner behind those ends
 /// and heads for the round's flat ([`to_flat`]) beyond them: two walls that go on at a slight bend,
-/// their edge starting behind where the farther rail leaves. `corner` is the run's edge at the corner, the
+/// their edge starting behind where the farther rail leaves, unless it turns away from the flat
+/// again ([`turns_away`]). `corner` is the run's edge at the corner, the
 /// corner and the rails' ends. So does one that lies wholly past them (row `PF2359`): strictly ahead of the plane square to `spine`
 /// at `t` (the rails' farthest end there) on the end's side, or on it within `tol`, by a
 /// segment's ends, a NURBS curve's control points over its own interval (its hull), else its box's corners over its
@@ -6002,7 +6003,7 @@ fn chain_past(
         };
         // the round's arc bows from the flat towards the corner, so the crossing lies short of it
         let flat = to_flat(body, e, x, v, q, tol)
-            .filter(|&(d, at)| d > 0.0 && past(at))
+            .filter(|&(d, at)| d > 0.0 && past(at) && !turns_away(body, x, v, at, q, e))
             .map(|(_, at)| far.max(ahead(at)));
         flat.or_else(|| edge_past(curve, *interval, past).then_some(far))
     })
@@ -6029,6 +6030,26 @@ fn to_flat(
         let d = off / rise;
         (d, from + line * d)
     })
+}
+
+/// Whether edge `x`, which leaves the corner `v` heading for `at` on the flat of [`to_flat`], ends
+/// farther from that flat than the corner lies: a bent one whose tangent at the corner does not tell
+/// where it goes (two walls that level out and come back up past the blended edge's own height).
+fn turns_away(body: &Brep, x: EdgeId, v: VertexId, at: Point3, q: [Point3; 2], e: EdgeId) -> bool {
+    let (Some(edge), Some(from), Some(along)) = (
+        body.edge(x),
+        body.vertex(v).map(scx_brep::Vertex::point),
+        crate::runout::leaving(body, e, v),
+    ) else {
+        return false;
+    };
+    let normal = (q[1] - q[0]).cross(along);
+    let end = if edge.start().id() == v {
+        edge.end().point()
+    } else {
+        edge.start().point()
+    };
+    (end - from).dot(normal) * (at - from).dot(normal) < 0.0
 }
 
 /// Whether the edge on `curve` over `interval` is shown to be `past` a plane all along it
