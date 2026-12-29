@@ -87,9 +87,11 @@ impl Blend {
             return false;
         };
         // the same at `mid` alone, on the same branch: its root lies in the box that holds one
+        // and only for a `mid` of the stretch: the rate is enclosed over no other
         let m = mid.t();
-        let middle = self
-            .stretch([m.next_down(), m.next_up()], mid, [mid, mid])
+        let middle = (whole.0.lo <= m && m <= whole.0.hi)
+            .then(|| self.stretch([m.next_down(), m.next_up()], mid, [mid, mid]))
+            .flatten()
             .filter(|(_, _, ov)| {
                 (ov.root.iter().zip(&whole.2.region)).all(|(a, b)| b.lo <= a.lo && a.hi <= b.hi)
             })
