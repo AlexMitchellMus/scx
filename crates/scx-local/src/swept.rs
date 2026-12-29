@@ -1655,7 +1655,7 @@ fn left_a_hair<K>(
     stop: &Stop,
 ) -> Result<bool, LocalError> {
     let tol = on.resolution().xsect().mm();
-    let long = |e: scx_brep::Edge<'_>| e.start().point().distance(e.end().point()) > tol;
+    let long = |e: Edge<'_>| e.start().point().distance(e.end().point()) > tol;
     let went = (done.changes.edges).kept_index(|_| crate::seams::turn(budget, stop))?;
     for u in later
         .into_iter()
