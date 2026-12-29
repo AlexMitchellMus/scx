@@ -580,6 +580,14 @@ pub enum PatchRefusal {
         /// The curve.
         curve: usize,
     },
+    /// Which side of a knot of its surface a face beside a held curve or a filled side lies on is
+    /// not determined, and the surface is another past it: the edge's pcurve stands still there,
+    /// its numbers are past exact arithmetic, or a crease crosses the edge there and what goes on
+    /// from the face comes from both of its sides, or from neither.
+    NoSide {
+        /// The curve, or the side.
+        curve: usize,
+    },
     /// The tangent across a held curve would turn back over its face (the pin's `scale`), or
     /// a cross curve of a network turns back over the face of the held curve it meets (the
     /// pin's "turns back over the face"; the cross curve).
@@ -911,6 +919,7 @@ impl PatchError {
             Self::Refused(PatchRefusal::NotEdge { .. }) => "patch_held_not_edge",
             Self::Refused(PatchRefusal::NotOpen { .. }) => "patch_held_not_open",
             Self::Refused(PatchRefusal::OffFace { .. }) => "patch_held_off_face",
+            Self::Refused(PatchRefusal::NoSide { .. }) => "patch_held_no_side",
             Self::Refused(PatchRefusal::TurnsBack { .. }) => "patch_held_turns_back",
             Self::Refused(PatchRefusal::CrossNotTangent { .. }) => "patch_cross_not_tangent",
             Self::Refused(PatchRefusal::CrossCurvature { .. }) => "patch_cross_curvature",

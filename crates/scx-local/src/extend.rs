@@ -151,7 +151,8 @@ use std::sync::Arc;
 use scx_bodyq::{BodyqError, PastCorner, Tangency, past_corner, tangent_all_along};
 use scx_brep::op::{Cx, Done, Mm, Owing, Raise, Report, record_owed, sampled_warnings};
 use scx_brep::{
-    Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, UseGeom, VertexId, VertexRecord,
+    Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FirstUses, UseGeom, VertexId,
+    VertexRecord,
 };
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line};
 use scx_num::budget::{Budget, Stop};
@@ -1012,6 +1013,7 @@ impl<'a, 'b> Grow<'a, 'b> {
                 owed: Vec::new(),
                 traced: Vec::new(),
                 feet: crate::feet::Feet::default(),
+                first: FirstUses::default(),
                 sampled: None,
                 fits: BTreeMap::new(),
                 definitions: Vec::new(),
@@ -1502,16 +1504,19 @@ impl Grow<'_, '_> {
             return Err(ExtendUnsupported::Curve(e).into());
         };
         let f = body.face(face).ok_or_else(|| absent(face.into()))?;
-        let sense = f
+        let used = f
             .uses()
             .find(|u| u.record().edge == e)
-            .map(scx_brep::Use::sense)
             .ok_or_else(|| absent(e.into()))?;
-        let s = f.surface().clone();
+        let sense = used.sense();
         let t = interval.mid();
         let p = curve.point(t);
         let along = curve.jet::<1>(t, Approach::Above).d[0] * sense.sign();
-        let (uv, _) = self.work.foot(&s, p)?;
+        let s = f.surface().clone();
+        let uv = self
+            .work
+            .foot_by(&s, p, used.uv_at(t))?
+            .ok_or(ExtendUnsupported::Curve(e))?;
         let n = s
             .normal(uv, [Approach::Above; 2])
             .ok_or(ExtendUnsupported::Curve(e))?;
@@ -2633,11 +2638,13 @@ fn net_view(s: &Surface, dom: Extent2d) -> Option<Cow<'_, NurbsSurface<3>>> {
 }
 
 /// Whether pcurve `c` of a face on `s` stays in the box of its two ends, so that ends on one side
-/// of a box put all of it there: a line, and on an analytic surface a circle's pcurve, which goes
-/// one way in each parameter ([`Curve2::AngleLine`]).
+/// of a box put all of it there: a line, a segment written as a spline (as solidcore's records
+/// hold a line: PF11328), and on an analytic surface a circle's pcurve, which goes one way in each
+/// parameter ([`Curve2::AngleLine`]).
 fn straight_between(s: &Surface, c: &Curve2) -> bool {
     match c {
         Curve2::Line(_) => true,
+        Curve2::Nurbs(n) => n.segment().is_some(),
         Curve2::AngleLine(_) => matches!(
             s,
             Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_)

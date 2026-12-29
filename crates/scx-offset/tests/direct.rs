@@ -43,6 +43,7 @@ mod rim;
 mod rim_net;
 mod ringed;
 mod round;
+mod steep;
 mod stops;
 mod taper;
 mod termination;
