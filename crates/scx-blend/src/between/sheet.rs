@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The filling between two walls where at least one is a cone, as a closed body: the rounds, the
+//! The filling where the walls taper or the ball varies, as a closed body: the rounds, the
 //! two walls between them, and the planes it ends on.
 //!
 //! A round is the rolling ball's [`Blend`] along its centre's path ([`super::track`]), fitted as
@@ -22,7 +22,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{End, interpolate};
-use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::blend::{
     Blend, NetError, NetFit, Section, Side, Size, SpanBound, SpanProof, Support,
@@ -61,19 +61,22 @@ const BESIDE: f64 = 1e-6;
 
 /// The rounds of a gap.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Rounds {
+pub(super) enum Rounds<'a> {
     /// One round, over the saddle. Whether each side's wall ends at the upper plane before its
     /// rail turns down again.
-    One { track: Track, cut: [bool; 2] },
+    One {
+        track: Track<'static>,
+        cut: [bool; 2],
+    },
     /// One in front and one behind.
-    Two([Track; 2]),
+    Two([Track<'a>; 2]),
     /// One in front and one behind that meet in a ridge over the gap.
     Crest(Crest),
 }
 
-impl Rounds {
+impl<'a> Rounds<'a> {
     /// The track and the run of the round in front (`half` 0) or behind (1).
-    fn of(&self, half: usize) -> (Track, Run) {
+    fn of(&self, half: usize) -> (Track<'a>, Run) {
         match self {
             Self::One { track, .. } => (*track, Run::Over),
             Self::Crest(c) => (c.track, Run::Over),
@@ -786,10 +789,18 @@ pub(super) fn rolled(
         let c = stations(p)?.centre;
         Some(seat.at(Point2::new(c.x, c.y), c.z).to_vec().to_array())
     };
-    let [first, last] = [over.min(), over.max()].map(|p| stations(p).map(|s| turned(s.along)));
-    let ends = [first.ok_or_else(lost)?, last.ok_or_else(lost)?];
-    let aim = shop.fine();
-    let mut spine = fitted(shop, &centre, over, aim, ends.map(Some))?;
+    let mut spine = if track.law.is_some() {
+        // The spine locates the station planes. For a law of centre height these are
+        // normal to the axis. Keep the corner knots below for the net at the trims.
+        let (a, b) = (over.min(), over.max());
+        let knots = KnotVector::new(1, vec![a, a, b, b]).map_err(|_| lost())?;
+        let points = [a, b].map(|z| (seat.origin + seat.z * z).to_vec().to_array());
+        NurbsCurve::new(knots, points.to_vec(), None).map_err(|_| lost())?
+    } else {
+        let [first, last] = [over.min(), over.max()].map(|p| stations(p).map(|s| turned(s.along)));
+        let ends = [first.ok_or_else(lost)?, last.ok_or_else(lost)?];
+        fitted(shop, &centre, over, shop.fine(), ends.map(Some))?
+    };
     // The net is the ball's own round at the knots of its path and within its bound between them.
     // Where it stands on a circle of a wall it touches that circle: off by `e` there, it would
     // meet the circle again about `sqrt(2 e r)` farther on, past the resolution for an `e` far
@@ -816,7 +827,10 @@ pub(super) fn rolled(
     Blend::new(
         supports,
         Curve::Nurbs(Arc::new(spine)),
-        Size::Constant(Length::from_mm(track.size)),
+        match track.law {
+            Some(law) => Size::Law(law.clone()),
+            None => Size::Constant(Length::from_mm(track.size)),
+        },
         Section::Circle,
     )
     .map_err(|_| lost())
@@ -837,7 +851,11 @@ pub(super) fn sheet(
         .balls_fold(over, tol, [false; 2], shop.stop)?
         .is_clear()
     {
-        return Err(lost());
+        return Err(if track.law.is_some() {
+            BetweenError::LawExtent
+        } else {
+            lost()
+        });
     }
     let net = blend
         .to_nurbs(over, tol, NetFit::Exact, shop.budget, shop.stop)
@@ -885,7 +903,7 @@ pub(super) fn sheet(
 }
 
 /// The run the round of `half` is needed over between the heights `levels`, and a little past.
-fn reach(rounds: &Rounds, half: usize, [low, high]: [f64; 2]) -> Option<Extent1d> {
+pub(super) fn reach(rounds: &Rounds, half: usize, [low, high]: [f64; 2]) -> Option<Extent1d> {
     /// How many arcs the farthest section is sought on.
     const READ: usize = 32;
     let (track, run) = rounds.of(half);

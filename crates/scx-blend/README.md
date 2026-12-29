@@ -62,6 +62,28 @@ are exact. An unproved contact names the support in `Failure::Unproved`.
 This check also works for changing radii. A general varying-radius fitted
 surface still needs its own proof and trims. The builder refuses that case.
 
+## A radius that varies along two bosses
+
+Use `blend_between` with a single `BetweenAsk` for the two cylindrical walls.
+Set `near` to `None`, the section to `Section::Circle` and the size to
+`Size::law` of an `EdgeLaw::new` with `Measure::Radius` and `LawRound::RollingBall`.
+The vertex `from` selects one end plane of the overlap. Distance along the parallel
+axes from that plane to the ball centre, divided by the common height, gives the
+Bernstein parameter. Two to four values specify a linear, quadratic or cubic law.
+For example, `8, 8, 10, 10` mm over 30 mm gives 9 mm halfway up and zero slope at
+both ends. A constant radius keeps the analytic cylinders. Spline copies of the
+bosses are read as their cylinders.
+
+Both rounds use that law. The walls must stand apart and end square to the axes.
+At a sloping part of the law the ball touches the round on a tilted circle.
+The end planes trim the envelope, so the same polynomial must still give separate,
+unfolded rounds a little beyond those cuts. `BetweenError::LawExtent` means that
+extension or the fold check failed. `BetweenError::RollsThroughAt` names a height
+in the overlap, measured from `from`, where the two rounds leave less than the required
+material (eight zones) between them, even at a single height. They need not touch there.
+What cuts a wall beside the round is no hindrance: the walls are read under the law's
+own contacts, height by height.
+
 ## Constant-radius rounds between spline walls
 
 When both sides are NURBS copies of cylindrical bosses, `blend_between` first
@@ -84,7 +106,8 @@ the operation bounds how far the lifts of the edge on the round and wall
 stray from the edge in space over its full height. `MadeBetween::contact_bound()`
 returns the sums of those bounds in wall order for these extruded profiles.
 If refinement cannot prove the contact, `BetweenError::Contact` names the
-wall and the required accuracy. A spent budget and a stop remain distinct.
+wall and the required accuracy. A ball that does not reach across the gap is
+`BetweenError::TooSmall`. A spent budget and a stop remain distinct.
 
 ## How it fits
 

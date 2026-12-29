@@ -47,7 +47,7 @@ const OPEN: f64 = 2.0;
 /// The rounds of one ball in front of the gap and behind it, that meet in a ridge.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Crest {
-    pub(super) track: Track,
+    pub(super) track: Track<'static>,
     /// The sections, as `p` of [`Run::Over`], the crest starts at and the ridge reaches down to.
     first: f64,
     last: f64,
@@ -84,7 +84,7 @@ impl Crest {
     /// The crest of `track` between the heights `[low, high]`; `None` where there is none, or none
     /// that is built: every edge of the filling is to be longer than `least`, and the wings are
     /// to stand between the two planes ([`Self::wings_fit`]).
-    pub(super) fn read(track: Track, [low, high]: [f64; 2], least: f64) -> Option<Self> {
+    pub(super) fn read(track: Track<'static>, [low, high]: [f64; 2], least: f64) -> Option<Self> {
         let [Some(a), Some(b)] = END.map(|s| track.at_level(Run::Over, s, low)) else {
             return None;
         };

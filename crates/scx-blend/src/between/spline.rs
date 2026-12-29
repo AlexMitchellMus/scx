@@ -35,6 +35,10 @@ pub(super) fn fill(
         done.changes = changes.then(done.changes, &done.body, |o| o);
         return Ok(done);
     }
+    // A law is a height along two cylinders.
+    if let Some(a) = gap.iter().find(|a| a.from.is_some()) {
+        return Err(BetweenError::SizeKind { ask: a.ask });
+    }
     let before = budget.used();
     let done = profile::fill(body, sides, gap, asks, budget, cx);
     cx.scratch
