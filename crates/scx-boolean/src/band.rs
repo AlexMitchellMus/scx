@@ -299,8 +299,10 @@ fn laid(about: &About, found: &Bands, out: Vec3, ball: bool) -> Option<Point3> {
 ///
 /// [`BooleanRefusal::ThinnerThanResolution`] on the two faces where another face of the other
 /// operand is not proved to stay clear of the space between the bands; those of the feet.
-// perf: a surface-kind check per face of the other operand; the rings read only where a cone
-// meets a ball centred on its axis; for a band, one walk of the other's face boxes about a point.
+// perf: one surface-kind check for a face on no cone or ball; for one on either, a look through
+// the pieces for its own face and one such check per face of the other operand; the rings read
+// only where a cone meets a ball centred on its axis; for a band, one walk of the other's face
+// boxes about a point.
 pub(crate) fn band_class(
     between: &mut Between<'_>,
     m: &Imprint,
@@ -357,6 +359,13 @@ struct Beside {
 /// The pair the module's proof gives the draft face `f` of `side`; `None` where the proof does not
 /// hold.
 fn beside(ops: Operands<'_>, m: &Imprint, side: Side, f: FaceId) -> Option<Beside> {
+    // A band is on a cone or a ball. Asked first: finding the operand's face goes over the pieces.
+    if !matches!(
+        m.draft.face(f)?.surface(),
+        Surface::Cone(_) | Surface::Sphere(_)
+    ) {
+        return None;
+    }
     let zone = ops.a.resolution().zone().mm();
     // the pin's `xsect_tol_3d` at normal size: twice the zone tolerance
     let reach = 2.0 * zone;
