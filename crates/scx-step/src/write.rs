@@ -15,8 +15,8 @@
 //!   [`scx_mass`] gives them within the accuracy asked ([`WriteOptions::validation`]).
 //! - **Parts and assemblies.** A [`Part`] has bodies and placed children; the root part's
 //!   tree is written as products, next-assembly-usage occurrences and placements.
-//! - **Primitives.** [`WriteOptions::with_primitive`] asks for a checked construction in
-//!   place of the ordinary solid. A body is never written both ways.
+//! - **Solids by construction.** [`WriteOptions::with_primitive`] or [`WriteOptions::with_sweep`]
+//!   asks for a checked construction in place of the ordinary solid. A body is never written both ways.
 //! - **One file per part** ([`write_files`]): the same tree as a structure file, which holds the
 //!   products and placements and names a file for each part with bodies, and those files.
 //! - **Colours and layers.** A [`Body`]'s colour styles its solids and surface model, its
@@ -84,6 +84,7 @@ mod primitive;
 mod provenance;
 mod scan;
 mod style;
+mod sweep;
 mod topology;
 mod validation;
 
@@ -123,6 +124,7 @@ pub use primitive::PrimitiveCause;
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
 pub use scan::{Scan, ScanCause, ScanChannel};
 pub use style::{BadColour, Colour, OccurrenceStyle, StyleFault, style};
+pub use sweep::{Sweep, SweepCause};
 pub use topology::{Layout, Piece, layout, sheet};
 pub use validation::Validation;
 pub use validation::items::ItemValidation;
@@ -207,6 +209,9 @@ pub struct WriteOptions {
     /// default. One for a part the root does not reach is passed over, as that part is. See
     /// [`Self::with_primitive`].
     pub primitives: BTreeMap<(usize, usize), Solid>,
+    /// Sweeps requested by part and body index ([`Self::with_sweep`]). Empty by default.
+    /// If both maps name the same body the primitive takes precedence.
+    pub sweeps: BTreeMap<(usize, usize), Sweep>,
     /// Surface looks on individual paths from the root, in addition to the parts' own
     /// colours. An invalid or conflicting assignment follows [`Self::unwritable`].
     pub occurrence_styles: Vec<OccurrenceStyle>,
@@ -266,6 +271,7 @@ impl Default for WriteOptions {
             item_validation: ItemValidation::default(),
             face_names: Vec::new(),
             primitives: BTreeMap::new(),
+            sweeps: BTreeMap::new(),
             occurrence_styles: Vec::new(),
             meshes: Vec::new(),
             scans: Vec::new(),
@@ -289,7 +295,21 @@ impl WriteOptions {
     /// is written and [`Omitted::Primitive`] says why, even under [`OnUnwritable::Refuse`].
     #[must_use]
     pub fn with_primitive(mut self, part: usize, body: usize, solid: Solid) -> Self {
+        self.sweeps.remove(&(part, body));
         self.primitives.insert((part, body), solid);
+        self
+    }
+
+    /// Ask for one `EXTRUDED_FACE_SOLID` or `REVOLVED_FACE_SOLID` in the part's frame,
+    /// replacing any previous sweep or primitive request for this body. The writer resolves
+    /// the profile in the source file and rebuilds the proposed records in mm and radians.
+    /// Unless the entire boundary agrees and no other records need it, the ordinary body
+    /// is written and [`Omitted::Sweep`] says why, even under [`OnUnwritable::Refuse`].
+    /// Use only with readers known to take swept faces.
+    #[must_use]
+    pub fn with_sweep(mut self, part: usize, body: usize, sweep: Sweep) -> Self {
+        self.primitives.remove(&(part, body));
+        self.sweeps.insert((part, body), sweep);
         self
     }
 
@@ -599,7 +619,7 @@ pub struct Written {
     /// The distance uncertainty the context states, mm.
     pub uncertainty: f64,
     /// Each face written and its `ADVANCED_FACE`, by part and body in the input's order. A body
-    /// written as a primitive ([`WriteOptions::with_primitive`]) has none.
+    /// written as a primitive or sweep has none.
     pub faces: Vec<Vec<Vec<(FaceId, u64)>>>,
     /// Each edge written and its `EDGE_CURVE`, by part and body.
     /// A sphere's seam from pole to pole may be left out, whole or in pieces between the holes that
@@ -625,8 +645,8 @@ pub struct Written {
     pub mesh_validation: Vec<MeshValidation>,
     /// What was left out and which written records depart from schema rules, each with the
     /// index of its part and why. The user attributes of all parts come first, then the
-    /// primitives asked for no body there is. Then, for a part, its other primitives
-    /// ([`Omitted::Primitive`]), its scans and meshes ([`Omitted::Scan`], [`Omitted::Mesh`]),
+    /// primitive and sweep requests for no body there is. Then, for a part, its other requests
+    /// ([`Omitted::Primitive`], [`Omitted::Sweep`]), its scans and meshes ([`Omitted::Scan`], [`Omitted::Mesh`]),
     /// then that none of its PMI is ([`Omitted::WholePmi`]), then each
     /// record in the order the writer comes to them (datums, dimensions, datum targets,
     /// tolerances), the sets of datum targets that got smaller, the records in the file that do
@@ -690,6 +710,13 @@ pub struct Plan {
 #[non_exhaustive]
 #[allow(clippy::large_enum_variant)] // one a part or item left out, which is rare
 pub enum Omitted {
+    /// A sweep left out of the file ([`WriteOptions::with_sweep`]).
+    Sweep {
+        /// Its index in the part.
+        body: usize,
+        /// Why the sweep could not replace the faces.
+        cause: SweepCause,
+    },
     /// A primitive that is not in the file ([`WriteOptions::with_primitive`]): the body is
     /// written by its faces.
     Primitive {
@@ -1439,12 +1466,31 @@ fn instances(
         }
         omitted.push((part, fault.omitted()));
     }
-    let asked = opts.primitives.keys();
-    let none: Vec<_> = primitive::gather(asked, &|| cx.stop.is_set(), |&(part, body)| {
+    let missing = |&(part, body): &(usize, usize)| {
         let used = part >= parts.len() || reach.get(part) == Some(&true);
         let bodies = parts.get(part).map_or(0, |p| p.bodies.len());
-        let cause = PrimitiveCause::NotABody;
-        (used && body >= bodies).then_some((part, Omitted::Primitive { body, cause }))
+        used && body >= bodies
+    };
+    let stopped = || cx.stop.is_set();
+    let none: Vec<_> =
+        primitive::gather(opts.primitives.keys(), &stopped, |key @ &(part, body)| {
+            missing(key).then_some((
+                part,
+                Omitted::Primitive {
+                    body,
+                    cause: PrimitiveCause::NotABody,
+                },
+            ))
+        })?;
+    omitted.extend(none);
+    let none: Vec<_> = primitive::gather(opts.sweeps.keys(), &stopped, |key @ &(part, body)| {
+        missing(key).then_some((
+            part,
+            Omitted::Sweep {
+                body,
+                cause: SweepCause::NotABody,
+            },
+        ))
     })?;
     omitted.extend(none);
     // The records and the edition before the first instance: the second states the protocol's
@@ -1616,9 +1662,9 @@ fn instances(
         .iter()
         .map(|n| ((n.part, n.body, n.face), n.name.as_str()))
         .collect();
-    // The bodies whose faces a name or a mesh stands on, gathered once for all the primitives.
+    // The bodies whose faces a name or a mesh stands on, gathered once for all the requests.
     let mut by_faces: BTreeSet<(usize, usize)> = BTreeSet::new();
-    if !opts.primitives.is_empty() {
+    if !opts.primitives.is_empty() || !opts.sweeps.is_empty() {
         let names = opts.face_names.iter().map(|n| (n.part, Some(n.body)));
         let meshes = opts.meshes.iter().map(|m| (m.part, m.body));
         by_faces = primitive::gather(names.chain(meshes), &|| cx.stop.is_set(), |(p, b)| {
@@ -1790,8 +1836,8 @@ fn instances(
                 drawn.name(&mut named, bi);
             }
             nets.name_items(pi, bi, &mut named);
-            let as_primitive = if let Some(solid) = opts.primitives.get(&(pi, bi)) {
-                let needs_boundary = by_item
+            let needs_boundary = || {
+                by_item
                     || !given.is_empty()
                     || !p.pmi.is_empty()
                     || pmi_drawn.is_some()
@@ -1801,8 +1847,20 @@ fn instances(
                     || (opts.validation.is_some()
                         && (opts.item_validation.bodies
                             || opts.item_validation.faces
-                            || opts.item_validation.edges));
-                match primitive::checked(&mut w, b, solid, needs_boundary, cx)? {
+                            || opts.item_validation.edges))
+            };
+            let sweep = opts.sweeps.get(&(pi, bi));
+            let constructed = if let Some(solid) = opts.primitives.get(&(pi, bi)) {
+                if sweep.is_some() {
+                    out.omitted.push((
+                        pi,
+                        Omitted::Sweep {
+                            body: bi,
+                            cause: SweepCause::PrimitiveRequested,
+                        },
+                    ));
+                }
+                match primitive::checked(&mut w, b, solid, needs_boundary(), cx)? {
                     Ok(id) => Some(id),
                     Err(cause) => {
                         out.omitted
@@ -1810,10 +1868,18 @@ fn instances(
                         None
                     }
                 }
+            } else if let Some(request) = sweep {
+                match sweep::checked(&mut w, b, request, uncertainty, needs_boundary(), cx)? {
+                    Ok(id) => Some(id),
+                    Err(cause) => {
+                        out.omitted.push((pi, Omitted::Sweep { body: bi, cause }));
+                        None
+                    }
+                }
             } else {
                 None
             };
-            let written = if let Some(id) = as_primitive {
+            let written = if let Some(id) = constructed {
                 csg.push(id);
                 topology::Out {
                     solids: vec![id],
@@ -1839,6 +1905,8 @@ fn instances(
                         cause,
                     },
                     Fault::Exchange(e) => e.into(),
+                    // Only the trial of a sweep's face ends so, and it writes no body.
+                    Fault::Ended => WriteError::Cancelled,
                 })?
             };
             let items: Vec<u64> = written
@@ -1883,7 +1951,7 @@ fn instances(
                 sheets: written.sheets.into_iter().chain(written.closed).collect(),
                 sheets_from: written.sheets_from,
             });
-            if as_primitive.is_none() {
+            if constructed.is_none() {
                 solids.extend(written.solids.iter().copied());
             }
             sheets.extend(written.sheets.into_iter().chain(written.closed));

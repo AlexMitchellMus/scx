@@ -1306,6 +1306,11 @@ fn led(p: &Param, to: &dyn Fn(u64) -> Result<u64, WriteError>) -> Result<Param, 
     })
 }
 
+/// Move one record of a self-contained writer section past `offset` records.
+pub(super) fn shifted(e: &Instance, offset: u64) -> Result<Instance, WriteError> {
+    with(e, |p| led(p, &|id| Ok(offset + id)))
+}
+
 /// Whether `e` has one list, and nothing in it.
 fn is_empty_list(e: &Instance) -> bool {
     let params = e.records().iter().flat_map(|r| &r.params);
