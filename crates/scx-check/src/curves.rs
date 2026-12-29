@@ -81,6 +81,30 @@ fn record_radius(out: &mut Found, edge: EdgeId, radius: conic::Radius) {
     }
 }
 
+/// `radius`, or `None` where the size-based test 14 stays in charge of a conic below the
+/// resolution: it passes over a proved knee of the crossing (PF2147) and a corner on a crease
+/// (PF11407).
+pub(crate) fn as_before(
+    edge: Edge<'_>,
+    radius: conic::Radius,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<conic::Radius>, CheckError> {
+    let conic::Radius::Below { at, .. } = radius else {
+        return Ok(Some(radius));
+    };
+    Ok(
+        match passed_at(edge, ShapeTest::Radius, at, zone, budget, stop) {
+            Ok(None) => Some(radius),
+            Ok(Some(_)) => None,
+            Err(PropertyError::Stopped) => return Err(CheckError::Cancelled),
+            Err(PropertyError::Exhausted(_)) => Some(conic::Radius::Open(ShapeOpen::Exhausted)),
+            Err(cause) => Some(conic::Radius::Open(ShapeOpen::Refused(cause))),
+        },
+    )
+}
+
 /// The shape answers of the body's NURBS edge curves, by edge order, the edges sharing what
 /// is left of `budget`.
 /// Each test 14 failure passed over as a true knee is pushed to `knees` ([`crate::knee`]).
@@ -222,9 +246,15 @@ pub(crate) fn run_on(
         let zone = res.zone().mm();
         // The conic decision reads the original homogeneous data and the exact
         // interval. Keep it out of the memo keyed by enclosing knot spans.
-        let conic = conic::spatial(curve, interval, zone, &mut sub, stop)?;
-        let key = if let Some(radius) = conic {
-            let radius = sections.edge_radius(edge, radius, &mut sub, stop)?;
+        let radius = match conic::spatial(curve, interval, zone, &mut sub, stop)? {
+            Some(radius) => {
+                let radius = sections.edge_radius(edge, radius, &mut sub, stop)?;
+                as_before(edge, radius, zone, &mut sub, stop)?
+            }
+            None => None,
+        };
+        let conic = radius.is_some();
+        let key = if let Some(radius) = radius {
             record_radius(&mut out, id, radius);
             None
         } else {
@@ -279,7 +309,7 @@ pub(crate) fn run_on(
                     Some((_, Some(over))) => Pass::Stretch(over),
                 })
             };
-            let decision = if conic.is_some() {
+            let decision = if conic {
                 check.run_except_radius_in(proofs, &mut pass, &mut sub, stop)
             } else {
                 check.run_passing_in(proofs, &mut pass, &mut sub, stop)

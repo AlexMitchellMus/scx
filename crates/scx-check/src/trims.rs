@@ -100,7 +100,7 @@ use scx_surface::one_to_one::Halted;
 use scx_surface::{ImageBound, Surface, certify_image, certify_stretch};
 
 use crate::crease_turn::{self, Reading};
-use crate::curves::{conic, spans_over};
+use crate::curves::{as_before, conic, spans_over};
 use crate::error::CheckError;
 use crate::findings::{Finding, TrimFault};
 use crate::knee::{self, Knee};
@@ -697,6 +697,11 @@ pub(crate) fn run(
             Some(r) => sections.trim_radius(u, r, sharp.is_some(), budget, stop)?,
             None => None,
         };
+        // where the edge's own turn there is passed over, so is its trim's
+        let radius = match radius {
+            Some(r) => as_before(u.edge(), r, tol, budget, stop)?,
+            None => None,
+        };
         match radius {
             None => out.extend(sharp),
             Some(conic::Radius::Clear) => {}
@@ -793,8 +798,11 @@ pub(crate) fn run_on<'a>(
                     )?,
                     None => read(u, scale, trim, *interval, creases, budget, stop)?,
                 };
+                let known = knees.len();
                 let mut findings = found(u, read, knees);
+                // a trim passed over as a true knee keeps that answer
                 if plane
+                    && knees.len() == known
                     && scale.degree() == 2
                     && scale.weights().is_some()
                     && let Some(later) = pending.as_deref_mut()
