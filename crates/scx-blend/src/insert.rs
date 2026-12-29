@@ -11415,13 +11415,12 @@ pub(crate) fn edge_ball<'b>(
     Ok(Some((ball, m)))
 }
 
-/// Whether meeting `m`'s two edges are rounded between walls facing opposite ways: each
-/// edge's other face (not the face the bands meet on) a plane, their outward normals opposite
+/// Whether two edges are rounded between walls facing opposite ways: each
+/// edge's other face (not `face`, which the bands meet on) a plane, their outward normals opposite
 /// ([`other_faces_parallel`]), as the floor of a slot between its walls or the side of a post
 /// between its neighbours. There the bands' meeting is the fit of the face both share (row
 /// `PF4208`); where the walls meet at an angle it may not be (row `PF3962`'s corner round).
-fn between_walls(body: &Brep, m: &Meeting, tol: f64) -> bool {
-    let [a, b] = m.edges;
+fn between_walls(body: &Brep, [a, b]: [EdgeId; 2], face: FaceId, tol: f64) -> bool {
     let long = |e: EdgeId| {
         body.edge(e)
             .map_or(0.0, |x| (x.end().point() - x.start().point()).length())
@@ -11430,9 +11429,7 @@ fn between_walls(body: &Brep, m: &Meeting, tol: f64) -> bool {
         crate::flat_corner::two_faces(body, a),
         crate::flat_corner::two_faces(body, b),
     ) {
-        (Some(fa), Some(fb)) => {
-            other_faces_parallel(body, fa, fb, m.site.face, long(a).max(long(b)), tol)
-        }
+        (Some(fa), Some(fb)) => other_faces_parallel(body, fa, fb, face, long(a).max(long(b)), tol),
         _ => false,
     }
 }
@@ -11497,7 +11494,8 @@ fn bands_fit_within(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
-    let found = bands_meetings(body, asks, opts, budget, cx)?;
+    let every = (|_, _| true, Pairs::Free);
+    let found = bands_meetings(body, asks, every, opts, budget, cx)?;
     named_meeting(body, asks, &found, carry, budget, cx)
 }
 
@@ -11510,7 +11508,39 @@ enum Fits {
     Shared,
 }
 
+/// Whether [`bands_meetings`] pays for the pairs it looks at, before what it pays for the search
+/// of those that count.
+#[derive(Clone, Copy, PartialEq)]
+enum Pairs {
+    /// Every pair counts, and the search pays for itself.
+    Free,
+    /// Most may not count: a unit each, a [`PAIRS`] at a time, whether they do or not.
+    Paid,
+}
+
+/// The most pairs looked at between two looks at the stop ([`Pairs::Paid`]).
+const PAIRS: usize = 64;
+
+impl Pairs {
+    /// Asked before pair `at` of a row of `row` is looked at.
+    fn pay(
+        self,
+        at: usize,
+        row: usize,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), InsertError> {
+        if self == Self::Paid && at.is_multiple_of(PAIRS) {
+            stop.check()?;
+            budget.charge((row - at).min(PAIRS) as u64)?;
+        }
+        Ok(())
+    }
+}
+
 /// [`bands_fit`] of the bands between walls that face opposite ways alone ([`between_walls`]).
+// perf: the walls are read before a pair is searched: beside twisted walls a pair's search takes
+// some 1e9 instructions, and all the caps' pairs were searched to be dropped (row PF11538)
 fn walls_meeting(
     body: &Brep,
     asks: &[BlendAsk],
@@ -11519,8 +11549,9 @@ fn walls_meeting(
     cx: &Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
     let mut budget = cx.budget();
-    let mut found = bands_meetings(body, asks, opts, &mut budget, cx)?;
-    found.retain(|m| between_walls(body, m, cx.doc.resolution().approx().mm()));
+    let tol = cx.doc.resolution().approx().mm();
+    let walls = |edges, face| between_walls(body, edges, face, tol);
+    let found = bands_meetings(body, asks, (walls, Pairs::Paid), opts, &mut budget, cx)?;
     named_meeting(body, asks, &found, carry, &mut budget, cx)
 }
 
@@ -11589,11 +11620,13 @@ fn run_vertices(
     Ok(on)
 }
 
-/// [`bands_fit`]'s every meeting of two asked edges' bands: the rounds' (and chamfers'
-/// whose offsets are one) by the search, then the chamfers' closed forms.
+/// [`bands_fit`]'s every meeting of two asked edges' bands on a face where `of` says yes to the
+/// two and the face: the rounds' (and chamfers' whose offsets are one) by the search, then the
+/// chamfers' closed forms. Beside it, whether the pairs it is asked of are paid for.
 fn bands_meetings(
     body: &Brep,
     asks: &[BlendAsk],
+    (mut of, pairs): (impl FnMut([EdgeId; 2], FaceId) -> bool, Pairs),
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &Cx<'_>,
@@ -11648,7 +11681,8 @@ fn bands_meetings(
     let mut found: Vec<Meeting> = Vec::new();
     let chamfer_of = |e: EdgeId| chamfers.iter().find(|(c, _)| c.edge == e).map(|(c, _)| c);
     for (ea, ends_a, own, this, factor) in &rolls {
-        for (eb, ends_b, other_own, other, _) in &rolls {
+        for (at, (eb, ends_b, other_own, other, _)) in rolls.iter().enumerate() {
+            pairs.pay(at, rolls.len(), budget, cx.stop)?;
             if ea == eb || ends_a.iter().any(|v| ends_b.contains(v)) {
                 continue;
             }
@@ -11658,7 +11692,7 @@ fn bands_meetings(
             }
             for (mine, fa) in this.ball.faces.iter().enumerate() {
                 for (theirs, fb) in other.ball.faces.iter().enumerate() {
-                    if fa != fb {
+                    if fa != fb || !of([*ea, *eb], *fa) {
                         continue;
                     }
                     // two chamfer bands on a plane meet in closed form, never by the search
@@ -11693,9 +11727,15 @@ fn bands_meetings(
     }
     // the rounds' meetings first, then the chamfers' closed forms: the least of either, the
     // rounds' on a tie, as before
-    found.extend(chamfer_bands_meet(
-        body, asks, &chamfers, every, budget, cx.stop,
-    )?);
+    let chamfered = chamfer_bands_meet(body, asks, &chamfers, every, budget, cx.stop)?;
+    for (at, m) in chamfered.iter().enumerate() {
+        pairs.pay(at, chamfered.len(), budget, cx.stop)?;
+        if of(m.edges, m.site.face) {
+            found.push(*m);
+        }
+    }
+    // a stop that came in the last block
+    cx.stop.check()?;
     past_rims(body, asks, opts, &mut found, budget, cx)?;
     Ok(found)
 }
@@ -47187,6 +47227,101 @@ mod wall_band_tests {
             not_on(Err(BodyqError::Cancelled)),
             Err(InsertError::Stopped)
         ));
+    }
+}
+
+#[cfg(test)]
+mod pairs_tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+    use super::{InsertError, PAIRS, Pairs, bands_meetings};
+    use crate::{BlendAsk, BlendOptions, Size};
+    use core::f64::consts::PI;
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_brep::{Brep, Document, EdgeId};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::fmath;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_surface::blend::Section;
+    use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
+
+    /// The top edges asked of the prism: every other one of twice as many, so that no two share a
+    /// vertex, and an odd number, so that no two lie between opposite walls.
+    const ASKED: usize = 71;
+
+    fn prism(doc: Document) -> (Brep, Vec<EdgeId>) {
+        let n = 2 * ASKED;
+        let corner = |i: usize| {
+            let a = 2.0 * PI * (i % n) as f64 / n as f64;
+            Point2::new(100.0 * fmath::cos(a), 100.0 * fmath::sin(a))
+        };
+        let outline = (0..n).map(|i| Segment::line(corner(i), corner(i + 1)));
+        let region = Region::new(outline.collect(), Vec::new(), doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
+        let made = extrude(&region, &Frame::WORLD, span, &doc).unwrap();
+        let edges = (0..ASKED).map(|i| {
+            let (a, b) = (corner(2 * i), corner(2 * i + 1));
+            let mid = [0.5 * (a.x + b.x), 0.5 * (a.y + b.y), 10.0];
+            let at = |e: &scx_brep::Edge<'_>| {
+                let m = e.middle().unwrap().to_array();
+                m.iter().zip(mid).all(|(x, y)| (x - y).abs() < 1e-6)
+            };
+            made.body.edges().find(at).unwrap().id()
+        });
+        let edges = edges.collect();
+        (made.body, edges)
+    }
+
+    /// A long row of pairs none of which counts is paid for as it is looked at: a grant that is
+    /// short and a stop that comes on the way end it within a block.
+    #[test]
+    fn a_long_row_of_pairs_that_do_not_count_ends_at_the_grant_and_the_stop() {
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (body, edges) = prism(doc);
+        let asks = [BlendAsk {
+            edges,
+            size: Size::Radius(Length::from_mm(0.5)),
+            section: Section::Circle,
+        }];
+        // the pairs asked about, the units they took, and how it ended
+        let run = |grant: u64, stop_at: usize| {
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let (mut entered, mut budget) = (0, Budget::new(grant));
+            let none = |_, _| {
+                entered += 1;
+                if entered == stop_at {
+                    stop.set();
+                }
+                false
+            };
+            let opts = BlendOptions::default();
+            let of = (none, Pairs::Paid);
+            let made = bands_meetings(&body, &asks, of, &opts, &mut budget, &cx);
+            (entered, budget.used(), made.map(|m| m.len()))
+        };
+        let row = ASKED - 1;
+        let (all, units, made) = run(u64::MAX, 0);
+        assert!(matches!(made, Ok(0)), "{made:?}");
+        assert_eq!(all, ASKED * row);
+        // an edge is not asked about with itself, but the pair is paid for
+        let pairs = ASKED * ASKED;
+        let before = units - pairs as u64;
+        for paid in [0, 1000, pairs - 1] {
+            let (entered, _, made) = run(before + paid as u64, 0);
+            assert!(matches!(made, Err(InsertError::Exhausted(_))), "{made:?}");
+            assert!(
+                entered <= paid && entered + PAIRS + ASKED >= paid,
+                "{entered} of {paid}"
+            );
+        }
+        // the last stop comes in the last block
+        for at in [1, 1000, all] {
+            let (entered, _, made) = run(u64::MAX, at);
+            assert!(matches!(made, Err(InsertError::Stopped)), "{made:?}");
+            assert!((at..at + PAIRS).contains(&entered), "{entered} for {at}");
+        }
     }
 }
 
