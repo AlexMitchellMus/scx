@@ -212,8 +212,11 @@ fn spliced<E: Copy + PartialEq, V: Copy + Ord>(
             steps.next(pay)?;
             let Some(v) = start_of(u) else { continue };
             let here = on.entry(v).or_default();
-            here.remove(&s);
-            here.remove(&gone);
+            let (slit_here, gone_here) = (here.remove(&s), here.remove(&gone));
+            if !slit_here && !gone_here {
+                // Done at an earlier use that starts here.
+                continue;
+            }
             here.insert(kept);
             pay(here.len())?;
             for &k in here.iter() {
@@ -242,8 +245,10 @@ fn spliced<E: Copy + PartialEq, V: Copy + Ord>(
         return Ok(None);
     }
     let mut joined = Vec::with_capacity(left);
-    for l in slots.into_iter().flatten() {
+    for slot in slots {
+        // One that went into another is a step too.
         steps.next(pay)?;
+        let Some(l) = slot else { continue };
         joined.push(match l {
             Cow::Owned(l) => l,
             Cow::Borrowed(l) => {
@@ -1281,6 +1286,21 @@ mod tests {
         });
         assert_eq!(ended, Err(BuildError::Cancelled));
         assert_eq!(asked.into_inner(), found);
+
+        // One loop is left of many: the places of those that went into it are gone through too.
+        let mut chain = Drawn::default();
+        let first = chain.run(&[0, 0]);
+        chain.loops.push(first);
+        for k in 1..=3 * BLOCK / 2 {
+            let next = chain.run(&[k, k]);
+            chain.loops.push(next);
+            chain.slit(&[k - 1, k], 0);
+        }
+        let (out, seen, asked) = looks(&chain);
+        assert_eq!(out.unwrap().len(), 1);
+        let end = seen.iter().rev();
+        let end = end.take_while(|&&(n, at)| n == 0 && at == asked).count();
+        assert!(end >= 3, "{end}");
 
         // Many slits at one vertex of a ring, and one from there to another ring: the slits there are
         // asked again once it is spliced in, all of them on that vertex's account.

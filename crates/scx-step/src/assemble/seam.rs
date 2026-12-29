@@ -532,6 +532,8 @@ pub(super) struct Work<'w> {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Walk {
+    /// The loops a slit of a spline is held against, for each slit.
+    Loops,
     /// The uses of a spline's rims, read to keep a seam clear of them.
     Rims,
     /// The points of a face's `VERTEX_LOOP`s.
