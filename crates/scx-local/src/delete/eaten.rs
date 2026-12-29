@@ -125,10 +125,13 @@ pub(super) fn eats_flat(
             .edge(rail.edge)
             .ok_or_else(|| absent(rail.edge.into()))?;
         // One curve and one way round to the last bit: arcs of two that are only near each other
-        // bound neither's disc.
+        // bound neither's disc. No other kind is shown clear, so no spline's record is compared.
         let one = match edge.shape() {
-            EdgeShape::Curve { curve, .. } => Some((curve, rail.sense)),
-            EdgeShape::Collapsed => None,
+            EdgeShape::Curve {
+                curve: curve @ (Curve::Circle(_) | Curve::Ellipse(_)),
+                ..
+            } => Some((curve, rail.sense)),
+            _ => None,
         };
         if one.is_none() || old.is_some_and(|o| Some(o) != one) {
             plan.rings.insert(b.face);
