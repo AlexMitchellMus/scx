@@ -18639,7 +18639,7 @@ impl<'a> Tracer<'a> {
             } else if let Some(at) = at {
                 // held at its end: on the face all along only where it runs along the edge
                 if self.held_on_face(j, &at, budget, stop)?
-                    && (self.rim_unseen(j, span, [prev, t], budget, stop)?).is_none()
+                    && (self.rim_unseen(j, span, ([prev, t], false), budget, stop)?).is_none()
                 {
                     track.hold(t, at);
                 } else if let Some(x) =
@@ -18750,7 +18750,7 @@ impl<'a> Tracer<'a> {
             UvSide::Near | UvSide::Outside => {
                 // past the cell depth only where an edge there may be crossed unseen
                 let unseen = if depth <= RIM_DEPTH {
-                    self.rim_unseen(j, span, [from, to], budget, stop)?
+                    self.rim_unseen(j, span, ([from, to], depth == 0), budget, stop)?
                 } else {
                     Some(Vec::new())
                 };
@@ -18793,7 +18793,7 @@ impl<'a> Tracer<'a> {
 
     /// The walls across the boundary edges of rail `j`'s face, the blended one apart, that the rail
     /// may cross in `over` of its span without the feet at the two ends telling so (row PF11161);
-    /// `None` where there is no such edge. A rail may enter a hole and leave it between two feet, both of
+    /// `None` where there is no such edge; one of them does unless `every` is asked for. A rail may enter a hole and leave it between two feet, both of
     /// them on its rim even, or before the edge it leaves the face by: a back edge blended by exactly
     /// the wall's height beside a bore was marched in one span each way, the bore between two feet
     /// on the face.
@@ -18809,7 +18809,7 @@ impl<'a> Tracer<'a> {
         &self,
         j: usize,
         span: &RailSpan,
-        over: [f64; 2],
+        (over, every): ([f64; 2], bool),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Vec<FaceId>>, TraceError> {
@@ -18846,6 +18846,9 @@ impl<'a> Tracer<'a> {
                 continue;
             }
             walls.push(c.onto);
+            if !every {
+                break;
+            }
         }
         Ok(Some(walls).filter(|w| !w.is_empty()))
     }
@@ -22787,7 +22790,9 @@ mod tests {
             let [a, b] = [(0.1, Approach::Above), (1.7, Approach::Below)]
                 .map(|(at, side)| t.rail_knot(&station(at), side).unwrap());
             let span = t.span(&a, &b).unwrap();
-            let run = |budget: &mut Budget, stop: &Stop| t.rim_unseen(0, &span, over, budget, stop);
+            let run = |budget: &mut Budget, stop: &Stop| {
+                t.rim_unseen(0, &span, (over, true), budget, stop)
+            };
             let mut all = Budget::unlimited();
             let got = run(&mut all, &Stop::new()).unwrap();
             for grant in 0..all.used() {

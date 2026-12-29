@@ -2731,7 +2731,8 @@ mod tests {
             let n = 40_usize;
             let mut at: Vec<Point2> = (0..n)
                 .map(|k| {
-                    let turn = core::f64::consts::TAU * k as f64 / n as f64;
+                    // round from beside the peak's place to its other side
+                    let turn = core::f64::consts::TAU * (0.625 + (k as f64 + 0.5) / n as f64);
                     Point2::new(30.0 + 5.0 * fmath::cos(turn), 30.0 + 5.0 * fmath::sin(turn))
                 })
                 .collect();
