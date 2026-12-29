@@ -24,13 +24,17 @@
 //! places' rounding itself, by the slopes at its nodes, and the bound, never more than the share,
 //! would state it twice. Elsewhere it is cut out and its parameter counted from its start
 //! ([`NurbsCurve::piece_from`]). A chart with a moved parameter has its knots between the floats
-//! and cannot be cut there: the loss is estimated from its 3-D curve's polygon, a span between two
-//! floats' reach of the piece's ends counted with it, and stated however large.
+//! and cannot be cut there. Every span that a rounded place can fall on is found on the curve's own
+//! knots, those reached past the piece's ends too, and the loss of each is added up and stated
+//! however large ([`moved_loss`]).
 //!
-//! Every step is paid before it is made.
+//! Every step is paid before it is made, a walk over many spans in blocks.
 
-use scx_curve::{Curve, Curve2, OnChart, ParamShift};
+use scx_curve::{ChartKind, Curve, Curve2, OnChart, ParamShift};
+use scx_num::interval::Ivl;
+use scx_num::jet::CurveJet;
 use scx_num::vector2d::Vec2;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 
 use crate::kronrod::{Fail, Meter};
@@ -39,6 +43,8 @@ use crate::rounding::{U, larger};
 /// The control points looked at for one unit of work: a node's evaluation reads each of its span's
 /// `p` times.
 const POINTS_PER_UNIT: usize = 16;
+/// The most control points looked at between two payments, where the stop flag is heard too.
+const POINTS_A_BLOCK: usize = 4096;
 /// The work of a chart's derivative enclosed over a piece, or read at three places of it.
 const ENCLOSURE_WORK: u64 = 4;
 /// How far a place may be off, in parts of its span, where the rule's own rounding term states it.
@@ -129,31 +135,99 @@ fn rounded(a: f64, b: f64) -> f64 {
     2.0 * U * larger(a.abs(), b.abs())
 }
 
-/// What a piece `[a, b]` of a chart whose curve `n` has a moved parameter may lose of `extent`: an
-/// estimate, the uv's speed over the curve's read at the piece's ends and middle.
-fn moved_loss(c: &OnChart, n: &NurbsCurve<3>, (a, b): (f64, f64), extent: Vec2) -> f64 {
-    let (shift, m) = (c.shift(), 0.5 * (a + b));
-    let speed = [a, m, b.next_down()].into_iter().fold(0.0, |most, t| {
-        let [d] = c.jet::<1>(t, Approach::Above).d;
-        let [e] = c.curve().jet::<1>(shift.unapply(t), Approach::Above).d;
-        let along = e.length() * shift.stretch();
-        let part = larger(of(d.x, extent.x), of(d.y, extent.y));
-        if along > 0.0 && part.is_finite() {
-            larger(most, part / along)
-        } else {
-            most
+/// What a piece `[a, b]` of a chart whose curve `n` has a moved parameter may lose of `extent`, and
+/// whether the rule's own rounding states it on every span.
+///
+/// A place is rounded on the moved parameter and again on the way back to the curve's own, whose
+/// spans can lie many between two floats of the moved one. So each span that a place of the piece
+/// can come to is counted, one reached in part at either end as a whole one: the curve runs there
+/// by no more than the place is off (the second bound of [`Loss`]).
+///
+/// What the uv runs on a span is no more than its polygon's length times what the chart stretches a
+/// step by, at most, over the box of its points ([`stretched`]); on a plane the polygon's own image.
+/// So a curve that stands still where it is read is not taken for one that stands still. Where the
+/// box holds a pole or an axis there is no such bound, and the whole face's extent stands for it.
+///
+/// `pay` is asked before each block of spans, whatever is found on them, and before each enclosure.
+fn moved_loss(
+    c: &OnChart,
+    n: &NurbsCurve<3>,
+    (a, b): (f64, f64),
+    extent: Vec2,
+    mut pay: impl FnMut(u64) -> Result<(), Fail>,
+) -> Result<(f64, bool), Fail> {
+    let (shift, p) = (c.shift(), n.degree());
+    let off = 2.0 * (rounded(a, b) * shift.stretch() + U * shift.by().abs());
+    let first = span_at(n, shift.unapply(a) - off);
+    let last = span_at(n, shift.unapply(b) + off);
+    let plane = matches!(c.chart().kind(), ChartKind::Plane);
+    let block = (POINTS_A_BLOCK / (p + 1)).max(1);
+    let (mut sum, mut fine) = (0.0, true);
+    let mut from = first;
+    while from <= last {
+        let to = last.min(from + (block - 1));
+        pay_points((to - from + 1).saturating_mul(p + 1), &mut pay)?;
+        for s in from..=to {
+            let l = if plane {
+                loss(n, s, off, |p, q| {
+                    let at = |[x, y, z]: [f64; 3]| c.chart().inverse(Point3::new(x, y, z));
+                    let d = at(q) - at(p);
+                    larger(of(d.x, extent.x), of(d.y, extent.y))
+                })
+            } else {
+                loss(n, s, off, |p, q| length(p, q, 1.0))
+            };
+            let Some(mut l) = l else { continue };
+            if !plane && l.run > 0.0 {
+                pay(ENCLOSURE_WORK)?;
+                let run = l.run * stretched(c, n, s, (a, b), extent);
+                l.run = if run.is_finite() { run } else { 1.0 };
+            }
+            sum += lost(l.part, l.run);
+            fine &= l.fine;
         }
-    });
-    let off = rounded(a, b) * shift.stretch() + 2.0 * U * shift.by().abs();
-    let step = |p: [f64; 3], q: [f64; 3]| length(p, q, 1.0);
-    let of_span = |s: usize| loss(n, s, off, step).map_or(0.0, |l| lost(l.part, l.run * speed));
-    let own = span_at(n, shift.unapply(m));
-    let (from, to) = (shift.unapply(a) - off, shift.unapply(b) + off);
-    let knots = n.knots();
-    let first = knots.partition_point(|&k| k < from);
-    let last = knots.partition_point(|&k| k <= to);
-    let others = (first..last.saturating_sub(1)).filter(|&s| s != own);
-    of_span(own) + others.map(of_span).sum::<f64>()
+        from = to + 1;
+    }
+    Ok((sum, fine))
+}
+
+/// The most the chart of `c` stretches a step of the curve's, in parts of `extent`, over the box of
+/// the points of the span `s` of `n`; not finite where the box holds a pole or an axis.
+fn stretched(c: &OnChart, n: &NurbsCurve<3>, s: usize, (a, b): (f64, f64), extent: Vec2) -> f64 {
+    let own = n.points().get(s.saturating_sub(n.degree())..=s);
+    let Some((&first, rest)) = own.and_then(<[_]>::split_first) else {
+        return f64::INFINITY;
+    };
+    let [x, y, z] = rest
+        .iter()
+        .fold(first.map(Ivl::from), |[x, y, z], &[i, j, k]| {
+            [
+                x.hull(Ivl::from(i)),
+                y.hull(Ivl::from(j)),
+                z.hull(Ivl::from(k)),
+            ]
+        });
+    let point = Point3::new(x, y, z);
+    let one = |on: bool| Ivl::from(if on { 1.0 } else { 0.0 });
+    let (mut du, mut dv) = (0.0, 0.0);
+    for axis in 0..3 {
+        let e = Vec3::new(one(axis == 0), one(axis == 1), one(axis == 2));
+        let [d] = c
+            .jet_through::<Ivl, 1>(Ivl::new(a, b), Approach::Above, |_| CurveJet {
+                point,
+                d: [e],
+            })
+            .d;
+        du += d.x.mag() * d.x.mag();
+        dv += d.y.mag() * d.y.mag();
+    }
+    // the chart's jet is along the moved parameter: the step is as many times longer there
+    let k = c.shift().stretch();
+    let (u, v) = (of(du.sqrt() / k, extent.x), of(dv.sqrt() / k, extent.y));
+    if u.is_nan() || v.is_nan() {
+        return f64::INFINITY;
+    }
+    larger(u, v)
 }
 
 /// The distance from `p` to `q` as a part of `size`.
@@ -173,15 +247,22 @@ fn of(d: f64, extent: f64) -> f64 {
     if d == 0.0 { 0.0 } else { (d / extent).abs() }
 }
 
-/// A piece read as it is, what it may lose within its share: stated but where the rule does.
+/// A piece read as it is and what it may lose: stated but where that is within its share and the
+/// rule states it.
 const fn within<C>(lost: f64, fine: bool) -> Reading<C> {
     Reading::AsIs(if fine { 0.0 } else { lost })
 }
 
 /// Pays for the look at each of `pieces` pieces of a spline of degree `p`: before the first.
 fn pay_looks(p: usize, pieces: usize, meter: &mut Meter<'_>) -> Result<(), Fail> {
-    let points = pieces.saturating_mul(p + 1);
-    meter.charge_aside(points.div_ceil(POINTS_PER_UNIT) as u64)
+    pay_points(pieces.saturating_mul(p + 1), |work| {
+        meter.charge_aside(work)
+    })
+}
+
+/// Pays for a look at `points` control points.
+fn pay_points(points: usize, pay: impl FnOnce(u64) -> Result<(), Fail>) -> Result<(), Fail> {
+    pay(points.div_ceil(POINTS_PER_UNIT) as u64)
 }
 
 /// Pays for the looks [`edge`] takes at a curve cut in `pieces`.
@@ -243,10 +324,9 @@ pub(crate) fn trim(
                 return Ok(Reading::AsIs(0.0));
             };
             if c.shift() != ParamShift::NONE {
-                let spans = c.spans_over(a, b);
-                pay_looks(n.degree(), spans, meter)?;
-                meter.charge_aside(ENCLOSURE_WORK)?;
-                return Ok(Reading::AsIs(moved_loss(c, n, (a, b), extent)));
+                let pay = |work| meter.charge_aside(work);
+                let (lost, fine) = moved_loss(c, n, (a, b), extent, pay)?;
+                return Ok(within(lost, fine && lost <= share));
             }
             let l = loss(n, span_at(n, a), rounded(a, b), |_, _| 0.0);
             let (part, fine) = l.map_or((0.0, true), |l| (l.part, l.fine));
@@ -255,7 +335,7 @@ pub(crate) fn trim(
             }
             meter.charge_aside(ENCLOSURE_WORK)?;
             let [d] = c.enclose_jet_over(a, b).d;
-            let far = |x: scx_num::interval::Ivl| larger(x.lo.abs(), x.hi.abs()) * (b - a);
+            let far = |x: Ivl| larger(x.lo.abs(), x.hi.abs()) * (b - a);
             let run = larger(of(far(d.x), extent.x), of(far(d.y), extent.y));
             // past a chart's pole its derivative has no bound: the whole face's extent stands there
             (lost(part, if run.is_finite() { run } else { 1.0 }), fine)
@@ -269,4 +349,143 @@ pub(crate) fn trim(
     Ok(curve
         .piece_from(a, b)
         .map_or(Reading::AsIs(lost), Reading::Counted))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_curve::Chart;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_nurbs::KnotVector;
+
+    use super::*;
+
+    const E: f64 = f64::EPSILON;
+    /// Two neighbouring floats of the moved parameter.
+    const PIECE: (f64, f64) = (1.0, 1.0 + E);
+
+    /// The spline of degree 3 over `[0, long]` with these points, its parameter moved by 1.
+    fn moved(kind: ChartKind, long: f64, inner: &[f64], points: Vec<[f64; 3]>) -> OnChart {
+        let knots = [&[0.0; 4][..], inner, &[long; 4]].concat();
+        let n = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+        let chart = Chart::new(Frame::WORLD, Sense::Forward, kind).unwrap();
+        let curve = Curve::Nurbs(Arc::new(n));
+        let range = Extent1d::new(0.0, long).unwrap();
+        let ends = [0.0, long].map(|t| chart.inverse(curve.point(t)));
+        OnChart::new(curve, chart, range, ends)
+            .unwrap()
+            .reparametrized(ParamShift::try_affine(1.0, 1.0).unwrap())
+            .unwrap()
+    }
+
+    /// Along `x`, with `count` knots from 2.6 floats of the moved parameter on, a fifth of one in all:
+    /// past every float that the piece's ends come back to unrounded.
+    fn crowded(count: usize) -> OnChart {
+        let inner: Vec<f64> = (0..count)
+            .map(|i| (2.6 + 0.2 * i as f64 / count as f64) * E)
+            .collect();
+        let last = (count + 3) as f64;
+        let points = (0..count + 4).map(|i| [i as f64 / last, 0.0, 0.0]);
+        moved(ChartKind::Plane, 4.0 * E, &inner, points.collect())
+    }
+
+    fn read(c: &OnChart, budget: &mut Budget, stop: &Stop) -> Result<f64, Fail> {
+        let c = Curve2::OnChart(Arc::new(c.clone()));
+        let ask = (Vec2::new(1.0, 1.0), 1e-12);
+        match trim(&c, PIECE, ask, &mut Meter::new(budget, stop))? {
+            Reading::AsIs(lost) => Ok(lost),
+            Reading::Counted(_) => panic!("a moved chart is not cut"),
+        }
+    }
+
+    /// Knots past the piece that a place's rounding comes to are each looked at and paid for, though
+    /// all are one float of the moved parameter (t2 1388T: 5 units for 9,999 spans).
+    #[test]
+    fn every_span_looked_at_on_a_moved_chart_is_paid() {
+        let (c, none) = (crowded(10_000), crowded(0));
+        let stop = Stop::new();
+        let mut all = Budget::unlimited();
+        assert!(read(&c, &mut all, &stop).unwrap() > 0.0);
+        // four points a span
+        assert!(all.used() >= 10_000 * 4 / 16, "{}", all.used());
+        let mut empty = Budget::unlimited();
+        assert!(read(&none, &mut empty, &stop).unwrap() > 0.0);
+        assert!(empty.used() <= 2, "{}", empty.used());
+        for limit in (0..all.used()).step_by(97).chain([all.used() - 1]) {
+            let r = read(&c, &mut Budget::new(limit), &stop);
+            assert!(matches!(r, Err(Fail::Exhausted(_))), "{limit}: {r:?}");
+        }
+        read(&c, &mut Budget::new(all.used()), &stop).unwrap();
+    }
+
+    /// A stop set while the knots are walked is heard at the next block.
+    #[test]
+    fn a_late_stop_ends_the_walk() {
+        let c = crowded(10_000);
+        let Curve::Nurbs(n) = c.curve() else {
+            panic!("a spline");
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut meter = Meter::new(&mut budget, &stop);
+        let mut asked = 0;
+        let r = moved_loss(&c, n, PIECE, Vec2::new(1.0, 1.0), |work| {
+            assert!(work <= (POINTS_A_BLOCK / POINTS_PER_UNIT) as u64);
+            asked += 1;
+            if asked == 3 {
+                stop.set();
+            }
+            meter.charge_aside(work)
+        });
+        assert!(matches!(r, Err(Fail::Cancelled)), "{r:?}");
+        assert_eq!(asked, 3);
+    }
+
+    /// Between two floats the curve goes the whole way, and stands still at every place that is read
+    /// (t2 1388T: a loss of 0). On a plane, on a cylinder, and across a cylinder's axis.
+    #[test]
+    fn a_curve_that_stands_still_where_it_is_read_is_not_lost() {
+        let turned = ChartKind::Cylinder {
+            radius: Length::from_mm(1.0),
+        };
+        for (kind, from, to) in [
+            (ChartKind::Plane, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+            (turned, [1.0, 0.0, 0.0], [1.0, 0.0, 1.0]),
+            (turned, [1.0, 0.0, 0.0], [0.5, 1.0, 0.0]),
+            (turned, [1.0, 0.5, 0.0], [-1.0, 0.5, 0.0]),
+        ] {
+            let c = moved(kind, E, &[], vec![from, from, to, to]);
+            let lost = read(&c, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            assert!((1.0..100.0).contains(&lost), "{from:?} to {to:?}: {lost}");
+        }
+    }
+
+    /// A span that a piece's end reaches only by its rounding is counted by the part reached: next to
+    /// nothing of a long one, and a short one whole.
+    #[test]
+    fn a_span_reached_at_an_end_is_counted_by_its_part() {
+        let still = [0.0; 3];
+        let on = [1.0, 0.0, 0.0];
+        // flat over the first unit, all of the way after it
+        let after = |inner: f64, long: f64| {
+            let points = vec![still, still, still, still, on, on, on];
+            moved(ChartKind::Plane, long, &[inner; 3], points)
+        };
+        let piece = |c: &OnChart, end: f64| {
+            let Curve::Nurbs(n) = c.curve() else {
+                panic!("a spline");
+            };
+            let ask = Vec2::new(1.0, 1.0);
+            moved_loss(c, n, (1.0, end), ask, |_| Ok(())).unwrap().0
+        };
+        let long = piece(&after(1.0, 2.0), 2.0);
+        assert!(long > 0.0 && long < 1e-13, "{long}");
+        let short = piece(&after(1.0, 1.0 + E), 2.0);
+        assert!(short >= 1.0, "{short}");
+        assert_eq!(piece(&after(1.0, 2.0), 1.5), 0.0);
+    }
 }

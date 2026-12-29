@@ -449,26 +449,31 @@ fn a_dip_on_short_spans_has_its_volume() {
 
 /// The dipped face itself is a net with a wall between knots a few floats apart: its area, and the
 /// volume where the flux runs through it. On these blocks the stated error, mostly far over the
-/// accuracy asked, holds the truth; that is no promise for every net. The one miss known here is
-/// [`a_net_s_wall_at_the_parameter_1000_is_missed`]'s and left out.
+/// accuracy asked, holds the truth; that is no promise for every net. The areas known to be
+/// missed are named in [`KNOWN_MISSES`].
 #[test]
 fn a_dipped_face_on_short_spans_is_in_the_error() {
     let accuracy = RelAccuracy::new(1e-9).unwrap();
-    let (mut told, mut missed) = (0, Vec::new());
+    let (mut told, mut missed, mut known) = (0, Vec::new(), 0);
     grid(&COUNTS, &[0, 1, 2], |_, r| {
         let (mut s, mut all, stop) = (Scratch::default(), Budget::unlimited(), Stop::new());
         let v = volume(&r.b.body, accuracy, &mut s, &mut all, &stop);
         let a = area(&r.b.body, accuracy, &mut s, &mut all, &stop);
         for (i, (got, want)) in [(v, r.volume), (a, r.area)].into_iter().enumerate() {
-            let known = r.what.starts_with(KNOWN_MISS) && i == 1;
             match got {
                 Ok(e) => {
                     told += usize::from(!e.reached);
                     assert_eq!(e.reached, e.error <= 1e-9 * e.value.abs());
                     // (the truth's own sums round)
                     let off = (e.value - want).abs() - 8.0 * f64::EPSILON * want;
-                    if off > e.error && !known {
-                        missed.push(format!("{}: {} for {want}, {}", r.what, e.value, e.error));
+                    let named = KNOWN_MISSES.iter().find(|m| i == 1 && m.0 == r.what);
+                    if let Some((what, most)) = named {
+                        known += 1;
+                        // mended: take it out of the list
+                        assert!(off > e.error && e.reached, "{what}: {e:?} for {want}");
+                        assert!(off <= *most, "{what}: {e:?} for {want}");
+                    } else if off > e.error {
+                        missed.push(format!("{}, {i}: {off:e}, {:e} stated", r.what, e.error));
                     }
                 }
                 Err(MassError::Unsupported(MassUnsupported::NoBox { .. })) if !r.inside => {}
@@ -478,29 +483,31 @@ fn a_dipped_face_on_short_spans_is_in_the_error() {
     });
     assert!(told > 0);
     assert!(missed.is_empty(), "{missed:#?}");
+    assert_eq!(known, KNOWN_MISSES.len());
 }
 
-/// The blocks whose nets have their wall over 1.1e-6 of the parameter at 1000.
-const KNOWN_MISS: &str = "10000001 floats at 1000.3, 1,";
-
-/// A known fault, not wanted (PF11244): there the places' rounding is a part 1e-7 of a wall wider
-/// than `passed_by` looks at. The area is 3.0e-6 of 1998.87 off, 2.2e-10 is stated and it counts as
-/// reached. When this fails because the error holds the truth, take it and [`KNOWN_MISS`] out.
-#[test]
-fn a_net_s_wall_at_the_parameter_1000_is_missed() {
-    let (range, inner) = group(1000.3, 10_000_001, 1);
-    let dip = dips(range, &inner).swap_remove(2);
-    let (under, length) = dip.measures();
-    let flat = X * Y - under;
-    let want = 2.0 * flat + 10.0 * (X + 2.0 * Y + length);
-    let b = built(&block(&dip, 10.0, [0.0; 3], 0)).unwrap();
-    let accuracy = RelAccuracy::new(1e-9).unwrap();
-    let (mut s, mut all, stop) = (Scratch::default(), Budget::unlimited(), Stop::new());
-    let a = area(&b.body, accuracy, &mut s, &mut all, &stop).unwrap();
-    let off = (a.value - want).abs();
-    assert!(off < 5e-6, "{a:?} for {want}");
-    assert!(off > a.error && a.reached, "mended: {a:?} for {want}");
-}
+/// Known faults, not wanted (PF11244): the areas of [`grid`]'s blocks that are farther off than they
+/// state, and count as reached, each with the most it may be off. Their nets have a wall over 1.1e-6 of
+/// the parameter at 1000, wider than `passed_by` looks at, where the places' rounding is a part 1e-7 of
+/// it. One that holds the truth is taken out here.
+const KNOWN_MISSES: [(&str, f64); 4] = [
+    (
+        "10000001 floats at 1000.3, 1, dip 2, 0, [0.0, 0.0, 0.0]",
+        3.1e-6,
+    ),
+    (
+        "10000001 floats at 1000.3, 1, dip 2, 2, [0.0, 0.0, 0.0]",
+        3.1e-6,
+    ),
+    (
+        "10000001 floats at 1000.3, 1, dip 4, 0, [0.0, 0.0, 0.0]",
+        5e-7,
+    ),
+    (
+        "10000001 floats at 1000.3, 1, dip 4, 2, [0.0, 0.0, 0.0]",
+        5e-7,
+    ),
+];
 
 /// The table of the issue, asked 1e-9: a dip of degree 2, and two of degree 1, whose knots are `n`
 /// floats apart from 0.4 on. It was off by up to 212.5 / `n` for the odd `n` from 13 on, still by
