@@ -1927,6 +1927,12 @@ fn selected(
             .map(|fc| (fc.id(), fc.uses().map(|u| u.record().edge).collect())),
     );
     let films = thin.films;
+    // PF5039: whatever the operation keeps, it rests on a thin lens read whole by five places of it.
+    if ff.ring_rod {
+        m.draft.note(Basis::Sampled {
+            owed: Owed::RingRodSide,
+        });
+    }
     // PF2819: the guard passed, so each lens found above is left out of the result.
     let mut necks: Vec<(Removed, LinePiece, [FaceId; 2])> = Vec::new();
     let walls_recorded: Vec<bool> = thin

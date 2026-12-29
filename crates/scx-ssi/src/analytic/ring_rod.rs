@@ -184,6 +184,8 @@ fn least(gap: &Gap<'_>, rounding: f64) -> (Vec<Least>, f64) {
 /// The torus and the cylinder of `ra` and `rb` (either order) touching from outside or apart
 /// (module docs); `None` for any other pair, for walls deeper in each other than a touch, and
 /// where a side of a face cuts a lens read as one touch: the general intersector's.
+/// And whether a lens was read as one touch: that no side of a face cuts it is asked at five places
+/// of it, its middle and the corners of its box, and not proved.
 ///
 /// perf: one quartic and at most five distances for each pair of a ring torus and a cylinder.
 pub(super) fn touch(
@@ -193,7 +195,7 @@ pub(super) fn touch(
     tol: f64,
     zone: f64,
     lens: ThinLens,
-) -> Option<Closed<Intersection>> {
+) -> Option<(Closed<Intersection>, bool)> {
     let (ring, big, r_t, rod, r_c) = match (ra.form, rb.form) {
         (Form::Torus { big, small }, Form::Cylinder { r }) if big > small => {
             (ra, big, small, rb, r)
@@ -226,7 +228,7 @@ pub(super) fn touch(
     if high.is_nan() || high <= tol + rounding {
         return None;
     }
-    let mut points = Vec::new();
+    let (mut points, mut sampled) = (Vec::new(), false);
     for l in &places {
         if l.f > tol {
             // Past the tolerance but not by its own rounding: neither a touch nor apart.
@@ -250,6 +252,7 @@ pub(super) fn touch(
                 hi
             };
             let wide = (-2.0 * l.f * r_t * r_c / (r_t + r_c)).sqrt();
+            sampled = true;
             let middle = clip.contains(gap.point(l.angle, 0.0)?);
             for x in l.beside.map(end) {
                 for aside in [-wide, wide] {
@@ -261,9 +264,10 @@ pub(super) fn touch(
         }
         clip.point(gap.point(l.angle, 0.0)?, Tangent, &mut points);
     }
-    Some(Closed::Solved(if points.is_empty() {
+    let met = if points.is_empty() {
         Intersection::Empty
     } else {
         Intersection::pieces(Vec::new(), points)
-    }))
+    };
+    Some((Closed::Solved(met), sampled))
 }

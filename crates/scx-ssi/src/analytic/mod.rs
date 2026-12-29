@@ -1096,6 +1096,51 @@ pub fn intersect_lens_under(
         .map(|()| closed)
 }
 
+/// Whether what [`intersect_lens`] answers for a ring torus and a cylinder under
+/// [`ThinLens::Touch`] rests on places asked and not on a proof: a lens between them thinner than
+/// the resolution was read as one touch, and whether a side of a face cuts it was asked at five
+/// places of it (`ring_rod.rs`, row PF5039). What is built on such an answer owes
+/// [`Owed::RingRodSide`](scx_num::cert::Owed::RingRodSide). False for any other pair.
+///
+/// perf: the pair's closed form once more, for a ring torus and a cylinder alone.
+#[must_use]
+pub fn ring_rod_sides_sampled(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+    places: Places,
+) -> bool {
+    let tol = coincident(res, acc[0], acc[1]);
+    if !matches!(
+        (a, b),
+        (Surface::Torus(_), Surface::Cylinder(_)) | (Surface::Cylinder(_), Surface::Torus(_))
+    ) || ring_rod_first(a, ae, b, be, tol).is_some()
+    {
+        return false;
+    }
+    let mut told = quadric::Told::default();
+    let how = (ThinLens::Touch, places);
+    let _ = coaxial::coaxial_told(a, ae, b, be, tol, res.zone().mm(), how, &mut told);
+    told.sides
+}
+
+/// The readings of a ring torus and a cylinder, or of two ring tori, asked before the pair is
+/// asked by its axes.
+fn ring_rod_first(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    tol: Length,
+) -> Option<Closed<Intersection>> {
+    bend::meridian(a, ae, b, be, tol.mm())
+        .or_else(|| linked::touching(a, ae, b, be, tol.mm()))
+        .or_else(|| level::section(a, ae, b, be, tol.mm()))
+}
+
 /// Where two NURBS nets meet that are extrusions along one line: along the rulings through
 /// their profiles' crossings and touches (row PF7702), [`intersect`]'s own answer for them.
 /// `None` for any other pair, and for profiles that run together.
@@ -1315,10 +1360,14 @@ pub fn necks<E>(
         return Ok(stored);
     }
     pay()?;
-    let mut nodes = false;
+    let mut told = quadric::Told::default();
     let how = (ThinLens::Touch, places);
-    let _ = coaxial::coaxial_told(a, ae, b, be, reach, zone, how, &mut nodes);
-    Ok(if nodes { Some(Necks::Nodes) } else { stored })
+    let _ = coaxial::coaxial_told(a, ae, b, be, reach, zone, how, &mut told);
+    Ok(if told.nodes {
+        Some(Necks::Nodes)
+    } else {
+        stored
+    })
 }
 
 /// Whether the section of the cylinders `a` and `b`, nearly equal and their axes not parallel,
@@ -1533,9 +1582,7 @@ fn lens_by(
         // (PF5216, #32155); two posts' rounded top edges where the posts meet (issue #636). perf:
         // a few dot products per pair of these kinds.
         (Surface::Torus(_), Surface::Cylinder(_) | Surface::Torus(_))
-        | (Surface::Cylinder(_), Surface::Torus(_)) => bend::meridian(a, ae, b, be, tol.mm())
-            .or_else(|| linked::touching(a, ae, b, be, tol.mm()))
-            .or_else(|| level::section(a, ae, b, be, tol.mm()))
+        | (Surface::Cylinder(_), Surface::Torus(_)) => ring_rod_first(a, ae, b, be, tol)
             .unwrap_or_else(|| {
                 coaxial::coaxial_lens(a, ae, b, be, tol, res.zone().mm(), (lens, places))
             }),

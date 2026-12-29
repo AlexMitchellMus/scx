@@ -239,6 +239,33 @@ impl<'a> Operands<'a> {
         ))
     }
 
+    /// Whether the closed form of a ring torus and a cylinder rests on places asked of a thin lens
+    /// ([`analytic::ring_rod_sides_sampled`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::closed_form`].
+    pub(crate) fn ring_rod_sampled(
+        self,
+        [a, b]: [&Surface; 2],
+        [ae, be]: [&Extent2d; 2],
+        [p, q]: [Option<Accuracy>; 2],
+        places: analytic::Places,
+    ) -> Result<bool, BooleanError> {
+        let reach = Accuracy::new(Length::from_mm(self.coincidence(p, q)))
+            .ok_or_else(crate::imprint::unbounded)?;
+        let res = self.a.resolution();
+        Ok(analytic::ring_rod_sides_sampled(
+            a,
+            ae,
+            b,
+            be,
+            [reach, reach],
+            res,
+            places,
+        ))
+    }
+
     /// [`Self::closed_form_lens`] under `proofs`: two NURBS nets are certified one surface at
     /// the decision site `CoincideBudget` ([`analytic::intersect_lens_under`], PF4645), and walls a
     /// rounding off touching are read as `places` says ([`analytic::Places`]).

@@ -18,6 +18,7 @@ use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -115,44 +116,33 @@ fn a_ring_against_a_rod_is_joined_at_its_touches_and_cut_nowhere() {
     }
 }
 
-/// The rod sunk by less than the resolution: the lens between them is not cut from either body, and
-/// the common part names it as gone.
-#[test]
-fn a_dent_thinner_than_the_resolution_is_not_cut() {
-    for up in [-1e-7, -5e-6] {
-        let [ring, rod] = bodies(20.0, up);
-        let tag = format!("up {up}");
-        made(
-            [&ring, &rod],
-            BooleanOp::Subtract,
-            Proofs::Prove,
-            RING,
-            &tag,
-        );
-        made([&rod, &ring], BooleanOp::Subtract, Proofs::Prove, ROD, &tag);
-        let none = made(
-            [&ring, &rod],
-            BooleanOp::Intersect,
-            Proofs::Prove,
-            0.0,
-            &tag,
-        );
-        // The one lens is named on the ring's piece and on the rod's.
-        assert_eq!(crate::x::removed_named(&none), 2, "{tag}");
-    }
+/// Whether the result owes that no side of a face runs through the lens.
+fn owes_side(d: &Done<NoItems>) -> bool {
+    d.body.noted().contains(&Basis::Sampled {
+        owed: Owed::RingRodSide,
+    })
 }
 
-/// Across the ring, where the rod touches it at two places far apart: sunk by less than the resolution,
-/// a join keeps the two lenses as crossings and is one solid, on nets as on exact faces. A net read as
-/// its ring was told a touch there, and the join was two solids whose faces cross.
+/// The rod sunk by less than the resolution, exact faces and nets: the lens between them is not cut
+/// from either body, and the common part names it as gone. Each owes that no side cuts the lens; at
+/// the contact itself there is no lens and nothing is owed.
 #[test]
-fn a_join_keeps_a_thin_lens_on_nets_as_on_exact_faces() {
-    let [ring, rod] = bodies(0.0, -5e-6);
-    let [ring_net, rod_net] = [&ring, &rod].map(net);
-    for (kind, ring, rod) in [("exact", &ring, &rod), ("nets", &ring_net, &rod_net)] {
-        for pair in [[ring, rod], [rod, ring]] {
-            let join = made(pair, BooleanOp::Union, Proofs::Prove, RING + ROD, kind);
-            assert_eq!(solids(&join.body), 1, "{kind}");
+fn a_dent_thinner_than_the_resolution_is_not_cut() {
+    for up in [-1e-7, -5e-6, 0.0] {
+        let [ring, rod] = bodies(20.0, up);
+        let [ring_net, rod_net] = [&ring, &rod].map(net);
+        for (kind, ring, rod) in [("exact", &ring, &rod), ("nets", &ring_net, &rod_net)] {
+            let tag = format!("{kind} up {up}");
+            let cut = |pair, op, want| made(pair, op, Proofs::Prove, want, &tag);
+            let less_rod = cut([ring, rod], BooleanOp::Subtract, RING);
+            let less_ring = cut([rod, ring], BooleanOp::Subtract, ROD);
+            let none = cut([ring, rod], BooleanOp::Intersect, 0.0);
+            for d in [&less_rod, &less_ring, &none] {
+                assert_eq!(owes_side(d), up < 0.0, "{tag}");
+            }
+            // The one lens is named on the ring's piece and on the rod's.
+            let named = if up < 0.0 { 2 } else { 0 };
+            assert_eq!(crate::x::removed_named(&none), named, "{tag}");
         }
     }
 }

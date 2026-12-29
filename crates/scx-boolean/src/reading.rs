@@ -125,6 +125,9 @@ pub(crate) struct Answer {
     pub(crate) gaps: [f64; 2],
     /// The surfaces the closed forms were asked of: each side's reading, or its own surface.
     pub(crate) surfaces: [Surface; 2],
+    /// Whether a thin lens between a ring torus and a cylinder was read as one touch by five places
+    /// of it (PF5039).
+    pub(crate) sampled: bool,
 }
 
 impl Answer {
@@ -443,6 +446,13 @@ impl Readings {
         else {
             return Ok(None);
         };
+        let sampled = lens == scx_ssi::analytic::ThinLens::Touch
+            && ops.ring_rod_sampled(
+                [a.surface, b.surface],
+                [a.over, b.over],
+                wide.map(Some),
+                scx_ssi::analytic::Places::AsStored,
+            )?;
         let (mut shared, mut touch) = (None, None);
         let met = match met {
             // An exact nodal pair's lobes are fitted curves, a little off both surfaces, and do
@@ -507,6 +517,7 @@ impl Readings {
             in_both: shared,
             touch,
             gaps,
+            sampled,
         }))
     }
 }

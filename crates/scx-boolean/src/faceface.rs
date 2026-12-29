@@ -481,6 +481,9 @@ pub(crate) struct FaceFace {
     /// ([`crate::weld::clipped_torus_lens`], PF3553): the build names and records each lens
     /// the selection leaves out, as a touch's (`removed::lenses`).
     pub(crate) clipped: Vec<([FaceId; 2], Point3)>,
+    /// Whether a thin lens between a ring torus and a cylinder was read as one touch by five places of
+    /// it (PF5039): the result owes [`Owed::RingRodSide`], whatever the operation keeps.
+    pub(crate) ring_rod: bool,
     /// A union's face pairs whose crossing line, read whole across a lying hole's crossings
     /// ([`lying_crossings`]), had a piece across them dropped (PF3631): the build refuses
     /// the union unless the pair's film is recorded closed there, the dropped piece then the
@@ -9213,6 +9216,9 @@ fn pairs<'o>(
                 over.beyond(),
             )?
             .settle_with(|m| out.decided.push(([fa, fb], m.site().basis())));
+        out.ring_rod |= lens == analytic::ThinLens::Touch
+            && matches!(closed, Closed::Solved(_))
+            && ops.ring_rod_sampled([sa, sb], [&ua, &ub], [pa_acc, pb_acc], places)?;
         // PF6944: the pieces of the section beside a generator the faces leave out are the touch
         // of an edge in contact beside them, where one is shown to run all along each.
         if let Some(SharedCrescent::Beside(line)) = &crescent {
@@ -9457,6 +9463,7 @@ fn pairs<'o>(
                 )?
             };
             touching.extend(answer.as_ref().and_then(|r| r.touch));
+            out.ring_rod |= answer.as_ref().is_some_and(|r| r.sampled);
             let read = answer.and_then(|r| Some((Found::read(&r)?, r.surfaces, r.gaps)));
             // The same contact where the wall is a net itself (PF8611): asked where the pair would be
             // traced next.

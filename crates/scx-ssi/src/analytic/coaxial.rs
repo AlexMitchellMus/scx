@@ -43,6 +43,7 @@ use scx_surface::{Closed, Surface};
 use super::Contact::{self, Tangent, Transversal};
 use super::clip::{Axes, Clip, Part, Raw, Shape, step_bounds};
 use super::overlap::{Map1, Span1, apart_angle, lifts, rectangles, spans};
+use super::quadric::Told;
 use super::{Intersection, Places, ThinLens};
 
 /// The reference radius, in mm, from which a cone's meridian starts at its extent instead
@@ -1610,11 +1611,11 @@ pub(super) fn coaxial_lens(
     zone: f64,
     how: (ThinLens, Places),
 ) -> Closed<Intersection> {
-    coaxial_told(a, ae, b, be, tol, zone, how, &mut false)
+    coaxial_told(a, ae, b, be, tol, zone, how, &mut Told::default())
 }
 
-/// [`coaxial_lens`], and whether its answer is two cylinders' given as two nodes (`super::quadric::pair`):
-/// what [`super::necks`] reads, so that it says of a pair what the pair is given.
+/// [`coaxial_lens`], and what its answer is besides ([`Told`]): what [`super::necks`] and
+/// [`super::ring_rod_sides_sampled`] read, so that each says of a pair what the pair is given.
 #[expect(
     clippy::too_many_arguments,
     reason = "the pair, its extents, how it is read and what it was given as"
@@ -1627,7 +1628,7 @@ pub(super) fn coaxial_told(
     tol: Length,
     zone: f64,
     (lens, places): (ThinLens, Places),
-    nodes: &mut bool,
+    told: &mut Told,
 ) -> Closed<Intersection> {
     let tol = tol.mm();
     let (Some(pa), Some(pb), Some(ra), Some(rb)) = (
@@ -1652,7 +1653,7 @@ pub(super) fn coaxial_told(
     // Off one axis; a pair the quadrics leave open may still be told by its least distance.
     let mut off_axis = || {
         let clip = Clip::new(pa, pb, tol).placed(places, zone);
-        match super::quadric::pair((a, ae), b, [&ra, &rb], &clip, tol, zone, lens, nodes) {
+        match super::quadric::pair((a, ae), b, [&ra, &rb], &clip, tol, zone, lens, told) {
             Closed::General => {
                 let tilt = (rb.axes.z - ra.axes.z * rb.axes.z.dot(ra.axes.z).signum()).length();
                 let delta = on_axis(&ra.axes, rb.axes.o).1 + tilt * rb.reach;

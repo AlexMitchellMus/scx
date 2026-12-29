@@ -3473,6 +3473,15 @@ fn pair<'n, 'b: 'n>(
             Some(n) => Closed::Solved(n.answer),
             None => over_faces(a.surface(), &ea, &sb, &eb_on, reach, res),
         };
+        // A thin lens between a ring and a rod read as one touch by five places of it (PF5039).
+        // perf: the closed form once more, for a ring torus and a cylinder alone.
+        let places = analytic::Places::Stated;
+        if matches!(met, Closed::Solved(_))
+            && analytic::ring_rod_sides_sampled(a.surface(), &ea, &sb, &eb_on, reach, res, places)
+        {
+            out.owed
+                .extend([ia, ib].map(|f| (Entity::Face(f), Owed::RingRodSide)));
+        }
         match met {
             // Partly one surface (an extrusion partly in a plane): the traced answer reads
             // its crossings and its coincidence together.
