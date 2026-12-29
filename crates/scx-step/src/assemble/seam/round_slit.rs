@@ -507,10 +507,10 @@ impl Assembler<'_> {
         let mut slits: Vec<usize> = Vec::new();
         let mut rim = spline_seam;
         for (li, l) in f.loops.iter().enumerate() {
-            if !self.encloses_nothing(l, sphere) {
-                rim |= !l.is_empty();
-            } else {
+            if self.encloses_nothing(l, sphere) {
                 slits.push(li);
+            } else {
+                rim |= !l.is_empty();
             }
         }
         // A slit marked outer can be a piece of the seam as any other.
