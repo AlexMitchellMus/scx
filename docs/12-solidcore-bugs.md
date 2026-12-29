@@ -10279,8 +10279,9 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: 3135.087086 at 9.9 and 3134.863600 at 9.4, by quadrature over the height of the disc's area less what the hole takes of it, in closed form.
 - solidcore (pin 58b1877ee3, every fix on, run): 9.9 fails at six pairs (status 1001, a blend past its faces does not sew) and is `TooLarge` with size 0 at 37/37; 9.4 is `TooLarge` with size 0 at all seven. 9 and 5 are right at all.
 - Unequal rounds (pin 97225bb2a3, every fix on, run, the same seven pairs; disc's radius first): 0.5/0.3 and 0.3/0.5 at 9.9, truth 3136.081931 and 3138.182824, are refused (`NoRoom`, or status 1001); 0.15/0.05 at 9.9, truth 3141.122221, status 1001; 0.5/0.3 at 9.4 `NoRoom`. 0.5/0.05 at 9.9 is right at all seven (3136.611383), and so is 0.5/0.3 at 9.
-- scx: 9.9 and 9.4 right at all, unequal rounds too.
-- Evidence: crates/scx-blend/tests/arched_top_taken.rs. Rows: PF9841, PF10717, PF11502.
+- Chamfers of 0.5 (the same pin and pairs): 9.9, truth 3126.694245, fails with status 1001 at six and is `TooLarge` with size 0 at 37/37; 9.4, truth 3125.995101, `TooLarge` with size 0 at all. 8.9 is right.
+- scx: 9.9 and 9.4 right at all, unequal rounds and chamfers too.
+- Evidence: crates/scx-blend/tests/arched_top_taken.rs. Rows: PF9841, PF10717, PF11502, PF11514.
 
 ### `loop-offset-past-its-waist`
 

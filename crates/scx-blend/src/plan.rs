@@ -3276,6 +3276,8 @@ pub struct Plan {
     stops: bool,
     /// [`Earlier::cut`].
     cut: CutEdges,
+    /// [`Earlier::rims`].
+    rims: Option<RimPair>,
     /// Row `PF10807`: the pairs of vertices whose new ones stay two ([`Reads::opened`]).
     opened: Vec<[VertexId; 2]>,
     /// Row `PF11166`: the ends with a style of their own ([`Reads::end_at`]).
@@ -3315,6 +3317,35 @@ pub(crate) struct Earlier<'a> {
     pub(crate) stops: bool,
     /// The edges an earlier pass cut short (row `PF11647`), by either rule for the ends.
     pub(crate) cut: &'a CutEdges,
+    /// The two rims' chamfers let past the contact of their bands (#649): no pass of others has them.
+    pub(crate) rims: Option<RimPair>,
+}
+
+/// Equal chamfers of two whole rims that overlap and may be cut all the same (#649), decided before
+/// the plan by [`crate::crease::chamfer_rims_meet`]: only this pair goes past the bands' contact, and
+/// `first`, where they touch, is what a trim that refuses it answers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct RimPair {
+    /// The two rims.
+    pub(crate) edges: [EdgeId; 2],
+    /// The one distance both are cut at.
+    pub(crate) size: Length,
+    /// The size at which the bands first touch, the edge it is named on, and where.
+    pub(crate) first: (f64, EdgeId, crate::insert::FitSite),
+}
+
+impl RimPair {
+    /// Whether `asks` are this pair and nothing else.
+    pub(crate) fn asked(&self, asks: &[BlendAsk]) -> bool {
+        let [a, b] = self.edges;
+        let mut edges = asks.iter().flat_map(|x| x.edges.iter().copied());
+        let two = [edges.next(), edges.next(), edges.next()];
+        (two == [Some(a), Some(b), None] || two == [Some(b), Some(a), None])
+            && asks.iter().all(|x| {
+                x.section == Section::Chord
+                    && matches!(x.size, Size::Chamfer(crate::Chamfer::Equal(d)) if d == self.size)
+            })
+    }
 }
 
 impl<'a> Earlier<'a> {
@@ -3334,6 +3365,7 @@ impl<'a> Earlier<'a> {
             ends,
             stops: true,
             cut: CutEdges::none(),
+            rims: None,
         }
     }
 
@@ -3512,14 +3544,23 @@ impl Plan {
     /// rule before D166 none, as such a plan never met them, but for the edges they cut short.
     fn earlier(&self) -> Earlier<'_> {
         if !self.stops {
-            return Earlier::default().cutting(&self.cut);
+            return Earlier {
+                rims: self.rims,
+                ..Earlier::default().cutting(&self.cut)
+            };
         }
         Earlier {
             faces: &self.made,
             ends: &self.meets,
             stops: true,
             cut: &self.cut,
+            rims: self.rims,
         }
+    }
+
+    /// The two rims' chamfers let past the contact of their bands ([`Earlier::rims`]).
+    pub(crate) const fn rims(&self) -> Option<&RimPair> {
+        self.rims.as_ref()
     }
 
     /// Row `PF102`: the arcs bridged.
@@ -5741,6 +5782,7 @@ fn plan_body(
         cut: earlier.cut.clone(),
         wall_foot,
         past_firsts,
+        rims: earlier.rims,
         ends_owed,
         touch_owed,
         rolls_owed,

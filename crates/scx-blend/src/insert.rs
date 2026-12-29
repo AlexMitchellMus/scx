@@ -128,7 +128,7 @@ use crate::made_corner::{self, CornerShape, MadeCorner};
 use crate::overflow::{Cleared, OpenCut, OverflowPlan, RollWhy, SeamsHeld, plan_overflow};
 use crate::own_plane::Flush;
 use crate::pieces::EdgePieces;
-use crate::plan::Earlier;
+use crate::plan::{Earlier, RimPair};
 use crate::pole_fault::{DraftFault, PoleLink, unfinished};
 use crate::rail_apart::Beside;
 use crate::retried::Retried;
@@ -3489,6 +3489,7 @@ fn run_on_checked(
     let bands = reading(since, cx, |b, cx| {
         bands_before(body, asks, opts, b, Fits::Shared, cx)
     })?;
+    // (two whole rims' chamfers have no end to run on past: none of them is built from here)
     if let Before::Refused(refused) = bands {
         return Err(refused);
     }
@@ -6988,15 +6989,19 @@ fn blend_read(
     // fit (the pin's `refuse_overlapping_bands` with its planar certificate)
     // equal chamfers whose bands cross, tied (row PF3953): built `A ∩ B` from the plan that
     // tied them
-    match bands_before(body, asks, opts, &mut cx.budget(), Fits::Own, cx)? {
+    // one balance for this read and what is blended after it, as for the reads below
+    let mut left = cx.budget();
+    let mut earlier = earlier;
+    let bands = bands_before(body, asks, opts, &mut left, Fits::Own, cx);
+    match bands_noted(bands, left.used(), cx)? {
         Before::Clear => {}
+        Before::Rims(pair) => earlier.rims = Some(pair),
         Before::Refused(refused) => return Err(refused),
         Before::Tied(tie) => return blend_tied(body, asks, opts, &tie, earlier, cx),
     }
     // a boss or cut standing in a round's band, kept (row `PT202`, the pin's
     // `keep_features_in_bands`): the blend of the body without it, then the Booleans
-    // one budget for this read, the next one and what is blended after them, whatever they answer
-    let mut left = cx.budget();
+    // the same budget for this read, the next one and what is blended after them, whatever they answer
     let kept = crate::keep_features::ahead(body, asks, opts.wall_foot, &mut left, cx);
     let still = kept.and_then(|kept| {
         let still = crate::outline::still(body, asks, opts, &mut left, cx.stop)?;
@@ -7026,6 +7031,19 @@ fn blend_read(
     on_the_rest(left, read, cx, |cx| {
         blend_unsplit(body, asks, clean, opts, earlier, cx)
     })
+}
+
+/// `bands` as read, the `read` units of it noted where the call ends there, by an error or a refusal:
+/// what goes on notes them with its later reads.
+fn bands_noted(
+    bands: Result<Before, InsertError>,
+    read: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Before, InsertError> {
+    if matches!(bands, Err(_) | Ok(Before::Refused(_))) {
+        cx.scratch.note_charged(read);
+    }
+    bands
 }
 
 /// The rest of [`blend_step`], with no feature to take off first: `clean` is `body` with the splits
@@ -8889,7 +8907,8 @@ fn carried(
 /// Row `PF3120`: the rails' meetings ([`crate::touch::meetings`]), searched before the insert
 /// writes anything, for a plan the crease trim could take whole: two chains or more, every one
 /// a convex round of constant radius ([`crate::Size::Radius`], a circle section) along lines
-/// and circles ([`crate::crease::crease_shaped`]), every corner built here. Where two of its
+/// and circles ([`crate::crease::crease_shaped`]), every corner built here; or the two rims'
+/// chamfers that [`bands_before`] let past their contact ([`RimPair`], #649), no others. Where two of its
 /// rounds' rails cross on a support they share, short of free ends of both edges (the
 /// crossings past free ends of both are noted, as the insert notes them, for the pin's turns,
 /// [`crossing_in_turns`]), the meetings answer [`TouchError::Cross`] and the caller hands the
@@ -8920,11 +8939,13 @@ fn crossing_meetings(
     let round = |a: &BlendAsk| {
         matches!(a.size, crate::Size::Radius(_)) && a.section == scx_surface::blend::Section::Circle
     };
+    let rounds = || {
+        let mut chains = plan.chains().iter();
+        chains.all(|c| c.bend() == Bend::Convex && asks.get(c.ask()).is_some_and(round))
+    };
+    let rims = || plan.rims().is_some_and(|r| r.asked(asks));
     if plan.chains().len() < 2
-        || !plan
-            .chains()
-            .iter()
-            .all(|c| c.bend() == Bend::Convex && asks.get(c.ask()).is_some_and(round))
+        || !(rounds() || rims())
         || !routes
             .iter()
             .all(|(_, r)| matches!(r, CornerRoute::Built(_)))
@@ -9741,6 +9762,7 @@ fn blend_meeting(
         ends,
         stops,
         cut,
+        rims: None,
     };
     blend_turned(body, asks, opts, earlier, cx)
 }
@@ -10026,22 +10048,58 @@ fn blend_turned(
         }
         built => built,
     };
-    answered(built, body, asks, opts, began, cx)
+    answered(built, body, asks, opts, began, earlier.rims.as_ref(), cx)
+}
+
+/// Whether `e` is about what was asked, by its kind: not a stop, a spent budget or a fault of scx,
+/// also where another error holds it.
+const fn of_the_ask(e: &InsertError) -> bool {
+    matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
+}
+
+/// Whether `e` ends the build of two overlapping bands for a reason their first contact explains
+/// ([`RimPair::first`]).
+const fn of_contact(e: &InsertError) -> bool {
+    matches!(
+        e,
+        InsertError::Corner { .. }
+            | InsertError::Crease { .. }
+            | InsertError::Unrolled { .. }
+            | InsertError::BandsCross { .. }
+            | InsertError::Geom {
+                cause: GeomError::RunOut { .. },
+                ..
+            }
+    )
 }
 
 /// What [`blend_turned`] answers for `built`: a failed build that the pin names a size for is
-/// refused with that size, any other as it is. The build `began` there.
+/// refused with that size, any other as it is. The build `began` there. `rims` is the pair of
+/// chamfers let past the contact of their bands, if this is it.
 fn answered(
     built: Result<Blended, InsertError>,
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
     began: Began,
+    rims: Option<&RimPair>,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let carry = opts.taken_whole == TakenWhole::Carry;
+    let rims = rims.filter(|r| r.asked(asks));
     match built {
         Err(e) if bound_read_short(&e) => Err(e),
+        // two whole rims' chamfers let past the contact of their bands for the crease trim to cut
+        // (#649): a stop, a spent budget and a defect stay what they are, however deep they are
+        // held, before any size or seam below is looked for
+        Err(e) if rims.is_some() && !of_the_ask(&e) => Err(e),
+        // and where the trim did not cut them, the size at which they first touch, read before the
+        // build, answers a cause that contact explains; a rail that runs out over a third hole's rim
+        // is one
+        Err(e) if rims.is_some() && of_contact(&e) => Err(rims.map_or(e, |r| {
+            let (fits, edge, site) = r.first;
+            InsertError::too_large_at(edge, fits, Some(site))
+        })),
         // row PF4468: a face's loop that does not close (pt-5c7dea35bcda192d under Sample,
         // its chain traced sampled from a vanishing end; the pin refuses it at its fit in
         // every mode) is a failed build as these are, and takes the same fits
@@ -12472,6 +12530,8 @@ fn ties(
 enum Before {
     /// No two bands overlap, or none is read: the blend goes on.
     Clear,
+    /// Two whole rims' chamfers overlap, and the crease trim may cut them together (#649).
+    Rims(RimPair),
     /// Bands overlap: the refusal naming their fit.
     Refused(InsertError),
     /// Equal chamfers whose bands cross are tied (row `PF3953`), and nothing else overlaps:
@@ -12501,8 +12561,8 @@ struct Tie {
 /// cross as [`crossing_bands`] pairs them are tied, `A ∩ B`, not refused. Where the bands
 /// overlap, the overlap is read again without the carried edges: what still overlaps is
 /// refused, naming its own fit (not the tied pair's); else the tie is built
-/// ([`blend_tied`]) from the same plan that decided it, so no overlapping chamfers reach a
-/// joint build unrefused.
+/// ([`blend_tied`]) from the same plan that decided it. On a disc and an eccentric bore,
+/// two full chamfers can instead return to the flat and meet along a ridge (#649).
 fn bands_before(
     body: &Brep,
     asks: &[BlendAsk],
@@ -12542,8 +12602,18 @@ fn bands_before(
         }
     };
     let (chamfers, every) = chamfered_edges(body, asks, budget, cx.stop)?;
-    if chamfer_bands_fit(body, asks, &chamfers, every, budget, cx.stop)?.is_none() {
+    let Some(first) = chamfer_bands_fit(body, asks, &chamfers, every, budget, cx.stop)? else {
         return Ok(Before::Clear);
+    };
+    // The first contact of the bands sizes a refusal only if the two cuts cannot
+    // continue past it. Let the crease trim cut the cones against each other.
+    if opts.taken_whole == TakenWhole::Carry
+        && every
+        && chords.len() == 2
+        && let Some((edges, size)) =
+            crate::crease::chamfer_rims_meet(body, asks, first.2.face, budget, cx)?
+    {
+        return Ok(Before::Rims(RimPair { edges, size, first }));
     }
     let refused = |e: Option<InsertError>| e.map_or(Before::Clear, Before::Refused);
     let Some(tie) = tied_chamfers(body, asks, opts, budget, cx) else {
@@ -15390,8 +15460,9 @@ fn overflow_first(
         return Ok(None);
     }
     // On an eccentric bore (#649) the first foot of just one of the two rounds can be
-    // off the flat. Cutting that round first would break the other's whole circle.
-    if crate::crease::unequal_rims_meet(body, plan, asks, budget, cx)? {
+    // off the flat. Cutting that round first would break the other's whole circle,
+    // even when a third rim stays clear of both.
+    if crate::crease::rims_meet(body, plan, asks, budget, cx)? {
         return Ok(None);
     }
     // row PF1438 (the pin's `coupled`, #13757): a round mitred to one that goes first goes
@@ -15661,6 +15732,7 @@ pub(crate) fn after_lead(
                     ends: &[],
                     stops: opts.ends.stops(),
                     cut,
+                    rims: None,
                 };
                 match onward {
                     Onward::Together => blend_after(at, &second, &opts, earlier, cx),
@@ -22286,6 +22358,9 @@ fn once_routed(
         return match crate::crease::crease(body, plan, asks, o, budget, cx) {
             Ok(made) => Ok(Pass::Made(Box::new(made))),
             Err(e @ (InsertError::Stopped | InsertError::Exhausted(_))) => Err(e),
+            // two rims' chamfers let past their contact (#649): a cause that says nothing of where
+            // they cross stays itself, however deep it is held
+            Err(e) if plan.rims().is_some() && !of_the_ask(&e) => Err(e),
             Err(_) => Err(bands_cross(body, &all, x, reach)),
         };
     }
@@ -44095,9 +44170,17 @@ mod tests {
             ));
             let asks = core::slice::from_ref(&ask);
             let began = crate::insert::Began::now(&cx);
-            answered(built, &cube, asks, &BlendOptions::default(), began, &mut cx)
-                .unwrap_err()
-                .name()
+            answered(
+                built,
+                &cube,
+                asks,
+                &BlendOptions::default(),
+                began,
+                None,
+                &mut cx,
+            )
+            .unwrap_err()
+            .name()
         };
         let jump = GeometryCause::PeriodJump {
             face,
@@ -47644,6 +47727,378 @@ mod fit_named {
             panic!("no size named for the rounds");
         };
         assert!((fits - 0.85).abs() < 1e-4, "{fits}");
+    }
+
+    /// A disc of radius 15 and height 5 with `holes` through it (centre, radius, and the side its seam
+    /// is on, 1 or -1 along x), the disc's own seam on the side `seam`.
+    fn bored(
+        seam: f64,
+        holes: &[([f64; 2], f64, f64)],
+        cx: &mut scx_brep::op::Cx<'_>,
+    ) -> scx_brep::Brep {
+        use scx_num::{frame::Frame, units::Length, vector3d::Vec3};
+        let mut post = |[x, y]: [f64; 2], z: f64, r: f64, high: f64, along: f64| {
+            let f = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X * along).unwrap();
+            let made = scx_make::cylinder(&f, Length::from_mm(r), Length::from_mm(high), cx);
+            made.unwrap().body
+        };
+        let disc = post([0.0; 2], 0.0, 15.0, 5.0, seam);
+        let tools: Vec<_> = (holes.iter())
+            .map(|&(at, r, along)| post(at, -1.0, r, 7.0, along))
+            .collect();
+        tools.iter().fold(disc, |b, tool| {
+            let cut = scx_boolean::boolean(&b, tool, scx_boolean::BooleanOp::Subtract, cx);
+            cut.unwrap().body
+        })
+    }
+
+    /// The rim of radius `r` about `[x, 0]` on the top of [`bored`]'s disc.
+    fn top_rim(body: &scx_brep::Brep, x: f64, r: f64) -> EdgeId {
+        let on = |e: &scx_brep::Edge<'_>| match e.shape() {
+            scx_brep::EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } => {
+                let o = c.frame().origin();
+                let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+                near(o.z, 5.0) && near(o.x, x) && near(c.radius().mm(), r)
+            }
+            _ => false,
+        };
+        body.edges().find(on).unwrap().id()
+    }
+
+    fn equal(e: EdgeId, d: f64) -> crate::BlendAsk {
+        crate::BlendAsk {
+            edges: vec![e],
+            size: crate::Size::Chamfer(crate::Chamfer::Equal(scx_num::units::Length::from_mm(d))),
+            section: scx_surface::blend::Section::Chord,
+        }
+    }
+
+    /// Only two equal chamfers of a disc's rim and an eccentric hole's, under
+    /// [`TakenWhole::Carry`], go past the contact of their bands (#649): not unequal ones, nor two
+    /// holes' rims, nor the pin's own choice. And the search for the crossing on the flat reads the
+    /// pair by that decision, never by its shape: without it the same call is refused.
+    #[test]
+    fn only_the_admitted_pair_of_chamfers_goes_past_the_contact_of_its_bands() {
+        use super::{Before, Fits, TakenWhole};
+        use crate::BlendOptions;
+        use crate::plan::Earlier;
+        let doc = scx_brep::Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let disc = bored(-1.0, &[([9.4, 0.0], 5.0, 1.0)], &mut cx);
+        let rims = [top_rim(&disc, 0.0, 15.0), top_rim(&disc, 9.4, 5.0)];
+        let two = bored(
+            1.0,
+            &[([-4.0, 0.0], 3.0, -1.0), ([2.6, 0.0], 3.0, 1.0)],
+            &mut cx,
+        );
+        let holes = [top_rim(&two, -4.0, 3.0), top_rim(&two, 2.6, 3.0)];
+        let drop = BlendOptions {
+            taken_whole: TakenWhole::Drop,
+            ..BlendOptions::default()
+        };
+        let carry = BlendOptions::default();
+        let mut admitted = None;
+        for (tag, body, edges, sizes, opts, goes) in [
+            ("the pair", &disc, rims, [0.5, 0.5], &carry, true),
+            ("unequal", &disc, rims, [0.5, 0.3], &carry, false),
+            ("two holes", &two, holes, [0.5, 0.5], &carry, false),
+            ("not carried", &disc, rims, [0.5, 0.5], &drop, false),
+        ] {
+            let asks = [equal(edges[0], sizes[0]), equal(edges[1], sizes[1])];
+            let mut budget = cx.budget();
+            match super::bands_before(body, &asks, opts, &mut budget, Fits::Own, &cx).unwrap() {
+                Before::Rims(pair) if goes => {
+                    assert!(pair.asked(&asks), "{tag}");
+                    let other = [equal(edges[0], 0.5), equal(edges[1], 0.4)];
+                    assert!(!pair.asked(&other) && !pair.asked(&asks[..1]), "{tag}");
+                    admitted = Some(pair);
+                }
+                Before::Refused(InsertError::TooLarge { .. }) if !goes => {
+                    let refused = super::blend_with(body, &asks, opts, &mut cx);
+                    assert!(
+                        matches!(refused, Err(InsertError::TooLarge { .. })),
+                        "{tag}"
+                    );
+                }
+                _ => panic!("{tag}"),
+            }
+        }
+        let asks = rims.map(|e| equal(e, 0.5));
+        let mut without = |rims| {
+            let earlier = Earlier {
+                rims,
+                ..Earlier::default()
+            };
+            super::blend_after(&disc, &asks, &carry, earlier, &mut cx)
+        };
+        assert!(admitted.is_some() && without(admitted).is_ok());
+        assert!(without(None).is_err());
+    }
+
+    /// The look at two rims' chamfers and the build after it are paid from one balance (#649): what
+    /// pays for either alone does not pay for both, and that is said, never a size. A pair the trim
+    /// refuses late keeps its size, and a stop stays a stop.
+    #[test]
+    fn two_rim_chamfers_are_read_and_cut_on_one_balance() {
+        use super::Fits;
+        use crate::BlendOptions;
+        use crate::plan::Earlier;
+        use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+        use scx_num::budget::Stop;
+        let doc = scx_brep::Document::default();
+        let opts = BlendOptions::default();
+        let run = |limit: Option<u64>, stop: &Stop, f: &mut dyn FnMut(&mut Cx<'_>)| {
+            let settings = limit.map_or_else(Settings::new, |l| Settings::new().with_budget(l));
+            let mut scratch = Scratch::new();
+            f(&mut Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace));
+        };
+        let go = Stop::new();
+        let mut bodies = Vec::new();
+        run(None, &go, &mut |cx| {
+            let hole = ([9.9, 0.0], 5.0, 1.0);
+            bodies.push(bored(-1.0, &[hole], cx));
+            // a third hole 0.1 from the disc's rim, which the disc's chamfer runs over: at these seams
+            // the pair is not cut
+            bodies.push(bored(1.0, &[hole, ([-12.9, 0.0], 2.0, 1.0)], cx));
+        });
+        for (body, builds) in bodies.iter().zip([true, false]) {
+            let asks = [(0.0, 15.0), (9.9, 5.0)].map(|(x, r)| equal(top_rim(body, x, r), 0.5));
+            let mut read = 0;
+            let mut trim = 0;
+            run(None, &go, &mut |cx| {
+                let mut budget = cx.budget();
+                let found =
+                    super::bands_before(body, &asks, &opts, &mut budget, Fits::Own, cx).unwrap();
+                let super::Before::Rims(pair) = found else {
+                    panic!("not let through")
+                };
+                read = budget.used();
+                let earlier = Earlier {
+                    rims: Some(pair),
+                    ..Earlier::default()
+                };
+                let before = cx.scratch.charged();
+                let made = super::blend_after(body, &asks, &opts, earlier, cx);
+                // the third hole's rim, which the disc's rail runs out over
+                let over = matches!(
+                    made,
+                    Err(InsertError::Geom {
+                        cause: GeomError::RunOut { .. },
+                        ..
+                    })
+                );
+                assert_eq!((made.is_ok(), over), (builds, !builds));
+                trim = cx.scratch.charged() - before;
+                match super::blend(body, &asks, cx) {
+                    Ok(_) => assert!(builds),
+                    Err(InsertError::TooLarge { fits, .. }) => {
+                        assert!(!builds && (fits - 0.05).abs() < 1e-9, "{fits}");
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            });
+            // any grant between the read and the two together, wherever in the cut it ends
+            let both = read + trim;
+            let grants = (0..24).map(|k| read + (both - read) * k / 24);
+            for grant in grants.chain([read.max(trim), both - 1]) {
+                run(Some(grant), &go, &mut |cx| {
+                    let short = super::blend(body, &asks, cx).map(|_| ());
+                    assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+                });
+            }
+            let halt = Stop::new();
+            halt.set();
+            run(None, &halt, &mut |cx| {
+                let stopped = super::blend(body, &asks, cx).map(|_| ());
+                assert!(matches!(
+                    stopped,
+                    Err(InsertError::Stopped | InsertError::Plan(PlanError::Stopped))
+                ));
+            });
+        }
+    }
+
+    /// Of the errors a build of the admitted pair can end in (#649), the size of its first contact
+    /// answers a cause that contact explains, never a stop, a spent budget or a defect, also where
+    /// the geometry's or a Boolean's error holds it, nor another cause of the geometry.
+    #[test]
+    fn a_first_contact_answers_no_stop_no_spent_budget_and_no_defect() {
+        use super::RimPair;
+        use crate::BlendOptions;
+        use crate::crease::CreaseError;
+        use crate::geom::GeomError;
+        use scx_num::budget::{Budget, Stop};
+        use scx_num::error::ErrorKind;
+        let doc = scx_brep::Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let disc = bored(-1.0, &[([9.9, 0.0], 5.0, 1.0)], &mut cx);
+        let other = bored(-1.0, &[([0.0, 3.0], 4.0, 1.0)], &mut cx);
+        let edges = [top_rim(&disc, 0.0, 15.0), top_rim(&disc, 9.9, 5.0)];
+        let asks = edges.map(|e| equal(e, 0.5));
+        let face = disc.edge_face_pair(edges[0]).unwrap()[0];
+        let pair = RimPair {
+            edges,
+            size: scx_num::units::Length::from_mm(0.5),
+            first: (0.05, edges[0], super::FitSite { face, at: None }),
+        };
+        // real ones, of a Boolean stopped and of one with nothing to spend
+        let joined = |cx: &mut scx_brep::op::Cx<'_>| {
+            let op = scx_boolean::BooleanOp::Union;
+            scx_boolean::boolean(&disc, &other, op, cx).map(|_| ())
+        };
+        let halt = Stop::new();
+        halt.set();
+        let stopped = joined(&mut scx_brep::op::PlainCx::new().cx_stopping(&doc, &halt));
+        let short = joined(&mut scx_brep::op::PlainCx::with_budget(0).cx(&doc));
+        let spent = Budget::new(0).charge(1).unwrap_err();
+        let geom = |cause| InsertError::Geom { chain: 0, cause };
+        let crease = |cause| InsertError::Crease { chain: 0, cause };
+        let edge = edges[0];
+        let vertex = disc.edge(edge).unwrap().start().id();
+        let rib = |cause| InsertError::RibUse {
+            vertex,
+            cause: Box::new(cause),
+        };
+        let run_out = || GeomError::RunOut {
+            edge,
+            face,
+            end: None,
+        };
+        for (e, kind) in [
+            (geom(GeomError::Stopped), ErrorKind::Cancelled),
+            (geom(GeomError::Exhausted(spent)), ErrorKind::Exhausted),
+            (geom(GeomError::DebtLost { edge }), ErrorKind::Defect),
+            (
+                crease(CreaseError::Boolean(stopped.unwrap_err())),
+                ErrorKind::Cancelled,
+            ),
+            (
+                crease(CreaseError::Boolean(short.unwrap_err())),
+                ErrorKind::Exhausted,
+            ),
+            (crease(CreaseError::NoRound), ErrorKind::Defect),
+            // what the older search for a size takes whatever holds it
+            (rib(InsertError::Side { edge }), ErrorKind::Defect),
+            (rib(InsertError::Stopped), ErrorKind::Cancelled),
+            (rib(InsertError::Exhausted(spent)), ErrorKind::Exhausted),
+            (rib(geom(GeomError::DebtLost { edge })), ErrorKind::Defect),
+            (InsertError::Rib { vertex }, ErrorKind::Defect),
+            (InsertError::Loop { face }, ErrorKind::Defect),
+            (InsertError::Stopped, ErrorKind::Cancelled),
+            (InsertError::Exhausted(spent), ErrorKind::Exhausted),
+            (
+                geom(GeomError::NeedsFitter { face }),
+                ErrorKind::Unsupported,
+            ),
+        ] {
+            assert_eq!(e.kind(), kind, "{e:?}");
+            let opts = BlendOptions::default();
+            let got = super::answered(
+                Err(e.clone()),
+                &disc,
+                &asks,
+                &opts,
+                crate::insert::Began::now(&cx),
+                Some(&pair),
+                &mut cx,
+            );
+            assert_eq!(got.map(|_| ()), Err(e));
+        }
+        // any other call's search is as it was: it finds a size for the wrapped defect
+        let side = Err(rib(InsertError::Side { edge }));
+        let opts = BlendOptions::default();
+        let got = super::answered(
+            side,
+            &disc,
+            &asks,
+            &opts,
+            crate::insert::Began::now(&cx),
+            None,
+            &mut cx,
+        )
+        .map(|_| ());
+        assert!(matches!(got, Err(InsertError::TooLarge { .. })), "{got:?}");
+        for e in [geom(run_out()), crease(CreaseError::PastEnds)] {
+            let opts = BlendOptions::default();
+            let mut answer = |asks: &[crate::BlendAsk], rims| {
+                super::answered(
+                    Err(e.clone()),
+                    &disc,
+                    asks,
+                    &opts,
+                    crate::insert::Began::now(&cx),
+                    rims,
+                    &mut cx,
+                )
+                .map(|_| ())
+            };
+            let first = InsertError::too_large_at(edge, 0.05, Some(pair.first.2));
+            assert_eq!(answer(&asks, Some(&pair)), Err(first.clone()));
+            // no admission, or another call than the pair
+            assert_ne!(answer(&asks, None), Err(first.clone()));
+            assert_ne!(answer(&asks[..1], Some(&pair)), Err(first));
+        }
+    }
+
+    /// What the look at the chamfers' bands cost is noted once in the operation's scratch, also where
+    /// the call ends there (#649): refused before any pair is let through, out of budget in the
+    /// middle of the look, or stopped late in it; and not twice where it goes on.
+    #[test]
+    fn the_read_of_the_bands_is_noted_once_however_the_call_ends() {
+        use super::Fits;
+        use crate::BlendOptions;
+        use crate::plan::Earlier;
+        use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+        use scx_num::budget::Stop;
+        let doc = scx_brep::Document::default();
+        let opts = BlendOptions::default();
+        let disc = {
+            let mut own = scx_brep::op::PlainCx::new();
+            bored(-1.0, &[([9.9, 0.0], 5.0, 1.0)], &mut own.cx(&doc))
+        };
+        let rims = [top_rim(&disc, 0.0, 15.0), top_rim(&disc, 9.9, 5.0)];
+        let stop = Stop::new();
+        for (sizes, admitted) in [([0.5, 0.3], false), ([0.5, 0.5], true)] {
+            let asks = [equal(rims[0], sizes[0]), equal(rims[1], sizes[1])];
+            // the units of the look alone, then of the call, with what the call notes and reports
+            let run = |limit: Option<u64>| {
+                let settings = limit.map_or_else(Settings::new, |l| Settings::new().with_budget(l));
+                let mut scratch = Scratch::new();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let mut left = cx.budget();
+                let found = super::bands_before(&disc, &asks, &opts, &mut left, Fits::Own, &cx);
+                let look = left.used();
+                drop((found, left));
+                let made = super::blend_read(&disc, &asks, &opts, Earlier::default(), &mut cx);
+                (look, made.map(|b| b.done.report.work), cx.scratch.charged())
+            };
+            let (look, made, noted) = run(None);
+            assert!(look > 100, "{look}");
+            if admitted {
+                assert_eq!(made, Ok(noted));
+                assert!(noted > look);
+            } else {
+                assert!(
+                    matches!(made, Err(InsertError::TooLarge { .. })),
+                    "{made:?}"
+                );
+                assert_eq!(noted, look);
+            }
+            let (short, made, noted) = run(Some(look / 2));
+            assert!(matches!(made, Err(InsertError::Exhausted(_))), "{made:?}");
+            assert!(short > 0 && noted == short, "{noted} of {short}");
+        }
+        // stopped after 40 units of the look
+        let mut own = scx_brep::op::PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let late = super::bands_noted(Err(InsertError::Stopped), 40, &mut cx);
+        assert!(matches!(late, Err(InsertError::Stopped)));
+        assert_eq!(cx.scratch.charged(), 40);
     }
 
     /// A wall a chamfer of edge A is cut under names a size only where the refusal is of A's own

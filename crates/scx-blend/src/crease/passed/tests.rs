@@ -317,6 +317,7 @@ fn no_halt_clears_a_plans_round() {
         dir: Vec3::Z,
         feet: [Vec3::new(-150.0, 0.0, 0.0), Vec3::new(0.0, -150.0, 0.0)],
         circle: None,
+        equal_chamfer: None,
         ends: [e.start().id(), e.end().id()],
         faces: [top, side],
         blend: None,
