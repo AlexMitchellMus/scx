@@ -445,7 +445,13 @@ impl<'a> Floor<'a> {
         }
         if self.section.is_none() {
             let on = (beside.foot.centre, beside.foot.up);
-            let read = FloorSection::under::<TraceError>(body, on, self.tol, paced, budget, stop)?;
+            // how far the circle's centre lies off the floor it stands on
+            let off = match body.face(self.face).map(scx_brep::Face::surface) {
+                Some(Surface::Plane(p)) => (on.0 - p.frame().origin()).dot(on.1).abs(),
+                _ => f64::INFINITY,
+            };
+            let by = (off, self.tol);
+            let read = FloorSection::under::<TraceError>(body, on, by, paced, budget, stop)?;
             self.section = Some(Arc::new(read));
         }
         beside.section.clone_from(&self.section);

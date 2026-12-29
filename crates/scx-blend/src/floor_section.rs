@@ -194,8 +194,11 @@ struct Bent {
 }
 
 /// The section of a body just under a floor, each wall of it read where it meets the floor's plane.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Section {
+    /// The floor's plane, and how far that may lie off the floor.
+    floor: (Point3, Vec3),
+    off: f64,
     flat: Vec<Flat>,
     bent: Vec<Bent>,
     /// For each face it cuts that is not read, a box that holds it (`None`: it has none).
@@ -434,10 +437,12 @@ struct Level {
     /// The lowest end that belongs to the floor, and the highest under those.
     floor: f64,
     under: f64,
+    /// What a height of them is rounded by.
+    off: f64,
 }
 
 impl Level {
-    /// The least part of the resolution those two lie apart: rounding is far below it.
+    /// The least part of the resolution those two lie apart.
     const APART: f64 = 1.0 / 1024.0;
 
     const fn new(tol: f64) -> Self {
@@ -445,7 +450,13 @@ impl Level {
             tol,
             floor: 0.0,
             under: f64::NEG_INFINITY,
+            off: 0.0,
         }
+    }
+
+    /// Heights told over a way `long` are among them.
+    fn over(&mut self, long: f64) {
+        self.off = self.off.max(4.0 * height_off(long));
     }
 
     fn add(&mut self, h: f64) {
@@ -456,9 +467,11 @@ impl Level {
         }
     }
 
-    /// `None` where nothing lies under the floor, or the two are too near one another.
+    /// `None` where nothing lies under the floor, or the two are too near one another: rounding could then put
+    /// it between two readings of one end.
     fn at(self) -> Option<f64> {
-        (self.under.is_finite() && self.floor - self.under > self.tol * Self::APART)
+        let apart = (self.tol * Self::APART).max(self.off);
+        (self.under.is_finite() && self.floor - self.under > apart)
             .then_some(0.5 * (self.floor + self.under))
     }
 }
@@ -469,15 +482,36 @@ fn height_off(long: f64) -> f64 {
     8.0 * f64::EPSILON * long
 }
 
+/// The largest of a place's coordinates: a place put together from others is rounded by that, however near to
+/// one another they are.
+fn size(p: Point3) -> f64 {
+    p.x.abs().max(p.y.abs()).max(p.z.abs())
+}
+
+/// What a place made in a few steps of places and ways no longer than `size` is rounded by.
+fn place_off(size: f64) -> f64 {
+    8.0 * f64::EPSILON * size
+}
+
+/// Whether all that a place is off by together leaves it settled: less than an eighth of the resolution.
+fn settles(off: f64, tol: f64) -> bool {
+    off < 0.125 * tol
+}
+
 /// Where the straight edge from `a` to `b` meets the floor, or its upper end where that lies under it. The
-/// place moves along the edge by its slope times what the heights are off by: `None` for one so near to level
-/// that this may be an eighth of the resolution or more.
-fn crossing([a, b]: [Point3; 2], (on, up): (Point3, Vec3), tol: f64) -> Option<Point3> {
+/// place moves along the edge by its slope times what the heights are off by, `off` what the floor's own is,
+/// and is rounded where it is put: `None` where the two together do not leave it settled.
+fn crossing(
+    [a, b]: [Point3; 2],
+    (on, up): (Point3, Vec3),
+    (off, tol): (f64, f64),
+) -> Option<Point3> {
     let (from, to, way) = (a - on, b - on, b - a);
     let (ha, hb) = (from.dot(up), to.dot(up));
     let level = (way - up * way.dot(up)).length();
-    let off = height_off(from.length().max(to.length()));
-    (off * level < 0.125 * tol * (hb - ha).abs())
+    let high = off + height_off(from.length().max(to.length()));
+    let put = place_off(size(a).max(size(b)) + way.length());
+    settles(high * level / (hb - ha).abs() + put, tol)
         .then(|| a + way * ((ha.max(hb).min(0.0) - ha) / (hb - ha)))
 }
 
@@ -499,20 +533,38 @@ enum Wall {
 }
 
 impl Wall {
-    fn of(body: &Brep, f: Face<'_, Finished>, (on, up): (Point3, Vec3), tol: f64) -> Self {
-        let bent = |frame: &scx_num::frame::Frame, radius: f64, slope: f64, sense: f64| {
+    /// A cylinder or cone counts as one about the floor's normal only while all that parts it from the circle
+    /// it is read as stays settled together, anywhere round it: its axis carried to the floor along the normal
+    /// and not along itself, its lean over the whole of its width and the height's own error, both as steep as
+    /// its slope makes them, and the rounding of its radius and its place.
+    fn of(
+        body: &Brep,
+        f: Face<'_, Finished>,
+        (on, up): (Point3, Vec3),
+        (off, tol): (f64, f64),
+    ) -> Self {
+        let bent = |frame: &scx_num::frame::Frame, wide: f64, slope: f64, sense: f64| {
             let z = Vec3::from(frame.z());
+            if !along(z, up) {
+                return Self::Ruled;
+            }
             let from = frame.origin() - on;
-            // over so long a way neither its axis nor its radius is settled at the floor
-            if !along(z, up) || is_rough(from.length(), tol) {
-                return Self::Ruled;
-            }
-            // nor is the radius of a cone so flat that the height's rounding shows in it
-            if slope.abs() * height_off(from.length()) >= 0.125 * tol {
-                return Self::Ruled;
-            }
             let h = from.dot(up);
-            let radius = radius - slope * h * z.dot(up);
+            let radius = wide - slope * h * z.dot(up);
+            let lean = z.cross(up).length() + 4.0 * f64::EPSILON;
+            let shift = lean * h.abs();
+            // of a circle `r` wide the lean makes one from `r / (1 + k)` to `r / (1 - k)`
+            let k = slope.abs() * lean;
+            let round = if k < 0.5 {
+                2.0 * k * (radius.abs() + shift)
+            } else {
+                f64::INFINITY
+            };
+            let high = slope.abs() * (off + height_off(from.length()));
+            let put = place_off(size(frame.origin()) + h.abs() + wide.abs() + (slope * h).abs());
+            if !settles(shift + round + high + put, tol) {
+                return Self::Ruled;
+            }
             // the side the natural normal is on, seen along the frame's x
             match outward(body, f.id(), Vec3::X * sense) {
                 Some(out) if radius > 0.0 => {
@@ -549,24 +601,29 @@ impl Wall {
 }
 
 /// The circle's arc `c` over `turn` from its parameter `a` to `b`, as a piece of the wall `outside`, `centre`,
-/// `radius` run round `up`.
+/// `radius` run round `up`. Its ends are directions from its own centre, so what they and that centre are off
+/// by grows as the wall is wider than the circle: `None` where they are then not settled on the wall.
 fn arc(
     (outside, centre, radius): (bool, Point3, f64),
     (c, [a, b]): (&scx_curve::Circle, [f64; 2]),
     up: Vec3,
-) -> Bent {
+    tol: f64,
+) -> Option<Bent> {
     let t = if Vec3::from(c.frame().z()).dot(up) * c.sense().sign() > 0.0 {
         a
     } else {
         b
     };
-    Bent {
+    let (own, from) = (c.radius().mm(), c.frame().origin() - centre);
+    let beside = (from - up * from.dot(up)).length();
+    let put = place_off(size(c.frame().origin()) + from.length() + own);
+    settles((beside + put) * (radius / own).max(1.0), tol).then(|| Bent {
         outside,
         centre,
         radius,
-        from: (c.point(t) - c.frame().origin()) * (1.0 / c.radius().mm()),
+        from: (c.point(t) - c.frame().origin()) * (1.0 / own),
         turn: (b - a).min(TAU),
-    }
+    })
 }
 
 impl Bent {
@@ -795,7 +852,8 @@ fn flat_told<E: From<Exhausted> + From<Stopped>>(
 impl Section {
     /// The section of `body` under the floor through `on`, whose normal out of the material is `up`, at the
     /// level that lies nearest under it and at no edge's end ([`Level`]). Each wall is read where it meets the
-    /// floor's plane. A body that runs so far from `on` that its heights are not settled there is not read.
+    /// floor's plane, which may lie `off` the floor itself. A body that runs so far from `on`, or that lies so
+    /// far from where its coordinates are counted from, that places on it are not settled is not read.
     ///
     /// # Errors
     ///
@@ -804,24 +862,33 @@ impl Section {
     pub(crate) fn under<E: From<Exhausted> + From<Stopped>>(
         body: &Brep,
         floor: (Point3, Vec3),
-        tol: f64,
+        (off, tol): (f64, f64),
         paced: &mut Paced,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, E> {
-        let mut out = Self::default();
+        let mut out = Self {
+            floor,
+            off,
+            flat: Vec::new(),
+            bent: Vec::new(),
+            held: Vec::new(),
+            unread: false,
+        };
         let mut edges: BTreeMap<EdgeId, Reach> = BTreeMap::new();
         let mut level = Level::new(tol);
         for e in body.edges() {
             paced.pay::<E>(1, budget, stop)?;
             // a height or a place told over so long a way is not settled
-            if [e.start(), e.end()]
-                .iter()
-                .any(|v| is_rough((v.point() - floor.0).length(), tol))
-            {
+            let ends = [e.start(), e.end()].map(scx_brep::Vertex::point);
+            let long = ends.map(|p| (p - floor.0).length());
+            let long = long[0].max(long[1]);
+            let far = size(ends[0]).max(size(ends[1])).max(size(floor.0));
+            if is_rough(long.max(far), tol) {
                 out.unread = true;
                 return Ok(out);
             }
+            level.over(long);
             let reach = edge_reach::<E>(e, floor, paced, budget, stop)?;
             for h in reach.0 {
                 level.add(h);
@@ -834,7 +901,7 @@ impl Section {
         };
         for f in body.faces() {
             paced.pay::<E>(1, budget, stop)?;
-            out.cut::<E>(body, f, (floor, level, tol), &edges, paced, budget, stop)?;
+            out.cut::<E>(body, f, (level, tol), &edges, paced, budget, stop)?;
         }
         Ok(out)
     }
@@ -844,15 +911,16 @@ impl Section {
         &mut self,
         body: &Brep,
         f: Face<'_, Finished>,
-        (floor, level, tol): ((Point3, Vec3), f64, f64),
+        (level, tol): (f64, f64),
         edges: &BTreeMap<EdgeId, Reach>,
         paced: &mut Paced,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), E> {
+        let (floor, by) = (self.floor, (self.off, tol));
         let (on, up) = floor;
         let cuts = |[lo, hi]: [f64; 2]| lo <= level && level <= hi;
-        let wall = Wall::of(body, f, floor, tol);
+        let wall = Wall::of(body, f, floor, by);
         if matches!(wall, Wall::Other) {
             let (span, bx) = face_reach::<E>(f, floor, paced, budget, stop)?;
             if cuts(span) {
@@ -888,7 +956,7 @@ impl Section {
                 Some((Curve::Line(_), _)) if cuts(own) => {
                     // where it meets the floor's plane, or ends within the resolution under it
                     let (a, b) = (e.start().point(), e.end().point());
-                    match crossing([a, b], floor, tol) {
+                    match crossing([a, b], floor, by) {
                         Some(p) => at.push(p),
                         None => located = false,
                     }
@@ -900,7 +968,10 @@ impl Section {
                 Some((Curve::Circle(c), i)) if !cuts(own) && along(c.frame().z().into(), up) => {
                     if let Wall::Bent(outside, centre, radius) = wall {
                         let wall = (outside, centre, radius);
-                        arcs.push(arc(wall, (c, [i.min(), i.max()]), up));
+                        match arc(wall, (c, [i.min(), i.max()]), up, tol) {
+                            Some(a) => arcs.push(a),
+                            None => located = false,
+                        }
                     }
                 }
                 _ => {
@@ -936,7 +1007,9 @@ impl Section {
                 });
             }
             // cut across its own generators alone, it shows all it is round the axis on its other edges
-            Wall::Bent(..) if straight && plain && !arcs.is_empty() => self.bent.append(&mut arcs),
+            Wall::Bent(..) if straight && plain && located && !arcs.is_empty() => {
+                self.bent.append(&mut arcs);
+            }
             _ => self.held.push(hull.flatten()),
         }
         Ok(())
@@ -961,7 +1034,12 @@ impl Section {
         if self.unread {
             return Ok(false);
         }
-        let floor = (swath.centre(), axis);
+        // the rims are read in the plane the walls were, so that one circle is one in both
+        let (floor, tol) = (self.floor, swath.tol());
+        let normal = floor.1;
+        if !along(axis, normal) || is_rough(size(swath.centre()), tol) {
+            return Ok(false);
+        }
         let mut rims: Vec<Flat> = Vec::new();
         let mut arcs: Vec<Bent> = Vec::new();
         // the way out of the upright plane wall across a rim, which the lines carried on from it have too
@@ -977,7 +1055,7 @@ impl Section {
                 let Some(g) = body.face(g).filter(|_| g != f) else {
                     continue;
                 };
-                match (Wall::of(body, g, floor, swath.tol()), e.shape()) {
+                match (Wall::of(body, g, floor, (self.off, tol)), e.shape()) {
                     (
                         Wall::Flat(out),
                         EdgeShape::Curve {
@@ -988,7 +1066,7 @@ impl Section {
                         let ends = [e.start().point(), e.end().point()];
                         rims.push(Flat { out, ends });
                         if matches!(g.surface(), Surface::Plane(p)
-                            if Vec3::from(p.frame().z()).dot(axis).abs() <= SQUARE)
+                            if Vec3::from(p.frame().z()).dot(normal).abs() <= SQUARE)
                         {
                             ways.insert(e.id(), out);
                         }
@@ -999,9 +1077,9 @@ impl Section {
                             curve: Curve::Circle(c),
                             interval: i,
                         },
-                    ) if along(c.frame().z().into(), axis) => {
+                    ) if along(c.frame().z().into(), normal) => {
                         let wall = (outside, centre, radius);
-                        arcs.push(arc(wall, (c, [i.min(), i.max()]), axis));
+                        arcs.extend(arc(wall, (c, [i.min(), i.max()]), normal, tol));
                     }
                     _ => {}
                 }
@@ -1020,7 +1098,7 @@ impl Section {
         }
         rims.extend(&carried);
         // no wall but those, and a wall all along each line carried on
-        let at = (swath, axis);
+        let at = (swath, normal);
         if !flat_told::<E>(&self.flat, &rims, at, paced, budget, stop)?
             || !flat_told::<E>(&carried, &self.flat, at, paced, budget, stop)?
             || !bent_told::<E>(&self.bent, &arcs, at, paced, budget, stop)?
@@ -1100,7 +1178,7 @@ mod tests {
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::Document;
     use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-    use scx_num::frame::Frame;
+    use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
     use scx_planar::{Region, Segment};
@@ -1119,7 +1197,14 @@ mod tests {
     fn read(body: &Brep, z: f64, limit: u64, stop: &Stop) -> (Result<Section, TraceError>, u64) {
         let mut budget = Budget::new(limit);
         let floor = (Point3::new(0.0, 0.0, z), Vec3::Z);
-        let got = Section::under(body, floor, TOL, &mut Paced::default(), &mut budget, stop);
+        let got = Section::under(
+            body,
+            floor,
+            (0.0, TOL),
+            &mut Paced::default(),
+            &mut budget,
+            stop,
+        );
         (got, budget.used())
     }
 
@@ -1152,6 +1237,15 @@ mod tests {
             near.add(h);
         }
         assert!(near.at().is_none());
+        // told over a long way, two readings of one end lie farther apart
+        for (long, given) in [(1e3, true), (1e8, false)] {
+            let mut far = Level::new(TOL);
+            far.over(long);
+            for h in [0.0, -1.01 * TOL, -0.99 * TOL] {
+                far.add(h);
+            }
+            assert_eq!(far.at().is_some(), given, "{long}");
+        }
         assert!(Level::new(TOL).at().is_none());
     }
 
@@ -1737,9 +1831,15 @@ mod tests {
                 .body;
             let (mut paced, mut budget) = (Paced::default(), Budget::unlimited());
             let (stop, floor) = (Stop::new(), (on, up));
-            let got =
-                Section::under::<TraceError>(&body, floor, FINE, &mut paced, &mut budget, &stop)
-                    .unwrap();
+            let got = Section::under::<TraceError>(
+                &body,
+                floor,
+                (0.0, FINE),
+                &mut paced,
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
             assert!(!got.unread && got.bent.is_empty());
             let swath = Swath::new(
                 on,
@@ -1797,7 +1897,7 @@ mod tests {
         for (rise, given) in [(1e-5, false), (1e-2, false), (1.0, true), (100.0, true)] {
             let ends = [place(16.0 - 5000.0, -rise), place(16.0 + 5000.0, rise)];
             for ends in [ends, [ends[1], ends[0]]] {
-                let got = crossing(ends, (on, up), 5e-6);
+                let got = crossing(ends, (on, up), (0.0, 5e-6));
                 assert_eq!(got.is_some(), given, "{rise}");
                 assert!(
                     got.is_none_or(|p| p.distance(place(16.0, 0.0)) < 1e-6),
@@ -1806,8 +1906,140 @@ mod tests {
             }
         }
         let under = [place(3.0, -10.0), place(3.0, -4e-6)];
-        let got = crossing(under, (on, up), 5e-6).unwrap();
+        let got = crossing(under, (on, up), (0.0, 5e-6)).unwrap();
         assert!(got.distance(under[1]) < 1e-12);
+    }
+
+    /// Whether no wall of `body` runs in the ring about `on` from `near` to `far`, over the floor square to `up`.
+    fn is_clear(body: &Brep, (on, up): (Point3, Vec3), way: Vec3, [near, far]: [f64; 2]) -> bool {
+        const FINE: f64 = 5e-6;
+        let (mut paced, mut budget) = (Paced::default(), Budget::unlimited());
+        let (stop, floor) = (Stop::new(), (on, up));
+        let got =
+            Section::under::<TraceError>(body, floor, (0.0, FINE), &mut paced, &mut budget, &stop)
+                .unwrap();
+        let ring = Swath::new(on, up, (on + way * near, on + way * far), None, FINE).unwrap();
+        let at = (&ring, up);
+        !got.unread
+            && (got.held.iter()).all(|b| b.is_some_and(|b| ring.misses(&b.corners())))
+            && flat_told::<TraceError>(&got.flat, &[], at, &mut paced, &mut budget, &stop).unwrap()
+            && bent_told::<TraceError>(&got.bent, &[], at, &mut paced, &mut budget, &stop).unwrap()
+    }
+
+    /// A wall's end just inside the ring is not lost where the coordinates are too coarse to say so: nothing is
+    /// clear there any more. The wall on either side, its edges run either way.
+    #[test]
+    fn a_wall_far_from_the_origin_is_not_put_beside_its_place() {
+        let doc = Document::default();
+        for (far, read) in [
+            (0.0, true),
+            (33_554_432.0, true),
+            (549_755_813_888.0, false),
+            (1_099_511_627_776.0, false),
+        ] {
+            for (q, inside) in [(0.198_65, true), (0.198_75, false)] {
+                for side in [1.0, -1.0] {
+                    for turned in [false, true] {
+                        let p = |x: f64, y: f64| Point2::new(side * x, y);
+                        let mut ring = [
+                            p(15.0, -q),
+                            p(15.0, -10.0),
+                            p(17.0, -10.0),
+                            p(17.0, 2.0 - q),
+                        ];
+                        if turned != (side < 0.0) {
+                            ring.reverse();
+                        }
+                        let outer = (0..4).map(|k| Segment::line(ring[k], ring[(k + 1) % 4]));
+                        let region =
+                            Region::new(outer.collect(), Vec::new(), doc.resolution()).unwrap();
+                        let on = Point3::new(far, 0.0, 0.0);
+                        let frame = Frame::new(on, Vec3::Z, Vec3::X).unwrap();
+                        let span = made::Span::new(mm(13.0), mm(40.0));
+                        let body = made::extrude(&region, &frame, span, &doc).unwrap().body;
+                        let clear = is_clear(&body, (on, Vec3::Y), Vec3::X, [5.0, 20.0]);
+                        assert_eq!(clear, read && !inside, "{far} {q} {side} {turned}");
+                    }
+                }
+            }
+        }
+        // a crossing alone, from either end
+        for (far, given) in [(0.0, true), (1_099_511_627_776.0, false)] {
+            let ends = [[15.0, -0.25], [17.0, 1.75]].map(|[x, y]| Point3::new(far + x, y, 13.0));
+            for ends in [ends, [ends[1], ends[0]]] {
+                let floor = (Point3::new(far, 0.0, 0.0), Vec3::Y);
+                assert_eq!(crossing(ends, floor, (0.0, 5e-6)).is_some(), given, "{far}");
+            }
+        }
+        // the floor's own height counts with the edge's slope
+        let ends = [[15.0, -0.25], [17.0, 1.75]].map(|[x, y]| Point3::new(x, y, 13.0));
+        let floor = (Point3::new(0.0, 0.0, 0.0), Vec3::Y);
+        assert!(crossing(ends, floor, (5e-7, 5e-6)).is_some());
+        assert!(crossing(ends, floor, (7e-7, 5e-6)).is_none());
+    }
+
+    /// A cone or a cylinder that leans within what counts as upright is read as a circle only where the lean
+    /// does not show at the floor: over a flat cone's whole width, and at the end of a long cylinder.
+    #[test]
+    fn a_lean_that_shows_at_the_floor_is_not_read_as_a_circle() {
+        let doc = Document::default();
+        let floor = (Point3::new(0.0, 0.0, 0.0), Vec3::Z);
+        // the half height, the radius at the floor, the slope, and the ring
+        for (half, wide, slope, ring) in [
+            (0.01, 50_000.02, 1000.0, [49_995.0, 50_000.0]),
+            (0.001, 20.000_05, 10_000.0, [10.0, 20.0]),
+        ] {
+            for (lean, clear) in [
+                (0.0, true),
+                (8e-10, false),
+                (-8e-10, false),
+                (1.1e-9, false),
+            ] {
+                let z = Vec3::new(lean, 0.0, 1.0);
+                let frame = Frame::new(floor.0 - z * half, z, Vec3::Y).unwrap();
+                let radii = [wide - slope * half, wide + slope * half].map(mm);
+                let body = made::cone(&frame, radii, mm(2.0 * half), &doc)
+                    .unwrap()
+                    .body;
+                assert_eq!(
+                    is_clear(&body, floor, Vec3::X, ring),
+                    clear,
+                    "{wide} {lean}"
+                );
+            }
+        }
+        for (lean, clear) in [(0.0, true), (8e-10, false), (-8e-10, false)] {
+            let z = Vec3::new(lean, 0.0, 1.0);
+            let frame = Frame::new(floor.0 - z * 1e6, z, Vec3::Y).unwrap();
+            let body = made::cylinder(&frame, mm(20.000_05), mm(1e6 + 10.0), &doc)
+                .unwrap()
+                .body;
+            let got = read(&body, 0.0, u64::MAX, &Stop::new()).0.unwrap();
+            assert_eq!(
+                (got.bent.len(), got.held.len()),
+                if clear { (1, 0) } else { (0, 1) },
+                "{lean}"
+            );
+        }
+    }
+
+    /// The ends of an arc are taken from it to a wall far wider only where they are settled there, and only
+    /// from one about the wall's own axis.
+    #[test]
+    fn an_arc_is_carried_to_a_wider_wall_only_while_its_ends_are_settled() {
+        let wall = (true, Point3::new(0.0, 0.0, 10.0), 1000.0);
+        for (radius, beside, given) in [
+            (1000.0, 0.0, true),
+            (1.0, 0.0, true),
+            (1e-5, 0.0, false),
+            (1000.0, 1e-6, false),
+            (1.0, 1e-8, false),
+        ] {
+            let on = Frame::new(Point3::new(beside, 0.0, 2.0), Vec3::Z, Vec3::X).unwrap();
+            let c = scx_curve::Circle::new(on, mm(radius), Sense::Forward).unwrap();
+            let got = arc(wall, (&c, [0.5, 1.5]), Vec3::Z, 5e-6);
+            assert_eq!(got.is_some(), given, "{radius} {beside}");
+        }
     }
 
     /// A body that runs too far from the floor's place for its heights to be told there has no section.
