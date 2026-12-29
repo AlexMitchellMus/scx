@@ -296,6 +296,7 @@ mod leaning_foot_features;
 mod leaning_post_corner;
 mod leaning_rim;
 mod leaning_rim_chamfer;
+mod leaning_round_past_upright;
 mod leaning_walls;
 mod leave;
 mod ledge;
