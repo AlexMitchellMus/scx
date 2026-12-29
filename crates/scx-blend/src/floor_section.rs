@@ -38,13 +38,48 @@ struct Flat {
     ends: [Point3; 2],
 }
 
+/// How far from a judged piece's line, and how far turned from it, a line may run and still gather every piece
+/// that one gathered and none that it did not. Less than nothing where a piece is too near the limit to tell.
+#[derive(Clone, Copy, Debug)]
+struct Room {
+    shift: f64,
+    turn: f64,
+}
+
+impl Room {
+    const OPEN: Self = Self {
+        shift: f64::INFINITY,
+        turn: SQUARE,
+    };
+}
+
 impl Flat {
-    /// Whether the whole of `other` lies on its line within `tol`, the material on the same side. `other`'s line
-    /// need not run along the whole of this piece.
-    fn carries(&self, other: &Self, tol: f64) -> bool {
-        other.out.dot(self.out) > 0.0
-            && other.out.cross(self.out).length() <= SQUARE
-            && (other.ends.iter()).all(|p| self.out.dot(*p - self.ends[0]).abs() <= tol)
+    /// Whether the whole of `other` lies on its line within `tol`, the material on the same side: `other` is
+    /// then gathered with it. `other`'s line need not run along the whole of this piece. `room` is narrowed to
+    /// the lines for which the answer is the same.
+    fn gathers(&self, other: &Self, tol: f64, room: &mut Room) -> bool {
+        if other.out.dot(self.out) <= 0.0 {
+            return false;
+        }
+        // each limit half for the shift and half for the turn
+        let askew = other.out.cross(self.out).length();
+        room.turn = room.turn.min(0.5 * (askew - SQUARE).abs());
+        if askew > SQUARE {
+            return false;
+        }
+        let ends = other.ends.map(|p| p - self.ends[0]);
+        let off = (ends.iter().map(|w| self.out.dot(*w).abs())).fold(0.0, f64::max);
+        let far = (ends.iter().map(|w| w.length())).fold(tol, f64::max);
+        let left = 0.5 * ((off - tol).abs() - tol * SAME);
+        room.shift = room.shift.min(left);
+        room.turn = room.turn.min(left / far);
+        off <= tol
+    }
+
+    /// Whether `other`'s line is within `room` of its own.
+    fn leaves_room(&self, other: &Self, room: Room) -> bool {
+        (other.out - self.out).length() <= room.turn
+            && other.out.dot(self.ends[0] - other.ends[0]).abs() <= room.shift
     }
 }
 
@@ -410,19 +445,21 @@ impl Bent {
         swath.circle((self.centre, self.radius), ends, self.turn >= TAU)
     }
 
-    /// Whether `other` lies on its circle, the material on the same side, within `tol`.
-    fn joins(&self, other: &Self, tol: f64) -> bool {
-        other.outside == self.outside
-            && other.centre.distance(self.centre) <= tol
-            && (other.radius - self.radius).abs() <= tol
+    /// How far apart the two circles are, by their centres or their radii: `None` where the material is not on
+    /// the same side.
+    fn apart(&self, other: &Self) -> Option<f64> {
+        let radii = (other.radius - self.radius).abs();
+        (other.outside == self.outside).then(|| other.centre.distance(self.centre).max(radii))
     }
 
     /// The angles from its start that the pieces `of` its circle run over, on the turn before, its own and
-    /// the next, so that a piece across the start is whole.
+    /// the next, so that a piece across the start is whole. `room` is narrowed to how far apart from it a circle
+    /// may be and gather the same pieces.
     fn beside<E: From<Exhausted> + From<Stopped>>(
         &self,
         of: &[Self],
         (up, tol): (Vec3, f64),
+        room: &mut f64,
         paced: &mut Paced,
         budget: &mut Budget,
         stop: &Stop,
@@ -431,7 +468,11 @@ impl Bent {
         let mut on: Vec<[f64; 2]> = Vec::new();
         for o in of {
             paced.pay::<E>(1, budget, stop)?;
-            if self.joins(o, 2.0 * tol) {
+            let Some(off) = self.apart(o) else {
+                continue;
+            };
+            *room = room.min((off - tol).abs() - tol * SAME);
+            if off <= tol {
                 let a = fmath::atan2(o.from.dot(side), o.from.dot(self.from)).rem_euclid(TAU);
                 on.extend([a - TAU, a, a + TAU].map(|a| [a, a + o.turn]));
             }
@@ -500,20 +541,26 @@ fn bent_told<E: From<Exhausted> + From<Stopped>>(
     stop: &Stop,
 ) -> Result<bool, E> {
     let tol = swath.tol();
-    let mut judged: Vec<Bent> = Vec::new();
+    // those that left nothing bare, each with how far apart another may be that then leaves nothing either
+    let mut judged: Vec<(Bent, f64)> = Vec::new();
     for b in of {
         paced.pay::<E>(judged.len() + 1, budget, stop)?;
-        if judged.iter().any(|j| j.joins(b, tol * SAME)) || !swath.enters(&b.trace(up, swath), 0.0)
-        {
+        let told = |(j, room): &(Bent, f64)| j.apart(b).is_some_and(|off| off <= *room);
+        if judged.iter().any(told) || !swath.enters(&b.trace(up, swath), 0.0) {
             continue;
         }
-        judged.push(*b);
-        let walls = b.beside::<E>(of, (up, tol), paced, budget, stop)?;
-        let rims = b.beside::<E>(by, (up, tol), paced, budget, stop)?;
+        let (mut room, mut bare) = (f64::INFINITY, false);
+        let at = (up, 2.0 * tol);
+        let walls = b.beside::<E>(of, at, &mut room, paced, budget, stop)?;
+        let rims = b.beside::<E>(by, at, &mut room, paced, budget, stop)?;
         for [from, to] in uncovered::<E>(walls, rims, tol / b.radius, paced, budget, stop)? {
             paced.pay::<E>(1, budget, stop)?;
             // the way round is not to be told from the ends of one shorter than the resolution
-            if to <= 0.0 || from >= TAU || (to - from) * b.radius <= tol {
+            if to <= 0.0 || from >= TAU {
+                continue;
+            }
+            bare |= (to - from) * b.radius > tol * SAME;
+            if (to - from) * b.radius <= tol {
                 continue;
             }
             let side = up.cross(b.from);
@@ -525,6 +572,9 @@ fn bent_told<E: From<Exhausted> + From<Stopped>>(
             if swath.enters(&left.trace(up, swath), tol) {
                 return Ok(false);
             }
+        }
+        if !bare {
+            judged.push((*b, room));
         }
     }
     Ok(true)
@@ -549,34 +599,41 @@ fn flat_told<E: From<Exhausted> + From<Stopped>>(
         }
     }
     let [walls, rims] = lines;
-    let mut judged = Lines::default();
+    // those that left nothing bare, by their cell of `Lines`, each with its room: what lies within it would
+    // gather the same pieces, and so leave nothing bare either
+    let mut judged: BTreeMap<i64, Vec<(Flat, Room)>> = BTreeMap::new();
     for w in of {
-        paced.pay::<E>(1, budget, stop)?;
-        if judged.hold::<E>(w, (centre, tol * SAME), paced, budget, stop)? {
+        let told = judged.entry(Lines::cell_of(w, centre)).or_default();
+        paced.pay::<E>(told.len() + 1, budget, stop)?;
+        if told.iter().any(|(j, room)| j.leaves_room(w, *room)) {
             continue;
         }
         let out = |t: Trace| !swath.enters(&t, 0.0);
         if swath.line(w.ends[0], w.ends[1]).is_some_and(out) {
             continue;
         }
-        judged.add(*w, centre);
+        let (mut room, mut bare) = (Room::OPEN, false);
         let at = (up, centre, 2.0 * tol);
-        let on = walls.beside::<E>(w, at, paced, budget, stop)?;
-        let covers = rims.beside::<E>(w, at, paced, budget, stop)?;
+        let on = walls.beside::<E>(w, at, &mut room, paced, budget, stop)?;
+        let covers = rims.beside::<E>(w, at, &mut room, paced, budget, stop)?;
         let way = up.cross(w.out);
         for [from, to] in uncovered::<E>(on, covers, tol, paced, budget, stop)? {
             paced.pay::<E>(1, budget, stop)?;
+            bare |= to - from > tol * SAME;
             let ends = [from, to].map(|t| w.ends[0] + way * t);
             if (swath.line(ends[0], ends[1])).is_some_and(|t| swath.enters(&t, tol)) {
                 return Ok(false);
             }
         }
+        if !bare {
+            told.push((*w, room));
+        }
     }
     Ok(true)
 }
 
-/// The part of the resolution within which two pieces lie on one line or circle for certain: the second is
-/// judged with the first.
+/// The part of the resolution that is taken for nothing: a length left bare, and how near the limit a piece
+/// may lie and still be told from one past it.
 const SAME: f64 = 1.0 / 1024.0;
 
 impl Section {
@@ -829,36 +886,23 @@ impl Lines {
         cell
     }
 
+    fn cell_of(piece: &Flat, centre: Point3) -> i64 {
+        Self::cell(piece.out.dot(piece.ends[0] - centre))
+    }
+
     fn add(&mut self, piece: Flat, centre: Point3) {
-        let cell = Self::cell(piece.out.dot(piece.ends[0] - centre));
-        self.at.entry(cell).or_default().push(piece);
+        self.at
+            .entry(Self::cell_of(&piece, centre))
+            .or_default()
+            .push(piece);
     }
 
     /// The pieces that may lie on one line with `w`.
     fn near(&self, w: &Flat, centre: Point3) -> impl Iterator<Item = &Flat> {
-        let cell = Self::cell(w.out.dot(w.ends[0] - centre));
+        let cell = Self::cell_of(w, centre);
         (cell.saturating_sub(1)..=cell.saturating_add(1))
             .filter_map(|c| self.at.get(&c))
             .flatten()
-    }
-
-    /// Whether one of the pieces lies on `w`'s line and `w` on that piece's, each to its own ends: the line of a
-    /// short piece may run away from a long one that passes along it.
-    fn hold<E: From<Exhausted> + From<Stopped>>(
-        &self,
-        w: &Flat,
-        (centre, tol): (Point3, f64),
-        paced: &mut Paced,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<bool, E> {
-        for o in self.near(w, centre) {
-            paced.pay::<E>(1, budget, stop)?;
-            if o.carries(w, tol) && w.carries(o, tol) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
     /// Where the pieces on `w`'s line within `tol`, their material on the same side, run along it from its
@@ -867,6 +911,7 @@ impl Lines {
         &self,
         w: &Flat,
         (up, centre, tol): (Vec3, Point3, f64),
+        room: &mut Room,
         paced: &mut Paced,
         budget: &mut Budget,
         stop: &Stop,
@@ -875,7 +920,7 @@ impl Lines {
         let mut on: Vec<[f64; 2]> = Vec::new();
         for o in self.near(w, centre) {
             paced.pay::<E>(1, budget, stop)?;
-            if w.carries(o, tol) {
+            if w.gathers(o, tol, room) {
                 let [a, b] = o.ends.map(|p| (p - w.ends[0]).dot(way));
                 on.push([a.min(b), a.max(b)]);
             }
@@ -1153,6 +1198,23 @@ mod tests {
             .map(|k| round(f64::from(k) * 4e-6, f64::from(k + 1) * 4e-6))
             .collect();
         assert!(!told(&bits, &[]));
+        // a rim just within the limit of the one wall, just past it for the other
+        let h = 1.0 / f64::from(1 << 28);
+        let (first, mut second) = (round(-1.0, 0.0), round(0.0, 1.0));
+        second.centre.x += h;
+        second.radius -= h;
+        for (d, holds) in [
+            (0.0, true),
+            (9.99e-6, true),
+            (9.999e-6, false),
+            (1.001e-5, false),
+        ] {
+            let mut rim = round(-1.0, 1.0);
+            rim.radius += d;
+            assert_eq!(told(&[first, second], &[rim]), holds, "{d}");
+            assert_eq!(told(&[second, first], &[rim]), holds, "{d}");
+        }
+        let h = 7.5e-6;
         // a whole turn, its start in the gap
         let whole = [round(0.5, 0.5 + TAU)];
         assert!(!told(&whole, &[round(0.5 + h, 0.5 + TAU - h)]));
@@ -1215,6 +1277,63 @@ mod tests {
             assert!(!told(&walls, &[short, parts[0]]), "{walls:?}");
             assert!(told(&walls, &[short, parts[0], parts[1]]), "{walls:?}");
         }
+
+        // a rim that runs along the short wall just within the limit is just past it for the other's far end
+        for (d, holds) in [
+            (0.0, true),
+            (9.99e-6, true),
+            (9.999e-6, false),
+            (1.001e-5, false),
+        ] {
+            let rim = Flat {
+                out: Vec3::Y,
+                ends: [8.0, 15.0].map(|x| Point3::new(x, -d, 10.0)),
+            };
+            assert_eq!(told(&[short, parts[0]], &[rim]), holds, "{d}");
+            assert_eq!(told(&[parts[0], short], &[rim]), holds, "{d}");
+        }
+    }
+
+    /// A wall divided into many pieces is gathered once where its rims cover it, and once for each piece where a
+    /// rim lies too near the limit to say more than one piece's answer; both paid for as they are walked.
+    #[test]
+    fn a_wall_of_many_pieces_is_judged_once_or_paid_for_piece_by_piece() {
+        let line = |a: f64, b: f64, y: f64| Flat {
+            out: Vec3::Y,
+            ends: [a, b].map(|x| Point3::new(x, y, 10.0)),
+        };
+        let look = |n: u32, y: f64, limit: u64| {
+            let at = |k: u32| 6.0 + 12.0 * f64::from(k) / f64::from(n);
+            let walls: Vec<Flat> = (0..n).map(|k| line(at(k), at(k + 1), 0.0)).collect();
+            let (mut paced, mut budget) = (Paced::default(), Budget::new(limit));
+            let (at, stop) = ((&ring(), Vec3::Z), Stop::new());
+            let rims = [line(5.0, 19.0, y)];
+            let got = flat_told::<TraceError>(&walls, &rims, at, &mut paced, &mut budget, &stop);
+            (got, budget.used())
+        };
+        for (y, most) in [(0.0, 2), (1e-5 - 1e-9, 4)] {
+            let [few, many] = [100, 200].map(|n| {
+                let (got, used) = look(n, y, u64::MAX);
+                assert!(got.unwrap(), "{y}");
+                used
+            });
+            assert!(
+                many <= most * few + 64 && many >= 2 * few - 64,
+                "{y} {few} {many}"
+            );
+            for limit in [0, 1, few / 2, few - 1] {
+                let short = look(100, y, limit).0;
+                assert!(
+                    matches!(short, Err(TraceError::Exhausted(_))),
+                    "{y} {limit}"
+                );
+            }
+        }
+        let (once, each) = (
+            look(200, 0.0, u64::MAX).1,
+            look(200, 1e-5 - 1e-9, u64::MAX).1,
+        );
+        assert!(once < 3000 && each > 40_000, "{once} {each}");
     }
 
     /// A pcurve through the chart of a curve in space has no price, nor has a surface whose fitted net is
