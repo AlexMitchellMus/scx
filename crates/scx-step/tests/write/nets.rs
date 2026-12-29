@@ -14,6 +14,9 @@ use scx_step::write::{
     write_files,
 };
 
+#[path = "filters.rs"]
+mod filters;
+
 const SIZE: V = [40.0, 24.0, 10.0];
 
 /// A file that was read: its bodies and what a caller keeps beside them.
@@ -1001,15 +1004,22 @@ fn the_filter_of_a_tolerance_goes_with_it() {
     let value = ["LENGTH_MEASURE_WITH_UNIT", "a unit"];
     assert_eq!(kinds, filter.into_iter().chain(value).collect());
     assert_eq!((w.nets.nets.len(), w.nets.records), (1, 4));
-    assert_eq!(w.edition, Ap242Edition::Second);
+    // Editions 2 and 3 have the entities, but not the word.
+    assert_eq!(was.net(0).edition(), Some(Ap242Edition::Fourth));
+    assert_eq!(w.edition, Ap242Edition::Fourth);
     said(&now.ex);
     assert_eq!(was.forms(), now.forms());
-    // Edition 1 has no filter: it is listed, and the tolerance is written.
-    let first = keeping(was.kept()).in_edition(Ap242Edition::First);
-    let (w, now) = was.with(&first);
-    assert!(matches!(left(&w)[..], [(at, NetCause::Edition { .. })] if at == net(0)));
-    assert_eq!(all_of(&now.ex, "GPS_FILTRATION_SPECIFICATION"), []);
-    assert_eq!(all_of(&now.ex, "FLATNESS_TOLERANCE").len(), 1);
+    // The others have no such filter: it is listed, and the tolerance is written.
+    for edition in [
+        Ap242Edition::First,
+        Ap242Edition::Second,
+        Ap242Edition::Third,
+    ] {
+        let (w, now) = was.with(&keeping(was.kept()).in_edition(edition));
+        assert!(matches!(left(&w)[..], [(at, NetCause::Edition { .. })] if at == net(0)));
+        assert_eq!(all_of(&now.ex, "GPS_FILTRATION_SPECIFICATION"), []);
+        assert_eq!(all_of(&now.ex, "FLATNESS_TOLERANCE").len(), 1);
+    }
     // Without its tolerance it is listed too.
     let mut part = was.part();
     part.pmi.tolerances[0].value_mm = -1.0;

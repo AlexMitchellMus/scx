@@ -113,8 +113,8 @@ pub use curves::{CurveCause, CurveSet, CurveUse};
 pub use drawn::Drawn;
 pub use edition::{EditionChoice, Element, Need};
 pub use error::{
-    AttributeCause, BodyCause, CompositeCause, IdCause, IdPlace, NetCause, PmiCause, Unwritable,
-    WriteError,
+    AttributeCause, BodyCause, CompositeCause, FilterLoss, IdCause, IdPlace, NetCause, PmiCause,
+    Unwritable, WriteError,
 };
 pub use files::{FileNames, Files, FilesPlan, PartFile, PartPlan, plan_files, write_files};
 pub use ids::{Identifier, Ids, PRACTICE, Target};
@@ -238,8 +238,10 @@ pub struct WriteOptions {
     /// and listed, or refuses the whole file ([`WriteOptions::unwritable`]).
     pub drawn: Vec<Drawn>,
     /// The unused records of files that were read ([`crate::nets`]) which the file carries, none by
-    /// default, with what their anchors are now. They are written as they were read, neither
-    /// interpreted nor checked, after everything else in the file. With no
+    /// default, with what their anchors are now. A frame's original filter specification
+    /// goes back only for [`Filtration::FromFile`](crate::pmi::Filtration::FromFile).
+    /// Edited filters replace it even if the old net is supplied. The remaining records
+    /// are written as they were read, after everything else in the file. With no
     /// [`edition`](Self::edition) named the file is in the lowest one that has the entity types of
     /// all of them too. A net that does not write whole is left out and listed
     /// ([`Written::omitted`]), or refuses the file ([`unwritable`](Self::unwritable)).
@@ -651,7 +653,8 @@ pub struct Written {
     /// record in the order the writer comes to them (datums, dimensions, datum targets,
     /// tolerances), the sets of datum targets that got smaller, the records in the file that do
     /// not keep a rule of the schema ([`Omitted::Rule`]), the modifiers their records are written
-    /// without ([`Omitted::Modifier`]), a dimensioning standard without a text of its own
+    /// without ([`Omitted::Modifier`]), filters left out of a frame ([`Omitted::Filter`]),
+    /// a dimensioning standard without a text of its own
     /// ([`Omitted::Standard`]), the drawn PMI, and its validation properties:
     /// those of single records that the edition does not take ([`Omitted::Check`]), then what
     /// could not be measured, then the values of its meshes that are not known well enough. After
@@ -859,6 +862,13 @@ pub enum Omitted {
         /// Why ([`PmiCause::CheckEdition`]).
         cause: PmiCause,
     },
+    /// A tolerance frame was written without its filters.
+    Filter {
+        /// The tolerance in the part.
+        record: crate::pmi::Record,
+        /// Which frame and why ([`PmiCause::Filter`]).
+        cause: PmiCause,
+    },
     /// The part's bounding box was not found. Its other properties are written.
     Box(BodyqError),
     /// The part's bounding box was found, but its corners are not known to 0.001 mm (or the
@@ -879,12 +889,12 @@ pub enum Omitted {
         error: Option<MassError>,
     },
     /// A rule of AP242's schema that a PMI record in the file does not keep: the CAx-IF practice
-    /// has the record so, and what the rule asks for besides is not made up. A receiver that holds
+    /// has the record so, or the caller asked for it, and what the rule asks for besides is not made up. A receiver that holds
     /// a file against the schema may turn it down; [`OnUnwritable::Refuse`] does not write it.
     Rule {
         /// The record.
         record: crate::pmi::Record,
-        /// What it lacks ([`PmiCause::GeneralPlaces`]).
+        /// What it lacks ([`PmiCause::GeneralPlaces`], [`PmiCause::FilterRule`]).
         cause: PmiCause,
     },
     /// The part has the part number and the revision (`PRODUCT_DEFINITION_FORMATION.id`) of
@@ -1634,6 +1644,17 @@ fn instances(
         nets = nets::Held::check(kept, parts, &held, &drawn.kept);
     }
     let nets = nets.within(&taken);
+    let preserved = nets.filters();
+    for (&part, held) in &mut held {
+        held.check_filters(part, &preserved, &nets.offered_filters, &taken);
+        if refuse && let Some((record, cause)) = held.filter_fault() {
+            return Err(WriteError::Pmi {
+                part,
+                record: *record,
+                cause: cause.clone(),
+            });
+        }
+    }
     refused_net(&nets)?;
     if let (true, Some(unnamed)) = (refuse, nets.unnamed().next()) {
         return Err(WriteError::Unnamed(unnamed));
@@ -2496,7 +2517,9 @@ fn instances(
     let left = edition::Left::of(&out.omitted, cx.stop)?;
     out.needing = taken.needing(|element| match element {
         Element::Table { table } => !laid.holds(table),
-        Element::Pmi { part, record } => left.record(part, record),
+        Element::Pmi { part, record } | Element::Filter { part, record } => {
+            left.record(part, record)
+        }
         Element::Drawn { part, piece } => left.piece(part, piece),
         Element::Net { at } => !nets.holds(at),
         // A check is asked for only where the record is in the file. An identifier that is left
