@@ -12,7 +12,7 @@ use scx_num::vector3d::Point3;
 
 use super::kind::{WireKind, xyz};
 use super::num::{Dual, V};
-use super::rollback::{Classes, Rollback, off, place};
+use super::rollback::{Classes, Rollback, in_range, off, place, to_blame};
 use super::{Operand, Oversized, WireReport, WireSolved, WireSystem};
 
 /// Every residual below this ends a group's solve.
@@ -152,6 +152,10 @@ pub(super) fn dist(a: Point3, b: Point3) -> f64 {
 /// join or fix them: they fail, with what was solved against those points, and the rest is
 /// placed.
 ///
+/// A constraint fails by itself, and is left out, when its kind doesn't take the number of
+/// points it names, or when a place it fixes something at is no number or [`MAX_COORD`] and
+/// more from the origin along an axis. No point is moved to such a place either.
+///
 /// The work of the solves and the counts is charged to `budget` (multiply-adds; the pin gives
 /// [`WIRE_WORK`]): a group the budget does not reach stays where it was, reported
 /// `out_of_time`, its constraints not said to conflict.
@@ -188,15 +192,17 @@ fn solve_in(
     let n_pts = positions.len();
     let slot = |s: usize| (s < n_pts).then_some(s);
     // Each constraint's operands: a point's slot, or where fixed geometry is. A constraint
-    // whose operands the caller could not place, or that names a point that is not there,
-    // fails.
+    // whose operands the caller could not place, or that names a point that is not there, a
+    // place no sketch accepts or more or fewer points than its kind reads, fails.
     let mut cons: Vec<(usize, &WireKind, Vec<Operand>)> = Vec::new();
     for (id, c) in sys.constraints.iter().enumerate() {
         let refs = c.operands.as_ref().filter(|ops| {
-            ops.iter().all(|o| match o {
-                Operand::Moving(s) => slot(*s).is_some(),
-                Operand::Fixed(_) => true,
-            })
+            c.kind.reads(ops.len())
+                && !matches!(c.kind, WireKind::Fix { at } if !in_range(at))
+                && ops.iter().all(|o| match o {
+                    Operand::Moving(s) => slot(*s).is_some(),
+                    Operand::Fixed(at) => in_range(*at),
+                })
         });
         if let Some(refs) = refs {
             cons.push((id, &c.kind, refs.clone()));
@@ -236,6 +242,7 @@ fn solve_in(
         start.insert(c, *at);
     }
     let mut fixed: BTreeMap<usize, Point3> = BTreeMap::new();
+    let mut fixed_apart: BTreeSet<usize> = BTreeSet::new();
     // The joins and fixes a class's points don't meet where they are, which moves them, and by
     // how much.
     let mut movers: BTreeMap<usize, Vec<(usize, f64)>> = BTreeMap::new();
@@ -268,8 +275,7 @@ fn solve_in(
             match fixed.get(&c) {
                 // Two fixes of one point (joined points) in different places.
                 Some(was) if dist(*was, at) > ACCEPT => {
-                    rolled.name([*id]);
-                    rolled.put_back([c]);
+                    fixed_apart.insert(c);
                 }
                 Some(_) => {}
                 None => {
@@ -279,11 +285,19 @@ fn solve_in(
             }
         }
     }
-    // The other constraints, grouped by the free classes they connect.
+    // Its points stay, and what asks them to be elsewhere fails, wherever it is listed.
+    for c in fixed_apart {
+        rolled.name(to_blame(movers.get(&c).map_or(&[], Vec::as_slice)));
+        rolled.put_back([c]);
+    }
+    // The other constraints, grouped by the free classes they connect, with the joins and fixes
+    // that have no point to move.
     let rel: Vec<usize> = (0..cons.len())
         .filter(|i| {
-            cons.get(*i)
-                .is_some_and(|c| !matches!(c.1, WireKind::Coincident | WireKind::Fix { .. }))
+            cons.get(*i).is_some_and(|(_, k, pts)| {
+                !matches!(k, WireKind::Coincident | WireKind::Fix { .. })
+                    || pts.iter().all(|o| class_of(o).is_none())
+            })
         })
         .collect();
     let mut gparent: Vec<usize> = (0..n_pts).collect();

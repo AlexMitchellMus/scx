@@ -115,16 +115,22 @@ pub(super) struct Classes<'a> {
 }
 
 /// How far two places are apart along the axis they are farthest along, as a join's residuals
-/// have it.
+/// have it: without end where one is no number.
 pub(super) fn off(a: Point3, b: Point3) -> f64 {
     let d = a - b;
-    d.x.abs().max(d.y.abs()).max(d.z.abs())
+    [d.x, d.y, d.z].iter().fold(0.0, |far: f64, d| {
+        if d.is_nan() {
+            f64::INFINITY
+        } else {
+            far.max(d.abs())
+        }
+    })
 }
 
 /// Of what is each off by some distance, what is to blame for a curve that broke or for points
 /// held apart: all that is off by more than a constraint may be ([`ACCEPT`]), and everything where
 /// nothing is.
-fn to_blame(by: &[(usize, f64)]) -> impl Iterator<Item = usize> {
+pub(super) fn to_blame(by: &[(usize, f64)]) -> impl Iterator<Item = usize> {
     let any = by.iter().any(|(_, off)| *off > ACCEPT);
     by.iter()
         .filter(move |(_, off)| !any || *off > ACCEPT)
@@ -161,10 +167,11 @@ impl Uses {
 /// Every point where its class goes, but for the classes `rolled` leaves where they were.
 ///
 /// A curve that can no longer be built through its moved points (an arc's points now in a
-/// line) goes back to where it was: what moved a point of it fails, the group that solved the
-/// point and the joins and fixes it didn't meet ([`to_blame`]). The rest stay placed. The curves
-/// are judged in rounds, all of one round as the points then stand, so their order changes
-/// nothing; from the second round on they are those with a point that went back.
+/// line) goes back to where it was, and so does a point placed out of the space. What moved it
+/// fails: the group that solved the point, and the joins and fixes it didn't meet
+/// ([`to_blame`]). The rest stay placed. The curves are judged in rounds, all of one round as
+/// the points then stand, so their order changes nothing; from the second round on they are
+/// those with a point that went back.
 ///
 /// # Errors
 ///
@@ -184,12 +191,16 @@ pub(super) fn place(
             _ => *at,
         })
         .collect();
+    // The classes that moved a point to a place out of the space, or one of a curve that can't
+    // be built.
+    let mut at_fault: BTreeSet<usize> = (placed.iter().zip(was).zip(classes.of))
+        .filter(|((to, at), _)| !in_range(**to) && !same(**to, **at))
+        .map(|(_, c)| *c)
+        .collect();
     let mut seen = rolled.back.len();
     let mut open: Vec<usize> = (0..sys.curves.len()).collect();
     let mut uses = None;
     loop {
-        // The classes that moved a point of a curve that can't be built.
-        let mut at_fault: BTreeSet<usize> = BTreeSet::new();
         for w in open.iter().filter_map(|i| sys.curves.get(*i)) {
             stop.check()?;
             // One that names points that are not there is none.
@@ -211,7 +222,7 @@ pub(super) fn place(
         if at_fault.is_empty() {
             return Ok(placed);
         }
-        for c in at_fault {
+        for c in core::mem::take(&mut at_fault) {
             rolled.name(to_blame(classes.movers.get(&c).map_or(&[], Vec::as_slice)));
             if let Some(group) = classes.group_of.get(&c) {
                 rolled.reject(*group);
@@ -234,8 +245,15 @@ pub(super) fn place(
     }
 }
 
+/// Whether two places are one, also where a coordinate is no number.
+fn same(a: Point3, b: Point3) -> bool {
+    [(a.x, b.x), (a.y, b.y), (a.z, b.z)]
+        .iter()
+        .all(|(a, b)| a == b || (a.is_nan() && b.is_nan()))
+}
+
 /// A position a sketch accepts: finite and within [`MAX_COORD`].
-fn in_range(p: Point3) -> bool {
+pub(super) fn in_range(p: Point3) -> bool {
     [p.x, p.y, p.z]
         .iter()
         .all(|c| c.is_finite() && c.abs() < MAX_COORD)

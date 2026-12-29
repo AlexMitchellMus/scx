@@ -39,6 +39,14 @@ fn arc(sys: &mut WireSystem, a: Point3, b: Point3, c: Point3) -> [usize; 3] {
     [first, first + 1, first + 2]
 }
 
+/// A sketch of points alone.
+fn dots(points: &[Point3]) -> WireSystem {
+    WireSystem {
+        points: points.to_vec(),
+        ..WireSystem::default()
+    }
+}
+
 fn con(sys: &mut WireSystem, kind: WireKind, pts: &[usize]) -> usize {
     sys.constraints.push(WireConstraint {
         kind,
@@ -653,4 +661,202 @@ fn the_order_of_the_curves_changes_nothing() {
         assert_eq!(failing(&s), want, "second first: {second_first}");
         assert_eq!(s.points, sys.points, "second first: {second_first}");
     }
+}
+
+/// A constraint between fixed places alone is judged like any other: a join of two and a fix
+/// of one hold where they are met.
+#[test]
+fn a_join_or_fix_of_fixed_places_is_judged() {
+    let (here, there) = (p(1.0, 2.0, 3.0), p(1.0, 2.0, 8.0));
+    for (to, met) in [(here, true), (there, false)] {
+        for (kind, operands) in [
+            (WireKind::Coincident, vec![here, to]),
+            (WireKind::Fix { at: to }, vec![here]),
+            (WireKind::Distance { value: 0.0 }, vec![here, to]),
+        ] {
+            let mut sys = WireSystem::default();
+            let operands = Some(operands.into_iter().map(Operand::Fixed).collect());
+            sys.constraints.push(WireConstraint { kind, operands });
+            let s = solve(&sys, None);
+            assert_eq!(s.report.ok, met, "{kind:?}");
+            assert_eq!(s.report.failing.is_empty(), met, "{kind:?}");
+        }
+    }
+}
+
+/// Every kind fails when it is given one point too few or too many, and the rest is solved.
+#[test]
+fn a_constraint_with_the_wrong_number_of_points_fails() {
+    let plane = WirePlane::origin_square_to(Axis::Z);
+    let (reversed, value) = (false, 1.0);
+    let kinds = [
+        WireKind::Coincident,
+        WireKind::PointOnLine,
+        WireKind::Fix {
+            at: p(1.0, 1.0, 1.0),
+        },
+        WireKind::AlongAxis { axis: Axis::X },
+        WireKind::Distance { value },
+        WireKind::AxisDistance {
+            axis: Axis::X,
+            reversed,
+            value,
+        },
+        WireKind::Angle {
+            a_reversed: false,
+            b_reversed: false,
+            value,
+        },
+        WireKind::Radius { value },
+        WireKind::Parallel,
+        WireKind::Perpendicular,
+        WireKind::Collinear,
+        WireKind::Equal { arcs: false },
+        WireKind::Equal { arcs: true },
+        WireKind::Tangent {
+            line_at_end: false,
+            arc_at_end: false,
+        },
+        WireKind::ParallelToPlane { plane },
+        WireKind::OnPlane { plane },
+        WireKind::PlaneDistance {
+            plane,
+            reversed,
+            value,
+        },
+        WireKind::PlaneAngle {
+            plane,
+            reversed,
+            value,
+        },
+        WireKind::PointOnCurve,
+    ];
+    for kind in kinds {
+        let (least, most) = kind.operands().map_or((3, 4), |n| (n, n));
+        for count in [0, least - 1, most + 1] {
+            let at = |i: usize| p(i as f64, (i * i) as f64, 1.0 + i as f64);
+            let mut sys = dots(&(0..8).map(at).collect::<Vec<_>>());
+            let wrong = con(&mut sys, kind, &(0..count).collect::<Vec<_>>());
+            let to = p(9.0, 9.0, 9.0);
+            con(&mut sys, WireKind::Fix { at: to }, &[7]);
+            let s = solve(&sys, None);
+            assert_eq!(failing(&s), vec![wrong], "{kind:?} of {count}");
+            assert_eq!(s.points[..7], sys.points[..7], "{kind:?} of {count}");
+            assert_eq!(s.points[7], to, "{kind:?} of {count}");
+        }
+    }
+}
+
+/// No point is placed where a sketch has none, with a curve or without: a fix or a join at such
+/// a place fails, and so does a group that ends in one.
+#[test]
+fn no_point_is_placed_out_of_the_space() {
+    for x in [f64::NAN, f64::INFINITY, -super::MAX_COORD, 1e300] {
+        let far = p(0.0, x, 0.0);
+        for fixed in [true, false] {
+            let mut sys = dots(&[p(0.0, 0.0, 0.0), p(1.0, 0.0, 0.0)]);
+            let out = if fixed {
+                con(&mut sys, WireKind::Fix { at: far }, &[0])
+            } else {
+                sys.constraints.push(WireConstraint {
+                    kind: WireKind::Coincident,
+                    operands: Some(vec![Operand::Fixed(far), Operand::Moving(0)]),
+                });
+                0
+            };
+            // The next one has the point to itself.
+            let at = p(5.0, 0.0, 0.0);
+            con(&mut sys, WireKind::Fix { at }, &[0]);
+            con(&mut sys, WireKind::Distance { value: 2.0 }, &[0, 1]);
+            let s = solve(&sys, None);
+            assert_eq!(failing(&s), vec![out], "{far:?}");
+            assert_eq!(s.points[0], at, "{far:?}");
+            assert!((len(s.points[0], s.points[1]) - 2.0).abs() < 1e-6);
+        }
+    }
+    let mut sys = dots(&[p(0.0, 0.9 * super::MAX_COORD, 0.0), p(0.0, 0.0, 0.0)]);
+    let reversed = false;
+    let past = WireKind::AxisDistance {
+        axis: Axis::Y,
+        reversed,
+        value: 0.2 * super::MAX_COORD,
+    };
+    fix(&mut sys, 0);
+    let past = con(&mut sys, past, &[0, 1]);
+    let s = solve(&sys, None);
+    assert_eq!(failing(&s), vec![past]);
+    assert_eq!(s.points, sys.points);
+    // A join with a point that is no number places neither there.
+    for ends in [[0, 1], [1, 0]] {
+        let mut sys = dots(&[p(0.0, f64::NAN, 0.0), p(0.0, 0.0, 0.0)]);
+        let join = con(&mut sys, WireKind::Coincident, &ends);
+        let s = solve(&sys, None);
+        assert_eq!(s.points[1], sys.points[1]);
+        assert!(s.report.ok && s.points[0] == s.points[1] || failing(&s) == [join]);
+    }
+    // Points that are out of it already are not moved to another place out there. Alone they
+    // are asked nothing, and one is brought back in by a fix.
+    let far = super::MAX_COORD;
+    let mut sys = dots(&[
+        p(2.0 * far, 0.0, 0.0),
+        p(3.0 * far, 0.0, 0.0),
+        p(far, f64::NAN, 0.0),
+    ]);
+    assert!(solve(&sys, None).report.ok);
+    let join = con(&mut sys, WireKind::Coincident, &[0, 1]);
+    let s = solve(&sys, None);
+    assert_eq!(failing(&s), vec![join]);
+    assert_eq!(s.points[..2], sys.points[..2]);
+    let o = p(0.0, 0.0, 0.0);
+    con(&mut sys, WireKind::Fix { at: o }, &[1]);
+    let s = solve(&sys, None);
+    assert!(s.report.ok, "{:?}", s.report);
+    assert_eq!(s.points[..2], [o, o]);
+}
+
+/// Of the fixes that hold one point apart, those are named that it doesn't meet where it stays,
+/// in whatever order they are listed.
+#[test]
+fn clashing_fixes_are_named_alike_in_any_order() {
+    let (was, one, two) = (p(0.0, 0.0, 0.0), p(1.0, 0.0, 0.0), p(2.0, 0.0, 0.0));
+    for (places, unmet) in [
+        ([one, two], vec![0, 1]),
+        ([two, one], vec![0, 1]),
+        ([was, one], vec![1]),
+        ([one, was], vec![0]),
+    ] {
+        let mut sys = dots(&[was]);
+        for at in places {
+            con(&mut sys, WireKind::Fix { at }, &[0]);
+        }
+        let s = solve(&sys, None);
+        assert!(!s.report.ok);
+        assert_eq!(failing(&s), unmet, "{places:?}");
+        assert_eq!(s.points, sys.points, "{places:?}");
+    }
+    // One that the point meets to a rounding is met, whatever the other asks.
+    let mut sys = dots(&[p(0.1 + 0.2, 0.0, 0.0)]);
+    for x in [0.3, 1.0] {
+        let at = p(x, 0.0, 0.0);
+        con(&mut sys, WireKind::Fix { at }, &[0]);
+    }
+    assert_eq!(failing(&solve(&sys, None)), vec![1]);
+    // Each is met where the point stands, and yet they are too far apart: both are named.
+    // Closer together they are no clash.
+    for (x, unmet) in [(0.9, vec![0, 1]), (0.25, vec![])] {
+        let mut sys = dots(&[was]);
+        for x in [-x, x] {
+            let at = p(x * super::ACCEPT, 0.0, 0.0);
+            con(&mut sys, WireKind::Fix { at }, &[0]);
+        }
+        assert_eq!(failing(&solve(&sys, None)), unmet, "{x}");
+    }
+    // Two points each fixed where it stands can't be joined: that is what fails.
+    let mut sys = dots(&[one, two]);
+    fix(&mut sys, 0);
+    fix(&mut sys, 1);
+    let join = con(&mut sys, WireKind::Coincident, &[0, 1]);
+    let s = solve(&sys, None);
+    assert_eq!(failing(&s), vec![join]);
+    assert_eq!(s.points, sys.points);
 }
