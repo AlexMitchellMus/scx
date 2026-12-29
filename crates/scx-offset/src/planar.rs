@@ -250,6 +250,29 @@ pub(crate) fn planar_offset(
     if outs.is_empty() {
         return Ok(Some(Planar::Empty));
     }
+    for left in &soup.over {
+        read(budget, outs.len(), cx.stop)?;
+        // On the face's plane, from whatever source: the face of a piece may name none.
+        let on = left.line.point(left.at);
+        let there =
+            |o: &&Out| (o.n.dot(on) - o.c).abs() <= tol && 1.0 - o.n.dot(left.out).abs() < SAME_DIR;
+        for o in outs.iter().filter(there) {
+            let mut turns = 0;
+            for lp in &o.loops {
+                read(budget, lp.len(), cx.stop)?;
+                let at: Vec<Point2> = lp.iter().map(|&p| left.line.at(p)).collect();
+                turns += wind(&at, left.at);
+            }
+            if turns != 0 {
+                return Err(OffsetError::Unsupported(
+                    OffsetUnsupported::TopologyChanges {
+                        faces: asks.iter().map(|a| a.0).chain([left.across]).collect(),
+                        cause: None,
+                    },
+                ));
+            }
+        }
+    }
     let slabs = Slabs::of(body, &ins, &soup.ways, asks, budget, cx.stop)?;
     let joined = !joins.is_empty() || !points.is_empty();
     let (built, settled) = assemble(
@@ -889,6 +912,8 @@ struct Soup {
     ways: Vec<(FaceId, Way)>,
     /// The body as given, where the move goes one way and turns an edge round.
     given: Option<Given>,
+    /// What a moved wall may leave of the faces it went past, to be looked for in the result.
+    over: Vec<shown::LeftOver>,
     /// The way each face and step looks out, where a face of the result is held to it: where every face
     /// moves, and where there is a body as given (its faces alone).
     looks: BTreeMap<Src, Vec3>,
@@ -1230,6 +1255,7 @@ impl Soup {
             ways,
             given,
             looks,
+            over: Vec::new(),
         };
         soup.welded = soup.weld(tol, told);
         if !soup.closed() {
@@ -1241,25 +1267,21 @@ impl Soup {
             let on: BTreeMap<Src, Key> = (soup.polys.iter().zip(&soup.on))
                 .map(|(p, &on)| (p.src, on))
                 .collect();
-            // Whether a face had an edge with one of the plane `wall` in the body as given.
-            let mut edge_with = |face: FaceId, wall: Key| {
-                let loops = body.face(face).into_iter().flat_map(scx_brep::Face::loops);
-                for u in loops.flat_map(scx_brep::Loop::uses) {
-                    read(budget, 1, stop)?;
-                    let mut across = u.edge().fins().map(|x| x.face);
-                    if across.any(|o| o != face && on.get(&Src::Face(o)) == Some(&wall)) {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            };
-            for x in backs.values() {
-                passed.extend(x.passed(&soup.planes, &mut edge_with)?);
-            }
+            let walls: BTreeMap<Key, In> = ins
+                .iter()
+                .filter(|i| i.d != 0.0)
+                .filter_map(|i| Some((*on.get(&Src::Face(i.id))?, *i)))
+                .collect();
+            passed.extend(
+                backs
+                    .values()
+                    .filter_map(|x| x.passed(&soup.planes, &walls)),
+            );
         }
-        if soup.shows(&passed, tol, budget, stop)? {
+        let Some(over) = soup.shows(body, &passed, tol, budget, stop)? else {
             return Err(topology(asks));
-        }
+        };
+        soup.over = over;
         soup.joined = soup.gaps(&b.joined, told);
         Ok(Some(soup))
     }
@@ -1400,11 +1422,12 @@ impl Soup {
     /// [`OffsetError::Stopped`].
     fn shows(
         &self,
+        body: &Brep,
         passed: &[shown::Turned],
         tol: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<bool, OffsetError> {
+    ) -> Result<Option<Vec<shown::LeftOver>>, OffsetError> {
         let mut of: BTreeMap<Src, Vec<&Poly>> = BTreeMap::new();
         if !passed.is_empty() {
             read(budget, self.polys.len(), stop)?;
@@ -1412,18 +1435,19 @@ impl Soup {
                 of.entry(poly.src).or_default().push(poly);
             }
         }
+        let mut over = Vec::new();
         for it in passed {
             let asked = it.asked.iter().flatten();
             if asked.clone().next().is_some() {
-                let mut left = 0;
+                let mut pieces = 0;
                 for face in asked {
-                    let mine = of.get(&face.src).map_or(&[][..], Vec::as_slice);
-                    if self.left_past(it, face, mine, tol, budget, stop)? {
-                        left += 1;
-                        if face.enough || left == 2 {
-                            return Ok(true);
-                        }
+                    let mine = of.get(&Src::Face(face.id)).map_or(&[][..], Vec::as_slice);
+                    let (piece, left) = self.left_past(body, it, face, mine, tol, budget, stop)?;
+                    pieces += usize::from(piece);
+                    if pieces == 2 || piece && it.moves {
+                        return Ok(None);
                     }
+                    over.extend(left);
                 }
                 continue;
             }
@@ -1440,31 +1464,32 @@ impl Soup {
                 }
                 // Moved in, nothing is built outside the body as given; moved out, all inside it stays.
                 let Some(given) = &self.given else {
-                    return Ok(true);
+                    return Ok(None);
                 };
                 let rings = given.rings.iter();
                 let was = rings.map(|r| (r.pts.len(), r.pts.iter().copied()));
                 let was = turns_round(was, q, budget, stop)? > 0.5;
                 if given.keeps(true, was) != given.keeps(false, was) {
-                    return Ok(true);
+                    return Ok(None);
                 }
             }
         }
-        Ok(false)
+        Ok(Some(over))
     }
 
     /// Whether `face` at the edge `it` is left with a piece of itself along that edge ([`shown`]).
     fn left_past(
         &self,
+        body: &Brep,
         it: &shown::Turned,
         face: &shown::Asked,
         mine: &[&Poly],
         tol: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<bool, OffsetError> {
+    ) -> Result<(bool, Vec<shown::LeftOver>), OffsetError> {
         let Some(line) = shown::Line::new(it.to, face.out) else {
-            return Ok(false);
+            return Ok((false, Vec::new()));
         };
         let (mut sides, mut cuts) = (Vec::new(), line.ends());
         for poly in mine {
@@ -1472,23 +1497,41 @@ impl Soup {
             let pts: Vec<Point2> = poly.pts.iter().map(|&i| line.at(self.point(i))).collect();
             line.sides(&pts, &mut sides, &mut cuts);
         }
+        // The face as given, where it stays and a wall moves past it.
+        let mut had = Vec::new();
+        let moved = || it.walls.iter().flatten();
+        if moved().next().is_some() {
+            for lp in body
+                .face(face.id)
+                .into_iter()
+                .flat_map(scx_brep::Face::loops)
+            {
+                let mut pts = Vec::new();
+                for u in lp.uses() {
+                    read(budget, 1, stop)?;
+                    pts.push(line.at(u.start().point().to_vec()));
+                }
+                line.sides(&pts, &mut had, &mut cuts);
+            }
+        }
         // The sort.
         read(budget, cuts.len() * (cuts.len().ilog2() as usize + 1), stop)?;
         cuts.sort_by(f64::total_cmp);
         // What lies within the resolution from the moved wall lies between two planes closer than that.
         let at_wall = |x: f64, y: f64| {
-            it.wall.is_some_and(|wall| {
+            moved().any(|wall| {
                 let p = line.point(Point2::new(x, y));
                 let off = (wall.n.dot(p) - wall.c).abs();
                 off + 8.0 * f64::EPSILON * (p.length() + wall.c.abs()) < tol
             })
         };
-        let mut runs = shown::Runs::default();
+        let (mut runs, mut over) = (shown::Runs::default(), shown::Runs::default());
+        let (mut any, mut left) = (false, Vec::new());
         for (&from, &to) in cuts.iter().zip(cuts.iter().skip(1)) {
             if to <= from {
                 continue;
             }
-            read(budget, sides.len(), stop)?;
+            read(budget, sides.len() + 2 * had.len(), stop)?;
             let beside = shown::round_beside(&sides, [from, to], tol);
             let piece = beside.map(|high| {
                 high.is_some_and(|[a, b]| {
@@ -1496,11 +1539,32 @@ impl Soup {
                     !corners.into_iter().all(|(x, y)| at_wall(x, y))
                 })
             });
-            if runs.reach([from, to], piece, tol) {
-                return Ok(true);
+            any |= runs.reach([from, to], piece, tol);
+            // The face goes on through where it lies on both sides of the edge, and may keep what no wall
+            // went past. Its loops may run either way round.
+            let mid = line.point(Point2::new(0.5 * (from + to), 0.0));
+            let went = moved().any(|wall| wall.trims(face.roof) && wall.passed(mid));
+            let back: Vec<_> = had.iter().map(|&[a, b]| [b, a]).collect();
+            let [[a, b], [c, d]] =
+                [&had, &back].map(|had| shown::round_beside(had, [from, to], tol));
+            let [here, there] = piece;
+            let was = [a.or(c), b.or(d)].map(|w| w.is_some());
+            let old = [
+                here && !there && went && was[0],
+                there && !here && went && was[1],
+            ];
+            if over.reach([from, to], old, tol) {
+                let [first, second] = beside;
+                let [a, b] = if old[0] { first } else { second }.unwrap_or_default();
+                left.push(shown::LeftOver {
+                    out: face.out,
+                    across: face.across,
+                    line,
+                    at: Point2::new(0.5 * (from + to), 0.25 * (a + b)),
+                });
             }
         }
-        Ok(false)
+        Ok((any, left))
     }
 
     /// Every edge of the polygons is matched by one running the other way.
@@ -2107,54 +2171,50 @@ struct Round {
 impl Round {
     /// Read for the piece beside it ([`shown`]): an edge of a moved face between two that stay, and one of two
     /// faces that stay where a face at its end moves past it.
-    /// `edge_with` tells whether a face had an edge with a plane's in the body as given.
-    fn passed(
-        &self,
-        planes: &[Pl],
-        mut edge_with: impl FnMut(FaceId, Key) -> Result<bool, OffsetError>,
-    ) -> Result<Option<shown::Turned>, OffsetError> {
-        let stay = self.ends.map(|end| end.map(|(_, stays)| stays));
-        let ask = |i: usize, enough: bool| {
-            let f = get(&self.faces, i, None)?;
+    fn passed(&self, planes: &[Pl], walls: &BTreeMap<Key, In>) -> Option<shown::Turned> {
+        let ends = self.ends.map(|end| end.map(|(_, stays)| stays));
+        let plane = |key| get(planes, key, Pl { n: ZERO, c: 0.0 });
+        let ask = |i: usize| {
+            let [this, that] = if i == 0 { [0, 1] } else { [1, 0] };
+            let (this, that) = get(&self.faces, this, None).zip(get(&self.faces, that, None))?;
             Some(shown::Asked {
-                src: Src::Face(f.id),
-                out: f.n,
-                enough,
+                id: this.id,
+                across: that.id,
+                out: this.n,
+                roof: that.n,
             })
         };
-        let plane = |key| get(planes, key, Pl { n: ZERO, c: 0.0 });
+        let [start, end] = self.ends;
+        let mut moved = [None; 2];
         let asked = match self.moves {
-            [false, false] if stay.contains(&Some(false)) => {
-                let mut new = self.faces.map(|f| f.is_some());
-                for (new, f) in new.iter_mut().zip(self.faces) {
-                    let Some(f) = f else { continue };
-                    for &(wall, stays) in self.ends.iter().flatten() {
-                        *new = *new && (stays || !edge_with(f.id, wall)?);
-                    }
-                }
-                [ask(0, new[1]), ask(1, new[0])]
+            [false, false] if ends.contains(&Some(false)) => {
+                moved = [(start, end), (end, start)].map(|(end, next)| {
+                    let (key, _) = end.filter(|&(_, stays)| !stays)?;
+                    let of = walls.get(&key)?;
+                    Some(shown::Wall {
+                        n: of.n,
+                        h: of.h,
+                        c: of.h + of.d,
+                        next: plane(next?.0).n,
+                    })
+                });
+                [ask(0), ask(1)]
             }
-            _ if stay != [Some(true); 2] => return Ok(None),
-            [false, false] => return Ok(None),
-            [true, false] => [ask(0, true), None],
-            [false, true] => [None, ask(1, true)],
+            _ if ends != [Some(true); 2] => return None,
+            [false, false] => return None,
+            [true, false] => [ask(0), None],
+            [false, true] => [None, ask(1)],
             [true, true] => [None; 2],
         };
-        Ok(Some(shown::Turned {
+        Some(shown::Turned {
             sides: self.sides.map(plane),
             ends: self.ends.map(|end| end.map(|(key, _)| plane(key))),
             to: self.to,
             back: self.back,
             asked,
-            wall: match self.ends {
-                [Some((wall, false)), Some((_, true))] | [Some((_, true)), Some((wall, false))]
-                    if self.moves == [false; 2] =>
-                {
-                    Some(plane(wall))
-                }
-                _ => None,
-            },
-        }))
+            moves: self.moves != [false; 2],
+            walls: moved,
+        })
     }
 }
 
@@ -4010,6 +4070,7 @@ mod tests {
             swept: Vec::new(),
             ways: Vec::new(),
             given: None,
+            over: Vec::new(),
             looks: BTreeMap::new(),
         };
         let square = [Poly {

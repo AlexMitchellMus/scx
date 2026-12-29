@@ -13,35 +13,79 @@
 //! other end nothing of that face is left; the raw outline runs there along the edge that turned and back
 //! along the folds. Where it goes round what lies between the wrong way, that is less than nothing, and the
 //! clean-up drops it. Where it goes round it the right way, a piece of the wall is left that bounds what must
-//! not be there. It is asked beside every stretch of the edge between two corners or crossings of the outline,
-//! so no such piece lies between two places. The tetrahedron is asked only where both faces move.
+//! not be there. It is asked at the edge itself, beside every stretch of it between two corners or crossings
+//! of the outline, from the resolution on; shorter stretches add up. What lies within the resolution of the
+//! moved wall is no piece. The tetrahedron is asked only where both faces move.
 //!
 //! An edge between two faces that stay turns too, where the moved wall that ends it passes its other end: the
-//! next wall's edge with the roof, where the wall moves in along it past a fold. There both faces are asked
-//! by their own outlines. A piece left of one of them may be what was asked: a tread raised past the next one
-//! turns its riser over and leaves a piece of the side beside it. The tread had an edge with the riser. So one
-//! piece is enough only where the wall had no edge with the other face, the one that turns over: it touched it
-//! at a corner of four at most, and nothing asked for that face the other way round. Two pieces always are:
-//! nothing turns over there, both go on past where they end. An edge of a moved face with another moved face
-//! at its end is not looked at.
+//! next wall's edge with the roof, where the wall moves in along it past a fold. The wall trims the whole
+//! roof. But the roof's plane before the fold runs on past it, and what lies beyond that plane, a lip under
+//! the rest of the roof, stays outside the wall. So both faces are asked for a piece on one side of the edge
+//! that they had already and that the wall went past ([`LeftOver`]), and where the result still has it, the
+//! move is refused. Often the result has not: the wall took the piece away with all that was behind it. A
+//! face on both sides of the edge goes on through and tells nothing. Nor does a wall that moves past a step
+//! beside it, a tread past the next one: the step was not asked for and stays ([`Wall::trims`]). Where both
+//! faces have a piece past the edge, new or old, nothing turns over there, both go on past where they end,
+//! and the move is refused without that.
 //!
-//! The piece is read at five places. Where it shows at one of them the body is wrong there. They vouch for
+//! An edge of a moved face with another moved face at its end is not looked at.
+//!
+//! The tetrahedron is read at five places. Where it shows at one of them the body is wrong there. They vouch for
 //! no body: a piece that shows at none, or where the number lies too near a half to be told, leaves the
 //! move as it was.
 
+use scx_brep::FaceId;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 
-use super::{Pl, Src, meet3};
+use super::{Pl, meet3};
 
 /// A face at an edge that turned, asked whether a piece of it is left there.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Asked {
-    pub src: Src,
+    pub id: FaceId,
+    /// The face at the other side of the edge.
+    pub across: FaceId,
     /// The way it looks.
     pub out: Vec3,
-    /// Whether its piece alone tells that the body would be wrong; else both faces must have one.
-    pub enough: bool,
+    /// The way the face across looks.
+    pub roof: Vec3,
+}
+
+/// A wall that moves, `h` along `n` before and `c` after.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Wall {
+    pub n: Vec3,
+    pub h: f64,
+    pub c: f64,
+    /// Across the plane at the edge's other end.
+    pub next: Vec3,
+}
+
+impl Wall {
+    /// Whether it went past `p`, or lay there before or after.
+    pub(super) fn passed(&self, p: Vec3) -> bool {
+        let at = self.n.dot(p);
+        self.h.min(self.c) <= at && at <= self.h.max(self.c)
+    }
+
+    /// Whether the plane at the edge's other end goes on with the roof `roof` that the wall trims: it leans
+    /// less from it than from the wall. Else it is a step of the wall, and stays.
+    pub(super) fn trims(&self, roof: Vec3) -> bool {
+        self.next.dot(roof).abs() >= self.next.dot(self.n).abs()
+    }
+}
+
+/// A piece a face that stays had where a moved wall went past it, and still has in its raw outline.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct LeftOver {
+    /// The way the face looks.
+    pub out: Vec3,
+    /// The face across the edge that turned: run on, its plane bounds the piece.
+    pub across: FaceId,
+    pub line: Line,
+    /// A point of the piece, on `line`.
+    pub at: Point2,
 }
 
 /// An edge of the raw offset that comes out the other way round.
@@ -57,8 +101,10 @@ pub(super) struct Turned {
     pub back: bool,
     /// Which of its two faces are asked by their outlines; the tetrahedron is, where none.
     pub asked: [Option<Asked>; 2],
-    /// The moved wall that ends it, where one does and the face at its other end stays.
-    pub wall: Option<Pl>,
+    /// Whether one of its two faces moves, or both do.
+    pub moves: bool,
+    /// The moved walls that end it, where its two faces stay.
+    pub walls: [Option<Wall>; 2],
 }
 
 /// The plane of a face with an edge of it that comes out the other way round: the edge along the first axis,
@@ -244,7 +290,8 @@ mod tests {
             to: [Vec3::new(0.0, 0.0, 0.0), Vec3::new(3.0, 0.0, 0.0)],
             back,
             asked: [None; 2],
-            wall: None,
+            moves: true,
+            walls: [None; 2],
         }
     }
 

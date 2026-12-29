@@ -456,3 +456,27 @@ fn a_wall_past_a_dip_as_shallow_as_the_resolution_is_right_or_refused() {
         }
     }
 }
+
+/// The wall trims the whole roof, also what rises again behind the fold (D201). Under that part a lip would
+/// stay, bounded by the falling slope run on. Refused, until it is trimmed, with the fold on either side of
+/// the corner, near it or far; in the pocket past a move of 2.4 too, where the corner of the walls leaves the
+/// block.
+#[test]
+fn a_wall_that_goes_in_under_a_roof_that_rises_again_leaves_no_lip() {
+    for x in [-0.1, -0.001, -2e-5, 2e-5, 1e-4, 0.001, 0.1] {
+        let roof: Folds = Box::leak(Box::new([(x, -0.2), (2.0, 0.3)]));
+        for pocket in [false, true] {
+            for by in [-1.3, -2.0, -2.3, -2.41, -6.0, -6.5, -7.9] {
+                assert!(
+                    moved((pocket, -15.0, 0.12, roof, by), 0.0).is_none(),
+                    "{x} {pocket} {by}"
+                );
+            }
+            for by in [-0.2, 0.3] {
+                let it = (pocket, -15.0, 0.12, roof, by);
+                let (got, want) = (moved(it, 0.0).unwrap(), by_hand(it));
+                assert!((got - want).abs() < 1e-6, "{it:?}: {got} for {want}");
+            }
+        }
+    }
+}
