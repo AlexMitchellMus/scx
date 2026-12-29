@@ -178405,11 +178405,12 @@ Offset Face on the wall of a pocket or bar whose roof folds, the next wall leani
 
 - **Fault.** The section of a cone by a plane took "ellipse or not" from `nz^2 - k^2 s^2` and the touch from `|nz| - s |k|`, the same sign from two roundings. A drafted wall touches its corner's cone, so both are nothing but rounding there. Where they disagreed the touching line was lost, and the shell of a drafted box was refused (`Gap(NoCurve)`): at 9 and 13 degrees as drawn, at 5 degrees turned by 30.
 - **Cure.** One sign, read once. No tolerance was added or widened.
+- **What the sign cannot say.** One sign ends the contradiction, it does not prove a touch. Where `|nz| - s |k|` is within its own rounding, the tangent line is given only if that rounding, over the heights read from the apex, and the rounding of the plane's distance from the apex keep it within the tolerance. Else there is no closed form. That needs a cone of about 10^9 mm.
 - **Checked.** Shells of drafted boxes, triangles and polygons against an integral over the height, before and after: no right body lost, and none wrong. Tests: `plane_sections.rs` at every tenth of a degree to 30, both senses; `drafted_box_shell.rs`. sampled: none new. retries: none new.
 
 ## PF12072 as built (12-29): a wall as thick as a triangle's corner radius
 
 - **Fault.** An arc through three points has a radius like 2.5000000000000004, so a wall of 2.5 leaves a round of 4e-16 in the cavity. Rounds a hair wide are taken off where the walls turn by no more than 90 degrees, as the pin does. A triangle's walls turn further, so they stayed, and the shell was refused (`Gap(NoCurve)`).
-- **Cure.** Past the limit such a round goes too where the sharp corner is within the zone of it: `(r - t) tan(a / 2) < zone`, in intervals (`within_the_zone`). It goes only where the same holds of every such round of the body: a sharp corner beside a round a hair wide is not built, and all of them a hair wide are.
+- **Cure.** Past the limit such a round goes too where the sharp corner is within the zone of it: `(r - t) tan(a / 2) < zone`, in intervals (`within_the_zone`). It goes only where the same holds of all the corners recognised for this simplification (`hair_round`; a corner it does not recognise has no say): a sharp corner beside a round a hair wide is not built, and all of them a hair wide are.
 - **Left:** a wall 1e-5 under the radius of a triangle is refused as before.
 - Tests: `drafted_box_shell.rs`. sampled: none new. retries: none new.

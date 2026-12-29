@@ -970,6 +970,36 @@ fn a_plane_tangent_to_a_cone_meets_it_along_one_line_at_every_half_angle() {
     }
 }
 
+/// The tangent plane's lean and the cone's slope are each a rounding out, which says nothing of the
+/// kind of their section. Over a metre the generator is the touch whichever way they round. Over a
+/// million kilometres the plane may leave it by more than the tolerance, so no line is given. The first angle is one whose two readings of the sign differ.
+#[test]
+fn a_tangent_plane_s_rounding_counts_over_the_cone_s_length() {
+    let angles = (1..=300).map(|tenths| f64::from(tenths) / 10.0 * (PI / 180.0));
+    for half in core::iter::once(0.71492).chain(angles) {
+        let (sa, ca) = fmath::sin_cos(half);
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let up = sense.sign();
+            let section = |long: f64| {
+                let k = cone(world(), 3.0, half, sense, TURN, [0.0, long]);
+                let at = frame(p(3.0, 0.0, 0.0), v(ca, 0.0, -sa * up), v(0.0, 1.0, 0.0));
+                let wall = plane_side(at, [-2.0 * long, 2.0 * long], [-2.0 * long, 2.0 * long]);
+                let Surface::Plane(plane) = &wall.surface else {
+                    unreachable!()
+                };
+                let res = Resolution::new(Length::from_mm(TOL)).unwrap();
+                analytic::section_by_plane(&k.surface, &k.extent, plane, &wall.extent, res)
+            };
+            let near = section(1.0e3);
+            let line = vec![(Class::Line, Contact::Tangent)];
+            assert_eq!(kinds(&near), line, "{half} {sense:?}: {near:?}");
+            let far = section(1.0e12);
+            assert!(kinds(&far).is_empty(), "{half} {sense:?}: {far:?}");
+            assert!(half != 0.71492 || far.is_general(), "{sense:?}: {far:?}");
+        }
+    }
+}
+
 #[test]
 fn torus_sections() {
     for sense in [Sense::Forward, Sense::Reversed] {

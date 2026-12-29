@@ -1164,7 +1164,11 @@ fn cone_touch(
             .fold(0.0, f64::max)
     };
     let turns = ends.iter().any(|&(rho, _)| s * rho > tol);
-    if !one_side || !turns || gap(1.0) > tol {
+    // The gap is the difference of two lengths, each as long as the cone: what they may both have
+    // been rounded by counts, as in [`cone`].
+    let long = face[0].abs().max(face[1].abs());
+    let rounded = den_rounding(kk) * long + ROUNDINGS * f64::EPSILON * (r.abs() + d.abs());
+    if !one_side || !turns || gap(1.0) + rounded > tol {
         return None;
     }
     let deepest = scale(e_r, ends[0].1.signum());
@@ -1309,6 +1313,27 @@ pub(super) fn cone(
     // is `den`'s, read once: of a plane tangent along a generator the squares' difference may round
     // to the other side of zero, and the plane was then neither the touch above nor the generators
     // below, but an ellipse of no size, which left the apex alone (row `PF12068`).
+    //
+    // Within its rounding `den` has no sign, and neither has the kind. Then the plane, through the
+    // apex as far as is known, is tangent along the generator nearest it where that generator
+    // leaves it by no more than the tolerance over the heights, the roundings of `den` and `delta`
+    // counted in. Where they can make it more, no closed form is sure.
+    let unsure = den_rounding(kk);
+    if delta.abs() <= tol && den.abs() <= unsure {
+        let reach = (v0 - za).abs().max((v1 - za).abs());
+        let far = [axes.o, p0]
+            .iter()
+            .map(|p| p.to_vec().length())
+            .sum::<f64>()
+            + za.abs();
+        let off = delta.abs() + ROUNDINGS * f64::EPSILON * far + reach * (den.abs() + unsure);
+        if off > tol {
+            return None;
+        }
+        let along = axes.vec(add(scale(e_r, -(nz * kk).signum() * kk), Z));
+        found.line(apex, along, Tangent)?;
+        return Some(());
+    }
     let ellipse = den > 0.0;
     if delta.abs() > tol || ellipse && !parabolic((kk, za), (nz, s), delta, [v0, v1], tol) {
         return conic(&axes, (kk, za), &leant, delta, [v0, v1], tol, found);
@@ -1330,6 +1355,18 @@ pub(super) fn cone(
         }
     }
     Some(())
+}
+
+/// The roundings one of [`cone`]'s small differences may gather, in units of the last place of its
+/// largest term: a unit vector's three products and sums on a frame's rounded axis, a length and a
+/// product more.
+const ROUNDINGS: f64 = 8.0;
+
+/// How far rounding may put `|nz| - s |k|` from its value, the normal and the axes unit vectors
+/// rounded: `nz` and `s` are out by units of 1, however small they are themselves, and `k` by units
+/// of its own.
+fn den_rounding(kk: f64) -> f64 {
+    ROUNDINGS * f64::EPSILON * (1.0 + kk.abs())
 }
 
 /// A plane's normal in a kind's axes ([`lean`]).

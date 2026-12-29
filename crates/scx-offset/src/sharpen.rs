@@ -20,7 +20,8 @@
 //! to the sharp edge is `(r - t) tan(a / 2)`, so this bounds it by the inside radius plus the
 //! zone (`tan(a / 2) <= 1 + zone / (2 r - zone)`; the pin's `inside_round_turn_fits`). A sharper
 //! turn is taken where that continuation is itself under the zone ([`within_the_zone`]), and only
-//! where the same holds of every such round of the body: beside one that stays, it stays. The pin
+//! where the same holds of every corner recognised here: beside one that stays, it stays, and one
+//! that is not recognised has no say. The pin
 //! reads the cosine from the surface's chart in intervals (a cylinder's angular domain, the
 //! exact circle class's Bezier weights); here it is the dot product of the round's unit radial
 //! directions at its two rails in its section (the cylinder's about its axis, the torus's
@@ -80,7 +81,7 @@ pub(crate) fn hair_rounds(
             None => {}
         }
     }
-    // The corners of one body turn by different angles, so near the limit one may be within the
+    // The corners recognised here turn by different angles, so near the limit one may be within the
     // zone and the next not. Those within go only where none has to stay: a sharp corner beside a
     // round a hair wide is not built, all of them a hair wide are.
     if !stays {
