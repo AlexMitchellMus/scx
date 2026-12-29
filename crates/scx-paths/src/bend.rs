@@ -27,10 +27,14 @@
 //!   to the fine gap, on a curvature that barely changes along it). Only a span the coarse
 //!   bound does not clear is searched again to the fine gap, which decides it as before.
 //!
-//! The reach is the profile's farthest point from the path at its largest scale, the same
-//! isotropic reach the exact sweep reads (a twist or a turning frame may point it any way).
-//! The pin has no such check: its curve sweep skins the stations whatever the bend (beyond
-//! the pin, 04 12-06).
+//! On a path in one plane a plain profile keeps its place across that plane, so its reach is
+//! read towards the side each bend turns to ([`Reach::Sided`], PF11780): how tall it stands along
+//! the plane's normal, and how far out from the bend, fold nothing. Any other profile's reach is
+//! its farthest point from the path at its largest scale, the same isotropic reach the exact
+//! sweep reads (a twist or a turning frame may point it any way).
+//! The pin's curve sweep skins the stations whatever the bend, and names the fold afterwards
+//! where its check refuses the body: by the same reach towards the bend's inside, read at 257
+//! stations of each span in a plane (`cad_geom::path::folding_bend`).
 
 use scx_curve::{Curve, Measure};
 use scx_make::{MakeError, Refusal};
@@ -222,7 +226,7 @@ fn halved(ctrl: &[[f64; 4]]) -> (Vec<[f64; 4]>, Vec<[f64; 4]>) {
 /// (its budget, a stop, a span that stops).
 pub(crate) fn clear_of_bends(
     segs: &[PathSeg],
-    reach: f64,
+    reach: Reach,
     zone: f64,
     fold: SweepFold,
     bound_read: Bound,
@@ -232,7 +236,7 @@ pub(crate) fn clear_of_bends(
     let mut folds = Vec::new();
     let most = search(
         segs,
-        Reach::Round(reach),
+        reach,
         zone,
         bound_read,
         budget,
@@ -242,7 +246,7 @@ pub(crate) fn clear_of_bends(
                 Refusal::TightArc {
                     piece: f.piece,
                     radius: f.radius,
-                    reach,
+                    reach: f.reach,
                 },
             ))),
             SweepFold::Allow => {

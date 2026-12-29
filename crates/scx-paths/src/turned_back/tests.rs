@@ -66,8 +66,8 @@ fn standing(
         (&[outline], closed, &plane),
         normal,
         (origin, t0),
-        (0, 1.0),
-        ZONE,
+        Some((0, 1.0)),
+        (ZONE, false),
         budget,
         stop,
     )
@@ -150,6 +150,6 @@ fn the_proof_is_charged_and_stopped() {
     }
     let mut budget = Budget::unlimited();
     let found = standing(&path, &polygon(10_000), true, &mut budget, &Stop::new());
-    assert_eq!(found, Ok(Standing::Undecided));
+    assert_eq!(found, Ok(Standing::Undecided(None)));
     assert_eq!(budget.used(), 10_000);
 }

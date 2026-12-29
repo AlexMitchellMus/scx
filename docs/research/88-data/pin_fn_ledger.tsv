@@ -48554,7 +48554,7 @@ cad_geom::opposite_rounds::sub	cad-geom	opposite_rounds.rs	147	3	?	unmapped			PI
 cad_geom::path::PathSpan::lengthened	cad-geom	path.rs	132	32	?	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 cad_geom::path::PathSpan::length_until_beyond	cad-geom	path.rs	385	52	?	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 cad_geom::path::PathSpan::beyond_corner	cad-geom	path.rs	580	3	?	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
-cad_geom::path::folding_bend	cad-geom	path.rs	1250	59	?	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
+cad_geom::path::folding_bend	cad-geom	path.rs	1250	59	curve	replaced	scx_paths::bend::clear_of_bends with Reach::Sided	JUDGED	PF11780	the reach towards the bend's inside against a certified greatest curvature; the pin samples 257 stations
 cad_geom::path::section_reach	cad-geom	path.rs	1312	31	?	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 cad_geom::plane_geom::slab_depths	cad-geom	plane_geom.rs	429	9	?	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 cad_geom::plane_geom::swept_through	cad-geom	plane_geom.rs	445	18	?	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)

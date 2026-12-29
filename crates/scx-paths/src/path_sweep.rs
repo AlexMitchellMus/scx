@@ -36,7 +36,11 @@
 //!   a profile square to the path must stay more than the zone short of every piece's centre
 //!   of curvature, a free-form span's read from its certified greatest curvature
 //!   (module `bend`, PF1091; `Refusal::TightArc`, as `scx_make::sweep` reads its arcs). The
-//!   pin skins such a bend and folds the walls (a departure, 04 12-06).
+//!   pin skins such a bend and folds the walls (a departure, 04 12-06). On a smooth path in one
+//!   plane only what a plain profile reaches towards the bend counts (PF11780): one that reaches
+//!   past the radius out from it, or along the plane's normal, builds where its walls are proved
+//!   to meet nowhere (module `turned_back`), and is refused `Refusal::MeetsItself` where two far
+//!   places of the path are not told apart.
 //! - **An oblique plain profile** (PF2693): with the plain frame along a smooth open path, a
 //!   profile whose plane is not square to the path where it starts is carried rigidly from
 //!   where it lies, as the pin's curve sweep carries it (and `scx_make::sweep` along lines
@@ -801,7 +805,7 @@ fn swept(
     // [`across_one_plane`]): its walls fold only where the curvature times its reach across
     // `B x n0`, on the side the path bends towards, reaches the lean
     let across = match frame {
-        PathFrame::Shaped(shape) if lean > 1.0 && *shape == Shape::PLAIN => {
+        PathFrame::Shaped(shape) if *shape == Shape::PLAIN => {
             across_one_plane(&segs, profile, plane, start)
         }
         _ => None,
@@ -819,6 +823,24 @@ fn swept(
         _ => crate::bend::Bound::Value,
     };
     let mut rough = None;
+    // the walls' own proof, on a smooth path in one plane (module `turned_back`)
+    let ring = walk.closed;
+    let standing = |at: Option<(usize, f64)>, budget: &mut Budget, stop: &scx_num::budget::Stop| {
+        match across {
+            Some(a) if walk.corners.is_empty() => crate::turned_back::clear(
+                &segs,
+                (&profile.loops(), profile.closed(), plane),
+                a.normal,
+                (start.0, start.1.as_vec()),
+                at,
+                (zone, ring),
+                budget,
+                stop,
+            )
+            .map_err(PathSweepCause::Bend),
+            _ => Ok(Standing::Undecided(None)),
+        }
+    };
     let (folds, curvature) = match frame {
         PathFrame::Shaped(_) if lean > 1.0 => {
             let limit = lean * (1.0 + gamma(4));
@@ -831,19 +853,14 @@ fn swept(
             };
             let plain = matches!(frame, PathFrame::Shaped(shape) if *shape == Shape::PLAIN);
             let folds = |fold: Fold, x: f64, crosses: bool| -> PathSweepCause {
-                let before = walk.lengths.iter().take(fold.piece).fold(0.0, |a, l| a + l);
                 if !plain {
                     // a law's own turn and scale are in its lean: not the bend's alone
-                    let stop = Stop::At(before / walk.total);
+                    let stop = Stop::At(walk.fraction(fold.piece, 0.0));
                     return MakeError::Refused(Refusal::Law(scx_make::LawFault::Crossing { stop }))
                         .into();
                 }
-                let within = match segs.get(fold.piece) {
-                    Some(PathSeg::Bezier(b)) => b.length_to(x).unwrap_or(0.0),
-                    _ => 0.0,
-                };
                 MakeError::Refused(Refusal::Law(scx_make::LawFault::Folds {
-                    stop: Stop::At((before + within) / walk.total),
+                    stop: Stop::At(walk.fraction(fold.piece, x)),
                     radius: fold.radius,
                     reach: fold.reach / lean,
                     needs: fold.reach,
@@ -869,36 +886,22 @@ fn swept(
                     },
                 )?;
             }
-            // the walls' own proof, on an open smooth path in one plane (module `turned_back`)
-            let mut standing = |at: (usize, f64)| match across {
-                Some(a) if !walk.closed && walk.corners.is_empty() => crate::turned_back::clear(
-                    &segs,
-                    (&profile.loops(), profile.closed(), plane),
-                    a.normal,
-                    (start.0, start.1.as_vec()),
-                    at,
-                    zone,
-                    budget,
-                    cx.stop,
-                )
-                .map_err(PathSweepCause::Bend),
-                _ => Ok(Standing::Undecided),
-            };
             if let Some((fold, x)) = back {
                 // turned-back sections of a leaning profile need not make its walls cross: read
                 // where one bend decides
-                match standing((fold.piece, x))? {
+                match standing(Some((fold.piece, x)), budget, cx.stop)? {
                     Standing::Clear => walls_clear = true,
                     other => return Err(folds(fold, x, other == Standing::Crosses)),
                 }
             } else if matches!(fold_reach, Reach::Sided { .. })
-                && most.iter().any(|k| k * (fold_reach.most() + zone) >= 1.0)
+                && most.iter().any(|k| k * (reach * lean + zone) >= 1.0)
             {
-                // the profile reaches past the bend's radius on its outer side only: no section
-                // turns back, but the guard below reads the reach whichever way the path bends
-                // and refuses every such sweep, so the walls' own proof takes its place; what
-                // that does not clear the guard refuses, naming the places
-                walls_clear = standing((0, 0.0))? == Standing::Clear;
+                // the profile reaches past the bend's radius out from it, or along the plane's
+                // normal (PF11780): no section turns back, but the guard below reads the reach
+                // whichever way the path bends and refuses every such sweep, so the walls' own
+                // proof takes its place; what that does not clear the guard refuses, naming the
+                // places
+                walls_clear = standing(None, budget, cx.stop)? == Standing::Clear;
             }
             rough = (bound == crate::bend::Bound::Limit).then_some(fold_reach);
             (Vec::new(), most)
@@ -906,15 +909,65 @@ fn swept(
         PathFrame::Shaped(shape)
             if !matches!(shape.orientation, scx_make::Orientation::Parallel { .. }) =>
         {
-            let bends = crate::bend::clear_of_bends(
-                &segs,
-                reach * most,
-                zone,
-                fold,
-                bound,
-                budget,
-                cx.stop,
-            )?;
+            let round = Reach::Round(reach * most);
+            let mut held = |reach: Reach, fold: SweepFold| {
+                crate::bend::clear_of_bends(&segs, reach, zone, fold, bound, budget, cx.stop)
+            };
+            // a plain profile on a path in one plane is folded only by what it reaches towards
+            // the bend (PF11780), by which it is refused; past the bend's radius out from it or
+            // along the plane's normal its sections turn back nowhere, but the walls may come
+            // round to each other, so there they are proved clear, or it is held to its whole
+            // reach
+            let sided = across.map(|a| Reach::Sided {
+                normal: a.normal,
+                sides: a.sides.map(|side| side.min(reach)),
+            });
+            let bends = match sided {
+                None => held(round, fold)?,
+                Some(sided) => {
+                    let bends = held(sided, fold)?;
+                    let past = |k: &f64| k * (round.most() + zone) >= 1.0;
+                    // perf: a profile this rough bound does not clear for its whole reach is
+                    // read twice, and one that reaches past a bend's radius then proves its walls
+                    if bends.folds.is_empty() && !bends.most.iter().any(past) {
+                        bends
+                    } else {
+                        let whole = held(round, SweepFold::Allow)?;
+                        let first = whole.folds.first().copied();
+                        match first {
+                            None => whole,
+                            Some(_) if !bends.folds.is_empty() => whole,
+                            Some(f) => match standing(None, budget, cx.stop)? {
+                                Standing::Clear => bends,
+                                _ if fold == SweepFold::Allow => whole,
+                                other => {
+                                    let near = match other {
+                                        Standing::Undecided(near) => near,
+                                        _ => None,
+                                    };
+                                    let places =
+                                        near.map(|near| near.map(|(i, x)| walk.fraction(i, x)));
+                                    // two places nearer along the path than its bend's radius
+                                    // are the bend's own
+                                    let refusal = match places {
+                                        Some([first, second])
+                                            if (second - first) * walk.total > f.radius =>
+                                        {
+                                            Refusal::MeetsItself { first, second }
+                                        }
+                                        _ => Refusal::TightArc {
+                                            piece: f.piece,
+                                            radius: f.radius,
+                                            reach: f.reach,
+                                        },
+                                    };
+                                    return Err(MakeError::Refused(refusal).into());
+                                }
+                            },
+                        }
+                    }
+                }
+            };
             (bends.folds, bends.most)
         }
         _ => (Vec::new(), Vec::new()),
@@ -2364,6 +2417,16 @@ impl<'a> Walk<'a> {
         stretches
             .clear_of_itself(&sections, zone)
             .map_err(|r| MakeError::Refused(r).into())
+    }
+
+    /// The fraction of the path's length at the parameter `x`, 0 to 1, of its segment `piece`.
+    fn fraction(&self, piece: usize, x: f64) -> f64 {
+        let before = self.lengths.iter().take(piece).fold(0.0, |a, l| a + l);
+        let within = match self.segs.get(piece) {
+            Some(PathSeg::Bezier(b)) => b.length_to(x).unwrap_or(0.0),
+            _ => x * self.lengths.get(piece).copied().unwrap_or(0.0),
+        };
+        (before + within) / self.total
     }
 
     /// The segment holding the path between the fractions `a < b`, and their fractions of
