@@ -22,6 +22,7 @@
 name: ci
 on:
   push:
+    branches: ['**'] # any branch, no tag: a release's tags stand on a commit main has tested
   pull_request:
 permissions:
   contents: read
