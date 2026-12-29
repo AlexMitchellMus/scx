@@ -2121,7 +2121,7 @@ fn instances(
             *slot = Some(rep);
         }
         // Only body representations can be named by the body's items and their PMI.
-        let [solid_rep, sheet_rep, ..] = reps;
+        let [solid_rep, sheet_rep, wire_rep, _] = reps;
         let reps = [solid_rep, sheet_rep];
         if let Some(indices) = scans.get(&pi) {
             if taken.holds(scan::FIRST) {
@@ -2322,19 +2322,22 @@ fn instances(
                 out.provenance.figures();
             }
             if let Some(drawn) = drawn {
-                // An assembly is shown whole, through its own representation; a part alone by
-                // its geometry, bodies and meshes.
+                // An assembly is shown whole, through its own representation. A leaf
+                // with only free curves needs its wireframe in both draughting models.
                 let assembly = (!p.children.is_empty()).then_some(srep);
+                let mut shown: Vec<_> = reps
+                    .into_iter()
+                    .flatten()
+                    .chain(meshes.rep)
+                    .chain(assembly)
+                    .collect();
+                if shown.is_empty() && drawn.views().next().is_some() {
+                    shown.extend(wire_rep);
+                }
                 let context = drawn::Context {
                     at: &anchors,
                     records: &done.records,
-                    shown: reps
-                        .iter()
-                        .flatten()
-                        .copied()
-                        .chain(meshes.rep)
-                        .chain(assembly)
-                        .collect(),
+                    shown,
                     origin,
                     edition: taken.edition,
                     zone,
