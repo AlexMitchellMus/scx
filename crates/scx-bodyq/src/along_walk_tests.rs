@@ -15,6 +15,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Procedural, Screw, Sweep};
 
 use super::*;
+use crate::net_use::each_line_tests::closed;
 
 /// The pieces of the pcurve.
 const PIECES: usize = 3000;
@@ -106,7 +107,7 @@ fn a_dense_use_within_one_span_is_paid_for_and_left_at_a_stop() {
     let (surface, p) = (stair(), dense(1e-3, 2e-3));
     let form = Form::of(&surface).unwrap();
     assert!(form.stored(ParamAxis::U), "the turn's lines are stations");
-    assert!(form.lines(ParamAxis::U, 1e-3, 2e-3).is_empty());
+    assert_eq!(form.steps(ParamAxis::U, 1e-3, 2e-3).count(), 0);
     let (all, [read, cut]) = walked(&surface, &p, usize::MAX);
     assert_eq!(all, Ok(PIECES));
     assert!(read.units >= 4 * PIECES, "{read:?}");
@@ -131,7 +132,7 @@ fn a_use_across_stations_pays_for_those_it_meets() {
     };
     let (_, none) = units(1e-3, 2e-3);
     let (pieces, some) = units(0.1, 2.9);
-    let met = form.lines(ParamAxis::U, 0.1, 2.9).len();
+    let met = form.steps(ParamAxis::U, 0.1, 2.9).count();
     assert!(met > 0 && pieces > PIECES, "{met} {pieces}");
     // each station once, and the second sort of the cuts
     assert_eq!(some - none, met + pieces_and_cuts(met));
@@ -141,6 +142,36 @@ fn a_use_across_stations_pays_for_those_it_meets() {
 /// two either side of each station.
 const fn pieces_and_cuts(met: usize) -> usize {
     PIECES + 1 + 2 * met
+}
+
+/// A straight pcurve in one piece from `(from, 0)` to `(to, 1)`, over `[0, PIECES]`.
+fn straight(from: f64, to: f64) -> Curve2 {
+    let end = PIECES as f64;
+    let knots = KnotVector::new(1, vec![0.0, 0.0, end, end]).unwrap();
+    let points = vec![[from, 0.0], [to, 1.0]];
+    Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+}
+
+/// Beside a net that repeats, one straight piece of a pcurve crosses the net's knots on every copy:
+/// each crossing is asked for before it is looked for, so wherever the stop comes nothing is walked
+/// after it, over sixteen copies and over a thousand.
+#[test]
+fn a_use_over_many_copies_of_a_net_pays_for_each_line_it_crosses() {
+    let surface = Surface::Nurbs(Arc::new(closed(1000)));
+    // sixteen copies' thousand knots, the two at the ends not strictly inside
+    let met = 16 * 1000 - 1;
+    let p = straight(0.25, 16.25);
+    let (pieces, [read, cut]) = walked(&surface, &p, usize::MAX);
+    assert!(pieces.is_ok_and(|n| n > met), "{met}");
+    // the lines, and once each: the pcurve's knots, both sorts, the piece an axis; and two blocks of
+    // the last copy's knots past the end
+    assert_eq!(cut.times - read.times, met + 5 + 2);
+    for last in [read.times + 3, cut.times / 2, cut.times - 1] {
+        let (got, [_, asked]) = walked(&surface, &p, last);
+        assert_eq!((got, asked.times), (Err(BodyqError::Cancelled), last + 1));
+    }
+    let (got, [_, asked]) = walked(&surface, &straight(0.25, 1024.25), 5000);
+    assert_eq!((got, asked.times), (Err(BodyqError::Cancelled), 5001));
 }
 
 /// A list is visited a block at a time, each paid for before it.

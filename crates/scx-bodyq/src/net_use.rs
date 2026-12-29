@@ -352,10 +352,11 @@ impl<'a> NetUse<'a> {
     /// piece) is left to the halving, as is a coordinate the pcurve holds exactly. Bisection
     /// on the floats decides only where to cut: every part is still enclosed.
     ///
-    /// The lines of a screw's stored stations are read where they are stored, `pay` asked for each
-    /// before it ([`each_line`]). With `walks` it is asked for each piece too, before the pcurve is
-    /// read at its ends, and for the net's knots looked through for its lines, a unit a [`BLOCK`]:
-    /// a pcurve of many pieces may meet no line at all.
+    /// The lines are read one by one as they are walked ([`Form::steps`]), `pay` asked for each of a
+    /// screw's stored stations before it ([`each_line`]). With `walks` it is asked for each piece
+    /// too, before the pcurve is read at its ends, as a pcurve of many pieces may meet no line at
+    /// all; and for each line of a net before it is bisected, and at every [`BLOCK`] knots walked
+    /// without one, on whichever copy of the net.
     ///
     /// # Errors
     ///
@@ -373,10 +374,9 @@ impl<'a> NetUse<'a> {
         let mut out = Vec::new();
         for (k, axis) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
             let coord = |t: f64| coords(t).get(k).copied().unwrap_or(f64::NAN);
-            let each = 1 + self.net.looked_through(axis) / BLOCK;
             for &(lo, hi) in pieces {
                 if walks {
-                    pay(each)?;
+                    pay(1)?;
                 }
                 if self.stretch(lo, hi).is_none_or(|s| s.along(k)) {
                     continue;
@@ -386,9 +386,11 @@ impl<'a> NetUse<'a> {
                     continue;
                 }
                 let (min, max) = if a < b { (a, b) } else { (b, a) };
-                let stored = self.net.stored(axis);
-                let lines = self.net.lines(axis, min, max);
-                each_line(lines.iter().copied(), stored, pay, |line| {
+                let asks = Asks {
+                    lines: walks || self.net.stored(axis),
+                    knots: walks,
+                };
+                each_line(self.net.steps(axis, min, max), asks, pay, |line| {
                     let below = a < line;
                     let (mut l, mut h) = (lo, hi);
                     loop {
@@ -1057,17 +1059,37 @@ fn v3(p: [Ivl; 3]) -> Vec3<Ivl> {
 #[path = "net_use_tests.rs"]
 mod tests;
 
-/// Calls `cut` with each of `lines`, increasing, once however often it is there. A `stored` list is
-/// paid for as it is walked: `pay` is asked for one before each.
+/// What [`each_line`] asks its caller for.
+#[derive(Clone, Copy)]
+struct Asks {
+    /// A unit before each line.
+    lines: bool,
+    /// A unit at every [`BLOCK`] steps in a row that are no line.
+    knots: bool,
+}
+
+/// Calls `cut` with each line of `steps` ([`Form::steps`]), increasing, once however often it is
+/// there. The walk is paid for as it goes, as `asks` says: `pay` is asked before each cut, and no
+/// more than a [`BLOCK`] of steps after it was last asked.
 fn each_line(
-    lines: impl IntoIterator<Item = f64>,
-    stored: bool,
+    steps: impl IntoIterator<Item = Option<f64>>,
+    asks: Asks,
     pay: Pay<'_>,
     mut cut: impl FnMut(f64),
 ) -> Result<(), BodyqError> {
     let mut last = f64::NEG_INFINITY;
-    for line in lines {
-        if stored {
+    let mut passed = 0;
+    for step in steps {
+        let Some(line) = step else {
+            passed += 1;
+            if asks.knots && passed == BLOCK {
+                pay(1)?;
+                passed = 0;
+            }
+            continue;
+        };
+        passed = 0;
+        if asks.lines {
             pay(1)?;
         }
         if line > last {
@@ -1079,10 +1101,13 @@ fn each_line(
 }
 
 #[cfg(test)]
-mod each_line_tests {
+pub(crate) mod each_line_tests {
     #![allow(clippy::unwrap_used)]
 
     use scx_num::budget::{Budget, Stop};
+    use scx_num::fmath;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
 
     use super::*;
     use crate::along::metered;
@@ -1101,8 +1126,12 @@ mod each_line_tests {
                     stop.set();
                 }
             });
-            let listed = watched.map(|(_, line)| line);
-            let made = each_line(listed, stored, &mut metered(&mut budget, &stop), |l| {
+            let listed = watched.map(|(_, line)| Some(line));
+            let asks = Asks {
+                lines: stored,
+                knots: false,
+            };
+            let made = each_line(listed, asks, &mut metered(&mut budget, &stop), |l| {
                 cuts.push(l);
             });
             (made.is_ok(), cuts.len(), budget.used())
@@ -1111,5 +1140,97 @@ mod each_line_tests {
         assert_eq!(walk(true, 5000, Some(1000)), (false, 500, 1000));
         assert_eq!(walk(true, 100, None), (false, 50, 101));
         assert_eq!(walk(false, 0, None), (true, 2500, 0));
+    }
+
+    /// A surface that closes round `u` in [0, 1] in `spans` flat strips: a repeating net.
+    pub(crate) fn closed(spans: usize) -> NurbsSurface<3> {
+        let at = |i: usize| i as f64 / spans as f64;
+        let knots = [0.0].into_iter().chain((0..=spans).map(at)).chain([1.0]);
+        let round = KnotVector::new(1, knots.collect()).unwrap();
+        let up = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = (0..=spans)
+            .flat_map(|i| {
+                let turn = std::f64::consts::TAU * at(i % spans);
+                let (x, y) = (fmath::cos(turn), fmath::sin(turn));
+                [[x, y, 0.0], [x, y, 1.0]]
+            })
+            .collect();
+        NurbsSurface::new(round, up, Net::new(spans + 1, 2, points).unwrap(), None)
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap()
+    }
+
+    /// The lines cut, the steps walked and the units used where `form`'s lines across `u` between
+    /// the two ends are walked on a grant, the stop set as step `at` is taken.
+    fn counted(
+        form: &Form<'_>,
+        [from, to]: [f64; 2],
+        grant: u64,
+        at: Option<usize>,
+    ) -> (bool, usize, usize, u64) {
+        let (mut budget, stop) = (Budget::new(grant), Stop::new());
+        let (mut cuts, mut walked) = (0, 0);
+        let steps = form.steps(ParamAxis::U, from, to).inspect(|_| {
+            walked += 1;
+            if Some(walked) == at {
+                stop.set();
+            }
+        });
+        let asks = Asks {
+            lines: true,
+            knots: true,
+        };
+        let made = each_line(steps, asks, &mut metered(&mut budget, &stop), |_| cuts += 1);
+        (made.is_ok(), cuts, walked, budget.used())
+    }
+
+    /// Row `PF11524`: a line over a thousand copies of a net of a thousand spans crosses a million
+    /// knots. Each is paid for before it is cut at, on every copy, so a short grant and a late stop
+    /// both end the walk where they come, and the knots of a copy that are no line of the range are
+    /// paid for in blocks.
+    #[test]
+    fn a_net_s_lines_on_every_copy_are_paid_for_as_they_are_walked() {
+        let net = closed(1000);
+        let form = Form::Net(&net);
+        let long = [0.25, 1024.25];
+        // the own copy's first knot and the 250 to the range's start are no line of it
+        let before = 251;
+        assert_eq!(
+            counted(&form, long, 5000, None),
+            (false, 5000, before + 5001 + 5, 5001)
+        );
+        let (made, cuts, walked, used) = counted(&form, long, u64::MAX, Some(700_000));
+        assert!(!made && walked == 700_000, "{made} {walked}");
+        assert_eq!(cuts as u64, used);
+        assert!((699_000..700_000).contains(&cuts), "{cuts}");
+        // within one span: every knot walked, none a line
+        let none = [0.25 + 1e-4, 0.25 + 2e-4];
+        assert_eq!(counted(&form, none, 100, None), (true, 0, 1001, 3));
+        assert_eq!(counted(&form, none, 1, None), (false, 0, 2 * BLOCK, 2));
+        assert_eq!(
+            counted(&form, none, 100, Some(BLOCK + 1)),
+            (false, 0, 2 * BLOCK, 1)
+        );
+    }
+
+    /// Row `PF11524`: a range over many copies of a repeating net is read on its own copy's pieces,
+    /// each once, not on every copy's.
+    #[test]
+    fn a_range_over_many_copies_has_the_pieces_of_one() {
+        let net = closed(8);
+        let form = Form::Net(&net);
+        for far in [1.0, 5000.0, 1e12] {
+            let parts = form.parts(ParamAxis::U, Ivl::new(0.3, 0.3 + far)).unwrap();
+            let ends: Vec<_> = parts.iter().map(|(on, r)| (on.turns, r.lo, r.hi)).collect();
+            let own: Vec<_> = (0..8_u32)
+                .map(|i| (0.0, f64::from(i) / 8.0, f64::from(i + 1) / 8.0))
+                .collect();
+            assert_eq!(ends, own, "{far}");
+        }
+        // less than a period, over the cut: the pieces of the two copies it is on
+        let parts = form.parts(ParamAxis::U, Ivl::new(0.8, 1.2)).unwrap();
+        let turns: Vec<_> = parts.iter().map(|(on, _)| on.turns).collect();
+        assert_eq!(turns, [0.0, 0.0, 1.0, 1.0]);
     }
 }

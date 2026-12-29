@@ -710,7 +710,8 @@ impl<'a> Edge<'a> {
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return Err(BodyqError::Refused(BodyqRefusal::Collapsed { edge }));
         };
-        let fins: Vec<_> = e.fins().collect();
+        // two are read; a third is one too many, however many more there are
+        let fins: Vec<_> = e.fins().take(3).collect();
         let [fa, fb] = match fins.as_slice() {
             [a, b] => [*a, *b],
             [] | [_] => return Err(BodyqError::Refused(BodyqRefusal::OneSided { edge })),
