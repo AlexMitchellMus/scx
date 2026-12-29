@@ -1,14 +1,14 @@
 // Written for solidcorex. Apache-2.0.
 //! The reports named by a simple study (QIF 3.0 `QIFStatistics`, issue 2534).
 
-use super::{At, BTreeMap, BTreeSet, ReadError, Results, Skipped, Status, Unread, Wrong, id};
-use crate::read::xml;
+use super::{At, BTreeSet, Reader, ResourceError, Results, Skipped, Status, Unread};
 
 /// A `SimpleStudyResults` in this document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SimpleStudy {
-    /// The study result's own number, distinct from the plan's `StudyId`.
+    /// The study result's own number, distinct from the plan's `StudyId`. Whether another
+    /// element has it too is not checked.
     pub id: u32,
     /// The reported evaluation, even when some of the inputs are unavailable.
     pub status: Option<Status>,
@@ -50,7 +50,8 @@ pub enum StudyInput {
     Missing(u32),
     /// The number belongs to something other than a report in the results table.
     WrongKind(u32),
-    /// A second element in a section passed over by the reader has this number.
+    /// A report has this number, and a second QIF element of this document, of any kind and
+    /// anywhere, has it too.
     Ambiguous(u32),
     /// A reference into another document, left unresolved.
     External {
@@ -59,6 +60,8 @@ pub enum StudyInput {
         /// Number of the object in that document (`xId`).
         id: u32,
     },
+    /// A reference into another document by a number that `ExternalQIFReferences` does not list.
+    UnlistedDocument(u32),
     /// An unreadable number or a list member other than `Id`.
     Invalid,
 }
@@ -83,29 +86,43 @@ impl StudyInputs {
     }
 }
 
-pub(super) fn read(
-    stats: At<'_, '_>,
-    unread: &mut Unread,
-    skipped: &mut Vec<Skipped>,
-) -> Result<Vec<SimpleStudy>, Wrong> {
-    let mut studies = Vec::new();
-    if stats.children().next().is_none() {
-        unread.add(None, "Statistics", None);
-    }
-    for child in stats.children() {
-        if child.name() != "StatisticalStudiesResults" {
-            unread.add(Some(stats.name()), child.name(), None);
+impl Reader<'_, '_> {
+    /// The simple studies of the document `root`. Nothing wrong in one refuses the document.
+    pub(super) fn studies(&self, root: At<'_, '_>, unread: &mut Unread, out: &mut Results) {
+        for stats in root.children().filter(|e| e.name() == "Statistics") {
+            if stats.children().next().is_none() {
+                unread.add(None, stats.name(), None);
+            }
+            for list in stats.children() {
+                match list.name() {
+                    "StatisticalStudiesResults" => {
+                        for study in list.children() {
+                            match study.number() {
+                                Some(number) if study.name() == "SimpleStudyResults" => {
+                                    out.studies.push(self.study(
+                                        study,
+                                        number,
+                                        unread,
+                                        &mut out.skipped,
+                                    ));
+                                }
+                                number => unread.add(Some(list.name()), study.name(), number),
+                            }
+                        }
+                    }
+                    name => unread.add(Some(stats.name()), name, None),
+                }
+            }
         }
     }
-    let Some(list) = stats.only("StatisticalStudiesResults")? else {
-        return Ok(studies);
-    };
-    for study in list.children() {
-        if study.name() != "SimpleStudyResults" {
-            unread.add(Some(list.name()), study.name(), study.number());
-            continue;
-        }
-        let number = study.id()?;
+
+    fn study(
+        &self,
+        study: At<'_, '_>,
+        number: u32,
+        unread: &mut Unread,
+        skipped: &mut Vec<Skipped>,
+    ) -> SimpleStudy {
         let mut inputs = StudyInputs::Omitted;
         for part in study.children() {
             match part.name() {
@@ -113,7 +130,7 @@ pub(super) fn read(
                 "ResultsIds" if inputs == StudyInputs::Omitted => {
                     inputs = StudyInputs::ResultsIds {
                         declared: part.given("n").and_then(|n| n.parse().ok()),
-                        entries: part.children().map(input).collect(),
+                        entries: part.children().map(|entry| self.input(entry)).collect(),
                     };
                     continue;
                 }
@@ -130,21 +147,37 @@ pub(super) fn read(
             }
             unread.add(Some(study.name()), part.name(), Some(number));
         }
-        let count = study
-            .only("NumberOfSamples")?
+        // Of two, which one is meant the document does not say.
+        let count = (study.only("NumberOfSamples").ok().flatten())
             .and_then(|c| c.text().parse().ok())
             .filter(|n| *n > 0);
         if count.is_none() {
             unread.add(Some(study.name()), "NumberOfSamples", Some(number));
         }
-        studies.push(SimpleStudy {
+        SimpleStudy {
             id: number,
-            status: status(study.only("Status")?, number, skipped),
+            status: status(study.only("Status").ok().flatten(), number, skipped),
             number_of_samples: count,
             inputs,
-        });
+        }
     }
-    Ok(studies)
+
+    fn input(&self, entry: At<'_, '_>) -> StudyInput {
+        if entry.name() != "Id" {
+            return StudyInput::Invalid;
+        }
+        match self.local(entry, &self.resources.reports) {
+            Ok(number) => StudyInput::ResultSet(number),
+            Err(ResourceError::Missing(number)) => StudyInput::Missing(number),
+            Err(ResourceError::WrongKind(number)) => StudyInput::WrongKind(number),
+            Err(ResourceError::Ambiguous(number)) => StudyInput::Ambiguous(number),
+            Err(ResourceError::External { document, id }) => StudyInput::External { document, id },
+            Err(ResourceError::UnlistedDocument(document)) => {
+                StudyInput::UnlistedDocument(document)
+            }
+            Err(_) => StudyInput::Invalid,
+        }
+    }
 }
 
 fn status(at: Option<At<'_, '_>>, of: u32, skipped: &mut Vec<Skipped>) -> Option<Status> {
@@ -166,72 +199,4 @@ fn status(at: Option<At<'_, '_>>, of: u32, skipped: &mut Vec<Skipped>) -> Option
         text: text.to_owned(),
     });
     None
-}
-
-fn input(entry: At<'_, '_>) -> StudyInput {
-    let Some(number) = id(entry.text()).filter(|_| entry.name() == "Id") else {
-        return StudyInput::Invalid;
-    };
-    match entry.given("xId") {
-        None => StudyInput::Missing(number),
-        Some(other) => match id(other) {
-            Some(target) => StudyInput::External {
-                document: number,
-                id: target,
-            },
-            None => StudyInput::Invalid,
-        },
-    }
-}
-
-/// Check all requested local numbers in one bounded scan. Even a link to a report
-/// we read can be ambiguous: the model or another skipped section can reuse its ID.
-pub(super) fn resolve(text: &str, nodes: usize, out: &mut Results) -> Result<(), ReadError> {
-    let mut targets = BTreeMap::new();
-    for study in &out.studies {
-        if let StudyInputs::ResultsIds { entries, .. } = &study.inputs {
-            for entry in entries {
-                if let StudyInput::Missing(n) = *entry {
-                    targets.insert(n, *entry);
-                }
-            }
-        }
-    }
-    if targets.is_empty() {
-        return Ok(());
-    }
-    let mut reader = xml::Reader::new(text, nodes);
-    while let Some(event) = reader.next_event()? {
-        let xml::Event::Start(e) = event else {
-            continue;
-        };
-        if !e.ours {
-            reader.skip_element()?;
-        } else if let Some((_, value)) = e.given.iter().find(|(name, _)| name == "id")
-            && let Some(n) = id(value.trim_matches(xml::SPACES))
-            && let Some(target) = targets.get_mut(&n)
-        {
-            *target = match target {
-                StudyInput::Missing(_) => StudyInput::WrongKind(n),
-                _ => StudyInput::Ambiguous(n),
-            };
-        }
-    }
-    for set in &out.sets {
-        if let Some(target @ StudyInput::WrongKind(_)) = targets.get_mut(&set.id) {
-            *target = StudyInput::ResultSet(set.id);
-        }
-    }
-    for study in &mut out.studies {
-        if let StudyInputs::ResultsIds { entries, .. } = &mut study.inputs {
-            for entry in entries {
-                if let StudyInput::Missing(n) = *entry
-                    && let Some(target) = targets.get(&n)
-                {
-                    *entry = *target;
-                }
-            }
-        }
-    }
-    Ok(())
 }

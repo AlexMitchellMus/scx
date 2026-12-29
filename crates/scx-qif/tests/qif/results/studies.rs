@@ -144,14 +144,31 @@ fn no_list_empty_list_and_wrong_length_are_distinct() {
     }
 }
 
+/// The document `xml` with another one, 81, among those it refers to.
+fn listed(xml: &str) -> String {
+    let other = format!(
+        r#"</QPId><ExternalQIFReferences n="1"><ExternalQIFDocument id="81">
+        <QPId>{}</QPId></ExternalQIFDocument></ExternalQIFReferences>"#,
+        super::PLAN
+    );
+    xml.replacen("</QPId>", &other, 1)
+}
+
 #[test]
 fn external_sources_never_select_a_local_report() {
-    let r = one_report(r#"<ResultsIds n="2"><Id xId="90">90</Id><Id>90</Id></ResultsIds>"#);
+    let list = r#"<ResultsIds n="2"><Id xId="90">81</Id><Id>90</Id></ResultsIds>"#;
+    let xml = document(&[report(90, "91", "0.060")], &[study(120, list, "2")]);
+    let unlisted = results(xml.as_bytes()).unwrap();
+    assert_eq!(
+        entries(&unlisted.studies[0].inputs),
+        [StudyInput::UnlistedDocument(81), StudyInput::ResultSet(90)]
+    );
+    let r = results(listed(&xml).as_bytes()).unwrap();
     assert_eq!(
         entries(&r.studies[0].inputs),
         [
             StudyInput::External {
-                document: 90,
+                document: 81,
                 id: 90
             },
             StudyInput::ResultSet(90)
@@ -226,4 +243,90 @@ fn only_simple_studies_are_read_and_their_reported_status_is_independent() {
     assert_eq!(b.status, Some(Status::Other(" pending ".to_owned())));
     assert!(r.skipped.iter().any(|s| matches!(s, Skipped::Part {name, of, ..} if name.ends_with("/BiasStudyResults") && of == &[121])));
     assert!(r.skipped.iter().any(|s| matches!(s, Skipped::Part {name, of, ..} if name.ends_with("/NumberOfSamples") && of == &[122])));
+}
+
+/// The one list of studies in `xml`.
+fn study_list(xml: &str) -> String {
+    let end = "</StatisticalStudiesResults>";
+    let from = xml.find("<StatisticalStudiesResults").unwrap();
+    xml[from..xml.find(end).unwrap() + end.len()].to_owned()
+}
+
+#[test]
+fn a_fault_in_the_statistics_takes_no_reading() {
+    let list = r#"<ResultsIds n="1"><Id>90</Id></ResultsIds>"#;
+    let xml = document(&[report(90, "0007", "0.060")], &[study(120, list, "2")]);
+    let whole = |s: &str| {
+        let (from, to) = (s.find("<Statistics>").unwrap(), s.find("</QIFDoc").unwrap());
+        s[from..to].to_owned()
+    };
+    let twice = |part: &str| {
+        assert!(xml.contains(part), "{part}");
+        xml.replace(part, &part.repeat(2))
+    };
+    let (one, samples) = (
+        study(120, list, "2"),
+        "<NumberOfSamples>2</NumberOfSamples>",
+    );
+    let verdict = "<Status><StatsEvalStatusEnum>PASS</StatsEvalStatusEnum></Status>";
+    let list_of = &study_list(&xml);
+    let id = r#"<SimpleStudyResults id="120">"#;
+    let numbered = |new: &str| xml.replace(id, &format!("<SimpleStudyResults{new}>"));
+    // The document, how many studies are read and what the first names.
+    let found = StudyInput::ResultSet(90);
+    for (what, xml, studies, link) in [
+        ("two studies of one number", twice(&one), 2, found),
+        ("two statistics", twice(&whole(&xml)), 2, found),
+        ("two lists of studies", twice(list_of), 2, found),
+        ("two counts", twice(samples), 1, found),
+        ("two verdicts", twice(verdict), 1, found),
+        ("an item's number", numbered(r#" id="101""#), 1, found),
+        (
+            "the report's number",
+            numbered(r#" id="90""#),
+            1,
+            StudyInput::Ambiguous(90),
+        ),
+        ("no number", numbered(""), 0, found),
+        ("a wrong number", numbered(r#" id="0120""#), 0, found),
+    ] {
+        let r = results(xml.as_bytes()).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(r.sets[0].measurements[0].value, Some(0.060), "{what}");
+        assert_eq!(r.studies.len(), studies, "{what}");
+        for s in &r.studies {
+            assert_eq!(entries(&s.inputs), [link], "{what}");
+            assert_eq!(s.number_of_samples.is_none(), what == "two counts");
+            assert_eq!(s.status.is_none(), what == "two verdicts");
+        }
+        let named = match what {
+            "two counts" => Some(("SimpleStudyResults/NumberOfSamples", vec![120])),
+            "no number" | "a wrong number" => {
+                Some(("StatisticalStudiesResults/SimpleStudyResults", vec![]))
+            }
+            _ => None,
+        };
+        if let Some((part, whose)) = named {
+            assert!(
+                matches!(&r.skipped[..], [Skipped::Part { set: None, name, of }]
+                if name == part && *of == whose),
+                "{what}: {:?}",
+                r.skipped
+            );
+        } else if what == "two verdicts" {
+            assert!(matches!(&r.skipped[..], [Skipped::Status { of: 120, .. }]));
+        } else {
+            assert_eq!(r.skipped, [], "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_number_inside_an_element_of_another_namespace_counts_as_for_devices() {
+    let list = r#"<ResultsIds n="1"><Id>90</Id></ResultsIds>"#;
+    let xml = document(&[report(90, "0007", "0.060")], &[study(120, list, "2")]).replace(
+        "</QPId>",
+        r#"</QPId><o:x xmlns:o="urn:other"><Part id="90"/></o:x>"#,
+    );
+    let r = results(xml.as_bytes()).unwrap();
+    assert_eq!(entries(&r.studies[0].inputs), [StudyInput::Ambiguous(90)]);
 }

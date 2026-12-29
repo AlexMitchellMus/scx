@@ -118,11 +118,17 @@ and a reported `PASS` stays `Status::Pass`.
 number of distinct local reports. Repeated entries keep their places. The study's
 `number_of_samples` is independent. A list with no entries is invalid in QIF 3.0
 and distinct from `StudyInputs::Omitted`. A number can be missing, belong to the
-wrong kind of element or be ambiguous because a skipped section also uses it.
+wrong kind of element or be ambiguous because a second QIF element has it, as for
+devices.
 
 An `Id` with `xId`, a list of persistent identifiers or a file reference stays
-unresolved. No other document is opened. The reader performs no statistical
-evaluation.
+unresolved. An `Id` into a document that `ExternalQIFReferences` does not list is
+`StudyInput::UnlistedDocument`. No other document is opened. The reader performs no
+statistical evaluation.
+
+A fault in the statistics never costs the readings. A study without a valid number is
+named in `Results::skipped`, and so is a count, a status or a list that stands twice.
+Malformed XML, text beside elements and the reader's limits still end the read.
 
 ## How it fits
 

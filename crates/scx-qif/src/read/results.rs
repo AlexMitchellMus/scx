@@ -439,16 +439,15 @@ const MEASUREMENT: [&str; 9] = [
 /// [`ReadError`] for bytes that are no QIF 3 document, one beyond a limit, or one whose
 /// numbers, identifiers, units or structure are wrong, so that no reference in it could be
 /// trusted. A wrong or repeated number in the tables of devices and processes is no such
-/// error: it is told of the links that ask for it, in [`Skipped::Resource`]. What is wrong
-/// with the XML there, text beside elements in a table and a limit are.
+/// error: it is told of the links that ask for it, in [`Skipped::Resource`]. Nor is a wrong
+/// number or a repeated element of the statistics: such a study is named, or its link says so.
+/// What is wrong with the XML in either, text beside elements there and a limit are.
 pub fn results(bytes: &[u8], options: &ReadOptions) -> Result<Results, ReadError> {
     let text = super::xml::decode(bytes, options.limits.bytes)?;
     let blank = char::is_whitespace;
     let tree = Tree::read_exact(&text, &options.limits, blank, resources::is_exact, keep)?;
     let numbers = resources::Numbers::count(&tree, options.limits.nodes)?;
-    let mut out = read(&tree, numbers, options).map_err(|w| tree.place(w))?;
-    studies::resolve(&text, options.limits.nodes, &mut out)?;
-    Ok(out)
+    read(&tree, numbers, options).map_err(|w| tree.place(w))
 }
 
 fn keep(parent: &str, name: &str) -> bool {
@@ -500,9 +499,7 @@ fn read(
         work: Work::new(options.limits.work),
     };
     let mut unread = Unread::default();
-    if let Some(stats) = root.only("Statistics")? {
-        out.studies = studies::read(stats, &mut unread, &mut out.skipped)?;
-    }
+    reader.studies(root, &mut unread, &mut out);
     let Some(results) = root.only("Results")? else {
         unread.name(None, &mut out.skipped);
         return Ok(out);

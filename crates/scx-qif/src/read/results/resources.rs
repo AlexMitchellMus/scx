@@ -57,10 +57,13 @@ pub enum ResourceError {
     Limit,
 }
 
-/// The sections of the two tables. A fault in their numbers makes a link unreadable, never the
-/// readings.
-pub(super) const SECTIONS: [&str; 2] =
-    ["MeasurementResources", "ManufacturingProcessTraceabilities"];
+/// The sections of the two tables, and the studies. A fault in their numbers makes a link or a
+/// study unreadable, never the readings.
+pub(super) const SECTIONS: [&str; 3] = [
+    "MeasurementResources",
+    "ManufacturingProcessTraceabilities",
+    "Statistics",
+];
 
 /// The head of the QIF 3.0 substitution group and its members, including the
 /// substitutions for `CMM` and `ManualMeasurementDevice` (`QIFMeasurementResources`).
@@ -146,11 +149,13 @@ impl Numbers {
     }
 }
 
-/// Only direct members of the two tables are targets. An element's name alone
+/// Only direct members of these tables are targets. An element's name alone
 /// says nothing about where in the document it was found.
 pub(super) struct Tables {
     devices: BTreeSet<u32>,
     processes: BTreeSet<u32>,
+    /// The result sets, which a study names.
+    pub(super) reports: BTreeSet<u32>,
     numbers: Numbers,
     /// The bytes of the copies of permitted devices, counted apart from the reader's work so
     /// that they take no reading.
@@ -164,10 +169,13 @@ impl Tables {
                 .filter(move |e| e.name() == name)
                 .flat_map(At::children)
         };
-        let [resources, traceabilities] = SECTIONS;
+        let [resources, traceabilities, _] = SECTIONS;
         // Of the resources only `MeasurementDevices` is kept.
         let devices = section(resources).flat_map(At::children);
         let processes = section(traceabilities);
+        let reports = section("Results")
+            .filter(|e| e.name() == "MeasurementResultsSet")
+            .flat_map(At::children);
         Self {
             devices: devices
                 .filter(|e| is_device(e.name()))
@@ -177,6 +185,10 @@ impl Tables {
                 .filter(|e| e.name() == "ManufacturingProcessTraceability")
                 .filter_map(At::number)
                 .collect(),
+            reports: reports
+                .filter(|e| e.name() == "MeasurementResults")
+                .filter_map(At::number)
+                .collect(),
             numbers,
             copies: Work::new(most),
         }
@@ -184,7 +196,12 @@ impl Tables {
 }
 
 impl Reader<'_, '_> {
-    fn local(&self, link: At<'_, '_>, targets: &BTreeSet<u32>) -> Result<u32, ResourceError> {
+    /// The number of the one target that `link` names in this document.
+    pub(super) fn local(
+        &self,
+        link: At<'_, '_>,
+        targets: &BTreeSet<u32>,
+    ) -> Result<u32, ResourceError> {
         let number = id(link.text()).ok_or(ResourceError::Invalid)?;
         if let Some(other) = link.given("xId") {
             let id = id(other).ok_or(ResourceError::Invalid)?;
@@ -198,10 +215,11 @@ impl Reader<'_, '_> {
             });
         }
         match (targets.contains(&number), self.resources.numbers.of(number)) {
-            // The target itself is always counted.
+            // A device or process is always counted itself. A result set whose number has a
+            // no-break space round it is read, but has not the number a link asks for.
+            (_, 0) => Err(ResourceError::Missing(number)),
             (true, 1) => Ok(number),
             (true, _) => Err(ResourceError::Ambiguous(number)),
-            (false, 0) => Err(ResourceError::Missing(number)),
             (false, _) => Err(ResourceError::WrongKind(number)),
         }
     }
