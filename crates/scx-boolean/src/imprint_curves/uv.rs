@@ -35,6 +35,8 @@
 //!    On a surface with a period the second of a pair is met at every whole period at which
 //!    its reach comes to the first's (`lifted_meets`, `PF7147`): the seam is crossed, and
 //!    which side of it a curve starting on it is written on decides nothing.
+//!    Two curves that come to their meet at a shallow angle are within the coincidence of each
+//!    other before it: every place found there is the one meet (`once_met`, `PF11574`).
 //!    This pair search runs in the local coordinates of an analytic surface (`at_home`), so a
 //!    turned body's curves are told apart as the body's as it stands. An open curve's end that
 //!    hangs in the face, itself and its image within the coincidence of one place of an edge,
@@ -60,7 +62,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -628,15 +630,170 @@ pub(crate) fn meets(
     let mut out: Vec<(f64, f64)> = Vec::with_capacity(found.len());
     for (s, u) in found {
         let p = surface.point(a.point(s));
-        if out
-            .iter()
-            .any(|(s0, _)| surface.point(a.point(*s0)).distance(p) <= coin)
+        if let Some(same) =
+            (out.iter_mut()).find(|(s0, _)| surface.point(a.point(*s0)).distance(p) <= coin)
         {
+            // where they meet, before where they only come near
+            let met = |(s, u): (f64, f64)| {
+                surface
+                    .point(a.point(s))
+                    .distance(surface.point(b.point(u)))
+                    <= MET * coin
+            };
+            if met((s, u)) && !met(*same) {
+                *same = (s, u);
+            }
             continue;
         }
         out.push((s, u));
     }
-    Ok(Some(out))
+    once_met(c, t, surface, &out, coin, budget, stop).map(Some)
+}
+
+/// How near the places of a meet of two curves stand, as a share of the coincidence, where the two
+/// cross or touch there: Newton's root, or a shared end, but for its rounding. One farther off is a
+/// place where they only come within the coincidence.
+const MET: f64 = 1e-3;
+
+/// The most halvings, and the most reads, a stretch between two meets is told by ([`beside`]).
+const BESIDE_DEPTH: u32 = 10;
+const BESIDE_READS: u32 = 64;
+
+/// The meets of `found`, in their order along the first curve, each told once (row PF11574).
+///
+/// Two curves that come together at a shallow angle are within the coincidence of each other well
+/// before they meet, and the pairs of ranges there each give a place that is no root, only near
+/// one: a cut that crosses an edge at 0.006 would be cut at eight such places, up to 2.4e-3 short
+/// of the crossing. Where the two are proved to keep within the coincidence of each other from one
+/// place to the next ([`beside`]), only those where they meet stay, or the nearest where they meet
+/// at none.
+///
+/// Every place where they meet stays, since the curves may change sides at each, and every one at
+/// an end of either curve, which is on the other there. So does what holds both ends of the first
+/// curve, which lies along the other.
+fn once_met(
+    c: [&Curve2; 2],
+    t: [Extent1d; 2],
+    surface: &Surface,
+    found: &[(f64, f64)],
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(f64, f64)>, BooleanError> {
+    let [ends, others] = t.map(|t| [t.min(), t.max()]);
+    let gap = |&(s, u): &(f64, f64)| {
+        let [a, b] = c;
+        // an end of either on the other is a place of its own, however near it is written
+        if ends.contains(&s) || others.contains(&u) {
+            return 0.0;
+        }
+        surface
+            .point(a.point(s))
+            .distance(surface.point(b.point(u)))
+    };
+    let met = MET * coin;
+    let mut out = Vec::with_capacity(found.len());
+    let mut left = found;
+    while let Some((first, rest)) = left.split_first() {
+        // as many of the places as are one after another within the coincidence
+        let (mut last, mut n) = (first, 1);
+        for next in rest {
+            // two where they meet stay whatever lies between them
+            let near = [last, next].into_iter().any(|m| gap(m) > met);
+            if !(near && beside(c, [*last, *next], surface, coin, budget, stop)?) {
+                break;
+            }
+            (last, n) = (next, n + 1);
+        }
+        let (run, after) = left.split_at(n);
+        left = after;
+        let whole = ends.iter().all(|e| run.iter().any(|m| m.0 == *e));
+        if n == 1 || whole {
+            out.extend_from_slice(run);
+        } else if run.iter().any(|m| gap(m) <= met) {
+            out.extend(run.iter().filter(|m| gap(m) <= met));
+        } else {
+            out.extend(run.iter().min_by(|a, b| gap(a).total_cmp(&gap(b))));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether two curves on `surface` are proved to keep within `coin` of each other from the meet
+/// `ends[0]` to the meet `ends[1]`, the parameter of the one taken evenly with the other's.
+///
+/// Over a stretch of length `h` in its parameter a curve in space stands off the straight way
+/// between its two ends by no more than `h / 4` of how much its derivative varies there, and the
+/// two straight ways stand no farther apart than their ends do. The stretch is halved until these
+/// three together are within `coin`; one whose middle is farther off is not told, nor one not told
+/// in [`BESIDE_DEPTH`] halvings or [`BESIDE_READS`]. Each read is charged before it is made.
+fn beside(
+    [a, b]: [&Curve2; 2],
+    ends: [(f64, f64); 2],
+    surface: &Surface,
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    // at most how far apart the two are at `at`
+    let apart = |(s, u): (f64, f64)| -> Option<f64> {
+        let p = space_box(surface, a.enclose_over(s, s))?;
+        let q = space_box(surface, b.enclose_over(u, u))?;
+        let off = |lo: f64, hi: f64, x: f64, y: f64| {
+            let d = Ivl::new(lo, hi) - Ivl::new(x, y);
+            d.mag()
+        };
+        let ([p0, p1], [q0, q1]) = ([p.min(), p.max()], [q.min(), q.max()]);
+        Some(norm3_upper([
+            off(p0.x, p1.x, q0.x, q1.x),
+            off(p0.y, p1.y, q0.y, q1.y),
+            off(p0.z, p1.z, q0.z, q1.z),
+        ]))
+    };
+    // at most how far `c` stands off its chord over `x` to `y`
+    let bow = |c: &Curve2, x: f64, y: f64| -> Option<Ivl> {
+        let j = c.enclose_jet_over(x.min(y), x.max(y));
+        let over = Extent2d::from_bounds(j.point.x.lo, j.point.y.lo, j.point.x.hi, j.point.y.hi)?;
+        let (su, sv) = surface.partials_over(over)?;
+        let d = su * j.d[0].x + sv * j.d[0].y;
+        let wide = [d.x, d.y, d.z].map(|x| (Ivl::from(x.hi) - Ivl::from(x.lo)).mag());
+        let h = Ivl::from(y) - Ivl::from(x);
+        Some((h * Ivl::from(norm3_upper(wide))).times_point(0.25))
+    };
+    let mut pay = || -> Result<(), BooleanError> {
+        budget.charge(1)?;
+        stop.check()?;
+        Ok(())
+    };
+    pay()?;
+    let near = |m: (f64, f64)| apart(m).filter(|d| *d <= coin).map(|d| (m, d));
+    let [Some(first), Some(last)] = ends.map(near) else {
+        return Ok(false);
+    };
+    let mut stack = vec![(first, last, 0_u32)];
+    let mut reads = 0_u32;
+    while let Some((x, y, depth)) = stack.pop() {
+        reads += 1;
+        pay()?;
+        let ((s0, u0), (s1, u1)) = (x.0, y.0);
+        let (Some(p), Some(q)) = (bow(a, s0, s1), bow(b, u0, u1)) else {
+            return Ok(false);
+        };
+        // a chord error is a length: its bound is the larger end of its enclosure
+        let off = Ivl::from(x.1.max(y.1)) + Ivl::from(p.mag()) + Ivl::from(q.mag());
+        if off.hi <= coin {
+            continue;
+        }
+        if depth >= BESIDE_DEPTH || reads >= BESIDE_READS {
+            return Ok(false);
+        }
+        let Some(mid) = near((0.5 * (s0 + s1), 0.5 * (u0 + u1))) else {
+            return Ok(false);
+        };
+        stack.push((x, mid, depth + 1));
+        stack.push((mid, y, depth + 1));
+    }
+    Ok(true)
 }
 
 /// The uv box `c` reaches over `t`, each side within `coin` of its own, on a surface with a
@@ -3642,6 +3799,79 @@ mod tests {
                 assert_eq!(found, Ok(Some(Vec::new())), "{long}");
                 assert_eq!(budget.used(), 0);
             }
+        }
+    }
+
+    /// Row `PF11574` (#2399 B): an arc of 2 comes to a line at slopes of 0.001 to 0.1 and ends on it,
+    /// or goes on across it. Within the coincidence of the line before the crossing and after it, it
+    /// meets it once, at the crossing. In either order.
+    #[test]
+    fn a_shallow_crossing_is_one_meet() {
+        let (plane, coin) = (Surface::Plane(Plane::new(Frame::WORLD)), 1e-5);
+        let line = Line2::new(Point2::new(-1.0, 0.0), Vec2::new(2.0, 0.0)).unwrap();
+        let line = Curve2::Line(line);
+        let mut undecided = Vec::new();
+        for slope in [0.001_f64, 0.003, 0.006, 0.02, 0.1] {
+            // the arc's centre under the line: it crosses X = 0 at `to`, and the line again at `other`
+            let angle = scx_num::fmath::atan(slope);
+            let (sin, cos) = scx_num::fmath::sin_cos(angle);
+            let centre = Point2::new(2.0 * sin, -2.0 * cos);
+            let (to, other) = (PI / 2.0 + angle, PI / 2.0 - angle);
+            let arc = Frame2::new(centre, Vec2::new(1.0, 0.0)).unwrap();
+            let arc = Circle2::new(arc, Length::from_mm(2.0), Sense::Forward).unwrap();
+            let arc = Curve2::Circle(arc);
+            for past in [0.0, 0.3 * angle, 0.02] {
+                let t = [span(to - past, to + 0.3), span(0.0, 1.0)];
+                for turned in [false, true] {
+                    let (c, t) = if turned {
+                        ([&line, &arc], [t[1], t[0]])
+                    } else {
+                        ([&arc, &line], t)
+                    };
+                    let (mut budget, stop) = (Budget::unlimited(), &Stop::new());
+                    let slack = Some(4.0 * coin);
+                    let found = meets(c, t, &plane, slack, coin, &mut budget, stop).unwrap();
+                    let Some(found) = found else {
+                        undecided.push((slope, past, turned));
+                        continue;
+                    };
+                    let at = |m: &(f64, f64)| if turned { m.1 } else { m.0 };
+                    // its own start is on the line where it is within the coincidence of it
+                    let start = centre.y + 2.0 * scx_num::fmath::sin(to - past);
+                    let hangs = past > 0.0 && start.abs() <= coin;
+                    let want = 1 + usize::from(other >= to - past) + usize::from(hangs);
+                    assert_eq!(found.len(), want, "{slope} {past} {turned}: {found:?}");
+                    let there = found.iter().any(|m| (at(m) - to).abs() < 1e-6);
+                    assert!(there, "{slope} {past} {turned}: {found:?}");
+                }
+            }
+        }
+        // not told, and no sliver: both crossings of a lens 1e-6 and 9e-6 thick
+        assert!(
+            undecided
+                .iter()
+                .all(|&(slope, past, _)| slope < 0.0031 && past == 0.02)
+        );
+    }
+
+    /// Where two curves come near each other and meet nowhere, they have one place in common at
+    /// most: a parabola whose bottom stands 2e-6 to 9e-6 over the line.
+    #[test]
+    fn a_curve_that_only_comes_near_is_met_at_most_once() {
+        let (plane, coin) = (Surface::Plane(Plane::new(Frame::WORLD)), 1e-5);
+        let line = Line2::new(Point2::new(-1.0, 0.0), Vec2::new(2.0, 0.0)).unwrap();
+        let line = Curve2::Line(line);
+        for off in [2e-6, 5e-6, 9e-6] {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = vec![[-0.7, 0.49 + off], [0.1, -0.63 + off], [0.9, 0.81 + off]];
+            let bow = Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+            let (mut budget, stop) = (Budget::unlimited(), &Stop::new());
+            let (c, t) = ([&bow, &line], [span(0.0, 1.0); 2]);
+            let found = meets(c, t, &plane, Some(4.0 * coin), coin, &mut budget, stop).unwrap();
+            assert!(
+                found.as_ref().is_none_or(|f| f.len() <= 1),
+                "{off}: {found:?}"
+            );
         }
     }
 }
