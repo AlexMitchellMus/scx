@@ -178173,3 +178173,15 @@ Two overlapping sectors of a disc with a ball groove about its axis joined with 
 - **Truths.** Integrals over the outline outside the kernel, the ball's part by two separately written methods that agree within 3e-6 mm3.
 - **Not here.** Chamfers and other sections, walls that are not square to the cap, sloping or curved caps, bends of constant radius (PF7558's or
   refused as before), Prove (`Owed::BendRolled`: the size is refused as before).
+
+## PF11545, PF11546 as built (12-28): a hole in the round a blend rolls onto is kept
+
+- **Cause:** a round wider than the face beside its edge rolls on over that face's smooth far edge onto the earlier round there. `keep_features::ahead` looked for holes on the two faces of the edge alone, so a hole in the earlier round was in the way: the rail ran into its mouth and the size was refused (`TooLarge`).
+- **Built:** `keep_features/rolled.rs` finds such a hole from the section square to the edge, in closed form, and hands it to the route of the cuts under a fill: filled, blended, cut again along its own axis. It takes a round hole through, blind, stepped or leaning, under rounds and equal chamfers, for a concave and a convex edge.
+- **How far up it is cut again:** past the front of the certified boxes of the hole's walls. They hold the whole mouth, and the patch the deletion fills stands no higher: a ruling of the cylinder through any point of it leaves it over the mouth both ways, and height is linear along a ruling. Readings along the mouth choose the route and nothing of the body.
+- **One whole mouth:** two ends at each vertex, and the signed angles along its edges a whole turn; a rim that turns half way round and back is no hole. Each angle is taken between the edge's ends, the pcurve telling only which turn (`u` is not even along a circle).
+- **Measured,** with keep edges and with roll past, both modes: 684 requests of steps, front rounds, chamfers and turned parts against an integral of the profile or the part drilled after: 406 refused before are right, 230 right before are right, 48 are refused as before, none is wrong.
+- **solidcore** (97225bb2a3) builds such a hole that lies past the line the rounds touch on or only touches it from the first round's side, and refuses one across it, short of it or in the foot's band.
+- **Left, refused by name:** a mouth over the earlier round and the flat beside it (the deletion does not heal one over two faces); a cut that is not round; a hole crossed by another bore.
+- sampled: how near the band a mouth comes, 33 points an edge, for the route only. retries: none. slow-downs: the read of the edges beside an asked edge (`perf: PF11545`), each face, line, box, bore and mouth once. Measured before the boxes and the lines were kept: 3,000 to 50,000 instructions a blend, at most 0.25% on eight blends without such a hole (one edge, a chamfer, all twelve edges, beside rounds, beside 36 holes, a step's foot).
+- Tests: `step_hole.rs`, `keep_features/rolled/tests.rs`.
