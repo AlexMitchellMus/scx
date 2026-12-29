@@ -37,7 +37,8 @@ them.
   file. The writer resolves them in their own units and writes one `EXTRUDED_FACE_SOLID`
   or `REVOLVED_FACE_SOLID` in millimetres and radians, even for an input given as an area.
   Ask only for readers that support those entities. The same boundary check applies here.
-  Converting a profile to a face can change rounding or edge order. When that changes the
+  Converting a profile to a face can change rounding or edge order, and does for most profiles
+  in a plane that is turned against the part's axes. When that changes the
   rebuilt body, or the profile cannot be verified, the ordinary body goes out and
   `Omitted::Sweep` gives the reason. No sweep is requested by default.
 - Assemblies: each part is built once, and the product tree places it. Parts in external files are

@@ -5,8 +5,10 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_p21::part42::geom::Swept;
 use scx_step::write::{
-    Child, FileNames, Omitted, Part, Sweep, SweepCause, plan, write, write_files,
+    Child, FileNames, Omitted, Part, Sweep, SweepCause, WriteError, plan, write, write_files,
 };
+
+use crate::export;
 
 use super::*;
 
@@ -287,4 +289,187 @@ fn two_occurrences_share_one_sweep_in_the_part_and_in_its_own_file() {
     let got = read(&file.into_parts().0.text);
     assert_eq!(got.built.len(), 1);
     assert!(got.built[0].body.same_content(&body));
+}
+
+/// Asked for as a sweep, the one body of `got`, the import of `ex`, is written as one and read the
+/// same to the bit, with nothing corrected; or its faces go out as without the request, and why is
+/// said.
+pub(in super::super) fn never_another_body(ex: &Exchange, got: &Import, what: &str) {
+    let b = &got.built[0];
+    let sweep = Sweep {
+        source: *b.source_solid.as_deref().unwrap(),
+        exchange: ex.clone().into(),
+        context: got.read.bodies[0].context,
+    };
+    let bodies = [Body::new(NAME, &b.body)];
+    let to = |o: &WriteOptions| run(|cx| write_bodies("part", &bodies, o, cx)).unwrap();
+    let out = to(&WriteOptions::default().with_sweep(0, 0, sweep));
+    let left = out.omitted.clone();
+    let text = out.into_parts().0.text;
+    if left.is_empty() {
+        let back = read(&text);
+        let [is] = &back.built[..] else {
+            panic!("{what}: {} bodies", back.built.len());
+        };
+        assert!(is.body.same_content(&b.body), "{what}");
+        assert_eq!(
+            (&is.notes[..], &is.raised[..]),
+            (&[][..], &[][..]),
+            "{what}"
+        );
+    } else {
+        let [(0, Omitted::Sweep { body: 0, cause })] = left[..] else {
+            panic!("{what}: {left:?}");
+        };
+        let known = matches!(cause, SweepCause::Mismatch | SweepCause::Unverified);
+        assert!(known, "{what}: {cause:?}");
+        assert_eq!(
+            text,
+            to(&WriteOptions::default()).into_parts().0.text,
+            "{what}"
+        );
+    }
+}
+
+/// 360 degrees of a file whose degree is rounded is read as the whole turn. It is written as that,
+/// not as the angle a hair beside it, which another reader could take for a slit or an overlap.
+#[test]
+fn a_whole_turn_of_a_rounded_degree_is_written_whole() {
+    for degree in ["0.017453292519943295", "0.01745329252", "0.0174533"] {
+        let mut d = Draft::new(PLAIN);
+        let of = d.rectangle(5., [5., 20.]);
+        let records = PLAIN.records() + &d.revolved(REVOLVED, of, Y, 360.);
+        let solid = round_trip(
+            &degrees(&part(Unit::Mm, "#40", &records), degree),
+            "REVOLVED_FACE_SOLID",
+            1500. * PI,
+            750. * PI,
+            [0., 10., 0.],
+        );
+        let Solid::Revolved { angle, written, .. } = solid else {
+            panic!("revolution")
+        };
+        assert_eq!((angle, written), (TAU, TAU), "{degree}");
+    }
+}
+
+fn left(cause: SweepCause) -> Omitted {
+    Omitted::Sweep { body: 0, cause }
+}
+
+#[test]
+fn a_scaled_a_mirrored_a_nudged_and_a_looser_body_keep_their_faces() {
+    let (body, sweep) = box_sweep();
+    let ask = |o: WriteOptions| o.with_sweep(0, 0, sweep.clone());
+    export::changed_bodies(&body, &ask, &left(SweepCause::Mismatch));
+}
+
+#[test]
+fn what_stands_on_the_boundary_of_a_sweep_keeps_it() {
+    let (body, sweep) = box_sweep();
+    let ask = |o: WriteOptions| o.with_sweep(0, 0, sweep.clone());
+    export::boundary_kept(&body, &ask, &left(SweepCause::BoundaryNeeded));
+}
+
+#[test]
+fn the_looks_the_material_and_the_measures_of_a_sweep_come_back() {
+    let (body, sweep) = box_sweep();
+    let ask = |o: WriteOptions| o.with_sweep(0, 0, sweep.clone());
+    export::looks_and_measures(&body, &ask, "EXTRUDED_FACE_SOLID");
+}
+
+/// The construction of another body, from a file with the same entity numbers: one of the same
+/// volume, area and height, one deeper by a hair, one the other way up, and one that is no sweep.
+/// Each time the body that is there is written.
+#[test]
+fn the_sweep_of_another_body_is_not_written_for_this_one() {
+    let (body, _) = box_sweep();
+    let of = |[w, h]: [f64; 2], d, depth| {
+        let mut draft = Draft::new(PLAIN);
+        let of = draft.rectangle(0., [w, h]);
+        let records = PLAIN.records() + &draft.extruded(EXTRUDED, of, d, depth);
+        supplied(&part(Unit::Mm, "#40", &records)).1
+    };
+    let block = PLAIN.records() + "#40=BLOCK('',#30,10.,20.,30.);";
+    let to = |o: &WriteOptions| {
+        run(|cx| write_bodies("part", &[Body::new(NAME, &body)], o, cx)).unwrap()
+    };
+    let ordinary = to(&WriteOptions::default()).into_parts().0.text;
+    for (other, cause) in [
+        (of([20., 10.], UP, 30.), SweepCause::Mismatch),
+        (of([10., 20.], UP, 30. + 1e-12), SweepCause::Mismatch),
+        (of([10., 20.], [0., 0., -1.], 30.), SweepCause::Mismatch),
+        (
+            supplied(&part(Unit::Mm, "#40", &block)).1,
+            SweepCause::NotSweep,
+        ),
+    ] {
+        let out = to(&WriteOptions::default().with_sweep(0, 0, other));
+        assert_eq!(out.omitted, [(0, left(cause))]);
+        assert_eq!(out.into_parts().0.text, ordinary);
+    }
+}
+
+/// Two bodies of one sweep stay two, a third that is not asked for keeps its faces, and where the
+/// maps of the options name a body twice the primitive is taken and the sweep said.
+#[test]
+fn equal_sweeps_stay_two_bodies_beside_an_ordinary_one() {
+    let (body, sweep) = box_sweep();
+    let bodies = ["one", "two", "three"].map(|name| Body::new(name, &body));
+    let mut opts = WriteOptions::default()
+        .with_sweep(0, 0, sweep.clone())
+        .with_sweep(0, 1, sweep.clone());
+    let to = |o: &WriteOptions| run(|cx| write_bodies("part", &bodies, o, cx)).unwrap();
+    let kinds = |text: &str| {
+        let (ex, got) = (exchange(text), read(text));
+        let mut out = Vec::new();
+        for b in &got.built {
+            let kind = ex.get(b.entity).unwrap().name();
+            // The faces of an ordinary body are numbered as the file lists them.
+            let is = kind != "EXTRUDED_FACE_SOLID" || b.body.same_content(&body);
+            assert!(is, "{}", b.name);
+            near(measure(&b.body).volume, 6000., 6000., &b.name);
+            out.push((b.name.clone(), kind.to_owned()));
+        }
+        out.sort();
+        out
+    };
+    let rows = |rows: [(&str, &str); 3]| rows.map(|(a, b)| (a.to_owned(), b.to_owned()));
+    let out = to(&opts);
+    assert_eq!(out.omitted, []);
+    let want = [
+        ("one", "EXTRUDED_FACE_SOLID"),
+        ("three", "MANIFOLD_SOLID_BREP"),
+        ("two", "EXTRUDED_FACE_SOLID"),
+    ];
+    assert_eq!(kinds(&out.into_parts().0.text), rows(want));
+
+    // A primitive that is none: the body is not written by the sweep unasked.
+    opts.primitives.insert((0, 0), sweep.source.solid);
+    let out = to(&opts);
+    let [(0, a), (0, b)] = &out.omitted[..] else {
+        panic!("{:?}", out.omitted)
+    };
+    assert_eq!(*a, left(SweepCause::PrimitiveRequested));
+    assert!(matches!(b, Omitted::Primitive { body: 0, .. }), "{b:?}");
+    let want = [
+        ("one", "MANIFOLD_SOLID_BREP"),
+        ("three", "MANIFOLD_SOLID_BREP"),
+        ("two", "EXTRUDED_FACE_SOLID"),
+    ];
+    assert_eq!(kinds(&out.into_parts().0.text), rows(want));
+}
+
+#[test]
+fn a_stop_ends_the_trial_of_a_sweep() {
+    let (body, sweep) = box_sweep();
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    stop.set();
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let opts = WriteOptions::default()
+        .without_validation()
+        .with_sweep(0, 0, sweep);
+    let got = write_bodies("part", &[Body::new(NAME, &body)], &opts, &mut cx);
+    assert!(matches!(got, Err(WriteError::Cancelled)), "{got:?}");
 }

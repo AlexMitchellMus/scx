@@ -58,8 +58,10 @@ fn trial(
             p42::direction(&mut w, direction),
             depth,
         ),
-        Solid::Revolved { axis, written, .. } => {
-            ("REVOLVED_FACE_SOLID", p42::axis1(&mut w, &axis), written)
+        // Not the angle the source has written: a whole turn from a rounded degree is a hair
+        // off, and a reader could take that for a slit.
+        Solid::Revolved { axis, angle, .. } => {
+            ("REVOLVED_FACE_SOLID", p42::axis1(&mut w, &axis), angle)
         }
         _ => return Err(SweepCause::NotSweep),
     };

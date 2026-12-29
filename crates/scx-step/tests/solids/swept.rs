@@ -3,7 +3,7 @@
 //! axis, each against its formulas.
 
 #[path = "swept_export.rs"]
-mod writing;
+pub(super) mod writing;
 
 use std::collections::BTreeSet;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
