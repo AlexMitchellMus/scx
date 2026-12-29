@@ -80,8 +80,10 @@ fn wrong(r: f64, g: f64, seam: f64) -> Vec<String> {
                 .value;
                 let found = check(&body, &mut cx, Scope::Full).unwrap();
                 let faces = body.faces().count();
-                // An edge read a hundredth of the resolution off would move the volume by more.
-                let volume = (got - want).abs() <= 1e-9 * r * r + 2e-9 * want;
+                // Where the pole takes the corner within the resolution of it, the body has no more
+                // than `2 pi r g^2` less. An edge a hundredth of the resolution off would move the
+                // volume by `pi / 2 r^2` times that, more than all of this.
+                let volume = (got - want).abs() <= 7.0 * r * g * g + 2e-9 * want;
                 if faces != 3 || !volume || !found.is_clean() || !found.undecided.is_empty() {
                     let off = got - want;
                     let found = (&found.list, &found.undecided);
