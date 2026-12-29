@@ -15,7 +15,9 @@
 //! end is a bite's, hollow and at a corner: a bulging one carried on past its corner runs through the part, and
 //! where the blend ends there is the run-out's to say ([`crate::runout`]). No wall at an end of the
 //! picked edge turns out past it (row `PF9226`): `F` would lie partly beyond the edge's end, where the
-//! blend stops, and taking all of it would run the blend on along the part. Every wall
+//! blend stops, and taking all of it would run the blend on along the part. Nor does the edge go on
+//! past an opening at its end (row `PF12131`, [`Column::goes_on`]): the top is the other piece's too,
+//! which nobody picked. Every wall
 //! round `F` is a plane, a cylinder or a cone, square to `F` or leaning (row `PF8743`), and at
 //! every corner of `F` one edge runs down into the part and out of the blend's solid. The material
 //! under `F` is then the column on `F`, and what of it the blend takes is joined to nothing beside
@@ -67,7 +69,7 @@ use crate::crease::{CreaseError, Lone, Nets, Under};
 use crate::flat::read_as;
 use crate::insert::reported;
 use crate::keep_features::{carry_made, operand_origins};
-use crate::past_opening::faces_at;
+use crate::past_opening::{faces_at, pay};
 use crate::{
     BlendAsk, BlendOptions, Blended, CornerChoice, EdgeOverflow, InsertError, MadeBlend, MadeFace,
     Size, TurnChoice,
@@ -498,6 +500,9 @@ impl Column {
         let Some(along) = self.within(body, &blend, tol) else {
             return Ok(None);
         };
+        if self.goes_on(body, &blend, tol, budget, cx)? {
+            return Ok(None);
+        }
         if !read(
             body,
             self.others.iter().map(|(_, f)| *f),
@@ -784,6 +789,55 @@ impl Column {
             }
         }
         Some(along)
+    }
+
+    /// Whether the picked edge goes on past an opening at its end (row `PF12131`): the top has
+    /// another straight edge that faces out as it does, on its line or set back from it, or
+    /// another arc of its circle. All of the top is then not the picked piece's to take.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop: each edge of the top is paid for before it is read.
+    fn goes_on(
+        &self,
+        body: &Brep,
+        blend: &Lone,
+        tol: f64,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let Some(top) = body.face(self.top) else {
+            return Ok(false);
+        };
+        // the outline runs one way round: an edge that faces out as the picked one runs its way
+        let mut runs: Vec<(EdgeId, Vec3)> = Vec::new();
+        for u in top.loops().flat_map(scx_brep::Loop::uses) {
+            pay(1, budget, cx)?;
+            let e = u.edge();
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            if !blend.is_turned() {
+                if matches!(curve, Curve::Line(_)) {
+                    runs.push((e.id(), u.end().point() - u.start().point()));
+                }
+            } else if e.id() != self.edge && matches!(curve, Curve::Circle(_)) {
+                let on = [0.0, 0.5, 1.0].iter().all(|t| {
+                    let at = blend.place(self.top, curve.point(interval.evaluate(*t)));
+                    at.is_some_and(|at| at.in_mm.mag() <= tol)
+                });
+                if on {
+                    return Ok(true);
+                }
+            }
+        }
+        let own = runs.iter().find(|(e, _)| *e == self.edge);
+        let Some(d) = own.and_then(|(_, d)| crate::crease::unit(*d)) else {
+            return Ok(false);
+        };
+        Ok(runs
+            .iter()
+            .any(|(e, run)| *e != self.edge && run.dot(d) > tol && run.cross(d).length() <= tol))
     }
 
     /// Whether the blend passes over a bite beside the top that another pick ends on: its foot

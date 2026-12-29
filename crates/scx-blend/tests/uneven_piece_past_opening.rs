@@ -454,3 +454,28 @@ fn a_rail_that_touches_the_bores_far_side_never_takes_the_other_piece() {
         }
     }
 }
+
+/// A block 4 deep, its bore right through: a chamfer that takes the whole depth of the top, or runs past
+/// it, on one of the two pieces. The top is not that piece's alone, so taking all of it took the other
+/// piece too, with a warning of the far edge only (row `PF12131`). It is refused, whichever piece is
+/// picked.
+#[test]
+fn a_chamfer_wider_than_the_top_never_takes_the_other_piece() {
+    for proofs in MODES {
+        for along in [1.0, 14.0] {
+            for d in [4.1, 6.0] {
+                let (body, done) =
+                    beside_a_bore([4.0, -1.0, along], |_| Chamfer::Equal(mm(d)), proofs);
+                let took = done.map(|d| vol(&body) - vol(&d.done.body));
+                assert!(
+                    matches!(
+                        took,
+                        Err(InsertError::BesideOpening { .. }
+                            | InsertError::RunsIntoUnpicked { .. })
+                    ),
+                    "{d} from {along}, {proofs:?}: {took:?}"
+                );
+            }
+        }
+    }
+}

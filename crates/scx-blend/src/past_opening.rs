@@ -835,7 +835,7 @@ fn support(body: &Brep, f: FaceId, p: Point3, corners: &[Point3], reach: f64) ->
 /// # Errors
 ///
 /// [`InsertError::Exhausted`] past the limit, and a stop.
-fn pay(work: u64, budget: &mut Budget, cx: &Cx<'_>) -> Result<(), InsertError> {
+pub(crate) fn pay(work: u64, budget: &mut Budget, cx: &Cx<'_>) -> Result<(), InsertError> {
     budget.charge(work).map_err(InsertError::Exhausted)?;
     #[cfg(test)]
     if tests::fails_here(cx.stop, "pay") {
