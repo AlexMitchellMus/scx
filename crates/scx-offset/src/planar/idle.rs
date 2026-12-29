@@ -11,6 +11,11 @@
 //! No plane is read for that. The raw offset is the same all over the hull of a loop's corners where
 //! none of its polygons cuts the hull, and one winding number at one point of the hull then tells it.
 //!
+//! The full reading lays a loop on the plane through the first corner of the first loop there
+//! ([`Soup::groups`]), and a corner may stand a 64th of a zone off its face's plane. So how far the corners
+//! are off the plane they would be laid on is counted with the rounding everywhere below: where a polygon
+//! leans little against the loop's plane, that alone may bring a wide strip of the loop past it (t2 1388Q).
+//!
 //! - **Clear.** The polygon's box is apart from the loop's, or every corner of the loop is on one side of
 //!   the polygon's plane, by two zones more than the polygon's own corners are off that plane and all of it
 //!   may be rounded ([`off_plane`]). A corner of the loop is the point asked at, as it is stored.
@@ -32,7 +37,7 @@ use scx_base::union_find;
 
 use super::{
     APART, BTreeMap, BTreeSet, Budget, CORNERS, Given, ON, OffsetError, Pl, Poly, RegionId, Ring,
-    Soup, Stop, Vec3, ZERO, get, read,
+    SAME_DIR, Soup, Stop, Vec3, ZERO, canonical, get, read,
 };
 
 /// The box of some corners.
@@ -90,6 +95,38 @@ fn off_plane(pl: &Pl, p: Vec3) -> (f64, f64) {
     (pl.n.dot(p) - pl.c, 4.0 * f64::EPSILON * size)
 }
 
+/// The plane the full reading would lay each of `rings` on, all of them alone on theirs: through the first
+/// corner of the first of them that is on it, as [`Soup::groups`] finds it. Each is charged the planes
+/// it is looked for among.
+fn laid(
+    rings: &[&Ring],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Pl>, OffsetError> {
+    let mut planes: Vec<Pl> = Vec::new();
+    let mut on: Vec<Pl> = Vec::with_capacity(rings.len());
+    for ring in rings {
+        read(budget, 1, stop)?;
+        let c = get(&ring.pts, 0, ZERO).dot(ring.n);
+        let (n, c) = canonical(Pl { n: ring.n, c });
+        let mut first = None;
+        for some in planes.chunks(CORNERS) {
+            read(budget, some.len(), stop)?;
+            let same = |g: &&Pl| (g.n - n).max_dimension() <= SAME_DIR && (g.c - c).abs() <= tol;
+            first = some.iter().find(same).copied();
+            if first.is_some() {
+                break;
+            }
+        }
+        on.push(first.unwrap_or_else(|| {
+            planes.push(Pl { n, c });
+            Pl { n, c }
+        }));
+    }
+    Ok(on)
+}
+
 /// `each` of `items`, [`CORNERS`] at most between two polls, each charged before it is read.
 fn walk<T>(
     items: impl ExactSizeIterator<Item = T>,
@@ -141,12 +178,12 @@ impl Soup {
         }
         let open = self.open(budget, stop)?;
         let mut stands: Vec<Stands> = Vec::with_capacity(rings.len());
-        for ring in rings {
+        for (ring, pl) in rings.iter().zip(laid(rings, tol, budget, stop)?) {
             stands.push(if open.contains(&ring.of) {
                 read(budget, 1, stop)?;
                 Stands::Cut
             } else {
-                stands_to(ring, &sheets, tol, budget, stop)?
+                stands_to(ring, pl, &sheets, tol, budget, stop)?
             });
         }
         // The loops nothing is near, those that share a corner together.
@@ -302,38 +339,48 @@ fn middle(ring: &Ring, budget: &mut Budget, stop: &Stop) -> Result<(Vec3, f64), 
     Ok((q, 2.0 * f64::EPSILON * ((k + 4.0) * span + out)))
 }
 
-/// How `ring` stands to the raw offset's polygons.
+/// How `ring`, laid on `on`, stands to the raw offset's polygons.
 fn stands_to(
     ring: &Ring,
+    on: Pl,
     sheets: &[Sheet],
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Stands, OffsetError> {
-    let mut reach = Reach::NONE;
-    walk(ring.pts.iter(), budget, stop, |&p| reach = reach.with(p))?;
+    // How far a corner goes as it is laid there, or any point of the hull.
+    let (mut reach, mut goes) = (Reach::NONE, 0.0_f64);
+    walk(ring.pts.iter(), budget, stop, |&p| {
+        let (s, by) = off_plane(&on, p);
+        reach = reach.with(p);
+        goes = goes.max(s.abs() + by);
+    })?;
+    if goes > tol {
+        return Ok(Stands::Cut);
+    }
+    let far = 2.0 * tol + goes;
     let mut touched: Option<(Vec3, f64)> = None;
     for some in sheets.chunks(CORNERS) {
         read(budget, some.len(), stop)?;
-        for sheet in some.iter().filter(|s| !reach.apart(&s.reach, 2.0 * tol)) {
+        for sheet in some.iter().filter(|s| !reach.apart(&s.reach, far)) {
             let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
             walk(ring.pts.iter(), budget, stop, |&p| {
                 let (s, by) = off_plane(&sheet.pl, p);
                 (lo, hi) = (lo.min(s - by), hi.max(s + by));
             })?;
-            if lo.max(-hi) > sheet.off + 2.0 * tol {
+            if lo.max(-hi) > sheet.off + far {
                 continue;
             }
             // How far the loop may be past the polygon, on the side it has less of.
             let side = if hi > -lo { 1.0 } else { -1.0 };
-            let past = (-lo).min(hi).max(0.0) + sheet.off;
-            let lean = ring.n.cross(sheet.pl.n).length();
+            let past = (-lo).min(hi).max(0.0) + sheet.off + goes;
+            let lean = on.n.cross(sheet.pl.n).length();
             let (q, by) = match touched {
                 Some(q) => q,
                 None => middle(ring, budget, stop)?,
             };
             let (s, round) = off_plane(&sheet.pl, q);
-            let clear = side * s - round - by - sheet.off > APART * tol;
+            let clear = side * s - round - by - sheet.off - goes > APART * tol;
             // Not the other way round: what is no number is a cut.
             if past <= ON * tol * lean && by <= tol && clear {
                 touched = Some((q, by));
@@ -441,11 +488,12 @@ mod tests {
                 told(rings, &mut all, &stop).unwrap();
                 all.used()
             };
-            // The block's 24 corners by box and by edge, its 12 edges; then for each loop its box, the 6
-            // sides, a unit and its corners and a unit; and one reading of the 6 sides for the two.
-            let (block, each, reading) = (24 + 24 + 12, 4 + 6 + 1 + 4 + 1, 6 + 24);
+            // The block's 24 corners by box and by edge, its 12 edges; then for each loop a unit, its box, the
+            // 6 sides, a unit and its corners and a unit; and one reading of the 6 sides for the two.
+            let (block, each, reading) = (24 + 24 + 12, 1 + 4 + 6 + 1 + 4 + 1, 6 + 24);
             assert_eq!(used(&of[..1]), block + each + reading);
-            assert_eq!(used(&of[..2]), block + 2 * each + reading);
+            // The second looks for its plane among one.
+            assert_eq!(used(&of[..2]), block + 2 * each + 1 + reading);
             let set = Stop::new();
             set.set();
             let late = told(&of, &mut Budget::unlimited(), &set);
@@ -551,6 +599,71 @@ mod tests {
         }
         cube.points[7].z -= 5e-6;
         assert_eq!(told(&cube, true, &[&lean(0.0)], 1e-5), [false]);
+    }
+
+    /// The same rectangle as the top of a box, its high corners touching the block's top and a hair off the
+    /// plane of its own face. Laid on the plane through its first corner it crosses the block's top elsewhere
+    /// than its corners say: with that plane 1e-7 over them the full reading finds a strip 0.003 wide.
+    /// Whichever corner is first, and to either side, a loop is told to do nothing only where that
+    /// reading finds nothing.
+    #[test]
+    fn a_loop_is_told_as_the_full_reading_lays_it() {
+        let read_full = |d: f64, first: usize| {
+            let (low, high) = (10.0 - 2e-4, 10.0);
+            let feet = [(2.0, 2.0), (8.0, 2.0), (8.0, 8.0), (2.0, 8.0)];
+            let tops = [low, high, high, low];
+            let at = |i: usize| {
+                let (x, y) = feet[i % 4];
+                Vec3::new(x, y, if i < 4 { 0.0 } else { tops[i - 4] })
+            };
+            let side = |ids: Vec<usize>, n: Vec3| Ring {
+                pts: ids.iter().map(|&i| at(i)).collect(),
+                ids,
+                ..ring(Vec::new(), n)
+            };
+            // The face's plane rises to `10 + d` where the corners are at 10.
+            let n = Vec3::new(low - (10.0 + d), 0.0, 6.0);
+            let top = side(
+                (0..4).map(|i| 4 + (i + first) % 4).collect(),
+                n / n.length(),
+            );
+            let mut rings = vec![side(vec![3, 2, 1, 0], -Vec3::Z)];
+            for (i, n) in [-Vec3::Y, Vec3::X, Vec3::Y, -Vec3::X]
+                .into_iter()
+                .enumerate()
+            {
+                let next = (i + 1) % 4;
+                rings.push(side(vec![i, next, 4 + next, 4 + i], n));
+            }
+            let mut soup = cube();
+            let idle = told(&soup, true, &[&top], 1e-5)[0];
+            let c = top.pts[0].dot(top.n);
+            let (m, c) = canonical(Pl { n: top.n, c });
+            rings.push(top);
+            soup.given = Some(Given { out: true, rings });
+            let group = super::super::Group {
+                m,
+                c,
+                polys: Vec::new(),
+                gap: 0.0,
+            };
+            let mut all = Budget::unlimited();
+            let made = soup.faces_on(&group, 1e-5, &[], &mut all, &Stop::new());
+            (idle, made.unwrap().faces.len())
+        };
+        for first in 0..4 {
+            assert_eq!(read_full(0.0, first), (true, 0), "{first}");
+            for d in [1e-12, 1e-10, 1e-9, 1e-8, 1e-7, 1.5e-7, 1e-6, 5e-6] {
+                for d in [d, -d] {
+                    let (idle, faces) = read_full(d, first);
+                    assert!(!idle || faces == 0, "{d} {first}: {faces}");
+                }
+            }
+            for d in [1e-7, -1e-7] {
+                assert!(!read_full(d, first).0, "{d} {first}");
+            }
+        }
+        assert_eq!(read_full(1e-7, 0), (false, 1));
     }
 
     /// Two solids that close only together: neither's winding number is whole, and nothing is told of
