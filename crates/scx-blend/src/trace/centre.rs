@@ -37,7 +37,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
-use scx_surface::blend::{Size, Support};
+use scx_surface::blend::{Section, Size, Station, Support};
 use scx_surface::{Cylinder, Surface, SurfaceError};
 
 use super::{ABOVE, Run, TraceEnd};
@@ -278,29 +278,72 @@ pub(super) fn cylinder(support: &Support, promotes: bool) -> Option<(&Cylinder, 
     (outward != 0.0).then(|| (c, outward.signum()))
 }
 
-/// The ball of `run` at its edge's end `i` (0 its start), with the station's bound, where
-/// both its rails reach the join there; `None` where either does not.
+/// A constant round on the centre ellipse of a plane and a cylinder. Its
+/// parameter is the angle of the ruling, also at the end of the trimmed wall.
+pub(super) fn on_ellipse(body: &Brep, run: &Run) -> bool {
+    let blend = run.blend();
+    blend.section() == Section::Circle
+        && matches!(blend.size(), Size::Constant(_))
+        && matches!(blend.spine().single(), Some(Curve::Ellipse(_)))
+        && may_hold(body, run.lead())
+        && curve_of(body, run.lead()).is_ok_and(|(edge, _)| blend.spine().single() != Some(edge))
+}
+
+/// The ball where both rails of `run` reach join `i`. For placement, read
+/// the vertex section. When checking a centre ellipse, read the section
+/// the rails actually reached after placement (`moved`). A cut across the
+/// rails at different parameters keeps its vertex section.
 pub(super) fn end_ball(
     body: &Brep,
     run: &Run,
     i: usize,
+    moved: bool,
     budget: &mut Budget,
-) -> Result<Option<(Point3, f64)>, TraceError> {
+) -> Result<Option<Station>, TraceError> {
     let [a, b] = run.ends().map(|e| e.get(i).copied());
     if !(matches!(a, Some(TraceEnd::Join { .. })) && matches!(b, Some(TraceEnd::Join { .. }))) {
         return Ok(None);
     }
-    let (_, ts) = run.along(body)?.curve(body)?;
-    let t = if i == 0 { ts[0] } else { ts[1] };
+    let t = match run.rails().map(|rail| rail.get(i).copied()) {
+        [Some(t), Some(u)] if moved && t == u => t,
+        _ => {
+            let (_, ts) = run.along(body)?.curve(body)?;
+            if i == 0 { ts[0] } else { ts[1] }
+        }
+    };
     let blend = run.blend();
     budget.charge(1)?;
     blend
         .station_from(t, blend.supports().each_ref().map(|s| s.rail().point(t)))
-        .map(|s| Some((s.centre(), s.bound())))
+        .map(Some)
         .map_err(|cause| TraceError::Station {
             edge: run.lead(),
             cause,
         })
+}
+
+/// A station proves contact with supporting surfaces. At the change of
+/// support each foot must also belong to the trimmed face, including its
+/// boundary where the plane and cylinder meet along a ruling.
+fn touches_faces(
+    body: &Brep,
+    run: &Run,
+    ball: &Station,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    for ((id, uv), foot) in run.faces().into_iter().zip(ball.uv()).zip(ball.feet()) {
+        let Some(face) = body.face(id) else {
+            return Ok(false);
+        };
+        if face.contains_uv(uv) != Some(UvSide::Inside)
+            && !super::foot_on_boundary(body, id, foot, tol, budget, stop)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Where `run`'s rail leaves its face across the smooth seam onto the face of `next`, the
@@ -560,6 +603,7 @@ pub(super) fn joined(
     runs: &[Run],
     tol: f64,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, TraceError> {
     let ahead = |k: usize| {
         chain
@@ -573,15 +617,64 @@ pub(super) fn joined(
         let (Some(a), Some(b)) = (runs.get(k), runs.get(next)) else {
             continue;
         };
-        let (Some((p, ep)), Some((q, eq))) = (
-            end_ball(body, a, ahead(k), budget)?,
-            end_ball(body, b, 1 - ahead(next), budget)?,
+        let ellipse = on_ellipse(body, a) || on_ellipse(body, b);
+        let (Some(p), Some(q)) = (
+            end_ball(body, a, ahead(k), ellipse, budget)?,
+            end_ball(body, b, 1 - ahead(next), ellipse, budget)?,
         ) else {
             continue;
         };
-        if !((p - q).length() <= tol + ep + eq) {
+        if !((p.centre() - q.centre()).length() <= tol + p.bound() + q.bound()) {
+            return Ok(false);
+        }
+        if ellipse
+            && !(touches_faces(body, a, &p, tol, budget, stop)?
+                && touches_faces(body, b, &q, tol, budget, stop)?)
+        {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// Two supporting planes still give an exact station beyond the block.
+/// The end of the block belongs to both faces, the extension to neither.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_ball_on_the_extended_planes_is_not_a_join() {
+    let mm = Length::from_mm;
+    let body = scx_testkit::bodies::made::block(
+        &Frame::WORLD,
+        [mm(10.0); 3],
+        &scx_brep::Document::default(),
+    )
+    .unwrap()
+    .body;
+    let edge = body.edges().next().unwrap().id();
+    let chain = Chain::new(&body, &[edge]).unwrap();
+    let tol = body.resolution().approx();
+    let mut budget = Budget::unlimited();
+    let stop = Stop::new();
+    let traced = super::trace(
+        &body,
+        &chain,
+        &crate::Size::Radius(mm(1.0)),
+        Section::Circle,
+        tol,
+        &mut budget,
+        &stop,
+    )
+    .unwrap();
+    let run = traced.runs().first().unwrap();
+    let blend = run.blend();
+    let (_, [start, end]) = curve_of(&body, edge).unwrap();
+    for (t, want) in [(start, true), (start - (end - start) * 0.1, false)] {
+        let ball = blend
+            .station_from(t, blend.supports().each_ref().map(|s| s.rail().point(t)))
+            .unwrap();
+        assert_eq!(
+            touches_faces(&body, run, &ball, tol.mm(), &mut budget, &stop).unwrap(),
+            want
+        );
+    }
 }
