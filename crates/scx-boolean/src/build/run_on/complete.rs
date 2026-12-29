@@ -42,7 +42,7 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use super::{Cut, Route, Ruling, piece};
-use crate::build::{defect, inside};
+use crate::build::defect;
 use crate::error::BooleanError;
 use crate::imprint::Imprint;
 
@@ -51,10 +51,11 @@ pub(super) fn plan(
     m: &mut Imprint,
     faces: &[FaceId],
     survivor: FaceId,
+    inner: &BTreeSet<EdgeId>,
     zone: f64,
     doc: Document,
 ) -> Result<Route, BooleanError> {
-    let Some(sh) = shape(m, faces, survivor) else {
+    let Some(sh) = shape(m, faces, survivor, inner) else {
         return Ok(Route::NotShape);
     };
     // Not proved: the slits are tried, as before this route (the draft is unchanged).
@@ -73,7 +74,12 @@ struct Shape {
 }
 
 /// The shape: the survivor on a cylinder, and no face of the group using an edge twice.
-fn shape(m: &Imprint, faces: &[FaceId], survivor: FaceId) -> Option<Shape> {
+fn shape(
+    m: &Imprint,
+    faces: &[FaceId],
+    survivor: FaceId,
+    inner: &BTreeSet<EdgeId>,
+) -> Option<Shape> {
     let Surface::Cylinder(cyl) = m.draft.face(survivor)?.surface() else {
         return None;
     };
@@ -89,8 +95,11 @@ fn shape(m: &Imprint, faces: &[FaceId], survivor: FaceId) -> Option<Shape> {
         }
     }
     let frame = Frame::new(axis.origin(), axis.z().as_vec(), axis.x().as_vec())?;
-    let inner = inside(m, faces).into_iter().collect();
-    Some(Shape { frame, used, inner })
+    Some(Shape {
+        frame,
+        used,
+        inner: inner.clone(),
+    })
 }
 
 /// Where the ruling stops: a vertex on it, or a crossing of an edge at `t`.
