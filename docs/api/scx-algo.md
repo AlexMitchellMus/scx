@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: generic numerical algorithms over `scx-num` (Bernstein polynomials and their roots, closed-form polynomial roots, the local 1-D and N-D solvers, the adaptive ODE integrator and quadrature, the box tree, the executor).
 
-**Layer:** 1 · **Path:** `scx_algo` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 695 (695 with a doc comment)
+**Layer:** 1 · **Path:** `scx_algo` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 696 (696 with a doc comment)
 
 ### Entry-point functions
 
@@ -223,6 +223,7 @@
 | `BoxTree::visit` | `fn visit<T>(&self, q: &B, tol: f64, space: &mut Overlaps, visit: impl FnMut(usize, &B) -> ControlFlow<T>) -> ControlFlow<T>` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | Calls `visit` with each item whose box is not disjoint from `q` within `tol`, and that box, until it breaks; returns its break. |
 | `BoxTree::visit_pruned` | `fn visit_pruned<S, T>(&self, state: &mut S, right_first: impl Fn(&B, &B) -> bool, mut keep: impl FnMut(&mut S, &B) -> ControlFlow<T, bool>, mut visit: impl FnMut(&mut S, usize) -> ControlFlow<T>) -> ControlFlow<T>` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | Visit candidates with a changing cut-off. |
 | `BoxTree::pairs` | `fn pairs(&self, other: &Self, tol: f64) -> Vec<(usize, usize)>` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | The pairs `(i, j)` of an item of `self` and an item of `other` whose boxes are not disjoint within `tol` (`self`'s box tested against `other`'s), ascending. |
+| `BoxTree::pairs_until` | `fn pairs_until<E>(&self, other: &Self, tol: f64, mut go_on: impl FnMut() -> Result<(), E>) -> Result<Vec<(usize, usize)>, E>` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | `pairs`, given up where `go_on` fails: it is asked before each step of the join, which tests no more pairs than two leaves hold (or one box with all of the other tree's, where a bound of it is no number), and once for each pair found before it is kept, so a caller that counts its calls bounds the pairs held. |
 | `BoxTree::self_pairs` | `fn self_pairs(&self, tol: f64) -> Vec<(usize, usize)>` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | The pairs `i < j` of items whose boxes are not disjoint within `tol` (`boxes[i]` tested against `boxes[j]`), ascending. |
 | `BoxTree::self_pairs_until` | `fn self_pairs_until<E>(&self, tol: f64, mut go_on: impl FnMut() -> Result<(), E>) -> Result<Vec<(usize, usize)>, E>` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | `self_pairs`, given up where `go_on` fails: it is asked before each step of the join, which finds no more pairs than two leaves hold, and once for each pair found, so a caller that counts its calls bounds the pairs held. |
 | `BoxTree::groups` | `fn groups(&self, tol: f64) -> Vec<Vec<usize>>` | [box_tree.rs](../../crates/scx-algo/src/box_tree.rs) | The groups of items joined by chains of the pairs `BoxTree::self_pairs` reports (two items whose boxes are not disjoint within `tol` are in one group, and so on through every chain of such pairs), each ascending, the groups in the order of their first members: the connected parts of the self-join, the same groups as a union over every pair of `BoxTree::self_pairs`. |

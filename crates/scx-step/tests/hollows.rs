@@ -28,7 +28,8 @@ use scx_offset::{Join, shell};
 use scx_planar::{Region, Segment};
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{
-    BuildError, Built, ClosedModels, HollowDoubt, Import, Note, ReadOptions, SolidOrSheet, import,
+    BuildError, Built, ClosedModels, HollowDoubt, Import, ImportWarning, Note, ReadOptions,
+    SolidOrSheet, import,
 };
 use scx_surface::Surface;
 
@@ -418,7 +419,7 @@ fn a_solid_loose_in_a_hollow_stays_a_solid() {
 /// they face, without a word on it; in or across each other, each named with what kept it.
 #[test]
 fn shells_that_do_not_tell_stay_solids_and_are_named() {
-    use HollowDoubt::{AroundFacesInward, AroundNoHollow, FacesOutward, Meets};
+    use HollowDoubt::{AroundFacesInward, AroundUntold, FacesOutward, Meets};
     let outer = cube(0.0, 20.0);
     let inner = cube(5.0, 10.0);
     for inward in [false, true] {
@@ -465,7 +466,7 @@ fn shells_that_do_not_tell_stay_solids_and_are_named() {
             "a hollow in what is no hollow",
             vec![(&outer, false), (&inner, false), (&core, true)],
             8000.0 + 125.0 + 27.0,
-            vec![(1, Some(0), FacesOutward), (2, Some(1), AroundNoHollow)],
+            vec![(1, Some(0), FacesOutward), (2, Some(1), AroundUntold)],
         ),
     ];
     for (what, shells, v, want) in cases {
@@ -500,6 +501,144 @@ fn hollows_that_touch_are_hollows_and_hollows_that_cross_are_named() {
         let b = read(&[(&outer, false), (&a, true), (&other, true)]);
         assert_eq!(told(&b), [], "{what}");
         close(measured(&b.body).0, 7750.0);
+    }
+}
+
+/// `shells` read in the order given and in the other, `volume` in all, each time with the notes
+/// `want`, by the places in the order given.
+#[track_caller]
+fn left(shells: &[(&Brep, bool)], volume: f64, want: &[(usize, Option<usize>, HollowDoubt)]) {
+    let n = shells.len();
+    for back in [false, true] {
+        let place = |k: usize| if back { n - 1 - k } else { k };
+        let list: Vec<_> = (0..n).map(|k| shells[place(k)]).collect();
+        let b = read(&list);
+        close(measured(&b.body).0, volume);
+        let mut told: Vec<_> = told(&b)
+            .into_iter()
+            .map(|(s, around, why)| (place(s), around.map(place), why))
+            .collect();
+        told.sort_by_key(|t| t.0);
+        assert_eq!(told, want, "back: {back}");
+    }
+}
+
+/// Boxes written inside out that share a wall, in no other shell: solids beside each other, without
+/// a word on where they lie.
+#[test]
+fn solids_written_inside_out_that_touch_are_solids() {
+    let row: Vec<Brep> = (0..4)
+        .map(|k| f64::from(k) * 5.0)
+        .map(|x| block([x, 0.0, 0.0], [x + 5.0, 5.0, 5.0]))
+        .collect();
+    let shells: Vec<_> = row.iter().map(|b| (b, true)).collect();
+    left(&shells, 500.0, &[]);
+}
+
+/// Two shells that face inward and cross, 7 and 4 wide in a cube of 20, the smaller at each corner
+/// of the larger: 2 x 2 x 2 is in both. Neither is taken away, wherever the one's points lie in the
+/// other, 8000 + 343 + 64. One of the two was, for 7721 or 8279.
+#[test]
+fn neither_of_two_hollows_that_cross_is_one() {
+    let (outer, a) = (cube(0.0, 20.0), cube(5.0, 12.0));
+    let meets = HollowDoubt::Meets;
+    for k in 0..8 {
+        let low = [k & 1, k >> 1 & 1, k >> 2].map(|high| if high == 0 { 3.0 } else { 10.0 });
+        let b = block(low, low.map(|x| x + 4.0));
+        let want = [(1, Some(2), meets), (2, Some(1), meets)];
+        left(&[(&outer, false), (&a, true), (&b, true)], 8407.0, &want);
+    }
+    // One through the other from side to side, no corner of either in the other, and one that runs
+    // into a solid loose in no hollow.
+    let bar = block([3.0, 7.0, 7.0], [15.0, 9.0, 9.0]);
+    let want = [(1, Some(2), meets), (2, Some(1), meets)];
+    let v = 8000.0 + 343.0 + 48.0;
+    left(&[(&outer, false), (&a, true), (&bar, true)], v, &want);
+}
+
+/// What rests on a hollow that another crosses is not placed by it: a solid in it and that one's
+/// hollow stay solids too, all named. Clear of each other the same shells are hollows.
+#[test]
+fn what_lies_in_a_hollow_that_is_crossed_is_named() {
+    use HollowDoubt::{AroundUntold, FacesOutward, Meets};
+    let (outer, a, loose) = (cube(0.0, 20.0), cube(2.0, 14.0), cube(4.0, 10.0));
+    let (core, crossing, clear) = (cube(6.0, 8.0), cube(13.0, 18.0), cube(15.0, 18.0));
+    let with = |b| {
+        [
+            (&outer, false),
+            (&a, true),
+            (&loose, false),
+            (&core, true),
+            (b, true),
+        ]
+    };
+    let want = [
+        (1, Some(4), Meets),
+        (2, Some(1), AroundUntold),
+        (3, Some(2), AroundUntold),
+        (4, Some(1), Meets),
+    ];
+    left(
+        &with(&crossing),
+        8000.0 + 1728.0 + 216.0 + 8.0 + 125.0,
+        &want,
+    );
+    left(&with(&clear), 8000.0 - 1728.0 + 216.0 - 8.0 - 27.0, &[]);
+    // A solid through the hollow's wall: the hollow is none, and the solid lies in the cube.
+    let through = cube(10.0, 15.0);
+    let shells = [(&outer, false), (&a, true), (&through, false)];
+    let want = [(1, Some(2), Meets), (2, Some(0), FacesOutward)];
+    left(&shells, 8000.0 + 1728.0 + 125.0, &want);
+}
+
+/// Two solids that run into each other are read as they are, and the hollow of one is its hollow.
+#[test]
+fn a_solid_that_another_runs_into_keeps_its_hollow() {
+    let (outer, other, hollow) = (cube(0.0, 20.0), cube(15.0, 25.0), cube(3.0, 6.0));
+    for of in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+        let shells = [(&outer, false), (&other, false), (&hollow, true)];
+        let b = read(&of.map(|k| shells[k]));
+        close(measured(&b.body).0, 8000.0 + 1000.0 - 27.0);
+        for (s, around, why) in told(&b) {
+            assert!(of[s] != 2 && of[around.unwrap()] != 2);
+            assert_eq!(why, HollowDoubt::Meets);
+        }
+    }
+}
+
+/// A cube beside the walls of a hole through another lies in no material, whichever way it faces:
+/// 20 cubed less a hole of 9 x 9, and 7 cubed, two solids. A cube loose in a hollow is one too.
+#[test]
+fn a_part_in_a_hole_or_a_hollow_is_a_solid() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let square = |low: f64, high: f64| {
+        let at = [p(low, low), p(high, low), p(high, high), p(low, high)];
+        (0..4)
+            .map(|k| Segment::line(at[k], at[(k + 1) % 4]))
+            .collect::<Vec<_>>()
+    };
+    let doc = Document::default();
+    let region = Region::new(square(0.0, 20.0), vec![square(4.0, 13.0)], doc.resolution()).unwrap();
+    let span = scx_make::Span::new(mm(0.0), mm(20.0));
+    let bored = scx_make::extrude(&region, &at([0.0; 3]), span, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let (outer, a, part) = (cube(0.0, 20.0), cube(5.0, 12.0), cube(7.0, 10.0));
+    for inward in [false, true] {
+        for back in [false, true] {
+            let mut shells = vec![(&bored, false), (&a, inward)];
+            let mut loose = vec![(&outer, false), (&a, true), (&part, inward)];
+            if back {
+                shells.reverse();
+                loose.reverse();
+            }
+            let skins = 800.0 - 162.0 + 4.0 * 9.0 * 20.0 + 1600.0 + 6.0 * 49.0;
+            let b = hollowed(&shells, 6723.0, skins);
+            assert_eq!(b.body.regions().filter(|r| r.is_solid()).count(), 2);
+            assert_eq!(b.notes.len(), usize::from(inward));
+            let b = hollowed(&loose, 7684.0, 6.0 * (400.0 + 49.0 + 9.0));
+            assert_eq!(b.body.regions().filter(|r| r.is_solid()).count(), 2);
+        }
     }
 }
 
@@ -572,18 +711,32 @@ fn a_hollow_under_a_thin_wall() {
     }
 }
 
-/// A model with an open shell too: each closed shell is a body of its own, and the hollow's says
-/// that its place was not asked. A `CLOSED_SHELL` that has an opening is a sheet beside them, and
-/// the hollow is one.
+/// A model with an open shell too: each closed shell is a body of its own, and one warning for the
+/// model says that where they lie was not looked at, whichever way they face. A `CLOSED_SHELL` that
+/// has an opening is a sheet beside them, and the hollow is one.
 #[test]
 fn an_open_shell_beside_a_hollow() {
     let (outer, hollow) = (cube(0.0, 20.0), block([3.0; 3], [6.0, 6.0, 8.0]));
     let sheet = cube(30.0, 40.0);
+    let apart = |imp: &Import| -> Vec<(u64, usize)> {
+        let said = imp.read.report.warnings.iter();
+        said.filter_map(|w| match w {
+            ImportWarning::ClosedShellsApart { model, shells } => Some((*model, *shells)),
+            _ => None,
+        })
+        .collect()
+    };
+    let read =
+        |shells: &[_], sheets: &[&Brep]| imported(&file(shells, sheets), &ReadOptions::default());
+    for inward in [false, true] {
+        let imp = read(&[(&outer, false), (&hollow, inward)], &[&sheet, &sheet]);
+        assert_eq!(imp.built.len(), 4);
+        assert_eq!(apart(&imp), [(5, 2)]);
+        assert!(imp.built.iter().all(|b| told(b).is_empty()));
+    }
+    assert_eq!(apart(&read(&[(&outer, false)], &[&sheet])), []);
     let shells = [(&outer, false), (&hollow, true)];
-    let imp = imported(&file(&shells, &[&sheet]), &ReadOptions::default());
-    assert_eq!(imp.built.len(), 3);
-    let notes: Vec<_> = imp.built.iter().flat_map(told).collect();
-    assert_eq!(notes, [(1, None, HollowDoubt::BodyOfItsOwn)]);
+    assert_eq!(apart(&read(&shells, &[])), []);
     let text = file(&shells, &[&sheet]).replace("=OPEN_SHELL(", "=CLOSED_SHELL(");
     let imp = imported(&text, &ReadOptions::default());
     assert_eq!(imp.built.len(), 1);
@@ -676,6 +829,66 @@ fn a_short_budget_makes_no_silent_solid() {
         limit += limit / 50;
     }
     assert!(named > 0 && whole > 0, "{named} {whole}");
+}
+
+/// Two combs of twenty teeth beside each other in a cube, turned so that the box of nearly every
+/// face of one meets nearly every one of the other. They are its hollows; on a budget that ends in
+/// the middle of that each shell not placed is named.
+#[test]
+fn hollows_whose_faces_boxes_all_meet() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let mut line = vec![p(39.0, 0.0), p(39.0, 102.0), p(38.0, 102.0)];
+    for k in (0..19).rev() {
+        let x = 2.0 * f64::from(k);
+        line.extend([
+            p(x + 2.0, 2.0),
+            p(x + 1.0, 2.0),
+            p(x + 1.0, 102.0),
+            p(x, 102.0),
+        ]);
+    }
+    line.push(p(0.0, 0.0));
+    let doc = Document::default();
+    let sides = (0..line.len()).map(|k| Segment::line(line[k], line[(k + 1) % line.len()]));
+    let region = Region::new(sides.collect(), Vec::new(), doc.resolution()).unwrap();
+    let turned = |along: f64| {
+        let d = std::f64::consts::FRAC_1_SQRT_2;
+        let o = Point3::new(along * d, along * d, 0.0);
+        let f = Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(d, d, 0.0)).unwrap();
+        let span = scx_make::Span::new(mm(0.0), mm(3.0));
+        scx_make::extrude(&region, &f, span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    };
+    let (a, b, outer) = (turned(0.0), turned(40.0), cube(-150.0, 150.0));
+    let shells = [(&outer, false), (&a, true), (&b, true)];
+    let comb = 3.0 * (39.0 * 2.0 + 20.0 * 100.0);
+    let whole = cubed(300.0);
+    let built = read(&shells);
+    assert_eq!(told(&built), []);
+    close(measured(&built.body).0, whole - 2.0 * comb);
+    let ex = scx_p21::parse(&file(&shells, &[])).unwrap().exchange;
+    let body = scx_step::read(&ex, &ReadOptions::default())
+        .unwrap()
+        .bodies
+        .remove(0);
+    let (mut named, mut limit) = (0, 1000);
+    while limit < 2_000_000 {
+        let (doc, stop) = (Document::default(), Stop::new());
+        let settings = Settings::new().with_budget(limit);
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        if let Ok(b) = scx_step::build(&ex, &body, &mut cx) {
+            let mut left: Vec<usize> = told(&b).iter().map(|t| t.0).filter(|&s| s > 0).collect();
+            left.sort_unstable();
+            left.dedup();
+            let v = whole + comb * (2.0 * left.len() as f64 - 2.0);
+            close(measured(&b.body).0, v);
+            named += usize::from(!left.is_empty());
+        }
+        limit += limit / 4;
+    }
+    assert!(named > 0);
 }
 
 /// The same under `Proofs::Sample`, as a caller builds that does not ask for proofs: boxes, a ball in

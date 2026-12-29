@@ -943,14 +943,12 @@ pub enum HollowDoubt {
     FacesOutward,
     /// It lies in a shell that faces inward itself: which of the two is material is not said.
     AroundFacesInward,
-    /// It lies in a shell that lies in a solid and was not read as a hollow of it.
-    AroundNoHollow,
-    /// It meets the other shell: it touches the solid's faces from inside, or crosses them.
+    /// It lies in a shell whose own place is not told ([`Note::ClosedShellWithin`] names that one
+    /// too): what it would be rests on what that one is.
+    AroundUntold,
+    /// It meets the other shell: it touches the solid's faces from inside, or the two cross.
     Meets,
-    /// It faces inward and its model has open shells too, where each closed shell is a body of
-    /// its own: the others were not asked.
-    BodyOfItsOwn,
-    /// Where it lies was not settled.
+    /// Whether it lies in the other shell, or crosses it, was not settled.
     Open,
 }
 

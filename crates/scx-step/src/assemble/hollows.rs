@@ -13,30 +13,37 @@
 //! mean.
 //!
 //! **What is proved.** The way a shell faces is its volume's sign
-//! ([`Assembler::finish_draft`]). One point of a shell tells on which side of another it lies
-//! ([`scx_check::shell_side_of`], certified rays) where the two do not meet, so a hollow is one
-//! only where its faces are proved clear of the faces of the shell around it and not to cross
-//! those of any other ([`scx_check::faces_touch_pairs`], the Full check's own question). The pin
-//! takes points of the shell, a multiple of the tolerances off the other, for the whole of it. A
-//! question left open makes no hollow: the note says so.
+//! ([`Assembler::finish_draft`]). One point of a shell tells on which side of another all of it
+//! lies ([`scx_check::shell_side_of`], certified rays), but only where the two do not cross. So a
+//! point alone says no more than that a shell may lie in another, and that a shell that faces
+//! inward may be a hollow. The faces of each such pair, and those of what may be a hollow and every
+//! shell near it, are then asked whether they cross ([`scx_check::faces_touch_pairs`], the Full
+//! check's own question), and one shell lies in another only where that is proved not to be. Where
+//! two cross, neither lies in the other, and one that faces inward is no hollow; the same where a
+//! question is left open. What is placed by a shell that is not placed is not placed either. The
+//! pin takes points of the shell, a multiple of the tolerances off the other, for the whole of it.
+//!
+//! Of two shells neither of which has a point in the other, and neither of which may be a hollow,
+//! nothing more is asked: whether they cross or not, neither is taken to lie in the other.
 //!
 //! **Cost.** A body of one closed shell asks nothing. Shells whose boxes are apart, or where a
-//! point of one is outside the other's box, are apart without a ray. The rest is charged, a unit
-//! for each pair of boxes and for each face a question is asked of, to at most half of what is
-//! left of the build's budget: shells not placed by then stay as they are read, each with its
-//! note, so no body is lost to the asking.
+//! point of one is outside the other's box, are apart without a ray. All of it is charged before
+//! it is done, a unit for each face, use, pair of boxes and step of a search, to at most half of
+//! what is left of the build's budget, and never more than that half is taken from it. Shells not
+//! placed by then stay as they are read, each with its note, so no body is lost to the asking.
 //!
 //! [`Assembler::finish_draft`]: super::Assembler
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_algo::box_tree::BoxTree;
-use scx_bodyq::{ShellSide, shell_box};
+use scx_bodyq::{BodyqError, ShellSide};
 use scx_brep::{Brep, Draft, FaceId, FaceSide, RegionId, ShellId};
-use scx_check::{Finding, Undecided, faces_touch_pairs, shell_side_of};
+use scx_check::{Finding, ShellOutline, Undecided, faces_touch_pairs, shell_side_of};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
+use scx_num::vector3d::Point3;
 
 use super::ShellPair;
 use crate::import::{BuildError, HollowDoubt};
@@ -67,23 +74,6 @@ pub(super) enum Place {
     Untold(Option<usize>, HollowDoubt),
 }
 
-/// The shells a shell lies in.
-enum Around {
-    /// These, by certified points, ascending.
-    In(Vec<usize>),
-    /// The side of this one is open.
-    Open(usize),
-}
-
-/// How the faces of two shells meet.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Meets {
-    Clear,
-    Touch,
-    /// They cross, or that is open.
-    Cross,
-}
-
 /// The place of each of `shells`, the closed shells of one surface model in `body`.
 ///
 /// # Errors
@@ -106,8 +96,227 @@ pub(super) fn places(
         stop,
     }
     .places();
-    budget.record(half.used());
+    // A charge that fails is counted as used, and its work was not done.
+    budget.record(half.used().min(half.limit()));
     asked
+}
+
+/// Why a search is given up.
+enum Halt {
+    Spent,
+    Stopped,
+}
+
+/// Asked before each step of a search, a unit each.
+fn go_on(budget: &mut Budget, stop: &Stop) -> core::result::Result<(), Halt> {
+    if stop.is_set() {
+        return Err(Halt::Stopped);
+    }
+    budget.charge(1).map_err(|Exhausted { .. }| Halt::Spent)
+}
+
+/// What a search found, `None` where the budget ended it.
+fn settled<T>(found: core::result::Result<T, Halt>) -> Result<Option<T>> {
+    match found {
+        Ok(found) => Ok(Some(found)),
+        Err(Halt::Spent) => Ok(None),
+        Err(Halt::Stopped) => Err(BuildError::Cancelled),
+    }
+}
+
+/// The pairs `i < j` of shells whose boxes meet, ascending. A shell with no box may be near any.
+fn near(
+    boxes: &[Option<Extent3d>],
+    mut go_on: impl FnMut() -> core::result::Result<(), Halt>,
+) -> core::result::Result<Vec<(usize, usize)>, Halt> {
+    let (at, known): (Vec<usize>, Vec<Extent3d>) = boxes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| b.map(|b| (i, b)))
+        .unzip();
+    let met = BoxTree::new(&known).self_pairs_until(0.0, &mut go_on)?;
+    let met = met.into_iter();
+    let mut out: Vec<(usize, usize)> = met
+        .filter_map(|(a, b)| Some((*at.get(a)?, *at.get(b)?)))
+        .collect();
+    let boxless = |i: usize| matches!(boxes.get(i), Some(None));
+    for i in (0..boxes.len()).filter(|&i| boxless(i)) {
+        for j in (0..boxes.len()).filter(|&j| j > i || !boxless(j) && j != i) {
+            go_on()?;
+            out.push((i.min(j), i.max(j)));
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// The faces of a shell with their boxes, for the questions asked of it.
+struct Skin {
+    faces: Vec<FaceId>,
+    tree: BoxTree<Extent3d>,
+    outline: ShellOutline,
+    /// The box of all its faces.
+    hull: Extent3d,
+    /// One point of it, where it has a vertex.
+    corner: Option<Point3>,
+}
+
+/// How the faces of two shells meet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Meets {
+    Clear,
+    Touch,
+    Cross,
+    /// Whether they cross is not settled.
+    Open,
+}
+
+/// How two shells `i < j` lie, where that is settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lie {
+    /// Neither in the other.
+    Beside,
+    /// `i` in `j`; whether they touch.
+    Within(bool),
+    /// `j` in `i`; whether they touch.
+    Around(bool),
+    /// They cross. For each, whether a point of it is in the other, where that was asked.
+    Cross([bool; 2]),
+    Open,
+}
+
+/// What is known of `n` shells, each by its place in the list.
+struct Known {
+    /// The shells each is proved to lie in, ascending.
+    inside: Vec<Vec<usize>>,
+    /// Those that touch, the one inside first.
+    touch: BTreeSet<(usize, usize)>,
+    /// The first shell each crosses.
+    cross: Vec<Option<usize>>,
+    /// The first shell each crosses with a point in it, where neither may be a hollow.
+    into: Vec<Option<usize>>,
+    /// The first shell each may lie in or cross.
+    open: Vec<Option<usize>>,
+}
+
+impl Known {
+    /// What `pairs` say of `n` shells.
+    fn of(n: usize, pairs: impl IntoIterator<Item = (usize, usize, Lie)>) -> Self {
+        fn first(list: &mut [Option<usize>], i: usize, j: usize) {
+            if let Some(at) = list.get_mut(i) {
+                at.get_or_insert(j);
+            }
+        }
+        let mut k = Self {
+            inside: vec![Vec::new(); n],
+            touch: BTreeSet::new(),
+            cross: vec![None; n],
+            into: vec![None; n],
+            open: vec![None; n],
+        };
+        for (i, j, lie) in pairs {
+            let (x, y, touch) = match lie {
+                Lie::Beside => continue,
+                Lie::Within(touch) => (i, j, touch),
+                Lie::Around(touch) => (j, i, touch),
+                Lie::Cross(into) => {
+                    for ((a, b), into) in [(i, j), (j, i)].into_iter().zip(into) {
+                        first(&mut k.cross, a, b);
+                        if into {
+                            first(&mut k.into, a, b);
+                        }
+                    }
+                    continue;
+                }
+                Lie::Open => {
+                    first(&mut k.open, i, j);
+                    first(&mut k.open, j, i);
+                    continue;
+                }
+            };
+            k.inside.get_mut(x).into_iter().for_each(|l| l.push(y));
+            if touch {
+                k.touch.insert((x, y));
+            }
+        }
+        k.inside.iter_mut().for_each(|l| l.sort_unstable());
+        k
+    }
+
+    /// The place of each shell, `inward` the way each faces: from the outermost in, so that each
+    /// rests on one that is placed.
+    fn places(&self, inward: &[bool], budget: &mut Budget, stop: &Stop) -> Result<Vec<Place>> {
+        let at = |list: &[Option<usize>], i: usize| list.get(i).copied().flatten();
+        let mut order: Vec<usize> = (0..inward.len()).collect();
+        order.sort_by_key(|&i| self.inside.get(i).map_or(0, Vec::len));
+        let mut out = vec![Place::Untold(None, HollowDoubt::Open); inward.len()];
+        for i in order {
+            stop.check().map_err(|_| BuildError::Cancelled)?;
+            let of_i = inward.get(i) == Some(&true);
+            let place = if let Some(j) = at(&self.open, i) {
+                Place::Untold(Some(j), HollowDoubt::Open)
+            } else if let Some(j) = at(&self.cross, i).filter(|_| of_i) {
+                Place::Untold(Some(j), HollowDoubt::Meets)
+            } else {
+                self.placed(i, inward, &out, budget)
+            };
+            if let Some(o) = out.get_mut(i) {
+                *o = place;
+            }
+        }
+        // Two solids that run into each other: what lies in either is placed all the same.
+        for (i, place) in out.iter_mut().enumerate() {
+            if let (Place::Apart | Place::LooseIn(_), Some(j)) = (*place, at(&self.into, i)) {
+                *place = Place::Untold(Some(j), HollowDoubt::Meets);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The place of shell `i`, which no shell is known or feared to cross, by the shells it lies in;
+    /// `out` has the places of those.
+    fn placed(&self, i: usize, inward: &[bool], out: &[Place], budget: &mut Budget) -> Place {
+        let unknown = Place::Untold(None, HollowDoubt::Open);
+        let Some(inside) = self.inside.get(i) else {
+            return unknown;
+        };
+        let deep = |j: usize| self.inside.get(j).map_or(0, Vec::len);
+        let Some(outer) = inside.iter().copied().max_by_key(|&j| deep(j)) else {
+            return Place::Apart;
+        };
+        // The innermost lies in all the others and in no more. Shells that cross do not.
+        if budget.charge(1 + inside.len() as u64 / 16).is_err() {
+            return unknown;
+        }
+        let others = inside.iter().filter(|&&j| j != outer);
+        if !self
+            .inside
+            .get(outer)
+            .is_some_and(|of| of.iter().eq(others))
+        {
+            return unknown;
+        }
+        let around = out.get(outer).copied().unwrap_or(unknown);
+        let faces_in = |k: usize| inward.get(k) == Some(&true);
+        let not = |why| Place::Untold(Some(outer), why);
+        if inside.len().is_multiple_of(2) {
+            // Whichever way round it is written.
+            match around {
+                Place::HollowOf(_) => Place::LooseIn(outer),
+                _ => not(HollowDoubt::AroundUntold),
+            }
+        } else if !faces_in(i) {
+            not(HollowDoubt::FacesOutward)
+        } else if faces_in(outer) {
+            not(HollowDoubt::AroundFacesInward)
+        } else if self.touch.contains(&(i, outer)) {
+            not(HollowDoubt::Meets)
+        } else if let Place::Untold(..) = around {
+            not(HollowDoubt::AroundUntold)
+        } else {
+            Place::HollowOf(outer)
+        }
+    }
 }
 
 struct Asking<'a> {
@@ -119,248 +328,199 @@ struct Asking<'a> {
 
 impl Asking<'_> {
     fn places(&mut self) -> Result<Vec<Place>> {
-        let n = self.shells.len();
-        // perf: a surface model of two closed shells or more pays its faces' boxes once here.
-        // A face that cannot be enclosed leaves its shell without a box: it is not placed.
-        let boxes: Vec<Option<Extent3d>> = self
-            .shells
-            .iter()
-            .map(|s| shell_box(self.body, s.pair.inside).ok().flatten())
-            .collect();
-        let near = self.near(&boxes)?;
-        let mut around = Vec::with_capacity(n);
-        for (i, near) in near.iter().enumerate() {
-            around.push(self.around(i, near, &boxes)?);
+        // perf: a surface model of two closed shells or more pays its faces' boxes once here, and
+        // the shells near another a tree of those and an outline.
+        let mut boxes = Vec::with_capacity(self.shells.len());
+        for s in self.shells {
+            boxes.push(self.boxes(s.pair.inside)?);
         }
-        let mut out: Vec<Place> = (0..n).map(|i| self.told(i, &around)).collect();
-        // A hollow is one only where its faces keep clear.
-        for i in 0..n {
-            if let Some(&Place::HollowOf(outer)) = out.get(i) {
-                let beside = near.get(i).into_iter().flatten().copied();
-                let beside: Vec<usize> = beside.filter(|&j| !lies_in(&around, j, i)).collect();
-                if let Some(met) = self.met(i, outer, &beside, &around)?
-                    && let Some(o) = out.get_mut(i)
-                {
-                    *o = Place::Untold(Some(met.0), met.1);
-                }
+        let hulls: Vec<Option<Extent3d>> = boxes.iter().map(|b| b.as_ref().map(|b| b.1)).collect();
+        let pairs = near(&hulls, || go_on(self.budget, self.stop));
+        let Some(pairs) = settled(pairs)? else {
+            return Ok(vec![
+                Place::Untold(None, HollowDoubt::Open);
+                self.shells.len()
+            ]);
+        };
+        let asked: BTreeSet<usize> = pairs.iter().flat_map(|&(i, j)| [i, j]).collect();
+        let mut skins = BTreeMap::new();
+        for i in asked {
+            let of = boxes.get_mut(i).and_then(Option::take);
+            if let (Some((faces, hull)), Some(s)) = (of, self.shells.get(i))
+                && let Some(skin) = self.skin(s.pair.inside, faces, hull)?
+            {
+                skins.insert(i, skin);
             }
         }
-        // What lies in a hollow is loose there; in a shell that turned out none, it is not told.
-        let hollows: Vec<bool> = out
-            .iter()
-            .map(|p| matches!(p, Place::HollowOf(_)))
-            .collect();
-        for (i, place) in out.iter_mut().enumerate() {
-            if let Place::LooseIn(outer) = *place {
-                if hollows.get(outer) != Some(&true) {
-                    *place = Place::Untold(Some(outer), HollowDoubt::AroundNoHollow);
-                } else if let Meets::Cross = self.meets(i, outer)? {
-                    *place = Place::Untold(Some(outer), HollowDoubt::Meets);
-                }
-            }
-        }
-        Ok(out)
-    }
-
-    /// For each shell, the others whose boxes meet its own; every other where the budget ends the
-    /// search or a shell has no box.
-    fn near(&mut self, boxes: &[Option<Extent3d>]) -> Result<Vec<Vec<usize>>> {
-        let mut near = vec![Vec::new(); boxes.len()];
-        let (at, known): (Vec<usize>, Vec<Extent3d>) = boxes
-            .iter()
-            .enumerate()
-            .filter_map(|(i, b)| b.map(|b| (i, b)))
-            .unzip();
-        let (budget, stop) = (&mut *self.budget, self.stop);
-        let pairs = BoxTree::new(&known).self_pairs_until(0.0, || {
-            if stop.is_set() {
-                return Err(None);
-            }
-            budget.charge(1).map_err(Some)
-        });
-        match pairs {
-            Ok(pairs) => {
-                for (a, b) in pairs {
-                    if let (Some(&i), Some(&j)) = (at.get(a), at.get(b)) {
-                        near.get_mut(i).into_iter().for_each(|l| l.push(j));
-                        near.get_mut(j).into_iter().for_each(|l| l.push(i));
+        let shells = self.shells;
+        let of = |k: usize| Some((*shells.get(k)?, skins.get(&k)?));
+        // Which may lie in which, by a point.
+        let mut points = Vec::with_capacity(pairs.len());
+        let mut may_be_hollow = BTreeSet::new();
+        for (i, j) in pairs {
+            let mut into = [None; 2];
+            if let (Some(x), Some(y)) = (of(i), of(j)) {
+                into = [self.inside(x.1, y)?, self.inside(y.1, x)?];
+                for ((k, s), into) in [(i, x.0), (j, y.0)].into_iter().zip(into) {
+                    if s.inward && into != Some(false) {
+                        may_be_hollow.insert(k);
                     }
                 }
-                Ok(near)
             }
-            // The budget is spent, so every question after this one is open.
-            Err(Some(Exhausted { .. })) => Ok(near),
-            Err(None) => Err(BuildError::Cancelled),
+            points.push((i, j, into));
         }
+        let mut lies = Vec::with_capacity(points.len());
+        for (i, j, into) in points {
+            let hollow = may_be_hollow.contains(&i) || may_be_hollow.contains(&j);
+            let lie = match (of(i), of(j)) {
+                (Some(x), Some(y)) => self.lie(x.1, y.1, into, hollow)?,
+                _ => Lie::Open,
+            };
+            lies.push((i, j, lie));
+        }
+        let inward: Vec<bool> = self.shells.iter().map(|s| s.inward).collect();
+        Known::of(inward.len(), lies).places(&inward, self.budget, self.stop)
     }
 
-    /// The shells of `near` that shell `i` lies in.
-    fn around(&mut self, i: usize, near: &[usize], boxes: &[Option<Extent3d>]) -> Result<Around> {
-        let (Some(own), Some(Some(_))) = (self.shells.get(i).copied(), boxes.get(i)) else {
-            return Ok(Around::Open(i));
+    /// The faces of `shell` with their boxes, and the box of all; `None` where one cannot be
+    /// enclosed or the budget does not hold them.
+    #[allow(clippy::type_complexity)]
+    fn boxes(&mut self, shell: ShellId) -> Result<Option<(Vec<(FaceId, Extent3d)>, Extent3d)>> {
+        let Some(s) = self.body.shell(shell) else {
+            return Ok(None);
         };
-        let corner = self.body.shell(own.pair.inside).and_then(|s| {
+        let mut faces = Vec::new();
+        let mut hull: Option<Extent3d> = None;
+        for (f, _) in s.faces() {
+            if settled(go_on(self.budget, self.stop))?.is_none() {
+                return Ok(None);
+            }
+            let Some(b) = f.bounding_box() else {
+                return Ok(None);
+            };
+            hull = Some(hull.map_or(b, |h| h.union(b)));
+            faces.push((f.id(), b));
+        }
+        Ok(hull.map(|h| (faces, h)))
+    }
+
+    /// The skin of `shell`; `None` where the budget does not hold its outline.
+    fn skin(
+        &mut self,
+        shell: ShellId,
+        faces: Vec<(FaceId, Extent3d)>,
+        hull: Extent3d,
+    ) -> Result<Option<Skin>> {
+        let read = ShellOutline::read(self.body, shell, self.budget, self.stop);
+        let Some(outline) = answered(read)? else {
+            return Ok(None);
+        };
+        let corner = self.body.shell(shell).and_then(|s| {
             let (face, _) = s.faces().next()?;
             let edge = face.uses().next()?.edge();
             Some(self.body.vertex(*edge.ends().first()?)?.point())
         });
-        if self.budget.remaining() == 0 {
-            return Ok(Around::Open(i));
-        }
-        let mut found = Vec::new();
-        for &j in near {
-            let (Some(other), Some(Some(b))) = (self.shells.get(j).copied(), boxes.get(j)) else {
-                continue;
-            };
-            if corner.is_some_and(|p| !b.contains_point(p, 0.0)) {
-                continue;
-            }
-            match self.inside(own, other)? {
-                Some(true) => found.push(j),
-                Some(false) => {}
-                None => return Ok(Around::Open(j)),
-            }
-        }
-        Ok(Around::In(found))
+        let (faces, boxes): (Vec<FaceId>, Vec<Extent3d>) = faces.into_iter().unzip();
+        Ok(Some(Skin {
+            faces,
+            tree: BoxTree::new(&boxes),
+            outline,
+            hull,
+            corner,
+        }))
     }
 
-    /// Whether `x` lies in the space `y` encloses; `None` where that is open.
-    fn inside(&mut self, x: Closed, y: Closed) -> Result<Option<bool>> {
-        if self.pay(&[x, y])?.is_none() {
+    /// How `x` and `y` lie, whether a point of each is in the other as `into` says; `hollow` where
+    /// one of them may be a hollow.
+    fn lie(&mut self, x: &Skin, y: &Skin, into: [Option<bool>; 2], hollow: bool) -> Result<Lie> {
+        let in_other = into.map(|w| w == Some(true));
+        let beside = into == [Some(false); 2];
+        if !hollow && in_other == [false; 2] {
+            return Ok(if beside { Lie::Beside } else { Lie::Open });
+        }
+        let touch = match self.meets(x, y)? {
+            Meets::Cross if hollow => return Ok(Lie::Cross([false; 2])),
+            Meets::Cross => return Ok(Lie::Cross(in_other)),
+            Meets::Open => return Ok(Lie::Open),
+            meets => meets == Meets::Touch,
+        };
+        // Of two that do not cross, one alone lies in the other.
+        Ok(match in_other {
+            [true, false] => Lie::Within(touch),
+            [false, true] => Lie::Around(touch),
+            [false, false] if beside => Lie::Beside,
+            _ => Lie::Open,
+        })
+    }
+
+    /// Whether a point of `x` lies in the space `y` encloses; `None` where that is open.
+    fn inside(&mut self, x: &Skin, y: (Closed, &Skin)) -> Result<Option<bool>> {
+        if settled(go_on(self.budget, self.stop))?.is_none() {
             return Ok(None);
         }
-        let (body, stop) = (self.body, self.stop);
-        match shell_side_of(body, x.pair.inside, y.pair.inside, self.budget, stop) {
-            Ok(side) => {
-                // The label of the side a point in the shell's space sees: an inward shell's faces
-                // have their outside there.
-                let within = if y.inward { y.pair.out } else { y.pair.inside };
-                let within = body.shell(within).map(|s| s.region().id());
-                Ok(side.map(|s| match s {
-                    ShellSide::Of(r) => Some(r) == within,
-                    ShellSide::Unbounded => false,
-                }))
-            }
-            Err(e) if e.kind() == ErrorKind::Cancelled => Err(BuildError::Cancelled),
-            Err(_) => Ok(None),
+        let (of, y) = y;
+        if x.corner.is_some_and(|p| !y.hull.contains_point(p, 0.0)) {
+            return Ok(Some(false));
         }
-    }
-
-    /// A unit for each face of `shells`; `None` where the budget does not hold them.
-    fn pay(&mut self, shells: &[Closed]) -> Result<Option<()>> {
-        self.stop.check().map_err(|_| BuildError::Cancelled)?;
-        let faces = shells
-            .iter()
-            .filter_map(|s| self.body.shell(s.pair.inside))
-            .map(|s| s.faces().count())
-            .sum::<usize>();
-        Ok(self.budget.charge(faces as u64).ok())
-    }
-
-    /// What shell `i` is by the shells it lies in and the ways they face.
-    fn told(&self, i: usize, around: &[Around]) -> Place {
-        let inside = match around.get(i) {
-            Some(Around::In(inside)) => inside,
-            Some(&Around::Open(j)) => {
-                return Place::Untold((j != i).then_some(j), HollowDoubt::Open);
-            }
-            None => return Place::Untold(None, HollowDoubt::Open),
-        };
-        let Some(depth) = inside.len().checked_sub(1) else {
-            return Place::Apart;
-        };
-        // The innermost lies in all the others.
-        let mut deepest = inside.iter().copied().filter(|&j| {
-            matches!(around.get(j), Some(Around::In(of)) if of.len() == depth
-                && of.iter().all(|k| inside.binary_search(k).is_ok()))
-        });
-        let (Some(outer), None) = (deepest.next(), deepest.next()) else {
-            return Place::Untold(None, HollowDoubt::Open);
-        };
-        let inward = |k: usize| self.shells.get(k).is_some_and(|s| s.inward);
-        if inside.len().is_multiple_of(2) {
-            // Whichever way round it is written.
-            Place::LooseIn(outer)
-        } else if !inward(i) {
-            Place::Untold(Some(outer), HollowDoubt::FacesOutward)
-        } else if inward(outer) {
-            Place::Untold(Some(outer), HollowDoubt::AroundFacesInward)
+        let side = shell_side_of(self.body, &x.outline, &y.outline, self.budget, self.stop);
+        // The label of the side a point in the shell's space sees: an inward shell's faces have
+        // their outside there.
+        let space = if of.inward {
+            of.pair.out
         } else {
-            Place::HollowOf(outer)
-        }
+            of.pair.inside
+        };
+        let space = self.body.shell(space).map(|s| s.region().id());
+        Ok(answered(side)?.flatten().map(|s| match s {
+            ShellSide::Of(r) => Some(r) == space,
+            ShellSide::Unbounded => false,
+        }))
     }
 
-    /// The first shell that keeps `i` from being the hollow of `outer`, and why: `outer` where the
-    /// two meet, or one of `beside`, no shell that `i` lies in, where the two cross.
-    fn met(
-        &mut self,
-        i: usize,
-        outer: usize,
-        beside: &[usize],
-        around: &[Around],
-    ) -> Result<Option<(usize, HollowDoubt)>> {
-        if self.meets(i, outer)? != Meets::Clear {
-            return Ok(Some((outer, HollowDoubt::Meets)));
-        }
-        for &j in beside.iter().filter(|&&j| !lies_in(around, i, j)) {
-            if self.meets(i, j)? == Meets::Cross {
-                return Ok(Some((j, HollowDoubt::Meets)));
-            }
-        }
-        Ok(None)
-    }
-
-    /// How the faces of shells `i` and `j` meet: the pairs whose boxes come within the zone, asked
-    /// as the Full check asks them. Open is [`Meets::Cross`].
-    fn meets(&mut self, i: usize, j: usize) -> Result<Meets> {
-        let (Some(&x), Some(&y)) = (self.shells.get(i), self.shells.get(j)) else {
-            return Ok(Meets::Cross);
-        };
-        if self.pay(&[x, y])?.is_none() {
-            return Ok(Meets::Cross);
-        }
-        let boxes = |s: Closed| -> Option<(Vec<FaceId>, Vec<Extent3d>)> {
-            let faces = self.body.shell(s.pair.inside)?.faces();
-            faces
-                .map(|(f, _)| Some((f.id(), f.bounding_box()?)))
-                .collect::<Option<Vec<_>>>()
-                .map(|l| l.into_iter().unzip())
-        };
-        let (Some((fx, bx)), Some((fy, by))) = (boxes(x), boxes(y)) else {
-            return Ok(Meets::Cross);
-        };
+    /// How the faces of `x` and `y` meet: the pairs whose boxes come within the zone, asked as the
+    /// Full check asks them.
+    fn meets(&mut self, x: &Skin, y: &Skin) -> Result<Meets> {
         let zone = self.body.resolution().zone().mm();
-        let near = BoxTree::new(&bx).pairs(&BoxTree::new(&by), zone);
-        let pairs: Vec<(FaceId, FaceId)> = near
-            .into_iter()
-            .filter_map(|(a, b)| Some((*fx.get(a)?, *fy.get(b)?)))
-            .collect();
-        if pairs.is_empty() {
+        let step = || go_on(self.budget, self.stop);
+        let Some(near) = settled(x.tree.pairs_until(&y.tree, zone, step))? else {
+            return Ok(Meets::Open);
+        };
+        if near.is_empty() {
             return Ok(Meets::Clear);
         }
-        if self.budget.charge(pairs.len() as u64).is_err() {
-            return Ok(Meets::Cross);
+        if self.budget.charge(near.len() as u64).is_err() {
+            return Ok(Meets::Open);
         }
+        let pairs: Vec<(FaceId, FaceId)> = near
+            .into_iter()
+            .filter_map(|(a, b)| Some((*x.faces.get(a)?, *y.faces.get(b)?)))
+            .collect();
         let (list, open) = match faces_touch_pairs(self.body, &pairs, self.budget, self.stop) {
             Ok(found) => found,
             Err(e) if e.kind() == ErrorKind::Cancelled => return Err(BuildError::Cancelled),
-            Err(_) => return Ok(Meets::Cross),
+            Err(_) => return Ok(Meets::Open),
         };
         let touch = |f: &Finding| matches!(f, Finding::ShellsTouch { .. });
         let may_touch = |u: &Undecided| matches!(u, Undecided::ShellsTouch { .. });
-        Ok(if list.is_empty() && open.is_empty() {
-            Meets::Clear
-        } else if list.iter().all(touch) && open.iter().all(may_touch) {
-            Meets::Touch
-        } else {
+        Ok(if !list.iter().all(touch) {
             Meets::Cross
+        } else if !open.iter().all(may_touch) {
+            Meets::Open
+        } else if list.is_empty() && open.is_empty() {
+            Meets::Clear
+        } else {
+            Meets::Touch
         })
     }
 }
 
-/// Whether shell `i` is known to lie in shell `j`.
-fn lies_in(around: &[Around], i: usize, j: usize) -> bool {
-    matches!(around.get(i), Some(Around::In(of)) if of.binary_search(&j).is_ok())
+/// What was read, `None` where the budget or the geometry left it open.
+fn answered<T>(read: core::result::Result<T, BodyqError>) -> Result<Option<T>> {
+    match read {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == ErrorKind::Cancelled => Err(BuildError::Cancelled),
+        Err(_) => Ok(None),
+    }
 }
 
 /// Gives each of `shells` the regions its place asks for: a hollow's space is no material and its
@@ -430,3 +590,6 @@ pub(super) fn write(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
