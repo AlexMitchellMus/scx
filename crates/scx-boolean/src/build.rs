@@ -4374,7 +4374,7 @@ fn splice(
     // PF11845). So is that of a face on a ball whose pieces lie in one frame: walked across, or
     // with the edges on the seam line alone kept, a pole inside it may close a loop of its own.
     let one = frame.one();
-    let on_net = one && on_one_net(m, faces, kept, budget, stop)?;
+    let on_net = one && on_one_net(m, faces, survivor, kept, budget, stop)?;
     let seam = if one && (on_net || group.closes()) {
         None
     } else {
@@ -4529,6 +4529,7 @@ fn splice(
 fn on_one_net(
     m: &Imprint,
     faces: &[FaceId],
+    survivor: FaceId,
     kept: &BTreeMap<FaceId, Kept>,
     budget: &mut Budget,
     stop: &Stop,
