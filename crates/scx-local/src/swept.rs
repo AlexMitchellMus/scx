@@ -651,7 +651,9 @@ fn outward(body: &Brep, f: FaceId) -> Result<Option<Vec3>, LocalError> {
 /// the move may pass: what stands past it keeps its own faces (module docs, "A wall passed whole").
 /// None where a wall beside the face is no plane, or where the plane `at` does not surely stay short of a
 /// rail among them ([`is_rail`]): a round would be left there with nothing behind it. None either where one
-/// ends at `at`, to hardly more than the resolution ([`leaves_a_stub`]).
+/// ends at `at`, to hardly more than the resolution ([`leaves_a_stub`]). A height at just the resolution, where only
+/// its rounding tells on which side, counts as within it, but not where the face behind the edge runs on level with
+/// `at` ([`goes_on_level`]): a next move goes past that one.
 fn far_edges(
     body: &Brep,
     pick: &Pick<'_>,
