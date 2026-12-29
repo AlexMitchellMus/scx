@@ -768,7 +768,7 @@ fn tool(
     let mut cut = (w, rounds);
     for (v, t) in [(v0, ts), (v1, te)] {
         let on = [(s0, r0.curve().point(t)), (s1, r1.curve().point(t))];
-        match ceiling::past_support(body, edge, v, on, tol, budget, cx)? {
+        match ceiling::past_support(body, edge, v, on, &cut.0, tol, budget, cx)? {
             Ok(Some(past)) => {
                 let Some(c) = under(cut, past, (face.surface(), beside), budget, cx)? else {
                     return Ok(None);
@@ -818,6 +818,7 @@ fn under(
     cx: &mut Cx<'_>,
 ) -> Result<Option<(Brep, Vec<FaceId>)>, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
+    ceiling::pay_box(&w, budget, cx.stop)?;
     let reaches = |b: Extent3d| b.corners().iter().any(|q| (*q - at).dot(back) < -tol);
     if !w.bounding_box().is_some_and(reaches) {
         return Ok(Some((w, rounds)));
@@ -836,6 +837,7 @@ fn under(
     let Some(kept) = crate::on_edge::cut_ends(w, one, inside, &[], share, budget, cx)? else {
         return Ok(None);
     };
+    ceiling::pay_box(&kept, budget, cx.stop)?;
     let rounds: Vec<FaceId> = (kept.faces().filter(|f| f.surface() == on))
         .map(scx_brep::Face::id)
         .collect();

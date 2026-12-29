@@ -7264,6 +7264,11 @@ fn end_hull(r: &Round, v: VertexId) -> Option<(Vec3, [Vec3; 4])> {
     if r.turned.is_some() || r.taper.as_ref().is_some_and(Taper::varies) {
         return None;
     }
+    section_hull(r, v)
+}
+
+/// [`end_hull`] of any straight round: a tapered one's section as large as it is at `v`.
+fn section_hull(r: &Round, v: VertexId) -> Option<(Vec3, [Vec3; 4])> {
     let (d, [fa, fb], _) = at_end(r, v);
     let bulge = bulge(r)?;
     // the section's hull: the triangle of the edge and the feet, or on a wall support the
@@ -11346,6 +11351,10 @@ fn region_behind(
     for wall in walls {
         w = match wall.wall {
             Continued::Plane { at, normal } => {
+                ceiling::pay_box(&w, budget, cx.stop).map_err(|h| match h {
+                    Halt::Exhausted(e) => CreaseError::Exhausted(e),
+                    Halt::Stopped => CreaseError::Stopped,
+                })?;
                 let Some(b) = w.bounding_box() else {
                     return Ok(Err(RollWhy::Concave));
                 };

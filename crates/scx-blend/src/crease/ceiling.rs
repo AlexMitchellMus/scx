@@ -20,6 +20,10 @@
 //! up against a wall at its end (a window's edge under its filled corner). A face that looks away
 //! ends nothing: material past its plane may well be the blend's to take.
 //!
+//! Where the two supports end on two planes, the one that ends the blend first is kept if the two
+//! are one within the tolerance over the whole of its section ([`first_of`]), in either order of the
+//! supports; else the end is refused.
+//!
 //! **Not taken**: a turned round, a side that is no plane, and a wall that goes on beside the
 //! opening past the plate (flush with it), where no face ends the rail.
 //!
@@ -30,17 +34,19 @@
 //! alone. Both are kept here: where the opening narrows again before the plate, the end face
 //! still ends the blend.
 
+use core::cmp::Ordering;
+
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use super::{Check, Continued, Cut, FillWall, Round, at_end, end_hull};
-use crate::flat::Flats;
+use super::{Check, Continued, Cut, FillWall, Round, Taper, at_end, end_hull, section_hull};
+use crate::flat::{Flats, Halt};
 use crate::outline::DIR_TOL;
 use crate::own_plane::{OwnPlane, of_net};
 use crate::plan::{Character, character};
@@ -71,11 +77,15 @@ pub(super) fn over_end(
         h.1
     });
     let mut found: Option<(Vec3, f64, FaceId)> = None;
+    pay(1, budget, cx.stop)?;
     for (face, foot) in r.faces.into_iter().zip(feet) {
         let Some(side) = side_reached(body, (face, r.edge, v), (at, d), foot.length(), budget, cx)?
         else {
             continue;
         };
+        if cx.promotes() {
+            pay_region(body, side, budget, cx.stop)?;
+        }
         let Some(p) = flats.plane(body, side, r.chain, budget, cx)? else {
             continue;
         };
@@ -107,13 +117,18 @@ pub(super) fn over_end(
         if ended {
             continue;
         }
-        match found {
-            Some((o, h, _)) if (o - up).length() > DIR_TOL || (h - high).abs() > tol => {
-                return Ok(Err(RollWhy::Cap { vertex: v }));
+        found = match found {
+            None => Some((up, high, side)),
+            Some(one) => {
+                let two = (up, high, side);
+                let over = sections(r, v, d, [(one.0, one.1), (up, high)]).unwrap_or_default();
+                match first_of([(one.0, one.1), (up, high)], d, &over, tol) {
+                    Some(0) => Some(one),
+                    Some(_) => Some(two),
+                    None => return Ok(Err(RollWhy::Cap { vertex: v })),
+                }
             }
-            Some(_) => {}
-            None => found = Some((up, high, side)),
-        }
+        };
     }
     Ok(Ok(found.map(|(up, high, face)| FillWall {
         wall: Continued::Plane {
@@ -125,53 +140,129 @@ pub(super) fn over_end(
     })))
 }
 
-/// The most pieces [`straight`] encloses a curve in.
+/// One payment of `work`, the stop asked first.
+fn pay(work: u64, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+    #[cfg(test)]
+    tests::sets_the_stop(stop);
+    stop.check().map_err(|_| Halt::Stopped)?;
+    budget.charge(work).map_err(Halt::Exhausted)
+}
+
+/// Pays for the outline of a net's `face` and for its box before either is read; nothing for a face
+/// on any other surface, which no caller here reads them of.
+fn pay_region(
+    body: &Brep,
+    face: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    let Some(f) = body.face(face) else {
+        return Ok(());
+    };
+    if !matches!(f.surface(), Surface::Nurbs(_)) {
+        return Ok(());
+    }
+    for _ in f.uses() {
+        pay(1, budget, stop)?;
+    }
+    match f.read_region_within(budget, stop) {
+        Err(CurveError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+        Err(CurveError::Stopped) => Err(InsertError::Stopped),
+        // not read: the reader finds no box either
+        Ok(()) | Err(_) => Ok(()),
+    }
+}
+
+/// Pays for the box of `w`, a step for each face and each edge, before it is read.
+pub(crate) fn pay_box(w: &Brep, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+    let work = w.faces().len() + w.edges().len();
+    pay(u64::try_from(work).unwrap_or(u64::MAX), budget, stop)
+}
+
+/// The corners of the round `r`'s sections past its end `v`, from the edge, as far as either of
+/// `planes` (each a normal and its height over the vertex) lies along the edge: the section at the
+/// end, and for a tapered round also the largest the taper comes to on the way. `None` where the
+/// section has no hull.
+fn sections(r: &Round, v: VertexId, d: Vec3, planes: [(Vec3, f64); 2]) -> Option<Vec<Vec3>> {
+    let mut over = section_hull(r, v)?.1.to_vec();
+    if let Some(taper) = &r.taper {
+        let far = planes
+            .iter()
+            .flat_map(|p| over.iter().map(|h| past(*p, d, *h)))
+            .fold(0.0, f64::max);
+        let (x, on) = if r.ends[0] == v {
+            (0.0, -far)
+        } else {
+            (Taper::len(taper), Taper::len(taper) + far)
+        };
+        let most = taper.most().max(r.scale(on)) / r.scale(x);
+        if !most.is_finite() {
+            return None;
+        }
+        over.extend(over.clone().into_iter().map(|h| h * most.max(1.0)));
+    }
+    Some(over)
+}
+
+/// How far past the end, against `d`, the line along the edge through `h` from it meets the plane
+/// of the normal `up` at the height `high` over the end.
+fn past((up, high): (Vec3, f64), d: Vec3, h: Vec3) -> f64 {
+    (h.dot(up) - high) / up.dot(d)
+}
+
+/// Which of two planes ends a blend past its end, where the lines along its edge through every
+/// point of the hull of `over` (from the end) meet both within `tol` of each other: the one they
+/// all meet first, or where the two cross within the tolerance, either being right, the one met
+/// first at the nearest. The answer names the same plane in either order of the two. `None` where
+/// a line meets them farther apart, or the hull is empty.
+///
+/// How far apart they are met runs linearly over the hull, so its corners bound it.
+fn first_of(planes: [(Vec3, f64); 2], d: Vec3, over: &[Vec3], tol: f64) -> Option<usize> {
+    let near = |h: &Vec3| (past(planes[0], d, *h) - past(planes[1], d, *h)).abs() <= tol;
+    if over.is_empty() || !over.iter().all(near) {
+        return None;
+    }
+    // sorted, a plane met no later on every line comes first
+    let [a, b] = planes.map(|p| {
+        let mut met: Vec<f64> = over.iter().map(|h| past(p, d, *h)).collect();
+        met.sort_by(f64::total_cmp);
+        let (up, high) = p;
+        met.extend([up.x, up.y, up.z, high]);
+        met
+    });
+    let order = (a.iter().zip(&b))
+        .map(|(x, y)| x.total_cmp(y))
+        .find(|o| o.is_ne());
+    Some(usize::from(order == Some(Ordering::Greater)))
+}
+
+/// The most pieces [`within`] encloses a curve in.
 const PIECES: usize = 256;
 
-/// Whether `curve` over `over` is proved to stay within `tol` of the line through `at` along the
-/// unit `d`, its chord: a line, a net whose stored poles all do, with positive weights
-/// ([`Curve::line_within_paid`]), else a curve whose enclosures over halvings of the range do. A
-/// curve not told in [`PIECES`] of them is not proved. The same in both modes.
+/// Whether `curve` over `over` stays within `width` of the line through `at` along the unit `d`:
+/// `Some(true)` where its enclosures over halvings of the range all do, `Some(false)` at a middle
+/// that stands `width` off or more, `None` where [`PIECES`] of them do not tell.
 ///
-/// perf: one step a pole; past that a step a pole for each piece, and a bent curve is told at the
-/// first middle that stands off.
+/// perf: a step a pole for each piece.
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
-fn straight(
+fn within(
     curve: &Curve,
     over: Extent1d,
     (at, d): (Point3, Vec3),
-    tol: f64,
+    width: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, InsertError> {
-    budget.charge(1)?;
-    stop.check()?;
-    if matches!(curve, Curve::Line(_)) {
-        return Ok(true);
-    }
-    let (poles, within) = match curve {
-        // a pole says nothing of the end pieces run on past the knots
-        Curve::Nurbs(n) => (
-            n.points().len(),
-            n.domain().min() <= over.min() && over.max() <= n.domain().max(),
-        ),
-        _ => (1, false),
+) -> Result<Option<bool>, InsertError> {
+    let poles = match curve {
+        Curve::Nurbs(n) => n.points().len(),
+        _ => 1,
     };
-    if within {
-        let paid = || -> Result<(), InsertError> {
-            budget.charge(1)?;
-            Ok(stop.check()?)
-        };
-        if curve.line_within_paid(over, tol, paid)?.is_some() {
-            return Ok(true);
-        }
-    }
     let step = u64::try_from(poles).unwrap_or(u64::MAX);
     // the direction's own rounding
-    let most = tol * (1.0 - 8.0 * f64::EPSILON);
+    let most = width * (1.0 - 8.0 * f64::EPSILON);
     let [dx, dy, dz] = [d.x, d.y, d.z].map(Ivl::from);
     let off = |p: Point3<Ivl>| {
         let (x, y, z) = (p.x - at.x.into(), p.y - at.y.into(), p.z - at.z.into());
@@ -180,26 +271,63 @@ fn straight(
     let mut left = vec![(over.min(), over.max())];
     for _ in 0..PIECES {
         let Some((a, b)) = left.pop() else {
-            return Ok(true);
+            return Ok(Some(true));
         };
-        budget.charge(step)?;
-        stop.check()?;
+        pay(step, budget, stop)?;
         if off(curve.enclose_over(a, b)) <= most {
             continue;
         }
         let m = f64::midpoint(a, b);
-        if !(a < m && m < b) || (curve.point(m) - at).cross(d).length() > tol {
-            return Ok(false);
+        if (curve.point(m) - at).cross(d).length() >= width {
+            return Ok(Some(false));
+        }
+        if !(a < m && m < b) {
+            return Ok(None);
         }
         left.extend([(m, b), (a, m)]);
     }
-    Ok(left.is_empty())
+    Ok(left.is_empty().then_some(true))
+}
+
+/// Whether `curve` over `over` is proved to stay within `tol` of the line through `at` along the
+/// unit `d`, its chord: a line, a net whose stored poles all do, with positive weights
+/// ([`Curve::line_within_paid`]), else a curve whose enclosures do ([`within`]). The same in both
+/// modes.
+///
+/// perf: one step a pole; past that as [`within`], and a bent curve is told at the first middle
+/// that stands off.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn straight(
+    curve: &Curve,
+    over: Extent1d,
+    line: (Point3, Vec3),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    pay(1, budget, stop)?;
+    match curve {
+        Curve::Line(_) => return Ok(true),
+        // a pole says nothing of the end pieces run on past the knots
+        Curve::Nurbs(n) if n.domain().min() <= over.min() && over.max() <= n.domain().max() => {
+            let paid = || pay(1, budget, stop).map_err(InsertError::from);
+            if curve.line_within_paid(over, tol, paid)?.is_some() {
+                return Ok(true);
+            }
+        }
+        _ => {}
+    }
+    Ok(within(curve, over, line, tol, budget, stop)? == Some(true))
 }
 
 /// The plane of the face the rails leave their supports through past the end `v` of the straight
 /// edge `edge`, as [`over_end`] finds it: a point and the unit normal that looks back at the
-/// edge. `faces` are the edge's two supports, each with its foot at `v`. `Ok(None)` where no plane
-/// does, `Err` where the two supports end on different ones.
+/// edge. `faces` are the edge's two supports, each with its foot at `v`, and `w` the blend it ends, whose
+/// box two planes are compared over ([`first_of`]). `Ok(None)` where no plane does, `Err` where the two
+/// supports end on different ones.
 ///
 /// A net is read as the plane its own corners span where the whole face is proved on it
 /// ([`crate::own_plane`]), whether or not geometry is promoted: only the place of the cut is
@@ -208,12 +336,13 @@ fn straight(
 /// # Errors
 ///
 /// A spent budget or a stop.
-#[allow(clippy::type_complexity)] // a refusal inside the call's own errors
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // a refusal inside the call's own errors
 pub(crate) fn past_support(
     body: &Brep,
     edge: EdgeId,
     v: VertexId,
     faces: [(FaceId, Point3); 2],
+    w: &Brep,
     tol: f64,
     budget: &mut Budget,
     cx: &Cx<'_>,
@@ -237,13 +366,13 @@ pub(crate) fn past_support(
     if !straight(curve, *interval, (at, *d), tol, budget, cx.stop)? {
         return Ok(Ok(None));
     }
-    let mut found: Option<(Point3, Vec3)> = None;
+    let mut found: Option<(Vec3, f64)> = None;
     for (face, foot) in faces {
         let Some(side) = side_reached(body, (face, edge, v), (at, *d), off(foot), budget, cx)?
         else {
             continue;
         };
-        let Some((on, n)) = plane_of(body, side, *d, tol) else {
+        let Some((on, n)) = plane_of(body, side, *d, tol, budget, cx.stop)? else {
             continue;
         };
         let up = if n.dot(*d) < 0.0 { -n } else { n };
@@ -252,55 +381,83 @@ pub(crate) fn past_support(
         if rise <= DIR_TOL || -high / rise <= tol {
             continue;
         }
-        match found {
-            Some((o, m)) if (m - up).length() > DIR_TOL || (on - o).dot(up).abs() > tol => {
-                return Ok(Err(()));
+        found = match found {
+            None => Some((up, high)),
+            Some(one) => {
+                pay_box(w, budget, cx.stop)?;
+                let over = w.bounding_box().map(|b| b.corners().map(|q| q - at));
+                match first_of([one, (up, high)], *d, over.as_ref().map_or(&[], |o| o), tol) {
+                    Some(0) => Some(one),
+                    Some(_) => Some((up, high)),
+                    None => return Ok(Err(())),
+                }
             }
-            Some(_) => {}
-            None => found = Some((at + up * high, up)),
-        }
+        };
     }
-    Ok(Ok(found))
+    Ok(Ok(found.map(|(up, high)| (at + up * high, up))))
 }
 
 /// A point and the unit normal of the plane `face` lies on: its own, or a net's corners' where
-/// the whole net is proved on it and it is not square to `toward`.
-fn plane_of(body: &Brep, face: FaceId, toward: Vec3, tol: f64) -> Option<(Point3, Vec3)> {
-    let f = body.face(face)?;
-    if let Surface::Plane(p) = f.surface() {
-        return Some((p.frame().origin(), p.frame().z().into()));
-    }
-    let on = f.uses().next()?.start().point();
-    match of_net(body, face, on, None, toward, tol)? {
-        OwnPlane::On { at, normal } => Some((at, normal)),
+/// the whole net is proved on it and it is not square to `toward`. The net's outline, box and poles
+/// and the places tried on it are paid for first.
+fn plane_of(
+    body: &Brep,
+    face: FaceId,
+    toward: Vec3,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Point3, Vec3)>, InsertError> {
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
+    let net = match f.surface() {
+        Surface::Plane(p) => return Ok(Some((p.frame().origin(), p.frame().z().into()))),
+        Surface::Nurbs(net) => net,
+        _ => return Ok(None),
+    };
+    pay_region(body, face, budget, stop)?;
+    let work = net.points().points().len() + crate::own_plane::PLACES * f.uses().count();
+    pay(u64::try_from(work).unwrap_or(u64::MAX), budget, stop)?;
+    let Some(on) = f.uses().next().map(|u| u.start().point()) else {
+        return Ok(None);
+    };
+    Ok(match of_net(body, face, on, None, toward, tol) {
+        Some(OwnPlane::On { at, normal }) => Some((at, normal)),
         _ => None,
-    }
+    })
 }
 
 /// The face across the first edge of `face`'s boundary, followed from the end `v` of the blended
-/// edge, that comes `width` away from that edge's line (through `at` along `d`). `None` where the
-/// edge next to the blended one does so (the rail ends on the end face) or is concave (the blended
-/// edge runs up against a wall), and where the edge reached is not concave: a face across a concave
-/// one looks back at the end.
+/// edge, that comes `width` away from that edge's line (through `at` along `d`), at its far end or
+/// on the way there ([`within`]). `None` where the edge next to the blended one does so (the rail
+/// ends on the end face) or is concave (the blended edge runs up against a wall), where the edge
+/// reached is not concave: a face across a concave one looks back at the end, and where an edge
+/// passed is not told to stay nearer.
 fn side_reached(
     body: &Brep,
     (face, edge, v): (FaceId, EdgeId, VertexId),
-    (at, d): (Point3, Vec3),
+    line: (Point3, Vec3),
     width: f64,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<FaceId>, InsertError> {
-    let Some(first) = body
-        .face(face)
-        .and_then(|f| f.uses().find(|u| u.record().edge == edge))
-    else {
+    let (at, d) = line;
+    let mut first = None;
+    for u in body.face(face).into_iter().flat_map(scx_brep::Face::uses) {
+        pay(1, budget, cx.stop)?;
+        if u.record().edge == edge {
+            first = Some(u);
+            break;
+        }
+    }
+    let Some(first) = first else {
         return Ok(None);
     };
     let onward = first.end().id() == v;
     let mut u = first;
     for k in 0.. {
-        budget.charge(1)?;
-        cx.stop.check().map_err(|_| InsertError::Stopped)?;
+        pay(1, budget, cx.stop)?;
         u = if onward { u.next() } else { u.prev() };
         let id = u.record().edge;
         let far = if onward { u.end() } else { u.start() };
@@ -318,15 +475,29 @@ fn side_reached(
         }
         let w = far.point() - at;
         if (w - d * w.dot(d)).length() < width {
-            continue;
+            // a line is farthest off at an end, any other edge may turn back on the way
+            let stays = match u.edge().shape() {
+                EdgeShape::Curve { curve, interval } if !matches!(curve, Curve::Line(_)) => {
+                    within(curve, *interval, line, width, budget, cx.stop)?
+                }
+                _ => Some(true),
+            };
+            match stays {
+                Some(true) => continue,
+                Some(false) => {}
+                None => return Ok(None),
+            }
         }
         if k == 0 || !concave(budget)? {
             return Ok(None);
         }
-        let across = body
-            .edge(id)
-            .and_then(|e| e.fins().map(|x| x.face).find(|x| *x != face));
-        return Ok(across);
+        for x in body.edge(id).into_iter().flat_map(scx_brep::Edge::fins) {
+            pay(1, budget, cx.stop)?;
+            if x.face != face {
+                return Ok(Some(x.face));
+            }
+        }
+        return Ok(None);
     }
     Ok(None)
 }
@@ -345,6 +516,25 @@ mod tests {
     use scx_testkit::bodies::made;
 
     use super::*;
+
+    /// The stop (by address) set at a payment here, and how many payments go first.
+    static LATE: std::sync::Mutex<Option<(usize, usize)>> = std::sync::Mutex::new(None);
+
+    fn key(stop: &Stop) -> usize {
+        core::ptr::from_ref(stop).addr()
+    }
+
+    pub(super) fn sets_the_stop(stop: &Stop) {
+        let mut at = LATE.lock().unwrap();
+        match &mut *at {
+            Some((k, 0)) if *k == key(stop) => {
+                stop.set();
+                *at = None;
+            }
+            Some((k, left)) if *k == key(stop) => *left -= 1,
+            _ => {}
+        }
+    }
 
     /// How far along the edge the wave below stands on its chord, besides both ends.
     const STILL: [f64; 5] = [0.1, 0.3, 0.5, 0.7, 0.9];
@@ -386,10 +576,14 @@ mod tests {
     }
 
     /// A block 12 x 16 x 6 under a plate that stands 3 out past its side x = 0, a slot cut through
-    /// both, its mouth sloped below the plate. The slot's side at y = 10 waves by `high` up to the
-    /// mouth, at z = 5.5. With it the edge of that side at x = 0, its upper end, and the side at
+    /// both, its mouth below the plate from (10, 5.5) to (10.5, 6) in y and z: flat, or the quadratic with
+    /// its middle control at `mouth`. The slot's side at y = 10 waves by `high` up to the mouth, at z = 5.5. With it the edge of that side at x = 0, its upper end, and the side at
     /// x = 0 and the slot's.
-    fn waved(high: f64, cx: &mut Cx<'_>) -> (Brep, EdgeId, VertexId, [FaceId; 2]) {
+    fn waved(
+        high: f64,
+        mouth: Option<[f64; 2]>,
+        cx: &mut Cx<'_>,
+    ) -> (Brep, EdgeId, VertexId, [FaceId; 2]) {
         let mm = Length::from_mm;
         let corner = |x: f64, z: f64| Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
         let low = made::block(&corner(0.0, 0.0), [12.0, 16.0, 6.0].map(mm), cx.doc)
@@ -406,7 +600,6 @@ mod tests {
             .map(|(y, k)| p(10.0 + y, 5.5 * f64::from(k) / 7.0))
             .collect();
         let ring = [
-            p(10.0, 5.5),
             p(10.5, 6.0),
             p(10.5, 10.0),
             p(6.0, 10.0),
@@ -414,7 +607,14 @@ mod tests {
             p(10.0, -1.0),
             p(10.0, 0.0),
         ];
-        let mut outline = vec![Segment::bezier(&side).unwrap()];
+        let (from, to) = (p(10.0, 5.5), p(10.5, 6.0));
+        // the same curve, a degree up
+        let up = |q: Point2, m: Point2| q + (m - q) * (2.0 / 3.0);
+        let mouth = mouth.map(|[y, z]| p(y, z)).map_or_else(
+            || Segment::line(from, to),
+            |m| Segment::cubic(from, up(from, m), up(to, m), to),
+        );
+        let mut outline = vec![Segment::bezier(&side).unwrap(), mouth];
         outline.extend(ring.windows(2).map(|w| Segment::line(w[0], w[1])));
         let region = Region::new(outline, vec![], cx.doc.resolution()).unwrap();
         let across = Frame::new(Point3::new(-9.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
@@ -442,7 +642,10 @@ mod tests {
         (body, edge, v, faces)
     }
 
-    fn within<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    /// A paid read, and whether it finds what it looks for.
+    type Read<'a> = &'a dyn Fn(&mut Budget, &Cx<'_>) -> Result<bool, InsertError>;
+
+    fn run<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
         let doc = Document::default();
         let settings = Settings::new().with_proofs(proofs);
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -455,8 +658,8 @@ mod tests {
     fn a_wave_through_five_places_of_its_chord_is_not_straight() {
         for proofs in [Proofs::Prove, Proofs::Sample] {
             for (high, ends) in [(0.0, true), (0.05, false)] {
-                within(proofs, |cx| {
-                    let (body, edge, v, [side, wall]) = waved(high, cx);
+                run(proofs, |cx| {
+                    let (body, edge, v, [side, wall]) = waved(high, None, cx);
                     let EdgeShape::Curve { curve, interval } = body.edge(edge).unwrap().shape()
                     else {
                         panic!("no curve");
@@ -470,7 +673,7 @@ mod tests {
                         (wall, Point3::new(1.2, 10.0, 5.5)),
                     ];
                     let mut budget = Budget::unlimited();
-                    let got = past_support(&body, edge, v, feet, 1e-5, &mut budget, cx);
+                    let got = past_support(&body, edge, v, feet, &body, 1e-5, &mut budget, cx);
                     let got = got.unwrap().unwrap();
                     assert_eq!(got.is_some(), ends, "{proofs:?} {high}: {got:?}");
                     if let Some((at, back)) = got {
@@ -514,5 +717,197 @@ mod tests {
         stop.set();
         let halted = read(&low, &mut Budget::unlimited(), &stop);
         assert!(matches!(halted, Err(InsertError::Stopped)), "{halted:?}");
+    }
+
+    /// Two planes met within the tolerance all over the section are one, the one met first, in
+    /// either order; two that part farther off are not, however near they are at the end.
+    #[test]
+    fn two_planes_are_one_only_over_the_whole_section() {
+        let square = |x: f64| [[0.0, 0.0], [x, 0.0], [x, 9.0], [0.0, 9.0]];
+        let over = |x: f64| square(x).map(|[x, y]| Vec3::new(x, y, 0.0));
+        // z = high + tilt x, looking down, over the end of an edge that comes up along z
+        let plane = |tilt: f64, high: f64| {
+            let n = Vec3::new(tilt, 0.0, -1.0);
+            let l = n.length();
+            (n * (1.0 / l), -high / l)
+        };
+        let level = plane(0.0, 1.0);
+        for (other, wide, first) in [
+            // coplanar halves, and one a hair over the other
+            (plane(0.0, 1.0), 1e5, Some(level)),
+            (plane(0.0, 1.0 + 1e-7), 1e5, Some(level)),
+            // the same heights at the end, 5e-7 apart at 1000 and 5e-5 at 100000
+            (plane(5e-10, 1.0), 1e3, Some(level)),
+            (plane(5e-10, 1.0), 1e5, None),
+            (plane(-5e-10, 1.0), 1e3, Some(plane(-5e-10, 1.0))),
+            (plane(-5e-10, 1.0), 1e5, None),
+            // crossing within the section: the one met first at the nearest
+            (plane(2e-9, 1.0 - 1e-6), 1e3, Some(plane(2e-9, 1.0 - 1e-6))),
+            // apart, and at an angle
+            (plane(0.0, 1.001), 10.0, None),
+            (plane(0.05, 1.0), 10.0, None),
+        ] {
+            for pair in [[level, other], [other, level]] {
+                let got = first_of(pair, -Vec3::Z, &over(wide), 1e-5).map(|k| pair[k]);
+                assert_eq!(got, first, "{other:?} over {wide}");
+            }
+        }
+        assert!(first_of([level, level], -Vec3::Z, &[], 1e-5).is_none());
+    }
+
+    /// A block's upright edge whose corner is cut off below a plate that stands out past both its
+    /// sides, the plate's part past y = 0 rising along x by `tilt`: both rails leave their sides
+    /// at the plate. Level, both do at one plane, in either order of the sides; tilted, at two,
+    /// which is refused.
+    #[test]
+    fn two_sides_end_at_one_plane_in_either_order() {
+        for (tilt, one) in [(0.0, true), (0.05, false)] {
+            run(Proofs::Prove, |cx| {
+                let mm = Length::from_mm;
+                let block = |at: [f64; 3], z: Vec3, x: Vec3, size: [f64; 3], cx: &Cx<'_>| {
+                    let at = Frame::new(Point3::new(at[0], at[1], at[2]), z, x).unwrap();
+                    made::block(&at, size.map(mm), cx.doc).unwrap().body
+                };
+                let low = block([0.0; 3], Vec3::Z, Vec3::X, [10.0, 10.0, 6.0], cx);
+                // the corner within 0.5 of (0, 0, 6) along each axis
+                let n = Vec3::new(-1.0, -1.0, 1.0);
+                let cut = block(
+                    [-5.0, 3.5, 4.0],
+                    n,
+                    Vec3::new(1.0, -1.0, 0.0),
+                    [12.0, 12.0, 4.0],
+                    cx,
+                );
+                let low = boolean(&low, &cut, BooleanOp::Subtract, cx).unwrap().body;
+                let past_x = block([-3.0, 0.0, 6.0], Vec3::Z, Vec3::X, [13.0, 10.0, 3.0], cx);
+                let along = Vec3::new(1.0, 0.0, tilt);
+                let up = Vec3::new(-tilt, 0.0, 1.0);
+                let past_y = block([0.0, -3.0, 6.0], up, along, [9.0, 3.0, 2.0], cx);
+                let body = boolean(&low, &past_x, BooleanOp::Union, cx).unwrap().body;
+                let body = boolean(&body, &past_y, BooleanOp::Union, cx).unwrap().body;
+                let edge = body.edges().find(|e| {
+                    let ends = [e.start().point(), e.end().point()];
+                    ends.iter()
+                        .all(|q| q.x.abs() < 1e-6 && q.y.abs() < 1e-6 && q.z < 5.9)
+                });
+                let edge = edge.unwrap();
+                let v = [edge.start(), edge.end()]
+                    .into_iter()
+                    .find(|v| (v.point().z - 5.5).abs() < 1e-6)
+                    .unwrap()
+                    .id();
+                let feet = edge.fins().map(|f| {
+                    let Surface::Plane(p) = body.face(f.face).unwrap().surface() else {
+                        panic!("no plane");
+                    };
+                    let along_x = Vec3::from(p.frame().z()).y.abs() > 0.5;
+                    let foot = if along_x { [1.2, 0.0] } else { [0.0, 1.2] };
+                    (f.face, Point3::new(foot[0], foot[1], 5.5))
+                });
+                let feet = <[_; 2]>::try_from(feet.collect::<Vec<_>>()).unwrap();
+                let read = |feet| {
+                    let mut budget = Budget::unlimited();
+                    past_support(&body, edge.id(), v, feet, &low, 1e-5, &mut budget, cx).unwrap()
+                };
+                let [a, b] = [feet, [feet[1], feet[0]]].map(read);
+                assert_eq!(a, b);
+                assert_eq!(a.is_ok(), one, "{tilt}: {a:?}");
+                if let Ok(found) = a {
+                    let (at, back) = found.unwrap();
+                    assert!((at.z - 6.0).abs() < 1e-9 && (back + Vec3::Z).length() < 1e-9);
+                }
+            });
+        }
+    }
+
+    /// A mouth that swells to 1.6 beside the edge and ends 0.5 from it takes a rail 1.2 off, which
+    /// so ends on the mouth and not at the plate; a flat mouth between the same ends doesn't reach
+    /// the rail, nor does the swollen one a rail 2 off.
+    #[test]
+    fn a_mouth_that_turns_back_takes_the_rail_on_the_way() {
+        const SWOLLEN: Option<[f64; 2]> = Some([13.0, 5.75]);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (mouth, width, ends) in [
+                (None, 1.2, true),
+                (SWOLLEN, 1.2, false),
+                (SWOLLEN, 2.0, true),
+            ] {
+                run(proofs, |cx| {
+                    let (body, edge, v, [side, _]) = waved(0.0, mouth, cx);
+                    let line = (Point3::new(0.0, 10.0, 5.5), -Vec3::Z);
+                    let mut budget = Budget::unlimited();
+                    let got = side_reached(&body, (side, edge, v), line, width, &mut budget, cx);
+                    let got = got.unwrap();
+                    assert_eq!(got.is_some(), ends, "{proofs:?} {width}");
+                    if let Some(face) = got {
+                        let n = crate::runout::outward(&body, face).unwrap();
+                        assert!((n + Vec3::Z).length() < 1e-9);
+                    }
+                });
+            }
+        }
+    }
+
+    /// The search of a side for the blended edge is paid use by use, also where none is it, and a
+    /// net's outline, box and poles before they are read. A grant one short and a stop on the way
+    /// end each.
+    #[test]
+    fn the_searches_and_reads_are_paid_for() {
+        let doc = Document::default();
+        let sides: u32 = 64;
+        let round = |k: u32| {
+            let a = f64::from(k % sides) * core::f64::consts::TAU / f64::from(sides);
+            Point2::new(9.0 * scx_num::fmath::cos(a), 9.0 * scx_num::fmath::sin(a))
+        };
+        let outline = (0..sides).map(|k| Segment::line(round(k), round(k + 1)));
+        let body = run(Proofs::Prove, |cx| {
+            let region = Region::new(outline.collect(), vec![], cx.doc.resolution()).unwrap();
+            let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(5.0));
+            scx_make::extrude(&region, &Frame::WORLD, span, cx)
+                .unwrap()
+                .body
+        });
+        let cap = body.faces().find(|f| f.uses().count() == 64).unwrap().id();
+        let upright = body
+            .edges()
+            .find(|e| e.fins().all(|f| f.face != cap))
+            .unwrap();
+        let (edge, v) = (upright.id(), upright.start().id());
+        let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        let net = twin.faces().find(|f| f.uses().count() == 64).unwrap().id();
+        let line = (upright.start().point(), Vec3::Z);
+        let search = |budget: &mut Budget, cx: &Cx<'_>| {
+            side_reached(&body, (cap, edge, v), line, 1.0, budget, cx).map(|f| f.is_some())
+        };
+        let read = |budget: &mut Budget, cx: &Cx<'_>| {
+            plane_of(&twin, net, Vec3::Z, 1e-5, budget, cx.stop).map(|p| p.is_some())
+        };
+        let asks: [(Read<'_>, bool, u64); 2] = [(&search, false, 64), (&read, true, 64 + 64 * 64)];
+        for (ask, found, least) in asks {
+            let call = |limit: u64, late: Option<usize>| {
+                let settings = Settings::new();
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let mut budget = Budget::new(limit);
+                if let Some(k) = late {
+                    *LATE.lock().unwrap() = Some((key(&stop), k));
+                }
+                let got = ask(&mut budget, &cx);
+                (got, budget.used())
+            };
+            let (got, work) = call(u64::MAX, None);
+            assert_eq!(got.unwrap(), found);
+            assert!(work >= least, "{work}");
+            for limit in [0, 40, work - 1] {
+                let (got, _) = call(limit, None);
+                assert!(
+                    matches!(got, Err(InsertError::Exhausted(_))),
+                    "{limit}: {got:?}"
+                );
+            }
+            let (got, used) = call(u64::MAX, Some(40));
+            assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
+            assert_eq!(used, 40);
+        }
     }
 }
