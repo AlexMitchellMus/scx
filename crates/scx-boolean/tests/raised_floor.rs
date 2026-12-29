@@ -193,3 +193,83 @@ fn a_pin_that_leans_by_a_hair_in_a_hole_a_hair_wider_joins_in_either_order() {
         }
     }
 }
+
+/// PF12137: a pin cut from the plate whose hole it fills, or the plate from the pin, where the walls lean
+/// by a hair and stay within the resolution. What the exact cut would take between them is thinner than
+/// that and stays, and the result says so with a bound no less than what the volume is off by. The pin is
+/// wider all round (the gap is a ring, `pi (R^2 - r^2)` by the thickness), or wider on one side by the
+/// height only.
+#[test]
+fn a_cut_that_leaves_a_hair_between_leaning_walls_says_so() {
+    let s = Sizes {
+        side: 12.0,
+        high: 1.5,
+        deep: 1.5,
+        r: 2.0,
+    };
+    let zone = Document::default().resolution().zone().mm();
+    let volume = |b: &Brep| {
+        let good = scx_mass::RelAccuracy::new(1e-12).unwrap();
+        let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
+        let v = scx_mass::volume(b, good, &mut scratch, &mut budget, &Stop::new());
+        v.unwrap().value
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let hole = s.rod(0.0, Vec3::X, 1.0, 3.5);
+        let plate = run(
+            &s.slab(0.0, 1.5),
+            &hole,
+            BooleanOp::Subtract,
+            proofs,
+            "plate",
+        );
+        for (lean, wider) in [(1e-6, 2e-6), (1e-7, 2e-6), (4e-6, 1e-6), (4e-6, -1e-6)] {
+            for way in [Vec3::X, Vec3::X * -1.0, Vec3::Y] {
+                let pin = Sizes {
+                    r: s.r + wider,
+                    ..s
+                };
+                let post = pin.rod(lean, way, 50.0, 100.0);
+                let ring = PI * (pin.r * pin.r - s.r * s.r) * 1.5;
+                // What of the pin is outside the hole, at height `z`: `lean z cos t + wider` where
+                // that is over nothing, by the round.
+                let steps = 400_u32;
+                let mut outside = 0.0;
+                for i in 0..steps {
+                    let z = 1.5 * (f64::from(i) + 0.5) / f64::from(steps);
+                    for k in 0..steps {
+                        let t = 2.0 * PI * (f64::from(k) + 0.5) / f64::from(steps);
+                        outside += (lean * z * scx_num::fmath::cos(t) + wider).max(0.0);
+                    }
+                }
+                outside *= 2.0 * PI * s.r * 1.5 / f64::from(steps * steps);
+                if wider > 1.5 * lean {
+                    assert!(
+                        (outside - ring).abs() <= 1e-3 * ring,
+                        "{outside} for {ring}"
+                    );
+                }
+                for (a, b, want) in [
+                    (&plate, &post, volume(&plate) - outside),
+                    (&post, &plate, volume(&post) - outside),
+                ] {
+                    let what = format!("{proofs:?}, lean {lean:e} along {way:?}, {wider:e} wider");
+                    let made = run(a, b, BooleanOp::Subtract, proofs, &what);
+                    let off = (volume(&made) - want).abs();
+                    let said: f64 = made.removed().iter().map(|x| x.bound).sum();
+                    // (the volumes themselves are read to 1e-12 of 1300)
+                    assert!(off <= said + 1e-8, "{what}: {off:e} off, {said:e} said");
+                    let most = 2.0 * PI * s.r * 1.5 * zone;
+                    assert!(off <= most, "{what}: {off:e} off");
+                    // (the bound counts the room it leaves beside the walls, three times as much in all)
+                    assert!(said <= 4.0 * most, "{what}: {said:e} said for {most:e}");
+                    assert!(
+                        made.removed().iter().all(|x| x.owed.is_none()),
+                        "{what}: {:?}",
+                        made.removed()
+                    );
+                }
+            }
+        }
+    }
+}

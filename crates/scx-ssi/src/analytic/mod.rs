@@ -204,6 +204,7 @@ mod turned;
 mod twin;
 
 pub use ball_post::seam_crossings;
+pub use coaxial::axis_off;
 pub use nodal::tangent_tee;
 use screw::On;
 use section::Order;

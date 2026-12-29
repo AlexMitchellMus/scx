@@ -1739,7 +1739,13 @@ fn selected(
             let by_piece = on
                 .iter()
                 .all(|&p| nets.of_piece(side, p, other).is_some_and(|b| b < zone));
-            if !by_piece && crate::guard::pair_depth(ops, dent.faces, toward) >= zone {
+            // (Two round walls that lean were read as one place over what they share alone: their
+            // whole boxes say more than parts them there.)
+            let thick = || match dent.deep {
+                Some(deep) => deep > zone,
+                None => crate::guard::pair_depth(ops, dent.faces, toward) >= zone,
+            };
+            if !by_piece && thick() {
                 continue;
             }
             let named = |p: &FaceId| warnings.iter().any(|w| w.entity == Entity::Face(*p));

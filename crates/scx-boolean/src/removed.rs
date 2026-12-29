@@ -59,7 +59,10 @@ pub(crate) struct Film {
 /// cells beside the lump differ in kind (a void lump between a void and a solid cell). The
 /// surfaces cross under the patch (the offset reads both signs), so the lump is a wedge, no
 /// face moved as a whole; where the surfaces stay on one side the film is a face that moved
-/// within the resolution, which is not a feature and is not read here.
+/// within the resolution, which is not a feature and is not read here, but for round walls that face
+/// each other and lean by a hair ([`leaning_rods`]): a post cut from a plate whose hole it fills with a
+/// hair over leaves the hole as it was, all round or on one side by the height, and that is said
+/// (PF12137). Walls on one axis are not read so yet.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Dent {
     /// `a`'s face, then `b`'s.
@@ -74,6 +77,8 @@ pub(crate) struct Dent {
     /// Where `a`'s face is planar, its normal: the direction from `a`'s surface toward `b`'s
     /// where `s >= 0`.
     pub(crate) normal: Option<Vec3>,
+    /// The most the two stand apart where they are read as one place, for leaning round walls.
+    pub(crate) deep: Option<f64>,
 }
 
 /// A pair stage 4 did not find coincident whose faces classification still read as one
@@ -217,24 +222,76 @@ pub(crate) fn films(
                 *slot = slot.or(dent(s, toward));
             }
         }
-        let shared = match ask.area {
-            Area::Shared(c) => shared_by(c, face_a),
-            Area::Bound(s) => s,
+        let shared = match &ask.area {
+            Area::Shared(c) => shared_by(c, face_a, Side::A),
+            Area::Bound(s) => s.clone(),
         };
         let area = shared.area;
         let normal = match face_a.surface() {
             Surface::Plane(pl) => Some(pl.frame().z().as_vec()),
             _ => None,
         };
+        // PF12137: two walls that lean part most, either way, at the ends of the heights they share,
+        // toward and away from the other's axis.
+        // (they face each other where the material of the two is on opposite sides in space)
+        let facing = match ask.same {
+            Some(same) => same == (material_back(ops.a, fa)? != b_back),
+            None => false,
+        };
+        let rods = facing
+            .then(|| leaning_rods(ops, [face_a, face_b], &shared))
+            .flatten();
+        // Round the turn what is between them averages to the radii's difference, so there is some of it on
+        // that side for sure, however small beside the rounding of a foot.
+        if let (Some(rods), Some(same)) = (&rods, ask.same) {
+            for (i, s) in [1.0, -1.0].into_iter().enumerate() {
+                if rods.wider * s >= 0.0
+                    && let (Some(slot), Some(c)) = (owner.get_mut(i), crossing.get_mut(i))
+                {
+                    *c = true;
+                    *slot = slot.or(dent(s, same));
+                }
+            }
+        }
+        // perf: at most four more feet on `b`'s face, for leaning walls the selection may leave a dent on.
+        for uv in rods.iter().flat_map(|r| &r.at) {
+            let p = face_a.surface().point(*uv);
+            let Some((s, toward)) = offset(face_a, face_b, Some(*uv), p, budget, stop)? else {
+                continue;
+            };
+            if s.abs() <= ask.film + feet_rounding([face_a, face_b], p) {
+                continue;
+            }
+            let i = usize::from(s < 0.0);
+            if let (Some(slot), Some(c)) = (owner.get_mut(i), crossing.get_mut(i)) {
+                *c = true;
+                *slot = slot.or(dent(s, toward));
+            }
+        }
         // PF3875: read where the surfaces cross under the patch (the offset is read on both
         // sides of `a`'s surface).
-        if crossing == [true; 2] && owner.iter().any(Option::is_some) {
+        if (crossing == [true; 2] || rods.is_some()) && owner.iter().any(Option::is_some) {
+            let mut volume = film_volume(ops, ask.faces, &shared, None);
+            // What nothing bounds from the one wall may be bounded from the other: a plate's flats are
+            // square to its hole and lean to the post.
+            // perf: the film's volume a second time, for leaning walls whose first is an estimate.
+            if let (Some(_), Some(_), Area::Shared(c)) = (volume.owed, &rods, &ask.area) {
+                let on_b = Shared {
+                    on_b: true,
+                    ..shared_by(c, face_b, Side::B)
+                };
+                let other = film_volume(ops, ask.faces, &on_b, None);
+                if other.owed.is_none() {
+                    volume = other;
+                }
+            }
             dents.push(Dent {
                 faces: ask.faces,
-                volume: film_volume(ops, ask.faces, &shared, None),
+                volume,
                 area,
                 owner,
                 normal,
+                deep: rods.map(|r| r.deep),
             });
         }
         let mut found = ways.into_iter().flatten().peekable();
@@ -262,6 +319,54 @@ pub(crate) fn films(
         }
     }
     Ok((out, dents))
+}
+
+/// Two round walls whose axes lean, over the heights they share.
+struct LeaningRods {
+    /// Where they part most, in `a`'s uv, as far as it is on what they share.
+    at: Vec<Point2>,
+    /// An upper bound on how far they part there, no more than the reach they were read as one at.
+    deep: f64,
+    /// How much farther out `b`'s radius is than `a`'s, along `a`'s normal.
+    wider: f64,
+}
+
+/// `faces` (`a`'s, then `b`'s) as [`LeaningRods`]; `None` for any other pair, for axes that run one way
+/// to a rounding, and where the shared outline is not known.
+fn leaning_rods(ops: Operands<'_>, faces: [Face<'_>; 2], shared: &Shared) -> Option<LeaningRods> {
+    let [Surface::Cylinder(c), Surface::Cylinder(w)] = faces.map(Face::surface) else {
+        return None;
+    };
+    let (z, y) = (c.frame().z().as_vec(), w.frame().z().as_vec());
+    if z.cross(y).length() <= gamma(8) {
+        return None;
+    }
+    let over = Extent2d::hull(shared.corners.iter().copied())?;
+    let (u, v) = (over.x_interval(), over.y_interval());
+    let deep = crate::footprint::rods_part([c, w], [v.min(), v.max()])
+        .min(crate::footprint::reach(ops, faces));
+    // A hair inside the outline, where its corners may be cut.
+    let inside = 1e-3 * v.length();
+    let mut at = Vec::new();
+    for h in [v.min() + inside, v.max() - inside] {
+        // `b`'s axis from `a`'s at that height.
+        let from = w.frame().origin() - (c.frame().origin() + z * h);
+        let off = from - y * (from.dot(z) / y.dot(z));
+        let r = c.radius().mm();
+        let turn = core::f64::consts::TAU * r;
+        let ahead = r * scx_num::fmath::atan2(
+            off.dot(c.frame().y().as_vec()),
+            off.dot(c.frame().x().as_vec()),
+        );
+        for u0 in [ahead, ahead + 0.5 * turn] {
+            let on = u0 + ((u.min() - u0) / turn).ceil() * turn;
+            if on <= u.max() {
+                at.push(Point2::new(on, h));
+            }
+        }
+    }
+    let wider = (w.radius().mm() - c.radius().mm()) * c.sense().sign();
+    Some(LeaningRods { at, deep, wider })
 }
 
 /// The pairs of `lone` pieces not among the coincident pairs `paired`, each asked once: at all
@@ -382,10 +487,10 @@ fn offset(
     Ok(Some(((at_b - at_a).dot(na), na.dot(nb) > 0.0)))
 }
 
-/// An upper bound on the area of what the pair shares, on `a`'s surface: each polygon's
+/// An upper bound on the area of what the pair shares, on the surface of `face`, its face of `side`: each polygon's
 /// area in uv (the shoelace sum, rounded up) times the largest area element `|S_u x S_v|`
 /// over its uv box ([`Surface::normal_over`], certified). A region given by points, or a
-/// polygon whose area element cannot be enclosed, counts the whole of `a`'s face over its uv
+/// polygon whose area element cannot be enclosed, counts the whole of the face over its uv
 /// box the same way; failing that the result is infinite (no bound is claimed).
 ///
 /// perf: on a cone, a ball, a torus or a net [`CELLS`]`^2` normal enclosures for each polygon, and for
@@ -393,10 +498,10 @@ fn offset(
 ///
 /// With it the pieces' corners, for what the walls beside it add across the
 /// film's thickness ([`film_volume`]).
-fn shared_by(c: &Coincidence, face_a: Face<'_>) -> Shared {
-    let surface = face_a.surface();
+fn shared_by(c: &Coincidence, face: Face<'_>, side: Side) -> Shared {
+    let surface = face.surface();
     let whole = || {
-        let b = face_a.uv_cover();
+        let b = face.uv_cover();
         Shared {
             area: b.map_or(f64::INFINITY, |b| area_over_cells(surface, b)),
             ..Shared::default()
@@ -407,19 +512,23 @@ fn shared_by(c: &Coincidence, face_a: Face<'_>) -> Shared {
         let SharedRegion::Polygon(o) = r else {
             return whole();
         };
+        let on = match side {
+            Side::A => &o.on_a,
+            Side::B => &o.on_b,
+        };
         let Some((b, e)) =
-            Extent2d::hull(o.on_a.iter().copied()).and_then(|b| Some((b, element(surface, b)?)))
+            Extent2d::hull(on.iter().copied()).and_then(|b| Some((b, element(surface, b)?)))
         else {
             return whole();
         };
-        let area = e * shoelace(&o.on_a);
+        let area = e * shoelace(on);
         // Where the area element varies its largest over a whole turn says far too much (PF7597): the
         // cells of the box round the polygon, where they say less.
         total.area += match surface {
             Surface::Plane(_) | Surface::Cylinder(_) => area,
             _ => area.min(area_over_cells(surface, b)),
         };
-        total.corners.extend(o.on_a.iter().copied());
+        total.corners.extend(on.iter().copied());
     }
     total.area *= 1.0 + gamma(4);
     total

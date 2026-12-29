@@ -153,16 +153,9 @@ impl Revolution {
         [p.dot(z) / z.norm_squared(), self.axis_off(other, v)]
     }
 
-    /// How far off this axis the place at height `v` of `other`'s axis stands, enclosed. The origins'
-    /// difference and `other`'s axis are each crossed with this axis by themselves, in exact products:
-    /// what is lost is a rounding of how far the axes part at the origins, never of how far away those
-    /// are (PF12136).
+    /// [`axis_off`] of the place at height `v` of `other`'s axis from this one.
     fn axis_off(&self, other: &Self, v: Ivl) -> Ivl {
-        let (o, c, z) = (self.axes.o, other.axes.o, self.axes.z);
-        let [x, y, h] = [(c.x, o.x), (c.y, o.y), (c.z, o.z)].map(|(c, o)| two_sum(c, -o));
-        let lost = Vec3::new(x.1, y.1, h.1).map(Ivl::from);
-        let (from, z_ivl) = (crossed(Vec3::new(x.0, y.0, h.0), z), z.map(Ivl::from));
-        (from + lost.cross(z_ivl) + crossed(other.axes.z, z) * v).norm() / z_ivl.norm()
+        axis_off((self.axes.o, self.axes.z), (other.axes.o, other.axes.z), v)
     }
 
     /// The heights of its extent that `other`'s axis runs along too, between the feet of `other`'s
@@ -1475,6 +1468,17 @@ impl OnAxis {
     }
 }
 
+/// How far off the line through `o` along `z` the place `c + w v` stands, enclosed. The origins'
+/// difference and `w` are each crossed with `z` by themselves, in exact products: what is lost is a
+/// rounding of how far the lines part at the origins, never of how far away those are (PF12136).
+#[must_use]
+pub fn axis_off((o, z): (Point3, Vec3), (c, w): (Point3, Vec3), v: Ivl) -> Ivl {
+    let [x, y, h] = [(c.x, o.x), (c.y, o.y), (c.z, o.z)].map(|(c, o)| two_sum(c, -o));
+    let lost = Vec3::new(x.1, y.1, h.1).map(Ivl::from);
+    let (from, z_ivl) = (crossed(Vec3::new(x.0, y.0, h.0), z), z.map(Ivl::from));
+    (from + lost.cross(z_ivl) + crossed(w, z) * v).norm() / z_ivl.norm()
+}
+
 /// `a x b` of the numbers as stored, enclosed: each part the difference of two exact products.
 fn crossed(a: Vec3, b: Vec3) -> Vec3<Ivl> {
     let part = |p: f64, q: f64, r: f64, s: f64| {
@@ -1701,6 +1705,8 @@ struct Stretch {
     /// How far the one's axis, put on the other's, moves its wall off itself over the cut heights, at
     /// most.
     wall: f64,
+    /// How far the axes surely part at an end of the heights where both walls stand all round.
+    parted: f64,
     radii: [f64; 2],
 }
 
@@ -1731,6 +1737,15 @@ impl Stretch {
         // Cylinders slide on themselves along the axis. The slide grows with the radius and moves no
         // wall: it only shifts one wall's heights against the other's, which `heights_met` puts back.
         let far = (ca.reach - q).max(cb.reach - r);
+        // A crossing is claimed by this, so it is bounded from below.
+        let parted = |of: &Revolution, on: &Revolution, [v, w]: [f64; 2]| {
+            let ends = [
+                Ivl::from(v) + Ivl::from(rise),
+                Ivl::from(w) - Ivl::from(rise),
+            ];
+            let [v, w] = ends.map(|v| on.axis_off(of, v).lo);
+            v.max(w)
+        };
         // A height read off the other's axis rounds by as much as its foot does.
         let blur = [(on_a, may_a), (on_b, may_b)]
             .map(|(sure, may)| (sure[0] - may[0]).max(may[1] - sure[1]));
@@ -1739,6 +1754,7 @@ impl Stretch {
             slide: rise + 0.5 * tilt * tilt * far + blur[0].max(blur[1]),
             rise,
             wall: axes_apart(&ca, &cb) + tilt * tilt * q.max(r),
+            parted: parted(ra, rb, on_a).min(parted(rb, ra, on_b)),
             cut: [ca, cb],
             radii: [q, r],
         })
@@ -1748,6 +1764,12 @@ impl Stretch {
     /// less than the radii do.
     fn clear(&self) -> bool {
         Ivl::difference(self.radii[1], self.radii[0]).mig() > round_up(self.wall)
+    }
+
+    /// Whether the walls surely cross there: the axes part by at least the radii's difference. Not the
+    /// contrary of [`Self::clear`]: where the rounding or the room at the ends leaves it open, neither.
+    fn crosses(&self) -> bool {
+        self.parted >= Ivl::difference(self.radii[1], self.radii[0]).mag()
     }
 }
 
@@ -1770,9 +1792,11 @@ impl Stretch {
 /// Whether the two cross there does not decide it: a post that stands clear in a hole a hair wider all the
 /// way down leaves a gap as thin as one that touches it, and on one axis such a pair is one wall. Refused
 /// here, it was one wall in the order that puts the shorter one on the longer one's axis and two in the
-/// other: a pin joined to the plate it stands in, or refused (PF12137). But such a pair has a step all
+/// other: a pin joined to the plate it stands in, or refused (PF12137). But a clear pair has a step all
 /// round that is built as it is, and by the lean's slide alone that step's rim may pass the tolerance on
-/// a wide wall: there it is read as before.
+/// a wide wall. So a slide that does not fit in the tolerance beside the distance takes a crossing that is
+/// proved ([`Stretch::crosses`]), not one that is only not disproved: walls of radius 20 leaning 3e-5
+/// over a tenth, 3.02e-6 apart, stand clear by 1e-8 and slide 6e-4. In doubt they are read as before.
 ///
 /// Both walls are cut to those heights and read there as any pair is ([`shared`], [`revolved`]). A
 /// place of one wall past them is farther than the tolerance from every place of the other, so what
@@ -1785,7 +1809,7 @@ fn one_over_stretch(
     zone: f64,
 ) -> Option<Closed<Intersection>> {
     let on = Stretch::of(ra, rb, tol)?;
-    if on.clear() && on.wall + on.rise > tol {
+    if on.wall + on.rise > tol && !on.crosses() {
         return None;
     }
     let Stretch {

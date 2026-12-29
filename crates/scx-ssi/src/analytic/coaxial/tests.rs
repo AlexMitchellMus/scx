@@ -360,17 +360,81 @@ fn walls_that_face_each_other_are_one_or_not_whichever_comes_first() {
             (0.1, 8_589_934_592.0, true),
         ] {
             let tall = leaning(angle, 2.0, out, [0.0, 100.0], false);
-            // (a height there is known to 1e-6 at best: a tenth of overlap is left open)
-            if high < 1.0 && out > 1e6 {
-                continue;
-            }
             let low = leaning(angle + lean, 2.0 + wider, out, [0.0, high], turned);
+            // (4e-6 slides walls of 2 by 8e-6, and 2^32 out an axis is stored to 5e-7 across and along:
+            // with that the tenth's distance and slide pass the resolution, and it is clear)
+            let one = one && !(high < 1.0 && out > 1e6);
             for got in in_both_orders(&tall, &low, true) {
-                assert_eq!(
-                    matches!(kind(&got), Kind::Coincident(_)),
-                    one,
+                let what = format!(
                     "{lean:e}, {wider:e} wider, {high} high, at {angle}, {out} out: {got:?}"
                 );
+                assert_eq!(matches!(kind(&got), Kind::Coincident(_)), one, "{what}");
+                if high < 1.0 && !one {
+                    assert!(matches!(got, Closed::Solved(Intersection::Empty)), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// PF11682: short walls whose own origins lie far down their axes, a tenth high beside one 100 high. All
+/// stand within 3.5e-6 of it and slide by 8e-6 at most, so they are one wall with it whether they cross
+/// it (3e-7 wider) or stand clear of it all round, in both orders. From 2^33 out the axes, read by
+/// taking a height that large off a place, seemed 1.9e-6 apart.
+#[test]
+fn a_short_wall_far_from_its_origin_is_one_with_the_wall_it_stands_by() {
+    for (angle, lean, out, wider) in [
+        (0.0, 4e-6, 0.0, 3e-6),
+        (0.0, 4e-6, 0.0, 3e-7),
+        (0.0, 4e-6, 200_000.0, 3e-6),
+        (0.0, 4e-6, 200_000.0, 3e-7),
+        (0.1, 1e-6, 4_294_967_296.0, 1e-6),
+        (0.1, 1e-6, 4_294_967_296.0, 3e-6),
+        (0.1, 1e-6, 8_589_934_592.0, 1e-6),
+        (0.1, 1e-6, 8_589_934_592.0, 3e-6),
+    ] {
+        // (the upright wall of the first four keeps its origin at its foot)
+        let far = if angle == 0.0 { 0.0 } else { out };
+        let tall = leaning(angle, 2.0, far, [0.0, 100.0], false);
+        let low = leaning(angle + lean, 2.0 + wider, out, [0.0, 0.1], false);
+        for got in in_both_orders(&tall, &low, true) {
+            assert!(
+                matches!(kind(&got), Kind::Coincident(_)),
+                "{lean:e}, {wider:e} wider, {out} out: {got:?}"
+            );
+        }
+    }
+}
+
+/// PF12137: a lean that slides two walls farther than the resolution makes them one only where they are
+/// proved to cross. A hole of radius 20 through a plate a tenth thick leans 3e-5, either way, on an
+/// upright pin 100 long, and slides by 6e-4. The axes part by 3e-6 at its top, and by 2.982e-6 where both
+/// walls stand all round. At 3.012e-6 wider and more every place of the hole's wall is outside the
+/// pin, `(20 + d) cos(3e-5) - 0.1 sin(3e-5) > 20`, though by 1e-8 alone: they are not one wall. The pin
+/// begins with the plate, or reaches through it.
+#[test]
+fn walls_that_slide_far_are_one_only_where_they_surely_cross() {
+    for (wider, one) in [
+        (2.98e-6, true),
+        (3.012e-6, false),
+        (3.020e-6, false),
+        (3.035e-6, false),
+        (3.040e-6, false),
+        (4e-6, false),
+    ] {
+        for lean in [3e-5, -3e-5] {
+            for pin in [[0.0, 100.0], [-50.0, 50.0]] {
+                let tall = leaning(0.0, 20.0, 0.0, pin, false);
+                for turned in [false, true] {
+                    let low = leaning(lean, 20.0 + wider, 0.0, [0.0, 0.1], turned);
+                    for got in in_both_orders(&tall, &low, true) {
+                        assert_eq!(
+                            matches!(kind(&got), Kind::Coincident(_)),
+                            one,
+                            "{lean:e}, {wider:e} wider, pin {pin:?}, turned {turned}: {got:?}"
+                        );
+                    }
+                }
             }
         }
     }
