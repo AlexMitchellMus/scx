@@ -178040,3 +178040,10 @@ A square bar swept up through a whole turn, the four edges its corners sweep rou
 - What an entity holds is read once for all bodies asked about.
 - Left (PF11599): a reference of the right kind in the right place to what is another body's is still followed.
 - Tests: scx-step `tests/write/occurrence_styles.rs`, `presentation/holds.rs` (topology and solids tried in every place of every entity). sampled: none. retries: none. slow-downs: none.
+
+## PF11485 as built (2026-12-29), PR #2414 (maxwxyz), part of #932: normals, colours and intensities of scan points
+- `write::Scan` has `normals`, `colours` (red, green, blue) and `intensities`, each a list as long as that of the points, or `None`. `None` writes no channel; a zero is a reading. Any of the seven combinations is one dataset: one channel its own entity (`POINT_CLOUD_DATASET_WITH_NORMALS`, `_WITH_COLOURS`, `_WITH_INTENSITIES`), several a complex instance. The three entities and `SCAN_DATA_SHAPE_REPRESENTATION` are the same in the long forms of editions 2, 3 and 4; edition 1 has none of them.
+- The reader gives all three back with their points. It makes a normal of unit length and leaves a zero one zero, so the length of the ratios handed in is not kept.
+- The caller's limit counts each point and each reading; the reader's own limit and `ReadOptions::limiting_scan_points` count points alone. Lengths and the limit are looked at before any list is walked, and the stop every 4,096 entries of each list while it is checked, copied for a split export and written.
+- Refused by name with the scan, the channel and the sample: a list shorter or longer than the points, a normal or intensity that is not finite. In edition 1 the whole scan is left out and listed, or refuses the file with the strict option.
+- Tests: scx-step `tests/write/scans.rs`. sampled: none. retries: none. slow-downs: none. Open: the scanner's record.
