@@ -819,6 +819,8 @@ pub(super) struct Chain {
     circle: Option<(Circle, bool)>,
     /// How far apart the ends of a circle drawn past a turn lie, which its form closes: at most a
     /// quarter of the resolution, and part of what the sheet states ([`LoftCertificate::through`]).
+    /// Between the ends as evaluated, so to the rounding of their coordinates; far from the origin,
+    /// where that is no longer small, the skin's own bound grows with it.
     closed: f64,
 }
 
@@ -1359,6 +1361,12 @@ fn written(
             // (skinned with its ends by `free_sheet`)
             Some(Condition::Square(..) | Condition::Round | Condition::Circles(_)) | None => {}
         }
+        // Closing a circle drawn past its start moved its end. A skin knows the closed rows only, so
+        // this is counted once the last one is made, whichever way that is.
+        let closed = rows.iter().map(|r| r.closed).fold(0.0, f64::max);
+        if closed > 0.0 {
+            made.through = round_up(made.through + closed);
+        }
         let mut points = points(&made.surface, [round, across], zone);
         let met = met_inside(&made.surface, rows, round, zone)?;
         let mut us = bounds(&made.surface, ParamAxis::U);
@@ -1896,7 +1904,7 @@ pub(super) struct FreeSheet {
     pub(super) wires: CompatibleCurves<3>,
     /// Their parameters across the sheet.
     pub(super) v: Vec<f64>,
-    /// The skin.
+    /// The skin; its bound is from the rows, without what closing them moved ([`Row::closed`]).
     pub(super) made: Skinned<3>,
     /// Whether the last row is the first, the sheet closing across them.
     across: bool,
@@ -2028,7 +2036,7 @@ fn free_sheet(
         _ => [None, None],
     };
     let mut leave = |v: &[f64], ends: [bool; 2]| skin_chord_ends(&wires, v, ends, degree);
-    let (v, mut made, owed) = skinned(
+    let (v, made, owed) = skinned(
         &wires,
         planes.as_deref(),
         round,
@@ -2058,11 +2066,6 @@ fn free_sheet(
             .then_some(&mut leave as &mut ChordEnds<'_>),
         stop,
     )?;
-    // Closing a circle drawn past its start moved its end.
-    let closed = rows.iter().map(|r| r.closed).fold(0.0, f64::max);
-    if closed > 0.0 {
-        made.through = round_up(made.through + closed);
-    }
     Ok(FreeSheet {
         wires,
         v,

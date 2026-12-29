@@ -324,6 +324,10 @@ fn uncounted(radius: f64) -> f64 {
 /// An arc longer than a turn is one turn where its own `ends` lie at most `most` apart, whatever
 /// angle that is on its radius, and it is of no more than [`MAX_TURNS`]. Any other has no form: it
 /// runs on past its start, and only what it has over a turn would be built.
+///
+/// The distance is between the ends as evaluated, not the chord of the overrun: far from the origin
+/// it is rounded as the coordinates are, and an arc near the limit may close there and not at home
+/// (at 2^33 mm, where they are 1.9e-6 mm apart, a chord of 2.525e-6 mm is measured as 1.9e-6).
 fn from_start(
     x: Vec3,
     y: Vec3,

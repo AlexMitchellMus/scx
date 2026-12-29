@@ -16,13 +16,14 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Finding, Scope};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::loft::{
-    DraftMiss, End, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, LoftSheet,
-    MAX_SECTION_CURVES, Section, SectionCurve, SectionPoint, loft, loft_open, loft_sheet,
+    DraftMiss, End, Leave, LeaveRule, Leaves, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal,
+    LoftSheet, MAX_SECTION_CURVES, Section, SectionCurve, SectionPoint, loft, loft_capped,
+    loft_capped_loops, loft_open, loft_sheet, loft_sheet_round, loft_sheet_with_corners,
     loft_sheet_with_ends, loft_strip_without_area, loft_uncapped,
 };
 use scx_make::{Made, MakeError, PatchSide, Span};
@@ -96,7 +97,7 @@ fn made(sections: &[Vec<PatchSide>], degree: usize, scope: Scope) -> Made<LoftSh
     let m = loft_sheet(
         sections,
         degree,
-        [scx_make::loft::Leave::default(); 2],
+        [Leave::default(); 2],
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
@@ -122,7 +123,7 @@ fn refused(sections: &[Vec<PatchSide>], degree: usize) -> LoftRefusal {
     refusal(loft_sheet(
         sections,
         degree,
-        [scx_make::loft::Leave::default(); 2],
+        [Leave::default(); 2],
         &mut PlainCx::new().cx(&Document::default()),
     ))
 }
@@ -464,7 +465,7 @@ fn sections_meeting_at_a_joint_split_the_sheet() {
         let m = loft_sheet(
             sections,
             degree,
-            [scx_make::loft::Leave::default(); 2],
+            [Leave::default(); 2],
             &mut PlainCx::new().cx(&Document::default()),
         )
         .unwrap();
@@ -699,6 +700,150 @@ fn a_hair_past_a_turn_closes_by_the_distance_of_its_ends() {
     }
 }
 
+/// What closing a ring drawn past a turn moved is stated once, whichever skin the sheet ends up
+/// with: turned or stretched at one end or at both, by either rule, `over` mm past on either ring.
+#[test]
+fn a_leave_keeps_what_closing_a_ring_moved() {
+    let leave = |angle, strength| Leave { angle, strength };
+    let free = Leave::default();
+    let most = 2.5e-6;
+    // (a cone states what a ring leaves open for its rims too)
+    let nets = Settings::new().with_geometry_promotion_disabled(true);
+    let (doc, stop) = (Document::default(), Stop::new());
+    for ends in [
+        [free, free],
+        [leave(0.0, 0.9), free],
+        [leave(0.0, 1.1), free],
+        [free, leave(0.0, 0.9)],
+        [leave(0.0, 1.1), leave(0.0, 0.9)],
+        [leave(0.1, 1.0), free],
+        [leave(0.1, 1.0), leave(0.1, 1.1)],
+    ] {
+        for rule in [LeaveRule::AlongEnd, LeaveRule::ControlPoints] {
+            let sheet = |over: [f64; 2]| {
+                loft_sheet(
+                    &[
+                        vec![arc(20.0, 0.0, 0.0, TAU + over[0] / 20.0)],
+                        vec![arc(8.0, 16.0, 0.0, TAU + over[1] / 8.0)],
+                    ],
+                    3,
+                    Leaves::from(ends).with_rule(rule),
+                    &mut Cx::new(&doc, &nets, &mut Scratch::new(), &stop, &NoTrace),
+                )
+            };
+            let whole = sheet([0.0; 2]).unwrap();
+            let own = whole.faces.certificate.through;
+            assert!(own < 1e-11, "{ends:?} {rule:?}: {own}");
+            let area = area_of(&whole.body);
+            if ends.iter().all(|e| e.angle == 0.0) {
+                near(area, 560.0 * PI, 1e-9);
+            }
+            for over in [2e-7, 2e-6, 0.99 * most] {
+                for on in [[over, 0.0], [0.0, over], [over, over / 2.0]] {
+                    let m = sheet(on).unwrap();
+                    clean(&m.body, Scope::Full);
+                    near(area_of(&m.body), area, 1e-9);
+                    once(m.faces.certificate.through, over, own);
+                }
+            }
+            for (section, on) in [[1.01 * most, 0.0], [0.0, 1.01 * most]]
+                .into_iter()
+                .enumerate()
+            {
+                let named = LoftRefusal::Form { section, curve: 0 };
+                assert_eq!(refusal(sheet(on)), named, "{ends:?} {rule:?}");
+            }
+        }
+    }
+}
+
+/// `through` states the `over` mm a ring was closed by, once, beside the `own` bound of the sheet
+/// through whole rings.
+#[track_caller]
+fn once(through: f64, over: f64, own: f64) {
+    // (the length is stored to a last place of a turn, 2e-14 mm on these rings)
+    let stated = over - 1e-12..=over + 2.0 * own + 1e-12;
+    assert!(stated.contains(&through), "{over} {own}: {through}");
+}
+
+/// The other makers of sheets and solids through given curves state it too.
+#[test]
+fn every_loft_of_given_rings_states_what_closing_one_moved() {
+    let over = 2e-6;
+    let doc = Document::default();
+    // Rings of a cone, one of them drawn `over` past.
+    let rings = |count: usize, long: usize, over: f64| -> Vec<Vec<PatchSide>> {
+        (0..count)
+            .map(|k| {
+                let r = 20.0 - k as f64;
+                let past = if k == long { over / r } else { 0.0 };
+                vec![arc(r, 2.0 * k as f64, 0.0, TAU + past)]
+            })
+            .collect()
+    };
+    let square = LoftEnd::Square {
+        weight: 1.0,
+        order: 1,
+    };
+    let ended = |s: &[Vec<PatchSide>], ends| {
+        let m = loft_sheet_with_ends(s, ends, &mut PlainCx::new().cx(&doc)).unwrap();
+        m.faces.certificate.through
+    };
+    let cornered = |s: &[Vec<PatchSide>]| {
+        let m = loft_sheet_with_corners(s, &[3], &mut PlainCx::new().cx(&doc)).unwrap();
+        m.faces.certificate.through
+    };
+    let capped = |s: &[Vec<PatchSide>]| {
+        let m = loft_capped(s, 3, &mut PlainCx::new().cx(&doc)).unwrap();
+        m.faces.certificate.through
+    };
+    for long in [0, 1] {
+        let two = |over| rings(2, long, over);
+        for ends in [[square; 2], [square, LoftEnd::Free], [LoftEnd::Free; 2]] {
+            once(ended(&two(over), ends), over, ended(&two(0.0), ends));
+        }
+        once(capped(&two(over)), over, capped(&two(0.0)));
+    }
+    for long in [0, 3, 6] {
+        let seven = |over| rings(7, long, over);
+        once(cornered(&seven(over)), over, cornered(&seven(0.0)));
+    }
+
+    // A hole's ring: its own walls state it, not the outer loop's.
+    let holed = |over: f64| {
+        let at = |r, z, over: f64| vec![arc(r, z, 0.0, TAU + over / r)];
+        let sections = [0.0, 10.0].map(|z| [at(20.0, z, 0.0), at(5.0, z, over)]);
+        let m = loft_capped_loops(&sections, 3, &mut PlainCx::new().cx(&doc)).unwrap();
+        let hole = m.faces.holes[0].certificate.through;
+        [m.faces.certificate.through, hole]
+    };
+    let ([outer, hole], [own_outer, own_hole]) = (holed(over), holed(0.0));
+    assert_eq!(outer, own_outer);
+    once(hole, over, own_hole);
+
+    // Round a ring of stations and back to the first.
+    let round = |long: usize, over: f64| {
+        let stations: Vec<Vec<PatchSide>> = (0..=8_usize)
+            .map(|k| {
+                let (sin, cos) = fmath::sin_cos(TAU * (k % 8) as f64 / 8.0);
+                let out = Vec3::new(cos, sin, 0.0);
+                let way = Vec3::new(-sin, cos, 0.0);
+                let frame = Frame::new(Point3::ORIGIN + out * 40.0, way, out).unwrap();
+                let c = Circle::new(frame, Length::from_mm(3.0), Sense::Forward).unwrap();
+                let past = if k == long { over / 3.0 } else { 0.0 };
+                let on = Extent1d::new(0.0, TAU + past).unwrap();
+                vec![PatchSide::new(Curve::Circle(c), on)]
+            })
+            .collect();
+        let m = loft_sheet_round(&stations, 3, &mut PlainCx::new().cx(&doc)).unwrap();
+        clean(&m.body, Scope::Full);
+        m.faces.certificate.through
+    };
+    for long in [0, 2] {
+        once(round(long, over), over, round(long, 0.0));
+    }
+}
+
 /// A turn begun at 1e9 is stored 5.6e-8 rad long. It closes, and what that moves is stated: on
 /// circles of one radius, which stay a spline.
 #[test]
@@ -725,9 +870,6 @@ fn a_turn_stored_long_closes_and_states_it() {
 
 #[test]
 fn a_sheet_needs_two_whole_coaxial_circles_for_a_cone() {
-    use scx_brep::op::{Cx, NoTrace, Settings};
-    use scx_make::loft::Leave;
-
     let rings = [
         whole_circle(0.0, 0.0, 20.0, false),
         whole_circle(0.0, 16.0, 8.0, false),
@@ -912,7 +1054,7 @@ fn a_closed_sheet_is_the_solid_loft_s_walls() {
         let (mut plain, document) = (PlainCx::new(), Document::default());
         let cx = &mut plain.cx(&document);
         let back = MakeError::Loft(LoftError::Refused(LoftRefusal::BackThroughEnd));
-        let sheet = loft_sheet(&sheet, 3, [scx_make::loft::Leave::default(); 2], cx);
+        let sheet = loft_sheet(&sheet, 3, [Leave::default(); 2], cx);
         assert_eq!(sheet.unwrap_err(), back);
         let solid = loft(&body, &Loft::new(), cx);
         if count == 3 {
@@ -1974,7 +2116,7 @@ fn loft_strip_without_area_finds_curves_on_one_line() {
     let ruled = loft_sheet(
         &[ell(0.0), ell(10.0)],
         1,
-        [scx_make::loft::Leave::default(); 2],
+        [Leave::default(); 2],
         &mut PlainCx::new().cx(&Document::default()),
     );
     assert!(ruled.is_err(), "{ruled:?}");
@@ -2127,7 +2269,7 @@ fn a_bulge_past_the_line_opposite_is_folded() {
             let touch = loft_sheet(
                 &bulge(top, w),
                 degree,
-                [scx_make::loft::Leave::default(); 2],
+                [Leave::default(); 2],
                 &mut PlainCx::new().cx(&Document::default()),
             );
             let touch = touch.unwrap();
@@ -2147,7 +2289,7 @@ fn asked(sections: &[Vec<PatchSide>]) -> Result<Made<LoftSheet>, MakeError> {
     loft_sheet(
         sections,
         1,
-        [scx_make::loft::Leave::default(); 2],
+        [Leave::default(); 2],
         &mut PlainCx::new().cx(&Document::default()),
     )
 }
