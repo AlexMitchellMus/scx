@@ -107,7 +107,7 @@ pub struct ClosedGap {
 
 /// How an `ARC` runs by its two angles, in degrees.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Turn {
+pub struct Turn {
     /// Where it starts, within a turn of 0.
     pub from: f64,
     /// How far it runs counter-clockwise from there, above 0. An arc short of its turn by less than
@@ -119,8 +119,8 @@ pub(crate) struct Turn {
 }
 
 impl Turn {
-    /// The turn of an arc written from one angle to the other. `None` for angles written closer
-    /// than [`ANGLE_ROUNDING`]: no arc.
+    /// The turn of an arc from two angles in degrees. `None` when the angles as written differ by
+    /// less than `1e-9` degrees, or one is not a finite number: no arc.
     ///
     /// The angles are directions: each is brought within a turn by itself, exactly, so any number
     /// of turns more or less changes nothing, but where the two directions agree. Angles written
@@ -129,8 +129,10 @@ impl Turn {
     /// nearly whole, as they are written: 0 to 360.00000000000006 is 5.7e-14 long, and
     /// 360.00000000000006 to 0 leaves 5.7e-14 out. How long that is in the sketch is for the
     /// radius to say, so no angle is too small to tell here.
-    pub(crate) fn of([from, to]: [f64; 2]) -> Option<Self> {
-        if (to - from).abs() < ANGLE_ROUNDING {
+    #[must_use]
+    pub fn of([from, to]: [f64; 2]) -> Option<Self> {
+        // each by itself: the difference of two finite angles may be past the largest number
+        if !(from.is_finite() && to.is_finite()) || (to - from).abs() < ANGLE_ROUNDING {
             return None;
         }
         let (start, end) = (from % 360.0, to % 360.0);
@@ -152,7 +154,8 @@ impl Turn {
     }
 
     /// Whether it is a whole turn as written.
-    pub(crate) fn is_whole(&self) -> bool {
+    #[must_use]
+    pub fn is_whole(&self) -> bool {
         self.left_out == 0.0
     }
 }

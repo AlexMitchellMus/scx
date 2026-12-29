@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 4: reading DXF to planar geometry (research 79 §4, DX1 and DX2).
 
-**Layer:** 4 · **Path:** `scx_dxf` · **Depends on:** [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-planar`](scx-planar.md) · **Public items:** 113 (113 with a doc comment)
+**Layer:** 4 · **Path:** `scx_dxf` · **Depends on:** [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-planar`](scx-planar.md) · **Public items:** 116 (116 with a doc comment)
 
 ### Entry-point functions
 
@@ -99,6 +99,9 @@
 | `Transform2::apply` | `fn apply(&self, p: Point2) -> Point2` | [place.rs](../../crates/scx-dxf/src/place.rs) | The image of the point `p`. |
 | `Transform2::apply_vec` | `fn apply_vec(&self, v: Vec2) -> Vec2` | [place.rs](../../crates/scx-dxf/src/place.rs) | The image of the vector `v` (no translation). |
 | `Transform2::then` | `fn then(&self, outer: &Self) -> Self` | [place.rs](../../crates/scx-dxf/src/place.rs) | This map, then `outer`. |
+| `scx_dxf::Turn` | `struct Turn` | [space.rs](../../crates/scx-dxf/src/space.rs) | How an `ARC` runs by its two angles, in degrees. |
+| `Turn::of` | `fn of([from, to]: [f64; 2]) -> Option<Self>` | [space.rs](../../crates/scx-dxf/src/space.rs) | The turn of an arc from two angles in degrees. `None` when the angles as written differ by less than `1e-9` degrees, or one is not a finite number: no arc. |
+| `Turn::is_whole` | `fn is_whole(&self) -> bool` | [space.rs](../../crates/scx-dxf/src/space.rs) | Whether it is a whole turn as written. |
 | `scx_dxf::TurnEnds` | `enum TurnEnds` | [model.rs](../../crates/scx-dxf/src/model.rs) | What `Entity::close_circle` tells of an `ARC`'s ends, for the import report. |
 | `scx_dxf::Units` | `enum Units` | [units.rs](../../crates/scx-dxf/src/units.rs) | What the file says its drawing units are. |
 | `Units::from_code` | `fn from_code(code: i64) -> Self` | [units.rs](../../crates/scx-dxf/src/units.rs) | The units `$INSUNITS = code` names. |
@@ -190,6 +193,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_dxf::SplineSource` | `SplineSource` | [model.rs](../../crates/scx-dxf/src/model.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::Tokens` | `Tokens` | [tokens.rs](../../crates/scx-dxf/src/tokens.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::Transform2` | `Transform2` | [place.rs](../../crates/scx-dxf/src/place.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
+| `scx_dxf::Turn` | `Turn` | [space.rs](../../crates/scx-dxf/src/space.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::TurnEnds` | `TurnEnds` | [model.rs](../../crates/scx-dxf/src/model.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::Units` | `Units` | [units.rs](../../crates/scx-dxf/src/units.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::Unsupported` | `Unsupported` | [error.rs](../../crates/scx-dxf/src/error.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
