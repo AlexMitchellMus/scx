@@ -178106,19 +178106,23 @@ A shaft of 15 between flats at x = 6 and x = -3, the edge at x = 6 chamfered 1.8
 ## PF11837 as built (12-29): a tread raised over a many-sided post, slower since PF10982
 
 - **The fault.** A step's tread raised by 6 past a post of n sides standing on it, the riser used up: 3 to 6 times slower than before PF10982, at 100, 400 and 1,600 sides. The post's top goes along, its sides close and are out of the raw offset, which then lies on 8 planes. The riser turns round, so the body as given is read together with the raw offset (`planar::Given`), and each plane of the body as given that the raw offset has nothing on was read in full as well: n + 2 more planes, each cutting every loop of both. A tread lowered past a many-sided pit, with the ledge beside it, did the same. `offset_faces`, `move_faces` and `replace_faces` all go through it.
-- **The rule** (`planar/idle.rs`). On such a plane only a loop of the body as given can part what is left, and it changes nothing where the raw offset is stock on both sides of it and the faces go out, or none and they go in. The raw offset is the same all over the hull of a loop's corners where each of its polygons stands apart from the loop's box or keeps the corners on one side. Loops that nothing touches and that share a corner are in one part of space, so one winding number (solid angles) does for all of them. A loop that may be cut, or whose winding number is not plain, has its plane read in full as before.
-- **Work and time**, `offset_faces`, Prove, median of 7, one CI runner each (the last one about 8 % slower than the others by the rows with nothing changed), before PF10982 | with it | now:
+- **The rule** (`planar/idle.rs`). On such a plane only a loop of the body as given can part what is left, and it changes nothing where the raw offset is stock on both sides of it and the faces go out, or none and they go in. The raw offset is the same all over the hull of a loop's corners where none of its polygons cuts the hull, and one winding number there tells it. In doubt the plane is read in full as before.
+  - *Clear* of a polygon: their boxes are two zones apart, or all the loop is on one side of the polygon's plane by two zones more than the polygon's own corners stand off that plane and rounding can make. The point asked at is a corner of the loop as stored: the middle of 1,600 corners at 2^30 is rounded by more than a gap of 2.4e-5 (t2 1386R). Such loops that share a corner are in one part of space, so one winding number does for all of them.
+  - *Touched* by it: the same, but for a strip of the loop's plane that is less than a 64th of a zone wide, by the angle of the two planes. A loop that goes past a polygon's plane by less than the zone is not such a one: a rectangle leaning by 2e-4 over 6 mm and past a block's top by 9e-6 has 0.26 mm of its width outside (t2 1386R).
+  - The winding number is the sum of solid angles over the polygons of the loop's own solid, asked only where they close by themselves; the rounding of each angle is summed with it.
+- **Work and time**, `offset_faces`, Prove, median of 7; before PF10982 on one CI runner, the other two on two of one speed:
 
 | body | before | with PF10982 | now |
 |---|---|---|---|
-| post of 6 | 7,188; 0.57 ms | 45,140; 1.12 ms | 19,644; 0.88 ms |
-| post of 100 | 164,638; 3.03 ms | 1,635,336; 10.1 ms | 239,894; 3.99 ms |
-| post of 400 | 2,321,938; 17.8 ms | 21,171,484; 84.4 ms | 3,056,370; 21.3 ms |
-| post of 1,600 | 36,151,138; 189 ms | 319,924,422; 1,097 ms | 46,632,626; 208 ms |
-| pit of 6 | 7,764; 0.58 ms | 43,457; 1.11 ms | 21,311; 0.87 ms |
-| pit of 100 | 169,538; 3.15 ms | 1,533,665; 9.73 ms | 327,101; 4.51 ms |
-| pit of 400 | 2,340,638; 19.0 ms | 19,752,103; 78.9 ms | 4,337,897; 29.7 ms |
-| pit of 1,600 | 36,225,038; 210 ms | 297,566,033; 1,011 ms | 66,937,817; 341 ms |
+| post of 6 | 7,188; 0.57 ms | 45,140; 1.05 ms | 19,787; 0.74 ms |
+| post of 100 | 164,638; 3.03 ms | 1,635,336; 9.53 ms | 240,601; 3.38 ms |
+| post of 400 | 2,321,938; 17.8 ms | 21,171,484; 80.5 ms | 3,058,877; 18.2 ms |
+| post of 1,600 | 36,151,138; 189 ms | 319,924,422; 1,050 ms | 46,642,333; 182 ms |
+| pit of 6 | 7,764; 0.58 ms | 43,457; 1.04 ms | 21,450; 0.76 ms |
+| pit of 100 | 169,538; 3.15 ms | 1,533,665; 9.23 ms | 327,804; 3.90 ms |
+| pit of 400 | 2,340,638; 19.0 ms | 19,752,103; 75.1 ms | 4,340,400; 25.4 ms |
+| pit of 1,600 | 36,225,038; 210 ms | 297,566,033; 967 ms | 66,947,520; 298 ms |
 
-- **What is left over the time before.** With the riser staying the work is 46.3 million at 1,600 sides against 36.2, in the same time: polygons read for each sample were not charged before, and what is left of a face that may close is now read. With the riser used up the body as given is cut by the raw offset's own 8 planes, which is most of the rest on a small body. Over a pit its floor and the tread's old hole stand above the new tread, and each piece there is read against both outlines: up to half as much time again at 1,600 sides. That is what PF10982's rule needs, by the way a loop is read here, corner by corner.
-- Tests: `swallowed_post.rs` (volumes by hand, all three operations, both modes; the work with the riser used up against that with it staying), `planar/idle.rs` (the verdicts, every short grant, the stop). sampled: none. retries: none.
+- **What is left over the time before.** With the riser staying the work is 46.3 million at 1,600 sides against 36.2, in the same time: polygons read for each sample were not charged before, and what is left of a face that may close is now read. With the riser used up the body as given is cut by the raw offset's own 8 planes, which is most of the rest on a small body. Over a pit its floor and the tread's old hole stand above the new tread, and each piece there is read against both outlines, corner by corner: up to about 1.6 times the time before (row PF11912).
+- **Checked against the full reading:** every loop told so also had its plane read in full, over 472 tests of the crate and a sweep of 4,800 moves (leaning posts and pits, tilted caps from 0 to 1e-3 off the tread's end, turned, up to 1e7 out): 31,690 loops, no face on any of their planes. The sweep's 4,800 answers are those of main, one by one.
+- Tests: `swallowed_post.rs` (volumes by hand, all three operations, both modes; the work with the riser used up against that with it staying), `planar/idle.rs` (the verdicts, both cases of t2, a solid open by itself, 40,000 random loops near the sides of a turned block up to 1e7 out, every short grant, a stop inside a long loop). sampled: none. retries: none.
