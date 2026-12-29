@@ -232,11 +232,17 @@ impl Build<'_> {
         Ok(units)
     }
 
-    /// The open edge `e`. Out of budget where a share ran out on any pair or touch of the edge
-    /// stage, this edge's or another's (an edge not cut at a vertex leaves its partners open):
-    /// with more the sheets may close. Else undecided when a test of this one was left open by
-    /// precision, and refused otherwise.
+    /// The open edge `e`. Along seams given ([`crate::stitch_along`]) an edge known to be free
+    /// ([`Self::free`]) is named before anything untold: no budget closes the sheets. Else out
+    /// of budget where a share ran out on any pair or touch of the edge stage, this edge's or
+    /// another's (an edge not cut at a vertex leaves its partners open): with more the sheets may
+    /// close. Else undecided when a test of this one was left open by precision, and refused
+    /// otherwise.
     fn open(&self, e: EdgeId, left: &[Left]) -> StitchError {
+        if let Some(free) = self.free(left) {
+            let (operand, edge) = self.name_edge(free);
+            return not_solid(operand, Entity::Edge(edge), SolidFault::Open);
+        }
         if let Some(spent) = crate::report::spent(left) {
             return spent.into();
         }
@@ -250,6 +256,31 @@ impl Build<'_> {
         } else {
             not_solid(operand, Entity::Edge(edge), SolidFault::Open)
         }
+    }
+
+    /// The first edge of one face that stays so whatever the tests left open would tell, where
+    /// the sheets are joined along seams given alone: each of those is told by itself and no edge
+    /// is cut, so only an edge named in `left` may still get a partner. `None` in any other
+    /// stitch, where a cut or a merged end that was not told leaves other edges open.
+    // perf: one walk over the edges, only where the sheets do not close
+    fn free(&self, left: &[Left]) -> Option<EdgeId> {
+        self.seams?;
+        let mut untold: BTreeSet<EdgeId> = BTreeSet::new();
+        for l in left {
+            untold.insert(l.edge());
+            match l {
+                Left::Ambiguous { partners, .. } => untold.extend(partners),
+                Left::Undecided { with, .. } => {
+                    if let Entity::Edge(x) = with {
+                        untold.insert(*x);
+                    }
+                }
+            }
+        }
+        (self.draft.edges())
+            .filter(|e| matches!(e.shape(), Some(EdgeShape::Curve { .. })))
+            .find(|e| e.fins().count() == 1 && !untold.contains(&e.id()))
+            .map(scx_brep::Edge::id)
     }
 
     fn not_orientable(&self, e: EdgeId) -> StitchError {

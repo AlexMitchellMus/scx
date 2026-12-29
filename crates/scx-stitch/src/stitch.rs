@@ -167,7 +167,10 @@ impl Seam {
 ///
 /// # Errors
 ///
-/// As [`stitch`].
+/// As [`stitch`]. For [`Want::Solid`] an open edge that no test left untold is
+/// [`SolidFault::Open`](crate::SolidFault::Open), also where a share of the budget ran out on
+/// another seam: each seam is told by itself, so no budget closes the sheets, and a caller that
+/// takes sheets too may ask for them.
 pub fn stitch_along(
     sheets: &[&Brep],
     seams: &[Seam],
