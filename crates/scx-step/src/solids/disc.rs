@@ -24,7 +24,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::{Point2, UnitVec2};
-use scx_num::vector3d::{Point3, UnitVec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_p21::{Exchange, P21Error};
 use scx_planar::{Region, Segment};
@@ -180,6 +180,11 @@ impl Disc {
             lean = lean.max(off);
             if lean > near - moved {
                 return Err(kind());
+            }
+            // So does a line from the way that its ends, as they are rounded, are from one another.
+            lean = lean.max(tilt(&s.piece) * radius);
+            if lean.is_nan() || lean > near - moved {
+                return Err(fault(s.entity, DirectrixFault::Unsure));
             }
         }
         moved += lean;
@@ -354,6 +359,60 @@ fn leaning(piece: &CurvePiece, circle: &Circle) -> Option<f64> {
         }
     }
     Some(most)
+}
+
+/// The greatest angle that the ends of `piece`, where it is straight, may lean it by for what they are
+/// rounded by: the shorter it is, the more. Any angle where they do not tell its way at all.
+///
+/// Each coordinate is rounded by itself, so one that is zero all along leans nothing.
+fn tilt(piece: &CurvePiece) -> f64 {
+    let [from, to] = piece.ends();
+    // The largest numbers that each coordinate of the end at `t` was made of.
+    let made_of = |t: f64| match &piece.curve {
+        Curve::Line(line) => {
+            let along = line.direction().map(|d| (d * t).abs());
+            Some(line.origin().to_vec().map(f64::abs) + along)
+        }
+        Curve::Nurbs(n) if n.degree() == 1 => {
+            let knots = n.knots();
+            let next = knots.partition_point(|k| *k <= t);
+            let on = next.checked_sub(1).and_then(|k| knots.get(k)) == Some(&t);
+            // A point of the file itself.
+            if on && n.weights().is_none() {
+                return Some(Vec3::ZERO);
+            }
+            let end = next.min(n.points().len()).max(2);
+            let Some([p, q]) = n.points().get(end - 2..end) else {
+                return Some(Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY));
+            };
+            let [p, q] = [p, q].map(|p| Point3::from_array(*p).to_vec().map(f64::abs));
+            Some(p + q)
+        }
+        _ => None,
+    };
+    let ends = made_of(piece.range.min()).zip(made_of(piece.range.max()));
+    let Some((a, b)) = ends else {
+        return 0.0;
+    };
+    let Some(way) = (to - from).normalized() else {
+        return f64::INFINITY;
+    };
+    let (way, most) = (way.as_vec(), a + b);
+    let off: f64 = [
+        (most.x, fmath::hypot(way.y, way.z)),
+        (most.y, fmath::hypot(way.z, way.x)),
+        (most.z, fmath::hypot(way.x, way.y)),
+    ]
+    .into_iter()
+    .filter(|(_, across)| *across > 0.0)
+    .map(|(most, across)| most * across)
+    .sum();
+    let part = off * 4.0 * f64::EPSILON / from.distance(to);
+    if part < 1.0 {
+        fmath::asin(part)
+    } else {
+        f64::INFINITY
+    }
 }
 
 /// Where `piece` starts.

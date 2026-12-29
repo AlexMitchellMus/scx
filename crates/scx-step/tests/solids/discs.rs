@@ -2450,6 +2450,90 @@ fn a_wide_disc_along_a_short_far_line() {
     }
 }
 
+/// How far a wide disc leans depends on how long the part is that is swept, not on how little its ends
+/// are off: along one that is little longer than the zone both caps are square to it all over, also
+/// where it is the start of a longer one. The vertices of the rims do not show it, only the planes.
+#[test]
+fn a_wide_disc_along_a_line_little_longer_than_the_zone() {
+    use scx_surface::Surface;
+
+    let far = f64::from(1 << 29);
+    let q = [0.000_019_2, 0.0, 0.000_019_1];
+    let way = Vec3::new(q[0], q[1], q[2]);
+    let unit = way.normalized().unwrap().as_vec();
+    let radius = 100.0;
+    let takes = 1.0 / 32.0;
+    let cases = [
+        (far, takes, 1.0),
+        (far, takes, 64.0),
+        (0.0, takes, 1.0),
+        (0.0, takes, 64.0),
+        (far, takes / 2.0, 1.0),
+    ];
+    for (first, takes, times) in cases {
+        let mut d = Drawing::new(PLAIN);
+        let points = [[0.0; 3], q.map(|q| q * times)];
+        let of = spline_from(&mut d, 1, &points, [first, takes * times]);
+        let disc = d.disc(40, of, (radius, None), [first, first + takes]);
+        let got = read(&part(Unit::Mm, "#40", &disc));
+        let [b] = got.built.as_slice() else {
+            panic!("{first} {takes} {times}: {:?}", got.unbuilt)
+        };
+        assert!(b.findings.list.is_empty() && b.findings.undecided.is_empty());
+        let mut caps = Vec::new();
+        for face in b.body.faces() {
+            let Surface::Plane(plane) = face.surface() else {
+                continue;
+            };
+            let frame = plane.frame();
+            let rim = radius * frame.z().as_vec().cross(unit).length();
+            assert!(rim < 1e-9, "{first} {takes} {times}: {rim} mm at the rim");
+            caps.push(frame.origin().to_vec().dot(unit));
+        }
+        caps.sort_by(f64::total_cmp);
+        let [from, to] = caps.as_slice() else {
+            panic!("{caps:?}")
+        };
+        let off = from.abs().max((to - way.length()).abs());
+        assert!(off < 1e-9, "{first} {takes} {times}: {caps:?}");
+    }
+}
+
+/// Where the ends of a short part cannot tell its way, because the points are far from zero or the
+/// spline was copied, a wide disc is not swept along it; a narrow one is.
+#[test]
+fn a_wide_disc_along_a_line_whose_way_is_not_told() {
+    let far = f64::from(1 << 29);
+    let q = [0.000_019_2, 0.0, 0.000_019_1];
+    let takes = 1.0 / 32.0;
+    let copied = |radius: f64| {
+        let mut d = Drawing::new(PLAIN);
+        let of = spline_from(&mut d, 1, &[[0.0; 3], q], [far, takes]);
+        let at = d.point([1.0, 0.0, 0.0]);
+        let by = d.add(&format!(
+            "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#{at},1.,$)"
+        ));
+        let copy = d.add(&format!("CURVE_REPLICA('',#{of},#{by})"));
+        let disc = d.disc(40, copy, (radius, None), [far, far + takes]);
+        part(Unit::Mm, "#40", &disc)
+    };
+    let away = |radius: f64| {
+        let mut d = Drawing::new(PLAIN);
+        let points = [[1e6, 3e5, 0.0], [1e6 + 1.0, 3e5 + 1.0, 0.0]];
+        let of = spline_from(&mut d, 1, &points, [0.0, 1.0]);
+        let short = 1.0 / f64::from(1 << 16);
+        let disc = d.disc(40, of, (radius, None), [0.0, short]);
+        part(Unit::Mm, "#40", &disc)
+    };
+    for text in [copied(1e4), away(1e4)] {
+        let why = why_not(&text);
+        assert_eq!(why.name(), "step_directrix_unsure", "{why:?}");
+    }
+    for text in [copied(0.1), away(0.1)] {
+        assert_eq!(read(&text).built.len(), 1);
+    }
+}
+
 /// A spline of two points whose knots are far from zero and near one another is swept along from where
 /// its own ends put it, not from where a line would come to that starts at zero: both caps are there.
 /// Of a replica of one that is not told.

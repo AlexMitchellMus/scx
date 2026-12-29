@@ -453,25 +453,20 @@ impl Directrix<'_> {
         for Drawn { mut piece, written } in run {
             self.work.follow(weight(bounded::made_of(&piece)))?;
             // A spline of two points is made a line, which starts where its parameter is zero: that may
-            // be so far away that its points are rounded by more than the zone. Those of the spline
-            // itself are counted from its own ends.
+            // be so far away that its points are rounded by more than the zone, or lean a wide disc by
+            // more. Those of the spline itself are counted from its own ends.
             if rate.is_none()
                 && let Curve::Line(line) = &piece.curve
             {
                 let most = piece.range.min().abs().max(piece.range.max().abs());
                 let far = line.origin().to_vec().length() + line.direction().length() * most;
                 let by = far * 4.0 * f64::EPSILON;
-                // The disc leans as its ends do from one another, and may be wide where they are near.
-                let [from, to] = piece.ends();
-                let at_rim = by * (1.0 + 2.0 * self.radius / from.distance(to));
-                if by.is_nan() || by > zone * FAR_LINE {
-                    let own = as_spline(&curve, &piece, &written, self.near).filter(|_| even);
-                    if let Some(own) = own {
-                        piece = own;
-                    } else if at_rim.is_nan() || at_rim > zone {
-                        let cause = DirectrixFault::Unsure;
-                        return Err(BuildError::Directrix { entity: id, cause }.into());
-                    }
+                let own = as_spline(&curve, &piece, &written, self.near).filter(|_| even);
+                if let Some(own) = own {
+                    piece = own;
+                } else if by.is_nan() || by > zone {
+                    let cause = DirectrixFault::Unsure;
+                    return Err(BuildError::Directrix { entity: id, cause }.into());
                 }
             }
             let mut ranges = straight(&piece).peekable();
@@ -514,10 +509,6 @@ impl Directrix<'_> {
         Ok(end)
     }
 }
-
-/// The part of the zone that the ends of a line made of a spline of two points may be rounded by before
-/// they are taken on the spline itself.
-const FAR_LINE: f64 = 1e-4;
 
 /// `piece`, a line that the spline of two points under every trim of `c` was made, on the spline itself:
 /// it is the same, at the same parameters. `None` where that is not told: of a replica, whose points
