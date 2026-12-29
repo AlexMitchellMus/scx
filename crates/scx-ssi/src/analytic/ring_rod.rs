@@ -250,15 +250,13 @@ pub(super) fn touch(
                 hi
             };
             let wide = (-2.0 * l.f * r_t * r_c / (r_t + r_c)).sqrt();
-            let mut held = [false; 2];
+            let middle = clip.contains(gap.point(l.angle, 0.0)?);
             for x in l.beside.map(end) {
                 for aside in [-wide, wide] {
-                    held[usize::from(clip.contains(gap.point(x, aside)?))] = true;
+                    if clip.contains(gap.point(x, aside)?) != middle {
+                        return None;
+                    }
                 }
-            }
-            held[usize::from(clip.contains(gap.point(l.angle, 0.0)?))] = true;
-            if held == [true, true] {
-                return None;
             }
         }
         clip.point(gap.point(l.angle, 0.0)?, Tangent, &mut points);
