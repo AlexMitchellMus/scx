@@ -211,7 +211,8 @@ struct Read {
 }
 
 impl StraightWall {
-    fn read(&self) -> Result<Read, WallError> {
+    /// The wall read, its sizes finite and above nothing and none of them under `floor` (mm).
+    fn read(&self, floor: f64) -> Result<Read, WallError> {
         let [a, b] = self.line;
         let line = b - a;
         let (Some((length, u)), true) = (line.length_and_unit(), a.is_finite() && b.is_finite())
@@ -234,7 +235,17 @@ impl StraightWall {
         };
         let n = n.as_vec();
         let v = n.cross(u);
-        let half = 0.5 * self.thickness;
+        if length <= floor {
+            return Err(refuse(WallCause::Line));
+        }
+        let thick = self.thickness;
+        if !(thick.is_finite() && thick > 0.0 && thick >= floor) {
+            return Err(refuse(WallCause::Thickness(thick)));
+        }
+        if !(self.travel.is_finite() && self.travel * rise > floor) {
+            return Err(refuse(WallCause::Travel(self.travel)));
+        }
+        let half = 0.5 * thick;
         let flat = |out: Vec3| {
             out.normalized()
                 .ok_or_else(|| refuse(WallCause::Thickness(self.thickness)))
@@ -262,6 +273,26 @@ impl StraightWall {
             read.lean(&draft, half)
                 .ok_or_else(|| refuse(WallCause::Draft(draft)))?;
         }
+        for (end, s) in read.starts(self.line).iter().enumerate() {
+            let thickness = read.thickness(s);
+            if thickness.is_nan() || thickness <= 0.0 || thickness < floor {
+                return Err(refuse(WallCause::ClosesAtStart { end, thickness }));
+            }
+        }
+        // The far end, and the points the long sides are given by, still numbers.
+        if !self
+            .line
+            .iter()
+            .all(|&p| (p + read.way * self.travel).is_finite())
+        {
+            return Err(refuse(WallCause::Travel(self.travel)));
+        }
+        let middle = a.midpoint(b);
+        if !read.sides.iter().all(|s| {
+            (middle + read.n * s.half).is_finite() && (middle - read.n * s.half).is_finite()
+        }) {
+            return Err(refuse(WallCause::Thickness(thick)));
+        }
         Ok(read)
     }
 
@@ -270,9 +301,10 @@ impl StraightWall {
     ///
     /// # Errors
     ///
-    /// Those of [`straight_wall`] for the line, the direction and the draft.
+    /// Those of [`straight_wall`] at [`Stage::Params`], but a size need only be above nothing,
+    /// for no resolution is known here.
     pub fn planes(&self) -> Result<[WallPlane; 6], WallError> {
-        let w = self.read()?;
+        let w = self.read(0.0)?;
         let [a, b] = self.line;
         // Square to the way run in the wall's plane, out at the line's second end.
         let square = w.u * w.step[1] - w.v * w.step[0];
@@ -327,6 +359,11 @@ impl Read {
         Some(())
     }
 
+    /// The ends of the line on the wall's plane.
+    fn starts(&self, [a, b]: [Point3; 2]) -> [Spot; 2] {
+        [(0.0, a), (self.length, b)].map(|(x, at)| Spot { x, y: 0.0, at })
+    }
+
     /// The heights of the long sides off the wall's plane at `s`: below, above.
     fn heights(&self, s: &Spot) -> [f64; 2] {
         let d = self.slope[0] * (s.x - 0.5 * self.length) + self.slope[1] * s.y;
@@ -348,9 +385,11 @@ struct Corner {
 
 /// The solid wall `wall`, its faces and its tip named as it is made. Where a draft makes the long
 /// sides meet before the travel ends, the wall ends in the edge they meet in, whole or for the
-/// part of its length where they do; a corner of the far cap thinner than the resolution is a
-/// point of that edge, midway, so the sides then stand off their planes by up to half the
-/// resolution there.
+/// part of its length where they do, and that edge stands where they meet, however little past it
+/// the travel would run. A corner of the far cap that is apart by less than the resolution is one
+/// point, midway, so the sides stand off their planes by up to half the resolution there. Where
+/// what is left of a far cap beside the edge is narrower than the resolution, the edge's end
+/// stands midway across it, off the cap and the wall's end by up to half the resolution.
 ///
 /// # Errors
 ///
@@ -358,25 +397,9 @@ struct Corner {
 /// closes the wall on its own line among them; the constructor's refusal at [`Stage::Make`].
 pub fn straight_wall(wall: &StraightWall, cx: &mut Cx<'_>) -> Result<Made<WallFaces>, WallError> {
     let zone = cx.doc.resolution().zone().mm();
-    let w = wall.read()?;
-    if w.length <= zone {
-        return Err(refuse(WallCause::Line));
-    }
-    if !(wall.thickness.is_finite() && wall.thickness >= zone) {
-        return Err(refuse(WallCause::Thickness(wall.thickness)));
-    }
+    let w = wall.read(zone)?;
     let travel = wall.travel;
-    if !(travel.is_finite() && travel * w.step[1] > zone) {
-        return Err(refuse(WallCause::Travel(travel)));
-    }
-    let [a, b] = wall.line;
-    let starts = [(0.0, a), (w.length, b)].map(|(x, at)| Spot { x, y: 0.0, at });
-    for (end, s) in starts.iter().enumerate() {
-        let thickness = w.thickness(s);
-        if thickness.is_nan() || thickness < zone {
-            return Err(refuse(WallCause::ClosesAtStart { end, thickness }));
-        }
-    }
+    let starts = w.starts(wall.line);
     let run = |s: &Spot, by: f64| Spot {
         x: s.x + w.step[0] * by,
         y: s.y + w.step[1] * by,
@@ -386,53 +409,95 @@ pub fn straight_wall(wall: &StraightWall, cx: &mut Cx<'_>) -> Result<Made<WallFa
     build(&w, &corners, cx)
 }
 
+/// How the sides stand at a far corner of the parallelogram.
+#[derive(Clone, Copy)]
+enum Far {
+    /// Apart, by the resolution or more.
+    Open,
+    /// Apart by less than that, or just meeting: one point, midway.
+    Thin,
+    /// They met before it: here, on the wall's end.
+    Past(Spot),
+}
+
 /// The outline of the wall over its plane, from the line's first end round by its second: the
 /// parallelogram `starts`, `fars` where the sides stand apart, and which edge of it each of its
 /// edges is a piece of (0 the start, 1 the second end, 2 the far cap, 3 the first end).
 fn outline(w: &Read, starts: [Spot; 2], fars: [Spot; 2], zone: f64) -> Vec<(Corner, usize)> {
+    // Where the sides meet between `p`, where they stand apart, and `q`, where they have met.
     let between = |p: &Spot, q: &Spot| {
         let (i, o) = (w.thickness(p), w.thickness(q));
-        let t = i / (i - o);
-        Spot {
-            x: p.x + (q.x - p.x) * t,
-            y: p.y + (q.y - p.y) * t,
-            at: p.at.lerp(q.at, t),
-        }
+        mid(p, q, i / (i - o))
     };
-    // A far corner: apart, met at it, or met before it.
-    let far = |s: Spot, f: Spot| {
-        let t = w.thickness(&f);
+    let far = |s: &Spot, f: &Spot| {
+        let t = w.thickness(f);
         if t >= zone {
-            (f, Some(true))
-        } else if t >= 0.0 || between(&s, &f).at.distance(f.at) <= zone {
-            (f, Some(false))
+            Far::Open
+        } else if t >= 0.0 {
+            Far::Thin
         } else {
-            (f, None)
+            Far::Past(between(s, f))
         }
     };
-    let ring = [
-        (starts[0], Some(true)),
-        (starts[1], Some(true)),
-        far(starts[1], fars[1]),
-        far(starts[0], fars[0]),
-    ];
-    let mut out = Vec::with_capacity(5);
-    let nexts = ring.iter().cycle().skip(1);
-    for (i, (&(p, here), &(q, next))) in ring.iter().zip(nexts).enumerate() {
-        if let Some(open) = here {
-            out.push((Corner { spot: p, open }, i));
-        }
-        // The edge crosses the line the sides meet in: a corner there.
-        if matches!((here, next), (Some(true), None) | (None, Some(true))) {
-            let spot = if here.is_some() {
-                between(&p, &q)
+    let [s0, s1] = starts;
+    let [f0, f1] = fars;
+    let (at0, at1) = (far(&s0, &f0), far(&s1, &f1));
+    // The corners at the far corner `f` that is `at`, from the far cap to the wall's end; the
+    // other far corner `o` is `other`.
+    let corners = |f: Spot, at: Far, o: Spot, other: Far| match (at, other) {
+        (Far::Open, _) => (
+            Corner {
+                spot: f,
+                open: true,
+            },
+            None,
+        ),
+        (Far::Thin, _) => (
+            Corner {
+                spot: f,
+                open: false,
+            },
+            None,
+        ),
+        (Far::Past(end), Far::Open) => {
+            // The far cap runs from `o` to where the sides meet on it, a point of their edge.
+            let cap = between(&o, &f);
+            let closed = |spot| Corner { spot, open: false };
+            if cap.at.distance(end.at) <= zone {
+                (closed(mid(&cap, &end, 0.5)), None)
             } else {
-                between(&q, &p)
-            };
-            out.push((Corner { spot, open: false }, i));
+                (closed(cap), Some(closed(end)))
+            }
         }
+        (Far::Past(end), _) => (
+            Corner {
+                spot: end,
+                open: false,
+            },
+            None,
+        ),
+    };
+    let start = |spot| Corner { spot, open: true };
+    let mut out = vec![(start(s0), 0), (start(s1), 1)];
+    let (cap, end) = corners(f1, at1, f0, at0);
+    out.extend(end.map(|c| (c, 2)));
+    out.push((cap, 2));
+    let (cap, end) = corners(f0, at0, f1, at1);
+    match end {
+        // Between the two only the sides' edge runs: no face stands on it.
+        Some(end) => out.extend([(cap, 3), (end, 3)]),
+        None => out.push((cap, 3)),
     }
     out
+}
+
+/// The place `t` of the way from `p` to `q`.
+fn mid(p: &Spot, q: &Spot, t: f64) -> Spot {
+    Spot {
+        x: p.x + (q.x - p.x) * t,
+        y: p.y + (q.y - p.y) * t,
+        at: p.at.lerp(q.at, t),
+    }
 }
 
 /// The solid over `corners`: a point where the sides meet, two where they stand apart.

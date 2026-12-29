@@ -35,6 +35,7 @@ use scx_boolean::{BooleanError, Faces, Membership, NoItems, Rule, merge};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Carry, Changes, EdgeId, FaceId, FaceSide, Operand, RegionId, Touch, carry};
 use scx_make::{MakeError, Span, extrude};
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -127,6 +128,11 @@ pub enum UpToCause {
     NoFarCap,
     /// The ends name a face or an edge the prism does not have. [`ErrorKind::Refused`].
     NotOfPrism,
+    /// The ends name one face as a start and as a far cap. [`ErrorKind::Refused`].
+    StartIsFar {
+        /// The face.
+        face: FaceId,
+    },
     /// The extrusion was not made. The constructor's own cause.
     Make(MakeError),
     /// The merge of the prism and the bodies failed, with its own cause.
@@ -181,6 +187,7 @@ impl Caused for UpToCause {
             | Self::NoStartCap
             | Self::NoFarCap
             | Self::NotOfPrism
+            | Self::StartIsFar { .. }
             | Self::NothingWithin
             | Self::PartlyClear { .. } => ErrorKind::Refused,
             Self::Make(e) => e.kind(),
@@ -201,6 +208,7 @@ impl Caused for UpToCause {
             Self::NoStartCap => "no_start_cap",
             Self::NoFarCap => "no_far_cap",
             Self::NotOfPrism => "not_of_prism",
+            Self::StartIsFar { .. } => "start_is_far",
             Self::Make(e) => e.name(),
             Self::Boolean(e) => e.name(),
             Self::NothingWithin => "nothing_within",
@@ -308,6 +316,73 @@ impl PrismEnds {
     }
 }
 
+/// [`PrismEnds`] read: every entry of `prism`'s, each once however often it was named.
+struct Ends {
+    start: BTreeSet<FaceId>,
+    far: BTreeSet<FaceId>,
+    tip: BTreeMap<EdgeId, Tag>,
+}
+
+/// `ids`, each once, all of them `held`: every entry drawn is paid for, with the stop asked.
+fn listed<I: Ord + Copy>(
+    ids: impl Iterator<Item = I>,
+    held: impl Fn(I) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<I>, UpToCause> {
+    let mut out = BTreeSet::new();
+    for id in ids {
+        pay(1, budget, stop)?;
+        if !held(id) {
+            return Err(UpToCause::NotOfPrism);
+        }
+        out.insert(id);
+    }
+    Ok(out)
+}
+
+/// `units` of work charged, and the stop asked.
+fn pay(units: usize, budget: &mut Budget, stop: &Stop) -> Result<(), UpToCause> {
+    budget
+        .charge(units as u64)
+        .map_err(|_| UpToCause::Exhausted)?;
+    stop.check().map_err(|_| UpToCause::Cancelled)
+}
+
+impl Ends {
+    fn read(
+        ends: &PrismEnds,
+        prism: &Brep,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, UpToCause> {
+        if ends.start.is_empty() {
+            return Err(UpToCause::NoStartCap);
+        }
+        if ends.far.is_empty() && ends.tip.is_empty() {
+            return Err(UpToCause::NoFarCap);
+        }
+        let face = |f| prism.face(f).is_some();
+        let start = listed(ends.start.iter().copied(), face, budget, stop)?;
+        let far = listed(ends.far.iter().copied(), face, budget, stop)?;
+        if let Some(&face) = start.intersection(&far).next() {
+            return Err(UpToCause::StartIsFar { face });
+        }
+        let edge = |e| prism.edge(e).is_some();
+        let tip = listed(ends.tip.iter().copied(), edge, budget, stop)?
+            .into_iter()
+            .map(|e| {
+                let tag = Tag {
+                    far: true,
+                    ..Tag::default()
+                };
+                (e, tag)
+            })
+            .collect();
+        Ok(Self { start, far, tip })
+    }
+}
+
 /// Whether `along` is a direction to run along.
 fn runs(along: Vec3) -> bool {
     along.is_finite() && along.length() != 0.0
@@ -379,7 +454,9 @@ fn starting(
     own: &BTreeMap<FaceId, Tag>,
     of: &[&BTreeMap<FaceId, Tag>],
     tip: &BTreeMap<EdgeId, Tag>,
-) -> Option<Kept> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Kept>, UpToCause> {
     let tags = carry(&done.changes.faces, own, of, &Join);
     let mut lumps = Vec::new();
     let mut faces = Vec::new();
@@ -400,25 +477,61 @@ fn starting(
             faces.extend(mine);
         }
     }
+    if lumps.is_empty() {
+        return Ok(None);
+    }
     let tip = if tip.is_empty() {
         None
     } else {
-        let left = carry(&done.changes.edges, tip, &[], &Join);
-        faces
-            .iter()
-            .filter_map(|&f| done.body.face(f))
-            .flat_map(scx_brep::Face::loops)
-            .flat_map(scx_brep::Loop::uses)
-            .map(|u| u.edge().id())
-            .find(|e| left.contains_key(e))
+        tip_left(&done, &faces, tip, budget, stop)?
     };
-    (!lumps.is_empty()).then_some(Kept {
+    Ok(Some(Kept {
         done,
         tags,
         lumps,
         faces,
         tip,
-    })
+    }))
+}
+
+/// An edge of `faces` that is a piece of the prism's `tip`: the walk over the edges' changes and
+/// over the faces' edges is paid for as it goes.
+fn tip_left(
+    done: &Done<NoItems>,
+    faces: &[FaceId],
+    tip: &BTreeMap<EdgeId, Tag>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeId>, UpToCause> {
+    // What `carry` reads, paid before it runs.
+    let edges = &done.changes.edges;
+    let plain = [
+        tip.len(),
+        edges.removed.len(),
+        edges.split.len(),
+        edges.coincident.len(),
+    ];
+    pay(plain.iter().sum(), budget, stop)?;
+    for (_, origins) in &edges.created {
+        pay(1 + origins.iter().count(), budget, stop)?;
+    }
+    for m in &edges.merged {
+        pay(1 + m.absorbed.len() + m.taken.len(), budget, stop)?;
+    }
+    let left = carry(edges, tip, &[], &Join);
+    let uses = faces
+        .iter()
+        .filter_map(|&f| done.body.face(f))
+        .flat_map(scx_brep::Face::loops)
+        .flat_map(scx_brep::Loop::uses);
+    for u in uses {
+        pay(1, budget, stop)?;
+        let e = u.edge().id();
+        if left.contains_key(&e) {
+            return Ok(Some(e));
+        }
+    }
+    Ok(None)
 }
 
 /// An operand of the To Next merge beside the prism: a near body given, or a group of them
@@ -547,21 +660,8 @@ pub fn prism_to_next(
     if bodies.len() > MAX_BODIES {
         return Err(params(UpToCause::TooManyBodies(bodies.len())));
     }
-    if ends.start.is_empty() {
-        return Err(params(UpToCause::NoStartCap));
-    }
-    if ends.far.is_empty() && ends.tip.is_empty() {
-        return Err(params(UpToCause::NoFarCap));
-    }
-    if ends
-        .start
-        .iter()
-        .chain(&ends.far)
-        .any(|&f| prism.face(f).is_none())
-        || ends.tip.iter().any(|&e| prism.edge(e).is_none())
-    {
-        return Err(params(UpToCause::NotOfPrism));
-    }
+    let mut budget = cx.budget();
+    let ends = Ends::read(ends, prism, &mut budget, cx.stop).map_err(params)?;
     // A body apart from the prism's box changes no cell of the merge.
     let near: Vec<usize> = match prism.bounding_box() {
         Some(pb) => (0..bodies.len())
@@ -576,6 +676,7 @@ pub fn prism_to_next(
     };
 
     // The prism's faces, each its own tag; the ends as the caller names them.
+    pay(prism.faces().len(), &mut budget, cx.stop).map_err(params)?;
     let own: BTreeMap<FaceId, Tag> = prism
         .faces()
         .map(|f| {
@@ -586,17 +687,6 @@ pub fn prism_to_next(
                 body: BTreeSet::new(),
             };
             (f.id(), tag)
-        })
-        .collect();
-    let tip: BTreeMap<EdgeId, Tag> = ends
-        .tip
-        .iter()
-        .map(|&e| {
-            let tag = Tag {
-                far: true,
-                ..Tag::default()
-            };
-            (e, tag)
         })
         .collect();
     let boolean = |e| fail(Stage::Boolean, UpToCause::Boolean(e));
@@ -696,8 +786,12 @@ pub fn prism_to_next(
             .as_ref()
             .map_or(0, |d| d.report.work.saturating_sub(merged.work())),
     );
-    let inside = inside.and_then(|d| starting(d, &own, &of, &tip));
-    let (kept, is_inside) = match (starting(air, &own, &of, &tip), inside) {
+    let mut start = |d| starting(d, &own, &of, &ends.tip, &mut budget, cx.stop).map_err(select);
+    let inside = match inside {
+        Some(d) => start(d)?,
+        None => None,
+    };
+    let (kept, is_inside) = match (start(air)?, inside) {
         (Some(_), Some(_)) => return Err(select(UpToCause::Mixed)),
         (Some(k), None) => (k, false),
         (None, Some(k)) => (k, true),
@@ -748,7 +842,6 @@ pub fn prism_to_next(
         return Err(select(UpToCause::PartlyClear { near }));
     }
     // Every face that is a piece of a body faces away from the start all over.
-    let mut budget = cx.budget();
     for &f in &faces {
         let t = tag(f)?;
         if t.start || (!t.prism.is_empty() && t.body.is_empty()) {
@@ -820,4 +913,35 @@ pub fn prism_to_next(
         hit: hit.into_iter().collect(),
         inside: is_inside,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stop set while a long list is read ends the reading at the next entry, and a grant
+    /// ends it where it runs out.
+    #[test]
+    fn a_long_list_stops_where_it_is_told() {
+        let read = |stop_at: u32, limit: u64, bad: u32| {
+            let stop = Stop::new();
+            let ids = (0..100_000_u32).inspect(|&i| {
+                if i == stop_at {
+                    stop.set();
+                }
+            });
+            let mut budget = Budget::new(limit);
+            let got = listed(ids, |i| i != bad, &mut budget, &stop).map(|s| s.len());
+            // One unit an entry: how many were drawn.
+            (got, budget.used())
+        };
+        let none = u32::MAX;
+        assert_eq!(read(none, u64::MAX, none), (Ok(100_000), 100_000));
+        let stopped = (Err(UpToCause::Cancelled), 70_001);
+        assert_eq!(read(70_000, u64::MAX, none), stopped);
+        let short = (Err(UpToCause::Exhausted), 50_001);
+        assert_eq!(read(none, 50_000, none), short);
+        let late = (Err(UpToCause::NotOfPrism), 100_000);
+        assert_eq!(read(none, u64::MAX, 99_999), late);
+    }
 }

@@ -17,7 +17,7 @@
 
 use scx_bodyq::nurbs_twin;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_check::{Scope, check};
 use scx_make::Made;
 use scx_mass::{RelAccuracy, volume};
@@ -28,8 +28,8 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_prismatic::{
-    Caused, FeatureError, Next, NextFace, PrismEnds, StraightWall, UpToCause, WallCause, WallDraft,
-    WallFaces, WallPart, prism_to_next, straight_wall,
+    Caused, FeatureError, Next, NextFace, PrismEnds, Stage, StraightWall, UpToCause, WallCause,
+    WallDraft, WallFaces, WallPart, prism_to_next, straight_wall,
 };
 use scx_testkit::bodies::made::{block, cylinder};
 
@@ -572,6 +572,69 @@ fn a_wall_that_ends_about_its_edge_is_a_clean_solid() {
     }
 }
 
+/// A steep draft, 60 degrees a side, and the travel within a hair of where the sides meet, on
+/// both sides of it, at one end of the far cap or all along it: every made corner stands on the
+/// planes it is a corner of, within half the resolution, and on both long sides to rounding
+/// wherever the travel runs past the closing (there the edge is where they meet).
+#[test]
+fn a_steep_draft_closes_on_its_planes() {
+    let k = fmath::tan(60.0_f64.to_radians());
+    let half = 0.5e-5;
+    // The second leans by 0.5 degrees, so that the line stays open at both ends, the far cap
+    // runs along it, and its two ends close at two travels.
+    for place in [home(), away()] {
+        for lean in [0.0, 0.5, -0.5] {
+            let skew = 0.5 * LONG * fmath::sin(f64::to_radians(lean));
+            for end in [-1.0, 1.0] {
+                let meets = 1.0 / k - end * skew;
+                for off in [
+                    0.0, 1e-12, 1e-9, 1e-6, 2.8e-6, 2.9e-6, 9e-6, 1.1e-5, 1e-4, 1e-3,
+                ] {
+                    for past in [false, true] {
+                        let travel = if past { meets + off } else { meets - off };
+                        let at = format!("lean {lean}, end {end}, off {off:e}, past {past}");
+                        let mut spec = place.spec([1.0, 0.0, 0.0], leaning(lean), travel, 60.0);
+                        spec.draft = Some(WallDraft {
+                            angle: 60.0_f64.to_radians(),
+                            pull: Some(spec.along),
+                        });
+                        let wall = made(&spec);
+                        clean(&wall.body, &at);
+                        let planes = spec.planes().unwrap();
+                        let mut worst = [0.0_f64; 2];
+                        for plane in planes {
+                            let f = &wall.faces;
+                            let (face, side) = match plane.part {
+                                WallPart::Start => (Some(f.start), 0),
+                                WallPart::Far => (f.far, 0),
+                                WallPart::Below => (Some(f.below), 1),
+                                WallPart::Above => (Some(f.above), 1),
+                                WallPart::End(k) => (Some(f.ends[k]), 0),
+                            };
+                            let Some(face) = face else { continue };
+                            let face = wall.body.face(face).unwrap();
+                            for u in face.loops().flat_map(scx_brep::Loop::uses) {
+                                for v in [u.edge().start(), u.edge().end()] {
+                                    let p = v.point();
+                                    let d = (p - plane.at).dot(plane.out.as_vec()).abs();
+                                    worst[side] = worst[side].max(d);
+                                }
+                            }
+                        }
+                        let [cap, side] = worst;
+                        assert!(cap <= half + 1e-12, "{at}: {cap:e} off the caps");
+                        // Only a far corner still apart, by less than the resolution, is midway.
+                        let [t0, t1] = [-1.0, 1.0].map(|e| 2.0 * k * (1.0 / k - e * skew - travel));
+                        let thin = [t0, t1].iter().any(|t| (-1e-13..1e-5).contains(t));
+                        let room = if thin { half } else { 1e-12 };
+                        assert!(side <= room + 1e-12, "{at}: {side:e} off the sides");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The thinning wall meets nothing before its sides do: told as a miss, whether the slab stands
 /// behind the edge, or a body stops half of the wall only.
 #[test]
@@ -689,10 +752,18 @@ fn a_wall_that_cannot_be_is_refused_by_name() {
         }
         other => panic!("{spec:?}: {other:?}"),
     };
+    // The planes are refused alike.
     let edit = |f: &dyn Fn(&mut StraightWall)| {
         let mut spec = good;
         f(&mut spec);
-        cause(&spec)
+        let made = cause(&spec);
+        match spec.planes() {
+            Err(FeatureError::Op { cause, .. }) => {
+                assert_eq!(format!("{cause:?}"), format!("{made:?}"));
+            }
+            other => panic!("{spec:?}: {other:?}"),
+        }
+        made
     };
     assert_eq!(edit(&|w| w.line[1] = w.line[0]), WallCause::Line);
     assert_eq!(edit(&|w| w.along = place.way(x)), WallCause::Direction);
@@ -701,18 +772,36 @@ fn a_wall_that_cannot_be_is_refused_by_name() {
         WallCause::Direction
     );
     assert_eq!(edit(&|w| w.travel = -1.0), WallCause::Travel(-1.0));
+    assert!(matches!(
+        edit(&|w| w.travel = f64::NAN),
+        WallCause::Travel(_)
+    ));
     assert_eq!(edit(&|w| w.thickness = 0.0), WallCause::Thickness(0.0));
+    assert_eq!(edit(&|w| w.thickness = -1.0), WallCause::Thickness(-1.0));
     assert!(matches!(
         edit(&|w| w.thickness = f64::NAN),
         WallCause::Thickness(_)
     ));
+    assert_eq!(
+        edit(&|w| w.travel = f64::INFINITY),
+        WallCause::Travel(f64::INFINITY)
+    );
+    // Sizes that are numbers, a far end that is not.
+    let high = 1.7e308;
+    let far = edit(&|w| {
+        w.line = [-10.0, 10.0].map(|x| Point3::new(x, 0.0, high));
+        w.travel = high;
+    });
+    assert_eq!(far, WallCause::Travel(high));
     let across = WallDraft {
         angle: 0.1,
         pull: Some(place.way([0.0, 1.0, 0.0])),
     };
     assert_eq!(edit(&|w| w.draft = Some(across)), WallCause::Draft(across));
     for (degrees, at) in [(12.0, 0), (-12.0, 1)] {
-        match cause(&place.spec(x, [0.6, 0.0, 0.8], 60.0, degrees)) {
+        let closed = place.spec(x, [0.6, 0.0, 0.8], 60.0, degrees);
+        assert!(closed.planes().is_err());
+        match cause(&closed) {
             WallCause::ClosesAtStart { end, thickness } => {
                 let want = THICK - 12.0 * fmath::tan(12.0_f64.to_radians());
                 assert!(end == at && (thickness - want).abs() < 1e-12, "{thickness}");
@@ -775,4 +864,98 @@ fn the_ends_are_the_callers_word() {
     let mut strange = ends.clone();
     strange.far.push(FaceId::from_raw(9999));
     assert_eq!(refused(ask(&strange), "strange"), UpToCause::NotOfPrism);
+}
+
+/// A face named as a start and as a far cap is refused by name, whether the wall stops at the
+/// body or short of it; named right, a wall short of every body is a miss.
+#[test]
+fn ends_that_contradict_each_other_are_refused() {
+    let place = home();
+    let up = [0.0, 0.0, 1.0];
+    let x = [1.0, 0.0, 0.0];
+    let wall = made(&place.spec(x, up, 1.0, 0.0));
+    let stop = place.slab([0.0, 0.0, 1.0], up, x);
+    let far = place.slab([0.0, 0.0, 11.0], up, x);
+    let ends = wall.faces.prism_ends();
+    let mut both = ends.clone();
+    both.start.extend(&ends.far);
+    let along = place.way(up);
+    for bodies in [[&far], [&stop]] {
+        let ask = |ends: &PrismEnds| {
+            run(Proofs::Prove, |cx| {
+                prism_to_next(&wall.body, ends, along, &bodies, cx)
+            })
+        };
+        let cause = refused(ask(&both), "both");
+        assert_eq!(cause, UpToCause::StartIsFar { face: ends.far[0] });
+        assert_eq!(cause.kind(), ErrorKind::Refused);
+    }
+    let out = run(Proofs::Prove, |cx| {
+        prism_to_next(&wall.body, &ends, along, &[&far], cx)
+    });
+    assert_eq!(refused(out, "right"), UpToCause::NothingWithin);
+}
+
+/// Lists of 200,000 entries, the same few over and over: read once, they give the same rib as
+/// the short ones. One entry that is not the prism's at the end is found, a grant that ends in
+/// the lists or in the walk after them runs out by name, and a stop set before them is heard.
+#[test]
+fn long_lists_of_ends_are_paid_for() {
+    const MANY: usize = 200_000;
+    let place = home();
+    let spec = place.spec([1.0, 0.0, 0.0], leaning(30.0), 60.0, -2.0);
+    let wall = made(&spec);
+    let slab = place.slab([0.0, 0.0, 8.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let short = wall.faces.prism_ends();
+    let tip = short.tip[0];
+    let mut long = short.clone();
+    long.start = vec![short.start[0]; MANY];
+    long.tip = vec![tip; MANY];
+    let ask = |ends: &PrismEnds, grant: Option<u64>, stopped: bool| {
+        let doc = Document::default();
+        let mut settings = Settings::new();
+        if let Some(grant) = grant {
+            settings = settings.with_budget(grant);
+        }
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        prism_to_next(&wall.body, ends, spec.along, &[&slab], &mut cx)
+    };
+    let (a, b) = (
+        ask(&short, None, false).unwrap(),
+        ask(&long, None, false).unwrap(),
+    );
+    assert!(a.kept.body.body().same_content(b.kept.body.body()));
+    assert_eq!((&a.from, &a.hit), (&b.from, &b.hit));
+    let cost = b.kept.report.work - a.kept.report.work;
+    assert_eq!(cost, 2 * MANY as u64 - 2);
+    let mut late = long.clone();
+    late.tip.push(EdgeId::from_raw(9999));
+    assert_eq!(
+        refused(ask(&late, None, false), "late"),
+        UpToCause::NotOfPrism
+    );
+    let stage = |out: Out, at: &str| match out.map(|n| n.hit) {
+        Err(FeatureError::Op { step, cause }) => (step.stage, cause),
+        other => panic!("{at}: {other:?}"),
+    };
+    let many = 2 * MANY as u64;
+    let faces = wall.body.faces().len() as u64;
+    for grant in [1, many / 2, many - 1, many + faces - 1] {
+        let at = format!("grant {grant}");
+        let got = stage(ask(&long, Some(grant), false), &at);
+        assert_eq!(got, (Stage::Params, UpToCause::Exhausted), "{at}");
+    }
+    // Enough for the lists and the faces, not for the walk to the tip; the merge's own grant is
+    // as large, and is enough.
+    for more in [0, 1] {
+        let at = format!("{more} past the lists");
+        let got = stage(ask(&long, Some(many + faces + more), false), &at);
+        assert_eq!(got, (Stage::Select, UpToCause::Exhausted), "{at}");
+    }
+    let got = stage(ask(&long, None, true), "stopped");
+    assert_eq!(got, (Stage::Params, UpToCause::Cancelled));
 }
