@@ -626,6 +626,10 @@ impl Extent1d {
     /// large that the period is about its zero, and one with an end or a period above `2^960`, is
     /// split at its boundaries in both modes.
     ///
+    /// No budget pays for the pieces, about `self.length() / period` of them and up to the number
+    /// [`crate::limits::MAX_ALLOC_BYTES`] holds: a caller whose period or interval comes from outside
+    /// asks that quotient first, and charges it or refuses.
+    ///
     /// Fails (`SM_ERR`) for `period == 0` and disjoint intervals (upstream's
     /// result is then one `Init()` interval), with `InvalidInput` for a period that is
     /// not finite or that carries a piece's end past the finite range, and with `Exhausted` for more
