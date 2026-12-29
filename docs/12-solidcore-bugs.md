@@ -29,6 +29,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`twisted-flute-on-the-bar-s-wall-refused-one-way-round`](#twisted-flute-on-the-bar-s-wall-refused-one-way-round): a twisted flute cut from a bar whose wall it touches is refused for one direction of the twist and built for the other.
 - [`blind-hole-closed-by-growing-keeps-its-place-empty`](#blind-hole-closed-by-growing-keeps-its-place-empty): a plate grown on every side by its blind round hole's radius or more comes out as much as 94 mm3 of 9375 short, with no word.
 - [`round-ends-that-pass-each-other-kept`](#round-ends-that-pass-each-other-kept): an inside corner's upright edge rounded so wide that its two ends, on chamfers at the bottom and the top, pass each other gives a body said to be sound, a little too light.
+- [`chamfer-over-a-chamfered-upright-too-deep`](#chamfer-over-a-chamfered-upright-too-deep): two edges opposite each other at a corner, chamfered together where one lies on a twisted wall, lose up to 0.9 mm3 too much.
 - [`boss-upright-chamfer-ends-on-one-foot-only`](#boss-upright-chamfer-ends-on-one-foot-only): a boss's upright edge chamfered after its foot was filled by a chamfer ends on one of the two fillings alone, and takes too little.
 - [`ball-dish-film-loses-its-filling`](#ball-dish-film-loses-its-filling): a ball's dish filled again by a ball one resolution smaller loses the filling, and the body is called a solid.
 - [`step-trimmed-curve-sense-ignored`](#step-trimmed-curve-sense-ignored): a STEP edge on a trimmed arc that runs against its circle comes in as the other arc, and the solid as the rest of the circle.
@@ -10355,6 +10356,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 1551075095, every fix on, `offset_faces`, run): all seven from 4.5 refused ("the face can't be moved by this amount"), though the one to 4.01 meets no corner. From 3.5 right up to and at 4, refused past it.
 - scx (PF11240, #2214): right, but for moves that would leave an edge of 1e-5 or less, refused.
 - Row: none (scx right). Evidence: scx-local `tests/chord_moved.rs`.
+
+### `chamfer-over-a-chamfered-upright-too-deep`
+
+**Two edges opposite each other at a corner, chamfered together where one lies on a twisted wall, lose too much.**
+
+- Input: a box 20 x 20 x 10 and on it a loft 12 high to a square of 14 turned by 8, 15 or 25 degrees; the box's upright at (10, 10) and the loft's edge from the same corner chamfered by d, in one request or the upright first.
+- Truth: each chamfer is as it is alone, its size along each wall from the edge, and the part loses what either takes. Summed over sections square to the leaning edge, 15 degrees leaves 7454.3227 at d 1 and 7419.9097 at d 2; the same sum gives 7492.6462 for the loft not turned, whose closed form is 7492.646210.
+- solidcore (97225bb2a3 and 6589c047a1, run in the case lab): 7454.275974 and 7419.584368, valid; at 25 degrees and d 2, 7351.406773 for 7352.3196. Not turned, it is right. The leaning edge first is refused.
+- scx: right (row PF11575; before, refused in one request).
+- Evidence: crates/scx-blend/tests/opposite_edges.rs.
 
 ### `boss-upright-chamfer-ends-on-one-foot-only`
 
