@@ -257,3 +257,28 @@ fn a_touch_on_a_sparse_body_pays_for_its_empty_slots() {
         assert_eq!(short.kind(), ErrorKind::Exhausted);
     }
 }
+
+/// A line told from far off, whose end is as high as the limit by what it stores and lower by the
+/// point it evaluates to: not within the touch. A little shorter it is, a little longer it is not,
+/// and the same below the face.
+#[test]
+fn a_meet_told_from_far_off_is_read_by_what_it_stores() {
+    let touch = AtTouch {
+        at: Point3::ORIGIN,
+        normal: Vec3::Z.normalized().unwrap(),
+        depth: 1e-5,
+    };
+    for down in [1.0, -1.0] {
+        let from = Point3::new(-100.0, 0.0, -0.1 * down);
+        let line = scx_curve::Line::new(from, Vec3::new(1.0, 0.0, 0.001 * down)).unwrap();
+        let c = Curve::Line(line);
+        // the point alone does not tell
+        assert!(c.point(100.01).z.abs() < 1e-5);
+        for (long, within) in [(0.0099, true), (0.01, false), (0.0101, false)] {
+            let over = (100.0, 100.0 + long);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let got = touch.holds_all(&c, over, &mut budget, &stop).unwrap();
+            assert_eq!(got, within, "{down} {long}");
+        }
+    }
+}

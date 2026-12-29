@@ -2022,8 +2022,11 @@ fn sections_meet(
                 return Ok(true);
             }
             if let Some(t) = to {
-                let p = piece.curve.point(t);
-                if !at.is_some_and(|touch| touch.holds(p)) && on_both(work, p)? {
+                let within = match at {
+                    Some(touch) => touch.holds_all(&piece.curve, (t, t), work.budget, work.stop)?,
+                    None => false,
+                };
+                if !within && on_both(work, piece.curve.point(t))? {
                     return Ok(true);
                 }
             }

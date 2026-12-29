@@ -77,8 +77,8 @@ pub(crate) struct AtTouch {
 }
 
 impl AtTouch {
-    /// Whether `p` is within the touch, by more than the error of its height: what is as deep as
-    /// `depth` is not.
+    /// Whether `p`, a point on no curve, is within the touch, by more than the error of its
+    /// height: what is as deep as `depth` is not.
     pub(crate) fn holds(&self, p: Point3) -> bool {
         let n = self.normal.as_vec();
         let size = |q: Point3| (q.x * n.x).abs() + (q.y * n.y).abs() + (q.z * n.z).abs();
@@ -86,8 +86,9 @@ impl AtTouch {
         (p - self.at).dot(n).abs() + error < self.depth
     }
 
-    /// Whether all of `c` from `lo` to `hi` is within the touch: its lowest and its highest place
-    /// over the face are. `false` where those are not found.
+    /// Whether all of `c` from `lo` to `hi` is within the touch: the outer limits of how far it
+    /// reaches off the face are, read from what the curve stores, as a place's own coordinates are
+    /// rounded already. `false` where it may reach `depth`, or no limits are found.
     ///
     /// # Errors
     ///
@@ -99,8 +100,9 @@ impl AtTouch {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, LocalError> {
-        let ends = c.ends_along_within(lo, hi, self.normal.as_vec(), budget, stop)?;
-        Ok(ends.is_some_and(|ends| ends.into_iter().all(|p| self.holds(p))))
+        let n = self.normal.as_vec();
+        let reach = c.reach_along_within((lo, hi), n, self.at, budget, stop)?;
+        Ok(reach.is_some_and(|[low, high]| low.lo > -self.depth && high.hi < self.depth))
     }
 }
 
