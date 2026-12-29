@@ -87,7 +87,8 @@ impl StudyInputs {
 }
 
 impl Reader<'_, '_> {
-    /// The simple studies of the document `root`. Nothing wrong in one refuses the document.
+    /// The simple studies of the document `root`. No fault in a field or a
+    /// link of one refuses the document.
     pub(super) fn studies(&self, root: At<'_, '_>, unread: &mut Unread, out: &mut Results) {
         for stats in root.children().filter(|e| e.name() == "Statistics") {
             if stats.children().next().is_none() {

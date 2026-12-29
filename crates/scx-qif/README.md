@@ -126,9 +126,17 @@ unresolved. An `Id` into a document that `ExternalQIFReferences` does not list i
 `StudyInput::UnlistedDocument`. No other document is opened. The reader performs no
 statistical evaluation.
 
-A fault in the statistics never costs the readings. A study without a valid number is
-named in `Results::skipped`, and so is a count, a status or a list that stands twice.
-Malformed XML, text beside elements and the reader's limits still end the read.
+A fault in a field or a link of a study never costs the readings. A study without a
+valid number is named in `Results::skipped`, and so is a count or status that is
+unreadable or stands twice, and a second list of reports. Only XML's white space may
+stand round a number or a status word. The free text of `OtherStatsEvalStatus` is given
+as written. A report whose own `id` has a no-break space beside it is read, but no link
+names it.
+
+Several `Statistics` elements and lists of studies are read as one, in file order. Two
+studies with the same number are both given, and the repetition is not reported.
+Malformed XML, text beside elements inside the statistics lists and the reader's limits
+still end the read, readings included.
 
 ## How it fits
 

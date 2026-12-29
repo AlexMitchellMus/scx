@@ -98,12 +98,13 @@ pub(super) fn is_device(name: &str) -> bool {
 }
 
 /// Whether the element `name` in `parent` is one of the three links or a target of theirs, or
-/// what is read of a study. A no-break space is part of what these say, so with one a number is
-/// none.
+/// what is read of a study, down to its status word. A no-break space is part of what these say,
+/// so with one a number or a word is none.
 pub(super) fn is_exact(parent: &str, name: &str) -> bool {
     match parent {
         "MeasurementDeviceIds" | "ResultsIds" => name == "Id",
         "StatisticalStudiesResults" | "SimpleStudyResults" => true,
+        "Status" => name == "StatsEvalStatusEnum",
         "MeasurementDevices" => is_device(name),
         "ManufacturingProcessTraceabilities" => name == "ManufacturingProcessTraceability",
         _ => name == "ManufacturingProcessId",
@@ -154,8 +155,11 @@ impl Numbers {
 pub(super) struct Tables {
     devices: BTreeSet<u32>,
     processes: BTreeSet<u32>,
-    /// The result sets, which a study names.
+    /// The result sets, which a study names. One whose number has a no-break space beside it
+    /// is read, but has not the number a link asks for.
     pub(super) reports: BTreeSet<u32>,
+    /// The documents of `ExternalQIFReferences`, by the same rule.
+    listed: BTreeSet<u32>,
     numbers: Numbers,
     /// The bytes of the copies of permitted devices, counted apart from the reader's work so
     /// that they take no reading.
@@ -187,7 +191,10 @@ impl Tables {
                 .collect(),
             reports: reports
                 .filter(|e| e.name() == "MeasurementResults")
-                .filter_map(At::number)
+                .filter_map(At::exact_number)
+                .collect(),
+            listed: section("ExternalQIFReferences")
+                .filter_map(At::exact_number)
                 .collect(),
             numbers,
             copies: Work::new(most),
@@ -205,7 +212,7 @@ impl Reader<'_, '_> {
         let number = id(link.text()).ok_or(ResourceError::Invalid)?;
         if let Some(other) = link.given("xId") {
             let id = id(other).ok_or(ResourceError::Invalid)?;
-            return Err(if self.others.contains_key(&number) {
+            return Err(if self.resources.listed.contains(&number) {
                 ResourceError::External {
                     document: number,
                     id,
@@ -215,8 +222,7 @@ impl Reader<'_, '_> {
             });
         }
         match (targets.contains(&number), self.resources.numbers.of(number)) {
-            // A device or process is always counted itself. A result set whose number has a
-            // no-break space round it is read, but has not the number a link asks for.
+            // A target is always counted itself.
             (_, 0) => Err(ResourceError::Missing(number)),
             (true, 1) => Ok(number),
             (true, _) => Err(ResourceError::Ambiguous(number)),

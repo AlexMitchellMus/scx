@@ -330,3 +330,81 @@ fn a_number_inside_an_element_of_another_namespace_counts_as_for_devices() {
     let r = results(xml.as_bytes()).unwrap();
     assert_eq!(entries(&r.studies[0].inputs), [StudyInput::Ambiguous(90)]);
 }
+
+/// The report's own number has to be the one a link asks for. With a no-break space beside it
+/// the report is read as before, but no other element makes its number good.
+#[test]
+fn a_report_is_named_only_by_its_own_number() {
+    use StudyInput::{Ambiguous, Missing, ResultSet, WrongKind};
+    let list = r#"<ResultsIds n="1"><Id>90</Id></ResultsIds>"#;
+    let good = document(&[report(90, "0007", "0.060")], &[study(120, list, "1")]);
+    let part = r#"<Part id="90"/>"#;
+    let other = r#"<o:x xmlns:o="urn:other" id="90"/>"#;
+    let own = r#"<MeasurementResults id="90">"#;
+    assert_eq!(good.matches(own).count(), 1);
+    for (space, model, answer) in [
+        ("", "", ResultSet(90)),
+        ("&#9; ", "", ResultSet(90)),
+        ("", other, ResultSet(90)),
+        ("", part, Ambiguous(90)),
+        ("&#160;", "", Missing(90)),
+        ("&#160;", other, Missing(90)),
+        ("&#160;", part, WrongKind(90)),
+        ("&#160;", &part.repeat(2), WrongKind(90)),
+        ("\u{A0}", part, WrongKind(90)),
+        ("&#x2003; ", part, WrongKind(90)),
+    ] {
+        for id in [format!("{space}90"), format!("90{space}")] {
+            let xml = good
+                .replace(own, &own.replace("90", &id))
+                .replace("</QPId>", &format!("</QPId><Product>{model}</Product>"));
+            let r = results(xml.as_bytes()).unwrap();
+            let s = &r.studies[0];
+            assert_eq!(entries(&s.inputs), [answer], "{id:?} {model}");
+            assert_eq!(s.inputs.is_complete(), answer == ResultSet(90));
+            assert_eq!(s.status, Some(Status::Pass));
+            assert_eq!(r.sets[0].id, 90);
+            assert_eq!(r.sets[0].measurements[0].value, Some(0.060));
+            assert_eq!(r.skipped, []);
+        }
+    }
+}
+
+#[test]
+fn only_the_white_space_of_xml_stands_round_a_reported_status() {
+    let list = r#"<ResultsIds n="1"><Id>90</Id></ResultsIds>"#;
+    let good = document(
+        &[report(90, "0007", "0.060")],
+        &[study(120, list, "1"), study(121, list, "1")],
+    );
+    let word = "<StatsEvalStatusEnum>PASS</StatsEvalStatusEnum>";
+    let other = |text: &str| format!("<OtherStatsEvalStatus>{text}</OtherStatsEvalStatus>");
+    let unread = |text: &str| (None, Some(text.to_owned()));
+    // The first study's word, its status and the text named as unreadable. The second passes.
+    for (first, (status, named)) in [
+        (
+            word.replace("PASS", "&#9; PASS\n"),
+            (Some(Status::Pass), None),
+        ),
+        (word.replace("PASS", "&#160;PASS"), unread("\u{A0}PASS")),
+        (word.replace("PASS", "PASS\u{A0}"), unread("PASS\u{A0}")),
+        (word.replace("PASS", "&#x2003;FAIL"), unread("\u{2003}FAIL")),
+        (
+            other("\u{A0} PASS "),
+            (Some(Status::Other("\u{A0} PASS ".to_owned())), None),
+        ),
+    ] {
+        let r = results(good.replacen(word, &first, 1).as_bytes()).unwrap();
+        let [a, b] = &r.studies[..] else {
+            panic!("{r:?}")
+        };
+        assert_eq!((&a.status, &b.status), (&status, &Some(Status::Pass)));
+        for s in [a, b] {
+            assert_eq!(s.number_of_samples, Some(1));
+            assert!(s.inputs.is_complete());
+        }
+        let named = named.map(|text| Skipped::Status { of: 120, text });
+        assert_eq!(r.skipped, Vec::from_iter(named), "{first}");
+        assert_eq!(r.sets[0].measurements[0].value, Some(0.060));
+    }
+}
