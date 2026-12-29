@@ -795,20 +795,27 @@ fn runs_out(
         (Convexity::Convex, 1.0)
     };
     let bends = |e: Edge<'_>| convex_mid(body, e.id(), EFF_ZERO_RAD).is_ok_and(|c| c == corner);
+    // Off the face's plane at both ends, by the height an edge aslant beside it climbs.
+    let off = |e: Edge<'_>, climbs: f64| {
+        let high = |p: Point3| (p - from.frame().origin()).dot(z).abs();
+        high(e.start().point()).min(high(e.end().point())) > 0.5 * climbs.abs()
+    };
     for lp in face.loops() {
         let edges: Vec<Edge<'_>> = lp.uses().map(Use::edge).collect();
         let n = edges.len();
         for (i, &e) in edges.iter().enumerate() {
             // An edge aslant to the face, within the resolution: the face stopped that short of what goes out
             // beside it, and over the whole of a side there may be no wall left to stay on. Forward it would run on
-            // along that, and back it would follow it into the block.
+            // along that. Back it would follow it into the block, where the face's edge on it lies wholly off the
+            // face's plane: the wall between them was too low to stay. An edge on the plane, or that leaves it at
+            // one end, is the face's own border there, and the way back goes along what it borders on.
             let along = e.end().point() - e.start().point();
             if along.dot(z).abs() > SMOOTH * along.length() {
                 for &x in [i + 1, i + n - 1].iter().filter_map(|&j| edges.get(j % n)) {
                     meter.spend(looks(x))?;
                     let Some(g) = behind(x, f) else { continue };
                     let opens = outward(body, g)?.is_some_and(|m| m.dot(out) > EFF_ZERO_RAD);
-                    if opens {
+                    if opens && (bends(x) || off(x, along.dot(z))) {
                         return Err(MoveRefusal::PassesEnd { faces: vec![f] }.into());
                     }
                 }

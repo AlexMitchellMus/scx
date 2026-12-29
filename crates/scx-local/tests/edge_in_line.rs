@@ -126,3 +126,37 @@ fn an_underside_goes_on_past_where_a_leaning_bar_leaves_the_block() {
     }
     assert!(bad.is_empty(), "{bad:#?}");
 }
+
+/// The bar goes out over both ends of the block's side, so once the underside has come up to it, short of the place
+/// by the resolution, there is no wall left there. A step on may not leave out what hangs on the bar, and one back
+/// may not cut the block along it.
+#[test]
+fn an_underside_short_of_a_bar_as_wide_as_the_block_goes_nowhere_wrong() {
+    let mut bad: Vec<String> = Vec::new();
+    for slope in [0.05, 0.2, 0.4] {
+        let (s, c) = (fmath::sin(slope), fmath::cos(slope));
+        let p = |u: f64, v: f64| [5.0 + u * c - v * s, 1.0 + u * s + v * c];
+        let bar = prism(
+            &[p(0.0, 0.0), p(9.0, 0.0), p(9.0, 2.0), p(0.0, 2.0)],
+            -3.0,
+            15.0,
+        );
+        let square = [[0.0, 0.0], [12.0, 0.0], [12.0, 12.0], [0.0, 12.0]];
+        let block = both(&prism(&square, 0.0, 12.0), &bar, BooleanOp::Union);
+        let first = 1.0 + 7.0 * fmath::tan(slope) - 1e-5;
+        let there = up(&block, -1.0, 0.0, first);
+        for by in [0.02, 0.3, -0.02, -0.3] {
+            match tried(&there, -1.0, first, by) {
+                Ok(made) => {
+                    let off = size(&made) - size(&block) + 144.0 * (first + by);
+                    if off.abs() > 1e-6 {
+                        bad.push(format!("{slope} {by}: {off}"));
+                    }
+                }
+                Err(LocalError::Refused(_)) => {}
+                Err(e) => bad.push(format!("{slope} {by}: {e:?}")),
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
