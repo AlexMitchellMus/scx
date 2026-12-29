@@ -41784,9 +41784,9 @@ Tests: `offset_shell::a_block_shells_to_its_closed_forms` (owes none) and `a_bal
   `reach_along` -> `Section::reach` over `walls::reach` (duplicate of walls::reach, exact for lines, arcs,
   circles); `smooth_runs` -> `cornered::runs` (partial: cuts only at arc corners); `arc_spec` -> inline.
 - **Tests.** scx-make tests/sweep.rs: `refuses_a_corner_on_an_arc` removed on purpose (it proved the refusal this
-  slice replaces; its path is now `a_corner_on_an_arc_is_mitred_by_its_runs`, against a closed form of the
+  slice replaces; its path is now `a_corner_on_an_arc_is_cut_where_its_runs_meet`, against a closed form of the
   cut runs' area); `a_corner_on_an_arc_bending_along_the_corner_axis_keeps_its_volume` (port of SolidCraft's
-  `non_coplanar_arc_corner_trims_cleanly_along_corner_axis`, #23185); `a_closed_path_closing_on_an_arc_corner_is_mitred_by_its_runs`
+  `non_coplanar_arc_corner_trims_cleanly_along_corner_axis`, #23185); `a_closed_path_closing_on_an_arc_corner_is_cut_where_its_runs_meet`
   (closed D, closing corner on the arc, closed form). SolidCraft's #13543 and the two #23185 closed-path tests
   have corners between lines only, which scx's walls take in closed form: already covered by the walls route.
 - sampled: none new (the mitre curves are the Boolean's). retries: none. slow-downs: a refused kind now builds;
@@ -99813,8 +99813,8 @@ none.
   - New: `sweep::a_circular_segment_sweeps_its_points_at_its_corners` (closed forms, with the pin's numbers checked
     short) and `cornered::tests::a_mitre_keeps_the_sweep_where_the_section_holds_its_inner_side`.
   - Re-expected to the swept set:
-    - `a_corner_on_an_arc_is_mitred_by_its_runs`: 25.709948, was 25.709880.
-    - `a_closed_path_closing_on_an_arc_corner_is_mitred_by_its_runs`: 51.411539, was 51.411356.
+    - `a_corner_on_an_arc_is_cut_where_its_runs_meet`: 25.709948, was 25.709880.
+    - `a_closed_path_closing_on_an_arc_corner_is_cut_where_its_runs_meet`: 51.411539, was 51.411356.
     - `a_corner_on_an_arc_bending_along_the_corner_axis_keeps_its_swept_points`: the closed form 59.263944, was
       SolidCraft's area times length to 1e-3, 57.13. A Monte Carlo agrees to 0.012. Its check that no vertex lies
       below the arm's floor past the mitre is removed on purpose: the arc's own sweep lies there.
@@ -102567,9 +102567,9 @@ solidcore bugs: none.
   short; its op was not measured in this round.
 - **Tests** (scx-make): `sweep::a_circular_segment_sweeps_its_points_at_its_corners` gains `w = 2.5` at 300 degrees
   (closed form, the pin's 92.483867 checked short); new
-  `sweep::a_holed_bar_round_a_circular_segment_is_refused_where_its_arc_comes_back` (`TightArc` at piece 0, radius 3,
+  `sweep::a_holed_bar_round_a_circular_segment_is_whole_where_its_arc_comes_back` (built since PF11426; then `TightArc` at piece 0, radius 3,
   reach `w`, for `w` 2.5 and 3); fix round: new
-  `sweep::a_bar_round_a_circular_segment_is_refused_where_its_lead_reaches_past_the_far_end` (`TightArc` at piece 0,
+  `sweep::a_bar_round_a_circular_segment_is_whole_where_its_lead_reaches_past_the_far_end` (built since PF11426; then `TightArc` at piece 0,
   radius 3, reach `w`: 330 degrees at `w = 2.5`, 300 degrees at 2.8 and 3; each ended in `Defect(Seeds)` before).
 - **Left.** Segment 300 BAD 18: Holed1/Holed2 (the boxes of a holed section, PF3469) and `R[-2.2, 5.5]` (reaching
   past the outer side), all at main's answer. Rows whose lead crosses its arc's far-end plane refused `TightArc` rather
@@ -105381,11 +105381,11 @@ test profile): main 27.83e6, branch 25.95e6 (-6.7%), all three proof modes alike
 433.7e6 (another host).
 
 **Tests** re-expected (old -> new):
-`sweep::a_corner_on_an_arc_is_mitred_by_its_runs` 25.709948 -> 25.709880 (`10 + 5 pi +
+`sweep::a_corner_on_an_arc_is_cut_where_its_runs_meet` 25.709948 -> 25.709880 (`10 + 5 pi +
 1/8 - mitre_bite(10.5, outer)`); `sweep::a_corner_on_an_arc_bending_along_the_corner_axis_keeps_its_swept_points`
-renamed `..._is_mitred`, 59.263944 -> 57.110301; `sweep::a_closed_path_closing_on_an_arc_corner_is_mitred_by_its_runs`
+renamed `..._is_mitred`, 59.263944 -> 57.110301; `sweep::a_closed_path_closing_on_an_arc_corner_is_cut_where_its_runs_meet`
 51.411539 -> 51.411356; `sweep::a_circular_segment_sweeps_its_points_at_its_corners`
-renamed `a_circular_segment_is_mitred_at_its_corners`, the union closed form -> the mitred
+renamed `a_circular_segment_is_cut_where_its_runs_meet`, the union closed form -> the mitred
 segment's (`segment_mitre_hole`), equal to the pin (37.412621, 74.770175, 35.487449), `w =
 2.5` the union kept with two `CornerNotMitred` (93.450651);
 `sweep::a_section_edge_on_the_axis_of_a_half_turn_next_to_corners_is_not_a_defect` gains
@@ -110825,7 +110825,7 @@ cases are exact in volume; the 5 is odd and is not judged here.
 bar 1 226.9M -> 226.7M (pin 1002.6M); sector 300 bar 2 265.6M -> 295.8M, +11% (pin 1176.2M):
 the union route's added cutter subtracts and the CNM unions, work the box answer skipped.
 
-**Tests** (`scx-make` `tests/sweep.rs`): `a_bar_round_the_d_loses_the_slivers_past_its_mitres`
+**Tests** (`scx-make` `tests/sweep.rs`): `a_bar_round_the_d_keeps_the_slivers_its_mitres_would_lose`
 (w 0.25, 0.4, 0.5, both ways, closed form, no warning),
 `a_holed_bar_round_a_closed_path_with_a_rounded_corner_is_a_hollow_ring` (every start, both
 ways, closed form, 4 shells), `a_bar_round_a_300_degree_sector_whose_mitres_miss_its_inner_circle_is_united`

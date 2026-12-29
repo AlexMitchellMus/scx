@@ -480,9 +480,16 @@ pub enum Unsupported {
         /// The path piece.
         piece: usize,
     },
-    /// The cut runs of an open sweep through a corner next to an arc piece were not
-    /// stitched into one sheet (module `sweep::cornered`, "Sheets"): the stitch's cause,
-    /// whose kind it keeps, by its name.
+    /// A sweep through a sharp corner of its path beside an arc, whose profile reaches inside the
+    /// corner: the two runs meet there on a curve, and the cut made, on the plane halving the
+    /// corner, would leave out or add material (PF10913).
+    CornerCurved {
+        /// The corner.
+        corner: usize,
+    },
+    /// The cut runs of a sweep through a corner next to an arc piece were not stitched into one
+    /// sheet (module `sweep::cornered`, "Sheets") or, along the wall that cut both, into one
+    /// solid: the stitch's cause, whose kind it keeps, by its name.
     CornerSew {
         /// The stitch's kind.
         kind: ErrorKind,
@@ -674,6 +681,7 @@ impl MakeError {
             Self::Unsupported(Unsupported::CrossingWork(e)) => e.name(),
             Self::Unsupported(Unsupported::BendCut(_)) => "bend_cut",
             Self::Unsupported(Unsupported::CornerWallLost { .. }) => "corner_wall_lost",
+            Self::Unsupported(Unsupported::CornerCurved { .. }) => "corner_curved",
             Self::Unsupported(Unsupported::CornerSew { .. }) => "corner_sew",
             Self::Unsupported(Unsupported::CornerSeamOpen { .. }) => "corner_seam_open",
             Self::Unsupported(Unsupported::BlendedJoin { .. }) => "blended_join",
@@ -954,6 +962,10 @@ impl fmt::Display for MakeError {
                 f,
                 "the wall along path piece {piece} is lost to a mitre of a sweep through a corner next to an arc piece"
             ),
+            Self::Unsupported(Unsupported::CornerCurved { corner }) => write!(
+                f,
+                "inside corner {corner} of the path, beside an arc, the walls of a sweep meet on a curve, which is not cut yet"
+            ),
             Self::Unsupported(Unsupported::BlendedJoin { name, .. }) => write!(
                 f,
                 "the walls and caps of a blended revolve were not stitched into a solid: {name}"
@@ -1154,6 +1166,7 @@ impl scx_brep::Located for Unsupported {
             | Self::EndsWallLost { .. }
             | Self::BendCut(..)
             | Self::CornerWallLost { .. }
+            | Self::CornerCurved { .. }
             | Self::CornerSew { .. }
             | Self::CornerSeamOpen { .. }
             | Self::BlendedJoin { .. } => Vec::new(),

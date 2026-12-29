@@ -34,7 +34,8 @@ fn square(h: f64) -> Vec<Segment> {
 }
 
 /// 20 along `+x`, then a quarter turn of radius 10 leaving along `+y`: about `+x` (out of the
-/// corner's plane, rising into `+z`) or about `+z` (in it).
+/// corner's plane, rising into `+z`); or 20 of an arc of radius 1000 about `+z` (in it), whose runs
+/// meet on the mitre plane but for 1e-7 of the volume (PF10913).
 fn path(out_of_plane: bool) -> Path {
     let arc = if out_of_plane {
         Piece::Arc {
@@ -45,10 +46,10 @@ fn path(out_of_plane: bool) -> Path {
         }
     } else {
         Piece::Arc {
-            centre: p(10.0, 0.0, 0.0),
+            centre: p(-980.0, 0.0, 0.0),
             axis: UnitVec3::Z,
             start: p(20.0, 0.0, 0.0),
-            angle: FRAC_PI_2,
+            angle: 0.02,
         }
     };
     let line = Piece::Line {
@@ -101,16 +102,15 @@ fn every_face_named(body: &Brep, f: &SweepFaces) -> usize {
 
 /// The gist's square of half-width 2 round a corner into an arc out of the corner's plane:
 /// 12 faces, two of them on the mitre plane (the runs' sections there differ); and in the
-/// corner's plane, the arc run's lead keeps a face too. In the plane the body is the mitred
+/// corner's plane, where the runs' walls meet on one curve (PF11426), the arc run's lead alone
+/// keeps a face. In the plane the body is the mitred
 /// one (PF3469), 4 high: the band to the mitre line `x + y = 20` (`4 * 20`, its lead's wedge
-/// past the joint included), the quarter annulus (`20 pi`) less its part short of the mitre
-/// next to the corner (the arc's first half: the triangle under the mitre line from the axis
-/// out to where it meets the inner circle, `5 (5 - sqrt 7)`, less the circle's sector there,
-/// `32 atan((5 - sqrt 7) / (5 + sqrt 7))`) and the arc run's lead's wedge past the mitre
-/// (`2 * 2 / 2`).
+/// past the joint included), the annulus sector (`4 * 20`) less its part short of the mitre next
+/// to the corner (between the mitre line and the inner circle, up to `y` where they meet) and the
+/// arc run's lead's wedge past the mitre (`2 * 2 / 2`).
 #[test]
 fn a_square_round_a_corner_into_an_arc_names_its_corner_faces() {
-    for (out, corners) in [(true, 2), (false, 2)] {
+    for (out, corners) in [(true, 2), (false, 1)] {
         let r = Region::new(square(2.0), Vec::new(), doc().resolution()).unwrap();
         let m = sweep(
             &r,
@@ -121,11 +121,13 @@ fn a_square_round_a_corner_into_an_arc_names_its_corner_faces() {
         )
         .unwrap();
         assert_eq!(every_face_named(&m.body, &m.faces), corners, "out {out}");
+        crate::sweep_corner_beside_arc::assert_cut_flat(&path(out), &m.faces.warnings);
         if !out {
-            let root7 = 7.0_f64.sqrt();
-            let short =
-                5.0 * (5.0 - root7) - 32.0 * scx_num::fmath::atan2(5.0 - root7, 5.0 + root7);
-            let want = 4.0 * (80.0 + 20.0 * core::f64::consts::PI - short + 2.0);
+            let (mid, r) = (1000.0_f64, 998.0_f64);
+            let y = 0.5 * (mid - (2.0 * r * r - mid * mid).sqrt());
+            let under = 0.5 * (y * (r * r - y * y).sqrt() + r * r * scx_num::fmath::asin(y / r));
+            let short = mid * y - 0.5 * y * y - under;
+            let want = 4.0 * (80.0 + 80.0 - short + 2.0);
             let got = volume(&m.body);
             assert!((got - want).abs() <= 1e-6 * want, "volume {got} vs {want}");
         }
@@ -160,6 +162,7 @@ fn a_circle_round_a_corner_into_an_arc_names_its_corner_faces() {
     )
     .unwrap();
     assert_eq!(every_face_named(&m.body, &m.faces), 3);
+    crate::sweep_corner_beside_arc::assert_cut_flat(&path(true), &m.faces.warnings);
     let c = &m.faces.corners[0];
     assert_eq!(c.leads.iter().flatten().flatten().count(), 1);
     assert_eq!(c.mitre.len(), 2);
@@ -203,6 +206,7 @@ fn circle_corner_checks_clean(out: bool) {
         &mut PlainCx::new().cx(&doc()),
     )
     .unwrap_or_else(|e| panic!("out {out}: {e}"));
+    crate::sweep_corner_beside_arc::assert_cut_flat(&path(out), &m.faces.warnings);
     let found = scx_check::check(
         &m.body,
         &mut PlainCx::new().cx(&doc()),
@@ -218,7 +222,7 @@ fn circle_corner_checks_clean(out: bool) {
     assert_eq!(found.class, scx_check::Class::Solid, "out {out}");
 }
 
-/// The gist circle round the corner in its plane checks clean (PF1723 slice 2): the line
+/// A circle round the corner in its plane checks clean (PF1723 slice 2): the line
 /// run's axis passes through the arc run's torus's centre square to its axis, and the
 /// union's pair and the check's are the square-axes closed form (the union refused at the
 /// tangent node before; at the check's bar, a sixteenth of the allowance, the spans beside

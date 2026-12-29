@@ -59,12 +59,14 @@
 //! line side runs past the path's end), a cut of more than two paths, an arc that does not
 //! carry its point to the plane within its own turn.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, SplitError, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, SplitError, VertexId};
 use scx_curve::{Curve, CurveError};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::Recorded;
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -1137,96 +1139,220 @@ pub(super) fn filled(
 /// nearest point, else fitted, each use's bound certified (proved as the settings ask). The
 /// edge keeps its accuracy and vertices. `None` where no edge is written.
 fn shared(cut: &Cut<'_>, curves: &[Curve], cx: &mut Cx<'_>) -> Result<Option<Brep>, MakeError> {
-    let defect = || MakeError::Defect(Defect::Interval);
     let mut budget = cx.budget();
-    // (edge, curve, interval, whether the edge runs against it)
-    let mut written = Vec::new();
+    let mut found = Vec::new();
     for &(e, _) in &cut.path {
-        let edge = cut.body.edge(e).ok_or_else(defect)?;
-        let EdgeShape::Curve {
-            curve: old,
-            interval,
-        } = edge.shape()
-        else {
-            continue;
-        };
-        let (s, t) = (edge.start().point(), edge.end().point());
-        let (lo, hi) = (interval.min(), interval.max());
-        let inner = [0.25, 0.5, 0.75].map(|f| old.point(lo + f * (hi - lo)));
-        for curve in curves {
-            // the curve's parameter of `x`, where `x` lies on it within the tolerance
-            let mut foot = |x: Point3| -> Result<Option<f64>, MakeError> {
-                Ok(match curve.invert_within(x, None, &mut budget, cx.stop)? {
-                    Inversion::Inside(f) => (f.distance <= cut.tol).then_some(f.at),
-                    Inversion::Outside(_) => None,
-                })
-            };
-            let (Some(a), Some(b)) = (foot(s)?, foot(t)?) else {
-                continue;
-            };
-            let mut on = true;
-            for x in inner {
-                on &= foot(x)?.is_some();
-            }
-            if !on || a == b {
-                continue;
-            }
-            let iv = Extent1d::new(a.min(b), a.max(b)).ok_or_else(defect)?;
-            written.push((e, curve.clone(), iv, a > b));
-            break;
-        }
+        found.extend(lies_on(cut.body, e, cut.tol, curves, &mut budget, cx.stop)?);
     }
-    if written.is_empty() {
+    if found.is_empty() {
         return Ok(None);
     }
-    let mut draft = cut.body.edit();
-    let mut faces = Vec::new();
-    for (e, curve, interval, against) in written {
-        faces.extend(
-            cut.body
-                .edge(e)
-                .ok_or_else(defect)?
-                .uses()
-                .map(|u| u.face().id()),
-        );
+    written_on(cut.body, found, &mut budget, cx).map(Some)
+}
+
+/// An edge that lies on a curve of another ([`lies_on`]), to be written on it ([`written_on`]).
+pub(super) struct LiesOn {
+    edge: EdgeId,
+    curve: Curve,
+    interval: Extent1d,
+    /// Whether the edge runs against the curve.
+    against: bool,
+    /// How near it lies (mm).
+    tol: f64,
+}
+
+/// Where the edge `e` of `body` lies on the first of `curves` that holds it within `tol`, as
+/// [`shared`] says: a screen by five of its points, no proof that the two agree between them. That is
+/// the bound of each pcurve written after it. Each curve asked and each foot is paid for from
+/// `budget` before it is looked for, whether one is found or not.
+pub(super) fn lies_on(
+    body: &Brep,
+    e: EdgeId,
+    tol: f64,
+    curves: &[Curve],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<LiesOn>, MakeError> {
+    let defect = || MakeError::Defect(Defect::Interval);
+    let edge = body.edge(e).ok_or_else(defect)?;
+    let EdgeShape::Curve {
+        curve: old,
+        interval,
+    } = edge.shape()
+    else {
+        return Ok(None);
+    };
+    let (s, t) = (edge.start().point(), edge.end().point());
+    let (lo, hi) = (interval.min(), interval.max());
+    let inner = [0.25, 0.5, 0.75].map(|f| old.point(lo + f * (hi - lo)));
+    for curve in curves {
+        let mut feet = [0.0; 5];
+        let mut on = true;
+        for (at, x) in feet.iter_mut().zip([s, inner[0], inner[1], inner[2], t]) {
+            stop.check()?;
+            budget.charge(1).map_err(spent)?;
+            // the curve's parameter of `x`, where `x` lies on it within the tolerance
+            let foot = curve.invert_within(x, None, budget, stop);
+            match foot.map_err(|e| ended(e, budget, stop))? {
+                Inversion::Inside(f) if f.distance <= tol => *at = f.at,
+                _ => {
+                    on = false;
+                    break;
+                }
+            }
+        }
+        let Some([a, b]) = (if on { run_over(curve, feet, tol) } else { None }) else {
+            continue;
+        };
+        return Ok(Some(LiesOn {
+            edge: e,
+            curve: curve.clone(),
+            interval: Extent1d::new(a.min(b), a.max(b)).ok_or_else(defect)?,
+            against: a > b,
+            tol,
+        }));
+    }
+    Ok(None)
+}
+
+/// `e`, or the balance or the caller's stop that ended the step with it.
+fn ended(e: impl Into<MakeError>, budget: &Budget, stop: &Stop) -> MakeError {
+    if stop.is_set() {
+        return MakeError::Stopped(Stopped);
+    }
+    if budget.used() > budget.limit() {
+        return spent(Exhausted {
+            limit: budget.limit(),
+        });
+    }
+    e.into()
+}
+
+/// The balance of a sweep's own questions run out.
+fn spent(e: Exhausted) -> MakeError {
+    MakeError::Unsupported(Unsupported::CrossingWork(e))
+}
+
+/// `body` with each edge `found` to lie on another curve written on it, as [`shared`] says: one
+/// rebuild for all of them, paid for from `budget` before it is made.
+pub(super) fn written_on(
+    body: &Brep,
+    found: Vec<LiesOn>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, MakeError> {
+    let defect = || MakeError::Defect(Defect::Interval);
+    cx.stop.check()?;
+    let size = body.faces().len() + body.edges().len();
+    budget.charge(size as u64).map_err(spent)?;
+    let mut draft = body.edit();
+    // by face, how near the edges written on it lie
+    let mut faces: BTreeMap<FaceId, f64> = BTreeMap::new();
+    // and by face, those of them that turn round
+    let mut turned: BTreeMap<FaceId, BTreeSet<EdgeId>> = BTreeMap::new();
+    for LiesOn {
+        edge: e,
+        curve,
+        interval,
+        against,
+        tol,
+    } in found
+    {
+        for fin in body.edge(e).ok_or_else(defect)?.fins() {
+            let near = faces.entry(fin.face).or_insert(tol);
+            *near = near.max(tol);
+            if against {
+                turned.entry(fin.face).or_default().insert(e);
+            }
+        }
         let geom = draft.edge_mut(e).ok_or_else(defect)?;
         geom.shape = EdgeShape::Curve { curve, interval };
         if against {
             geom.ends.reverse();
-            for u in cut.body.edge(e).ok_or_else(defect)?.uses() {
-                let f = u.face().id();
-                draft
-                    .edit_face(f, |rec| {
-                        for l in &mut rec.loops {
-                            for u in &mut l.uses {
-                                if u.edge == e {
-                                    u.sense = flip(u.sense);
-                                }
-                            }
-                        }
-                    })
-                    .ok_or_else(defect)?;
-            }
         }
     }
-    faces.sort_unstable();
-    faces.dedup();
-    for f in faces {
-        let within = Length::from_mm(cut.tol);
-        match draft.write_pcurves_projecting(f, cx.doc, within, &mut budget, cx.stop) {
+    for (f, edges) in turned {
+        for l in body.face(f).ok_or_else(defect)?.loops() {
+            cx.stop.check()?;
+            budget.charge(l.uses().len() as u64).map_err(spent)?;
+        }
+        draft
+            .edit_face(f, |rec| {
+                for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                    if edges.contains(&u.edge) {
+                        u.sense = flip(u.sense);
+                    }
+                }
+            })
+            .ok_or_else(defect)?;
+    }
+    for (f, tol) in faces {
+        let within = Length::from_mm(tol);
+        match draft.write_pcurves_projecting(f, cx.doc, within, budget, cx.stop) {
             Ok(_) => {}
             // a wall with no nearest point in closed form (a NURBS net): fitted, each bound
             // proved as the settings ask
             Err(scx_brep::PcurveWriteError::NeedsFit { .. }) => {
-                draft.write_pcurves_fitting(f, cx.doc, cx.settings.proofs, &mut budget, cx.stop)?;
+                draft
+                    .write_pcurves_fitting(f, cx.doc, cx.settings.proofs, budget, cx.stop)
+                    .map_err(|e| ended(e, budget, cx.stop))?;
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(ended(e, budget, cx.stop)),
         }
     }
-    let (body, _) = draft
+    let (written, _) = draft
         .finish(cx.doc)
         .map_err(|u| MakeError::Defect(Defect::Finish(u.cause)))?;
-    Ok(Some(body))
+    Ok(written)
+}
+
+/// Where along `curve` an edge runs, from its start to its end, from the parameters of five of its
+/// points in order: a foot on a closed curve's own joint may be given at either end of it, so
+/// each is taken the whole turn nearest the one before. `None` where they do not go one way, or
+/// pass the joint of a closed curve that has no more than its one turn.
+fn run_over(curve: &Curve, mut feet: [f64; 5], tol: f64) -> Option<[f64; 2]> {
+    let (turn, range) = match curve.domain() {
+        ParamDomain::Periodic { period, .. } => (Some(period), None),
+        ParamDomain::Bounded(over) => {
+            let (lo, hi) = (over.min(), over.max());
+            let closed = curve.point(lo).distance(curve.point(hi)) <= tol;
+            (closed.then_some(hi - lo), Some((lo, hi)))
+        }
+        _ => (None, None),
+    };
+    if let Some(turn) = turn {
+        let mut last = feet[0];
+        for t in &mut feet {
+            *t += turn * ((last - *t) / turn).round();
+            last = *t;
+        }
+        // (from the joint back, the first may have been given at the other end)
+        if let Some((lo, hi)) = range {
+            let slack = 1e-9 * turn;
+            let (least, most) = (feet[0].min(feet[4]), feet[0].max(feet[4]));
+            let by = if least < lo - slack {
+                turn
+            } else if most > hi + slack {
+                -turn
+            } else {
+                0.0
+            };
+            for t in &mut feet {
+                *t += by;
+            }
+            if feet.iter().any(|t| *t < lo - slack || *t > hi + slack) {
+                return None;
+            }
+            for t in &mut feet {
+                *t = t.clamp(lo, hi);
+            }
+        }
+    }
+    let one_way = |up: f64| {
+        let mut steps = feet.iter().zip(feet.iter().skip(1));
+        steps.all(|(a, b)| (b - a) * up > 0.0)
+    };
+    (one_way(1.0) || one_way(-1.0)).then_some([feet[0], feet[4]])
 }
 
 /// `cut`'s body with each cut edge split where one of `points` falls inside it ([`Foot`]),

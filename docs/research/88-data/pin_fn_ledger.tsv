@@ -50851,31 +50851,31 @@ cad_geom::bezier::bezier_chords	cad-geom	bezier.rs	112	28	?	unmapped			PI-ledger
 cad_geom::bezier::ChordPiece::of	cad-geom	bezier.rs	151	13	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40233 #40676, PF10918
 cad_geom::bezier::cubic_off_chord	cad-geom	bezier.rs	200	10	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40233, PF10918
 cad_geom::loop_lines::stood_off_as	cad-geom	loop_lines.rs	185	3	planar	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40676
-cad_geom::path_corner::Step::new	cad-geom	path_corner.rs	122	31	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::Step::beyond	cad-geom	path_corner.rs	155	10	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::Step::normals	cad-geom	path_corner.rs	167	3	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::Step::level	cad-geom	path_corner.rs	173	6	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::Step::inward	cad-geom	path_corner.rs	181	6	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::Step::along	cad-geom	path_corner.rs	190	17	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::Step::circle_at	cad-geom	path_corner.rs	209	3	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::Step::moved_back	cad-geom	path_corner.rs	215	20	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::Step::level_over_end	cad-geom	path_corner.rs	237	15	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::both_at	cad-geom	path_corner.rs	255	31	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::opposite	cad-geom	path_corner.rs	288	26	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::mitre_piece	cad-geom	path_corner.rs	317	50	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::PathCorner::new	cad-geom	path_corner.rs	401	31	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::PathCorner::carried_on	cad-geom	path_corner.rs	436	3	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::PathCorner::at	cad-geom	path_corner.rs	442	3	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::PathCorner::axis	cad-geom	path_corner.rs	448	3	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::PathCorner::inward	cad-geom	path_corner.rs	454	4	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::PathCorner::is_square	cad-geom	path_corner.rs	462	9	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::PathCorner::steps	cad-geom	path_corner.rs	472	7	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::PathCorner::normal	cad-geom	path_corner.rs	480	5	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::PathCorner::cut	cad-geom	path_corner.rs	579	92	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::PathCorner::mitre	cad-geom	path_corner.rs	674	8	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::PathCorner::followed	cad-geom	path_corner.rs	684	87	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::on_plane	cad-geom	path_corner.rs	775	29	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
-cad_geom::path_corner::steps	cad-geom	path_corner.rs	807	15	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913
+cad_geom::path_corner::Step::new	cad-geom	path_corner.rs	122	31	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::Step::beyond	cad-geom	path_corner.rs	155	10	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::Step::normals	cad-geom	path_corner.rs	167	3	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::Step::level	cad-geom	path_corner.rs	173	6	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::Step::inward	cad-geom	path_corner.rs	181	6	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::Step::along	cad-geom	path_corner.rs	190	17	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::Step::circle_at	cad-geom	path_corner.rs	209	3	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::Step::moved_back	cad-geom	path_corner.rs	215	20	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::Step::level_over_end	cad-geom	path_corner.rs	237	15	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::both_at	cad-geom	path_corner.rs	255	31	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::opposite	cad-geom	path_corner.rs	288	26	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::mitre_piece	cad-geom	path_corner.rs	317	50	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::PathCorner::new	cad-geom	path_corner.rs	401	31	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::PathCorner::carried_on	cad-geom	path_corner.rs	436	3	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::PathCorner::at	cad-geom	path_corner.rs	442	3	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::PathCorner::axis	cad-geom	path_corner.rs	448	3	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::PathCorner::inward	cad-geom	path_corner.rs	454	4	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::PathCorner::is_square	cad-geom	path_corner.rs	462	9	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::PathCorner::steps	cad-geom	path_corner.rs	472	7	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::PathCorner::normal	cad-geom	path_corner.rs	480	5	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::PathCorner::cut	cad-geom	path_corner.rs	579	92	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::PathCorner::mitre	cad-geom	path_corner.rs	674	8	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::PathCorner::followed	cad-geom	path_corner.rs	684	87	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::on_plane	cad-geom	path_corner.rs	775	29	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
+cad_geom::path_corner::steps	cad-geom	path_corner.rs	807	15	make	ported	scx_make::sweep::sweep	JUDGED	PI-ledger	new at pin a892a8b7ea (repin-c38): #40620, PF10913; the corner beside an arc cut on the curve of equal distances (PF11426, module sweep/locus)
 cad_geom::polyline::smooth_runs	cad-geom	polyline.rs	66	24	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40233, PF10918
 cad_geom::rigid::Rigid3::seen_apart	cad-geom	rigid.rs	370	3	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #40765
 cad_geom::sketch::radius_using_up_line	cad-geom	sketch.rs	623	14	?	unmapped			PI-ledger	new at pin a892a8b7ea (repin-c38): #41699, PF10918

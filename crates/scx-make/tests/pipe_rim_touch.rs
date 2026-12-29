@@ -83,7 +83,10 @@ fn wrong(d: f64, pieces: &[Piece], seam: Vec3, want: f64) -> Option<String> {
     let framing = PathFrame::Shaped(Shape::PLAIN);
     let mut cx = PlainCx::new();
     let body = match sweep(&disc, &plane, &path, &framing, &mut cx.cx(&doc)) {
-        Ok(made) => made.body,
+        Ok(made) => {
+            crate::sweep_corner_beside_arc::assert_cut_flat(&path, &made.faces.warnings);
+            made.body
+        }
         Err(e) => return Some(format!("d = {d}, seam {seam:?}: {e:?}")),
     };
     let volume = mass(
@@ -105,15 +108,16 @@ fn wrong(d: f64, pieces: &[Piece], seam: Vec3, want: f64) -> Option<String> {
     })
 }
 
-/// Diameters, and the volume of the last line and arc alone.
+/// Diameters, and the volume of the last line and arc alone, their runs meeting where they are
+/// equally far from both: worked out as an integral over the disc's levels (PF11426).
 const CORNER: [(f64, f64); 7] = [
-    (33.8, 135_239.341_7),
-    (40.0, 189_403.668_9),
-    (47.6, 268_213.413_0),
-    (52.2, 322_556.898_1),
-    (55.9, 369_902.991_5),
-    (59.1, 413_464.450_1),
-    (66.0, 515_642.486_6),
+    (33.8, 135_239.347_8),
+    (40.0, 189_403.683_1),
+    (47.6, 268_213.447_2),
+    (52.2, 322_556.952_7),
+    (55.9, 369_903.068_5),
+    (59.1, 413_464.552_1),
+    (66.0, 515_642.664_7),
 ];
 
 #[test]
@@ -128,7 +132,7 @@ fn a_pipe_s_corner_builds_where_its_rim_touches_the_next_bend() {
 
 #[test]
 fn solidcraft_s_path_builds_where_a_rim_touches_the_next_bend_beside_a_corner() {
-    let failed: Vec<_> = [(52.2, 704_376.171_2), (55.9, 807_680.922_1)]
+    let failed: Vec<_> = [(52.2, 704_376.225_8), (55.9, 807_680.999_1)]
         .iter()
         .filter_map(|&(d, want)| wrong(d, &whole(), Vec3::Y, want))
         .collect();

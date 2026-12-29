@@ -132,6 +132,16 @@ impl Wall {
             Wall::Pieces(fs) => fs.clone(),
         }
     }
+
+    /// How many [`Wall::faces`] gives.
+    pub(crate) const fn count(&self) -> usize {
+        match self {
+            Wall::OnAxis | Wall::Buried => 0,
+            Wall::Face(_) => 1,
+            Wall::Split { .. } => 2,
+            Wall::Pieces(fs) => fs.len(),
+        }
+    }
 }
 
 /// The faces of a [`revolve`], by role.

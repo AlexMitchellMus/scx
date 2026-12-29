@@ -29,7 +29,7 @@ use scx_boolean::{BooleanError, BooleanOp, boolean_with};
 use scx_brep::op::Cx;
 use scx_brep::op::MergeFaces;
 use scx_brep::{Brep, Changes, Entity, FaceId, Operand, Origin, VertexId};
-use scx_num::budget::Stopped;
+use scx_num::budget::{Budget, Stopped};
 use scx_num::certified::gamma;
 use scx_num::frame::Frame;
 use scx_num::vector2d::{Point2, Vec2};
@@ -111,7 +111,20 @@ fn halves(
         // round a closed path (no corner, no hole: [`super::bent::takes`]) the parts are the
         // swept point set, so its stretches' walls may be buried; on an open path the unions
         // are strict
-        return super::bent::plain(profile, joins, plane, path, closed, cx);
+        let axes = (plane.x().as_vec(), plane.y().as_vec());
+        let mut budget = cx.budget();
+        let mut asks = Asks::new(&mut budget);
+        let right =
+            super::cornered::flat_cuts_right(path, profile, axes, (&[], &[]), &mut asks, cx);
+        cx.scratch.note_charged(budget.used().min(budget.limit()));
+        let flat = right?;
+        // the parts are built of what that left; what they charge is noted as they do
+        let mut rest = Budget::new(budget.remaining());
+        let mut made = cx.metered(&mut rest, |cx| {
+            super::bent::plain(profile, joins, plane, path, closed, cx)
+        })?;
+        super::cornered::cut_flat(&made.body, flat, &mut made.faces.warnings);
+        return Ok(made);
     }
     let cut = super::cornered::takes_region(profile, plane, path, res)?;
     if cut || closed || path.corners().next().is_some() {
@@ -505,7 +518,7 @@ mod tests {
     use super::*;
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
-    use scx_num::vector3d::{Point3, Vec3};
+    use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
     fn v(x: f64, y: f64, z: f64) -> Vec3 {
         Vec3::new(x, y, z)
@@ -567,6 +580,102 @@ mod tests {
             v(-1.0, 0.0, 0.0),
             v(0.0, 1.0, 0.0),
         )
+    }
+
+    /// A bar reaching past the axis of the bend its path ends with, a corner before that: what the
+    /// corner's reading took is out of what the parts may take, and is counted once, whether it
+    /// answers or not.
+    #[test]
+    fn the_corners_reading_and_the_parts_share_one_allowance() {
+        let q = Point3::new;
+        let pieces = [
+            Piece::Line {
+                from: q(-30.0, 0.0, 0.0),
+                to: Point3::ORIGIN,
+            },
+            Piece::Line {
+                from: Point3::ORIGIN,
+                to: q(0.0, 30.0, 0.0),
+            },
+            Piece::Arc {
+                centre: q(-2.0, 30.0, 0.0),
+                axis: UnitVec3::Z,
+                start: q(0.0, 30.0, 0.0),
+                angle: core::f64::consts::FRAC_PI_2,
+            },
+        ];
+        let doc = Document::default();
+        let path = Path::new(&pieces, doc.resolution()).unwrap();
+        let plane = Frame::new(q(-30.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+        let bar = polygon(&[
+            Point2::new(-1.0, 0.0),
+            Point2::new(3.0, 0.0),
+            Point2::new(3.0, 1.0),
+            Point2::new(-1.0, 1.0),
+        ]);
+        let joins = [vec![false; 4]];
+        let zone = doc.resolution().zone().mm();
+        assert!(crate::sweep::bent::takes(&bar, &plane, &path, zone, false).unwrap());
+        let swept = |limit: u64| {
+            let mut own = PlainCx::with_budget(limit);
+            let mut cx = own.cx(&doc);
+            let made = halves(&bar, &joins, &plane, &path, false, &mut cx);
+            (made.map(|_| ()), cx.scratch.charged())
+        };
+        let (made, all) = swept(u64::MAX);
+        made.unwrap();
+        // the reading alone, and the parts alone
+        let mut budget = Budget::unlimited();
+        let axes = (plane.x().as_vec(), plane.y().as_vec());
+        let mut own = PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let mut asks = Asks::new(&mut budget);
+        crate::sweep::cornered::flat_cuts_right(&path, &bar, axes, (&[], &[]), &mut asks, &cx)
+            .unwrap();
+        let reading = budget.used();
+        crate::sweep::bent::plain(&bar, &joins, &plane, &path, false, &mut cx).unwrap();
+        let parts = cx.scratch.charged();
+        assert_eq!(all, reading + parts);
+        // the least the parts build with, alone
+        let enough = |limit: u64| {
+            let mut own = PlainCx::with_budget(limit);
+            let mut cx = own.cx(&doc);
+            crate::sweep::bent::plain(&bar, &joins, &plane, &path, false, &mut cx).is_ok()
+        };
+        let (mut short, mut least) = (0, all.max(1));
+        while !enough(least) {
+            (short, least) = (least, 2 * least);
+        }
+        while least - short > 1 {
+            let mid = short + (least - short) / 2;
+            if enough(mid) {
+                least = mid;
+            } else {
+                short = mid;
+            }
+        }
+        let (made, used) = swept(reading + least);
+        assert!(
+            made.is_ok(),
+            "{made:?}: {used}, {reading} and {least} of {parts}"
+        );
+        // enough for either, not for both
+        let (made, used) = swept(reading + least - 1);
+        assert!(made.is_err());
+        assert!(used >= reading && used <= reading + parts, "{used}");
+        let (made, used) = swept(reading.max(least));
+        assert!(made.is_err(), "{reading} {least}");
+        assert!(used >= reading, "{used}");
+        // the reading itself short: counted once
+        let (made, used) = swept(reading - 1);
+        assert!(
+            matches!(
+                made,
+                Err(MakeError::Unsupported(Unsupported::CrossingWork(_)))
+            ),
+            "{made:?}"
+        );
+        assert_eq!(used, reading - 1);
     }
 
     #[test]

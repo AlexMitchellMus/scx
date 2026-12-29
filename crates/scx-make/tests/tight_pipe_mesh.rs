@@ -61,9 +61,9 @@ fn pipe(r: f64, pieces: &[Piece], along: Vec3, x: Vec3) -> Brep {
     let disc = Region::new(vec![circle], vec![], doc.resolution()).unwrap();
     let mut cx = PlainCx::new();
     let shape = PathFrame::Shaped(Shape::PLAIN);
-    sweep(&disc, &plane, &path, &shape, &mut cx.cx(&doc))
-        .unwrap()
-        .body
+    let made = sweep(&disc, &plane, &path, &shape, &mut cx.cx(&doc)).unwrap();
+    crate::sweep_corner_beside_arc::assert_cut_flat(&path, &made.faces.warnings);
+    made.body
 }
 
 /// A quarter elbow of tube 10 and radius `bend`.
