@@ -369,8 +369,8 @@ fn union_touches(ring: &Side, rod: &Side) -> (usize, bool) {
 const FAR: f64 = 1_073_741_824.0;
 
 /// Wherever a pair is moved, along the ring's axis, along the rod, along the way between the walls or
-/// askew, a dip the stored numbers hold crosses and the contact touches. One step of the doubles in the way
-/// between the walls is what storing the two heights can make: there it is the touch, and owed.
+/// askew, a dip the stored numbers hold crosses and the contact touches. One step of the doubles at `2^30` is
+/// certain too: the ring's place there has the closer doubles below it, and goes down by a quarter of the step.
 #[test]
 fn a_union_reads_a_dip_alike_wherever_the_pair_is_moved() {
     let step = 1.0 / 4_194_304.0;
@@ -395,44 +395,49 @@ fn a_union_reads_a_dip_alike_wherever_the_pair_is_moved() {
             for steps in [2.0, 4.0, 17.0] {
                 assert_eq!(told(steps * step), [(0, false); 2], "{k} {to:?} {steps}");
             }
-            // One step of the doubles at `2^30`, where the way between the walls runs along the move.
-            let own = |along: f64| {
-                if k == FAR && along != 0.0 {
-                    (1, true)
-                } else {
-                    (0, false)
-                }
-            };
-            assert_eq!(told(step), [own(z), own(x)], "{k} {to:?}");
+            assert_eq!(told(step), [(0, false); 2], "{k} {to:?}");
         }
     }
 }
 
 /// A rod on the diagonal beside the ring's equator, stored `s` steps of `2^-22` out on both axes: the walls stand
 /// in each other by `28 - sqrt(2) s`, `4.19e-6` at 83042970, whatever the pair is moved by. The contact
-/// lies between the steps 82 and 83. The two rounded coordinates of each place hold the dip to `3.4e-7` at
-/// `2^30`, one step, so the last step before the contact is the contact there; the one before it crosses.
+/// lies between the steps 82 and 83.
+///
+/// The last step before it, `1.42e-7` deep, is the contact where numbers that round to the stored ones open
+/// it. With `h` the spacing just below the ring's `K`, the ring's place goes down by `h / 2` and the rod's up by
+/// `h` or `h / 2`, as the doubles beside each lie: at `2^29` both differences grow by no more than
+/// `1.5 h`, the distance by `1.27e-7`, and more than `1.55e-8` of the dip is certain. Below `2^29` it is `h` at
+/// the most. Past it the doubles lie `2^-23` apart all round and `2 h` is free, `1.69e-7`; at `2^30` `h` is that
+/// spacing and `1.5 h` is `2.53e-7`.
 #[test]
 fn a_diagonal_rod_moved_along_itself_keeps_its_dip() {
-    for k in [0.0, 1_048_576.0, 536_870_912.0, FAR] {
-        let ring = ring_at(p(k, -k, 0.0));
-        let told = |s: f64| {
-            let s = s / 4_194_304.0;
-            let at = p(k + s, -k + s, 0.0);
-            assert_eq!((at.x - k, at.y + k), (s, s));
-            union_touches(&ring, &rod(at, v(-1.0, 1.0, 0.0), [-40.0, 40.0]))
-        };
-        for s in [83_042_966.0, 83_042_970.0, 83_042_974.0, 83_042_981.0] {
-            assert_eq!(told(s), (0, false), "{k} {s}");
+    const NEAR: f64 = 536_870_912.0;
+    for (k, free) in [
+        (0.0, false),
+        (1_048_576.0, false),
+        (NEAR - 64.0, false),
+        (NEAR, false),
+        (NEAR + 64.0, true),
+        (FAR, true),
+    ] {
+        // Its reflections in both axes and across the diagonal.
+        for (a, b) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+            let ring = ring_at(p(a * k, -b * k, 0.0));
+            let told = |s: f64| {
+                let s = s / 4_194_304.0;
+                let at = p(a * (k + s), b * (s - k), 0.0);
+                assert_eq!((a * at.x - k, b * at.y + k), (s, s));
+                union_touches(&ring, &rod(at, v(-a, b, 0.0), [-40.0, 40.0]))
+            };
+            for s in [83_042_966.0, 83_042_970.0, 83_042_974.0, 83_042_981.0] {
+                assert_eq!(told(s), (0, false), "{k} {a} {b} {s}");
+            }
+            let last = if free { (1, true) } else { (0, false) };
+            assert_eq!(told(83_042_982.0), last, "{k} {a} {b}");
+            // The walls stand apart by `2e-7`: a touch, and nothing is owed.
+            assert_eq!(told(83_042_983.0), (1, false), "{k} {a} {b}");
         }
-        let last = if k >= 536_870_912.0 {
-            (1, true)
-        } else {
-            (0, false)
-        };
-        assert_eq!(told(83_042_982.0), last, "{k}");
-        // The walls stand apart by `2e-7`: a touch, and nothing is owed.
-        assert_eq!(told(83_042_983.0), (1, false), "{k}");
     }
 }
 

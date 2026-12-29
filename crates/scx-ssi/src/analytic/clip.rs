@@ -903,12 +903,12 @@ impl<'a> Clip<'a> {
         }
     }
 
-    /// How far the two surfaces together may stand off nets they stand for; nought where they are the
-    /// caller's own.
-    pub(super) fn off_nets(&self) -> f64 {
+    /// How far the two surfaces together may stand off nets they stand for, where the caller says that they
+    /// do.
+    pub(super) fn off_nets(&self) -> Option<f64> {
         match self.places {
-            super::Places::Read { off, .. } => off.mm(),
-            _ => 0.0,
+            super::Places::Read { off, .. } => Some(off.mm()),
+            _ => None,
         }
     }
 

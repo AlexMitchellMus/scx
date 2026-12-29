@@ -190,7 +190,10 @@ pub(super) struct Apart {
     dd: Rational,
 }
 
-fn exactly(v: Vec3) -> Told<[Rational; 3]> {
+/// A vector of exact numbers.
+pub(super) type Exact3 = [Rational; 3];
+
+pub(super) fn exactly(v: Vec3) -> Told<[Rational; 3]> {
     Ok([
         Rational::from_f64(v.x)?,
         Rational::from_f64(v.y)?,
@@ -206,7 +209,7 @@ fn dot(a: &[Rational; 3], b: &[Rational; 3]) -> Told<Rational> {
         .try_add(&z.try_mul(w)?)
 }
 
-fn cross(a: &[Rational; 3], b: &[Rational; 3]) -> Told<[Rational; 3]> {
+pub(super) fn cross(a: &[Rational; 3], b: &[Rational; 3]) -> Told<[Rational; 3]> {
     let [x, y, z] = a;
     let [u, v, w] = b;
     let less = |p: &Rational, q: &Rational, r: &Rational, s: &Rational| {
@@ -228,24 +231,32 @@ impl Apart {
         (on, d): (Point3, Vec3),
         near: &[f64],
     ) -> Told<Self> {
-        let (c, o, d) = (
+        let circle = (
             exactly(centre.to_vec())?,
-            exactly(on.to_vec())?,
-            exactly(d)?,
+            [exactly(x)?, exactly(y)?],
+            Rational::from_f64(radius)?,
         );
+        Self::of(circle, (exactly(on.to_vec())?, exactly(d)?), near)
+    }
+
+    /// [`Self::new`], of exact numbers.
+    pub(super) fn of(
+        (c, [x, y], radius): (Exact3, [Exact3; 2], Rational),
+        (o, d): (Exact3, Exact3),
+        near: &[f64],
+    ) -> Told<Self> {
         let [cx, cy, cz] = &c;
         let [ox, oy, oz] = &o;
         let w = [ox.try_sub(cx)?, oy.try_sub(cy)?, oz.try_sub(cz)?];
-        let radius = Rational::from_f64(radius)?;
-        let arm = |v: Vec3| -> Told<[Rational; 3]> {
-            let [a, b, c] = cross(&exactly(v)?, &d)?;
+        let arm = |v: &Exact3| -> Told<Exact3> {
+            let [a, b, c] = cross(v, &d)?;
             Ok([
                 a.try_mul(&radius)?,
                 b.try_mul(&radius)?,
                 c.try_mul(&radius)?,
             ])
         };
-        let (a, mut b, mut c) = (cross(&w, &d)?, arm(x)?, arm(y)?);
+        let (a, mut b, mut c) = (cross(&w, &d)?, arm(&x)?, arm(&y)?);
         // How far the cut of the circle begun at `from`, half a turn on, lies from the nearest place.
         let clear = |from: f64| {
             near.iter()
@@ -280,9 +291,15 @@ impl Apart {
     /// Whether no point of the circle stands nearer to the line than the sum of `lengths`, none
     /// where that is under nought.
     pub(super) fn all_beyond(&self, lengths: &[f64]) -> Told<bool> {
+        let lengths: Told<Vec<Rational>> = lengths.iter().map(|l| Rational::from_f64(*l)).collect();
+        self.all_past(&lengths?)
+    }
+
+    /// [`Self::all_beyond`], of exact lengths.
+    pub(super) fn all_past(&self, lengths: &[Rational]) -> Told<bool> {
         let mut rho = Rational::zero();
         for l in lengths {
-            rho = rho.try_add(&Rational::from_f64(*l)?)?;
+            rho = rho.try_add(l)?;
         }
         if rho.signum() <= 0 {
             return Ok(true);

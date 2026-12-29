@@ -33,10 +33,10 @@
 //! - walls in each other are one touch only where they are nowhere as deep as the resolution, less
 //!   what a copy of them may round, and only for a caller that leaves a lens out; or, for one that
 //!   asks for them as they were placed ([`Places::Rounded`](super::Places::Rounded)), where the dip is one
-//!   the pair may have got by being stored: no deeper than half a unit in the last place of each stored
-//!   number, as far as that number moves the gap ([`Gap::as_given`]). Where the pair stands grants no more
-//!   than that. For walls read off nets ([`Places::Read`](super::Places::Read)) what the reading is off by
-//!   comes to it: their numbers are not the caller's. Two steps of the doubles that hold the places are a dip the caller gave, and cross;
+//!   the pair may have got by being stored: numbers that round to the stored ones are shown to have the
+//!   walls clear of each other ([`Gap::may_be_clear`]). A dip that no such numbers take away is
+//!   certain, and crosses. Walls read off nets ([`Places::Read`](super::Places::Read)) have no caller's
+//!   numbers: there it is a dip no deeper than the reading is proved to be off by;
 //! - anything else crosses.
 //!
 //! Two least places are two touches, each asked of the faces by itself, however little `f` rises
@@ -65,6 +65,7 @@ use scx_algo::polynomial::solve_quartic;
 use scx_num::certified::gamma;
 use scx_num::expansion::Expansion;
 use scx_num::fmath;
+use scx_num::rational::Rational;
 use scx_num::tol::rounding_of_copies;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Closed;
@@ -111,34 +112,40 @@ impl Gap<'_> {
         Some(self.ring.axes.point([l.x, l.y, l.z]))
     }
 
-    /// How deep the walls can stand in each other at `angle` by the storing of their numbers alone:
-    /// half a unit in the last place of each, as far as it moves one wall towards the other.
+    /// Whether numbers that round to the stored ones have the walls nowhere in each other: a caller who
+    /// meant a touch may have given this pair. Shown by such a pair and not by a bound: every stored
+    /// number is moved the way that opens the gap at `angle`, by just under half its step to the next double
+    /// *that way* ([`moved`]), and the pair they make is asked exactly. Where it is still in itself, or
+    /// cannot be told, the answer is no, and the pair crosses.
     ///
-    /// A double stands for every number that rounds to it, so a caller who meant a touch gives a pair up to
-    /// this deep, and the gap that was meant may be nought. A number that does not move the gap adds nothing,
-    /// and neither does what a computation in world coordinates would lose: the gap is read exactly.
-    fn as_given(&self, angle: f64, rod: &Revolution) -> Option<f64> {
+    /// The stored numbers are the two places, the ring's axis and first direction, the rod's axis and the
+    /// three radii; the ring's second direction follows from its two others.
+    fn may_be_clear(&self, angle: f64, rod: &Revolution, near: &[f64]) -> Option<bool> {
         let (sn, cs) = fmath::sin_cos(angle);
         let (q, w) = self.way(angle);
         let l = w.normalized()?.as_vec();
         let axes = &self.ring.axes;
         let n = axes.x * l.x + axes.y * l.y + axes.z * l.z;
-        let along = |v: Vec3| {
-            n.x.abs() * half_a_unit(v.x)
-                + n.y.abs() * half_a_unit(v.y)
-                + n.z.abs() * half_a_unit(v.z)
+        // The frame's own third axis, whichever way the wall's normal has turned it.
+        let z = if axes.z.cross(axes.x).dot(axes.y) < 0.0 {
+            -axes.z
+        } else {
+            axes.z
         };
         // How far along the rod the place lies from the rod's stored origin.
-        let run = (axes.point([q.x, q.y, q.z]) - rod.axes.o)
-            .dot(rod.axes.z)
-            .abs();
-        let places = along(axes.o.to_vec()) + along(rod.axes.o.to_vec());
-        let radii = half_a_unit(self.r_t)
-            + half_a_unit(self.r_c)
-            + half_a_unit(self.big) * (l.x * cs + l.y * sn).abs();
-        let ways = run * along(rod.axes.z)
-            + self.big * (cs.abs() * along(axes.x) + sn.abs() * along(axes.y));
-        Some(places + radii + ways)
+        let run = (axes.point([q.x, q.y, q.z]) - rod.axes.o).dot(rod.axes.z);
+        // Each opens the gap the way its place, or what it carries, goes along `n`: the rod's with it, the
+        // ring's against it. The ring's point is `big (cs x + sn (z cross x))` from its centre.
+        let centre = moved3(axes.o.to_vec(), -n)?;
+        let x = moved3(axes.x, -(n * cs + n.cross(z) * sn))?;
+        let z = moved3(z, -(axes.x.cross(n) * sn))?;
+        let y = exact::cross(&z, &x).ok()?;
+        let big = moved(self.big, -(l.x * cs + l.y * sn))?;
+        let on = moved3(rod.axes.o.to_vec(), n)?;
+        let d = moved3(rod.axes.z, n * run)?;
+        let radii = [moved(self.r_t, -1.0)?, moved(self.r_c, -1.0)?];
+        let apart = exact::Apart::of((centre, [x, y], big), (on, d), near).ok()?;
+        apart.all_past(&radii).ok()
     }
 
     /// The angles where `d` squared stops falling or rising, ascending in `[0, 2 pi)`.
@@ -172,14 +179,30 @@ impl Gap<'_> {
     }
 }
 
-/// Half the step from the double `x` to the next one away from nought: a number that rounds to `x` lies no
-/// further off. Nought is exact.
-fn half_a_unit(x: f64) -> f64 {
-    if x == 0.0 {
-        0.0
+/// The stored `x` moved the way of `toward`'s sign, by half the step to the next double that way less a
+/// millionth of it: a number that still rounds to `x`. The two steps beside a power of two differ. Nought
+/// is exact, and so is a number that moves nothing.
+fn moved(x: f64, toward: f64) -> Option<Rational> {
+    let stored = Rational::from_f64(x).ok()?;
+    let next = if x == 0.0 || toward == 0.0 {
+        return Some(stored);
+    } else if toward > 0.0 {
+        x.next_up()
     } else {
-        0.5 * (x.abs().next_up() - x.abs())
-    }
+        x.next_down()
+    };
+    // Exact: the step is a power of two.
+    let half = Rational::from_f64((next - x) * (0.5 - f64::from(f32::EPSILON))).ok()?;
+    stored.try_add(&half).ok()
+}
+
+/// [`moved`], of each coordinate by its own part of `toward`.
+fn moved3(v: Vec3, toward: Vec3) -> Option<exact::Exact3> {
+    Some([
+        moved(v.x, toward.x)?,
+        moved(v.y, toward.y)?,
+        moved(v.z, toward.z)?,
+    ])
 }
 
 /// A point of the cylinder's axis near the torus's centre, from that centre, rounded by no more than
@@ -221,7 +244,7 @@ struct Place {
 ///
 /// perf: one quartic and at most five distances for each pair of a ring torus and a cylinder; for one
 /// that comes within the tolerance and no deeper than the resolution, two or three Sturm sequences of
-/// quartics in exact numbers besides.
+/// quartics in exact numbers besides, and one more for a union's dip ([`Gap::may_be_clear`]).
 pub(super) fn touch(
     ra: &Revolution,
     rb: &Revolution,
@@ -285,10 +308,15 @@ pub(super) fn touch(
             zone - rounding_of_copies(far(ring).max(far(rod)))
                 .mm()
                 .min(0.5 * zone)
+        } else if let Some(off) = clip.off_nets() {
+            off.min(0.5 * zone)
         } else if clip.rounded() {
-            (least.iter())
-                .map(|l| (gap.as_given(l.angle, rod)).map_or(0.0, |given| given + clip.off_nets()))
-                .fold(0.5 * zone, f64::min)
+            let deepest =
+                (least.iter()).min_by(|a, b| gap.at(a.angle).total_cmp(&gap.at(b.angle)))?;
+            if !gap.may_be_clear(deepest.angle, rod, &near)? {
+                return None;
+            }
+            0.5 * zone
         } else {
             return None;
         };
