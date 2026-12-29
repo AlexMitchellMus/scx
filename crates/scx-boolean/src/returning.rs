@@ -310,8 +310,8 @@ fn clear_of(
     for ([a, b], price) in cells(curve, [interval.min(), interval.max()]) {
         stop.check()?;
         budget.charge(price)?;
-        if !(length(minus(curve.enclose_over(a, b), point(p))).lo > within) {
-            clear = false;
+        clear = length(minus(curve.enclose_over(a, b), point(p))).lo > within;
+        if !clear {
             break;
         }
     }

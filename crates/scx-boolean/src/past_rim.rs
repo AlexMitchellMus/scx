@@ -6,7 +6,7 @@
 //! crossing of the rim itself. The crossing is named only where three things hold:
 //! - the touch is the edge's next place past the span ([`Places::touch_past`]);
 //! - the edge stays within coincidence of the face's surface up to it ([`runs_on`]);
-//! - it stays inside the face's trim up to it ([`stays_in`]). That nothing is recorded on the way is
+//! - it stays inside the face's trim up to it, but for a start of a few reaches ([`stays_in`]). That nothing is recorded on the way is
 //!   no proof of this: stage 2 is still making such contacts when these are read.
 
 use std::collections::BTreeMap;
@@ -160,7 +160,8 @@ impl Places {
             return Ok(None);
         };
         let at = |t: f64| curve.point_over(Ivl::from(t));
-        if place(after).is_some_and(|o| !(length(minus(at(o.0), at(t))).lo > reach)) {
+        let apart = |o: (f64, usize)| length(minus(at(o.0), at(t))).lo > reach;
+        if !place(after).is_none_or(apart) {
             return Ok(None);
         }
         let Some(c) = contacts.get(k) else {
@@ -242,7 +243,8 @@ pub(crate) fn cells(
     let spans = (256 / own).max(1);
     let mut at = lo;
     std::iter::from_fn(move || {
-        if !(at < hi) {
+        let more = at < hi;
+        if !more {
             return None;
         }
         // the first knot past `at`, so a cut is always beyond it

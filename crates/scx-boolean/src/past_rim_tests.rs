@@ -322,17 +322,20 @@ fn a_span_on_another_face_along_the_way_ends_it() {
     }
 }
 
+/// 2^40, where a double's step is 2.4e-4.
+const FAR: f64 = 1_099_511_627_776.0;
+
 /// The next place is the neighbour in the order of the parameters, however far the span's end is from it:
 /// at 2^40 the distances from the end round to the same (review 1386V).
 #[test]
 fn the_next_place_is_told_far_from_zero() {
     let line = &seams()[0].0;
-    for h in [1.0, 2.0_f64.powi(40)] {
+    for h in [1.0, FAR] {
         let touch = place(Side::A, SEAM, 0.0, on(FOOT), true);
         let wall = place(Side::A, SEAM, 5.0 * T, on(FaceId::from_raw(2)), false);
         let down = [span(Side::A, [h, h + 1.0])];
         let over = [-1.0, h + 2.0];
-        for both in [[touch.clone(), wall.clone()], [wall, touch.clone()]] {
+        for both in [[touch, wall], [wall, touch]] {
             assert_eq!(found_on((line, over), &both, &down, h), None, "{h}");
         }
         assert_eq!(
@@ -357,7 +360,7 @@ fn a_long_span_that_reaches_into_the_way_ends_it() {
         let spans = [span(Side::A, [-0.5, 0.0]), third];
         found_on((line, [third.t.min() - 1.0, 2.0]), &touch, &spans, 0.0)
     };
-    for h in [1.0, 8.0, 1e3, 2.0_f64.powi(40)] {
+    for h in [1.0, 8.0, 1e3, FAR] {
         assert_eq!(ask([-h, 5.0 * T]), None, "{h}");
         assert_eq!(ask([-h, 1.000_000_000_01e-5]), None, "{h}");
         assert_eq!(ask([-h, 0.5 * T]), Some((1.0, 0)), "{h}");
@@ -386,7 +389,7 @@ fn a_turned_span_that_reaches_into_the_way_ends_it() {
         assert_eq!(ask([0.2, 1.0 + 0.5 * T], turns), Some((2.0, 0)), "{turns}");
         assert_eq!(ask([2.0, 3.0], turns), Some((2.0, 0)), "{turns}");
     }
-    for turns in [2.0_f64.powi(40), -2.0_f64.powi(40), 2.0_f64.powi(60)] {
+    for turns in [FAR, -FAR, FAR * FAR] {
         assert_eq!(ask([0.2, 1.0], turns), None, "{turns}");
     }
 }
