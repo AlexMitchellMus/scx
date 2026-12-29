@@ -721,6 +721,12 @@ pub(crate) fn offset_past_flush(
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
+    // A face asked for twice is refused as the general move refuses it, before the request is split:
+    // its two distances would be two steps, or one of them lost.
+    let mut seen = BTreeSet::new();
+    if !asks.iter().all(|a| seen.insert(a.0)) {
+        crate::faces::asked_faces(body, asks).map_err(OffsetError::Faces)?;
+    }
     let mut budget = cx.budget();
     let healed = match asks {
         // One distance, which a request can say.
@@ -821,28 +827,13 @@ fn slanted_risers(
         |d| Some(&d.report),
     )?
     .kind();
-    let lost = || super::topology(&picks.iter().copied().collect::<Vec<_>>());
-    let left = super::end::scan(cx, budget, |tick| {
-        let to = first
-            .changes
-            .faces
-            .kept_index(|n| (0..n).try_for_each(|_| tick()).ok_or(()));
-        let to = to.ok()?;
-        let mut left = Vec::with_capacity(lows.len());
-        for (f, d) in lows {
-            tick()?;
-            let mut now = to.of(f);
-            let (Some(at), None) = (now.next(), now.next()) else {
-                return Some(None);
-            };
-            left.push((at, d));
-        }
-        Some(Some(left))
-    })?;
-    let left = left.flatten().ok_or_else(lost)?;
+    let lost = |faces: BTreeSet<FaceId>| super::topology(&faces.into_iter().collect::<Vec<_>>());
+    let left = super::end::scan(cx, budget, |tick| still_to_go(b, &first, &lows, tick))?;
+    // Unread only where the scan ended early, which is an error of its own.
+    let left = left.unwrap_or(Err(BTreeSet::new())).map_err(lost)?;
     let after = cx
         .metered(budget, |cx| flush(&first.body, &left, false, cx))?
-        .ok_or_else(lost)?;
+        .ok_or_else(|| lost(picks))?;
     let mut made = first.then(after);
     let mut ends: Vec<_> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
     ends.sort_by_key(|e| e.0);
@@ -852,6 +843,49 @@ fn slanted_risers(
         ..made.report
     };
     Ok(Some(made))
+}
+
+/// Faces, each with how far it goes.
+type Asks = Vec<(FaceId, Length)>;
+
+/// The faces of `first` that `lows` are now, each once, with how far it still goes; or the faces
+/// whose move has no one answer there.
+///
+/// The first step may use up what stood between two tops, which are one face then. Where all that
+/// face came from is picked and goes equally far, it goes that far once. It cannot go two ways, and
+/// a part of it that was not picked is not to move: both are refused.
+fn still_to_go(
+    b: &Brep,
+    first: &Done<Moved>,
+    lows: &BTreeMap<FaceId, Length>,
+    tick: &mut Tick<'_>,
+) -> Option<Result<Asks, BTreeSet<FaceId>>> {
+    let faces = &first.changes.faces;
+    let to = faces
+        .kept_index(|n| (0..n).try_for_each(|_| tick()).ok_or(()))
+        .ok()?;
+    let mut left: BTreeMap<FaceId, (FaceId, Length)> = BTreeMap::new();
+    for (&f, &d) in lows {
+        tick()?;
+        let mut now = to.of(f);
+        let (Some(at), None) = (now.next(), now.next()) else {
+            return Some(Err([f].into()));
+        };
+        let &mut (other, way) = left.entry(at).or_insert((f, d));
+        if way != d {
+            return Some(Err([other, f].into()));
+        }
+    }
+    for f in b.faces().map(Face::id).filter(|f| !lows.contains_key(f)) {
+        tick()?;
+        for at in to.of(f) {
+            tick()?;
+            if let Some(&(low, _)) = left.get(&at) {
+                return Some(Err([low, f].into()));
+            }
+        }
+    }
+    Some(Ok(left.into_iter().map(|(at, (_, d))| (at, d)).collect()))
 }
 
 /// The slanted picks beside each of `lows`, square to it: read off the faces beside the slanted
@@ -952,10 +986,10 @@ fn flush(
     if asks.is_empty() || !asks.iter().all(|&(_, d)| inward(d)) {
         return Ok(None);
     }
+    let picks: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
     let mut budget = cx.budget();
     let analytic = cx.metered(&mut budget, |cx| read(body, asks, cx))?;
     let b = analytic.as_ref().unwrap_or(body);
-    let picks: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
     // Asked of every pick before any is followed, so that the order they come in says nothing.
     let mut beside = Beside::default();
     let levels = super::end::scan(cx, &mut budget, |tick| {

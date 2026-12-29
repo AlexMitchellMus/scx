@@ -20,7 +20,7 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, direct, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetFacesError, OffsetUnsupported, direct, offset_faces};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -551,6 +551,147 @@ fn two_slanted_risers_have_no_order() {
                     let told = format!("{faces:?} {:?} {:?}", made.changes.faces, made.warnings());
                     assert_eq!(first.get_or_insert_with(|| told.clone()), &told, "{how}");
                 }
+            }
+        }
+    }
+}
+
+/// The riser of [`two_risers`] through `y` at the wall x = 40, slanted by `k`.
+fn riser_at(b: &Brep, y: f64, k: f64) -> FaceId {
+    b.faces()
+        .find(|f| {
+            f.uses().all(|u| {
+                let p = u.start().point();
+                (p.y - y - k * (p.x - 40.)).abs() < 1e-9 && p.z >= 20. - 1e-9
+            })
+        })
+        .unwrap()
+        .id()
+}
+
+/// The two low tops of [`two_risers`] with the ridge between them, the one at y = 0 first.
+fn two_lows(b: &Brep) -> [FaceId; 2] {
+    let low = |y: f64| flat(b, 2, 20., |p| (p.y - y).abs() < 39.);
+    [low(0.), low(60.)]
+}
+
+/// The offset of `asks`, in both modes and listed both ways: the volume, or the error.
+fn both_ways(b: &Brep, asks: &[(FaceId, f64)]) -> Vec<(String, Result<f64, OffsetError>)> {
+    let mut out = Vec::new();
+    for proofs in MODES {
+        for back in [false, true] {
+            let mut picks: Vec<_> = asks.iter().map(|&(f, d)| (f, mm(-d))).collect();
+            if back {
+                picks.reverse();
+            }
+            let how = format!("{proofs:?} {picks:?}");
+            let made = under(proofs, |cx| {
+                let made = offset_faces(b, &picks, Join::Extend, cx)?;
+                let full = scx_check::check(&made.body, cx, scx_check::Scope::Full).unwrap();
+                assert!(full.is_clean(), "{how}: {full:?}");
+                Ok(volume(&made.body))
+            });
+            out.push((how, made));
+        }
+    }
+    out
+}
+
+/// Two risers that meet use up the ridge between them, and the low tops beside it are one face
+/// before they go down: it goes down once. So it does where the ridge is thinner than 1e-5. One of
+/// exactly 1e-5 stays: that body is not made yet, and is refused rather than made without it.
+#[test]
+fn two_tops_that_become_one_go_down_once() {
+    let b = two_risers([0.1, 0.1], true);
+    let lows = two_lows(&b);
+    let (ra, rb) = (riser_at(&b, 22., 0.1), riser_at(&b, 38., 0.1));
+    let q = 1.01_f64.sqrt();
+    let to_leave = |thick: f64| (16. / q - thick) / 2.;
+    let thin = to_leave(0.5e-5);
+    for (da, db) in [
+        (1., 3.),
+        (7.9, 8.),
+        (thin, thin),
+        (8. / q, 8. / q),
+        (8., 8.),
+        (10., 15.),
+    ] {
+        // What is left of the ridge along the wall, which carries that much of the round.
+        let w = (16. - q * (da + db)).max(0.);
+        let w = if w < 1e-5 { 0. } else { w };
+        let want = 2400. * 13. + 3200. + 440. * w + fill(w);
+        for (how, made) in both_ways(&b, &[(ra, da), (rb, db), (lows[0], 7.), (lows[1], 7.)]) {
+            let v = made.unwrap_or_else(|e| panic!("{how}: {e:?}"));
+            assert!((v - want).abs() < 1e-6, "{how}: {v} for {want}");
+        }
+    }
+    let least = to_leave(1e-5);
+    for (how, made) in both_ways(
+        &b,
+        &[(ra, least), (rb, least), (lows[0], 7.), (lows[1], 7.)],
+    ) {
+        assert!(
+            matches!(
+                made,
+                Err(OffsetError::Unsupported(
+                    OffsetUnsupported::TopologyChanges { .. }
+                ))
+            ),
+            "{how}: {made:?}"
+        );
+    }
+}
+
+/// Where the two tops become one and are not both to go equally far, that face has no one
+/// distance: refused, by the names of the two, one of them not picked among the cases.
+#[test]
+fn two_tops_that_become_one_do_not_go_two_ways() {
+    let b = two_risers([0.1, 0.1], true);
+    let lows = two_lows(&b);
+    let (ra, rb) = (riser_at(&b, 22., 0.1), riser_at(&b, 38., 0.1));
+    for (da, db) in [(8., 8.), (10., 15.)] {
+        for downs in [
+            &[(lows[0], 7.), (lows[1], 5.)][..],
+            &[(lows[0], 5.), (lows[1], 7.)],
+            &[(lows[0], 7.)],
+            &[(lows[1], 7.)],
+        ] {
+            let asks = [&[(ra, da), (rb, db)], downs].concat();
+            for (how, made) in both_ways(&b, &asks) {
+                let Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+                    faces, ..
+                })) = made
+                else {
+                    panic!("{how}: {made:?}");
+                };
+                assert!(lows.iter().all(|l| faces.contains(l)), "{how}: {faces:?}");
+            }
+        }
+    }
+}
+
+/// A face listed twice is refused as that, whichever distance comes first and whether they agree.
+#[test]
+fn a_face_asked_for_twice_is_refused_before_the_request_is_split() {
+    // With risers square to the wall, or none picked, every pick is square to its walls, and each
+    // went as often as it was listed.
+    for (k, risers) in [(0.1, true), (0.1, false), (0., true), (0., false)] {
+        let b = two_risers([k, k], true);
+        let lows = two_lows(&b);
+        let (ra, rb) = (riser_at(&b, 22., k), riser_at(&b, 38., k));
+        let mut asks = vec![(lows[0], 7.), (lows[1], 7.)];
+        let mut again = vec![(lows[1], 3.), (lows[1], 7.)];
+        if risers {
+            asks.extend([(ra, 1.), (rb, 3.)]);
+            again.extend([(ra, 2.), (ra, 1.)]);
+        }
+        for (face, d) in again {
+            let twice = [&asks[..], &[(face, d)]].concat();
+            for (how, made) in both_ways(&b, &twice) {
+                assert!(
+                    matches!(made, Err(OffsetError::Faces(OffsetFacesError::Repeated { face: f })) if f == face),
+                    "{how}: {made:?}"
+                );
             }
         }
     }
