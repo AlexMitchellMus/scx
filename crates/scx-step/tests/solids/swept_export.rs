@@ -475,7 +475,7 @@ fn a_spent_trial_keeps_the_ordinary_file() {
     let opts = plain.clone().with_sweep(0, 0, sweep);
     let cause = SweepCause::Unverified;
     let mut enough = false;
-    for limit in 0..200 {
+    for limit in 0..400 {
         let got = out(limit, &opts);
         if got.omitted.is_empty() {
             enough = true;

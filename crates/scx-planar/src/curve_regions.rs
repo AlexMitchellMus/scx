@@ -49,22 +49,23 @@
 //! can hold it within the resolution.
 
 use core::fmt;
+use std::collections::BTreeSet;
 
 use scx_base::union_find;
-use scx_curve::Curve;
 use scx_curve::plane_of::{PlaneError, plane_of};
-use scx_num::budget::{Budget, Stop};
+use scx_curve::{Curve, CurveError};
+use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 
 use crate::join::join_until;
 use crate::pinch::{by_value, in_order, position};
-use crate::region::{Halt, scan};
+use crate::region::{ENTRIES, Halt, scan};
 use crate::{
     Chain, JoinError, LooseFault, NurbsSegmentsError, PlanarError, Region, Segment, SketchPiece,
     SketchProjectionError, nurbs_segments, read_in_plane,
@@ -324,15 +325,17 @@ pub fn regions_in_frame(
     nest(&read, res, stop, &mut |_| Ok(()))
 }
 
-/// [`regions_in_frame`] with the joining and the checks of the loops charged to `budget` too, for
-/// a caller who only tries whether the pieces bound a region: the regions are the same, or it ends
-/// where the budget or `stop` ends it.
+/// [`regions_in_frame`] with every step charged to `budget`, for a caller who only tries whether
+/// the pieces bound a region: the regions are the same, or it ends where the budget or `stop` ends
+/// it.
 ///
-/// Work: beside each piece's reading, a unit for each two ends that meet, which are as many as the
-/// square of the pieces where all start at one point. Then each time a loop is checked, alone and
-/// with every other one, a unit for each of its segments, and two for each pair of segments whose
-/// boxes meet, which are as many as the square of the segments where long ones run side by side
-/// askew. Each step is charged before it is taken, and `stop` is polled with it.
+/// Work: each piece's hull, before it is held against the plane ([`Curve::walk_hull`]), and its
+/// reading. Of the pieces' ends, 64 to a unit, each one, and each two that stand near each other:
+/// within the zone along x and twice that along y. Then a unit for each two ends that meet, which
+/// are as many as the square of the pieces where all start at one point. Then each time a loop is
+/// checked, alone and with every other one, a unit for each of its segments, and two for each pair
+/// of segments whose boxes meet, which are as many as the square of the segments where long ones
+/// run side by side askew. Each step is charged before it is taken, and `stop` is polled with it.
 ///
 /// # Errors
 ///
@@ -367,19 +370,52 @@ fn read_in_frame(
     let zone = res.zone().mm();
     let z = frame.z().as_vec();
     let o = frame.origin();
-    for (index, (curve, e)) in pieces.iter().enumerate() {
-        let (pts, err) = curve
-            .hull_points(e.min(), e.max())
-            .ok_or(CurveRegionsError::Plane(PlaneError::NoHull { index }))?;
-        // the hull holds the piece and the height is affine: every hull point within the
-        // zone, each with its rounding and its point's error bound
-        for q in pts {
+    // the hull holds the piece and the height is affine: every hull point within the zone, each
+    // with its rounding and its point's error bound
+    let farthest = |pts: &[Point3]| {
+        pts.iter().fold(0.0_f64, |most, &q| {
             let w = q - o;
-            let bound =
-                (w.dot(z).abs() + gamma(4) * w.length() + 3.0_f64.sqrt() * err) * (1.0 + gamma(2));
-            if bound.is_nan() || bound > zone {
-                return Err(CurveRegionsError::OffPlane { piece: index });
+            let off = w.dot(z).abs() + gamma(4) * w.length();
+            // a height that is not a number stays
+            if most.is_nan() || off <= most {
+                most
+            } else {
+                off
             }
+        })
+    };
+    for (index, (curve, e)) in pieces.iter().enumerate() {
+        let no_hull = CurveRegionsError::Plane(PlaneError::NoHull { index });
+        let (off, err) = if paid {
+            let ended = |cause| CurveRegionsError::Projection {
+                piece: index,
+                cause,
+            };
+            stop.check().map_err(|why| ended(why.into()))?;
+            let (mut off, mut err) = (0.0_f64, 0.0_f64);
+            curve
+                .walk_hull(e.min(), e.max(), budget, stop, |pts, rounding| {
+                    let far = farthest(pts);
+                    if !(off.is_nan() || far <= off) {
+                        off = far;
+                    }
+                    err = err.max(rounding);
+                    true
+                })
+                .map_err(|why| match why {
+                    CurveError::Exhausted(why) => ended(why.into()),
+                    CurveError::Stopped => ended(Stopped.into()),
+                    _ => no_hull,
+                })?
+                .ok_or(no_hull)?;
+            (off, err)
+        } else {
+            let (pts, err) = curve.hull_points(e.min(), e.max()).ok_or(no_hull)?;
+            (farthest(&pts), err)
+        };
+        let bound = (off + 3.0_f64.sqrt() * err) * (1.0 + gamma(2));
+        if bound.is_nan() || bound > zone {
+            return Err(CurveRegionsError::OffPlane { piece: index });
         }
     }
     read_all(pieces, frame, res, paid, budget, stop)
@@ -393,8 +429,8 @@ struct Read {
     pinched: bool,
 }
 
-/// Reads and joins the pieces; the joining is charged to `budget` where it is `paid`, and polls
-/// `stop` either way.
+/// Reads and joins the pieces; the search for pinches and the joining are charged to `budget` where
+/// it is `paid`, and poll `stop` either way.
 fn read_all(
     pieces: &[(Curve, Extent1d)],
     frame: &Frame,
@@ -424,26 +460,22 @@ fn read_all(
             segments.extend(segs);
         }
     }
-    let pinches =
-        pinch_vertices(&mut segments, &mut piece_of, zone, || stop.check()).map_err(|why| {
-            CurveRegionsError::Projection {
-                piece: 0,
-                cause: why.into(),
-            }
-        })?;
-    let joined = join_until(&segments, res, |units| {
+    let mut go_on = |units| {
         stop.check()?;
         if paid {
             budget.charge(units)?;
         }
         Ok(())
-    })
-    .map_err(|cause| CurveRegionsError::Projection { piece: 0, cause })?
-    .map_err(|e| match e {
-        JoinError::NotFinite { piece } => CurveRegionsError::NotFinite {
-            piece: piece_of.get(piece).copied().unwrap_or(piece),
-        },
-    })?;
+    };
+    let ended = |cause| CurveRegionsError::Projection { piece: 0, cause };
+    let pinches = pinch_vertices(&mut segments, &mut piece_of, zone, &mut go_on).map_err(ended)?;
+    let joined = join_until(&segments, res, go_on)
+        .map_err(ended)?
+        .map_err(|e| match e {
+            JoinError::NotFinite { piece } => CurveRegionsError::NotFinite {
+                piece: piece_of.get(piece).copied().unwrap_or(piece),
+            },
+        })?;
     let piece_at = |s: usize| piece_of.get(s).copied().unwrap_or(s);
     for c in &joined.chains {
         if !c.closed {
@@ -479,6 +511,12 @@ struct End {
     p: Point2,
 }
 
+/// A number in the order of [`f64::total_cmp`].
+const fn rank(v: f64) -> i64 {
+    let bits = v.to_bits().cast_signed();
+    bits ^ ((bits >> 63).cast_unsigned() >> 1).cast_signed()
+}
+
 /// Makes each pinch one exact vertex: where more than two ends (a circle's seam counting
 /// two) lie within `zone` of one another, linked by gaps within it as [`join`] links two,
 /// they become one point: a circle's seam where the group has one (its point is computed),
@@ -489,13 +527,14 @@ struct End {
 /// `from` is each segment's source: where a segment has to be split to end at its pinch
 /// ([`Segment::moved_to`]) its pieces take its place, each with that source.
 ///
-/// `go_on` is asked before each end is held against those after it: all of them, where every end
-/// has the same x. What it gives as an error ends it, with the segments as they were.
+/// `go_on` is asked for a unit before every [`ENTRIES`] steps, a step being an end taken up or one
+/// that it is held against: those before it within the zone along x and no farther than twice that
+/// along y. What it gives as an error ends it, with the segments as they were.
 pub(crate) fn pinch_vertices<E>(
     segments: &mut Vec<Segment>,
     from: &mut Vec<usize>,
     zone: f64,
-    mut go_on: impl FnMut() -> Result<(), E>,
+    mut go_on: impl FnMut(u64) -> Result<(), E>,
 ) -> Result<Vec<Point2>, E> {
     let mut ends: Vec<End> = Vec::with_capacity(2 * segments.len());
     for (i, s) in segments.iter().enumerate() {
@@ -516,26 +555,46 @@ pub(crate) fn pinch_vertices<E>(
         }
     }
     // groups by gaps within the zone: the ends sorted by x, each linked to those within
-    // the zone after it
-    // perf: one sort of the ends and a sweep over x; most ends meet one other
+    // the zone before it
+    // perf: one sort of the ends and a sweep over x, those within the zone along it held in the
+    // order of y, so an edge that runs along y doesn't hold all its ends against each other; most
+    // ends meet one other
     let mut order: Vec<usize> = (0..ends.len()).collect();
     let x = |k: usize| ends.get(k).map_or(0.0, |e| e.p.x);
     order.sort_by(|&a, &b| x(a).total_cmp(&x(b)).then(a.cmp(&b)));
     let mut parent: Vec<usize> = (0..ends.len()).collect();
     let near = |a: &End, b: &End| scx_num::fmath::hypot(b.p.x - a.p.x, b.p.y - a.p.y) <= zone;
-    for (n, &a) in order.iter().enumerate() {
-        go_on()?;
-        for &b in order.iter().skip(n + 1) {
-            if x(b) - x(a) > zone {
-                break;
+    let mut within: BTreeSet<(i64, usize)> = BTreeSet::new();
+    let mut oldest = order.iter().copied().peekable();
+    let mut granted = 0;
+    let mut step = || {
+        if granted == 0 {
+            go_on(1)?;
+            granted = ENTRIES;
+        }
+        granted -= 1;
+        Ok(())
+    };
+    for &a in &order {
+        step()?;
+        let Some(ea) = ends.get(a) else {
+            continue;
+        };
+        while let Some(b) = oldest.next_if(|&b| x(a) - x(b) > zone) {
+            if let Some(eb) = ends.get(b) {
+                within.remove(&(rank(eb.p.y), b));
             }
-            let (Some(ea), Some(eb)) = (ends.get(a), ends.get(b)) else {
-                continue;
-            };
-            if near(ea, eb) {
+        }
+        // wider than the zone, so that no rounding leaves out an end that `near` takes
+        let from = (rank(ea.p.y - 2.0 * zone), 0);
+        let to = (rank(ea.p.y + 2.0 * zone), usize::MAX);
+        for &(_, b) in within.range(from..=to) {
+            step()?;
+            if ends.get(b).is_some_and(|eb| near(ea, eb)) {
                 union_find::join(&mut parent, a, b);
             }
         }
+        within.insert((rank(ea.p.y), a));
     }
     let mut groups: std::collections::BTreeMap<usize, Vec<End>> =
         std::collections::BTreeMap::default();
@@ -840,11 +899,9 @@ fn joins_of(pieces: &[usize]) -> Vec<bool> {
 
 #[cfg(test)]
 mod tests {
-    use scx_curve::Line;
-    use scx_num::vector3d::Point3;
-
     use super::*;
     use crate::join;
+    use scx_curve::Line;
 
     /// `n` long segments side by side, their ends joined in turn: a simple loop. Every two of
     /// their boxes meet where they run `askew`, and no more than neighbours' where they are level.
@@ -978,16 +1035,7 @@ mod tests {
     #[test]
     fn a_paid_region_is_the_same_or_none() {
         let res = Resolution::default();
-        let corners = long_ones(32, true);
-        let at = |p: Point2| Point3::new(p.x, p.y, 0.);
-        let pieces: Vec<(Curve, Extent1d)> = lines(&corners)
-            .iter()
-            .map(|s| {
-                let (a, b) = (at(s.start()), at(s.end()));
-                let line = Line::through(a, b).unwrap();
-                (Curve::Line(line), Extent1d::new(0., 1.).unwrap())
-            })
-            .collect();
+        let pieces = drawn(&long_ones(32, true));
         let on = |limit: u64, paid: bool| {
             let regions = if paid {
                 regions_in_frame_paid
@@ -1018,13 +1066,8 @@ mod tests {
     fn the_ends_at_one_point_are_paid_for_as_they_are_found() {
         let res = Resolution::default();
         let on = |n: u32, most: u64| {
-            let mut points = Vec::new();
-            for i in 0..n {
-                let k = 10. * f64::from(i) + 10.;
-                points.extend([(0., 0.), (k, 1.), (k, 2.)].map(|(x, y)| Point2::new(x, y)));
-            }
             let mut asked = 0;
-            let joined = join_until(&lines(&points), res, |_| {
+            let joined = join_until(&lines(&fan(n)), res, |_| {
                 asked += 1;
                 if asked > most { Err(()) } else { Ok(()) }
             });
@@ -1094,5 +1137,161 @@ mod tests {
             }
         }
         assert!(before > 0);
+    }
+
+    /// A rectangle whose sides along y, or `turned` ones, are `n` lines each.
+    fn split_sides(n: u32, turned: bool) -> Vec<Point2> {
+        let up = (0..=n).map(|i| (10., f64::from(i)));
+        let down = (0..=n).rev().map(|i| (0., f64::from(i)));
+        let at = |(x, y): (f64, f64)| {
+            let turned_by = (0.6 * x - 0.8 * y, 0.8 * x + 0.6 * y);
+            let (x, y) = if turned { turned_by } else { (x, y) };
+            Point2::new(x, y)
+        };
+        down.chain(up).map(at).collect()
+    }
+
+    /// `n` triangles that start at one point.
+    fn fan(n: u32) -> Vec<Point2> {
+        let corners = (0..n).flat_map(|i| {
+            let k = 10. * f64::from(i) + 10.;
+            [(0., 0.), (k, 1.), (k, 2.)]
+        });
+        corners.map(|(x, y)| Point2::new(x, y)).collect()
+    }
+
+    /// Each step of the search for pinches is granted before it is taken: the ends in one column
+    /// are not held against each other where they stand apart, and those at one point are.
+    #[test]
+    fn the_ends_in_one_column_are_paid_for_and_only_the_near_ones_compared() {
+        // On `most` asks: the pinches, and how often it was asked.
+        let on = |points: &[Point2], most: u64| {
+            let given = lines(points);
+            let mut segments = given.clone();
+            let mut from: Vec<usize> = (0..given.len()).collect();
+            let mut asked = 0;
+            let made = pinch_vertices(&mut segments, &mut from, 1e-5, |units| {
+                assert_eq!(units, 1);
+                asked += 1;
+                if asked > most { Err(()) } else { Ok(()) }
+            });
+            assert!(made.is_ok() || segments == given);
+            (made.map(|m| m.len()), asked)
+        };
+        let units = |steps: u64| steps.div_ceil(ENTRIES as u64);
+        for n in [512, 2_048] {
+            // Two ends to a line, and two lines' ends at each corner.
+            let lines = u64::from(2 * n + 2);
+            for turned in [false, true] {
+                assert_eq!(
+                    on(&split_sides(n, turned), u64::MAX),
+                    (Ok(0), units(3 * lines))
+                );
+            }
+        }
+        for n in [64, 128] {
+            // Every end but the first is held against those before it at its corner.
+            let ends = u64::from(2 * n);
+            let all = units(3 * ends + ends * (ends - 1) / 2 + ends);
+            assert_eq!(on(&fan(n), u64::MAX), (Ok(1), all));
+            for most in [0, 1, all / 2, all - 1] {
+                assert_eq!(on(&fan(n), most), (Err(()), most + 1), "{n}");
+            }
+        }
+    }
+
+    fn drawn(points: &[Point2]) -> Vec<(Curve, Extent1d)> {
+        let at = |p: Point2| Point3::new(p.x, p.y, 0.);
+        let line = |s: &Segment| Line::through(at(s.start()), at(s.end())).unwrap();
+        let unit = Extent1d::new(0., 1.).unwrap();
+        lines(points)
+            .iter()
+            .map(|s| (Curve::Line(line(s)), unit))
+            .collect()
+    }
+
+    /// Whether each of `pieces` is on the plane and what it reads as is all that is paid: what the
+    /// search for pinches begins on.
+    fn read_price(pieces: &[(Curve, Extent1d)]) -> u64 {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        for (c, e) in pieces {
+            let walked = c.walk_hull(e.min(), e.max(), &mut budget, &stop, |_, _| true);
+            assert_eq!(walked.unwrap(), Some(true));
+            read_in_plane(c, *e, &Frame::WORLD, 1e-5, &mut budget, &stop).unwrap();
+        }
+        budget.used()
+    }
+
+    /// A budget that is spent by the reading leaves nothing for the search for pinches: it ends at
+    /// its first step, and in the middle of it on half of its price.
+    #[test]
+    fn a_budget_ends_in_the_search_for_pinches() {
+        let on = |pieces: &[(Curve, Extent1d)], limit: u64| {
+            let (res, mut budget) = (Resolution::default(), Budget::new(limit));
+            let made = regions_in_frame_paid(pieces, &Frame::WORLD, res, &mut budget, &Stop::new());
+            (made.map(|m| m.len()).map_err(|e| e.kind()), budget.used())
+        };
+        for turned in [false, true] {
+            let pieces = drawn(&split_sides(512, turned));
+            let read = read_price(&pieces);
+            assert_eq!(on(&pieces, u64::MAX).0, Ok(1));
+            for limit in [read, read + 20] {
+                assert_eq!(on(&pieces, limit), (Err(ErrorKind::Exhausted), limit + 1));
+            }
+        }
+    }
+
+    /// The plane is asked about piece by piece, each paid for before its hull is made: a piece off
+    /// it at the end is not found on nothing, nor once stopped; a long spline ends in its middle.
+    #[test]
+    fn the_first_check_of_the_plane_is_paid_for() {
+        const N: usize = 5_000;
+        let mut pieces = drawn(&split_sides(2_048, false));
+        let last = pieces.len() - 1;
+        let lifted = Line::through(Point3::new(0., 5., 1.), Point3::new(1., 5., 1.)).unwrap();
+        pieces[last].0 = Curve::Line(lifted);
+        let points = (0..N).map(|i| [i as f64, (i % 7) as f64, 0.]).collect();
+        let mut knots = vec![0.; 4];
+        knots.extend((1..N - 3).map(|i| i as f64));
+        knots.extend([(N - 3) as f64; 4]);
+        let knots = scx_nurbs::KnotVector::new(3, knots).unwrap();
+        let long = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+        let over = Extent1d::new(0., (N - 3) as f64).unwrap();
+        let long = [(Curve::Nurbs(long.into()), over)];
+        let on = |pieces: &[(Curve, Extent1d)], limit: u64, stopped: bool| {
+            let (stop, mut budget) = (Stop::new(), Budget::new(limit));
+            if stopped {
+                stop.set();
+            }
+            let res = Resolution::default();
+            let why = regions_in_frame_paid(pieces, &Frame::WORLD, res, &mut budget, &stop);
+            (why.unwrap_err(), budget.used())
+        };
+        for pieces in [&pieces[..], &long] {
+            let (why, used) = on(pieces, u64::MAX, true);
+            assert_eq!((why.kind(), used), (ErrorKind::Cancelled, 0));
+            let (why, used) = on(pieces, 0, false);
+            assert_eq!(why.kind(), ErrorKind::Exhausted);
+            assert!(matches!(
+                why,
+                CurveRegionsError::Projection { piece: 0, .. }
+            ));
+            assert!(used > 0);
+        }
+        // Three units to a line: one for its piece, two before its ends are listed.
+        let all = 3 * pieces.len() as u64;
+        let off = CurveRegionsError::OffPlane { piece: last };
+        assert_eq!(on(&pieces, all, false), (off, all));
+        for piece in [0, 1, last / 2, last] {
+            let (why, used) = on(&pieces, 3 * piece as u64 + 2, false);
+            assert!(
+                matches!(why, CurveRegionsError::Projection { piece: p, .. } if p == piece),
+                "{piece}: {why:?}"
+            );
+            assert_eq!(used, 3 * piece as u64 + 3);
+        }
+        // The spline's cuts, and then its pieces one by one.
+        let (why, used) = on(&long, 5_500, false);
+        assert_eq!((why.kind(), used), (ErrorKind::Exhausted, 5_501));
     }
 }

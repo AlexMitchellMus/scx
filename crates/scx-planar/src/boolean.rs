@@ -3475,7 +3475,7 @@ fn pinch_ends(
             *s = c;
         }
     }
-    let Ok(_) = crate::curve_regions::pinch_vertices(&mut flat, &mut in_loop, zone, || {
+    let Ok(_) = crate::curve_regions::pinch_vertices(&mut flat, &mut in_loop, zone, |_| {
         Ok::<(), std::convert::Infallible>(())
     });
     let mut outer = Vec::new();

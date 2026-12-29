@@ -31,7 +31,7 @@ use crate::import::{AreaFault, BuildError};
 use crate::skeleton::{REFS_AT_ONCE, boolean, fail, get, reference, refs_while, wrong};
 use crate::units::Resolved;
 
-use super::tree::{Count, ENTRIES};
+use super::tree::Count;
 
 /// The most loops an area is read with: they are nested two by two.
 pub(crate) const MAX_LOOPS: usize = 2_000;
@@ -389,20 +389,6 @@ impl Area {
                 return Err(too_many(self.entity, Counted::Bounds, loops, MAX_LOOPS).into());
             }
             if self.priced {
-                // The ends are held against those within the zone of them along x: as many as
-                // there are, on an edge that runs along y.
-                let x = |p: Point3| self.frame.to_local(p).x;
-                let mut at: Vec<f64> = ends().flatten().map(x).collect();
-                at.sort_by(f64::total_cmp);
-                let mut from = 0;
-                for (k, x) in at.iter().enumerate() {
-                    cx.stop.check().map_err(|_| BuildError::Cancelled)?;
-                    while at.get(from).is_some_and(|first| x - first > zone) {
-                        from += 1;
-                    }
-                    work.charge(((k - from) / ENTRIES) as u64)
-                        .map_err(BuildError::Exhausted)?;
-                }
                 // Each loop is held against each other one, all their segments gone through.
                 let pairs = (loops as u64).saturating_mul(segments as u64);
                 work.charge(pairs).map_err(BuildError::Exhausted)?;

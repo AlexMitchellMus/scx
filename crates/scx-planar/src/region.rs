@@ -193,7 +193,7 @@ pub(crate) struct Parts {
 }
 
 /// How many entries one unit of work goes through, where they are only looked at.
-const ENTRIES: usize = 64;
+pub(crate) const ENTRIES: usize = 64;
 
 /// The units of work that going through `entries` once is.
 pub(crate) const fn scan(entries: usize) -> u64 {
