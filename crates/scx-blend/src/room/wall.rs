@@ -23,7 +23,6 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use scx_brep::{Brep, EdgeShape, Face, FaceId, PaidRegion, UvSide};
-use scx_curve::CurveError;
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
@@ -147,55 +146,6 @@ impl Flats {
         };
         Ok(meter.side(region, cell)? == Some(UvSide::Inside))
     }
-}
-
-/// The most units taken between two looks at the stop, for what one read takes.
-const AT_ONCE: u64 = 1024;
-
-/// Pays for `n` units, [`AT_ONCE`] at a time.
-fn in_blocks(mut n: u64, meter: &mut Meter<'_>) -> Result<(), InsertError> {
-    while n > 0 {
-        let some = n.min(AT_ONCE);
-        meter.pay(some)?;
-        n -= some;
-    }
-    Ok(())
-}
-
-/// What a read made for what it keeps gives, not looked at.
-const fn filled<T>(_: &T) {}
-
-/// Pays for the box of each face, edge and vertex of `body` and for the tree over them, and fills what is
-/// kept of each, so that the walks after it are short. The sum is the same whether or not an earlier read
-/// has filled them: a face's outline, whose pieces' boxes are put on its surface, its region, and its net
-/// where the box is read off that; an edge's poles.
-fn boxes(body: &Brep, meter: &mut Meter<'_>) -> Result<(), InsertError> {
-    for f in body.faces() {
-        meter.pay(1)?;
-        for u in f.loops().flat_map(scx_brep::Loop::uses) {
-            in_blocks(1 + stored(u.record()) as u64, meter)?;
-        }
-        let (budget, stop) = meter.purse();
-        f.read_region_within(budget, stop).map_err(halted)?;
-        let net = f.uv_box().map_or(0, |uv| f.surface().box_work(uv));
-        in_blocks(units(net), meter)?;
-        filled(&f.bounding_box());
-    }
-    for e in body.edges() {
-        let held = match e.shape() {
-            EdgeShape::Curve { curve, .. } => poles(curve),
-            EdgeShape::Collapsed => 0,
-        };
-        in_blocks(1 + units(held), meter)?;
-        filled(&e.bounding_box());
-    }
-    in_blocks(body.vertices().len() as u64, meter)?;
-    // each face once a level
-    let faces = body.faces().len() as u64;
-    let levels = faces.checked_ilog2().unwrap_or(0);
-    in_blocks(faces * (1 + u64::from(levels)), meter)?;
-    filled(&body.face_tree());
-    Ok(())
 }
 
 /// The units of reading `n` numbers.
@@ -421,7 +371,7 @@ pub(super) fn wall(
         return Ok(Wall::Stands);
     };
     if !flats.boxed {
-        boxes(out, meter)?;
+        out.read_boxes_by(|n| meter.pay(n as u64))?;
         flats.boxed = true;
     }
     read_uses(face, meter)?;
@@ -480,14 +430,6 @@ pub(super) fn wall(
         doubt = true;
     }
     Ok(if doubt { Wall::Doubt } else { Wall::Stands })
-}
-
-/// The refusal of a region's reading, which ends the call.
-const fn halted(e: CurveError) -> InsertError {
-    match e {
-        CurveError::Exhausted(e) => InsertError::Exhausted(e),
-        _ => InsertError::Stopped,
-    }
 }
 
 /// The corner of `b` the coordinates of which are the largest there are in it.

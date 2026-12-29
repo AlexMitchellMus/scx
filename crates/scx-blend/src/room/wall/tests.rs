@@ -10,6 +10,9 @@ use super::*;
 
 const ZONE: f64 = 1e-5;
 
+/// The most units paid at once, but for a net's box.
+const BLOCK: u64 = 1024;
+
 /// A round plate about (`x`, 0) of radius `r`, with a round hole of radius `hole` where that is not 0,
 /// from `z` up to `z + 1`.
 fn plate(x: f64, r: f64, hole: f64, z: f64) -> Brep {
@@ -133,17 +136,6 @@ fn an_overlap_under_the_resolution_is_no_proof_of_none() {
     }
 }
 
-/// The most units a face's region of `body` takes: it asks the stop itself at each, but the one a test sets
-/// is set only after it.
-fn most_of_a_region(body: &Brep) -> u64 {
-    let each = body.faces().map(|f| {
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        f.read_region_within(&mut budget, &stop).unwrap();
-        budget.used()
-    });
-    each.max().unwrap()
-}
-
 /// Every short grant ends the reading, and a stop at each step of it does: through a ring's trims, and
 /// past sixty plates its box meets that have no part in common with it.
 #[test]
@@ -164,21 +156,39 @@ fn a_short_grant_and_a_stop_end_the_reading() {
             // each of the plates' tops is looked at
             assert!(all > 180, "{all}");
         }
-        let region = most_of_a_region(&body);
         for part in 0..all {
             let (short, _) = said(&body, down, [part, u64::MAX]);
             let spent = matches!(short, Err(InsertError::Exhausted(_)));
             assert!(spent, "{part} of {all}");
             let (halted, used) = said(&body, down, [u64::MAX, part]);
             assert!(matches!(halted, Err(InsertError::Stopped)), "{part}");
-            assert!(used <= part + region + AT_ONCE, "{used} past {part}");
+            assert!(used <= part + BLOCK, "{used} past {part}");
         }
     }
 }
 
+/// The units the boxes of `body` take, and the most of them at once, asked cold and once more: as much
+/// where a reading has made them.
+fn boxed(mut body: Brep) -> [u64; 2] {
+    body.shed_cells();
+    let [first, again] = [(); 2].map(|()| {
+        let [mut units, mut most] = [0; 2];
+        let free: Result<(), InsertError> = body.read_boxes_by(|n| {
+            units += n as u64;
+            most = most.max(n as u64);
+            Ok(())
+        });
+        free.unwrap();
+        [units, most]
+    });
+    assert_eq!(first, again, "read again");
+    first
+}
+
 /// The boxes of the whole body are paid for before the first walk of its tree, a far face's with a rim of
 /// 4,000 spans by what that rim holds, and as much where an earlier read has made them. Every short grant
-/// ends the reading and so does a stop inside it. Two plain plates cost what little they hold.
+/// ends the reading and so does a stop inside it, at the next payment: the largest is the net's. Two
+/// plain plates cost what little they hold.
 #[test]
 fn the_box_of_a_far_face_with_a_long_rim_is_paid_for() {
     let doc = Document::default();
@@ -203,29 +213,96 @@ fn the_box_of_a_far_face_with_a_long_rim_is_paid_for() {
     };
     let (small, few) = said(&plates(), true, FREE);
     assert_eq!(small.unwrap(), Wall::Stands);
-    assert!(few < 200, "{few}");
+    assert!(few < 250, "{few}");
 
     let body = far();
     let (whole, all) = said(&body, true, FREE);
     assert_eq!(whole.unwrap(), Wall::Stands);
-    // the rim's trim on the flat top, and its curve
-    assert!(all > few + 4000 + 4000 / 16, "{all}, {few} without");
     assert_eq!(said(&body, true, FREE).1, all, "read again");
-    // one that nothing has read yet: `said` boxes the faces to find its own
-    let cold = far();
-    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    boxes(&cold, &mut Meter::new(&mut budget, &stop)).unwrap();
-    let first = budget.used();
-    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    boxes(&cold, &mut Meter::new(&mut budget, &stop)).unwrap();
-    assert_eq!(budget.used(), first, "a cold and a warm body");
-    let region = most_of_a_region(&body);
+    let [boxes, net] = boxed(far());
+    assert!(few < boxes && boxes < all, "{boxes} of {all}");
+    // past the read of the net's box: the trims of two faces along the rims, the pieces they are cut
+    // into, and the curves
+    assert!(
+        all - net > few + 4000,
+        "{all}, {net} at once, {few} without"
+    );
     for part in (0..64).map(|i| all * i / 64).chain([all - 1]) {
         let (short, _) = said(&body, true, [part, u64::MAX]);
         let spent = matches!(short, Err(InsertError::Exhausted(_)));
         assert!(spent, "{part} of {all}");
         let (halted, used) = said(&body, true, [u64::MAX, part]);
         assert!(matches!(halted, Err(InsertError::Stopped)), "{part}");
-        assert!(used <= part + region + AT_ONCE, "{used} past {part}");
+        assert!(used <= part + net, "{used} past {part}");
     }
+}
+
+/// Two plates beside `n` far ones that were appended and taken away again: their slots stay, and every
+/// walk of the body steps over them. The price counts them, whether or not the body was read before, and
+/// a short grant and a stop end the walk among them.
+#[test]
+fn the_slots_of_faces_taken_away_are_paid_for() {
+    let doc = Document::default();
+    let holed = |n: u32| {
+        let two = facing(
+            &plate(0.0, 7.0, 0.0, -2.0),
+            &plate(0.0, 10.0, 0.0, 0.0),
+            false,
+        );
+        let mut draft = two.edit();
+        for i in 0..n {
+            draft
+                .append(&plate(100.0 + 20.0 * f64::from(i), 7.0, 0.0, 0.0))
+                .unwrap();
+        }
+        let faces: Vec<_> = draft.faces().map(Face::id).collect();
+        for f in faces.into_iter().filter(|&f| two.face(f).is_none()) {
+            draft.remove_face(f).unwrap();
+        }
+        let edges: Vec<_> = draft.edges().map(scx_brep::Edge::id).collect();
+        for e in edges.into_iter().filter(|&e| two.edge(e).is_none()) {
+            draft.remove_edge(e).unwrap();
+        }
+        let vertices: Vec<_> = draft.vertices().map(scx_brep::Vertex::id).collect();
+        for v in vertices.into_iter().filter(|&v| two.vertex(v).is_none()) {
+            draft.remove_vertex(v).unwrap();
+        }
+        let shells: Vec<_> = draft.shells().map(scx_brep::Shell::id).collect();
+        for s in shells.into_iter().filter(|&s| two.shell(s).is_none()) {
+            draft.remove_shell(s).unwrap();
+        }
+        let regions: Vec<_> = draft.regions().map(scx_brep::Region::id).collect();
+        for r in regions.into_iter().filter(|&r| two.region(r).is_none()) {
+            draft.remove_region(r).unwrap();
+        }
+        draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+    };
+    let slots = |b: &Brep| (b.face_slots() + b.edge_slots() + b.vertex_slots()) as u64;
+    let n = 300;
+    let [none, one, both] = [0, n, 2 * n].map(holed);
+    assert_eq!(both.faces().len(), none.faces().len());
+    let added = slots(&one) - slots(&none);
+    // three faces, two rims and their vertices, and more where a seam is an edge
+    assert!(added >= 7 * u64::from(n), "{added}");
+    assert_eq!(slots(&both) - slots(&one), added);
+
+    let [(at_none, bare), (at_one, half), (at_both, all)] =
+        [&none, &one, &both].map(|b| said(b, true, FREE));
+    for got in [at_none, at_one, at_both] {
+        assert_eq!(got.unwrap(), Wall::Stands);
+    }
+    assert_eq!([half - bare, all - half], [added; 2]);
+    // what pays for the smaller falls short of the larger
+    let (short, _) = said(&both, true, [half, u64::MAX]);
+    assert!(matches!(short, Err(InsertError::Exhausted(_))));
+    for part in (0..64).map(|i| all * i / 64).chain([all - 1]) {
+        let (short, _) = said(&both, true, [part, u64::MAX]);
+        let spent = matches!(short, Err(InsertError::Exhausted(_)));
+        assert!(spent, "{part} of {all}");
+        let (halted, used) = said(&both, true, [u64::MAX, part]);
+        assert!(matches!(halted, Err(InsertError::Stopped)), "{part}");
+        assert!(used <= part + BLOCK, "{used} past {part}");
+    }
+    let [bare, half, all] = [none, one, both].map(|b| boxed(b)[0]);
+    assert_eq!([half - bare, all - half], [added; 2], "each slot once");
 }
