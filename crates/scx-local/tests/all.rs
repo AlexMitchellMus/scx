@@ -17,6 +17,7 @@ mod delete_crossed_spoke;
 mod delete_cut_edges;
 mod delete_gaps;
 mod delete_grown;
+mod delete_head_chamfers;
 mod delete_hole_by_rim;
 mod delete_off_a_cube;
 mod delete_reach;

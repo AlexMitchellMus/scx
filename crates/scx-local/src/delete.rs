@@ -21,7 +21,8 @@
 //!   [`DeleteRefusal::GapDoesNotClose`]. A chamfer and a frustum's top close so. Of three
 //!   runs, one junction may be kept instead, its two runs' faces already meeting through it
 //!   and a face beyond met there only (a notch beside a plug, #26099): the other two merge
-//!   at the point and the kept one takes a new edge to it ([`kept_corner`]).
+//!   at the point and the kept one takes a new edge to it ([`kept_corner`]); two kept ones each
+//!   take one ([`kept_two`]).
 //!   Where a junction has two spokes that are one curve cut in two there, both held by its two
 //!   runs' surfaces (a round ends on the crease a wall stands on), it slides along that curve:
 //!   one spoke grows by what the other gives up ([`ridge`], PF9491).
@@ -153,6 +154,7 @@ mod flat;
 mod frustum;
 mod held;
 mod interrupted;
+mod kept_two;
 mod lens;
 mod lone;
 pub use lone::one_band_alone;
@@ -7744,7 +7746,10 @@ fn collapse_runs(
     // One kept junction of three, its two runs' faces already meeting there, and nothing
     // else on the gap but two spokes: the kept corner ([`kept_corner`]).
     let one_kept = k == 3 && kept == 1 && riders.is_empty() && carried.is_empty();
-    if kept > 0 && !one_kept && !one_kept_of_four {
+    // Two of three likewise, one spoke left between them: the corner of a hexagon's head whose
+    // chamfer touches the next corner's at the middle of a side ([`kept_two`]).
+    let two_kept = k == 3 && kept == 2 && riders.is_empty() && carried.is_empty();
+    if kept > 0 && !one_kept && !two_kept && !one_kept_of_four {
         let j = runs
             .iter()
             .find(|r| off_gap(r.junction).is_ok_and(|o| o.len() == 2))
@@ -7802,6 +7807,10 @@ fn collapse_runs(
         if let Some(cand) = kept_corner(work, &runs, kept_at, junctions, &corners, &prior)? {
             found.push(cand);
         }
+    } else if two_kept {
+        found.extend(kept_two::close(
+            work, &runs, &spokes, &spoke_at, &corners, &prior,
+        )?);
     } else if one_kept_of_four {
         let junctions = (&spokes[..], &spoke_at[..]);
         for mirror in [false, true] {
@@ -8041,14 +8050,19 @@ fn collapse_runs(
         plan.spokes.insert(e, (curve, ivl));
     }
     collapse_reach(work, faces, &runs, &grown, &cand.edges, given.0)?;
-    if one_kept || one_kept_of_four {
-        // The faces at the kept junction, met only there.
-        let v = nth(&runs, kept_at)?.junction;
-        let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
-        for e in vx.edges() {
-            for f in e.fins() {
-                if !faces.contains(&f.face) && !runs.iter().any(|x| x.face == f.face) {
-                    plan.ridges.insert(f.face);
+    if one_kept || two_kept || one_kept_of_four {
+        // The faces at a kept junction, met only there.
+        for (i, r) in runs.iter().enumerate() {
+            if spoke_at.contains(&i) {
+                continue;
+            }
+            let v = r.junction;
+            let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+            for e in vx.edges() {
+                for f in e.fins() {
+                    if !faces.contains(&f.face) && !runs.iter().any(|x| x.face == f.face) {
+                        plan.ridges.insert(f.face);
+                    }
                 }
             }
         }
@@ -11013,39 +11027,9 @@ fn kept_corner(
         }
     }
     let v = ra.junction;
-    let j = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
-    if j.distance(t) <= tol {
-        return Ok(None);
-    }
-    // The arc of the section through the kept junction and `T` whose middle is nearest
-    // their midpoint, as the corner closure takes it.
-    let NewCurve::Pieces(pieces, _) =
-        work.section(gap_edge(body, ra)?, ra.face, rb.face, corners)?
-    else {
+    let Some((curve, ivl)) = kept_edge(work, ra, rb, t, corners)? else {
         return Ok(None);
     };
-    let mid = Point3::new(0.5 * (j.x + t.x), 0.5 * (j.y + t.y), 0.5 * (j.z + t.z));
-    let mut found = None;
-    for pc in pieces {
-        if pc.contact == Contact::Tangent
-            || work.foot_on(&pc.curve, j)?.foot().distance > tol
-            || work.foot_on(&pc.curve, t)?.foot().distance > tol
-        {
-            continue;
-        }
-        if let Some(a) = arc(work, &pc.curve, j, t, mid)? {
-            if found.is_some() {
-                return Ok(None);
-            }
-            found = Some(a);
-        }
-    }
-    let Some((curve, ivl)) = found else {
-        return Ok(None);
-    };
-    if retraces(work, ra, rb, (&curve, &ivl))? {
-        return Ok(None);
-    }
     let others: Vec<VertexId> = spoke_at
         .iter()
         .map(|&x| nth(runs, x).map(|r| r.junction))
@@ -11074,6 +11058,49 @@ fn kept_corner(
             runs: [(q + 1) % 3, q],
         }],
     }))
+}
+
+/// The new edge from the junction the runs `ra` and `rb` keep to `t`: the arc of their surfaces'
+/// section through both whose middle is nearest their midpoint, as the corner closure takes it.
+/// `None` where there is no one such arc, or it goes back over an edge kept there ([`retraces`]).
+fn kept_edge(
+    work: &mut Work<'_, '_>,
+    ra: &Run,
+    rb: &Run,
+    t: Point3,
+    corners: &[Point3; 8],
+) -> Result<Option<(Curve, Extent1d)>, LocalError> {
+    let (body, tol) = (work.body, work.tol);
+    let v = ra.junction;
+    let j = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
+    if j.distance(t) <= tol {
+        return Ok(None);
+    }
+    let NewCurve::Pieces(pieces, _) =
+        work.section(gap_edge(body, ra)?, ra.face, rb.face, corners)?
+    else {
+        return Ok(None);
+    };
+    let mid = Point3::new(0.5 * (j.x + t.x), 0.5 * (j.y + t.y), 0.5 * (j.z + t.z));
+    let mut found = None;
+    for pc in pieces {
+        if pc.contact == Contact::Tangent
+            || work.foot_on(&pc.curve, j)?.foot().distance > tol
+            || work.foot_on(&pc.curve, t)?.foot().distance > tol
+        {
+            continue;
+        }
+        if let Some(a) = arc(work, &pc.curve, j, t, mid)? {
+            if found.is_some() {
+                return Ok(None);
+            }
+            found = Some(a);
+        }
+    }
+    match found {
+        Some((curve, ivl)) if !retraces(work, ra, rb, (&curve, &ivl))? => Ok(Some((curve, ivl))),
+        _ => Ok(None),
+    }
 }
 
 /// Four runs with one junction kept (#26102: the gusset's base root round deleted beside the
