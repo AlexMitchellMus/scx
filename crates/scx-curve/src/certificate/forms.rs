@@ -286,8 +286,9 @@ pub fn max_ratio(num: &Bounded, den: &Bounded) -> Option<f64> {
 
 /// `f` restricted to `[u0, u1] x [v0, v1]` of its square, with the error the splits add: at
 /// most two de Casteljau splits each way, each within `gamma_(du + dv + 2)` of the largest
-/// coefficient (solidcore's `restricted`). A range reaching past the square is taken up to its
-/// edge; of one that goes down, or lies beside the square, the form's error is NaN.
+/// coefficient (solidcore's `restricted`). A range reaching past the square is cut at its edge
+/// first, down to one value where it only touches it; of one that goes down, or lies beside the
+/// square, the form's error is NaN.
 pub fn restricted(f: &Bounded, (u0, u1): (f64, f64), (v0, v1): (f64, f64)) -> Bounded {
     let meets = |a: f64, b: f64| a <= b && a <= 1.0 && b >= 0.0;
     if !(meets(u0, u1) && meets(v0, v1)) {
@@ -296,6 +297,9 @@ pub fn restricted(f: &Bounded, (u0, u1): (f64, f64), (v0, v1): (f64, f64)) -> Bo
             err: f64::NAN,
         };
     }
+    // `restrict` takes its fractions from the limits as they are: one outside is a wrong cut.
+    let cut = |x: f64| x.clamp(0.0, 1.0);
+    let (u0, u1, v0, v1) = (cut(u0), cut(u1), cut(v0), cut(v1));
     if u0 <= 0.0 && u1 >= 1.0 && v0 <= 0.0 && v1 >= 1.0 {
         return f.clone();
     }

@@ -413,3 +413,50 @@ fn a_net_that_does_not_fit_has_no_forms() {
         assert!(forms(&net, (1, 0)).unwrap().iter().all(|f| f.err.is_nan()));
     }
 }
+
+/// A range past the square is that range cut at the square's edge, to the bit, along each axis;
+/// one inside is the polynomial's own restriction. The quotient's bound then holds.
+#[test]
+fn a_range_past_the_square_is_cut_at_its_edge() {
+    let whole = (0.0, 1.0);
+    for along_u in [true, false] {
+        let line = |c: [f64; 2]| Bounded {
+            f: Bernstein2::new(usize::from(along_u), usize::from(!along_u), c.to_vec()).unwrap(),
+            err: 0.0,
+        };
+        let on = |f: &Bounded, r| {
+            if along_u {
+                restricted(f, r, whole)
+            } else {
+                restricted(f, whole, r)
+            }
+        };
+        let (x, w) = (line([0.0, 1.0]), line([1.0, 2.0]));
+        for (past, cut, ends) in [
+            ((-1.0, 0.5), (0.0, 0.5), [1.0, 1.5]),
+            ((0.25, 3.0), (0.25, 1.0), [1.25, 2.0]),
+            ((-1.0, 0.0), (0.0, 0.0), [1.0, 1.0]),
+            ((1.0, 2.0), (1.0, 1.0), [2.0, 2.0]),
+            ((-2.0, 2.0), whole, [1.0, 2.0]),
+            ((f64::NEG_INFINITY, 0.5), (0.0, 0.5), [1.0, 1.5]),
+        ] {
+            let got = on(&w, past);
+            assert_eq!(got, on(&w, cut), "{past:?}");
+            for (c, end) in got.f.coefficients().iter().zip(ends) {
+                assert!((c - end).abs() <= got.err, "{past:?} {c} {end}");
+            }
+            // `u / (1 + u)` rises: its largest value over the range is at the range's end.
+            let most = cut.1 / (1.0 + cut.1);
+            let bound = max_ratio(&on(&x, past), &got).unwrap();
+            assert!((most..=most + 1e-12).contains(&bound), "{past:?} {bound}");
+        }
+        for (a, b) in [(0.0, 0.3), (0.1, 0.7), (0.6, 1.0), (0.5, 0.5)] {
+            let own = if along_u {
+                w.f.restrict(a, b, 0.0, 1.0)
+            } else {
+                w.f.restrict(0.0, 1.0, a, b)
+            };
+            assert_eq!(on(&w, (a, b)).f, own);
+        }
+    }
+}
