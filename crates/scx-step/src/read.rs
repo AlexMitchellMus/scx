@@ -57,6 +57,10 @@ pub struct ReadOptions {
     pub proved_to: ProvedTo,
     /// What a surface model of closed shells is read as ([`ClosedModels`], PF7473).
     pub closed_models: ClosedModels,
+    /// Keep linear tessellated edges of solids and shells as polylines, with their links.
+    /// By default these repeated boundaries are passed over. Wires and sets always keep
+    /// their edges. The same file-wide limits on corners and points apply.
+    pub tessellated_edges: tessellated::MeshEdges,
     /// Optional lower limit on the total samples imported from point clouds in one file.
     /// The default is [the reader's limit](tessellated::MAX_CLOUD_POINTS).
     pub max_scan_points: Option<usize>,
