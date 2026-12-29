@@ -3388,8 +3388,8 @@ fn off_plane(curve: &Curve, interval: Extent1d, o: Point3, z: Vec3) -> Option<f6
 }
 
 /// The warning of a joint between two of a patch's faces read creased by more than [`G1_ANGLE`],
-/// within which a joint is called tangent. One proved within it, or read within it and not proved,
-/// is [`Hole::inner`]'s to tell.
+/// within which a joint is called tangent. One proved within it, or not proved and nowhere read
+/// past it, is [`Hole::inner`]'s to tell: no warning is no assurance.
 fn creased(j: &Join) -> Option<Warning> {
     let Tangency::Unproven { sampled } = j.tangency else {
         return None;

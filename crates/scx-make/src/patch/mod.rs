@@ -441,7 +441,8 @@ pub enum Tangency {
         angle: f64,
     },
     /// Not proved within [`G1_ANGLE`]: the enclosures stayed wider than it within their
-    /// limit, or the normals are apart by more at a sampled point. `sampled` is the largest
+    /// limit, the normals are apart by more at a sampled point, or a sampled point has no
+    /// normal on one side. `sampled` is the largest
     /// angle measured between the two normals at the pieces' middles (a measurement, not a
     /// bound).
     Unproven {
