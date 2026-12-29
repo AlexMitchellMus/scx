@@ -890,6 +890,11 @@ fn around_edge(
 /// A face's box and the largest record of its rim. The uses, the knots
 /// of the trims and what the surface holds are paid before each is read,
 /// as `scx_local`'s `room::Faces::of` pays them.
+///
+/// The box a net keeps is that of its trims cut to the net's domain. On
+/// a closed net whose knots are far from zero the cut takes off a strip
+/// that the face has. So a net is read over the whole of its trims, past
+/// its cut and its ends, wherever they are not proved to stay on them.
 fn around_face(
     f: scx_brep::Face<'_>,
     cx: &mut Cx<'_>,
@@ -897,6 +902,7 @@ fn around_face(
 ) -> Result<Option<Around>, OffsetError> {
     use scx_brep::UseGeom;
     use scx_curve::Curve2;
+    let mut read = 0;
     for u in f.uses() {
         // Once for the box, twice for the records.
         let held = match u.geom() {
@@ -911,11 +917,26 @@ fn around_face(
             _ => 0,
         };
         pay(3 + held, cx, budget)?;
+        read += 1 + held;
     }
-    let held = f.uv_box().map_or(0, |uv| f.surface().box_work(uv));
-    pay(1 + held, cx, budget)?;
+    let s = f.surface();
+    let mut over = f.uv_box();
+    if matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)) {
+        // At most twice for each of the four sides, and for two enclosures.
+        pay(10 * read, cx, budget)?;
+        over = f.uv_whole();
+    }
+    let Some(over) = over else {
+        return Ok(None);
+    };
+    pay(1 + s.box_work(over), cx, budget)?;
     let acc = f.rim_accuracy().map_or(0., |a| a.length().mm());
-    Ok(f.surface_box().map(|b| (b, acc)))
+    let b = if f.uv_box() == Some(over) {
+        f.surface_box()
+    } else {
+        s.box_over(over)
+    };
+    Ok(b.map(|b| (b, acc)))
 }
 
 /// The least and the greatest of `ends`, taken outward by `acc` and by

@@ -340,3 +340,124 @@ fn dense_curves_and_nets_are_paid_before_their_boxes() {
     assert!(edge >= N as u64, "{edge}");
     assert!(face >= 2 * N as u64, "{face}");
 }
+
+/// The top of a cube of 8 mm on a net closed along `u`, of period 1 from the knot 2^44, trimmed
+/// to the quarter of the way round that ends 1/128 past the cut. It is flat, but for `bow` in
+/// the middle of what is past the cut. The trims are straight, with the net's own numbers.
+fn past_the_cut(bow: f64) -> (Brep, FaceId) {
+    use scx_brep::UseGeom;
+    use scx_curve::Curve2;
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    let d = Document::default();
+    let base = scx_num::fmath::powi(2., 44);
+    // The numbers there are a 256th apart. The face is 64 of them wide, so `finish` finds the
+    // trims on their edges at each of the points it reads.
+    let past = 1. / 128.;
+    let from = 0.75 + past;
+    let cube = block([0.; 3], [8.; 3], &mut PlainCx::new().cx(&d));
+    let body = scx_bodyq::nurbs_twin(&cube, &[]).unwrap().body;
+    let f = body
+        .faces()
+        .find(|f| f.uses().all(|u| u.start().point().z == 8.))
+        .unwrap();
+    let (id, s, was) = (f.id(), f.surface().clone(), f.uv_box().unwrap());
+    let (run, across) = (was.x_interval(), was.y_interval());
+    let at = |k: f64, c: f64| {
+        let on = if k < 0.5 { k + 1. - from } else { k - from };
+        let t = run.min() + run.length() * on / 0.25;
+        s.point(Point2::new(t, across.evaluate(c))).to_array()
+    };
+    // Pieces of degree two. The third goes round behind.
+    let ends = [0., past, 3. * past, 0.75, from, 1.];
+    let mut rows = vec![[0., 0.5, 1.].map(|c| at(ends[0], c))];
+    for (i, e) in ends.windows(2).enumerate() {
+        let mut middle = [0., 0.5, 1.].map(|c| {
+            let [a, b] = [at(e[0], c), at(e[1], c)];
+            [0, 1, 2].map(|k| 0.5 * (a[k] + b[k]))
+        });
+        if i == 2 {
+            middle = middle.map(|[x, y, _]| [x, y, -30.]);
+        }
+        if i == 0 {
+            // A quarter of this is the surface's in the middle of the piece.
+            middle[1][2] += 4. * bow;
+        }
+        rows.extend([middle, [0., 0.5, 1.].map(|c| at(e[1], c))]);
+    }
+    let [first, inner @ .., last] = ends.map(|k| base + k);
+    let mut around = vec![first; 3];
+    around.extend(inner.iter().flat_map(|&k| [k, k]));
+    around.extend([last; 3]);
+    let (low, high) = (across.min(), across.max());
+    let net = NurbsSurface::new(
+        KnotVector::new(2, around).unwrap(),
+        KnotVector::new(2, vec![low, low, low, high, high, high]).unwrap(),
+        Net::new(rows.len(), 3, rows.concat()).unwrap(),
+        None,
+    )
+    .unwrap()
+    .with_period(ParamAxis::U)
+    .unwrap();
+    let mut draft = body.into_draft();
+    let face = draft.face_mut(id).unwrap();
+    face.surface = Surface::Nurbs(std::sync::Arc::new(net));
+    for u in face.loops.iter_mut().flat_map(|l| &mut l.uses) {
+        let UseGeom::Pcurve { curve, interval } = &mut u.geom else {
+            panic!("a side of the face");
+        };
+        let (a, b) = (interval.min(), interval.max());
+        let to = [a, b].map(|t| {
+            let p = curve.point(t);
+            let u = if p.x > run.evaluate(0.5) {
+                base + 1. + past
+            } else {
+                base + from
+            };
+            [
+                u,
+                if p.y > across.evaluate(0.5) {
+                    high
+                } else {
+                    low
+                },
+            ]
+        });
+        let line = NurbsCurve::new(
+            KnotVector::new(1, vec![a, a, b, b]).unwrap(),
+            to.to_vec(),
+            None,
+        );
+        *curve = Curve2::Nurbs(std::sync::Arc::new(line.unwrap()));
+    }
+    (draft.finish(&d).unwrap().0, id)
+}
+
+/// A strip past the cut of a closed net belongs to the face. The box the face keeps can leave it
+/// out, and says nothing of a bow there.
+#[test]
+fn a_bow_past_the_cut_of_a_net_is_in_its_heights() {
+    let foot = Point3::new(0., 0., 8.);
+    for (bow, passed) in [(0., true), (1e-3, false)] {
+        let (body, id) = past_the_cut(bow);
+        let zone = body.resolution().zone().mm();
+        let f = body.face(id).unwrap();
+        let kept = f.surface_box().unwrap().span_along(foot, Vec3::Z);
+        assert!(kept[1] < zone, "the kept box: {kept:?}");
+        let d = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&d);
+        let mut budget = cx.budget();
+        let read = span(f, foot, Vec3::Z, cx, &mut budget).unwrap().unwrap();
+        assert_eq!(read.heights[1] < zone, passed, "{bow}: {:?}", read.heights);
+        assert!(read.heights[1] >= bow);
+        // The distance from the axis is told from the same box.
+        let (around, _) = read.around.unwrap();
+        assert!(around.span_along(foot, Vec3::Z)[1] >= bow);
+        cost(|cx| {
+            let mut budget = cx.budget();
+            span(f, foot, Vec3::Z, cx, &mut budget)
+        });
+    }
+}
