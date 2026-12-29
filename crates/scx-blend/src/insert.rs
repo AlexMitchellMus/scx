@@ -10054,6 +10054,7 @@ pub(crate) fn ends_past_side_before_trace(
 mod chained;
 pub(crate) mod clear;
 pub(crate) mod end_panel;
+mod lone_cross;
 mod net_floor;
 mod old_ends;
 mod over_feet;
@@ -26807,6 +26808,9 @@ impl Insert<'_> {
                 } else if news.len() > 1 {
                     self.splits
                         .push((r.face(), slot.iter().map(|p| p.0).collect()));
+                    // cut at its support's seam it may leave a ring of no width as a whole one
+                    // does (row PF11549)
+                    self.rings.push(r.face());
                 } else if closed || !matches!(r.curve(), Curve::Line(_)) {
                     // a circle rail may leave a ring of no width: whole, or (PF4803) in arcs
                     // on the arcs of the face it rides, or (PF7553) in arcs that are rows of
@@ -26971,6 +26975,7 @@ impl Insert<'_> {
                 .flat_map(|(_, slot)| slot.iter().map(|p| p.0))
                 .collect();
             self.splits.push((face, pieces));
+            self.rings.push(face);
         }
         Ok(rails)
     }
@@ -39261,13 +39266,17 @@ impl Insert<'_> {
         rings.sort_unstable();
         rings.dedup();
         let mut made: BTreeSet<EdgeId> = new_edges.iter().copied().collect();
+        // the rail each rail edge is of, read once for all the rings that ask for it
+        let mut rails = None;
         for face in rings {
             ring::pay(1 + self.gone.len(), budget, self.stop)?;
             if self.gone.contains(&face) {
                 continue;
             }
             let Some(pair) = self.ring_pair(face) else {
-                self.arc_ring(face, corners, touched, new_edges, &mut made, budget)?;
+                self.arc_ring(
+                    face, corners, touched, new_edges, &mut made, &mut rails, budget,
+                )?;
                 continue;
             };
             let news: Vec<EdgeId> = pair.into_iter().filter(|e| made.contains(e)).collect();
@@ -39299,7 +39308,9 @@ impl Insert<'_> {
                     _ => 0.0,
                 };
                 if !((pa - pb).length() <= self.reach + more) {
-                    self.arc_ring(face, corners, touched, new_edges, &mut made, budget)?;
+                    self.arc_ring(
+                        face, corners, touched, new_edges, &mut made, &mut rails, budget,
+                    )?;
                     // Already proved a ring of no width. If the pieces did not match,
                     // leaving the face standing is not an option.
                     if !self.gone.contains(&face) {
@@ -39381,12 +39392,31 @@ impl Insert<'_> {
         touched: &mut Vec<FaceId>,
         new_edges: &mut Vec<EdgeId>,
         made: &mut BTreeSet<EdgeId>,
+        rails: &mut Option<BTreeMap<EdgeId, (usize, usize)>>,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
         let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
             return Ok(());
         };
-        let Some(sides) = ring::Sides::of(rec, made, budget, self.stop)? else {
+        let sides = match (
+            ring::Sides::of(rec, made, budget, self.stop)?,
+            rec.loops.as_slice(),
+        ) {
+            (ring::Read::Sides(sides), _) => Some(sides),
+            // the seam between the two sides has gone
+            (ring::Read::OneLoop, [l]) => {
+                if rails.is_none() {
+                    ring::pay(self.railed.len(), budget, self.stop)?;
+                    *rails = Some(self.railed.iter().map(|r| (r.0, (r.1, r.3))).collect());
+                }
+                let rail_of = |e: EdgeId| rails.as_ref()?.get(&e).copied();
+                let start =
+                    |u: &EdgeUse| self.draft.edge(u.edge).map(|e| e.geometry().start(u.sense));
+                ring::Sides::back_along(l, rail_of, start, budget, self.stop)?
+            }
+            _ => None,
+        };
+        let Some(sides) = sides else {
             return Ok(());
         };
         let reader = ring::RingReader {
@@ -42014,6 +42044,8 @@ fn rail_offset_at(
 /// where it first meets the rail, and a rail an edge crosses twice (a sphere's meridian
 /// between two poles on its rim, row PF1369) is cut at each corner by its own crossing.
 /// Without `from`, the one nearest the curve.
+/// A root past the end of a straight edge is that end only where the rail is proved to cross the
+/// edge's line within `reach` of that end, and the edge nowhere else ([`lone_cross::only_past`]).
 /// A NURBS curve's feet are found by the budgeted search ([`Curve::invert_within`]): a
 /// lofted wall's seam is cubic (row `PT9`).
 ///
@@ -42040,6 +42072,12 @@ pub(crate) fn crossing(
     // the kept root, its distance from the curve and its rank (the distance, or how far its
     // foot lies from `from` along the curve)
     let mut best: Option<(f64, f64, f64)> = None;
+    // the same of a root whose foot is past the curve's end, read as that end: the curve may end on
+    // the rail, a rounding short of it (row PF11549: a wall's seam the other rim's round cut, which
+    // this one's rail crosses). Taken only where the rail is proved to cross the curve nowhere on it
+    // ([`lone_cross::only_past`])
+    let mut past: Option<(f64, f64, f64)> = None;
+    let mut pasts: Vec<f64> = Vec::new();
     let mut prev: Option<f64> = None;
     for k in 0..=CROSS_GRID {
         let t = at(k);
@@ -42083,16 +42121,44 @@ pub(crate) fn crossing(
             None
         };
         if let Some(t) = root
-            && let Some(Inversion::Inside(foot)) =
-                invert_on(curve, interval, r.curve().point(t), budget, stop)?
-            && foot.distance <= reach
+            && let p = r.curve().point(t)
+            && let Some(found) = invert_on(curve, interval, p, budget, stop)?
         {
+            let inside = matches!(found, Inversion::Inside(_));
+            let foot =
+                crate::foot::on_curve(curve.foot_within_metered(interval, p, found, budget, stop))?;
             let rank = from.map_or(foot.distance, |a| (foot.at - a).abs());
-            if best.is_none_or(|b| rank < b.2) {
-                best = Some((t, foot.distance, rank));
+            if foot.distance <= reach {
+                if !inside {
+                    pasts.push(t);
+                }
+                let kept = if inside { &mut best } else { &mut past };
+                if kept.is_none_or(|b| rank < b.2) {
+                    *kept = Some((t, foot.distance, rank));
+                }
             }
         }
         prev = Some(g);
+    }
+    if best.is_none()
+        && let Some((t, gap, _)) = past
+        && let Curve::Line(line) = curve
+        && matches!(
+            support,
+            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
+        )
+        && let Some(n) = support.normal(homing.place(r.on_support().point(t)), ABOVE)
+        && lone_cross::only_past(
+            (line, interval),
+            (r.curve(), over),
+            n.into(),
+            reach,
+            (t, &pasts),
+            budget,
+            stop,
+        )?
+    {
+        return Ok(Some((t, gap)));
     }
     Ok(best.map(|b| (b.0, b.1)))
 }
@@ -46402,6 +46468,132 @@ mod tests {
             let (t, gap) = cut(&from_start, from).unwrap();
             assert_eq!(t, 0.0, "from {from:?}: gap {gap}");
             assert!(gap <= 1e-15, "from {from:?}: gap {gap}");
+        }
+    }
+
+    /// Review 1380Q: of a rail's crossings, one past the edge's end is that end only where no
+    /// other is on the edge. The edge is the x axis over `[0, 1]` in the plane `z = 0`, the rail
+    /// `(t - 1/4 - d, (t - 1/4)(t - 3/4))`: it meets the axis `d` before the edge's start and again
+    /// half way along. Asked from the start, the first is the cut where it is on the edge (`d = 0`),
+    /// not where it is `2^-18` or `2^-16` before it. A straight rail that meets the axis there
+    /// alone is cut at the start within the reach of `1e-5` (row PF11549, a seam another round's
+    /// rail cut), and not past it. A cubic that also crosses the edge twice between two of the
+    /// search's places has no answer (review 1382A), one that crosses past the start alone is cut
+    /// there. A parameter past the end beside a crossing that is not is no cut (review 1383A). The
+    /// same from the edge's end, all mirrored.
+    #[test]
+    fn a_crossing_past_the_end_is_taken_only_where_none_is_on_the_edge() {
+        use crate::geom::FaceRail;
+        use scx_brep::FaceId;
+        use scx_curve::{Curve, Curve2, Line, Line2};
+        use scx_num::budget::{Budget, Stop};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::Frame;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use scx_surface::{Plane, Surface};
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        let edge = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let cut_over = |curve: Curve, over: Extent1d, from: f64| {
+            let flat =
+                Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+            let rail = FaceRail {
+                face: FaceId::from_raw(0),
+                curve,
+                over,
+                on_blend: flat.clone(),
+                on_support: flat,
+                closed_form: true,
+                bound: None,
+                pole: false,
+            };
+            super::crossing(
+                &edge,
+                &unit,
+                &rail,
+                &plane,
+                1e-5,
+                Some(from),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        let cut = |curve: Curve, from: f64| cut_over(curve, unit, from);
+        let past = [0.0, 1.0 / 262_144.0, 1.0 / 65_536.0]; // 0, 2^-18, 2^-16
+        for (from, mirror) in [(0.0, false), (1.0, true)] {
+            let at = |x: f64, y: f64| Point3::new(if mirror { 1.0 - x } else { x }, y, 0.0);
+            for (d, t) in past.into_iter().zip([0.25, 0.75, 0.75]) {
+                let poles = [
+                    at(-0.25 - d, 0.1875),
+                    at(0.25 - d, -0.3125),
+                    at(0.75 - d, 0.1875),
+                ];
+                let poles = poles.map(|p| [p.x, p.y, p.z]).to_vec();
+                let knots = KnotVector::new(2, [[0.0; 3], [1.0; 3]].concat()).unwrap();
+                let twice = NurbsCurve::new(knots, poles, None).unwrap();
+                let (got, gap) = cut(Curve::Nurbs(twice.into()), from).unwrap();
+                assert!((got - t).abs() <= 1e-12, "{d:e} from {from}: {got}");
+                assert!(gap <= 1e-12, "{d:e} from {from}: gap {gap:e}");
+            }
+            for (d, found) in past.into_iter().zip([true, true, false]) {
+                let (a, b) = (at(-d, -0.5), at(-d, 0.5));
+                let once = Curve::Line(Line::new(a, b - a).unwrap());
+                let got = cut(once, from);
+                assert_eq!(got.is_some(), found, "{d:e} from {from}: {got:?}");
+                if let Some((t, gap)) = got {
+                    assert!((t - 0.5).abs() <= 1e-12, "{d:e} from {from}: {t}");
+                    assert!((gap - d).abs() <= 1e-12, "{d:e} from {from}: gap {gap:e}");
+                }
+            }
+            // the two crossings unseen are at 93/128 and 95/128
+            let y = [
+                -0.404_434_204_101_562_5,
+                0.501_998_901_367_187_5,
+                -0.310_317_993_164_062_5,
+                0.158_615_112_304_687_5,
+            ];
+            let cubic = |y: [f64; 4]| {
+                let x = |i: f64| i / 3.0 - 0.25 - 1.0 / 262_144.0;
+                let poles = [0.0, 1.0, 2.0, 3.0].map(x);
+                let poles = poles.into_iter().zip(y).map(|(x, y)| at(x, y));
+                let poles = poles.map(|p| [p.x, p.y, p.z]).collect();
+                let knots = KnotVector::new(3, [[0.0; 4], [1.0; 4]].concat()).unwrap();
+                Curve::Nurbs(NurbsCurve::new(knots, poles, None).unwrap().into())
+            };
+            let got = cut(cubic(y), from);
+            assert_eq!(got, None, "two crossings unseen, from {from}");
+            // a cubic that crosses there alone, `y = (t - 1/4)(t^2 + 1)`, is cut at the edge's end
+            let y = [-0.25, 1.0 / 12.0, 1.0 / 3.0, 1.5];
+            let (got, gap) = cut(cubic(y), from).unwrap();
+            assert!((got - 0.25).abs() <= 1e-12, "from {from}: {got}");
+            assert!((gap - 1.0 / 262_144.0).abs() <= 1e-12, "gap {gap:e}");
+            // review 1383A: a straight rail crosses the axis at `m d / 3 - d - 2^-18`: on the edge
+            // for `m = 4`, past the reach for 2 and `2^-18` before the edge for 3. On knots from
+            // `2^40` on, where the parameters are `d` apart, the nearest one is 1/4 + d for all
+            // of them, `2^-18` before the edge, and only 3 is cut there; so is 3.05, a crossing on
+            // the edge `2.5e-7` from its start
+            let d = 1.0 / 4096.0;
+            let a = 0.25 + d + 1.0 / 262_144.0;
+            for k in [0.0, 1_099_511_627_776.0] {
+                for (m, found) in [(4.0, k == 0.0), (2.0, false), (3.0, true), (3.05, true)] {
+                    let b = (0.75 + m * d) / 1024.0;
+                    let poles = [at(-a, -b), at(1.0 - a, 3.0 / 1024.0 - b)];
+                    let poles = poles.map(|p| [p.x, p.y, p.z]).to_vec();
+                    let knots = KnotVector::new(1, vec![k, k, k + 1.0, k + 1.0]).unwrap();
+                    let rail = NurbsCurve::new(knots, poles, None).unwrap();
+                    let over = Extent1d::new(k, k + 1.0).unwrap();
+                    let got = cut_over(Curve::Nurbs(rail.into()), over, from);
+                    assert_eq!(got.is_some(), found, "{m} d on {k:e} from {from}: {got:?}");
+                    if let Some((t, _)) = got {
+                        let root = 0.25 + m * d / 3.0;
+                        let step = if k == 0.0 { 1e-12 } else { d / 2.0 };
+                        assert!((t - k - root).abs() <= step, "{m} d on {k:e}: {t}");
+                    }
+                }
+            }
         }
     }
 }
