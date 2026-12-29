@@ -77,8 +77,8 @@ pub(crate) fn walls(
         Side::A => [(w, we), (g, ge)],
         Side::B => [(g, ge), (w, we)],
     };
-    // A ring torus and a rod as their pair is read (PF5039): a union takes a dip no deeper than the
-    // rounding of its place as the touch it was placed as.
+    // A ring torus and a rod as their pair is read (PF5039): a union takes a dip that storing its
+    // numbers can have made as the touch it was placed as.
     let ring = [a, b]
         .iter()
         .any(|f| matches!(f.surface(), Surface::Torus(_)));

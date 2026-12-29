@@ -137,22 +137,30 @@ fn a_ring_against_a_rod_is_joined_at_its_touches_and_cut_nowhere() {
                     let pinched = |k: &WarningKind| matches!(k, WarningKind::Pinched { .. });
                     let said = join.report.warnings.iter().any(|w| pinched(&w.kind));
                     assert_eq!((solids(&join.body), said), (2, n > 0), "{tag}");
+                    // That the nets' own contact is there is sampled, in both modes; an exact one is proved.
+                    let owes = owes(&join, Owed::RingRodNet);
+                    assert_eq!(owes, kind == "nets" && n > 0, "{tag}");
                     // Two rims of the rod, a seam and its two ends, the ring's one corner; each touch
                     // is a vertex of both.
                     assert_eq!(join.body.vertices().count(), 3 + n, "{tag}");
                 }
-                made([ring, rod], BooleanOp::Subtract, proofs, RING, &tag);
-                made([rod, ring], BooleanOp::Subtract, proofs, ROD, &tag);
+                for (pair, want) in [([ring, rod], RING), ([rod, ring], ROD)] {
+                    let cut = made(pair, BooleanOp::Subtract, proofs, want, &tag);
+                    // A cut leaves the touch out wherever it is.
+                    assert!(!owes(&cut, Owed::RingRodNet), "{tag}");
+                }
             }
         }
     }
 }
 
+fn owes(d: &Done<NoItems>, owed: Owed) -> bool {
+    d.body.noted().contains(&Basis::Sampled { owed })
+}
+
 /// Whether the result owes that no side of a face runs through the lens.
 fn owes_side(d: &Done<NoItems>) -> bool {
-    d.body.noted().contains(&Basis::Sampled {
-        owed: Owed::RingRodSide,
-    })
+    owes(d, Owed::RingRodSide)
 }
 
 /// The rod sunk by less than the resolution, exact faces and nets: the lens between them is not cut
@@ -265,6 +273,76 @@ fn a_union_far_out_keeps_a_dip_as_at_the_origin() {
             assert_eq!(join.body.vertices().count(), 4, "{tag}");
             assert!(!owes_side(&join), "{tag}");
         }
+    }
+}
+
+/// The union under Prove: whether it is built with the one shared contact, and whether it owes that no side
+/// cuts the lens; `None` where it is refused. Both orders tell the same.
+fn contact(ring: &Brep, rod: &Brep, tag: &str) -> Option<bool> {
+    let [one, two] = [[ring, rod], [rod, ring]].map(|[a, b]| {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let join = boolean(a, b, BooleanOp::Union, &mut cx).ok()?;
+        assert_eq!(join.body.vertices().count(), 4, "{tag}");
+        assert_eq!(solids(&join.body), 2, "{tag}");
+        Some(owes_side(&join))
+    });
+    assert_eq!(one, two, "{tag}");
+    one
+}
+
+/// A ring about `at` and a rod of radius 3, 80 long, from `from` along `d`, its seam off the touch.
+fn pair(at: Point3, from: Point3, d: Vec3) -> [Brep; 2] {
+    let (doc, mm) = (Document::default(), Length::from_mm);
+    let ring = Frame::new(at, Vec3::Z, Vec3::new(0.0, -0.8, 0.6)).unwrap();
+    let rod = Frame::new(from, d, d.cross(Vec3::new(0.3, 0.2, 1.0))).unwrap();
+    [
+        torus(&ring, mm(20.0), mm(5.0), &doc).unwrap().body,
+        cylinder(&rod, mm(3.0), mm(80.0), &doc).unwrap().body,
+    ]
+}
+
+/// Moved along the ring's axis, which is the way between the walls, along the rod, across both or askew,
+/// a dip of four steps of the doubles at `2^30` stays a crossing, and the contact is built.
+#[test]
+fn a_union_keeps_a_dip_whichever_way_the_pair_is_moved() {
+    for k in [0.0, 1_048_576.0, 1_073_741_824.0] {
+        for to in [
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, -1.0, 1.0],
+        ] {
+            let [x, y, z] = to.map(|t| t * k);
+            let told = |dip: f64| {
+                let from = Point3::new(x - 40.0, y + 20.0, z + 8.0 - dip);
+                let [ring, rod] = pair(Point3::new(x, y, z), from, Vec3::X);
+                contact(&ring, &rod, &format!("{k} {to:?} {dip}"))
+            };
+            assert_eq!(told(0.0), Some(false), "{k} {to:?}");
+            assert_eq!(told(1.0 / 1_048_576.0), None, "{k} {to:?}");
+        }
+    }
+}
+
+/// A rod on the diagonal beside the ring's equator, `s` steps of `2^-22` out on both axes: in the ring by
+/// `28 - sqrt(2) s`, `4.19e-6` at 83042970, and off it by `2e-7` at 83042983. Moved along itself it keeps both.
+#[test]
+fn a_union_of_a_diagonal_rod_moved_along_itself_keeps_its_dip() {
+    let step = |s: f64| s / 4_194_304.0;
+    // Forty along the rod, to the step.
+    let back = step(118_632_828.0);
+    for k in [0.0, 1_048_576.0, 536_870_912.0, 1_073_741_824.0] {
+        let told = |s: f64| {
+            let from = Point3::new(k + step(s) + back, -k + step(s) - back, 0.0);
+            let [ring, rod] = pair(Point3::new(k, -k, 0.0), from, Vec3::new(-1.0, 1.0, 0.0));
+            contact(&ring, &rod, &format!("{k} {s}"))
+        };
+        for s in [83_042_966.0, 83_042_970.0, 83_042_974.0] {
+            assert_eq!(told(s), None, "{k} {s}");
+        }
+        assert_eq!(told(83_042_983.0), Some(false), "{k}");
     }
 }
 

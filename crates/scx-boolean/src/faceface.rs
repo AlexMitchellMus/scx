@@ -484,6 +484,9 @@ pub(crate) struct FaceFace {
     /// The pairs, `a`'s face then `b`'s, of a ring torus and a cylinder with a thin lens read as one touch
     /// by five places of it (PF5039): the result owes [`Owed::RingRodSide`], whatever the operation keeps.
     pub(crate) ring_rod: BTreeSet<[FaceId; 2]>,
+    /// Whether a union shares a touch of two nets read as a ring torus and a rod that the nets' slopes at two
+    /// places put there (`net_contact`, PF5039): the result owes [`Owed::RingRodNet`].
+    pub(crate) ring_rod_net: bool,
     /// A union's face pairs whose crossing line, read whole across a lying hole's crossings
     /// ([`lying_crossings`]), had a piece across them dropped (PF3631): the build refuses
     /// the union unless the pair's film is recorded closed there, the dropped piece then the
@@ -9465,6 +9468,7 @@ fn pairs<'o>(
                 )?
             };
             touching.extend(answer.as_ref().and_then(|r| r.touch));
+            out.ring_rod_net |= answer.as_ref().is_some_and(|r| r.net_placed);
             if answer.as_ref().is_some_and(|r| r.sampled) {
                 out.ring_rod.insert([fa, fb]);
             }

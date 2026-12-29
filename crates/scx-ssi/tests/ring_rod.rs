@@ -317,65 +317,130 @@ fn a_rod_stored_far_along_its_axis_is_told_as_one_beside_the_ring() {
     }
 }
 
-/// Moved along the rod the pair keeps its dip to the last bit, so a union far out reads it as it does at
-/// the origin. Moved along the way between the walls the stored places round the dip itself, and one no
-/// deeper than that is the touch.
-#[test]
-fn a_union_far_out_reads_a_dip_as_at_the_origin() {
-    let how = (
-        ThinLens::Cross,
-        Places::Rounded {
-            capture: Length::from_mm(1e-5),
-        },
-    );
-    let touch = |ring: &Side, rod: &Side| {
-        let [one, two] = [asked(ring, rod, how), asked(rod, ring, how)];
-        assert_eq!(one.1, two.1);
-        let points = [&one.0, &two.0].map(|met| match met {
-            Closed::Solved(Intersection::Pieces { points, .. }) => points.len(),
-            Closed::General => 0,
+/// A union's reading: a dip crosses but where storing the numbers can make it.
+fn joined() -> (ThinLens, Places) {
+    let capture = Length::from_mm(1e-5);
+    (ThinLens::Cross, Places::Rounded { capture })
+}
+
+/// At how many places a union has the two touch, none for a crossing, and whether that owes; both orders.
+fn union_touches(ring: &Side, rod: &Side) -> (usize, bool) {
+    let [one, two] = [(ring, rod), (rod, ring)].map(|(a, b)| {
+        let (met, owed) = asked(a, b, joined());
+        match met {
+            Closed::Solved(Intersection::Pieces { points, .. }) => (points.len(), owed),
+            Closed::General => (0, owed),
             other => panic!("{other:?}"),
-        });
-        assert_eq!(points[0], points[1]);
-        (points[0], one.1)
-    };
-    for k in [0.0, 1e6, 1_073_741_824.0] {
-        let ring = ring_at(p(k, 0.0, 0.0));
-        for (deep, told) in [
-            (0.0, (1, false)),
-            (1e-9, (0, false)),
-            (1e-6, (0, false)),
-            (5e-6, (0, false)),
-        ] {
-            let rod = rod(p(k, BIG, RING + ROD - deep), X, [-40.0, 40.0]);
-            assert_eq!(touch(&ring, &rod), told, "{k} {deep}");
         }
-        // Beside the ring's equator, the way between the walls along `x`: two steps of the doubles at 2^30.
-        let deep = 1.0 / 2_097_152.0;
-        let at = frame(p(k + BIG + RING + ROD - deep, 0.0, 0.0), Vec3::Y, X);
-        let rod = cylinder(at, ROD, Sense::Forward, TURN, [-40.0, 40.0]);
-        let told = if k > 1e9 { (1, true) } else { (0, false) };
-        assert_eq!(touch(&ring, &rod), told, "{k} beside");
+    });
+    assert_eq!(one, two);
+    one
+}
+
+const FAR: f64 = 1_073_741_824.0;
+
+/// Wherever a pair is moved, along the ring's axis, along the rod, along the way between the walls or
+/// askew, a dip the stored numbers hold crosses and the contact touches. One step of the doubles in the way
+/// between the walls is what storing the two heights can make: there it is the touch, and owed.
+#[test]
+fn a_union_reads_a_dip_alike_wherever_the_pair_is_moved() {
+    let step = 1.0 / 4_194_304.0;
+    for k in [0.0, 1_048_576.0, FAR] {
+        for to in [
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, -1.0, 1.0],
+        ] {
+            let [x, y, z] = to.map(|t| t * k);
+            let told = |deep: f64| {
+                // On the ring's top, the way between the walls along `z`.
+                let top = rod(p(x, y + BIG, z + RING + ROD - deep), X, [-40.0, 40.0]);
+                // Beside its equator, the way along `x`, the rod along `y`.
+                let at = frame(p(x + BIG + RING + ROD - deep, y, z), Vec3::Y, X);
+                let beside = cylinder(at, ROD, Sense::Forward, TURN, [-40.0, 40.0]);
+                let ring = ring_at(p(x, y, z));
+                [union_touches(&ring, &top), union_touches(&ring, &beside)]
+            };
+            assert_eq!(told(0.0), [(1, false); 2], "{k} {to:?}");
+            for steps in [2.0, 4.0, 17.0] {
+                assert_eq!(told(steps * step), [(0, false); 2], "{k} {to:?} {steps}");
+            }
+            // One step of the doubles at `2^30`, where the way between the walls runs along the move.
+            let own = |along: f64| {
+                if k == FAR && along != 0.0 {
+                    (1, true)
+                } else {
+                    (0, false)
+                }
+            };
+            assert_eq!(told(step), [own(z), own(x)], "{k} {to:?}");
+        }
     }
 }
 
-/// A caller that asks for the walls as they were placed takes a dip no deeper than the rounding of
-/// the touch's coordinates as the touch, and owes that no side cuts it; a deeper one still crosses.
+/// A rod on the diagonal beside the ring's equator, stored `s` steps of `2^-22` out on both axes: the walls stand
+/// in each other by `28 - sqrt(2) s`, `4.19e-6` at 83042970, whatever the pair is moved by. The contact
+/// lies between the steps 82 and 83. The two rounded coordinates of each place hold the dip to `3.4e-7` at
+/// `2^30`, one step, so the last step before the contact is the contact there; the one before it crosses.
 #[test]
-fn a_dip_of_the_places_rounding_is_a_touch_where_asked_as_placed() {
-    let how = (
-        ThinLens::Cross,
-        Places::Rounded {
-            capture: Length::from_mm(1e-5),
-        },
-    );
+fn a_diagonal_rod_moved_along_itself_keeps_its_dip() {
+    for k in [0.0, 1_048_576.0, 536_870_912.0, FAR] {
+        let ring = ring_at(p(k, -k, 0.0));
+        let told = |s: f64| {
+            let s = s / 4_194_304.0;
+            let at = p(k + s, -k + s, 0.0);
+            assert_eq!((at.x - k, at.y + k), (s, s));
+            union_touches(&ring, &rod(at, v(-1.0, 1.0, 0.0), [-40.0, 40.0]))
+        };
+        for s in [83_042_966.0, 83_042_970.0, 83_042_974.0, 83_042_981.0] {
+            assert_eq!(told(s), (0, false), "{k} {s}");
+        }
+        let last = if k >= 536_870_912.0 {
+            (1, true)
+        } else {
+            (0, false)
+        };
+        assert_eq!(told(83_042_982.0), last, "{k}");
+        // The walls stand apart by `2e-7`: a touch, and nothing is owed.
+        assert_eq!(told(83_042_983.0), (1, false), "{k}");
+    }
+}
+
+/// A caller who means a contact stores the nearest doubles: off the axes, and far out, the pair then stands in
+/// each other or apart by a rounding. It touches all the same.
+#[test]
+fn a_contact_given_in_rounded_numbers_is_a_touch() {
+    for o in [
+        [0.0; 3],
+        [3.7, -12.3, 8.1],
+        [1234.567, -871.3, 455.9],
+        [1e6 + 0.1, -2e6, 3e5],
+    ] {
+        for k in 0..24 {
+            let u = f64::from(k) * 0.261 + 0.1;
+            let (sn, cs) = fmath::sin_cos(u);
+            let [x, y, z] = o;
+            let at = p(x + 28.0 * cs, y + 28.0 * sn, z);
+            let rod = rod(at, v(-sn, cs, 0.0), [-40.0, 40.0]);
+            assert_eq!(union_touches(&ring_at(p(x, y, z)), &rod).0, 1, "{o:?} {u}");
+        }
+    }
+}
+
+/// A caller that asks for the walls as they were placed takes a dip of one step of the doubles as the
+/// touch, and owes that no side cuts it; a deeper one crosses.
+#[test]
+fn a_dip_of_one_step_is_a_touch_where_asked_as_placed() {
     for (deep, touch, owes) in [
         (0.0, true, false),
-        (1e-14, true, true),
+        // 8 less this is the double below 8.
+        (8.8e-16, true, true),
+        (1e-14, false, false),
         (1e-12, false, false),
         (1e-6, false, false),
     ] {
-        let (met, owed) = asked(&ring(), &lying(BIG, -deep), how);
+        let (met, owed) = asked(&ring(), &lying(BIG, -deep), joined());
         assert_eq!(matches!(met, Closed::Solved(_)), touch, "{deep}: {met:?}");
         assert_eq!(owed, owes, "{deep}");
     }

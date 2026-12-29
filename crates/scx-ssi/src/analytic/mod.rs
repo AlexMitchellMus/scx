@@ -473,6 +473,15 @@ pub enum Places {
         /// all: the caller's own limit, which the tolerance the faces are read at does not give.
         capture: Length,
     },
+    /// As [`Places::Rounded`], for surfaces that stand for nets (a ring torus and a cylinder read off
+    /// them, row PF5039): their numbers are what the reading found and not what a caller stored, so a dip no
+    /// deeper than the two may stand off their nets is none the nets are known to have.
+    Read {
+        /// As [`Places::Rounded`]'s.
+        capture: Length,
+        /// How far the two surfaces together may stand off the nets they stand for.
+        off: Length,
+    },
 }
 
 /// How a lens no deeper than the tolerance between two cylinders whose axes lean too far
@@ -1097,9 +1106,9 @@ pub fn intersect_lens_under(
 }
 
 /// Whether what [`intersect_lens`] answers for a ring torus and a cylinder, asked `how`, rests on
-/// places asked and not on a proof: a lens between them thinner than the resolution, or no deeper
-/// than the rounding of the walls' places along the way between them ([`Places::Rounded`]), was read as
-/// one touch, and whether a side of a face cuts it was asked at five places of it (`ring_rod.rs`, row PF5039). What is built on such an answer owes
+/// places asked and not on a proof: a lens between them thinner than the resolution, or one that storing
+/// the pair's numbers can have made ([`Places::Rounded`]), was read as one touch, and whether a side of a
+/// face cuts it was asked at five places of it (`ring_rod.rs`, row PF5039). What is built on such an answer owes
 /// [`Owed::RingRodSide`](scx_num::cert::Owed::RingRodSide). False for any other pair.
 ///
 /// perf: the pair's closed form once more, for a ring torus and a cylinder alone.
@@ -1344,7 +1353,7 @@ pub fn necks<E>(
         return Ok(Some(Necks::Along));
     }
     let capture = match places {
-        Places::Rounded { capture } => Some(capture.mm()),
+        Places::Rounded { capture } | Places::Read { capture, .. } => Some(capture.mm()),
         Places::AsStored | Places::Stated => None,
     };
     // In the order the closed forms are asked in.

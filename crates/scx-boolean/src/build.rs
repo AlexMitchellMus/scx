@@ -1933,6 +1933,11 @@ fn selected(
             owed: Owed::RingRodSide,
         });
     }
+    if ff.ring_rod_net {
+        m.draft.note(Basis::Sampled {
+            owed: Owed::RingRodNet,
+        });
+    }
     // PF2819: the guard passed, so each lens found above is left out of the result.
     let mut necks: Vec<(Removed, LinePiece, [FaceId; 2])> = Vec::new();
     let walls_recorded: Vec<bool> = thin

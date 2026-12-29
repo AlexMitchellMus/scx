@@ -252,4 +252,5 @@ owed_kinds! {
     RuledStripClear = 120, "ruled_strip_clear", "crates/kernel/src/surface_ruled.rs::crossed_face_loops", pending;
     RimsApart = 128, "rims_apart", "none", pending;
     RingRodSide = 148, "ring_rod_side", "none", pending;
+    RingRodNet = 229, "ring_rod_net", "none", pending;
 }

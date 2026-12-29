@@ -36,7 +36,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_ssi::analytic::{Intersection, Overlap};
+use scx_ssi::analytic::{Intersection, Overlap, Places};
 use scx_ssi::general::{CurveBound, SharedRegion};
 use scx_surface::{
     Closed, Cylinder, Plane, RecognizeKinds, Sphere, Surface, SurfaceError, SurfaceKind,
@@ -46,6 +46,7 @@ use scx_surface::{
 use crate::error::{BooleanError, BooleanUnsupported, NurbsSite};
 use crate::faceface::{IN_BOTH_LATTICE, in_both, widened};
 use crate::geom::{Operands, Side, surface_foot};
+use crate::net_contact::Placed;
 use crate::tangent_along::strayed;
 
 /// The plane, cylinder or torus a NURBS face is.
@@ -128,6 +129,9 @@ pub(crate) struct Answer {
     /// Whether a thin lens between a ring torus and a cylinder was read as one touch by five places
     /// of it (PF5039).
     pub(crate) sampled: bool,
+    /// Whether a touch of two nets read as a ring torus and a rod is taken where those have it, by the slope of
+    /// the nets' gap at two places ([`crate::net_contact`], PF5039).
+    pub(crate) net_placed: bool,
 }
 
 impl Answer {
@@ -388,8 +392,8 @@ impl Readings {
     /// general intersector is then asked. `beyond` as the closed form takes it, and `lens`
     /// and how their places are read for a ring torus against a cylinder (PF5039): a union
     /// keeps a thin lens between them as their crossing, on nets as on exact faces. Two
-    /// cylinders read off nets take it as one touch, where the numbers put them. `None` also where a
-    /// union's contact of a ring and a rod is not proved to be where the surfaces read have it
+    /// cylinders read off nets take it as one touch, where the numbers put them. `None` also where the
+    /// nets' own slopes do not show a union's contact of a ring and a rod where the surfaces read have it
     /// ([`crate::net_contact`]).
     ///
     /// # Errors
@@ -401,7 +405,7 @@ impl Readings {
         (faces, beyond, how): (
             [Face<'_>; 2],
             scx_ssi::analytic::Beyond<'_>,
-            (scx_ssi::analytic::ThinLens, scx_ssi::analytic::Places),
+            (scx_ssi::analytic::ThinLens, Places),
         ),
         [ua, ub]: [&Extent2d; 2],
         acc: [Option<Accuracy>; 2],
@@ -430,7 +434,15 @@ impl Readings {
         let ring = [a.surface, b.surface]
             .iter()
             .any(|s| matches!(s, Surface::Torus(_)));
-        let (lens, places) = if ring { how } else { Default::default() };
+        let (lens, places) = match how {
+            _ if !ring => Default::default(),
+            // The numbers read are no caller's: they stand off the nets' own by the two gaps.
+            (lens, Places::Rounded { capture }) => {
+                let off = Length::from_mm(ga + gb);
+                (lens, Places::Read { capture, off })
+            }
+            how => how,
+        };
         let Closed::Solved(met) = ops.closed_form_lens(
             [a.surface, b.surface],
             [a.over, b.over],
@@ -446,6 +458,7 @@ impl Readings {
         };
         // PF5039: a union shares the touch as a vertex, so the nets must hold it where it is told. The
         // other operations leave the touch out, wherever along the rod it is.
+        let mut net_placed = false;
         if ring
             && lens == scx_ssi::analytic::ThinLens::Cross
             && let Intersection::Pieces { points, .. } = &met
@@ -453,8 +466,10 @@ impl Readings {
             let within = ops.a.resolution().zone().mm();
             for q in points {
                 let read = [a.surface, b.surface];
-                if !crate::net_contact::placed(faces, read, q.point, within, budget, stop)? {
-                    return Ok(None);
+                match crate::net_contact::placed(faces, read, q.point, within, budget, stop)? {
+                    Placed::NotAsked => {}
+                    Placed::Sampled => net_placed = true,
+                    Placed::Refused => return Ok(None),
                 }
             }
         }
@@ -529,6 +544,7 @@ impl Readings {
             touch,
             gaps,
             sampled,
+            net_placed,
         }))
     }
 }

@@ -4,13 +4,21 @@
 //! The surfaces read stand within a rounding of the nets, and so does the gap between them. Its least
 //! place need not: beside a rod along a ring's flat circle the gap grows with the fourth power of the way
 //! along the rod, so a lean of `3e-17` moves the contact by `5.5e-5`. No bound of the nets' distance from
-//! what they are read as says anything of that. The slope of the gap does. Where it falls towards the
-//! place from one side and rises from it on the other, each by more than its rounding, the nets are nearest
-//! each other in between.
+//! what they are read as says anything of that. So the slope of the gap is asked, off the nets' normals at
+//! the feet of two points of the ring, one to either side along the way the walls stand nearest each other.
+//! Where it does not fall towards the place from one side and rise from it on the other, each by more than
+//! what it may be off by, the place is not the nets' and the union does not share it.
 //!
-//! The slope is read off the nets' normals at the feet of two points of the ring, one to either side
-//! along the way the walls stand nearest each other. A point that is not quite its foot's shows by how far it
-//! stands aside, and the turn of the walls over that is counted with the rounding.
+//! # What is not proved
+//!
+//! Where it does, the place is taken, and the union owes [`Owed::RingRodNet`](scx_num::cert::Owed::RingRodNet)
+//! in every mode. Two things are taken as sampled:
+//!
+//! - A foot stands a little aside of its point, and the normal may have turned by then. That turn is counted by
+//!   the bends of the ring and the rod *read*. The nets lie within a rounding of those, which bounds their
+//!   places and not their bends.
+//! - A slope that falls and then rises shows a least place in between, among the places beside it. That the
+//!   nets are nowhere nearer each other elsewhere is not asked.
 
 use scx_brep::Face;
 use scx_num::budget::{Budget, Stop};
@@ -23,9 +31,20 @@ use scx_surface::Surface;
 use crate::error::BooleanError;
 use crate::geom::{Side, surface_foot};
 
-/// Whether `faces` are nearest each other within `within` of `at` along the ring's circle, where
-/// `read` are the ring torus and the rod they are read as and `at` the touch those have (module docs).
-/// `true` for any other pair of surfaces, which this does not ask about.
+/// What the slope of the gap between two nets says of the touch of the surfaces they are read as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Placed {
+    /// No ring torus and rod: nothing is asked.
+    NotAsked,
+    /// It falls towards the place and rises after it: taken as the nets' own, and owed (module docs).
+    Sampled,
+    /// It does not, or not by more than it may be off by.
+    Refused,
+}
+
+/// Whether the gap between `faces` is least within `within` of `at` along the ring's circle, where
+/// `read` are the ring torus and the rod they are read as and `at` the touch those have, as far as its slope
+/// at two places tells (module docs).
 ///
 /// # Errors
 ///
@@ -38,11 +57,11 @@ pub(crate) fn placed(
     within: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, BooleanError> {
+) -> Result<Placed, BooleanError> {
     let (ring, rod, sides) = match read {
         [Surface::Torus(t), Surface::Cylinder(c)] => (t, c, [Side::A, Side::B]),
         [Surface::Cylinder(c), Surface::Torus(t)] => (t, c, [Side::B, Side::A]),
-        _ => return Ok(true),
+        _ => return Ok(Placed::NotAsked),
     };
     let [ring_face, rod_face] = if sides[0] == Side::A {
         faces
@@ -65,13 +84,13 @@ pub(crate) fn placed(
     };
     let turn = within / big;
     let (Some(before), Some(after)) = (near(angle - turn), near(angle + turn)) else {
-        return Ok(false);
+        return Ok(Placed::Refused);
     };
     let Some(along) = (after.0 - before.0).normalized() else {
-        return Ok(false);
+        return Ok(Placed::Refused);
     };
     let bend = small.recip() + rod.radius().mm().recip();
-    // The gap's slope along the circle, and how far off it may be.
+    // The gap's slope along the circle, and how far off it may be if the nets bend as the walls read do.
     let mut slope = |(p, n): (Point3, Vec3)| {
         let (mut rise, mut off) = (0.0, gamma(64));
         for (face, side, sign) in [(ring_face, sides[0], 1.0), (rod_face, sides[1], -1.0)] {
@@ -90,7 +109,11 @@ pub(crate) fn placed(
         Ok::<_, BooleanError>(Some((rise, off)))
     };
     let (Some((falls, a)), Some((rises, b))) = (slope(before)?, slope(after)?) else {
-        return Ok(false);
+        return Ok(Placed::Refused);
     };
-    Ok(falls < -a && rises > b)
+    Ok(if falls < -a && rises > b {
+        Placed::Sampled
+    } else {
+        Placed::Refused
+    })
 }

@@ -32,9 +32,11 @@
 //! - walls that are nowhere in each other touch, for every caller, and nothing is owed;
 //! - walls in each other are one touch only where they are nowhere as deep as the resolution, less
 //!   what a copy of them may round, and only for a caller that leaves a lens out; or, for one that
-//!   asks for them as they were placed ([`Places::Rounded`](super::Places::Rounded)), where they are no
-//!   deeper than the rounding of their coordinates along the way from one wall to the other. A pair
-//!   moved across that way keeps its dip to the last bit, however far;
+//!   asks for them as they were placed ([`Places::Rounded`](super::Places::Rounded)), where the dip is one
+//!   the pair may have got by being stored: no deeper than half a unit in the last place of each stored
+//!   number, as far as that number moves the gap ([`Gap::as_given`]). Where the pair stands grants no more
+//!   than that. For walls read off nets ([`Places::Read`](super::Places::Read)) what the reading is off by
+//!   comes to it: their numbers are not the caller's. Two steps of the doubles that hold the places are a dip the caller gave, and cross;
 //! - anything else crosses.
 //!
 //! Two least places are two touches, each asked of the faces by itself, however little `f` rises
@@ -63,7 +65,7 @@ use scx_algo::polynomial::solve_quartic;
 use scx_num::certified::gamma;
 use scx_num::expansion::Expansion;
 use scx_num::fmath;
-use scx_num::tol::{rounding_along, rounding_of_copies};
+use scx_num::tol::rounding_of_copies;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Closed;
 
@@ -109,16 +111,34 @@ impl Gap<'_> {
         Some(self.ring.axes.point([l.x, l.y, l.z]))
     }
 
-    /// How deep the rounding of the walls' stored places can set them in each other at `angle`: along
-    /// the way from one to the other alone ([`rounding_along`]). How far out the pair stands across
-    /// that way moves the place and not the gap.
-    fn rounding(&self, angle: f64) -> Option<f64> {
-        let n = self.way(angle).1;
-        let at = self.point(angle, 0.0)?;
+    /// How deep the walls can stand in each other at `angle` by the storing of their numbers alone:
+    /// half a unit in the last place of each, as far as it moves one wall towards the other.
+    ///
+    /// A double stands for every number that rounds to it, so a caller who meant a touch gives a pair up to
+    /// this deep, and the gap that was meant may be nought. A number that does not move the gap adds nothing,
+    /// and neither does what a computation in world coordinates would lose: the gap is read exactly.
+    fn as_given(&self, angle: f64, rod: &Revolution) -> Option<f64> {
+        let (sn, cs) = fmath::sin_cos(angle);
+        let (q, w) = self.way(angle);
+        let l = w.normalized()?.as_vec();
         let axes = &self.ring.axes;
-        let r = self.r_t + self.r_c;
-        let at = [at.x, at.y, at.z].map(|x| x.abs() + r);
-        Some(rounding_along(axes.x * n.x + axes.y * n.y + axes.z * n.z, at).mm())
+        let n = axes.x * l.x + axes.y * l.y + axes.z * l.z;
+        let along = |v: Vec3| {
+            n.x.abs() * half_a_unit(v.x)
+                + n.y.abs() * half_a_unit(v.y)
+                + n.z.abs() * half_a_unit(v.z)
+        };
+        // How far along the rod the place lies from the rod's stored origin.
+        let run = (axes.point([q.x, q.y, q.z]) - rod.axes.o)
+            .dot(rod.axes.z)
+            .abs();
+        let places = along(axes.o.to_vec()) + along(rod.axes.o.to_vec());
+        let radii = half_a_unit(self.r_t)
+            + half_a_unit(self.r_c)
+            + half_a_unit(self.big) * (l.x * cs + l.y * sn).abs();
+        let ways = run * along(rod.axes.z)
+            + self.big * (cs.abs() * along(axes.x) + sn.abs() * along(axes.y));
+        Some(places + radii + ways)
     }
 
     /// The angles where `d` squared stops falling or rising, ascending in `[0, 2 pi)`.
@@ -146,6 +166,16 @@ impl Gap<'_> {
         out.sort_by(f64::total_cmp);
         out.dedup();
         out
+    }
+}
+
+/// Half the step from the double `x` to the next one away from nought: a number that rounds to `x` lies no
+/// further off. Nought is exact.
+fn half_a_unit(x: f64) -> f64 {
+    if x == 0.0 {
+        0.0
+    } else {
+        0.5 * (x.abs().next_up() - x.abs())
     }
 }
 
@@ -254,7 +284,7 @@ pub(super) fn touch(
                 .min(0.5 * zone)
         } else if clip.rounded() {
             (least.iter())
-                .filter_map(|l| gap.rounding(l.angle))
+                .map(|l| (gap.as_given(l.angle, rod)).map_or(0.0, |given| given + clip.off_nets()))
                 .fold(0.5 * zone, f64::min)
         } else {
             return None;
