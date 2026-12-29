@@ -96,6 +96,19 @@ fn compare(rec: &FaceRecord, expected: &[(usize, Option<usize>)]) -> u64 {
     budget.used()
 }
 
+/// The containments alone charged, and the hits of each search of the index told.
+fn unnested_with<E>(
+    rec: &FaceRecord,
+    mut charge: impl FnMut(u64) -> Result<(), E>,
+    queried: impl FnMut(usize),
+) -> Result<Vec<Failed>, E> {
+    let asked = |work| match work {
+        Work::Ask => charge(1),
+        Work::Look(_) => Ok(()),
+    };
+    unnested_paid(rec, asked, queried)
+}
+
 #[test]
 fn a_winding_box_includes_curve_extrema_in_either_direction() {
     for sense in [Sense::Forward, Sense::Reversed] {
@@ -254,4 +267,78 @@ fn separated_holes_need_only_the_outer_queries() {
     let mut short = Budget::new(31);
     assert_eq!(unnested(&rec, |n| short.charge(n)).unwrap_err().limit, 31);
     assert_eq!(short.used(), 32);
+}
+
+/// Four holes far off come first, so no prefix holds a sample and each search of the index meets
+/// every larger square: about half of `n` squared hits for `n - 1` containments. They are paid for
+/// as they are found, and the walk ends at a short grant or a late stop.
+#[test]
+fn hits_past_a_displaced_prefix_are_paid_for_as_they_are_found() {
+    for n in [512_u32, 1024] {
+        let far = (0..PREFIX).map(|i| hole(1e4 + 10.0 * i as f64, 0.0, 1.0));
+        let squares = (1..=n).rev().map(|r| hole(0.0, 0.0, f64::from(r)));
+        let rec = plane(far.chain(squares).collect());
+        let (mut asked, mut looked, mut calls) = (0_u64, 0_u64, 0_u64);
+        let mut hits = 0;
+        let found = unnested_paid(
+            &rec,
+            |work| {
+                calls += 1;
+                match work {
+                    Work::Ask => asked += 1,
+                    Work::Look(units) => looked += units,
+                }
+                Ok::<(), ()>(())
+            },
+            |k| hits += k as u64,
+        )
+        .unwrap();
+        assert_eq!(found, scan(&rec));
+        let n = u64::from(n);
+        assert_eq!((found.len() as u64, asked), (n - 1, n - 1));
+        assert_eq!(hits, n * (n + 1) / 2);
+        // each hit is looked at and sorted
+        assert!(looked * LOOKS >= 2 * hits, "{looked}");
+
+        let all = asked + looked;
+        for (grant, enough) in [(all, true), (all - 1, false), (all / 2, false), (0, false)] {
+            let mut budget = Budget::new(grant);
+            let done = unnested_paid(&rec, |w| budget.charge(w.units()), |_| {});
+            assert_eq!(done.is_ok(), enough, "{grant} of {all}");
+        }
+        // a stop is seen at the next unit, wherever the walk is
+        for late in [1, calls / 2, calls - 1] {
+            let mut seen = 0;
+            let stopped = unnested_paid(
+                &rec,
+                |_| {
+                    seen += 1;
+                    if seen > late { Err(()) } else { Ok(()) }
+                },
+                |_| {},
+            );
+            assert!(stopped.is_err());
+            assert_eq!(seen, late + 1);
+        }
+    }
+}
+
+/// Holes apart from each other without an outer loop ask no containment, but the index over them is
+/// not free: nothing is built on a grant of nothing.
+#[test]
+fn the_index_is_paid_for_before_it_is_built() {
+    let rec = plane(
+        (0..32)
+            .map(|i| hole(3.0 * f64::from(i), 0.0, 1.0))
+            .collect(),
+    );
+    let mut none = Budget::new(0);
+    let mut searches = 0;
+    let done = unnested_paid(&rec, |w| none.charge(w.units()), |_| searches += 1);
+    assert!(done.is_err());
+    assert_eq!(searches, 0);
+    let mut budget = Budget::new(64);
+    let done = unnested_paid(&rec, |w| budget.charge(w.units()), |_| {});
+    assert!(done.unwrap().is_empty());
+    assert!(budget.used() > 0);
 }
