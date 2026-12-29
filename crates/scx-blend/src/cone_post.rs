@@ -584,16 +584,23 @@ impl Pin {
     }
 }
 
-/// One unit for each face, vertex, edge and side of an edge of `body`, polling the stop: what one
-/// pass over all of it costs. The sum, for the passes after it.
+/// What one pass over all of `body` costs, charged as it is counted: one unit for each region,
+/// shell, face, vertex and edge it ever had, as a pass steps over a deleted one's empty slot too,
+/// and one for each side of an edge. The stop is polled every 128 edges, deleted ones among them.
+/// The sum, for the passes after it, which poll nothing themselves.
 fn pay_pass(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<u64, InsertError> {
     let before = budget.used();
-    budget.charge((body.faces().len() + body.vertices().len()) as u64)?;
-    for (i, e) in body.edges().enumerate() {
+    stop.check()?;
+    let slots = body.region_slots() + body.shell_slots() + body.face_slots() + body.vertex_slots();
+    budget.charge(slots as u64)?;
+    for (i, slot) in (0_u32..).take(body.edge_slots()).enumerate() {
         if i.is_multiple_of(128) {
             stop.check()?;
         }
-        budget.charge(1 + e.fins().count() as u64)?;
+        let sides = body
+            .edge(EdgeId::from_raw(slot))
+            .map_or(0, |e| e.fins().count());
+        budget.charge(1 + sides as u64)?;
     }
     Ok(budget.used() - before)
 }
@@ -765,6 +772,34 @@ mod tests {
         }
     }
 
+    /// Every grant under the whole is told as spent, wherever it ends: in the traces, the imprint,
+    /// a share of one edge in the stitch, the room. None of them says that the ball does not roll.
+    #[test]
+    fn every_short_grant_is_told_as_spent() {
+        let (body, ask) = pinned();
+        let asks = [ask];
+        let run = |grant: u64| {
+            let doc = Document::default();
+            let settings = Settings::new().with_budget(grant);
+            let mut scratch = Scratch::new();
+            let stop = Stop::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+            round(&body, &asks, &BlendOptions::default(), &mut cx)
+        };
+        let Ok(Taken::Built(made)) = run(u64::MAX / 4) else {
+            panic!("no round")
+        };
+        let whole = made.done.report.work;
+        // finely up to a tenth, where the stitch's shares end, then by sixteenths
+        let low = (0..100).map(|i| whole * i / 1000);
+        let high = (2..16).map(|i| whole * i / 16);
+        for grant in low.chain(high) {
+            let got = run(grant);
+            let told = matches!(got, Err(InsertError::Exhausted(_)));
+            assert!(told, "{grant} of {whole}: {:?}", got.err());
+        }
+    }
+
     /// One pass costs what the body holds, every shorter grant is told, and so is a stop.
     #[test]
     fn a_pass_is_paid_and_polled() {
@@ -772,7 +807,14 @@ mod tests {
         let stop = Stop::new();
         let size = pay_pass(&body, &mut Budget::unlimited(), &stop).unwrap();
         let fins: usize = body.edges().map(|e| e.fins().count()).sum();
-        let held = body.faces().len() + body.vertices().len() + body.edges().len() + fins;
+        let slots = [
+            body.region_slots(),
+            body.shell_slots(),
+            body.face_slots(),
+            body.edge_slots(),
+            body.vertex_slots(),
+        ];
+        let held = slots.iter().sum::<usize>() + fins;
         assert_eq!(size, held as u64);
         for grant in 0..size {
             let got = pay_pass(&body, &mut Budget::new(grant), &stop);
@@ -784,5 +826,54 @@ mod tests {
         let found = walls(&body, &ask).unwrap();
         let got = pin(&body, &ask, found, &mut Budget::unlimited(), &stop);
         assert!(matches!(got, Err(InsertError::Stopped)));
+    }
+
+    /// A body that comes after many deleted ones: the empty slots a pass steps over are paid for
+    /// like the rest, one by one, and the round after them is the same.
+    #[test]
+    fn deleted_slots_are_paid_for() {
+        use scx_brep::EntityKind::{Edge, Face, Region, Shell, Vertex};
+
+        let (body, ask) = pinned();
+        let doc = Document::default();
+        let stop = Stop::new();
+        let after = |n: u32| {
+            let mut draft = scx_brep::Draft::new();
+            for kind in [Region, Shell, Face, Edge, Vertex] {
+                draft.skip(kind, n).unwrap();
+            }
+            let to = draft.append(&body).unwrap();
+            let body = draft.finish(&doc).unwrap().0;
+            let mut ask = ask.clone();
+            for e in &mut ask.edges {
+                *e = to.edge(*e).unwrap();
+            }
+            (body, [ask])
+        };
+        let passes = [0, 20_000, 40_000].map(|n| {
+            let mut budget = Budget::unlimited();
+            pay_pass(&after(n).0, &mut budget, &stop).unwrap()
+        });
+        assert_eq!(passes[1] - passes[0], 5 * 20_000);
+        assert_eq!(passes[2] - passes[1], 5 * 20_000);
+        // a grant that ends among the empty slots of the edges is spent there to the last unit
+        let (body, _) = after(20_000);
+        let mut budget = Budget::new(4 * 20_000 + 10_000);
+        let got = pay_pass(&body, &mut budget, &stop);
+        assert!(matches!(got, Err(InsertError::Exhausted(_))));
+        assert!(budget.used() >= budget.limit(), "{}", budget.used());
+        let work = [0, 20_000, 40_000].map(|n| {
+            let (body, asks) = after(n);
+            let mut plain = PlainCx::new();
+            let got = round(&body, &asks, &BlendOptions::default(), &mut plain.cx(&doc));
+            let Ok(Taken::Built(made)) = got else {
+                panic!("{n}: no round")
+            };
+            assert_eq!(made.done.body.faces().len(), 13, "{n}");
+            made.done.report.work
+        });
+        let (one, two) = (work[1] - work[0], work[2] - work[1]);
+        assert!(one >= 2 * 5 * 20_000, "{work:?}");
+        assert!(two <= one + one / 10, "{work:?}");
     }
 }

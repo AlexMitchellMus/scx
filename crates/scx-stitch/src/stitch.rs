@@ -101,12 +101,14 @@ const UNIT: u64 = 1;
 ///   [`EdgePending`](crate::EdgePending) says which); for [`Want::Solid`],
 ///   [`StitchUnsupported::SolidOperand`] for a sheet that is already a solid where no other
 ///   has an edge to join to it,
-///   [`StitchUnsupported::Undecided`] for an open edge the edge stage left undecided,
+///   [`StitchUnsupported::Undecided`] for an open edge the edge stage left undecided by
+///   precision,
 ///   [`StitchUnsupported::Sign`] and [`StitchUnsupported::Nesting`] where the volume sign or
 ///   the point classification cannot answer yet; for a result left as sheets,
 ///   [`StitchUnsupported::Turn`] for a face turned to face its set's way whose pcurve cannot
 ///   follow; [`StitchUnsupported::TooLarge`] past the ids.
-/// - [`StitchError::Exhausted`] when `cx`'s budget runs out, [`StitchError::Cancelled`]
+/// - [`StitchError::Exhausted`] when `cx`'s budget runs out, or for [`Want::Solid`] an edge is
+///   open and a share of it ran out on a test, [`StitchError::Cancelled`]
 ///   when `cx.stop` is set, and [`StitchError::Defect`] for the method's own failure.
 pub fn stitch(sheets: &[&Brep], want: Want, cx: &mut Cx<'_>) -> Result<Stitched, StitchError> {
     stitched(sheets, want, None, cx).map(|(s, _)| s)

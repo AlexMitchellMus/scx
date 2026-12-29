@@ -661,6 +661,36 @@ fn a_join_no_share_decides_is_left_undecided() {
     assert!(open > 0 && decided > 0, "{open} {decided}");
 }
 
+/// The same two sheets asked to close: with too little to tell whether the arcs join, the stitch
+/// is out of budget, and never says that an edge is open or undecided, which more may change.
+#[test]
+fn a_solid_no_share_decides_is_out_of_budget() {
+    let (a, b) = discs(0.9 * ZONE);
+    let solid = |limit: u64| {
+        let doc = Document::default();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let settings = Settings::new().with_budget(limit);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        stitch(&[&a, &b], Want::Solid, &mut cx).unwrap_err()
+    };
+    let mut on_a_share = 0;
+    for limit in [40, 60, 80, 120, 200, 400, 1_000, 4_000, 20_000, 200_000] {
+        let sheets = run_limited(&[&a, &b], limit);
+        let told = matches!(solid(limit), StitchError::Exhausted { .. });
+        if let Ok(out) = &sheets {
+            assert_eq!(told, out.report.spent().is_some(), "{limit}");
+            on_a_share += u32::from(told);
+        }
+    }
+    assert!(on_a_share > 0);
+    // with enough of it they are one sheet, which closes nothing
+    let e = solid(200_000);
+    assert!(
+        matches!(e, StitchError::Refused(StitchRefusal::NotSolid { .. })),
+        "{e:?}"
+    );
+}
+
 #[test]
 fn arcs_run_opposite_ways_are_joined_within_coincidence() {
     let (a, b) = discs(0.5 * ZONE);

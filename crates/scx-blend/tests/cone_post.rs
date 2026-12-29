@@ -249,9 +249,9 @@ fn what_else_the_post_holds_is_paid_for_once() {
             let whole = within(None).unwrap();
             // the last step spends a share of what is left, so it may take less of a tight grant
             assert!(within(Some(whole)).unwrap() <= whole, "{r}, {n}");
-            // Between 1/25 and 1/16 the imprint calls a point undecided, not its grant spent.
-            for part in [0, 6, 12, 18, 23] {
-                let e = within(Some(whole * part / 24)).unwrap_err();
+            // About a twentieth of it ends in the stitch, on one edge's share.
+            for part in [0, 4, 5, 6, 7, 9, 12, 30, 60, 90, 115] {
+                let e = within(Some(whole * part / 120)).unwrap_err();
                 assert_eq!(e.kind(), ErrorKind::Exhausted, "{r}, {n}, {part}: {e}");
             }
             if r < 1.0 && n == 0 {
@@ -265,4 +265,36 @@ fn what_else_the_post_holds_is_paid_for_once() {
         assert!(one >= 16 * 8, "{r}: {none} {once} {twice}");
         assert!(two <= one + one / 2, "{r}: {none} {once} {twice}");
     }
+}
+
+/// Cavities in the post that have nothing to do with the pin, each with its own shells, stay as
+/// they are, and twice as many cost about twice as much more.
+#[test]
+fn cavities_in_the_post_stay_and_are_paid_for_once() {
+    let work = |n: u32| {
+        let mut body = joined(Vec3::X, Vec3::Y);
+        for i in 0..n {
+            let [x, y] = [i % 4, i / 4].map(|k| 2.0 * f64::from(k) - 3.0);
+            body = cut(&body, &block([x, y, 5.0], [x + 0.5, y + 0.5, 5.5]));
+        }
+        // the outside, the post and the cavities
+        assert_eq!(body.regions().len(), 2 + n as usize);
+        let ask = round_ask(chain(&body, &[p3(10.0, 0.0, 26.0)]), 3.0);
+        let made = with_cx(|cx| blend(&body, &[ask], cx)).unwrap().done;
+        let out = &made.body;
+        assert_eq!(out.regions().len(), 2 + n as usize);
+        assert_eq!(out.regions().filter(|r| r.is_solid()).count(), 1);
+        close_abs(
+            vol(out),
+            17161.300 - 0.125 * f64::from(n),
+            0.001,
+            "cavities",
+        );
+        let found = with_cx(|cx| scx_check::check(out, cx, Scope::Full)).unwrap();
+        assert!(found.is_clean(), "{n}: {found:?}");
+        made.report.work
+    };
+    let [none, once, twice] = [0, 8, 16].map(work);
+    let (one, two) = (once - none, twice - once);
+    assert!(two <= one + one / 2, "{none} {once} {twice}");
 }

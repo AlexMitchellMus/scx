@@ -232,9 +232,14 @@ impl Build<'_> {
         Ok(units)
     }
 
-    /// The open edge `e`: undecided when the edge stage left a test of it open, refused
-    /// otherwise.
+    /// The open edge `e`. Out of budget where a share ran out on any pair or touch of the edge
+    /// stage, this edge's or another's (an edge not cut at a vertex leaves its partners open):
+    /// with more the sheets may close. Else undecided when a test of this one was left open by
+    /// precision, and refused otherwise.
     fn open(&self, e: EdgeId, left: &[Left]) -> StitchError {
+        if let Some(spent) = crate::report::spent(left) {
+            return spent.into();
+        }
         let (operand, edge) = self.name_edge(e);
         let undecided = left.iter().any(|l| match l {
             Left::Undecided { edge: x, with, .. } => *x == e || *with == Entity::Edge(e),
