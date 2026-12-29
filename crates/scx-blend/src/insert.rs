@@ -1780,7 +1780,7 @@ pub enum InsertError {
     /// ([`intersect_turns`], row `PF7628`) did not finish: the ask's answer, no other
     /// construction is tried.
     CrossingPasses {
-        /// The picked edge the others' bands cover.
+        /// The picked edge the others' bands cover, or one of a line that goes up a step.
         edge: EdgeId,
         /// The Boolean's failure.
         cause: Box<BooleanError>,
@@ -2763,8 +2763,8 @@ impl fmt::Display for InsertError {
             ),
             Self::CrossingPasses { cause, .. } => write!(
                 f,
-                "chamfers that cover another picked edge whole are built apart and intersected; \
-                 the intersection did not finish: {cause}"
+                "picked edges whose blends are built apart on the part and intersected: the \
+                 intersection did not finish: {cause}"
             ),
             Self::RunsIntoUnpicked { .. } => write!(
                 f,
@@ -6621,6 +6621,15 @@ fn blend_read(
     {
         return Err(refused);
     }
+    // two pieces of one line that goes up a step, each piece's blend ending on the ledge between them:
+    // each on its own and the solids intersected, read from the part before the build (row PF11986,
+    // [`crate::stepped_line`])
+    // perf: PF11986: topology only on a blend with no two asked edges at one vertex beside a face of
+    // neither; at a step, the convexity of the asked edges, then a blend for each pass and a Boolean for
+    // each after the first in place of a refusal
+    if let Some(made) = stepped_line_in_turns(body, asks, opts, cx)? {
+        return Ok(made);
+    }
     // chamfers whose bands reach past each other across an edge not asked, in two passes:
     // decided from the geometry before the band check, which refuses them as overlapping
     // (the pin refuses there, then builds them in turns: `crossing_in_turns`, #19967)
@@ -8286,7 +8295,16 @@ fn crossing_ends_in_turns(
         return Ok(None);
     };
     if let Some(edge) = turns.covered {
-        return intersect_turns(body, asks, &turns, edge, opts, &mut budget, cx);
+        return intersect_turns(
+            body,
+            asks,
+            &turns.turns,
+            Some(&turns.meets),
+            edge,
+            opts,
+            &mut budget,
+            cx,
+        );
     }
     let later = Later::Meeting(&turns.meets);
     in_turns(
@@ -8301,11 +8319,41 @@ fn crossing_ends_in_turns(
     )
 }
 
+/// The pieces of a line that goes up a step ([`crate::stepped_line::passes`]), each built on the part
+/// itself as [`blend_read`] builds it alone, and the solids intersected ([`intersect_turns`]): every one
+/// only takes material off. `None` where no two asked edges are such pieces, or a setback is asked.
+///
+/// # Errors
+///
+/// A convexity that cannot be read, and a turn's refusal, which is the answer.
+fn stepped_line_in_turns(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    if !opts.setbacks.is_empty() || asks.iter().map(|a| a.edges.len()).sum::<usize>() < 2 {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    let tol = cx.doc.resolution().approx().mm();
+    let turns = crate::stepped_line::passes(body, asks, tol, &mut budget, cx.stop);
+    let Some(turns) = turns.map_err(InsertError::Plan)? else {
+        cx.scratch.note_charged(budget.used());
+        return Ok(None);
+    };
+    let Some(edge) = turns.last().and_then(|t| t.first()?.edges.first()).copied() else {
+        return Ok(None);
+    };
+    intersect_turns(body, asks, &turns, None, edge, opts, &mut budget, cx)
+}
+
 /// `turns` of `asks`, two or more, each built on `body` itself and the solids intersected:
 /// the passes of [`crossing_ends_in_turns`] where the bands of others cover the whole picked
 /// edge `edge`. What they leave has no such edge to blend, though its chamfer still cuts the
 /// part below them. Each chamfer keeps its half-space of `body` near the corner, so the intersection is the
-/// joint chamfer. The changes and each [`MadeFace`] are as [`in_turns`] gives them.
+/// joint chamfer. The changes and each [`MadeFace`] are as [`in_turns`] gives them. Without `meets`
+/// each turn has every route a request of its own has, as the pieces of [`stepped_line_in_turns`] do.
 ///
 /// # Errors
 ///
@@ -8316,7 +8364,8 @@ fn crossing_ends_in_turns(
 fn intersect_turns(
     body: &Brep,
     asks: &[BlendAsk],
-    passes: &crate::crossing_ends::Passes,
+    turns: &[Vec<BlendAsk>],
+    meets: Option<&[(EdgeId, VertexId)]>,
     edge: EdgeId,
     opts: &BlendOptions,
     budget: &mut Budget,
@@ -8324,14 +8373,15 @@ fn intersect_turns(
 ) -> Result<Option<Blended>, InsertError> {
     let mut built: Option<Blended> = None;
     let mut chains = 0;
-    for turn in &passes.turns {
+    for turn in turns {
         let edges: Vec<EdgeId> = turn.iter().flat_map(|a| a.edges.clone()).collect();
         let own = BlendOptions {
             edge_turns: turn_rules(&edges, body, None, opts),
             ..opts.clone()
         };
-        let mut pass = cx.metered(budget, |cx| {
-            blend_meeting(body, turn, &own, (&[], &passes.meets), cx)
+        let mut pass = cx.metered(budget, |cx| match meets {
+            Some(meets) => blend_meeting(body, turn, &own, (&[], meets), cx),
+            None => blend_read(body, turn, &own, Earlier::default(), cx),
         })?;
         let mut next = chains;
         for m in &mut pass.made {

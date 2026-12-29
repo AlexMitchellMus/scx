@@ -240,6 +240,7 @@ mod square_end;
 mod square_fill;
 mod square_run;
 mod stand_in;
+mod stepped_line;
 mod still_line;
 mod straight_on;
 mod strip;
