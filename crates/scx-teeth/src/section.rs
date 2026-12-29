@@ -36,6 +36,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 
+use crate::error::{lengths, listed};
 use crate::outline::{Outline, Piece};
 use crate::spline::Drawn;
 use crate::view::{SectionRefusal, ViewError};
@@ -189,7 +190,9 @@ fn arc_angles(seg: &Segment) -> Option<(f64, f64)> {
 ///
 /// # Errors
 /// As [`Piece::draw`]; [`ViewError::NotDrawable`] for a piece that is a segment other than a line
-/// or an arc; [`ViewError::NotFinite`] for a turn that is not a number.
+/// or an arc; [`ViewError::NotFinite`] for a turn that is not a number; [`ViewError::TooMany`]
+/// where the segments, joints and pieces of all the teeth together pass
+/// [`MOST_ITEMS`](crate::MOST_ITEMS), before memory is taken for them.
 pub fn outline_loop(
     outline: &Outline,
     turn: f64,
@@ -257,9 +260,13 @@ pub fn outline_loop(
     bound = (bound + 2.0 * 16.0 * f64::EPSILON * radius).next_up();
     let teeth = outline.teeth();
     budget.charge(u64::from(teeth) * template.len() as u64)?;
-    let mut segments = Vec::with_capacity(template.len() * teeth as usize);
-    let mut turned_joints = Vec::with_capacity(joints.len() * teeth as usize);
-    let mut pieces = Vec::with_capacity(one.len() * teeth as usize);
+    stop.check()?;
+    const { assert!(listed::<Segment>() && listed::<Point2>() && listed::<LoopPiece>()) };
+    let [all_segments, all_joints, all_pieces] =
+        lengths(teeth, [template.len(), joints.len(), one.len()])?;
+    let mut segments = Vec::with_capacity(all_segments);
+    let mut turned_joints = Vec::with_capacity(all_joints);
+    let mut pieces = Vec::with_capacity(all_pieces);
     for k in 0..teeth {
         stop.check()?;
         let [ck, sk] = outline.turn(k);

@@ -17,7 +17,8 @@ use scx_teeth::section::{
     space_region, tooth_at,
 };
 use scx_teeth::{
-    Drawn, HubFit, InvoluteRack, Outline, Piece, SectionRefusal, Side, ViewError, external, hub,
+    Drawn, HubFit, InvoluteRack, MOST_ITEMS, Outline, Piece, SectionRefusal, Side, TooMany,
+    ViewError, external, hub,
 };
 
 fn budget() -> Budget {
@@ -815,5 +816,31 @@ fn every_view_is_the_same_on_every_run() {
             (pts, lp, fits, b.used())
         };
         assert_eq!(run(), run(), "{name}");
+    }
+}
+
+/// An outline of more teeth than may be laid out is refused by its count, without a budget that
+/// ends and before memory is taken for it.
+#[test]
+fn an_outline_of_too_many_teeth_is_refused_before_it_is_laid_out() {
+    let of = |teeth| {
+        shaft_of(1e-3, teeth, 0.0)
+            .cut(&mut budget(), &Stop::new())
+            .and_then(|c| c.outline())
+            .expect("outline")
+    };
+    let most = u32::try_from(MOST_ITEMS).expect("the limit is a u32");
+    for teeth in [most, 1 << 31, u32::MAX] {
+        let o = of(teeth);
+        for got in [
+            outline_loop(&o, 0.0, 1e-3, &mut budget(), &Stop::new()).err(),
+            o.points(1e-2, &mut budget(), &Stop::new()).err(),
+        ] {
+            assert!(
+                matches!(got, Some(ViewError::TooMany(TooMany { teeth: n, items, .. }))
+                    if n == teeth && items > MOST_ITEMS),
+                "{teeth}: {got:?}"
+            );
+        }
     }
 }
