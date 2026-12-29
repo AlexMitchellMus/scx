@@ -821,10 +821,14 @@ fn runs_out(
         let edges: Vec<Edge<'_>> = lp.uses().map(Use::edge).collect();
         let n = edges.len();
         for (i, &e) in edges.iter().enumerate() {
-            // An edge aslant to the face, within the resolution: the face stopped that short of what goes out
-            // beside it, and over the whole of a side there may be no wall left to stay on.
+            // An edge aslant to the face, within the resolution, its far end ahead on the way: the face stopped
+            // that short of what goes out beside it, and over the whole of a side there may be no wall left to
+            // stay on. With that end behind, the face is past the place already.
             let along = e.end().point() - e.start().point();
-            if along.dot(z).abs() > SMOOTH * along.length() {
+            let [start, end] =
+                [e.start(), e.end()].map(|v| (v.point() - from.frame().origin()).dot(way));
+            let far = if end.abs() > start.abs() { end } else { start };
+            if along.dot(z).abs() > SMOOTH * along.length() && far > 0.0 {
                 for &x in [i + 1, i + n - 1].iter().filter_map(|&j| edges.get(j % n)) {
                     meter.spend(looks(x))?;
                     let Some(g) = behind(x, f) else { continue };
