@@ -295,6 +295,7 @@ mod law_small_end_mesh;
 mod law_turn;
 mod lean_boss_round_past_rod_end;
 mod lean_cylinders_joint;
+mod lean_rims;
 mod leaning_end_chamfer;
 mod leaning_foot_features;
 mod leaning_post_corner;
