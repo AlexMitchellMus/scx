@@ -821,14 +821,22 @@ fn runs_out(
         let edges: Vec<Edge<'_>> = lp.uses().map(Use::edge).collect();
         let n = edges.len();
         for (i, &e) in edges.iter().enumerate() {
-            // An edge aslant to the face, within the resolution, its far end ahead on the way: the face stopped
-            // that short of what goes out beside it, and over the whole of a side there may be no wall left to
-            // stay on. With that end behind, the face is past the place already.
+            // An edge aslant to the face, within the resolution: the face stopped that short of what goes out
+            // beside it, and over the whole of a side there may be no wall left to stay on. Only where one end
+            // lies further behind the face than the other lies ahead, by more than the places are rounded, is the
+            // face past the place already: the two heights add up to less than nothing, whichever end is first.
             let along = e.end().point() - e.start().point();
-            let [start, end] =
-                [e.start(), e.end()].map(|v| (v.point() - from.frame().origin()).dot(way));
-            let far = if end.abs() > start.abs() { end } else { start };
-            if along.dot(z).abs() > SMOOTH * along.length() && far > 0.0 {
+            let (o, ends) = (
+                from.frame().origin(),
+                [e.start(), e.end()].map(Vertex::point),
+            );
+            let largest =
+                |of: fn(Point3) -> f64| ends.iter().fold(of(o).abs(), |m, &p| m.max(of(p).abs()));
+            let rounding =
+                rounding_along(way, [largest(|p| p.x), largest(|p| p.y), largest(|p| p.z)]);
+            let [a, b] = ends.map(|p| height(p, o, way));
+            let past = (a + b).hi < -2.0 * rounding.mm();
+            if along.dot(z).abs() > SMOOTH * along.length() && !past {
                 for &x in [i + 1, i + n - 1].iter().filter_map(|&j| edges.get(j % n)) {
                     meter.spend(looks(x))?;
                     let Some(g) = behind(x, f) else { continue };

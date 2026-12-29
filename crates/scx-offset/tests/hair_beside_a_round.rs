@@ -7,16 +7,16 @@
 use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId, UseGeom};
 use scx_check::{Class, Scope};
-use scx_local::Motion;
+use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, direct, offset_faces};
+use scx_offset::{Join, OffsetError, direct, offset_faces};
 use scx_surface::blend::Section;
 
 const LONG: f64 = 26.0;
@@ -276,4 +276,126 @@ fn a_turned_cap_moves_back_out_from_a_hair_short_of_its_bevels_end() {
         let off = measured(&back) - (8000.0 - 10.0);
         assert!(off.abs() < 1e-7, "{proofs:?}: {off:e}");
     }
+}
+
+/// A plate of 12 by 5 by 1.503, its end at `x = 12` bevelled from `z = 0.003` up, so that the end is a strip 0.003
+/// high. The upright edge of that strip at `y = 0` has its ends off by `off` along the plate, first the one it
+/// starts from as built. With `back` it is stored the other way round.
+fn strip_end(off: [f64; 2], back: bool, place: &Affine) -> Brep {
+    let body = with_cx(Proofs::Prove, |cx| {
+        let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let plate = scx_make::block(&at, [12.0, 5.0, 1.503].map(mm), cx).unwrap();
+        let out = Vec3::new(1.0, 0.0, 1.0).normalized().unwrap().as_vec();
+        let along = Vec3::Y.cross(out);
+        let from = Point3::new(12.0, -10.0, 0.003) - along * 10.0;
+        let slab = Frame::new(from, out, along).unwrap();
+        let slab = scx_make::block(&slab, [20.0; 3].map(mm), cx).unwrap();
+        boolean(&plate.body, &slab.body, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let near = |p: Point3| p.x > 11.9 && p.y < 0.1;
+    let e = |e: &scx_brep::Edge<'_>| near(e.start().point()) && near(e.end().point());
+    let e = body.edges().find(e).unwrap().id();
+    let ends = body.edge(e).unwrap().ends();
+    let faces: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
+    let mut d = body.edit();
+    for (v, off) in ends.into_iter().zip(off) {
+        d.vertex_mut(v).unwrap().point += Vec3::X * off;
+    }
+    if back {
+        let edge = d.edge_mut(e).unwrap();
+        edge.ends.reverse();
+        let EdgeShape::Curve { curve, interval } = &mut edge.shape else {
+            panic!("no curve")
+        };
+        *curve = curve.reversed();
+        *interval = interval.negated();
+        for fin in &mut d.adjacency_mut(e).unwrap().fins {
+            fin.sense = fin.sense.reversed();
+        }
+        for &f in &faces {
+            let loops = d.face_mut(f).unwrap().loops.iter_mut();
+            for u in loops.flat_map(|l| &mut l.uses).filter(|u| u.edge == e) {
+                u.sense = u.sense.reversed();
+                if let UseGeom::Pcurve { curve, interval } = &mut u.geom {
+                    *curve = curve.reversed();
+                    *interval = interval.negated();
+                }
+            }
+        }
+    }
+    let made = d
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    let [p, q] = ends;
+    let stored = if back { [q, p] } else { [p, q] };
+    assert_eq!(made.edge(e).unwrap().ends(), stored);
+    turned(made, place)
+}
+
+/// The end of the plate moves in under its bevel where an edge of it stands aslant within the resolution. It is past
+/// the bevel's foot only if one end of that edge lies further behind it than the other lies ahead. As far behind as
+/// ahead says neither, and is refused. Which end the edge starts from does not matter.
+#[test]
+fn an_edge_as_far_behind_as_ahead_is_refused_however_it_is_stored() {
+    const UNIT: f64 = 1.0 / 262_144.0;
+    let want = 5.0 * (10.5 * 1.503 + 1.2 * 0.5 * (1.503 + 0.303));
+    let same = Affine::from_axes(Vec3::X, Vec3::Y, Vec3::Z, Point3::ORIGIN);
+    let lean = Affine::rotation(Point3::ORIGIN, Vec3::new(0.4, 0.7, -0.9), 0.83).unwrap();
+    let mut bad: Vec<String> = Vec::new();
+    // The end moves toward -X, so what is off by more than nothing lies behind it.
+    for (off, builds) in [
+        ([0.0, 0.0], true),
+        ([1.0, -1.0], false),
+        ([1.0, -1.01], false),
+        ([1.01, -1.0], true),
+        ([1.0, -0.99], true),
+        ([0.99, -1.0], false),
+        ([1.0, 0.0], true),
+        ([-1.0, 0.0], false),
+    ] {
+        for (place, swapped, back) in [same, lean].into_iter().flat_map(|p| {
+            [
+                (p, false, false),
+                (p, false, true),
+                (p, true, false),
+                (p, true, true),
+            ]
+        }) {
+            let mut ends = off.map(|x: f64| x * UNIT);
+            if swapped {
+                ends.reverse();
+            }
+            let start = strip_end(ends, back, &place);
+            measured(&start);
+            let f = cap(
+                &start,
+                place.apply_vec(Vec3::X),
+                place.apply(Point3::new(12.0, 0.0, 0.0)),
+            );
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let turn = place.x_axis().x;
+                let name = format!("{off:?}, {turn}, {swapped}, {back}, {proofs:?}");
+                let made = with_cx(proofs, |cx| {
+                    direct::move_faces(&start, &[f], Motion::Offset(mm(-0.3)), cx)
+                });
+                match made {
+                    Ok(made) if builds => {
+                        let off = measured(&made.body) - want;
+                        if off.abs() > 1e-7 {
+                            bad.push(format!("{name}: {off:e}"));
+                        }
+                    }
+                    Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                        MoveRefusal::PassesEnd { faces },
+                    )))) if !builds && faces == [f] => {}
+                    other => bad.push(format!("{name}: {:?}", other.map(|m| m.body.faces().len()))),
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
 }
