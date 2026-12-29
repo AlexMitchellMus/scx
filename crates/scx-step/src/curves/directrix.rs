@@ -57,6 +57,16 @@ impl Stretch {
         hi.minus(lo).value()
     }
 
+    /// The open parabola that it is, which a wall is fitted along. One that is an arc within `zone`, as
+    /// a spline with weights may be, is none: a disc is swept along that arc.
+    pub(crate) fn quadratic(&self, zone: f64) -> Option<Quadratic> {
+        let CurvePiece { curve, range } = &self.piece;
+        match curve.as_arc(*range, zone) {
+            Some(_) => None,
+            None => Quadratic::of(&self.piece),
+        }
+    }
+
     /// How far (mm) any point of the disc of `radius` that faces along it is at most from where it is
     /// at its first point, or at its `last`, over so much (`part`, 1 for all) of it next to that. `None`
     /// where that is not known.
@@ -67,7 +77,10 @@ impl Stretch {
     fn reaches(&self, part: f64, last: bool, [radius, zone]: [f64; 2]) -> Option<f64> {
         let CurvePiece { curve, range: r } = &self.piece;
         let of = r.length() * part;
-        if let Some(pace) = pace(&self.piece, radius).filter(|_| self.even) {
+        let circle = curve.as_arc(*r, zone);
+        if circle.is_none()
+            && let Some(pace) = pace(&self.piece, radius).filter(|_| self.even)
+        {
             return Some(of * pace);
         }
         let (a, b) = if last {
@@ -86,7 +99,7 @@ impl Stretch {
         let [first, end] = self.piece.ends();
         let from = if last { end } else { first };
         let far = curve.farthest_from_segment(a, b, from, from)?;
-        let Some((circle, _)) = curve.as_arc(*r, zone) else {
+        let Some((circle, _)) = circle else {
             return Some(far);
         };
         let arc = circle.radius().mm();
@@ -641,7 +654,7 @@ fn cut(
     let by = moved.into_iter().zip(is_ends).filter(|(_, end)| *end);
     let mut most = by.map(|(by, _)| by).fold(0.0, f64::max);
     if let [s] = out.as_slice()
-        && Quadratic::of(&s.piece).is_some()
+        && s.quadratic(zone).is_some()
     {
         most = most.max(doubt[0]).max(doubt[1]);
     }

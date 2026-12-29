@@ -1938,3 +1938,225 @@ fn quadratic_outside_and_out_of_work() {
     let why = scx_step::build(&ex, &read.bodies[0], &mut cx).unwrap_err();
     assert!(matches!(why, BuildError::Exhausted(_)), "{why:?}");
 }
+
+/// The controls of a parabola `2 w` wide and `h` deep, symmetric about its vertex, where its radius
+/// of curvature is `w^2 / 2h`.
+const fn symmetric(w: f64, h: f64) -> [[f64; 3]; 3] {
+    [[-w, h, 0.0], [0.0, -h, 0.0], [w, h, 0.0]]
+}
+
+/// [`quadratic_file`] of the disc of radius 1 with all three weights `weight`.
+fn weighted(controls: [[f64; 3]; 3], weight: f64) -> String {
+    let mut d = Drawing::new(PLAIN);
+    let points = d.list(&controls);
+    let path = d.add(&format!(
+        "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({points}),.UNSPECIFIED.,.F.,.F.)\
+         B_SPLINE_CURVE_WITH_KNOTS((3,3),(0.,1.),.UNSPECIFIED.)CURVE()\
+         GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({weight:?},{weight:?},{weight:?}))\
+         REPRESENTATION_ITEM(''))"
+    ));
+    part(Unit::Mm, "#40", &d.disc(40, path, (1.0, None), [0.0, 1.0]))
+}
+
+/// Equal weights are none: a parabola is one with them. So shallow a one that it is an arc within the
+/// zone is swept along that arc, exactly and with nothing to say.
+#[test]
+fn a_quadratic_of_equal_weights() {
+    use scx_surface::Surface;
+    for (controls, arc) in [(symmetric(50.0, 0.1), true), (symmetric(5.0, 1.25), false)] {
+        let got = read(&weighted(controls, 2.0));
+        let [b] = got.built.as_slice() else {
+            panic!("{:?}", got.unbuilt)
+        };
+        assert!(b.findings.list.is_empty() && b.findings.undecided.is_empty());
+        let walls: Vec<_> = b
+            .body
+            .faces()
+            .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+            .collect();
+        let [wall] = walls.as_slice() else {
+            panic!("{} walls", walls.len())
+        };
+        assert_eq!(matches!(wall.surface(), Surface::Torus(_)), arc);
+        assert_eq!(b.notes.is_empty(), arc, "{:?}", b.notes);
+        let [[_, h, _], _, [w, ..]] = controls;
+        // y = h (x / w)^2 between -w and w.
+        let steep = 2.0 * h / w;
+        let length = w * ((1.0 + steep * steep).sqrt() + scx_num::fmath::asinh(steep) / steep);
+        near(
+            measure(&b.body).volume,
+            PI * length,
+            PI * length,
+            "a parabola",
+        );
+    }
+}
+
+/// So deep and narrow a parabola that no trial proves its wall near is refused for that, not as one
+/// that the disc is too large for.
+#[test]
+fn a_quadratic_wall_that_is_not_proved_near() {
+    let why = why_not(&quadratic_file(
+        PLAIN,
+        symmetric(1.0, 50.0),
+        0.005,
+        "0.,1.",
+        [0.0, 1.0],
+    ));
+    let BuildError::Directrix { cause, .. } = &why else {
+        panic!("{why:?}")
+    };
+    assert_eq!(*cause, DirectrixFault::Wall);
+    assert_eq!(why.kind(), ErrorKind::Refused);
+}
+
+/// The arms of a deep parabola stay clear of one another for every disc that its bend holds.
+#[test]
+fn a_disc_along_a_deep_parabola() {
+    use scx_num::fmath::asinh;
+    let (w, h, r) = (10.0, 20.0, 2.49);
+    let file = quadratic_file(TURNED, symmetric(w, h), r, "0.,1.", [0.0, 1.0]);
+    let got = read(&file);
+    let [b] = got.built.as_slice() else {
+        panic!("{:?}", got.unbuilt)
+    };
+    assert!(b.findings.list.is_empty() && b.findings.undecided.is_empty());
+    let steep: f64 = 2.0 * h / w;
+    let length = w * ((1.0 + steep * steep).sqrt() + asinh(steep) / steep);
+    let volume = PI * r * r * length;
+    let off = (measure(&b.body).volume - volume).abs();
+    assert!(off < 1e-7 * volume, "{off}");
+}
+
+/// A parameter so near an end that it is that end moves the cap, and that is in what is said.
+#[test]
+fn a_quadratic_moved_to_its_end() {
+    // At t = 1 the centre goes sqrt(200) for one of t.
+    let moved = 5e-7 * 200.0_f64.sqrt();
+    for to in [1.0 - 5e-7, 1.0 + 5e-7] {
+        let got = read(&parabola(PLAIN, 1.0, [0.0, to], false));
+        let [b] = got.built.as_slice() else {
+            panic!("{:?}", got.unbuilt)
+        };
+        let [Note::DirectrixMoved { by, .. }] = b.notes[..] else {
+            panic!("{:?}", b.notes)
+        };
+        assert!(by > moved && by < 1e-5, "{by} for {moved}");
+    }
+}
+
+/// Curves of degree two and three that are no single parabola, and a ring along one, are refused by
+/// name.
+#[test]
+fn quadratics_no_disc_is_swept_along() {
+    let spline = |degree: u32, points: &[[f64; 3]], knots: &str| {
+        let mut d = Drawing::new(PLAIN);
+        let points = d.list(points);
+        let path = d.add(&format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',{degree},({points}),.UNSPECIFIED.,.F.,.F.,{knots},\
+             .UNSPECIFIED.)"
+        ));
+        (d, path)
+    };
+    let [a, b, c] = [[0.0; 3], [5.0, 0.0, 0.0], [10.0, 5.0, 0.0]];
+    let halves = [a, [2.5, 0.0, 0.0], [5.0, 1.25, 0.0], [7.5, 2.5, 0.0], c];
+    let whole = "(3,3),(0.,1.)";
+    for (what, (d, path), inner) in [
+        (
+            "in two spans",
+            spline(2, &halves, "(3,2,3),(0.,0.5,1.)"),
+            None,
+        ),
+        (
+            "cubic",
+            spline(3, &[a, b, c, [0.0, 9.0, 0.0]], "(4,4),(0.,1.)"),
+            None,
+        ),
+        (
+            "straight",
+            spline(2, &[a, b, [10.0, 0.0, 0.0]], whole),
+            None,
+        ),
+        ("back", spline(2, &[a, b, a], whole), None),
+        ("a ring", spline(2, &[a, b, c], whole), Some(0.5)),
+    ] {
+        let disc = d.disc(40, path, (1.0, inner), [0.0, 1.0]);
+        let why = why_not(&part(Unit::Mm, "#40", &disc));
+        let BuildError::Directrix { cause, .. } = &why else {
+            panic!("{what}: {why:?}")
+        };
+        assert_eq!(*cause, DirectrixFault::Kind, "{what}");
+        assert_eq!(why.kind(), ErrorKind::Unsupported, "{what}");
+    }
+}
+
+/// Every budget too small for the trials that a wall takes, more than one here, is told as one.
+#[test]
+fn a_quadratic_on_the_budget() {
+    let ex = exchange(&quadratic_file(
+        PLAIN,
+        symmetric(10.0, 100.0),
+        0.25,
+        "0.,1.",
+        [0.0, 1.0],
+    ));
+    let read = scx_step::read(&ex, &ReadOptions::default()).unwrap();
+    let (doc, stop) = (Document::default(), Stop::new());
+    let mut short = 0;
+    for budget in (0..32).map(|k| 1000_u64 << k) {
+        let settings = Settings::new().with_budget(budget);
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        match scx_step::build(&ex, &read.bodies[0], &mut cx) {
+            Ok(_) => break,
+            Err(why) => assert!(matches!(why, BuildError::Exhausted(_)), "{why:?}"),
+        }
+        short += 1;
+    }
+    assert!((2..32).contains(&short), "{short}");
+}
+
+/// The disc along a parabola in inches cut in half at its vertex by a block: half of it is left, and
+/// what is said of its wall, in millimetres, stays.
+#[test]
+fn a_quadratic_disc_in_a_tree() {
+    use scx_num::fmath::asinh;
+    let mut d = Drawing::new(TURNED);
+    let points = d.list(&symmetric(10.0, 5.0));
+    let path = d.add(&format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',2,({points}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)"
+    ));
+    let rod = d.disc(42, path, (1.0, None), [0.0, 1.0]);
+    let block = operations::block(300, TURNED, [0.0, -20.0, -10.0], [20.0, 40.0, 20.0]);
+    let block = block.replace("#300=", "#43=");
+    let tree = operations::tree("DIFFERENCE", &format!("{rod}{block}"));
+    let records = format!("{}{tree}", TURNED.records());
+    let text = part(Unit::Inch, "#40", &records)
+        .replace("#20=SHAPE_REPRESENTATION(", "#20=CSG_SHAPE_REPRESENTATION(");
+    let got = read(&text);
+    let [b] = got.built.as_slice() else {
+        panic!("{:?} {:?}", got.unbuilt, got.read.skipped)
+    };
+    assert!(b.findings.list.is_empty() && b.findings.undecided.is_empty());
+    let [Note::DirectrixMoved { solid: 42, by }] = b.notes[..] else {
+        panic!("{:?}", b.notes)
+    };
+    assert!(by > 0.0 && by <= 1e-5, "{by}");
+    assert_eq!(b.body.faces().len(), 3);
+    let length = 5.0 * (2.0_f64.sqrt() + asinh(1.0));
+    let volume = PI * length * (25.4 * 25.4 * 25.4);
+    let area = (TAU * length + TAU) * (25.4 * 25.4);
+    let m = measure(&b.body);
+    assert!((m.volume - volume).abs() < 1e-7 * volume, "{}", m.volume);
+    assert!((m.area - area).abs() < 1e-7 * area, "{}", m.area);
+}
+
+/// The tube written to a file and read again is the same solid.
+#[test]
+fn a_quadratic_tube_written_and_read_again() {
+    let got = read(&parabola(TURNED, 2.0, [0.25, 0.75], true));
+    let [b] = got.built.as_slice() else {
+        panic!("{:?}", got.unbuilt)
+    };
+    comes_back(&b.body, 3, "a tube along a parabola");
+}

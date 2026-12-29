@@ -150,7 +150,7 @@ impl Disc {
         }
         if let [s] = stretches.as_slice()
             && self.radii.1.is_none()
-            && let Some(path) = directrix::Quadratic::of(&s.piece)
+            && let Some(path) = s.quadratic(zone)
         {
             return quadratic::tube(&path, radius, [ends, near], cx, work, node, s.entity);
         }
