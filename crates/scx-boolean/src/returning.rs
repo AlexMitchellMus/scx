@@ -16,7 +16,7 @@
 //! The face's box does not tell the two apart: a hole or an edge may lie inside it. A seam is no end of
 //! the face.
 
-use scx_brep::{Edge, EdgeShape, Face};
+use scx_brep::{Edge, EdgeId, EdgeShape, Face};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
@@ -24,11 +24,13 @@ use scx_num::extent1d::Extent1d;
 use scx_num::interval::{Ivl, round_up};
 use scx_num::units::Resolution;
 use scx_num::vector3d::Point3;
-use scx_surface::{Aim, Contact, CurveSurfaceHit, GapError, Short, Surface, point_curve_gap};
+use scx_surface::{Contact, CurveSurfaceHit, GapError, Short, Surface};
 
+use crate::contact::Scanned;
 use crate::error::BooleanError;
 use crate::faceface::{held_by_ends, stays_within, top_speed};
 use crate::geom::{Operands, Side, recorded};
+use crate::past_rim::apart;
 
 /// The place on the edge, its parameter and its point, and whether it is a crossing.
 type Place = (f64, Point3, bool);
@@ -189,7 +191,7 @@ pub(crate) const fn unproved(e: &GapError) -> Result<(), BooleanError> {
 /// # Errors
 ///
 /// As [`unproved`].
-fn proved(
+pub(crate) fn proved(
     curve: &Curve,
     run: Extent1d,
     surface: &Surface,
@@ -225,27 +227,52 @@ fn lies_on(
     if !ball.is_finite() {
         return Ok(false);
     }
-    let id = fc.id();
-    for u in fc.uses() {
-        let rim = u.edge();
-        if rim.fins().filter(|f| f.face == id).count() < 2
-            && !clear_of(ops, side, rim, (p, ball), budget, stop)?
-        {
-            return Ok(false);
-        }
+    let mut scanned = Scanned::default();
+    if !rims_clear(ops, (side, fc), None, (p, ball), &mut scanned, budget, stop)? {
+        return Ok(false);
     }
     proved(curve, run, fc.surface(), reach, budget, stop)
 }
 
+/// Whether every boundary edge of the face `fc` of `side` but `but`, seams aside, is proved clear of the
+/// ball about a point ([`clear_of`]). Each use and its fins are paid for as they are read.
+///
+/// # Errors
+///
+/// As [`unproved`].
+pub(crate) fn rims_clear(
+    ops: Operands<'_>,
+    (side, fc): (Side, Face<'_>),
+    but: Option<EdgeId>,
+    ball: (Point3, f64),
+    scanned: &mut Scanned,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let id = fc.id();
+    for u in fc.uses() {
+        stop.check()?;
+        let rim = u.edge();
+        scanned.pass(1 + rim.fins().len(), budget)?;
+        if Some(rim.id()) != but
+            && rim.fins().filter(|f| f.face == id).count() < 2
+            && !clear_of(ops, side, rim, ball, budget, stop)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Whether the edge `rim` of `side` and its end vertices are proved farther than `ball` from `p`, each
-/// past its own record: the box of the edge apart from the ball, else the least distance of the curve
+/// past its own record: the boxes of the edge's pieces over its trim apart from the ball ([`apart`])
 /// over its trim, its ends included. The curve's end is asked apart from its vertex, as the two may stand
 /// a record apart. A distance left open is not clear.
 ///
 /// # Errors
 ///
 /// As [`unproved`].
-// perf: two distances, and for an edge whose box comes near one search
+// perf: two distances and the boxes, halved where one comes near
 fn clear_of(
     ops: Operands<'_>,
     side: Side,
@@ -278,16 +305,14 @@ fn clear_of(
     let Some((curve, interval)) = on_curve else {
         return Ok(true);
     };
-    if rim
-        .bounding_box()
-        .is_some_and(|b| !b.contains_point(p, ball))
-    {
-        return Ok(true);
-    }
-    match point_curve_gap(p, curve, interval, Aim::near(within), budget, stop) {
-        Ok(gap) => Ok(gap.exceeds(within) == Some(true)),
-        Err(e) => unproved(&e).map(|()| false),
-    }
+    apart(
+        p,
+        curve,
+        [interval.min(), interval.max()],
+        within,
+        budget,
+        stop,
+    )
 }
 
 /// Whether `a` is proved farther than `d` from `b`.
