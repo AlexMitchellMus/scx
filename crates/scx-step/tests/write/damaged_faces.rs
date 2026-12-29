@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::op::Proofs;
 use scx_mass::face_area;
 use scx_num::budget::Budget;
-use scx_step::{Built, SolidOrSheet};
+use scx_step::{Built, Note, SolidOrSheet};
 
 use super::*;
 
@@ -55,6 +55,8 @@ struct Solid {
     faces: Vec<(u64, u64)>,
     /// Each edge, its curve in space, and the faces it bounds.
     edges: Vec<(u64, u64, BTreeSet<u64>)>,
+    /// Each edge's two pcurves, the lower number first.
+    pcurves: Vec<[u64; 2]>,
     /// The 2D representation of every pcurve.
     flat: u64,
 }
@@ -91,7 +93,7 @@ fn solid(body: &Brep) -> Solid {
     let flat = file.add(&format!(
         "DEFINITIONAL_REPRESENTATION('',(#{line}),#{context})"
     ));
-    let mut edges = Vec::new();
+    let (mut edges, mut pcurves) = (Vec::new(), Vec::new());
     for (edge, on) in uses {
         let curve = rid(&get(&ex, edge).params()[3]);
         let [(a, first), (b, second)] = on[..] else {
@@ -106,11 +108,13 @@ fn solid(body: &Brep) -> Solid {
         let wrapped = file.add(&format!("{kind}('',#{curve},(#{p},#{q}),.PCURVE_S1.)"));
         file.swap(edge, curve, wrapped);
         edges.push((edge, curve, [a, b].into()));
+        pcurves.push([p, q]);
     }
     Solid {
         file,
         faces,
         edges,
+        pcurves,
         flat,
     }
 }
@@ -141,6 +145,15 @@ fn areas(b: &Built) -> BTreeMap<u64, f64> {
         .value
     };
     b.faces.iter().map(|&(e, id)| (e, one(id))).collect()
+}
+
+/// The items of the edges' associated geometry that the import says it could not read.
+fn unread(b: &Built) -> Vec<u64> {
+    let of = |n: &Note| match n {
+        Note::AssociatedUnread { entity } => Some(*entity),
+        _ => None,
+    };
+    b.notes.iter().filter_map(of).collect()
 }
 
 /// The coarsest accuracy recorded on an edge or a vertex, in millimetres.
@@ -290,7 +303,7 @@ fn every_kind_of_bad_surface_costs_its_face_alone() {
 }
 
 /// With every face good, a pcurve that does not read, or one on a surface no face has, costs
-/// nothing: the curve in space says where the edge runs.
+/// nothing: the curve in space says where the edge runs. The import names each such pcurve once.
 #[test]
 fn a_bad_pcurve_beside_good_faces_costs_nothing() {
     for (body, volume) in [
@@ -306,13 +319,26 @@ fn a_bad_pcurve_beside_good_faces_costs_nothing() {
         for &(_, surface) in &s.faces {
             stray = stray.replace(&format!("PCURVE('',#{surface},"), "PCURVE('',#999998,");
         }
-        for text in [no_curve, stray] {
-            assert_ne!(text, s.file.text);
+        // The first pcurve of one edge alone, which is the one its curve prefers.
+        let (one, _) = s.pcurves[0].into();
+        let mut single = File {
+            text: s.file.text.clone(),
+            next: s.file.next,
+        };
+        single.set(one, &format!("PCURVE('',#999998,#{})", s.flat));
+        let all = s.pcurves.concat();
+        for (text, named) in [
+            (s.file.text.clone(), vec![]),
+            (no_curve, all.clone()),
+            (stray, all),
+            (single.text, vec![one]),
+        ] {
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let r = read_in(&text, &ReadOptions::default(), proofs);
                 assert!(r.unbuilt.is_empty(), "{:?}", r.unbuilt);
                 let b = &r.built[0];
                 assert_eq!(b.kind, SolidOrSheet::Solid);
+                assert_eq!(unread(b), named);
                 assert_eq!(b.body.faces().len(), s.faces.len());
                 close(measure(&b.body).0, volume, 1e-9);
             }

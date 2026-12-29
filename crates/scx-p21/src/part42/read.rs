@@ -39,7 +39,8 @@
 // used too (`Knots`, new), and `Reader::unused_points` (new) says what was left out.
 // `Reader::associated` names an item that does not read instead of refusing the curve, as the
 // pin's topology reads an edge from the curve in space alone (`Builder::edge_geometry`);
-// `Reader::read_associated` and `Reader::remember` are new.
+// `Reader::unread_associated` (new) says which. A curve or surface that does not read is
+// remembered as one that does (`Seen`, new; the pin reads it again for each entity on it).
 //! ISO 10303-42 geometry entities read into the plain data of [`super::geom`], from a parsed
 //! [`Exchange`] in one representation context's [`Units`].
 //!
@@ -68,8 +69,8 @@
 //!
 //! A surface curve is its curve in space. An item of its associated geometry that does not read
 //! (it is not in the file, or its surface or 2D curve is bad or of a kind not read here) is only
-//! named, as [`Associated::Unread`]: one bad surface does not cost the faces beside it their
-//! edges.
+//! named, as [`Associated::Unread`] and in [`Reader::unread_associated`]: one bad surface does
+//! not cost the faces beside it their edges.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::FRAC_PI_2;
@@ -87,6 +88,8 @@ use crate::exchange::{Exchange, Instance, Param};
 use crate::units::Units;
 
 mod solid;
+#[cfg(test)]
+mod visit_tests;
 
 /// A result whose error is a [`P21Error`].
 type Result<T> = core::result::Result<T, P21Error>;
@@ -172,13 +175,41 @@ impl Space {
 pub struct Reader<'a> {
     ex: &'a Exchange,
     units: Units,
-    curves: BTreeMap<u64, Arc<Curve>>,
-    curves_2d: BTreeMap<(u64, [u64; 2]), Arc<Curve>>,
-    surfaces: BTreeMap<u64, Arc<Surface>>,
+    /// Every curve read, or found not to read: in space by its number alone, one in the plane
+    /// with the scales it was read in too.
+    curves: BTreeMap<(u64, Option<[u64; 2]>), Seen<Curve>>,
+    surfaces: BTreeMap<u64, Seen<Surface>>,
     unused_points: BTreeMap<u64, usize>,
-    /// What associated geometry was found not to read: a surface (with zeros), or the
-    /// representation of a 2D curve with the scales of its surface's parameters.
-    unread: BTreeSet<(u64, [u64; 2])>,
+    unread_associated: BTreeSet<u64>,
+    /// Whether the read under way met the nesting limit, so that its result is of its depth.
+    cut: bool,
+    /// How many points were read, each time counted.
+    #[cfg(test)]
+    points_read: std::cell::Cell<usize>,
+}
+
+/// What reading a curve or a surface gave. A failure is kept as a result is: a large list with
+/// a fault at its end is not walked again for each entity that uses it. Only a failure of depth
+/// is not kept: read from less deep, or once what it lies on has been read, it may be none.
+struct Seen<T> {
+    got: Result<Arc<T>>,
+    /// The nesting it was read at, where the limit was met below it: read from less deep it may
+    /// give more. `None` where the result is the same from everywhere.
+    cut_at: Option<usize>,
+}
+
+impl<T> Seen<T> {
+    /// Whether a read at `depth` can give no more than this one did.
+    fn answers(&self, depth: usize) -> bool {
+        self.cut_at.is_none_or(|d| d <= depth)
+    }
+
+    /// Whether it is kept: not where the nesting was too deep. What is nested is read before
+    /// the rest of an entity, so such a read costs no more than the way down to the limit.
+    fn stands(&self) -> bool {
+        !matches!(&self.got, Err(e)
+            if matches!(e.innermost(), P21Error::Exhausted(Limit::TooDeep { .. })))
+    }
 }
 
 /// `cause`, at `#id`.
@@ -614,10 +645,12 @@ impl<'a> Reader<'a> {
             ex,
             units,
             curves: BTreeMap::new(),
-            curves_2d: BTreeMap::new(),
             surfaces: BTreeMap::new(),
             unused_points: BTreeMap::new(),
-            unread: BTreeSet::new(),
+            unread_associated: BTreeSet::new(),
+            cut: false,
+            #[cfg(test)]
+            points_read: std::cell::Cell::new(0),
         }
     }
 
@@ -627,6 +660,14 @@ impl<'a> Reader<'a> {
     /// surface is the same without them.
     pub fn unused_points(&self) -> &BTreeMap<u64, usize> {
         &self.unused_points
+    }
+
+    /// The items of associated geometry (entity ids) that did not read in the curves read so
+    /// far, each a pcurve or a surface: the curves in space stand without them. One on a locally
+    /// refined spline surface is not among them: this module has no form for it, and nothing is
+    /// known to be wrong with it.
+    pub fn unread_associated(&self) -> &BTreeSet<u64> {
+        &self.unread_associated
     }
 
     /// The units the reader converts from.
@@ -644,6 +685,8 @@ impl<'a> Reader<'a> {
 
     /// A `CARTESIAN_POINT`, each coordinate times its factor in `sp`.
     fn point_in(&self, id: u64, sp: Space) -> Result<P3> {
+        #[cfg(test)]
+        self.points_read.set(self.points_read.get() + 1);
         let e = entity(self.ex, id)?;
         if e.name() != "CARTESIAN_POINT" {
             return refuse(
@@ -885,25 +928,42 @@ impl<'a> Reader<'a> {
         self.curve_at(id, Space::model(self.units.len, Dim::Three), depth)
     }
 
-    /// A curve in `sp`, read once per id and space.
+    /// A curve in `sp`, read once per id and space, whether it reads or not.
     fn curve_at(&mut self, id: u64, sp: Space, depth: usize) -> Result<Arc<Curve>> {
-        if sp.dim == Dim::Three {
-            if let Some(c) = self.curves.get(&id) {
-                return Ok(c.clone());
-            }
-            let c = Arc::new(self.read_curve(id, sp, depth).map_err(|e| e.within(id))?);
-            self.curves.insert(id, c.clone());
-            Ok(c)
-        } else {
-            let [sx, sy, _] = sp.pts;
-            let key = (id, [sx.to_bits(), sy.to_bits()]);
-            if let Some(c) = self.curves_2d.get(&key) {
-                return Ok(c.clone());
-            }
-            let c = Arc::new(self.read_curve(id, sp, depth).map_err(|e| e.within(id))?);
-            self.curves_2d.insert(key, c.clone());
-            Ok(c)
+        let [sx, sy, _] = sp.pts;
+        let scales = (sp.dim == Dim::Two).then(|| [sx.to_bits(), sy.to_bits()]);
+        let key = (id, scales);
+        if let Some(seen) = self.curves.get(&key).filter(|s| s.answers(depth)) {
+            self.cut |= seen.cut_at.is_some();
+            return seen.got.clone();
         }
+        let seen = self.seen(id, depth, |r| r.read_curve(id, sp, depth));
+        let got = seen.got.clone();
+        if seen.stands() {
+            self.curves.insert(key, seen);
+        }
+        got
+    }
+
+    /// What `read` gives for `#id` at `depth`, and whether the nesting limit was met in it.
+    fn seen<T>(
+        &mut self,
+        id: u64,
+        depth: usize,
+        read: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Seen<T> {
+        let before = std::mem::replace(&mut self.cut, false);
+        let got = read(self).map(Arc::new).map_err(|e| e.within(id));
+        let cut_at = self.cut.then_some(depth);
+        self.cut |= before;
+        Seen { got, cut_at }
+    }
+
+    /// The refusal of `#id`, nested deeper than is read.
+    fn too_deep(&mut self, id: u64) -> P21Error {
+        self.cut = true;
+        let limit = MAX_GEOM_DEPTH;
+        Limit::TooDeep { id, limit }.into()
     }
 
     /// A 2D curve in a surface's parameter space, scaled by the surface's parameter units.
@@ -938,11 +998,7 @@ impl<'a> Reader<'a> {
 
     fn read_curve(&mut self, id: u64, sp: Space, depth: usize) -> Result<Curve> {
         if depth > MAX_GEOM_DEPTH {
-            return Err(Limit::TooDeep {
-                id,
-                limit: MAX_GEOM_DEPTH,
-            }
-            .into());
+            return Err(self.too_deep(id));
         }
         let e = entity(self.ex, id)?;
         if e.is_complex() {
@@ -1168,50 +1224,38 @@ impl<'a> Reader<'a> {
 
     /// An item of a surface curve's associated geometry. Whatever is wrong with it, or with the
     /// surface it lies on, is that item's alone: the curve in space is read before it and says
-    /// where the curve runs, so the item is only named ([`Associated::Unread`]).
+    /// where the curve runs, so the item is only named ([`Associated::Unread`],
+    /// [`Self::unread_associated`]).
     fn associated(&mut self, id: u64, depth: usize) -> Associated {
-        self.read_associated(id, depth)
-            .unwrap_or(Associated::Unread(id))
+        if self.on_locally_refined(id) {
+            return Associated::Unread(id);
+        }
+        let on_curve = self.ex.get(id).is_some_and(|e| e.name() == "PCURVE");
+        let read = if on_curve {
+            self.pcurve_in(id, depth).map(Associated::Pcurve)
+        } else {
+            self.surface_in(id, depth).map(Associated::Surface)
+        };
+        if let Ok(item) = read {
+            // It may have been met before, nested too deep.
+            self.unread_associated.remove(&id);
+            item
+        } else {
+            self.unread_associated.insert(id);
+            Associated::Unread(id)
+        }
     }
 
-    fn read_associated(&mut self, id: u64, depth: usize) -> Result<Associated> {
-        let e = entity(self.ex, id)?;
-        let on_curve = e.name() == "PCURVE";
-        let f = Fields::of(id, e);
-        let on = if on_curve { f.reference(1)? } else { id };
-        let key = (on, [0; 2]);
-        let kind = entity(self.ex, on)?;
-        if kind.has("LOCALLY_REFINED_SPLINE_SURFACE")
-            || kind.has("RATIONAL_LOCALLY_REFINED_SPLINE_SURFACE")
-            || self.unread.contains(&key)
-        {
-            return Ok(Associated::Unread(id));
-        }
-        let surface = self
-            .surface_in(on, depth)
-            .map_err(|e| self.remember(key, e))?;
-        if !on_curve {
-            return Ok(Associated::Surface(surface));
-        }
-        let (u, v) = Self::param_kinds(&surface);
-        let scales = [self.factor(u).to_bits(), self.factor(v).to_bits()];
-        let key = (f.reference(2)?, scales);
-        if self.unread.contains(&key) {
-            return Ok(Associated::Unread(id));
-        }
-        self.pcurve_in(id, depth)
-            .map(Associated::Pcurve)
-            .map_err(|e| self.remember(key, e))
-    }
-
-    /// Notes that what `key` stands for does not read, so that a large list with a fault at its
-    /// end is not walked again for every edge on it. Not where the nesting was too deep: from
-    /// another entity it may be less deep.
-    fn remember(&mut self, key: (u64, [u64; 2]), e: P21Error) -> P21Error {
-        if !matches!(e.innermost(), P21Error::Exhausted(Limit::TooDeep { .. })) {
-            self.unread.insert(key);
-        }
-        e
+    /// Whether `#id` is a locally refined spline surface, or a `PCURVE` on one.
+    fn on_locally_refined(&self, id: u64) -> bool {
+        let on = self.ex.get(id).and_then(|e| match e.name() {
+            "PCURVE" => self.ex.get(Fields::of(id, e).opt_ref(1)?),
+            _ => Some(e),
+        });
+        on.is_some_and(|s| {
+            s.has("LOCALLY_REFINED_SPLINE_SURFACE")
+                || s.has("RATIONAL_LOCALLY_REFINED_SPLINE_SURFACE")
+        })
     }
 
     /// How a surface's (u, v) parameters scale from file units. Recursion follows the
@@ -1292,19 +1336,19 @@ impl<'a> Reader<'a> {
     }
 
     fn surface_in(&mut self, id: u64, depth: usize) -> Result<Arc<Surface>> {
-        if let Some(s) = self.surfaces.get(&id) {
-            return Ok(s.clone());
+        if let Some(seen) = self.surfaces.get(&id).filter(|s| s.answers(depth)) {
+            self.cut |= seen.cut_at.is_some();
+            return seen.got.clone();
         }
         if depth > MAX_GEOM_DEPTH {
-            return Err(Limit::TooDeep {
-                id,
-                limit: MAX_GEOM_DEPTH,
-            }
-            .into());
+            return Err(self.too_deep(id));
         }
-        let s = Arc::new(self.read_surface(id, depth).map_err(|e| e.within(id))?);
-        self.surfaces.insert(id, s.clone());
-        Ok(s)
+        let seen = self.seen(id, depth, |r| r.read_surface(id, depth));
+        let got = seen.got.clone();
+        if seen.stands() {
+            self.surfaces.insert(id, seen);
+        }
+        got
     }
 
     fn read_surface(&mut self, id: u64, depth: usize) -> Result<Surface> {
