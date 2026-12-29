@@ -177976,3 +177976,11 @@ A sheet of several faces round one axis could be extended past the room its othe
 - **Not in this part.** Turns at which the walk loses its way where all four spindles pass through one point (`nurbs`, 160 and 200).
 - The difference touches itself at two of the four points all the spindles pass through, and the check names both (`VertexNotManifold`): its volume is right and it is no valid body. The pin calls it valid.
 - Tests: `near_spindles.rs`. sampled: none new (`BandNode` as before). retries: none.
+
+## PF6583 as built (2026-12-29), part of #1269: a pinched floor whose loop starts at the touch
+
+- **The case.** A bore of radius 3 tangent inside one of radius 8, and a plug that fills the narrow one, the wide bore's seam on the touch line. The union was refused (`Defect(Build)`); with that seam elsewhere it built.
+- **The cause.** The floor is one loop that passes the touch twice, and the plug pinches it at two more places, 0.0098 either side. `pinched_cycles` closes a path that is back at its start. With the seam on the touch line the loop starts at the touch, so the walk closed there with both pinches open, the floor stayed whole, and `crevice_roof` found no cusps to take off.
+- **Built** (scx-boolean `imprint.rs`): each loop is turned to start at a pinch where it has one. The order round the loop and the sense of each use stay; a loop with no pinch keeps its start. No seam is moved.
+- **Compared** with the main before (2acce51f4b): 144 plugs (eight places of the wide seam, three each of the narrow one's and the plug's, both orders), Sample: the 18 it refused build, the other 126 as before, each with the volume by hand.
+- Tests: scx-boolean `bore_tangent_inside.rs` (the wide seam on the touch line is no longer left out) and `seam_on_touch_line.rs`, two shapes of #1269 that were right already: a third bore 5e-6 low, and a rod dipping into a face, with the seam on the touch line, beside it and away from it, in both proof modes. sampled: none. retries: none. slow-downs: none (one look at each use of a loop that is traced anew).
