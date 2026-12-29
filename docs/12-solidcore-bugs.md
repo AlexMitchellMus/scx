@@ -10666,8 +10666,9 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 **A prism's end whose outline has one or two corners, capped G1 to its walls, is refused, or the cap bulges.**
 
 - Input: `patch_edges`, G1, on an open prism: the intersection of two discs of radius 10, 8 apart; and a half circle of 10 with two arcs of 20, cut by a saddle.
-- Truth: a cap in step with those of outlines whose corners are flatter or sharper: 1.29 to 1.33 times its plan for lenses turning 60 to 75 degrees at the corners, 1.38 for the round one.
-- solidcore (pin 45f4a1dfd5, recorded): refuses the lens. For the three arcs, not run: scx's port of its fill gave 675.6 (1.7 times the plan, 7.1 high), and with the rule of its #41607 671.6.
+- Truth: a cap that lies in its opening; the task gives no one area. The lens has the plan 200 acos(0.4) - 4 sqrt(336) = 158.534685; each of its arcs has a half angle of 66.42 degrees and the outline turns by 47.16 at a corner.
+- Observed: the neighbouring outlines in scx have 1.29 to 1.33 times their plan for lenses whose arcs have half angles of 60 to 75 degrees, 1.38 for the round one.
+- solidcore (pin 45f4a1dfd5, recorded): refuses the lens. The three arcs were not run on it, so nothing is claimed of its answer there: scx's port of its fill gave 675.6 (1.7 times the plan, 7.1 high), and with the rule of its #41607 671.6.
 - Why: the fill's inner edge from the corner is held smooth across, though two walls that meet at an angle leave the cap no tangent plane there.
 - scx: free there; the lens 206.96 (1.31), the three arcs 518.1 (1.3).
 - Row: PF11841. Evidence: `a_rim_with_a_corner_between_walls_is_capped_level_and_out_of_level` in crates/scx-make/tests/iso_fill.rs.

@@ -113,7 +113,8 @@ pub fn edge_length(
         let ([value], [error]) = (value, error);
         // Beside a span so short the wire can all but stop at a knot, where the two rules may agree by
         // more than they are right by: 9.5e-10 off with 6.7e-10 stated, of 21.2 asked to 1e-9. So no
-        // less is stated than every piece was held to, which is within the accuracy.
+        // less is stated than every piece was held to: within the accuracy where the box is no larger than the
+        // length, else [`Estimate::reached`] tells.
         let least = if counted {
             held * (value + floors)
         } else {

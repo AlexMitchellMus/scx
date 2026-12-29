@@ -3379,8 +3379,10 @@ pub(crate) fn integrate_on(
 /// cannot be told apart the face is refused.
 const PASSED: f64 = 1e-6;
 
-/// The floats a span has inside from which on what the places' rounding hides of it is a few `1e-12` of
-/// its area by the bound below, less in truth. Longer spans are left to the rules; one between this
+/// The nominal spacings of doubles, at the greatest parameter, that a span has inside from which on what
+/// the places' rounding hides of it is left to the rules: at this length the bound's own term is about
+/// `5e-13` of a full traversal, and a trim's placement and its repeated crossings come on top, so this
+/// is a scale for the estimate and no limit on the error. Longer spans are left to the rules; one between this
 /// and [`PASSED`] is counted as the shorter are, but refuses nothing. Without it a wall ten million
 /// floats wide was read `3e-6` off with `2e-10` stated.
 ///
