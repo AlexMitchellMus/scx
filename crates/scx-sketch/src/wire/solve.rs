@@ -255,8 +255,8 @@ pub(super) fn solve_in(
     {
         start.insert(c, *at);
     }
-    let mut fixed: BTreeMap<usize, Point3> = BTreeMap::new();
-    let mut fixed_apart: BTreeSet<usize> = BTreeSet::new();
+    // The places each class is held at, as they are listed.
+    let mut held_at: BTreeMap<usize, Vec<Point3>> = BTreeMap::new();
     // The joins and fixes a class's points don't meet where they are, which moves them, and by
     // how much.
     let mut movers: BTreeMap<usize, Vec<(usize, f64)>> = BTreeMap::new();
@@ -277,7 +277,7 @@ pub(super) fn solve_in(
             movers.entry(c).or_default().push((*id, off(a, b)));
         }
         // A Fix, or a point made coincident with fixed geometry: held at that place.
-        let held_at = match (k, pts.as_slice()) {
+        let place = match (k, pts.as_slice()) {
             (WireKind::Fix { at }, [Operand::Moving(s)])
             | (
                 WireKind::Coincident,
@@ -285,19 +285,36 @@ pub(super) fn solve_in(
             ) => Some((*s, *at)),
             _ => None,
         };
-        if let Some((c, at)) = held_at.and_then(|(s, at)| class.get(s).map(|c| (*c, at))) {
-            match fixed.get(&c) {
-                // Two fixes of one point (joined points) in different places.
-                Some(was) if dist(*was, at) > ACCEPT => {
-                    fixed_apart.insert(c);
-                }
-                Some(_) => {}
-                None => {
-                    fixed.insert(c, at);
-                    start.insert(c, at);
-                }
-            }
+        if let Some((c, at)) = place.and_then(|(s, at)| class.get(s).map(|c| (*c, at))) {
+            held_at.entry(c).or_default().push(at);
         }
+    }
+    // The classes whose points don't all stand in one place. A class is named by one of them.
+    let mut apart = vec![false; n_pts];
+    for (c, at) in class.iter().zip(positions) {
+        if positions.get(*c) != Some(at)
+            && let Some(apart) = apart.get_mut(*c)
+        {
+            *apart = true;
+        }
+    }
+    let mut fixed: BTreeMap<usize, Point3> = BTreeMap::new();
+    let mut fixed_apart: Vec<usize> = Vec::new();
+    for (c, places) in &held_at {
+        let meets_all = |at: &Point3| places.iter().all(|to| dist(*at, *to) <= ACCEPT);
+        // Where its points stand, when a fix is exactly there and every other is met there: such
+        // a point doesn't move, whichever fix is listed first. Else the first place listed.
+        let stands = (positions.get(*c).copied())
+            .filter(|at| apart.get(*c) == Some(&false) && places.contains(at) && meets_all(at));
+        let Some(at) = stands.or_else(|| places.first().copied()) else {
+            continue;
+        };
+        if stands.is_none() && !meets_all(&at) {
+            // Two fixes of one point (joined points) in different places.
+            fixed_apart.push(*c);
+        }
+        fixed.insert(*c, at);
+        start.insert(*c, at);
     }
     // Its points stay, and what asks them to be elsewhere fails, wherever it is listed.
     for c in fixed_apart {

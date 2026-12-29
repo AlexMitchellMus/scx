@@ -815,6 +815,50 @@ fn what_is_measured_from_a_point_that_never_moved_still_holds() {
     }
 }
 
+/// A point fixed exactly where it stands and once more a rounding off it doesn't move, whichever
+/// fix is listed first, so a length that isn't its own takes nothing else back.
+#[test]
+fn a_point_fixed_where_it_stands_stays_in_any_order_of_its_fixes() {
+    for last in [2.0, 2.5] {
+        let run = |places: [f64; 2]| {
+            let mut sys = dots(&[0.0, 1.0, 3.0].map(|x| p(x, 0.0, 0.0)));
+            let (c, d) = (2, sys.points.len());
+            sys.points.push(p(4.0, 0.0, 0.0));
+            sys.curves.push(WireCurve {
+                first: c,
+                len: 2,
+                shape: CurveShape::Through,
+            });
+            let hold = |sys: &mut WireSystem, s: usize, x: f64| {
+                let at = p(x, 0.0, 0.0);
+                con(sys, WireKind::Fix { at }, &[s])
+            };
+            hold(&mut sys, 0, 0.0);
+            for x in places {
+                hold(&mut sys, 1, x);
+            }
+            let ends = [hold(&mut sys, c, 2.0), hold(&mut sys, d, last)];
+            let wrong = con(&mut sys, WireKind::Distance { value: 5.0 }, &[0, 1]);
+            let right = con(&mut sys, WireKind::Distance { value: 1.0 }, &[1, c]);
+            (solve(&sys, None), sys, ends, wrong, right)
+        };
+        let (exact, sys, ends, wrong, right) = run([1.0, 1.000_000_3]);
+        let (near, ..) = run([1.000_000_3, 1.0]);
+        assert_eq!(exact.points, near.points, "last at {last}");
+        assert_eq!(failing(&exact), failing(&near), "last at {last}");
+        if last > 2.0 {
+            let want = [0.0, 1.0, 2.0, 2.5].map(|x| p(x, 0.0, 0.0));
+            assert_eq!(exact.points, want);
+            assert_eq!(failing(&exact), [wrong]);
+        } else {
+            // The line closes up by its two fixes together, so both go back with what is
+            // measured from them.
+            assert_eq!(exact.points, sys.points);
+            assert_eq!(failing(&exact), [ends[0], ends[1], wrong, right]);
+        }
+    }
+}
+
 /// `n` points in a row, the first put on the second, and curves through the first 2, 3, .. `n`.
 fn prefixes(n: usize) -> WireSystem {
     let mut sys = dots(&[]);
