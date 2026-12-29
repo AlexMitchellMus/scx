@@ -42,7 +42,6 @@ use scx_brep::op::{Cx, Warning, note_owed};
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_num::budget::Stop;
 use scx_num::cert::Owed;
-use scx_num::certified::gamma;
 use scx_num::interval::round_up;
 
 use scx_num::vector3d::{Point3, Vec3};
@@ -71,7 +70,9 @@ use super::two_rails::unit;
 use super::warp::points_of;
 use crate::assembly::Assembly;
 use crate::error::MakeError;
-use crate::nurbs_form::{FormFault, circle_form, skin_form};
+use crate::nurbs_form::{
+    FormFault, circle_form, circle_form_within, skin_form, turn_slack, whole_turns,
+};
 use crate::{Made, PatchSide};
 use core::f64::consts::TAU;
 use scx_curve::{Circle, Closest, Curve};
@@ -137,6 +138,9 @@ pub(super) struct Row {
     pub(super) sources: Vec<Vec<SectionCurve>>,
     /// A point of its plane and the plane's normal, for a closed plane section.
     pub(super) plane: Option<(Point3, Vec3)>,
+    /// How far its end was moved onto its start: 0 but for a circle drawn past a turn
+    /// ([`Chain::closed`]).
+    pub(super) closed: f64,
 }
 
 /// The sheet through `sections`, in order, of degree `degree` across them (or one less than
@@ -156,8 +160,9 @@ pub(super) struct Row {
 ///
 /// [`MakeError::Loft`] with a [`LoftError::Refused`]: fewer than two sections, a degree that is
 /// not 1, 2 or 3 ([`LoftRefusal::Degree`]), curves missing or too many
-/// ([`LoftRefusal::Count`], [`LoftRefusal::TooManyCurves`]), a curve with no exact NURBS form
-/// ([`LoftRefusal::Form`]), not finite or of no length, a [`LoftRefusal::Gap`], open and closed
+/// ([`LoftRefusal::Count`], [`LoftRefusal::TooManyCurves`]), a curve with no exact NURBS form,
+/// an arc that runs on past its own start among them ([`LoftRefusal::Form`]), not finite or of no
+/// length, a [`LoftRefusal::Gap`], open and closed
 /// sections together ([`LoftRefusal::Mixed`]), neighbouring sections that are one
 /// ([`LoftRefusal::SectionsTogether`]), sections that meet at a point which is neither a whole
 /// end of the sheet nor a joint of their curves, where the sheet is split into faces meeting at
@@ -205,11 +210,11 @@ pub(super) struct OneTurn<'a> {
     pub(super) open: f64,
 }
 
-/// `sides` as one turn of a circle: its length a turn but for [`turn_slack`] and what storing its
-/// ends rounds off, and those ends, as the circle puts them, within a quarter of `zone`, the most
-/// the cone may move. The second is what holds a far start: beside 1e14 a double's last place is a
-/// hundredth of a radian, and `start + TAU` rounds to an arc visibly open. Two turns are not one,
-/// and an arc from 0 short by 1e-10 stays what it is, though its form closes.
+/// `sides` as one turn of a circle: one of [`whole_turns`], and its ends, as the circle puts them,
+/// within a quarter of `zone`, the most the cone may move. The second is what holds a far start:
+/// beside 1e14 a double's last place is a hundredth of a radian, and `start + TAU` rounds to an arc
+/// visibly open. Two turns are not one, and an arc from 0 short by 1e-10 stays what it is, though
+/// its form closes.
 fn one_turn(sides: &[PatchSide], zone: f64) -> Option<OneTurn<'_>> {
     let [
         PatchSide {
@@ -222,19 +227,12 @@ fn one_turn(sides: &[PatchSide], zone: f64) -> Option<OneTurn<'_>> {
     };
     let start = circle.point(interval.min());
     let open = round_up(start.distance(circle.point(interval.max())));
-    let stored = gamma(2) * interval.min().abs().max(interval.max().abs());
-    let turn = (interval.length() - TAU).abs() <= turn_slack() + stored && open <= zone / 4.0;
+    let turn = whole_turns(*interval) == Some(1.0) && open <= zone / 4.0;
     turn.then_some(OneTurn {
         circle,
         start,
         open,
     })
-}
-
-/// What writing a turn as `start + TAU` may lose of its length, radians: a last place of the
-/// numbers up to about fifty turns, 4.5e-14.
-fn turn_slack() -> f64 {
-    TAU * gamma(64)
 }
 
 /// Whether `interval` goes the whole way round a circle, so that every start on it is one of the
@@ -704,6 +702,7 @@ fn open_rows(
             curve: nurbs::open(&placed)?,
             sources: of.map(|s| vec![s]).collect(),
             plane: None,
+            closed: 0.0,
         });
     }
     if runs {
@@ -729,6 +728,7 @@ fn open_rows(
                 curve: whole(runs.into_iter().map(|r| r.curve), false, zone)?,
                 sources,
                 plane: None,
+                closed: 0.0,
             });
         }
     }
@@ -817,6 +817,9 @@ pub(super) struct Chain {
     /// The full circle a section of one curve is, and whether it has been turned round since:
     /// it can be started anywhere exactly ([`Chain::restarted`]).
     circle: Option<(Circle, bool)>,
+    /// How far apart the ends of a circle drawn past a turn lie, which its form closes: at most a
+    /// quarter of the resolution, and part of what the sheet states ([`LoftCertificate::through`]).
+    closed: f64,
 }
 
 impl Chain {
@@ -859,13 +862,20 @@ impl Chain {
             ] if goes_round(*interval) => Some((*c, false)),
             _ => None,
         };
+        let mut closed = 0.0;
         let mut pieces = Vec::with_capacity(sides.len());
         for (curve, side) in sides.iter().enumerate() {
             // A full circle's knots stay at the exact quarters, as [`Chain::restarted`]'s do: carried
             // to an interval such as `[0.9, 0.9 + TAU]` and back they can miss them by a rounding,
             // and the wall to the next circle would be cut into slivers there.
             let form = match (&side.curve, circle) {
-                (Curve::Circle(c), Some(_)) => circle_form(c, side.interval),
+                (Curve::Circle(c), Some(_)) => {
+                    let on = side.interval;
+                    if on.length() > TAU {
+                        closed = round_up(c.point(on.min()).distance(c.point(on.max())));
+                    }
+                    circle_form_within(c, on, zone / 4.0)
+                }
                 _ => skin_form(&side.curve, side.interval),
             }
             .map_err(|f| match f {
@@ -919,6 +929,7 @@ impl Chain {
             point,
             plane: None,
             circle,
+            closed,
         })
     }
 
@@ -1060,6 +1071,7 @@ impl Chain {
             curve,
             sources,
             plane: self.plane,
+            closed: self.closed,
         })
     }
 }
@@ -2016,7 +2028,7 @@ fn free_sheet(
         _ => [None, None],
     };
     let mut leave = |v: &[f64], ends: [bool; 2]| skin_chord_ends(&wires, v, ends, degree);
-    let (v, made, owed) = skinned(
+    let (v, mut made, owed) = skinned(
         &wires,
         planes.as_deref(),
         round,
@@ -2046,6 +2058,11 @@ fn free_sheet(
             .then_some(&mut leave as &mut ChordEnds<'_>),
         stop,
     )?;
+    // Closing a circle drawn past its start moved its end.
+    let closed = rows.iter().map(|r| r.closed).fold(0.0, f64::max);
+    if closed > 0.0 {
+        made.through = round_up(made.through + closed);
+    }
     Ok(FreeSheet {
         wires,
         v,

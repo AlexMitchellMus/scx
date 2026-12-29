@@ -630,29 +630,66 @@ fn an_arc_short_of_a_turn_is_no_circle() {
                 ));
                 assert_eq!(counts(&m.body), ([1, 4, 4], 4), "an open strip");
             }
-            // An arc that overruns its start is no strip of what it has over: past the form's
-            // tolerance it is refused, a hair past it is the whole circle, and no cone.
-            let whole = ring(8.0, h, [0.0, TAU], sense);
-            let over = [ring(20.0, 0.0, [0.0, 6.296875], sense), whole.clone()];
-            let named = LoftRefusal::Form {
-                section: 0,
-                curve: 0,
-            };
-            assert_eq!(refused(&over, 1), named);
-            let hair = 1e11 + 0.9;
-            assert!(hair + TAU - hair > TAU + 1e-6);
-            let m = made(
-                &[ring(20.0, 0.0, [hair, hair + TAU], sense), whole],
-                1,
-                Scope::Full,
-            );
-            assert!(matches!(
-                m.body.faces().next().unwrap().surface(),
-                Surface::Nurbs(_)
-            ));
-            near(area_of(&m.body), 560.0 * PI, 1e-9);
         }
     }
+}
+
+/// An arc that runs on past its own start is no strip of what it has over, and no circle: it is
+/// refused, on either ring, a turn or many over and however little its ends miss each other by.
+#[test]
+fn an_arc_past_its_own_start_is_refused() {
+    let hair = 1e11 + 0.9;
+    let over = [
+        [0.0, 6.296875],
+        [0.0, 360.0099_f64.to_radians()],
+        [0.0, 360.0101_f64.to_radians()],
+        [0.0, 720.0099_f64.to_radians()],
+        [0.0, TAU + 1e-12],
+        // 5e-5 mm apart on 20 mm: the last places of the start.
+        [hair, hair + TAU],
+        // 36 and 39 mm apart, which no last place of the length tells.
+        [0.0, 1e16],
+        [0.0, 1e17],
+        [-f64::MAX, f64::MAX],
+    ];
+    for [a, b] in over {
+        let (whole, long) = (
+            |r, z| vec![arc(r, z, 0.0, TAU)],
+            |r, z| vec![arc(r, z, a, b)],
+        );
+        for (section, sections) in [
+            (0, [long(20.0, 0.0), whole(8.0, 16.0)]),
+            (1, [whole(20.0, 0.0), long(8.0, 16.0)]),
+        ] {
+            // On 8 mm the ends of the far start are 2.1e-5 mm apart: still past the limit.
+            let named = LoftRefusal::Form { section, curve: 0 };
+            assert_eq!(refused(&sections, 1), named, "{a} {b}");
+        }
+    }
+}
+
+/// A turn begun at 1e9 is stored 5.6e-8 rad long. It closes, and what that moves is stated: on
+/// circles of one radius, which stay a spline.
+#[test]
+fn a_turn_stored_long_closes_and_states_it() {
+    let from = 1e9;
+    let long = from + TAU - from - TAU;
+    assert!(long > 5e-8);
+    let sections = [
+        vec![arc(20.0, 0.0, from, from + TAU)],
+        vec![arc(20.0, 16.0, from, from + TAU)],
+    ];
+    let m = made(&sections, 1, Scope::Full);
+    assert!(matches!(
+        m.body.faces().next().unwrap().surface(),
+        Surface::Nurbs(_)
+    ));
+    near(area_of(&m.body), 640.0 * PI, 1e-9);
+    let through = m.faces.certificate.through;
+    assert!(
+        (20.0 * long * 0.999..=2.5e-6).contains(&through),
+        "{through}"
+    );
 }
 
 #[test]
