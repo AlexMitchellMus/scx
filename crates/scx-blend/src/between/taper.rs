@@ -41,8 +41,10 @@ use super::ridge::WHOLE;
 use super::section::{Pair, Shape};
 use super::sheet::{Rounds, Shop, filling};
 use super::track::{Flank, Run, Track};
-use super::wall::{self, Cut, CutKind, End, Level, Reach, Read, Rim, STRAY, Seat, Stands, Strip};
-use super::wall::{first_face, material, rim, turned_out};
+use super::wall::{
+    self, Cut, CutKind, End, Floors, Level, Reach, Read, Rim, STRAY, Seat, Stands, Strip,
+};
+use super::wall::{first_face, material, outlines_paid, rim, turned_out};
 use super::{
     Asked, BetweenAsk, BetweenError, Filled, LEAST_ZONES, MadeBetween, Placing, one,
     operand_origins, placed, radius, rounds_asked, shared_edges, united,
@@ -171,26 +173,6 @@ struct Wall<'a> {
 fn starts(body: &Brep, face: FaceId) -> Vec<Point3> {
     let uses = body.face(face).into_iter().flat_map(scx_brep::Face::uses);
     uses.map(|u| u.edge().start().point()).collect()
-}
-
-/// Pays a unit for every edge of `faces`' outlines, a loop at a time, before they are walked.
-fn outlines_paid(
-    body: &Brep,
-    faces: &[FaceId],
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(), BetweenError> {
-    for l in faces
-        .iter()
-        .filter_map(|&f| body.face(f))
-        .flat_map(scx_brep::Face::loops)
-    {
-        stop.check()?;
-        budget
-            .charge(l.uses().len() as u64)
-            .map_err(BetweenError::Exhausted)?;
-    }
-    Ok(())
 }
 
 /// The cylinder or cone `face` is on, and whether its normal points away from the axis.
@@ -1020,22 +1002,29 @@ pub(super) fn fill(
         (Rounds::Two(_), halves) => halves?,
         (_, halves) => [halves.map_or(first, |h| h[0]); 2],
     };
-    let level = |height: f64, upper: bool| -> Result<Level, BetweenError> {
+    // each face across the walls' ends is read once for all their rims, at both ends
+    let mut floors = Floors::new(body, &gap.seat);
+    let mut level = |height: f64, upper: bool| -> Result<Level, BetweenError> {
+        let mut work = Work {
+            budget: &mut *budget,
+            stop: cx.stop,
+        };
         let mut end = End::Cap;
         for (i, r) in reads.iter().enumerate() {
             // a plane the filling does not reach may be any
             if upper && !rounds.cut(i) {
                 continue;
             }
-            if r.end(body, &gap.seat, (height, upper), zone)? == Some(End::Floor) {
+            if r.end(&mut floors, (height, upper), zone, &mut work)? == Some(End::Floor) {
                 end = End::Floor;
             }
         }
-        let on = [0, 1].map(|i| !upper || rounds.cut(i));
-        let drawn_in = reads.iter().zip(on).filter(|(_, on)| *on);
-        let drawn_in = drawn_in
-            .flat_map(|(r, _)| wall::drawn_in(body, &gap.seat, [r], height))
-            .collect();
+        let mut drawn_in = Vec::new();
+        for (i, r) in reads.iter().enumerate() {
+            if !upper || rounds.cut(i) {
+                drawn_in.extend(wall::drawn_in(&mut floors, [r], height, &mut work)?);
+            }
+        }
         Ok(Level {
             height,
             upper,
@@ -1144,11 +1133,29 @@ pub(super) fn fill(
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use core::f64::consts::TAU;
+
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
+    use scx_num::extent1d::Extent1d;
 
+    use super::super::blocks::tests::circle;
     use super::*;
+
+    /// The walls of the two [`posts`].
+    fn walls_of(body: &Brep) -> [FaceId; 2] {
+        let wall = |x: f64| {
+            let on = |f: &scx_brep::Face<'_>| match f.surface() {
+                Surface::Cylinder(c) => {
+                    c.radius() == Length::from_mm(15.0) && (c.frame().origin().x - x).abs() < 1e-9
+                }
+                _ => false,
+            };
+            body.faces().find(on).unwrap().id()
+        };
+        [wall(0.0), wall(40.0)]
+    }
 
     /// Two posts of 15 on a plate, 40 apart and 30 high, the top rim of the first in `n` edges.
     fn posts(n: u32) -> (Brep, [FaceId; 2]) {
@@ -1188,16 +1195,7 @@ mod tests {
         let mut draft = body.edit();
         draft.split_edge_at(top.id(), &cuts).unwrap();
         let body = draft.finish(&doc).unwrap().0;
-        let wall = |x: f64| {
-            let on = |f: &scx_brep::Face<'_>| match f.surface() {
-                Surface::Cylinder(c) => {
-                    c.radius() == mm(15.0) && (c.frame().origin().x - x).abs() < 1e-9
-                }
-                _ => false,
-            };
-            body.faces().find(on).unwrap().id()
-        };
-        let ids = [wall(0.0), wall(40.0)];
+        let ids = walls_of(&body);
         (body, ids)
     }
 
@@ -1237,6 +1235,94 @@ mod tests {
         }
         assert_eq!(works[1] - works[0], 64);
         assert_eq!(works[2] - works[1], 128);
+    }
+
+    /// The floor of two posts with holes away from the round, each rim a circle in `n` spans, is
+    /// paid for by all its spans before they are read, once for both walls and both ends.
+    #[test]
+    fn a_floor_with_holes_is_paid_for_once_however_often_it_is_asked() {
+        let (posts, _) = posts(2);
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let mm = Length::from_mm;
+        let holes = [2.0, 2.5, 3.0, 3.5, 4.0].map(|turn: f64| {
+            let (s, c) = fmath::sin_cos(turn);
+            Point3::new(20.0 + 50.0 * c, 50.0 * s, 0.0)
+        });
+        let mut drilled = posts;
+        for p in holes {
+            let f = Frame::new(p - Vec3::Z * 9.0, Vec3::Z, Vec3::X).unwrap();
+            let drill = scx_make::cylinder(&f, mm(3.0), mm(18.0), &mut cx).unwrap();
+            drilled = boolean(&drilled, &drill.body, BooleanOp::Subtract, &mut cx)
+                .unwrap()
+                .body;
+        }
+        for n in [64, 10_000] {
+            let mut draft = drilled.edit();
+            for edge in drilled.edges() {
+                let p = edge.start().point();
+                let Some(o) = holes.iter().find(|o| (p - **o).length() < 3.1) else {
+                    continue;
+                };
+                let x = (p - *o) / 3.0;
+                let EdgeShape::Curve { curve, .. } = edge.shape() else {
+                    continue;
+                };
+                if matches!(curve, Curve::Circle(_)) {
+                    draft.edge_mut(edge.id()).unwrap().shape = EdgeShape::Curve {
+                        curve: circle(*o, [x, Vec3::Z.cross(x)], 3.0, n),
+                        interval: Extent1d::new(0.0, TAU).unwrap(),
+                    };
+                }
+            }
+            let body = draft.finish(&doc).unwrap().0;
+            let [a, b] = walls_of(&body).map(|id| [id]);
+            let walls = [&a, &b].map(|f| Wall::read(&body, f).unwrap());
+            let gap = Gap::read(&body, walls.each_ref()).unwrap();
+            let free = Stop::new();
+            let reads = [0, 1].map(|i| {
+                let budget = &mut Budget::unlimited();
+                gap.over(&body, (&walls[i], i), None, budget, &free)
+                    .unwrap()
+            });
+            let rims = |r: &Read| r.rims.len() as u64;
+            let foot = |r: &Read| r.rims[0].across;
+            let floor = foot(&reads[0]);
+            assert_eq!(floor, foot(&reads[1]));
+            let uses = body.face(floor).unwrap().uses().count() as u64;
+            // every other edge is one circle
+            let spans = uses - 5 + 5 * u64::from(n);
+            let zone = body.resolution().zone().mm();
+            let ends = |limit: u64, stop: &Stop| {
+                let mut floors = Floors::new(&body, &gap.seat);
+                let mut budget = Budget::new(limit);
+                let mut out = Vec::new();
+                for r in &reads {
+                    let mut work = Work {
+                        budget: &mut budget,
+                        stop,
+                    };
+                    out.push(r.end(&mut floors, (0.0, false), zone, &mut work));
+                    let drawn = wall::drawn_in(&mut floors, [r], 0.0, &mut work);
+                    out.push(drawn.map(|d| d.is_empty().then_some(End::Floor)));
+                }
+                (out, budget.used())
+            };
+            let all = rims(&reads[0]) + rims(&reads[1]);
+            let (told, used) = ends(u64::MAX, &free);
+            assert!(told.iter().all(|t| matches!(t, Ok(Some(End::Floor)))));
+            assert_eq!(used, spans + all);
+            // a small grant ends inside the first hole, whatever its length
+            let (short, used) = ends(uses, &free);
+            assert!(matches!(short[0], Err(BetweenError::Exhausted(_))));
+            assert!(used <= 4 * (uses + 17), "{used}");
+            let stop = Stop::new();
+            stop.set();
+            let (stopped, used) = ends(u64::MAX, &stop);
+            assert!(matches!(stopped[0], Err(BetweenError::Stopped)));
+            assert_eq!(used, 0);
+        }
     }
 
     /// The merge finds what every pair of stretches gives, in the same order.

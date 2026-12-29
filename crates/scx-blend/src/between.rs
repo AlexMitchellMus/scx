@@ -117,6 +117,7 @@ use crate::keep_features::operand_origins;
 use crate::{MadeBlend, Size};
 
 mod apart;
+mod blocks;
 mod crest;
 mod error;
 mod height;
@@ -133,7 +134,7 @@ pub use error::BetweenError;
 use lid::{Ground, Lid, Work};
 use section::{Ball, Pair, Shape, waist};
 pub(crate) use wall::material;
-use wall::{End, Level, Reach, Seat, Strip, Wall};
+use wall::{End, Floors, Level, Reach, Seat, Strip, Wall};
 
 /// The least size built, in zones, of a radius, of the material between two rounds and of
 /// the height they run over: [`crate::radius_supported`]'s.
@@ -721,15 +722,16 @@ impl Place<'_> {
         let ground = Ground::new(&strips, balls).ok_or(BetweenError::Definition)?;
         let before = budget.used();
         let (on_a, on_b) = ((strip_a, wall_b.faces), (strip_b, wall_a.faces));
-        let read_a = wall_a.over(body, seat, on_a, &ground, budget, cx.stop)?;
-        let read_b = wall_b.over(body, seat, on_b, &ground, budget, cx.stop)?;
+        let mut floors = Floors::new(body, seat);
+        let read_a = wall_a.over(&mut floors, on_a, &ground, budget, cx.stop)?;
+        let read_b = wall_b.over(&mut floors, on_b, &ground, budget, cx.stop)?;
         let mut work = Work {
             budget,
             stop: cx.stop,
         };
         let [read_a, read_b] = wall::together(body, seat, &ground, [read_a, read_b]);
         let reads = [&read_a, &read_b];
-        let reach = wall::reach(body, seat, reads, (&strips, &ground), zone, &mut work)?;
+        let reach = wall::reach(&mut floors, reads, (&strips, &ground), zone, &mut work)?;
         // the faces each round starts on
         let mut starts = |ball: &Ball| {
             let [foot_a, foot_b] = ball.feet.map(|foot| (foot, &reach.lower));
@@ -742,7 +744,7 @@ impl Place<'_> {
         let on = [starts(front)?, starts(behind)?];
         cx.scratch
             .note_charged(budget.used().saturating_sub(before));
-        let clear = self.kept_clear(body, strips, &reach, budget, cx)?;
+        let clear = self.kept_clear(&mut floors, strips, &reach, budget, cx)?;
         let filling = filling(seat, &clear, balls, (&reach, &ground), budget, cx)?;
         let united = united(body, &filling.body, budget, cx)?;
         let lies_at = |f: FaceId, level: &Level| {
@@ -814,12 +816,13 @@ impl Place<'_> {
     /// that, and what the union did says whether a face is in its way.
     fn kept_clear(
         &self,
-        body: &Brep,
+        floors: &mut Floors<'_>,
         strips: [Strip; 2],
         reach: &Reach,
         budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<[Strip; 2], BetweenError> {
+        let body = floors.body();
         let [Some(behind_a), Some(behind_b)] = strips.each_ref().map(Strip::behind) else {
             return Ok(strips);
         };
@@ -833,23 +836,27 @@ impl Place<'_> {
                 .any(|l| l.on.contains(&f) || l.drawn_in.contains(&f))
         };
         // the filling ends on a level plane at or past its ends, it never runs into one
-        let past = |f: scx_brep::Face<'_>| {
+        let before = budget.used();
+        let mut others: Vec<FaceId> = Vec::new();
+        for f in body.faces() {
+            if self.sides.iter().any(|s| s.binary_search(&f.id()).is_ok()) || ends(f.id()) {
+                continue;
+            }
             let start = f.uses().next().map(|u| u.edge().start().point());
-            start.is_some_and(|p| {
+            let past = start.is_some_and(|p| {
                 let h = self.seat.height(p);
-                (h <= heights[0] + zone || h >= heights[1] - zone)
-                    && wall::level_face(body, f.id(), &self.seat).is_some()
-            })
-        };
-        let others: Vec<FaceId> = body
-            .faces()
-            .filter(|f| {
-                self.sides.iter().all(|s| s.binary_search(&f.id()).is_err())
-                    && !past(*f)
-                    && !ends(f.id())
-            })
-            .map(scx_brep::Face::id)
-            .collect();
+                h <= heights[0] + zone || h >= heights[1] - zone
+            });
+            let mut work = Work {
+                budget: &mut *budget,
+                stop: cx.stop,
+            };
+            if !(past && floors.level(f.id(), &mut work)?.is_some()) {
+                others.push(f.id());
+            }
+        }
+        cx.scratch
+            .note_charged(budget.used().saturating_sub(before));
         if others.is_empty() {
             return Ok(strips);
         }
@@ -1464,16 +1471,11 @@ fn met_at(
                 continue;
             }
             let on = match e.shape() {
-                EdgeShape::Curve { curve, interval } => curve
-                    .ends_along_within(
-                        interval.min(),
-                        interval.max(),
-                        seat.z,
-                        work.budget,
-                        work.stop,
-                    )
-                    .map_err(BetweenError::curve)?
-                    .is_some_and(|ends| ends.iter().all(near)),
+                EdgeShape::Curve { curve, interval } => {
+                    let over = [interval.min(), interval.max()];
+                    blocks::ends_along(curve, over, seat.z, work.budget, work.stop)?
+                        .is_some_and(|ends| ends.iter().all(near))
+                }
                 EdgeShape::Collapsed => near(&e.start().point()),
             };
             if !on {

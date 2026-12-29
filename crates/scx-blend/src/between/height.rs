@@ -7,7 +7,7 @@
 use core::f64::consts::TAU;
 
 use scx_brep::Brep;
-use scx_curve::{Curve, enclosure_units};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -16,6 +16,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{Law, LawRound, Measure};
 
+use super::blocks::{blocks, price};
 use super::track::root;
 use super::wall::Seat;
 use super::{BetweenAsk, BetweenError, LEAST_ZONES, Pair, Size};
@@ -180,7 +181,8 @@ impl<F: Fn(f64) -> Option<[Vec2; 2]>> Rolled<'_, F> {
     /// over any stretch of heights they stand widest at an end or a stationary radius of the
     /// law. A straight edge is a ruling and is judged once by that. Any other is halved until
     /// each piece is clear of the widest contacts at its heights; one that is not at the size of
-    /// the zone, or in [`PIECES`], counts as under the filling.
+    /// the zone, or in [`PIECES`], counts as under the filling. The first pieces are the
+    /// [`blocks`] of the edge, and each is paid for by its spans before it is read.
     pub(super) fn under(
         &self,
         curve: &Curve,
@@ -199,24 +201,27 @@ impl<F: Fn(f64) -> Option<[Vec2; 2]>> Rolled<'_, F> {
         if line.is_some() {
             return Ok(self.meets(&self.straight([lo, hi].map(|t| curve.point(t)))));
         }
-        let units = enclosure_units(curve);
-        let mut pieces = vec![[lo, hi]];
-        let mut read = 0;
-        while let Some([a, b]) = pieces.pop() {
-            pay(units)?;
-            read += 1;
-            let piece = self.boxed(curve, [a, b]);
-            let Some(met) = self.meets(&piece) else {
-                continue;
-            };
-            let mid = f64::midpoint(a, b);
-            let whole = piece.stray <= self.zone || read >= PIECES || mid <= a || mid >= b;
-            // a point under it settles the edge
-            let point = || self.meets(&self.straight([curve.point(mid); 2]));
-            if let Some(met) = if whole { Some(met) } else { point() } {
-                return Ok(Some(met));
+        let mut halves = Vec::new();
+        // the pieces read, but for the first of each block after the first
+        let mut read = 1;
+        for block in blocks(curve, [lo, hi]) {
+            let mut next = Some(block);
+            while let Some([a, b]) = next {
+                pay(price(curve, [a, b]))?;
+                let piece = self.boxed(curve, [a, b]);
+                if let Some(met) = self.meets(&piece) {
+                    let mid = f64::midpoint(a, b);
+                    let whole = piece.stray <= self.zone || read >= PIECES || mid <= a || mid >= b;
+                    // a point under it settles the edge
+                    let point = || self.meets(&self.straight([curve.point(mid); 2]));
+                    if let Some(met) = if whole { Some(met) } else { point() } {
+                        return Ok(Some(met));
+                    }
+                    halves.extend([[mid, b], [a, mid]]);
+                }
+                next = halves.pop();
+                read += usize::from(next.is_some());
             }
-            pieces.extend([[mid, b], [a, mid]]);
         }
         Ok(None)
     }
@@ -315,7 +320,106 @@ pub(super) fn at_level(above: impl Fn(f64) -> Option<f64>, z: f64, radius: f64) 
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::at_level;
+    use core::sync::atomic::{AtomicU32, Ordering};
+
+    use super::super::blocks::tests::circle;
+    use super::*;
+
+    /// A round of 10 to 12 beside a wall of radius 15, the other wall along `x`, read against an
+    /// edge that is a circle in `n` spans about `centre`, square to `x`. `stop` is set when the
+    /// contacts are asked for the `at`th time. The answer, and the units used of `limit`.
+    fn read(
+        (centre, n): (Point3, u32),
+        over: [f64; 2],
+        limit: u64,
+        at: Option<u32>,
+    ) -> (Result<Option<[f64; 2]>, BetweenError>, u64) {
+        let edge = circle(centre, [Vec3::Y, Vec3::Z], 2.0, n);
+        let values = [10.0, 12.0];
+        let law = Law::new(
+            Measure::Radius,
+            LawRound::RollingBall,
+            &values,
+            0.0,
+            1.0 / 30.0,
+        )
+        .unwrap();
+        let seat = Seat {
+            origin: Point3::new(0.0, 0.0, 0.0),
+            x: Vec3::X,
+            y: Vec3::Y,
+            z: Vec3::Z,
+        };
+        let (stop, asked) = (Stop::new(), AtomicU32::new(0));
+        let contacts = |z: f64| {
+            let nth = asked.fetch_add(1, Ordering::Relaxed) + 1;
+            if Some(nth) == at {
+                stop.set();
+            }
+            let a = 0.5 + z / 300.0;
+            let (s, c) = fmath::sin_cos(a);
+            Some([Vec2::new(c, s), Vec2::new(c, -s)])
+        };
+        let rolled = Rolled {
+            law: &law,
+            heights: [0.0, 30.0],
+            seat: &seat,
+            centre: Point2::new(0.0, 0.0),
+            radius: 15.0,
+            toward: 1.0,
+            contacts,
+            zone: 1e-5,
+        };
+        let mut budget = Budget::new(limit);
+        let over = Extent1d::new(over[0], over[1]).unwrap();
+        let met = rolled.under(&edge, over, &mut budget, &stop);
+        (met, budget.used())
+    }
+
+    /// An edge in many spans, clear of the round on the wall's far side, costs its spans, and none
+    /// is read that is not paid for: a small grant ends at the first block and a stop set inside
+    /// it at the next, however long the edge is, and a short trim costs its own spans.
+    #[test]
+    fn an_edge_in_many_spans_is_paid_for_and_polls_the_stop_block_by_block() {
+        let whole = [0.0, TAU];
+        for n in [64, 10_000] {
+            let far = (Point3::new(-15.0, 0.0, 15.0), n);
+            // two for the straight test: before the edge, and before its ends
+            let (met, used) = read(far, whole, u64::MAX, None);
+            assert_eq!(met.unwrap(), None);
+            assert_eq!(used, 2 + u64::from(n));
+            let (short, used) = read(far, whole, 3, None);
+            assert!(matches!(short, Err(BetweenError::Exhausted(_))));
+            assert_eq!(used, 2 + 16);
+            // a block that is clear asks for the contacts at its two ends
+            for (at, blocks) in [(1, 1), (3, 2), (5, 3)] {
+                let (stopped, used) = read(far, whole, u64::MAX, Some(at));
+                assert!(matches!(stopped, Err(BetweenError::Stopped)));
+                assert_eq!(used, 2 + 16 * blocks, "{n}");
+            }
+            // one pole more: it is off the trim's chord
+            let span = TAU / f64::from(n);
+            let trim = [30.5 * span, 32.5 * span];
+            let (met, used) = read(far, trim, u64::MAX, None);
+            assert_eq!(met.unwrap(), None);
+            assert_eq!(used, 3 + 3);
+        }
+    }
+
+    /// Beside the contacts the answer does not hang on the number of spans: an edge under the round
+    /// is met, one that only comes near is clear.
+    #[test]
+    fn an_edge_is_met_or_clear_in_any_number_of_spans() {
+        for n in [4, 64, 10_000] {
+            // the contacts stand at 0.5 to 0.6; at the height 15 at 0.55
+            for (angle, under) in [(0.0, true), (0.6, true), (0.75, false), (3.0, false)] {
+                let (s, c) = fmath::sin_cos(angle);
+                let at = Point3::new(15.0 * c, 15.0 * s, 15.0);
+                let (met, _) = read((at, n), [0.0, TAU], u64::MAX, None);
+                assert_eq!(met.unwrap().is_some(), under, "{n} {angle}");
+            }
+        }
+    }
 
     /// The arc's point is at the plane for the centre 3 below it, and the balls end 4 below:
     /// twice the distance to the plane is past them. Mirrored, the same.
