@@ -14,7 +14,9 @@ what is decided there. Nothing is changed by it. Lines are those of `4fe251feac`
 
 So there are two rules in use. **One place** is `<=` the reach, and rounding counts towards it. **Thin** is mostly a
 proved upper bound `<` the resolution, and the bound's rounding counts against it. Exactly the resolution is one place
-by the first and not thin by the second.
+by the first and not thin by the second. Two planes are one place at `<` the reach (`scx-ssi` `analytic/section.rs:390`),
+so exactly the reach is apart there. Exactly the resolution is still one place, being less than the reach by the
+rounding.
 
 A third form is in `scx-num` and not used here: `tol::least_apart_along`, the resolution less the rounding of both
 places (D190). What is thinner than that is thin, and exactly the resolution stays whichever way it was rounded.
@@ -61,7 +63,7 @@ refused. "Exactly the resolution" says how a length is read that is it to the la
 | `faceface.rs` `lone_lens` | 7165: `x.at.distance(hold) > reach` | nothing else meets the dip |  |
 | `faceface.rs` `touch_lens` | 7935: `d - 2.0 * rounding > reach` | whether a rim's dip is near enough to be a touch | a touch, then read by `lone_lens` |
 | `faceface.rs` `vertex_dips` | 7315: `depth + rounding < zone` | dip of a corner through a flat: gone, else built | not thin: built |
-| `faceface.rs` `edge_dips` | 7623: `gap.exceeds(zone)` | dip of an edge through a face: gone, else built | thin, if the bound has no rounding of its own |
+| `faceface.rs` `edge_dips` | 7623: `gap.exceeds(zone)` | dip of an edge through a face: measured by `dip_depth`, else built | measured, if the bound has no rounding of its own; `dip_depth` (13683) then says a crossing, so it is built, unless the operands' own accuracies are as wide |
 | `faceface.rs` `dip_depth` | 13676: `own < zone`<br>13683: `proved.upper() < zone`<br>13683: `g.upper() < zone` | dip of an edge between two crossings: a touch, else a crossing | not thin: a crossing |
 | `faceface.rs` `spindle_pair` | 8197: `pair.apart_at_most() > zone` | two spindle tori: one surface, else crossed | one surface |
 | `contact.rs` `shallow_in_own_ball` | 4046: `depth + rounding_of_copies(size_of(&[q, c])).mm() < zone` | straight edge dipping into the ball its own face lies on | not thin |
@@ -75,8 +77,8 @@ refused. "Exactly the resolution" says how a length is read that is it to the la
 | `build.rs` `third_walls` | 636: `apart >= zone` | third wall at the end of a strip, too far off to go with it: refused | too far off |
 | `build.rs` `selected` | 1550: `b < zone`<br>1571: `gap < zone`<br>1589: `b < zone` | dropped piece beside a spline or a bent face: recorded as thin | not thin |
 | `build.rs` `selected` | 1739: `b < zone`<br>1740: `crate::guard::pair_depth(ops, dent.faces, toward) >= zone` | dent the result keeps open: named as thin | not thin |
-| `build/lens.rs` `lens` | 1390: `gap.upper() < tol` | face bounded by two edges: collapsed. The bound is the wider of the edges' records, at least the resolution, or beside two walls that cross as little as half of it | not collapsed |
-| `build/lens.rs` `chain_lens` | 1574: `gap.upper() < tol` | the same with a chain of edges on one side | not collapsed |
+| `build/lens.rs` `lens` | 1390: `gap.upper() < tol` | face bounded by two edges: collapsed. `tol` is the wider of the edges' records, at least the resolution, or beside two walls that cross as little as half of it | collapsed where a record makes `tol` wider than the resolution, else not |
+| `build/lens.rs` `chain_lens` | 1574: `gap.upper() < tol` | the same with a chain of edges on one side, each edge at its own `tol` | as `lens` |
 | `build/lens.rs` `crevice` | 1756: `off * (1.0 - gamma(8)) > summed + reach`<br>1803: `closed >= summed`<br>1803: `height * tilt >= summed`<br>1837: `bound < zone`<br>1860: `spread >= summed`<br>1863: `spread >= bar`<br>1908: `g < zone`<br>1915: `spread < walls_records(m, [f, across])` | crevice between two cylinders: shut, else left open | 1803, 1860, 1863: wide enough to stay open; 1837, 1908: not thin |
 | `build/lens.rs` `beside_fold` | 2015: `point_curve_gap(p, s, s_over, aim, budget, stop).ok()?.upper() >= zone`<br>2027: `curve_curve_gap(&c, &over, s, s_over, aim, budget, stop).ok()?.upper() < zone` | edge beside a fold of the crevice's face | not beside it |
 | `build/wafer.rs` `close` | 83: `height >= zone` | wafer under a lid: closed | stays |
@@ -124,7 +126,9 @@ These call sites pass the resolution or the reach on, and the comparison is made
 | every search that gives a bracket | `scx-surface` `gap.rs:147` `Bracket::exceeds` | lower bound `>`: over; upper bound `<=`: not over; else not told | not over, or not told |
 
 The Full check asks `Bracket::exceeds` with nothing on either side (`scx-check` `clearance.rs:82`, `:248`, `gaps.rs:793`,
-`:983`). A result with a part of exactly the resolution meets it at the allowance and stays undecided.
+`:983`). A result with a part of exactly the resolution meets it at the allowance. It stays undecided where the bracket
+straddles the allowance, its lower end at or under it and its upper end over it. An upper end at the allowance is decided:
+not over.
 
 ## The rest: one place or two
 
@@ -724,10 +728,10 @@ body keeps. By file:
 | Function | Comparison | Asks whether |
 |---|---|---|
 | `one_ball` | 313: `apart + g + h <= reach` | two faces are on one ball |
-| `sliver` | 800: `n poly.iter().enumerate() { let q = poly.get((i + 1) % n.max(1)).copied().unwrap_or(p); twice...` | a common part is a sliver |
+| `sliver` | 800: `0.5 * twice.abs() < reach * 0.5 * round` | a common part is a sliver |
 | `round_uv` | 870: `d <= reach` | a point is on a face read as a simple surface |
 | `on_other` | 926: `d <= reach` | a point is on the other face |
-| `walk_told` | 1119: `breaks.get(k + 1)) else { return false; }; let c = w1 / (w0 * w2).sqrt(); if !(c > 0.0 && c <...` | a turn closes on itself |
+| `walk_told` | 1119: `(turn - TAU).abs() * radius <= reach` | a turn closes on itself |
 | `turned_net` | 1172: `off <= reach` | a spline surface has its cylinder's rulings |
 | `on_both` | 1194: `da.max(db) <= reach` | a point is on both faces |
 | `copy_near` | 1275: `s.point(at).distance(p) <= reach` | a copy one period on is the same point |
