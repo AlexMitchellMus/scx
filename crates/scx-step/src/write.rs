@@ -654,7 +654,7 @@ pub struct Written {
 }
 
 impl Written {
-    /// The file and what in it is not certified: the only way to the file.
+    /// The file and what in it is not certified: for a split delivery see [`Self::into_point_files`].
     pub fn into_parts(self) -> (File, Provenance) {
         (self.file, self.provenance)
     }
