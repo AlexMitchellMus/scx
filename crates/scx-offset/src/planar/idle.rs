@@ -28,7 +28,7 @@
 //!   reading does for all of them.
 //! - **Touching.** The loop is on one side but for what the polygon's corners and the rounding leave open,
 //!   and the planes lean enough that what may be past it is a strip of the loop's plane less than [`ON`] of
-//!   a zone wide, in which there is no face. The point asked at is the middle of the corners, its own
+//!   a zone wide, too thin for a face but for the limit below. The point asked at is the middle of the corners, its own
 //!   rounding counted, and is well off each polygon touched. The full reading takes a corner of a polygon that
 //!   is within the zone of the plane onto it, and reads the polygon as above or below from there on: where
 //!   that leans little, wide of where it is. So how far such corners are off counts as well.
@@ -39,12 +39,24 @@
 //! is a whole number where those polygons close by themselves, which is asked for each solid. What
 //! rounding can do to each angle is summed with it; where that leaves the number open, or the polygons do
 //! not close, the plane is read in full too.
+//!
+//! - **Walls left out.** The full reading leaves out what a polygon square to the plane to [`SQUARE`] covers of
+//!   it. A tall one that leans less than that covers a strip, and there the full reading may miss stock, find a
+//!   face or refuse, though no polygon is near the plane (t2 1392D). Where the polygons it leaves
+//!   out may cover more than [`ON`] of a zone in all, the plane is read in full, wherever they are.
+//!
+//! What is left out is what this reasoning tells, not all that the full reading may do. Two limits are known. It joins
+//! points up to a zone apart: a line moved by more than 63 of 64 parts of that could bring a sample into
+//! the thin strip of a touch. And where it finds no place for a sample clear of the projected edges it takes
+//! the clearest, which may be in a strip as thin of a wall left out. No example of either is known.
+
+use std::cmp::Ordering;
 
 use scx_base::union_find;
 
 use super::{
     APART, BTreeMap, BTreeSet, Budget, CORNERS, Given, ON, OffsetError, Pl, Poly, RegionId, Ring,
-    SAME_DIR, Soup, Stop, Vec3, ZERO, canonical, get, read,
+    SAME_DIR, SQUARE, Soup, Stop, Vec3, ZERO, canonical, get, read,
 };
 
 /// The box of some corners.
@@ -83,6 +95,19 @@ struct Sheet<'a> {
     reach: Reach,
     pl: Pl,
     off: f64,
+}
+
+impl Sheet<'_> {
+    /// How wide a strip of `on` the polygon may cover where [`Soup::faces_on`] leaves it out as square to that, by the
+    /// same test; none where it does not. It is no longer along `on`'s normal than its box is across.
+    fn left_out(&self, on: &Pl) -> f64 {
+        let lean = self.pl.n.dot(on.n).abs();
+        if lean >= SQUARE {
+            return 0.0;
+        }
+        let across = (self.reach.hi - self.reach.lo).length();
+        across * (lean + 4.0 * f64::EPSILON) + 2.0 * self.off
+    }
 }
 
 /// How a loop stands to the raw offset.
@@ -144,21 +169,21 @@ fn planes_of(
 /// those whose first is on it.
 fn laid<'a>(
     planes: &[Pl],
-    rings: &[&'a Ring],
+    rings: impl ExactSizeIterator<Item = &'a Ring>,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Laid<'a>>, OffsetError> {
-    let mut firsts: Vec<Vec3> = Vec::with_capacity(rings.len());
-    walk(rings.iter(), budget, stop, |r| {
-        firsts.push(get(&r.pts, 0, ZERO));
+    let mut firsts: Vec<(&'a Ring, Vec3)> = Vec::new();
+    walk(rings, budget, stop, |r| {
+        firsts.push((r, get(&r.pts, 0, ZERO)));
     })?;
     let mut laid = Vec::new();
     for (on, pl) in planes.iter().enumerate() {
         let near = |p: Vec3| (pl.n.dot(p) - pl.c).abs() <= tol;
         let mut some: Vec<&'a Ring> = Vec::new();
-        walk(rings.iter().zip(&firsts), budget, stop, |(ring, &p)| {
-            some.extend(near(p).then_some(*ring));
+        walk(firsts.iter(), budget, stop, |&(ring, p)| {
+            some.extend(near(p).then_some(ring));
         })?;
         for ring in some {
             let mut all = true;
@@ -215,8 +240,7 @@ impl Soup {
         if planes.is_empty() {
             return Ok(planes);
         }
-        let rings: Vec<&Ring> = given.rings.iter().collect();
-        let on = laid(&planes, &rings, tol, budget, stop)?;
+        let on = laid(&planes, given.rings.iter(), tol, budget, stop)?;
         let idle = self.idle(given.out, &planes, &on, tol, budget, stop)?;
         let mut needs = vec![false; planes.len()];
         walk(on.iter().zip(idle), budget, stop, |(l, still)| {
@@ -267,11 +291,21 @@ impl Soup {
                 off,
             });
         }
+        let mut blind: Vec<bool> = Vec::with_capacity(planes.len());
+        for pl in planes {
+            let mut covered = 0.0;
+            walk(sheets.iter(), budget, stop, |s| covered += s.left_out(pl))?;
+            // Not the other way round: what is no number is too much.
+            blind.push(!matches!(
+                covered.partial_cmp(&(ON * tol)),
+                Some(Ordering::Less)
+            ));
+        }
         let open = self.open(budget, stop)?;
         let mut stands: Vec<Stands> = Vec::with_capacity(laid.len());
         for &Laid { ring, on } in laid {
             let pl = get(planes, on, Pl { n: ZERO, c: 0.0 });
-            stands.push(if open.contains(&ring.of) {
+            stands.push(if get(&blind, on, true) || open.contains(&ring.of) {
                 read(budget, 1, stop)?;
                 Stands::Cut
             } else {
@@ -551,7 +585,7 @@ mod tests {
         stop: &Stop,
     ) -> Result<Vec<bool>, OffsetError> {
         let planes = planes_of(rings, tol, budget, stop)?;
-        let on = laid(&planes, rings, tol, budget, stop)?;
+        let on = laid(&planes, rings.iter().copied(), tol, budget, stop)?;
         soup.idle(out, &planes, &on, tol, budget, stop)
     }
 
@@ -603,11 +637,11 @@ mod tests {
                 told(rings, &mut all, &stop).unwrap();
                 all.used()
             };
-            // The block's 24 corners by box and by edge, its 12 edges; then for each loop a unit, two and its
-            // corners to lay it, its box, the 6 sides, a unit and its corners and a unit; and one reading of the
-            // 6 sides for the two.
+            // The block's 24 corners by box and by edge, its 12 edges, its 6 sides for the one plane; then for each
+            // loop a unit, two and its corners to lay it, its box, the 6 sides, a unit and its corners and a unit;
+            // and one reading of the 6 sides for the two.
             let laying = 2 + 4;
-            let (block, each, reading) = (24 + 24 + 12, 1 + laying + 4 + 6 + 1 + 4 + 1, 6 + 24);
+            let (block, each, reading) = (24 + 24 + 12 + 6, 1 + laying + 4 + 6 + 1 + 4 + 1, 6 + 24);
             assert_eq!(used(&of[..1]), block + each + reading);
             // The second looks for its plane among one.
             assert_eq!(used(&of[..2]), block + 2 * each + 1 + reading);
@@ -1027,6 +1061,93 @@ mod tests {
         }
     }
 
+    /// A wall as tall as `h` that leans by `k` over a small box well inside the block (t2 1392D). Leaning less than
+    /// [`SQUARE`] it is left out by the full reading, which over the strip it covers finds no stock: a face,
+    /// or it refuses. No polygon is near, yet the plane is read. Upright, or leaning enough to be read, the wall
+    /// does nothing, and the plane is left out.
+    #[test]
+    fn a_tall_wall_that_leans_a_hair_is_not_left_to_the_boxes() {
+        let level = Pl { n: Vec3::Z, c: 0.0 };
+        for h in [1e5, 2e5, 1e6, 1e7] {
+            for k in [0.0, 8e-10, 9.99e-10, 1.001e-9, 1.2e-9] {
+                let raw = [(-10.0 * k, -10.0), (10.0, -10.0), (10.0, h), (k * h, h)];
+                let (x, x2) = (2e-10 * h, 6e-10 * h);
+                let small = [(x, -2.0), (x2, -2.0), (x2, 0.0), (x, 0.0)];
+                let mut soup = stock(&raw);
+                let rings = drawn(&small, [2.0, 8.0], &[0, 1, 2, 3], &BTreeMap::new());
+                soup.given = Some(Given { out: true, rings });
+                let leans = k > 0.0 && k < SQUARE;
+                let faces = if !leans || h < 2e5 {
+                    Some(0)
+                } else if h < 5e5 {
+                    None
+                } else {
+                    Some(1)
+                };
+                assert_eq!(faces_there(&soup, level), faces, "{h} {k}");
+                let (kept, _) = against_full(&soup, &format!("{h} {k}"));
+                let there = kept.iter().any(|p| p.n == level.n && p.c.abs() < 1e-9);
+                assert_eq!(there, leans || h < 2e5, "{h} {k}");
+            }
+        }
+    }
+
+    /// Two boxes on one level under or over a ridge of the block that both touch, their ends and the ridge
+    /// apart by about 63 of 64 parts of a zone, where the full reading joins them: to either side of that
+    /// limit, and of the whole zone. No plane left out holds a face, in as many as are drawn here.
+    #[test]
+    fn ends_joined_over_a_touch_are_read_alike() {
+        let mut draw = scx_base::hash::Rng::new(1392);
+        let mut some = move || draw.next_f64();
+        let mut told_there = 0;
+        for i in 0..RIDGES {
+            let (over, out) = (some() < 0.5, some() < 0.5);
+            let away = if over { 1.0 } else { -1.0 };
+            let near = [
+                0.0, 0.5, 0.96, 0.98, 0.984, 0.985, 0.99, 0.995, 0.999, 1.0, 1.001, 1.02,
+            ];
+            let mut gap = || near[(some() * 12.0) as usize] * 1e-5;
+            let (d, y, y2) = (gap(), gap(), gap());
+            let falls = [some(), some()].map(|r| scx_num::fmath::powf(10.0, -4.8 + 4.8 * r));
+            let ridge = 2.0 + (some() - 0.7) * 2e-7;
+            let top = 10.0;
+            let ends = [
+                (0.0, top + away * falls[0] * ridge),
+                (ridge, top),
+                (10.0, top + away * falls[1] * (10.0 - ridge)),
+            ];
+            let mut raw = ends.to_vec();
+            if over {
+                raw.extend([(10.0, 40.0), (0.0, 40.0)]);
+            } else {
+                raw.reverse();
+                raw.extend([(0.0, -20.0), (10.0, -20.0)]);
+            }
+            let boxed = |x: f64, x2: f64| [(x, 9.0), (x2, 9.0), (x2, top), (x, top)];
+            let own = BTreeMap::new();
+            let mut rings = drawn(&boxed(2.0, 8.0), [2.0, 8.0], &[2, 0, 1, 3], &own);
+            let other = [2.0 + y, 8.0 - y2];
+            for mut r in drawn(&boxed(0.5, 2.0 - d), other, &[2, 0, 1, 3], &own) {
+                for id in &mut r.ids {
+                    *id += 100;
+                }
+                rings.push(r);
+            }
+            if some() < 0.5 {
+                rings.rotate_left(6);
+            }
+            let mut soup = stock(&raw);
+            let tops = [&rings[0], &rings[6]];
+            told_there += usize::from(told(&soup, out, &tops, 1e-5) == [true; 2]);
+            soup.given = Some(Given { out, rings });
+            against_full(&soup, &format!("{i} {over} {out} {d:e} {y:e} {y2:e}"));
+        }
+        assert!(told_there > 100, "{told_there}");
+    }
+
+    /// How many ridges are drawn.
+    const RIDGES: u32 = 2_000;
+
     /// Such blocks drawn at random: under the box's top or over it, falling away from the line they touch it on
     /// by a few zones to the mm, with one to three bends, the faces going out or in. No plane left out holds a
     /// face, and many are left out whose block touches the box's top.
@@ -1255,6 +1376,31 @@ mod tests {
             }
         }
         assert!(told_in > 1000 && told_out > 300, "{told_in} {told_out}");
+    }
+
+    /// With one plane to ask about, the loops on planes of the raw offset are gathered as they are paid for.
+    #[test]
+    fn many_loops_beside_one_plane_are_paid_as_they_are_gathered() {
+        let one = level(0, [2.0, 8.0], 5.0);
+        let many: Vec<Ring> = (0..5 * CORNERS)
+            .map(|_| level(4, [0.0, 10.0], 10.0))
+            .collect();
+        let (plane, mut seen) = ([canonical_of(&one)], 0);
+        let mut short = Budget::new(1500);
+        let rings = many.iter().inspect(|_| seen += 1);
+        let made = laid(&plane, rings, 1e-6, &mut short, &Stop::new());
+        assert_eq!(
+            (made.err(), seen),
+            (Some(OffsetError::Exhausted), CORNERS + 1)
+        );
+    }
+
+    fn canonical_of(ring: &Ring) -> Pl {
+        let (n, c) = canonical(Pl {
+            n: ring.n,
+            c: ring.pts[0].dot(ring.n),
+        });
+        Pl { n, c }
     }
 
     /// A stop that comes while one long loop is walked is heard within [`CORNERS`] of its corners, and the
