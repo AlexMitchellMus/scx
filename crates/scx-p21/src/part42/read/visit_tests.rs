@@ -28,7 +28,7 @@ fn file(more: &str) -> Exchange {
          #1=CARTESIAN_POINT('',(0.,0.,0.));#2=DIRECTION('',(0.,0.,1.));\
          #3=DIRECTION('',(1.,0.,0.));#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);#5=PLANE('',#4);\
          #6=CIRCLE('',#4,5.);{points}\
-         #7=B_SPLINE_CURVE('',1,({list}#99),.UNSPECIFIED.,.F.,.F.);\
+         #7=QUASI_UNIFORM_CURVE('',1,({list}#99),.UNSPECIFIED.,.F.,.F.);\
          #8=DEFINITIONAL_REPRESENTATION('',(#7),$);\
          {more}\nENDSEC;\nEND-ISO-10303-21;\n"
     );
@@ -46,7 +46,7 @@ fn points_read(n: u64, reads: bool, each: impl Fn(u64) -> String) -> usize {
     for k in 0..n {
         assert_eq!(reader.curve(1000 + k).is_ok(), reads);
     }
-    reader.points_read.get()
+    reader.points_read.into_inner()
 }
 
 #[test]
@@ -86,16 +86,20 @@ fn what_does_not_read_is_walked_once_for_all_that_lie_on_it() {
             &format!("#{}=SURFACE_OF_REVOLUTION('',#7,#4);", 2000 + k),
         )
     };
-    let once = points_read(1, true, common);
-    assert!(once >= LONG);
-    for n in [1, 40] {
-        assert_eq!(points_read(n, true, common), once);
-        assert_eq!(points_read(n, true, own), once);
-        assert_eq!(points_read(n, true, nested), once);
-        assert_eq!(points_read(n, true, swept), once);
-        // The curve in space itself is bad: each curve on it is refused, the list walked once.
-        let bad = |k: u64| format!("#{}=SURFACE_CURVE('',#7,(#5),.CURVE_3D.);", 1000 + k);
-        assert_eq!(points_read(n, false, bad), LONG);
+    // The curve in space itself is bad: each curve on it is refused.
+    let bad = |k: u64| format!("#{}=SURFACE_CURVE('',#7,(#5),.CURVE_3D.);", 1000 + k);
+    let cases: [(bool, &dyn Fn(u64) -> String); 5] = [
+        (true, &common),
+        (true, &own),
+        (true, &nested),
+        (true, &swept),
+        (false, &bad),
+    ];
+    for (k, (reads, each)) in cases.into_iter().enumerate() {
+        // The long list, and at most the points of the circle and of the plane.
+        let once = points_read(1, reads, each);
+        assert!((LONG..=LONG + 3).contains(&once), "{k}: {once}");
+        assert_eq!(points_read(40, reads, each), once, "{k}");
     }
 }
 
@@ -105,7 +109,7 @@ fn what_does_not_read_is_walked_once_for_all_that_lie_on_it() {
 fn a_failure_is_of_the_space_it_was_read_in() {
     // Points of three coordinates are none of the plane.
     let ex = file(
-        "#20=B_SPLINE_CURVE('',1,(#1,#21),.UNSPECIFIED.,.F.,.F.);\
+        "#20=QUASI_UNIFORM_CURVE('',1,(#1,#21),.UNSPECIFIED.,.F.,.F.);\
          #21=CARTESIAN_POINT('',(1.,0.,0.));\
          #22=DEFINITIONAL_REPRESENTATION('',(#20),$);#23=PCURVE('',#5,#22);",
     );

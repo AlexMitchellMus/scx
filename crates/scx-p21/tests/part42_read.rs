@@ -1617,7 +1617,7 @@ fn a_bad_associated_item_is_named_and_costs_the_curve_nothing() {
         "#12=PCURVE('',#99,#21);",
         "#11=NO_SURFACE('');#12=PCURVE('',#11,#21);",
         "#11=SPHERICAL_SURFACE('',#4,-1.);#12=PCURVE('',#11,#21);",
-        "#11=B_SPLINE_SURFACE('',1,1,((#99,#99),(#99,#99)),.UNSPECIFIED.,.F.,.F.,.F.);\
+        "#11=QUASI_UNIFORM_SURFACE('',1,1,((#99,#99),(#99,#99)),.UNSPECIFIED.,.F.,.F.,.F.);\
          #12=PCURVE('',#11,#21);",
         "#11=RECTANGULAR_TRIMMED_SURFACE('',#11,0.,1.,0.,1.,.T.,.T.);#12=PCURVE('',#11,#21);",
         // The 2D curve: its representation or itself not there, or two of them.

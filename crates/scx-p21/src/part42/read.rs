@@ -185,7 +185,7 @@ pub struct Reader<'a> {
     cut: bool,
     /// How many points were read, each time counted.
     #[cfg(test)]
-    points_read: std::cell::Cell<usize>,
+    points_read: std::sync::atomic::AtomicUsize,
 }
 
 /// What reading a curve or a surface gave. A failure is kept as a result is: a large list with
@@ -650,7 +650,7 @@ impl<'a> Reader<'a> {
             unread_associated: BTreeSet::new(),
             cut: false,
             #[cfg(test)]
-            points_read: std::cell::Cell::new(0),
+            points_read: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -686,7 +686,8 @@ impl<'a> Reader<'a> {
     /// A `CARTESIAN_POINT`, each coordinate times its factor in `sp`.
     fn point_in(&self, id: u64, sp: Space) -> Result<P3> {
         #[cfg(test)]
-        self.points_read.set(self.points_read.get() + 1);
+        self.points_read
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let e = entity(self.ex, id)?;
         if e.name() != "CARTESIAN_POINT" {
             return refuse(

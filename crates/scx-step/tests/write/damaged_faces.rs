@@ -196,7 +196,7 @@ fn all_but(text: &str, whole: &Built, bad: &BTreeSet<u64>, opts: &ReadOptions, p
     );
 }
 
-const BAD: &str = "B_SPLINE_SURFACE('',1,1,((#999999,#999999),(#999999,#999999)),\
+const BAD: &str = "QUASI_UNIFORM_SURFACE('',1,1,((#999999,#999999),(#999999,#999999)),\
                    .UNSPECIFIED.,.F.,.F.,.F.)";
 
 fn kept() -> ReadOptions {
