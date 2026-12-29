@@ -72,7 +72,7 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{LoopId, PlanarError, Region, Segment, SegmentRef, touching_pairs};
+use scx_planar::{LoopId, PlanarError, Segment, SegmentRef, bounds_region, touching_pairs};
 use scx_ssi::SsiError;
 use scx_surface::{Procedural, SideMargins, Surface};
 
@@ -3367,7 +3367,7 @@ fn plane_loops_hold(body: &Brep, f: FaceId) -> Loops {
     if one && crate::polygons::convex_ring(&outer, res.zone().mm()) {
         return Loops::Hold;
     }
-    let read = Region::new(outer, holes, res);
+    let read = bounds_region(outer, holes, res);
     if read.is_ok() || touching_loops_hold(body, f) == Some(true) {
         return Loops::Hold;
     }
@@ -3660,6 +3660,8 @@ pub(crate) fn plane_loops_reading(
 
 #[cfg(test)]
 mod tests {
+    use scx_planar::Region;
+
     use super::*;
 
     fn p(x: f64, y: f64) -> Point2 {

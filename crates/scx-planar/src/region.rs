@@ -12,7 +12,7 @@ use scx_num::vector2d::Point2;
 use crate::cert::{IP, Iv, greater};
 use crate::contact::{Contact, Shape, contact, joint_reach, point_apart};
 use crate::error::{Degenerate, LoopId, PlanarError, SegmentRef};
-use crate::segment::{Moved, Segment};
+use crate::segment::{Moved, Segment, SegmentKind};
 use crate::sources::SourceMap;
 use crate::winding::{orientation, signed_area, winding};
 
@@ -1209,6 +1209,78 @@ fn candidate_pairs_until<E>(
             .map(|pair| go_on().map(|()| pair))
             .collect(),
     }
+}
+
+/// The share of the resolution that rounding may take off a gap of exactly the resolution: a few
+/// steps of a coordinate of 1e5 mm.
+const LAST_DIGITS: f64 = 4.0e-6;
+
+/// Whether `outer` and `holes` bound a region ([`Region::new`]), where one corner of a loop exactly the
+/// resolution off a straight side of another is apart from it, whichever way the last digits of their
+/// places fell: only what is nearer than the resolution touches. Loops that come so near along a
+/// stretch, at an arc or with two corners are judged as [`Region::new`] judges them: a body with two
+/// vertices within the resolution of each other is no good one.
+///
+/// # Errors
+///
+/// [`Region::new`]'s.
+pub fn bounds_region(
+    outer: Vec<Segment>,
+    holes: Vec<Vec<Segment>>,
+    res: Resolution,
+) -> Result<(), PlanarError> {
+    let kept = (!holes.is_empty()).then(|| (outer.clone(), holes.clone()));
+    let touch = match Region::new(outer, holes, res) {
+        Err(e @ PlanarError::Touching { a, b }) if a.in_loop != b.in_loop => e,
+        read => return read.map(|_| ()),
+    };
+    let (Some((outer, holes)), Some(under)) =
+        (kept, Resolution::new(res.zone() * (1.0 - LAST_DIGITS)))
+    else {
+        return Err(touch);
+    };
+    if !one_corner_near(&outer, &holes, res)? {
+        return Err(touch);
+    }
+    Region::new(outer, holes, under)
+        .map(|_| ())
+        .map_err(|_| touch)
+}
+
+/// Whether the loops touch at one corner of one of them alone, between straight sides.
+fn one_corner_near(
+    outer: &[Segment],
+    holes: &[Vec<Segment>],
+    res: Resolution,
+) -> Result<bool, PlanarError> {
+    let near = res.zone().mm() * (1.0 + LAST_DIGITS);
+    let segment = |r: SegmentRef| match r.in_loop {
+        LoopId::Outer => outer.get(r.segment),
+        LoopId::Hole(i) => holes.get(i).and_then(|l| l.get(r.segment)),
+    };
+    let mut corner: Option<Point2> = None;
+    for (a, b) in touching_pairs(outer.to_vec(), holes.to_vec(), res)? {
+        let (Some(x), Some(y)) = (segment(a), segment(b)) else {
+            return Ok(false);
+        };
+        let straight = |s: &Segment| matches!(s.kind(), SegmentKind::Line);
+        if a.in_loop == b.in_loop || !straight(x) || !straight(y) {
+            return Ok(false);
+        }
+        for (p, on) in [(x.start(), y), (x.end(), y), (y.start(), x), (y.end(), x)] {
+            if off_line(p, on) <= near && *corner.get_or_insert(p) != p {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(corner.is_some())
+}
+
+/// How far `p` is from the straight segment `on`.
+fn off_line(p: Point2, on: &Segment) -> f64 {
+    let (from, along) = (on.start(), on.end() - on.start());
+    let t = ((p - from).dot(along) / along.dot(along)).clamp(0.0, 1.0);
+    (from + along * t).distance(p)
 }
 
 /// The pairs of segments of `outer` and `holes` that touch without crossing

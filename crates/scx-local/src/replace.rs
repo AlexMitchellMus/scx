@@ -103,7 +103,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{Boundary, ParamAxis};
-use scx_planar::{LoopId, PlanarError, Region};
+use scx_planar::{LoopId, PlanarError, Region, bounds_region};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, GivenPcurve, Intersection, IntersectionCurve};
 use scx_ssi::general::{self, End, Ends, NodeKind, OnSurface};
@@ -186,6 +186,7 @@ mod socket_corner;
 mod split;
 mod step;
 mod touch;
+mod touch_corner;
 mod turned;
 mod turned_arc;
 #[cfg(test)]
@@ -2330,7 +2331,7 @@ fn plane_holds(face: Face<'_>, crossings: Crossings, res: Resolution) -> Result<
         return Ok(true);
     }
     let outer = loops.remove(0);
-    match Region::new(outer, loops, res) {
+    match bounds_region(outer, loops, res) {
         Err(PlanarError::Crossing { a, b } | PlanarError::Touching { a, b })
             if a.in_loop == b.in_loop =>
         {
@@ -2347,7 +2348,7 @@ fn plane_holds(face: Face<'_>, crossings: Crossings, res: Resolution) -> Result<
             | PlanarError::HoleOutside { .. }
             | PlanarError::HoleInHole { .. },
         ) if crossings == Crossings::Refused => Err(ReplaceRefusal::LoopsCross { face: f }.into()),
-        Ok(_) | Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) => Ok(true),
+        Ok(()) | Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) => Ok(true),
         Err(_) => Ok(false),
     }
 }
@@ -6116,7 +6117,9 @@ impl Work<'_, '_> {
         let into = self.round_sides(v)?;
         let mut cands: Vec<Candidate> = Vec::new();
         // The corner's edges, where four or more faces meet ([`shared_corner`]).
-        let many = faces.len() > 3;
+        // A corner of planes that parts from the line it touched is no longer one ([`touch_corner`]).
+        let was = |f: FaceId| body.face(f).map(Face::surface);
+        let many = faces.len() > 3 && !touch_corner::parts(vx, was, |f| self.surface(f), self.tol);
         let mut edges: Vec<CornerEdge> = Vec::new();
         for e in round {
             let id = e.id();

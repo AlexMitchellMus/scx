@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`).
 
-**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 629 (629 with a doc comment)
+**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 630 (630 with a doc comment)
 
 ### Entry-point functions
 
@@ -19,6 +19,7 @@
 | `scx_planar::boolean_chorded` | `fn boolean_chorded(a: &[&Region], b: &[&Region], op: RegionOp, res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<Vec<RegionPiece>, RegionBooleanError>` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | `boolean` for operands that may have cubics and Béziers. |
 | `scx_planar::boolean_with_sources` | `fn boolean_with_sources(a: &[&Region], b: &[&Region], op: RegionOp, res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<Vec<RegionPiece>, RegionBooleanError>` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | `boolean_chorded` with the source of every answer segment (`RegionPiece::sources`): the segments of the operands it lies on, each marked whole where the answer's segment is all of it. |
 | `scx_planar::boolean_with_sources_points` | `fn boolean_with_sources_points(a: &[&Region], b: &[&Region], op: RegionOp, (res, points): (Resolution, Resolution), budget: &mut Budget, stop: &Stop) -> Result<Vec<RegionPiece>, RegionBooleanError>` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | `boolean_with_sources` whose point tests the resolution leaves on a boundary are decided at `points`, a finer band, where they can be: a piece of the arrangement whose middle is within the resolution of an operand's boundary, and neither end proved clear of it, lies on the side of that boundary its middle is proved on, more than `points` from it. |
+| `scx_planar::bounds_region` | `fn bounds_region(outer: Vec<Segment>, holes: Vec<Vec<Segment>>, res: Resolution) -> Result<(), PlanarError>` | [region.rs](../../crates/scx-planar/src/region.rs) | Whether `outer` and `holes` bound a region (`Region::new`), where one corner of a loop exactly the resolution off a straight side of another is apart from it, whichever way the last digits of their places fell: only what is nearer than the resolution touches. |
 | `scx_planar::bridge::bridge` | `fn bridge(left: &Seg2, right: &Seg2, up: Vec2, below: f64, res: Resolution) -> Result<Bridge, BridgeError>` | [bridge.rs](../../crates/scx-planar/src/bridge.rs) | `left` and `right` cut back to the line touching both from `up`'s side, the face `below` that line (zero: on it). Each wall is one line or one arc. Two points within the resolution's zone are one. |
 | `scx_planar::buffer` | `fn buffer(seg: &Seg2, radius: f64) -> Result<Vec<Region2>, BufferError>` | [buffer.rs](../../crates/scx-planar/src/buffer.rs) | The points within `radius` of `seg`, its ends rounded, as loose regions whose union they are: exact lines and arcs. The regions overlap; a planar boolean joins them. |
 | `scx_planar::bulge_arc` | `fn bulge_arc(from: Vertex, to: Point2) -> core::result::Result<Seg2, BulgeError>` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | The arc a polyline edge from `from` to `to` with `bulge` makes, for bounds and validation: its centre, radius, start angle and signed sweep (`4 atan b`). |
@@ -831,6 +832,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_planar::boolean_chorded` | `boolean_chorded` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::boolean_with_sources` | `boolean_with_sources` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::boolean_with_sources_points` | `boolean_with_sources_points` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::bounds_region` | `bounds_region` | [region.rs](../../crates/scx-planar/src/region.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::buffer` | `buffer` | [buffer.rs](../../crates/scx-planar/src/buffer.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::bulge_arc` | `bulge_arc` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::bulged_bounds` | `bulged_bounds` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
