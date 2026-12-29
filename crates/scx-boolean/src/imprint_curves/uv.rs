@@ -734,31 +734,33 @@ fn once_met(
 type Pay<'a> = &'a mut dyn FnMut(usize) -> Result<(), BooleanError>;
 
 /// The work of one read of `surface` over `uv`: the patches of a net there, or how much of a
-/// definition the read goes over ([`Surface::box_work`]). `None` where it is too much for one read.
+/// definition the read goes over ([`Surface::box_work`]). `None` where it is too much for one read,
+/// and where nothing is read since a net's copies cannot be told.
+///
+/// Patches are counted over the ranges the enclosures read `uv` at ([`Surface::jet_parts`]), not
+/// over its exact copies: far along a period a range so narrow that it is one place is read at two,
+/// a rounding of the way back apart, with all the knots between them.
 fn surface_work(surface: &Surface, uv: Extent2d) -> Option<usize> {
-    let net = match surface {
-        Surface::Nurbs(n) => n,
-        Surface::Procedural(p) => match p.exact_shared_net() {
-            Some(n) => n,
-            None => return Some(1 + surface.box_work(uv)).filter(|n| *n <= SPANS),
-        },
+    let p = match surface {
+        Surface::Nurbs(_) => return surface.jet_parts(uv, BESIDE_SPANS),
+        Surface::Procedural(p) => p,
         _ => return Some(1),
     };
-    let along = |axis: ParamAxis, t: Ivl| {
-        let knots = net.knots(axis);
-        // a range past the net's ends is read on its own copies of it
-        net.own_parts(axis, t).map_or(knots.len(), |parts| {
-            let inner = |t: &Ivl| {
-                let from = knots.partition_point(|k| *k <= t.lo);
-                1 + knots.partition_point(|k| *k < t.hi).saturating_sub(from)
-            };
-            parts.iter().map(inner).sum()
-        })
+    let Some(net) = p.exact_shared_net() else {
+        return Some(surface.box_work(uv).saturating_add(1)).filter(|n| *n <= SPANS);
     };
+    // its partials are read over the net's ranges, its box over those of its own domain
+    let net = Surface::Nurbs(net.clone());
     let (u, v) = (uv.x_interval(), uv.y_interval());
-    let n = along(ParamAxis::U, Ivl::new(u.min(), u.max()))
-        .saturating_mul(along(ParamAxis::V, Ivl::new(v.min(), v.max())));
-    (n <= BESIDE_SPANS).then_some(n)
+    let mut boxed = 0_usize;
+    for (u0, u1) in surface.parts_read(ParamAxis::U, u.min(), u.max())? {
+        for (v0, v1) in surface.parts_read(ParamAxis::V, v.min(), v.max())? {
+            let part = Extent2d::from_bounds(u0, v0, u1, v1)?;
+            boxed = boxed.saturating_add(net.jet_parts(part, BESIDE_SPANS)?);
+        }
+    }
+    let read = net.jet_parts(uv, BESIDE_SPANS)?.max(boxed);
+    (read <= BESIDE_SPANS).then_some(read)
 }
 
 /// Whether two curves on `surface` are proved to keep within `coin` of each other from the meet
@@ -2435,6 +2437,10 @@ mod tests {
     use scx_num::frame::{Frame2, Sense};
     use scx_num::units::Length;
     use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::blend::{
+        Blend, BlendNet, NetFit, NetParts, Section, Side, Size, SpanClaim, Support, Undecided,
+    };
+    use scx_surface::{BlendSurface, Procedural};
 
     use super::*;
 
@@ -4055,6 +4061,182 @@ mod tests {
             assert!(paid.iter().all(|p| *p <= BESIDE_SPANS), "{n}: {paid:?}");
             let most = paid.into_iter().max().unwrap();
             assert_eq!(most > n * n / 3, taken, "{n}: {most}");
+        }
+    }
+
+    /// A cylinder's wall as a net of `n + 4` spans with a period along `axis`, `n` of its knots
+    /// within 6e-11 of each other just under the parameter 0.25.
+    fn crowded(n: usize, axis: ParamAxis) -> NurbsSurface<3> {
+        let mut at = vec![0.1];
+        at.extend((1..=n).map(|i| 0.25 - 8e-11 + 6e-11 * i as f64 / n as f64));
+        at.extend([0.6, 0.9, 1.1]);
+        let round = |u: f64| {
+            // the last place is the first one again, to the bit
+            let turn = if u == 1.1 { 0.0 } else { u - 0.1 };
+            let (sin, cos) = scx_num::fmath::sin_cos(TAU * turn);
+            [cos, sin]
+        };
+        let ends = |mut t: Vec<f64>| {
+            t.insert(0, t[0]);
+            t.push(t[t.len() - 1]);
+            KnotVector::new(1, t).unwrap()
+        };
+        let (m, along, across) = (at.len(), ends(at.clone()), ends(vec![0.0, 1.0]));
+        let place = |i: usize, z: f64| {
+            let [x, y] = round(at[i]);
+            [x, y, z]
+        };
+        let (ku, kv, net) = if axis == ParamAxis::U {
+            let points = (0..m)
+                .flat_map(|i| [place(i, 0.0), place(i, 1.0)])
+                .collect();
+            (along, across, scx_nurbs_surface::Net::new(m, 2, points))
+        } else {
+            let points = [0.0, 1.0]
+                .into_iter()
+                .flat_map(|z| (0..m).map(move |i| (i, z)));
+            let points = points.map(|(i, z)| place(i, z)).collect();
+            (across, along, scx_nurbs_surface::Net::new(2, m, points))
+        };
+        let net = NurbsSurface::new(ku, kv, net.unwrap(), None).unwrap();
+        net.with_period(axis).unwrap()
+    }
+
+    /// The lines `off` 0 and 3e-6 along the other direction, `at` along `axis`.
+    fn across(axis: ParamAxis, at: f64) -> [Curve2; 2] {
+        [0.0, 3e-6].map(|off| {
+            let (o, d) = if axis == ParamAxis::U {
+                (Point2::new(at, off), Vec2::new(0.0, 1.0))
+            } else {
+                (Point2::new(off, at), Vec2::new(1.0, 0.0))
+            };
+            Curve2::Line(Line2::new(o, d).unwrap())
+        })
+    }
+
+    /// The place 1048576.25 along a period of 1. What encloses the next number begins here, and is
+    /// read from its exact copy to a rounding below it.
+    const FAR: f64 = 1_048_576.25;
+
+    /// Many periods along a net a place is read a rounding off its exact copy, with every knot
+    /// between the two: the read is paid by what it goes over, or not made. In both directions; the
+    /// exact copy itself and a place two numbers on are one patch.
+    #[test]
+    fn a_place_many_periods_along_is_paid_by_what_is_read() {
+        let r = [0.25, 0.75];
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for patches in [9, 255, 256, 257, 8193] {
+                let surface = Surface::Nurbs(Arc::new(crowded(patches - 1, axis)));
+                let (made, paid) = told(&across(axis, FAR.next_up()), &surface, r, usize::MAX);
+                let taken = patches <= BESIDE_SPANS;
+                let made = made.unwrap();
+                // among knots 2e-13 apart the box is wider than the coincidence: read, and not told
+                assert!(
+                    made == (patches == 9),
+                    "{axis:?} {patches}: {made} {paid:?}"
+                );
+                // the line's place and then the surface there, or no more than the four lines
+                if taken {
+                    assert_eq!(paid[..2], [1, patches], "{axis:?} {patches}");
+                } else {
+                    assert_eq!(paid, [1; 4], "{axis:?} {patches}");
+                }
+                for near in [0.25, FAR.next_up().next_up()] {
+                    let (made, paid) = told(&across(axis, near), &surface, r, usize::MAX);
+                    assert!(made.unwrap(), "{axis:?} {patches} {near}");
+                    assert!(paid.iter().all(|p| *p == 1), "{axis:?} {near}: {paid:?}");
+                }
+            }
+            // a grant for the line and all but one of the patches ends it before the read
+            let surface = Surface::Nurbs(Arc::new(crowded(254, axis)));
+            let [a, b] = across(axis, FAR.next_up());
+            let (mut budget, stop) = (Budget::new(255), Stop::new());
+            let (t, found) = ([span(0.0, 1.0); 2], r.map(|t| (t, t)));
+            let cut = once_met([&a, &b], t, &surface, &found, 1e-5, &mut budget, &stop);
+            assert!(matches!(cut, Err(BooleanError::Exhausted { .. })));
+            assert_eq!(budget.used(), 256);
+        }
+    }
+
+    /// A round's face whose net is the wall of [`crowded`] with `n` crowded knots, each three times.
+    fn crowded_round(n: usize) -> Surface {
+        let plane = |z: Vec3| {
+            let frame = Frame::new(Point3::ORIGIN, z, Vec3::X).unwrap();
+            let rail = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+            Support::new(
+                Arc::new(Surface::Plane(Plane::new(frame))),
+                Side::Front,
+                Curve2::Line(rail),
+            )
+        };
+        let spine = scx_curve::Line::new(Point3::new(0.0, 1.0, 1.0), Vec3::X).unwrap();
+        let round = Blend::new(
+            [plane(Vec3::Z), plane(Vec3::Y)],
+            Curve::Line(spine),
+            Size::Constant(Length::from_mm(1.0)),
+            Section::Circle,
+        );
+        let wall = crowded(n, ParamAxis::U);
+        let at = &wall.knots(ParamAxis::U)[1..n + 5];
+        let (mut rows, mut knots) = (Vec::new(), vec![at[0]]);
+        for (i, u) in at.iter().enumerate() {
+            knots.extend([*u; 3]);
+            let place = |k: usize| wall.points().points()[2 * k];
+            if i > 0 {
+                let [p, q] = [place(i - 1), place(i)];
+                let part = |t: f64| [0, 1].map(|k| p[k] + (q[k] - p[k]) * t);
+                rows.extend([part(1.0 / 3.0), part(2.0 / 3.0)]);
+            }
+            let [x, y, _] = place(i);
+            rows.push([x, y]);
+        }
+        knots.push(at[n + 3]);
+        let points = rows
+            .iter()
+            .flat_map(|[x, y]| [0.0, 0.5, 1.0].map(|z| [*x, *y, z]));
+        let points = scx_nurbs_surface::Net::new(rows.len(), 3, points.collect()).unwrap();
+        let weights = scx_nurbs_surface::Net::new(rows.len(), 3, vec![1.0; 3 * rows.len()]);
+        let net = NurbsSurface::new(
+            KnotVector::new(3, knots).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            points,
+            Some(weights.unwrap()),
+        );
+        let claim = SpanClaim::Unproven {
+            sampled: 0.0,
+            why: Undecided::Sampled,
+        };
+        let net = BlendNet::from_parts(NetParts {
+            blend: round.unwrap(),
+            tolerance: 1e-6,
+            fit: NetFit::Exact,
+            joints: Vec::new(),
+            claims: vec![claim; n + 3],
+            net: net.unwrap().with_period(ParamAxis::U).unwrap(),
+            revolved: None,
+            reserve: None,
+        });
+        Surface::Procedural(Arc::new(
+            Procedural::new(BlendSurface::from(net.unwrap())).unwrap(),
+        ))
+    }
+
+    /// The same for a round's face, which is its net: a knot there three times is one.
+    #[test]
+    fn a_rounds_face_is_paid_as_its_net_is_read() {
+        let at = |u: f64| Extent2d::from_bounds(u, 0.25, u, 0.25).unwrap();
+        for patches in [9, 255, 256, 257] {
+            let face = crowded_round(patches - 1);
+            let wide = Extent2d::from_bounds(FAR, 0.25, FAR.next_up(), 0.25).unwrap();
+            let work = surface_work(&face, wide);
+            assert_eq!(
+                work,
+                (patches <= BESIDE_SPANS).then_some(patches),
+                "{patches}"
+            );
+            for near in [0.25, 0.3, FAR.next_up().next_up().next_up()] {
+                assert_eq!(surface_work(&face, at(near)), Some(1), "{patches} {near}");
+            }
         }
     }
 
