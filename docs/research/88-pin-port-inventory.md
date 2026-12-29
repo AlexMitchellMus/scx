@@ -176394,10 +176394,10 @@ scx-local `replace/seam_end.rs`, on PF9303 slice 2.
 ## PF10282 and PF10947 as built (12-28): two large bars a hair apart, wherever their seams lie
 
 - **The section** (PF10282, issue #804). Two bars of radius 5000 crossing square with their axes 1e-6 apart take 5072 cubics in closed form (`scx-ssi`, `analytic/crossing.rs`), and the pair was given up past 4096. The general method then closed a neck 0.2 mm wide into a node: a third face, edges recorded 0.13 mm off their walls, or a refusal, unless both seams passed over the necks. `MOST` is a stop for halvings that do not end and no accuracy: each cubic is proved as before. It is 32768 now, strict, and counts the parts dropped outside the extents too.
-- **A seam over a neck** (PF10947). At a neck the two walls pass each other by the axes' distance, so a seam there dips through the other wall by less than the tolerance, between two crossings `2 sqrt(2 r d)` apart: 0.2 mm at a radius of 5000. The line intersector reads that as one touch. The section crosses the seam at both places, and the seam ran on uncut through the piece the other bar takes away: the full check found the loops crossing, at every size. The seam is now cut at both crossings, each proved from the line's closed-form roots, where the section's branches pass farther apart than the tolerance and the ruling crosses them on both sides (`scx_ssi::analytic::seam_crossed`, read in `contact`), only for a seam with a touch on the other wall and its two fins on one face. No seam is moved. Axes a rounding apart, which may be read as meeting, are left as they were.
+- **A seam over a neck** (PF10947). At a neck the two walls pass each other by the axes' distance, so a seam there dips through the other wall by less than the tolerance, between two crossings `2 sqrt(2 r d)` apart: 0.2 mm at a radius of 5000. The line intersector reads that as one touch. The section crosses the seam at both places, and the seam ran on uncut through the piece the other bar takes away: the full check found the loops crossing, at every size. The seam is now cut at both crossings, each proved from the line's closed-form roots, where the section's branches pass farther apart than the tolerance and the ruling crosses them on both sides, only for a seam with a touch on the other wall and its two fins on one face. No seam is moved. `scx_ssi::analytic::seam_crossed`, which says so, is asked since PF9974 only for walls that lean by a sine of 0.01 or less; `own_crossing::seam_past` reads the seams of steeper ones (that section). Axes a rounding apart, which may be read as meeting, are left as they were.
 - Counted: 752 cubics at a radius of 5, 5072 at 5000, 27,674 at 500,000, at the resolution 1e-5. A radius of 500,000 with the axes leaning 0.3 is still given up, as before, for a proof that does not close.
 - Left: where the closed form gives a pair up, the general method can still join two branches a neck apart and record the edges that wide.
-- Tests: scx-ssi `large_rods_a_hair_apart_have_one_loop`, `a_ruling_is_crossed_on_both_sides_of_a_neck_or_not_at_all`; scx-boolean `large_bars_a_hair_apart_have_one_common_body_at_every_seam`, `a_seam_over_the_neck_of_two_bars_is_cut_at_both_crossings` (both with the full check). sampled: none. retries: none. slow-downs: a Boolean of the two bars takes 5.76e9 instructions, 0.5 s, most of it the curve's images on the two walls, certified; where the general method built or refused the pair it was 2.9e9 to 4.4e9. With a seam between the two branches, not crossed, the section goes almost once round that wall and is fitted there: 1e11 to 2.5e11 at a radius of 5000, 5.7e8 at 5; row PF11013 is on that.
+- Tests: scx-ssi `large_rods_a_hair_apart_have_one_loop`, `a_ruling_is_crossed_on_both_sides_of_a_neck_or_not_at_all` (now `own_crossing::tests::a_seam_is_crossed_on_both_sides_of_a_neck_or_not_at_all`, on the same rulings); scx-boolean `large_bars_a_hair_apart_have_one_common_body_at_every_seam`, `a_seam_over_the_neck_of_two_bars_is_cut_at_both_crossings` (both with the full check). sampled: none. retries: none. slow-downs: a Boolean of the two bars takes 5.76e9 instructions, 0.5 s, most of it the curve's images on the two walls, certified; where the general method built or refused the pair it was 2.9e9 to 4.4e9. With a seam between the two branches, not crossed, the section goes almost once round that wall and is fitted there: 1e11 to 2.5e11 at a radius of 5000, 5.7e8 at 5; row PF11013 is on that.
 
 ## PF10281 as built (12-28), #803: a small round's rails are tangent as far as their coordinates say
 
@@ -177442,6 +177442,97 @@ A curved wall tapered inward past its least radius of curvature, and one just sh
 - **Left of step 3:** faces from a curved trace, several middle faces, leaning walls that run together, split walls in a call of several asks.
 - Tests: `full_split_walls.rs`, `full_round/tracing.rs`. sampled: none, the trace claims nothing between its stations and no body rests on it. retries: none.
 
+## PF9974 as built (2026-12-27, #708, for #698)
+
+- A cylinder's seam is a line of its own surface's making. Where it dips into a crossing cylinder by less than the resolution it was read as touching it,
+  though the section's two branches may cross it a millimetre apart, and the imprint's loops did not close.
+- **One reading, before anything is traced** (`own_crossing::seam_past`): every generator passes the other axis at one height along the axes' common normal, and the section turns back
+  at the generator that just touches the other wall. The seam cuts the section twice, or clears it, where it stands off that generator by more than the resolution; else it is a touch, as before.
+  Which cylinder is thicker, and the operands' order, do not enter. `contact.rs` keeps both crossings or drops the touch, `faceface.rs` drops the stretch between.
+- **Beside a neck** (two branches passing close by each other) or a node (two walls whose crests meet): the node is on the seam where the seam's line, or its crossings, are within the reach of it. A crossing
+  counts as off it only where its enclosure is, measured from the middle of the dip too, where the other wall's seam may pass. `Cuts` says as well whether the neck is open (wider than the reach, and no corner). Only then is the
+  tracer told that the branches part there (`RimCrossing::Through::parted`), and it does not ask again how they bend (`TouchEnd::is_between`). At a closed neck the node stays an end.
+- **Bars that touch at one neck and pass each other at the other** (radii `w` and axes `d` apart, `w = d`): which section they are given goes by their size and place, so the seam is read as `analytic::necks` says the pair is
+  answered, by each closed form's own test and in their order; `the_necks_of_two_bars_are_as_their_section_is_given` holds a size of each against the answer itself.
+  *The tee* (`nodal::tee_of`), two lobes that cross in one node, where the rounding of the touch is small beside `w`: r 0.05 at `w` 1e-6, r 5 at 4e-6. *Two ellipses that cross at both necks* (`quadric::one_inscribed`), where
+  it is not and one sphere is inscribed in both walls to the resolution: r 5 at 1e-6. *Traced*, where neither holds: r 5 at 8e-6 with the touch 1e-12 off. The eight pairs main builds at r 5, `w` 1e-6 are the second: read
+  against the walls, a seam on the open neck cleared the section and the corner there was lost, `a section of f0 and f0 ends at no merged point`.
+  Still open, as before this row: with a seam elsewhere many of these pairs are refused, by that message or by `the pcurve writer refused a traced loop`.
+- **Two nodes are said only of a section given as two nodes.** `analytic::necks` had said so where one sphere is inscribed in both walls, before the ellipses were made; over a short wall their planes, branch points or
+  clipping may still decline, and the pair is traced. It now asks the closed form itself, over the faces' own extents, and once more at their widest edge or vertex: paid and polled before it is asked. Else the walls are read as
+  stored. Walls parallel to the resolution over either's extent are said to be that alone (`Necks::Along`), in either order, and no seam is told there.
+- **The two walls' seams at one neck are read together** (`OwnCrossings::seam_past`). Square bars never need it; on bars that lean by a few degrees the two seams run within the resolution of each other for a tenth of a millimetre, and each was read
+  alone. A crossing within the resolution of an end of the seam's edge, or two that are one past each end, is no place of its own: nothing is told. A crossing on the other wall's seam, where that one is a touch, is kept, but the stretch
+  between the two crossings is not said to be inside the other wall. A seam within the resolution of the other wall up to both its ends is not said to clear it.
+- **Two seams that cross the section at one point.** Two bars of one radius crossing square, both seams at one angle beside the node, either way round: the two seams and a branch of the section meet in one point. Where the seams dip by less
+  than the resolution (at r 1, up to 0.256 degrees) each is held apart from the other bar's wall but for its own two crossings (PF9121), and at that point the other seam was taken for a part of the wall: the point was on neither seam, and the
+  common part and the union were refused (`imprint_loops`, `classify_seeds`). A crossing within the resolution of a crossing of the other seam is now on both (`OwnCrossings::cross_at_one`), when contacts are made and when they are merged.
+- **Table of equal bars with the seams near one angle**, 25,840 rows in each of Prove and Sample: r 0.2, 1, 4 and 12; seams from 0.001 to 2 degrees beside the node, the other the same or up to three resolutions from it along the wall, either way round;
+  common part, union, both orders of a cut, and two bores in a block; with 3,440 rows of seams all round the wall, bars nearly of one size and unlike ones. Newly clean 2,526, none lost, volumes within 2e-10 of the integral's (bores that break out of the block are compared with main's alone).
+  Left as before: at r 0.2 with one seam 3.5e-6 mm from the node, 24 rows with two points nearer each other than the resolution and five cuts whose halves are read as touching; and six cuts (r 0.2 and 1) refused at the volume. Cuts of equal bars fall in two halves that touch at the nodes, which the check reports.
+- **Table of leaning bars**, 64,512 cells: a short bar and one that leans to it by 0.02, 0.05, 0.3 and 1 rad; r 2e-4, 0.005, 0.05 and 5; radii 1e-6 and 4e-6 apart, axes 1e-6 to 4e-6; seams at each neck and beside it; three operations in both orders; most in Sample.
+  Clean on main and now 40,379, newly clean 1,591 (1,433 refused on main, 158 flagged), no clean cell of main lost, and no clean volume farther from the integral than main's worst of that size and lean. 528 that main refuses are
+  built with a finding, 1,045 that it flags are refused. Without the joint reading 127 clean cells of main were refused, 117 of them at r 2e-4, where the resolution is a twentieth of the radius.
+- **Walls nearly of one size** whose section comes from their axes have their seams read from the axes too, not off the stored line, as equal ones are (PF10092): 1e5 out a rounding of the coordinates is as large as the gap at the necks.
+- **Exactly the resolution apart**: walls of 5 and 5.00002, axes 1e-5 apart, whose section has a point at the lower neck. A seam there is not said to clear it.
+- **A seam beside the touch**: a bar of 5 less one of 4.9999, axes 1e-4 apart. As stored the walls miss each other by 2.3e-16 there, so the two ends of what is left stand 9.7e-8 apart: one point, and the check says `VertexNotManifold`,
+  as before at every seam but those 5e-5 beside the touch. There two arcs of the section, their ends 5e-5 apart, had been joined at a vertex on the seam, 3.5e-5 from either, and the body passed for clean. That seam no longer takes the touch's place.
+- **What stays of PF10947:** `scx_ssi::analytic::seam_crossed` and `Pair::ruling_crossed`, for walls that lean by a sine of 0.01 or less, which `seam_past` does not read: two rods across each other at half a degree, one 1e-6 higher, were refused without it. For steeper ones `seam_past` reads the seams they read, and those that touch nothing or run on over the neck. PF10947's
+  tests of bodies are as they were; its test of rulings asks `generator_past` now. Its closed form and the limit on parts (PF10282) stay.
+- **A corner** (`CORNER` in `touch_end.rs`): a neck whose bend is under `2 FIT / THETA_MAX^2`, 69.4 resolutions, is one node. A step of the march on a bend r is `THETA_MAX r` long and the trace may lie `FIT` of the resolution off
+  on either side, so under that radius a step's direction is known to less than the step turns. This is derived for the branches' shape only (the findings seen went up to a bend of 6e-4 mm). The survey's
+  solves that end undecided at such necks (seen up to 5e-4) are only measured to be covered.
+- **Roundings.** For axes apart the height of a crest is known as the tracer knows it (`height_rounding`); where that moves branches of unlike radii by more than the reach the seam stays a touch. Walls of stored-equal radii
+  whose heights differ by less than their rounding are read as meeting, and a seam's crossings follow from how far across it stands, which far out is known far better than a height.
+- **Tables**, main against this. Seven operations a row, Prove in both orders and one sampled union, volumes against an integral: radii apart by 1e-9 to 1e-2, seams round the wall, slanted to 3 degrees, axes apart, turned,
+  1e5 out, as nets. In 1,026 rows and 168 chosen after the rule was set, 1,046 cells main refuses are right, 261 it flags are right, 5,270 right ones stay right, no volume is wrong and none
+  is lost to a refusal or a finding. 298 rows of necks of bend 1e-5 to 1.2e-3: none lost. 1,056 rows of equal bars with seams 5e-6 to 1e-2 beside the node: next section.
+- **A lost proof** (PF10298): in three bodies the Full check leaves one pair of faces undecided that main proves: the unions of 20 in 25 at axes 5.000011 and 5.00002 apart, and 25 less 12 at 12.99999995.
+  Their volumes are right, not only main's: each is within 1e-9 mm3 of the two cylinders' volumes and the integral of their common part.
+- Necks under the corner bound answer as on main, refused for the most part: 20 in 25 at 4.99999999, 24.9 at 0.099999995, 24.99 at 0.009999995, 24.9999999995 on one centre at 1e5; and necks of unlike walls whose place is about a metre out, where a height's
+  rounding moves the branches by more than the resolution.
+- The pin builds the issue's shapes at any seam tried; at radius 25.00001 it fails at some seams (docs/12 `crossed-cylinders-seam-by-the-node-refused`).
+- Tests: scx-boolean `crossed_cylinders.rs`, the author's and six of ours. sampled: none new (`Owed::NodeNotCrossing` has the case written in). retries: none. splits: none.
+  slow-downs: a few products and a root pair for each tangent hit or stretch of a cylinder's seam, and again for each of its crossings; not measured.
+- Left, as before: cylinders held as nets are mostly refused. Differences of equal cylinders whose halves meet in two points are built with two `Pinched` warnings, and the check says `VertexNotManifold` at both.
+
+## PF10092 as built (2026-12-28): the seams of equal bars are read as their section is
+
+- **Before:** bars designed to meet, turned and moved 1e5 out, are stored with their axes 1e-12 to 9e-12 apart, so the stored walls' branches pass each other up to 6e-5 apart. The section is computed from
+  the axes' distance, by exact products. A seam was cut where its stored line crosses the other wall, and that line is rounded by 1.5e-11 there: the cut stood up to 1.4e-5 off the branch, past the resolution.
+  And the seam's reading took the two bars for ones that meet, whatever the section was given as.
+- **Now**, for walls of one radius (`own_crossing::generator_past`): a seam's height follows from how far across its wall it stands, and its crossings from that and the axes' distance, all differences of
+  places near each other (`SeamPast::Cuts::at`). The axes' distance is the section's own, signed, by exact products (`analytic::axes_apart`), and is never added to a radius:
+  bars of 10 m with their axes 8e-13 apart cross a seam 0.00015 beside the neck at 0.0000806, and through `r - d` it was read at 0.00015. Each crossing is enclosed from the
+  stored places to the parameter given out, over every place across its wall the seam may have: one that may stand more than half the reach from its parameter is not told. A line whose origin is 2^39 from the
+  seam has none nearer than 1.2e-4. Walls of unlike radii are read as before.
+- **A bend the shape check would fault** is declined before anything is built, as `ThinnerThanResolution`: `turns_under`, which already asks the check's own question of two leaning walls'
+  section (PF7793), is asked of these branches too. It passes a bend the walls show to be the section's own, so what it takes is what the check would list as `CurveShape`.
+- **One reading of the necks.** `analytic::necks` says how the closed form gives the section: two nodes, or the stored walls' branches. A common part and a join are given nodes where `Pair::stored` allows it, a cut the
+  branches (PF9839). `OwnCrossings` asks once a pair and operation, before anything is traced, and every reader of a seam takes that.
+- **The capture distance** no longer keeps a pair from the nodes where a seam passes beside them: only a seam on the node asks for it. That was there because a Boolean refused such pairs.
+- **Table**, 1,056 pairs of equal bars crossing square (r 0.5, 5, 50; at the origin and 1e5 out; turned or not; 22 distances of a seam from the node, 4 pairs of seams), Prove and Sample, volumes against `16 r^3 / 3`; clean cells of 2,112:
+
+| operation | main | now | lost |
+|---|---:|---:|---:|
+| common | 1,174 | 2,108 | 0 |
+| common, swapped | 1,174 | 2,108 | 0 |
+| join | 1,392 | 2,106 | 0 |
+| cut | 42 | 166 | 24 to undecided |
+
+  Refused: 3,452 cells on main, 28 now. No volume is wrong on either. Of the cuts, 1,760 report `VertexNotManifold` alone, where the two halves meet in a point.
+- **Refused for the bend:** 24 cells, refused on main as well: bars of 50 with seams 7e-6 and 7.2e-6 beside the node, of 5 with 5e-6 and 1.5e-5. The branches bend there on 3e-5 mm (of 50) and
+  8e-6 (of 5).
+- **Findings left:** `VertexNotManifold` alone. The 118 cells of bars of 50, turned, 1e5 out, one seam at each node, whose trims read `Sharp` have exact trims since PF11013: 84 are clean, 34 (the cut) undecided.
+- **A lost proof** (PF10298): 24 of those 34, seams at 270 and 37 degrees, 0 to 1.02e-5 beside the node, both modes, are clean on main. The body is right (904129.660128 mm3, within 1e-8) with one `RadialOrder` undecided, on the section by a neck where the walls part by 6e-7 rad.
+  Main has the same curve as two edges, since it tells a pinch at the lower neck, where the branches pass 6e-5 apart. Each has its middle on a neck, where the check takes the walls as tied and does not read the edge (PF11510). One edge has its middle elsewhere and is read; 16 times the pieces end at `Precision` there.
+- **Tees** that touch from inside (r 0.6 of the other's, 576 pairs, same places): 414 cells gained. Six cuts of 1.1e-5 beside the touch (r 0.5 at the origin, turned too, and r 5) were clean on main and now report the pinch at the touch, as main and this do at the seams on either side.
+  There the bodies are two ends that share that one vertex. Main's clean body was one: a strip of wall 1.1e-5 wide between the touch and the seam held the ends together. Other tees of that
+  place, turned, are still built so, as on main: which way a rounding puts the stored walls decides it (PF10998).
+  Tees of 30 in 50 and turned ones are still mostly refused with a seam 1.1e-5 to 1e-2 beside the touch, as on main: left in the row.
+- Tests: `a_seam_far_out_is_read_from_the_axes_as_the_section_is`, `a_seam_by_the_node_of_bars_stored_a_rounding_apart_is_cut_where_the_section_runs`, `the_axes_distance_of_equal_bars_is_not_lost_in_their_radius`,
+  `a_crossing_no_stored_place_is_near_is_not_told`, `a_bend_by_the_node_that_the_shape_check_would_fault_is_refused_by_name`, `what_a_bar_leaves_of_one_that_touches_it_from_inside_is_two_ends_that_meet_there`. sampled: none new. retries: none. splits: none; walls of one radius are read by a better conditioned form of the same reading.
+  slow-downs: one closed form's pair test a pair of cylinder faces, and the capture sweep where it can decide; not measured.
 ## PF11361 as built (2026-12-28): a notch's wall in one plane with the outside keeps its thickness
 
 - **Before.** Three blocks joined, open at one side, wall 3: 632 mm3 for 636, clean, with no warning but the retry's. Since PF9004 and PF10155 a flat cap of a pocket's material stays where it is in the feature split. Where a wall of the pocket lies in the cap's plane, the material has the two as one face. The Boolean may keep the cap's own id for it, and then what it took in stands in `merged` alone. `features::resting` read the origins, took the face for a cap only, and the wall of the pocket had nothing behind it. Where the Boolean makes a new face with both origins it was read as a wall only: the whole face moved, and the mitre at a pocket's corner took part of a boss's column above the top, as before PF10155.

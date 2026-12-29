@@ -95,7 +95,7 @@ use crate::geom::{
 };
 use crate::imprint::unbounded;
 use crate::one_sphere::{one_sphere, sphere_region};
-use crate::own_crossing::OwnCrossings;
+use crate::own_crossing::{OwnCrossings, SeamPast};
 use crate::points::{Point, SharedWall, VertexTouch};
 use crate::pole_join;
 use crate::reading::{Answer, Readings, Touching};
@@ -3000,7 +3000,8 @@ fn circles_apart(a: &scx_curve::Circle, b: &scx_curve::Circle) -> f64 {
 ///
 /// [`BooleanError::Cancelled`] and the budget's end.
 // perf: one proved curve search for each traced curve of two walls whose axes lean at a crossing
-// taken up on a seam, or stand nearly on one axis; no other pair is asked.
+// taken up on a seam, or stand nearly on one axis, or whose branches pass each other by a node; no other
+// pair is asked.
 fn turns_under(
     ops: Operands<'_>,
     s: &Section,
@@ -8598,7 +8599,37 @@ fn ends_there(ops: Operands<'_>, side: Side, face: FaceId, on: &[On]) -> bool {
 /// is proved where it is: stage 2 placed it on the edge as a crossing, and two of them
 /// farther apart than the reach are two places. A pair asked again with seeds added asks
 /// with the same crossings, so the stage's kept answer serves it.
-fn rim_crossings(ix: &Index, found: &[Point], faces: [FaceId; 2]) -> Vec<general::RimCrossing> {
+///
+/// A cylinder's seam in another cylinder is said to part the two branches there (`parted`, row `PF9974`)
+/// only where [`crate::own_crossing::OwnCrossings::seam_past`], which stage 2 split it by, reads that it cuts both and
+/// that they do not meet in a node at the neck beside it. Any other is left to the intersector's own test.
+fn rim_crossings(
+    ops: Operands<'_>,
+    ix: &Index,
+    found: &[Point],
+    faces: [FaceId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<general::RimCrossing>, BooleanError> {
+    let mut parts = |on: Side, e: EdgeId, face: FaceId| {
+        let (Some(ed), Some(face)) = (ops.of(on).edge(e), ops.of(on.other()).face(face)) else {
+            return Ok(false);
+        };
+        let (
+            EdgeShape::Curve {
+                curve: Curve::Line(l),
+                interval,
+            },
+            Surface::Cylinder(_),
+        ) = (ed.shape(), face.surface())
+        else {
+            return Ok(false);
+        };
+        let reach = ops.coincidence(recorded(ed.accuracy()), face.accuracy());
+        let past =
+            (ix.crossings).seam_past(ops, (on, ed), (l, *interval), face, reach, budget, stop)?;
+        Ok::<_, BooleanError>(matches!(past, Some(SeamPast::Cuts { parted: true, .. })))
+    };
     let [fa, fb] = faces;
     let mut out = Vec::new();
     for i in ix.through(fa, fb) {
@@ -8616,11 +8647,18 @@ fn rim_crossings(ix: &Index, found: &[Point], faces: [FaceId; 2]) -> Vec<general
             });
             let on_rim = other.iter().any(|o| matches!(o, On::Edge { .. }));
             if let (Some(uv), true) = (inside, on_rim) {
-                out.push(general::RimCrossing::Through { side, uv });
+                let on_side = if side == 0 { Side::B } else { Side::A };
+                let mut parted = false;
+                for o in other {
+                    if let On::Edge { edge, .. } = *o {
+                        parted = parted || parts(on_side, edge, face)?;
+                    }
+                }
+                out.push(general::RimCrossing::Through { side, uv, parted });
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// The nodes of the face pair `faces` that the stated tangent contacts `stated` name (row
@@ -9486,7 +9524,7 @@ fn pairs<'o>(
                     _ if sampled => Route::Sampled,
                     _ => Route::Proved,
                 };
-                let mut crossings = rim_crossings(&ix, &found.points, [fa, fb]);
+                let mut crossings = rim_crossings(ops, &ix, &found.points, [fa, fb], budget, stop)?;
                 crossings.extend(stated_nodes(
                     ops,
                     &ix,
@@ -9977,7 +10015,8 @@ fn pairs<'o>(
     {
         return Err(p.refused());
     }
-    // Two leaning walls' section turns from one branch to the other by a node: PF7793. A curve is
+    // Two leaning walls' section turns from one branch to the other by a node: PF7793. So do the branches of
+    // two bars of nearly one radius that pass each other there (PF10092). A curve is
     // read over all its pieces at once: a seam cuts it here, and the edge runs on through the seam in
     // the result.
     for (n, s) in out.sections.iter().enumerate() {
@@ -9986,6 +10025,7 @@ fn pairs<'o>(
             continue;
         };
         if !ix.crossings.leant(fa, fb)
+            && !ix.crossings.pass_by_a_node(fa, fb)
             && !crate::own_crossing::on_nearly_one_axis(wa.surface(), wb.surface())
         {
             continue;
@@ -12672,7 +12712,17 @@ fn stretch(
     if let Some(w) = t
         && !weld
         && (inside_and_closed(ops, (side, ed), line, w, *other, reach, budget, stop)?
-            || seam_inside(ops, (side, ed), line, w, other.face.surface(), reach)
+            || seam_inside(
+                ops,
+                &ix.crossings,
+                (side, ed),
+                line,
+                w,
+                other.face,
+                reach,
+                budget,
+                stop,
+            )?
             || net_inside_between_crossings(*other, line, *interval, w, reach, budget, stop)?)
     {
         return Ok(None);
@@ -12915,7 +12965,17 @@ fn crossing_runs(
                     // A window between two crossings the edge is proved to make with the
                     // surface is inside it, not on it (PF2234).
                     if inside_and_closed(ops, (side, ed), curve, over, other, reach, budget, stop)?
-                        || seam_inside(ops, (side, ed), curve, over, other.face.surface(), reach)
+                        || seam_inside(
+                            ops,
+                            &ix.crossings,
+                            (side, ed),
+                            curve,
+                            over,
+                            other.face,
+                            reach,
+                            budget,
+                            stop,
+                        )?
                         || net_inside_between_crossings(
                             other, curve, *interval, over, reach, budget, stop,
                         )?
@@ -14057,19 +14117,47 @@ fn off_the_seam(faces: [Face<'_>; 2], ops: Operands<'_>, p: Point3, reach: f64) 
 /// against another ball `s`, where the two balls cross in a circle: the stretch `t` lies between
 /// the seam's two crossings ([`seam_dip`]), each end of `t` between them or within `reach` of one.
 /// PF8530, PF8672: the same for a seam of a ball or a ring against a plane `s` ([`seam_at_plane`]).
+/// #698: the same for a cylinder's seam against another cylinder ([`crate::own_crossing::OwnCrossings::seam_past`]),
+/// and `true` too where the seam is outside it and clears the section.
 /// `false` for any other edge or surface: an edge that bounds its faces is read as before.
 // perf: one kind match per window or stretch; two closed forms for a ball's seam near a ball, and
-// for a ball's or a ring's near a plane.
+// for a ball's or a ring's near a plane. A few products and a root pair for a cylinder's seam.
 fn seam_inside(
     ops: Operands<'_>,
+    crossings: &OwnCrossings,
     (side, ed): (Side, Edge<'_>),
     e: &Curve,
     t: Extent1d,
-    s: &Surface,
+    face: Face<'_>,
     reach: f64,
-) -> bool {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let s = face.surface();
+    // Between its two crossings a cylinder's seam (#698) is inside the other wall, and one that
+    // clears the section is outside, though the whole stretch stays within the reach of it.
+    if let (Curve::Line(l), Surface::Cylinder(k)) = (e, s) {
+        let EdgeShape::Curve { interval, .. } = ed.shape() else {
+            return Ok(false);
+        };
+        let past =
+            crossings.seam_past(ops, (side, ed), (l, *interval), face, reach, budget, stop)?;
+        return Ok(match past {
+            Some(SeamPast::Clear) => true,
+            Some(SeamPast::Cuts { shared: true, .. }) | None => false,
+            Some(SeamPast::Cuts { at, .. }) => at
+                .map_or_else(
+                    || proved_cylinder_crossings(l, *interval, k, t.mid(), reach),
+                    |at| told_crossings(l, *interval, at, t.mid(), reach),
+                )
+                .is_some_and(|[a, b]| {
+                    let slack = reach / l.direction().length();
+                    a - slack <= t.min() && t.max() <= b + slack
+                }),
+        });
+    }
     let Curve::Circle(c) = e else {
-        return false;
+        return Ok(false);
     };
     let read = (reach, ops.a.resolution().zone().mm());
     let dip = match s {
@@ -14082,10 +14170,10 @@ fn seam_inside(
             }),
         _ => None,
     };
-    dip.is_some_and(|dip| {
+    Ok(dip.is_some_and(|dip| {
         let slack = reach / c.radius().mm();
         dip[0] - slack <= t.min() && t.max() <= dip[1] + slack
-    })
+    }))
 }
 
 /// PF3434: [`inside_between_crossings`] for a line edge `e` (over `interval`) against a
@@ -14471,6 +14559,26 @@ pub(crate) fn proved_cylinder_crossings(
     (apart && inside).then_some(ts)
 }
 
+/// [`proved_cylinder_crossings`] for a seam whose crossings `at` are told already
+/// ([`crate::own_crossing::SeamPast::Cuts`]). The place asked about is read off the line as it is stored, so it
+/// need only be within the reach of the stretch between them.
+pub(crate) fn told_crossings(
+    l: &scx_curve::Line,
+    interval: Extent1d,
+    at: [f64; 2],
+    t: f64,
+    reach: f64,
+) -> Option<[f64; 2]> {
+    let (speed, [a, b]) = (l.direction().length(), at);
+    let slack = reach / speed;
+    ((b - a) * speed > reach
+        && a - slack < t
+        && t < b + slack
+        && interval.min() < a
+        && b < interval.max())
+    .then_some(at)
+}
+
 /// The two roots of a line `o + t d` crossing the sphere of centre `c` and radius `r`, each
 /// enclosed with outward rounding, in order; `None` where the enclosures are not finite or do
 /// not part (a tangent line, or one too near tangent for the rounding to tell its crossings
@@ -14512,6 +14620,38 @@ fn line_cylinder_roots(o: Point3, d: Vec3, c: Point3, z: Vec3, r: f64) -> Option
         t0,
         r,
     )
+}
+
+/// How far apart the line `l` is proved to cross the cylinder `k` ([`line_cylinder_roots`]); zero where the
+/// roots' enclosures do not part.
+pub(crate) fn proved_chord(l: &scx_curve::Line, k: &scx_surface::Cylinder) -> f64 {
+    let (c, z, r) = (k.frame().origin(), k.frame().z().as_vec(), k.radius().mm());
+    line_cylinder_roots(l.origin(), l.direction(), c, z, r)
+        .map_or(0.0, |[lo, hi]| (hi.lo - lo.hi) * l.direction().length())
+}
+
+/// Whether the whole line `l` is proved outside the cylinder `k`: the least of `|w + t d|^2 - r^2` over
+/// it, square to the axis ([`line_cylinder_roots`]), is positive with its rounding. A line along the
+/// axis is not decided.
+pub(crate) fn line_outside_cylinder(l: &scx_curve::Line, k: &scx_surface::Cylinder) -> bool {
+    let dot = |p: Vec3<Ivl>, q: Vec3<Ivl>| p.x * q.x + p.y * q.y + p.z * q.z;
+    let (c, z) = (k.frame().origin(), k.frame().z().as_vec());
+    let (zi, d) = (z.map(Ivl::from), l.direction());
+    let square = |v: Vec3<Ivl>| {
+        let k = dot(zi, v) / dot(zi, zi);
+        v - zi.map(|x| x * k)
+    };
+    let di = square(d.map(Ivl::from));
+    // about the nearest point, as a float: any value keeps the bound true, a near one keeps it narrow
+    let flat = |v: Vec3| v - z * (z.dot(v) / z.dot(z));
+    let t0 = -flat(d).dot(flat(l.origin() - c)) / flat(d).dot(flat(d));
+    let a = dot(di, di);
+    if !t0.is_finite() || !a.is_positive() {
+        return false;
+    }
+    let w = square(l.origin().map(Ivl::from) - c.map(Ivl::from)) + di.map(|x| x * Ivl::from(t0));
+    let (b, r) = (dot(di, w), Ivl::from(k.radius().mm()));
+    (dot(w, w) - r * r - b * b / a).is_positive()
 }
 
 /// The two roots of `|w + t d|^2 = r^2`, solved about `t0` ([`line_sphere_roots`]).
