@@ -528,12 +528,13 @@ impl Trace for StopAtTheCut<'_> {
     }
 }
 
-/// A move by a choice is on one budget: what its report states is what the scratch was charged and the
-/// least grant that makes it. One unit less is not enough, wherever the grant ends, and what was done
-/// by then is told once. Where the choice leaves the turn to the plain move (the hinge beside the block,
-/// a corner stopped), that notes in the scratch what was read alone: there the report and the grant are held.
+/// In these cases what a move by a choice reports is the least grant that makes it: one unit less is not
+/// enough, wherever the grant ends, and what was done by then is told once. Where the body is made by
+/// the choice the scratch is charged the same. Seen here, and no rule: where the choice leaves the turn
+/// to the plain move (the hinge beside the block, a corner stopped) the scratch is charged only what
+/// was read alone, and another such turn may need a larger grant than it reports.
 #[test]
-fn the_work_reported_is_the_grant_that_is_enough() {
+fn the_work_reported_is_enough_for_these_turns() {
     both(|cube, _, cx| {
         let (b, lid, _) = on_plate(cube, cx);
         let steep = turn(0., 60_f64.to_radians());

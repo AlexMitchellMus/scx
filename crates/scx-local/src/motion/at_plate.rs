@@ -19,7 +19,10 @@
 //! hinge's place decides nothing. The raise is made only where it passes nothing.
 //!
 //! **Work.** All of it is on the caller's one budget: the reads here, and each search, replacement
-//! and Boolean on what those before it left. So the work reported is the grant that is enough.
+//! and Boolean on what those before it left. Where a body is made here the report tells all that was
+//! spent, and in the cases measured a grant of just that is enough. Neither holds where the turn is
+//! left to the plain move: a report there may name less than the grant it needs
+//! ([`Report::work`](super::Report)), and the scratch is charged less than the report says.
 
 use super::cap::{Near, clipped, past, used_up};
 use super::unread::step;
