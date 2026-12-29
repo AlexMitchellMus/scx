@@ -3166,7 +3166,7 @@ struct Crossed {
 enum RailEnd {
     /// On the edge.
     OnEdge((f64, Point3)),
-    /// Past one of the edge's ends.
+    /// Past one of the edge's ends, or so many turns out that its parameter does not tell.
     PastEdge((f64, Point3)),
 }
 
@@ -3332,9 +3332,8 @@ impl Crossed {
         if f.distance > reach {
             return Ok(None);
         }
-        let t = on_own_turn(&self.curve, &self.interval, f.at);
-        let on = self.interval.contains_value(t, 0.0)
-            || self.tips.iter().any(|w| (q - *w).length() <= reach);
+        let (t, held) = on_own_turn(&self.curve, &self.interval, q, f, reach, budget)?;
+        let on = held || self.tips.iter().any(|w| (q - *w).length() <= reach);
         Ok(Some(if on {
             RailEnd::OnEdge((t, q))
         } else {
@@ -7048,14 +7047,32 @@ fn within_reach(
     }
 }
 
-/// Parameter `at` of `curve` on the turn of the piece over `interval`: a periodic curve's foot
-/// comes on the curve's own turn, and a piece over its seam holds it a turn on. A foot off the
-/// piece is read past its nearer end.
-fn on_own_turn(curve: &Curve, interval: &Extent1d, at: f64) -> f64 {
-    curve
-        .domain()
-        .period()
-        .map_or(at, |per| at + per * ((interval.mid() - at) / per).round())
+/// The parameter of `foot`, the foot of `q` on the whole of `curve`, on the turn of the piece over
+/// `interval` (a periodic curve's foot comes on the curve's own turn, and a piece over its seam
+/// holds it a turn on), and whether the piece holds `q` there.
+///
+/// Many turns out a parameter moved is rounded, and `foot`'s distance is not its own: the piece
+/// holds `q` only where the point at the moved parameter is itself within `reach` of `q`
+/// (row `PF11635`). `false` there says that this does not tell, not that `q` lies past an end.
+fn on_own_turn(
+    curve: &Curve,
+    interval: &Extent1d,
+    q: Point3,
+    foot: &scx_curve::Foot,
+    reach: f64,
+    budget: &mut Budget,
+) -> Result<(f64, bool), GeomError> {
+    let at = curve.domain().period().map_or(foot.at, |per| {
+        foot.at + per * ((interval.mid() - foot.at) / per).round()
+    });
+    let holds = interval.contains_value(at, 0.0);
+    if !holds || at == foot.at {
+        return Ok((at, holds && foot.distance <= reach));
+    }
+    if matches!(curve, Curve::Nurbs(_)) {
+        budget.charge(1)?;
+    }
+    Ok((at, (curve.point(at) - q).length() <= reach))
 }
 
 struct Ctx<'a> {
@@ -9864,9 +9881,10 @@ impl Ctx<'_> {
         let reach = self.run.one_point(self.tol);
         // an end edge whose curve passes through its rail's end (row `PF2040`,
         // `Crossed::through`) meets the round there: the rail's face is left whole (row
-        // `BL14j` below), and the crossing search is not asked. Only the first edge can meet
+        // `BL14j` below), and where that point is on the edge itself the crossing search is not
+        // asked (past the edge's ends it is, over the edge: row `PF11635`). Only the first edge can meet
         // rail 0's end and the last rail 1's; an edge through both is no chain, and is
-        // searched as any other. This holds whatever the search would find: an edge almost
+        // searched as any other. On the edge this holds whatever the search would find: an edge almost
         // tangent to the round crosses it a way off the rail's end (row `PF4403`, the pin's
         // rail end on its side edge, `calc_rail_int_edgeuse`; SolidCraft's 2362cb7b62b7:
         // 4.2e-5 along the cone's circle from a rail end 9e-7 off it), and the end face's
@@ -11152,8 +11170,8 @@ impl Ctx<'_> {
                     Err(CurveError::Stopped) => return Err(GeomError::Stopped),
                     Err(_) => continue,
                 };
-                let at = on_own_turn(curve, interval, foot.at);
-                let past = !(foot.distance <= reach && interval.contains_value(at, 0.0));
+                let (_, held) = on_own_turn(curve, interval, q, &foot, reach, budget)?;
+                let past = !held;
                 if best.is_none_or(|b| (past, foot.distance) < (b.0, b.1)) {
                     best = Some((past, foot.distance, foot.at));
                 }
@@ -16626,45 +16644,77 @@ mod tests {
     const TOL: f64 = 1e-5;
     const REACH: f64 = 1e-4;
 
+    /// Row `PF11635`: a foot on an arc over its circle's seam is on the arc, one past either end is
+    /// not, in both senses, and a closed edge has no point off it. Turns out, where the moved
+    /// parameter is rounded, no point past an end is ever said to be on the arc, also where it
+    /// rounds to the end or inside it, and one said to be on it is there.
+    #[test]
+    fn a_foot_on_an_arc_over_its_seam_is_on_the_arc() {
+        use core::f64::consts::TAU;
+        let reach = 1e-5;
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let circle = Circle::new(Frame::WORLD, Length::from_mm(5.0), sense).unwrap();
+            let circle = Curve::Circle(circle);
+            // the point `off` radians on from the curve's point at `end`
+            let from = |end: f64, off: f64| {
+                let home = circle
+                    .invert(circle.point(end), None)
+                    .unwrap()
+                    .into_foot()
+                    .at;
+                circle.point(home + off)
+            };
+            let on = |over: &Extent1d, q: Point3| {
+                let foot = circle.invert(q, None).unwrap().into_foot();
+                assert!(foot.distance < 1e-12);
+                let mut budget = Budget::unlimited();
+                let (at, held) = on_own_turn(&circle, over, q, &foot, reach, &mut budget).unwrap();
+                assert!(!held || (circle.point(at) - q).length() <= reach);
+                held
+            };
+            for turn in [-1.0, 0.0, 1.0] {
+                let over = Extent1d::new(TAU * turn - 0.5, TAU * turn + 1.0).unwrap();
+                for inside in [0.0, 0.0001, 0.5, 1.4] {
+                    assert!(
+                        on(&over, from(over.min(), inside + 1e-9)),
+                        "{turn} {inside}"
+                    );
+                }
+                for past in [0.0001, 0.01, 1.5] {
+                    assert!(!on(&over, from(over.min(), -past)), "{turn} {past}");
+                    assert!(!on(&over, from(over.max(), past)), "{turn} {past}");
+                }
+            }
+            for closed in [Extent1d::new(0.0, TAU), Extent1d::new(1.0, 1.0 + TAU)] {
+                for angle in [0.1, 2.0, 3.5, 6.0] {
+                    assert!(on(&closed.unwrap(), circle.point(angle)));
+                }
+            }
+            // 1, 2^40 and 2^44
+            for far in [1.0, 1_099_511_627_776.0, 17_592_186_044_416.0] {
+                for over in [
+                    Extent1d::new(far - 1.0, far).unwrap(),
+                    Extent1d::new(-far, 1.0 - far).unwrap(),
+                ] {
+                    for past in [0.0001, 0.0005, 0.01, 0.5] {
+                        assert!(!on(&over, from(over.max(), past)), "{far} {past}");
+                        assert!(!on(&over, from(over.min(), -past)), "{far} {past}");
+                    }
+                    if far == 1.0 {
+                        assert!(on(&over, from(over.max(), -0.01)));
+                        assert!(on(&over, from(over.min(), 0.01)));
+                    }
+                }
+            }
+        }
+    }
+
     /// Row `PF7972`: the column (10 x 10, to z 30) on the front of a 20 mm cube whose top front
     /// edge is rounded 9. A round of the column's upright edge runs on down its side, past the
     /// side's foot, to the cube's round, at every size to 10. Its rail does not end along the
     /// cube's top, which is all the judgement of the size reads: on planes a failure within the
     /// fit margin of 10 was reported as a size over 9.99, on exact NURBS faces one at any size
     /// as a size over 0.99. It keeps its own cause.
-    /// Row `PF11635`: a foot on an arc over its circle's seam is on the arc, wherever the arc's
-    /// interval stands among the turns; one off it is read past the nearer end; a closed edge has
-    /// no point off it.
-    #[test]
-    fn a_foot_on_an_arc_over_its_seam_is_on_the_arc() {
-        use core::f64::consts::TAU;
-        let circle =
-            Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(5.0), Sense::Forward).unwrap());
-        let on = |lo: f64, hi: f64, angle: f64| {
-            let over = Extent1d::new(lo, hi).unwrap();
-            let p = Point3::new(
-                5.0 * scx_num::fmath::cos(angle),
-                5.0 * scx_num::fmath::sin(angle),
-                0.0,
-            );
-            let foot = circle.invert(p, None).unwrap().into_foot();
-            let at = on_own_turn(&circle, &over, foot.at);
-            assert!((circle.point(at) - p).length() < 1e-12);
-            (over.contains_value(at, 0.0), at)
-        };
-        for turn in [-1.0, 0.0, 1.0] {
-            let (lo, hi) = (TAU * turn - 0.5, TAU * turn + 1.0);
-            assert!(on(lo, hi, 0.0).0 && on(lo, hi, -0.4).0 && on(lo, hi, 0.9).0);
-            let (inside, at) = on(lo, hi, 1.2);
-            assert!(!inside && at > hi && at < hi + 0.3, "{at}");
-            let (inside, at) = on(lo, hi, -0.7);
-            assert!(!inside && at < lo && at > lo - 0.3, "{at}");
-        }
-        for angle in [0.1, 2.0, 3.5, 6.0] {
-            assert!(on(0.0, TAU, angle).0 && on(1.0, 1.0 + TAU, angle).0);
-        }
-    }
-
     #[test]
     fn a_failure_of_a_round_that_runs_on_past_its_end_face_is_not_a_size() {
         use crate::{BlendAsk, GeomError, Size};
