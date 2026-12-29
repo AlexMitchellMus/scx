@@ -39,8 +39,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeId, FaceId, VertexId};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_local::TouchSide;
+use scx_num::budget::Exhausted;
 use scx_num::cert::Recorded;
 use scx_num::vector3d::Point3;
 
@@ -256,6 +257,61 @@ fn now(e: EdgeId, changes: &Changes, body: &Brep) -> Vec<EdgeId> {
     out
 }
 
+/// Whether another part of the body still runs along one of `edges`, what one side of a touch has
+/// left where the blend took another side's edge whole: a round as large as the touch is long
+/// comes level with it at its end, and the parts stay within the resolution of one another over a
+/// stretch neither has an edge for. Read about ten resolutions along from each end, on the faces at the
+/// vertices that stand there apart from the edge's own: a flat face leaves the line faster.
+fn grazes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<bool, InsertError> {
+    let zone = body.resolution().zone();
+    let mut budget = cx.budget();
+    let mut found = false;
+    'all: for e in edges.iter().filter_map(|&e| body.edge(e)) {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let along = |i: u32| curve.point(interval.min() + interval.length() * f64::from(i) / 8.0);
+        let long: f64 = (0..8).map(|i| along(i).distance(along(i + 1))).sum();
+        let own: BTreeSet<FaceId> = e.fins().map(|f| f.face).collect();
+        for (v, from, to) in [
+            (e.start(), interval.min(), interval.max()),
+            (e.end(), interval.max(), interval.min()),
+        ] {
+            let step = 10.0 * zone.mm() * interval.length() / long;
+            if !(step < 0.5 * interval.length()) {
+                continue;
+            }
+            let at = curve.point(from + step.copysign(to - from));
+            let beside: BTreeSet<FaceId> = (body.vertices())
+                .filter(|w| w.id() != v.id() && w.point().distance(v.point()) <= zone.mm())
+                .flat_map(|w| w.edges().flat_map(|x| x.fins().map(|f| f.face)))
+                .filter(|f| !own.contains(f))
+                .collect();
+            for f in beside {
+                match scx_bodyq::point_on_face(body, f, at, zone, &mut budget, cx.stop) {
+                    Ok(None) => {}
+                    Ok(Some(_)) => {
+                        found = true;
+                        break 'all;
+                    }
+                    Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+                        return Err(Exhausted { limit }.into());
+                    }
+                    Err(scx_bodyq::BodyqError::Cancelled) => return Err(InsertError::Stopped),
+                    // not read: not taken for a body that is right
+                    Err(_) => {
+                        found = true;
+                        break 'all;
+                    }
+                }
+            }
+        }
+    }
+    // perf: only at a touch one side of which the blend took whole
+    cx.scratch.note_charged(budget.used());
+    Ok(found)
+}
+
 /// `blended`, the blend of `split`'s body, with the edges of each touch joined, and then its
 /// vertices still at one of the points split into the first of them there (module docs), its
 /// changes composed after `split`'s.
@@ -276,15 +332,24 @@ pub(crate) fn join(
     } = blended;
     let corners = crate::made_corner::traced(corners, &before);
     let mut body = done.body;
-    let touches: Vec<(VertexId, Vec<EdgeId>)> = (touches.iter())
-        .map(|t| {
-            let edges = t.edges.iter().flat_map(|&e| now(e, &done.changes, &body));
-            (t.vertex, edges.collect())
-        })
-        .collect();
+    let mut left: Vec<(VertexId, Vec<EdgeId>)> = Vec::with_capacity(touches.len());
+    for t in &touches {
+        let sides: Vec<Vec<EdgeId>> = (t.edges.iter())
+            .map(|&e| now(e, &done.changes, &body))
+            .collect();
+        let spent = sides.iter().any(Vec::is_empty);
+        let edges = sides.concat();
+        if spent && grazes(&body, &edges, cx)? {
+            return Err(InsertError::Fans {
+                vertex: t.vertex,
+                cause: scx_local::FanRefusal::Grazes.into(),
+            });
+        }
+        left.push((t.vertex, edges));
+    }
     let mut changes = before.then(done.changes, &body, |o| o);
     // no touch has an edge of another's, so joining one leaves the others' edges as they are
-    for (vertex, edges) in touches {
+    for (vertex, edges) in left {
         let joined = scx_local::join_touching_edges(&body, &edges, cx)
             .map_err(|cause| InsertError::Fans { vertex, cause })?;
         if let Some(joined) = joined {

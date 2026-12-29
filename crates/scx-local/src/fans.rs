@@ -56,6 +56,9 @@ pub enum FanRefusal {
     Curves,
     /// The faces' order about an edge joined along a touch is not proved.
     Order,
+    /// An operation took one side's edge of a touch whole, and the two sides still run within the
+    /// resolution of one another along the line.
+    Grazes,
 }
 
 impl fmt::Display for FanRefusal {
@@ -66,6 +69,7 @@ impl fmt::Display for FanRefusal {
             Self::Apart => "the two vertices are not at one point",
             Self::ShareEdge => "the two vertices bound one edge",
             Self::Curves => "the edges of the touch are not on one curve",
+            Self::Grazes => "the parts still touch along a line where one has no edge left",
             Self::Order => "the faces' order about the edge of the touch is not proved",
         })
     }

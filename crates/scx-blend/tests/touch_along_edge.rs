@@ -18,7 +18,9 @@ use core::f64::consts::PI;
 use crate::sc::b3::{
     block, chamfer, close, edge_at, edges_at, fillet, full_clean, p3, round_ask, union, vol,
 };
+use scx_blend::InsertError;
 use scx_brep::{Brep, EdgeShape};
+use scx_local::{FanRefusal, LocalError, LocalRefusal};
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -184,4 +186,30 @@ fn a_top_and_the_other_foot_leave_the_shared_edge_whole() {
     let posts = union(&near(), &far(0.0, 10.0));
     let posts = union(&posts, &block([-5.0, -5.0, -4.0], [25.0, 25.0, 0.0]));
     assert!(fillet(&posts, &[TOP[0], p3(15.0, 10.0, 0.0)], 1.0).is_err());
+}
+
+/// A round as high as the block comes level with the shared line at its foot: the parts would
+/// stay within the resolution of one another over a stretch that is no edge. Just below that, it
+/// builds; a chamfer leaves the line at an angle, and the blocks touch in one point.
+#[test]
+fn a_round_as_high_as_the_shared_edge_is_refused_by_name() {
+    let body = union(&near(), &far(0.0, 10.0));
+    let got = fillet(&body, &TOP[..1], 9.999).unwrap();
+    holds(
+        &got,
+        2000.0 - 10.0 * 9.999 * 9.999 * ROUND,
+        0.001,
+        "just below",
+    );
+    for r in [9.99999, 10.0] {
+        let e = fillet(&body, &TOP[..1], r).unwrap_err();
+        let InsertError::Fans { cause, .. } = &e else {
+            panic!("{e}");
+        };
+        assert_eq!(
+            *cause,
+            LocalError::Refused(LocalRefusal::Fans(FanRefusal::Grazes)),
+            "{e}"
+        );
+    }
 }
