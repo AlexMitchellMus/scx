@@ -282,7 +282,8 @@ pub enum ImportWarning {
     /// A `SHELL_BASED_SURFACE_MODEL` lists open shells beside several it calls closed, so each
     /// shell is read as a body of its own. Whether one of the closed ones lies in another was not
     /// looked at, nor whether one is another's hollow, whichever way their faces point: the bodies
-    /// may hold the same space twice. Once for each such model.
+    /// may hold the same space twice. Once for each such model. The shapes of composite layers that
+    /// [`composite::read`](crate::composite::read) gives have no such warning of their own.
     ClosedShellsApart {
         /// The model (entity id).
         model: u64,

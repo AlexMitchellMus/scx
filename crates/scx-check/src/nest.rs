@@ -297,7 +297,8 @@ impl ShellOutline {
 /// The side of the closed shell `y` that the shell `x` lies on, from the first point of `x` that
 /// decides ([`scx_bodyq::shell_side`]): some of its vertices, then of its edges' middles, then of
 /// its faces' insides. `None` where none does. It is the side of all of `x` only where the two do
-/// not cross, which is not asked here ([`crate::faces_touch_pairs`]).
+/// not cross, which is not asked here ([`crate::faces_touch_pairs`]). Both outlines have to be read
+/// from this same `body`, unchanged since.
 ///
 /// Each point costs a unit for each face of `y`, besides what its rays cost, and the search for
 /// points of `x` that `y` does not have too a unit for each sixteen of its vertices and edges.

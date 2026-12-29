@@ -99,6 +99,9 @@ struct Reading<'a> {
 /// places it. Every step of the build draws on one budget of `cx`'s limit, and its work is
 /// noted on `cx.scratch` (row PF1836).
 ///
+/// A body is given with what its check found and left undecided: a caller that needs it proved asks
+/// `findings.is_proved()`, and whether the budget was the reason `findings.ran_short()`.
+///
 /// # Errors
 ///
 /// [`BuildError`]: a kind a later task reads ([`BuildError::Pending`]), an entity or

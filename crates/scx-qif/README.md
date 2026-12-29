@@ -48,7 +48,8 @@ It writes no measured results.
   named (`unchecked`) as for a plan. `unread()` names opaque rule bodies, other
   measurement methods and resources, unhandled steps, and parts such as work instructions.
 - `read::model`: its part, with its bodies and requirements. Lengths of the product are divided
-  by its `ScaleCoefficient`; requirements are the part's own.
+  by its `ScaleCoefficient`; requirements are the part's own. A coefficient, or a unit's
+  factor divided by it, outside the range of normal doubles is refused.
 - `Header`, `Part`, `Body`, `LengthUnit`: what to write.
 - `Uuid`, `Identified`, `EntityId`: the persistent identifiers.
 - `QifError`, `LeftOut`, `LostIdentifier`: the typed refusals and notes.

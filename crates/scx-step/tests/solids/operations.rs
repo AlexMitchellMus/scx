@@ -575,6 +575,11 @@ fn a_build_that_does_not_end() {
         assert_eq!(made.unwrap().findings.list, [], "{limit}");
         assert!(charged <= limit, "{charged} on {limit}");
     }
+    // Two of them, 804 and 813 of 930, where the whole build once was refused for its check.
+    for less in [126, 117] {
+        let made = build(all - less, false).0.unwrap();
+        assert!(made.findings.ran_short(), "{less} less than {all}");
+    }
     let (mut nodes, mut open) = (Vec::new(), Vec::new());
     for part in 0..80 {
         let limit = all * part / 80;

@@ -8,7 +8,8 @@
 //! The lengths of `Product` and `Features` are stored times the product's `ScaleCoefficient`
 //! (`ProductHeaderType`): the part's own are the stored ones divided by it. The schema names those
 //! two and no other, and published files keep to it: their `Characteristics` have the part's own
-//! sizes beside geometry twice as large. [`Units::length`] divides and [`Units::pmi`] does not.
+//! sizes beside geometry twice as large. [`Units::length`] divides and [`Units::pmi`] does not. A
+//! coefficient outside the normal range, or a factor that leaves it when divided, is refused.
 //!
 //! A unit is a name and a conversion to the SI unit, which the schema lets a document leave out.
 //! Published samples do so, of QIF 3 for `degree` and of QIF 2 also for `mm` and `inch`: such a

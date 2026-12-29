@@ -174,7 +174,8 @@ impl Xf {
     /// The determinant, as a number and the power of two it is to be multiplied by: it need not
     /// be a number itself, nor the products it is made of. Each column and then each row is first
     /// divided by the power of two of its largest entry. Where the products nearly cancel, what is
-    /// left of them in doubles can be nothing or have the wrong sign, and they are taken exactly.
+    /// left of them in doubles can be nothing or have the wrong sign, and they are taken exactly,
+    /// but for a product below the least double.
     fn det(&self) -> (f64, i32) {
         let mut power = 0;
         let mut whole = |v: V3| {

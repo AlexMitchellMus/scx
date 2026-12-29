@@ -578,7 +578,8 @@ fn formulas_near_a_cylinder_or_a_torus_are_refused() -> Result<(), BodyError> {
     for (name, faces, make, sides) in made {
         let body = build(make)?.native_body(&reg, &doc, &mut budget, &stop)?;
         assert_eq!(body.checked.body().faces().len(), faces, "{name}");
-        // just inside each of its faces, and just outside
+        // 0.005 inside and outside each of its faces, a smaller error passes; of the cylinder's caps
+        // the one at +2 alone
         let gap = 0.005;
         for (at, out) in sides {
             for (by, solid) in [(-gap, true), (gap, false)] {
