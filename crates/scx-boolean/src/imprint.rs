@@ -81,7 +81,7 @@ use crate::contact::On;
 use crate::covered::Outline;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
-use crate::geom::{Operands, Side, accuracy_near, recorded};
+use crate::geom::{Operands, Side, accuracy_near_paid, recorded};
 use crate::own_crossing::OwnCrossings;
 use crate::standing;
 use pole_pass::Poles;
@@ -2316,10 +2316,10 @@ impl Build<'_> {
                 ended.push(edge);
                 continue;
             }
-            let PcurveWriteError::OffSurface { edge, miss, .. } = e else {
+            let Some((edge, miss)) = found_off(&e) else {
                 return Err(loops_error(&e, operand, f));
             };
-            let allowed = self.allowed(edge, operand, f);
+            let allowed = self.allowed(edge, operand, f, budget, stop)?;
             let within = allowed.most();
             let refused =
                 BooleanError::Unsupported(BooleanUnsupported::Pcurve { operand, face: f });
@@ -2385,11 +2385,10 @@ impl Build<'_> {
                     bound.is_some(),
                 ),
                 Ok((first, None)) => (Some(first), false),
-                Err(GapError::Undecided {
-                    why: Short::Stopped,
-                    ..
-                }) => return Err(BooleanError::Cancelled),
-                Err(GapError::Undecided { reached, .. }) => (Some(reached), false),
+                // a bracket the budget or a stop cut short is no measurement
+                Err(GapError::Undecided { reached, why }) => {
+                    (Some(reached_by(edge, reached, why)?), false)
+                }
                 Err(_) => (None, false),
             };
             // The writer's `miss` is one sample, rounded: a few units in the last place past
@@ -2504,7 +2503,7 @@ impl Build<'_> {
                 (curve, *interval),
                 surface,
                 (reach, certified_on(u, surface)),
-                &self.allowed(u.edge, operand, f),
+                &self.allowed(u.edge, operand, f, budget, stop)?,
                 zone / 64.0,
                 budget,
                 stop,
@@ -2649,15 +2648,26 @@ impl Build<'_> {
     /// was not. (Two bores of radius 4 crossing `1e-5` off, where two of radius 9 meet: the corner
     /// `9.0e-6` off the last bore's wall, the traced curve ending `1.8e-6` off the corner, `1.08e-5`
     /// off the wall; how far it ends off it depends on where the bores' seams lie.)
-    fn allowed(&self, edge: EdgeId, operand: scx_brep::Operand, f: FaceId) -> Allowed {
+    ///
+    /// # Errors
+    ///
+    /// As [`met`].
+    fn allowed(
+        &self,
+        edge: EdgeId,
+        operand: scx_brep::Operand,
+        f: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Allowed, BooleanError> {
         let zone = self.doc.resolution().zone().mm();
         let gap = ends_gap(&self.draft, [edge]);
         let off = off_merged_ends(&self.draft, &self.merged, edge, zone);
-        Allowed {
-            within: met(self.ops, &self.draft, edge, operand, f),
+        Ok(Allowed {
+            within: met(self.ops, &self.draft, edge, (operand, f), budget, stop)?,
             ends: off.map(|off| if off > gap { round_up(off - gap) } else { 0.0 }),
             raised: self.off_raised.contains(&edge),
-        }
+        })
     }
 
     /// Records the measured distance `mm` as `edge`'s accuracy ([`record_gap`]).
@@ -4796,6 +4806,23 @@ pub(crate) fn record_plane_run(
     Ok(true)
 }
 
+/// The edge a loops writer found off its face's surface past the edge's own reach, and a distance
+/// it is no nearer than: the exact writer's farthest sample, or, on a surface with no exact
+/// pcurve (a net), the lower end of the fitter's certified bracket. The two say one thing of the
+/// edge, so what is decided from it does not depend on the surface's kind (PF11658: a weld's toe,
+/// fitted to 0.01 mm, runs beside a straight pass's edge 5.6e-4 off, one edge by its record; the
+/// line kept for both stands 4e-4 off the rounded end's net).
+pub(crate) const fn found_off(e: &PcurveWriteError) -> Option<(EdgeId, f64)> {
+    match e {
+        PcurveWriteError::OffSurface { edge, miss, .. } => Some((*edge, *miss)),
+        PcurveWriteError::Fit {
+            edge,
+            cause: FitCause::OffSurface { bracket },
+        } => Some((*edge, bracket.lower())),
+        _ => None,
+    }
+}
+
 /// Where a writer found the draft's `edge` off `surface`, `on`'s operand face, by `miss`
 /// within the coincidence of the two ([`met`]): its distance from the surface, certified as
 /// the loops writer searches it (to a 64th of the `zone`, carried on to the bound's own
@@ -4820,7 +4847,7 @@ pub(crate) fn record_off(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    let within = met(ops, draft, edge, operand, f);
+    let within = met(ops, draft, edge, (operand, f), budget, stop)?;
     if miss.is_nan() || miss > within {
         return Ok(false);
     }
@@ -4888,16 +4915,23 @@ fn walls_within(surf: [&Surface; 2], uv: [Point2; 2], reach: f64) -> bool {
 
 /// The coincidence of the draft's `edge` with `operand`'s face `f`, widened by the gap its
 /// end vertices record ([`ends_gap`]). The face reads its own accuracy with the records of
-/// its rim entities about the edge ([`accuracy_near`] over the edge's box grown by its own
+/// its rim entities about the edge ([`crate::geom::accuracy_near`] over the edge's box grown by its own
 /// record and its ends' gap): a record counts where it is (research 98, PF2329 S3). An edge
-/// that cannot be boxed reads the whole rim.
+/// that cannot be boxed reads the whole rim. A unit for each of a NURBS edge's control points, and for each
+/// use of the rim, before it is read.
+///
+/// # Errors
+///
+/// The budget spent or a stop asked.
 pub(crate) fn met(
     ops: Operands<'_>,
     draft: &Draft,
     edge: EdgeId,
-    operand: scx_brep::Operand,
-    f: FaceId,
-) -> f64 {
+    (operand, f): (scx_brep::Operand, FaceId),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, BooleanError> {
+    stop.check()?;
     let view = draft.edge(edge);
     let acc = view.and_then(|v| recorded(v.accuracy()));
     let ends = ends_gap(draft, [edge]);
@@ -4907,6 +4941,13 @@ pub(crate) fn met(
         Side::B
     };
     let grow = acc.map_or(0.0, |a| a.length().mm()) + ends;
+    if let Some(EdgeShape::Curve {
+        curve: Curve::Nurbs(n),
+        ..
+    }) = view.map(|v| &v.geometry().shape)
+    {
+        budget.charge(n.points().len() as u64)?;
+    }
     let at = view
         .and_then(|v| match &v.geometry().shape {
             EdgeShape::Curve { curve, interval } => {
@@ -4919,11 +4960,21 @@ pub(crate) fn met(
             EdgeShape::Collapsed => None,
         })
         .and_then(|b| b.expanded(grow));
-    let face = ops.of(side).face(f).and_then(|face| match at {
-        Some(b) => accuracy_near(face, &b),
-        None => face.rim_accuracy(),
-    });
-    ops.coincidence(acc, face) + ends
+    let mut pay = || -> Result<(), BooleanError> {
+        stop.check()?;
+        Ok(budget.charge(1)?)
+    };
+    let face = match (ops.of(side).face(f), at) {
+        (Some(face), Some(b)) => accuracy_near_paid(face, &b, pay)?,
+        (Some(face), None) => {
+            for _ in face.uses() {
+                pay()?;
+            }
+            face.rim_accuracy()
+        }
+        (None, _) => None,
+    };
+    Ok(ops.coincidence(acc, face) + ends)
 }
 
 /// How far the draft's `edge` ends from a merged point's vertex at each end (`merged`: each
@@ -6679,17 +6730,21 @@ mod met_tests {
             ops,
             &draft,
             top_edge(&a.body, a.faces.top, 0.0),
-            Side::B.operand(),
-            made.faces.top,
-        );
+            (Side::B.operand(), made.faces.top),
+            &mut scx_num::budget::Budget::unlimited(),
+            &scx_num::budget::Stop::new(),
+        )
+        .unwrap();
         assert!(near <= none && near < 1e-3, "{near} against {none}");
         let at = met(
             ops,
             &draft,
             top_edge(&a.body, a.faces.top, 1.0),
-            Side::B.operand(),
-            made.faces.top,
-        );
+            (Side::B.operand(), made.faces.top),
+            &mut scx_num::budget::Budget::unlimited(),
+            &scx_num::budget::Stop::new(),
+        )
+        .unwrap();
         assert!(at >= 1e-3, "{at}");
     }
 

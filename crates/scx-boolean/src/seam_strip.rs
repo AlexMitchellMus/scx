@@ -434,6 +434,7 @@ fn beside_contact(
                 tangent: true,
                 banded: false,
                 crossed: 0.0,
+                inside: Vec::new(),
             },
         ));
     }
@@ -2143,6 +2144,7 @@ mod tests {
             tangent: false,
             banded: false,
             crossed: 0.0,
+            inside: Vec::new(),
         };
         let faces = [FaceId::from_raw(0); 2];
         let dip = |point: usize| crate::faceface::DipLens {
@@ -2430,6 +2432,7 @@ mod tests {
             tangent,
             banded: false,
             crossed: 0.0,
+            inside: Vec::new(),
         };
         let [r, o, u] = [t(&round, meet), t(&line, meet), t(&line, at)];
         let on = |edge: EdgeId, t: f64| On::Edge { edge, t };

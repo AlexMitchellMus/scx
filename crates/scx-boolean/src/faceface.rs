@@ -531,6 +531,9 @@ struct Index {
     edges: [BTreeMap<EdgeId, Vec<(f64, usize)>>; 2],
     /// The point at each vertex.
     vertices: [BTreeMap<VertexId, usize>; 2],
+    /// The edges of the other side that cross each face off its side's edges
+    /// ([`Point::inside`]), in the points' order.
+    inside: [BTreeMap<FaceId, Vec<EdgeId>>; 2],
     /// The touched faces each vertex and each edge bounds.
     bounds: [Bounds; 2],
     /// Each touched face's boundary edges with their boxes, in a tree.
@@ -731,6 +734,7 @@ impl Index {
             faces: [BTreeMap::new(), BTreeMap::new()],
             edges: [BTreeMap::new(), BTreeMap::new()],
             vertices: [BTreeMap::new(), BTreeMap::new()],
+            inside: [BTreeMap::new(), BTreeMap::new()],
             bounds: [
                 (BTreeMap::new(), BTreeMap::new()),
                 (BTreeMap::new(), BTreeMap::new()),
@@ -771,6 +775,11 @@ impl Index {
 
     /// Indexes the merged point `p`, numbered `i`: in order, after every point before it.
     fn add(&mut self, i: usize, p: &Point) {
+        for x in &p.inside {
+            let [a, b] = &mut self.inside;
+            let of = if x.side == Side::A { a } else { b };
+            of.entry(x.face).or_default().push(x.edge);
+        }
         for (k, on) in p.on.iter().enumerate() {
             let (Some(faces), Some(edges), Some(vertices), Some((of_vertex, of_edge))) = (
                 self.faces.get_mut(k),
@@ -841,6 +850,38 @@ impl Index {
             }
         }
         cuts
+    }
+
+    /// Whether an edge of the other side's `wall` crosses `face`, of `side`, off all of that side's
+    /// edges. A unit for each edge that crosses the face, and for each wall it bounds, before it is
+    /// read; the first found ends it.
+    ///
+    /// # Errors
+    ///
+    /// The budget spent or a stop asked.
+    fn crossed_by(
+        &self,
+        (side, face): (Side, FaceId),
+        wall: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, BooleanError> {
+        let k = usize::from(side == Side::B);
+        let edges = self.inside.get(k).and_then(|m| m.get(&face));
+        let Some((_, of_edge)) = self.bounds.get(1 - k) else {
+            return Ok(false);
+        };
+        for e in edges.into_iter().flatten() {
+            stop.check()?;
+            budget.charge(1).map_err(BooleanError::of_budget)?;
+            for f in of_edge.get(e).into_iter().flatten() {
+                budget.charge(1).map_err(BooleanError::of_budget)?;
+                if *f == wall {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// The points through both `fa` and `fb`, ascending.
@@ -9474,18 +9515,35 @@ fn pairs<'o>(
             // A procedural face, a round's, is read through its net (PF7660). A round against the
             // cylinder or cone it leaves, on the other body, meets it only along its rim too
             // (PF8516, `tangent_wall::stands_clear`): a rounded boss drawn longer.
-            let clear = |(own, uv): (&Surface, &Extent2d),
+            // The proof against a wall reads the two as one place from the rim to wherever they meet
+            // within the pair's coincidence. Where stage 2 has an edge of the wall crossing the net off
+            // all of the net's edges, the walls part again there: a section ends at it, and
+            // left out, the loop had no way on (PF11658, a bead's shaped end 4e-4 over its crown,
+            // its edges recorded to 0.01).
+            // perf: the edges that cross the net, only where nothing else cleared it; the pair traced,
+            // where one is the wall's.
+            let clear = |net: (Side, FaceId),
+                         wall: FaceId,
+                         (own, uv): (&Surface, &Extent2d),
                          read: &(Cow<'_, Surface>, f64),
-                         (other, other_uv): (&Surface, Extent2d)| {
+                         (other, other_uv): (&Surface, Extent2d),
+                         budget: &mut Budget|
+             -> Result<bool, BooleanError> {
                 let stated = rests_on_estimate(own, proofs);
-                crate::tangent_along::NetRead::of(own, uv, (&read.0, read.1), stated).is_some_and(
-                    |net| {
-                        crate::tangent_along::stands_clear(&net, other, other_uv, reach).is_some()
-                            || crate::tangent_wall::stands_clear(&net, (other, 0.0), reach)
-                    },
+                let Some(read) =
+                    crate::tangent_along::NetRead::of(own, uv, (&read.0, read.1), stated)
+                else {
+                    return Ok(false);
+                };
+                Ok(
+                    crate::tangent_along::stands_clear(&read, other, other_uv, reach).is_some()
+                        || !ix.crossed_by(net, wall, budget, stop)?
+                            && crate::tangent_wall::stands_clear(&read, (other, 0.0), reach),
                 )
             };
-            if clear((sa, &ua), &ta, (sb, ub)) || clear((sb, &ub), &tb, (sa, ua)) {
+            if clear((Side::A, fa), fb, (sa, &ua), &ta, (sb, ub), budget)?
+                || clear((Side::B, fb), fa, (sb, &ub), &tb, (sa, ua), budget)?
+            {
                 continue;
             }
             // Two walls either side of a plane that the rims of both lie on, as two runs of a sweep
@@ -10808,6 +10866,7 @@ fn pole_points(
                 tangent: false,
                 banded: false,
                 crossed: 0.0,
+                inside: Vec::new(),
             };
             if rimmed {
                 ix.feet
@@ -11166,6 +11225,7 @@ fn weld_seams(
                     // coincidence records how far, as a band's corner does.
                     banded: anchor.is_some(),
                     crossed: 0.0,
+                    inside: Vec::new(),
                 },
                 short_by,
             ));
@@ -11399,6 +11459,7 @@ fn branches(
             tangent: false,
             banded: false,
             crossed: 0.0,
+            inside: Vec::new(),
         };
         if rimmed {
             ix.feet
@@ -15562,6 +15623,7 @@ fn vertex_end(
             tangent: false,
             banded: false,
             crossed: 0.0,
+            inside: Vec::new(),
         },
         spans: Vec::new(),
         faces: [oa.face.id(), ob.face.id()],
@@ -16055,6 +16117,7 @@ fn mouth_ends(
                         tangent: false,
                         banded: false,
                         crossed: 0.0,
+                        inside: Vec::new(),
                     },
                     spans: Vec::new(),
                 },
@@ -16192,6 +16255,7 @@ fn mouth_line_ends(
                             tangent: false,
                             banded: false,
                             crossed: 0.0,
+                            inside: Vec::new(),
                         },
                         spans: Vec::new(),
                     },
@@ -17211,6 +17275,7 @@ fn edge_end(
                         tangent: false,
                         banded: false,
                         crossed: 0.0,
+                        inside: Vec::new(),
                     },
                     spans: pieces
                         .into_iter()
@@ -19148,6 +19213,7 @@ mod window_tests {
             tangent: true,
             banded: false,
             crossed: 0.0,
+            inside: Vec::new(),
         };
         let cuts = [(0.0, 0), (1.0, 1)];
         for (gaps, leaves) in [([1e-3, 0.0], false), ([0.0, 1e-3], true)] {
@@ -19371,6 +19437,7 @@ mod place_tests {
             faces: [BTreeMap::new(), BTreeMap::new()],
             edges: [BTreeMap::new(), BTreeMap::new()],
             vertices: [BTreeMap::new(), BTreeMap::new()],
+            inside: [BTreeMap::new(), BTreeMap::new()],
             mouths: BTreeMap::new(),
             bounds: [
                 (BTreeMap::new(), BTreeMap::new()),
@@ -19388,6 +19455,57 @@ mod place_tests {
             lain: BTreeMap::new(),
             apart: BTreeMap::new(),
             crossings: OwnCrossings::default(),
+        }
+    }
+
+    /// PF11658: the walk over the edges that cross a face ends at the wall's first, reads all of them
+    /// where the wall has none, pays for each before it is read, and answers a stop.
+    #[test]
+    fn the_edges_that_cross_a_face_are_read_one_by_one_and_paid() {
+        use scx_brep::{EdgeId, FaceId};
+        use scx_num::budget::{Budget, Stop};
+
+        use crate::error::BooleanError;
+        use crate::geom::Side;
+
+        let id = FaceId::from_raw;
+        let (net, walls) = (id(5), [id(1), id(2)]);
+        for side in Side::BOTH {
+            let k = usize::from(side == Side::B);
+            let mut ix = bare_index();
+            // a thousand edges of other walls, the first of the first wall and the last of the second
+            let edges: Vec<EdgeId> = (0..1000).map(EdgeId::from_raw).collect();
+            for &e in &edges {
+                ix.bounds[1 - k].1.insert(e, vec![id(10), id(11)]);
+            }
+            ix.bounds[1 - k].1.insert(edges[0], vec![walls[0], id(10)]);
+            ix.bounds[1 - k]
+                .1
+                .insert(edges[999], vec![id(10), walls[1]]);
+            ix.inside[k].insert(net, edges);
+            let ask = |wall: FaceId, limit: u64, stop: &Stop| {
+                let mut budget = Budget::new(limit);
+                let got = ix.crossed_by((side, net), wall, &mut budget, stop);
+                (got, budget.used())
+            };
+            let go = Stop::new();
+            assert_eq!(ask(walls[0], 3000, &go), (Ok(true), 2));
+            assert_eq!(ask(walls[1], 3000, &go), (Ok(true), 3000));
+            assert_eq!(ask(id(3), 3000, &go), (Ok(false), 3000));
+            assert_eq!(
+                ask(id(3), 1500, &go).0,
+                Err(BooleanError::Exhausted { limit: 1500 })
+            );
+            // a wall beside it that shares no crossing edge has none, on the other side too
+            assert_eq!(ask(id(4), 3000, &go).0, Ok(false));
+            let other = ix.crossed_by((side.other(), net), walls[0], &mut Budget::new(9), &go);
+            assert_eq!(other, Ok(false));
+            let stopped = Stop::new();
+            stopped.set();
+            assert_eq!(
+                ask(walls[1], 3000, &stopped),
+                (Err(BooleanError::Cancelled), 0)
+            );
         }
     }
 

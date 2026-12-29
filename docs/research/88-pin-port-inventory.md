@@ -178695,3 +178695,36 @@ Offset Face on the wall of a pocket or bar whose roof folds, the next wall leani
 - **What is not promised.** On a freed spoke the first 0.15 from the rim is joined without a crease only as far as the fill's bending happens to bring it: that part is no part of `normal_deviation`, but of `normal_deviation_all`.
 - slow-downs: a freed foot needs 8 spans where a glued one took 1 to 4 (`// perf:` at `crease_reaches_the_seam`): 867 M instructions a fill for 332 M (a rise of 5) and 161 to 180 M (tilted lenses), and for 1,151 M at a rise of 1. Rims with no freed foot: 75 to 77 M, 185 to 188 M, G1 1,103 to 1,102 M. The refusal of a G1 rim with a corner comes before the solve; main took 1.3e11 to refuse it.
 - **Found beside it:** G2 fills of a level rim in unequal pieces hang on rounding (a ratio moved by 4e-16 moves them by 1e-3 and turns a refusal into a fill).
+
+## PF11658 as built (2026-12-29): a weld's rounded bead in passes
+
+A bead's shaped end is a net whose rim edges are recorded to 0.01. It stands up to 4e-4 over the bead's crown in the last
+0.2 mm before that rim. Two faults of the Boolean showed on straight passes laid flush with the crown.
+
+- **An edge kept for two, off a net.** The pass's straight edge and the end's toe are one edge within 0.01, and the pass's
+  line is kept. The pcurve writer finds it 4e-4 off the net. Off a plane or a cylinder that gap was recorded on the edge and
+  the loop written again (PF606); off a net the same finding (`FitCause::OffSurface`) was a refusal. `imprint::found_off`
+  reads both, and the gap still has to be within the pair's coincidence. The pin's merged edge takes the larger tolerance of
+  the two (`merge_edge`); scx records what it measures.
+- **A net crossed past its rim.** `tangent_wall` (PF8516) proves that a round and its wall are one place from the rim to
+  wherever they meet within the coincidence. On a concave bead in a corner of 120 degrees the crown's middle line crosses the
+  end 0.09 past the rim, which stage 2 had found, and the pair was passed over: a missing section, and "the imprint's walk
+  lost its way". The proof is not asked where stage 2 has an edge of that wall crossing
+  the net off the net's edges (`Point::inside`, read from the contacts themselves: the merged point alone does not say which wall).
+
+`flush_with_a_bowed_wall.rs` (scx-make) has the first without a weld. `passes.rs` (scx-weld) lays seven beads in three passes, each
+against its own volume from the section and the ends' laws (within 1e-3 of it), the three together against the bead (within 1e-6
+of the bead).
+
+- **A search ended at the coincidence's width.** The curve-net search cuts its boxes to the tolerance it is asked at, 0.01 here,
+  and a box that wide beside the net's side was neither clear of the curve nor had its feet proved: "edge on surface". A box
+  that would end the call is now first read by its distance in space (`F` was read along the axes) and by whether the patch comes
+  nearer all over it towards another box, no crease between; else it is cut on to the default resolution, at most 256 such
+  boxes in a call, over all its searches (these passes ask for 6). Neither reading is asked of a box past the knots of the
+  patch it was read on. Every box is charged. A box still open there, or past the 256, ends the call
+  undecided as before. No box that was decided before is read differently, and at the default resolution nothing is cut
+  further.
+
+Left: passes that end a hair past the bead's tip stay refused by name ("edge on surface"): their edges pass over the net's
+pole, where a line asks for thousands of such boxes. Behind it the pass's end plane against the net at the tip is a crossing
+the general intersector cannot trace.

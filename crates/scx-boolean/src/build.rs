@@ -5108,10 +5108,9 @@ fn spliced(
                 Err(e) => Err(e),
             };
         }
-        let Err(PcurveWriteError::OffSurface { edge, miss, .. }) = &got else {
+        let Some((edge, miss)) = got.as_ref().err().and_then(crate::imprint::found_off) else {
             break (got, fitted);
         };
-        let (edge, miss) = (*edge, *miss);
         let zone = doc.resolution().zone().mm();
         if recorded.contains(&edge)
             || !crate::imprint::record_off(

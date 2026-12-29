@@ -80,9 +80,10 @@
 //!   within `tol`, else at the floor; past [`ALONG_PIECES`] such pieces in one call it is
 //!   undecided, not walked to the budget's end. A box whose `(U, V, T)` lies in one already
 //!   proved is skipped.
-//! - **Undecided.** A box whose image is down to `tol` and is neither dropped, proved nor
-//!   grazing-proved ends the call with [`SurfaceError::Undecided`] at its `t`: the caller
-//!   reads it as unclean (a ray tries its next direction), never as an empty answer.
+//! - **Undecided.** A box whose image is down to `tol`, or to the default resolution where `tol`
+//!   is wider, and is neither dropped, proved nor grazing-proved ends the call with
+//!   [`SurfaceError::Undecided`] at its `t`, as does the box past [`FINE_BOXES`] at the floor:
+//!   the caller reads it as unclean (a ray tries its next direction), never as an empty answer.
 //! - **At a pole.** On a side of the surface that is one point `P` the normal is zero, and no
 //!   box there is proved by the steps above. A curve through `P` across the sheet is proved by
 //!   the sheet's polar form instead ([`Search::at_pole`]); one that touches it there is
@@ -189,6 +190,14 @@ const FOOT_PATH_FLOORS: f64 = 1e4;
 /// length (an edge along a loft's end took 4.3M units, 13 s). Past it the call is
 /// [`SurfaceError::Undecided`], read as unclean.
 const ALONG_PIECES: u32 = 1 << 15;
+
+/// The most boxes at the floor, in one call with all its searches, that are read on where nothing
+/// at the floor decides them: dropped by the readings of [`Search::search_range`]'s last steps, or cut on
+/// to [`Search::finest`]. A tolerance far wider than the resolution (a pick's aperture) or a patch
+/// as small as it (PF10217) leaves more open boxes than any budget. A weld's passes ask for 6 at
+/// most. Past it the call is [`SurfaceError::Undecided`], as it was at the first such box. It bounds
+/// these boxes alone, not those a search cuts before it is at the floor.
+const FINE_BOXES: u32 = 256;
 
 /// The most bisections that place a crossing or a turning point by sign.
 const BISECTIONS: u32 = 64;
@@ -364,7 +373,8 @@ pub(crate) fn intersect_fine(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
-    intersect_core(c, ce, s, n, se, tol, fine, None, budget, stop).map(|(hits, _)| hits)
+    let floor = &mut Floor::new(fine);
+    intersect_core(c, ce, s, n, se, tol, floor, None, budget, stop).map(|(hits, _)| hits)
 }
 
 /// [`intersect`] where a curve the pin's coincidence check reads as lying on the surface is
@@ -394,11 +404,29 @@ pub(crate) fn intersect_ranged(
         n,
         se,
         tol,
-        tol,
+        &mut Floor::new(tol),
         Some((mid, hunt, proofs)),
         budget,
         stop,
     )
+}
+
+/// How finely the searches of one call look, and what they may still spend on it: a call over a box
+/// across a seam, or past stretches along a side, makes several.
+struct Floor {
+    /// The size a box or a piece is cut down to before it is undecided ([`intersect_fine`]).
+    fine: f64,
+    /// The boxes the call has left past that ([`FINE_BOXES`]).
+    left: u32,
+}
+
+impl Floor {
+    const fn new(fine: f64) -> Self {
+        Self {
+            fine,
+            left: FINE_BOXES,
+        }
+    }
 }
 
 /// How [`Search::coincident`] drops the middle of the curve to the surface: by the certified
@@ -461,7 +489,7 @@ fn intersect_core(
     n: &NurbsSurface<3>,
     se: &Extent2d,
     tol: f64,
-    fine: f64,
+    floor: &mut Floor,
     ranged: Option<Ranged<'_, '_, '_, '_>>,
     budget: &mut Budget,
     stop: &Stop,
@@ -469,7 +497,7 @@ fn intersect_core(
     let Some(SeamParts { parts, past, proof }) = seam_parts(n, se, tol, &mut paid(budget, stop))?
     else {
         let whole = [false; 2];
-        return intersect_in(c, ce, s, n, (se, whole), tol, fine, ranged, budget, stop)
+        return intersect_in(c, ce, s, n, (se, whole), tol, floor, ranged, budget, stop)
             .map(|(hits, told)| (hits, told == Told::Ranged));
     };
     // the directions `se` is cut in at a seam: the surface past that side is the next part's
@@ -483,7 +511,8 @@ fn intersect_core(
     // the runs a tube's parts tell unproved, each to be of a run proved over the parts together
     let mut to_prove: Option<Vec<Ivl>> = None;
     for (k, part) in parts.iter().enumerate() {
-        let (hits, told) = intersect_in(c, ce, s, n, (part, cut), tol, fine, ranged, budget, stop)?;
+        let (hits, told) =
+            intersect_in(c, ce, s, n, (part, cut), tol, floor, ranged, budget, stop)?;
         any_ranged |= told == Told::Ranged;
         if let Told::OverSeam(open) = told {
             to_prove.get_or_insert_default().extend(open);
@@ -1232,7 +1261,7 @@ fn intersect_in(
     n: &NurbsSurface<3>,
     (se, cut): (&Extent2d, [bool; 2]),
     tol: f64,
-    fine: f64,
+    floor: &mut Floor,
     ranged: Option<Ranged<'_, '_, '_, '_>>,
     budget: &mut Budget,
     stop: &Stop,
@@ -1260,7 +1289,7 @@ fn intersect_in(
     let sides = rim::along_straight_side(c, ce, n, &clip, tol, &mut work)?;
     let along: Vec<Extent1d> = sides.iter().map(|a| a.t).collect();
     if along.is_empty() {
-        return searched(c, ce, s, n, (clip, cut), tol, fine, ranged, budget, stop);
+        return searched(c, ce, s, n, (clip, cut), tol, floor, ranged, budget, stop);
     }
     // perf: the stretches along a straight side take no search; the rest of `ce` is searched
     // as before, in up to one more piece than it was.
@@ -1281,7 +1310,18 @@ fn intersect_in(
         let to = piece.map_or_else(|| ce.max(), |t| t.min());
         let (lo, hi) = (from.max(first), to.min(last));
         if let Some(rest) = Extent1d::new(lo, hi).filter(|r| r.length() > 0.0) {
-            let found = searched(c, &rest, s, n, (clip, cut), tol, fine, ranged, budget, stop)?;
+            let found = searched(
+                c,
+                &rest,
+                s,
+                n,
+                (clip, cut),
+                tol,
+                floor,
+                ranged,
+                budget,
+                stop,
+            )?;
             hits.extend(found.0);
             match (&mut told, found.1) {
                 (Told::OverSeam(all), Told::OverSeam(open)) => all.extend(open),
@@ -1535,7 +1575,7 @@ fn searched(
     n: &NurbsSurface<3>,
     (clip, cut): (Extent2d, [bool; 2]),
     tol: f64,
-    fine: f64,
+    floor: &mut Floor,
     ranged: Option<Ranged<'_, '_, '_, '_>>,
     budget: &mut Budget,
     stop: &Stop,
@@ -1547,7 +1587,9 @@ fn searched(
         return Ok((Vec::new(), Told::Proved));
     };
     search.joined = joined_seams(n, search.seams, search.clip, cut);
-    search.floor = FLOOR_TOLS * fine.min(tol);
+    search.floor = FLOOR_TOLS * floor.fine.min(tol);
+    search.fine = floor.left;
+    search.finest = search.floor.min(Resolution::DEFAULT.zone().mm());
     // The pin answers a line by its line intersector before any coincidence check, so a line
     // lying on the surface keeps its overlap answer from the search.
     let mid = ranged.map_or(MidFoot::Certified, |r| r.0);
@@ -1593,16 +1635,20 @@ fn searched(
             .seeded(licence, proofs, budget)
             .map_err(SurfaceError::from)?
         {
+            floor.left = search.fine;
             let (hits, dropped) = found;
             return Ok((hits, if dropped { Told::Ranged } else { Told::Proved }));
         }
     }
-    search.run(budget).map_err(SurfaceError::from)?;
+    let ran = search.run(budget);
+    floor.left = search.fine;
+    ran.map_err(SurfaceError::from)?;
     let hits = search.answer(budget).map_err(SurfaceError::from)?;
     // perf: one nearest approach per side line of the extent for each touch (row PF5365).
     let hits = search
         .touches_to_sides(hits, &[], budget)
         .map_err(SurfaceError::from)?;
+    floor.left = search.fine;
     let told = if over_seam {
         Told::OverSeam(search.open.take().unwrap_or_default())
     } else {
@@ -2646,6 +2692,10 @@ struct Search<'a> {
     /// The image size a box, and the curve length a piece, is cut to before it is undecided
     /// or a possible turning point: [`FLOOR_TOLS`] tolerances, or finer ([`intersect_fine`]).
     floor: f64,
+    /// The image size a box at the floor that nothing decides is cut on to before the call is
+    /// undecided: the default resolution where the tolerance is wider, as at an edge recorded to
+    /// 0.01, else the floor.
+    finest: f64,
     stop: &'a Stop,
     /// The units one step charges: the control points of one piece of the surface.
     step_cost: u64,
@@ -2696,6 +2746,8 @@ struct Search<'a> {
     unsure: Vec<(Ivl, [f64; 2])>,
     /// The pieces kept so far whose feet left their patch ([`ALONG_PIECES`]).
     along: u32,
+    /// The boxes at the floor that nothing there decided it may still read on ([`FINE_BOXES`]).
+    fine: u32,
     /// The coincidence in the uv over each job's clip, `[u, v]` ([`Search::band`]): a foot
     /// within it of a side of the extent is on that side ([`Search::on_clip`]). Taken when
     /// first asked.
@@ -2759,6 +2811,7 @@ impl<'a> Search<'a> {
             tol,
             slack,
             floor: FLOOR_TOLS * tol,
+            finest: FLOOR_TOLS * tol,
             stop,
             step_cost: [ParamAxis::U, ParamAxis::V]
                 .map(|a| n.degree(a) as u64 + 1)
@@ -2780,6 +2833,7 @@ impl<'a> Search<'a> {
             signs: Vec::new(),
             unsure: Vec::new(),
             along: 0,
+            fine: FINE_BOXES,
             curves: Memo::default(),
             images: Memo::default(),
             newtons: Memo::default(),
@@ -3910,6 +3964,27 @@ impl<'a> Search<'a> {
                 }
             }
             if at_floor {
+                let Some(left) = self.fine.checked_sub(1) else {
+                    return Err(Halt::Undecided(t.mid()));
+                };
+                self.fine = left;
+                // `F` was read along the axes alone, where a point is up to `sqrt(3)` as far.
+                // perf: one enclosure of the second partials of a box that ended the call
+                // undecided before.
+                // Both readings are of the surface only on the knots of the patch they were taken on.
+                if self.on_its_span(job, [u, v])
+                    && (dot(e.f, e.f).lo > self.tol_squared().hi || self.comes_nearer(job, &x))
+                {
+                    continue;
+                }
+            }
+            // A tolerance wider than the resolution bounds what is one place, not how finely the
+            // search may look: beside a face's side a box as wide as such a tolerance may be
+            // neither clear of the curve nor have its feet proved, and its parts be both
+            // (PF11658: a line 0.0106 from a box of a net read at 0.01).
+            // perf: more cuts only of a box that ended the call undecided before, at most
+            // [`FINE_BOXES`] of them.
+            if at_floor && weighed.iter().all(|&r| r <= self.finest) {
                 return Err(Halt::Undecided(t.mid()));
             }
             // Cut across the widest image, each side's measured against the image its feet
@@ -4199,6 +4274,44 @@ impl<'a> Search<'a> {
             left: [None; 2],
         });
         true
+    }
+
+    /// Whether the box `c` lies on the span whose piece `job` reads. A job's clip may hold a sliver of the
+    /// next patch too ([`merge_slivers`]), and there the piece is its own polynomial continued.
+    fn on_its_span(&self, job: &Job, c: [Ivl; 2]) -> bool {
+        ([ParamAxis::U, ParamAxis::V].into_iter().zip(job.span).zip(c)).all(|((axis, k), i)| {
+            let knots = self.n.knots(axis);
+            matches!((knots.get(k), knots.get(k + 1)), (Some(&a), Some(&b)) if a <= i.lo && i.hi <= b)
+        })
+    }
+
+    /// Whether the surface may crease at the parameter `x` of `axis`: a knot there at least as many
+    /// times as the degree ([`Self::at_crease`]).
+    fn creases_at(&self, axis: ParamAxis, x: f64) -> bool {
+        let knots = self.n.knots(axis);
+        let first = knots.partition_point(|&k| k < x);
+        // the knots are in order, so the last of as many equal ones is that far on
+        knots.get(first + self.n.degree(axis).max(1) - 1) == Some(&x)
+    }
+
+    /// Whether the curve over its `t` is nearest the surface at no point of the box `x`, which lies on the
+    /// span its job reads ([`Self::on_its_span`]): along one
+    /// of the partials the patch comes nearer all over the box (`(S - C) . S_u` or
+    /// `(S - C) . S_v` keeps one sign), and the box does not end that way at the side of the
+    /// extent nor at a crease ([`Self::creases_at`]). The nearest points are then in another box,
+    /// however near this one is. At a crease the surface may turn away: on a ridge towards the
+    /// curve the patches on both sides come nearer up to it, and the ridge is nearest.
+    fn comes_nearer(&self, job: &Job, x: &[Ivl; 3]) -> bool {
+        let [u, v, t] = *x;
+        let Some((g, _)) = self.foot_system(job, [u, v], t, self.origin(t.mid())) else {
+            return false;
+        };
+        ([ParamAxis::U, ParamAxis::V].into_iter().zip(g))
+            .zip([u, v].into_iter().zip(self.clip))
+            .any(|((axis, g), (i, whole))| {
+                (g.hi < 0.0 && i.hi < whole.hi && !self.creases_at(axis, i.hi))
+                    || (g.lo > 0.0 && i.lo > whole.lo && !self.creases_at(axis, i.lo))
+            })
     }
 
     /// A line touching the sheet at a pole `P` along the meridians' common tangent there, the
@@ -7280,6 +7393,180 @@ mod tests {
         let got = intersect(&c, &ce, &s, &n, &se, res, &mut few, &stop);
         assert!(matches!(got, Err(SurfaceError::Exhausted(_))), "{got:?}");
         assert_eq!(few.used(), 21);
+    }
+
+    /// `z = -|x| - x^2` over `[-1, 1]` by `y` in `[-1, 1]`, its ridge a knot as many times as the
+    /// degree, `x` along u or, turned, along v; `more` knots between -0.9 and -0.5 on the other axis.
+    fn ridge(turned: bool, more: usize) -> NurbsSurface<3> {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let across = KnotVector::new(2, vec![-1.0, -1.0, -1.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let mid = (0..more).map(|k| -0.9 + 0.4 * k as f64 / more as f64);
+        let mut along = vec![-1.0, -1.0];
+        along.extend(mid);
+        along.extend([1.0, 1.0]);
+        let ys = along[1..along.len() - 1].to_vec();
+        let along = KnotVector::new(1, along).unwrap();
+        let xz = [
+            (-1.0, -2.0),
+            (-0.5, -0.5),
+            (0.0, 0.0),
+            (0.5, -0.5),
+            (1.0, -2.0),
+        ];
+        let at = |(x, z): (f64, f64), y: f64| if turned { [y, x, z] } else { [x, y, z] };
+        let (points, rows, cols) = if turned {
+            let p = ys.iter().flat_map(|&y| xz.map(|p| at(p, y))).collect();
+            (p, ys.len(), 5)
+        } else {
+            let p = xz
+                .iter()
+                .flat_map(|&p| ys.iter().map(move |&y| at(p, y)))
+                .collect();
+            (p, 5, ys.len())
+        };
+        let net = Net::new(rows, cols, points).unwrap();
+        let (u, v) = if turned {
+            (along, across)
+        } else {
+            (across, along)
+        };
+        NurbsSurface::new(u, v, net, None).unwrap()
+    }
+
+    /// [`Search::comes_nearer`] at a ridge under a curve along it: up to the ridge from both sides the
+    /// sheet comes nearer, and neither box is dropped; one cut off a side inside its patch is, as the
+    /// next holds the nearer points. Either axis (PF11658, 1384F).
+    #[test]
+    fn no_box_that_ends_at_a_ridge_is_dropped_towards_it() {
+        let (stop, i) = (Stop::new(), Ivl::new);
+        for turned in [false, true] {
+            let n = ridge(turned, 0);
+            let hulls = Hulls::of_net(&n, 0.0).unwrap();
+            let d = if turned { Vec3::X } else { Vec3::Y };
+            let c = Curve::Line(scx_curve::Line::new(Point3::new(0.0, 0.0, 5e-3), d).unwrap());
+            let ce = Extent1d::new(-1.0, 1.0).unwrap();
+            let s = Search::new(&c, &ce, &n, &hulls, n.domain(), 1e-2, &stop).unwrap();
+            let y = i(0.25, 0.375);
+            let turn = |x: Ivl| if turned { [y, x] } else { [x, y] };
+            let ask = |x: Ivl| {
+                let [u, v] = turn(x);
+                let held = |j: &&Job| within(&[u, v], &j.clip);
+                let job = s.patches.jobs.iter().find(held).unwrap();
+                assert!(s.on_its_span(job, [u, v]));
+                s.comes_nearer(job, &[u, v, y])
+            };
+            assert!(!ask(i(-0.0625, 0.0)) && !ask(i(0.0, 0.0625)), "{turned}");
+            assert!(ask(i(-0.125, -0.0625)) && ask(i(0.0625, 0.125)), "{turned}");
+            assert!(ask(i(-0.0625, -0.03125)), "{turned}");
+        }
+    }
+
+    /// A clip that ends a rounding past the ridge has one patch there, continued: a box that reaches
+    /// over the ridge is off the span it was read on, and neither reading at the floor is asked of it.
+    #[test]
+    fn a_box_over_the_ridge_in_a_sliver_is_off_its_span() {
+        let (stop, i) = (Stop::new(), Ivl::new);
+        for turned in [false, true] {
+            let n = ridge(turned, 0);
+            let hulls = Hulls::of_net(&n, 0.0).unwrap();
+            let d = if turned { Vec3::X } else { Vec3::Y };
+            let c = Curve::Line(scx_curve::Line::new(Point3::new(0.0, 0.0, 5e-3), d).unwrap());
+            let ce = Extent1d::new(-1.0, 1.0).unwrap();
+            let over = 1e-15;
+            let clip = if turned {
+                Extent2d::from_bounds(-1.0, -1.0, 1.0, over)
+            } else {
+                Extent2d::from_bounds(-1.0, -1.0, over, 1.0)
+            };
+            let s = Search::new(&c, &ce, &n, &hulls, clip.unwrap(), 1e-2, &stop).unwrap();
+            let [job] = s.patches.jobs.as_slice() else {
+                panic!("{:?}", s.patches.jobs);
+            };
+            let y = i(0.25, 0.375);
+            let turn = |x: Ivl| if turned { [y, x] } else { [x, y] };
+            let [u, v] = turn(i(-0.0625, 0.5 * over));
+            // read on the continued piece it comes nearer past the ridge, where the sheet falls away
+            assert!(s.comes_nearer(job, &[u, v, y]) && !s.on_its_span(job, [u, v]));
+            assert!(s.on_its_span(job, turn(i(-0.0625, 0.0))));
+            let [u, v] = turn(i(-0.0625, 0.0));
+            assert!(!s.comes_nearer(job, &[u, v, y]));
+        }
+    }
+
+    /// The knots at a parameter are found among many: at the ends, at a crease, at a simple knot of the
+    /// other degree and between knots, on the axis asked alone.
+    #[test]
+    fn a_crease_is_found_among_a_thousand_knots() {
+        let stop = Stop::new();
+        for turned in [false, true] {
+            let n = ridge(turned, 1000);
+            let hulls = Hulls::of_net(&n, 0.0).unwrap();
+            let c =
+                Curve::Line(scx_curve::Line::new(Point3::new(0.0, 0.0, 5e-3), Vec3::Z).unwrap());
+            let ce = Extent1d::new(-1.0, 1.0).unwrap();
+            let s = Search::new(&c, &ce, &n, &hulls, n.domain(), 1e-2, &stop).unwrap();
+            let [long, short] = if turned {
+                [ParamAxis::U, ParamAxis::V]
+            } else {
+                [ParamAxis::V, ParamAxis::U]
+            };
+            let last = n.knots(long)[1001];
+            assert!(s.creases_at(short, 0.0) && !s.creases_at(short, 1e-300));
+            assert!(s.creases_at(short, 1.0) && s.creases_at(short, -1.0));
+            assert!(s.creases_at(long, -0.9) && s.creases_at(long, last));
+            assert!(!s.creases_at(long, 0.0) && !s.creases_at(long, last.next_up()));
+            assert!(!s.creases_at(long, 0.9) && !s.creases_at(long, 2.0));
+        }
+    }
+
+    /// The boxes read on past the floor are counted over a call's searches, not in each: the second
+    /// search of one [`Floor`] has what the first left it, and with nothing left it ends at its first
+    /// such box (PF10217's corner, a leg to a wrap's narrow end).
+    #[test]
+    fn a_calls_searches_share_the_boxes_past_the_floor() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use scx_nurbs_surface::Net;
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let far = [-0.015, 0.0, 5.0];
+        let rows = vec![
+            [0.0, 0.0, 5.0],
+            [-0.0075, -0.0075, 5.0],
+            far,
+            [0.0, -5.0, 0.0],
+            [-5.0, -5.0, 0.0],
+            [-5.0, 0.0, 0.0],
+        ];
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let weights = Net::new(2, 3, vec![1.0, w, 1.0, 1.0, w, 1.0]).unwrap();
+        let n = NurbsSurface::new(u, v, Net::new(2, 3, rows).unwrap(), Some(weights)).unwrap();
+        let s = Surface::from(n.clone());
+        let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let leg = vec![[0.0; 3], far];
+        let c = Curve::Nurbs(Arc::new(NurbsCurve::new(k, leg, None).unwrap()));
+        let ce = Extent1d::new(0.0, 1.0).unwrap();
+        let stop = Stop::new();
+        let run = |floor: &mut Floor| {
+            let mut budget = Budget::new(2_000_000);
+            let clip = (n.domain(), [false; 2]);
+            let got = searched(&c, &ce, &s, &n, clip, 0.01, floor, None, &mut budget, &stop);
+            assert!(matches!(got, Err(SurfaceError::Undecided { .. })));
+            budget.used()
+        };
+        let mut floor = Floor::new(0.01);
+        let first = run(&mut floor);
+        assert_eq!(floor.left, 0);
+        let second = run(&mut floor);
+        assert_eq!(floor.left, 0);
+        assert!(second < first, "{first} {second}");
+        // part of it spent before: only the rest is read
+        let mut floor = Floor {
+            left: FINE_BOXES / 2,
+            ..Floor::new(0.01)
+        };
+        let half = run(&mut floor);
+        assert!(second < half && half < first, "{second} {half} {first}");
     }
 
     /// A foot box proved over a box wider than `y` answers only inside `y` (rf2 ruling
