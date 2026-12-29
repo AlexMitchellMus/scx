@@ -1,9 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The disc of a `SWEPT_DISK_SOLID` and what it is swept along: a region, and the path of lines and
-//! circular arcs that `scx-make` sweeps it on, a full ellipse ([`ellipse`]) or an open
-//! quadratic ([`quadratic`]).
+//! circular arcs that `scx-make` sweeps it on, a full ellipse ([`ellipse`]), an open
+//! quadratic ([`quadratic`]) or an open cubic of one span ([`cubic`]).
 //!
-//! A single open polynomial cubic uses the capped station sweep ([`cubic`]).
 //! The curve may be of any kind that is made of such ([`directrix`]). It has no corner: what rounded
 //! numbers leave of one is taken out of it, where no point of the solid is moved for that by more than
 //! two points of the file may be apart ([`aligned`]).
@@ -116,14 +115,6 @@ impl Disc {
                 s.piece.curve = circle;
             }
         }
-        // Keep the existing arc interpretation when the spline admits it.
-        if let [s] = stretches.as_slice()
-            && self.radii.1.is_none()
-            && let Some(path) = s.cubic()
-            && s.piece.curve.as_arc(s.piece.range, zone).is_none()
-        {
-            return cubic::tube(&path, radius, [ends, near], cx, work, node, s.entity);
-        }
         if let [s] = stretches.as_slice()
             && let Curve::Ellipse(e) = &s.piece.curve
             && (s.piece.range.length() - TAU).abs() <= 4.0 * f64::EPSILON * TAU
@@ -173,6 +164,19 @@ impl Disc {
                 return Err(fault(s.entity, DirectrixFault::Unsure));
             }
             return quadratic::tube(&path, radius, [ends, near], cx, work, node, s.entity);
+        }
+        if let [s] = stretches.as_slice()
+            && self.radii.1.is_none()
+            && let Some(path) = s.cubic()
+            && let Curve::Nurbs(n) = &s.piece.curve
+        {
+            // As for a parabola: its caps lean for what its points are rounded by. It is one span.
+            let lean = sway(n, s.piece.range.min(), path.slowest(), s.rounded) * radius;
+            let ends = ends + lean + s.rounded.by.length();
+            if ends.is_nan() || ends > near {
+                return Err(fault(s.entity, DirectrixFault::Unsure));
+            }
+            return cubic::tube(&path, radius, [ends, near], cx, work, node, s.entity);
         }
         // Two points of a polyline that are one, or what a rounded parameter leaves of a curve: as
         // many as take the disc no farther than the zone, one after another.

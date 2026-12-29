@@ -4,6 +4,7 @@
 use scx_curve::Curve;
 use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
+use scx_num::taylor_model::Tm;
 use scx_num::vector3d::Vec3;
 
 use super::CurvePiece;
@@ -53,15 +54,33 @@ impl Cubic {
         [point, speed, acceleration]
     }
 
+    /// The least speed over the cut, per unit of the curve's own parameter: 0 where it is not
+    /// known to be more, as at a cusp.
+    pub(crate) fn slowest(&self) -> f64 {
+        let mut least = f64::INFINITY;
+        for i in 0..64 {
+            let t = Tm::from_points(&[(f64::from(i) + 0.5) / 64., 1. / 128.]);
+            let [_, v, _] = self.jet(t);
+            least = least.min(v.dot(v).range().lo);
+        }
+        let [lo, hi] = self.trim.map(Ivl::from);
+        let own = Ivl::from(least.max(0.)).sqrt() / (hi - lo);
+        if own.is_finite() { own.lo.max(0.) } else { 0. }
+    }
+
+    /// How far (mm) any point of the disc of `radius` goes at most over so much (`part`, 1 for all)
+    /// of the cut at either end of it, or as much past that end, where it may run faster.
+    ///
     /// A rim point travels at most |C'| + r |T'| per unit parameter,
     /// where T is the unit tangent. A stationary point can prevent a cut.
     pub(super) fn reach(&self, part: f64, radius: f64) -> Option<f64> {
         if part == 0. {
             return Some(0.);
         }
+        let (from, all) = (Ivl::from(-part), Ivl::from(1.) + Ivl::from(2. * part));
         let mut most = 0.0_f64;
         for i in 0..16 {
-            let t = Ivl::new(f64::from(i) / 16., f64::from(i + 1) / 16.);
+            let t = from + Ivl::new(f64::from(i) / 16., f64::from(i + 1) / 16.) * all;
             let [_, v, a] = self.jet(t);
             let speed = v.norm();
             if speed.lo <= 0. {
@@ -74,5 +93,30 @@ impl Cubic {
             most = most.max(by.hi);
         }
         Some(most)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// C(t) = (12t - 4t³, 12t², 0), of speed 12(1 + t²): past its end it runs faster than anywhere
+    /// on it, and an end that a file puts there is that far off.
+    #[test]
+    fn a_reach_past_an_end_is_no_less_than_the_way_there() {
+        let path = Cubic {
+            points: [[0., 0.], [4., 0.], [8., 4.], [8., 12.]].map(|[x, y]| Vec3::new(x, y, 0.)),
+            knots: [0., 1.],
+            trim: [0., 1.],
+        };
+        assert!((11.5..=12.).contains(&path.slowest()), "{}", path.slowest());
+        for part in [1e-6, 0.01, 0.25, 1.] {
+            for (at, to) in [(0., -part), (0., part), (1., 1. - part), (1., 1. + part)] {
+                let [p, _, _] = path.jet::<f64>(at);
+                let [q, _, _] = path.jet::<f64>(to);
+                let by = path.reach(part, 0.).unwrap();
+                assert!(by >= (q - p).length(), "{part} {at} {to}: {by}");
+            }
+        }
     }
 }

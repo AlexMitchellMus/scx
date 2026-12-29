@@ -2074,8 +2074,12 @@ fn quadratics_no_disc_is_swept_along() {
             None,
         ),
         (
-            "cubic",
-            spline(3, &[a, b, c, [0.0, 9.0, 0.0]], "(4,4),(0.,1.)"),
+            "a cubic in two spans",
+            spline(
+                3,
+                &[a, b, c, [0.0, 9.0, 0.0], [0.0, 12.0, 0.0]],
+                "(4,1,4),(0.,0.5,1.)",
+            ),
             None,
         ),
         (

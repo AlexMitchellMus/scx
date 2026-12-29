@@ -226,3 +226,142 @@ fn invalid_cut_unproved_wall_and_work_limit() {
     stop.set();
     assert_eq!(failure(u64::MAX).kind(), ErrorKind::Cancelled);
 }
+
+/// What the points of a short cubic lose where they are moved, turned, scaled, moved there and back or
+/// read in inches is never kept quiet: a cap leans by no more than is said.
+#[test]
+fn what_a_place_rounds_of_a_cubic_is_told() {
+    let far = [1e6, -2e6, 3e5];
+    let back = far.map(|a: f64| -a);
+    // An arch of 0.2 that sets out along its first leg and ends along its last.
+    let points = [
+        [0.; 3],
+        [0.06, 0., 0.06],
+        [0.14, 0.00007, 0.14],
+        [0.2, 0.00021, 0.2],
+    ];
+    let leg = |a: usize| {
+        let ([x, y, z], [p, q, r]) = (points[a], points[a + 1]);
+        [p - x, q - y, r - z]
+    };
+    let mut told = 0;
+    for place in ["moved", "turned", "scaled", "back", "inches"] {
+        let mut built = 0;
+        for wide in [0.01, 0.1, 1., 10.] {
+            let unit = if place == "inches" {
+                Unit::Inch
+            } else {
+                Unit::Mm
+            };
+            let mut d = Drawing::new(PLAIN);
+            let of = spline_from(&mut d, 3, &points, [0., 1.]);
+            let turned = place == "turned" || place == "scaled";
+            let scale = if place == "scaled" { 1.7 } else { 1. };
+            let mut path = replica(&mut d, of, far, scale, turned);
+            if place == "back" {
+                path = replica(&mut d, path, back, 1., false);
+            }
+            let ways = [leg(0), leg(2)].map(|v| {
+                if turned {
+                    turn(v)
+                } else {
+                    Vec3::new(v[0], v[1], v[2])
+                }
+            });
+            let text = part(unit, "#40", &d.disc(40, path, (wide, None), [0., 1.]));
+            match lean(&within(&text, None), ways, wide * unit.mm()) {
+                Ok((off, by)) => {
+                    assert!(off <= by, "{place} {wide}: {off} {by}");
+                    built += 1;
+                    told += usize::from(by > 1e-6);
+                }
+                Err(why) => {
+                    let known = matches!(
+                        why,
+                        BuildError::Directrix {
+                            cause: DirectrixFault::Unsure | DirectrixFault::Wall,
+                            ..
+                        }
+                    );
+                    assert!(known, "{place} {wide}: {why:?}");
+                }
+            }
+        }
+        assert!(built > 0, "{place}");
+    }
+    assert!(told > 0);
+}
+
+/// The arch in the smallest and the largest size: the closed volume, and a wall proved within the
+/// zone.
+#[test]
+fn an_arch_in_two_sizes() {
+    for size in [1e-3, 1e3] {
+        let radius = 1.2 * size;
+        let points = ARCH.map(|p| p.map(|x| x * size));
+        let (body, by) = solid(&file(points, radius, [2., 6.]));
+        let volume = PI * radius * radius * 16. * size;
+        let off = (measure(&body).volume / volume - 1.).abs();
+        assert!(off < 3. * by / radius + 1e-9, "{size}: {off} {by}");
+    }
+}
+
+/// A short straight one takes any disc, and a replica far out leans a wide one by more than its wall is
+/// off: that is said, or refused. Farther out the loft of the widest ones refuses first.
+#[test]
+fn a_wide_disc_along_a_short_cubic_far_out() {
+    let points = [0., 0.06, 0.14, 0.2].map(|x| [x, 0., x]);
+    let way = Vec3::new(1., 0., 1.);
+    let mut worst = 0.0_f64;
+    for far in [1e6, 1e7] {
+        for wide in [1., 100., 1e3, 1e4] {
+            let mut d = Drawing::new(PLAIN);
+            let of = spline_from(&mut d, 3, &points, [0., 1.]);
+            let path = replica(&mut d, of, [far, -2. * far, 0.3 * far], 1., false);
+            let text = part(Unit::Mm, "#40", &d.disc(40, path, (wide, None), [0., 1.]));
+            match lean(&within(&text, None), [way; 2], wide) {
+                Ok((off, by)) => {
+                    assert!(off <= by, "{far} {wide}: {off} {by}");
+                    worst = worst.max(off);
+                }
+                Err(why) => {
+                    assert!(wide > 1., "{far} {wide}: {why:?}");
+                    let known = ["step_directrix_unsure", "loft_back_through_end"];
+                    assert!(known.contains(&why.name()), "{far} {wide}: {why:?}");
+                }
+            }
+        }
+    }
+    assert!(worst > 1e-6, "{worst}");
+}
+
+/// A cubic whose poles are on a line is a rod, however they are spaced; one that runs back along it is
+/// no path. And weights that are all one number are none.
+#[test]
+fn a_straight_cubic_and_equal_weights() {
+    for x in [[0., 1., 2., 3.], [0., 0.5, 0.75, 3.]] {
+        let (body, _) = solid(&file(x.map(|x| [x, 2. * x, -x]), 0.5, [2., 6.]));
+        let volume = PI * 0.25 * 3. * 6_f64.sqrt();
+        assert!((measure(&body).volume - volume).abs() < 1e-7 * volume);
+    }
+    let why = why_not(&file([0., 4., -1., 3.].map(|x| [x, 0., 0.]), 0.5, [2., 6.]));
+    let wall = matches!(
+        why,
+        BuildError::Directrix {
+            cause: DirectrixFault::Wall,
+            ..
+        }
+    );
+    assert!(wall, "{why:?}");
+    let mut d = Drawing::new(PLAIN);
+    let list = d.list(&ARCH);
+    let path = d.add(&format!(
+        "(BOUNDED_CURVE()B_SPLINE_CURVE(3,({list}),.UNSPECIFIED.,.F.,.F.)\
+         B_SPLINE_CURVE_WITH_KNOTS((4,4),(0.,1.),.UNSPECIFIED.)CURVE()\
+         GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((2.,2.,2.,2.))\
+         REPRESENTATION_ITEM(''))"
+    ));
+    let records = PLAIN.records() + &d.disc(40, path, (1., None), [0., 1.]);
+    let (body, _) = solid(&part(Unit::Mm, "#40", &records));
+    assert!((measure(&body).volume - 16. * PI).abs() < 1e-5);
+}
