@@ -4551,6 +4551,20 @@ fn cap_refused_as_too_large(
     refused: InsertError,
     cx: &mut Cx<'_>,
 ) -> InsertError {
+    // #2399: if the corner trim itself was refused, size the round on its
+    // own faces. The usual named-fit check builds it before giving advice.
+    if let InsertError::Unrolled {
+        why: RollWhy::NotLine { edge },
+        overflow,
+    } = &refused
+        && let Overflow::Leaves { leave, .. } = &**overflow
+        && let [ask] = asks
+        && ask.edges.as_slice() == [*edge]
+        && ball_of(ask).is_some()
+        && crate::crease_sheet::crosses_corner(body, *edge, leave)
+    {
+        return sized_by_faces(body, asks, opts, refused, cx);
+    }
     if !matches!(
         refused,
         InsertError::Unrolled {

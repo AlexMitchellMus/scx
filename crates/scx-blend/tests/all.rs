@@ -138,6 +138,7 @@ mod corner_names;
 mod corner_style;
 mod crease_closings;
 mod crease_curved_end;
+mod crease_dish;
 mod crease_pieces;
 mod crease_strip_fit;
 mod creased_arm;
