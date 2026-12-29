@@ -238,15 +238,11 @@ impl Round {
     }
 
     /// Which ends of `span`, shared by two edges that end in a vertex at `p` on the axis, that
-    /// vertex is: the nearer, or both of a whole turn of the tube, to `gap`.
+    /// vertex stands at, to `gap`: both of a whole turn of the tube, and neither where what they
+    /// share ends short of it, for a tube's edges may come to the vertex from its two sides.
     fn ends_at(&self, p: Point3, span: [f64; 2], gap: f64) -> [bool; 2] {
         let at = self.place(p);
-        let [a, b] = span.map(|x| {
-            self.turns()
-                .map(|t| (at + t - x).abs())
-                .fold(f64::INFINITY, f64::min)
-        });
-        [a <= b + gap, b <= a + gap]
+        span.map(|x| self.turns().any(|t| (at + t - x).abs() <= gap))
     }
 
     /// Whether every place within `by` of `at` is off the turned edge, or within `near` of its
@@ -1200,7 +1196,7 @@ mod tests {
     }
 
     /// The end a vertex on the axis is: of a ball's meridian the pole's own, of a horn torus's tube
-    /// the pole's at whichever end it stands, or both of a whole turn.
+    /// the pole's at whichever end it stands, both of a whole turn or neither.
     #[test]
     fn a_pole_is_the_end_it_stands_at() {
         let ball = round(Along::Meridian(10.0));
@@ -1222,8 +1218,74 @@ mod tests {
             ([-0.9 * turn, turn], [false, true]),
             ([turn, 2.9 * turn], [true, false]),
             ([-turn, turn], [true, true]),
+            ([0.0, 0.9 * turn], [false, false]),
+            ([-0.9 * turn, 0.0], [false, false]),
         ] {
             assert_eq!(horn.ends_at(Point3::ORIGIN, span, 1e-5), want, "{span:?}");
+        }
+    }
+
+    /// Opposite meridians of a horn torus that share its pole but come to it from its two sides: one
+    /// from it round to 0.01 off the axis again, the other from the outside on to it. What they have
+    /// in common ends at that rim, 0.45 short of the pole, so 0.0015 rad leaves none there and
+    /// 0.0025 does, the first whole or cut at the outside, either one turned, in both senses. Two
+    /// that come to the pole from one side share it, at one end or both.
+    #[test]
+    fn a_pole_beyond_the_shared_length_excuses_nothing() {
+        let home = round(Along::Tube {
+            spine: 10.0,
+            tube: 10.0,
+        });
+        let pole = 10.0 * PI;
+        let rim = pole - 10.0 * fmath::acos(0.999);
+        let ends_there = |span: &[f64; 2]| span.iter().any(|x| (x.abs() - pole).abs() < 1e-9);
+        let asked = |mine: &[[f64; 2]], theirs: &[[f64; 2]], left: f64| {
+            let mut all = Vec::new();
+            for m in mine {
+                for t in theirs {
+                    let shared = ends_there(m) && ends_there(t);
+                    all.extend(home.common(*t, *m).map(|span| {
+                        let apex = if shared {
+                            home.ends_at(Point3::ORIGIN, span, 1e-5)
+                        } else {
+                            [false; 2]
+                        };
+                        Contact {
+                            apex,
+                            ..opposite(left, [false; 2], &[span])[0]
+                        }
+                    }));
+                }
+            }
+            room(home, &all)
+        };
+        let none = Room::Blocked(EdgeId::from_raw(0));
+        let (long, half) = ([[-pole, rim]], [[0.0, pole]]);
+        let cut = [[-pole, 0.0], [0.0, rim]];
+        let whole = [[-pole, pole]];
+        // each with what 0.0015 rad leaves
+        let cases = [
+            (&long[..], &half[..], none),
+            (&cut, &half, none),
+            (&long, &long, none),
+            (&cut, &long, none),
+            (&half, &half, Room::Left),
+            (&whole, &half, Room::Left),
+            (&whole, &whole, Room::Left),
+        ];
+        for (one, two, want) in cases {
+            for sense in [1.0, -1.0] {
+                let [one, two] = [one, two].map(|spans| -> Vec<[f64; 2]> {
+                    spans
+                        .iter()
+                        .map(|&[a, b]| [(a * sense).min(b * sense), (a * sense).max(b * sense)])
+                        .collect()
+                });
+                for (mine, theirs) in [(&one, &two), (&two, &one)] {
+                    assert_eq!(asked(mine, theirs, 0.0015), want, "{mine:?} {theirs:?}");
+                    assert_eq!(asked(mine, theirs, 0.0025), Room::Left);
+                }
+            }
         }
     }
 
