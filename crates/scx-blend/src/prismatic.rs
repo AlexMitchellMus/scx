@@ -11,8 +11,10 @@
 //! and the foot's distance from it leave no doubt that the foot stays on it, or on one side of it.
 //! Any other keeps the usual crossing tests.
 
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId};
-use scx_curve::{Curve, Line};
+use std::sync::Arc;
+
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, Use, UseGeom};
+use scx_curve::{Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -28,8 +30,12 @@ use crate::TraceError;
 use crate::leave::iso;
 use crate::wedge::length;
 
-/// How many pairs of weights are read for one unit of the budget and one look at the stop.
+/// How many pairs of weights, uses of a face or poles of a net are read for one unit of the budget
+/// and one look at the stop, and the most poles of a trim that are read at all.
 const BLOCK: usize = 64;
+
+/// The most poles of two nets that are compared, [`BLOCK`] paid for at a time.
+const COMPARED: usize = BLOCK * BLOCK;
 
 /// The most parts a wall is read in about a foot: three along its rulings, the net's and a margin
 /// past each end, by three across them, with one knot and the ruled part past the net's end.
@@ -47,6 +53,9 @@ const NEAR: f64 = 64.0;
 
 /// What a frame's three directions are off square and unit length by, and more.
 const FRAME: f64 = 1e-14;
+
+/// What is paid before each block is read, with a look at the stop.
+type Pay<'a> = &'a mut dyn FnMut() -> Result<(), TraceError>;
 
 /// The parameter held fixed on each ruling along `direction`, where the net is ruled as
 /// [`NurbsSurface::ruling_pairs`] says: read from its degrees, its rows and its first corner. A net
@@ -305,8 +314,8 @@ struct Strays {
 
 impl Walls<'_> {
     /// At most how far each foot strays from the line along the spine through its place at `st`,
-    /// while the ball stands within `heights` of there along the spine and its feet are on their
-    /// nets' domains. `None` where none is proved within a few of `zone`.
+    /// while foot `own` is at the heights `rims` of its net and the other foot on its net's domain.
+    /// `None` where none is proved within a few of `zone`.
     ///
     /// Let `d` be the spine's direction, `n_k` the wall's normal at foot `k`, toward the centre,
     /// and `x` the velocity of the centre square to `d`, per length of the spine. The centre stays `r` from both walls, so
@@ -318,10 +327,16 @@ impl Walls<'_> {
     /// `a (1 - r bend) - r twist b = (d + x) . t`, `b - r twist a = (d + x) . s`,
     ///
     /// and `|d . t|` is at most the ruling's lean from `d`. Each is enclosed over a box about the
-    /// foot, as high as the run, which holds the foot all along: at the most `a` found there it does
-    /// not reach the box's sides before the run ends. An exact extrusion gives the rounding of the
-    /// enclosures.
-    fn strays(&self, st: &Station, heights: Ivl, zone: f64) -> Option<Strays> {
+    /// foot that holds the rulings whole, so no height a foot can reach is outside it, however the
+    /// heights of the net go up across the wall. Across the rulings it holds the foot all along: at
+    /// the most `a` found there the foot does not reach the box's sides before the run ends.
+    ///
+    /// The run is as long as the centre goes along `d`. With `S` foot `own`'s place that is the
+    /// change of `S . d + r n . d`: the first is enclosed over the same box, so a step across the
+    /// rulings counts as one along them does, and the second is at most twice the normal's rise.
+    ///
+    /// An exact extrusion gives the rounding of the enclosures.
+    fn strays(&self, st: &Station, own: usize, rims: Ivl, zone: f64) -> Option<Strays> {
         let d = self.direction.normalized()?.as_vec();
         let e = d.any_perp().as_vec();
         let frame = [e, d.cross(e), d];
@@ -329,42 +344,45 @@ impl Walls<'_> {
             let [x, y, z] = frame.map(|f| dot(Vec3::new(f.x.into(), f.y.into(), f.z.into()), v));
             Vec3::new(x, y, z)
         };
-        let far = heights.mag();
+        let r = Ivl::from(self.radius);
+        let up = |x: f64| Ivl::from(x) + Ivl::from(FRAME);
+        let mut far = None;
         let mut read = Vec::with_capacity(2);
         for (k, wall) in self.of.iter().enumerate() {
             let x = *st.proved().get(2 * k + wall.axis)?;
             let h = *st.proved().get(2 * k + 1 - wall.axis)?;
-            let near = wall.jet(x, h, &frame)?;
-            let [st_, sh] = wall.partials(&near);
-            // a box some zones wide, and more where the ball is large, as high as the run goes
+            let whole = if k == own { rims } else { wall.along()? };
+            let run = Ivl::new(whole.lo.min(h.lo), whole.hi.max(h.hi));
+            let near = wall.jet(x, run, &frame)?;
+            let [st_, _] = wall.partials(&near);
+            // a box some zones wide, and more where the ball is large
             let across = length(Vec3::new(st_.x, st_.y, Ivl::from(0.0))).lo;
             let room = (4.0 * zone).max(1e-3 * self.radius) / across;
-            let goes = |sh: Vec3<Ivl>| h + heights / sh.z;
-            let run = goes(sh).narrowed(wall.along()?);
-            let more = 1e-9 * (run.hi - run.lo);
-            let run = Ivl::new(run.lo - more, run.hi + more);
             let about = Ivl::new(x.lo - room, x.hi + room);
             let j = wall.jet(about, run, &frame)?;
-            let need = goes(wall.partials(&j)[1]).narrowed(wall.along()?);
-            if !(run.lo <= need.lo && need.hi <= run.hi) {
-                return None;
-            }
             let foot = lift(*st.feet().get(k)?);
             let to = seen(lift(st.centre()) - foot);
             let skew = wall.skew(about, &frame)?;
-            read.push((lean(wall, &j, skew, to)?, room));
+            let lean = lean(wall, &j, skew, to)?;
+            if k == own {
+                let goes = (j.p.z - seen(foot).z).mag();
+                let turns = Ivl::from(2.0) * (r * up(lean.rise) + Ivl::from(st.bound()));
+                // and what the frame's third direction is off the spine's
+                let long = (Ivl::from(goes) + turns) * Ivl::from(1.0 + 1e-9);
+                far = Some(long.hi).filter(|f| f.is_finite());
+            }
+            read.push((lean, room));
         }
+        let far = far?;
         let [(a, ra), (b, rb)] = read.as_slice() else {
             return None;
         };
-        let up = |x: f64| Ivl::from(x) + Ivl::from(FRAME);
         let ([ax, ay], [bx, by]) = (a.normal, b.normal);
         let sine = (ax * by - ay * bx).mig();
         if sine <= 0.0 {
             return None;
         }
         let drift = (up(a.rise) + up(b.rise)) / Ivl::from(sine);
-        let r = Ivl::from(self.radius);
         let stray = |l: &Lean, room: f64| -> Option<f64> {
             let one = Ivl::from(1.0);
             let turn = r * Ivl::from(l.twist);
@@ -406,21 +424,68 @@ struct Rectangle {
     rims: [f64; 2],
 }
 
-/// Only a whole rectangular patch: no holes, partial divider or oblique trim whose
-/// crossing could be changed by reading the region towards the middle of the profile.
-fn rectangle(body: &Brep, face: FaceId, wall: &Wall<'_>) -> Option<Rectangle> {
-    let f = body.face(face)?;
-    if f.loops().len() != 1
-        || f.uses().take(5).count() != 4
-        || f.record().is_bounded_region() != Some(true)
-    {
-        return None;
+/// Whether the wall's parameters are those of `face`: its own net, run on or not, or one equal to
+/// it. Nets that are not the same in memory are compared up to [`COMPARED`] poles, each [`BLOCK`] of
+/// them paid for before; larger ones are taken to differ.
+fn own_parameters(face: Face<'_>, wall: &Wall<'_>, pay: Pay<'_>) -> Result<bool, TraceError> {
+    let Surface::Nurbs(net) = wall.surface else {
+        return Ok(false);
+    };
+    let own: &NurbsSurface<3> = match face.surface() {
+        Surface::Nurbs(own) if wall.ruled || Arc::ptr_eq(own, net) => return Ok(true),
+        Surface::Nurbs(own) => own,
+        Surface::Procedural(p) => match p.exact_net() {
+            Some(own) => own,
+            None => return Ok(false),
+        },
+        _ => return Ok(false),
+    };
+    let size = |n: &NurbsSurface<3>| (n.points().nrows(), n.points().ncols());
+    let (rows, cols) = size(net);
+    let poles = rows.saturating_mul(cols);
+    if size(own) != (rows, cols) || poles > COMPARED {
+        return Ok(false);
     }
+    for _ in 0..poles.div_ceil(BLOCK) {
+        pay()?;
+    }
+    Ok(own == &**net)
+}
+
+/// The line `(axis, value)` that `edge`'s trim on `face` is; `None` where it is none, where the face
+/// uses the edge twice, or where the trim has more than [`BLOCK`] poles. The uses are looked through
+/// by the block, each paid for before, and so is the trim.
+fn trim(face: Face<'_>, edge: EdgeId, pay: Pay<'_>) -> Result<Option<(usize, f64)>, TraceError> {
+    let mut found = None;
+    for (i, u) in face.uses().enumerate() {
+        if i % BLOCK == 0 {
+            pay()?;
+        }
+        if u.edge().id() == edge && found.replace(u).is_some() {
+            return Ok(None);
+        }
+    }
+    let Some(UseGeom::Pcurve { curve, .. }) = found.map(Use::geom) else {
+        return Ok(None);
+    };
+    if matches!(curve, Curve2::Nurbs(n) if n.points().len() > BLOCK) {
+        return Ok(None);
+    }
+    pay()?;
+    Ok(iso::iso_of(curve))
+}
+
+/// Only a whole rectangular patch of four uses: no holes, partial divider or oblique trim whose
+/// crossing could be changed by reading the region towards the middle of the profile. All that
+/// grows with the net or its trims is paid for by `pay` before it is read, or not read.
+fn rectangle(f: Face<'_>, wall: &Wall<'_>, pay: Pay<'_>) -> Result<Option<Rectangle>, TraceError> {
     let mut sides = Vec::new();
     let mut rims = Vec::new();
     for u in f.uses() {
-        let e = u.record().edge;
-        let (held, at) = iso::edge_iso_on(body, face, (wall.surface, wall.ruled), e)?;
+        let e = u.edge().id();
+        let Some((held, at)) = trim(f, e, pay)? else {
+            return Ok(None);
+        };
         if held == wall.axis {
             sides.push((e, at));
         } else {
@@ -428,17 +493,22 @@ fn rectangle(body: &Brep, face: FaceId, wall: &Wall<'_>) -> Option<Rectangle> {
         }
     }
     let (&[a, b], &[lo, hi]) = (sides.as_slice(), rims.as_slice()) else {
-        return None;
+        return Ok(None);
     };
-    (a.1 != b.1 && lo != hi).then_some(Rectangle {
+    let whole = a.1 != b.1
+        && lo != hi
+        && f.record().is_bounded_region() == Some(true)
+        && own_parameters(f, wall, pay)?;
+    Ok(whole.then_some(Rectangle {
         sides: [a, b],
         rims: [lo.min(hi), lo.max(hi)],
-    })
+    }))
 }
 
 /// The straight, smooth divisions of the wall `k` that the foot at `st` cannot leave by, over all
 /// the heights of its face, of those within [`NEAR`] zones of it there. Sharp edges and the two rims
 /// keep the usual crossing tests, and so does every division farther off or where that is not proved.
+/// A foot with none near it is told from the edges alone, before any trim or net is read.
 ///
 /// # Errors
 ///
@@ -452,51 +522,50 @@ pub(crate) fn divisions(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Division>, TraceError> {
+    stop.check()?;
     budget.charge(1)?;
     let mut out = Vec::new();
-    let Some(wall) = walls.of.get(k) else {
+    let (Some(wall), Some(own)) = (walls.of.get(k), body.face(face)) else {
         return Ok(out);
     };
-    let Some(patch) = rectangle(body, face, wall) else {
+    if own.loops().len() != 1 || own.uses().take(5).count() != 4 {
         return Ok(out);
-    };
+    }
     let zone = body.resolution().zone().mm();
     let upright = |edge: EdgeId| match body.edge(edge)?.shape() {
         EdgeShape::Curve {
             curve: Curve::Line(line),
             ..
-        } => Some(line),
+        } => {
+            // one that leans more is no ruling, a rim at whose end the foot stands among them
+            let (l, d) = (line.direction(), walls.direction);
+            (l.dot(d).abs() > 0.5 * l.length() * d.length()).then_some(line)
+        }
         _ => None,
     };
     let near = |line: &Line| apart(st, k, line).is_some_and(|gap| gap.lo <= NEAR * zone);
-    if !patch.sides.iter().any(|s| upright(s.0).is_some_and(near)) {
+    if !own.uses().any(|u| upright(u.edge().id()).is_some_and(near)) {
         return Ok(out);
     }
+    let mut pay = || {
+        stop.check()?;
+        Ok(budget.charge(1)?)
+    };
+    let Some(patch) = rectangle(own, wall, &mut pay)? else {
+        return Ok(out);
+    };
     for w in &walls.of {
         let Surface::Nurbs(net) = w.surface else {
             return Ok(out);
         };
-        let pay = || {
-            stop.check()?;
-            Ok(budget.charge(1)?)
-        };
-        if !evenly_run(net, w.axis, pay)? {
+        if !evenly_run(net, w.axis, &mut pay)? {
             return Ok(out);
         }
     }
-    let [(_, x), (_, y)] = patch.sides;
     let rims = Ivl::new(patch.rims[0], patch.rims[1]);
     // both walls about the foot and over the run
     budget.charge(6 * PARTS as u64)?;
-    let heights = || {
-        let over = wall.cell(Ivl::new(x.min(y), x.max(y)), rims)?;
-        let foot = lift(*st.feet().get(k)?);
-        let d = walls.direction;
-        let own = wall.surface.range_along(d, over)?;
-        let d = Vec3::from_array(d.to_array().map(Ivl::from));
-        Some((own - dot(d, foot)) / length(d))
-    };
-    let Some(strays) = heights().and_then(|h| walls.strays(st, h, zone)) else {
+    let Some(strays) = walls.strays(st, k, rims, zone) else {
         return Ok(out);
     };
     for (i, (edge, at)) in patch.sides.into_iter().enumerate() {
@@ -513,8 +582,8 @@ pub(crate) fn divisions(
         else {
             continue;
         };
-        let turned = turns(&strays, wall, (at, rims))
-            .zip(turns_beyond(body, &strays, other, edge, budget, stop)?);
+        let turned =
+            turns(&strays, wall, (at, rims)).zip(turns_beyond(&strays, other, edge, budget, stop)?);
         // the middle's smoothness test applies all along this edge only when both walls keep their
         // normals along it: a crease that opens by the angle `t` moves a foot by `r t`
         let level = |(a, b): (f64, f64)| {
@@ -602,7 +671,6 @@ fn turns(strays: &Strays, wall: &Wall<'_>, (at, h): (f64, Ivl)) -> Option<f64> {
 
 /// [`turns`] of the wall `other` across `edge`, which must run along a ruling of it too.
 fn turns_beyond(
-    body: &Brep,
     strays: &Strays,
     other: Face<'_>,
     edge: EdgeId,
@@ -616,16 +684,14 @@ fn turns_beyond(
     let Some(axis) = held(net, spine) else {
         return Ok(None);
     };
-    let Some((_, at)) =
-        iso::edge_iso(body, other.id(), other.surface(), edge).filter(|p| p.0 == axis)
-    else {
-        return Ok(None);
-    };
-    let pay = || {
+    let mut pay = || {
         stop.check()?;
         Ok(budget.charge(1)?)
     };
-    if !evenly_run(net, axis, pay)? {
+    let Some((_, at)) = trim(other, edge, &mut pay)?.filter(|p| p.0 == axis) else {
+        return Ok(None);
+    };
+    if !evenly_run(net, axis, &mut pay)? {
         return Ok(None);
     }
     budget.charge(4 * PARTS as u64)?;
@@ -639,14 +705,18 @@ fn turns_beyond(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-    use std::sync::Arc;
-
-    use scx_curve::{Curve2, Line2};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_curve::Line2;
+    use scx_num::frame::Frame;
     use scx_num::units::Length;
-    use scx_nurbs::KnotVector;
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::Net;
+    use scx_planar::{Region, Segment};
+    use scx_stitch::{Want, stitch};
     use scx_surface::blend::{Side, Support};
 
     use super::*;
@@ -748,7 +818,9 @@ mod tests {
         let Some(a) = at(0.0) else {
             return (None, None);
         };
-        let told = walls.strays(&a, Ivl::new(0.0, 10.0), ZONE).map(|s| s.by[0]);
+        let told = walls
+            .strays(&a, 0, Ivl::new(0.0, 1.0), ZONE)
+            .map(|s| s.by[0]);
         let moved = at(10.0).map(|b| {
             let [p, q] = [a.feet()[0], b.feet()[0]];
             scx_num::fmath::hypot(p.x - q.x, p.y - q.y)
@@ -842,5 +914,305 @@ mod tests {
         let short = read(blocks - 1, u64::MAX);
         assert!(matches!(short, (Err(TraceError::Exhausted(_)), _)));
         assert!(matches!(read(blocks, 3), (Err(TraceError::Stopped), 4)));
+    }
+
+    /// The ball of [`between`] and a wall `x = 1.3` that ends smoothly a tenth of a thousandth
+    /// beside the foot, where the next one goes on; or else at `y = 3`, with no next
+    /// one. The wall is a net of `spans` across its rulings, its trims splines of `poles` poles.
+    fn walled(near: bool, spans: usize, poles: usize) -> (Brep, FaceId, Blend) {
+        let doc = Document::default();
+        let sheet = |from: f64, to: f64, spans: usize| {
+            let at = |i: usize| from + (to - from) * i as f64 / spans as f64;
+            let mut u: Vec<f64> = (0..=spans).map(|i| i as f64 / spans as f64).collect();
+            u.insert(0, 0.0);
+            u.push(1.0);
+            let points = (0..=spans).flat_map(|i| [0.0, 10.0].map(|z| [1.3, at(i), z]));
+            let net = NurbsSurface::new(
+                KnotVector::new(1, u).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(spans + 1, 2, points.collect()).unwrap(),
+                None,
+            );
+            scx_make::nurbs_sheet(net.unwrap(), None, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body
+        };
+        // the arch's top, and the radius
+        let foot = 0.8 / 1.8 + 0.3;
+        let end = if near { foot + 1e-4 } else { 3.0 };
+        let mut body = sheet(-1.0, end, spans);
+        if near {
+            let sheets = [&body, &sheet(end, 3.0, 1)];
+            body = stitch(&sheets, Want::Sheets, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .done
+                .body;
+        }
+        let face = body
+            .faces()
+            .find(|f| f.uses().any(|u| u.start().point().y < 0.0))
+            .unwrap()
+            .id();
+        let mut draft = body.edit();
+        draft
+            .edit_face(face, |f| {
+                for u in f.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                    let UseGeom::Pcurve { curve, interval } = &mut u.geom else {
+                        panic!("a side of the sheet is a point");
+                    };
+                    let part = |i: usize| i as f64 / (poles - 1) as f64;
+                    let long = interval.max() - interval.min();
+                    let t: Vec<f64> = (0..poles)
+                        .map(|i| interval.min() + long * part(i))
+                        .collect();
+                    let [a, b] = [interval.min(), interval.max()].map(|t| curve.point(t));
+                    let points = (0..poles).map(|i| {
+                        let way = |a: f64, b: f64| a + (b - a) * part(i);
+                        [way(a.x, b.x), way(a.y, b.y)]
+                    });
+                    let mut knots = vec![t[0]];
+                    knots.extend(&t);
+                    knots.push(t[poles - 1]);
+                    let knots = KnotVector::new(1, knots).unwrap();
+                    let line = NurbsCurve::new(knots, points.collect(), None).unwrap();
+                    *curve = Curve2::Nurbs(Arc::new(line));
+                }
+            })
+            .unwrap();
+        // an extrusion's edges are lines, the sheets' own are their nets' sides
+        for e in body.edges() {
+            let EdgeShape::Curve { interval, .. } = e.shape() else {
+                panic!("an edge of the sheet is a point");
+            };
+            let (p, q) = (e.start().point(), e.end().point());
+            let way = (q - p) * (1.0 / interval.length());
+            let line = Line::new(p - way * interval.min(), way).unwrap();
+            draft.edge_mut(e.id()).unwrap().shape = EdgeShape::Curve {
+                curve: Curve::Line(line),
+                interval: *interval,
+            };
+        }
+        let body = draft.finish(&doc).unwrap().0;
+        let own = body.face(face).unwrap().surface().clone();
+        let ball = between([1., 1., 10.], false, 0.0);
+        let at = Line2::new(
+            [(1.0 + foot) / (1.0 + end), 0.0].into(),
+            Vec2::new(0.0, 0.1),
+        )
+        .unwrap();
+        let wall = Support::new(Arc::new(own), Side::Back, Curve2::Line(at));
+        let spine = ball.spine().single().unwrap().clone();
+        let [arch, _] = ball.supports();
+        let ball = Blend::new(
+            [arch.clone(), wall],
+            spine,
+            ball.size().clone(),
+            Section::Circle,
+        );
+        (body, face, ball.unwrap())
+    }
+
+    /// What [`divisions`] finds beside the wall's foot in `grant` units, and what it used.
+    fn asked(
+        (body, face, ball): &(Brep, FaceId, Blend),
+        grant: u64,
+        stopped: bool,
+    ) -> (Result<usize, TraceError>, u64) {
+        let walls = sections(ball, [false; 2]).unwrap();
+        let seed = ball.supports().each_ref().map(|s| s.rail().point(0.0));
+        let st = ball.station_from(0.0, seed).unwrap();
+        let (mut budget, stop) = (Budget::new(grant), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let found = divisions(body, *face, &walls, 1, &st, &mut budget, &stop);
+        (found.map(|d| d.len()), budget.used())
+    }
+
+    /// No trim is read for a foot with no division near it, and near one a trim of many poles is not
+    /// either: the ordinary crossing tests stay. A stop and a grant that is short end the call.
+    #[test]
+    fn a_trim_is_read_near_a_division_alone_and_paid_for() {
+        for poles in [8, 8192] {
+            let far = walled(false, 1, poles);
+            let straight = |s: &EdgeShape| {
+                matches!(
+                    s,
+                    EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    }
+                )
+            };
+            assert!(far.0.edges().all(|e| straight(e.shape())));
+            assert!(matches!(asked(&far, 1, false), (Ok(0), 1)), "{poles}");
+            assert!(matches!(
+                asked(&far, 0, false).0,
+                Err(TraceError::Exhausted(_))
+            ));
+            assert!(matches!(asked(&far, 1, true).0, Err(TraceError::Stopped)));
+        }
+        for (poles, read) in [(8, true), (BLOCK, true), (BLOCK + 1, false), (8192, false)] {
+            let near = walled(true, 1, poles);
+            let (found, used) = asked(&near, u64::MAX, false);
+            assert_eq!(found.unwrap(), usize::from(read), "{poles}");
+            assert!(read || used <= 3, "{poles}: {used}");
+            assert!(matches!(asked(&near, used, false), (Ok(_), u) if u == used));
+            for grant in 0..used {
+                let short = asked(&near, grant, false).0;
+                assert!(
+                    matches!(short, Err(TraceError::Exhausted(_))),
+                    "{poles} {grant}"
+                );
+            }
+            assert!(matches!(
+                asked(&near, used, true).0,
+                Err(TraceError::Stopped)
+            ));
+        }
+    }
+
+    /// Near a division a wall is read about the foot, however many spans it has across.
+    #[test]
+    fn a_wall_of_many_spans_is_read_about_the_foot() {
+        let used = [1, 64, 4096].map(|spans| {
+            let (found, used) = asked(&walled(true, spans, 2), u64::MAX, false);
+            assert_eq!(found.unwrap(), 1, "{spans}");
+            used
+        });
+        // more only by the searches of the knots
+        assert!(used.iter().all(|u| *u < 2 * used[0]), "{used:?}");
+    }
+
+    /// The uses of a face are looked through by the block, and a net equal to the wall's is compared
+    /// by the block, up to [`COMPARED`] poles.
+    #[test]
+    fn uses_and_nets_are_paid_for_by_the_block() {
+        let paid = |grant: usize, stop_at: usize, read: &mut dyn FnMut(Pay<'_>) -> Ends| {
+            let mut paid = 0;
+            let out = read(&mut || {
+                if paid == stop_at {
+                    return Err(TraceError::Stopped);
+                }
+                if paid == grant {
+                    return Err(Budget::new(0).charge(1).unwrap_err().into());
+                }
+                paid += 1;
+                Ok(())
+            });
+            (out, paid)
+        };
+        let doc = Document::default();
+        let n = 3 * BLOCK;
+        let corner = |i: usize| {
+            let (s, c) = scx_num::fmath::sin_cos(core::f64::consts::TAU * i as f64 / n as f64);
+            Point2::new(50.0 * c, 50.0 * s)
+        };
+        let sides = (0..n).map(|i| Segment::Line {
+            start: corner(i),
+            end: corner((i + 1) % n),
+        });
+        let base = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+        let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+        let post = scx_make::extrude(&base, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc));
+        let post = post.unwrap().body;
+        let cap = post.faces().find(|f| f.uses().count() == n).unwrap();
+        let edge = cap.uses().next().unwrap().edge().id();
+        let mut search = |pay: Pay<'_>| trim(cap, edge, pay).map(|_| ());
+        let (whole, blocks) = paid(usize::MAX, usize::MAX, &mut search);
+        assert!(whole.is_ok() && (3..=4).contains(&blocks), "{blocks}");
+        assert!(matches!(
+            paid(2, usize::MAX, &mut search),
+            (Err(TraceError::Exhausted(_)), 2)
+        ));
+        assert!(matches!(
+            paid(9, 1, &mut search),
+            (Err(TraceError::Stopped), 1)
+        ));
+
+        for (spans, same) in [(1023, true), (2047, true), (2048, false)] {
+            let (body, face, ball) = walled(false, spans, 2);
+            let face = body.face(face).unwrap();
+            let Surface::Nurbs(net) = ball.supports()[1].surface() else {
+                unreachable!()
+            };
+            // the face's own net is read by its place in memory
+            let copy = Surface::Nurbs(Arc::new((**net).clone()));
+            let read = if same {
+                (2 * (spans + 1)).div_ceil(BLOCK)
+            } else {
+                0
+            };
+            for (surface, blocks, same) in
+                [(ball.supports()[1].surface(), 0, true), (&copy, read, same)]
+            {
+                let wall = Wall::of(surface, false, Vec3::Z).unwrap();
+                let mut told = None;
+                let mut compare =
+                    |pay: Pay<'_>| own_parameters(face, &wall, pay).map(|x| told = Some(x));
+                assert_eq!(
+                    paid(usize::MAX, usize::MAX, &mut compare).1,
+                    blocks,
+                    "{spans}"
+                );
+                if blocks > 0 {
+                    let short = paid(blocks - 1, usize::MAX, &mut compare);
+                    assert!(matches!(short, (Err(TraceError::Exhausted(_)), _)));
+                    let stopped = paid(blocks, 3, &mut compare);
+                    assert!(matches!(stopped, (Err(TraceError::Stopped), 3)));
+                }
+                assert_eq!(told, Some(same), "{spans}");
+            }
+        }
+    }
+
+    type Ends = Result<(), TraceError>;
+
+    /// A wall whose net goes up a thousand times as fast across its rulings as the foot moves across
+    /// them: a foot that is moved there by the arch's lean ends at another height of the net than the
+    /// centre's travel over the ruling's rise. The ends of the run and both feet are within what is
+    /// told, the run measured from either wall.
+    #[test]
+    fn a_step_across_the_rulings_counts_into_the_height() {
+        for lean in [0.0, 1e-6, 1e-5, 1e-4] {
+            let ball = between([1., 1. + lean, 10.], false, 0.0);
+            let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let points = [-1.0, 3.0].map(|y| {
+                let low = 1000.0 * (y - 0.75) - 5.0;
+                [[1.3, y, low], [1.3, y, low + 20.0]]
+            });
+            let net = Net::new(2, 2, points.concat()).unwrap();
+            let net = NurbsSurface::new(line(), line(), net, None).unwrap();
+            let rail = Line2::new([0.4375, 0.25].into(), Vec2::new(0.0, 0.05)).unwrap();
+            let net = Arc::new(Surface::Nurbs(Arc::new(net)));
+            let wall = Support::new(net, Side::Back, Curve2::Line(rail));
+            let spine = ball.spine().single().unwrap().clone();
+            let supports = [ball.supports()[0].clone(), wall];
+            let ball = Blend::new(supports, spine, ball.size().clone(), Section::Circle).unwrap();
+            let walls = sections(&ball, [false; 2]).unwrap();
+            let [a, b] = [0.0, 10.0].map(|t| {
+                let seed = ball.supports().each_ref().map(|s| s.rail().point(t));
+                ball.station_from(t, seed).unwrap()
+            });
+            // the height of the foot in the net is the shear's part less than the ruling's
+            let rise = 0.5 * (b.proved()[3].lo + b.proved()[3].hi)
+                - 0.5 * (a.proved()[3].lo + a.proved()[3].hi);
+            let moved = [0, 1].map(|k| {
+                let [p, q] = [a.feet()[k], b.feet()[k]];
+                scx_num::fmath::hypot(p.x - q.x, p.y - q.y)
+            });
+            assert!((rise - (0.5 - 50.0 * (b.feet()[1].y - a.feet()[1].y))).abs() < 1e-6);
+            for own in [0, 1] {
+                let told = walls.strays(&a, own, Ivl::new(0.0, 1.0), ZONE).unwrap();
+                assert!(told.far >= (b.centre() - a.centre()).z, "{lean} {own}");
+                for (told, moved) in told.by.into_iter().zip(moved) {
+                    assert!(moved <= told, "{lean} {own}: {moved} {told}");
+                    assert!(
+                        told < 10.0 * moved + 0.1 * ZONE,
+                        "{lean} {own}: {moved} {told}"
+                    );
+                }
+            }
+        }
     }
 }
