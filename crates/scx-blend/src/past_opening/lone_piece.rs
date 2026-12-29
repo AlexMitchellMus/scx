@@ -2222,12 +2222,13 @@ fn bends_one_way(bends: &mut BTreeMap<FaceId, Bend>, wall: FaceId, bend: Bend) -
     *bends.entry(wall).or_insert(bend) == bend
 }
 
-/// Takes the pieces past the openings out of the origins of edges that do not lie on them. The
-/// filling makes one edge of the pick and the piece past the opening, so each edge of the blend
-/// would come from both: a saved pick of the unpicked piece would find the blend's rails.
+/// Takes the pieces past the openings out of the history of edges that do not lie on them, and the
+/// picked ones out of that of edges that do. The filling makes one edge of the pick and the pieces past
+/// the openings, so each edge of the blend would come from all of them: a saved pick of the unpicked
+/// piece would find the blend's rails, or another piece (row `PF12132`).
 fn own_pieces(changes: &mut Changes, out: &Brep, body: &Brep, ends: &[LoneEnd]) {
-    for (next, near) in ends.iter().map(|l| (l.next, l.near)) {
-        let Some(e) = body.edge(next) else { continue };
+    for l in ends {
+        let Some(e) = body.edge(l.next) else { continue };
         let [Some(a), Some(b)] = e
             .ends()
             .map(|v| body.vertex(v).map(scx_brep::Vertex::point))
@@ -2238,7 +2239,7 @@ fn own_pieces(changes: &mut Changes, out: &Brep, body: &Brep, ends: &[LoneEnd]) 
         let run = b - a;
         let on = |p: Point3| {
             let along = ((p - a).dot(run) / run.dot(run)).clamp(0.0, 1.0);
-            p.distance(a + run * along) <= near
+            p.distance(a + run * along) <= l.near
         };
         let own = |id: EdgeId| {
             super::edge_middle(out, id).is_some_and(on)
@@ -2247,25 +2248,43 @@ fn own_pieces(changes: &mut Changes, out: &Brep, body: &Brep, ends: &[LoneEnd]) 
                     ends.filter_map(|v| out.vertex(v)).all(|v| on(v.point()))
                 })
         };
-        let from = Origin::Edge(next);
-        for (id, os) in &mut changes.edges.created {
-            if os.contains(from) && !own(*id) {
-                *os = Origins::new(os.iter().copied().filter(|o| *o != from).collect());
-            }
+        only_where(&mut changes.edges, l.next, own);
+        only_where(&mut changes.edges, l.edge, |id| !own(id));
+    }
+}
+
+/// Leaves of the places `changes` give for the edge `of` those `holds` tells.
+fn only_where(
+    changes: &mut scx_brep::EntityChanges<EdgeId>,
+    of: EdgeId,
+    holds: impl Fn(EdgeId) -> bool,
+) {
+    let from = Origin::Edge(of);
+    for (id, os) in &mut changes.created {
+        if os.contains(from) && !holds(*id) {
+            *os = Origins::new(os.iter().copied().filter(|o| *o != from).collect());
         }
-        for split in changes.edges.split.iter_mut().filter(|s| s.from == next) {
-            split.pieces.retain(|p| own(*p));
+    }
+    for split in changes.split.iter_mut().filter(|s| s.from == of) {
+        split.pieces.retain(|p| holds(*p));
+    }
+    // one piece left is that edge with a new name, which its origin says
+    changes.split.retain(|s| s.from != of || s.pieces.len() > 1);
+    // it did not merge into an edge elsewhere: its name is gone, and what stands in its place, if
+    // anything does, names it as an origin
+    let mut gone = false;
+    for m in &mut changes.merged {
+        if (m.taken.contains(&from) || m.absorbed.contains(&of)) && !holds(m.survivor) {
+            m.taken.retain(|o| *o != from);
+            gone |= m.absorbed.contains(&of);
+            m.absorbed.retain(|a| *a != of);
         }
-        // one piece left is that edge with a new name, which its origin says
-        changes
-            .edges
-            .split
-            .retain(|s| s.from != next || s.pieces.len() > 1);
-        for m in &mut changes.edges.merged {
-            if m.taken.contains(&from) && !own(m.survivor) {
-                m.taken.retain(|o| *o != from);
-            }
-        }
+    }
+    changes
+        .merged
+        .retain(|m| !(m.absorbed.is_empty() && m.taken.is_empty()));
+    if gone && let Err(at) = changes.removed.binary_search(&of) {
+        changes.removed.insert(at, of);
     }
 }
 

@@ -186,9 +186,9 @@ fn span(body: &Brep, e: EdgeId) -> Vec<f64> {
 
 /// The middle one of three pieces, and a body whose every face is a net.
 ///
-/// The changes of the middle one name the left piece too as a place of the right one, for an equal
-/// chamfer as well: filling the two bores makes the three pieces one edge. So each other piece is only
-/// asked to be among the places the changes give, between the ends it had.
+/// Filling the two bores makes the three pieces one edge. The changes name for each other piece the edge
+/// that stays between the ends it had, and no other (row `PF12132`: the right one had the left one too),
+/// and for the picked one none of the two.
 #[test]
 fn the_middle_piece_and_a_copy_in_nets_are_chamfered_alone_too() {
     let two = |along| Chamfer::Distances {
@@ -203,10 +203,15 @@ fn the_middle_piece_and_a_copy_in_nets_are_chamfered_alone_too() {
         for other in [[3.0, 0.0, 20.0], [57.0, 0.0, 20.0]] {
             let was = edge_at(&body, other);
             let there = edge_at(&done.done.body, other);
-            assert!(done.done.changes.edges.kept(was).contains(&there));
+            assert_eq!(done.done.changes.edges.kept(was), [there], "{other:?}");
             let (before, after) = (span(&body, was), span(&done.done.body, there));
             let same = before.iter().zip(&after).all(|(a, b)| (a - b).abs() < 1e-9);
             assert!(same, "{before:?}, now {after:?}");
+        }
+        let picked = (done.done.changes.edges).kept(edge_at(&body, [30.0, 0.0, 20.0]));
+        for e in picked {
+            let at = span(&done.done.body, e);
+            assert!(at[0] > 9.0 && at[1] < 51.0, "of the picked one: {at:?}");
         }
     }
     let body = bored(&plain(), 30.0, -1.0, 0.0);
