@@ -865,7 +865,6 @@ dependencies = [
  "scx-num",
  "scx-planar",
  "scx-surface",
- "scx-tess",
 ]
 
 [[package]]
@@ -935,7 +934,6 @@ dependencies = [
  "scx-num",
  "scx-nurbs",
  "scx-profile",
- "scx-surface",
 ]
 
 [[package]]
