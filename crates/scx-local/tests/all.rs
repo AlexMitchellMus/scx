@@ -25,6 +25,7 @@ mod delete_tip_beside;
 mod dome;
 mod draft;
 mod draft_roof;
+mod edge_beside_notch;
 mod edge_edit;
 mod edge_in_line;
 mod end_on_another_wall;

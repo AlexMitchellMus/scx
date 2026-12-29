@@ -60,7 +60,11 @@
 //! Nor along the roof or the floor of a pocket that folds beside the wall ([`folds_on`]).
 //!
 //! **An edge in line with a wall's.** Where the face has come to an edge along which something goes out through a
-//! wall, it borders on that along the wall's own line. Its side stays on the wall there ([`runs_out`]).
+//! wall, it borders on that along the wall's own line. Its side stays on the wall there ([`runs_out`]). So it is only where
+//! what goes out is a bar: the wall goes on past it, the way of the move, and the bar's far side leans as its near
+//! one does ([`Wall::beside`]). A bevel along the moved face borders on it along the line of a notch's floor just
+//! so. But that floor ends at the notch's own walls, or runs on behind the bevel in a slot across it, and what stands
+//! there does not lean: the bevel is a face beside the moved one, trimmed as any other (row PF12230).
 //!
 //! **A mouth in a wall beside the face.** A bore through a pocket's wall changes nothing of its own
 //! where the floor is raised past it: the space ends on the wall, and closes the bore there. But the
@@ -114,6 +118,7 @@
 //! perf: flat faces moved together that are beside one another pay their spaces, and one
 //! replacement less than there are faces, before the move itself.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{
@@ -134,7 +139,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
-use scx_num::tol::coincidence_reach_3d;
+use scx_num::tol::{coincidence_reach_3d, rounding_of_copies};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -665,6 +670,8 @@ fn far_edges(
         return Ok(far);
     };
     let zone = body.resolution().zone().mm();
+    // Where a height at the resolution is only told by its rounding, the edge does not start on the way.
+    let reach = zone + rounding_of_copies(2.0 * largest_coordinate(body.bounding_box())).mm();
     let beyond = pick.beyond(g, &mut Meter::new(walls, cx.stop))?;
     let mut before = BTreeSet::new();
     for &e in &beyond {
@@ -679,8 +686,8 @@ fn far_edges(
         if !short && rail(body, e, walls, cx)?.map_err(LocalDefect::Tangency)? {
             return Ok(BTreeSet::new());
         }
-        let starts = read.as_ref().is_some_and(|r| starts_on_the_way(r, zone));
-        if starts && read.is_some_and(|r| leaves_a_stub(&r, zone)) {
+        let starts = read.as_ref().is_some_and(|r| starts_on_the_way(r, reach));
+        if starts && read.is_some_and(|r| leaves_a_stub(&r, reach)) {
             return Ok(BTreeSet::new());
         }
         let mut meter = Meter::new(walls, cx.stop);
@@ -767,9 +774,12 @@ type Held = BTreeMap<EdgeId, FaceId>;
 /// is left aslant, or a corner of it has one flat face across both its edges ([`turns_off`]) that is not in its own
 /// plane ([`in_one_plane`]). That one holds whichever way the face moves (row PF12118).
 ///
+/// What goes out has to be a bar ([`Wall::beside`]); where that is not told, the move is refused by the same name.
+///
 /// The outline is read and paid for in [`walls_passed`], which goes before; an edge in line with a wall's costs a
 /// unit here for each of them it is asked with, the edge after it another, and where the mark is found what
-/// [`in_one_plane`] asks for.
+/// [`in_one_plane`] asks for. Where a face falls away past a wall, the reading of that wall is paid once
+/// ([`Wall::read`]).
 fn runs_out(
     body: &Brep,
     f: FaceId,
@@ -801,6 +811,7 @@ fn runs_out(
         (Convexity::Convex, 1.0)
     };
     let bends = |e: Edge<'_>| convex_mid(body, e.id(), EFF_ZERO_RAD).is_ok_and(|c| c == corner);
+    let mut walls: BTreeMap<FaceId, Wall> = BTreeMap::new();
     for lp in face.loops() {
         let edges: Vec<Edge<'_>> = lp.uses().map(Use::edge).collect();
         let n = edges.len();
@@ -858,7 +869,22 @@ fn runs_out(
                     let down = leans.cross(x.end().point() - x.start().point());
                     let down = down * down.dot(way);
                     if down.dot(off) * side > EFF_ZERO_RAD * down.length() && bends(x) && bends(e) {
-                        held.insert(x.id(), w);
+                        if held.contains_key(&x.id()) {
+                            continue;
+                        }
+                        let wall = match walls.entry(w) {
+                            Entry::Occupied(read) => read.into_mut(),
+                            Entry::Vacant(new) => new.insert(Wall::read(body, w, x, way, meter)?),
+                        };
+                        match wall.beside(body, x, leans, meter)? {
+                            Beyond::Beside => {}
+                            Beyond::Bar => {
+                                held.insert(x.id(), w);
+                            }
+                            Beyond::Untold => {
+                                return Err(MoveRefusal::PassesEnd { faces: vec![f] }.into());
+                            }
+                        }
                     }
                 }
             }
@@ -945,6 +971,186 @@ fn in_one_plane(
     }
     let stored = stored.into_iter().fold(0.0, f64::max).min(zone);
     Ok(apart <= stored + zone)
+}
+
+/// A wall a moved face ends on, with the faces level with it that it goes on in across an edge: what bounds it ahead
+/// of the line it shares with the moved face, the way of the move.
+struct Wall {
+    /// A point of that line, its way, the way of the move and the wall's normal out of the material. None where the
+    /// wall is not read.
+    at: Option<(Point3, [UnitVec3; 2], Vec3)>,
+    ahead: Vec<Bound>,
+}
+
+/// An edge of a [`Wall`] that comes ahead of its line by more than the zone.
+struct Bound {
+    edge: EdgeId,
+    /// The face across it from the wall.
+    across: Option<FaceId>,
+    /// How far it reaches along the line, and ahead of it; none where that is not read.
+    reach: Option<[HeightReach; 2]>,
+}
+
+/// What stands on a wall beside an edge of a moved face, by what bounds the wall ahead of the edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Beyond {
+    /// A face beside the moved one like any other, as a bevel is: the wall ends beside it, or what stands on the wall
+    /// does not lean along it.
+    Beside,
+    /// Something that leans out through the wall, its far side level with the near one: a bar.
+    Bar,
+    /// Neither is told.
+    Untold,
+}
+
+impl Wall {
+    /// Reads the edges of the wall `w`. `x` is an edge on its line with the moved face, and `way` where that face
+    /// goes. Each edge is paid for with the faces across it, and what its heights cost.
+    fn read(
+        body: &Brep,
+        w: FaceId,
+        x: Edge<'_>,
+        way: Vec3,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, LocalError> {
+        let zone = body.resolution().zone().mm();
+        let from = x.start().point();
+        let mut wall = Self {
+            at: None,
+            ahead: Vec::new(),
+        };
+        let (Some(line), Some(way), Some(plane), Some(off)) = (
+            (x.end().point() - from).normalized(),
+            way.normalized(),
+            flat(body, w),
+            outward(body, w)?,
+        ) else {
+            return Ok(wall);
+        };
+        let mut level = BTreeSet::from([w]);
+        let mut left = vec![w];
+        while let Some(face) = left.pop().and_then(|g| body.face(g)) {
+            for e in face.uses().map(Use::edge) {
+                meter.spend(looks(e))?;
+                let across = behind(e, face.id());
+                if let Some(g) = across.filter(|g| !level.contains(g))
+                    && let (Some(p), Some(n)) = (flat(body, g), outward(body, g)?)
+                    && same_way(n, off)
+                    && n.dot(off) > 0.0
+                    && on_level(
+                        height(p.frame().origin(), plane.frame().origin(), off),
+                        zone,
+                    ) != Some(false)
+                {
+                    level.insert(g);
+                    left.push(g);
+                }
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    continue;
+                };
+                let mut over = |axis: UnitVec3| {
+                    let fine = READ * zone;
+                    meter.walk(|b, stop| curve.heights_over(*interval, from, axis, fine, b, stop))
+                };
+                let up = over(way)?;
+                if up.as_ref().is_none_or(|h| h.most.hi > zone) {
+                    wall.ahead.push(Bound {
+                        edge: e.id(),
+                        across,
+                        reach: over(line)?.zip(up).map(|(along, up)| [along, up]),
+                    });
+                }
+            }
+        }
+        // An edge between two faces of the wall bounds nothing.
+        wall.ahead
+            .retain(|b| b.across.is_none_or(|g| !level.contains(&g)));
+        wall.at = Some((from, [line, way], off));
+        Ok(wall)
+    }
+
+    /// What stands on the wall beside `x`, an edge on its line whose face across from the moved one looks along
+    /// `leans`. Where the wall goes on ahead of a stretch of `x`, an edge of the wall bounds it over that stretch; one
+    /// that reaches over no more of `x` than the zone counts for nothing. A bar has a far side: a plane parallel to
+    /// its near one, looking the other way, which overhangs the wall. Where it bounds the wall over all of `x`, and
+    /// nothing else does nearer than that, the bar goes out through the wall ([`Beyond::Bar`]). Where no face that
+    /// looks back along the way and overhangs the wall bounds it over `x`, what stands there does not lean out.
+    ///
+    /// Each edge kept costs a unit, and one over `x` what the normal of a curved face across it costs.
+    fn beside(
+        &self,
+        body: &Brep,
+        x: Edge<'_>,
+        leans: Vec3,
+        meter: &mut Meter<'_>,
+    ) -> Result<Beyond, LocalError> {
+        let Some((from, [line, way], off)) = self.at else {
+            return Ok(Beyond::Untold);
+        };
+        let zone = body.resolution().zone().mm();
+        let [a, b] = [x.start(), x.end()].map(|v| height(v.point(), from, line.as_vec()));
+        let (lo, hi) = (a.lo.min(b.lo), a.hi.max(b.hi));
+        // The far side of a bar over the edge, how far ahead it comes, and how near anything else does.
+        let (mut far, mut top, mut near) = (Vec::new(), 0.0_f64, f64::INFINITY);
+        for bound in &self.ahead {
+            meter.spend(1)?;
+            let Some([along, up]) = &bound.reach else {
+                return Ok(Beyond::Untold);
+            };
+            if along.most.hi.min(hi) - along.least.lo.max(lo) <= zone {
+                continue;
+            }
+            let Some(n) = looks_along(body, bound, meter)? else {
+                return Ok(Beyond::Untold);
+            };
+            let back = n.dot(way.as_vec()) * leans.dot(way.as_vec()) < 0.0;
+            if !back || n.dot(off) >= -EFF_ZERO_RAD {
+                near = near.min(up.least.lo);
+            } else if n.cross(leans).length() <= EFF_ZERO_RAD
+                && bound.across.is_some_and(|g| flat(body, g).is_some())
+            {
+                far.push([along.least.hi, along.most.lo]);
+                top = top.max(up.most.hi);
+            } else {
+                return Ok(Beyond::Untold);
+            }
+        }
+        if far.is_empty() {
+            return Ok(Beyond::Beside);
+        }
+        far.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut to = lo;
+        for [a, b] in far {
+            if a > to + zone {
+                return Ok(Beyond::Untold);
+            }
+            to = to.max(b);
+        }
+        Ok(if to >= hi - zone && near >= top {
+            Beyond::Bar
+        } else {
+            Beyond::Untold
+        })
+    }
+}
+
+/// The normal out of the material of the face across `bound` from its wall, at the middle of the edge.
+fn looks_along(
+    body: &Brep,
+    bound: &Bound,
+    meter: &mut Meter<'_>,
+) -> Result<Option<Vec3>, LocalError> {
+    let Some(g) = bound.across else {
+        return Ok(None);
+    };
+    if flat(body, g).is_some() {
+        return outward(body, g);
+    }
+    let Some(EdgeShape::Curve { curve, interval }) = body.edge(bound.edge).map(Edge::shape) else {
+        return Ok(None);
+    };
+    let at = curve.point(0.5 * (interval.min() + interval.max()));
+    meter.normal(body, g, at)
 }
 
 /// Whether an edge that starts on the way ends on the new plane, short of it by no more than the resolution or

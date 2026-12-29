@@ -60,6 +60,7 @@ mod over_holes;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_bodyq::{BodyqError, outward_normal_near};
 use scx_brep::op::{Cx, Done, Warning, WarningKind};
 use scx_brep::{
     Brep, Edge, EdgeShape, Entity, EntityChanges, Face, FaceId, FaceSide, Origin, Use, Vertex,
@@ -71,7 +72,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::error::LocalError;
+use crate::error::{LocalDefect, LocalError};
 use crate::left_standing::Goes;
 use crate::motion::MoveRefusal;
 use gone_round::Sweep;
@@ -126,6 +127,27 @@ impl<'a> Meter<'a> {
     ) -> Result<T, LocalError> {
         self.stop.check().map_err(|_| LocalError::Stopped)?;
         Ok(walk(self.budget, self.stop)?)
+    }
+
+    /// The normal out of the material of `f` at the place on its surface nearest to `p`; none where it has none, or
+    /// the query is refused there.
+    ///
+    /// # Errors
+    ///
+    /// [`LocalError::Stopped`]; the budget's exhaustion, of that kind.
+    pub fn normal(
+        &mut self,
+        body: &Brep,
+        f: FaceId,
+        p: Point3,
+    ) -> Result<Option<Vec3>, LocalError> {
+        self.spend(1)?;
+        match outward_normal_near(body, f, p, self.budget, self.stop) {
+            Ok(n) => Ok(n),
+            Err(BodyqError::Refused(_)) => Ok(None),
+            Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
+            Err(e) => Err(LocalDefect::Query(e).into()),
+        }
     }
 }
 
