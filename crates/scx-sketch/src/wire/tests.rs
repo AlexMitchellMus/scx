@@ -350,10 +350,11 @@ fn flattened(sys: &mut WireSystem, y: f64) -> ([usize; 3], usize) {
     (slots, con(sys, WireKind::Fix { at }, &[slots[1]]))
 }
 
-/// The constraints that failed, in id order.
+/// The constraints that failed, in id order, each named once.
 fn failing(s: &WireSolved) -> Vec<usize> {
     let mut ids = s.report.failing.clone();
     ids.sort_unstable();
+    assert!(ids.windows(2).all(|w| w[0] != w[1]), "named twice: {ids:?}");
     ids
 }
 
@@ -484,6 +485,24 @@ fn a_join_a_rounding_off_is_not_blamed_for_what_a_group_moved() {
         assert_eq!(failing(&s), vec![flat], "off by {off}");
         assert_eq!(s.points, sys.points, "off by {off}");
     }
+}
+
+/// A line shorter than a constraint may be off, closed up by a fix of one end: the other end,
+/// fixed where it stood, has no part in that, and what is measured from it still solves.
+#[test]
+fn a_hair_of_a_line_closed_up_at_one_end_leaves_the_other() {
+    let o = p(0.0, 0.0, 0.0);
+    let mut sys = WireSystem::default();
+    let (a, b) = line(&mut sys, o, p(0.5 * super::ACCEPT, 0.0, 0.0));
+    fix(&mut sys, a);
+    let shut = con(&mut sys, WireKind::Fix { at: o }, &[b]);
+    let free = sys.points.len();
+    sys.points.push(p(8.0, 0.0, 0.0));
+    con(&mut sys, WireKind::Distance { value: 2.0 }, &[a, free]);
+    let s = solve(&sys, None);
+    assert_eq!(failing(&s), vec![shut]);
+    assert_eq!(s.points[..2], sys.points[..2]);
+    assert!((len(s.points[a], s.points[free]) - 2.0).abs() < 1e-6);
 }
 
 /// A line closed up by joins that are each within what a constraint may be off: no one of them
@@ -794,6 +813,15 @@ fn no_point_is_placed_out_of_the_space() {
         assert_eq!(s.points[1], sys.points[1]);
         assert!(s.report.ok && s.points[0] == s.points[1] || failing(&s) == [join]);
     }
+    // Nor any point that is joined to it by way of another, and each join is named.
+    let mut sys = dots(&[p(0.0, f64::NAN, 0.0), p(0.0, 0.0, 0.0), p(1.0, 0.0, 0.0)]);
+    let joins = vec![
+        con(&mut sys, WireKind::Coincident, &[0, 1]),
+        con(&mut sys, WireKind::Coincident, &[1, 2]),
+    ];
+    let s = solve(&sys, None);
+    assert_eq!(failing(&s), joins);
+    assert_eq!(s.points[1..], sys.points[1..]);
     // Points that are out of it already are not moved to another place out there. Alone they
     // are asked nothing, and one is brought back in by a fix.
     let far = super::MAX_COORD;
@@ -859,4 +887,459 @@ fn clashing_fixes_are_named_alike_in_any_order() {
     let s = solve(&sys, None);
     assert_eq!(failing(&s), vec![join]);
     assert_eq!(s.points, sys.points);
+}
+
+/// What is measured from a point that two fixes hold apart fails with them, and moves nothing:
+/// a free point, and one that is fixed itself.
+#[test]
+fn what_is_measured_from_a_clash_fails_with_it() {
+    let mut sys = dots(&[p(0.0, 0.0, 0.0), p(5.0, 0.0, 0.0), p(0.0, 5.0, 0.0)]);
+    let (one, two) = (p(1.0, 0.0, 0.0), p(2.0, 0.0, 0.0));
+    let up = p(1.0, 7.0, 0.0);
+    let mut want = vec![
+        con(&mut sys, WireKind::Fix { at: one }, &[0]),
+        con(&mut sys, WireKind::Fix { at: two }, &[0]),
+    ];
+    con(&mut sys, WireKind::Fix { at: up }, &[2]);
+    want.push(con(&mut sys, WireKind::Distance { value: 3.0 }, &[0, 1]));
+    // Holds of the first fix's place.
+    want.push(con(&mut sys, WireKind::Distance { value: 7.0 }, &[0, 2]));
+    let s = solve(&sys, None);
+    assert_eq!(failing(&s), want);
+    assert_eq!(s.points, sys.points);
+    // The free point keeps all its freedoms: the length it failed takes none.
+    assert_eq!(s.report.dof, 3);
+}
+
+/// A curve is held to its shape's own rule: a spline's neighbouring points apart, and every
+/// point within the largest coordinate.
+#[test]
+fn a_curve_that_closes_up_or_leaves_the_space_goes_back() {
+    let near = p(1.0, 0.0, 0.0);
+    let cases = [
+        (CurveShape::Control, near, false),
+        (CurveShape::Through, near, false),
+        (CurveShape::Control, near + Vec3::new(0.0, 2e-9, 0.0), true),
+        (
+            CurveShape::Through,
+            p(0.0, 0.999 * super::MAX_COORD, 0.0),
+            true,
+        ),
+        (CurveShape::Through, p(0.0, super::MAX_COORD, 0.0), false),
+        (CurveShape::Control, p(0.0, 0.0, -super::MAX_COORD), false),
+        (CurveShape::Through, p(0.0, f64::INFINITY, 0.0), false),
+    ];
+    for (shape, at, stands) in cases {
+        let mut sys = dots(&[p(0.0, 0.0, 0.0), near, p(2.0, 1.0, 0.0), p(3.0, 0.0, 0.0)]);
+        sys.curves.push(WireCurve {
+            first: 0,
+            len: 4,
+            shape,
+        });
+        let id = con(&mut sys, WireKind::Fix { at }, &[2]);
+        let s = solve(&sys, None);
+        assert_eq!(s.report.ok, stands, "{shape:?} to {at:?}");
+        assert_eq!(s.report.failing.is_empty(), stands, "{shape:?} to {at:?}");
+        let want = if stands { at } else { sys.points[2] };
+        assert_eq!(s.points[2], want, "{shape:?} to {at:?}");
+        assert!(stands || s.report.failing == [id]);
+    }
+}
+
+/// A drag whose solve flattens an arc leaves its point where it was dragged to.
+#[test]
+fn a_drag_that_flattens_an_arc_leaves_the_point_where_it_was_put() {
+    let mut sys = WireSystem::default();
+    let [a, top, b] = arc(
+        &mut sys,
+        p(-5.0, 0.0, 0.0),
+        p(0.0, 5.0, 0.0),
+        p(5.0, 0.0, 0.0),
+    );
+    fix(&mut sys, a);
+    fix(&mut sys, b);
+    let on = con(&mut sys, WireKind::PointOnLine, &[top, a, b]);
+    sys.points[top] = p(1.0, 3.0, 0.0);
+    let s = solve(&sys, Some(top));
+    assert_eq!(failing(&s), vec![on]);
+    assert_eq!(s.points, sys.points);
+}
+
+/// A drag to where the constraints don't allow moves the point on to where they hold.
+#[test]
+fn a_drag_out_of_reach_ends_where_the_constraints_hold() {
+    let mut sys = WireSystem::default();
+    let (a, b) = line(&mut sys, p(0.0, 0.0, 0.0), p(3.0, 4.0, 0.0));
+    fix(&mut sys, a);
+    con(&mut sys, WireKind::Distance { value: 5.0 }, &[a, b]);
+    sys.points[b] = p(0.0, 0.0, 20.0);
+    let s = solve(&sys, Some(b));
+    assert!(s.report.ok, "{:?}", s.report);
+    assert!(near(s.points[b], p(0.0, 0.0, 5.0), 1e-6), "{:?}", s.points);
+}
+
+/// One point or one row more than a group may have, and it stays where it was with its size
+/// told and nothing said to conflict; the rest is placed. Of two such groups the larger is told.
+#[test]
+fn a_group_too_large_stays_and_the_rest_is_placed() {
+    // A star of `points` around its first, with `rows` lengths.
+    let star = |sys: &mut WireSystem, points: usize, rows: usize| {
+        let first = sys.points.len();
+        for i in 0..points {
+            sys.points.push(p(1.0, i as f64, 2.0));
+        }
+        for i in 0..rows {
+            let to = first + 1 + i % (points - 1);
+            con(sys, WireKind::Distance { value: 1.0 }, &[first, to]);
+        }
+    };
+    let (points, rows) = (super::MAX_WIRE_VARS / 3, super::MAX_WIRE_ROWS);
+    let stop = Stop::default();
+    stop.set();
+    for (stars, told) in [
+        (vec![(points + 1, points)], (1503, 500)),
+        (vec![(2, rows + 1)], (6, 3001)),
+        (vec![(2, rows + 1), (3, rows + 2)], (9, 3002)),
+        (vec![(3, rows + 2), (2, rows + 1)], (9, 3002)),
+    ] {
+        let mut sys = WireSystem::default();
+        for (points, rows) in stars {
+            star(&mut sys, points, rows);
+        }
+        let moved = sys.points.len();
+        sys.points.push(p(0.0, 0.0, 9.0));
+        let at = p(4.0, 0.0, 9.0);
+        con(&mut sys, WireKind::Fix { at }, &[moved]);
+        let s = solve(&sys, None);
+        assert!(!s.report.ok && !s.report.out_of_time, "{told:?}");
+        assert_eq!(failing(&s), Vec::<usize>::new());
+        let size = s.report.oversized.map(|o| (o.unknowns, o.rows));
+        assert_eq!(size, Some(told));
+        assert_eq!(s.points[..moved], sys.points[..moved]);
+        assert_eq!(s.points[moved], at);
+    }
+    // At either limit it is solved: a stop that is set ends that, and has nothing to end in a
+    // group that is left out.
+    for (points, rows, solved) in [
+        (points, points - 1, true),
+        (points + 1, points, false),
+        (2, rows, true),
+        (2, rows + 1, false),
+    ] {
+        let mut sys = WireSystem::default();
+        star(&mut sys, points, rows);
+        let mut budget = Budget::new(super::WIRE_WORK);
+        let s = solve_wires(&sys, None, false, &mut budget, &stop);
+        assert_eq!(s.is_err(), solved, "{points} points, {rows} rows");
+    }
+}
+
+/// Of a group that can't be solved those are named that don't hold where it ended: two lengths
+/// of one line, and not the length of the line it hangs from.
+#[test]
+fn of_an_unsolved_group_what_holds_is_not_named() {
+    let mut sys = dots(&[p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0), p(4.0, 0.0, 0.0)]);
+    fix(&mut sys, 0);
+    con(&mut sys, WireKind::Distance { value: 2.0 }, &[0, 1]);
+    let short = con(&mut sys, WireKind::Distance { value: 1.0 }, &[1, 2]);
+    let long = con(&mut sys, WireKind::Distance { value: 3.0 }, &[1, 2]);
+    let s = solve(&sys, None);
+    assert_eq!(failing(&s), vec![short, long]);
+    assert_eq!(s.points, sys.points);
+}
+
+/// A constraint between fixed points holds to what any constraint may be off, no further.
+#[test]
+fn between_fixed_points_the_same_error_is_let_through() {
+    for (off, ok) in [(0.5, true), (-0.5, true), (1.5, false), (-5.0, false)] {
+        let mut sys = dots(&[p(0.0, 0.0, 0.0), p(3.0, 0.0, 0.0)]);
+        fix(&mut sys, 0);
+        fix(&mut sys, 1);
+        let value = 3.0 + off * super::ACCEPT;
+        con(&mut sys, WireKind::Distance { value }, &[0, 1]);
+        assert_eq!(solve(&sys, None).report.ok, ok, "off by {off}");
+    }
+}
+
+/// A join to a place that is fixed moves a point as a fix does: it is named where it flattens
+/// an arc.
+#[test]
+fn a_join_to_a_fixed_place_that_flattens_an_arc_is_named() {
+    let to = Operand::Fixed(p(0.0, 0.0, 0.0));
+    for turned in [false, true] {
+        let mut sys = WireSystem::default();
+        let [_, top, _] = arc(
+            &mut sys,
+            p(-5.0, 0.0, 0.0),
+            p(0.0, 5.0, 0.0),
+            p(5.0, 0.0, 0.0),
+        );
+        let mut ends = vec![Operand::Moving(top), to];
+        if turned {
+            ends.reverse();
+        }
+        sys.constraints.push(WireConstraint {
+            kind: WireKind::Coincident,
+            operands: Some(ends),
+        });
+        let s = solve(&sys, None);
+        assert_eq!(failing(&s), vec![0]);
+        assert_eq!(s.points, sys.points);
+    }
+}
+
+/// Points joined to the one that is dragged go where it was put, whichever is listed first.
+#[test]
+fn joined_points_follow_the_one_that_is_held() {
+    let (a, b) = (p(1.0, 2.0, 3.0), p(4.0, 0.0, 0.0));
+    for (held, at) in [(0, a), (1, b)] {
+        for ends in [[0, 1], [1, 0]] {
+            let mut sys = dots(&[a, b]);
+            con(&mut sys, WireKind::Coincident, &ends);
+            let s = solve(&sys, Some(held));
+            assert!(s.report.ok);
+            assert_eq!(s.points, [at, at], "{held} held, {ends:?}");
+        }
+    }
+}
+
+/// A point put on an arc's circle, by the three points of the arc, and on a line, by two.
+#[test]
+fn a_point_on_a_curve_lies_on_its_circle_or_its_line() {
+    let ends = [p(-5.0, 0.0, 0.0), p(0.0, 5.0, 0.0), p(5.0, 0.0, 0.0)];
+    for circle in [true, false] {
+        let mut sys = dots(&ends);
+        for i in 0..3 {
+            fix(&mut sys, i);
+        }
+        sys.points.push(p(3.0, 6.0, 2.0));
+        let on: &[usize] = if circle { &[3, 0, 1, 2] } else { &[3, 0, 1] };
+        con(&mut sys, WireKind::PointOnCurve, on);
+        let s = solve(&sys, None);
+        assert!(s.report.ok, "{:?}", s.report);
+        let at = s.points[3];
+        assert!(at.z.abs() < 1e-6);
+        if circle {
+            assert!((len(at, p(0.0, 0.0, 0.0)) - 5.0).abs() < 1e-5, "{at:?}");
+        } else {
+            assert!((at.y - at.x - 5.0).abs() < 1e-5, "{at:?}");
+        }
+    }
+}
+
+/// Work enough to solve but not to count: every point is placed and the count is said to be
+/// short.
+#[test]
+fn freedoms_the_work_does_not_reach_are_said_to_be_uncounted() {
+    let mut sys = WireSystem::default();
+    let (a, b) = line(&mut sys, p(0.0, 0.0, 0.0), p(1.0, 2.0, 3.0));
+    let (c, d) = line(&mut sys, p(0.0, 9.0, 0.0), p(5.0, 7.0, 1.0));
+    con(&mut sys, WireKind::Parallel, &[a, b, c, d]);
+    con(&mut sys, WireKind::Distance { value: 9.0 }, &[a, c]);
+    let run = |count: bool, budget: &mut Budget| {
+        solve_wires(&sys, None, count, budget, &Stop::default()).expect("runs")
+    };
+    let mut full = Budget::new(super::WIRE_WORK);
+    let solved = run(false, &mut full);
+    assert!(solved.report.ok && solved.report.dof == 0 && !solved.report.uncounted);
+    let short = run(true, &mut Budget::new(full.used()));
+    assert!(
+        short.report.ok && short.report.uncounted,
+        "{:?}",
+        short.report
+    );
+    assert_eq!(short.points, solved.points);
+    let all = run(true, &mut Budget::new(super::WIRE_WORK));
+    assert!(!all.report.uncounted);
+    // Twelve coordinates, less two for the direction and one for the length.
+    assert_eq!(all.report.dof, 9);
+}
+
+/// A solve that is stopped places nothing, whether it has a group to solve or curves alone.
+#[test]
+fn a_stopped_solve_is_no_solve() {
+    let mut sys = WireSystem::default();
+    flattened(&mut sys, 0.0);
+    let stop = Stop::default();
+    stop.set();
+    let mut budget = Budget::new(super::WIRE_WORK);
+    assert!(solve_wires(&sys, None, true, &mut budget, &stop).is_err());
+}
+
+/// A sketch of nothing, and one of points alone, are solved as they are.
+#[test]
+fn nothing_to_hold_moves_nothing() {
+    let mut sys = WireSystem::default();
+    let s = solve(&sys, Some(3));
+    assert!(s.report.ok && s.report.dof == 0 && s.points.is_empty());
+    sys.points.push(p(1.0, 2.0, 3.0));
+    let s = solve(&sys, None);
+    assert!(s.report.ok && s.report.dof == 3);
+    assert_eq!(s.points, sys.points);
+}
+
+/// A line put on another's line, one that leaves an arc the way it runs, one level with a
+/// plane: each against its closed form.
+#[test]
+fn a_line_on_a_line_out_of_an_arc_and_level_with_a_plane() {
+    let mut sys = WireSystem::default();
+    let (a, b) = line(&mut sys, p(0.0, 0.0, 0.0), p(6.0, 8.0, 0.0));
+    let (c, d) = line(&mut sys, p(1.0, 3.0, 1.0), p(5.0, 5.0, -1.0));
+    fix(&mut sys, a);
+    fix(&mut sys, b);
+    con(&mut sys, WireKind::Collinear, &[a, b, c, d]);
+    let s = solve(&sys, None);
+    assert!(s.report.ok && s.report.dof == 2, "{:?}", s.report);
+    for i in [c, d] {
+        let off = (s.points[b] - s.points[a]).cross(s.points[i] - s.points[a]);
+        assert!(off.dot(off).sqrt() < 1e-5, "{:?}", s.points[i]);
+    }
+
+    // Counter-clockwise over the top to (-5, 0): it runs on there down, along -y.
+    let mut sys = WireSystem::default();
+    let arc = arc(
+        &mut sys,
+        p(5.0, 0.0, 0.0),
+        p(0.0, 5.0, 0.0),
+        p(-5.0, 0.0, 0.0),
+    );
+    let (near_end, far) = line(&mut sys, p(-6.0, 0.0, 0.0), p(-9.0, -3.0, 1.0));
+    for i in arc {
+        fix(&mut sys, i);
+    }
+    let kind = WireKind::Tangent {
+        line_at_end: false,
+        arc_at_end: true,
+    };
+    con(&mut sys, kind, &[near_end, far, arc[0], arc[1], arc[2]]);
+    let s = solve(&sys, None);
+    assert!(s.report.ok && s.report.dof == 1, "{:?}", s.report);
+    let way = s.points[far] - s.points[near_end];
+    assert!(near(s.points[near_end], p(-5.0, 0.0, 0.0), 1e-6));
+    assert!(
+        way.y < -1.0 && way.x.abs() < 1e-5 && way.z.abs() < 1e-5,
+        "{way:?}"
+    );
+
+    let mut sys = WireSystem::default();
+    let (a, b) = line(&mut sys, p(0.0, 0.0, 2.0), p(4.0, 1.0, 5.0));
+    fix(&mut sys, a);
+    let plane = WirePlane::origin_square_to(Axis::Z);
+    con(&mut sys, WireKind::ParallelToPlane { plane }, &[a, b]);
+    let s = solve(&sys, None);
+    assert!(s.report.ok && s.report.dof == 2, "{:?}", s.report);
+    assert!((s.points[b].z - 2.0).abs() < 1e-5, "{:?}", s.points[b]);
+}
+
+/// Random sketches on a coarse grid, where points often meet and arcs often fall flat. Whatever
+/// they ask: all of it holds where the report says so, else somebody is named, and no fix or join
+/// that was met before; every curve that moved can be built; and the order of the curves changes
+/// nothing.
+#[test]
+fn what_a_random_sketch_is_told_is_true() {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut draw = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state >> 33).unwrap() % n
+    };
+    let (mut held, mut failed, mut moved) = (0, 0, 0);
+    for case in 0..3000 {
+        let mut spot = || {
+            p(
+                5.0 * draw(5) as f64,
+                5.0 * draw(5) as f64,
+                5.0 * draw(2) as f64,
+            )
+        };
+        let mut sys = WireSystem::default();
+        while sys.curves.len() < 1 + case % 5 {
+            let (a, b, c) = (spot(), spot(), spot());
+            if case % 2 == sys.curves.len() % 2 && arc_through(a, b, c).is_some() {
+                arc(&mut sys, a, b, c);
+            } else if a != b {
+                line(&mut sys, a, b);
+            }
+        }
+        let at: Vec<Point3> = (0..8).map(|_| spot()).collect();
+        // Drawn to a rounding, as the fixes below are.
+        for at in &mut sys.points {
+            *at += Vec3::new(1e-13 * draw(3) as f64, 0.0, 0.0);
+        }
+        for at in at {
+            let n = sys.points.len();
+            let (a, b, c) = (draw(n), draw(n), draw(n));
+            if a == b || b == c || a == c {
+                continue;
+            }
+            // Where it stands, or a rounding beside it.
+            let here = sys.points[a] + Vec3::new(1e-13 * draw(3) as f64, 0.0, 0.0);
+            let reversed = false;
+            let value = 5.0;
+            let axis = Axis::X;
+            match draw(8) {
+                0 | 1 => con(&mut sys, WireKind::Fix { at }, &[a]),
+                2 => con(&mut sys, WireKind::Fix { at: here }, &[a]),
+                3 => con(&mut sys, WireKind::Coincident, &[a, b]),
+                4 => con(&mut sys, WireKind::Distance { value }, &[a, b]),
+                5 => con(
+                    &mut sys,
+                    WireKind::AxisDistance {
+                        axis,
+                        reversed,
+                        value,
+                    },
+                    &[a, b],
+                ),
+                6 => con(&mut sys, WireKind::PointOnLine, &[a, b, c]),
+                _ => con(&mut sys, WireKind::Radius { value: 8.0 }, &[a, b, c]),
+            };
+        }
+        let s = solve(&sys, None);
+        let holds = |c: &WireConstraint, points: &[Point3]| {
+            let at = c.operands.iter().flatten().map(|o| match o {
+                Operand::Moving(i) => points[*i],
+                Operand::Fixed(at) => *at,
+            });
+            let at: Vec<Point3> = at.collect();
+            // The solve's own limit, and the rounding of reading it again.
+            c.kind
+                .residuals_at(&at)
+                .iter()
+                .all(|r| r.abs() <= 1.001 * super::ACCEPT)
+        };
+        let named = failing(&s);
+        assert_eq!(s.report.ok, named.is_empty(), "sketch {case}");
+        if s.report.ok {
+            let all = sys.constraints.iter().all(|c| holds(c, &s.points));
+            assert!(all, "sketch {case}");
+        }
+        for c in named.iter().map(|i| &sys.constraints[*i]) {
+            let moves = matches!(c.kind, WireKind::Fix { .. } | WireKind::Coincident);
+            assert!(!moves || !holds(c, &sys.points), "sketch {case}: {c:?}");
+        }
+        for w in &sys.curves {
+            let fit = &s.points[w.slots()];
+            let stands = match fit {
+                [a, b, c] => arc_through(*a, *b, *c).is_some(),
+                _ => len(fit[0], fit[1]) >= 1e-9,
+            };
+            assert!(
+                stands || *fit == sys.points[w.slots()],
+                "sketch {case}: {fit:?}"
+            );
+        }
+        let mut turned = sys.clone();
+        turned.curves.reverse();
+        assert_eq!(solve(&turned, None), s, "sketch {case}");
+        held += usize::from(s.report.ok);
+        failed += usize::from(!s.report.ok);
+        moved += usize::from(s.points != sys.points);
+    }
+    // Enough of each for the above to say something.
+    assert!(
+        held > 500 && failed > 500 && moved > 1000,
+        "{held} {failed} {moved}"
+    );
 }
