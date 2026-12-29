@@ -459,6 +459,58 @@ fn a_rim_that_comes_back_is_no_way_on() {
     assert!(in_floor(&floor(1.5, false, Some(flat)), 0.5, &mut b, &stop).unwrap());
 }
 
+/// The rim is a circle round once, its vertex and the way beside each other: on it, either side of it, and
+/// away from it. The way goes out over the rim at each, and one a circle's width across comes back to it.
+#[test]
+fn a_way_beside_the_vertex_of_a_closed_rim_is_proved() {
+    use scx_brep::{Document, Draft, EdgeGeom, FaceRecord, RegionId, ShellRecord, VertexRecord};
+    use scx_num::frame::{Frame, Sense};
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let v = d
+        .add_vertex(VertexRecord::new(circle().point(0.0)))
+        .unwrap();
+    let shape = EdgeShape::Curve {
+        curve: circle(),
+        interval: Extent1d::new(0.0, TAU).unwrap(),
+    };
+    let e = d.add_edge(EdgeGeom::new(shape, [v, v])).unwrap();
+    let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+    let loops = d
+        .exact_loops(&plane, &[vec![(e, Sense::Forward)]], &doc)
+        .unwrap();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    d.add_face(FaceRecord::new(plane, [outside, outside], loops))
+        .unwrap();
+    let disk = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let (ops, fc) = (
+        Operands { a: &disk, b: &disk },
+        disk.faces().next().unwrap(),
+    );
+    let g = disk.edges().next().unwrap();
+    let ask = |t2: f64, long: f64| {
+        let foot = circle().point(t2);
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let way = Curve::Line(scx_curve::Line::new(foot, o - foot).unwrap());
+        stays_in(
+            ops,
+            (Side::A, fc),
+            (&way, [0.0, long]),
+            (g, t2, foot),
+            [T, T],
+            &mut Scanned::default(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    for t2 in [0.0, 1e-3, 0.02, 1.0, TAU - 0.02, TAU - 1e-3, TAU] {
+        assert!(ask(t2, 0.1), "at {t2}");
+        assert!(!ask(t2, 2.0), "at {t2}");
+        assert!(!ask(t2, 3.0 * T), "at {t2}");
+    }
+}
+
 /// The proof of the trim is paid for and stopped: of a rim far longer than the way, the rest is searched.
 #[test]
 fn the_trim_is_paid_for_and_stopped() {

@@ -241,10 +241,11 @@ pub(crate) fn runs_on(
 ///
 /// The edge's foot on the face starts inside it, at the touch, and goes out only over a boundary edge.
 /// It meets none but at `end`:
-/// - The ball about `p` that holds the way, wider by the coincidence, holds no other boundary edge and
-///   no vertex of the face, seams aside ([`rims_clear`]). So a window cut around the way, or beside it,
+/// - The ball about `p` that holds the way, wider by the coincidence, holds no other boundary edge of
+///   the face, seams aside, and no vertex but that of a closed `g` ([`rims_clear`]). So a window cut around the way, or beside it,
 ///   is no way on.
-/// - It holds of `g` only the piece about `t2`: the rest is proved clear of it.
+/// - It holds of `g` only the piece about `t2`, on both sides of the vertex of a closed `g` (a seam of
+///   the face beside the way): the rest is proved clear of it.
 /// - From `p` the edge goes by a chord along a mean `d` of its derivatives, and from `foot` the piece of
 ///   `g` by one along a mean `e` of its own. Every such pair is proved 30 degrees or more apart. So a
 ///   point of the edge that has gone the distance `x` from `p` is `x / 2 - reach` or more from the
@@ -293,27 +294,43 @@ pub(crate) fn stays_in(
         return Ok(false);
     }
 
-    // of `g`: its end vertices, then all but the piece about `t2`
+    // of `g`: an open one's vertices, then all but the pieces about `t2`
     let clear = round_up(ball + recorded(g.accuracy()).map_or(0.0, |a| a.length().mm()));
-    for v in g.ends() {
-        let off = ops.of(side).vertex(v).map(|v| {
-            let own = recorded(v.accuracy()).map_or(0.0, |a| a.length().mm());
-            chord(v.point(), p).lo > round_up(ball + own)
-        });
-        if off != Some(true) {
+    let [v0, v1] = g.ends();
+    let closed = v0 == v1;
+    for v in [v0, v1] {
+        let Some(v) = ops.of(side).vertex(v) else {
+            return Ok(false);
+        };
+        let own = recorded(v.accuracy()).map_or(0.0, |a| a.length().mm());
+        let aside = chord(v.point(), p).lo > round_up(ball + own);
+        // a closed edge goes on over its vertex, which is a place of it where its record is no wider
+        if !(aside || closed && own <= near) {
             return Ok(false);
         }
     }
+    let (lo, hi) = (interval.min(), interval.max());
     let half = 2.0 * (clear + near) / top_speed(rim, *interval);
-    let about = Extent1d::new(
-        (t2 - half).max(interval.min()),
-        (t2 + half).min(interval.max()),
-    );
-    let Some(about) = about.filter(|a| a.min() < a.max()) else {
-        return Ok(false);
-    };
-    for [lo, hi] in [[interval.min(), about.min()], [about.max(), interval.max()]] {
-        let Some(rest) = Extent1d::new(lo, hi).filter(|r| r.min() < r.max()) else {
+    let (from, to) = (t2 - half, t2 + half);
+    let mut pieces = vec![[from.max(lo), to.min(hi)]];
+    let mut rest = vec![[lo, from], [to, hi]];
+    // what the two ends of a closed edge stand apart, where a piece goes on over its vertex
+    let mut jump = 0.0;
+    if closed && (from < lo || hi < to) {
+        if to - from >= hi - lo {
+            return Ok(false);
+        }
+        jump = chord(rim.point(lo), rim.point(hi)).hi;
+        let (piece, open) = if from < lo {
+            ([hi - (lo - from), hi], [to, hi - (lo - from)])
+        } else {
+            ([lo, lo + (to - hi)], [lo + (to - hi), from])
+        };
+        pieces.push(piece);
+        rest = vec![open];
+    }
+    for [a, b] in rest {
+        let Some(rest) = Extent1d::new(a, b).filter(|r| r.min() < r.max()) else {
             continue;
         };
         match point_curve_gap(p, rim, &rest, Aim::near(clear), budget, stop) {
@@ -322,9 +339,22 @@ pub(crate) fn stays_in(
             Err(e) => return unproved(&e).map(|()| false),
         }
     }
+    let mut along: Option<Vec3<Ivl>> = None;
+    for [a, b] in pieces {
+        if a >= b {
+            return Ok(false);
+        }
+        let [e] = rim.enclose_jet_over(a, b).d;
+        along = Some(along.map_or(e, |x| {
+            Vec3::new(x.x.hull(e.x), x.y.hull(e.y), x.z.hull(e.z))
+        }));
+    }
+    let Some(e) = along else {
+        return Ok(false);
+    };
+    let near = round_up(near + jump);
 
     let [d] = curve.enclose_jet_over(way.min(), way.max()).d;
-    let [e] = rim.enclose_jet_over(about.min(), about.max()).d;
     let square = |v: Vec3<Ivl>| v.x.square() + v.y.square() + v.z.square();
     let across = Vec3::new(
         d.y * e.z - d.z * e.y,
