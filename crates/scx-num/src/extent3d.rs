@@ -223,15 +223,29 @@ impl FromIterator<Point3> for Hull3d {
     }
 }
 
-/// `IntersectLine`'s slab parameters `(tmin, tmax)` along one axis.
-fn slab(min: f64, max: f64, p: f64, v: f64) -> (f64, f64) {
-    if v > EFF_ZERO {
-        ((min - p) / v, (max - p) / v)
-    } else if v < -EFF_ZERO {
-        ((max - p) / v, (min - p) / v)
-    } else {
-        (-BIG_DOUBLE, BIG_DOUBLE)
+/// A large coordinate along another axis must not widen this face's tolerance.
+fn in_slab(min: f64, max: f64, q: f64, roundoff: f64) -> bool {
+    let tol = EFF_ZERO * (1.0 + q.abs()) + roundoff;
+    q.is_finite() && q >= min - tol && q <= max + tol
+}
+
+/// Only an exactly parallel line can miss a slab entirely. Even a very small
+/// nonzero component can cross a face within the span of the other two slabs.
+fn slab(min: f64, max: f64, p: f64, v: f64) -> Option<(f64, f64)> {
+    if v == 0.0 {
+        return in_slab(min, max, p, 0.0).then_some((f64::NEG_INFINITY, f64::INFINITY));
     }
+    let crossing = |end: f64| {
+        let gap = end - p;
+        if gap.is_finite() {
+            gap / v
+        } else {
+            // The difference can overflow even though the quotient fits.
+            ((0.5 * end - 0.5 * p) / v) * 2.0
+        }
+    };
+    let (near, far) = if v > 0.0 { (min, max) } else { (max, min) };
+    Some((crossing(near), crossing(far)))
 }
 
 impl Extent3d {
@@ -894,55 +908,111 @@ impl Extent3d {
     }
 
     /// Clips the line `point + t * dir` against the box (`IntersectLine`).
+    /// The returned parameters count in units of the original `dir`.
+    /// Parallel faces and grazing points use the same tolerance on each axis,
+    /// `EFF_ZERO * (1 + |coordinate|)`, plus rounding in reconstructing that
+    /// coordinate. Translating along a face cannot widen it.
     ///
-    /// Fails when `dir` is shorter than `EFF_ZERO`, or when `point` or `dir` is not finite:
-    /// no clip of an undefined line is defined.
+    /// Fails when `dir` is shorter than `EFF_ZERO`, when `point` or `dir` is not
+    /// finite, or when a hit parameter overflows in the caller's units.
     pub fn intersect_line(&self, point: Point3, dir: Vec3) -> Result<LineHit> {
+        const OP: &str = "geom::extent3d::Extent3d::intersect_line";
         let line = [point.x, point.y, point.z, dir.x, dir.y, dir.z];
         if !line.iter().all(|c| c.is_finite()) || dir.length_squared() < EFF_ZERO_SQ {
-            return Err(NumError::InvalidInput {
-                operation: "geom::extent3d::Extent3d::intersect_line",
-                reason: Invalid::UndefinedLine,
-            });
+            return Err(NumError::invalid_input(OP, Invalid::UndefinedLine));
         }
-        let (tmin_x, tmax_x) = slab(self.min.x, self.max.x, point.x, dir.x);
-        let (tmin_y, tmax_y) = slab(self.min.y, self.max.y, point.y, dir.y);
-        let (tmin_z, tmax_z) = slab(self.min.z, self.max.z, point.z, dir.z);
+        // A power of two preserves the ratios at a point contact. Keep the
+        // original units if scaling down would round a tiny component.
+        let mut scale = crate::dense::unit_scale(dir.max_dimension());
+        // A displacement can be as large as twice f64::MAX. In that case
+        // keep the dominant component at least two so its parameters fit.
+        if !(point.max_dimension() + self.max_dimension()).is_finite() {
+            scale *= 2.0;
+        }
+        let scaled = dir * scale;
+        let (dir, scale) = if scale < 1.0 && scaled / scale != dir {
+            (dir, 1.0)
+        } else {
+            (scaled, scale)
+        };
+        let [
+            Some((tmin_x, tmax_x)),
+            Some((tmin_y, tmax_y)),
+            Some((tmin_z, tmax_z)),
+        ] = [
+            slab(self.min.x, self.max.x, point.x, dir.x),
+            slab(self.min.y, self.max.y, point.y, dir.y),
+            slab(self.min.z, self.max.z, point.z, dir.z),
+        ]
+        else {
+            return Ok(LineHit::Miss);
+        };
         let d_min = tmin_z.max(tmin_x).max(tmin_y);
         let d_max = tmax_z.min(tmax_x).min(tmax_y);
+        let parameter = |t: f64| {
+            let value = t * scale;
+            value
+                .is_finite()
+                .then_some(value)
+                .ok_or(NumError::invalid_input(OP, Invalid::Overflows))
+        };
 
         // Upstream note [B70]: in an extreme grazing case the midpoint can be far
         // from the box although the line passes within tolerance, so the ends are
         // checked too when the midpoint is outside.
-        let mid = point + ((d_min + d_max) / 2.0) * dir;
-        let tol = EFF_ZERO * (1.0 + mid.max_dimension());
-
-        if self.contains_point(mid, tol) {
-            if (d_min - d_max).abs() < EFF_ZERO {
+        let middle = d_min.midpoint(d_max);
+        let inside = |t: f64| {
+            let inside_axis = |min: f64, max: f64, p: f64, v: f64| {
+                let step = t * v;
+                let q = if step.is_finite() {
+                    p + step
+                } else {
+                    // Opposite signs can bring an overflowing product back into range.
+                    crate::eft::fma(t, v, p)
+                };
+                // The gap, division, midpoint, product and sum can each round.
+                // Cancellation can leave q near zero even for a long step.
+                // Bound the step by |p| + |q|, scaling before adding to avoid overflow.
+                let g = crate::certified::gamma(5);
+                let roundoff = g * p.abs() + g * q.abs();
+                in_slab(min, max, q, roundoff)
+            };
+            t.is_finite()
+                && inside_axis(self.min.x, self.max.x, point.x, dir.x)
+                && inside_axis(self.min.y, self.max.y, point.y, dir.y)
+                && inside_axis(self.min.z, self.max.z, point.z, dir.z)
+        };
+        if inside(middle) {
+            // Measure the graze in the box's units along the dominant axis.
+            if (d_min - d_max).abs() * dir.max_dimension() < EFF_ZERO {
                 // Average so the interval is exactly degenerate and never inverted.
                 return Ok(LineHit::Touch {
-                    t: (d_min + d_max) / 2.0,
+                    t: parameter(middle)?,
                 });
             }
             if d_min < d_max {
                 return Ok(LineHit::Through {
-                    enter: d_min,
-                    exit: d_max,
+                    enter: parameter(d_min)?,
+                    exit: parameter(d_max)?,
                 });
             }
             return Ok(LineHit::Miss);
         }
-        if self.contains_point(point + d_min * dir, tol) {
-            return Ok(LineHit::Touch { t: d_min });
+        if inside(d_min) {
+            return Ok(LineHit::Touch {
+                t: parameter(d_min)?,
+            });
         }
-        if self.contains_point(point + d_max * dir, tol) {
-            return Ok(LineHit::Touch { t: d_max });
+        if inside(d_max) {
+            return Ok(LineHit::Touch {
+                t: parameter(d_max)?,
+            });
         }
         Ok(LineHit::Miss)
     }
 
     /// (not upstream) Whether the forward ray `origin + t * dir` (`t >= 0`) meets this finite box
-    /// inflated by a conservative margin derived from its diagonal and `tolerance`: whether
+    /// inflated for its diagonal, `tolerance` and coordinate rounding: whether
     /// [`Extent3d::ray_entry`] finds an entry.
     ///
     /// Conservative on non-finite inputs: returns `true` when `origin`, `dir`, or the padded
@@ -966,15 +1036,27 @@ impl Extent3d {
         if !origin.is_finite() || !dir.is_finite() {
             return true;
         }
+        self.ray_start(origin, dir).is_some()
+    }
+
+    /// Lower bound on the first non-negative ray parameter, for finite inputs.
+    /// Round the differences and quotients outwards even for a padded box:
+    /// far from the origin their rounding alone may exceed the padding.
+    fn ray_start(&self, origin: Point3, dir: Vec3) -> Option<f64> {
         let (mut t_lo, mut t_hi) = (0.0_f64, f64::INFINITY);
         for (oo, dd, min, max) in [
             (origin.x, dir.x, self.min.x, self.max.x),
             (origin.y, dir.y, self.min.y, self.max.y),
             (origin.z, dir.z, self.min.z, self.max.z),
         ] {
+            // Compare before subtraction: opposite, finite coordinates may
+            // have an infinite difference and leave the interval unbounded.
+            if (dd > 0.0 && max < oo) || (dd < 0.0 && min > oo) {
+                return None;
+            }
             if dd == 0.0 {
                 if oo < min || oo > max {
-                    return false;
+                    return None;
                 }
                 continue;
             }
@@ -982,10 +1064,10 @@ impl Extent3d {
             t_lo = t_lo.max(t.lo);
             t_hi = t_hi.min(t.hi);
             if t_lo > t_hi {
-                return false;
+                return None;
             }
         }
-        true
+        Some(t_lo)
     }
 
     /// (not upstream) Where the forward ray `origin + t * dir` (`t >= 0`) first enters this box
@@ -1013,33 +1095,13 @@ impl Extent3d {
         if !pad.is_finite() {
             return Some(0.0);
         }
-        let lo = Vec3::new(self.min.x - pad, self.min.y - pad, self.min.z - pad);
-        let hi = Vec3::new(self.max.x + pad, self.max.y + pad, self.max.z + pad);
+        // A pad smaller than half a coordinate ulp can disappear entirely.
+        let lo = self.min.map(|x| (x - pad).next_down());
+        let hi = self.max.map(|x| (x + pad).next_up());
         if !lo.is_finite() || !hi.is_finite() {
             return Some(0.0);
         }
-        let (mut t_lo, mut t_hi) = (0.0_f64, f64::INFINITY);
-        for (oo, dd, min, max) in [
-            (origin.x, dir.x, lo.x, hi.x),
-            (origin.y, dir.y, lo.y, hi.y),
-            (origin.z, dir.z, lo.z, hi.z),
-        ] {
-            if dd == 0.0 {
-                if !(min..=max).contains(&oo) {
-                    return None;
-                }
-                continue;
-            }
-            let (a, c) = ((min - oo) / dd, (max - oo) / dd);
-            if a.is_nan() || c.is_nan() {
-                return Some(0.0);
-            }
-            t_lo = t_lo.max(a.min(c));
-            t_hi = t_hi.min(a.max(c));
-            if t_lo > t_hi {
-                return None;
-            }
-        }
+        let t_lo = Self { min: lo, max: hi }.ray_start(origin, dir)?;
         let along = t_lo * dir.length();
         Some(if along.is_finite() { along } else { 0.0 })
     }
@@ -1187,6 +1249,228 @@ mod tests {
         assert_eq!(a.min_distance(&b), 5.0);
         assert_eq!(a.max_distance_squared(&b), 36.0 + 36.0 + 4.0);
         assert_eq!(a.min_distance(&a), 0.0);
+    }
+
+    #[test]
+    fn a_line_is_clipped_in_units_of_the_given_direction() {
+        let e = bx(0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+        let start = p(-1.0, -1.0, 0.5);
+        for s in [
+            9e-13,
+            EFF_ZERO.next_down(),
+            EFF_ZERO,
+            EFF_ZERO.next_up(),
+            1.0,
+            1e155,
+        ] {
+            let d = v(s, s, 0.0);
+            assert_eq!(
+                e.intersect_line(start, d).unwrap(),
+                LineHit::Through {
+                    enter: 1.0 / s,
+                    exit: 2.0 / s
+                }
+            );
+            assert_eq!(
+                e.intersect_line(start, -d).unwrap(),
+                LineHit::Through {
+                    enter: -2.0 / s,
+                    exit: -1.0 / s
+                }
+            );
+            assert_eq!(
+                e.intersect_line(p(-1.0, 1.0, 0.5), v(s, -s, 0.0)).unwrap(),
+                LineHit::Touch { t: 1.0 / s }
+            );
+            assert_eq!(
+                e.intersect_line(p(-1.0, -1.0, 2.0), d).unwrap(),
+                LineHit::Miss
+            );
+        }
+        let from = p(-1.0, 0.5, 0.5);
+        assert!(
+            e.intersect_line(from, Vec3::X * EFF_ZERO.next_down())
+                .is_err()
+        );
+        assert_eq!(
+            e.intersect_line(from, Vec3::X * EFF_ZERO).unwrap(),
+            LineHit::Through {
+                enter: 1.0 / EFF_ZERO,
+                exit: 2.0 / EFF_ZERO
+            }
+        );
+    }
+
+    #[test]
+    fn line_scaling_keeps_point_contacts_and_shallow_crossings() {
+        let point = Extent3d::from_point(Point3::ORIGIN).unwrap();
+        let d = v(100_000.0, 4_900_000.0, 0.0);
+        assert_eq!(
+            point.intersect_line(Point3::ORIGIN - d, d).unwrap(),
+            LineHit::Touch { t: 1.0 }
+        );
+        let b = bx(-1e13, 0.0, 0.0, 1e13, 0.1, 1.0);
+        let start = p(0.0, 0.75, 0.5);
+        for s in [0.5, 1.0, 2.0] {
+            assert_eq!(
+                b.intersect_line(start, v(1e13 * s, s, 0.0)).unwrap(),
+                LineHit::Through {
+                    enter: -0.75 / s,
+                    exit: -0.65 / s
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_distant_midpoint_cannot_turn_a_miss_into_a_graze() {
+        let b = bx(0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+        for slope in [1e-13, 1e-310] {
+            let dir = v(1.0, slope, 0.0);
+            for d in [dir, -dir] {
+                assert_eq!(
+                    b.intersect_line(p(-1.0, 2.0, 0.5), d).unwrap(),
+                    LineHit::Miss
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_point_hit_survives_rounding_only_on_the_axis_that_cancelled() {
+        let b = Extent3d::from_point(p(1.0, 0.0, 0.0)).unwrap();
+        let start = p(0.0, -10_000.0, 0.0);
+        // At speed 117 the rounded parameter and product leave y about 1.82e-12.
+        for speed in [1.0, 117.0, -117.0, 234.0] {
+            let dir = v(speed, speed * 10_000.0, 0.0);
+            assert_eq!(
+                b.intersect_line(start, dir).unwrap(),
+                LineHit::Touch { t: 1.0 / speed }
+            );
+        }
+        // The small z miss must not inherit the rounding of the long y step.
+        assert_eq!(
+            b.intersect_line(start, v(117.0, 1_170_000.0, 4e-10))
+                .unwrap(),
+            LineHit::Miss
+        );
+        assert_eq!(
+            b.intersect_line(p(0.0, -10_000.0 + 1e-7, 0.0), v(117.0, 1_170_000.0, 0.0))
+                .unwrap(),
+            LineHit::Miss
+        );
+    }
+
+    #[test]
+    fn a_finite_line_hit_survives_an_overflowing_gap_and_step() {
+        let b = bx(1e308, 0.0, 0.0, 1.1e308, 1.0, 1.0);
+        let start = p(-1e308, 0.5, 0.5);
+        // With speed four, even the parameter for a unit direction would overflow.
+        for (speed, enter, exit) in [(1e308, 2.0, 2.1), (4.0, 5e307, 5.25e307)] {
+            let d = v(speed, 0.0, 0.0);
+            assert_eq!(
+                b.intersect_line(start, d).unwrap(),
+                LineHit::Through { enter, exit }
+            );
+            assert_eq!(
+                b.intersect_line(start, -d).unwrap(),
+                LineHit::Through {
+                    enter: -exit,
+                    exit: -enter
+                }
+            );
+        }
+        let end = Extent3d::from_point(p(1e308, 0.5, 0.5)).unwrap();
+        assert_eq!(
+            end.intersect_line(start, v(1e308, 0.0, 0.0)).unwrap(),
+            LineHit::Touch { t: 2.0 }
+        );
+        assert!(matches!(
+            b.intersect_line(start, Vec3::X),
+            Err(NumError::InvalidInput {
+                reason: Invalid::Overflows,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn parallel_and_shallow_lines_use_the_same_face_tolerance() {
+        let shifted = bx(1e6, 0.0, 0.0, 1e6 + 1.0, 1.0, 1.0);
+        for slope in [0.0, 1e-30, -1e-30] {
+            let d = v(1.0, slope, 0.0);
+            for y in [1.0 + 1e-7, -1e-7] {
+                assert_eq!(
+                    shifted.intersect_line(p(999_999.0, y, 0.5), d).unwrap(),
+                    LineHit::Miss
+                );
+            }
+            // Both paths still admit a graze within the y face's own tolerance.
+            assert_ne!(
+                shifted
+                    .intersect_line(p(999_999.0, 1.0 + 1e-13, 0.5), d)
+                    .unwrap(),
+                LineHit::Miss
+            );
+        }
+        let b = bx(0.0, 0.0, 0.0, 1e308, 1.0, 1.0);
+        for d in [Vec3::X, -Vec3::X, v(1e308, 0.0, 0.0)] {
+            // The far end overflows in the first case and is finite in the second.
+            for x in [-1e308, 0.0] {
+                assert_eq!(b.intersect_line(p(x, 5.0, 0.5), d).unwrap(), LineHit::Miss);
+            }
+        }
+        let unit = bx(0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+        assert_eq!(
+            unit.intersect_line(p(-1.0, 1.0 + 1e-13, 0.5), Vec3::X)
+                .unwrap(),
+            LineHit::Through {
+                enter: 1.0,
+                exit: 2.0
+            }
+        );
+    }
+
+    #[test]
+    fn a_finite_box_behind_the_ray_is_out_even_if_the_difference_overflows() {
+        for x in [-1e308, 1e308] {
+            let b = Extent3d::from_point(p(-x, 0.0, 0.0)).unwrap();
+            let o = p(x, 0.0, 0.0);
+            let d = Vec3::X * x.signum();
+            assert!(!b.can_meet_ray(o, d));
+            assert!(!b.meets_ray(o, d, 0.0));
+            assert_eq!(b.ray_entry(o, d, 0.0), None);
+        }
+    }
+
+    #[test]
+    fn coordinate_rounding_cannot_hide_a_point_on_the_ray() {
+        // The two points are exact multiples of (3, 7, 0), by 37/2^20 and
+        // 549755813906. The old slab bounds missed by one parameter ulp.
+        let d = v(3.0, 7.0, 0.0);
+        let o = Point3::ORIGIN + d * (37.0 / 1_048_576.0);
+        let far = p(1_649_267_441_718.0, 3_848_290_697_342.0, 0.0);
+        for s in [0.5, 1.0, 2.0] {
+            let point = far.map(|x| x * s);
+            let b = Extent3d::from_point(point).unwrap();
+            assert!(b.can_meet_ray(o, d));
+            assert!(b.meets_ray(o, d, 0.0));
+            let entry = b.ray_entry(o, d, 0.0).unwrap();
+            let distance = (point - o).length();
+            assert!(entry <= distance && entry >= distance - 8.0 * f64::EPSILON * distance);
+            assert_eq!(b.ray_entry(o, -d, 0.0), None);
+            assert!(!b.meets_ray(o + Vec3::Z, d, 0.0));
+        }
+        // Just below 2^40 the upper pad rounds up, just above it rounds away.
+        let edge = f64::from_bits((1023 + 40) << 52);
+        for z in [edge.next_down(), edge, edge.next_up()] {
+            let b = Extent3d::from_point(p(0.0, 0.0, z)).unwrap();
+            let origin = |h| p(-1.0, 0.0, h);
+            assert!(b.meets_ray(origin(z), Vec3::X, 0.0));
+            let upper = (z + 1e-4).next_up();
+            assert!(b.meets_ray(origin(upper), Vec3::X, 0.0));
+            assert!(!b.meets_ray(origin(upper.next_up()), Vec3::X, 0.0));
+        }
     }
 
     #[test]

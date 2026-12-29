@@ -2770,16 +2770,64 @@ fn judge<X: std::fmt::Debug, T>(
     }
 }
 
-/// The true line parameter of `q` on the line `(p, v)` and the size its rounding is bounded
-/// by (`|q - p| / |v|`); `None` for no direction or no finite answer.
-fn gu_line_param(p: V, v: V, q: V) -> Option<(f64, f64)> {
+/// The parameter, its rounding scale `|q - p| / |v|`, and the distance (which
+/// can overflow even with a finite parameter).
+fn gu_line_projection(p: V, v: V, q: V) -> Three {
     if !(finite(&p) && finite(&v) && finite(&q)) {
         return None;
     }
     let u = dir3(v)?;
     let dh = half_gap(q, p);
-    let t = over_len(2.0 * far_dot3(dh, u), v);
-    t.is_finite().then_some((t, over_len(2.0 * len3(dh), v)))
+    let along = far_dot3(dh, u);
+    let t = over_len(2.0 * along, v);
+    let s = over_len(2.0 * len3(dh), v);
+    let dist = 2.0 * len3(sub3(dh, scale3(u, along)));
+    if t.is_finite() && s.is_finite() && dist.is_finite() {
+        return Some((t, s, dist));
+    }
+
+    // Doubling the projection before dividing can overflow for a finite
+    // parameter. Decide the range in integers, as in true_circle. With d = q - p,
+    // t = (d.v)/(v.v) and distance² = (d.d (v.v) - (d.v)²)/(v.v).
+    use scx_testkit::exact::{Int, ldexp, ratio, sqrt_ratio};
+    let ([px, py, pz, vx, vy, vz, qx, qy, qz], e) =
+        Int::of_doubles([p[0], p[1], p[2], v[0], v[1], v[2], q[0], q[1], q[2]]);
+    let (x, y, z) = (qx.sub(&px), qy.sub(&py), qz.sub(&pz));
+    let sq = |x: &Int, y: &Int, z: &Int| x.mul(x).add(&y.mul(y)).add(&z.mul(z));
+    let (dd, vv) = (sq(&x, &y, &z), sq(&vx, &vy, &vz));
+    let dv = x.mul(&vx).add(&y.mul(&vy)).add(&z.mul(&vz));
+    // Halfway from the largest finite double to 2^1024.
+    let ([max, half], w) = Int::of_doubles([f64::MAX, ldexp(1.0, 970)]);
+    let top = max.add(&half);
+    if !dv.cmp_scaled(0, &top.mul(&vv), w).is_lt() {
+        return None;
+    }
+    let t = ratio(&dv, &vv, 0).clamp(-f64::MAX, f64::MAX);
+    let s = sqrt_ratio(&dd, &vv, 0).min(f64::MAX);
+    let gap = dd.mul(&vv).sub(&dv.mul(&dv));
+    let dist = if gap
+        .cmp_scaled(2 * e, &top.mul(&top).mul(&vv), 2 * w)
+        .is_lt()
+    {
+        sqrt_ratio(&gap, &vv, 2 * e).min(f64::MAX)
+    } else {
+        f64::INFINITY
+    };
+    Some((t, s, dist))
+}
+
+fn gu_line_param(p: V, v: V, q: V) -> Option<(f64, f64)> {
+    gu_line_projection(p, v, q).map(|(t, s, _)| (t, s))
+}
+
+/// Keep the relative tolerance finite even when the sum of the sizes overflows.
+fn gu_line_close(what: &str, x: f64, t: f64, scale: f64) -> Result<(), String> {
+    let scale = scale.min(f64::MAX);
+    if (t.abs() + scale).is_finite() {
+        gu_close(what, x, t, scale)
+    } else {
+        gu_close(what, 0.5 * x, 0.5 * t, 0.5 * scale)
+    }
 }
 /// What scx may refuse for the line `(p, v)` and point `q`, past the true refusals.
 fn gu_line_may_refuse(p: V, v: V, q: V) -> bool {
@@ -2809,7 +2857,7 @@ pub fn gu_line_closest_point() -> PinDefect<(V, V, V), Option<f64>> {
                 r,
                 gu_line_may_refuse(p, v, q),
                 gu_line_param(p, v, q),
-                |x, &(t, s)| gu_close("the parameter", *x, t, s),
+                |x, &(t, s)| gu_line_close("the parameter", *x, t, s),
             )
         },
     }
@@ -2826,25 +2874,39 @@ pub fn gu_line_point_distance() -> PinDefect<(V, V, V), Option<(f64, f64)>> {
                  overflowing one",
         applies: Applies::Disagreeing,
         check: |&(p, v, q), r| {
-            let truth = gu_line_param(p, v, q).and_then(|(t, s)| {
-                let u = dir3(v)?;
-                let dh = half_gap(q, p);
-                let dist = 2.0 * len3(sub3(dh, scale3(u, far_dot3(dh, u))));
-                dist.is_finite().then_some((t, s, dist))
-            });
+            let truth = gu_line_projection(p, v, q).filter(|&(_, _, d)| d.is_finite());
             judge(
                 r,
                 gu_line_may_refuse(p, v, q),
                 truth,
                 |&(xd, xt), &(t, s, d)| {
-                    gu_close("the parameter", xt, t, s)?;
+                    gu_line_close("the parameter", xt, t, s)?;
                     // the foot is `p + v t` for an `f64` `t`, rounded at `2^-1074` when subnormal
-                    let foot = 8.0 * (biggest(&p) + biggest(&q)) + len3(v) * 5e-324 / GU_REL;
-                    gu_close("the distance", xd, d, foot)
+                    // Half the length fits even for [MAX; 3].
+                    let foot = 8.0 * (biggest(&p) + biggest(&q)) + len3(half(v)) * 1e-323 / GU_REL;
+                    gu_line_close("the distance", xd, d, foot)
                 },
             )
         },
     }
+}
+
+#[test]
+fn line_checks_distinguish_an_overflowing_projection_from_an_overflowing_answer() {
+    let parameter = gu_line_closest_point().check;
+    let distance = gu_line_point_distance().check;
+    let max = f64::MAX;
+    let diagonal = ([0.0; 3], [2.0; 3], [-max; 3]);
+    assert!(parameter(&diagonal, &Some(-max / 2.0)).is_ok());
+    assert!(parameter(&diagonal, &Some(0.0)).is_err());
+    let on_line = ([0.0; 3], [-max; 3], [-max; 3]);
+    assert!(distance(&on_line, &Some((0.0, 1.0))).is_ok());
+    assert!(distance(&on_line, &Some((max, 1.0))).is_err());
+    let too_far = ([0.0; 3], [0.5; 3], [max; 3]);
+    assert!(parameter(&too_far, &Some(max)).is_err());
+    let across = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, max, max]);
+    assert!(parameter(&across, &Some(0.0)).is_ok());
+    assert!(distance(&across, &Some((max, 0.0))).is_err());
 }
 
 /// `point_project_to_plane` with a normal of no length, an overflowing one, or a projection

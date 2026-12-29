@@ -100,9 +100,8 @@
 //!   answered `0.0` above 2 and the non-const one dereferenced `NULL`.
 //! - `operator/=` keeps the vector unchanged when `|d|` is negligible against every
 //!   component; `operator/` always divides. `DivAssign` and `Div` differ the same way.
-//! - Statuses ignored upstream through `SE(...)` (a no-op in the release build) are
-//!   ignored here too; the one whose output would be uninitialised (`IsInsideSector`'s
-//!   `CCWAngleBetween`) cannot fail, see the comment there.
+//! - A failed angle comparison gives no alignment and cannot establish membership
+//!   in a sector. A projection along the axis still counts as a zero turn.
 //! - `SM_ASSERT_BREAK` checks and `sm_*`'s `ERR(SM_ERR)` logging are compiled out
 //!   upstream (release build) and omitted.
 
@@ -879,7 +878,7 @@ impl Vec3 {
 
     /// How `self` and `o` lie: [`Alignment::Same`] or [`Alignment::Opposite`] when they are
     /// parallel within `max_angle` radians, as their angle is at most or more than a right
-    /// angle; [`Alignment::Neither`] otherwise, and when either has zero length
+    /// angle; [`Alignment::Neither`] otherwise, including an undefined direction
     /// (`IsParallelTo` with its anti-parallel out-flag).
     #[must_use]
     pub fn alignment(self, o: Self, max_angle: f64) -> Alignment {
@@ -896,14 +895,9 @@ impl Vec3 {
     }
 
     /// The angle between the lines of `self` and `o`, in `[0, PI/2]`, and whether they point
-    /// more than a right angle apart; `None` when either has zero length.
+    /// more than a right angle apart; `None` when either direction is undefined.
     fn angle_off_line(self, o: Self) -> Option<(f64, bool)> {
-        if self.length_squared() <= EFF_ZERO_SQ || o.length_squared() <= EFF_ZERO_SQ {
-            return None;
-        }
-        // Both have a length, so only a non-finite one fails; it reads as angle 0, as the
-        // pin's ignored status left it.
-        let ang = self.angle_between(o).unwrap_or(0.0);
+        let ang = self.angle_between(o).ok()?;
         Some(if ang > PI / 2.0 {
             (PI - ang, true)
         } else {
@@ -931,18 +925,12 @@ impl Vec3 {
     }
 
     /// True when `self` and `o` are perpendicular within `max_angle` radians
-    /// (`IsPerpendicularTo`, whose tolerance is in degrees). Zero-length vectors are
+    /// (`IsPerpendicularTo`, whose tolerance is in degrees). Undefined directions are
     /// perpendicular to nothing.
     #[must_use]
     pub fn is_perpendicular_to(self, o: Self, max_angle: f64) -> bool {
-        if self.length_squared() > EFF_ZERO_SQ && o.length_squared() > EFF_ZERO_SQ {
-            // SE(): a failed AngleBetween leaves 0.0.
-            let ang = self.angle_between(o).unwrap_or(0.0);
-            if (ang - PI / 2.0).abs() < max_angle {
-                return true;
-            }
-        }
-        false
+        self.angle_between(o)
+            .is_ok_and(|ang| (ang - PI / 2.0).abs() < max_angle)
     }
 
     /// Whether `self` and `o` run parallel, either way along, to within `max_angle` radians, an
@@ -1061,13 +1049,20 @@ impl Vec3 {
     /// coplanar; three vectors in essentially the same direction count as inside.
     #[must_use]
     pub fn is_inside_sector(self, bound1: Self, binormal1: Self, bound2: Self) -> bool {
+        // A zero projection short-circuits the turn before it sees the other vector.
+        if !self.is_finite() || !bound1.is_finite() || !binormal1.is_finite() || !bound2.is_finite()
+        {
+            return false;
+        }
         // SE(sNorm.Unitize()): a zero normal becomes (0,0,1).
         let norm = bound1.cross(binormal1).unit_or_z();
-        // SE(...CCWAngleBetween(...)): it only fails through AngleBetween on
-        // zero-length projections, which it rejects (as 0.0) before that call, so the
-        // fallback is never used.
-        let mut sector_angle = norm.ccw_angle_between(bound1, bound2).unwrap_or(0.0);
-        let mut this_angle = norm.ccw_angle_between(bound1, self).unwrap_or(0.0);
+        // A failed projection is not a turn onto the first boundary.
+        let Ok(mut sector_angle) = norm.ccw_angle_between(bound1, bound2) else {
+            return false;
+        };
+        let Ok(mut this_angle) = norm.ccw_angle_between(bound1, self) else {
+            return false;
+        };
 
         // CCWAngleBetween() returns [-PI,PI], we need [0,2PI]
         if sector_angle < 0.0 {
@@ -1250,19 +1245,39 @@ impl Vec3 {
     ///
     /// # Errors
     ///
-    /// [`NumError::InvalidInput`] when either squared length is within the scaled
-    /// zero (`SM_IS_ZERO_SQUARED`); upstream then also reports an angle of `0`.
+    /// [`NumError::InvalidInput`] for a non-finite component or either squared
+    /// length within the scaled zero (`SM_IS_ZERO_SQUARED`).
     pub fn angle_between(self, o: Self) -> Result<f64> {
-        let v1_len_sq = self.length_squared();
-        let v2_len_sq = o.length_squared();
+        self.angle_between_for(o, "geom::vector3d::Vec3::angle_between")
+    }
 
-        if tol::is_zero_squared(v1_len_sq) || tol::is_zero_squared(v2_len_sq) {
-            return Err(NumError::InvalidInput {
-                operation: "geom::vector3d::Vec3::angle_between",
-                reason: Invalid::ZeroLength,
-            });
+    /// The plane uses the same products at z = 0, with its own error location.
+    pub(crate) fn angle_between_for(self, o: Self, operation: &'static str) -> Result<f64> {
+        // |dot| and |cross| are at most 3ab, and (3 · 2^510)² fits.
+        const LIMIT: f64 = f64::from_bits((1023 + 510) << 52);
+        if !self.is_finite() || !o.is_finite() {
+            return Err(NumError::invalid_input(operation, Invalid::NotFinite));
         }
-        let dot_prep = self.dot(o);
+        let (a, b) = (self.max_dimension(), o.max_dimension());
+        // Test the original lengths. A single component above the threshold
+        // settles this without squaring a possibly enormous vector.
+        if (a <= EFF_ZERO && tol::is_zero_squared(self.length_squared()))
+            || (b <= EFF_ZERO && tol::is_zero_squared(o.length_squared()))
+        {
+            return Err(NumError::invalid_input(operation, Invalid::ZeroLength));
+        }
+        // Keep both squared lengths and the squared products in range.
+        // Leave ordinary products in their old order.
+        let (u, v) = if a > LIMIT || b > LIMIT || a * b > LIMIT {
+            (
+                self * crate::dense::unit_scale(a),
+                o * crate::dense::unit_scale(b),
+            )
+        } else {
+            (self, o)
+        };
+        let (v1_len_sq, v2_len_sq) = (u.length_squared(), v.length_squared());
+        let dot_prep = u.dot(v);
         let dot_sign = if dot_prep < 0.0 { -1.0 } else { 1.0 };
         let dot_squared = (dot_prep * dot_prep) / v1_len_sq / v2_len_sq;
         let dot = dot_sign * sqrt(dot_squared);
@@ -1270,9 +1285,23 @@ impl Vec3 {
         if dot_squared < 0.81 {
             Ok(acos(dot))
         } else {
-            let crs = self.cross(o);
+            let crs = u.cross(v);
             let crs_norm = crs.length_squared();
-            let mag = sqrt(crs_norm / v1_len_sq / v2_len_sq);
+            let first = crs_norm / v1_len_sq;
+            let squared = first / v2_len_sq;
+            let mag = if crs_norm < f64::MIN_POSITIVE
+                || first < f64::MIN_POSITIVE
+                || squared < f64::MIN_POSITIVE
+            {
+                // A tiny sine can be representable even when its square is not.
+                // Bring both factors near one before forming the cross again.
+                let u = self * crate::dense::unit_scale(a);
+                let v = o * crate::dense::unit_scale(b);
+                let c = u.cross(v);
+                crate::fmath::hypot(crate::fmath::hypot(c.x, c.y), c.z) / u.length() / v.length()
+            } else {
+                sqrt(squared)
+            };
             Ok(if dot < 0.0 { PI - asin(mag) } else { asin(mag) })
         }
     }
@@ -1324,8 +1353,21 @@ impl Vec3 {
 
         let mut proj_ang = start_proj.angle_between(end_proj)?;
 
-        // negate angle's sign when Cross(start,end) opposes this vector
-        if start_proj.cross(end_proj).dot(self) < 0.0 {
+        // The magnitude can survive a product that overflows or rounds to zero
+        // here. Recover the sign of the same triple product in those cases.
+        let sense = start_proj.cross(end_proj).dot(self);
+        let clockwise = if !sense.is_finite() || (sense == 0.0 && proj_ang > 0.0 && proj_ang < PI) {
+            crate::predicates::orient3d(
+                start_proj.to_point(),
+                end_proj.to_point(),
+                self.to_point(),
+                Point3::ORIGIN,
+            )
+            .is_lt()
+        } else {
+            sense < 0.0
+        };
+        if clockwise {
             proj_ang = -proj_ang;
         }
         Ok(proj_ang)
@@ -1548,6 +1590,127 @@ impl Add<UnitVec3> for Point3 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_failed_angle_cannot_establish_alignment_or_sector_membership() {
+        for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let bad = Vec3::new(x, 0.0, 0.0);
+            for (a, b) in [(bad, Vec3::Y), (Vec3::Y, bad)] {
+                assert_eq!(a.alignment(b, 0.1), Alignment::Neither);
+                assert!(!a.is_parallel_to(b, 0.1));
+                assert!(!a.is_perpendicular_to(b, PI));
+            }
+            assert!(!bad.is_inside_sector(Vec3::X, Vec3::Y, Vec3::Y));
+            assert!(!Vec3::X.is_inside_sector(Vec3::X, Vec3::Y, bad));
+            assert!(!bad.is_inside_sector(Vec3::Z, Vec3::Z, Vec3::X));
+            assert!(!Vec3::X.is_inside_sector(bad, Vec3::Z, Vec3::X));
+            assert!(!Vec3::X.is_inside_sector(Vec3::Z, bad, Vec3::X));
+            assert!(!Vec3::X.is_inside_sector(Vec3::Z, Vec3::Z, bad));
+        }
+        assert!(Vec3::X.is_inside_sector(Vec3::Z, Vec3::Z, Vec3::X));
+        assert_eq!(Vec3::Z.ccw_angle_between(Vec3::Z, Vec3::X).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn a_recovered_projected_angle_keeps_its_orientation() {
+        let a = Vec3::new(1e100, 1e100, 0.0);
+        let b = Vec3::new(2e210, 1e210, 0.0);
+        let angle = crate::fmath::atan2(1.0, 3.0);
+        assert!((Vec3::Z.ccw_angle_between(a, b).unwrap() + angle).abs() <= 4.0 * f64::EPSILON);
+        assert!((Vec3::Z.ccw_angle_between(b, a).unwrap() - angle).abs() <= 4.0 * f64::EPSILON);
+        assert!(!b.is_inside_sector(a, Vec3::new(-1e-100, 1e-100, 0.0), Vec3::new(1.0, 2.0, 0.0)));
+
+        let a = Vec3::new(1e-10, 0.0, 0.0);
+        let b = Vec3::new(1e-10, -1e-314, 0.0);
+        assert!(Vec3::Z.ccw_angle_between(a, b).unwrap() < 0.0);
+        assert!(Vec3::Z.ccw_angle_between(b, a).unwrap() > 0.0);
+    }
+
+    #[test]
+    fn ordinary_plane_and_space_angles_keep_both_original_rounding_paths() {
+        // (3, 4) has squared length 25. For (-2, 1) the dot is -2,
+        // and for ±(5, 6) the cross has magnitude 2. Divide in order.
+        let a = Vec2::new(3.0, 4.0);
+        let small = asin(sqrt(4.0 / 25.0 / 61.0));
+        for (b, want) in [
+            (Vec2::new(-2.0, 1.0), acos(-sqrt(4.0 / 25.0 / 5.0))),
+            (Vec2::new(5.0, 6.0), small),
+            (Vec2::new(-5.0, -6.0), PI - small),
+        ] {
+            assert_eq!(a.angle_between(b).unwrap().to_bits(), want.to_bits());
+            let space = Vec3::from(a).angle_between(Vec3::from(b)).unwrap();
+            assert_eq!(space.to_bits(), want.to_bits());
+        }
+    }
+
+    #[test]
+    fn angles_keep_their_quadrant_across_product_ranges() {
+        // Keep the original division order even for ordinary, unequal lengths.
+        let u = Vec3::new(1.0, 3.0, 5.0);
+        let v = Vec3::new(-2.0, 7.0, 1.0);
+        let ordinary = acos(sqrt(24.0 * 24.0 / 35.0 / 54.0));
+        assert_eq!(u.angle_between(v).unwrap().to_bits(), ordinary.to_bits());
+        // For a = (s, 0) and b = (s, s), dot² overflows at 2^256.
+        let edge = f64::from_bits((1023 + 256) << 52);
+        for (x, y) in [
+            (1e77, 1e77),
+            (edge.next_down(), edge.next_down()),
+            (edge, edge),
+            (edge.next_up(), edge.next_up()),
+            (1e78, 1e78),
+            (1e155, 1.0),
+            (1.0, f64::MAX),
+            (f64::MAX, f64::MAX),
+        ] {
+            let a = Vec2::new(x, 0.0);
+            let b = Vec2::new(y, y);
+            for (b, want) in [(b, PI / 4.0), (-b, 3.0 * PI / 4.0)] {
+                let angle = a.angle_between(b).unwrap();
+                assert!(
+                    (angle - want).abs() <= 2.0 * f64::EPSILON,
+                    "{x} {y} {angle}"
+                );
+                let space = Vec3::new(x, 0.0, 0.0).angle_between(Vec3::new(b.x, 0.0, b.y));
+                assert_eq!(space.unwrap(), angle);
+            }
+        }
+        let tiny = 1e-200;
+        assert_eq!(
+            Vec3::X.angle_between(Vec3::new(1.0, 0.0, tiny)).unwrap(),
+            tiny
+        );
+        assert_eq!(Vec2::X.angle_between(Vec2::new(1.0, tiny)).unwrap(), tiny);
+    }
+
+    #[test]
+    fn angles_check_the_unscaled_lengths_and_all_components() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let u = Vec2::new(bad, 0.0);
+            let v = Vec3::new(1.0, 0.0, bad);
+            for result in [
+                u.angle_between(Vec2::X),
+                Vec2::X.angle_between(u),
+                v.angle_between(Vec3::X),
+                Vec3::X.angle_between(v),
+            ] {
+                assert!(matches!(
+                    result,
+                    Err(NumError::InvalidInput {
+                        reason: Invalid::NotFinite,
+                        ..
+                    })
+                ));
+            }
+        }
+        let big = Vec3::Y * f64::MAX;
+        for s in [EFF_ZERO.next_down(), EFF_ZERO] {
+            assert!((Vec3::X * s).angle_between(big).is_err());
+        }
+        assert_eq!(
+            (Vec3::X * EFF_ZERO.next_up()).angle_between(big).unwrap(),
+            PI / 2.0
+        );
+    }
+
     #[test]
     fn signed_unit_angles_keep_orientation_and_choose_positive_half_turns() {
         for (normal, start, quarter) in [
