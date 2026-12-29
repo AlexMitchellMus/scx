@@ -1125,6 +1125,7 @@ fn march_piece(
         on_meeting: run.on_meeting,
         proofs: run.proofs(),
         stops: run.stops(),
+        cut: run.cut(),
         entry: None,
         past: [false, false],
         grown: None,
@@ -1401,6 +1402,7 @@ fn march_piece(
             unrolled: tracer.unrolled,
             proofs: tracer.proofs,
             stops: tracer.stops,
+            cut: tracer.cut.clone(),
             // a roll-on piece runs from its seam to its target: nothing past either
             lims: lo_hi(last),
             // the run on past an open end goes to the piece's own limit, its supports not

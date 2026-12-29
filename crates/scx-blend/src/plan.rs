@@ -78,6 +78,7 @@ use crate::{Chain, Leave, Run, Size, SurfaceExtension, Trace, TraceEnd, TraceErr
 
 mod sampled;
 
+use crate::earlier_cut::CutEdges;
 use crate::error::PlanError;
 
 /// Edges to blend with one size and section.
@@ -2577,7 +2578,7 @@ fn none_caps(
         if earlier.stops {
             return Ok(false);
         }
-        let read = run_on_read(body, v, e, o, budget, stop)?;
+        let read = run_on_read(body, v, e, o, earlier.cut, budget, stop)?;
         if read.and_then(|r| leaves_shown(body, &r, reach)) != Some(true) {
             return Ok(false);
         }
@@ -2997,6 +2998,8 @@ pub struct Plan {
     made: Vec<FaceId>,
     /// [`Earlier::stops`].
     stops: bool,
+    /// [`Earlier::cut`].
+    cut: CutEdges,
     /// Row `PF10807`: the pairs of vertices whose new ones stay two ([`Reads::opened`]).
     opened: Vec<[VertexId; 2]>,
     /// [`Reads::wall_foot`].
@@ -3032,6 +3035,8 @@ pub(crate) struct Earlier<'a> {
     /// rule before Brett's D166 ([`crate::EndStyle::AsBefore`], the default here as there): one rule for
     /// every end of a plan, taken from [`Reads::ends`] before anything is read.
     pub(crate) stops: bool,
+    /// The edges an earlier pass cut short (row `PF11647`), by either rule for the ends.
+    pub(crate) cut: &'a CutEdges,
 }
 
 impl<'a> Earlier<'a> {
@@ -3050,7 +3055,13 @@ impl<'a> Earlier<'a> {
             faces,
             ends,
             stops: true,
+            cut: CutEdges::none(),
         }
+    }
+
+    /// The same, where the passes before cut the edges `cut` short.
+    pub(crate) const fn cutting(self, cut: &'a CutEdges) -> Self {
+        Self { cut, ..self }
     }
 }
 
@@ -3206,16 +3217,22 @@ impl Plan {
         self.stops
     }
 
-    /// What the passes before this plan's made, for a plan of the same asks made again: none by the
-    /// rule before D166, under which such a plan never met them.
+    /// [`Earlier::cut`].
+    pub(crate) const fn cut(&self) -> &CutEdges {
+        &self.cut
+    }
+
+    /// What the passes before this plan's made, for a plan of the same asks made again: by the
+    /// rule before D166 none, as such a plan never met them, but for the edges they cut short.
     fn earlier(&self) -> Earlier<'_> {
         if !self.stops {
-            return Earlier::default();
+            return Earlier::default().cutting(&self.cut);
         }
         Earlier {
             faces: &self.made,
             ends: &self.meets,
             stops: true,
+            cut: &self.cut,
         }
     }
 
@@ -4253,6 +4270,7 @@ fn plan_body(
         .whole_round(matches!(past, TracePast::Whole(_)))
         .under(proofs)
         .stopping(earlier.stops)
+        .cutting(earlier.cut)
         .promoting(promotes);
     // a round in a groove too wide to touch both its faces is off its wall from the start (row
     // PF7062): kept on the rim it may still build ([`crate::groove_ring`])
@@ -5355,6 +5373,7 @@ fn plan_body(
         meets: earlier.ends.to_vec(),
         made: earlier.faces.to_vec(),
         stops: earlier.stops,
+        cut: earlier.cut.clone(),
         wall_foot,
         past_firsts,
         ends_owed,
@@ -6643,7 +6662,7 @@ pub(crate) fn at_smooth(
         }
         if shares_face(body, e, o)
             && bend_runs_on(body, v, e, o, mine, size, budget, stop)?.owing(&mut retried)
-            && (earlier.stops || !run_on_leaves(body, v, e, o, reach, budget, stop)?)
+            && (earlier.stops || !run_on_leaves(body, v, e, o, (reach, earlier.cut), budget, stop)?)
         {
             // no End at the smooth vertex where a face of `e` closes to a point there
             // (#30686): its rail crosses onto the face beyond first
@@ -7036,6 +7055,7 @@ fn run_on_read<'a>(
     v: VertexId,
     e: EdgeId,
     o: EdgeId,
+    cut: &CutEdges,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<RunOnRead<'a>>, PlanError> {
@@ -7108,13 +7128,16 @@ fn run_on_read<'a>(
             cause: TraceError::NoEdge { edge: e },
         })?
         .point();
-    let mut span = f64::INFINITY;
+    let (mut span, mut was) = (f64::INFINITY, f64::INFINITY);
     for x in [e, o] {
         let far = other_end(body, x, v)?;
         if far != v
             && let Some(p) = body.vertex(far)
         {
-            span = span.min((p.point() - at).length());
+            let chord = (p.point() - at).length();
+            span = span.min(chord);
+            // an edge an earlier pass cut short, as far as it ran before (row PF11647)
+            was = was.min(cut.reach(x, v).map_or(chord, |reach| reach.max(chord)));
         }
     }
     if !(span > 0.0 && span.is_finite()) {
@@ -7124,6 +7147,7 @@ fn run_on_read<'a>(
         e: eh,
         o: oh,
         span,
+        was,
         ce,
         te,
         e_start,
@@ -7148,6 +7172,9 @@ struct RunOnRead<'a> {
     e: [f64; 3],
     o: [f64; 3],
     span: f64,
+    /// That span on the body before the first pass of the blend ([`CutEdges`]): the one the
+    /// round's running out of the part is decided over. `span` where no pass cut either short.
+    was: f64,
     ce: &'a Curve,
     te: f64,
     e_start: bool,
@@ -7172,7 +7199,8 @@ struct RunOnRead<'a> {
 ///
 /// The two curves are compared as heights `c1 x + c2 x^2 + c3 x^3` over the distance `x`
 /// past `v` along `e`'s tangent, in `A`'s direction into itself square to `e` at `v`, from
-/// their derivatives there, over the shorter of the two edges' chords from `v`, against the
+/// their derivatives there, over the shorter of the two edges' chords from `v` (of those in `cut`,
+/// which an earlier pass cut short, as they were before it), against the
 /// resolution: first the bend (`o` leaving under `e` continued, deeper than the tolerance,
 /// keeps the part across the run-on and the cap), then the second orders where they differ
 /// more than both third orders, else `o`'s third order.
@@ -7181,11 +7209,11 @@ pub(crate) fn run_on_leaves(
     v: VertexId,
     e: EdgeId,
     o: EdgeId,
-    reach: Reach,
+    (reach, cut): (Reach, &CutEdges),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, PlanError> {
-    Ok(run_on_read(body, v, e, o, budget, stop)?.is_some_and(|r| leaves(body, &r, reach)))
+    Ok(run_on_read(body, v, e, o, cut, budget, stop)?.is_some_and(|r| leaves(body, &r, reach)))
 }
 
 /// What a round's run-on past a smooth vertex may take off (row `PF4137`), from its section
@@ -7285,7 +7313,7 @@ impl Reach {
 
 /// [`run_on_leaves`] from its reading.
 fn leaves(body: &Brep, r: &RunOnRead<'_>, reach: Reach) -> bool {
-    let ([e1c, e2c, e3c], [o1c, o2c, o3c], span) = (r.e, r.o, r.span);
+    let ([e1c, e2c, e3c], [o1c, o2c, o3c], span) = (r.e, r.o, r.was);
     let side = |start: bool| {
         if start {
             Approach::Above
@@ -7358,7 +7386,7 @@ fn run_on_shown(
     }
     let reach = Reach::of_run(run);
     let sampled = ends_read(run.proofs()).is_some();
-    let Some(r) = run_on_read(body, v, e, o, budget, stop)? else {
+    let Some(r) = run_on_read(body, v, e, o, run.cut(), budget, stop)? else {
         // the pin's reading takes an edge it cannot compare for one that keeps the part
         return Ok(sampled.then_some(false));
     };
@@ -7393,7 +7421,7 @@ fn leaves_shown(body: &Brep, r: &RunOnRead<'_>, reach: Reach) -> Option<bool> {
     decided(
         &series(r.ce, r.te, r.e_start)?,
         &series(r.co, r.to, r.o_start)?,
-        r.span,
+        r.was,
         |first| reach.tols(body, first, r.flat),
     )
 }
@@ -7500,11 +7528,11 @@ pub(crate) fn run_on_fin(
     v: VertexId,
     e: EdgeId,
     o: EdgeId,
-    reach: Reach,
+    (reach, cut): (Reach, &CutEdges),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Fin>, PlanError> {
-    let Some(r) = run_on_read(body, v, e, o, budget, stop)? else {
+    let Some(r) = run_on_read(body, v, e, o, cut, budget, stop)? else {
         return Ok(None);
     };
     if !leaves(body, &r, reach) {
@@ -7564,7 +7592,15 @@ pub(crate) fn run_on_fins(
                     if !continues_at(body, e, o, v) {
                         continue;
                     }
-                    let Some(fin) = run_on_fin(body, v, e, o, Reach::of_ask(ask), budget, stop)?
+                    let Some(fin) = run_on_fin(
+                        body,
+                        v,
+                        e,
+                        o,
+                        (Reach::of_ask(ask), CutEdges::none()),
+                        budget,
+                        stop,
+                    )?
                     else {
                         continue;
                     };

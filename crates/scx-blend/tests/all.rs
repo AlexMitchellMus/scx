@@ -11,6 +11,7 @@ mod apex_trim;
 mod arc_end_past_corner;
 mod arc_foot_ends;
 mod arc_side_turn;
+mod arc_stub;
 mod arc_upright_turn;
 mod arched_top_taken;
 mod arcs_used_up;

@@ -432,6 +432,7 @@ fn march_joined(
         on_meeting: first.on_meeting,
         proofs: first.proofs,
         stops: first.stops,
+        cut: &first.cut,
         grown: None,
         stretch: super::Stretch::Edge,
         flat_past: [[None; 2]; 2],

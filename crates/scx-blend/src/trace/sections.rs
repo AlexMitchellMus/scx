@@ -586,6 +586,7 @@ impl Rolling<'_> {
             passes_side: [false; 2],
             past: self.run.past(),
             stops: self.run.stops(),
+            cut: self.run.cut(),
             unrolled: [None, None],
             swapped: [None, None],
             ruled: self.run.ruled,

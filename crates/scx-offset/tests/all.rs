@@ -96,6 +96,7 @@ mod moved_face_extend;
 mod moved_fillet;
 mod moved_foot;
 mod moved_form_shell;
+mod moved_past_wider_upright;
 mod moved_pole;
 mod moved_round;
 mod moved_round_mitre;

@@ -125,6 +125,7 @@ mod crease_trim;
 mod crossing_ends;
 mod cut_edges;
 mod delete_later;
+mod earlier_cut;
 mod edge_reach;
 mod end_face;
 mod end_fits;
