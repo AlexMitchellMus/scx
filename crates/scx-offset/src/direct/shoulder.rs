@@ -1123,24 +1123,33 @@ pub(super) fn move_end(
 ///
 /// Where an edge at the joint or the tip rises from the end by no more
 /// than the resolution, its other corner is within reach of the tool's
-/// own cap, and a Boolean can't tell the two apart: such a rim is `low`,
-/// and left to the other routes. So is one that is as low as that once the end has gone `on` out of
-/// the stock: a union to there takes the strip away with the split.
+/// own cap, and a Boolean can't tell the two apart: such a rim is
+/// [`Rim::Low`], and left to the other routes. So is one that is as low as that once the end has
+/// gone `travel` out of the stock with its walls (`extends`): a union to there takes the strip away
+/// with the split. And so is one whose slope a move out passes by less than the resolution.
+///
+/// `travel` is the end's own, out of the stock, or 0 to read the rim as it stands.
 fn split_shelf(
     b: &Brep,
     end: Face<'_>,
     out: Vec3,
-    on: f64,
+    travel: f64,
+    extends: bool,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Rim> {
     let eps = 64. * f64::EPSILON;
+    let on = if extends { travel } else { 0. };
+    let (level, _) = outward_plane(end)?;
     let rounding = rounding_at(end.uses().next()?.start().point());
-    let film = b.resolution().zone().mm() + rounding;
+    let zone = b.resolution().zone().mm();
+    let film = zone + rounding;
     let other = |u: Use<'_>| {
         let f = u.edge().fins().find(|f| f.face != u.face().id())?;
         b.face(f.face)
     };
     let mut at_joint = None;
+    let (mut lead, mut behind, mut off, mut narrow) = (0_f64, 0_f64, 0_f64, false);
+    let mut starts = BTreeSet::new();
     let mut slopes = BTreeSet::new();
     let mut along = None;
     let mut tips = BTreeSet::new();
@@ -1173,7 +1182,30 @@ fn split_shelf(
                         return Some(Rim::Low);
                     }
                 }
-                let (_, slope) = outward_plane(slant)?;
+                let (on_slope, slope) = outward_plane(slant)?;
+                // How far a move out goes past the far end of an edge of a slanting face: by less
+                // than the resolution it would leave a strip of the slope beyond. A side of the
+                // tool lies on a face that is square to the end, and leaves none.
+                let far = [edge.start(), edge.end()].map(|v| (v.point() - level).dot(out));
+                let past = travel - far[0].max(far[1]);
+                if (ends.contains(&joint) || ends.contains(&tip))
+                    && slope.dot(out).abs() > eps
+                    && travel > 0.
+                    && past > rounding
+                    && past < zone - rounding
+                {
+                    return Some(Rim::Low);
+                }
+                if ends.contains(&joint)
+                    && slope.dot(out).abs() > eps
+                    && slope.cross(out).length() > eps
+                {
+                    let at = rim.end().point();
+                    let way = if travel < 0. { -1. } else { 1. };
+                    off = off
+                        .max(way * (on_slope - at).dot(slope) / slope.dot(out))
+                        .max(way * (at - level).dot(out));
+                }
                 if slope.dot(out) <= eps || slope.cross(out).length() <= eps {
                     continue;
                 }
@@ -1184,7 +1216,21 @@ fn split_shelf(
                     let far = [edge.start(), edge.end()]
                         .into_iter()
                         .find(|v| v.id() != joint)?;
-                    let ahead = (far.point() - rim.end().point()).dot(out) < 0.;
+                    let at = rim.end().point();
+                    let run = far.point() - at;
+                    behind = behind.max((on_slope - at).dot(slope) / slope.dot(out));
+                    let ahead = run.dot(out) < 0.;
+                    if ahead {
+                        starts.insert(joint);
+                        lead = lead.max((level - at).dot(out));
+                        let left = (level - far.point()).dot(out) + travel;
+                        narrow |= run.cross(out).length() <= film && left < -rounding;
+                        // What stays is just as high as the resolution, and the tool hardly
+                        // thicker: which side of it a corner of the tool comes to is rounding.
+                        narrow |= travel < 0.
+                            && travel >= -2. * zone - rounding
+                            && (left - zone).abs() <= rounding;
+                    }
                     at_joint = Some(ahead && at_joint != Some(false));
                 }
                 if ends.contains(&tip) {
@@ -1215,7 +1261,16 @@ fn split_shelf(
         }
     }
     match along {
-        None => at_joint.map(|ahead| Rim::Square { ahead, through }),
+        None => at_joint.map(|ahead| Rim::Square {
+            ahead,
+            through,
+            // Where the slope starts at one wall alone, its foot ends inside the end, and the tool
+            // meets that corner; from wall to wall there is none.
+            lead: if starts.len() == 1 { lead } else { 0. },
+            behind,
+            off,
+            narrow,
+        }),
         Some(f) => tips.contains(&f).then_some(Rim::Sloped { through }),
     }
 }
@@ -1227,11 +1282,28 @@ fn thin(b: &Brep, d: Length, times: f64, p: Point3) -> bool {
 }
 
 /// A rim that a slope splits ([`split_shelf`]).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Rim {
     /// Every wall is square to the end, and the slope starts at the joint: into the stock where it
     /// is `ahead`, else the end has passed it. The slope may run `through` another wall as well.
-    Square { ahead: bool, through: bool },
+    Square {
+        ahead: bool,
+        through: bool,
+        /// How far ahead of the end's plane the slope starts, in mm, where it starts at one wall
+        /// alone. A joint is sewn into the rim from up to the resolution away.
+        lead: f64,
+        /// How far out of the stock from the joint the slope's own plane lies, in mm. A tip that
+        /// is cut away with a small step leaves the joint in its place, off the slope.
+        behind: f64,
+        /// How far the joint stands off the end's plane, or a slanting face off the joint, on the
+        /// way the end goes, in mm: up to the resolution, where a tip was sewn into the rim. The
+        /// tool's corner is that much nearer to it than the travel is long.
+        off: f64,
+        /// What is left of the slope is no wider than the resolution, and the end goes past it:
+        /// both corners of the tool there are within reach of the slope's one edge. Or a move in
+        /// by no more than twice the resolution leaves just the resolution of it.
+        narrow: bool,
+    },
     /// The slope is itself a wall of the end.
     Sloped { through: bool },
     /// An edge at the split is no higher than the resolution.
@@ -1243,7 +1315,7 @@ impl Rim {
     /// have no tool for it.
     fn no_tool(self, outward: bool) -> f64 {
         let corner = match self {
-            Self::Square { ahead, through } => {
+            Self::Square { ahead, through, .. } => {
                 if outward {
                     through
                 } else {
@@ -1263,8 +1335,8 @@ impl Rim {
 ///
 /// Towards a slope that starts at the joint, and back from one that runs through another wall, the
 /// tool has a corner on the slope itself, whose reach and that of the cap across from it touch up
-/// to twice the resolution. Into the stock a rim that
-/// is `Low` is the ordinary steps': they take the split out as well.
+/// to twice the resolution. Into the stock a rim that is `Low` is the
+/// ordinary steps': they take the split out as well.
 pub(super) fn too_thin_to_sweep(
     b: &Brep,
     asks: &[(FaceId, Length)],
@@ -1284,10 +1356,19 @@ pub(super) fn too_thin_to_sweep(
     if d == Length::ZERO || end.loops().count() != 1 || !thin(b, d, 2., at) {
         return Ok(false);
     }
-    let rim = super::end::scan(cx, budget, |tick| split_shelf(b, end, out, 0., tick))?;
+    let rim = super::end::scan(cx, budget, |tick| split_shelf(b, end, out, 0., false, tick))?;
     let outward = d.mm() > 0.;
-    let offset =
-        rim.is_some_and(|rim| (outward || rim != Rim::Low) && thin(b, d, rim.no_tool(outward), at));
+    // Going back, the tool reaches from the corner that stands ahead of the end.
+    let deep = match rim {
+        Some(Rim::Square {
+            through: true,
+            lead,
+            ..
+        }) if outward && !thin(b, d, 1., at) => d + Length::from_mm(lead),
+        _ => d,
+    };
+    let offset = rim
+        .is_some_and(|rim| (outward || rim != Rim::Low) && thin(b, deep, rim.no_tool(outward), at));
     if !offset {
         return Ok(false);
     }
@@ -1328,11 +1409,22 @@ pub(crate) fn across_shelf(
     }
     let mut budget = cx.budget();
     // A search cut short has not found that there is no shelf.
-    let on = if extends { d.mm() } else { 0. };
-    let rim = super::end::scan(cx, &mut budget, |tick| split_shelf(b, end, out, on, tick))?;
+    let rim = super::end::scan(cx, &mut budget, |tick| {
+        split_shelf(b, end, out, distance, extends, tick)
+    })?;
     let sweeps = match rim {
-        None | Some(Rim::Low) => false,
-        Some(rim @ Rim::Square { .. }) => !thin(b, d, rim.no_tool(distance > 0.), at),
+        None | Some(Rim::Low | Rim::Square { narrow: true, .. }) => false,
+        // The tool's corner on the slope is met where the slope starts, not at the end's plane.
+        Some(Rim::Square {
+            ahead: true, lead, ..
+        }) if distance < 0. => distance + lead < -2. * zone - rounding_at(at),
+        Some(Rim::Square {
+            through: true,
+            lead,
+            behind,
+            ..
+        }) if distance > 0. => distance + lead - behind > 2. * zone + rounding_at(at),
+        Some(Rim::Square { off, .. }) => distance.abs() - off > zone + rounding_at(at),
         Some(rim @ Rim::Sloped { .. }) => !extends && !thin(b, d, rim.no_tool(distance > 0.), at),
     };
     if !sweeps {

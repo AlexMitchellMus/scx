@@ -5077,3 +5077,65 @@ fn a_floor_goes_on_from_the_resolution_past_a_shelfs_far_end() {
         offset(&first, next, on, whole - 100. * (depth + on));
     }
 }
+
+/// Steps of one to a few times the resolution beside the two tips of a shelf, on and back. Each was
+/// built before a split rim was swept, and the sweep had no tool for it: too little of the slope
+/// left for the tool's two corners, a corner that stands ahead of the end, a tip passed or not
+/// reached by a film, a tip sewn into the rim that the next step parts from it. The floor is 100 mm2 at every height, and what is asked of a volume is a
+/// thousandth of the resolution over it: a tip half the resolution off is sewn into the rim. The
+/// near tip is asked with a bar through one wall: through both, its first place takes a layer with it
+/// and most steps from there are refused, as before.
+#[test]
+fn small_steps_beside_a_shelfs_tips_are_built() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let z = 1e-5;
+    // Slope, length of the bar, whether the floor starts from the far tip, how far past the tip its
+    // first place is, the steps from there, and whether they are moves.
+    for (slope, long, from_far, past, steps, moves) in [
+        (1.2, 7., true, -1.5 * z, vec![2. * z], true),
+        (1.2, 7., true, -1.5 * z, vec![2.1 * z], true),
+        (0.03, 7., false, -0.5 * z, vec![2.1 * z, -2.1 * z], false),
+        (0.2, 7., false, -0.5 * z, vec![2.1 * z, -2.1 * z], false),
+        (0.8, 3.5, true, 0., vec![1.1 * z, -1.1 * z], false),
+        (0.8, 7., true, 0., vec![1.1 * z, -1.1 * z], false),
+        (0.03, 3.5, true, 1.1 * z, vec![-1.5 * z, 1.5 * z], true),
+        (0.39, 3.5, true, -z, vec![1.1 * z, -1.1 * z], false),
+        (0.39, 3.5, true, -z, vec![-1.5 * z, 1.5 * z], false),
+        (1.2, 7., true, z, vec![-1.5 * z, 1.5 * z], false),
+    ] {
+        let (sn, cs) = scx_num::fmath::sin_cos(slope);
+        let bars: &[bool] = if from_far { &[false, true] } else { &[false] };
+        for &through in bars {
+            let (b, floor) = block_over_a_shelf([cs, sn], long, through, cx);
+            let whole = valid(&b, cx);
+            let tip = if from_far {
+                0.5 + (long * sn).min(5.5 * sn / cs)
+            } else {
+                0.5
+            };
+            let (mut body, mut face, mut depth) = (b, floor, 0.);
+            for by in [tip + past].iter().chain(&steps) {
+                let what = format!("{slope} {long} {past:e} {by:e} {through}");
+                let kept = if moves {
+                    let r = direct::move_faces(&body, &[face], Motion::Offset(mm(-by)), cx)
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    body = r.body.clone();
+                    r.changes.faces.kept(face)
+                } else {
+                    let asks = [(face, mm(-by))];
+                    let r = scx_offset::offset_faces(&body, &asks, scx_offset::Join::Extend, cx)
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    body = r.body.clone();
+                    r.changes.faces.kept(face)
+                };
+                depth += by;
+                let off = valid(&body, cx) - (whole - 100. * depth);
+                assert!(off.abs() < 1e-6, "{what}: {off:e}");
+                let [f] = kept[..] else { panic!("{what}") };
+                face = f;
+            }
+        }
+    }
+}
