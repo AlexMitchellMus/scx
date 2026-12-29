@@ -194,6 +194,7 @@ mod one_face;
 mod open_corners;
 mod open_end;
 mod opening;
+mod opposite;
 mod outline;
 mod overflow;
 mod own_plane;

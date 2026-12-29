@@ -383,6 +383,7 @@ mod open_base;
 mod open_corners;
 mod open_round_seam;
 mod open_shaft_flat;
+mod opposite_edges;
 mod order2_corner;
 mod outgrown_arc;
 mod over_ledge;
