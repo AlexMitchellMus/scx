@@ -35,15 +35,15 @@ How scx's crates are published, and how a fix in scx reaches SolidCraft.
 
 ### Version numbers
 
-- The 46 crates share the workspace's version, and every release publishes all of them. They require each other, and `scx-cadir-model`, at exactly one version. Take all of them from one release: cargo can still put two release lines side by side in one application, or a local patch of only some crates.
-- A change to `scx-cadir-model` needs a new number for it and a kernel release in the same run, with the model uploaded before the crates that need it. An application that asks for a newer model than its kernel release requires gets an error from cargo, not two copies.
+- The 46 crates share the workspace's version, and every release publishes all of them. They require each other, and `scx-cadir-model`, at exactly one version. Take all of them from one release. Cargo doesn't always refuse a mix: two release lines can stand side by side in one application, and a local patch of only some crates can build.
+- A change to `scx-cadir-model` needs a new number for it and a kernel release in the same run, with the model uploaded before the crates that need it. An application that asks for another model than its kernel release requires gets an error from cargo when both are of one compatible line (0.N), and otherwise two copies of the model, whose types don't fit together.
 - **No API break since the last release:** 0.N.P becomes 0.N.P+1. **An API break:** 0.N becomes 0.N+1.0, and the release notes list it. `cargo semver-checks` against the last release decides which.
 - Before 1.0, public fields and enums that can't grow without a break are allowed ([01 §7.4](01-architecture.md#74-platforms-semver-and-features) asks for more at 1.0).
 
 ### Preparing one
 
 - `cargo xtask publish-manifests` writes what the manifests have to say, and the licence copies. `cargo xtask lint` fails where a new crate or dependency doesn't follow it. The list of published crates is in `xtask/src/publish.rs`.
-- `cargo xtask release VERSION` prepares the release commit: the version, the manifests and every lock file. It lands on `main` through review and the gate like any other change. That commit is the one that is tested and published.
+- `cargo xtask release VERSION` prepares the release commit: the version, the manifests and every lock file. With a new model: `cargo xtask release VERSION scx-cadir-model=VERSION`. Don't edit the model's version by hand: cargo then can't start the command. Commit only when it says `ready`. Without the pin checkout it lists the lock files it wrote but couldn't verify. It lands on `main` through review and the gate like any other change. That commit is the one that is tested and published.
 - The 46 packages leave out the crates' `tests/`, `examples/` and `benches/`. The unit tests under `src/` are in them, but many need `scx-testkit`, which isn't published. So all tests run in the repository, on the same commit. The release check builds a program that uses every crate from its package.
 - An application that keeps bodies between runs has to know which scx made them. The version alone isn't enough: with scx patched to a local folder, the code changes and the version doesn't. The application's `Cargo.lock` has the checksum of a crate from crates.io and the commit of one from git; for a crate from a folder, use a digest of the folder.
 
@@ -54,7 +54,7 @@ How scx's crates are published, and how a fix in scx reaches SolidCraft.
 
 ### From a fix in scx to SolidCraft
 
-1. Make the fix on current `main` here. In your SolidCraft checkout, point `[patch.crates-io]` at your local scx. Patch **all** the scx crates SolidCraft uses: with only some of them, the same type exists twice and the build fails. If `main` has moved to a new 0.N, raise SolidCraft's requirement too, or cargo ignores the patch with only a warning.
+1. Make the fix on current `main` here. In your SolidCraft checkout, point `[patch.crates-io]` at your local scx. Patch **all** the scx crates SolidCraft uses: with only some of them, the build fails on types that exist twice, or passes with mixed sources. If `main` has moved to a new 0.N, raise SolidCraft's requirement too, or cargo ignores the patch with only a warning.
 2. Send the scx pull request as [AGENTS.md](../AGENTS.md#sending-a-pull-request-for-review) describes, and say that SolidCraft waits for it.
 3. When it has landed and is released, move your SolidCraft pull request to the published version and take the patch out.
 
