@@ -18,7 +18,9 @@
 //!
 //! **Where a reference leads.** An anchor becomes the entity of the same kind: a `DATUM` that of
 //! the new datum, a `PRODUCT_DEFINITION_SHAPE` that of the new part. Of an item with several
-//! entities, as a face between two solids or a body of several, it is the first. A representation
+//! entities, as a face between two solids or a body of several, it is the first: a whole one each
+//! time, as a face or an edge that is an anchor is never written in pieces
+//! ([`Uncut::Retained`](super::Uncut::Retained)). A representation
 //! of a part becomes the one that has the item which the same record names, as the usage of a face
 //! does; where it names none, the one with the part's solids, else that with its sheets or its
 //! meshes, and for a part with children the one that places them. The usage of a free curve names
@@ -673,9 +675,10 @@ impl<'a> Held<'a> {
                 if let Some((part, on)) = item.and_then(NewItem::on) {
                     let named = self.named.entry((part, on.body)).or_default();
                     match on.item {
-                        Item::Edge(e) => named.edges.insert(e),
+                        Item::Edge(e) => named.edges.insert(e) | named.single_edges.insert(e),
                         Item::Vertex(v) => named.vertices.insert(v),
-                        Item::Face(_) | Item::Centre(_) | Item::CentreOf(_) => false,
+                        Item::Face(f) => named.single_faces.insert(f),
+                        Item::Centre(_) | Item::CentreOf(_) => false,
                     };
                 }
             }
@@ -698,11 +701,14 @@ impl<'a> Held<'a> {
     }
 
     /// Adds to `named` the edges and vertices of body `body` of part `part` that are anchors, so
-    /// that each is given an entity (a whole sphere's seam has none otherwise).
+    /// that each is given an entity (a whole sphere's seam has none otherwise), and the faces and
+    /// edges, so that each is given only one: a face that winds round its surface is not cut then.
     pub fn name_items(&self, part: usize, body: usize, named: &mut Named) {
         if let Some(own) = self.named.get(&(part, body)) {
             named.edges.extend(&own.edges);
             named.vertices.extend(&own.vertices);
+            named.single_faces.extend(&own.single_faces);
+            named.single_edges.extend(&own.single_edges);
         }
     }
 

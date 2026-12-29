@@ -19,10 +19,14 @@
 //! The cost is one pass over the records with a pointer test per shared face, and a word
 //! compare per edge and vertex (their tables are copied whole on a write).
 
+use core::convert::Infallible;
 use std::collections::BTreeMap;
 
 use crate::brep::Brep;
-use crate::content::{same_edge, same_face, same_ids, same_surface, same_use, same_vertex};
+use crate::content::{
+    Pay, same_edge_by, same_face_by, same_ids_by, same_run_by, same_surface, same_use,
+    same_vertex_by,
+};
 use crate::id::{EdgeId, FaceId, VertexId};
 use crate::record::{EdgeUse, FaceRecord};
 use crate::table::{Id, Table};
@@ -57,31 +61,62 @@ impl Since {
     }
 }
 
-/// The live ids of `now` that `base` lacks or holds a different record for.
-fn differ<I: Id, T>(
+/// The live ids of `now` that `base` lacks or holds a different record for: a unit for each slot, a freed
+/// one too, and what `same` pays for each two records.
+fn differ<I: Id, T, E>(
     now: &Table<I, T>,
     base: &Table<I, T>,
-    same: impl Fn(&T, &T) -> bool,
-) -> Vec<I> {
+    pay: &mut Pay<'_, E>,
+    same: impl Fn(&T, &T, &mut Pay<'_, E>) -> Result<bool, E>,
+) -> Result<Vec<I>, E> {
+    let mut out = Vec::new();
     if now.ptr_eq(base) {
-        return Vec::new();
+        return Ok(out);
     }
-    now.iter()
-        .filter(|&(id, r)| base.get(id).is_none_or(|b| !same(r, b)))
-        .map(|(id, _)| id)
-        .collect()
+    for slot in 0..now.slots() {
+        pay(1)?;
+        let Some((id, r)) = now.at(slot) else {
+            continue;
+        };
+        let alike = match base.get(id) {
+            Some(b) => same(r, b, pay)?,
+            None => false,
+        };
+        if !alike {
+            out.push(id);
+        }
+    }
+    Ok(out)
 }
 
-/// Whether two tables hold the same live ids with records `same` calls equal. Freed slots
+/// Whether two tables hold the same live ids with records `same` calls equal, paid for as [`differ`]'s. Freed slots
 /// are not compared: an edit that adds a record and removes it again (the Boolean adds a
 /// shell and a region for each of its second operand's, then drops those the result does
 /// not use) leaves a freed slot that no reader sees.
-fn same_whole<I: Id, T>(a: &Table<I, T>, b: &Table<I, T>, same: impl Fn(&T, &T) -> bool) -> bool {
-    a.ptr_eq(b)
-        || (a.live() == b.live()
-            && a.iter()
-                .zip(b.iter())
-                .all(|((i, x), (j, y))| i.slot() == j.slot() && same(x, y)))
+fn same_whole<I: Id, T, E>(
+    a: &Table<I, T>,
+    b: &Table<I, T>,
+    pay: &mut Pay<'_, E>,
+    same: impl Fn(&T, &T, &mut Pay<'_, E>) -> Result<bool, E>,
+) -> Result<bool, E> {
+    if a.ptr_eq(b) {
+        return Ok(true);
+    }
+    if a.live() != b.live() {
+        return Ok(false);
+    }
+    for slot in 0..a.slots().max(b.slots()) {
+        pay(1)?;
+        let alike = match (a.at(slot), b.at(slot)) {
+            (Some((_, x)), Some((_, y))) => same(x, y, pay)?,
+            (None, None) => true,
+            _ => false,
+        };
+        if !alike {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 impl Brep {
@@ -91,29 +126,63 @@ impl Brep {
     /// is gone.
     #[must_use]
     pub fn changed_since(&self, base: &Self) -> Option<Since> {
+        let Ok(since) = self.changed_since_by(base, |_| Ok::<_, Infallible>(()));
+        since
+    }
+
+    /// [`changed_since`](Self::changed_since) for a caller that pays and may stop. `pay` is told how many
+    /// units are read next, before they are: one for each slot of a table the two bodies do not share, a
+    /// freed one too, one for each id of a list, and one for each 8 numbers of a record that is compared
+    /// (knots, points, weights, trims), once for each body. No more than 1024 ids or numbers are read on
+    /// one payment. What is paid does not hang on what earlier reads have filled.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives, which ends the compare.
+    pub fn changed_since_by<E>(
+        &self,
+        base: &Self,
+        mut pay: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Option<Since>, E> {
         if self.resolution().zone().mm().to_bits() != base.resolution().zone().mm().to_bits() {
-            return None;
+            return Ok(None);
         }
+        let pay: &mut Pay<'_, E> = &mut pay;
         let (s, t) = (self.tables(), base.tables());
-        let faces = differ(&s.faces, &t.faces, |x, y| {
-            std::sync::Arc::ptr_eq(x, y) || (same_face(x, y) && same_ids(x, y))
-        });
-        let mut edges = differ(&s.edges, &t.edges, |x, y| {
-            x.ends == y.ends && same_edge(x, y)
-        });
-        edges.extend(differ(&s.adjacency, &t.adjacency, |x, y| x.fins == y.fins));
+        let faces = differ(&s.faces, &t.faces, pay, |x, y, pay| {
+            Ok(std::sync::Arc::ptr_eq(x, y)
+                || (same_face_by(x, y, pay)? && same_ids_by(x, y, pay)?))
+        })?;
+        let mut edges = differ(&s.edges, &t.edges, pay, |x, y, pay| {
+            Ok(x.ends == y.ends && same_edge_by(x, y, pay)?)
+        })?;
+        edges.extend(differ(&s.adjacency, &t.adjacency, pay, |x, y, pay| {
+            same_run_by(&x.fins, &y.fins, |x, y| x == y, pay)
+        })?);
         edges.sort_unstable();
         edges.dedup();
-        let vertices = differ(&s.vertices, &t.vertices, same_vertex);
-        Some(Since {
+        let vertices = differ(&s.vertices, &t.vertices, pay, |x, y, pay| {
+            same_vertex_by(x, y, pay)
+        })?;
+        let shells_same = same_whole(&s.shells, &t.shells, pay, |x, y, pay| {
+            Ok(x.region == y.region
+                && same_run_by(&x.wires, &y.wires, |x, y| x == y, pay)?
+                && same_run_by(&x.lone_vertices, &y.lone_vertices, |x, y| x == y, pay)?)
+        })?;
+        let regions_same =
+            same_whole(
+                &s.regions,
+                &t.regions,
+                pay,
+                |x, y, _| Ok(x.solid == y.solid),
+            )?;
+        Ok(Some(Since {
             faces,
             edges,
             vertices,
-            shells_same: same_whole(&s.shells, &t.shells, |x, y| {
-                x.region == y.region && x.wires == y.wires && x.lone_vertices == y.lone_vertices
-            }),
-            regions_same: same_whole(&s.regions, &t.regions, |x, y| x.solid == y.solid),
-        })
+            shells_same,
+            regions_same,
+        }))
     }
 }
 

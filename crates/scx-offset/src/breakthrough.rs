@@ -216,7 +216,7 @@ fn wound(
     out: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
-    if let Some(c) = cavities(body).into_iter().find(|c| c.faces == *asked) {
+    if let Some(c) = cavities(body, cx)?.into_iter().find(|c| c.faces == *asked) {
         let (filled, cut) = outer(body, core::slice::from_ref(&c), cx)?;
         let room = cavity_solid(body, &c, cx)?;
         let every: Vec<(FaceId, Length)> = room.faces().map(|f| (f.id(), out)).collect();

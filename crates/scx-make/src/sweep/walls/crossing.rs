@@ -125,10 +125,19 @@ impl<'b> Asks<'b> {
             pair: PAIR_WORK,
         }
     }
+
+    /// The balance itself, for the steps of the same sweep that are paid from it too.
+    pub(in crate::sweep) const fn balance(&mut self) -> &mut Budget {
+        self.budget
+    }
 }
 
 /// Charges `asks` for `work` and polls `stop`.
-fn charge(asks: &mut Asks<'_>, work: u64, stop: &Stop) -> Result<(), MakeError> {
+pub(in crate::sweep) fn charge(
+    asks: &mut Asks<'_>,
+    work: u64,
+    stop: &Stop,
+) -> Result<(), MakeError> {
     stop.check()?;
     asks.budget
         .charge(work)
@@ -875,18 +884,10 @@ impl<'s> Back<'s> {
             }
             last = Some(pieces);
             let (of_a, of_b) = (faces(a.piece), faces(b.piece));
-            // collinear pieces swept as one line name the same walls
-            let mut left = of_a
-                .iter()
-                .flat_map(|&f| of_b.iter().map(move |&g| (f.min(g), f.max(g))))
-                .filter(|(f, g)| f != g);
+            let mut left = Pairs::of(&of_a, &of_b);
             let mut deepest: Option<(f64, Point3)> = None;
             let mut unsure = false;
-            loop {
-                let asked: Vec<(FaceId, FaceId)> = left.by_ref().take(ASKED_AT_ONCE).collect();
-                if asked.is_empty() {
-                    break;
-                }
+            while let Some(asked) = left.next(asks, stop)? {
                 let (found, decided) = asked_of(body, &asked, asks, stop)?;
                 unsure |= !decided;
                 for f in found {
@@ -913,6 +914,46 @@ impl<'s> Back<'s> {
             Ok(None)
         })?;
         Ok(met.or(doubt).map_or(Asked::Clear, Asked::Meet))
+    }
+
+    /// Whether the faces of the pieces `a` and `b`, neighbours at a corner, cross in `body` past
+    /// the joint they share: the path comes back near itself behind a sharp corner, which
+    /// [`Self::crossed`] does not ask of neighbours. `of_a` and `of_b` are the faces of the two.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::crossed`].
+    pub(in crate::sweep) fn neighbours(
+        body: &Brep,
+        (a, b): (usize, usize),
+        (of_a, of_b): (&[FaceId], &[FaceId]),
+        asks: &mut Asks<'_>,
+        stop: &Stop,
+    ) -> Result<Asked, MakeError> {
+        let mut pairs = Pairs::of(of_a, of_b);
+        let mut doubt = false;
+        while let Some(asked) = pairs.next(asks, stop)? {
+            let (found, decided) = asked_of(body, &asked, asks, stop)?;
+            doubt |= !decided;
+            if let Some(at) = found.into_iter().find_map(|f| match f {
+                Finding::FacesCross { witness, .. } => Some(witness),
+                _ => None,
+            }) {
+                let pieces = (a, b);
+                return Ok(Asked::Meet(Met {
+                    pieces,
+                    at: Some(at),
+                }));
+            }
+        }
+        Ok(if doubt {
+            Asked::Meet(Met {
+                pieces: (a, b),
+                at: None,
+            })
+        } else {
+            Asked::Clear
+        })
     }
 
     /// [`Refusal::PiecesMeet`] for the first two parallel lines `between` takes whose walls touch
@@ -971,7 +1012,56 @@ impl<'s> Back<'s> {
     }
 }
 
-/// What the crossing test finds of the pairs of walls `asked` in `body`, and whether it decides
+/// The pairs of a face of one piece and a face of another, in order, a block at a time.
+struct Pairs<'f> {
+    of_a: &'f [FaceId],
+    of_b: &'f [FaceId],
+    /// The next pair, by its places in the two.
+    next: (usize, usize),
+}
+
+impl<'f> Pairs<'f> {
+    const fn of(of_a: &'f [FaceId], of_b: &'f [FaceId]) -> Self {
+        Self {
+            of_a,
+            of_b,
+            next: (0, 0),
+        }
+    }
+
+    /// The next [`ASKED_AT_ONCE`] pairs or what is left of them, paid for before they are listed,
+    /// without those of one face with itself: collinear pieces swept as one line name the same
+    /// walls. `None` past the last.
+    fn next(
+        &mut self,
+        asks: &mut Asks<'_>,
+        stop: &Stop,
+    ) -> Result<Option<Vec<(FaceId, FaceId)>>, MakeError> {
+        let (i, j) = self.next;
+        let wide = self.of_b.len();
+        let left = (self.of_a.len() - i).saturating_mul(wide) - j;
+        if left == 0 {
+            return Ok(None);
+        }
+        let block = left.min(ASKED_AT_ONCE);
+        charge(asks, block as u64, stop)?;
+        let rows = self.of_a.iter().enumerate().skip(i);
+        let pairs = rows
+            .flat_map(|(k, &f)| {
+                let from = if k == i { j } else { 0 };
+                self.of_b.iter().skip(from).map(move |&g| (f, g))
+            })
+            .take(block)
+            .filter(|(f, g)| f != g)
+            .map(|(f, g)| (f.min(g), f.max(g)))
+            .collect();
+        let at = j + block;
+        self.next = (i + at / wide, at % wide);
+        Ok(Some(pairs))
+    }
+}
+
+/// What the crossing test finds of the pairs of walls `asked` in `body`, already paid for, and whether it decides
 /// every one of them: each pair may take [`PAIR_WORK`] on average, all of them
 /// together what `asks` has left.
 ///
@@ -985,7 +1075,9 @@ fn asked_of(
     asks: &mut Asks<'_>,
     stop: &Stop,
 ) -> Result<(Vec<Finding>, bool), MakeError> {
-    charge(asks, asked.len() as u64, stop)?;
+    if asked.is_empty() {
+        return Ok((Vec::new(), true));
+    }
     let work = asks.pair.saturating_mul(asked.len() as u64);
     let short = asks.budget.remaining() < work;
     let mut share = Budget::new(work.min(asks.budget.remaining()));
@@ -1029,6 +1121,58 @@ mod tests {
         let near = Near::new(vec![at(0.0), at(10.0), None, at(0.5), at(20.0)]);
         let after: Vec<Vec<usize>> = (0..5).map(|i| near.after(i, 1e-5)).collect();
         assert_eq!(after, [vec![2, 3], vec![2], vec![3, 4], vec![], vec![]]);
+    }
+
+    /// The pairs of two pieces' faces are paid for a block at a time, before they are listed: with
+    /// nothing to pay from none is, and a stop between two blocks ends them. A face with itself is
+    /// paid for too, and left out.
+    #[test]
+    fn the_pairs_of_two_pieces_are_listed_as_they_are_paid_for() {
+        let faces = |from: u32, n: u32| (from..from + n).map(FaceId::from_raw).collect::<Vec<_>>();
+        let stop = Stop::new();
+        let block = ASKED_AT_ONCE as u64;
+        let (a, b) = (faces(0, 4096), faces(5000, 4096));
+        for (limit, whole) in [(0, 0), (block - 1, 0), (3 * block + 1, 3)] {
+            let mut budget = Budget::new(limit);
+            let mut asks = Asks::new(&mut budget);
+            let mut pairs = Pairs::of(&a, &b);
+            for &first in a.iter().take(whole) {
+                let got = pairs.next(&mut asks, &stop).unwrap().unwrap();
+                assert_eq!(got.len(), ASKED_AT_ONCE);
+                assert_eq!(got[0], (first, b[0]));
+            }
+            assert!(pairs.next(&mut asks, &stop).is_err(), "{limit}");
+        }
+        // every pair once, in order, whatever the lists' lengths, without a face with itself
+        for (a, b) in [
+            (faces(0, 90), faces(80, 100)),
+            (faces(0, 1), faces(0, 1)),
+            (faces(0, 0), faces(0, 3)),
+            (faces(0, 5000), faces(2, 3)),
+        ] {
+            let mut budget = Budget::unlimited();
+            let mut asks = Asks::new(&mut budget);
+            let mut pairs = Pairs::of(&a, &b);
+            let mut got = Vec::new();
+            while let Some(some) = pairs.next(&mut asks, &stop).unwrap() {
+                got.extend(some);
+            }
+            let want: Vec<_> = a
+                .iter()
+                .flat_map(|&f| b.iter().map(move |&g| (f.min(g), f.max(g))))
+                .filter(|(f, g)| f != g)
+                .collect();
+            assert_eq!(got, want);
+            assert_eq!(budget.used(), (a.len() * b.len()) as u64);
+        }
+        let mut budget = Budget::unlimited();
+        let mut asks = Asks::new(&mut budget);
+        let mut pairs = Pairs::of(&a, &b);
+        assert!(pairs.next(&mut asks, &stop).unwrap().is_some());
+        stop.set();
+        let halted = pairs.next(&mut asks, &stop);
+        assert!(matches!(halted, Err(MakeError::Stopped(_))));
+        assert_eq!(budget.used(), block);
     }
 
     fn square(half: f64) -> Vec<Segment> {

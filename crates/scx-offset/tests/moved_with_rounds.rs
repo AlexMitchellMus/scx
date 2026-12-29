@@ -354,3 +354,49 @@ fn a_round_past_a_ridge_is_not_taken_along() {
         }
     }
 }
+
+/// A rib shorter than the side it stands on: the round at its foot ends at the rib's top, or under a
+/// shelf over the rib, and the side goes on above it. The side and the rib's wall, in and out, take the
+/// round along, on one side of the rib or on both. The volumes are by hand: the boxes, and
+/// `(1 - pi/4) r^2` along each round.
+#[test]
+fn a_round_that_ends_below_the_moved_sides_edge_goes_along() {
+    let (r, high) = (1.5, 7.0);
+    let one = (1.0 - PI / 4.0) * r * r * high;
+    for shelf in [false, true] {
+        for both in [false, true] {
+            let mut b = union(
+                &block([0.0; 3], [60.0, 14.0, 18.0]),
+                &block([25.0, 13.0, 0.0], [8.0, 8.0, high]),
+            );
+            if shelf {
+                b = union(&b, &block([15.0, 13.0, high], [28.0, 8.0, 5.0]));
+            }
+            let feet = [[33.0, 14.0, 3.0], [25.0, 14.0, 3.0]];
+            let b = fillet(&b, &feet[..if both { 2 } else { 1 }], r);
+            let rounds = if both { 2.0 * one } else { one };
+            let over = if shelf { 28.0 * 5.0 } else { 0.0 };
+            // The side up to y, the rib's wall at x.
+            let want =
+                |y: f64, x: f64| 60.0 * 18.0 * y + ((x - 25.0) * high + over) * (21.0 - y) + rounds;
+            let (side, wall) = (
+                face_at(&b, [5.0, 14.0, 9.0]),
+                face_at(&b, [33.0, 20.0, 3.0]),
+            );
+            for d in [-4.0, -1.5, -0.2, 0.001, 0.8, 1.5, 4.0] {
+                let faces = [
+                    (side, Vec3::new(0.0, d, 0.0), want(14.0 + d, 33.0)),
+                    (wall, Vec3::new(d, 0.0, 0.0), want(14.0, 33.0 + d)),
+                ];
+                for (f, by, want) in faces {
+                    let name = format!("shelf {shelf}, both {both}, {f:?} by {d}");
+                    let done = with_cx(|cx| move_faces(&b, &[f], Motion::Translate(by), cx));
+                    let done = done.unwrap_or_else(|e| panic!("{name}: {e}"));
+                    let got = vol(&done.body);
+                    assert!(sound(&done.body, want), "{name}: {got} not {want}");
+                    assert_eq!(done.body.faces().len(), b.faces().len(), "{name}");
+                }
+            }
+        }
+    }
+}

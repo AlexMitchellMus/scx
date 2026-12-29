@@ -57,6 +57,10 @@ pub struct ReadOptions {
     pub proved_to: ProvedTo,
     /// What a surface model of closed shells is read as ([`ClosedModels`], PF7473).
     pub closed_models: ClosedModels,
+    /// Keep linear tessellated edges of solids and shells as polylines, with their links.
+    /// By default these repeated boundaries are passed over. Wires and sets always keep
+    /// their edges. The same file-wide limits on corners and points apply.
+    pub tessellated_edges: tessellated::MeshEdges,
     /// Optional lower limit on the total samples imported from point clouds in one file.
     /// The default is [the reader's limit](tessellated::MAX_CLOUD_POINTS).
     pub max_scan_points: Option<usize>,
@@ -74,7 +78,10 @@ pub struct ReadOptions {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ClosedModels {
-    /// The solid each shell encloses. The default.
+    /// The solid each shell encloses, less the shells in it that face inward: its hollows
+    /// ([`Note::ClosedShellWithin`](crate::Note::ClosedShellWithin) names one in it that does not
+    /// tell). In a model with open shells too each is a solid of its own
+    /// ([`ImportWarning::ClosedShellsApart`]). The default.
     #[default]
     Solids,
     /// The surface: each shell bounds a region that holds no material. A model with open
@@ -420,6 +427,7 @@ pub(crate) fn read_with(
     // body of its own, [`skeleton::pieces`], every piece under the model's entity, name and
     // place), or its fault into `skipped`, that of its units first.
     let mut skips_a_part = false;
+    let mut apart = Vec::new();
     let mut plan = |entity: u64,
                     name: &str,
                     representation: Option<u64>,
@@ -433,7 +441,17 @@ pub(crate) fn read_with(
         };
         match context.and_then(|context| Ok((context, planned?))) {
             Ok((context, p)) => {
-                for (kind, shells) in skeleton::pieces(p) {
+                let pieces = skeleton::pieces(p);
+                if pieces.len() > 1 {
+                    let closed =
+                        |(_, s): &&(SolidOrSheet, Vec<ShellPlan>)| s.iter().all(|s| s.closed);
+                    let shells = pieces.iter().filter(closed).count();
+                    if shells > 1 {
+                        let model = entity;
+                        apart.push(ImportWarning::ClosedShellsApart { model, shells });
+                    }
+                }
+                for (kind, shells) in pieces {
                     list.push(ImportedBody {
                         entity,
                         number,
@@ -605,6 +623,7 @@ pub(crate) fn read_with(
     number_by_turn([&mut bodies, &mut layers, &mut construction], &turns);
     of_units.sort_by_key(|(representation, _)| *representation);
     warnings.extend(of_units.into_iter().map(|(_, w)| w));
+    warnings.extend(apart);
     let mut contexts = Contexts::new(ex, opts);
     let (meshes, mut holders, holding) = tessellated::listed(ex, &mut contexts, reads);
     let read_in: BTreeMap<u64, u64> = meshes

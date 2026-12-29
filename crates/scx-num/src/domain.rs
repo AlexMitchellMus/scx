@@ -285,11 +285,11 @@ impl ParamDomain {
     }
 
     /// The range `[lo, hi]` of a periodic direction moved by whole periods into the one
-    /// from its `base`: the whole period when the range spans one or starts too far out for its
-    /// turns to be counted (`2^51` periods from the base), else the range shifted,
-    /// split in two where it runs over the period's end, each end rounded outward and kept
-    /// within the period. `None` for a direction that is not periodic, a range already in
-    /// the period, or one not finite.
+    /// from its `base`: the whole period when the range spans one, starts too far out for its
+    /// turns to be counted (`2^51` periods from the base) or cannot be moved without an
+    /// overflow, else the range shifted, split in two where it runs over the period's end, each
+    /// end rounded outward and kept within the period. `None` for a direction that is not
+    /// periodic, a range already in the period, or one not finite.
     ///
     /// The parts hold every parameter of the range taken into the period, so an enclosure
     /// of a periodic kind over them holds its values over the range. Where the range is
@@ -313,14 +313,21 @@ impl ParamDomain {
             shift(lo, k, period, f64::next_down),
             shift(hi, k, period, f64::next_up),
         );
+        // What of the range runs over the end, one more period back.
+        let past = if b <= end {
+            b
+        } else {
+            shift(b, 1.0, period, f64::next_up)
+        };
+        // Near the largest number a step can overflow: the parts are not told from the whole.
+        if !(a.is_finite() && b.is_finite() && past.is_finite()) {
+            return Some(vec![(base, end)]);
+        }
         let a = a.clamp(base, end);
         Some(if b <= end {
             vec![(a, b.max(a))]
         } else {
-            vec![
-                (a, end),
-                (base, shift(b, 1.0, period, f64::next_up).clamp(base, end)),
-            ]
+            vec![(a, end), (base, past.clamp(base, end))]
         })
     }
 
@@ -447,6 +454,21 @@ impl UvDomain {
 mod tests {
     use super::*;
     use scx_base::hash::Rng;
+
+    /// A range whose turns' product overflows is the whole period, not parts that are no numbers.
+    #[test]
+    fn a_range_that_cannot_be_moved_is_the_whole_period() {
+        let base = 6.813256966046479e307;
+        let period = 6.813257022491014e307 - base;
+        let d = ParamDomain::periodic(period, base).unwrap();
+        let (lo, hi) = (-1.116367435597192e308, -1.1163674327749654e308);
+        assert!(hi - lo < period && !(d.turns(lo).unwrap() * period).is_finite());
+        assert_eq!(d.wrapped(lo, hi), Some(vec![(base, base + period)]));
+        // Moved once without an overflow, but not the part over the end.
+        let widest = ParamDomain::periodic(f64::MAX, -f64::MAX).unwrap();
+        let hi = 3.0 * crate::fmath::powi(2.0, 970);
+        assert_eq!(widest.wrapped(-1.0, hi), Some(vec![(-f64::MAX, 0.0)]));
+    }
 
     /// A parameter moved back lies in the range [`ParamDomain::wrapped`] moves about it, at a
     /// period with no exact double and up to `2^36 + 1` turns away.

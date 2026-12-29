@@ -62,6 +62,8 @@ scx angled_corner_block rim_chamfer_0_5_nurbs
 scx angled_corner_block rim_chamfer_1
 scx angled_corner_block rim_chamfer_1_corner_10
 scx angled_corner_block rim_chamfer_1_corner_10_nurbs
+scx angled_corner_block rim_chamfer_past_next_edge
+scx angled_corner_block rim_chamfer_past_next_edge_nurbs
 scx angled_corner_block rim_round_1_3_nurbs
 scx angled_corner_block side_chamfer_1_corner_15
 scx angled_corner_block side_chamfer_1_corner_15_nurbs
@@ -412,6 +414,7 @@ scx post_pushed_back under_27_offset
 scx post_side_bores bore_seam_split_nurbs
 scx post_slot_mouth slot_mouth_chamfer
 scx post_slot_mouth slot_mouth_chamfer_nurbs
+scx post_slot_mouth slot_mouth_chamfer_nurbs_seam_beside_corner
 scx ramp_foot_edges both_2
 scx ramp_foot_edges design
 scx ramped_groove_disc corner_straight
@@ -606,6 +609,8 @@ scx twisted_star_sweeps helix_fitted_nurbs
 scx two_bosses_on_plate a_design
 scx two_bosses_on_plate a_touches_b_over_sides
 scx two_bosses_on_plate b_design
+scx two_bosses_on_plate over_first_foot
+scx two_bosses_on_plate over_first_foot_9
 scx two_cylinders lean60_chamfer
 scx two_cylinders lean60_chamfer_nurbs
 scx two_cylinders round_17_pin_refuses
@@ -716,6 +721,10 @@ undecided flat_disc_corner round_2_set_back_4
 undecided flat_disc_corner set_back
 undecided groove_tip_in_sphere chamfer_both_nurbs
 undecided groove_tip_in_sphere chamfer_one_nurbs
+undecided leaning_bar by_radius_40_and_140
+undecided leaning_bar by_radius_40_and_140_nurbs
+undecided leaning_bar by_radius_60_and_120
+undecided leaning_bar by_radius_60_and_120_nurbs
 undecided ramp_pinched_round r6
 undecided ramp_pinched_round r6_nurbs
 undecided six_edge_vertex all_in
@@ -736,6 +745,10 @@ undecided six_edge_vertex wing_y_in
 undecided six_edge_vertex wing_y_in_nurbs
 undecided six_edge_vertex wing_y_out
 undecided six_edge_vertex wing_y_out_nurbs
+undecided slanted_cylinder by_radius_3
+undecided slanted_cylinder by_radius_3_nurbs
+undecided slanted_cylinder by_radius_3_on_a_45_degree_cut
+undecided slanted_cylinder by_radius_3_on_a_45_degree_cut_nurbs
 undecided sphere_box small_square_corner_nurbs
 undecided tapered_stadium fillet1_raised_3e_4_nurbs
 undecided three_cylinders all_linear_1_2

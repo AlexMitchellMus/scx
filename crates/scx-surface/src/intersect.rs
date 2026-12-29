@@ -154,7 +154,7 @@ pub enum CurveSurfaceHit {
 
 impl CurveSurfaceHit {
     /// The curve parameter that orders the hits: the point's `t`, an overlap's start.
-    fn order_t(&self) -> f64 {
+    pub(crate) fn order_t(&self) -> f64 {
         match self {
             Self::Point { t, .. } => *t,
             Self::Overlap { t } => t.min(),
@@ -776,24 +776,33 @@ pub fn intersect_line_sampled(
             let o = line.point(ce.min());
             let len = (ce.max() - ce.min()) * speed;
             let tol = res.zone().mm();
-            let hits =
-                crate::nurbs_ray::ray_hits_sampled(licence, n, o, d, len, se, tol, budget, stop)?
-                    .into_iter()
-                    .map(|h| match h {
-                        CurveSurfaceHit::Point {
-                            t,
-                            uv,
-                            point,
-                            contact,
-                        } => CurveSurfaceHit::Point {
-                            t: ce.min() + t / speed,
-                            uv,
-                            point,
-                            contact,
-                        },
-                        overlap @ CurveSurfaceHit::Overlap { .. } => overlap,
-                    })
-                    .collect();
+            let hits = crate::nurbs_ray::ray_hits_sampled(
+                licence,
+                (s, n),
+                o,
+                d,
+                len,
+                se,
+                tol,
+                budget,
+                stop,
+            )?
+            .into_iter()
+            .map(|h| match h {
+                CurveSurfaceHit::Point {
+                    t,
+                    uv,
+                    point,
+                    contact,
+                } => CurveSurfaceHit::Point {
+                    t: ce.min() + t / speed,
+                    uv,
+                    point,
+                    contact,
+                },
+                overlap @ CurveSurfaceHit::Overlap { .. } => overlap,
+            })
+            .collect();
             return Ok(hits);
         }
     }

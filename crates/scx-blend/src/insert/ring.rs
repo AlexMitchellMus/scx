@@ -8,7 +8,7 @@
 use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Draft, EdgeId, EdgeShape, FaceId, FaceRecord, LoopRecord, VertexId};
+use scx_brep::{Draft, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, VertexId};
 use scx_curve::circle_gap::circle_on_arc;
 use scx_curve::{Circle, Curve, Inversion};
 use scx_num::budget::{Budget, Stop};
@@ -25,10 +25,27 @@ use super::{InsertError, along_within, inside, invert_on, not_told, round_holds,
 /// Pays for `steps` places about to be looked at, and looks whether to stop: before every walk of a
 /// ring's lists, one that finds nothing too.
 pub(super) fn pay(steps: usize, budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
+    budget.charge(u64::try_from(steps).unwrap_or(u64::MAX))?;
+    look(stop)
+}
+
+/// Looks whether to stop, at a place of a walk already paid for.
+pub(super) fn look(stop: &Stop) -> Result<(), InsertError> {
     #[cfg(test)]
     tests::tick(stop);
-    budget.charge(u64::try_from(steps).unwrap_or(u64::MAX))?;
     Ok(stop.check()?)
+}
+
+/// What [`Sides::of`] reads of a face.
+#[derive(Debug, PartialEq)]
+pub(super) enum Read {
+    /// Its two sides.
+    Sides(Sides),
+    /// One loop of new edges alone: which side each is of only its rail tells
+    /// ([`Sides::back_along`]).
+    OneLoop,
+    /// A side has no edge.
+    NoRing,
 }
 
 /// The edges of a face that may be a ring, in order of their ids.
@@ -41,7 +58,7 @@ pub(super) struct Sides {
 }
 
 impl Sides {
-    /// The new edges (`made`) of a face and its old ones; `None` where a side has none.
+    /// The new edges (`made`) of a face and its old ones.
     ///
     /// Where both rims are rounded in one ask every edge is new: the loop with the first-made edge
     /// is kept, as [`outlives`](super::outlives) keeps the first made of a closed pair. Each edge
@@ -51,7 +68,7 @@ impl Sides {
         made: &BTreeSet<EdgeId>,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<Self>, InsertError> {
+    ) -> Result<Read, InsertError> {
         let mut ids = |l: &LoopRecord| -> Result<Vec<EdgeId>, InsertError> {
             pay(1 + l.uses.len(), budget, stop)?;
             Ok(l.uses.iter().map(|u| u.edge).collect())
@@ -86,8 +103,73 @@ impl Sides {
                 (b, a)
             };
         }
-        Ok((!new.is_empty() && !old.is_empty()).then_some(Self { new, old }))
+        Ok(if new.is_empty() {
+            Read::NoRing
+        } else if !old.is_empty() {
+            Read::Sides(Self { new, old })
+        } else if rec.loops.len() == 1 {
+            Read::OneLoop
+        } else {
+            Read::NoRing
+        })
     }
+
+    /// The two sides of a ring that is the one loop `l` of new edges alone, once round along one
+    /// rail and back along another (row `PF11549`): each rail was cut at its wall's seam, and where
+    /// the two run together the seam between them had no length and went. `rail_of` names the rail
+    /// an edge is of, `start` where a use begins. `None` where the loop is not of just two rails,
+    /// passes an edge twice, or does not go along each in one run ([`two_runs`]). The rail with the
+    /// first-made edge is kept, as in [`Sides::of`].
+    pub(super) fn back_along(
+        l: &LoopRecord,
+        rail_of: impl Fn(EdgeId) -> Option<(usize, usize)>,
+        start: impl Fn(&EdgeUse) -> Option<VertexId>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, InsertError> {
+        pay(2 * l.uses.len(), budget, stop)?;
+        let mut by_rail: BTreeMap<(usize, usize), Vec<EdgeId>> = BTreeMap::new();
+        for u in &l.uses {
+            look(stop)?;
+            let Some(rail) = rail_of(u.edge) else {
+                return Ok(None);
+            };
+            by_rail.entry(rail).or_default().push(u.edge);
+        }
+        let first = by_rail.keys().next().copied();
+        if by_rail.len() != 2 || !two_runs(l, |e| rail_of(e) == first, start) {
+            return Ok(None);
+        }
+        let mut sides: Vec<Vec<EdgeId>> = by_rail.into_values().collect();
+        for side in &mut sides {
+            side.sort_unstable();
+            side.dedup();
+        }
+        // the one with the first-made edge first
+        sides.sort_unstable();
+        let Ok([old, new]) = <[Vec<EdgeId>; 2]>::try_from(sides) else {
+            return Ok(None);
+        };
+        Ok((old.len() + new.len() == l.uses.len()).then_some(Self { new, old }))
+    }
+}
+
+/// Whether loop `l` goes along the edges of one side (`one`) in one run and along the others in one,
+/// the two changing over at one vertex both times, wherever the loop begins.
+fn two_runs(
+    l: &LoopRecord,
+    one: impl Fn(EdgeId) -> bool,
+    start: impl Fn(&EdgeUse) -> Option<VertexId>,
+) -> bool {
+    let before = l.uses.iter().cycle().skip(l.uses.len().saturating_sub(1));
+    let mut turns = before
+        .zip(&l.uses)
+        .filter(|(a, b)| one(a.edge) != one(b.edge))
+        .map(|(_, b)| start(b));
+    matches!(
+        [turns.next(), turns.next(), turns.next()],
+        [Some(Some(v)), Some(Some(w)), None] if v == w
+    )
 }
 
 /// A ring that goes: what is done to it, in this order.
@@ -139,7 +221,8 @@ pub(super) struct RingReader<'a> {
 enum Told {
     /// The arcs of one circle, each side once round it, in closed form: they are one curve.
     Circle,
-    /// The face's two loops, of any curves: one curve only where their pieces are proved so.
+    /// The face's two loops, or its one loop there and back, of any curves: one curve only where
+    /// their pieces are proved so.
     Loops,
 }
 
@@ -313,9 +396,6 @@ impl<'a> RingReader<'a> {
         let Some(rec) = self.draft.face(self.face).map(scx_brep::Face::record) else {
             return Ok(None);
         };
-        let [l, m] = rec.loops.as_slice() else {
-            return Ok(None);
-        };
         let [mut news, mut olds] = [new, old].map(|x| x.iter().map(|x| x.edge).collect::<Vec<_>>());
         news.sort_unstable();
         olds.sort_unstable();
@@ -326,12 +406,43 @@ impl<'a> RingReader<'a> {
             self.pay(set.len(), budget)?;
             Ok(l.uses.iter().all(|u| set.binary_search(&u.edge).is_ok()))
         };
-        if !((all(l, &news)? && all(m, &olds)?) || (all(l, &olds)? && all(m, &news)?)) {
+        let two = match rec.loops.as_slice() {
+            [l, m] => (all(l, &news)? && all(m, &olds)?) || (all(l, &olds)? && all(m, &news)?),
+            [l] => self.there_and_back(l, &news, &olds, budget)?,
+            _ => false,
+        };
+        if !two {
             return Ok(None);
         }
         let (a, b) = (self.places(new, budget)?, self.places(old, budget)?);
         let both = self.near(&b, &a, budget)? && self.near(&a, &b, budget)?;
         Ok(both.then_some(Told::Loops))
+    }
+
+    /// Whether the one loop `l` goes once round along the edges `news` and once along `olds`, each
+    /// side in one run and closed on the vertex where the two change over (row `PF11549`,
+    /// [`Sides::back_along`]). Both sets are sorted.
+    fn there_and_back(
+        &self,
+        l: &LoopRecord,
+        news: &[EdgeId],
+        olds: &[EdgeId],
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        if l.uses.len() != news.len() + olds.len() {
+            return Ok(false);
+        }
+        self.pay(2 * l.uses.len(), budget)?;
+        let is_new = |e: EdgeId| news.binary_search(&e).is_ok();
+        if !l
+            .uses
+            .iter()
+            .all(|u| is_new(u.edge) || olds.binary_search(&u.edge).is_ok())
+        {
+            return Ok(false);
+        }
+        let start = |u: &EdgeUse| self.draft.edge(u.edge).map(|e| e.geometry().start(u.sense));
+        Ok(two_runs(l, is_new, start))
     }
 
     /// The middle of each arc of `set` and the box it lies in, a unit for each pole of a net's row.
@@ -642,7 +753,7 @@ fn stretches<'a>(side: &[Arc<'a>]) -> Option<Vec<Stretch<'a>>> {
 pub(super) mod tests {
     use core::f64::consts::PI;
 
-    use scx_brep::{EdgeGeom, EdgeUse, FaceRecord, LoopRecord, ShellRecord, UseGeom, VertexRecord};
+    use scx_brep::{EdgeGeom, FaceRecord, LoopRecord, ShellRecord, UseGeom, VertexRecord};
     use scx_curve::{Curve2, Line, Line2};
     use scx_num::extent2d::Extent2d;
     use scx_num::frame::{Frame, Sense};
@@ -792,6 +903,57 @@ pub(super) mod tests {
             &[&[old], &new],
         );
         read(&draft, top, &new, &[old])
+    }
+
+    /// Which rail each of four edges, two of each of two rails, is of; and the uses of one loop in
+    /// `order`, each with the vertex it starts at.
+    fn one_loop(order: &[(u32, u32)]) -> Result<Option<Sides>, InsertError> {
+        let line = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+        let geom = UseGeom::Pcurve {
+            curve: Curve2::Line(line),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        let uses = order
+            .iter()
+            .map(|&(e, _)| EdgeUse::new(EdgeId::from_raw(e), Sense::Forward, geom.clone()));
+        let starts: BTreeMap<EdgeId, VertexId> = order
+            .iter()
+            .map(|&(e, v)| (EdgeId::from_raw(e), VertexId::from_raw(v)))
+            .collect();
+        let rail = |e: EdgeId| {
+            let on = [[0, 1], [2, 3]].map(|r| r.map(EdgeId::from_raw).contains(&e));
+            on.iter().position(|&x| x).map(|k| (0, k))
+        };
+        Sides::back_along(
+            &LoopRecord::new(uses.collect()),
+            rail,
+            |u| starts.get(&u.edge).copied(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    }
+
+    /// Review 1380Q: two rails in two halves each make a ring only where the loop goes once round
+    /// each in one run, wherever it begins. The halves in turn (A, B, A, B) add up to two whole
+    /// circles as well, and so do two runs that change over at two places; neither is one.
+    #[test]
+    fn one_loop_is_a_ring_only_in_two_whole_runs() {
+        let ids = |x: [u32; 2]| x.map(EdgeId::from_raw).to_vec();
+        let both = Sides {
+            old: ids([0, 1]),
+            new: ids([2, 3]),
+        };
+        for by in 0..4 {
+            let mut runs = [(0, 7), (1, 8), (2, 7), (3, 8)];
+            runs.rotate_left(by);
+            assert_eq!(one_loop(&runs).unwrap().as_ref(), Some(&both), "by {by}");
+            let mut turns = [(0, 7), (2, 8), (1, 7), (3, 8)];
+            turns.rotate_left(by);
+            assert_eq!(one_loop(&turns).unwrap(), None, "by {by}");
+            let mut apart = [(0, 7), (1, 8), (2, 9), (3, 8)];
+            apart.rotate_left(by);
+            assert_eq!(one_loop(&apart).unwrap(), None, "by {by}");
+        }
     }
 
     /// Review 1240T: an old rim the round's two arcs part goes on two faces. The tube holds its

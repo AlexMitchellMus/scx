@@ -81,7 +81,9 @@ impl PastFirst {
 /// wall, the one end face at `v` meets both blended faces there, the blended wall in a hollow edge too,
 /// and the three edges (that one, the edge crossed, and the one between the end face and the wall)
 /// meet in one vertex. `None` for any other end, where the crossing is only a near pass
-/// ([`Leave::contact`]), and where the blend fits (`tol` the resolution).
+/// ([`Leave::contact`]), and where the blend fits (`tol` the resolution). Nor, for a blend that `stops` at
+/// its edge's end, where the first face is flat and the wall behind its plane: it ends on that plane at every size (Brett D193,
+/// [`crate::behind_front`]). A wall that turns in before the plane still cuts it. A round there leaves no plane to stop on, and both faces cut the end.
 ///
 /// # Errors
 ///
@@ -93,7 +95,7 @@ pub(crate) fn at(
     (run, e): (&Run, EdgeId),
     (ls, l): (&[Leave], &Leave),
     v: VertexId,
-    (size, tol): (f64, f64),
+    (size, tol, stops): (f64, f64, bool),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<PastFirst>, PlanError> {
@@ -142,7 +144,13 @@ pub(crate) fn at(
     }
     // a flat net whose side is not proved, or that is not proved flat under all of the face, does not tell
     // whether the blend fits
-    if flat[0].is_some_and(|(n, told)| !told || fits_on_the_plane(body, (e, v), n, l, tol)) {
+    let behind = |n: Vec3| {
+        body.vertex(v)
+            .is_some_and(|x| (l.point() - x.point()).dot(n) < -tol * n.length())
+    };
+    if flat[0].is_some_and(|(n, told)| {
+        !told || (stops && behind(n)) || fits_on_the_plane(body, (e, v), n, l, tol)
+    }) {
         return Ok(None);
     }
     let Met::One(fold) = meet_at(body, far, [first, wall], budget, stop)? else {

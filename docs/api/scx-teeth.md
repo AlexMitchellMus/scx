@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 4: involute spline teeth.
 
-**Layer:** 4 · **Path:** `scx_teeth` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-planar`](scx-planar.md) · **Public items:** 259 (259 with a doc comment)
+**Layer:** 4 · **Path:** `scx_teeth` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-planar`](scx-planar.md) · **Public items:** 261 (261 with a doc comment)
 
 ### Entry-point functions
 
@@ -265,6 +265,7 @@
 | `scx_teeth::TeethError` | `enum TeethError` | [error.rs](../../crates/scx-teeth/src/error.rs) | Why teeth could not be made. |
 | `TeethError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-teeth/src/error.rs) | The kind of failure, for callers that branch on the five kinds only. |
 | `TeethError::refusal` | `const fn refusal(&self) -> Option<TeethRefusal>` | [error.rs](../../crates/scx-teeth/src/error.rs) | The refusal, when it is one. |
+| `scx_teeth::TooMany` | `struct TooMany` | [error.rs](../../crates/scx-teeth/src/error.rs) | The teeth are too many to list one by one: `teeth` of them, `items` items in all, where at most `MOST_ITEMS` may be. |
 | `scx_teeth::ViewError` | `enum ViewError` | [view.rs](../../crates/scx-teeth/src/view.rs) | Why a view could not be made. |
 | `ViewError::kind` | `const fn kind(&self) -> ErrorKind` | [view.rs](../../crates/scx-teeth/src/view.rs) | What the caller does next. |
 | `scx_teeth::section::ChamferRefusal` | `enum ChamferRefusal` | [section.rs](../../crates/scx-teeth/src/section.rs) | Why a chamfer at the end of a round face has no tool's section. |
@@ -276,6 +277,7 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_teeth::MOST_ITEMS` | `const MOST_ITEMS: u64` | [error.rs](../../crates/scx-teeth/src/error.rs) | The most items the lists that hold every tooth of an outline may have together (`outline_loop`'s segments, joints and pieces, the points of `Outline::points`, a plan's `SpacedTooth`s). |
 | `scx_teeth::gear::JAM_SLACK` | `const JAM_SLACK: f64` | [gear.rs](../../crates/scx-teeth/src/gear.rs) | The backlash below 0, over the sum of the working pitch radii, that `mesh` takes for 0: a pair whose flanks touch on both sides (at `tight_centre_distance`, or a standard pair at `m (z2 ± z1) / 2`) works out a rounding either side of it. |
 | `scx_teeth::master::MOST_ANGLE` | `const MOST_ANGLE: f64` | [master.rs](../../crates/scx-teeth/src/master.rs) | The largest angle accepted by `placement`, either way, in degrees. |
 | `scx_teeth::seat::TELLING_TURN` | `const TELLING_TURN: f64` | [seat.rs](../../crates/scx-teeth/src/seat.rs) | The least sine of the turn from one tool to its copy that tells the turn's two senses apart by where the copy lies: a turn closer than this to none or to half a turn puts the copy nearly where either sense would. |
@@ -315,6 +317,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_teeth::HubSpaces` | `HubSpaces` | [hub.rs](../../crates/scx-teeth/src/hub.rs) | [lib.rs](../../crates/scx-teeth/src/lib.rs) |
 | `scx_teeth::InvoluteRack` | `InvoluteRack` | [rack.rs](../../crates/scx-teeth/src/rack.rs) | [lib.rs](../../crates/scx-teeth/src/lib.rs) |
 | `scx_teeth::Join` | `Join` | [join.rs](../../crates/scx-teeth/src/join.rs) | [lib.rs](../../crates/scx-teeth/src/lib.rs) |
+| `scx_teeth::MOST_ITEMS` | `MOST_ITEMS` | [error.rs](../../crates/scx-teeth/src/error.rs) | [lib.rs](../../crates/scx-teeth/src/lib.rs) |
 | `scx_teeth::Member` | `Member` | [error.rs](../../crates/scx-teeth/src/error.rs) | [lib.rs](../../crates/scx-teeth/src/lib.rs) |
 | `scx_teeth::Outline` | `Outline` | [outline.rs](../../crates/scx-teeth/src/outline.rs) | [lib.rs](../../crates/scx-teeth/src/lib.rs) |
 | `scx_teeth::Piece` | `Piece` | [outline.rs](../../crates/scx-teeth/src/outline.rs) | [lib.rs](../../crates/scx-teeth/src/lib.rs) |
@@ -326,6 +329,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_teeth::Side` | `Side` | [outline.rs](../../crates/scx-teeth/src/outline.rs) | [lib.rs](../../crates/scx-teeth/src/lib.rs) |
 | `scx_teeth::TeethError` | `TeethError` | [error.rs](../../crates/scx-teeth/src/error.rs) | [lib.rs](../../crates/scx-teeth/src/lib.rs) |
 | `scx_teeth::TeethRefusal` | `TeethRefusal` | [error.rs](../../crates/scx-teeth/src/error.rs) | [lib.rs](../../crates/scx-teeth/src/lib.rs) |
+| `scx_teeth::TooMany` | `TooMany` | [error.rs](../../crates/scx-teeth/src/error.rs) | [lib.rs](../../crates/scx-teeth/src/lib.rs) |
 | `scx_teeth::ViewError` | `ViewError` | [view.rs](../../crates/scx-teeth/src/view.rs) | [lib.rs](../../crates/scx-teeth/src/lib.rs) |
 | `scx_teeth::external` | `external` | [outline.rs](../../crates/scx-teeth/src/outline.rs) | [lib.rs](../../crates/scx-teeth/src/lib.rs) |
 | `scx_teeth::hub` | `hub` | [outline.rs](../../crates/scx-teeth/src/outline.rs) | [lib.rs](../../crates/scx-teeth/src/lib.rs) |

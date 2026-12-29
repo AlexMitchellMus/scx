@@ -2981,6 +2981,184 @@ mod self_chart {
         )
     }
 
+    /// The first pass alone.
+    fn self_gap(
+        s: &Surface,
+        p: &Curve2,
+        c: &Curve,
+        range: (f64, f64),
+        target: f64,
+    ) -> Option<chart::SelfGap> {
+        let stop = Stop::new();
+        let own = chart::OnOwnChart::of(s, p, c, range, || stop.check()).unwrap()?;
+        own.bound(range, target, &stop)
+    }
+
+    /// Review 1384P: the splines are read whole however short the range is, so the stop flag is
+    /// asked all along that reading, a comparison that fails only at its end included; what
+    /// takes no walk is settled before it.
+    #[test]
+    fn a_stop_ends_the_reading_of_a_long_spline() {
+        use scx_num::budget::Stopped;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        const SPANS: usize = 100_000;
+        let s = Surface::Plane(Plane::new(tilted()));
+        let line = |last: f64| {
+            let mut knots = vec![0.0];
+            knots.extend((0..=SPANS).map(|i| i as f64));
+            knots.push(SPANS as f64);
+            let mut pts: Vec<[f64; 3]> = (0..=SPANS)
+                .map(|i| at(&tilted(), 1e-3 * i as f64, 0.0, 0.0).to_array())
+                .collect();
+            pts[SPANS][0] += last;
+            Curve::Nurbs(Arc::new(
+                NurbsCurve::new(KnotVector::new(1, knots).unwrap(), pts, None).unwrap(),
+            ))
+        };
+        let (c, copy, late) = (line(0.0), line(0.0), line(1.0));
+        let ends = [Point2::new(0.0, 0.0), Point2::new(1e-3, 0.0)];
+        let on = OnChart::new(c.clone(), s.chart().unwrap(), over(0.0, 1.0), ends).unwrap();
+        let p = Curve2::OnChart(Arc::new(on));
+        // whether a reading stopped at its `last`th look is stopped, matches, and its looks
+        let read = |edge: &Curve, s: &Surface, last: usize| {
+            let mut looks = 0;
+            let own = chart::OnOwnChart::of(s, &p, edge, (0.0, 1.0), || {
+                looks += 1;
+                if looks == last { Err(Stopped) } else { Ok(()) }
+            });
+            (own.map(|own| own.is_some()), looks)
+        };
+        // the points gathered, and before them the knots and the points compared
+        let walk = SPANS / 1024 + 1;
+        assert_eq!(read(&c, &s, usize::MAX), (Ok(true), walk));
+        assert_eq!(read(&copy, &s, usize::MAX), (Ok(true), 3 * walk));
+        assert_eq!(read(&late, &s, usize::MAX), (Ok(false), 2 * walk));
+        // stopped while the points are gathered, after a comparison and without one
+        assert_eq!(read(&copy, &s, 2 * walk + 1), (Err(Stopped), 2 * walk + 1));
+        assert_eq!(read(&c, &s, walk), (Err(Stopped), walk));
+        for last in [1, walk, walk + 7, 2 * walk] {
+            assert_eq!(read(&copy, &s, last), (Err(Stopped), last));
+            assert_eq!(read(&late, &s, last), (Err(Stopped), last));
+        }
+        let other = cylinder(tilted(), 2.0);
+        assert_eq!(read(&copy, &other, 1), (Ok(false), 0));
+
+        // One span is searched, and it alone is charged: a budget it does not fit bounds nothing.
+        let gap = |edge: &Curve, work: u64, stop: &Stop| {
+            let mut budget = Budget::new(work);
+            let aim = Aim::Width(1e-9);
+            let gap = pcurve_edge_gap(&s, &p, edge, &over(0.0, 1.0), aim, &mut budget, stop);
+            (gap, budget.used())
+        };
+        let (found, used) = gap(&copy, 1, &Stop::new());
+        assert!(found.unwrap().upper() <= 1e-9);
+        assert_eq!(used, 1);
+        let undecided = |gap| match gap {
+            Err(GapError::Undecided { why, .. }) => why,
+            other => panic!("{other:?}"),
+        };
+        assert!(matches!(
+            undecided(gap(&copy, 0, &Stop::new()).0),
+            Short::Exhausted(_)
+        ));
+        let stop = Stop::new();
+        stop.set();
+        for edge in [&copy, &late] {
+            let (found, used) = gap(edge, 1000, &stop);
+            assert_eq!((undecided(found), used), (Short::Stopped, 0));
+        }
+    }
+
+    /// Review 1386Q: over all of a long spline the search goes through its pieces twice, to form
+    /// and to bound them, and asks the stop flag for each both times, so a stop that comes late
+    /// ends the second time through as well, whether or not the budget had run out.
+    #[test]
+    fn a_late_stop_ends_a_search_over_a_long_spline() {
+        use scx_num::budget::Stopped;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        const SPANS: usize = 100_000;
+        let s = Surface::Plane(Plane::new(tilted()));
+        // a straight line that climbs from the plane to 1 mm above it
+        let mut knots = vec![0.0];
+        knots.extend((0..=SPANS).map(|i| i as f64));
+        knots.push(SPANS as f64);
+        let pts = (0..=SPANS)
+            .map(|i| at(&tilted(), 1e-3 * i as f64, 0.0, 1e-5 * i as f64).to_array())
+            .collect();
+        let c = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(KnotVector::new(1, knots).unwrap(), pts, None).unwrap(),
+        ));
+        let range = (0.0, SPANS as f64);
+        let ends = [Point2::new(0.0, 0.0), Point2::new(100.0, 0.0)];
+        let whole = over(range.0, range.1);
+        let on = OnChart::new(c.clone(), s.chart().unwrap(), whole, ends).unwrap();
+        let p = Curve2::OnChart(Arc::new(on));
+        // the search of `range` on `work` pieces, stopped at its `last`th look: what it found, the
+        // pieces charged and its looks
+        let find = |range: (f64, f64), width: f64, work: u64, last: usize| {
+            let own = chart::OnOwnChart::of(&s, &p, &c, range, || Ok(())).unwrap();
+            let (mut budget, mut looks) = (Budget::new(work), 0);
+            let found = own
+                .unwrap()
+                .search(range, Aim::Width(width), &mut budget, || {
+                    looks += 1;
+                    if looks == last { Err(Stopped) } else { Ok(()) }
+                });
+            (found, budget.used(), looks)
+        };
+        let n = SPANS as u64;
+        let never = usize::MAX;
+
+        let (found, used, looks) = find(range, 1e-9, n, never);
+        let found = found.unwrap();
+        assert!(found.lower() <= 1.0 + 1e-9 && found.upper() >= 1.0 - 1e-9);
+        assert_eq!((used, looks), (n, 2 * SPANS));
+        // one piece short: the pieces paid for are still bounded from below, and none is charged
+        // twice
+        let (found, used, looks) = find(range, 1e-9, n - 1, never);
+        let (reached, why) = found.unwrap_err();
+        assert!(matches!(why, Short::Exhausted(_)));
+        assert!(reached.lower() > 0.99 && reached.lower() <= 1.0 + 1e-9);
+        assert_eq!(reached.upper(), f64::INFINITY);
+        assert_eq!((used, looks), (n, 2 * SPANS - 1));
+
+        // stopped while the pieces are formed, at the first bounded, among them and at the last
+        for work in [n, n - 1] {
+            for last in [1, SPANS, SPANS + 1, SPANS + 5000, 2 * SPANS - 1] {
+                let (found, used, looks) = find(range, 1e-9, work, last);
+                let (reached, why) = found.unwrap_err();
+                assert_eq!((why, looks), (Short::Stopped, last));
+                assert_eq!(used, if last > SPANS { n } else { last as u64 - 1 });
+                // the ends of the pieces bounded so far, and no claim of the rest
+                let read = last.saturating_sub(SPANS + 1) as f64;
+                assert!((reached.lower() - 1e-5 * read).abs() <= 1e-9, "{reached:?}");
+                assert_eq!(reached.upper(), f64::INFINITY);
+            }
+        }
+
+        // a piece between two neighbouring parameters can't be halved: a stop is seen there too
+        let thin = (1.0, 1.0_f64.next_up());
+        let (found, _, looks) = find(thin, 1e-20, 10, never);
+        assert_eq!((found.unwrap_err().1, looks), (Short::Precision, 3));
+        let (found, _, looks) = find(thin, 1e-20, 10, 3);
+        assert_eq!((found.unwrap_err().1, looks), (Short::Stopped, 3));
+
+        // and the count of the spans before all this
+        let count = |last: usize| {
+            let mut looks = 0;
+            let spans = chart::spans_in(&c, range, || {
+                looks += 1;
+                if looks == last { Err(Stopped) } else { Ok(()) }
+            });
+            (spans, looks)
+        };
+        let walk = SPANS / 1024 + 1;
+        assert_eq!(count(never), (Ok(n), walk));
+        for last in [1, 50, walk] {
+            assert_eq!(count(last), (Err(Stopped), last));
+        }
+    }
+
     fn coarse() -> Resolution {
         Resolution::new(mm(0.1)).unwrap()
     }
@@ -3013,7 +3191,7 @@ mod self_chart {
         let o = over(0.0, 2.0);
         let c = ruling(&f, 2.0);
         let p = pcurve_of(&c, &s, o, res()).unwrap();
-        let g = chart::self_gap(&s, &p, &c, (0.0, 2.0), 1e-5).unwrap();
+        let g = self_gap(&s, &p, &c, (0.0, 2.0), 1e-5).unwrap();
         assert!(g.upper <= 1e-12, "{}", g.upper);
         assert_eq!(g.spans, 2);
         let b = decide(&s, &p, &c, o, 1e-5);
@@ -3027,7 +3205,7 @@ mod self_chart {
         let o = over(0.0, 2.0);
         let c = ruling(&f, 2.0 + 2e-5);
         let p = pcurve_of(&c, &s, o, coarse()).unwrap();
-        let g = chart::self_gap(&s, &p, &c, (0.0, 2.0), 1e-5).unwrap();
+        let g = self_gap(&s, &p, &c, (0.0, 2.0), 1e-5).unwrap();
         assert!(g.upper >= 2e-5 && g.upper <= 2e-5 + 1e-12, "{}", g.upper);
         // The pass does not meet the aim, so the search decides: the gap exceeds.
         let b = decide(&s, &p, &c, o, 1e-5);
@@ -3048,7 +3226,7 @@ mod self_chart {
         );
         let p = pcurve_of(&c, &s, o, coarse()).unwrap();
         let truth = sampled(&f, &c, r, o);
-        let g = chart::self_gap(&s, &p, &c, (0.0, 2.0), 0.0).unwrap();
+        let g = self_gap(&s, &p, &c, (0.0, 2.0), 0.0).unwrap();
         assert!(truth > 1e-6, "{truth}");
         assert!(
             g.upper >= truth && g.upper <= 1.5 * truth,
@@ -3074,7 +3252,7 @@ mod self_chart {
         );
         let p = pcurve_of(&c, &s, o, coarse()).unwrap();
         let truth = sampled(&f, &c, r, o);
-        let pass = |target: f64| chart::self_gap(&s, &p, &c, (0.0, 2.0), target).unwrap();
+        let pass = |target: f64| self_gap(&s, &p, &c, (0.0, 2.0), target).unwrap();
         let mut decided = 0;
         for k in [0.5, 0.99, 1.01, 1.05, 1.2, 1.5, 2.0, 10.0] {
             let reach = k * truth;
@@ -3309,7 +3487,7 @@ mod self_chart {
         let ends = [Point2::new(0.0, 0.0), Point2::new(6.0, 0.6)];
         let on = OnChart::new(c.clone(), s.chart().unwrap(), o, ends).unwrap();
         let p = Curve2::OnChart(Arc::new(on));
-        assert!(chart::self_gap(&s, &p, &c, (0.0, 1.0), 1e-5).is_none());
+        assert!(self_gap(&s, &p, &c, (0.0, 1.0), 1e-5).is_none());
         let truth = sampled(&f, &c, r, o);
         let width = truth / 100.0;
         let mut budget = Budget::new(1_000_000);
@@ -3350,15 +3528,9 @@ mod self_chart {
             let on = OnChart::new(c.clone(), s.chart().unwrap(), o, ends).unwrap();
             let pc = Curve2::OnChart(Arc::new(on));
             let mut budget = Budget::new(1_000_000);
-            chart::self_gap_search(
-                &s,
-                &pc,
-                &c,
-                (0.0, 1.0),
-                Aim::Width(1e-3),
-                &mut budget,
-                &Stop::new(),
-            )
+            let stop = Stop::new();
+            let own = chart::OnOwnChart::of(&s, &pc, &c, (0.0, 1.0), || stop.check()).unwrap();
+            own.map(|own| own.search((0.0, 1.0), Aim::Width(1e-3), &mut budget, || stop.check()))
         };
         assert!(on_degree(11).is_none());
         assert!(on_degree(10).is_some());
@@ -3498,7 +3670,7 @@ mod self_chart {
         let ends = [Point2::new(0.0, 0.0), Point2::new(2.4, 0.3)];
         let on = OnChart::new(c.clone(), s.chart().unwrap(), o, ends).unwrap();
         let p = Curve2::OnChart(Arc::new(on));
-        let g = chart::self_gap(&s, &p, &c, (0.0, 2.0), 1e-5).unwrap();
+        let g = self_gap(&s, &p, &c, (0.0, 2.0), 1e-5).unwrap();
         assert!(g.upper >= 3e-6 && g.upper <= 3e-6 + 1e-12, "{}", g.upper);
     }
 
@@ -3585,7 +3757,7 @@ mod self_chart {
         let o = over(0.0, 1.0);
         let c = quarter(&f, 2.0, 0.5, 0.0);
         let p = pcurve_of(&c, &s, o, res()).unwrap();
-        let g = chart::self_gap(&s, &p, &c, (0.0, 1.0), 1e-5).unwrap();
+        let g = self_gap(&s, &p, &c, (0.0, 1.0), 1e-5).unwrap();
         assert!(g.upper <= 1e-12, "{}", g.upper);
         let mut budget = Budget::new(1_000_000);
         let aim = Aim::Decide {
@@ -3607,7 +3779,7 @@ mod self_chart {
         let c = quarter(&f, r, 0.5, 1e-4);
         let p = pcurve_of(&c, &s, o, coarse()).unwrap();
         let truth = sampled(&f, &c, r, o);
-        let g = chart::self_gap(&s, &p, &c, (0.0, 1.0), 0.0).unwrap();
+        let g = self_gap(&s, &p, &c, (0.0, 1.0), 0.0).unwrap();
         assert!(truth > 1e-6, "{truth}");
         assert!(
             g.upper >= truth && g.upper <= 1.5 * truth,
@@ -3625,7 +3797,7 @@ mod self_chart {
         let ends = [Point2::new(2.0, 0.0), Point2::new(0.0, 2.0)];
         let on = OnChart::new(c.clone(), s.chart().unwrap(), o, ends).unwrap();
         let p = Curve2::OnChart(Arc::new(on));
-        let g = chart::self_gap(&s, &p, &c, (0.0, 1.0), 1e-9).unwrap();
+        let g = self_gap(&s, &p, &c, (0.0, 1.0), 1e-9).unwrap();
         assert!(g.upper >= 3e-6 && g.upper <= 3e-6 + 1e-12, "{}", g.upper);
     }
 
@@ -3659,7 +3831,7 @@ mod self_chart {
                 );
                 let p = pcurve_of(&c, &s, o, coarse()).unwrap();
                 let truth = own_gap(&s, &p, &c, o);
-                let g = chart::self_gap(&s, &p, &c, (0.0, 2.0), 0.0).unwrap();
+                let g = self_gap(&s, &p, &c, (0.0, 2.0), 0.0).unwrap();
                 assert!(truth > 1e-6, "{truth}");
                 assert!(
                     g.upper >= truth && g.upper <= 1.5 * truth,
@@ -3683,7 +3855,7 @@ mod self_chart {
         );
         let p = pcurve_of(&c, &s, o, coarse()).unwrap();
         let truth = own_gap(&s, &p, &c, o);
-        let g = chart::self_gap(&s, &p, &c, (0.0, 2.0), 0.0).unwrap();
+        let g = self_gap(&s, &p, &c, (0.0, 2.0), 0.0).unwrap();
         assert!(truth > 1e-6, "{truth}");
         assert!(
             g.upper >= truth && g.upper <= 1.5 * truth,
@@ -3692,7 +3864,7 @@ mod self_chart {
         );
         let (c, o) = (quarter(&f, r, h, 0.0), over(0.0, 1.0));
         let p = pcurve_of(&c, &s, o, res()).unwrap();
-        let g = chart::self_gap(&s, &p, &c, (0.0, 1.0), 1e-5).unwrap();
+        let g = self_gap(&s, &p, &c, (0.0, 1.0), 1e-5).unwrap();
         assert!(g.upper <= 1e-12, "{}", g.upper);
     }
 
@@ -3714,7 +3886,7 @@ mod self_chart {
             );
             let p = pcurve_of(&c, &s, o, coarse()).unwrap();
             let truth = own_gap(&s, &p, &c, o);
-            let g = chart::self_gap(&s, &p, &c, (0.0, 2.0), 0.0).unwrap();
+            let g = self_gap(&s, &p, &c, (0.0, 2.0), 0.0).unwrap();
             assert!(truth > 1e-6, "{truth}");
             assert!(
                 g.upper >= truth && g.upper <= 1.5 * truth,
@@ -3725,7 +3897,7 @@ mod self_chart {
         // An exact parallel: the rounding alone.
         let (c, o) = (quarter(&f, major, minor, 0.0), over(0.0, 1.0));
         let p = pcurve_of(&c, &s, o, res()).unwrap();
-        let g = chart::self_gap(&s, &p, &c, (0.0, 1.0), 1e-5).unwrap();
+        let g = self_gap(&s, &p, &c, (0.0, 1.0), 1e-5).unwrap();
         assert!(g.upper <= 1e-11, "{}", g.upper);
     }
 
@@ -3742,7 +3914,7 @@ mod self_chart {
         let ends = [Point2::new(0.0, -1.5), Point2::new(0.0, 0.0)];
         let on = OnChart::new(c.clone(), s.chart().unwrap(), o, ends).unwrap();
         let p = Curve2::OnChart(Arc::new(on));
-        assert!(chart::self_gap(&s, &p, &c, (0.0, 2.0), 1e-5).is_none());
+        assert!(self_gap(&s, &p, &c, (0.0, 2.0), 1e-5).is_none());
     }
 
     #[test]
@@ -3752,9 +3924,9 @@ mod self_chart {
         let c = ruling(&f, 2.0);
         let p = pcurve_of(&c, &s, over(0.0, 2.0), res()).unwrap();
         let other = ruling(&f, 2.0 + 1e-12);
-        assert!(chart::self_gap(&s, &p, &other, (0.0, 2.0), 1e-5).is_none());
+        assert!(self_gap(&s, &p, &other, (0.0, 2.0), 1e-5).is_none());
         let wider = cylinder(f, 2.0 + 1e-12);
-        assert!(chart::self_gap(&wider, &p, &c, (0.0, 2.0), 1e-5).is_none());
+        assert!(self_gap(&wider, &p, &c, (0.0, 2.0), 1e-5).is_none());
     }
 }
 

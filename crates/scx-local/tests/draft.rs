@@ -204,10 +204,29 @@ fn a_side_turns_about_its_line_on_the_neutral_plane() {
     // No face apart from the four neighbours stands near the new side: the break-through
     // check computes nothing beyond the replacement's own sections. A cube is a prism, so whether
     // the side reaches its other end is read first: a unit for the loop, each of its 4 sides, the
-    // 6 faces and the 4 corners of the other end.
+    // 6 faces and the 4 corners of the other end. Whether it is a block's top on a plate is read
+    // next, each edge of a face for its two: the 4 of the side and the 4 of each wall beside it, those
+    // walls first only as far as their edge on the far face, which looks another way. That face is
+    // read once for its plane, and its edge on each wall held against the side's.
     let replaced =
         with_cx(|cx| scx_local::replace_faces(&b.body, &[(side, Surface::Plane(p))], cx)).unwrap();
-    assert_eq!(done.report.work, replaced.report.work + 1 + 4 + 6 + 4);
+    let beside = |e: scx_brep::Edge<'_>| e.fins().any(|f| f.face == side);
+    let walls: Vec<_> = b.body.faces().filter(|f| f.id() != side).collect();
+    let far = walls.iter().find(|f| !f.uses().any(|u| beside(u.edge())));
+    let far = far.unwrap().id();
+    let to_far: usize = walls
+        .iter()
+        .filter(|f| f.id() != far)
+        .map(|f| {
+            let on_far = |u: scx_brep::Use<'_>| u.edge().fins().any(|x| x.face == far);
+            1 + f.uses().position(on_far).unwrap()
+        })
+        .sum();
+    let read = 2 * (4 + 4 * 4 + to_far as u64) + 1 + 4;
+    assert_eq!(
+        done.report.work,
+        replaced.report.work + (1 + 4 + 6 + 4) + read
+    );
 }
 
 /// #96: a second draft sets the angle from the pull, keeping the hinge.
@@ -1801,6 +1820,31 @@ fn a_cavity_inside_the_annulus_a_contracting_draft_takes_goes_with_it() {
             .faces()
             .all(|f| !matches!(f.surface(), Surface::Sphere(_)))
     );
+}
+
+/// What the radial sweep's Boolean says reaches the caller (row `PF3482`): a square hollow whose
+/// one corner lies on the drafted wall, 9 from the axis at height 10, touches it there alone.
+#[test]
+fn a_contracting_draft_that_comes_to_touch_a_hollow_says_so() {
+    let pin =
+        scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc())).unwrap();
+    let turned = Vec3::new(-1.0, 1.0, 0.0);
+    let f = Frame::new(Point3::new(9.0, 0.0, 8.0), Vec3::Z, turned).unwrap();
+    let hollow = scx_make::block(&f, [mm(2.0); 3], &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let b = with_cx(|cx| boolean(&pin.body, &hollow, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let wall = |b: &Brep| {
+        b.faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id()
+    };
+    let lean = |b: &Brep| draft(b, &[wall(b)], &floor(), up(), fmath::atan(0.1)).unwrap();
+    common::pinched_at(&lean(&b), [9.0, 0.0, 10.0]);
+    assert!(common::pinches(&lean(&pin.body)).is_empty());
 }
 
 /// The cylinder r 10 on z = 0, cut at the plane through (0, 0, 50) tilted `tilt` about x (so

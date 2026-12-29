@@ -200,6 +200,7 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", edge_extensions: []"),
     ("opts", ", ends: AsBefore, end_at: []"),
     ("opts", ", max_scan_points: None"),
+    ("opts", ", tessellated_edges: WiresAndSets"),
 ];
 
 /// How a case's replay landed.
@@ -373,6 +374,16 @@ fn two(v: &Value, what: &str) -> Read<(f64, f64)> {
         Some(&[a, b]) => Ok((a, b)),
         _ => Err(format!("{what}: not two numbers").into()),
     }
+}
+
+/// What a move does at a plate, by the name of the choice. A call taken before there was one holds that.
+fn at_plate(v: &Value) -> Read<scx_local::AtPlate> {
+    if is_null(v) {
+        return Ok(scx_local::AtPlate::AsBefore);
+    }
+    v.as_str()
+        .and_then(scx_local::AtPlate::from_code)
+        .ok_or_else(|| format!("at_plate: {v:?}").into())
 }
 
 fn is_null(v: &Value) -> bool {
@@ -922,7 +933,9 @@ impl Loaded {
             }
             Op::MoveFaces => {
                 let by = self.motion(get(o, "motion"))?;
-                scx_local::move_faces(self.body("body")?, &faces(get(o, "faces"))?, by, &mut cx)
+                let at = at_plate(get(o, "at_plate"))?;
+                let picks = faces(get(o, "faces"))?;
+                scx_local::move_faces_with(self.body("body")?, &picks, by, at, &mut cx)
                     .map(|d| body_answer(d.body))
                     .map_err(|e| by_debug_name!(e))
             }
@@ -1381,6 +1394,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn older_step_calls_only_supply_defaults_for_missing_options() {
+        let captured = |fields: &str| {
+            let text = format!(
+                r#"{{"options_debug":["opts: ReadOptions {{ assume_units: Some(Units {{ len: 1.0, ang: 1.0 }}), close_gaps: false, heal: false, surfaces_of_refused: false, proved_to: Document{fields} }}"]}}"#
+            );
+            Loaded {
+                name: String::new(),
+                op: Op::StepImport,
+                case: json::parse(&text).unwrap(),
+                doc: Document::default(),
+                settings: Settings::new(),
+                bodies: Vec::new(),
+                texts: Vec::new(),
+            }
+        };
+        let mut opts =
+            scx_step::ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+        let before_edges = captured(", closed_models: Solids, max_scan_points: None");
+        for case in [
+            captured(""),
+            captured(", closed_models: Solids"),
+            before_edges,
+        ] {
+            case.same_debug("opts", &opts).unwrap();
+        }
+        let old = captured("");
+        let boundaries = captured(
+            ", closed_models: Solids, tessellated_edges: IncludeBoundaries, max_scan_points: None",
+        );
+        assert!(boundaries.same_debug("opts", &opts).is_err());
+        opts.tessellated_edges = scx_step::tessellated::MeshEdges::IncludeBoundaries;
+        boundaries.same_debug("opts", &opts).unwrap();
+        assert!(old.same_debug("opts", &opts).is_err());
+        opts.tessellated_edges = scx_step::tessellated::MeshEdges::WiresAndSets;
+        opts.max_scan_points = Some(8);
+        assert!(old.same_debug("opts", &opts).is_err());
+        opts.max_scan_points = None;
+        opts.closed_models = scx_step::ClosedModels::Surfaces;
+        assert!(old.same_debug("opts", &opts).is_err());
+    }
+
+    #[test]
     fn every_op_reads_back_by_its_name() {
         for op in Op::ALL {
             assert_eq!(Op::named(op.name()), Some(op));
@@ -1393,6 +1448,16 @@ mod tests {
         for d in Derived::ALL {
             assert_eq!(Derived::named(d.name()), Some(d));
         }
+    }
+
+    #[test]
+    fn a_move_taken_before_there_was_a_choice_at_the_plate_is_as_before() {
+        use scx_local::AtPlate;
+        assert_eq!(at_plate(&Value::Null).unwrap(), AtPlate::AsBefore);
+        for at in [AtPlate::CutIn, AtPlate::Stop, AtPlate::AsBefore] {
+            assert_eq!(at_plate(&Value::Text(at.code().into())).unwrap(), at);
+        }
+        assert!(at_plate(&Value::Text("Stop".into())).is_err());
     }
 
     /// A recorded blend states the style of its ends (row PF7967); one captured before there was one was

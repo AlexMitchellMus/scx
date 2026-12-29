@@ -64,7 +64,10 @@ fn an_elbow_is_mitred_the_same_with_its_seam_in_the_bend_s_plane() {
             let disc = Region::new(vec![circle], vec![], doc.resolution()).unwrap();
             let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let made = match sweep(&disc, &plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx) {
-                Ok(made) => made,
+                Ok(made) => {
+                    crate::sweep_corner_beside_arc::assert_cut_flat(&path, &made.faces.warnings);
+                    made
+                }
                 Err(e) => {
                     failed.push(format!("{what}: {e:?}"));
                     continue;

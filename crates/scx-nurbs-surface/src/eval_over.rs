@@ -85,7 +85,7 @@ impl<const D: usize> NurbsSurface<D> {
     /// other holds the home of each of its points, and the exact copy of each that lies in the domain,
     /// but for a rounding at the domain's ends, where `side` picks the end. `None` for a range too
     /// many periods out for its copy to be told ([`NurbsSurface::copies_met`]), or so far from the
-    /// domain that a difference, or its turns' product, overflows.
+    /// domain that a difference overflows.
     fn parts<T: Ranged>(&self, axis: ParamAxis, t: T, side: Approach) -> Option<Vec<(usize, T)>> {
         let kv = self.knot_vector(axis);
         if self.period(axis).is_none() {
@@ -119,16 +119,13 @@ impl<const D: usize> NurbsSurface<D> {
             add(&mut out, pieces(kv, t.clip(a, b), side)?);
         }
         let at = |x: f64| at_value(t, lo, x);
-        if hi - lo >= p {
+        // `wrapped` gives the whole period too for a range it cannot move: no turns are told.
+        if hi - lo >= p || wrapped.as_deref() == Some(&[(a, a + p)]) {
             add(&mut out, pieces(kv, at(a).join(at(b)), side)?);
             return Some(out);
         }
         if let Some(wrapped) = wrapped {
             for (k, (a, b)) in [turns, turns + 1.0].into_iter().zip(wrapped) {
-                // The turns' product overflows near the largest number: no copy is told.
-                if a.is_nan() || b.is_nan() {
-                    return None;
-                }
                 let part = moved(k);
                 let (lo, hi) = part.ends();
                 if lo <= b && a <= hi {
@@ -686,11 +683,11 @@ mod tests {
         }
     }
 
-    /// A range whose turns' product overflows, on a domain near the largest number, is undefined:
-    /// moved by such a product it meets no span, and the places of its two ends alone do not hold
-    /// the value at `x`.
+    /// A range whose turns' product overflows, on a domain near the largest number, reads the whole
+    /// domain: moved by such a product it meets no span, and the places of its two ends alone do
+    /// not hold the value at `x`.
     #[test]
-    fn a_range_moved_by_an_overflowing_product_is_undefined() {
+    fn a_range_with_an_overflowing_product_reads_the_whole_domain() {
         let [a, mid, b] = [
             6.813256966046479e307,
             6.813256994268746e307,
@@ -708,9 +705,9 @@ mod tests {
         let x = -1.1163674327749654e308;
         for side in SIDES {
             assert_eq!(s.point_over([x, 0.5], side)[0], 1.0);
-            for g in s.point_over([Ivl::new(lo, hi), Ivl::from(0.5)], side) {
-                assert!(g.lo == f64::NEG_INFINITY && g.hi == f64::INFINITY, "{g:?}");
-            }
+            let over = s.point_over([Ivl::new(lo, hi), Ivl::from(0.5)], side);
+            assert!(over.iter().all(|g| g.is_finite()), "{over:?}");
+            assert!(over[0].lo <= 1.0 && 1.0 <= over[0].hi, "{over:?}");
         }
     }
 }

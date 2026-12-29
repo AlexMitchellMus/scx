@@ -368,6 +368,19 @@ impl<I: Tracked> EntityChanges<I> {
         out
     }
 
+    /// Every entity of the result that `id`, an entity of the operand `operand`, went to, each once:
+    /// each new entity that names it as an origin, then each survivor that took in a piece of it
+    /// ([`Merge::taken`]), both in the order of their ids. Empty when the edit left nothing of it,
+    /// and when it was only found lying on an entity of the body ([`Coincidence`]). The entities of
+    /// the body the edit was given are named by their own ids: ask [`EntityChanges::kept`] for those.
+    pub fn from_operand(&self, operand: Operand, id: I) -> impl Iterator<Item = I> + '_ {
+        let origin = Origin::Operand(operand, id.into());
+        let created = self.created.iter();
+        let made = created.filter_map(move |(c, os)| os.contains(origin).then_some(*c));
+        let merged = self.merged.iter();
+        made.chain(merged.filter_map(move |m| m.taken.contains(&origin).then_some(m.survivor)))
+    }
+
     /// [`EntityChanges::kept`] for many entities: the records read once, where `kept` searches them
     /// all for each. `charge` is asked for a unit before each entry is read, so that the caller's
     /// budget and stop end it between any two.

@@ -242,7 +242,8 @@ fn a_wide_bore_leaving_a_wall_under_the_resolution_names_the_side_and_the_bore()
 /// 0.4 is too large, naming one of those edges: at the
 /// joint's blunt end the rim, bending round the wall it lies on, curves at `(4 - cos 15) / sin 15 * cos 15 - sin 15` = 11.06 towards
 /// the way the leaning wall runs, so sections holding a foot more than 1 / 11.06 = 0.0904 along
-/// that wall cross each other (row PF1992).
+/// that wall cross each other (row PF1992). The refusal names the size under that bend, on the
+/// face the foot stands still on (row PF11519).
 #[test]
 fn a_blend_refused_names_the_corner_or_the_edge_it_took() {
     let num = scx_lab::case::Value::Num;
@@ -285,9 +286,14 @@ fn a_blend_refused_names_the_corner_or_the_edge_it_took() {
         let (input, took) =
             blend_targets(&case, node, Mode::Sample).unwrap_or_else(|x| panic!("{x:?}"));
         if blend == "chamfer" {
-            let [(2, Entity::Edge(edge))] = e.entities.as_slice() else {
-                panic!("{tag}: not one edge of the input");
+            let [(2, Entity::Edge(edge)), (2, Entity::Face(face))] = e.entities.as_slice() else {
+                panic!("{tag}: not an edge of the input and its face");
             };
+            let mut uses = input.edge(*edge).unwrap().uses();
+            assert!(
+                uses.any(|u| u.face().id() == *face),
+                "{tag}: {face} is not beside {edge}"
+            );
             assert!(took.contains(edge), "{tag}: {edge} not taken");
             continue;
         }

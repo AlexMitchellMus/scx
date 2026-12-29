@@ -171,7 +171,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 
 use scx_brep::op::{
-    Cx, Done, Outcome, Raise, Report, Skipped, StepBudget, Warning, WarningKind, record_owed,
+    Cx, Done, Outcome, Rad, Raise, Report, Skipped, StepBudget, Warning, WarningKind, record_owed,
     sampled_warnings,
 };
 use scx_brep::{
@@ -181,10 +181,10 @@ use scx_brep::{
 use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
 use scx_forms::fill::linkage::surface_jet;
 use scx_make::{
-    ArcForm, CurvatureJump, FIRST_SIDE_STATIONS, InnerJoin, IsoAchieved, IsoLayout, IsoSpec,
-    MatchedAcross, MatchedSpec, MatchedStation, Neighbour, PatchError, PatchRefusal, PatchSide,
-    RingBreak, RingEdge, Tangency, coons, dome_loop, fill_matched_held, iso_fill, n_sided,
-    n_sided_tangent, ring_breaks, stands_as_height_field,
+    ArcForm, CurvatureJump, FIRST_SIDE_STATIONS, G1_ANGLE, InnerJoin, IsoAchieved, IsoLayout,
+    IsoSpec, MatchedAcross, MatchedSpec, MatchedStation, Neighbour, PatchError, PatchRefusal,
+    PatchSide, RingBreak, RingEdge, Tangency, coons, dome_loop, fill_matched_held, iso_fill,
+    n_sided, n_sided_tangent, ring_breaks, stands_as_height_field,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -199,6 +199,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_stitch::{SignPending, StitchError, StitchUnsupported, Want, open_edges, stitch};
+use scx_surface::certificate::SpanBound;
 use scx_surface::{Aim, Bracket, GapError, Short, pcurve_edge_gap};
 use scx_surface::{KeptSide, Plane, Surface};
 
@@ -249,8 +250,10 @@ pub struct Hole {
     /// The result's edges between the patch and its neighbours, in id order, with their
     /// tangency; empty for [`Fill::Plane`] and [`Fill::Support`].
     pub joins: Vec<Join>,
-    /// The result's edges inside an n-sided patch, in the constructor's order, with the
-    /// tangency it proved.
+    /// The result's edges inside a patch of several faces, with the tangency proved: an n-sided
+    /// patch's in the constructor's order, a [`Fill::Iso`]'s in id order. One read creased by more
+    /// than [`scx_make::G1_ANGLE`] is a warning too
+    /// ([`WarningKind::PatchCreased`]).
     pub inner: Vec<Join>,
     /// The curvature jump to each side's neighbour, in loop order (`edges`), where a G2
     /// fill bounds it; empty otherwise (a [`Fill::Matched`] reports [`Hole::matched`]).
@@ -989,6 +992,8 @@ fn patch(
         } else {
             p.inner
         };
+        // What the patch promises of its own joins it says where one falls short.
+        warnings.extend(inner.iter().filter_map(creased));
         holes.push(Hole {
             item,
             edges,
@@ -1432,6 +1437,7 @@ fn place(
             brep: sheet,
             inner: &inner,
             pieces: None,
+            off: Vec::new(),
             face_sides,
             within: zone.mm(),
         },
@@ -2020,6 +2026,17 @@ fn place_matched(
         };
         // One patch is joined by its corners; the others by their pieces, each run's in its
         // order.
+        let mut bounds = made.faces.sides.iter();
+        let off = per_edge
+            .iter()
+            .map(|c| {
+                let mine = bounds.by_ref().take(*c);
+                mine.fold(0.0_f64, |m, b| match b {
+                    SpanBound::Bounded(x) => m.max(x.mm()),
+                    SpanBound::Unbounded => m,
+                })
+            })
+            .collect();
         let by_run = (layout != IsoLayout::One).then(|| {
             let mut borders = made.faces.borders.iter();
             per_edge
@@ -2035,6 +2052,7 @@ fn place_matched(
                 brep: made.body,
                 inner: &[],
                 pieces: by_run,
+                off,
                 face_sides,
                 within: tol.max(zone.mm()),
             },
@@ -2561,6 +2579,9 @@ struct Sheet<'a> {
     /// the sheet gives them (an isoparametric fill about a centre or in a ring); `None` where
     /// they are found from the hole's corners.
     pieces: Option<Vec<Vec<EdgeId>>>,
+    /// For each run, how far (millimetres) the maker proved its sides to stand off the edge at
+    /// the edge's own parameter run evenly along them; none where it states nothing.
+    off: Vec<f64>,
     face_sides: [scx_brep::ShellId; 2],
     /// How far (millimetres) the sheet may stand off the hole's edges: the fill's tolerance,
     /// at least the zone.
@@ -2918,6 +2939,7 @@ fn join_in(
                 curve: c,
                 interval: *interval,
                 pcurve: pc,
+                off: s.off.get(i).copied().unwrap_or(0.0),
             };
             let (pcurve, gap) =
                 rim::pcurve_on((r.edge, &curve, on), &side, uv, s.within, res, budget, stop)
@@ -3363,6 +3385,21 @@ fn off_plane(curve: &Curve, interval: Extent1d, o: Point3, z: Vec3) -> Option<f6
         _ => return None,
     };
     bound.is_finite().then_some(bound)
+}
+
+/// The warning of a joint between two of a patch's faces read creased by more than [`G1_ANGLE`],
+/// within which a joint is called tangent. One proved within it, or not proved and nowhere read
+/// past it, is [`Hole::inner`]'s to tell: no warning is no assurance.
+fn creased(j: &Join) -> Option<Warning> {
+    let Tangency::Unproven { sampled } = j.tangency else {
+        return None;
+    };
+    (sampled > G1_ANGLE).then_some(Warning {
+        entity: Entity::Edge(j.edge),
+        kind: WarningKind::PatchCreased {
+            angle: Rad::new(sampled),
+        },
+    })
 }
 
 /// The edges between two of the patch's faces, in id order, with their tangency.

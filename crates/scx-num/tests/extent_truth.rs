@@ -369,6 +369,41 @@ fn e1_periodic_intersection_holds_the_sampled_common_points_of_the_circle() {
 }
 
 #[test]
+fn e1_periodic_intersection_is_the_overlap_with_every_translate() {
+    const P: i64 = 8;
+    let mut rng = Rng::new(0x7c);
+    for _ in 0..CASES {
+        // up to five periods, and an arc of less than one, each a few periods out
+        let (la, long) = (ri(&mut rng, -24, 24), ri(&mut rng, 0, 5 * P));
+        let (lb, arc) = (ri(&mut rng, -24, 24), ri(&mut rng, 0, P - 1));
+        let a = Extent1d::new(la, la + long).unwrap();
+        let b = Extent1d::new(lb, lb + arc).unwrap();
+        // the overlaps with the translates by whole periods, in order
+        let mut want = Vec::new();
+        for m in -16..=16_i64 {
+            let shift = (m * P) as f64;
+            if let Some(met) = a.intersect(Extent1d::new(lb + shift, lb + arc + shift).unwrap()) {
+                want.push(met);
+            }
+        }
+        for seam in [AtSeam::Join, AtSeam::Split] {
+            for period in [P as f64, -P as f64] {
+                let mut got = a.intersect_periodic(&b, period, seam).unwrap();
+                if long == P as f64 {
+                    // one period is the circle: its two ends are one point
+                    continue;
+                }
+                if long < P as f64 {
+                    // the start of the period, met by an arc that ends there, is given last
+                    got.sort_by(|x, y| x.min().total_cmp(&y.min()));
+                }
+                assert_eq!(got, want, "{a:?} {b:?} {period} {seam:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn e1_nd_clamp_vector_clamps_each_axis_and_wraps_the_periodic_ones() {
     let mut rng = Rng::new(0x7b);
     for _ in 0..CASES {

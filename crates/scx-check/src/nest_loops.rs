@@ -9,7 +9,7 @@
 //! | `assert_test_face37`: the first loop is the outer one; each other loop's sample point must lie inside it and inside no other inner loop | [`run`], every scope (the pin runs it at every validity level with geometry) |
 //! | `loop_sample_uv_point`: the uv point at the middle of the loop's first edge use that evaluates | [`sample`]: the middle of the first use with a pcurve |
 //! | `SmLoop::ContainsUVPoint` to the face tolerance mapped to uv | [`FaceRecord::contains_uv`] of a record of that one loop: certified, [`UvSide::Near`] where the enclosures cannot part the point from the loop |
-//! | the winding hull that skips a loop which cannot hold the point (not upstream) | none: each one-loop record's boundary tree prunes by its boxes |
+//! | the winding hull that skips a loop which cannot hold the point (not upstream) | the first few [`FaceRecord::winding_box`] enclosures directly, then a [`BoxTree`] over the rest |
 //!
 //! **The outer loop.** An scx face lists its outer loop first when it has one: the first loop
 //! runs counter-clockwise in uv ([`LoopRecord::is_outer`]). A face whose loops are all holes
@@ -26,14 +26,23 @@
 //! another inner loop. As in the pin, a loop with no sample (all its uses points), a loop
 //! whose turning does not show and a containment the enclosures leave open pass.
 //!
-//! The work charged is one unit per containment asked.
+//! The work charged is one unit per containment asked, and one per [`LOOKS`] boxes looked at to
+//! find whom to ask: those of the index as it is built, and each the search passes, hit or miss.
+//! Each is paid before it is done, and the stop is asked with it.
 
+use core::ops::ControlFlow;
+
+use scx_algo::box_tree::BoxTree;
 use scx_brep::{Brep, Face, FaceRecord, LoopRecord, UseGeom, UvSide};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
 
 use crate::error::CheckError;
 use crate::findings::Finding;
+
+#[cfg(test)]
+mod tests;
 
 /// The inner loops of the body's faces that are not nested, by face id and loop index.
 pub(crate) fn run(
@@ -47,11 +56,13 @@ pub(crate) fn run(
             continue;
         }
         stop.check().map_err(|_| CheckError::Cancelled)?;
-        let failed = unnested(face.record(), |asked| {
+        let pay = |work: Work| {
+            stop.check().map_err(|_| CheckError::Cancelled)?;
             budget
-                .charge(asked)
+                .charge(work.units())
                 .map_err(|e| CheckError::Exhausted { limit: e.limit })
-        })?;
+        };
+        let failed = unnested_paid(face.record(), pay, |_| {})?;
         out.extend(failed.into_iter().map(|f| Finding::LoopNotNested {
             face: face.id(),
             inner: f.inner,
@@ -73,6 +84,7 @@ pub fn loops_unnested(face: Face<'_>) -> bool {
 }
 
 /// An inner loop that is not nested.
+#[derive(Debug, PartialEq, Eq)]
 struct Failed {
     inner: usize,
     /// The other inner loop it lies within; `None` where it fails against the outer loop.
@@ -81,11 +93,65 @@ struct Failed {
     side: UvSide,
 }
 
+/// Work about to be done.
+#[derive(Debug, Clone, Copy)]
+enum Work {
+    /// One containment.
+    Ask,
+    /// This many times [`LOOKS`] boxes looked at.
+    Look(u64),
+}
+
+impl Work {
+    const fn units(self) -> u64 {
+        match self {
+            Self::Ask => 1,
+            Self::Look(n) => n,
+        }
+    }
+}
+
+/// The boxes looked at for one unit of work.
+const LOOKS: u64 = 64;
+
+/// The boxes looked at so far, paid for a unit at a time.
+struct Looks(u64);
+
+impl Looks {
+    /// `more` boxes are about to be looked at: `pay` is asked before the first of each unit.
+    fn pay<E>(&mut self, more: u64, pay: &mut impl FnMut(Work) -> Result<(), E>) -> Result<(), E> {
+        let paid = self.0.div_ceil(LOOKS);
+        self.0 += more;
+        match self.0.div_ceil(LOOKS) - paid {
+            0 => Ok(()),
+            units => pay(Work::Look(units)),
+        }
+    }
+}
+
 /// The inner loops of the face record `rec` that are not nested (module docs), `charge` asked
-/// for the containments of each.
+/// for each containment alone.
 fn unnested<E>(
     rec: &FaceRecord,
     mut charge: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Vec<Failed>, E> {
+    let asked = |work| match work {
+        Work::Ask => charge(1),
+        Work::Look(_) => Ok(()),
+    };
+    unnested_paid(rec, asked, |_| {})
+}
+
+/// Read up to one leaf's worth of boxes in loop order before asking for all the other
+/// overlaps. A large hole listed first can contain every later sample.
+const PREFIX: usize = 4;
+
+/// As [`unnested`], `pay` asked for all the work, and `queried` told how many hits each search of
+/// the index collected.
+fn unnested_paid<E>(
+    rec: &FaceRecord,
+    mut pay: impl FnMut(Work) -> Result<(), E>,
+    mut queried: impl FnMut(usize),
 ) -> Result<Vec<Failed>, E> {
     let mut out = Vec::new();
     if rec.loops.len() < 2 {
@@ -95,25 +161,75 @@ fn unnested<E>(
     // the outer loop, when the face has one: the first, turning counter-clockwise
     let outer = alone.first().filter(|a| a.ccw == Some(true));
     let first_inner = usize::from(outer.is_some());
+    let mut looks = Looks(0);
+    // Keep the full scan if even one loop lacks an enclosure, including on periodic faces.
+    let index = if alone.len() - first_inner > 1 {
+        let mut boxes = Some(Vec::with_capacity(alone.len() - first_inner));
+        for a in alone.iter().skip(first_inner) {
+            looks.pay(1, &mut pay)?;
+            boxes = boxes.zip(a.rec.winding_box()).map(|(mut all, b)| {
+                all.push(b);
+                all
+            });
+            if boxes.is_none() {
+                break;
+            }
+        }
+        match boxes {
+            Some(boxes) => {
+                let (prefix, rest) = boxes.split_at(PREFIX.min(boxes.len()));
+                // the tree sorts its boxes: a look at each for every level
+                let levels = u64::from(rest.len().checked_ilog2().unwrap_or(0));
+                looks.pay(rest.len() as u64 * levels, &mut pay)?;
+                Some((prefix.to_vec(), BoxTree::new(rest)))
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    let domain = rec.surface.domain();
+    let mut hits = Vec::new();
     for (inner, lp) in rec.loops.iter().enumerate().skip(first_inner) {
         let Some(p) = sample(lp) else {
             continue;
         };
-        charge((alone.len() - 1) as u64)?;
-        if let Some(side @ (UvSide::Outside | UvSide::Near)) = outer.and_then(|o| o.holds(p)) {
-            out.push(Failed {
-                inner,
-                within: None,
-                side,
-            });
-            continue;
+        if let Some(o) = outer {
+            pay(Work::Ask)?;
+            if let Some(side @ (UvSide::Outside | UvSide::Near)) = o.holds(p) {
+                out.push(Failed {
+                    inner,
+                    within: None,
+                    side,
+                });
+                continue;
+            }
         }
-        let within = alone
-            .iter()
-            .enumerate()
-            .skip(first_inner)
-            .find(|&(j, a)| j != inner && a.holds(p) == Some(UvSide::Inside))
-            .map(|(j, _)| j);
+        // Outside the domain a clockwise record answers Outside before testing winding,
+        // which holds() reverses to Inside. There we must still ask every candidate.
+        let within = if let Some((prefix, tree)) = &index
+            && domain.u.holds(p.x)
+            && domain.v.holds(p.y)
+        {
+            // Both searches include touching boxes. Only collect and sort the remaining
+            // hits if the first boxes yield no container.
+            looks.pay(prefix.len() as u64, &mut pay)?;
+            let early = prefix
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| b.contains_point(p, 0.0).then_some(first_inner + i));
+            let found = first_holding(&alone, early, inner, p, &mut pay)?;
+            if found.is_some() || tree.is_empty() {
+                found
+            } else {
+                collect(tree, p, &mut hits, &mut looks, &mut pay)?;
+                queried(hits.len());
+                let indices = hits.iter().map(|&i| first_inner + prefix.len() + i);
+                first_holding(&alone, indices, inner, p, &mut pay)?
+            }
+        } else {
+            first_holding(&alone, first_inner..alone.len(), inner, p, &mut pay)?
+        };
         if within.is_some() {
             out.push(Failed {
                 inner,
@@ -123,6 +239,61 @@ fn unnested<E>(
         }
     }
     Ok(out)
+}
+
+/// `hits` becomes the boxes of `tree` that hold `p`, their edges included, in order. Every box the
+/// walk looks at is paid for first, those of its nodes and those it leaves out too, and a hit once
+/// more, for the sorting.
+fn collect<E>(
+    tree: &BoxTree<Extent2d>,
+    p: Point2,
+    hits: &mut Vec<usize>,
+    looks: &mut Looks,
+    pay: &mut impl FnMut(Work) -> Result<(), E>,
+) -> Result<(), E> {
+    hits.clear();
+    let mut state = (looks, pay);
+    let walked = tree.visit_pruned(
+        &mut state,
+        |_, _| false,
+        |(looks, pay), b: &Extent2d| match looks.pay(1, *pay) {
+            Ok(()) => ControlFlow::Continue(b.contains_point(p, 0.0)),
+            Err(e) => ControlFlow::Break(e),
+        },
+        |(looks, pay), i| {
+            hits.push(i);
+            match looks.pay(1, *pay) {
+                Ok(()) => ControlFlow::Continue(()),
+                Err(e) => ControlFlow::Break(e),
+            }
+        },
+    );
+    if let ControlFlow::Break(e) = walked {
+        return Err(e);
+    }
+    hits.sort_unstable();
+    Ok(())
+}
+
+/// Ask in loop order, paying only for the containments up to and including the first hit.
+fn first_holding<E>(
+    alone: &[Alone],
+    indices: impl Iterator<Item = usize>,
+    inner: usize,
+    p: Point2,
+    pay: &mut impl FnMut(Work) -> Result<(), E>,
+) -> Result<Option<usize>, E> {
+    for j in indices {
+        if j != inner
+            && let Some(other) = alone.get(j)
+        {
+            pay(Work::Ask)?;
+            if other.holds(p) == Some(UvSide::Inside) {
+                return Ok(Some(j));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// One loop of a face as a face record of its own, and which way it turns.

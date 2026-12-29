@@ -22,6 +22,17 @@ Measures bodies: volume, area, centre and moments, by integrals over the faces.
 `volume` and `mass` give an estimate with a stated error. Where a proved bound is needed, use
 `enclose_volume`. Every measure is in millimetres and its powers.
 
+## Narrowing a trim gap
+
+For quadrature a charted spline can move with its chart to keep small offsets accurate.
+When the strip needs a tighter gap bound, the surface and edge are still in the original
+frame. On the same parameter interval the search uses that use's original trim. This lets
+`scx-surface` bound a matching spline one knot span at a time after checking its chart,
+parameter shift and curve. The requested width and handling of an unfinished search stay the
+same. That search compares and gathers the edge's whole spline first, however short the trim
+is: one point for every 128 poles is charged before it, and the search gets no more points
+than the caller has left.
+
 ## How it fits
 
 - Builds on [scx-num](../scx-num/README.md), [scx-nurbs](../scx-nurbs/README.md),

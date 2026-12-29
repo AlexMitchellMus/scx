@@ -86,7 +86,53 @@ impl PartialEq for Left {
 
 impl Eq for Left {}
 
+/// What one enclosure of `curve` over `[a, b]` reads: the knot spans of a net's that it meets.
+pub(crate) fn spans_met(curve: &Curve, a: f64, b: f64) -> u64 {
+    let Curve::Nurbs(n) = curve else {
+        return 1;
+    };
+    knots_met(n.knots(), a, b) as u64
+}
+
+/// The spans between `knots` that `[a, b]` meets, by a search.
+pub(crate) fn knots_met(knots: &[f64], a: f64, b: f64) -> usize {
+    let past = knots.partition_point(|&k| k <= a);
+    let to = knots.partition_point(|&k| k < b);
+    1 + to.saturating_sub(past)
+}
+
+/// The poles `curve` stores: what a copy of it in another frame reads.
+pub(crate) fn poles(curve: &Curve) -> usize {
+    match curve {
+        Curve::Nurbs(n) => n.points().len(),
+        _ => 0,
+    }
+}
+
+/// `[a, b]` in parts, in order, each an enclosure of `curve` over which reads no more than `most`
+/// knot spans or so (a knot repeated counts each time): one but for a long net's.
+pub(crate) fn parts(curve: &Curve, [a, b]: [f64; 2], most: usize) -> Vec<[f64; 2]> {
+    let mut out = Vec::new();
+    let mut from = a;
+    if let Curve::Nurbs(n) = curve {
+        let inner = n.knots().iter().copied().filter(|&k| a < k && k < b);
+        for k in inner.skip(most.saturating_sub(1)).step_by(most.max(1)) {
+            if k > from {
+                out.push([from, k]);
+                from = k;
+            }
+        }
+    }
+    out.push([from, b]);
+    out
+}
+
 impl Framed {
+    /// The curve, in the frame.
+    pub(crate) const fn curve(&self) -> &Curve {
+        &self.curve
+    }
+
     /// Edge `e` seen in `frame`; `None` for an edge with no curve, or not finite there.
     pub(crate) fn new(body: &Brep, e: EdgeId, frame: &Frame) -> Option<Self> {
         let EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {

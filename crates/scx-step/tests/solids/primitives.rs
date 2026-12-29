@@ -3,6 +3,7 @@
 
 use std::f64::consts::PI;
 
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 
 use super::*;
@@ -35,6 +36,69 @@ fn holds(record: &str, faces: usize, volume: f64, area: f64, centroid: [f64; 3])
 fn a_block() {
     let record = "BLOCK('NAME',#30,10.,20.,30.)";
     holds(record, 6, 6000.0, 2200.0, [5.0, 10.0, 15.0]);
+}
+
+/// Two imports of one file on one scratch and one budget: each is counted once, and there is nothing
+/// left after the second.
+#[test]
+fn two_blocks_on_one_budget() {
+    let records = PLAIN.records() + "#40=BLOCK('',#30,12.,20.,25.);";
+    let ex = exchange(&part(Unit::Mm, "#40", &records));
+    let opts = ReadOptions::default();
+    // Besides the check, the build reads one node and goes through the tree to join it.
+    let first = run(|cx| import(&ex, &opts, cx)).unwrap();
+    let full = first.built[0].findings.spent.work + 2;
+    let mut work = Budget::new(2 * full);
+    run(|cx| {
+        for used in [full, 2 * full] {
+            let got = cx.metered(&mut work, |cx| import(&ex, &opts, cx)).unwrap();
+            assert_eq!(got.built.len(), 1, "{:?}", got.unbuilt);
+            assert_eq!(got.built[0].findings.undecided, []);
+            assert_eq!(work.used(), used);
+        }
+    });
+}
+
+/// What a block takes is what its check spends, and one unit each for its node and for joining the
+/// tree. On any limit it reports no more than that limit where it is built; the check of it leaves the
+/// more undecided the less it has, and no limit takes away a body that a smaller one gives.
+#[test]
+fn a_block_on_every_budget() {
+    let records = PLAIN.records() + "#40=BLOCK('',#30,12.,20.,25.);";
+    let ex = exchange(&part(Unit::Mm, "#40", &records));
+    let read = scx_step::read(&ex, &ReadOptions::default()).unwrap();
+    let (doc, stop) = (Document::default(), Stop::new());
+    let build = |limit: u64| {
+        let settings = Settings::new().with_budget(limit);
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = scx_step::build(&ex, &read.bodies[0], &mut cx);
+        (
+            made.map(|b| (b.findings.undecided.len(), b.findings.spent.work)),
+            scratch.charged(),
+        )
+    };
+    let (whole, all) = build(u64::MAX);
+    let (undecided, spent) = whole.unwrap();
+    assert_eq!((undecided, all), (0, spent + 2));
+    let (exact, charged) = build(all);
+    assert_eq!((exact.unwrap(), charged), ((0, spent), all));
+    let mut open = Vec::new();
+    for limit in 0..all {
+        let (made, charged) = build(limit);
+        match made {
+            Ok((undecided, _)) => {
+                assert!(charged <= limit, "{charged} on {limit}");
+                open.push(undecided);
+            }
+            Err(why) => {
+                assert_eq!(why.kind(), ErrorKind::Exhausted, "{why}");
+                assert!(open.is_empty(), "{limit}: {why}");
+            }
+        }
+    }
+    assert!(open.is_sorted_by(|a, b| a >= b), "{open:?}");
+    assert!(open.last() > Some(&0), "{open:?}");
 }
 
 /// Of radius 5, 20 high, up from the centre of its lower face.

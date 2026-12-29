@@ -411,7 +411,14 @@ fn run_over(runs: &[Run], unread: f64) -> Option<Run> {
 /// Whether the two paths are one: the same uv at each parameter.
 fn same_piece(p: &Piece<'_>, q: &Piece<'_>) -> bool {
     let path = match (&p.path, &q.path) {
-        (Path::Curve { curve: c, sign: s }, Path::Curve { curve: d, sign: t }) => c == d && s == t,
+        (
+            Path::Curve {
+                curve: c, sign: s, ..
+            },
+            Path::Curve {
+                curve: d, sign: t, ..
+            },
+        ) => c == d && s == t,
         (Path::Segment { a, d }, Path::Segment { a: b, d: e }) => a == b && d == e,
         _ => false,
     };
@@ -1035,7 +1042,7 @@ impl Placement {
         };
         let axial = match (read(source), read(copy)) {
             (None, None) => None,
-            (Some(p), Some(q)) if p.id == q.id => {
+            (Some(p), Some(q)) if p.id == q.id && p.level == q.level => {
                 let (shift, turn) = off_frame(map, &p.frame, &q.frame);
                 let lever = (p.frame.origin() - Point3::ORIGIN).length();
                 out.motion = out.motion.covering(turn * UP, shift * UP, lever);

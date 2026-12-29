@@ -78,6 +78,10 @@ const PLAIN_WEIGHTS: core::ops::RangeInclusive<f64> = 1e-90..=1e90;
 /// parameter near the foot, and the foot is refused.
 const FOOT_REL: f64 = 1e-9;
 
+/// How many segments of a polyline [`linear`] reads for one unit of work, and between two looks at
+/// whether to stop.
+const BLOCK: usize = 64;
+
 const UNSUPPORTED: CurveError = CurveError::Unsupported(Unsupported::NurbsInversion);
 
 fn mid(x: Ivl) -> f64 {
@@ -162,24 +166,7 @@ impl Piece {
 
 /// The two halves of a Bezier curve's coefficients, by de Casteljau at 1/2.
 fn halves(c: &[Ivl]) -> (Vec<Ivl>, Vec<Ivl>) {
-    let half = Ivl::from(0.5);
-    // Each row leaves its first control in place for the left half.
-    // The remaining slots hold the next row. Keep the old value of
-    // each slot until its right neighbour has been read.
-    let mut lower = c.to_vec();
-    let mut upper = Vec::with_capacity(c.len());
-    let mut row = lower.as_mut_slice();
-    while let Some((first, rest)) = row.split_first_mut() {
-        let mut prev = *first;
-        for cell in rest.iter_mut() {
-            let next = *cell;
-            *cell = (prev + next) * half;
-            prev = next;
-        }
-        upper.push(prev);
-        row = rest;
-    }
-    upper.reverse();
+    let [lower, upper] = scx_num::de_casteljau::split_by(c, |&a, &b| (a + b) * Ivl::from(0.5));
     (lower, upper)
 }
 
@@ -584,23 +571,49 @@ impl Walk<'_> {
 /// # Errors
 ///
 /// [`Unsupported::NurbsInversion`] for a malformed curve and for such a foot.
-fn linear(curve: &NurbsCurve<3>, p: Point3, over: Extent1d) -> Result<Foot, CurveError> {
+///
+/// `more` is asked before each further [`BLOCK`] of segments, and of weights, is read.
+fn linear(
+    curve: &NurbsCurve<3>,
+    p: Point3,
+    over: Extent1d,
+    more: &mut dyn FnMut() -> Result<(), CurveError>,
+) -> Result<Foot, CurveError> {
     // perf: within these weights a stored numerator is its control point's to a rounding, or to
     // 1e-200 of a unit where it underflowed, and no product loses bits: the same segments, read
     // with no quotients, in a loop of their own.
-    let plain = |w: &[f64]| w.iter().all(|w| PLAIN_WEIGHTS.contains(w));
-    if curve.weights().is_none_or(plain) {
-        linear_by::<false>(curve, p, over)
+    let mut plain = true;
+    for (k, block) in curve
+        .weights()
+        .unwrap_or_default()
+        .chunks(BLOCK)
+        .enumerate()
+    {
+        if k > 0 {
+            more()?;
+        }
+        plain = block.iter().all(|w| PLAIN_WEIGHTS.contains(w));
+        if !plain {
+            break;
+        }
+    }
+    if plain {
+        linear_by::<false>(curve, p, over, more)
     } else {
-        linear_apart(curve, p, over)
+        linear_apart(curve, p, over, more)
     }
 }
 
 /// [`linear`] past [`PLAIN_WEIGHTS`].
 #[cold]
 #[inline(never)]
-fn linear_apart(curve: &NurbsCurve<3>, p: Point3, over: Extent1d) -> Result<Foot, CurveError> {
-    linear_by::<true>(curve, p, over)
+fn linear_apart(
+    curve: &NurbsCurve<3>,
+    p: Point3,
+    over: Extent1d,
+    more: &mut dyn FnMut() -> Result<(), CurveError>,
+) -> Result<Foot, CurveError> {
+    linear_by::<true>(curve, p, over, more)
 }
 
 /// [`linear`], with the products' exponents taken `APART` or not.
@@ -609,6 +622,7 @@ fn linear_by<const APART: bool>(
     curve: &NurbsCurve<3>,
     p: Point3,
     over: Extent1d,
+    more: &mut dyn FnMut() -> Result<(), CurveError>,
 ) -> Result<Foot, CurveError> {
     let knots = curve.knots();
     let points = curve.points();
@@ -628,6 +642,9 @@ fn linear_by<const APART: bool>(
     let q = [p.x, p.y, p.z];
     let mut best: Option<Foot> = None;
     for s in 1..points.len() {
+        if s > BLOCK && s % BLOCK == 1 {
+            more()?;
+        }
         let (Some(&a), Some(&b)) = (knots.get(s), knots.get(s + 1)) else {
             return Err(UNSUPPORTED);
         };
@@ -826,7 +843,8 @@ pub(crate) fn local_foot(
 }
 
 /// The nearest point of a degree-1 `curve` to `p` over `domain`, in closed form ([`linear`]):
-/// inside `domain` when it meets the curve's own, as [`invert`]. It takes no budget.
+/// inside `domain` when it meets the curve's own, as [`invert`]. `more` is asked before each
+/// further [`BLOCK`] of its segments is read.
 ///
 /// # Errors
 ///
@@ -835,6 +853,7 @@ pub(crate) fn invert_linear(
     curve: &NurbsCurve<3>,
     p: Point3,
     domain: Option<&Extent1d>,
+    more: &mut dyn FnMut() -> Result<(), CurveError>,
 ) -> Result<Inversion, CurveError> {
     if curve.degree() != 1 {
         return Err(UNSUPPORTED);
@@ -842,7 +861,7 @@ pub(crate) fn invert_linear(
     let Some((search, inside)) = range(curve, p, domain) else {
         return Ok(nan_foot());
     };
-    let foot = linear(curve, p, search)?;
+    let foot = linear(curve, p, search, more)?;
     Ok(if inside {
         Inversion::Inside(foot)
     } else {
@@ -852,7 +871,8 @@ pub(crate) fn invert_linear(
 
 /// The nearest point of `curve` to `p` over `domain` (`None`: the curve's own).
 ///
-/// A degree-1 curve is answered in closed form ([`linear`]); a higher degree by the search.
+/// A degree-1 curve is answered in closed form ([`linear`]), each further [`BLOCK`] of its
+/// segments, and of its weights, a unit of `budget`; a higher degree by the search.
 pub(crate) fn invert(
     curve: &NurbsCurve<3>,
     p: Point3,
@@ -862,7 +882,7 @@ pub(crate) fn invert(
 ) -> Result<Inversion, CurveError> {
     stop.check().map_err(|_| CurveError::Stopped)?;
     if curve.degree() == 1 {
-        return invert_linear(curve, p, domain);
+        return invert_linear(curve, p, domain, &mut || Search::tick(budget, stop));
     }
     let Some((search, inside)) = range(curve, p, domain) else {
         return Ok(nan_foot());
@@ -1249,7 +1269,7 @@ mod tests {
         let weights = Some(vec![f64::from_bits(3), f64::from_bits(5)]);
         let points = vec![[0.0; 3], [1.0, 0.0, 0.0]];
         let c = NurbsCurve::new(knots, points, weights).unwrap();
-        let foot = linear(&c, Point3::new(0.5, 1.0, 0.0), c.domain()).unwrap();
+        let foot = linear(&c, Point3::new(0.5, 1.0, 0.0), c.domain(), &mut || Ok(())).unwrap();
         assert!((foot.at - 0.375).abs() < 1e-15, "{foot:?}");
     }
 
@@ -1269,23 +1289,24 @@ mod tests {
             let own = c.point(m, Approach::Above).unwrap();
             assert!((own[0] - x).abs() < 1e-15, "{own:?}");
             for y in [0.0, 1.0] {
-                let foot = linear(&c, Point3::new(own[0], y, 0.0), c.domain()).unwrap();
+                let foot =
+                    linear(&c, Point3::new(own[0], y, 0.0), c.domain(), &mut || Ok(())).unwrap();
                 assert_eq!((foot.at, foot.distance), (m, y), "{x}: {foot:?}");
             }
             // the other way round it turns within the last rounding of its end: no parameter
             // is near the place, so there is no foot; the ends' own are there
             let c = curve(4.0, wa);
             for (x, foot) in [(1.0 - x, None), (-1.0, Some(0.0)), (2.0, Some(1.0))] {
-                let got = linear(&c, Point3::new(x, 1.0, 0.0), c.domain());
+                let got = linear(&c, Point3::new(x, 1.0, 0.0), c.domain(), &mut || Ok(()));
                 assert_eq!(got.ok().map(|f| f.at), foot, "{x}");
             }
         }
         // between two parameters the least double apart there is no foot either
         let c = curve(m, 4.0);
-        assert!(linear(&c, Point3::new(0.4, 0.0, 0.0), c.domain()).is_err());
+        assert!(linear(&c, Point3::new(0.4, 0.0, 0.0), c.domain(), &mut || Ok(())).is_err());
         // and the greatest weights, whose sum is past the greatest double
         let c = curve(1e308, 1.5e308);
-        if let Ok(foot) = linear(&c, Point3::new(0.6, 1.0, 0.0), c.domain()) {
+        if let Ok(foot) = linear(&c, Point3::new(0.6, 1.0, 0.0), c.domain(), &mut || Ok(())) {
             assert!((foot.at - 0.5).abs() < 1e-15, "{foot:?}");
         }
     }
@@ -1317,7 +1338,8 @@ mod tests {
                         };
                         assert!((own - x).abs() < 1e-15, "{w} {t}: {own}");
                         for y in [0.0, 1.0] {
-                            let foot = linear(c, Point3::new(own, y, 0.0), over).unwrap();
+                            let foot =
+                                linear(c, Point3::new(own, y, 0.0), over, &mut || Ok(())).unwrap();
                             assert!((foot.at - t).abs() <= 1e-14 * w, "{w} {t}: {foot:?}");
                             assert!((foot.distance - y).abs() < 1e-15, "{w} {t}: {foot:?}");
                         }
@@ -1327,7 +1349,7 @@ mod tests {
             // the same turn beside a knot at 1 is finer than a parameter there: no foot
             let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
             let c = NurbsCurve::new(k, points(), Some(vec![1.0, w])).unwrap();
-            assert!(linear(&c, Point3::new(0.5, 0.0, 0.0), c.domain()).is_err());
+            assert!(linear(&c, Point3::new(0.5, 0.0, 0.0), c.domain(), &mut || Ok(())).is_err());
         }
     }
 
@@ -1348,6 +1370,63 @@ mod tests {
         assert_eq!(share_of(8.0, [1.0, 1.0], [3.0, 1.0]), 2.0);
         assert_eq!(share_of(1e300, [m, 1.0], [1.0, 1.0]), 1e300 * m);
         assert_eq!(share_of(2.0 * m, [1.0, 1.0], [1.0, 1.0]), m);
+    }
+
+    /// The unit segment as a polyline of `n` equal spans, with these weights.
+    fn polyline(n: u32, weights: Option<Vec<f64>>) -> NurbsCurve<3> {
+        let at = |k: u32| f64::from(k) / f64::from(n);
+        let ends = [vec![0.0], (0..=n).map(at).collect(), vec![1.0]];
+        let points = (0..=n).map(|k| [at(k), 0.0, 0.0]).collect();
+        NurbsCurve::new(KnotVector::new(1, ends.concat()).unwrap(), points, weights).unwrap()
+    }
+
+    /// Each 64 segments of a polyline past the first 64 are a unit, paid before they are read, and
+    /// a stop between two such ends the search there. Its weights are paid for the same way.
+    #[test]
+    fn a_polyline_s_foot_is_paid_for_by_the_block() {
+        let end = Point3::new(1.0, 1.0, 0.0);
+        let look = |c: &NurbsCurve<3>, limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            (invert(c, end, None, &mut budget, stop), budget.used())
+        };
+        let go = Stop::new();
+        for (n, units) in [
+            (2, 0),
+            (64, 0),
+            (65, 1),
+            (128, 1),
+            (10_000, 156),
+            (20_000, 312),
+        ] {
+            let c = polyline(n, None);
+            let (foot, used) = look(&c, units, &go);
+            assert_eq!((foot.unwrap().foot().at, used), (1.0, units), "{n}");
+            if let Some(short) = units.checked_sub(1) {
+                let (foot, used) = look(&c, short, &go);
+                assert!(
+                    matches!(foot, Err(CurveError::Exhausted(_))),
+                    "{n}: {foot:?}"
+                );
+                assert_eq!(used, units, "{n}");
+            }
+        }
+        // (the weights are one more than the segments)
+        for (n, units) in [(63, 0), (64, 1), (65, 2), (128, 3)] {
+            let weighted = polyline(n, Some(vec![2.0; n as usize + 1]));
+            assert_eq!(look(&weighted, 100, &go).1, units, "{n}");
+        }
+        // a stop set once the search is under way
+        let (c, stop, mut budget) = (polyline(20_000, None), Stop::new(), Budget::new(1000));
+        let mut blocks = 0;
+        let foot = invert_linear(&c, end, None, &mut || {
+            blocks += 1;
+            if blocks == 100 {
+                stop.set();
+            }
+            Search::tick(&mut budget, &stop)
+        });
+        assert!(matches!(foot, Err(CurveError::Stopped)), "{foot:?}");
+        assert_eq!(budget.used(), 100);
     }
 
     #[test]

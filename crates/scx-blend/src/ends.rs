@@ -20,6 +20,7 @@
 //! parts the edge in two stored pieces that are one edge of the part. A blend of either piece
 //! covers both, in every style, and its ends are those of the two together ([`past_seams`]).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Warning, WarningKind};
@@ -33,7 +34,9 @@ use scx_num::math::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
 
+use crate::flat::Halt;
 use crate::insert::InsertError;
+use crate::opening::pay;
 use crate::plan::{Bend, BlendAsk, Character, Earlier, Reach};
 use crate::{BlendOptions, EdgeOverflow, PlanError, RollWhy, Size};
 
@@ -50,6 +53,11 @@ pub enum EndStyle {
     /// The blend stops at the end of the edge picked: square to it, or on the face across it
     /// ([`EndsNow`] tells which). Where only a support's seam parts the edge, the
     /// edge picked is all of it, over the seam.
+    ///
+    /// A wall across the end holds the blend on its whole plane, at every angle and also past where the
+    /// wall itself ends (Brett D193). Beside a shelf that leans over the edge at a small angle the blend so
+    /// fades in past the shelf's end, over the stations the shelf's plane is still within it, where
+    /// [`EndStyle::AsBefore`] has the whole section from the shelf's end on.
     Square,
     /// The blend's section at the end goes straight on along the edge's line, through the piece
     /// of stock it starts in, until that piece ends. It never follows the next edge.
@@ -115,6 +123,9 @@ pub struct BlendEnd {
     pub choice: EndChoice,
     /// What the rule before Brett's D166 did there, for the size and the options asked.
     pub old_rule: OldRule,
+    /// The piece of the edge that ends at `vertex`: `edge` itself, or the last one past the seams of a
+    /// support. What is read or built there is asked of it, and what is said names `edge`.
+    pub(crate) piece: EdgeId,
 }
 
 impl BlendEnd {
@@ -343,7 +354,11 @@ pub fn blend_ends(
     cx: &mut Cx<'_>,
 ) -> Result<Vec<BlendEnd>, InsertError> {
     let mut budget = cx.budget();
-    let out = ends_of(body, asks, opts, &mut budget, cx.stop);
+    // a chamfer by a radius ends as the chamfer of the distances it is built as
+    let out = crate::by_radius::read(body, asks, &mut budget, cx).and_then(|read| {
+        let asks = read.as_ref().map_or(asks, |r| r.asks.as_slice());
+        ends_of(body, asks, opts, &mut budget, cx.stop)
+    });
     cx.scratch.note_charged(budget.used());
     out
 }
@@ -483,6 +498,7 @@ fn ends_of(
             default,
             choice,
             old_rule,
+            piece: e,
         });
     }
     Ok(out)
@@ -517,7 +533,7 @@ struct Pieces {
 }
 
 /// Whether `o` is a seam of a face: both its sides are that face.
-fn own_seam(body: &Brep, o: EdgeId) -> bool {
+pub(crate) fn own_seam(body: &Brep, o: EdgeId) -> bool {
     body.edge(o).is_some_and(|x| {
         let of: Vec<FaceId> = x.fins().map(|f| f.face).collect();
         matches!(of[..], [a, b] if a == b)
@@ -1215,6 +1231,58 @@ fn not_read(e: EdgeId, cause: crate::TraceError) -> PlanError {
         crate::TraceError::Stopped => PlanError::Stopped,
         cause => PlanError::Read { edge: e, cause },
     }
+}
+
+/// `own` in the order [`own_style`] looks in, by edge and vertex, each end once: of an end listed again the first
+/// style stands. Asked once wherever a list comes in from outside or is made, before anything looks in it; a
+/// list in order already is only read.
+///
+/// # Errors
+///
+/// A spent budget or a stop: a unit for each end read, and for each a sort may move, once for each halving.
+pub(crate) fn in_order<'a>(
+    own: &'a [EndAt],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Cow<'a, [EndAt]>, Halt> {
+    let mut last = None;
+    let mut ordered = true;
+    for x in own {
+        pay(budget, stop)?;
+        ordered = last.is_none_or(|was| was < end_key(x));
+        if !ordered {
+            break;
+        }
+        last = Some(end_key(x));
+    }
+    if ordered {
+        return Ok(Cow::Borrowed(own));
+    }
+    let n = own.len() as u64;
+    let moves = n.saturating_mul(u64::from(n.ilog2()) + 1);
+    stop.check().map_err(|_| Halt::Stopped)?;
+    budget.charge(moves).map_err(Halt::Exhausted)?;
+    let mut out = own.to_vec();
+    // stable: the first of an end's styles stays the first
+    out.sort_by_key(end_key);
+    out.dedup_by_key(|x| end_key(x));
+    Ok(Cow::Owned(out))
+}
+
+const fn end_key(x: &EndAt) -> (EdgeId, VertexId) {
+    (x.edge, x.vertex)
+}
+
+/// Whether `own` is as [`in_order`] leaves it.
+pub(crate) fn is_in_order(own: &[EndAt]) -> bool {
+    own.is_sorted_by(|a, b| end_key(a) < end_key(b))
+}
+
+/// The style `own` has for an end of its own, its edge and its vertex: `own` as [`in_order`] leaves it, so that
+/// many such ends are not each looked for among all.
+pub(crate) fn own_style(own: &[EndAt], at: (EdgeId, VertexId)) -> Option<EndStyle> {
+    let i = own.binary_search_by_key(&at, end_key).ok()?;
+    own.get(i).map(|x| x.style)
 }
 
 /// The style asked at each end of the blend of `asks`, or the refusal of a style that can't be

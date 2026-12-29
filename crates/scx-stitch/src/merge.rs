@@ -225,7 +225,20 @@ fn defect() -> StitchError {
 /// `cx.doc`'s; [`StitchRefusal::NoSuchFace`] for a face the body does not hold;
 /// [`StitchError::Exhausted`] and [`StitchError::Cancelled`] from `cx`; and
 /// [`StitchError::Defect`] for the method's own failure (the merged draft did not finish).
+///
+/// What a merge that fails had spent is noted in the scratch
+/// ([`Scratch::unreported`](scx_brep::op::Scratch::unreported)).
 pub fn merge_faces(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Merged, StitchError> {
+    cx.own_budget(|budget, cx| merged_on(body, faces, budget, cx))
+}
+
+/// [`merge_faces`] on `budget`.
+fn merged_on(
+    body: &Brep,
+    faces: &[FaceId],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Merged, StitchError> {
     same_document(&[body], cx)?;
     let mut set: BTreeSet<FaceId> = BTreeSet::new();
     for &f in faces {
@@ -233,7 +246,6 @@ pub fn merge_faces(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Mer
             .ok_or(StitchError::Refused(StitchRefusal::NoSuchFace { face: f }))?;
         set.insert(f);
     }
-    let mut budget = cx.budget();
     let doc = *cx.doc;
     let approx = doc.resolution().approx().mm();
     let mut report = MergeReport::default();
@@ -278,7 +290,7 @@ pub fn merge_faces(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Mer
         cx.stop.check()?;
         let proved = match plane_pair(body, a, b, approx, &mut boxes) {
             Err(NotOneSurface::Kind) if !both_planes(body, a, b) => {
-                cover_pair(body, a, b, approx, &mut budget, cx.stop)?.map(|_| ())
+                cover_pair(body, a, b, approx, budget, cx.stop)?.map(|_| ())
             }
             r => r,
         };
@@ -293,6 +305,12 @@ pub fn merge_faces(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Mer
     let mut groups: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
     for f in sets.keys() {
         groups.entry(sets.root(f)).or_default().push(f);
+    }
+    // each face's edge of its first pair
+    let mut beside: BTreeMap<FaceId, EdgeId> = BTreeMap::new();
+    for (&(a, b), &e) in &pairs {
+        beside.entry(a).or_insert(e);
+        beside.entry(b).or_insert(e);
     }
     // Snap each member onto its group's plane: the group's least by geometry (not by id,
     // so the result does not depend on the order the body was built in).
@@ -311,7 +329,7 @@ pub fn merge_faces(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Mer
                 &pairs,
                 approx,
                 doc,
-                &mut budget,
+                budget,
                 cx.stop,
                 &mut report,
             )?;
@@ -337,10 +355,7 @@ pub fn merge_faces(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Mer
             if body.face(m).is_some_and(|f| *f.surface() == rep_surface) {
                 continue;
             }
-            let edge = pairs
-                .iter()
-                .find(|((a, b), _)| *a == m || *b == m)
-                .map_or(EdgeId::from_raw(0), |(_, &e)| e);
+            let edge = beside.get(&m).copied().unwrap_or(EdgeId::from_raw(0));
             if m != rep_id
                 && let Err(why) = plane_against(body, m, &rep_surface, approx, &mut boxes)
             {
@@ -376,7 +391,7 @@ pub fn merge_faces(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Mer
         &protected,
         approx,
         doc,
-        &mut budget,
+        budget,
         cx.stop,
         &mut report,
     )?;

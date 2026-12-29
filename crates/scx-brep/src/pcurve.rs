@@ -67,6 +67,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::{Ivl, round_up};
 use scx_num::math::EFF_ZERO;
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -2257,7 +2258,13 @@ fn common_ends(
         // on purpose (a tolerant vertex of a tangential cut, millimetres wide), not the two
         // roundings of one point, and stays as it is; within the zone a moved exact pcurve
         // stays within what the check allows it ([`reach`] of no bound).
-        let past = |m: &Option<(UseGeom, [Point2; 2], f64)>| m.as_ref().is_some_and(|m| m.2 > zone);
+        // A pcurve stands on its edge to the rounding of the numbers there alone, and the check
+        // measures both together, so that much of the zone is not the move's (PF11783: a pole and a
+        // corner merged `1e-5` apart, the moved end proved `4e-17` past the zone).
+        let o = surface.point(to);
+        let size = o.x.abs().max(o.y.abs()).max(o.z.abs());
+        let room = zone - rounding_of_copies(size).mm();
+        let past = |m: &Option<(UseGeom, [Point2; 2], f64)>| m.as_ref().is_some_and(|m| m.2 > room);
         if past(&a2) || past(&b2) {
             continue;
         }

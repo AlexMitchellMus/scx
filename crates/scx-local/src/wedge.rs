@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::PointClass;
 use scx_boolean::{BooleanError, BooleanOp};
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, Origin};
 use scx_curve::Curve;
 use scx_num::fmath;
@@ -362,11 +362,7 @@ pub(crate) fn heal_by_wedge(
     };
     let mut changes = done.changes;
     tool_faces_as(&mut changes, |g| side_face.get(&g).copied().flatten());
-    Ok(Some(Done::new(
-        done.body,
-        changes,
-        Report::empty(done.report.work),
-    )))
+    Ok(Some(Done::new(done.body, changes, done.report.kind())))
 }
 
 /// A Boolean's changes against a tool (operand 1) read as an edit of the body: a tool face

@@ -1511,6 +1511,121 @@ fn the_drawn_pmi_of_the_nist_files_writes_again() {
     }
 }
 
+/// A saved view belongs to the guide, both on its own and beside a solid in the same file.
+/// There is no callout to tie the drawing to the part.
+#[test]
+fn a_view_of_a_wireframe_only_part_maps_its_free_curve() {
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_step::write::{CurveSet, CurveUse};
+
+    let end = p(3.0, 4.0, 0.0);
+    let segment = Curve::Line(Line::through(Point3::ORIGIN, end).unwrap());
+    let guide = Part {
+        name: "Guide",
+        curves: vec![CurveSet {
+            name: "Path",
+            curves: vec![CurveUse {
+                name: "Lead",
+                curve: &segment,
+                range: Extent1d::new(0.0, 1.0).unwrap(),
+                reversed: false,
+            }],
+        }],
+        ..Part::default()
+    };
+    check_wire_view(std::slice::from_ref(&guide), 0, 0, end);
+
+    let solid = block([0.0; 3], [10.0, 8.0, 3.0]);
+    let parts = [
+        Part {
+            name: "Assembly",
+            children: vec![
+                Child::new(1, at([30.0, 0.0, 0.0])),
+                Child::new(2, at([0.0; 3])),
+            ],
+            ..Part::default()
+        },
+        Part {
+            name: "Block",
+            bodies: vec![Body::new("Solid", &solid)],
+            ..Part::default()
+        },
+        guide,
+    ];
+    check_wire_view(&parts, 2, 1, end);
+}
+
+fn check_wire_view(parts: &[Part<'_>], guide: usize, bodies: usize, end: Point3) {
+    use Ap242Edition::{First, Fourth, Second, Third};
+    use scx_step::write::plan;
+
+    for edition in [First, Second, Third, Fourth] {
+        let opts = WriteOptions::default()
+            .in_edition(edition)
+            .refusing_unwritable()
+            .drawing(all_of(guide));
+        let planned = run(|cx| plan(parts, 0, &opts, cx)).unwrap();
+        let written = run(|cx| write(parts, 0, &opts, cx)).unwrap();
+        assert_eq!((planned.edition, written.edition), (edition, edition));
+        assert_eq!(planned.omitted, written.omitted);
+        assert!(written.omitted.is_empty());
+        let (ex, imp) = read_drawn(&written.into_parts().0.text);
+        assert_eq!(imp.read.bodies.len(), bodies);
+        assert_eq!(imp.all_built().len(), bodies);
+        assert!(imp.unbuilt.is_empty());
+        let [set] = imp.curves.as_slice() else {
+            panic!("expected one curve set")
+        };
+        assert!(set.left_out.is_empty());
+        let [curve] = set.curves.as_slice() else {
+            panic!("expected one curve")
+        };
+        let [piece] = &*curve.pieces else {
+            panic!("expected one segment")
+        };
+        assert_eq!((set.name.as_str(), curve.name.as_str()), ("Path", "Lead"));
+        let [a, b] = piece.ends();
+        assert!(a.distance(Point3::ORIGIN) < 1e-10 && b.distance(end) < 1e-10);
+        let tree = &imp.read.products;
+        let [wire] = tree.curves.as_slice() else {
+            panic!("expected one placed set")
+        };
+        assert_eq!(wire.entity, set.entity);
+        assert_eq!(tree.parts[wire.part.unwrap()].name, "Guide");
+        assert_eq!(tree.placed.len(), bodies);
+        for placed in &tree.placed {
+            assert_eq!(
+                tree.parts[tree.instances[placed.instance].part].name,
+                "Block"
+            );
+        }
+        assert_eq!(
+            get(&ex, wire.representation).name(),
+            "GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION"
+        );
+
+        let (drawn, views) = back(&ex);
+        assert!(drawn.callouts.is_empty() && drawn.planes.is_empty());
+        let [saved] = views.views.as_slice() else {
+            panic!("expected one saved view")
+        };
+        assert_eq!((saved.name.as_str(), saved.at), ("All", camera()));
+        let model = views.model(saved.model).unwrap();
+        assert_eq!(model.representations, [wire.representation]);
+        let [owner] = callouts::instances_of(&ex, model.shape.unwrap(), tree)[..] else {
+            panic!("expected one instance of the guide")
+        };
+        assert_eq!(Some(tree.instances[owner].part), wire.part);
+        assert!(model.callouts.is_empty() && !model.global);
+        let global = views.models.iter().find(|m| m.global).unwrap();
+        assert_eq!(global.representations, model.representations);
+        let shown = views.shown(&ex, &imp.read, &imp.built);
+        assert_eq!(shown.len(), 2);
+        assert!(shown.values().all(|s| s.bodies.is_empty()));
+    }
+}
+
 /// A view shows a mesh as it shows a body: one that is all the part has, one beside a solid and
 /// one of the solid, each once. An identifier on the solid's record stays where it was.
 #[test]

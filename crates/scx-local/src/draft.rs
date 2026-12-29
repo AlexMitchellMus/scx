@@ -123,6 +123,7 @@ use scx_surface::{
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::motion::TANGENT_ANGLE;
+use crate::motion::{AtPlate, Tilt, Tilted, closing_end, stop_named, tilted};
 use crate::replace::{
     Finish, Known, ReplaceRefusal, ReplaceUnsupported, Trace, Work, absent, loops_hold_read,
     replace_open,
@@ -450,6 +451,8 @@ pub enum DraftUnsupported {
 /// One end of a right prism drafted until it reaches the other end is made as the prism clipped
 /// by the drafted plane, as [`move_faces`](crate::move_faces) makes a turned one (#741): a
 /// [`WarningKind::FaceUsedUp`] warning names each run of walls used up.
+/// The top of a block that stands on a plate, drafted below the plate's face, ends at that face and
+/// the plate stays whole ([`AtPlate::Stop`]); [`draft_faces_with`] takes the other choice too.
 ///
 /// The work in the report is the clip's, or the reading of round walls that may meet in a point at
 /// their cap (one unit a wall and an edge use, more where they do; `apex` module docs), the roof's
@@ -473,6 +476,24 @@ pub fn draft_faces(
     neutral: &Plane,
     pull: UnitVec3,
     angle: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Drafted>, LocalError> {
+    draft_faces_with(body, faces, neutral, (pull, angle), AtPlate::Stop, cx)
+}
+
+/// [`draft_faces`] by `angle` along `pull`, the flat top of a block that is drafted below the face of
+/// the plate it stands on going on from there as `at` says ([`AtPlate`]).
+///
+/// # Errors
+///
+/// As [`draft_faces`], and [`MoveUnsupported::StopAtPlate`](crate::MoveUnsupported::StopAtPlate)
+/// where stopping at the plate is not made.
+pub fn draft_faces_with(
+    body: &Brep,
+    faces: &[FaceId],
+    neutral: &Plane,
+    (pull, angle): (UnitVec3, f64),
+    at: AtPlate,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, LocalError> {
     if body.resolution() != cx.doc.resolution() {
@@ -514,7 +535,7 @@ pub fn draft_faces(
     cx.scratch.note_charged(spent);
     let done = read.and_then(|(made, kept, warnings)| {
         let done = cx.metered(&mut budget, |cx| {
-            draft_made(body, &kept, made, (neutral, pull, angle), &draft, cx)
+            draft_made(body, &kept, made, (neutral, pull, angle, at), &draft, cx)
         })?;
         Ok((done, warnings))
     });
@@ -600,7 +621,7 @@ fn draft_made(
     body: &Brep,
     faces: &[FaceId],
     made: Made,
-    (neutral, pull, angle): (&Plane, UnitVec3, f64),
+    (neutral, pull, angle, at): (&Plane, UnitVec3, f64, AtPlate),
     draft: &Pull,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, LocalError> {
@@ -617,9 +638,24 @@ fn draft_made(
         return Ok(Done::new(same, changes, Report::empty(0)));
     }
     let mut budget = cx.budget();
-    if angle != 0.0
-        && let Some(done) = crate::motion::closing_end(body, &made.0, cx, &mut budget)?
-    {
+    let mut stopping = None;
+    let ended = if angle == 0.0 {
+        None
+    } else if let Some(done) = closing_end(body, &made.0, cx, &mut budget)? {
+        Some(done)
+    } else {
+        let carried = budget.used();
+        let ended = tilted(body, &made.0, (Tilt::Draft, at), cx, &mut budget);
+        match ended.inspect_err(|_| cx.scratch.note_unreported(carried))? {
+            Tilted::Made(done) => Some(*done),
+            Tilted::Stopping(face) => {
+                stopping = Some(face);
+                None
+            }
+            Tilted::Plain => None,
+        }
+    };
+    if let Some(done) = ended {
         return Ok(done
             .say_used_up(body, faces, || {
                 cx.stop.check().map_err(|_| LocalError::Stopped)
@@ -628,11 +664,13 @@ fn draft_made(
     }
     let read = budget.used();
     if read == 0 {
-        return draft_around(body, faces, made, (neutral, pull, angle), draft, cx);
+        let made = draft_around(body, faces, made, (neutral, pull, angle, at), draft, cx);
+        return stop_named(made, stopping);
     }
     // What the reading cost comes off the next method's budget and goes into its report.
     let mut drafted = cx.metered(&mut budget, |cx| {
-        draft_around(body, faces, made, (neutral, pull, angle), draft, cx)
+        let made = draft_around(body, faces, made, (neutral, pull, angle, at), draft, cx);
+        stop_named(made, stopping)
     });
     if let Ok(done) = &mut drafted {
         done.report.work = done.report.work.saturating_add(read);
@@ -647,7 +685,7 @@ fn draft_around(
     body: &Brep,
     faces: &[FaceId],
     made: Made,
-    (neutral, pull, angle): (&Plane, UnitVec3, f64),
+    (neutral, pull, angle, at): (&Plane, UnitVec3, f64, AtPlate),
     draft: &Pull,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, LocalError> {
@@ -671,7 +709,7 @@ fn draft_around(
     let done = end.and_then(|end| {
         cx.metered(&mut budget, |cx| match end {
             Some(end) => draft_closed(body, &end, cx),
-            None => draft_open(body, faces, made, (neutral, pull, angle), draft, cx),
+            None => draft_open(body, faces, made, (neutral, pull, angle, at), draft, cx),
         })
     });
     if done.is_err() {
@@ -707,7 +745,7 @@ fn draft_open(
     body: &Brep,
     faces: &[FaceId],
     (with, moves, leans, fits): Made,
-    (neutral, pull, angle): (&Plane, UnitVec3, f64),
+    (neutral, pull, angle, at): (&Plane, UnitVec3, f64, AtPlate),
     draft: &Pull,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, LocalError> {
@@ -720,7 +758,7 @@ fn draft_open(
     let recesses = covered::choose(body, &with);
     if !recesses.is_empty() {
         return covered::build(body, &recesses, faces, cx, |b, cx| {
-            draft_faces(b, faces, neutral, pull, angle, cx)
+            draft_faces_with(b, faces, neutral, (pull, angle), at, cx)
         });
     }
     // The sides of a right prism may meet and consume its top: the roof route (`roof` module
@@ -757,7 +795,14 @@ fn draft_open(
             leans.into_iter().filter(|l| left(l.0)).collect(),
             fits.into_iter().filter(|f| left(f.0)).collect(),
         );
-        let next = draft_made(&done.body, &rest, made, (neutral, pull, angle), draft, cx)?;
+        let next = draft_made(
+            &done.body,
+            &rest,
+            made,
+            (neutral, pull, angle, at),
+            draft,
+            cx,
+        )?;
         let mut done = done.then(next);
         done.report.work = done.report.work.saturating_add(looked);
         return Ok(done);

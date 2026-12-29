@@ -126,12 +126,12 @@ fn settle_along(t: &mut Tables, changes: &Changes, reach: f64) {
     if left.along().is_empty() && carried.is_empty() {
         return;
     }
-    let became = |own: Origin, whole: Option<EdgeId>| {
+    let became = |e: EdgeId| {
+        let own = Origin::Edge(e);
         let made = changes.edges.created.iter();
-        let made = made.filter(move |(_, o)| o.iter().any(|&x| x == own));
-        let merged = changes.edges.merged.iter().filter(move |m| {
-            m.taken.contains(&own) || whole.is_some_and(|e| m.absorbed.contains(&e))
-        });
+        let made = made.filter(move |(_, o)| o.contains(own));
+        let merged = changes.edges.merged.iter();
+        let merged = merged.filter(move |m| m.taken.contains(&own) || m.absorbed.contains(&e));
         made.map(|x| x.0).chain(merged.map(|m| m.survivor))
     };
     let (edges, faces, adjacency) = (&t.edges, &t.faces, &t.adjacency);
@@ -151,17 +151,15 @@ fn settle_along(t: &mut Tables, changes: &Changes, reach: f64) {
         walls: x.walls.clone(),
         stood: None,
     };
-    let own = left.along().iter().map(|x| {
-        read(x, &|e| {
-            let now = became(Origin::Edge(e), Some(e));
-            core::iter::once(e).chain(now).collect()
-        })
-    });
+    let own = left
+        .along()
+        .iter()
+        .map(|x| read(x, &|e| core::iter::once(e).chain(became(e)).collect()));
     let theirs = carried.iter().map(|(k, x)| {
         read(x, &|e| {
             let onto = changes.edges.coincident.iter();
             let onto = onto.filter(|c| c.operand == *k && c.entity == e);
-            let now = became(Origin::Operand(*k, Entity::Edge(e)), None);
+            let now = changes.edges.from_operand(*k, e);
             onto.map(|c| c.onto).chain(now).collect()
         })
     });
@@ -1102,6 +1100,13 @@ impl Draft {
         &self,
     ) -> impl ExactSizeIterator<Item = Edge<'_, Drafting<'_>>> + DoubleEndedIterator + Clone {
         self.at().edges()
+    }
+
+    /// One past the highest edge id ever given: what a pass over the edges walks, the deleted
+    /// ones' slots included.
+    #[must_use]
+    pub fn edge_slots(&self) -> usize {
+        self.t.edges.slots()
     }
 
     /// The live vertices in id order.

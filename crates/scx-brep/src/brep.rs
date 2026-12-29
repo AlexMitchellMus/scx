@@ -599,6 +599,64 @@ impl Brep {
             .map(move |f| Finished::look(at.face(f)))
     }
 
+    /// [`faces_meeting`](Self::faces_meeting) for a caller that pays: each face is given to `found` as it is
+    /// come to, in no order to rely on, and no list is made. `pay` is told how many boxes or faces are
+    /// looked at next, before they are, those that turn out not to meet `b` too. The tree, where this is
+    /// its first read, is built before the first of them and not told: [`read_boxes_by`](Self::read_boxes_by)
+    /// pays for that.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives, which ends the walk.
+    pub fn walk_faces_meeting<E>(
+        &self,
+        b: Extent3d,
+        mut pay: impl FnMut(usize) -> Result<(), E>,
+        mut found: impl FnMut(Face<'_>),
+    ) -> Result<(), E> {
+        let at = self.at();
+        let boxes = self.cells.boxes(&self.t, self.resolution);
+        boxes.walk_meeting(b, &mut pay, &mut |f| found(Finished::look(at.face(f))))
+    }
+
+    /// Pays for the body's boxes and builds them, so that the searches after it only walk them: `pay` is
+    /// told, before each is read, of every slot of a face, edge or vertex (a freed one too), every loop and
+    /// use, the region and the surface of each face, the points of each edge's curve, and the tree. A net's
+    /// box is one read, told whole before it; the rest comes in steps. The sum is the same whether or not an
+    /// earlier read has built them.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives, which ends the reading.
+    pub fn read_boxes_by<E>(&self, mut pay: impl FnMut(usize) -> Result<(), E>) -> Result<(), E> {
+        crate::query::read_boxes_by(&self.t, &mut pay)?;
+        self.cells.boxes(&self.t, self.resolution);
+        Ok(())
+    }
+
+    /// Pays for the edges at each vertex ([`Vertex::edges`]) and finds them, so that the reads after it are
+    /// short: a unit for each slot of the tables they are found from, told before they are read and the same
+    /// whether or not an earlier read has found them.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives, which ends the reading.
+    pub fn read_stars_by<E>(&self, mut pay: impl FnMut(usize) -> Result<(), E>) -> Result<(), E> {
+        let t = &self.t;
+        let slots = [
+            t.vertices.slots(),
+            t.edges.slots(),
+            t.faces.slots(),
+            t.shells.slots(),
+            t.regions.slots(),
+        ];
+        for n in slots {
+            crate::content::in_blocks(n, &mut pay)?;
+        }
+        self.cells.adjacency(t);
+        Ok(())
+    }
+
     /// The face box tree [`faces_meeting`](Self::faces_meeting) walks, read-only: for a
     /// query that descends two bodies' trees together (research 74 §48). Built on first
     /// read.

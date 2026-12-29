@@ -5,7 +5,7 @@
 
 **Purpose:** Gear features: toothed bodies and splines made from `scx-teeth` outlines (research 86 §3, tasks `FE4` and `FE6c`; research 89).
 
-**Layer:** 6 · **Path:** `scx_gears` · **Depends on:** [`scx-bodyq`](scx-bodyq.md), [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md), [`scx-record`](scx-record.md), [`scx-teeth`](scx-teeth.md) · **Public items:** 78 (78 with a doc comment)
+**Layer:** 6 · **Path:** `scx_gears` · **Depends on:** [`scx-bodyq`](scx-bodyq.md), [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md), [`scx-record`](scx-record.md), [`scx-teeth`](scx-teeth.md) · **Public items:** 81 (81 with a doc comment)
 
 ### Entry-point functions
 
@@ -32,6 +32,9 @@
 | `scx_gears::Fill` | `enum Fill` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | What fills a tooth outline. |
 | `scx_gears::Fit` | `enum Fit` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | What the plan did with the size the caller gave. |
 | `scx_gears::Gear` | `struct Gear<'a>` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | A gear body: the wheel's outline extruded along `frame`'s z axis from `0` to `width`. |
+| `scx_gears::GearParams` | `struct GearParams` | [gear_record.rs](../../crates/scx-gears/src/gear_record.rs) | The inputs for rebuilding a `crate::Gear`. The application supplies the frame, including the direction of the first tooth, each time it builds the gear. |
+| `GearParams::new` | `const fn new(rack: InvoluteRack, form: GearForm, fill: Fill, width: f64, within: f64) -> Self` | [gear_record.rs](../../crates/scx-gears/src/gear_record.rs) | Keep the inputs as given. `crate::Canonical` saves finite numbers even when `Self::build` would refuse the rack or a size at the document's resolution. |
+| `GearParams::build` | `fn build<K: Kernel>(&self, frame: Frame, cx: &mut K::Cx<'_>) -> Result<ToothedBody<K>, ToothedError<K>>` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | Work out the teeth afresh and build the `gear` in the supplied frame. |
 | `scx_gears::Measure` | `enum Measure` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | A number the feature was given, for the causes that name it. |
 | `scx_gears::ParamError` | `type ParamError = scx_record::ParamError<Feature>` | [params.rs](../../crates/scx-gears/src/params.rs) | Why parameters did not encode or decode. |
 | `scx_gears::Place` | `enum Place` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | Where a spline is cut. |
@@ -124,6 +127,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_gears::Fill` | `Fill` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::Fit` | `Fit` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::Gear` | `Gear` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
+| `scx_gears::GearParams` | `GearParams` | [gear_record.rs](../../crates/scx-gears/src/gear_record.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::Kernel` | `Kernel` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::KernelError` | `KernelError` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::MAGIC` | `MAGIC` | [params.rs](../../crates/scx-gears/src/params.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |

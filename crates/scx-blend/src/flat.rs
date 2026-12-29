@@ -151,7 +151,7 @@ pub(crate) fn proved_plane(
 
 /// Pays for the first read of `f`'s box before it is made: one unit for each use, and one for each pole of its
 /// image, or of the 3-D spline its image is a chart of.
-fn pay_boundary(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+pub(crate) fn pay_boundary(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
     for u in f.uses() {
         pay(1 + u.geom().stored_points(), budget, stop)?;
     }
@@ -180,7 +180,7 @@ pub(crate) fn pay_wall(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<
 
 /// A box that holds all of `f` ([`Face::uv_reach_by`]), `paid` told of the refinement of its boundary
 /// ([`Face::uv_box_by`]) before what the reach reads of it.
-fn reach_paid(
+pub(crate) fn reach_paid(
     f: Face<'_>,
     mut paid: impl FnMut(u64) -> Result<(), Halt>,
 ) -> Result<Option<Extent2d>, Halt> {
@@ -890,7 +890,7 @@ fn plane_over(
 }
 
 /// [`plane_over`] with the proved bound.
-fn plane_bound_over(
+pub(crate) fn plane_bound_over(
     s: &Surface,
     over: &Extent2d,
     acc: Accuracy,
@@ -1119,6 +1119,8 @@ pub(crate) struct Flats {
     read: BTreeMap<FaceId, (usize, Option<Plane>)>,
     /// Nets read on planes given for them ([`Self::given`]), each with its natural normal.
     given: BTreeMap<FaceId, Plane>,
+    /// The loops of the faces read so far ([`crate::opening`]).
+    pub(crate) loops: crate::opening::Loops,
 }
 
 impl Flats {
@@ -1430,6 +1432,48 @@ impl Flats {
         }
         (with, first)
     }
+}
+
+/// The plane or cylinder a straight between-wall can use without moving any edge.
+/// Use the same whole-cover, side, seam and edge checks as [`Flats::wall`].
+pub(crate) fn straight_surface(
+    body: &Brep,
+    face: FaceId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Surface>, Halt> {
+    let Some(f) = body
+        .face(face)
+        .filter(|f| cx.promotes() && matches!(f.surface(), Surface::Nurbs(_)))
+    else {
+        return Ok(None);
+    };
+    let tol = cx.doc.resolution().approx();
+    let (Some(over), Some(acc)) = (cover(f), Accuracy::new(tol)) else {
+        return Ok(None);
+    };
+    let Some(s) = sided(f.surface(), &over, acc, UP_TO_CYLINDER, budget, cx.stop)? else {
+        return Ok(None);
+    };
+    let s = match s {
+        Surface::Plane(_) => s,
+        Surface::Cylinder(_) => {
+            let Some(turned) = turned_to(body, face, &s) else {
+                return Ok(None);
+            };
+            turned
+        }
+        _ => return Ok(None),
+    };
+    Ok(edges_stay(
+        f,
+        &s,
+        0.5 * tol.mm(),
+        body.resolution().zone(),
+        budget,
+        cx.stop,
+    )
+    .then_some(s))
 }
 
 /// Whether every edge of `f` is proved to stay within `tol` of `s`, a plane, cylinder or
@@ -2259,7 +2303,16 @@ pub(crate) fn put_on(
     walls: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes), LocalError> {
-    let mut budget = cx.budget();
+    put_on_under(body, walls, &mut cx.budget(), cx)
+}
+
+/// [`put_on`] on the caller's budget, shared with the proof and the filling.
+pub(crate) fn put_on_under(
+    body: &Brep,
+    walls: &[(FaceId, Surface)],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(Brep, Changes), LocalError> {
     let zone = body.resolution().zone();
     let tol = cx.doc.resolution().approx();
     let mut d = body.edit();
@@ -2279,17 +2332,10 @@ pub(crate) fn put_on(
             if exact_on_its_faces(&r) {
                 edge.accuracy = None;
             } else if let (Some(c), Some(tol)) = (left_of_a_proof(&r, zone), Accuracy::new(tol)) {
-                edge.accuracy = Some(Arc::new(stated_again(
-                    e,
-                    (&r, c),
-                    s,
-                    tol,
-                    &mut budget,
-                    cx.stop,
-                )));
+                edge.accuracy = Some(Arc::new(stated_again(e, (&r, c), s, tol, budget, cx.stop)));
             }
         }
-        d.write_pcurves_fitting(*face, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
+        d.write_pcurves_fitting(*face, cx.doc, cx.settings.proofs, budget, cx.stop)
             .map_err(|e| match e {
                 _ if cx.stop.is_set() => LocalError::Stopped,
                 PcurveWriteError::Fit {
@@ -2541,7 +2587,7 @@ fn edge_stays(before: &Brep, after: &Brep, edge: EdgeId, tol: f64) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_brep::{Document, UseGeom};
@@ -2600,12 +2646,9 @@ mod tests {
         whole_wall(f, acc, budget, stop)
     }
 
-    /// PF11516 (t2 1382H): a flat net between a cubic wave and the same wave a hair above it. Its boundary is
-    /// refined for far more than its stored numbers come to: their price alone, one unit more, or a grant
-    /// that ends in the refinement, or a stop there, ends the read with nothing kept, and a boundary read
-    /// before is paid for as one read now.
-    #[test]
-    fn a_thin_walls_boundary_is_paid_for_to_its_end() {
+    /// A flat net between a cubic wave and the same wave a hair above it, its boundary not read yet: that
+    /// is refined for far more than its stored numbers come to.
+    pub(crate) fn thin_wall() -> (Brep, FaceId) {
         let doc = Document::default();
         let settings = Settings::new();
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -2633,13 +2676,22 @@ mod tests {
         let made = scx_make::face(&plane, &scx_make::Bound::Region(region), &mut cx).unwrap();
         let id = made.faces;
         let over = made.body.face(id).unwrap().uv_box().unwrap();
-        let net = Arc::new(plane.to_nurbs(&over).unwrap());
-        let cold = || {
-            let mut fresh = made.body.edit();
-            fresh.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::clone(&net));
-            let done = fresh.finish_unoriented(&doc);
-            done.map_err(|u| u.cause).unwrap().0
-        };
+        let mut fresh = made.body.edit();
+        fresh.face_mut(id).unwrap().surface =
+            Surface::Nurbs(Arc::new(plane.to_nurbs(&over).unwrap()));
+        let done = fresh.finish_unoriented(&doc);
+        (done.map_err(|u| u.cause).unwrap().0, id)
+    }
+
+    /// PF11516 (t2 1382H): the boundary of [`thin_wall`]: its stored numbers'
+    /// price alone, one unit more, or a grant
+    /// that ends in the refinement, or a stop there, ends the read with nothing kept, and a boundary read
+    /// before is paid for as one read now.
+    #[test]
+    fn a_thin_walls_boundary_is_paid_for_to_its_end() {
+        let stop = Stop::new();
+        let id = thin_wall().1;
+        let cold = || thin_wall().0;
         let kept = |b: &Brep| b.face(id).unwrap().uv_box_is_read();
         let b = cold();
         let mut stored = Budget::unlimited();

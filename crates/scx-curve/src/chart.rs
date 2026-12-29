@@ -43,6 +43,7 @@
 
 use core::f64::consts::PI;
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -113,6 +114,17 @@ struct Local {
     x: Vec3,
     y: Vec3,
     z: Vec3,
+}
+
+/// The axes a 3-D curve's jet is given to [`OnChart::chart_jet`] in.
+#[derive(Debug, Clone, Copy)]
+enum Axes<T> {
+    /// The world's.
+    World,
+    /// The world's, with the point enclosed in the chart's too ([`OnChart::hull_local`]).
+    Hulled([T; 3]),
+    /// The chart's own.
+    Chart,
 }
 
 /// The shape the evaluator dispatches on, the sizes as plain numbers.
@@ -416,7 +428,30 @@ impl OnChart {
     #[must_use]
     pub fn jet_over<T: Trig, const D: usize>(&self, t: T, side: Approach) -> CurveJet2<D, T> {
         let o = self.chart.frame.origin();
-        self.shifted_jet(t, side, |at| self.curve.jet_about_over::<T, D>(at, side, o))
+        // Over a box a circle or an ellipse is read in the chart's own axes: through the world's
+        // each coordinate spans the curve's slant, and one that runs within a hair of a break all
+        // along (a bent pipe's rim on a corner of 2e-5 rad, beside the torus's own circle) met
+        // the break in every box down to a millionth of its length (PF11426).
+        let (lo, hi) = t.ends();
+        if lo < hi {
+            let (f, l) = (self.chart.local(), T::lift);
+            let to = |v: Vec3<T>| {
+                let at = |a: Vec3| v.x * l(a.x) + v.y * l(a.y) + v.z * l(a.z);
+                Vec3::new(at(f.x), at(f.y), at(f.z))
+            };
+            match &self.curve {
+                Curve::Circle(c) => {
+                    return self.shifted_jet(t, side, Axes::Chart, |s| c.jet_in_over(s, o, to));
+                }
+                Curve::Ellipse(c) => {
+                    return self.shifted_jet(t, side, Axes::Chart, |s| c.jet_in_over(s, o, to));
+                }
+                _ => {}
+            }
+        }
+        self.shifted_jet(t, side, Axes::World, |at| {
+            self.curve.jet_about_over::<T, D>(at, side, o)
+        })
     }
 
     /// As [`OnChart::jet_over`], the 3-D curve's jet at its parameter (`t` moved by the
@@ -430,7 +465,7 @@ impl OnChart {
         side: Approach,
         curve_jet: impl FnOnce(T) -> CurveJet<D, T>,
     ) -> CurveJet2<D, T> {
-        self.shifted_jet(t, side, |at| self.about(curve_jet(at)))
+        self.shifted_jet(t, side, Axes::World, |at| self.about(curve_jet(at)))
     }
 
     /// The 3-D curve's point less the chart's origin, in the chart's local axes (the frame's
@@ -480,18 +515,19 @@ impl OnChart {
     }
 
     /// [`OnChart::jet_through`] with the 3-D curve's jet about the chart's origin given by
-    /// `curve_jet`, at the curve's parameter.
+    /// `curve_jet`, in `axes`, at the curve's parameter.
     fn shifted_jet<T: Trig, const D: usize>(
         &self,
         t: T,
         side: Approach,
+        axes: Axes<T>,
         curve_jet: impl FnOnce(T) -> CurveJet<D, T>,
     ) -> CurveJet2<D, T> {
         if D + 1 > TERMS {
             return undefined_jet();
         }
         if self.shift == ParamShift::NONE {
-            return self.chart_jet(t, curve_jet(t), side, None);
+            return self.chart_jet(t, curve_jet(t), side, axes);
         }
         let l = T::lift;
         let k = l(self.shift.stretch());
@@ -502,7 +538,7 @@ impl OnChart {
             *d = *d * scale;
             scale = scale * k;
         }
-        self.chart_jet(at, c, side, None)
+        self.chart_jet(at, c, side, axes)
     }
 
     /// The 3-D curve's parameters over the pcurve's `[a, b]`: `[a, b]` itself unshifted,
@@ -521,12 +557,8 @@ impl OnChart {
     /// number on this pcurve's parameter.
     #[must_use]
     pub fn spans_over(&self, a: f64, b: f64) -> usize {
-        let Curve::Nurbs(n) = &self.curve else {
-            return 1;
-        };
-        let (ts, knots) = (self.curve_span(a, b), n.knots());
-        let past = knots.partition_point(|&k| k <= ts.lo);
-        1 + knots.partition_point(|&k| k < ts.hi).saturating_sub(past)
+        let ts = self.curve_span(a, b);
+        self.curve.spans_over(ts.lo, ts.hi)
     }
 
     /// An enclosure of the uv over `[a, b]`, `a < b`: the chart's inverse of the 3-D curve's
@@ -541,7 +573,7 @@ impl OnChart {
             point: self.curve.enclose_over(ta, tb),
             d: [],
         });
-        self.chart_jet::<Ivl, 0>(ts, c, Approach::Above, self.hull_local(ts))
+        self.chart_jet::<Ivl, 0>(ts, c, Approach::Above, self.hulled(ts))
             .point
     }
 
@@ -558,7 +590,8 @@ impl OnChart {
             point: self.curve.enclose_over(ts.lo, ts.hi),
             d: [],
         });
-        self.chart_jet::<Ivl, 0>(ts, c, Approach::Above, None).point
+        self.chart_jet::<Ivl, 0>(ts, c, Approach::Above, Axes::World)
+            .point
     }
 
     /// An enclosure of the uv and its first derivative over `[a, b]`, `a < b`, as
@@ -574,7 +607,7 @@ impl OnChart {
                 *d = *d * k;
             }
         }
-        self.chart_jet(ts, c, Approach::Above, self.hull_local(ts))
+        self.chart_jet(ts, c, Approach::Above, self.hulled(ts))
     }
 
     /// The 3-D curve's coordinates in the chart's frame over the curve's parameters `ts`,
@@ -611,6 +644,11 @@ impl OnChart {
         Some([f.x, f.y, f.z].map(|a| at(from, a) + at(along, a) * ts))
     }
 
+    /// The axes of [`OnChart::enclose_over`]'s jet over `ts`.
+    fn hulled(&self, ts: Ivl) -> Axes<Ivl> {
+        self.hull_local(ts).map_or(Axes::World, Axes::Hulled)
+    }
+
     /// [`OnChart::hull_local`] for a NURBS curve: the hull of the range's control points in
     /// the chart's frame, each point a box of its rounding.
     fn nurbs_local(&self, ts: Ivl) -> Option<[Ivl; 3]> {
@@ -644,7 +682,7 @@ impl OnChart {
         t: T,
         c: CurveJet<D, T>,
         side: Approach,
-        local: Option<[T; 3]>,
+        axes: Axes<T>,
     ) -> CurveJet2<D, T> {
         let n = D + 1;
         if n > TERMS {
@@ -656,15 +694,20 @@ impl OnChart {
         let mut x = [zero; TERMS];
         let mut y = [zero; TERMS];
         let mut z = [zero; TERMS];
-        let at = |v: Vec3<T>, a: Vec3| v.x * l(a.x) + v.y * l(a.y) + v.z * l(a.z);
-        let p0 = c.point.to_vec();
-        let boxed = [at(p0, f.x), at(p0, f.y), at(p0, f.z)];
+        let read = |v: Vec3<T>| {
+            let at = |a: Vec3| v.x * l(a.x) + v.y * l(a.y) + v.z * l(a.z);
+            match axes {
+                Axes::Chart => [v.x, v.y, v.z],
+                Axes::World | Axes::Hulled(_) => [at(f.x), at(f.y), at(f.z)],
+            }
+        };
+        let boxed = read(c.point.to_vec());
         // The frame's own enclosure is met with the box's: each holds the curve, and the
         // hull of a long range (a whole circle's corners at r·√2) can be wider than the box in
         // a coordinate the box keeps tight.
-        [x[0], y[0], z[0]] = match local {
-            None => boxed,
-            Some([ox, oy, oz]) => {
+        [x[0], y[0], z[0]] = match axes {
+            Axes::World | Axes::Chart => boxed,
+            Axes::Hulled([ox, oy, oz]) => {
                 let [bx, by, bz] = boxed;
                 [meet(ox, bx), meet(oy, by), meet(oz, bz)]
             }
@@ -674,9 +717,10 @@ impl OnChart {
             fact *= (k + 1) as f64;
             let i = k + 1;
             if let (Some(xs), Some(ys), Some(zs)) = (x.get_mut(i), y.get_mut(i), z.get_mut(i)) {
-                *xs = at(*d, f.x) / l(fact);
-                *ys = at(*d, f.y) / l(fact);
-                *zs = at(*d, f.z) / l(fact);
+                let [dx, dy, dz] = read(*d);
+                *xs = dx / l(fact);
+                *ys = dy / l(fact);
+                *zs = dz / l(fact);
             }
         }
         let (x, y, z) = (head(&x, n), head(&y, n), head(&z, n));
@@ -934,6 +978,24 @@ impl OnChart {
         let on_curve = Extent1d::new(self.shift.unapply(e.min()), self.shift.unapply(e.max()))
             .ok_or(CurveError::NotFinite(Part::Origin))?;
         self.with_shift(self.curve.restrict(on_curve)?, self.shift)
+    }
+
+    /// The pcurve's one piece over `[a, b]`, its parameter counted from `a`, where its 3-D curve
+    /// is a NURBS curve at its own parameter ([`NurbsCurve::piece_from`]); `None` otherwise. A
+    /// moved parameter's knots lie between its floats, so no piece ends on one of them.
+    ///
+    /// [`NurbsCurve::piece_from`]: scx_nurbs::NurbsCurve::piece_from
+    #[must_use]
+    pub fn piece_from(&self, a: f64, b: f64) -> Option<Self> {
+        let Curve::Nurbs(n) = &self.curve else {
+            return None;
+        };
+        if self.shift != ParamShift::NONE {
+            return None;
+        }
+        let curve = Curve::Nurbs(Arc::new(n.piece_from(a, b)?));
+        let over = Extent1d::new(self.over.min() - a, self.over.max() - a)?;
+        Self::new(curve, self.chart, over, self.reference).ok()
     }
 
     /// The same pcurve moved by `turns` whole periods in `u` and `v` (a coordinate with no
@@ -1591,6 +1653,47 @@ pub(crate) mod tests {
             assert!(got.x.hi - got.x.lo < 4e-5, "{k}: {got:?}");
             let jet = oc.enclose_jet_over(a, b);
             assert!(jet.point.x.hi - jet.point.x.lo < 4e-5, "{k}: {jet:?}");
+        }
+    }
+
+    #[test]
+    fn a_rim_a_hair_off_a_torus_s_circle_is_enclosed_beside_it() {
+        // PF11426: a pipe of radius 16.9 round a bend of radius 50, cut on the plane leaning
+        // 1.35e-5 rad to its own circle at the bend's start. Read through the world's box, every
+        // piece's u held the bend's start, a break of the torus, however short the piece.
+        let f = frame();
+        let kind = ChartKind::Torus { major: mm(50.0) };
+        let ch = chart(kind, Sense::Forward);
+        let lean = 1.35e-5;
+        let (centre, x) = (at(&f, 50.0, 0.0, 0.0), dir(&f, 1.0, lean, 0.0));
+        let e = Ellipse::new(
+            Frame::new(centre, dir(&f, lean, -1.0, 0.0), x).unwrap(),
+            mm(16.9 * (1.0 + lean * lean).sqrt()),
+            mm(16.9),
+            Sense::Forward,
+        )
+        .unwrap();
+        let oc = whole_turn(Curve::Ellipse(e), ch);
+        let (n, turn) = (256, 2.0 * PI);
+        for k in 0..n {
+            let (a, b) = (
+                turn * f64::from(k) / f64::from(n),
+                turn * f64::from(k + 1) / f64::from(n),
+            );
+            let t = Ivl::new(a, b);
+            let got = oc.jet_over::<Ivl, 1>(t, Approach::Above).point;
+            for i in 0..=8 {
+                let uv = oc.point(a + (b - a) * f64::from(i) / 8.0);
+                let inside = |x: Ivl, y: f64| x.lo <= y && y <= x.hi;
+                assert!(
+                    inside(got.x, uv.x) && inside(got.y, uv.y),
+                    "{k} {i}: {uv:?} outside {got:?}"
+                );
+            }
+            // The turn runs 16.9 lean (b - a) / 33.1 at most along it, in turns; with the
+            // quotient's rounding over the box, under three times that.
+            let most = 3.0 * 16.9 * lean * (b - a) / 33.1 / turn;
+            assert!(got.x.hi - got.x.lo < most, "{k}: {got:?} wider than {most}");
         }
     }
 

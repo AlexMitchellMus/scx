@@ -80,3 +80,37 @@ point a_touches_b_over_sides
   param nurbs off
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
+
+point over_first_foot
+  note The straight boss's foot, 10, runs onto the leaning one's round of 5: they meet in a sharp line. 24274.584016 by an integral of the higher of the two rings outside the kernels, which scx's body meets; solidcore refuses the first foot already, and such an overlap by itself (docs/12 foot-rounds-that-overlap-refused).
+  mode sample
+  param foot_a 5.0
+  param foot_b 10.0
+  param lean 6.5
+  param nurbs off
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":6,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point over_first_foot_9
+  note As over_first_foot with the second foot at 9: 24031.535640 by the same integral.
+  mode sample
+  param foot_a 5.0
+  param foot_b 9.0
+  param lean 6.5
+  param nurbs off
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":6,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point over_first_foot_nurbs
+  note NURBS twin of over_first_foot. solidcore refuses the first foot. scx refuses the second on NURBS faces past the plate's sides, as at every size there.
+  row PF9922
+  mode sample
+  param foot_a 5.0
+  param foot_b 10.0
+  param lean 6.5
+  param nurbs on
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":6,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF9922 verdict right=analytic
+  equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs

@@ -303,15 +303,26 @@ fn small(moved: f64, turned: bool) -> Vec<Segment> {
     out
 }
 
-/// 20 along x, then a corner into an arc of radius 12 that leaves along z: bending on in the
-/// corner's plane, or out of it.
+/// 20 along x, then a corner into an arc that leaves along z: of radius 12 out of the corner's
+/// plane, or bending on in it, of radius 1200, so that the runs meet on the mitre plane but for
+/// 1e-7 of the volume (PF10913).
 fn cornered(out: bool) -> Path {
-    let at = Point3::new(20.0, 0.0, 0.0);
-    let (centre, axis) = if out {
-        (Point3::new(20.0, -12.0, 0.0), Vec3::new(1.0, 0.0, 0.0))
+    if out {
+        let axis = Vec3::new(1.0, 0.0, 0.0);
+        into_arc(Point3::new(20.0, -12.0, 0.0), axis, 1.2)
     } else {
-        (Point3::new(32.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0))
-    };
+        bending(1200.0)
+    }
+}
+
+/// [`cornered`]'s line and an arc of `radius` that bends on in the corner's plane, 14.4 long.
+fn bending(radius: f64) -> Path {
+    let axis = Vec3::new(0.0, 1.0, 0.0);
+    into_arc(Point3::new(20.0 + radius, 0.0, 0.0), axis, 14.4 / radius)
+}
+
+fn into_arc(centre: Point3, axis: Vec3, angle: f64) -> Path {
+    let at = Point3::new(20.0, 0.0, 0.0);
     let pieces = [
         Piece::Line {
             from: Point3::ORIGIN,
@@ -321,7 +332,7 @@ fn cornered(out: bool) -> Path {
             centre,
             axis: axis.normalized().unwrap(),
             start: at,
-            angle: 1.2,
+            angle,
         },
     ];
     Path::new(&pieces, Document::default().resolution()).unwrap()
@@ -393,6 +404,7 @@ fn swept(
     let frame = PathFrame::Shaped(Shape::PLAIN);
     let cx = &mut PlainCx::new();
     let made = sweep_joined(&region, joins, &across(), path, &frame, &mut cx.cx(&doc)).unwrap();
+    crate::sweep_corner_beside_arc::assert_cut_flat(path, &made.faces.warnings);
     (region, made.body, made.faces)
 }
 
@@ -445,6 +457,27 @@ fn what_is_left_past_a_corner_is_at_the_segment_given() {
         let ((n, got), (whole, want)) = (of(MOVED), of(0.0));
         assert_eq!([n, whole], [6, 5]);
         same_leads(&got, &want, (1, arc));
+    }
+}
+
+/// A thin elliptical bar standing mostly to one side of its path, past a corner into an arc of any
+/// radius (PF11426). The volumes are the closed form's: a point `d` to the inside of the corner goes
+/// along the line to where that meets the circle `r + d` and round from there, one to the outside
+/// `d` farther along each straight side, summed over the profile. The bar's ellipse seemed to reach
+/// back over the start of its own arc by the resolution, so its lead was swept alone and the two runs
+/// were united on the walls they share, which was refused at 100 and 1200.
+#[test]
+fn a_thin_elliptical_bar_past_a_corner_is_built_at_every_radius() {
+    for (radius, want) in [
+        (12.0, 111.221_146_594_2),
+        (100.0, 112.111_136_157_4),
+        (1200.0, 112.222_334_980_4),
+    ] {
+        for turned in [false, true] {
+            let (_, body, _) = swept(small(0.0, turned), Vec::new(), &[], &bending(radius));
+            volume(&body, want);
+            solid(&body);
+        }
     }
 }
 

@@ -14,6 +14,8 @@
 
 use core::f64::consts::{PI, TAU};
 
+use std::collections::BTreeSet;
+
 use scx_bodyq::{
     BodyqError, BodyqRefusal, Bore, Equivalence, NotPrism, Piece, Recognition, Slot, StackOptions,
     Why, bores, classify_point, hole_stacks, prism_equivalent, prism_section, stack_bores,
@@ -1090,6 +1092,901 @@ fn a_bore_far_along_the_axis_holds_no_slot() {
     assert_eq!(s.stacks.len(), 1, "{s:?}");
     assert_eq!(s.stacks[0].layers.len(), 2, "{s:?}");
     assert_eq!(s.lone.len(), 1, "{s:?}");
+}
+
+/// [`hole`], its axis tilted by `tilt` (the tangent) towards x and y.
+fn tilted(point: [f64; 3], t: [f64; 2], tilt: [f64; 2]) -> Bore {
+    Bore {
+        axis: Vec3::new(tilt[0], tilt[1], 1.0).normalized().unwrap(),
+        ..hole(point, t, 5.0)
+    }
+}
+
+/// Two holes whose axes part by a tenth of the tolerance over their depth are one line wherever
+/// they lie: beside the origin, half a metre and ten metres off it, and beside or far from the
+/// other holes of the design. Past the tolerance they are none, there as here.
+#[test]
+fn a_slight_tilt_is_one_line_wherever_the_holes_lie() {
+    for x in [0.0, 500.0, -500.0, 10_000.0] {
+        for far in [None, Some(0.0), Some(-3000.0)] {
+            for (tilt, one) in [(0.0, true), (0.001, true), (0.009, true), (0.011, false)] {
+                for toward in [[tilt, 0.0], [0.0, -tilt]] {
+                    let a = hole([x, 40.0, 0.0], [0.0, 10.0], 5.0);
+                    let b = tilted([x, 40.0, 10.0], [0.0, 10.0], toward);
+                    let mut first = vec![a];
+                    first.extend(far.map(|f| hole([f, 900.0, 70.0], [0.0, 3.0], 4.0)));
+                    let s = stacks(&[&first, &[b]], &opts());
+                    let what = format!("x {x}, another at {far:?}, tilt {toward:?}");
+                    assert_eq!(s.stacks.len(), usize::from(one), "{what}: {s:?}");
+                    if let [st] = s.stacks.as_slice() {
+                        assert!(close(st.grip, 20.0, 1e-2), "{what}: {st:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The stacks of a design don't depend on where it lies: columns of holes, some off their line by
+/// a little or tilted a little, about as much as the tolerance or a tenth of it, have the same
+/// layers after a move, and those that comparing every two holes gives.
+#[test]
+fn stacks_do_not_change_when_the_design_moves() {
+    let mut rng = scx_base::hash::Rng::new(11);
+    let mut some = |to: f64| to * rng.next_signed_unit();
+    for round in 0..40 {
+        let off = [0.02, 0.1][round % 2];
+        let columns: Vec<[f64; 2]> = (0..12).map(|_| [some(200.0), some(200.0)]).collect();
+        let mut bodies: Vec<Vec<Bore>> = Vec::new();
+        for layer in 0..3 {
+            let z = 8.0 * f64::from(layer);
+            bodies.push(
+                columns
+                    .iter()
+                    .map(|c| {
+                        let at = [c[0] + some(off), c[1] + some(off), z];
+                        tilted(at, [0.0, 8.0], [some(off / 8.0), some(off / 8.0)])
+                    })
+                    .collect(),
+            );
+        }
+        let layers = |by: [f64; 3]| -> BTreeSet<Vec<(usize, usize)>> {
+            let moved: Vec<Vec<Bore>> = bodies
+                .iter()
+                .map(|bs| {
+                    let by = Vec3::new(by[0], by[1], by[2]);
+                    let one = |b: &Bore| Bore {
+                        point: b.point + by,
+                        ..*b
+                    };
+                    bs.iter().map(one).collect()
+                })
+                .collect();
+            let of: Vec<&[Bore]> = moved.iter().map(Vec::as_slice).collect();
+            let all = stacks(&of, &opts()).stacks;
+            all.iter()
+                .map(|s| s.layers.iter().map(|l| (l.body, l.bore)).collect())
+                .collect()
+        };
+        // Each column by itself, about the origin, where its few holes are all compared.
+        let mut want = BTreeSet::new();
+        for (k, c) in columns.iter().enumerate() {
+            let back = Vec3::new(-c[0], -c[1], 0.0);
+            let alone: Vec<Bore> = bodies
+                .iter()
+                .map(|bs| Bore {
+                    point: bs[k].point + back,
+                    ..bs[k]
+                })
+                .collect();
+            let of: Vec<&[Bore]> = alone.iter().map(std::slice::from_ref).collect();
+            for s in stacks(&of, &opts()).stacks {
+                want.insert(s.layers.iter().map(|l| (l.body, k)).collect::<Vec<_>>());
+            }
+        }
+        for by in [[0.0; 3], [500.0, -300.0, 800.0], [-20_000.0, 7.0, 90_000.0]] {
+            assert_eq!(layers(by), want, "round {round}, moved by {by:?}");
+        }
+    }
+}
+
+/// Two holes at the limit of `axis_tolerance` stack or not by themselves, wherever a third one is:
+/// it moves the middle the holes are looked for from, and with it which of the two finds the other.
+#[test]
+fn a_hole_elsewhere_changes_no_stack() {
+    let mut rng = scx_base::hash::Rng::new(5);
+    let mut some = |to: f64| to * rng.next_signed_unit();
+    let mut stacked = 0;
+    for round in 0..4000 {
+        // The second hole leans, so that its far end is about the tolerance off.
+        let lean = 0.04 + some(0.01);
+        let a = hole([0.0; 3], [0.0, 1.0], 5.0);
+        let b = tilted(
+            [0.1001 - 2.0 * lean + some(1e-4), 0.0, 1.0],
+            [0.0, 2.0],
+            [lean, 0.0],
+        );
+        let pair = stacks(&[&[a], &[b]], &opts()).stacks.len();
+        stacked += pair;
+        for far in [
+            [100.0, 0.0, 150.0],
+            [-7.0, 40.0, -900.0],
+            [some(3e3), some(3e3), some(3e3)],
+        ] {
+            let c = hole(far, [0.0, 1.0], 5.0);
+            let s = stacks(&[&[a], &[b], &[c]], &opts());
+            assert_eq!(s.stacks.len(), pair, "round {round}, {b:?} beside {far:?}");
+        }
+    }
+    assert!((1000..3000).contains(&stacked), "{stacked} of 4000 stack");
+}
+
+/// Holes so far out that the square of their distance is no number are looked for as well.
+#[test]
+fn holes_past_the_square_root_of_the_largest_number_stack() {
+    // the last with a distance past the largest number, though each coordinate is one
+    for (x, y) in [(1e150, 0.0), (1e155, 0.0), (1e300, 0.0), (1.3e308, 1.3e308)] {
+        for z in [0.0, 5.0] {
+            let (a, b) = (
+                hole([x, y, 0.0], [0.0, 5.0], 5.0),
+                hole([x, y, 5.0], [0.0, 5.0], 5.0),
+            );
+            let near = hole([0.0, 0.0, z], [0.0, 5.0], 5.0);
+            let s = stacks(&[&[a], &[b]], &opts());
+            assert_eq!((s.stacks.len(), s.lone.len()), (1, 0), "at {x} {y}");
+            let s = stacks(&[&[a], &[near], &[b]], &opts());
+            assert_eq!(
+                (s.stacks.len(), s.lone.len()),
+                (1, 1),
+                "at {x} {y}, one near"
+            );
+        }
+    }
+}
+
+/// One hole at the far end of the numbers takes no stack from the holes elsewhere, and a pair out
+/// there is a stack too, also where the pair's lines have no foot that is a number.
+#[test]
+fn a_hole_at_the_far_end_of_the_numbers_changes_no_stack() {
+    let (a, b) = (
+        hole([0.0; 3], [0.0, 1.0], 5.0),
+        hole([0.0, 0.0, 1.0], [0.0, 2.0], 5.0),
+    );
+    for x in [1e300, 1.4e308, 1.79e308] {
+        let c = hole([x, x, 0.0], [0.0, 2.0], 5.0);
+        let s = stacks(&[&[a], &[b], &[c]], &opts());
+        assert_eq!((s.stacks.len(), s.lone.len()), (1, 1), "third at {x}");
+        for axis in [up(), Vec3::new(1.0, 1.0, 1.0).normalized().unwrap()] {
+            let at = |x: f64, t: [f64; 2]| Bore {
+                axis,
+                ..hole([x, x, x], t, 5.0)
+            };
+            let (c, d) = (at(x, [0.0, 5.0]), at(x, [5.0, 10.0]));
+            let s = stacks(&[&[c], &[d]], &opts());
+            assert_eq!((s.stacks.len(), s.lone.len()), (1, 0), "pair at {x}");
+            let s = stacks(&[&[c], &[a], &[d], &[b]], &opts());
+            assert_eq!((s.stacks.len(), s.lone.len()), (2, 0), "pairs at {x} and 0");
+            let s = stacks(&[&[c], &[at(-x, [0.0, 5.0])], &[d]], &opts());
+            assert_eq!(
+                (s.stacks.len(), s.lone.len()),
+                (1, 1),
+                "pair at {x}, one at -x"
+            );
+        }
+    }
+}
+
+/// Which of two holes comes first does not decide whether they stack: each one's own ends are held
+/// to the other's line. The first pair's far end is 0.10004 off, by its own lean over 0.1.
+#[test]
+fn two_holes_stack_or_not_in_either_order() {
+    let one = |a: Bore, b: Bore| stacks(&[&[a], &[b]], &opts()).stacks.len();
+    let a = hole([0.0; 3], [0.0, 1.0], 5.0);
+    let b = tilted(
+        [0.020_103_923_302_256_854, 0.0, 1.0],
+        [0.0, 2.0],
+        [0.04, 0.0],
+    );
+    assert_eq!((one(a, b), one(b, a)), (0, 0));
+    let mut rng = scx_base::hash::Rng::new(7);
+    let mut some = |to: f64| to * rng.next_signed_unit();
+    let mut stacked = 0;
+    for round in 0..4000 {
+        let lean = 0.04 + some(0.01);
+        let far = 0.1 + some(1e-4);
+        let cos = 1.0 / fmath::hypot(lean, 1.0);
+        let b = tilted([far - 2.0 * lean * cos, 0.0, 1.0], [0.0, 2.0], [lean, 0.0]);
+        let both = (one(a, b), one(b, a));
+        assert_eq!(both.0, both.1, "round {round}, {b:?}");
+        assert_eq!(both.0, usize::from(far <= 0.1), "round {round}, {far} off");
+        stacked += both.0;
+    }
+    assert!((1000..3000).contains(&stacked), "{stacked} of 4000 stack");
+}
+
+/// Two holes that share a line and an end are a stack however far along the line they lie, in
+/// either order and with either's axis turned round; beside the line by more than the tolerance
+/// they are none.
+#[test]
+fn two_holes_far_along_a_slanted_line_stack() {
+    for along in [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0]] {
+        let axis = Vec3::new(along[0], along[1], along[2])
+            .normalized()
+            .unwrap();
+        // square to each of the three
+        let beside = Vec3::new(1.0, -1.0, 0.0).normalized().unwrap();
+        let beside = if along[1] == 0.0 { UnitVec3::Y } else { beside };
+        for h in [
+            0.0,
+            f64::from(1_u32 << 24),
+            fmath::powi(2.0, 48),
+            fmath::powi(2.0, 49),
+        ] {
+            for (off, one) in [(0.0, 1), (0.09, 1), (0.11, 0), (-3.0, 0)] {
+                let at = |by: f64, t: [f64; 2]| Bore {
+                    point: (*beside * by).to_point(),
+                    axis,
+                    ..hole([0.0; 3], t, 4.0)
+                };
+                let turned = |b: Bore| Bore {
+                    axis: -b.axis,
+                    t: [-b.t[1], -b.t[0]],
+                    ..b
+                };
+                let (a, b) = (at(0.0, [h, h + 5.0]), at(off, [h + 5.0, h + 10.0]));
+                let elsewhere = hole([700.0, -300.0, 20.0], [0.0, 5.0], 4.0);
+                for (a, b) in [(a, b), (b, a), (a, turned(b)), (turned(b), a)] {
+                    let what = format!("{off} beside, {h} along {along:?}");
+                    let s = stacks(&[&[a], &[b]], &opts());
+                    assert_eq!(s.stacks.len(), one, "{what}");
+                    let s = stacks(&[&[a], &[elsewhere], &[b]], &opts());
+                    assert_eq!(s.stacks.len(), one, "{what}, a third hole elsewhere");
+                }
+            }
+        }
+    }
+}
+
+/// Two parallel holes whose lines are 0.102 mm apart are no stack at a tolerance of 0.1, however
+/// far out the second one's point is: the offset is a difference of products of 2^49, exact.
+#[test]
+fn a_small_offset_between_far_points_is_measured_exactly() {
+    let axis = Vec3::new(1.0, 1.0, 1.0).normalized().unwrap();
+    let big = fmath::powi(2.0, 49);
+    for (k, by, one) in [
+        (0.0, 0.0, 1),
+        (0.0, 0.125, 0),
+        (0.0, 0.25, 0),
+        (big / 2.0, 0.0, 1),
+        // 0.051 off
+        (big / 2.0, 0.0625, 1),
+        (big / 2.0, 0.125, 0),
+        (big / 2.0, 0.25, 0),
+        (big, 0.0, 1),
+        (big, 0.125, 0),
+        (big, 0.25, 0),
+        (big + 0.375, 0.0, 1),
+        (big + 0.375, 0.125, 0),
+        (big + 0.375, 0.25, 0),
+    ] {
+        let at = |point: [f64; 3], t: [f64; 2]| Bore {
+            axis,
+            ..hole(point, t, 4.0)
+        };
+        let long = 2.0 * (k + 10.0);
+        let (a, b) = (at([0.0; 3], [0.0, 5.0]), at([k + by, k, k], [-long, long]));
+        for pair in [[a, b], [b, a]] {
+            let s = stacks(&[&pair[..1], &pair[1..]], &opts());
+            assert_eq!(s.stacks.len(), one, "{by} beside at {k}");
+        }
+    }
+}
+
+/// The same with axes that differ in their last digits, whose drift over 2^49 mm is about the
+/// tolerance: the answer is that of the exact distances, `|w|^2 - (w . l)^2 / |l|^2`.
+#[test]
+fn a_far_drift_of_unequal_axes_is_measured_exactly() {
+    use scx_num::expansion::{Expansion, add3, difference3, dot3, scale3, vec3};
+    let mut rng = scx_base::hash::Rng::new(13);
+    let mut some = |to: f64| to * rng.next_signed_unit();
+    // the ends may lie anywhere along the line
+    let o = StackOptions::new(mm(1e6), mm(0.1)).unwrap();
+    let limit = Expansion::of(0.1).mul(&Expansion::of(0.1));
+    let near = |of: &Bore, line: &Bore| {
+        let l = vec3(*line.axis);
+        of.t.iter().all(|&t| {
+            let along = scale3(&vec3(*of.axis), &Expansion::of(t));
+            let w = add3(&difference3(of.point, line.point), &along);
+            let (ww, wl, ll) = (dot3(&w, &w), dot3(&w, &l), dot3(&l, &l));
+            ww.sub(&limit).mul(&ll).sub(&wl.mul(&wl)).sign() <= 0
+        })
+    };
+    let mut stacked = 0;
+    for round in 0..600 {
+        let base = Vec3::new(1.0 + some(0.5), 1.0 + some(0.5), 1.0 + some(0.5));
+        let ulps = Vec3::new(some(4e-16), some(4e-16), some(4e-16));
+        let far = fmath::powi(2.0, 47 + round % 3);
+        let one = |axis: Vec3, point: [f64; 3], t: [f64; 2]| Bore {
+            axis: axis.normalized().unwrap(),
+            ..hole(point, t, 4.0)
+        };
+        let a = one(base, [0.0; 3], [far, far + 5.0]);
+        let beside = [some(0.05), some(0.05), some(0.05)];
+        let b = one(base + ulps, beside, [far + 5.0, far + 10.0]);
+        let want = usize::from(near(&a, &b) && near(&b, &a));
+        stacked += want;
+        for pair in [[a, b], [b, a]] {
+            let s = stacks(&[&pair[..1], &pair[1..]], &o);
+            assert_eq!(s.stacks.len(), want, "round {round}: {pair:?}");
+        }
+    }
+    assert!((100..500).contains(&stacked), "{stacked} of 600 stack");
+}
+
+/// How far apart two holes are along their line is measured the same whichever comes first, also
+/// where one's own place on it rounds the gap away.
+#[test]
+fn a_gap_far_along_the_line_is_the_same_in_either_order() {
+    for k in [8.0, fmath::powi(2.0, 49)] {
+        for (gap, one) in [(0.0, 1), (0.031_25, 1), (0.0625, 0), (0.125, 0)] {
+            let a = hole([0.0; 3], [k - 5.0, k], 4.0);
+            let b = hole([0.0, 0.0, k], [gap, gap + 5.0], 4.0);
+            let turned = Bore {
+                axis: -b.axis,
+                t: [-gap - 5.0, -gap],
+                ..b
+            };
+            for pair in [[a, b], [b, a], [a, turned], [turned, a]] {
+                let s = stacks(&[&pair[..1], &pair[1..]], &opts());
+                assert_eq!(s.stacks.len(), one, "{gap} apart at {k}");
+            }
+        }
+    }
+    // Decimals a hair past the tolerance by their own rounding still touch.
+    let (a, b) = (
+        hole([0.0; 3], [0.0, 10.0], 4.0),
+        hole([0.0; 3], [10.05, 15.0], 4.0),
+    );
+    assert_eq!(stacks(&[&[a], &[b]], &opts()).stacks.len(), 1);
+    // Leaning holes, whose gap depends on whose axis it is measured along.
+    let mut rng = scx_base::hash::Rng::new(17);
+    let mut some = |to: f64| to * rng.next_signed_unit();
+    let mut stacked = 0;
+    for round in 0..2000 {
+        let a = tilted([0.0; 3], [0.0, 1.0], [some(0.03), some(0.03)]);
+        let z = 1.05 + some(2e-3);
+        let b = tilted([0.05, 0.0, z], [0.0, 1.0], [some(0.03), some(0.03)]);
+        let c = tilted([0.0, 0.03, 2.0 * z], [0.0, 1.0], [some(0.03), some(0.03)]);
+        let sets = |order: [usize; 3]| {
+            let of = order.map(|i| [a, b, c][i]);
+            let s = stacks(&[&of[..1], &of[1..2], &of[2..]], &opts());
+            let set = |s: &scx_bodyq::Stack| -> BTreeSet<usize> {
+                s.layers.iter().map(|l| order[l.body]).collect()
+            };
+            s.stacks.iter().map(set).collect::<BTreeSet<_>>()
+        };
+        let first = sets([0, 1, 2]);
+        stacked += first.len();
+        for order in [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            assert_eq!(sets(order), first, "round {round}, {order:?}");
+        }
+    }
+    assert!((500..1900).contains(&stacked), "{stacked} stacks of 2000");
+}
+
+/// Two holes with one extent, one of them measured from far off and so let out by a little more,
+/// and a third that only that one reaches: the three are the same stack in any order, with the
+/// line or any one of the holes turned round.
+#[test]
+fn holes_of_one_extent_reach_as_far_in_any_order() {
+    let turned = |b: Bore| Bore {
+        axis: -b.axis,
+        t: [-b.t[1], -b.t[0]],
+        ..b
+    };
+    for (k, gap, layers) in [
+        (8.0, 0.049, 3),
+        (8.0, 0.050_000_000_5, 2),
+        (8.0, 0.050_000_003, 2),
+        (2e6, 0.049, 3),
+        (2e6, 0.050_000_000_5, 3),
+        (2e6, 0.050_000_003, 2),
+    ] {
+        // the third before the two, and after them
+        for after in [false, true] {
+            let c = if after {
+                [7.0 + gap, 12.0]
+            } else {
+                [-3.0, 2.0 - gap]
+            };
+            // The second's walls also a hair short of the first's, less than it is let out by.
+            for short in [0.0, 2e-10] {
+                let all = [
+                    hole([0.0; 3], [2.0, 7.0], 4.0),
+                    hole([0.01, 0.0, k], [2.0 + short - k, 7.0 - short - k], 4.0),
+                    hole([0.0; 3], c, 4.0),
+                ];
+                for turn in 0..8 {
+                    let way = |i: usize| {
+                        if turn >> i & 1 == 1 {
+                            turned(all[i])
+                        } else {
+                            all[i]
+                        }
+                    };
+                    for order in [
+                        [0, 1, 2],
+                        [0, 2, 1],
+                        [1, 0, 2],
+                        [1, 2, 0],
+                        [2, 0, 1],
+                        [2, 1, 0],
+                    ] {
+                        let of = order.map(way);
+                        let s = stacks(&[&of[..1], &of[1..2], &of[2..]], &opts());
+                        let got: Vec<usize> = s.stacks.iter().map(|s| s.layers.len()).collect();
+                        let what =
+                            format!("{gap} at {k}, after {after}, {short}, {turn}, {order:?}");
+                        assert_eq!(got, [layers], "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The six orders of three.
+const ORDERS: [[usize; 3]; 6] = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+];
+
+/// The same hole with its axis given the other way round.
+fn about(b: Bore) -> Bore {
+    Bore {
+        axis: -b.axis,
+        t: [-b.t[1], -b.t[0]],
+        ..b
+    }
+}
+
+/// Which of `holes`, each of a body of its own, stack together: given in the order `order`, those
+/// whose bit in `turn` is set turned round.
+fn together(holes: &[Bore], order: &[usize], turn: usize) -> BTreeSet<BTreeSet<usize>> {
+    let way = |&i: &usize| {
+        if turn >> i & 1 == 1 {
+            about(holes[i])
+        } else {
+            holes[i]
+        }
+    };
+    let of: Vec<Bore> = order.iter().map(way).collect();
+    let bodies: Vec<&[Bore]> = of.iter().map(std::slice::from_ref).collect();
+    let s = stacks(&bodies, &opts());
+    let set = |s: &scx_bodyq::Stack| s.layers.iter().map(|l| order[l.body]).collect();
+    s.stacks.iter().map(set).collect()
+}
+
+/// Whether two holes stack, which neither their order nor the way round of either decides.
+fn pair_stacks(a: Bore, b: Bore) -> bool {
+    let first = together(&[a, b], &[0, 1], 0);
+    for order in [[0, 1], [1, 0]] {
+        for turn in 0..4 {
+            let got = together(&[a, b], &order, turn);
+            assert_eq!(got, first, "{order:?}, turned {turn}: {a:?} and {b:?}");
+        }
+    }
+    !first.is_empty()
+}
+
+/// Asserts that three holes stack as their pairs do, each by itself, in every order and with any of
+/// them turned round, and returns which pairs do: the first two, the first and third, and the last.
+fn as_their_pairs(holes: &[Bore; 3]) -> [bool; 3] {
+    let [a, b, c] = *holes;
+    let pairs = [pair_stacks(a, b), pair_stacks(a, c), pair_stacks(b, c)];
+    let of = |all: &[usize]| BTreeSet::from([all.iter().copied().collect::<BTreeSet<usize>>()]);
+    let want = match pairs {
+        [false, false, false] => BTreeSet::new(),
+        [true, false, false] => of(&[0, 1]),
+        [false, true, false] => of(&[0, 2]),
+        [false, false, true] => of(&[1, 2]),
+        _ => of(&[0, 1, 2]),
+    };
+    for order in ORDERS {
+        for turn in 0..8 {
+            let got = together(holes, &order, turn);
+            assert_eq!(
+                got, want,
+                "{pairs:?} in {order:?}, turned {turn}: {holes:?}"
+            );
+        }
+    }
+    pairs
+}
+
+/// Two leaning holes whose gap is under `touching` along the one's axis and over it along the
+/// other's: they stack whichever way round either is given, with or without a third hole on the
+/// first one's line a hundred millimetres off, which stays by itself.
+#[test]
+fn a_gap_between_leaning_holes_is_the_same_whichever_way_round() {
+    let a = hole([0.0; 3], [0.0, 5.0], 4.0);
+    let c = hole([0.0, 0.0, -100.0], [0.0, 3.0], 4.0);
+    // 5.0501 along the second's axis is 5.04994 along the first's
+    for (s, one) in [(5.049, true), (5.0501, true), (5.051, false)] {
+        let b = Bore {
+            d: 4.0,
+            ..tilted([0.0; 3], [s, 10.05], [0.008, 0.0])
+        };
+        for b in [b, about(b)] {
+            assert_eq!(pair_stacks(a, b), one, "from {s}");
+            assert_eq!(as_their_pairs(&[a, b, c]), [one, false, false], "from {s}");
+        }
+    }
+}
+
+/// A hole far along the line lets the ends of two others out by nothing: what each end is let out
+/// by is read from the two holes compared.
+#[test]
+fn a_hole_far_along_the_line_does_not_widen_a_gap() {
+    let a = hole([0.0; 3], [0.0, 5.0], 4.0);
+    for k in [100.0, 2e6, 1e9] {
+        let c = hole([0.0, 0.0, -k], [0.0, 3.0], 4.0);
+        for (gap, one) in [
+            (0.049, true),
+            (0.050_000_000_5, false),
+            (0.050_000_003, false),
+        ] {
+            let b = hole([0.0; 3], [5.0 + gap, 10.05], 4.0);
+            let got = as_their_pairs(&[a, b, c]);
+            assert_eq!(got, [one, false, false], "{gap} apart, a third at {k}");
+        }
+    }
+}
+
+/// Holes whose gap is `touching` to the decimal stack wherever the design lies, though its own
+/// coordinates round there by more than the gap's last digits: each hole allows for its own.
+#[test]
+fn a_gap_of_just_the_limit_stacks_wherever_the_holes_lie() {
+    for at in [0.0, 0.3, 500.0, 1234.1, -7000.7, 1e5, -98_765.4] {
+        for thick in [0.05, 0.7, 5.0, 12.3] {
+            for (gap, one) in [(0.05, true), (0.050_000_003, false)] {
+                let up = |z: f64| hole([at, -at, z], [0.0, thick], 4.0);
+                let (a, b) = (up(at), up(at + thick + gap));
+                assert_eq!(pair_stacks(a, b), one, "{gap} apart, {thick} thick at {at}");
+                // measured along the axis from the origin
+                let on = |z: f64| hole([at, -at, 0.0], [z, z + thick], 4.0);
+                let (a, b) = (on(at), on(at + thick + gap));
+                assert_eq!(pair_stacks(a, b), one, "{gap} apart, {thick} thick on {at}");
+            }
+        }
+    }
+}
+
+/// Two holes 0.15 apart, over the tolerance of 0.1, are no stack because a third far along lies
+/// between their lines; where that third one meets both, the three are.
+#[test]
+fn a_hole_between_two_lines_joins_them_only_where_it_meets_both() {
+    let a = hole([0.0; 3], [0.0, 5.0], 4.0);
+    let b = hole([0.15, 0.0, 0.0], [5.0, 10.0], 4.0);
+    for (z, pairs) in [
+        (-1000.0, [false, false, false]),
+        (12.0, [false, false, false]),
+        (-3.0, [false, true, false]),
+        (4.0, [false, true, true]),
+    ] {
+        let c = hole([0.07, 0.0, z], [0.0, 3.0], 4.0);
+        assert_eq!(as_their_pairs(&[a, b, c]), pairs, "a third at {z}");
+    }
+}
+
+/// Pairs about as far apart as either tolerance, along the line or beside it, and a third hole
+/// anywhere: far along their line, beside it, at the limit of either of the two, or off by itself.
+/// What stacks is what the pairs say, each asked alone, in every order and every way round.
+#[test]
+fn a_third_hole_anywhere_changes_no_pair() {
+    let mut rng = scx_base::hash::Rng::new(23);
+    let mut some = |to: f64| to * rng.next_signed_unit();
+    let mut count = [0; 3];
+    let (mut apart, mut bridged) = (0, 0);
+    for round in 0..1500 {
+        let line = match round % 3 {
+            0 => Vec3::new(0.0, 0.0, 1.0),
+            1 => Vec3::new(1.0, 1.0, 1.0),
+            _ => Vec3::new(some(1.0), some(1.0), some(1.0)),
+        };
+        let line = *line.normalized().unwrap_or_else(up);
+        let origin = Vec3::new(some(1.0), some(1.0), some(1.0)) * [0.0, 50.0, 1e5][round / 3 % 3];
+        let lean = [0.0, 1e-9, 0.008][round / 9 % 3];
+        // a hole from `from` along the line, `beside` it, its point `back` from its wall
+        let mut at = |from: f64, beside: f64, back: f64| {
+            let axis = line + Vec3::new(some(lean), some(lean), some(lean));
+            let axis = axis.normalized().unwrap();
+            let out = line.cross(Vec3::new(some(1.0), some(1.0), some(1.0)));
+            let out = *out.normalized().unwrap_or_else(up) * beside;
+            let start = origin + line * from + out;
+            Bore {
+                point: (start - *axis * back).to_point(),
+                axis,
+                ..hole([0.0; 3], [back, back + 5.0], 4.0)
+            }
+        };
+        let fine = [1e-3, 1e-6, 2e-9, 1e-14][round / 27 % 4];
+        let gap = 0.05 + fine * (f64::from(round as u32 * 7919 % 2001) / 1000.0 - 1.0);
+        let beside = [0.0, 0.05, 0.0999, 0.1][round / 5 % 4];
+        let back = [0.0, 0.0, 300.0, 2e6][round / 7 % 4];
+        let a = at(0.0, 0.0, 0.0);
+        let b = at(5.0 + gap, beside, back);
+        let c = match round % 7 {
+            0 => at(-100.0, 0.0, 0.0),
+            1 => at(-2e6, 0.05, 0.0),
+            2 => at(1e9, 0.0, 0.0),
+            3 => at(10.0 + 2.0 * gap, beside / 2.0, 0.0),
+            4 => at(-5.0 - gap, 0.05, back),
+            5 => at(2.0, 0.07, 2e6),
+            _ => at(400.0, 700.0, 0.0),
+        };
+        let pairs = as_their_pairs(&[a, b, c]);
+        for (n, one) in count.iter_mut().zip(pairs) {
+            *n += usize::from(one);
+        }
+        apart += usize::from(pairs == [false; 3]);
+        bridged += usize::from(pairs == [false, true, true]);
+    }
+    let [ab, ac, bc] = count;
+    assert!((300..1200).contains(&ab), "{ab} of 1500 first pairs stack");
+    assert!(ac > 100 && bc > 100, "{ac} and {bc} stack with the third");
+    assert!(
+        apart > 100 && bridged > 5,
+        "{apart} apart, {bridged} bridged"
+    );
+}
+
+/// Many holes of a line, some overlapping, some a little apart: the stacks are the pairs that meet
+/// and what hangs together by them, in any order.
+#[test]
+fn a_run_is_the_holes_that_meet_one_another() {
+    let mut rng = scx_base::hash::Rng::new(29);
+    for round in 0..100 {
+        let mut some = |to: f64| to * rng.next_signed_unit();
+        let holes: Vec<Bore> = (0..12)
+            .map(|_| {
+                let from = some(45.0);
+                hole([some(0.08), some(0.08), from], [0.0, 5.0 + some(3.0)], 4.0)
+            })
+            .collect();
+        let mut parent: Vec<usize> = (0..holes.len()).collect();
+        for i in 0..holes.len() {
+            for j in 0..i {
+                if !together(&[holes[i], holes[j]], &[0, 1], 0).is_empty() {
+                    scx_base::union_find::join(&mut parent, i, j);
+                }
+            }
+        }
+        let mut sets: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); holes.len()];
+        for i in 0..holes.len() {
+            sets[scx_base::union_find::root(&mut parent, i)].insert(i);
+        }
+        let want: BTreeSet<_> = sets.into_iter().filter(|s| s.len() > 1).collect();
+        let mut order: Vec<usize> = (0..holes.len()).collect();
+        for turn in [0, 0x5a5, 0xfff] {
+            assert_eq!(together(&holes, &order, turn), want, "round {round}");
+            order.rotate_left(5);
+            order.swap(0, 7);
+        }
+    }
+}
+
+/// Two holes of one line whose axes point the stack's two ways by their last digit: the layers go
+/// from the start along the axis given, whichever hole that is of.
+#[test]
+fn layers_go_along_the_axis_given_where_it_turns_on_a_last_digit() {
+    let one = |z: f64, t: [f64; 2]| Bore {
+        axis: Vec3::new(1.0, 0.0, z).normalized().unwrap(),
+        ..hole([0.0; 3], t, 4.0)
+    };
+    let (a, b) = (one(-1.0, [0.0, 5.0]), one(-1.0 - 1e-15, [5.0, 11.0]));
+    let mut ways = BTreeSet::new();
+    for pair in [[a, b], [b, a]] {
+        let s = stacks(&[&pair[..1], &pair[1..]], &opts());
+        let [st] = s.stacks.as_slice() else {
+            panic!("{s:?}");
+        };
+        ways.insert(st.axis.x > 0.0);
+        assert!(close(st.grip, 11.0, 1e-9), "{st:?}");
+        let mut start = 0.0;
+        for l in &st.layers {
+            let long = pair[l.body].t[1] - pair[l.body].t[0];
+            assert!(close(l.t[0], start, 1e-9), "{st:?}");
+            assert!(close(l.t[1], start + long, 1e-9), "{st:?}");
+            start += long;
+        }
+        assert_eq!(st.layers.len(), 2);
+    }
+    assert_eq!(ways.len(), 2, "the two do point the two ways");
+}
+
+/// A hole whose point lies far off along its line and one whose point is at hand are looked for
+/// by the same foot: they are one line where their walls meet.
+#[test]
+fn a_far_point_on_the_line_loses_no_stack() {
+    let axis = Vec3::new(1.0, 1.0, 1.0).normalized().unwrap();
+    for far in [
+        fmath::powi(2.0, 20),
+        -fmath::powi(2.0, 40),
+        fmath::powi(2.0, 49),
+    ] {
+        // equal coordinates, on the line to the last digit
+        let at = |x: f64, t: [f64; 2]| Bore {
+            axis,
+            ..hole([x; 3], t, 4.0)
+        };
+        let near = at(0.0, [0.0, 5.0]);
+        let long = far.abs() * 2.0;
+        // from the far point past the near hole, whichever way round
+        let through = at(far, [-long, long]);
+        for others in [0, 5] {
+            let others: Vec<Bore> = (0..others)
+                .map(|i| hole([100.0 * f64::from(i), 50.0, 3.0], [0.0, 5.0], 4.0))
+                .collect();
+            for pair in [[near, through], [through, near]] {
+                let [a, b] = pair;
+                let s = stacks(&[&[a], &others, &[b]], &opts());
+                let what = format!("{far}, {} others", others.len());
+                assert_eq!(s.stacks.len(), 1, "{what}: {s:?}");
+            }
+        }
+    }
+}
+
+/// A search that is stopped, or has nothing to spend, before it starts finds nothing, however few
+/// the holes; one whose grant ends while the holes' middle is taken ends there.
+#[test]
+fn a_small_search_for_stacks_polls_and_pays_from_the_start() {
+    let (a, b) = (
+        hole([0.0; 3], [0.0, 5.0], 5.0),
+        hole([0.0; 3], [0.0, 5.0], 5.0),
+    );
+    let stop = Stop::new();
+    stop.set();
+    let got = stack_bores(&[&[a], &[b]], &opts(), &mut Budget::unlimited(), &stop);
+    assert_eq!(got, Err(BodyqError::Cancelled));
+    for grant in [0, 1] {
+        let mut budget = Budget::new(grant);
+        let got = stack_bores(&[&[a], &[b]], &opts(), &mut budget, &Stop::new());
+        assert_eq!(got, Err(BodyqError::Exhausted { limit: grant }));
+        assert_eq!(budget.used(), grant + 1);
+    }
+}
+
+/// A plate of many holes over another takes about as many comparisons as it has holes, far from
+/// the origin as well, and however thin the plates are.
+#[test]
+fn many_parallel_holes_are_compared_with_their_neighbours_only() {
+    // alone, and with holes elsewhere
+    let far = |i: i32| hole([1000.0, 1000.0 + 10.0 * f64::from(i), 1e4], [0.0, 5.0], 4.0);
+    for (x, others) in [(0.0, 0), (5000.0, 0), (0.0, 1), (5000.0, 1), (0.0, 100)] {
+        for thick in [5.0, 0.5, 0.05] {
+            let others: Vec<Bore> = (0..others).map(far).collect();
+            let (a, b) = (plate(x, 0.0, thick), plate(x, thick, thick));
+            let mut budget = Budget::new(20_000);
+            let s = stack_bores(&[&a, &b, &others], &opts(), &mut budget, &Stop::new()).unwrap();
+            assert_eq!(
+                (s.stacks.len(), s.lone.len()),
+                (2500, others.len()),
+                "at {x}, {thick} thick"
+            );
+        }
+    }
+}
+
+/// 50 by 50 upright holes 10 apart from `x`, `thick` deep from `z`.
+fn plate(x: f64, z: f64, thick: f64) -> Vec<Bore> {
+    (0..2500)
+        .map(|i| {
+            let at = [x + 10.0 * f64::from(i % 50), 10.0 * f64::from(i / 50), z];
+            hole(at, [0.0, thick], 4.0)
+        })
+        .collect()
+}
+
+/// Holes that lean stack with upright ones as far as the tolerance lets them, and cost the
+/// upright ones nothing: a few among them, a whole plate one way, and each its own way.
+#[test]
+fn many_leaning_holes_are_found_and_compared_with_few() {
+    let mut rng = scx_base::hash::Rng::new(9);
+    let mut some = |to: f64| to * rng.next_signed_unit();
+    let a = plate(0.0, 0.0, 0.5);
+    let leaning = |lean: &mut dyn FnMut(usize) -> [f64; 2]| -> Vec<Bore> {
+        let upright = plate(0.0, 0.5, 0.5);
+        let lean = |(i, b): (usize, Bore)| Bore {
+            axis: tilted([0.0; 3], [0.0, 1.0], lean(i)).axis,
+            ..b
+        };
+        upright.into_iter().enumerate().map(lean).collect()
+    };
+    let few = leaning(&mut |i| [if i % 250 == 7 { 0.1 } else { 0.0 }, 0.0]);
+    let whole = leaning(&mut |_| [0.1, 0.0]);
+    let each = leaning(&mut |_| [some(0.02), some(0.02)]);
+    for (what, b, most) in [
+        ("few", few, 20_000),
+        ("whole", whole, 25_000),
+        ("each", each, 250_000),
+    ] {
+        let mut budget = Budget::new(most);
+        let s = stack_bores(&[&a, &b], &opts(), &mut budget, &Stop::new()).unwrap();
+        assert_eq!((s.stacks.len(), s.lone.len()), (2500, 0), "{what}");
+    }
+}
+
+/// Two bores of any length, way and lean that stack by themselves stack among forty others too,
+/// however the search gathers their directions and wherever the middle of all comes to lie.
+#[test]
+fn a_crowd_of_other_holes_hides_no_stack() {
+    let mut rng = scx_base::hash::Rng::new(11);
+    let mut some = |to: f64| to * rng.next_signed_unit();
+    let mut stacked = 0;
+    for round in 0..2000 {
+        let mut one = |near: Vec3, by: f64, start: Vec3, long: f64| {
+            let lean = Vec3::new(some(by), some(by), some(by));
+            let axis = (near + lean).normalized().unwrap_or_else(up);
+            let (axis, t) = if some(1.0) < 0.0 {
+                (axis, [0.0, long])
+            } else {
+                ((-*axis).normalized().unwrap(), [-long, 0.0])
+            };
+            Bore {
+                point: start.to_point(),
+                axis,
+                ..hole([0.0; 3], t, 5.0)
+            }
+        };
+        let long: f64 = [0.05, 0.5, 5.0, 50.0][round % 4];
+        let zero = Vec3::new(0.0, 0.0, 0.0);
+        let line = *one(up().as_vec(), 3.0, zero, 1.0).axis;
+        let at = *one(zero, 1.0, zero, 1.0).axis * [1.0, 1e3, 1e5][round % 3];
+        let lean = (0.06 / long).min(0.5);
+        let a = one(line, 0.0, at, long);
+        let b = one(line, lean, at + line * long, long);
+        // the bodies are apart where the second runs back over the first
+        if stacks(&[&[a], &[b]], &opts()).stacks.len() != 1 {
+            continue;
+        }
+        stacked += 1;
+        let by = [0.0, 0.01, 0.3, 3.0][round / 4 % 4];
+        let crowd: Vec<Bore> = (0..40)
+            .map(|_| {
+                let out = *one(zero, 1.0, zero, 1.0).axis;
+                one(line, by, at + out * 500.0, long)
+            })
+            .collect();
+        let s = stacks(&[&crowd, &[a], &[b]], &opts());
+        let both =
+            |s: &scx_bodyq::Stack| [1, 2].iter().all(|&k| s.layers.iter().any(|l| l.body == k));
+        assert!(s.stacks.iter().any(both), "round {round}: {a:?} and {b:?}");
+    }
+    assert!(stacked > 500, "{stacked} of 2000 stack");
+}
+
+/// Holes at many distances are looked for in buckets of many widths, and each width and each look
+/// is paid for, whether or not another bore is met.
+#[test]
+fn each_width_of_bucket_looked_in_is_paid_for() {
+    let row: Vec<Bore> = (0..12)
+        .map(|i| {
+            let long = 1000.0 / f64::from(1_u32 << i);
+            hole([50_000.0 * f64::from(i), 0.0, 0.0], [0.0, long], 4.0)
+        })
+        .collect();
+    let spent = |grant: u64| {
+        let mut budget = Budget::new(grant);
+        stack_bores(&[&row], &opts(), &mut budget, &Stop::new()).map(|s| s.lone.len())
+    };
+    assert_eq!(spent(1_000), Ok(12));
+    assert_eq!(spent(24), Err(BodyqError::Exhausted { limit: 24 }));
 }
 
 /// `too_many_nearly_coaxial_holes_refuse`: the pin refused past 4,000,000 comparisons; here the

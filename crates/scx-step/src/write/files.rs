@@ -56,6 +56,7 @@ impl Written {
         name: &str,
         stop: &Stop,
     ) -> Result<(File, File, Provenance), WriteError> {
+        let has_scans = !self.scans.is_empty();
         let (File { exchange: ex, text }, provenance) = self.into_parts();
         // The two files have texts of their own.
         drop(text);
@@ -102,11 +103,11 @@ impl Written {
         name.clone_into(&mut model.name);
         let mut part = member(&model, points, "4;1");
         part.anchor = Some(anchor);
-        let emit = |exchange| -> Result<File, WriteError> {
-            let text = scx_p21::write(&exchange)?;
-            Ok(File { exchange, text })
-        };
-        Ok((emit(root)?, emit(part)?, provenance))
+        // A scan stays in the model. Only individual Cartesian points move.
+        let stopped = || stop.is_set();
+        let model = File::from_exchange(root, has_scans, &stopped)?;
+        let points = File::from_exchange(part, false, &stopped)?;
+        Ok((model, points, provenance))
     }
 }
 
@@ -754,6 +755,7 @@ impl Held<'_> {
                 Omitted::Scan { scan, .. } => *scan = self.scan(*scan),
                 Omitted::Mesh { mesh, .. }
                 | Omitted::MeshLink { mesh }
+                | Omitted::UnresolvedMeshLink { mesh, .. }
                 | Omitted::MeshValue {
                     mesh: Some(mesh), ..
                 } => *mesh = self.mesh(*mesh),

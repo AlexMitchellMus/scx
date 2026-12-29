@@ -4499,3 +4499,83 @@ fn a_gap_is_read_once_for_all_that_ask() {
     let whole = super::one_band_alone(&body, &[top], &[top], &mut budget, &go);
     assert_eq!(whole.unwrap(), None);
 }
+
+/// Groups come off in turn, and what one says is kept past the next (row `PF3482`). The groups are
+/// given by hand, two rounds of a pocket apart from each other: the wedge that sharpens one corner
+/// opens the film over a ball hollow under it, and says so whichever group goes first.
+#[test]
+fn groups_taken_off_in_turn_keep_what_each_says() {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::{Removal, WarningKind};
+    use scx_planar::{Region, Segment};
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let p = Point2::new;
+    // a box of the plan with its corners rounded as asked, counterclockwise from the lower left
+    let rounded = |lo: [f64; 2], hi: [f64; 2], r: [f64; 4]| {
+        let corners = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
+        let along = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
+        let mut out: Vec<Segment> = Vec::new();
+        for i in 0..4 {
+            let (c, d, j) = (corners[i], along[i], (i + 1) % 4);
+            let (n, e) = (corners[j], along[j]);
+            let from = p(c[0] + d[0] * r[i], c[1] + d[1] * r[i]);
+            let to = p(n[0] - d[0] * r[j], n[1] - d[1] * r[j]);
+            out.push(Segment::line(from, to));
+            if r[j] > 0.0 {
+                let mid = p(to.x + e[0] * r[j], to.y + e[1] * r[j]);
+                let end = p(n[0] + e[0] * r[j], n[1] + e[1] * r[j]);
+                out.push(Segment::arc(mid, to, end, Sense::Forward));
+            }
+        }
+        Region::new(out, vec![], doc.resolution()).unwrap()
+    };
+    let mut slab = |region: &Region, z: [f64; 2]| {
+        let span = scx_make::Span::new(mm(z[0]), mm(z[1]));
+        scx_make::extrude(region, &upright(), span, cx)
+            .unwrap()
+            .body
+    };
+    let plate = slab(
+        &rounded([0.0; 2], [40.0, 20.0], [0.0, 0.0, 0.0, 5.0]),
+        [0.0, 4.0],
+    );
+    let pocket = slab(
+        &rounded([1.0, 1.0], [30.0, 19.0], [2.0, 0.0, 0.0, 2.0]),
+        [3.0, 5.0],
+    );
+    let at = Frame::new(Point3::new(1.9, 18.8, 2.95), Vec3::Z, Vec3::X).unwrap();
+    let ball = scx_make::sphere(&at, mm(0.05), cx).unwrap().body;
+    let mut b = plate;
+    for tool in [pocket, ball] {
+        b = boolean(&b, &tool, BooleanOp::Subtract, cx).unwrap().body;
+    }
+    let round = |y: f64| {
+        let on = |f: &Face<'_>| {
+            matches!(f.surface(), Surface::Cylinder(c)
+                if c.radius().mm() < 3.0 && (c.frame().origin().y - y).abs() < 1e-9)
+        };
+        vec![b.faces().find(on).unwrap().id()]
+    };
+    let (through, inside) = (round(17.0), round(3.0));
+    for groups in [
+        [through.clone(), inside.clone()],
+        [inside.clone(), through.clone()],
+    ] {
+        let (done, _) = super::delete_groups(
+            &b,
+            &groups,
+            &BTreeMap::new(),
+            true,
+            (super::Rebuild::Extend, &[]),
+            (super::Facing::Out, Distances::Automatic),
+            cx,
+        )
+        .unwrap();
+        let how = Removal::Opened;
+        let said = done.report.warnings.iter();
+        let said = said.filter(|w| w.kind == WarningKind::FeatureRemoved { how });
+        assert_eq!(said.count(), 1, "{:?}", done.report.warnings);
+    }
+}

@@ -32,7 +32,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::{ShellSide, shell_box, shell_side};
+use scx_bodyq::{BodyqError, BodyqRefusal, ShellSide, shell_box, shell_side};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, ShellId, VertexId};
 use scx_mass::{Sign, SignedVolume};
@@ -235,12 +235,104 @@ fn side_of(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<ShellSide, ContractError> {
+    // The contract's work is the rays'; the walk over the outlines is not charged to it.
+    let read = |s| ShellOutline::read(body, s, &mut Budget::unlimited(), stop);
+    let side = read(x).and_then(|x| first_side(body, &x, &read(y)?, 0, budget, stop));
+    side.map_err(ContractError::Nest)?
+        .ok_or(ContractError::NestUndecided { shell: x, other: y })
+}
+
+/// The vertices and edges of a shell, read once for any number of [`shell_side_of`].
+#[derive(Debug, Clone)]
+pub struct ShellOutline {
+    shell: ShellId,
+    faces: usize,
+    vertices: BTreeSet<VertexId>,
+    edges: BTreeSet<EdgeId>,
+}
+
+impl ShellOutline {
+    /// The outline of `shell`, at a unit for each face and each use of an edge.
+    ///
+    /// # Errors
+    ///
+    /// [`BodyqRefusal::NoShell`](scx_bodyq::BodyqRefusal::NoShell) for a shell the body does not
+    /// have, the budget and the stop flag, asked before each face.
+    pub fn read(
+        body: &Brep,
+        shell: ShellId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, BodyqError> {
+        let s = body
+            .shell(shell)
+            .ok_or(BodyqError::Refused(BodyqRefusal::NoShell { shell }))?;
+        let mut out = Self {
+            shell,
+            faces: 0,
+            vertices: BTreeSet::new(),
+            edges: BTreeSet::new(),
+        };
+        for (f, _) in s.faces() {
+            stop.check()?;
+            budget.charge(1)?;
+            out.faces += 1;
+            for u in f.uses() {
+                budget.charge(1)?;
+                let e = u.edge();
+                out.edges.insert(e.id());
+                out.vertices.extend(e.ends());
+            }
+        }
+        Ok(out)
+    }
+
+    /// The shell.
+    #[must_use]
+    pub const fn shell(&self) -> ShellId {
+        self.shell
+    }
+}
+
+/// The side of the closed shell `y` that the shell `x` lies on, from the first point of `x` that
+/// decides ([`scx_bodyq::shell_side`]): some of its vertices, then of its edges' middles, then of
+/// its faces' insides. `None` where none does. It is the side of all of `x` only where the two do
+/// not cross, which is not asked here ([`crate::faces_touch_pairs`]). Both outlines have to be read
+/// from this same `body`, unchanged since.
+///
+/// Each point costs a unit for each face of `y`, besides what its rays cost, and the search for
+/// points of `x` that `y` does not have too a unit for each sixteen of its vertices and edges.
+///
+/// # Errors
+///
+/// As [`scx_bodyq::shell_side`].
+pub fn shell_side_of(
+    body: &Brep,
+    x: &ShellOutline,
+    y: &ShellOutline,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<ShellSide>, BodyqError> {
+    budget.charge(1 + (x.vertices.len() + x.edges.len()) as u64 / 16)?;
+    first_side(body, x, y, y.faces as u64, budget, stop)
+}
+
+/// [`shell_side_of`] at `each` units a point besides its rays.
+fn first_side(
+    body: &Brep,
+    x: &ShellOutline,
+    y: &ShellOutline,
+    each: u64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<ShellSide>, BodyqError> {
     for p in samples(body, x, y) {
-        if let Some(side) = shell_side(body, y, p, budget, stop).map_err(ContractError::Nest)? {
-            return Ok(side);
+        budget.charge(each)?;
+        if let Some(side) = shell_side(body, y.shell, p, budget, stop)? {
+            return Ok(Some(side));
         }
     }
-    Err(ContractError::NestUndecided { shell: x, other: y })
+    Ok(None)
 }
 
 /// Points on shell `x`, at most [`SAMPLES`] of each kind in turn: its vertices by id, the
@@ -251,59 +343,31 @@ fn side_of(
 /// of `y`'s faces, which may be past the coincidence `shell_side` reads, and a side read
 /// there would be the record's slack, not the shell's (PF4244: a block's corner recording
 /// `1e-4` and standing `2e-5` inside its faces' planes, a small block's corner merged with it).
-fn samples(body: &Brep, x: ShellId, y: ShellId) -> Vec<Point3> {
-    let (Some(shell), Some(other)) = (body.shell(x), body.shell(y)) else {
-        return Vec::new();
-    };
-    let mut shared_vertices: BTreeSet<VertexId> = BTreeSet::new();
-    let mut shared_edges: BTreeSet<EdgeId> = BTreeSet::new();
-    for (f, _) in other.faces() {
-        for u in f.uses() {
-            let e = u.edge();
-            shared_edges.insert(e.id());
-            shared_vertices.extend(e.ends());
+fn samples<'a>(
+    body: &'a Brep,
+    x: &'a ShellOutline,
+    y: &'a ShellOutline,
+) -> impl Iterator<Item = Point3> + 'a {
+    let vertices = x.vertices.difference(&y.vertices);
+    let vertices = vertices.filter_map(|&v| body.vertex(v).map(scx_brep::Vertex::point));
+    let edges = x.edges.difference(&y.edges);
+    let edges = edges.filter_map(|&e| match body.edge(e)?.shape() {
+        EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
+        EdgeShape::Collapsed => None,
+    });
+    let faces = body
+        .shell(x.shell)
+        .into_iter()
+        .flat_map(scx_brep::Shell::faces);
+    let faces = faces.filter_map(|(f, _)| {
+        if f.loops().len() == 0 {
+            Some(f.surface().point(f.uv_box()?.mid()))
+        } else {
+            f.inner_point()
         }
-    }
-    let mut vertices: BTreeSet<VertexId> = BTreeSet::new();
-    let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
-    for (f, _) in shell.faces() {
-        for u in f.uses() {
-            let e = u.edge();
-            if !shared_edges.contains(&e.id()) {
-                edges.insert(e.id());
-            }
-            vertices.extend(
-                e.ends()
-                    .into_iter()
-                    .filter(|v| !shared_vertices.contains(v)),
-            );
-        }
-    }
-    let mut out: Vec<Point3> = vertices
-        .iter()
-        .filter_map(|&v| body.vertex(v).map(scx_brep::Vertex::point))
+    });
+    vertices
         .take(SAMPLES)
-        .collect();
-    out.extend(
-        edges
-            .iter()
-            .filter_map(|&e| match body.edge(e)?.shape() {
-                EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
-                EdgeShape::Collapsed => None,
-            })
-            .take(SAMPLES),
-    );
-    out.extend(
-        shell
-            .faces()
-            .filter_map(|(f, _)| {
-                if f.loops().len() == 0 {
-                    Some(f.surface().point(f.uv_box()?.mid()))
-                } else {
-                    f.inner_point()
-                }
-            })
-            .take(SAMPLES),
-    );
-    out
+        .chain(edges.take(SAMPLES))
+        .chain(faces.take(SAMPLES))
 }

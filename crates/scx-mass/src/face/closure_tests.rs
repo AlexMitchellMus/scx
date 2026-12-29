@@ -46,6 +46,7 @@ fn corner_flux(first: bool, reversed: bool, near: &Near) -> (f64, f64) {
     };
     let loose = Piece {
         path: Path::Curve {
+            original: None,
             curve: &pcurve,
             sign: if reversed { -1.0 } else { 1.0 },
         },
@@ -295,6 +296,7 @@ impl Weighted {
         };
         let loose = Piece {
             path: Path::Curve {
+                original: None,
                 curve: &pcurve,
                 sign: if reversed { -1.0 } else { 1.0 },
             },
@@ -703,7 +705,7 @@ fn a_nets_terms_cover_each_place_it_is_read_at() {
                     let part = |k: usize, l: usize| jets.each_ref().map(|s| s.get(k, l).unwrap());
                     let (su, sv) = (part(1, 0), part(0, 1));
                     let p = [0, 1].map(|k| jets[k].point());
-                    let there = terms.node(terms.line(u, side), v);
+                    let there = terms.on_line(terms.line(u, side), v, Approach::Above);
                     let (point, d) = there.rounding(p[0], su[0], sv[0]);
                     let (du, dv) = d.unwrap();
                     for (k, ([a, b], stated)) in [(p, point), (su, du), (sv, dv)].iter().enumerate()

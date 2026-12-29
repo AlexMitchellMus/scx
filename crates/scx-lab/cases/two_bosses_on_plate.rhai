@@ -15,8 +15,10 @@
 // the frustum, the cylinder pi 7.5^2 20, and each whole ring by Pappus. Past the sides the ring
 // is cut, so no volume is claimed there. The allowance, 0.001 mm^3, is for the NURBS form, whose foot is
 // fitted (2.3e-4 off).
-// The design asks for 5 and 8. The sliders end past those, where the two feet run into each other: 5 and
-// 8 together reach 14.58 + 15.5 of the 30 between the bosses.
+// The design asks for 5 and 8: together they reach 14.58 + 15.5 of the 30 between the bosses, so the feet
+// run into each other. There the two rounds meet in a sharp line, where their surfaces cross, as at
+// every size up to the touch: what is added is both rings together, no ball rolled over the other
+// round. The points name the volume, by an integral of the higher of the two rings over the plate.
 
 describe("two_bosses_on_plate", "Two bosses on a narrow plate, one tapered, their feet rounded until the rounds run over the plate's long sides");
 

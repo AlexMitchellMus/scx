@@ -10,17 +10,19 @@
 //! path starts from, or on the line being drawn in two.
 //!
 //! The volumes are integrals made without the kernel. Mitred: over the disc, the length of each
-//! point's own path up to the mitre planes, in closed form, by Gauss's rule. Unmitred: the union
+//! point's own path up to the mitre planes, in closed form, by Gauss's rule, and on
+//! [`Bend::Drawn`] 0.1299 more: at its last bend's corner the runs meet on the curve equally far
+//! from both, not on the plane, over up to 0.107 (PF11426). Unmitred: the union
 //! of the swept tubes on a grid of columns, each column's intervals in closed form.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use core::f64::consts::{FRAC_PI_2, SQRT_2};
 
-use scx_brep::Document;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings, WarningKind};
+use scx_brep::{Document, Entity};
 use scx_check::{Class, Scope};
-use scx_make::{Path, PathFrame, Piece, Shape, sweep};
+use scx_make::{Made, Path, PathFrame, Piece, Shape, SweepFaces, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{atan2, cos, sin};
@@ -154,7 +156,7 @@ struct Pipe {
 /// first bend.
 const WITNESSES: [[f64; 3]; 2] = [[90.0, 26.0, 27.0], [110.0, 26.0, 27.0]];
 
-fn pipe(d: f64, pieces: &[Piece], seam: Seam, scope: Scope) -> Result<Pipe, String> {
+fn swept(d: f64, pieces: &[Piece], seam: Seam) -> Result<Made<SweepFaces>, String> {
     let doc = Document::default();
     let path = Path::new(pieces, doc.resolution()).unwrap();
     let (at, t) = match pieces.first() {
@@ -189,6 +191,12 @@ fn pipe(d: f64, pieces: &[Piece], seam: Seam, scope: Scope) -> Result<Pipe, Stri
     .unwrap();
     let made = run(|cx| sweep(&disc, &plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx))
         .map_err(|e| format!("{e:?}"))?;
+    crate::sweep_corner_beside_arc::assert_cut_flat(&path, &made.faces.warnings);
+    Ok(made)
+}
+
+fn pipe(d: f64, pieces: &[Piece], seam: Seam, scope: Scope) -> Result<Pipe, String> {
+    let made = swept(d, pieces, seam)?;
     let b = &made.body;
     let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
     let volume = mass(
@@ -439,7 +447,7 @@ fn volume_at(bend: Bend, d: f64) -> (f64, f64) {
     match (bend, d < 71.0) {
         (Bend::Exact, true) => (1_016_939.271_8, 1e-8),
         (Bend::Rounded, true) => (1_016_937.823_2, 1e-8),
-        (Bend::Drawn, true) => (993_330.791_6, 1e-8),
+        (Bend::Drawn, true) => (993_330.921_5, 1e-8),
         (Bend::Exact, false) => (1_693_818.6, 5e-6),
         (Bend::Rounded, false) => (1_693_816.2, 5e-6),
         (Bend::Drawn, false) => (1_654_498.0, 5e-6),
@@ -522,6 +530,52 @@ fn a_pipe_with_its_seam_in_the_bends_plane_is_mitred_the_same() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
+/// PF11426: a drawn pipe says once, of its solid, that a sliver thinner than the resolution is gone
+/// (PF3679). It is where the line meets the first bend, a kink of 2.3e-5 rad: the first two pieces
+/// alone say it, the last two alone do not. It is no face of the drawing: at the last bend's corner,
+/// 80 along y and cut on the curve where the two runs meet, no flat face is left, where a cut on the
+/// plane left one. The flat faces are the pipe's two ends and those of the square corner at y = 0,
+/// whose bend leaves the corner's plane, so that it is cut flat.
+#[test]
+fn a_drawn_pipe_s_sliver_is_at_its_first_bend_and_no_flat_face_is_left_at_its_last() {
+    let all = pieces(Bend::Drawn, false);
+    let gone = |d: f64, part: &[Piece]| {
+        let made = swept(d, part, Seam::Side).unwrap();
+        let said: Vec<bool> = (made.faces.warnings.iter())
+            .filter(|w| {
+                let how = Removal::Collapsed;
+                w.kind == WarningKind::FeatureRemoved { how }
+            })
+            .map(|w| match w.entity {
+                Entity::Region(r) => made.body.region(r).is_some_and(|r| !r.is_outside()),
+                _ => false,
+            })
+            .collect();
+        (made, said)
+    };
+    for d in [33.8, 40.0] {
+        let (made, said) = gone(d, &all);
+        assert_eq!(said, [true], "{d}");
+        assert_eq!(gone(d, &all[..2]).1, [true], "{d}");
+        assert_eq!(gone(d, &all[2..]).1, [], "{d}");
+        // by flat face, how far along y its rim reaches
+        let flat = (made.body.faces())
+            .filter(|f| matches!(f.surface(), scx_surface::Surface::Plane(_)))
+            .map(|f| {
+                let rim = f.loops().flat_map(scx_brep::Loop::uses);
+                rim.map(|u| u.edge().start().point().y)
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), y| {
+                        (lo.min(y), hi.max(y))
+                    })
+            });
+        // the ends, at x = 0 and y = 130, and the square corner's
+        let (last, first): (Vec<_>, Vec<_>) = flat.partition(|&(_, hi)| hi > 0.5 * d + 1e-3);
+        assert!(!first.is_empty(), "{d}");
+        assert_eq!(last.len(), 1, "{d}: {last:?}");
+        assert!(last.iter().all(|&(lo, _)| lo > 100.0), "{d}: {last:?}");
+    }
+}
+
 /// By diameter, the mitred volume with exact bends, integrated without the kernel.
 const SEAM_SIZES: [(f64, f64); 10] = [
     (31.5, 262_671.455_0),
@@ -550,12 +604,14 @@ fn an_exact_pipe_with_its_seam_in_the_bends_plane_is_built_at_every_size() {
 
 /// A run past a cut corner is framed square to its path though the profile leans (the review's
 /// 1233B): the disc of 40, leaning 8e-9 at the start, comes round past the corner at the origin
-/// to a free end whose rim stands 5.7e-8 past the corner's mitre plane, inside the cutter's
-/// padding. The corner keeps every swept point and says so, whichever way the profile leans;
-/// with the end 2e-7 the other side of the plane the corner is mitred. One and the other are the
-/// cutter's decision whole: its hulls, the section and what the sweep makes of them.
+/// to a free end whose rim stands 5.7e-8 past the corner's mitre plane, or 2e-7 short of it. The
+/// corner is cut where its own two runs meet, out to where they are swept and no farther, so the
+/// later run's rim is no matter of it: both ends give one body but for their 2.8e-7 of disc,
+/// whichever way the profile leans. (Cut on the plane, the corner kept every swept point with the
+/// rim past it, and with the rim short of it was 210 short of where the runs meet, of 147,224 for
+/// the first two pieces alone, PF11426.)
 #[test]
-fn a_corner_is_not_mitred_through_the_rim_a_later_run_ends_on() {
+fn a_corner_is_mitred_whatever_rim_a_later_run_ends_on() {
     let half = 21.0 * core::f64::consts::FRAC_1_SQRT_2;
     let (a, b) = (p3(half, 21.0 - half, 0.0), p3(1.0 + half, 22.0 - half, 0.0));
     let arc = |centre, start, eighths: f64| Piece::Arc {
@@ -567,7 +623,8 @@ fn a_corner_is_not_mitred_through_the_rim_a_later_run_ends_on() {
     let start = p3(0.0, -100.0, 0.0);
     let mut wrong = Vec::new();
     for lean in [8e-9, -8e-9] {
-        for (end, unmitred) in [(-23.000_000_08, &[0][..]), (-22.999_999_8, &[][..])] {
+        let mut volumes = Vec::new();
+        for end in [-23.000_000_08, -22.999_999_8] {
             let path = [
                 line(start, Point3::ORIGIN),
                 arc(p3(0.0, 21.0, 0.0), Point3::ORIGIN, 1.0),
@@ -591,15 +648,29 @@ fn a_corner_is_not_mitred_through_the_rim_a_later_run_ends_on() {
                     WarningKind::CornerNotMitred { corner } => Some(corner),
                     _ => None,
                 };
+                let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap());
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mass = mass(
+                    &m.body,
+                    &spec,
+                    &mut scratch,
+                    &mut Budget::unlimited(),
+                    &stop,
+                );
+                volumes.push(mass.unwrap().volume);
                 m.faces
                     .warnings
                     .iter()
                     .filter_map(|w| named(w.kind))
                     .collect::<Vec<_>>()
             });
-            if !matches!(&got, Ok(v) if v == unmitred) {
+            if !matches!(&got, Ok(v) if v.is_empty()) {
                 wrong.push(format!("{lean} {end}: {got:?}"));
             }
+        }
+        let disc = core::f64::consts::PI * 400.0 * 2.8e-7;
+        if !matches!(volumes[..], [a, b] if (a - b - disc).abs() < 1e-4) {
+            wrong.push(format!("{lean}: {volumes:?}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -681,6 +752,7 @@ fn bar_round(s: usize) -> Result<(f64, Vec<usize>, bool, String), String> {
     let path = Path::new(&pieces, res).unwrap();
     let made = run(|cx| sweep(&bar, &plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx))
         .map_err(|e| format!("{e:?}"))?;
+    crate::sweep_corner_beside_arc::assert_cut_flat(&path, &made.faces.warnings);
     let b = &made.body;
     let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -719,8 +791,11 @@ fn a_mitre_is_asked_of_a_profile_off_its_path() {
             doc.resolution(),
         )
         .unwrap();
-        let got = run(|cx| sweep(&disc, &plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx))
-            .map(|m| named(&m.faces.warnings));
+        let got =
+            run(|cx| sweep(&disc, &plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx)).map(|m| {
+                crate::sweep_corner_beside_arc::assert_cut_flat(&path, &m.faces.warnings);
+                named(&m.faces.warnings)
+            });
         if !matches!(&got, Ok(v) if v == unmitred) {
             wrong.push(format!("{off}: {got:?}"));
         }
@@ -735,4 +810,88 @@ fn named(warnings: &[scx_brep::op::Warning]) -> Vec<usize> {
         _ => None,
     };
     warnings.iter().filter_map(corner).collect()
+}
+
+/// The bar from `lo` to `hi` across the path and 1 high, swept along a line of 20 and, after a
+/// corner of `turn` to the left, round an arc of `radius` through 1 rad that goes on to the left or
+/// back to the right: its volume and the one it should have, for a corner so slight that no level
+/// of the bar comes to the halving plane a second time.
+fn beside_the_centre(
+    left: bool,
+    turn: f64,
+    radius: f64,
+    [lo, hi]: [f64; 2],
+) -> Result<[f64; 2], String> {
+    let res = Document::default().resolution();
+    let side = if left { 1.0 } else { -1.0 };
+    let centre = [-side * radius * sin(turn), side * radius * cos(turn)];
+    let pieces = [
+        line(p3(-20.0, 0.0, 0.0), Point3::ORIGIN),
+        Piece::Arc {
+            centre: p3(centre[0], centre[1], 0.0),
+            axis: if left { UnitVec3::Z } else { -UnitVec3::Z },
+            start: Point3::ORIGIN,
+            angle: 1.0,
+        },
+    ];
+    let path = Path::new(&pieces, res).unwrap();
+    // across the path, then up
+    let plane = Frame::new(p3(-20.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+    let p = Point2::new;
+    let sides = vec![
+        Segment::line(p(lo, 0.0), p(hi, 0.0)),
+        Segment::line(p(hi, 0.0), p(hi, 1.0)),
+        Segment::line(p(hi, 1.0), p(lo, 1.0)),
+        Segment::line(p(lo, 1.0), p(lo, 0.0)),
+    ];
+    let bar = Region::new(sides, vec![], res).unwrap();
+    let made = run(|cx| sweep(&bar, &plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx))
+        .map_err(|e| format!("{e:?}"))?;
+    let b = &made.body;
+    let r = run(|cx| scx_check::check(b, cx, Scope::Import)).unwrap();
+    assert!(r.list.is_empty() && r.class == Class::Solid, "{:?}", r.list);
+    let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let volume = mass(b, &spec, &mut scratch, &mut Budget::unlimited(), &stop)
+        .unwrap()
+        .volume;
+    // each level's own way: the line at that height as far as the circle of the arc's, and what is
+    // left of the arc from there
+    let start = atan2(-centre[1], -centre[0]);
+    let steps = 400_000;
+    let step = (hi - lo) / f64::from(steps);
+    let own = |k: i32| {
+        let at = lo + step * (f64::from(k) + 0.5);
+        let r = radius - side * at;
+        let up = at - centre[1];
+        let across = side * (r * r - up * up).max(0.0).sqrt();
+        let gone = (atan2(up, across) - start) * side;
+        20.0 + centre[0] + across + r * (1.0 - gone)
+    };
+    Ok([volume, (0..steps).map(own).sum::<f64>() * step])
+}
+
+/// The bar reaches 2 towards the centre of an arc that begins at a slight corner, and stops short of
+/// it by more than the resolution or by less. Beside an arc that turns back it is built either way.
+/// Beside one that goes on turning a narrow gap is refused by name; what is built is right.
+#[test]
+fn a_bar_that_all_but_reaches_an_arc_s_centre_is_right_or_refused() {
+    let off = |[got, want]: [f64; 2]| (got / want - 1.0).abs();
+    for turn in [1.0, 0.2_f64] {
+        for gap in [2e-5, 5e-6] {
+            let made = beside_the_centre(false, turn.to_radians(), 2.0 + gap, [-2.0, 1.0]);
+            assert!(off(made.clone().unwrap()) < 1e-7, "{turn} {gap}: {made:?}");
+        }
+    }
+    let built = [(1.0, 1e-3), (0.2, 1e-4)];
+    let refused = [(1.0, 1e-4), (1.0, 2e-5), (0.2, 2e-5)];
+    for (turn, gap) in built.into_iter().chain(refused) {
+        match beside_the_centre(true, f64::to_radians(turn), 2.0 + gap, [-1.0, 2.0]) {
+            Ok(made) => assert!(off(made) < 1e-8, "{turn} {gap}: {made:?}"),
+            Err(e) => {
+                assert!(refused.contains(&(turn, gap)), "{turn} {gap}: {e}");
+                assert!(e.starts_with("Unsupported(Corner"), "{turn} {gap}: {e}");
+            }
+        }
+    }
 }

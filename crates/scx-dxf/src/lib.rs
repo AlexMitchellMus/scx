@@ -64,7 +64,7 @@ pub use parse::read;
 pub use place::{Expanded, RefusalCause, Refused, Transform2};
 pub use reader::{Item, Reader};
 pub use space::{
-    ArcPieces, ClosedGap, NoArc, WirePlacement, arc_pieces, bulge_middle, circle_pieces,
+    ArcPieces, ClosedGap, NoArc, Turn, WirePlacement, arc_pieces, bulge_middle, circle_pieces,
     object_frame,
 };
 pub use text::{CodePage, DecodeError, Encoding, RawName, decode};

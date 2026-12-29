@@ -5,7 +5,7 @@
 
 **Purpose:** Mass properties of a body by boundary integrals over its faces (research 72 §2): the volume, the boundary's area, the first and second moments, one face's area and one edge's length.
 
-**Layer:** 6 · **Path:** `scx_mass` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-record`](scx-record.md), [`scx-surface`](scx-surface.md) · **Public items:** 66 (66 with a doc comment)
+**Layer:** 6 · **Path:** `scx_mass` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-record`](scx-record.md), [`scx-surface`](scx-surface.md) · **Public items:** 67 (67 with a doc comment)
 
 ### Entry-point functions
 
@@ -44,6 +44,7 @@
 | `Mass::placed` | `fn placed(&self, at: &Placement, accuracy: RelAccuracy) -> Option<Self>` | [placed.rs](../../crates/scx-mass/src/placed.rs) | The mass properties of a copy placed by `at`: `Mass::moved`, the errors widened by what the copy's own rounded records may add. |
 | `Mass::placed_for_inertia` | `fn placed_for_inertia(&self, at: &Placement, accuracy: RelAccuracy) -> Option<Self>` | [placed.rs](../../crates/scx-mass/src/placed.rs) | `Mass::placed` for a reader of `Mass::inertia`: `None` as well where what is added may move an entry of the tensor by over `accuracy` of its trace, the volume and the first moment being as far off as they state, which is an estimate (`Mass::rounding_estimated`). |
 | `Mass::mass` | `fn mass(&self) -> f64` | [spec.rs](../../crates/scx-mass/src/spec.rs) | The mass: the volume times the density. |
+| `Mass::reached` | `fn reached(&self, accuracy: RelAccuracy) -> bool` | [spec.rs](../../crates/scx-mass/src/spec.rs) | Whether the stated errors are within `accuracy`: a comparison with the estimates, no certificate, as `Estimate::reached`. |
 | `Mass::centroid` | `fn centroid(&self) -> Option<Point3>` | [spec.rs](../../crates/scx-mass/src/spec.rs) | The centre of volume, or `None` for no volume. |
 | `Mass::area_centroid` | `fn area_centroid(&self) -> Option<Point3>` | [spec.rs](../../crates/scx-mass/src/spec.rs) | The centre of area, or `None` for no area. |
 | `Mass::inertia` | `fn inertia(&self) -> Option<Sym3>` | [spec.rs](../../crates/scx-mass/src/spec.rs) | The inertia tensor about the centroid, times the density: `I = tr(C) 1 - C` with `C = S - F F^T / V`. `None` for no volume. |

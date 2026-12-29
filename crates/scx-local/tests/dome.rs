@@ -671,3 +671,113 @@ fn the_cap_face_is_what_make_builds_on_its_surface_with_its_pole_edge() {
     }
     assert_eq!(seen, 4);
 }
+
+// #743: the half arcs have two knot spans each. Drawing the same
+// ellipse in four pieces must not change the radius verdict.
+fn ellipse_region(x: f64, a: f64, b: f64, quarters: bool) -> Region {
+    let ends = if quarters {
+        vec![p(x + a, 0.), p(x, b), p(x - a, 0.), p(x, -b)]
+    } else {
+        vec![p(x + a, 0.), p(x - a, 0.)]
+    };
+    region(
+        ends.iter()
+            .zip(ends.iter().cycle().skip(1))
+            .map(|(&start, &end)| Segment::Ellipse {
+                start,
+                end,
+                centre: p(x, 0.),
+                major: scx_num::vector2d::Vec2::new(a, 0.),
+                ratio: b / a,
+                sense: Sense::Forward,
+            })
+            .collect(),
+    )
+}
+
+#[track_caller]
+fn full_solid(body: &Brep, cx: &mut Cx<'_>) {
+    let report = scx_check::check(body, cx, Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid);
+    assert!(report.is_clean(), "{report:?}");
+}
+
+#[test]
+fn resolved_ellipse_profiles_and_shallow_domes() {
+    let document = doc();
+    for proofs in scx_brep::op::Proofs::ALL {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&document, &settings, &mut scratch, &stop, &NoTrace);
+        for (a, b) in [
+            (100., 1.2),
+            (100., 1.05),
+            (100., 0.95),
+            (100., 0.5),
+            (100., 0.1),
+            (10., 0.11),
+            (10., 0.09),
+            (1000., 11.),
+            (1000., 9.),
+        ] {
+            for quarters in [false, true] {
+                let body = extrude(
+                    &ellipse_region(0., a, b, quarters),
+                    &plain(),
+                    Span::new(mm(0.), mm(5.)),
+                    &mut cx,
+                )
+                .unwrap()
+                .body;
+                volume_is(&body, 5. * PI * a * b);
+                full_solid(&body, &mut cx);
+            }
+        }
+        for (r, h) in [(5., 0.06), (5., 0.04), (50., 0.6), (50., 0.4), (50., 0.1)] {
+            let rod = cylinder(&plain(), mm(r), mm(10.), &mut cx).unwrap();
+            let body = dome(&rod.body, rod.faces.top, mm(h), outward(), &mut cx)
+                .unwrap()
+                .body;
+            volume_is(&body, PI * r * r * (10. + 2. * h / 3.));
+            full_solid(&body, &mut cx);
+        }
+        // Pappus: section area pi*a*b travelling a circle of radius 150.
+        let turned = scx_make::revolve(
+            &ellipse_region(150., 100., 0.95, false),
+            &plain(),
+            scx_make::Turn::Full,
+            &mut cx,
+        )
+        .unwrap()
+        .body;
+        volume_is(&turned, 2. * PI * PI * 150. * 100. * 0.95);
+        full_solid(&turned, &mut cx);
+    }
+}
+
+#[test]
+fn an_unresolved_ellipse_tip_stays_a_radius_fault() {
+    let document = doc();
+    let mut plain_cx = PlainCx::new();
+    let mut cx = plain_cx.cx(&document);
+    // 0.02² / 100 = 4e-6 mm, below the body's 1e-5 mm.
+    let body = extrude(
+        &ellipse_region(0., 100., 0.02, false),
+        &plain(),
+        Span::new(mm(0.), mm(5.)),
+        &mut cx,
+    )
+    .unwrap()
+    .body;
+    let report = scx_check::check(&body, &mut cx, Scope::Full).unwrap();
+    assert!(
+        report.list.iter().any(|f| matches!(
+            f,
+            scx_check::Finding::CurveShape {
+                test: scx_curve::ShapeTest::Radius,
+                ..
+            }
+        )),
+        "{report:?}"
+    );
+}

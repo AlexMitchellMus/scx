@@ -5,6 +5,7 @@
 //!
 //! What `composite::read` takes is told record by record and not by kind (`Kinds::layers`): the
 //! same kinds stand in tables it only lists.
+//! The no-splice areas it reads are no part of an import either: the import still names them.
 //!
 //! **A reader that takes a new kind moves its name from [`GROUPS`] to [`KNOWN`].** A group that
 //! is left empty goes. Every list is sorted, one name a line, and no name stands twice (the
@@ -13,6 +14,50 @@
 //!
 //! **Every entity of AP242, Editions 1 to 4, stands in one of them**, so that none is silent
 //! unless a line here says so (`every_entity_of_ap242_stands_somewhere`).
+
+/// The instructions for a region of a ply (ISO 10303-242 edition 4) and what specifies them. Each
+/// is a product definition, and may give the shape of the ply it is for as its own.
+pub(crate) const PLY_RULES: &[&str] = &[
+    "AREA_BASED_LLAI",
+    "BUTT_SPLICE_AREA",
+    "BUTT_SPLICE_AREA_LLAI_SPECIFICATION",
+    "CORE_SAMPLE",
+    "CORE_SAMPLE_LLAI_SPECIFICATION",
+    "DARTING_AREA",
+    "DARTING_AREA_LLAI_SPECIFICATION",
+    "EDGE_SEALING",
+    "EDGE_SEALING_LLAI_SPECIFICATION",
+    "FIBER_ORIENTATION_ANGLE_TOLERANCE_DEVIATION_AREA",
+    "FIBER_ORIENTATION_ANGLE_TOLERANCE_DEVIATION_AREA_LLAI_SPECIFICATION",
+    "GUIDE_CURVE",
+    "GUIDE_CURVE_LLAI_SPECIFICATION",
+    "LIMITED_LENGTH_AREA_INDICATOR",
+    "LINE_BASED_LLAI",
+    "MANUFACTURING_EDGE_OF_PART",
+    "MANUFACTURING_EDGE_OF_PART_LLAI_SPECIFICATION",
+    "MANUFACTURING_EDGE_OF_PLY",
+    "MANUFACTURING_EDGE_OF_PLY_LLAI_SPECIFICATION",
+    "NO_SPLICE_AREA",
+    "NO_SPLICE_AREA_LLAI_SPECIFICATION",
+    "OVERLAP_SPLICE_AREA",
+    "OVERLAP_SPLICE_AREA_LLAI_SPECIFICATION",
+    "PLY_DROP_OFF_STAY_OUT_AREA",
+    "PLY_DROP_OFF_STAY_OUT_AREA_LLAI_SPECIFICATION",
+    "PLY_WRINKLE_ALLOWANCE_AREA",
+    "PLY_WRINKLE_ALLOWANCE_AREA_LLAI_SPECIFICATION",
+    "POINT_BASED_LLAI",
+    "POTTING_AREA",
+    "POTTING_AREA_LLAI_SPECIFICATION",
+    "STITCHING_AREA",
+    "STITCHING_AREA_LLAI_SPECIFICATION",
+    "STRATEGY_POINT",
+    "STRATEGY_POINT_LLAI_SPECIFICATION",
+    "SURFACE_POROSITY_ALLOWANCE_AREA",
+    "SURFACE_POROSITY_ALLOWANCE_AREA_LLAI_SPECIFICATION",
+    "SURFACE_PREPARATION_AREA",
+    "SURFACE_PREPARATION_AREA_LLAI_SPECIFICATION",
+    "USER_DEFINED_LLAI",
+];
 
 /// The kinds no reader of this crate takes (and the tessellated kinds and the point clouds read
 /// with them, of which the read says which it took), under the name their group is reported by, in
@@ -1105,50 +1150,7 @@ pub(super) const GROUPS: &[(&str, &[&str])] = &[
             "ADDITIVE_MANUFACTURING_SUPPORT_STRUCTURE_GEOMETRY_RELATIONSHIP",
         ],
     ),
-    (
-        "ply areas with a rule of their own",
-        &[
-            "AREA_BASED_LLAI",
-            "BUTT_SPLICE_AREA",
-            "BUTT_SPLICE_AREA_LLAI_SPECIFICATION",
-            "CORE_SAMPLE",
-            "CORE_SAMPLE_LLAI_SPECIFICATION",
-            "DARTING_AREA",
-            "DARTING_AREA_LLAI_SPECIFICATION",
-            "EDGE_SEALING",
-            "EDGE_SEALING_LLAI_SPECIFICATION",
-            "FIBER_ORIENTATION_ANGLE_TOLERANCE_DEVIATION_AREA",
-            "FIBER_ORIENTATION_ANGLE_TOLERANCE_DEVIATION_AREA_LLAI_SPECIFICATION",
-            "GUIDE_CURVE",
-            "GUIDE_CURVE_LLAI_SPECIFICATION",
-            "LIMITED_LENGTH_AREA_INDICATOR",
-            "LINE_BASED_LLAI",
-            "MANUFACTURING_EDGE_OF_PART",
-            "MANUFACTURING_EDGE_OF_PART_LLAI_SPECIFICATION",
-            "MANUFACTURING_EDGE_OF_PLY",
-            "MANUFACTURING_EDGE_OF_PLY_LLAI_SPECIFICATION",
-            "NO_SPLICE_AREA",
-            "NO_SPLICE_AREA_LLAI_SPECIFICATION",
-            "OVERLAP_SPLICE_AREA",
-            "OVERLAP_SPLICE_AREA_LLAI_SPECIFICATION",
-            "PLY_DROP_OFF_STAY_OUT_AREA",
-            "PLY_DROP_OFF_STAY_OUT_AREA_LLAI_SPECIFICATION",
-            "PLY_WRINKLE_ALLOWANCE_AREA",
-            "PLY_WRINKLE_ALLOWANCE_AREA_LLAI_SPECIFICATION",
-            "POINT_BASED_LLAI",
-            "POTTING_AREA",
-            "POTTING_AREA_LLAI_SPECIFICATION",
-            "STITCHING_AREA",
-            "STITCHING_AREA_LLAI_SPECIFICATION",
-            "STRATEGY_POINT",
-            "STRATEGY_POINT_LLAI_SPECIFICATION",
-            "SURFACE_POROSITY_ALLOWANCE_AREA",
-            "SURFACE_POROSITY_ALLOWANCE_AREA_LLAI_SPECIFICATION",
-            "SURFACE_PREPARATION_AREA",
-            "SURFACE_PREPARATION_AREA_LLAI_SPECIFICATION",
-            "USER_DEFINED_LLAI",
-        ],
-    ),
+    ("ply areas with a rule of their own", PLY_RULES),
     (
         "material properties",
         &[

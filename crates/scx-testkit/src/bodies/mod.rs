@@ -28,6 +28,7 @@
 mod bowed_prism;
 pub mod check;
 mod curved;
+mod joined_block;
 mod loose;
 pub mod made;
 mod mesh;
@@ -54,6 +55,7 @@ use scx_surface::{PcurveError, SurfaceError};
 
 pub use bowed_prism::bowed_prism;
 pub use check::Invariant;
+pub use joined_block::joined_block;
 pub use loose::loose;
 pub use net_lid::{net_lid, net_tube};
 pub use past_trims::{past_trims, past_trims_over};

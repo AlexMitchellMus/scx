@@ -852,6 +852,7 @@ fn a_speck_is_not_a_loop() {
         tangent: false,
         banded: false,
         crossed: 0.0,
+        inside: Vec::new(),
     };
     let is = |c: &Curve, closed, p: &[Point]| speck(c, &span, closed, TOL, REACH, p);
     for size in [4.0 * TOL, 1.0] {

@@ -2074,6 +2074,11 @@ pub fn crease_sheet(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<CreaseSheet>, InsertError> {
+    let end_at = crate::ends::in_order(reads.end_at, budget, cx.stop)?;
+    let reads = crate::Reads {
+        end_at: &end_at,
+        ..reads
+    };
     let plan = match crate::plan::plan_past(
         body,
         asks,

@@ -4136,10 +4136,15 @@ pub(super) fn reach(segments: &[Segment], d: (f64, f64), zone: f64) -> f64 {
         for p in [s.start(), s.end()] {
             most = most.max(d.0 * p.x + d.1 * p.y);
         }
-        if s.is_general() {
-            // Any other curve (PF1045): its certified extent along `d`, widened by `zone`;
-            // where the search fails, unbounded, which every check reads as too far.
-            let hi = general_reach(s, Vec2::new(d.0, d.1), zone).map_or(f64::INFINITY, |r| r.1);
+        if s.is_general() && len > 0.0 {
+            // Any other curve (PF1045): its certified extent along the unit of `d`, widened by
+            // `zone`, times the length of `d`: along a direction all but square to the section it
+            // reaches nowhere, where the zone itself would stand it out of its own plane
+            // (PF11426: a thin elliptical bar seemed to reach back over its arc's start, so its
+            // lead was swept alone). Where the search fails, unbounded, which every check reads
+            // as too far.
+            let hi = general_reach(s, Vec2::new(d.0 / len, d.1 / len), zone)
+                .map_or(f64::INFINITY, |r| r.1 * len);
             most = most.max(hi);
         }
         if let Some(g) = arc2(s)
@@ -5159,5 +5164,20 @@ mod tests {
         let (at, acc, moved) = turned_at_one_rounded_place(0.0);
         assert_eq!(at, Point3::new(65_538.0, 0.0, 16_777_216.0));
         assert!(acc.is_none() && !moved, "{acc:?}");
+    }
+
+    /// Along a direction square to its plane but for a rounding, an ellipse reaches no farther than
+    /// that rounding takes it (PF11426); along one in the plane, its half axis within the zone.
+    #[test]
+    fn an_ellipse_does_not_stand_out_of_its_own_plane() {
+        let ends = [Point2::new(2.0, 0.0), Point2::new(-2.0, 0.0)];
+        let major = Vec2::new(2.0, 0.0);
+        let half = Segment::ellipse(Point2::ORIGIN, major, 0.5, ends, Sense::Forward);
+        let zone = 1e-5;
+        let across = reach(&[half], (0.0, 1.0), zone);
+        assert!((1.0..=1.0 + 3.0 * zone).contains(&across), "{across}");
+        let square = reach(&[half], (0.0, 1e-16), zone);
+        assert!((1e-16..1.1e-16).contains(&square), "{square}");
+        assert_eq!(reach(&[half], (0.0, 0.0), zone), 0.0);
     }
 }

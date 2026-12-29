@@ -73,7 +73,9 @@ use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::eft::{two_prod, two_sum};
 use scx_num::extent2d::Extent2d;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::{Ivl, norm3_upper, round_up};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::CompatibleCurves;
 use scx_nurbs::fit::End as Held;
@@ -390,7 +392,8 @@ pub struct LoftCertificate {
     /// [`Skinned::through`]), and for a loft through curves in space also of how far taking
     /// knots out moved its sections from the curves drawn, when they were brought to one knot
     /// vector. For a loft in lobes that share a vertex, also of how far drawing the skin together
-    /// there moved it.
+    /// there moved it. For a wall written as a cone this includes the move to the
+    /// cone and its two circular trims.
     pub through: f64,
     /// The wires skinned: the sections and the stations added between them.
     pub wires: usize,
@@ -404,6 +407,23 @@ pub struct LoftCertificate {
     /// The limit its walls' swell was held to; only for a loft that asked for one and has an
     /// active leave ([`Loft::with_limited_swell`]).
     pub limited: Option<LimitedSwell>,
+}
+
+impl LoftCertificate {
+    /// A skin without rails, including any movement from writing the wall and its rims.
+    pub(super) fn plain(wires: usize, through: f64, moved: f64) -> Self {
+        Self {
+            through: if moved > 0.0 {
+                round_up(through + moved)
+            } else {
+                through
+            },
+            wires,
+            spans: Vec::new(),
+            held: Vec::new(),
+            limited: None,
+        }
+    }
 }
 
 /// A rail held through a section's point: where it met the section farther than the
@@ -561,7 +581,9 @@ fn uncapped_within(
         && how == &Loft::default()
         && plan.necks.is_empty()
         && us.len() == 2
-        && let Some(made) = frustum(&plan, sections, zone, cx)
+        && let ([first, last], [start, finish]) = (sections, plan.placed.as_slice())
+        && let (Some(a), Some(b)) = (Ring::of(first, start), Ring::of(last, finish))
+        && let Some(made) = frustum((&a, &b), skin, None, Sense::Forward, zone, cx)
     {
         let (side, moved) = made?;
         let written = Written {
@@ -846,7 +868,7 @@ fn off_whole(u: Vec3, v: Vec3, whole: f64) -> f64 {
 /// frame's normal. A plane drawn far from its circle rounds two products as long as the way between
 /// them, and what they lose is seen in no number of the sum once they have cancelled. Infinite where
 /// the numbers leave the range.
-fn placing_lost(frame: &scx_num::frame::Frame, [x, y]: [f64; 2], radius: f64) -> f64 {
+fn placing_lost(frame: &Frame, [x, y]: [f64; 2], radius: f64) -> f64 {
     let (a, b, n) = (*frame.x(), *frame.y(), *frame.z());
     let o = frame.origin();
     // The sum's three terms, in the order `Ring::of` takes them.
@@ -878,7 +900,7 @@ fn placing_lost(frame: &scx_num::frame::Frame, [x, y]: [f64; 2], radius: f64) ->
 /// A circle of a section, placed: its centre, its radius, its plane's normal along the loft, `off`,
 /// what the rounding of its numbers may move the centre by along each axis of space, and `lost`, how
 /// far it stands from the circle drawn ([`placing_lost`]).
-struct Ring {
+pub(super) struct Ring {
     centre: Point3,
     radius: f64,
     normal: Vec3,
@@ -892,19 +914,45 @@ impl Ring {
         else {
             return None;
         };
-        let o = section.frame.origin();
-        let (x, y) = (*section.frame.x() * centre.x, *section.frame.y() * centre.y);
+        Some(Self::placed(
+            &section.frame,
+            [centre.x, centre.y],
+            *radius,
+            placed.n,
+        ))
+    }
+
+    /// The two full circles of a free sheet. Both normals follow the loft, but the
+    /// direction around the wall is the first circle's, even on a sheet facing in.
+    pub(super) fn circles([first, last]: [&scx_curve::Circle; 2]) -> ([Self; 2], Sense) {
+        let step = last.frame().origin() - first.frame().origin();
+        let along = |c: &scx_curve::Circle| {
+            let n = *c.frame().z();
+            let normal = if n.dot(step) < 0.0 { -n } else { n };
+            Self::placed(c.frame(), [0.0, 0.0], c.radius().mm(), normal)
+        };
+        let sense = if first.frame().z().dot(step) < 0.0 {
+            first.sense().reversed()
+        } else {
+            first.sense()
+        };
+        ([along(first), along(last)], sense)
+    }
+
+    fn placed(frame: &Frame, centre: [f64; 2], radius: f64, normal: Vec3) -> Self {
+        let o = frame.origin();
+        let (x, y) = (*frame.x() * centre[0], *frame.y() * centre[1]);
         // Four roundings of each term: the stored number, the product, the two sums. A number that
         // is zero has none, so a plane's height takes no part in where its centre stands across
         // the axis.
         let off = (sizes(o.to_vec()) + sizes(x) + sizes(y)) * gamma(4);
-        Some(Self {
+        Self {
             centre: o + x + y,
-            radius: *radius,
-            normal: placed.n,
+            radius,
+            normal,
             off,
-            lost: placing_lost(&section.frame, [centre.x, centre.y], *radius),
-        })
+            lost: placing_lost(frame, centre, radius),
+        }
     }
 
     /// How far, at most, the points of this circle as drawn stand from those at the same angles on
@@ -959,44 +1007,39 @@ fn holds_rim_walls(a: &Ring, b: &Ring, h: f64, zone: f64) -> bool {
 ///
 /// The distance is read off the cone as stored and the rims as written. At each end the points at
 /// one angle stand apart by [`Ring::from`] at most, and between the ends no more than at the worse
-/// one, both walls being ruled between them.
-fn frustum(
-    plan: &Plan,
-    sections: &[Section],
+/// one, both walls being ruled between them. The angles are counted from the seam. For circles that
+/// are to keep where they start, `drawn` is the first's start and what a section's end stands off its
+/// start: that is added, and what the seam and the rims' ends stand off the start and the skin's
+/// corner matched to it.
+pub(super) fn frustum(
+    (a, b): (&Ring, &Ring),
+    skin: &NurbsSurface<3>,
+    drawn: Option<(Point3, f64)>,
+    sense: Sense,
     zone: f64,
     cx: &mut Cx<'_>,
 ) -> Option<Result<(Made<FaceId>, f64), MakeError>> {
     use scx_brep::EdgeShape;
     use scx_curve::Curve;
-    use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_surface::{Cone, Surface};
 
-    let ([first, last], [start, finish]) = (sections, plan.placed.as_slice()) else {
-        return None;
-    };
-    let (a, b) = (Ring::of(first, start)?, Ring::of(last, finish)?);
     let z = a.normal;
     let h = z.dot(b.centre - a.centre);
     // Cylinders and tapers the resolution does not tell from one keep their existing path.
     if a.radius.min(b.radius) <= zone || (a.radius - b.radius).abs() <= zone || h <= zone {
         return None;
     }
-    if !on_one_axis(&a, &b, h) || !holds_rim_walls(&a, &b, h, zone) {
+    if !on_one_axis(a, b, h) || !holds_rim_walls(a, b, h, zone) {
         return None;
     }
-    let seam = Point3::from_array(*plan.plain.surface.points().rows().next()?.first()?);
-    let frame = Frame::new(a.centre, z, seam - a.centre)?;
+    let row = skin.points().rows().next()?;
+    let seam = drawn.map_or(Point3::from_array(*row.first()?), |(start, _)| start);
+    let frame = Frame::new(a.centre, z * sense.sign(), seam - a.centre)?;
     let angle = scx_num::fmath::atan((b.radius - a.radius) / h);
-    let cone = Cone::new(frame, Length::from_mm(a.radius), angle, Sense::Forward).ok()?;
-    let axis = frame.z().as_vec();
-    let wall = |v: f64| {
-        (
-            a.centre + axis * v,
-            a.radius + cone.slope_along_z() * v,
-            axis,
-        )
-    };
+    let cone = Cone::new(frame, Length::from_mm(a.radius), angle, sense).ok()?;
+    let axis = *frame.z() * sense.sign();
+    let wall = |v: f64| (a.centre + axis * v, a.radius + cone.slope() * v, axis);
     let bounds = Extent2d::from_bounds(0.0, 0.0, 1.0, h)?;
     let surface = Surface::Cone(cone);
     // A rim the writer would close on the apex is lost: a ring is no disc.
@@ -1026,6 +1069,22 @@ fn frustum(
         return None;
     };
     let near = |c: Point3| z.dot(c - a.centre) < h / 2.0;
+    // How far the seam and the rims' ends stand from the starts: a turn of the whole wall, which
+    // no centre, radius or normal shows.
+    let mut turned = 0.0_f64;
+    if let Some((_, open)) = drawn {
+        let last = Point3::from_array(*row.last()?);
+        let corners =
+            [(0.0, seam), (h, last)].map(|(v, start)| (cone.point(Point2::new(0.0, v)), start));
+        let ends = side.body.vertices().map(|v| {
+            let p = v.point();
+            (p, if near(p) { seam } else { last })
+        });
+        for (p, start) in corners.into_iter().chain(ends) {
+            turned = turned.max(p.distance(start));
+        }
+        turned += open;
+    }
     let (low, high) = match (near(one.0), near(two.0)) {
         (true, false) => (one, two),
         (false, true) => (two, one),
@@ -1039,7 +1098,7 @@ fn frustum(
     // The points themselves, the skin's and the cone's, are rounded where they stand.
     let far = a.centre.max_dimension().max(b.centre.max_dimension());
     let round = gamma(64) * a.radius.max(b.radius).max(h).max(far);
-    let moved = round_up(gap(&a, 0.0, low).max(gap(&b, h, high)) + round);
+    let moved = round_up(gap(a, 0.0, low).max(gap(b, h, high)) + turned + round);
     (moved <= zone / 4.0).then_some(Ok((side, moved)))
 }
 
@@ -1057,15 +1116,8 @@ fn recorded(plan: &Plan, body: Brep, faces: Written, cx: &mut Cx<'_>) -> Made<Lo
             walls: faces.walls,
             collapsed: faces.collapsed,
             certificate: LoftCertificate {
-                through: if faces.moved > 0.0 {
-                    round_up(plan.plain.through + faces.moved)
-                } else {
-                    plan.plain.through
-                },
-                wires: plan.v.len(),
-                spans: Vec::new(),
-                held: Vec::new(),
                 limited: plan.limited,
+                ..LoftCertificate::plain(plan.v.len(), plan.plain.through, faces.moved)
             },
             warnings: plan
                 .warnings

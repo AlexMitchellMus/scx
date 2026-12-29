@@ -99,6 +99,9 @@ struct Reading<'a> {
 /// places it. Every step of the build draws on one budget of `cx`'s limit, and its work is
 /// noted on `cx.scratch` (row PF1836).
 ///
+/// A body is given with what its check found and left undecided: a caller that needs it proved asks
+/// `findings.is_proved()`, and whether the budget was the reason `findings.ran_short()`.
+///
 /// # Errors
 ///
 /// [`BuildError`]: a kind a later task reads ([`BuildError::Pending`]), an entity or
@@ -114,14 +117,24 @@ fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
     if solids::is_constructed(ex, body.entity) {
         return constructed(ex, body, built, cx, work);
     }
-    uses::bounded(ex, body.entity, faces_of(body))?;
-    if let Some(keep) = exterior_facets(ex, body, *cx.doc) {
-        return exterior(ex, body, keep, cx, work);
+    let mut uses = uses::count(ex, faces_of(body));
+    let mut left = None;
+    if has_voids(body) {
+        let join = allowance_of(*cx.doc, body);
+        let mut voids = Voids::new(ex, body, join, &uses, (&mut *work, cx.stop));
+        if let Some(keep) = voids.exterior_facets(body)? {
+            return exterior(ex, body, keep, cx, work);
+        }
+        left = without_flat_voids(body, &mut voids)?;
     }
-    let left = without_flat_voids(ex, body, *cx.doc);
     let (body, flat) = left
         .as_ref()
         .map_or((body, &[][..]), |(b, n)| (b, n.as_slice()));
+    if !flat.is_empty() {
+        // A void left out becomes no face, so its uses do not count.
+        uses = uses::count(ex, faces_of(body));
+    }
+    uses.within(body.entity)?;
     let made = |proofs, cx: &mut Cx<'_>, work: &mut Budget| {
         let (made, spline) = run_under(ex, body, cx, (None, None), proofs, work);
         let built = made.and_then(|(body_out, mut parts)| {
@@ -176,8 +189,19 @@ fn on_one_budget(
     f: impl FnOnce(&mut Cx<'_>, &mut Budget) -> Result<Built>,
 ) -> Result<Built> {
     let mut work = cx.budget();
-    let made = f(cx, &mut work);
-    cx.scratch.note_charged(work.used());
+    let before = cx.scratch.charged();
+    let made = cx.counted(|cx| {
+        let made = f(cx, &mut work);
+        let noted = cx.scratch.charged().saturating_sub(before);
+        debug_assert!(noted <= work.used(), "a step noted work outside the budget");
+        // The check of a body ends at the unit that does not fit, which is asked for and not done,
+        // and says what it has not decided. The body stands, and the work done is the limit.
+        let done = match &made {
+            Ok(_) => work.used().min(work.limit()),
+            Err(_) => work.used(),
+        };
+        (made, done)
+    });
     match made {
         Err(e) if cx.stop.is_set() || e.kind() == ErrorKind::Cancelled => {
             Err(BuildError::Cancelled)
@@ -186,16 +210,12 @@ fn on_one_budget(
     }
 }
 
-/// The faces of a solid whose doubled triangle voids reach outside it that are kept as a
-/// sheet ([`Voids::exterior_facets`]); `None` for any other body.
-fn exterior_facets(ex: &Exchange, body: &ImportedBody, doc: Document) -> Option<BTreeSet<u64>> {
-    if body.kind != SolidOrSheet::Solid || body.shells.len() < 2 {
-        return None;
-    }
-    Voids::new(ex, body, allowance_of(doc, body)).exterior_facets(body)
+/// Whether `body` is a solid with voids, some of which may bound no material ([`Voids`]).
+fn has_voids(body: &ImportedBody) -> bool {
+    body.kind == SolidOrSheet::Solid && body.shells.len() > 1
 }
 
-/// The faces `keep` of `body` ([`exterior_facets`]) as a sheet, each face on edges and
+/// The faces `keep` of `body` ([`Voids::exterior_facets`]) as a sheet, each face on edges and
 /// vertices of its own: the file does not say how its triangles join, and a side may have
 /// more than two uses (the pin's `finish_exterior_facets`).
 fn exterior(
@@ -220,16 +240,12 @@ fn exterior(
 /// `body` without its voids that enclose no volume ([`Voids::flat`]), with a note for each;
 /// `None` where it has none.
 fn without_flat_voids(
-    ex: &Exchange,
     body: &ImportedBody,
-    doc: Document,
-) -> Option<(ImportedBody, Vec<Note>)> {
-    if body.kind != SolidOrSheet::Solid || body.shells.len() < 2 {
-        return None;
-    }
-    let flat = Voids::new(ex, body, allowance_of(doc, body)).flat(body);
+    voids: &mut Voids<'_>,
+) -> Result<Option<(ImportedBody, Vec<Note>)>> {
+    let flat = voids.flat(body)?;
     if flat.is_empty() {
-        return None;
+        return Ok(None);
     }
     let notes = flat
         .iter()
@@ -243,13 +259,11 @@ fn without_flat_voids(
         .filter(|(k, _)| !flat.contains(k))
         .map(|(_, s)| s.clone())
         .collect();
-    Some((
-        ImportedBody {
-            shells,
-            ..body.clone()
-        },
-        notes,
-    ))
+    let kept = ImportedBody {
+        shells,
+        ..body.clone()
+    };
+    Ok(Some((kept, notes)))
 }
 
 /// [`build`], and where the file's own topology leaves the body open, closes it through
@@ -323,7 +337,12 @@ fn closing(
 /// The body as one sheet per face, sewn at its allowance, on what is left of `work`.
 fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget) -> Result<Built> {
     let join = allowance_of(*cx.doc, body);
-    let left = without_flat_voids(ex, body, *cx.doc);
+    let mut left = None;
+    if has_voids(body) {
+        let uses = uses::count(ex, faces_of(body));
+        let mut voids = Voids::new(ex, body, join, &uses, (&mut *work, cx.stop));
+        left = without_flat_voids(body, &mut voids)?;
+    }
     let (body, flat) = left
         .as_ref()
         .map_or((body, &[][..]), |(b, n)| (b, n.as_slice()));
@@ -1262,7 +1281,7 @@ pub fn import(
     raised.sort_by_key(|r: &Raise| r.entity);
     let mut meshes = Vec::new();
     if !read.meshes.is_empty() {
-        let mut reads = Reads::new(ex, cx.doc, cx.stop, &presentation, opts.max_scan_points);
+        let mut reads = Reads::new(ex, cx.doc, cx.stop, &presentation, opts);
         if reads.fail(&read.meshes, &holding) {
             // What was left out for a solid or set that does not read is listed and placed too.
             read = read_with(ex, opts, Some(&mut reads), looks)?.read;

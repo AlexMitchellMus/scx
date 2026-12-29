@@ -828,4 +828,5 @@ fn a_creased_local_patch_is_treated_as_the_ordinary_net() {
     assert_eq!(found, crease);
 }
 
+mod cubic;
 mod quadratic;

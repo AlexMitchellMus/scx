@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Part 21 point references in a solid's placement (issue 931).
+//! Part 21 point and direction references in a solid's placement (issue 931).
 
 use std::collections::BTreeMap;
 
@@ -161,6 +161,110 @@ fn wrong_type_and_malformed_point_name_the_remote_target() {
                 problem,
             },
         );
+    }
+}
+
+/// Each #42 sets the x direction of one block. The two blocks turn opposite ways about z.
+#[test]
+fn local_and_external_directions_of_the_same_number_place_different_blocks() {
+    let records = "#40=BLOCK('away',#41,1.,2.,3.);
+#41=AXIS2_PLACEMENT_3D('',#92,#44,#91);
+#42=DIRECTION('local',(0.,-1.,0.));
+#43=CARTESIAN_POINT('',(0.,0.,0.));
+#44=DIRECTION('',(0.,0.,1.));
+#100=BLOCK('here',#101,1.,2.,3.);
+#101=AXIS2_PLACEMENT_3D('',#43,#44,#42);";
+    let mut root = exchange(&part(Unit::Mm, "#40,#100", records).replace(
+        "ENDSEC;\nDATA;",
+        "ENDSEC;\nREFERENCE;#91=<part.stp#axis>;#92=<part.stp#base>;ENDSEC;\nDATA;",
+    ));
+    root.signatures.push("source only".to_owned());
+    for id in [42, 107] {
+        let other = member(
+            &format!("<axis>=#{id};<base>=#8;"),
+            &format!("#{id}=DIRECTION('other',(0.,2.,0.));#8=CARTESIAN_POINT('',(10.,0.,0.));"),
+        );
+        let files = BTreeMap::from([("root.stp", &root), ("part.stp", &other)]);
+        let delivery = Delivery::new("root.stp", files).unwrap();
+        let bound = delivery
+            .bind_points_and_directions(&mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        assert!(bound.findings.is_empty(), "{:?}", bound.findings);
+        assert_eq!(bound.exchange.get(42), root.get(42));
+        assert_eq!(bound.exchange.get(91), other.get(id));
+        assert_eq!(bound.exchange.get(92), other.get(8));
+        assert!(bound.exchange.reference.is_none() && bound.exchange.signatures.is_empty());
+        let got = built(&bound.exchange);
+        assert!(got.read.skipped.is_empty() && got.unbuilt.is_empty());
+        assert_eq!(got.built.len(), 2);
+        let least = |id| corner(&got.built.iter().find(|b| b.entity == id).unwrap().body);
+        // Away: +y for 1 mm and -x for 2 mm. Here: -y for 1 mm and +x for 2 mm.
+        assert_eq!(least(40), [8., 0., 0.]);
+        assert_eq!(least(100), [0., -1., 0.]);
+    }
+    assert!(root.get(91).is_none() && root.get(92).is_none());
+    assert_eq!(root.signatures, ["source only"]);
+}
+
+#[test]
+fn a_bound_direction_cannot_place_a_block_as_its_origin() {
+    let root = model();
+    let other = member("<tip>=#42;", "#42=DIRECTION('',(2.,3.,5.));");
+    let files = BTreeMap::from([("root.stp", &root), ("part.stp", &other)]);
+    let delivery = Delivery::new("root.stp", files).unwrap();
+    // The point-only call rejects the target itself. With both kinds allowed, the
+    // direction binds but the placement must still reject it where a point is needed.
+    assert_eq!(
+        bind(&delivery).findings[0].problem,
+        Problem::WrongType("DIRECTION")
+    );
+    let bound = delivery
+        .bind_points_and_directions(&mut Budget::unlimited(), &Stop::new())
+        .unwrap();
+    assert!(bound.findings.is_empty());
+    assert_eq!(bound.exchange.get(91), other.get(42));
+    let got = built(&bound.exchange);
+    let [skipped] = got.read.skipped.as_slice() else {
+        panic!("{:?}", got.read.skipped)
+    };
+    assert_eq!(skipped.entity, 40);
+    let scx_step::SkipReason::Malformed(e) = &skipped.why else {
+        panic!("{:?}", skipped.why)
+    };
+    assert_eq!((e.name(), e.innermost().id()), ("wrong_type", Some(91)));
+    assert_eq!(got.built.len(), 1);
+    assert_eq!(got.built[0].entity, 100);
+    assert_eq!(corner(&got.built[0].body), [0.; 3]);
+    near(measure(&got.built[0].body).volume, 6., 6., "volume");
+}
+
+#[test]
+fn a_bad_direction_is_left_out_before_copying_its_ratios() {
+    let root = model();
+    for ratios in [
+        "0.,-0.,0.",
+        "1.,2.,3.,4.",
+        "#42,1.",
+        "1.,1.E400",
+        "LENGTH_MEASURE(1.),0.",
+    ] {
+        let other = member("<tip>=#77;", &format!("#77=DIRECTION('',({ratios}));"));
+        let files = BTreeMap::from([("root.stp", &root), ("part.stp", &other)]);
+        let delivery = Delivery::new("root.stp", files).unwrap();
+        let bound = delivery
+            .bind_points_and_directions(&mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        assert_eq!(
+            bound.findings,
+            [Finding {
+                source: 91,
+                document: "part.stp",
+                id: 77,
+                problem: Problem::InvalidDirection,
+            }],
+            "{ratios}"
+        );
+        assert!(bound.exchange.get(91).is_none());
     }
 }
 
@@ -432,4 +536,55 @@ fn a_split_is_stopped() {
         written.into_point_files("p.stp", &stop),
         Err(WriteError::Cancelled)
     ));
+}
+
+/// The way of #40's x axis goes through both files: the root names an anchor of the other one, which
+/// names an anchor of the root again. Without the other file, or in a circle, only #40 is lost.
+#[test]
+fn a_direction_through_the_other_file_and_back_or_not_there() {
+    let records = "#40=BLOCK('away',#41,1.,2.,3.);
+#41=AXIS2_PLACEMENT_3D('',#43,#44,#91);
+#42=DIRECTION('',(0.,-3.,0.));
+#43=CARTESIAN_POINT('',(0.,0.,0.));
+#44=DIRECTION('',(0.,0.,1.));
+#100=BLOCK('here',#101,1.,2.,3.);
+#101=AXIS2_PLACEMENT_3D('',#43,$,$);";
+    let mut root = exchange(&part(Unit::Mm, "#40,#100", records).replace(
+        "ENDSEC;\nDATA;",
+        "ENDSEC;\nREFERENCE;#91=<part.stp#axis>;ENDSEC;\nDATA;",
+    ));
+    let mut other = member("<axis>=#7;", "");
+    other.reference = Some("#7=<root.stp#own>;".to_owned());
+    for (own, there) in [("#42", true), ("#42", false), ("#91", true)] {
+        root.anchor = Some(format!("<own>={own};"));
+        let mut files = BTreeMap::from([("root.stp", &root)]);
+        if there {
+            files.insert("part.stp", &other);
+        }
+        let delivery = Delivery::new("root.stp", files).unwrap();
+        let bound = delivery
+            .bind_points_and_directions(&mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        let got = built(&bound.exchange);
+        let least = |id| Some(corner(&got.built.iter().find(|b| b.entity == id)?.body));
+        assert_eq!(least(100), Some([0.; 3]));
+        if own == "#42" && there {
+            assert!(bound.findings.is_empty(), "{:?}", bound.findings);
+            assert_eq!(bound.exchange.get(91), root.get(42));
+            // x along -y and y along +x.
+            assert_eq!(least(40), Some([0., -1., 0.]));
+            continue;
+        }
+        let why = if there {
+            Link::Cycle
+        } else {
+            Link::MissingDocument("part.stp")
+        };
+        let [finding] = &bound.findings[..] else {
+            panic!("{:?}", bound.findings)
+        };
+        assert_eq!((finding.source, finding.problem), (91, Problem::Link(why)));
+        assert_eq!(least(40), None);
+        assert_eq!(got.read.skipped[0].entity, 40);
+    }
 }

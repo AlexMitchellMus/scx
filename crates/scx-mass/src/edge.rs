@@ -16,6 +16,9 @@ use scx_nurbs::Approach;
 use crate::error::{MassDefect, MassError, MassUnsupported};
 use crate::face::{FIRST_WORK, fail, reachable};
 use crate::kronrod::{self, K7, Meter, Tol};
+use crate::narrow::{self, Reading};
+use crate::patch::short_of;
+use crate::rounding::larger;
 use crate::spec::{Estimate, RelAccuracy};
 
 /// The edge's length; zero for a collapsed edge.
@@ -35,6 +38,7 @@ pub fn edge_length(
         return Ok(Estimate {
             value: 0.0,
             error: 0.0,
+            reached: true,
             edges: 0.0,
             gaps_proved: true,
             rounding_estimated: false,
@@ -62,9 +66,27 @@ pub fn edge_length(
     let width = hi - lo;
     let run = |held: f64, meter: &mut Meter<'_>| -> Result<(f64, f64), MassError> {
         let (mut value, mut error) = ([0.0], [0.0]);
+        let (mut floors, mut counted) = (0.0, false);
+        narrow::pay_edge(curve, ends.len(), meter).map_err(|f| fail(at, f))?;
         for w in ends.windows(2) {
             let [a, b] = *w else { continue };
-            let floor = [size * (b - a) / width];
+            // Where the edge's own parameter has too few floats, its piece counted from `a`; what
+            // is lost where it is read as it is goes into the error ([`narrow`]).
+            let share = held / ends.len() as f64;
+            let own = narrow::edge(curve, (a, b), (size, share), meter).map_err(|f| fail(at, f))?;
+            let (curve, a, b) = match &own {
+                Reading::Counted(c) => {
+                    counted = true;
+                    (c, 0.0, b - a)
+                }
+                Reading::AsIs(lost) => {
+                    let [e] = &mut error;
+                    *e += lost * size;
+                    (curve, a, b)
+                }
+            };
+            let floor = [size * own.floor((b - a) / width, 1.0 / ends.len() as f64)];
+            floors += floor[0];
             let tol = Tol {
                 accuracy: held,
                 floor: &floor,
@@ -79,7 +101,7 @@ pub fn edge_length(
                 &mut error,
                 meter,
                 |t, out, _| {
-                    let [d] = curve.jet::<1>(t, Approach::Above).d;
+                    let [d] = curve.jet::<1>(short_of(t, a, b), Approach::Above).d;
                     if let Some(v) = out.value.first_mut() {
                         *v = d.length();
                     }
@@ -88,7 +110,17 @@ pub fn edge_length(
             )
             .map_err(|f| fail(at, f))?;
         }
-        Ok((value[0], error[0]))
+        let ([value], [error]) = (value, error);
+        // Beside a span so short the wire can all but stop at a knot, where the two rules may agree by
+        // more than they are right by: 9.5e-10 off with 6.7e-10 stated, of 21.2 asked to 1e-9. So no
+        // less is stated than every piece was held to: within the accuracy where the box is no larger than the
+        // length, else [`Estimate::reached`] tells.
+        let least = if counted {
+            held * (value + floors)
+        } else {
+            0.0
+        };
+        Ok((value, larger(error, least)))
     };
     // As a face's ([`crate::face::integrate`]): where the coordinates' rounding is above
     // the accuracy, a first attempt on fewer pieces, then one held to the rounding.
@@ -119,6 +151,7 @@ pub fn edge_length(
     Ok(Estimate {
         value,
         error,
+        reached: accuracy.holds(value, error),
         edges: 0.0,
         gaps_proved: true,
         rounding_estimated: false,

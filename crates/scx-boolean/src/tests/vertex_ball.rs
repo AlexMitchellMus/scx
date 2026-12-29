@@ -303,6 +303,7 @@ fn a_piece_shorter_than_the_reach_between_two_points_runs_along_an_open_edge() {
         tangent: false,
         banded: false,
         crossed: 0.0,
+        inside: Vec::new(),
     };
     let (p, q) = (point(t.min()), point(t.max()));
     let run = |ends: [Option<&Point>; 2]| {

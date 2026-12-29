@@ -25,6 +25,7 @@ use scx_teeth::{Outline, RackCut, TeethError, ViewError};
 
 use crate::error::{Caused, FeatureError, Stage, StepName};
 use crate::exit::exit;
+use crate::gear_record::{GearForm, GearParams};
 use crate::kernel::{Kernel, KernelError};
 use crate::params::Feature;
 
@@ -157,6 +158,54 @@ pub struct ToothedBody<K: Kernel> {
     /// The body has `teeth * segments` walls and two caps (and one more wall for a bore, or
     /// the outer circle).
     pub segments: usize,
+}
+
+impl GearParams {
+    /// Work out the teeth afresh and build the [`gear`] in the supplied frame.
+    /// Its z axis gives the extrusion direction. Its x axis runs through the middle of a tooth
+    /// of an external gear, and through the middle of a space of an internal one.
+    ///
+    /// A saved record may give any `u32` as its count of teeth. One whose outline would pass
+    /// [`scx_teeth::MOST_ITEMS`] is refused before memory is taken for it, whatever the budget.
+    /// Under that the work still grows with the count, and the context's budget, which bounds
+    /// each step, has no limit by default: set one before building from an unknown source.
+    ///
+    /// # Errors
+    ///
+    /// [`ToothedCause::Teeth`] at [`Stage::Params`] if the rack cannot make the requested
+    /// teeth. Once the teeth are known, the same errors as [`gear`], among them
+    /// [`ViewError::TooMany`] in [`ToothedCause::View`] for too many teeth.
+    pub fn build<K: Kernel>(
+        &self,
+        frame: Frame,
+        cx: &mut K::Cx<'_>,
+    ) -> Result<ToothedBody<K>, ToothedError<K>> {
+        let bad_rack = |e| fail(Feature::Gear, Stage::Params, ToothedCause::Teeth(e));
+        let (cut, ring);
+        let teeth = match self.form {
+            GearForm::External => {
+                cut = self
+                    .rack
+                    .cut(&mut K::budget(cx), K::stop(cx))
+                    .map_err(bad_rack)?;
+                Teeth::External(&cut)
+            }
+            GearForm::Internal => {
+                ring = self.rack.internal().map_err(bad_rack)?;
+                Teeth::Internal(&ring)
+            }
+        };
+        gear::<K>(
+            &Gear {
+                teeth,
+                fill: self.fill,
+                frame,
+                width: self.width,
+                within: self.within,
+            },
+            cx,
+        )
+    }
 }
 
 /// The body of `gear`, then the contract: the gear's outline extruded, `width` long.

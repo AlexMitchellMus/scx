@@ -21,7 +21,10 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Debts, Owed};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
-use scx_surface::blend::{Blend, Piece, RailSpan, RolledOff, Spine, Support, rail_curve_closed};
+use scx_surface::blend::{
+    Blend, Piece, RailSpan, RolledOff, Section, Spine, Support, rail_curve_closed,
+};
+use scx_surface::one_to_one::Halted;
 use scx_surface::{Definition, Surface};
 
 use crate::TraceError;
@@ -62,6 +65,9 @@ pub(crate) struct NextLink<'a> {
     /// What its own run's trace owes ([`Run::trace_debts`]).
     pub(crate) owes: Debts,
 }
+
+/// The part of the joined stretch read on each side of a joint for a turn of a chamfer's feet.
+const SEEN: f64 = 1e-2;
 
 /// `first`'s support `j` ruled past its face at the group's far end too, where `last`'s run is
 /// (row PF9437): each link rules a support past its own open ends ([`super::ruled_past`]), and the
@@ -517,6 +523,26 @@ fn march_joined(
     if !on_copies(body, &blend, run, (end, limit), tol, budget)? {
         return Ok(None);
     }
+    // a chord leans with its two feet, so where one turns at a joint (the edge was cut there,
+    // [`crate::rail_split`]) one face over it would crease (row PF11637); an arc is tangent to its
+    // faces at its feet on both sides
+    if blend.section() == Section::Chord {
+        let reach = SEEN * (limit - t0).abs();
+        for &(joint, ..) in &out.maps {
+            // the joint off the middle, clear of the places the search reads
+            let over = [joint - 0.7 * reach, joint + reach];
+            let least = crate::rail_split::turn_of(blend.section());
+            let turns = blend
+                .rail_corners(over, least, tol, budget, stop)
+                .map_err(|cause| match cause {
+                    Halted::Exhausted(x) => TraceError::Exhausted(x),
+                    Halted::Stopped => TraceError::Stopped,
+                })?;
+            if !turns.is_empty() {
+                return Ok(None);
+            }
+        }
+    }
     let mut lims = run.lims;
     if let Some(l) = lims.get_mut(end) {
         *l = if (past - limit) * dir > 0.0 {
@@ -867,7 +893,7 @@ mod tests {
             }
             let chain = crate::Chain::new(&body, &[e.id(), next]).unwrap();
             let size = crate::Size::Radius(r);
-            let section = scx_surface::blend::Section::Circle;
+            let section = Section::Circle;
             let traced =
                 crate::trace(&body, &chain, &size, section, tol, &mut budget, &stop).unwrap();
             let [a, b] = traced.runs() else {
@@ -984,7 +1010,7 @@ mod tests {
             let tol = scx_num::units::Length::from_mm(5e-6);
             let r = scx_num::units::Length::from_mm(0.5);
             let chain = crate::Chain::new(&body, &[a, b]).unwrap();
-            let section = scx_surface::blend::Section::Circle;
+            let section = Section::Circle;
             let size = crate::Size::Radius(r);
             let traced =
                 crate::trace(&body, &chain, &size, section, tol, &mut budget, &stop).unwrap();

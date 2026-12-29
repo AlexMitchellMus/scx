@@ -23,7 +23,9 @@ use scx_surface::Surface;
 
 use crate::boundary::{Boundary, Enclosed, UvSide};
 use crate::cells::{FaceCell, SurfaceBox, UvExtent, curve_box, grown};
+use crate::content::{Pay, in_blocks};
 use crate::id::ShellId;
+use crate::paying::READ_PER_UNIT;
 use crate::record::{EdgeGeom, EdgeShape, FaceRecord, FaceSide, LoopRecord, UseGeom, VertexRecord};
 use crate::tables::Tables;
 use crate::view::{Edge, Face, Finished, Stage, Vertex};
@@ -99,11 +101,24 @@ impl FaceRecord {
     /// lifts. Use the same boxes as the ray test, before clipping to the domain.
     #[must_use]
     pub fn containment_box(&self) -> Option<Extent2d> {
+        let hull = self.winding_box()?;
+        self.is_bounded_region()?.then_some(hull)
+    }
+
+    /// The unclipped enclosure of the boundary used by the winding test, for
+    /// either loop direction. A finite point in the surface domain strictly
+    /// outside this box has zero winding. For a clockwise loop that point is
+    /// in the surrounding region, possibly on the domain edge.
+    ///
+    /// Returns `None` on periodic surfaces or when the winding test has no
+    /// certified box. For a box of the region itself use [`Self::containment_box`].
+    #[must_use]
+    pub fn winding_box(&self) -> Option<Extent2d> {
         let d = self.surface.domain();
         if d.u.period().is_some() || d.v.period().is_some() {
             return None;
         }
-        Boundary::of(self).outer_hull()
+        Boundary::of(self).winding_hull()
     }
 
     /// The extent the face's region actually reaches in uv, where its loops bound it from
@@ -1170,6 +1185,47 @@ pub(crate) fn edge_box(t: &Tables, g: &EdgeGeom, resolution: Resolution) -> Opti
             grown(Extent3d::from_point(v.point)?, margin(acc, resolution))
         }
     }
+}
+
+/// Pays for a first building of the body's boxes and fills what it keeps of each face and edge, so that the
+/// building after it only puts kept boxes together ([`crate::Brep::read_boxes_by`]).
+pub(crate) fn read_boxes_by<E>(t: &Tables, pay: &mut Pay<'_, E>) -> Result<(), E> {
+    let mut faces = 0_usize;
+    for slot in 0..t.faces.slots() {
+        pay(1)?;
+        let Some((_, rec)) = t.faces.at(slot) else {
+            continue;
+        };
+        faces += 1;
+        // the loops and uses of the rim, read for its largest record
+        in_blocks(rec.loops.len(), pay)?;
+        for l in &rec.loops {
+            in_blocks(l.uses.len(), pay)?;
+        }
+        rec.region_by(|n| pay(usize::try_from(n).unwrap_or(usize::MAX)))?;
+        let b = Boundary::of(rec);
+        in_blocks(b.pieces(), pay)?;
+        // perf: one read of the net, paid whole before it
+        pay(b.uv_box().map_or(0, |uv| rec.surface.box_work(uv)))?;
+        SurfaceBox::of(rec);
+    }
+    for slot in 0..t.edges.slots() {
+        pay(1)?;
+        if let Some((_, g)) = t.edges.at(slot) {
+            if let EdgeShape::Curve { curve, .. } = &g.shape
+                && let Curve::Nurbs(n) = curve
+            {
+                pay((n.points().len() + n.knots().len()) / READ_PER_UNIT)?;
+            }
+            curve_box(g);
+        }
+    }
+    in_blocks(t.vertices.slots(), pay)?;
+    // the tree over the faces, each looked at once a level
+    in_blocks(
+        faces * (1 + faces.checked_ilog2().unwrap_or(0) as usize),
+        pay,
+    )
 }
 
 /// The vertex's grown box.

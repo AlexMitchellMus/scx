@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`).
 
-**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 630 (630 with a doc comment)
+**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 631 (631 with a doc comment)
 
 ### Entry-point functions
 
@@ -329,6 +329,7 @@
 | `Region::from_loose` | `fn from_loose(region: &Region2, res: Resolution) -> Result<Self, PlanarError>` | [loose.rs](../../crates/scx-planar/src/loose.rs) | The region of the loose `region` at resolution `res`: each segment made checked by `Segment::from_loose` (the outer loop first, then the holes, each segment in order), then the region by `Region::new`. |
 | `Region::from_loose_drawn` | `fn from_loose_drawn(region: &Region2, read: Length, res: Resolution) -> Result<Self, PlanarError>` | [loose.rs](../../crates/scx-planar/src/loose.rs) | The loose `region` read as the pin's planar readers read a profile (its `prism::sheet::region_loops_with_data`, PF4605), at two scales as the pin's: the loops are read at the caller's tolerance `read`, the region checked at `res` (the pin reads a planar boolean's operands at the call's tolerance and builds and combines them in a kernel at its own zone, PF4662). |
 | `Region::new` | `fn new(outer: Vec<Segment>, holes: Vec<Vec<Segment>>, res: Resolution) -> Result<Self, PlanarError>` | [region.rs](../../crates/scx-planar/src/region.rs) | The region bounded by `outer` with `holes`, at resolution `res`. |
+| `Region::new_until` | `fn new_until<E>(outer: Vec<Segment>, holes: Vec<Vec<Segment>>, res: Resolution, mut go_on: impl FnMut() -> Result<(), E>) -> Result<Result<Self, PlanarError>, E>` | [region.rs](../../crates/scx-planar/src/region.rs) | `Region::new` for a caller that pays for its work: `go_on` is asked for every segment before anything is read of them, and as the pairs of segments that may touch are looked for and settled, a list that can grow as the square of the segments. |
 | `Region::with_pinches` | `fn with_pinches(outer: Vec<Segment>, holes: Vec<Vec<Segment>>, res: Resolution) -> Result<Self, PlanarError>` | [region.rs](../../crates/scx-planar/src/region.rs) | `Region::new`, where loops may also meet at pinches (PF1656): a hole touching the outer loop, or another hole, at one point. |
 | `Region::pinches` | `fn pinches(&self) -> &[Point2]` | [region.rs](../../crates/scx-planar/src/region.rs) | The points where loops meet (`Region::with_pinches`), in `(x, y)` order: each exactly where a segment of every loop through it starts. Empty for a region built by `Region::new`. |
 | `Region::pinch_rays` | `fn pinch_rays(&self, k: usize) -> Vec<(SegmentRef, bool)>` | [region.rs](../../crates/scx-planar/src/region.rs) | The segments at pinch `k` (an index into `Region::pinches`), counter-clockwise round it as certified when the region was built, each with whether it leaves the pinch (starts there) or arrives (ends there). |

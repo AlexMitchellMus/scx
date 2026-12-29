@@ -41,7 +41,8 @@
 //!    opposite senses about their normals; a walk from the shell's first face turns the
 //!    faces that disagree (an odd cycle is [`BuildError::NotOrientable`]). A solid's shell
 //!    then needs a positive certified volume sign for the region it bounds; a negative one
-//!    turns the whole shell ([`Note::TurnedShell`]). Sheets take parity alone.
+//!    turns the whole shell ([`Note::TurnedShell`]), but where it is the hollow of another closed
+//!    shell of a surface model (module `hollows`). Sheets take parity alone.
 //!
 //! The import check (`scx_check::check` under `Scope::Import`) is the caller's last step, after
 //! [`sew`] where the body was assembled face by face.
@@ -81,6 +82,7 @@ use scx_surface::{
 use crate::import::{BuildError, GeomCause, Note, Recognition, Waits};
 use crate::{GapKind, ProvedTo, Raise, ShellRole, SolidOrSheet, Uncertainty};
 mod extend;
+mod hollows;
 mod ids;
 mod onto_seam;
 mod passes;
@@ -539,6 +541,9 @@ pub struct Assembler<'a> {
     against: BTreeSet<usize>,
     /// The faces the seam pass turned over ([`seam`]): none is turned a second time.
     turned_over: BTreeSet<usize>,
+    /// Whether the body is a surface model's whose closed shells may be hollows of each other
+    /// ([`hollows`]).
+    of_model: bool,
     shells: Vec<ShellSpec>,
     draft: Draft,
     vertices: ids::Vertices,
@@ -623,6 +628,7 @@ struct Fit<'a> {
 
 /// The shells of each plan shell: the shell on the side its faces point out to, and the one
 /// on the other side.
+#[derive(Clone, Copy)]
 struct ShellPair {
     out: ShellId,
     inside: ShellId,
@@ -660,6 +666,7 @@ impl<'a> Assembler<'a> {
             reoriented: BTreeSet::new(),
             against: BTreeSet::new(),
             turned_over: BTreeSet::new(),
+            of_model: false,
             shells,
             draft: Draft::new(),
             vertices: ids::Vertices::default(),
@@ -2657,6 +2664,7 @@ impl<'a> Assembler<'a> {
         if !self.shells.iter().any(counted) {
             return;
         }
+        self.of_model = self.shells.iter().any(|s| s.role == ShellRole::Model);
         // perf: each surface model's build pays this pass (one count over its faces' uses),
         // measured in 88 "PF3605 + PF3606 as built".
         let mut open = vec![false; self.shells.len()];
@@ -3133,7 +3141,44 @@ impl<'a> Assembler<'a> {
         if let Some((rim, beside)) = unsettled {
             return Err(self.contradicted(rim, beside));
         }
-        if turn.is_empty() {
+        // A surface model's closed shells are placed by the way the file has them face, and a
+        // hollow faces the right way as it is.
+        let closed: Vec<hollows::Closed> = if self.of_model {
+            let of_model = |k: usize| {
+                let role = self.shells.get(k).map(|s| s.role);
+                matches!(role, Some(ShellRole::Outer | ShellRole::Model))
+            };
+            let closed = shells.iter().enumerate().filter(|&(k, _)| of_model(k));
+            closed
+                .map(|(plan, &pair)| hollows::Closed {
+                    plan,
+                    pair,
+                    inward: turn.binary_search(&plan).is_ok(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let places = hollows::places(&body, &closed, budget, stop)?;
+        let entity = |i: usize| closed.get(i).map(|s| self.shell_entity(s.plan));
+        let mut hollow = BTreeSet::new();
+        let mut within = Vec::new();
+        for (s, &place) in closed.iter().zip(&places) {
+            match place {
+                hollows::Place::HollowOf(_) => {
+                    hollow.insert(s.plan);
+                }
+                hollows::Place::Untold(around, why) => within.push(Note::ClosedShellWithin {
+                    shell: self.shell_entity(s.plan),
+                    around: around.and_then(entity),
+                    why,
+                }),
+                hollows::Place::Apart | hollows::Place::LooseIn(_) => {}
+            }
+        }
+        self.notes.extend(within);
+        turn.retain(|k| !hollow.contains(k));
+        if turn.is_empty() && hollow.is_empty() {
             return Ok(body);
         }
         let mut draft = body.into_draft();
@@ -3163,6 +3208,8 @@ impl<'a> Assembler<'a> {
                 }
             }
         }
+        let faces = self.faces.iter().filter_map(|f| Some((f.shell, f.id?)));
+        hollows::write(&mut draft, &closed, &places, faces);
         let (body, _) = draft
             .finish(self.doc)
             .map_err(|u| self.unfinished(u.cause))?;

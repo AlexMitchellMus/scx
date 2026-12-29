@@ -46,9 +46,10 @@ pub struct NetCrossing {
     pub point: Point3,
     /// For a proved root, how far, in mm, the crossing may lie from `point`: the reach of the
     /// proved box's `t` side through the curve's derivative over it, and how far `point` may
-    /// lie from the curve's own at `t` (its evaluation's rounding). For a start, how far the
-    /// net's point at `uv` may lie from `point`; that says nothing of how far along the curve
-    /// a crossing is, or that there is one.
+    /// lie from the curve's own at `t` (its evaluation's rounding). For a start, and for an end
+    /// of the interval where that is less, how far the net's point at `uv` may lie from `point`;
+    /// that says nothing of how far along the curve a crossing is, or, for a start, that there is
+    /// one.
     pub bound: f64,
 }
 
@@ -254,7 +255,13 @@ fn evaluation_gap(curve: &Curve, t: f64, point: Point3) -> f64 {
 /// past an end is at that end where the end is proved within `reach` of the net, the distance at which
 /// the caller takes a point and the net to touch: the answer's bound is that distance (row `PF10049`:
 /// two blocks side by side on nets 7e5 mm out, an edge of one starting 1.2e-10 mm past the
-/// other's wall, by a coordinate's rounding). With a `reach` of zero the interval is kept to.
+/// other's wall, by a coordinate's rounding). So is one proved in a box about the end that is wider
+/// than `reach`, as of a curve that crosses the net at some 1e-5 rad 1e4 mm out: where the end itself is
+/// proved that near the net, that distance is its bound. With a `reach` of zero the interval is kept to.
+///
+/// So a bound at an end says how near the net the end is, not how near the crossing: where the two run
+/// beside each other the crossing may lie farther along the curve than that. A caller that wants the
+/// crossing's own place asks [`net_root`] and [`NetRoot::over`], whose bound is the root's box.
 ///
 /// A start whose curve point lies on the net at `uv` within the gap a certified foot is
 /// known to (`GAP_REL` of the control net's diagonal, as `Surface::invert` proves it) is the
@@ -293,8 +300,37 @@ pub fn net_crossing(
         });
     }
     let root = net_root(curve, net, t, uv)?;
-    root.over(curve, interval)
-        .or_else(|| at_end(root.crossing, curve, interval, reach))
+    let x = root
+        .over(curve, interval)
+        .or_else(|| at_end(root.crossing, curve, interval, reach))?;
+    let ends = x.t == interval.min() || x.t == interval.max();
+    if !ends || x.bound <= reach || reach <= 0.0 {
+        return Some(x);
+    }
+    // The box of a root is as long as the two run beside each other within its rounding: at an end
+    // the distance asked is the end's own, where that is within the reach. Else the root keeps its
+    // own bound.
+    Some(match apart(net, curve, &x) {
+        Some(bound) if bound <= reach => NetCrossing { bound, ..x },
+        _ => x,
+    })
+}
+
+/// No less than the distance from the curve's point at `x.t` to the net's at `x.uv`; `None` where the
+/// two are not enclosed.
+fn apart(net: &NurbsSurface<3>, curve: &Curve, x: &NetCrossing) -> Option<f64> {
+    let o = [x.point.x, x.point.y, x.point.z];
+    let (f, _) = system(
+        &Read::plain(net),
+        curve,
+        &[x.uv.x, x.uv.y, x.t].map(Ivl::from),
+        o,
+    )?;
+    // (rounded up at every step, a square too small to be a number counted as the least one)
+    let off = f.iter().fold(0.0_f64, |m, d| {
+        (m + (d.mag() * d.mag()).next_up()).next_up()
+    });
+    Some((off.sqrt().next_up() + evaluation_gap(curve, x.t, x.point)).next_up())
 }
 
 /// The crossing `x` of `curve`, proved past an end of `interval`, at that end: `None` where the end is

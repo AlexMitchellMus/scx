@@ -5,7 +5,8 @@
 //! 3.1.3; ISO 10303-242 edition 4, whose entities are also in edition 3). [`read`] takes them
 //! from the parsed [`Exchange`](scx_p21::Exchange), [`validation`] compares the counts and sums
 //! the file states, and [`crate::write::write_composite`] writes the same data. Nothing is draped
-//! or calculated from them.
+//! or calculated from them. Edition 4 no-splice areas are read only. See [`NoSpliceArea`]
+//! for the shape links that identify a ply and locate the area (section 4.3, figure 34).
 //!
 //! A table is a `PLY_LAMINATE_TABLE`, `COMPOSITE_ASSEMBLY_TABLE`, `THICKNESS_LAMINATE_TABLE` or
 //! `PERCENTAGE_LAMINATE_TABLE`, a kind of product definition that the part is made from
@@ -49,7 +50,7 @@ use scx_p21::P21Error;
 pub(crate) use graph::no_material;
 pub use orientation::{Basis, Orientation, OrientationKind, Rosette};
 pub(crate) use parts::{consumed, layer_representations, without_layers};
-pub use read::read;
+pub use read::{AreaLocation, NoSpliceArea, read};
 pub(crate) use shape::Consumed;
 pub use shape::{BaseSurface, Outline, Segment, Shape, ShapeKind};
 
@@ -69,6 +70,8 @@ pub struct Composites {
     /// Every ply, core and nested laminate the tables name, once each however often it is used:
     /// a [`Sequence`] names them by index.
     pub plies: Vec<Ply>,
+    /// The file's no-splice areas, including those with broken references, in entity order.
+    pub no_splice_areas: Vec<NoSpliceArea>,
     /// The basis directions the ply angles are measured from, once each.
     pub rosettes: Vec<Rosette>,
     /// The stock materials the plies are made from, once each.
@@ -313,6 +316,12 @@ pub struct Unread {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum UnreadKind {
+    /// A no-splice area's target does not identify a single ply in the laminate.
+    NoSplicePly,
+    /// The location of a no-splice area does not give one readable outline.
+    NoSpliceOutline,
+    /// The location of a no-splice area does not give one readable spatial frame.
+    NoSpliceFrame,
     /// A table under its name before the second edition of AP209 (the practice's table 1).
     OldTable(&'static str),
     /// A `SMEARED_MATERIAL_DEFINITION`: a zone's layers as one material.
@@ -389,6 +398,9 @@ impl UnreadKind {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::OldTable(_) => "composite_old_table",
+            Self::NoSplicePly => "composite_no_splice_ply",
+            Self::NoSpliceOutline => "composite_no_splice_outline",
+            Self::NoSpliceFrame => "composite_no_splice_frame",
             Self::Smeared => "composite_smeared",
             Self::PointArray => "composite_point_array",
             Self::UserDefined => "composite_user_defined",
@@ -420,7 +432,10 @@ impl Composites {
     /// Whether the file has nothing of a composite part, read or not.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.tables.is_empty() && self.faults.is_empty() && self.unread.is_empty()
+        self.tables.is_empty()
+            && self.no_splice_areas.is_empty()
+            && self.faults.is_empty()
+            && self.unread.is_empty()
     }
 
     /// The table that is entity `#entity`.

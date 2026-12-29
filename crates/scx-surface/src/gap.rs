@@ -4181,9 +4181,21 @@ fn analytic_gap(
     // a Bernstein bound per span, no search (74 §109); on a plane, also for the projected
     // B-spline that shares the curve's knots (PF1512). Matched cubic splines on
     // a cylinder use a common Taylor parameter on each span.
-    let spans = chart::spans_in(curve, (lo, hi));
+    let stopped = |_| GapError::Undecided {
+        reached: Bracket {
+            lower: 0.0,
+            upper: f64::INFINITY,
+        },
+        why: Short::Stopped,
+    };
+    let spans = chart::spans_in(curve, (lo, hi), || stop.check()).map_err(stopped)?;
+    // The splines are compared and gathered once for the pass and the search after it.
+    let own = chart::OnOwnChart::of(surface, pcurve, curve, (lo, hi), || stop.check())
+        .map_err(stopped)?;
     if budget.remaining() >= spans
-        && let Some(g) = chart::self_gap(surface, pcurve, curve, (lo, hi), aim.reach())
+        && let Some(g) = own
+            .as_ref()
+            .and_then(|own| own.bound((lo, hi), aim.reach(), stop))
             .or_else(|| chart::plane_spline_gap(surface, pcurve, curve, (lo, hi)))
             .or_else(|| cubic::gap(surface, pcurve, curve, (lo, hi), aim.reach(), stop))
     {
@@ -4211,8 +4223,9 @@ fn analytic_gap(
     }
     // The same spans searched to the aim, where the pass's shapes apply (row PF3790): its
     // Bernstein bounds and the values at the pieces' ends, not the field's interval jets.
-    if let Some(found) = chart::self_gap_search(surface, pcurve, curve, (lo, hi), aim, budget, stop)
-    {
+    // One parameter has no Bézier piece to search.
+    if let Some(own) = own.filter(|_| lo < hi) {
+        let found = own.search((lo, hi), aim, budget, || stop.check());
         return found.map_err(|(reached, why)| GapError::Undecided { reached, why });
     }
     let field = PcurveField {

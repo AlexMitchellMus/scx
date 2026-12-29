@@ -20,14 +20,15 @@
 use std::sync::Arc;
 
 use scx_brep::op::Scratch;
-use scx_brep::record::UseGeom;
+use scx_brep::record::{FaceRecord, UseGeom};
 use scx_brep::{Brep, Document, FaceId, FaceSide};
 use scx_curve::Curve2;
-use scx_mass::{MassSpec, RelAccuracy, area, face_area, mass, volume};
+use scx_mass::{MassDefect, MassError, MassSpec, RelAccuracy, area, face_area, mass, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -349,13 +350,8 @@ fn a_net_ending_in_a_short_span_holds_its_accuracy() {
     }
 }
 
-/// PF6898: a triangular prism whose top is a flat net running twice as fast past the corner's
-/// `u`: `S_u` jumps at an inner knot of the face, and two of its trims meet on that knot, one
-/// ending `ulps` floats below it, as a corner solved in place does. The closing path between
-/// them is as long as those floats, so some of its samples round onto the knot; read from the
-/// span above, where `S_u x S_v` is twice as large, they made the outer rule meet a jump no
-/// halving passes, and the body had no volume at any accuracy.
-fn cornered_on_a_knot(frame: &Frame, ulps: u32) -> Brep {
+/// A triangular prism of volume 2.6 and the face to put on a net.
+fn prism(frame: &Frame) -> (Document, Brep, FaceId) {
     let doc = Document::default();
     let corners = [[0.0, 0.0], [3.0, 0.4], [1.0, 1.0]].map(|[x, y]| Point2::new(x, y));
     let sides = (0..3)
@@ -364,18 +360,19 @@ fn cornered_on_a_knot(frame: &Frame, ulps: u32) -> Brep {
     let region = Region::new(sides, vec![], doc.resolution()).unwrap();
     let span = Span::new(Length::from_mm(0.0), Length::from_mm(2.0));
     let made = extrude(&region, frame, span, &doc).unwrap();
-    let id = made.faces.end;
-    let mut d = made.body.into_draft();
-    let rec = d.face_mut(id).unwrap();
-    let flat = rec.surface.clone();
-    let ends = |g: &UseGeom| {
-        let UseGeom::Pcurve { curve, interval } = g else {
-            panic!("a side of the triangle has a pcurve");
-        };
-        let (a, b) = (interval.min(), interval.max());
-        ([a, b], [curve.point(a), curve.point(b)])
+    (doc, made.body, made.faces.end)
+}
+
+fn ends(g: &UseGeom) -> ([f64; 2], [Point2; 2]) {
+    let UseGeom::Pcurve { curve, interval } = g else {
+        panic!("a side of the triangle has a pcurve");
     };
-    // the corners' places along the top's own x, in order: the net's knots 0, 1 and 2
+    let (a, b) = (interval.min(), interval.max());
+    ([a, b], [curve.point(a), curve.point(b)])
+}
+
+/// The six trim ends along the top's own x, in order, and their range in y.
+fn trim_ends(rec: &FaceRecord) -> (Vec<f64>, f64, f64) {
     let uses = &rec.loops[0].uses;
     let mut xs: Vec<f64> = uses
         .iter()
@@ -383,6 +380,28 @@ fn cornered_on_a_knot(frame: &Frame, ulps: u32) -> Brep {
         .map(|p| p.x)
         .collect();
     xs.sort_by(f64::total_cmp);
+    let ys: Vec<f64> = uses
+        .iter()
+        .flat_map(|u| ends(&u.geom).1)
+        .map(|p| p.y)
+        .collect();
+    let y0 = ys.iter().copied().fold(f64::INFINITY, f64::min);
+    let y1 = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    (xs, y0, y1)
+}
+
+/// PF6898: a triangular prism whose top is a flat net running twice as fast past the corner's
+/// `u`: `S_u` jumps at an inner knot of the face, and two of its trims meet on that knot, one
+/// ending `ulps` floats below it, as a corner solved in place does. The closing path between
+/// them is as long as those floats, so some of its samples round onto the knot; read from the
+/// span above, where `S_u x S_v` is twice as large, they made the outer rule meet a jump no
+/// halving passes, and the body had no volume at any accuracy.
+fn cornered_on_a_knot(frame: &Frame, ulps: u32) -> Brep {
+    let (doc, body, id) = prism(frame);
+    let mut d = body.into_draft();
+    let rec = d.face_mut(id).unwrap();
+    let flat = rec.surface.clone();
+    let (xs, y0, y1) = trim_ends(rec);
     let (lo, mid, hi) = (xs[0], xs[2], xs[5]);
     assert!(mid - lo > 0.1 && hi - mid > 0.1 && (hi - mid - (mid - lo)).abs() > 0.1);
     let onto = |x: f64| {
@@ -394,13 +413,6 @@ fn cornered_on_a_knot(frame: &Frame, ulps: u32) -> Brep {
             1.0 + (x - mid) / (hi - mid)
         }
     };
-    let ys: Vec<f64> = uses
-        .iter()
-        .flat_map(|u| ends(&u.geom).1)
-        .map(|p| p.y)
-        .collect();
-    let y0 = ys.iter().copied().fold(f64::INFINITY, f64::min);
-    let y1 = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let mut points = Vec::new();
     for x in [lo, mid, hi] {
         for y in [y0, y1] {
@@ -468,6 +480,197 @@ fn a_corner_a_rounding_short_of_an_inner_crease_has_its_volume() {
                     (v.value - 2.6).abs() <= v.error.max(1e-13) && v.error <= 10.0 * acc * 2.6,
                     "{place}, {ulps} floats short, {acc:e}: {v:?}"
                 );
+            }
+        }
+    }
+}
+
+/// The top runs to the cut of a closed net (#2217). One trim reaches it and the
+/// other ends a few floats short. To read the first span instead of the last,
+/// reverse both parameters so the face still points out.
+fn prism_at_cut([a, mid, b]: [f64; 3], cut: f64, side: Approach, ulps: u32) -> Brep {
+    let (doc, body, id) = prism(&Frame::WORLD);
+    let mut d = body.into_draft();
+    let rec = d.face_mut(id).unwrap();
+    let (xs, y0, y1) = trim_ends(rec);
+    let (start, end) = (xs[0] - 0.5, xs[5]);
+    let (sign, width, ys) = match side {
+        Approach::Below => (1.0, b - mid, [y0, y1]),
+        Approach::Above => (-1.0, mid - a, [y1, y0]),
+    };
+    let speed = (end - start) / width;
+    let mut points = Vec::new();
+    for x in [end, start, end] {
+        for y in ys {
+            let p = rec.surface.point(Point2::new(x, y));
+            points.push([p.x, p.y, p.z]);
+        }
+    }
+    let [v0, v1] = ys.map(|y| sign * y);
+    let ku = KnotVector::new(1, vec![a, a, mid, b, b]).unwrap();
+    let kv = KnotVector::new(1, vec![v0, v0, v1, v1]).unwrap();
+    let net = NurbsSurface::new(ku, kv, Net::new(3, 2, points).unwrap(), None).unwrap();
+    let short = (0..ulps).fold(cut, |u, _| match side {
+        Approach::Below => u.next_down(),
+        Approach::Above => u.next_up(),
+    });
+    let mut corner = [short, cut].into_iter();
+    for u in &mut rec.loops[0].uses {
+        let ([lo, hi], ends) = ends(&u.geom);
+        let places = ends.map(|p| {
+            let x = if p.x >= xs[4] {
+                corner.next().unwrap()
+            } else {
+                cut - sign * (end - p.x) / speed
+            };
+            [x, sign * p.y]
+        });
+        let knots = KnotVector::new(1, vec![lo, lo, hi, hi]).unwrap();
+        let curve = NurbsCurve::new(knots, places.to_vec(), None).unwrap();
+        u.geom = UseGeom::Pcurve {
+            curve: Curve2::Nurbs(Arc::new(curve)),
+            interval: Extent1d::new(lo, hi).unwrap(),
+        };
+    }
+    assert!(corner.next().is_none());
+    let axis = scx_nurbs_surface::ParamAxis::U;
+    rec.surface = Surface::Nurbs(Arc::new(net.with_period(axis).unwrap()));
+    rec.made_over = None;
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The closing path at the corner used to give StepControl on copy -3 at
+/// 3, 5, 6 and 7 floats short, but not at the distances between them.
+#[test]
+fn a_prism_has_its_volume_on_both_sides_of_a_translated_cut() {
+    use Approach::{Above, Below};
+    let check = |knots, cut, side, ulps| {
+        let body = prism_at_cut(knots, cut, side, ulps);
+        let v = volume(
+            &body,
+            RelAccuracy::new(1e-6).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{cut} {side}, {ulps} floats short: {e:?}"));
+        assert!(
+            (v.value - 2.6).abs() <= v.error.max(1e-12) && v.error <= 2.6e-5,
+            "{cut} {side}, {ulps} floats short: {v:?}"
+        );
+    };
+    let knots = [0.0, 0.15, 0.3];
+    check(knots, 0.3, Below, 3);
+    check(knots, 0.0, Above, 0);
+    for ulps in 0..=8 {
+        check(knots, -3.0 * 0.3, Below, ulps);
+        check(knots, 3.0 * 0.3, Above, ulps);
+    }
+    // The upper line of the cell was lost here even for a range ending on it.
+    check(
+        [-7.4156446462900885, -6.535920782797785, -5.594683628518089],
+        -18.341410752922087,
+        Below,
+        3,
+    );
+}
+
+/// `body` with inner knots in its closed net 1 to `near` floats from both ends of its range, the
+/// surface where it was, and then turned over about `x` where `over`, and moved off the origin.
+fn crowded(body: Brep, near: usize, over: bool) -> Brep {
+    use scx_nurbs_surface::ParamAxis;
+    let doc = Document::default();
+    let mut d = body.into_draft();
+    let id = d
+        .faces()
+        .find(|f| f.surface().net().is_some())
+        .map(|f| f.id())
+        .unwrap();
+    let rec = d.face_mut(id).unwrap();
+    let Surface::Nurbs(net) = &rec.surface else {
+        panic!("the top is a net");
+    };
+    let &[a, _, mid, _, b] = net.knots(ParamAxis::U) else {
+        panic!("one inner knot");
+    };
+    let row = |i: usize| net.points().row(i).unwrap().to_vec();
+    let (cut, turn) = (row(0), row(1));
+    let floats = |from: f64, step: fn(f64) -> f64| {
+        std::iter::successors(Some(step(from)), move |&x| Some(step(x))).take(near)
+    };
+    let mut lines: Vec<f64> = [a, a, mid, b, b].to_vec();
+    lines.extend(floats(a, f64::next_up).chain(floats(b, f64::next_down)));
+    lines.sort_by(f64::total_cmp);
+    let points: Vec<[f64; 3]> = lines[1..lines.len() - 1]
+        .iter()
+        .flat_map(|&u| {
+            let part = if u <= mid {
+                (u - a) / (mid - a)
+            } else {
+                (b - u) / (b - mid)
+            };
+            let at = |(p, q): (&[f64; 3], &[f64; 3])| {
+                [0, 1, 2].map(|k| p[k] * (1.0 - part) + q[k] * part)
+            };
+            cut.iter().zip(&turn).map(at).collect::<Vec<_>>()
+        })
+        .collect();
+    let points = Net::new(lines.len() - 2, 2, points).unwrap();
+    let u = KnotVector::new(1, lines).unwrap();
+    let v = net.knot_vector(ParamAxis::V).clone();
+    let net = NurbsSurface::new(u, v, points, None).unwrap();
+    rec.surface = Surface::Nurbs(Arc::new(net.with_period(ParamAxis::U).unwrap()));
+    let q = if over { -1.0 } else { 1.0 };
+    let map = Affine::from_axes(
+        Vec3::X,
+        Vec3::Y * q,
+        Vec3::Z * q,
+        Point3::new(-2.0, 7.0, 3.0),
+    );
+    d.transform(&map, &doc).unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The prism of 2.6 on the copies 0, 1, 3, 46 and below the net's own, its corner up to 7 floats
+/// short of the cut from either side, upright and turned over: the volume is within its stated
+/// error, and the enclosure holds it, to the width asked. With knots on the floats next to the cut
+/// too, no float is inside a span there, and the volume is within its error or refused by name.
+#[test]
+fn a_prism_beside_a_cut_has_its_volume_on_every_copy_or_none() {
+    let knots = [0.0, 0.15, 0.3];
+    for m in [0.0, 1.0, 3.0, 46.0, -1.0, -3.0, -46.0] {
+        for side in [Approach::Below, Approach::Above] {
+            for (near, ulps) in [(0, 3), (0, 6), (1, 0), (3, 7)] {
+                let body = prism_at_cut(knots, m * 0.3, side, ulps);
+                let body = crowded(body, near, ulps % 2 == 1);
+                let what = format!("copy {m} {side}, {near} knots, {ulps} floats short");
+                let v = volume(
+                    &body,
+                    RelAccuracy::new(1e-6).unwrap(),
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                match v {
+                    Ok(v) => assert!(
+                        (v.value - 2.6).abs() <= v.error.max(1e-12) && v.error <= 2.6e-5,
+                        "{what}: {v:?}"
+                    ),
+                    Err(MassError::Defect(
+                        MassDefect::StepControl { .. } | MassDefect::IntegrandNotFinite { .. },
+                    )) if near > 0 => {}
+                    Err(e) => panic!("{what}: {e:?}"),
+                }
+                if near == 0 {
+                    let held = scx_mass::enclose_volume(
+                        &body,
+                        1e-3,
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap();
+                    assert!(held.holds(2.6) && held.width() <= 1e-3, "{what}: {held:?}");
+                }
             }
         }
     }

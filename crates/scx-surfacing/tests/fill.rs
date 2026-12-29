@@ -1601,9 +1601,10 @@ fn a_triangle_top_crowned_at_g1_is_the_pins_pole_crowned() {
 /// pin's default pole, the first corner of the last edge picked, 141.9309557588: docs/12
 /// `fill-pole-pick-order`), the hexagon 1309.3624758790 (1309.3624760128; split at a spoke
 /// 1309.3624758808, 1309.3624760139), the pentagon 2 tall 1137.9326313579 (1137.9326315693),
-/// and the cylinder's end in a ring 7316.6725894376 (7316.6494770939; here 1.7e-7 of it off:
+/// and the cylinder's end in a ring 7316.6725894376 (7316.6494770939; here 3.1e-7 of it off:
 /// its wall read from the exact cylinder here, from the pin's forms there, and its rim's
-/// pieces in standard form where the pin's carry `corner_scales`, row PF4900).
+/// pieces in standard form where the pin's carry `corner_scales`, row PF4900; 1.4e-7 of it is
+/// the last place of a spoke's gluing, row PF11841).
 #[test]
 fn tops_g1_with_no_guide_are_the_pins_general_fill() {
     let ring = |n: u32| -> Vec<Point2> {
@@ -1639,7 +1640,7 @@ fn tops_g1_with_no_guide_are_the_pins_general_fill() {
             (cylinder, rim),
             5,
             7_316.672_589_437_6,
-            2e-7,
+            4e-7,
         ),
     ];
     let spec = PatchSpec {

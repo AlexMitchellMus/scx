@@ -68,18 +68,24 @@ fn prism(outer: Vec<Segment>, at: &Frame, [from, to]: [f64; 2]) -> Brep {
     })
 }
 
+/// What is drawn between the feet, and whose feet they are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cut {
+    /// A ball's arc.
+    Round,
+    /// The chord between a chamfer's feet, their distances from the edge.
+    Chamfer,
+    /// The chord between a ball's (row `PF11637`).
+    BallChamfer,
+}
+
 /// The section at the rim's point `(x, z)`, whose normal `(nx, nz)` runs into the solid: the
 /// ball's centre and the feet on the slot's wall and the front, for a round of radius `front`
-/// (`round`), or the chamfer's feet at the distances `front` and `wall`, with no centre used.
-fn feet(
-    [x, z]: [f64; 2],
-    [nx, nz]: [f64; 2],
-    [front, wall]: [f64; 2],
-    round: bool,
-) -> [[f64; 3]; 3] {
+/// (or a chamfer by it), or the chamfer's feet at the distances `front` and `wall`, with no centre used.
+fn feet([x, z]: [f64; 2], [nx, nz]: [f64; 2], [front, wall]: [f64; 2], cut: Cut) -> [[f64; 3]; 3] {
     let (px, pz) = (x + front * nx, z + front * nz);
     let past = px > FLAT;
-    if round {
+    if cut != Cut::Chamfer {
         let run = px - FLAT;
         let rise = (fmath::powi(CORNER - wall, 2) - run * run).sqrt();
         let grow = CORNER / (CORNER - wall);
@@ -183,13 +189,13 @@ impl Walls {
 
     /// The volume a blend of `sizes` ([`feet`]) takes off the rim, its section the ball's arc
     /// between the feet, or their chord.
-    fn taken(self, sizes: [f64; 2], round: bool) -> f64 {
+    fn taken(self, sizes: [f64; 2], cut: Cut) -> f64 {
         let ([cx, cz], [tx, tz]) = (self.arch()[0], self.arch()[1]);
         let (sin, cos) = (fmath::sin(self.lean), fmath::cos(self.lean));
         // the point at share `s` from the wall's foot to the front's
         let section = |q: [f64; 2], n: [f64; 2], s: f64| -> [f64; 3] {
-            let [p, a, b] = feet(q, n, sizes, round);
-            if !round {
+            let [p, a, b] = feet(q, n, sizes, cut);
+            if cut != Cut::Round {
                 return [0, 1, 2].map(|i| a[i] + s * (b[i] - a[i]));
             }
             let (u, v) = (
@@ -324,11 +330,11 @@ fn blended(b: &Brep, edges: &[EdgeId], size: Size, section: Section) -> Result<B
 
 /// Blends the rim and checks the body, the volume it lost and the legs' feet a fifth and three
 /// fifths of the way up, on both sides.
-fn check(walls: Walls, size: impl Fn(FaceId) -> Size, sizes: [f64; 2], round: bool) {
+fn check(walls: Walls, size: impl Fn(FaceId) -> Size, sizes: [f64; 2], cut: Cut) {
     let b = walls.block();
     let (edges, front) = rim(&b, walls);
     let case = format!("foot {} lean {} {sizes:?}", walls.foot, walls.lean);
-    let section = if round {
+    let section = if cut == Cut::Round {
         Section::Circle
     } else {
         Section::Chord
@@ -341,7 +347,7 @@ fn check(walls: Walls, size: impl Fn(FaceId) -> Size, sizes: [f64; 2], round: bo
     let (sin, cos) = (fmath::sin(walls.lean), fmath::cos(walls.lean));
     for z in [4.0, 12.0] {
         let x = walls.foot + z * sin / cos;
-        let [_, wall, on_front] = feet([x, z], [cos, -sin], sizes, round);
+        let [_, wall, on_front] = feet([x, z], [cos, -sin], sizes, cut);
         for side in [-1.0, 1.0] {
             for [x, y, z] in [wall, on_front] {
                 let foot = Point3::new(side * x, y, z);
@@ -351,9 +357,9 @@ fn check(walls: Walls, size: impl Fn(FaceId) -> Size, sizes: [f64; 2], round: bo
             }
         }
     }
-    let (got, want) = (vol(&b) - vol(&a), walls.taken(sizes, round));
+    let (got, want) = (vol(&b) - vol(&a), walls.taken(sizes, cut));
     // a held chamfer's rails are fitted beside the arcs, within 2e-6 of their distances
-    let within = if round { 1e-6 } else { 1e-6 * want };
+    let within = if cut == Cut::Round { 1e-6 } else { 1e-6 * want };
     assert!(
         (got - want).abs() < within,
         "{case}: took off {got}, expected {want}"
@@ -383,8 +389,19 @@ fn a_slots_rim_beside_rounded_corners_is_chamfered_equally() {
             walls,
             |_| Size::Chamfer(Chamfer::Equal(mm(0.5))),
             [0.5; 2],
-            false,
+            Cut::Chamfer,
         );
+    }
+}
+
+/// Row `PF11637`: by a radius, the chord stands on the front where the ball touches the corner it
+/// rolled onto, not its distance along the strip and on round the corner.
+#[test]
+fn a_slots_rim_beside_rounded_corners_is_chamfered_by_a_radius() {
+    for walls in WALLS {
+        let by = |cut| walls.taken([0.5; 2], cut);
+        assert!(by(Cut::BallChamfer) - by(Cut::Chamfer) > 0.1);
+        check(walls, |_| Size::Radius(mm(0.5)), [0.5; 2], Cut::BallChamfer);
     }
 }
 
@@ -403,7 +420,7 @@ fn a_slots_rim_beside_rounded_corners_is_chamfered_at_two_distances() {
                     })
                 },
                 [front, wall],
-                false,
+                Cut::Chamfer,
             );
         }
     }
@@ -412,7 +429,7 @@ fn a_slots_rim_beside_rounded_corners_is_chamfered_at_two_distances() {
 #[test]
 fn a_slots_rim_beside_rounded_corners_is_rounded() {
     for walls in WALLS {
-        check(walls, |_| Size::Radius(mm(0.5)), [0.5; 2], true);
+        check(walls, |_| Size::Radius(mm(0.5)), [0.5; 2], Cut::Round);
     }
 }
 
@@ -430,7 +447,12 @@ fn a_slots_rim_beside_rounded_corners_is_blended_on_nets_and_turned() {
     let round = (Size::Radius(mm(2.0)), Section::Circle, 2.0, Proofs::Sample);
     let chamfer = Size::Chamfer(Chamfer::Equal(mm(0.5)));
     for (size, section, d, proofs) in [round, (chamfer, Section::Chord, 0.5, Proofs::Prove)] {
-        let want = walls.taken([d; 2], section == Section::Circle);
+        let cut = if section == Section::Circle {
+            Cut::Round
+        } else {
+            Cut::Chamfer
+        };
+        let want = walls.taken([d; 2], cut);
         let ask = BlendAsk {
             edges: edges.clone(),
             size,

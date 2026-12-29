@@ -28,7 +28,7 @@
 //!   sphere or a torus and the seam an arc of the meridian circle in that half-plane (its
 //!   centre and radius within the zone of the meridian's);
 //! - exactly one end of the seam is inside the group: every other edge there is an edge
-//!   inside ([`super::inside`]);
+//!   inside ([`super::whole::Group::inside`]);
 //! - on a sphere, a crossing or a vertex of the group's boundary lies on the run-on no
 //!   farther than the pole it goes towards (past it the meridian leaves the half-plane). The
 //!   pole itself is such a vertex where the group's boundary meets there (a quarter of a ball
@@ -66,7 +66,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use std::f64::consts::{FRAC_PI_2, TAU};
 
-use super::{defect, inside};
+use super::defect;
 use crate::error::BooleanError;
 use crate::imprint::Imprint;
 
@@ -101,11 +101,12 @@ pub(super) fn plan(
     m: &mut Imprint,
     faces: &[FaceId],
     survivor: FaceId,
+    inner: &BTreeSet<EdgeId>,
     zone: f64,
     doc: Document,
 ) -> Result<Route, BooleanError> {
-    let Some(shape) = shape(m, faces, survivor, zone) else {
-        return complete::plan(m, faces, survivor, zone, doc);
+    let Some(shape) = shape(m, faces, survivor, inner, zone) else {
+        return complete::plan(m, faces, survivor, inner, zone, doc);
     };
     let found = match place(m, faces, &shape, zone) {
         Placed::Found(found) => found,
@@ -262,7 +263,13 @@ enum Placed {
     Unproved,
 }
 
-fn shape(m: &Imprint, faces: &[FaceId], survivor: FaceId, zone: f64) -> Option<Shape> {
+fn shape(
+    m: &Imprint,
+    faces: &[FaceId],
+    survivor: FaceId,
+    inner: &BTreeSet<EdgeId>,
+    zone: f64,
+) -> Option<Shape> {
     let survivor = m.draft.face(survivor)?;
     // A cylinder or a cone: either's seam ruling is a line in the half-plane through its
     // axis, so the run-on along it is a line on the surface. A cone's ruling meets the axis
@@ -288,7 +295,6 @@ fn shape(m: &Imprint, faces: &[FaceId], survivor: FaceId, zone: f64) -> Option<S
             }
         }
     }
-    let inner: BTreeSet<EdgeId> = inside(m, faces).into_iter().collect();
     let seam = match twice.iter().copied().collect::<Vec<_>>().as_slice() {
         [s] => *s,
         _ => return None,
@@ -377,7 +383,7 @@ fn shape(m: &Imprint, faces: &[FaceId], survivor: FaceId, zone: f64) -> Option<S
         ruling,
         frame,
         used,
-        inner,
+        inner: inner.clone(),
     })
 }
 

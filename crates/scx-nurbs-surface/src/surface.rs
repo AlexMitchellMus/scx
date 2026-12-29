@@ -736,6 +736,16 @@ impl<const D: usize> NurbsSurface<D> {
         }
     }
 
+    /// The places [`NurbsSurface::home`] reads `t` at from below and from above: two only on the cut.
+    pub(crate) fn homes(&self, axis: ParamAxis, t: f64) -> [f64; 2] {
+        let (a, b) = self.knot_vector(axis).ends();
+        let below = self.home(axis, t, Approach::Below).0;
+        if a < below && below < b {
+            return [below; 2];
+        }
+        [below, self.home(axis, t, Approach::Above).0]
+    }
+
     /// [`NurbsSurface::home`] along an `axis` with period `p`, out of line: a surface
     /// without a period pays only the check above in each basis lookup.
     #[inline(never)]

@@ -2,8 +2,9 @@
 //! An end face's surface carried on as the one sheet that ends a region run along a straight
 //! edge (row `PF7157`): the region of a round past a net side face runs on past the edge's
 //! end, and the end face's own surface, continued, cuts it back
-//! ([`crate::on_edge::cut_ends`]). A plane, or a net proved a graph; no other surface is taken
-//! (a line along the edge may cross a sphere twice where the trimmed end is crossed once).
+//! ([`crate::on_edge::cut_ends`]). A plane, a net proved a graph, or the near side of a
+//! cylindrical bore ([`bore`]). A closed surface without such a proof is not taken: a line
+//! along the edge can cross it twice where the trimmed end is crossed once.
 //!
 //! **What is proved**, before anything is cut ([`end_sheet`]). Project the continued net along
 //! the edge onto the section square to it. With `J` the projection's derivative and `M` its
@@ -55,7 +56,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{About, NurbsSurface};
-use scx_surface::Surface;
+use scx_surface::{Cylinder, Surface};
 
 use crate::on_edge::EndCut;
 
@@ -151,7 +152,7 @@ impl Swath {
     // perf: per end net, 64 enclosures of each edge of the region and of its derivative, 64 of each
     // curved face and its partials, and its normal over parts quartered until none leans more than
     // the rails do
-    pub(crate) fn of(&self, w: &Brep, caps: &[FaceId], near: f64) -> Option<Self> {
+    pub(crate) fn of(&self, w: &Brep, caps: &[FaceId], near: f64, end: &Surface) -> Option<Self> {
         let capped: Vec<EdgeId> = caps
             .iter()
             .filter_map(|c| w.face(*c))
@@ -161,10 +162,12 @@ impl Swath {
         let mut lean: f64 = 0.0;
         let mut slack: f64 = 0.0;
         let mut far: f64 = 0.0;
-        let mut held = |[x, y, z]: [Ivl; 3]| {
+        let mut held = |[x, y, z]: [Ivl; 3], bound_radius: bool| {
             let to = WAYS.map(|[a, b]| (x * Ivl::from(a) + y * Ivl::from(b)).hi);
             let whole = z.is_finite() && to.iter().all(|r| r.is_finite());
-            far = far.max((x.square() + y.square()).sqrt().hi);
+            if bound_radius {
+                far = far.max((x.square() + y.square()).sqrt().hi);
+            }
             reach.push((z.lo, to));
             whole.then_some(())
         };
@@ -173,7 +176,7 @@ impl Swath {
                 return None;
             };
             for (a, b) in fine(*interval) {
-                held(self.run(curve, a, b))?;
+                held(self.run(curve, a, b), true)?;
             }
             if !capped.contains(&e.id()) {
                 lean = lean.max(leans(curve, *interval, &self.axes)?);
@@ -192,13 +195,19 @@ impl Swath {
                 slack = slack.max(thick);
                 continue;
             }
+            // For a bore only the radius is needed. Distance from the edge
+            // line is convex along each cone ruling, so its maximum is on
+            // the trim, already read above. The whole uv box can be many
+            // times wider at the other end. Still enclose it for the
+            // height-dependent reaches.
+            let ruled = matches!((end, s), (Surface::Cylinder(_), Surface::Cone(_)));
             for c in cells(uv)? {
                 let form = s.along_form(c)?;
                 let [x, y, z] = self.axes.map(|a| {
                     let foot = dot([self.foot.x, self.foot.y, self.foot.z].map(Ivl::from), a);
                     form.range_along(a).map(|r| r - foot)
                 });
-                held([x?, y?, z?])?;
+                held([x?, y?, z?], !ruled)?;
             }
         }
         // what the region reaches up to a height only grows with it
@@ -387,15 +396,54 @@ fn tilts(s: &Surface, uv: Extent2d, axes: &[Vec3; 3], least: f64) -> Option<f64>
     Some(most)
 }
 
+/// A cylindrical bore crossed on the way out along `out`. In the plane square
+/// to the cylinder axis, x points against the projected run and y across it.
+/// The cap is square to the run. From it back into the region x only grows
+/// along each line parallel to the run. Keeping the entire cap on x > 0
+/// excludes the other half of the cylinder, even on an oblique crossing.
+///
+/// Over the section |y| < R, the near sheet x = sqrt(R² - y²) is a graph.
+/// Its normal has component at least `up` along the run, so [`Swath::shift`]
+/// checks a single exit on the leaning sides too. The whole middle section
+/// must start outside the bore. The split checks that no cap remains.
+fn bore(c: &Cylinder, s: &Swath, left: f64) -> Option<f64> {
+    let out = s.axes[2];
+    let axis = c.frame().z().as_vec();
+    let (speed, side) = axis.cross(out).length_and_unit()?;
+    let y = side.as_vec();
+    let x = axis.cross(y);
+    let at = s.foot - c.frame().origin();
+    let r = c.radius().mm();
+    // Allow for rounding the frame, including the normalization of the
+    // projected direction. A nearly axial run gives no useful bound.
+    let slack = ROOM * (at.length() + r + s.back + s.radius) / speed;
+    let across = at.dot(y).abs() + s.radius + slack;
+    let near = at.dot(x) - s.radius * axis.dot(out).abs() - slack;
+    if !(near > 0.0 && across < r && near + speed * s.back > r + left) {
+        return None;
+    }
+    let ratio = across / r;
+    let up = speed * ((1.0 - ratio) * (1.0 + ratio)).sqrt() - ROOM;
+    if !(up > 0.0) {
+        return None;
+    }
+    let steep = (1.0 - up * up).max(0.0).sqrt() / up;
+    s.shift(steep, 0.0)
+}
+
 /// The end `cut` carried on until it is proved to part `s` as one sheet (the module docs), and
 /// how far that moves the region's end, at most: no more than `left`. `None` where it is not
-/// proved, or its surface is neither a plane nor a net.
+/// proved, or the end is not a plane, a net or a cylindrical bore.
 // perf: five times PIECES^2 enclosures of a net's first partials per net end, and up to 4^DEEP for a piece
 // the region may just reach; only for a region that ends on a net
 pub(crate) fn end_sheet(cut: &EndCut, s: &Swath, left: f64) -> Option<(Surface, f64)> {
     let out = s.axes[2];
     let net = match &cut.by {
         Surface::Nurbs(net) => net,
+        Surface::Cylinder(c) => {
+            let shift = bore(c, s, left)?;
+            return (shift <= left).then(|| (cut.by.clone(), shift));
+        }
         Surface::Plane(p) => {
             let n: Vec3 = p.frame().z().into();
             let up = n.dot(out).abs();
@@ -911,6 +959,31 @@ mod tests {
         assert!((shift - 1e-6 * 10.0_f64.sqrt()).abs() < 1e-15, "{shift}");
         assert!(end_sheet(&plane(2e-6), &s, 5e-6).is_none());
         assert!(end_sheet(&plane(0.0), &swath(Point3::ORIGIN, 5.0, 1.0), 5e-6).is_none());
+    }
+
+    /// The near side of a bore can cut the whole strip. Its other side,
+    /// a tangent generator or a rail that might double back cannot.
+    #[test]
+    fn only_a_single_crossing_of_the_near_cylinder_wall_is_taken() {
+        let c = Cylinder::new(
+            Frame::WORLD,
+            Length::from_mm(2.0),
+            scx_num::frame::Sense::Forward,
+        )
+        .unwrap();
+        let end = cut(Surface::Cylinder(c));
+        let takes = |x, y, lean| {
+            let s = swath(Point3::new(x, y, 0.0), 0.5, lean);
+            end_sheet(&end, &s, 5e-6).is_some()
+        };
+        assert!(takes(-1.0, 0.0, 0.1));
+        assert!(!takes(3.0, 0.0, 0.1));
+        assert!(!takes(-1.0, 1.5, 0.1));
+        assert!(!takes(-1.0, 1.0, 1.0));
+        let short = Swath::along(Point3::new(-1.0, 0.0, 0.0), Vec3::X, 0.5, 0.75).unwrap();
+        assert!(end_sheet(&end, &short, 5e-6).is_none());
+        let axial = Swath::along(Point3::ORIGIN, Vec3::Z, 0.5, 60.0).unwrap();
+        assert!(end_sheet(&end, &axial, 5e-6).is_none());
     }
 
     /// A line along the edge leaves a sphere and comes back to it: no one sheet, though it may

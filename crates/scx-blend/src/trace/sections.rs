@@ -46,6 +46,9 @@ use crate::chain::{accuracy, curve_of};
 pub(crate) struct Chord {
     pub(crate) centre: Point3,
     pub(crate) feet: [Point3; 2],
+    /// Whether `centre` is the edge's own point, on the other side of the chord from a ball's: a
+    /// chamfer held from the edge ([`scx_surface::blend::Size::from_edge`]) rolls no ball.
+    pub(crate) on_edge: bool,
 }
 
 /// The stations of a run as sampled: its blend on the current supports and faces.
@@ -341,6 +344,7 @@ fn marched(
                 Chord {
                     centre: n.centre,
                     feet: n.feet,
+                    on_edge: r.blend.size().from_edge(),
                 }
             } else {
                 let before = r.faces;
@@ -395,6 +399,7 @@ fn marched(
                 Chord {
                     centre: s.centre(),
                     feet: s.feet(),
+                    on_edge: r.blend.size().from_edge(),
                 }
             };
             last = t;
@@ -794,7 +799,15 @@ fn seam_section(
     };
     let section = |t: f64, s: &Station| {
         let (centre, feet) = (s.centre(), s.feet());
-        Some((t, Chord { centre, feet }))
+        let on_edge = blend.size().from_edge();
+        Some((
+            t,
+            Chord {
+                centre,
+                feet,
+                on_edge,
+            },
+        ))
     };
     // An end whose foot is on the seam as near as the steps below take one to be is the
     // crossing: a foot that comes to the seam almost at rest at the run's reach stands off it
@@ -1005,6 +1018,7 @@ mod tests {
                 Chord {
                     centre: p(centre),
                     feet: feet.map(p),
+                    on_edge: false,
                 },
             )
         };

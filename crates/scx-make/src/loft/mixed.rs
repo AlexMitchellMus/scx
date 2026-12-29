@@ -299,6 +299,7 @@ pub(super) fn matched(sections: &[OpenSection], cx: &Cx<'_>) -> Result<Vec<Row>,
                         curve: nurbs::open(&o.placed)?,
                         sources: of.map(|s| vec![s]).collect(),
                         plane: None,
+                        closed: 0.0,
                     });
                     continue;
                 }
@@ -330,6 +331,7 @@ pub(super) fn matched(sections: &[OpenSection], cx: &Cx<'_>) -> Result<Vec<Row>,
                 curve: whole(curves, false, zone)?,
                 sources: of.map(|s| vec![s]).collect(),
                 plane: None,
+                closed: 0.0,
             });
         }
     }
@@ -351,6 +353,7 @@ pub(super) fn matched(sections: &[OpenSection], cx: &Cx<'_>) -> Result<Vec<Row>,
                 curve: whole(runs.into_iter().map(|r| r.curve), false, zone)?,
                 sources,
                 plane: None,
+                closed: 0.0,
             });
         }
     }

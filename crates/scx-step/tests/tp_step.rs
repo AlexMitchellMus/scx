@@ -8997,6 +8997,90 @@ fn a_void_of_no_volume_is_left_out() {
     assert_eq!(s.notes, [Note::FlatVoidLeftOut { shell: inner }]);
 }
 
+/// A block of 20 x 20 x 10 with `voids` flat voids on one loop of 100 points at z = 5, a
+/// `POLY_LOOP` or, with `edges`, an `EDGE_LOOP`: each a shell of its own with two faces of its own,
+/// one of them on the loop turned round. With `hollow` a cube of side 2 is cut out of the block too.
+fn block_with_flat_voids(voids: usize, edges: bool, hollow: bool) -> Exchange {
+    const POINTS: usize = 100;
+    let mut w = W::default();
+    let sized = |w: &mut W, lo: V, hi: V| {
+        let faces = box_faces(w, lo, hi, BoxStyle::default(), &mut |_, _| Vec::new());
+        closed_shell(w, &faces)
+    };
+    let outer = sized(&mut w, [0.0; 3], [20.0, 20.0, 10.0]);
+    let at: Vec<V> = (0..POINTS)
+        .map(|k| {
+            let turn = TAU * k as f64 / POINTS as f64;
+            [
+                10.0 + 5.0 * fmath::cos(turn),
+                10.0 + 5.0 * fmath::sin(turn),
+                5.0,
+            ]
+        })
+        .collect();
+    let rim = if edges {
+        let ends: Vec<(u64, V)> = at.iter().map(|&p| (w.vertex(p), p)).collect();
+        let uses: Vec<u64> = (0..POINTS)
+            .map(|k| {
+                let e = w.line_edge(ends[k], ends[(k + 1) % POINTS], true);
+                w.oe(e, true)
+            })
+            .collect();
+        w.add(format!("EDGE_LOOP('',({}))", list(&uses)))
+    } else {
+        let points: Vec<u64> = at.iter().map(|&p| w.pt(p)).collect();
+        w.add(format!("POLY_LOOP('',({}))", list(&points)))
+    };
+    let void = |w: &mut W, shell: u64| w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{shell},.F.)"));
+    let mut shells: Vec<u64> = (0..voids)
+        .map(|_| {
+            let faces = [(1.0, true), (-1.0, false)].map(|(z, way)| {
+                let bound = w.add(format!("FACE_OUTER_BOUND('',#{rim},{})", b(way)));
+                let plane = w.plane([10.0, 10.0, 5.0], [0.0, 0.0, z], [1.0, 0.0, 0.0]);
+                w.face(&[bound], plane, true)
+            });
+            let shell = closed_shell(&mut w, &faces);
+            void(&mut w, shell)
+        })
+        .collect();
+    if hollow {
+        let shell = sized(&mut w, [1.0; 3], [3.0; 3]);
+        shells.push(void(&mut w, shell));
+    }
+    let solid = w.add(format!("BREP_WITH_VOIDS('',#{outer},({}))", list(&shells)));
+    w.file(&[solid])
+}
+
+/// Any number of flat voids on one loop are left out, each by name, and do not count against the
+/// edge uses a body may have: they become no faces (#1837). 60 of them have 12,000 uses, past the
+/// limit for a file that lists 124. The volume is the block's, less the cube cut out of it.
+#[test]
+fn flat_voids_on_one_loop_do_not_count_against_the_limit() {
+    for (voids, edges, hollow) in [
+        (1, false, false),
+        (60, false, false),
+        (60, true, false),
+        (60, false, true),
+        (240, true, true),
+    ] {
+        let case = format!("{voids} voids, edges {edges}, hollow {hollow}");
+        let s = try_built(&block_with_flat_voids(voids, edges, hollow))
+            .unwrap_or_else(|e| panic!("{case}: {e} ({})", e.name()));
+        assert!(s.findings.list.is_empty(), "{case}: {:?}", s.findings.list);
+        assert!(s.findings.undecided.is_empty(), "{case}");
+        let (want, cut) = if hollow {
+            ([3, 4, 12, 24, 16], 8.0)
+        } else {
+            ([2, 2, 6, 12, 8], 0.0)
+        };
+        assert_eq!(counts(&s), want, "{case}");
+        near(vol(&s), 20.0 * 20.0 * 10.0 - cut);
+        let left_out = |n: &&Note| matches!(n, Note::FlatVoidLeftOut { .. });
+        assert_eq!(s.notes.iter().filter(left_out).count(), voids, "{case}");
+        assert_eq!(s.notes.len(), voids, "{case}: {:?}", s.notes);
+    }
+}
+
 /// A void a hair out of one plane is not flat: within the allowance (1e-7 mm here) it is
 /// left out, past it the void is kept and the build refuses its two faces in one plane or
 /// builds it, but never drops it.
@@ -10640,18 +10724,19 @@ fn a_wall_goes_with_its_caps_its_holes_and_either_way_round() {
 }
 
 /// A rod 3 mm in radius and 5 high whose rims are closed curves cut at two points: its caps are
-/// loops of two edges on one curve between the same two vertices. `spline`: each rim one closed
-/// rational spline (whose halves have different spans of its parameter), else a circle.
-fn rod_with_split_rims(spline: bool) -> Exchange {
+/// loops of two edges on one curve between the same two vertices. `joint`: each rim one closed
+/// rational spline that begins and ends that many quarter turns round from the first vertex, else
+/// a circle.
+fn rod_with_split_rims(joint: Option<usize>) -> Exchange {
     let mut w = W::default();
     let (r, h) = (3.0, 5.0);
     let (up, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let ends = [0.0, h].map(|z| [[r, 0.0, z], [-r, 0.0, z]].map(|p| (w.vertex(p), p)));
     let rims = [0.0, h].map(|z| {
-        if !spline {
+        let Some(joint) = joint else {
             return w.circle([0.0, 0.0, z], up, x, r);
-        }
-        let at = [
+        };
+        let round = [
             (1, 0),
             (1, 1),
             (0, 1),
@@ -10660,8 +10745,8 @@ fn rod_with_split_rims(spline: bool) -> Exchange {
             (-1, -1),
             (0, -1),
             (1, -1),
-            (1, 0),
         ];
+        let at: [(i32, i32); 9] = std::array::from_fn(|k| round[(k + 2 * joint) % 8]);
         let pts = at.map(|(i, j)| w.pt([r * f64::from(i), r * f64::from(j), z]));
         let half = real(std::f64::consts::FRAC_1_SQRT_2);
         w.add(format!(
@@ -10707,12 +10792,20 @@ fn rod_with_split_rims(spline: bool) -> Exchange {
 }
 
 /// A face between the two arcs of one closed curve is no wall: a rod's cap is that, and is kept.
+/// Where a spline's joint is at neither vertex, one of its arcs runs over the joint.
 #[test]
 fn a_cap_between_the_arcs_of_one_closed_curve_is_kept() {
-    for spline in [false, true] {
-        let b = built(&rod_with_split_rims(spline));
-        assert_eq!(hairpins_of(&b), 0, "{spline}: {:?}", b.notes);
-        assert_eq!(counts(&b), [2, 2, 4, 6, 4], "{spline}");
+    for joint in [None, Some(0), Some(1), Some(2), Some(3)] {
+        let b = try_built(&rod_with_split_rims(joint)).unwrap_or_else(|e| panic!("{joint:?}: {e}"));
+        assert_eq!(hairpins_of(&b), 0, "{joint:?}: {:?}", b.notes);
+        let found = &b.findings;
+        assert!(found.list.is_empty(), "{joint:?}: {:?}", found.list);
+        assert!(
+            found.undecided.is_empty(),
+            "{joint:?}: {:?}",
+            found.undecided
+        );
+        assert_eq!(counts(&b), [2, 2, 4, 6, 4], "{joint:?}");
         near(vol(&b), 45.0 * PI);
     }
 }

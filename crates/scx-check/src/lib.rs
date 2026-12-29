@@ -130,6 +130,7 @@ mod tube;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+use core::convert::Infallible;
 use core::f64::consts::TAU;
 use scx_brep::op::{Cx, Done, Outcome, Report, Scratch};
 use scx_brep::{
@@ -152,14 +153,14 @@ pub use findings::{
     TrimFault, Undecided, VanishingTouch, Why, check, check_edit, check_feature, check_proved,
     check_since, edge_gaps, faces_cross, faces_cross_except, faces_cross_lifted, faces_cross_new,
     faces_cross_of, faces_cross_of_capped, faces_cross_pairs, faces_cross_pairs_marched,
-    faces_cross_since, faces_since, faces_touch_pairs, gaps, lifts_by_samples, loops_cross,
-    pairs_since, pairs_taken, radius_failures, radius_failures_read, shapes, trim_shape,
-    tube_clearance, vertex_clearance,
+    faces_cross_since, faces_since, faces_touch_pairs, faces_touch_pairs_within, gaps,
+    lifts_by_samples, loops_cross, pairs_since, pairs_since_by, pairs_taken, radius_failures,
+    radius_failures_read, shapes, trim_shape, tube_clearance, vertex_clearance,
 };
 pub use knee::{Knee, knees_pass, reads_knees, true_knee};
 pub use largest_gap::{Along, Gap, GapAt, largest_gap};
-pub use loops::loops_crossed;
-pub use nest::{Placed, shells_placed};
+pub use loops::{LoopTouch, loops_cross_beside, loops_crossed, loops_touching};
+pub use nest::{Placed, ShellOutline, shell_side_of, shells_placed};
 pub use nest_loops::loops_unnested;
 /// What [`contract`] does with an edge of more than two fins (see the crate doc); defined
 /// in scx-brep beside the proof a contract keeps on a body ([`ContractProof`]).
@@ -386,19 +387,35 @@ pub fn contract_since(
     cx: &mut Cx<'_>,
     contacts: Contacts,
 ) -> Result<Proved, ContractError> {
+    let mut budget = cx.budget();
+    contract_since_with_budget(body, base, cx, contacts, &mut budget)
+}
+
+/// As [`contract_since`], spending the caller's remaining work across this check
+/// and any earlier steps of the same operation.
+///
+/// # Errors
+///
+/// As [`contract`].
+pub fn contract_since_with_budget(
+    body: &Brep,
+    base: &Brep,
+    cx: &mut Cx<'_>,
+    contacts: Contacts,
+    budget: &mut Budget,
+) -> Result<Proved, ContractError> {
     let Some(cert) = base.contract_proof().filter(|c| c.contacts == contacts) else {
-        return contract(body, cx, contacts);
+        return contract_with_budget(body, cx, contacts, budget);
     };
     let Some(since) = body.changed_since(base) else {
-        return contract(body, cx, contacts);
+        return contract_with_budget(body, cx, contacts, budget);
     };
     let reach = Reach::of(body, &since, contacts);
-    let mut budget = cx.budget();
-    structure(body, &reach, contacts, &mut budget)?;
+    structure(body, &reach, contacts, budget)?;
     bounded(body, Some(&reach.bounded))?;
-    let known = outward(body, Some((base, cert)), cx.scratch, &mut budget, cx.stop)
-        .map_err(contract_mass)?;
-    nest::nested(body, &known, reach.nest.as_ref(), &mut budget, cx.stop)?;
+    let known =
+        outward(body, Some((base, cert)), cx.scratch, budget, cx.stop).map_err(contract_mass)?;
+    nest::nested(body, &known, reach.nest.as_ref(), budget, cx.stop)?;
     keep(body, contacts, &known);
     Ok(Proved {
         body: body.clone(),
@@ -497,23 +514,45 @@ impl Reach {
 /// uses and the records round it bit for bit. What [`contract_since`]'s test 4 reads and
 /// what [`check_since`] asks the face pairs of.
 pub(crate) fn touched_faces(body: &Brep, since: &Since) -> Vec<FaceId> {
+    let Ok(faces) = touched_faces_by(body, since, |_| Ok::<_, Infallible>(()));
+    faces
+}
+
+/// [`touched_faces`] for a caller that pays: a unit for each edge and each face come to, before it is
+/// listed, and the edges at the vertices where any differs ([`Brep::read_stars_by`]).
+pub(crate) fn touched_faces_by<E>(
+    body: &Brep,
+    since: &Since,
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Vec<FaceId>, E> {
     let mut near: Vec<EdgeId> = since.edges.clone();
+    if !since.vertices.is_empty() {
+        body.read_stars_by(&mut pay)?;
+    }
     for &v in &since.vertices {
+        pay(1)?;
         if let Some(v) = body.vertex(v) {
-            near.extend(v.edges().map(Edge::id));
+            for e in v.edges() {
+                pay(1)?;
+                near.push(e.id());
+            }
         }
     }
     near.sort_unstable();
     near.dedup();
     let mut faces: Vec<FaceId> = since.faces.clone();
     for &e in &near {
+        pay(1)?;
         if let Some(e) = body.edge(e) {
-            faces.extend(e.fins().map(|fin| fin.face));
+            for fin in e.fins() {
+                pay(1)?;
+                faces.push(fin.face);
+            }
         }
     }
     faces.sort_unstable();
     faces.dedup();
-    faces
+    Ok(faces)
 }
 
 /// Test 4 on `faces` (every face when `None`).

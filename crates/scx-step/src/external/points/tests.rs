@@ -34,7 +34,7 @@ fn bound(root: &Exchange, part: &Exchange, limit: u64) -> (Reads, u64, bool) {
     let files = BTreeMap::from([("root", root), ("part", part)]);
     let delivery = Delivery::new("root", files).unwrap();
     let (mut reads, mut budget) = (Reads::default(), Budget::new(limit));
-    let got = delivery.bind(&mut budget, &Stop::new(), |s| reads.add(s));
+    let got = delivery.bind(Targets::Points, &mut budget, &Stop::new(), |s| reads.add(s));
     (reads, budget.used(), got.is_ok())
 }
 
@@ -55,6 +55,33 @@ fn pair(count: u64, name: String) -> (Exchange, Exchange) {
     let mut part = data(vec![(7, point(name))]);
     part.anchor = Some("<p>=#7;".to_owned());
     (root, part)
+}
+
+#[test]
+fn each_copy_of_a_direction_pays_for_its_name_and_can_be_stopped() {
+    let (root, _) = pair(2, String::new());
+    let stop = Stop::new();
+    let bind = |bytes, limit| -> Result<u64, Unbound> {
+        let name = Param::Str("x".repeat(bytes));
+        let ratios = Param::List(vec![Param::Int(1), Param::Int(0)]);
+        let direction = Instance::simple("DIRECTION", vec![name, ratios]);
+        let mut part = data(vec![(7, direction)]);
+        part.anchor = Some("<p>=#7;".to_owned());
+        let files = BTreeMap::from([("root", &root), ("part", &part)]);
+        let delivery = Delivery::new("root", files).unwrap();
+        let mut budget = Budget::new(limit);
+        let bound = delivery.bind_points_and_directions(&mut budget, &stop)?;
+        assert!(bound.findings.is_empty());
+        assert_eq!(bound.exchange.len(), 2);
+        Ok(budget.used())
+    };
+    // At 32 parts of 64 bytes per unit, each 4096-byte name adds exactly two units.
+    let used = bind(4096, u64::MAX).unwrap();
+    assert_eq!(used, bind(0, u64::MAX).unwrap() + 4);
+    assert!(matches!(bind(4096, used - 1), Err(Unbound::Exhausted(_))));
+    assert_eq!(bind(4096, used), Ok(used));
+    stop.set();
+    assert!(matches!(bind(4096, used), Err(Unbound::Stopped(_))));
 }
 
 #[test]
@@ -91,7 +118,7 @@ fn a_stop_ends_even_an_empty_file_and_the_middle_of_a_list() {
     let root = data(vec![(9, Instance::simple("COORDINATES_LIST", vec![list]))]);
     let delivery = Delivery::new("root", BTreeMap::from([("root", &root)])).unwrap();
     let (stop, mut reads) = (Stop::new(), Reads::default());
-    let got = delivery.bind(&mut Budget::unlimited(), &stop, |s| {
+    let got = delivery.bind(Targets::Points, &mut Budget::unlimited(), &stop, |s| {
         reads.add(s);
         if reads.params == 1000 {
             stop.set();

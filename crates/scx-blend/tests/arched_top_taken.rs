@@ -964,18 +964,24 @@ fn a_round_that_takes_the_other_rims_round_at_the_narrow_place() {
     }
 }
 
+fn leaning_place() -> Frame {
+    let at = Point3::new(120.0, -45.0, 33.0);
+    Frame::new(at, Vec3::new(0.3, -0.5, 0.8), Vec3::new(1.0, 0.2, 0.1)).unwrap()
+}
+
+fn leaning_post(c: [f64; 2], r: f64, [low, high]: [f64; 2], seam: f64) -> Brep {
+    let place = leaning_place();
+    let foot = place.origin() + Vec3::from(place.z()) * low;
+    let f = Frame::new(foot, Vec3::from(place.z()), Vec3::from(place.x())).unwrap();
+    part(&f, &[Side::Post(c, r)], high - low, seam)
+}
+
 /// Such a pair of rounds beside what they don't reach: a floor or a step under the rounds, another
 /// hole in the top, a cavity, on a disc that leans and stands far off. They take off what they do
 /// of the plain disc, wherever the seams are. With a floor above the round's foot they don't.
 #[test]
 fn the_two_rounds_on_an_eccentric_bore_beside_other_features() {
-    let at = Point3::new(120.0, -45.0, 33.0);
-    let place = Frame::new(at, Vec3::new(0.3, -0.5, 0.8), Vec3::new(1.0, 0.2, 0.1)).unwrap();
-    let post = |c: [f64; 2], r: f64, [low, high]: [f64; 2], seam: f64| {
-        let foot = place.origin() + Vec3::from(place.z()) * low;
-        let f = Frame::new(foot, Vec3::from(place.z()), Vec3::from(place.x())).unwrap();
-        part(&f, &[Side::Post(c, r)], high - low, seam)
-    };
+    let (place, post) = (leaning_place(), leaning_post);
     let (d, size) = (9.9, 0.5);
     let left = |w: f64| {
         let a = 15.0 - w;
@@ -983,7 +989,7 @@ fn the_two_rounds_on_an_eccentric_bore_beside_other_features() {
     };
     let ask = Blend { size, round: true };
     let taken = HIGH * left(0.0) - volume_of(left, HIGH, ask);
-    let top = at + Vec3::from(place.z()) * HIGH;
+    let top = place.origin() + Vec3::from(place.z()) * HIGH;
     for (outer, inner) in [(0.0, 0.0), (180.0, 0.0), (0.0, 180.0), (180.0, 180.0)] {
         let disc = post([0.0; 2], 15.0, [0.0, HIGH], outer);
         let bore = |low: f64| cut(&disc, &post([d, 0.0], 5.0, [low, 7.0], inner));
@@ -1040,6 +1046,97 @@ fn the_two_rounds_on_an_eccentric_bore_beside_other_features() {
             };
             let (got, want) = (vol(&out), vol(&b) - taken);
             assert!((got - want).abs() < 1e-5, "{case}: {got} {want}");
+        }
+    }
+}
+
+/// #649. Ask for the small hole's rim too. Its section is the same quarter circle
+/// as when asked alone, and it takes a full disc out of each horizontal section.
+#[test]
+fn three_rounds_on_a_disc_with_an_eccentric_bore() {
+    use crate::sc::{Where, classify};
+
+    let (place, post) = (leaning_place(), leaning_post);
+    let (x, z) = (Vec3::from(place.x()), Vec3::from(place.z()));
+    let top = place.origin() + z * HIGH;
+    let small = post([-8.0, 0.0], 2.0, [-1.0, 7.0], 20.0);
+    let ask = Blend {
+        size: 0.5,
+        round: true,
+    };
+    let left = |w: f64| {
+        let (a, b) = (15.0 - w, 2.0 + w);
+        0.5 * TAU * (a * a - b * b) - lens_of([a, 5.0 + w], 9.9)
+    };
+    let want = volume_of(left, HIGH, ask);
+    assert!((want - 3_071.543_393_408).abs() < 1e-6, "{want}");
+    // The two insets meet halfway across the 0.1 mm wall.
+    let ridge = top + x * 14.95 - z * (0.5 - (0.5_f64 * 0.5 - 0.45 * 0.45).sqrt());
+    // At three heights across the fillet, check the boundary and both sides of it.
+    let section = |body: &Brep| {
+        [30.0_f64, 45.0, 60.0].map(|angle| {
+            let (s, c) = fmath::sin_cos(angle.to_radians());
+            let p = top + x * (-8.0 + 2.5 - 0.5 * c) - z * (0.5 - 0.5 * s);
+            [-0.001, 0.0, 0.001].map(|step| classify(body, (p + x * step).to_array()))
+        })
+    };
+    for (outer, inner) in RIM_SEAMS {
+        let disc = post([0.0; 2], 15.0, [0.0, HIGH], outer);
+        let bore = post([9.9, 0.0], 5.0, [-1.0, 7.0], inner);
+        let b = cut(&cut(&disc, &bore), &small);
+        let edges = rim(&b, top, z);
+        assert_eq!(edges.len(), 3);
+        let edge = |radius: f64| {
+            let at_radius = |&&e: &&EdgeId| match b.edge(e).unwrap().shape() {
+                EdgeShape::Curve {
+                    curve: scx_curve::Curve::Circle(c),
+                    ..
+                } => (c.radius().mm() - radius).abs() < 1e-9,
+                _ => false,
+            };
+            *edges.iter().find(at_radius).unwrap()
+        };
+        let [a, h, k] = [15.0, 5.0, 2.0].map(edge);
+        for proofs in BOTH {
+            let case = format!("seams {outer}/{inner}, {proofs:?}");
+            let alone = made_by(proofs, &b, &[k], ask).unwrap();
+            sound(&case, &alone);
+            let reference = section(&alone);
+            assert_eq!(
+                reference,
+                [[Where::Outside, Where::On, Where::Inside]; 3],
+                "{case}"
+            );
+            let check = |out: Result<Brep, InsertError>, what: &str| {
+                let name = format!("{case}, {what}");
+                let out = out.unwrap_or_else(|e| panic!("{name}: {e}"));
+                sound(&name, &out);
+                assert_eq!(section(&out), reference, "{name}");
+                let sides = [-0.001, 0.001].map(|dz| classify(&out, (ridge + z * dz).to_array()));
+                assert_eq!(sides, [Where::Inside, Where::Outside], "{name}");
+                let got = vol(&out);
+                assert!((got - want).abs() < 1e-5, "{name}: {got} {want}");
+            };
+            for order in [
+                [a, h, k],
+                [a, k, h],
+                [k, a, h],
+                [k, h, a],
+                [h, k, a],
+                [h, a, k],
+            ] {
+                check(made_by(proofs, &b, &order, ask), &format!("{order:?}"));
+            }
+            if (outer, inner) == (180.0, 0.0) {
+                // Only one foot starts off the flat. Putting each pick in its own ask
+                // must still keep the two crossing rounds together.
+                let asks = [h, k, a].map(|e| scx_blend::BlendAsk {
+                    edges: vec![e],
+                    size: Size::Radius(mm(ask.size)),
+                    section: Section::Circle,
+                });
+                check(asked(proofs, &b, &asks), "three asks");
+            }
         }
     }
 }
@@ -1187,4 +1284,245 @@ fn ends_beside_one_another_on_one_wall() {
         let gone = 2.0 * (left(0.0) - volume_of(left, 1.0, ask));
         assert!((vol(&b) - vol(&got) - gone).abs() < 1e-6, "{proofs:?}");
     }
+}
+
+/// Both cones meet first on the line of centres. Above it the two points in each
+/// horizontal section must lie on the shared edge, even where a seam divides it.
+fn check_chamfer_ridge(body: &Brep, d: f64, case: &str) {
+    use scx_num::budget::{Budget, Stop};
+    use scx_surface::Surface;
+
+    let ridge: Vec<_> = body
+        .edges()
+        .filter_map(|edge| {
+            let [a, b] = body.edge_face_pair(edge.id())?;
+            if a == b
+                || ![a, b]
+                    .iter()
+                    .all(|&id| matches!(body.face(id).unwrap().surface(), Surface::Cone(_)))
+            {
+                return None;
+            }
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                return None;
+            };
+            Some((curve, interval))
+        })
+        .collect();
+    let on_ridge = |p: Point3| {
+        let gap = ridge
+            .iter()
+            .map(|(curve, interval)| {
+                let inv = curve
+                    .invert_within(p, Some(interval), &mut Budget::unlimited(), &Stop::new())
+                    .unwrap();
+                curve.foot_within(interval, p, inv).distance
+            })
+            .fold(f64::INFINITY, f64::min);
+        assert!(gap < 1e-5, "{case}: ridge misses {p:?} by {gap}");
+    };
+    on_ridge(Point3::new(14.95, 0., 4.55));
+    for w in [0.25, 0.5] {
+        let (a, b) = (15. - w, 5. + w);
+        let x = (a * a - b * b + d * d) / (2. * d);
+        let y = (a * a - x * x).sqrt();
+        for v in [-y, y] {
+            on_ridge(Point3::new(x, v, 4.5 + w));
+        }
+    }
+}
+
+/// A sampled decision stays on the body even after a full check (research 105,
+/// §5.2). Rebuild under Prove and require exactly the same geometry and topology,
+/// down to each oriented use and its pcurve. The proof records differ by design.
+fn same_chamfer_cut(sample: &Brep, proved: &Brep, case: &str) {
+    let [a, b] = [sample, proved].map(|body| {
+        let regions = body
+            .regions()
+            .map(|r| (r.id(), r.record()))
+            .collect::<Vec<_>>();
+        let shells = body
+            .shells()
+            .map(|s| (s.id(), s.record()))
+            .collect::<Vec<_>>();
+        let points = body
+            .vertices()
+            .map(|v| (v.id(), v.point()))
+            .collect::<Vec<_>>();
+        let edges = body
+            .edges()
+            .map(|e| (e.id(), e.ends(), e.shape()))
+            .collect::<Vec<_>>();
+        let faces = body
+            .faces()
+            .map(|f| {
+                let loops = f
+                    .loops()
+                    .map(|l| {
+                        l.uses()
+                            .map(|u| (u.edge().id(), u.sense(), &u.record().geom))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>();
+                (f.id(), f.record().sides, f.surface(), loops)
+            })
+            .collect::<Vec<_>>();
+        (regions, shells, points, edges, faces)
+    });
+    assert_eq!(a, b, "{case}");
+}
+
+/// #649. With two 0.5 mm chamfers the section at height 4.5 + w is the disc of
+/// radius 15-w less its overlap with the bore of radius 5+w. Subtracting the whole
+/// bore past w = 0.05 would count the crossing twice.
+#[test]
+fn the_two_chamfers_on_an_eccentric_bore_meet_on_the_same_ridge_at_every_seam() {
+    let d = 9.9;
+    let ask = Blend {
+        size: 0.5,
+        round: false,
+    };
+    let area = |w: f64| {
+        let a = 15. - w;
+        0.5 * TAU * a * a - lens_of([a, 5. + w], d)
+    };
+    let want = volume_of(area, HIGH, ask);
+    assert!((want - 3_126.694_245_189).abs() < 1e-6, "{want}");
+    let cylinder = |x, z, r, h, direction| {
+        let frame = Frame::new(Point3::new(x, 0., z), Vec3::Z, direction).unwrap();
+        with_cx(|cx| scx_make::cylinder(&frame, mm(r), mm(h), cx).unwrap().body)
+    };
+    let (s, c) = fmath::sin_cos(37_f64.to_radians());
+    let (x, y, skew) = (Vec3::X, Vec3::Y, Vec3::new(c, s, 0.));
+    // The seven original seam pairs, outer first, with exact axial directions.
+    for (outer, inner) in [
+        (-x, -x),
+        (-x, x),
+        (x, -x),
+        (x, x),
+        (skew, skew),
+        (y, y),
+        (x, y),
+    ] {
+        let b = cut(
+            &cylinder(0., 0., 15., 5., outer),
+            &cylinder(d, -1., 5., 7., inner),
+        );
+        let edges = rim(&b, Point3::new(0., 0., HIGH), Vec3::Z);
+        assert_eq!(edges.len(), 2);
+        let [sample, proved] = BOTH.map(|proofs| {
+            let case = format!("chamfers, seams {outer:?}/{inner:?}, {proofs:?}");
+            let out = made_by(proofs, &b, &edges, ask).unwrap_or_else(|e| panic!("{case}: {e}"));
+            // Check even the Sample result under Prove.
+            let report = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full).unwrap());
+            assert_eq!(report.class, scx_check::Class::Solid, "{case}");
+            assert!(
+                report.is_clean() && !report.ran_short(),
+                "{case}: {report:?}"
+            );
+            if proofs == Proofs::Sample {
+                // Every unchecked entry must be an actual sampled decision.
+                assert_eq!(report.unchecked, scx_brep::op::decided(&out), "{case}");
+            } else {
+                assert!(report.is_proved(), "{case}: {report:?}");
+            }
+            let solids = out.regions().filter(|r| r.is_solid()).count();
+            assert_eq!(solids, 1, "{case}");
+            let got = vol(&out);
+            assert!((got - want).abs() < 1e-5, "{case}: {got} vs {want}");
+            check_chamfer_ridge(&out, d, &case);
+            out
+        });
+        same_chamfer_cut(&sample, &proved, &format!("seams {outer:?}/{inner:?}"));
+    }
+}
+
+/// The same on a wall between one chamfer and two, where both rails cross on the flat, and on one as
+/// thick as a chamfer. It was refused there while a thinner wall and one past two chamfers built.
+#[test]
+fn two_chamfers_that_cross_on_the_flat_meet_in_a_ridge() {
+    let ask = Blend {
+        size: 0.5,
+        round: false,
+    };
+    for d in [9.05, 9.4, 9.49, 9.5] {
+        let area = |w: f64| {
+            let a = 15. - w;
+            0.5 * TAU * a * a - lens_of([a, 5. + w], d)
+        };
+        let want = volume_of(area, HIGH, ask);
+        for (outer, inner) in RIM_SEAMS {
+            let b = bored_disc(d, outer, inner);
+            let edges = rim(&b, Point3::new(0., 0., HIGH), Vec3::Z);
+            assert_eq!(edges.len(), 2);
+            for proofs in BOTH {
+                let case = format!("offset {d}, seams {outer}/{inner}, {proofs:?}");
+                let out =
+                    made_by(proofs, &b, &edges, ask).unwrap_or_else(|e| panic!("{case}: {e}"));
+                sound(&case, &out);
+                let got = vol(&out);
+                assert!((got - want).abs() < 1e-5, "{case}: {got} {want}");
+            }
+        }
+    }
+}
+
+/// Two rims' chamfers the trim cannot cut are refused with the size at which their bands meet, half
+/// the narrow place: over a bore 0.3 deep, whose floor lies above the chamfer's foot, and beside a third
+/// hole 0.1 from the disc's rim at the wide end that the disc's chamfer runs over. The second is built
+/// where the seams let the trim do it, and then it takes what it should (the volume by quadrature
+/// over slices, outside the kernel).
+#[test]
+fn two_rim_chamfers_the_trim_does_not_cut_name_where_their_bands_meet() {
+    let ask = Blend {
+        size: 0.5,
+        round: false,
+    };
+    let post = |[x, r]: [f64; 2], [low, high]: [f64; 2], seam: f64| {
+        let f = Frame::new(Point3::new(0., 0., low), Vec3::Z, Vec3::X).unwrap();
+        part(&f, &[Side::Post([x, 0.], r)], high - low, seam)
+    };
+    let shallow = cut(
+        &post([0., 15.], [0., HIGH], 180.),
+        &post([9.9, 5.], [HIGH - 0.3, 6.], 0.),
+    );
+    let holed = |outer: f64, inner: f64| {
+        cut(
+            &bored_disc(9.9, outer, inner),
+            &post([-12.9, 2.], [-1., 6.], 20.),
+        )
+    };
+    let mut named = 0;
+    for (tag, b, want) in [
+        ("shallow", shallow, None),
+        ("holed, 0/0", holed(0., 0.), Some(3_063.975_240)),
+        ("holed, 180/0", holed(180., 0.), Some(3_063.975_240)),
+    ] {
+        let rims: Vec<EdgeId> = rim(&b, Point3::new(0., 0., HIGH), Vec3::Z)
+            .into_iter()
+            .filter(|&e| match b.edge(e).unwrap().shape() {
+                EdgeShape::Curve {
+                    curve: scx_curve::Curve::Circle(c),
+                    ..
+                } => c.radius().mm() > 3.,
+                _ => false,
+            })
+            .collect();
+        assert_eq!(rims.len(), 2, "{tag}");
+        for proofs in BOTH {
+            match (made_by(proofs, &b, &rims, ask), want) {
+                (Ok(out), Some(want)) => {
+                    sound(tag, &out);
+                    let got = vol(&out);
+                    assert!((got - want).abs() < 1e-5, "{tag}, {proofs:?}: {got} {want}");
+                }
+                (r, _) => {
+                    let size = fits(tag, r);
+                    assert!((size - 0.05).abs() < 1e-6, "{tag}, {proofs:?}: {size}");
+                    named += 1;
+                }
+            }
+        }
+    }
+    assert!(named >= 2, "{named}");
 }

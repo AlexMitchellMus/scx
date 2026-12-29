@@ -429,7 +429,8 @@ fn marched(what: &str, got: &Result<Brep, InsertError>) {
 /// all. Within the trace's tolerance of it (1e-10, 1e-7) the ball stands still to that
 /// tolerance, and the closed form, which reads it to rounding, does not build it: refused
 /// before the march (row `PF3263`). Further off the ball moves, and the march is left to it: it
-/// builds the hollow wall's corner with its front rounded first, 1e-3 under.
+/// builds the hollow wall's corner with its front rounded first and both slanted walls', 1e-3
+/// under.
 #[test]
 fn a_second_radius_off_the_first_is_no_still_ball() {
     for (wall, first) in corners().filter(|(_, f)| *f != First::Upright) {
@@ -472,6 +473,22 @@ fn a_second_radius_off_the_first_is_no_still_ball() {
                 assert!(
                     (removed - 12.344_255_482).abs() < 1e-5,
                     "{what}: removed {removed}"
+                );
+            } else if let (Wall::Slant(lean), true) = (wall, d < 0.0) {
+                // a flat wall: line, ellipse, line, the balls' centres on the ellipse where the
+                // wall ends (row PF11593). The pin's removed volumes, whichever round is first
+                let b = got.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                crate::sc::b3::full_clean(&b, &what);
+                let one = round(&wall.part(), &[wall.edge(first)], 2.0).unwrap();
+                let removed = mass(&one) - mass(&b);
+                let pin = if lean < 2.0 {
+                    25.913_765_052
+                } else {
+                    9.330_147_043
+                };
+                assert!(
+                    (removed - pin).abs() < 1e-5,
+                    "{what}: removed {removed}, the pin {pin}"
                 );
             } else {
                 marched(&what, &got);

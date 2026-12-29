@@ -291,7 +291,10 @@ impl<'a> Operands<'a> {
 /// where the pair may have a band, two planar region subtractions (each face's few loops).
 pub(crate) fn rims([a, b]: [Face<'_>; 2], res: Resolution) -> analytic::Rims {
     let (Surface::Plane(pa), Surface::Plane(pb)) = (a.surface(), b.surface()) else {
-        return analytic::Rims::default();
+        return analytic::Rims {
+            facing: facing([a, b]),
+            ..analytic::Rims::default()
+        };
     };
     let rim = |face: Face<'_>, own: &scx_surface::Plane, over: &scx_surface::Plane| {
         let f = over.frame();
@@ -321,7 +324,38 @@ pub(crate) fn rims([a, b]: [Face<'_>; 2], res: Resolution) -> analytic::Rims {
             r.within = held_in(b, a, res);
         }
     }
-    analytic::Rims([ra, rb])
+    analytic::Rims {
+        planes: [ra, rb],
+        facing: false,
+    }
+}
+
+/// Whether two faces are cylinders whose material lies on opposite sides, one's towards its axis and
+/// the other's away from it ([`analytic::Rims::facing`]). `false` for any other pair, and for a face
+/// with material on both sides or neither.
+///
+/// perf: a normal of each cylinder; no boundary is read, since a cylinder's normal points
+/// away from its axis everywhere or nowhere.
+pub(crate) fn facing([a, b]: [Face<'_>; 2]) -> bool {
+    let inward = |face: Face<'_>| {
+        let Surface::Cylinder(c) = face.surface() else {
+            return None;
+        };
+        let solid = |side| face.shell(side).region().is_solid();
+        let back = solid(scx_brep::FaceSide::Back);
+        if back == solid(scx_brep::FaceSide::Front) {
+            return None;
+        }
+        let uv = Point2::new(0.0, 0.0);
+        let normal = face.surface().normal(uv, [scx_nurbs::Approach::Above; 2])?;
+        // (`u` counts from the frame's x axis, which is the way off the axis there)
+        let away = normal.dot(c.frame().x().as_vec()) > 0.0;
+        Some(away == back)
+    };
+    match (inward(a), inward(b)) {
+        (Some(p), Some(q)) => p != q,
+        _ => false,
+    }
 }
 
 /// Whether the planar face `inner`'s region, carried onto `outer`'s plane along that plane's
@@ -480,6 +514,22 @@ pub(crate) fn recorded(r: Option<&Recorded>) -> Option<Accuracy> {
 /// when its record would raise the reach, so a rim with no records costs a pass over its
 /// uses.
 pub(crate) fn accuracy_near(face: Face<'_>, bx: &Extent3d) -> Option<Accuracy> {
+    match accuracy_near_paid(face, bx, || Ok::<(), Infallible>(())) {
+        Ok(worst) => worst,
+        Err(never) => match never {},
+    }
+}
+
+/// [`accuracy_near`], `pay` asked before each use of the rim is read.
+///
+/// # Errors
+///
+/// Those of `pay`.
+pub(crate) fn accuracy_near_paid<E>(
+    face: Face<'_>,
+    bx: &Extent3d,
+    mut pay: impl FnMut() -> Result<(), E>,
+) -> Result<Option<Accuracy>, E> {
     let mut worst = face.accuracy();
     let mut take = |r: Option<&Recorded>, at: &dyn Fn() -> Option<Extent3d>| {
         if let Some(r) = r
@@ -492,6 +542,7 @@ pub(crate) fn accuracy_near(face: Face<'_>, bx: &Extent3d) -> Option<Accuracy> {
     let mut edges = std::collections::BTreeSet::new();
     let mut vertices = std::collections::BTreeSet::new();
     for u in face.uses() {
+        pay()?;
         let e = u.edge();
         if !edges.insert(e.id()) {
             continue;
@@ -503,7 +554,7 @@ pub(crate) fn accuracy_near(face: Face<'_>, bx: &Extent3d) -> Option<Accuracy> {
             }
         }
     }
-    worst
+    Ok(worst)
 }
 
 /// The nearest point of a face's surface to `p`, its uv placed in the face's uv box, and

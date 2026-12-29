@@ -51,7 +51,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::{Edge, EdgeId, EdgeShape, FaceId, Use, UseGeom};
 use scx_curve::Curve2;
 use scx_num::cert::Recorded;
-use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{acos, asin, atan2, cos, sin};
@@ -59,6 +58,7 @@ use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Cylinder, Surface};
 
 use super::beside::touches;
@@ -446,18 +446,13 @@ impl Image {
             return Some(vec![seen]);
         };
         // A direction with a period is read at the parameters' own places in it, as evaluation does.
-        let domain = self.surface.domain();
-        let home = |d: ParamDomain, x: Ivl| {
-            d.wrapped(x.lo, x.hi).map_or_else(
-                || vec![x],
-                |parts| parts.iter().map(|&(lo, hi)| Ivl::new(lo, hi)).collect(),
-            )
-        };
-        let (us, vs) = (home(domain.u, near.x), home(domain.v, near.y));
+        let home = |axis: ParamAxis, x: Ivl| self.surface.parts_read(axis, x.lo, x.hi);
+        let us = home(ParamAxis::U, near.x)?;
+        let vs = home(ParamAxis::V, near.y)?;
         let mut boxes = Vec::new();
-        for &u in &us {
-            for &v in &vs {
-                boxes.extend(self.part(net.domain(), u, v)?);
+        for &(u0, u1) in &us {
+            for &(v0, v1) in &vs {
+                boxes.extend(self.part(net.domain(), Ivl::new(u0, u1), Ivl::new(v0, v1))?);
             }
         }
         (!boxes.is_empty()).then_some(boxes)
@@ -940,8 +935,8 @@ mod tests {
     use scx_curve::Line2;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
-    use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
 
     use super::*;
 
@@ -1472,6 +1467,29 @@ mod tests {
                 assert!(holds(&image, &c, &net, &curve), "{a} to {b}");
             }
         }
+    }
+
+    /// Far out, a net is read a rounding off the exact copy of a parameter: here on a spike of three
+    /// close knots, 40 high, that the exact copy lies beside. The boxes hold the spike.
+    #[test]
+    fn a_use_many_periods_out_is_seen_where_the_net_is_read() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let c = Cylinder::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let (a, b, top) = (-1.0 / 3.0, 2.6, 0.5453354144273515);
+        let (t, near) = (2933333.878668748, 5e-11);
+        let u = KnotVector::new(1, vec![a, a, top - near, top, top + near, b, b]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = [0.0, 1.0, 40.0, 1.0, 0.0]
+            .into_iter()
+            .flat_map(|z| [0.0, 1.0].map(|y| [5.0, y, z]))
+            .collect();
+        let net = NurbsSurface::new(u, v, Net::new(5, 2, points).unwrap(), None).unwrap();
+        let net = net.with_period(ParamAxis::U).unwrap();
+        assert_eq!(net.home(ParamAxis::U, t, Approach::Above).0, top);
+        let net = Surface::Nurbs(Arc::new(net));
+        let curve = along(t, [0.0, 1.0], false);
+        let image = Image::new(&c, &net, &curve, Extent1d::new(0.0, 1.0).unwrap());
+        assert!(holds(&image, &c, &net, &curve));
     }
 
     /// The image of a pcurve on a net, seen from a leaning axis: every point of it lies in one of

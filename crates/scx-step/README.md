@@ -41,13 +41,25 @@ them.
   in a plane that is turned against the part's axes. When that changes the
   rebuilt body, or the profile cannot be verified, the ordinary body goes out and
   `Omitted::Sweep` gives the reason. No sweep is requested by default.
+- A face that winds round its surface for more than a whole turn, such as the cylinder of a thread, is
+  written in pieces of at most half a turn, and the edges its cuts cross in parts. The body in memory
+  is not changed. A reader finds the pieces as faces of their own, and this crate's reader keeps them
+  so: the volume is the same, the number of faces is not. More than a turn is by more than the file's
+  uncertainty, so a face of just one turn is written whole, but not on a ball: its file has no seam,
+  and a face that takes up the whole turn leaves a reader no place for one. `Written::uncut` lists
+  such a face that was written whole, and why: a record kept from a file that was read is on it, for
+  one, which can name one item only. A mesh of a face in pieces is linked to the surface they are on,
+  as the link takes one item: it no longer says which part of the surface. An edge that a mesh is linked to is written whole, and so
+  is a face whose cuts would cross it. No `PCURVE` is written.
 - Assemblies: each part is built once, and the product tree places it. Parts in external files are
   joined from text the caller has read.
-- Part 21 point references. For a delivery whose REFERENCE entries name Cartesian points,
-  give `external::points::Delivery::new` the root key and a map of parsed exchanges. Pass the
-  exchange from `bind_points()` to `read` or `import` and keep its per-reference findings.
-  `write::Written::into_point_files` writes such a pair in memory. The application chooses
-  and limits the files, and gives `bind_points` a budget and a stop. A point takes its units from the representation using it.
+- Part 21 references. Give `external::points::Delivery::new` the root key and a map of
+  parsed exchanges. Use `bind_points` for Cartesian points alone or `bind_points_and_directions`
+  when the delivery can also supply directions. Both take a budget and a stop. Keep the
+  findings and pass the working exchange to `read` or `import`, which checks each use.
+  Points take their units from the representation using them. Direction ratios have no units.
+  The application chooses and limits the files. `write::Written::into_point_files` splits
+  out only the points, in memory.
 - Tessellated shapes, kept as meshes beside the bodies.
 - AP242 scan points with optional normals, RGB colours and intensities. A scan stays in
   the part's frame, however often the part is placed. It contributes no body or volume.
@@ -57,7 +69,14 @@ them.
   A construction axis along the line belongs to `Part::construction`. It shares the
   line's origin and direction and has no end points or edges of its own.
 - Colours, layers, materials, persistent identifiers, geometric validation properties, and semantic
-  PMI (dimensions, tolerances and datums).
+  PMI (dimensions, tolerances and datums). A modifier may be a plain enumeration word.
+  If the file supplies a type, the reader checks it against the attribute. For example,
+  `MAXIMUM_MATERIAL_REQUIREMENT` can occur on both a tolerance and a datum reference.
+  Swapping their types leaves the affected modifier out and reports the word and supplied
+  type in `pmi::Loss::ModifierType` on the tolerance, with the datum letters where applicable.
+  One exception, for compatibility: on a datum, `DATUM_REFERENCE_MODIFIER(.X.)` is still read,
+  though it names the select and not the type chosen. The writer gives
+  `SIMPLE_DATUM_REFERENCE_MODIFIER(.X.)`.
 - What no reader takes: named in the report, and given on request as records that a caller can keep,
   each group of them tied to the parts, faces and PMI it is about.
 - Optional steps on import: closing gaps, healing, and building a refused solid as surfaces.
@@ -102,6 +121,13 @@ AP242 editions 2 to 4 hold any combination of these channels in one dataset. Edi
 1 leaves out the entire scan and reports it, or refuses the write in strict mode or
 if no geometry would remain. Acquisition device records are outside this interface.
 
+When writing a scan, the writer checks for cancellation while building
+its lists, while validating the dataset and again while producing the
+file text. During formatting it checks before each instance and after
+every 4,096 entries of a list, including on a second pass for dense
+data. A cancelled export returns `WriteError::Cancelled` without a
+partial file.
+
 ## Cubic Bézier triangles in AP242
 
 `write::write_cubic_face` writes one standalone face in editions 2, 3 or 4.
@@ -139,6 +165,43 @@ They carry the imported PMI onto the plate with `pmi::on_bodies`, move the secon
 85 mm and read the new AP242 edition 3 file. The same 8 mm bore has a different position
 requirement under A | B | C and A | C | B. Reversing the records or renumbering their
 references leaves the requirement unchanged.
+
+To check face color as well, give only the bore of the second use a color. Read the
+export into a fresh model, first as written and then with the records reordered and
+renumbered. The position requirement must still refer to the bore in the same datum
+order. The first use and the other faces of the second use must remain uncolored.
+
+## Carrying exact links on an AP242 mesh
+
+Use `write::Mesh::of_import_for_edition` with the original exchange and the intended
+output edition. Give `WriteOptions::in_edition` the same edition. The older
+`Mesh::of_import` leaves out the links. `Mesh::of_import_with_links` continues to
+take a caller's face map within one edition.
+
+1. For a wire or a geometric set the ordinary import reads its linear edges. To
+   read the edges on shells and solids too, set `ReadOptions::tessellated_edges`
+   to `tessellated::MeshEdges::IncludeBoundaries`. Otherwise the checked conversion
+   reports their skipped links. For a staged read, pass the same options to
+   `read` and `tessellated::read_with_options`. The usual point and corner limits apply.
+2. Build one `write::MeshLinks` for the output part. Use `add_body` for the whole
+   solid or shell, `add_face` and `add_edge` for topology. For an unchanged body,
+   `Built::faces` and `Built::edges` pair input numbers with body IDs. After a
+   split give only the chosen successor. For a bare plane or line use `add_plane`
+   or `add_line` with the owner of the exact output geometry. The writer checks
+   its kind and uses its newly allocated number. If the body writes one edge
+   for several sectors, the writer refuses the ambiguous link.
+3. Check `Mesh::unresolved_links()`. Each entry gives the input item, target and
+   cause. An absent optional link stays absent without an entry. Planning and
+   writing list each loss in `Omitted::UnresolvedMeshLink`. Strict export refuses
+   the first. Repair the map and convert again before retrying.
+
+In editions 1 and 2 a plain face or edge can name an exact successor in the
+map. Editions 3 and 4 require a face with a surface or an edge with a curve.
+A plain target there is invalid even on downgrade. The caller establishes the
+correspondence. Checking the selection does not prove that the shapes coincide.
+Geometry links other than planes and lines, a wire's outer link, point sets and
+curved tessellation are outside this conversion. The [edition tests](tests/write/mesh_links.rs)
+give the four schema sources and exercise the written entity references.
 
 ## How it fits
 

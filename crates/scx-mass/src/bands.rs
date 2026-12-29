@@ -13,6 +13,9 @@
 //!
 //! Which band a piece is given moves only where the work falls, never the sum: the regrouping
 //! is exact for any floor, also where a crossing is missed or found a little off.
+//!
+//! A pole over the trims is a floor too, the topmost, and the pieces nearest it integrate from
+//! there, downwards ([`Bands::with_pole`]).
 
 /// The fewest `v` breaks above the base for which a face is banded (the pin's): with fewer the
 /// inner integrals are short already and the cells cost more than they save.
@@ -34,6 +37,8 @@ struct End {
 pub(crate) struct Bands {
     /// The base, then each `v` break above it; the base alone where the face is not banded.
     floors: Vec<f64>,
+    /// Where the topmost band begins, if its floor is a pole over it.
+    split: Option<f64>,
     ends: Vec<End>,
 }
 
@@ -65,14 +70,38 @@ impl Bands {
         }
         Self {
             floors,
+            split: None,
             ends: Vec::new(),
         }
+    }
+
+    /// The same with a last band whose floor is the pole at `v`, over all the trims: the half
+    /// nearest it of what lies over the last floor.
+    pub(crate) fn with_pole(mut self, v: f64) -> Self {
+        if let Some(&last) = self.floors.last()
+            && last < v
+        {
+            self.split = Some(0.5 * (last + v));
+            self.floors.push(v);
+        }
+        self
+    }
+
+    /// Where the band under a pole begins ([`Self::with_pole`]).
+    pub(crate) const fn split(&self) -> Option<f64> {
+        self.split
     }
 
     /// The band `v` lies in, a floor belonging to the band above it. Band 0 reaches down
     /// without end.
     pub(crate) fn of(&self, v: f64) -> usize {
-        self.floors.partition_point(|&f| f <= v).saturating_sub(1)
+        match self.split {
+            Some(split) if v >= split => self.floors.len() - 1,
+            Some(_) => (self.floors.partition_point(|&f| f <= v))
+                .min(self.floors.len() - 1)
+                .saturating_sub(1),
+            None => self.floors.partition_point(|&f| f <= v).saturating_sub(1),
+        }
     }
 
     /// The `v` the inner integrals of band `band` run from.
@@ -197,6 +226,29 @@ mod tests {
             assert_eq!(band.cells, [cell(1.0, 2.0), cell(2.0, 4.0)]);
             assert_eq!(band.off, 0.75);
         }
+    }
+
+    /// A pole over the trims is the floor of the half nearest it, and the whole height under it
+    /// is one more band.
+    #[test]
+    fn a_pole_is_the_floor_of_the_half_beneath_it() {
+        let mut b = Bands::new(0.0, &[0.5]).with_pole(1.0);
+        assert_eq!([0.0, 0.4, 0.5, 0.9, 1.0].map(|v| b.of(v)), [0, 0, 1, 1, 1]);
+        assert_eq!((b.floor(0), b.floor(1)), (0.0, 1.0));
+        b.pass(0, 1, 0.75, 0.0);
+        b.pass(1, 0, 0.25, 0.0);
+        let full = b.full(&[]);
+        let [band] = full.as_slice() else {
+            panic!("{full:?}")
+        };
+        assert_eq!(band.v, (0.0, 1.0));
+        let whole = Cell {
+            u: (0.25, 0.75),
+            count: 1,
+        };
+        assert_eq!(band.cells, [whole]);
+        let many = Bands::new(0.0, &lines(12)).with_pole(13.0);
+        assert_eq!([11.5, 12.4, 12.5].map(|v| many.of(v)), [11, 12, 13]);
     }
 
     /// Two trims that meet at one `u` from either side leave no cell, only their rounding.

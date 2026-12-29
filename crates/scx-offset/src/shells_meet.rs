@@ -9,12 +9,14 @@
 //! line two hollows meet along is (row `PF9302`). What touches is the full check's own question
 //! ([`scx_check::faces_touch_pairs`]), whatever the surfaces.
 
+use std::collections::BTreeMap;
+
 use scx_bodyq::BodyqError;
 use scx_brep::need::reach;
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, FaceId, FaceSide, Origin, Use, VertexId};
 use scx_check::{CheckError, Finding};
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
 use scx_local::{FanRefusal, LocalError, LocalRefusal};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -97,27 +99,80 @@ fn past(surface: &Surface) -> Option<impl Fn(Point3, f64) -> Ivl> {
     })
 }
 
-/// No less than the largest `past` of the face `g`, or none for a face that need not lie in the hull of its edges.
+/// [`largest_on`] for a caller that has paid for the rim.
 fn largest(g: Face<'_>, flat: bool, past: impl Fn(Point3, f64) -> Ivl) -> Option<f64> {
+    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+    largest_on(g, flat, past, budget, stop).ok().flatten()
+}
+
+/// No less than the largest `past` of the face `g`, or none for a face that need not lie in the hull of its edges.
+/// Each use of its rim costs a unit, and an edge of many pieces what each piece does ([`Curve::walk_hull`]), before it is read.
+fn largest_on(
+    g: Face<'_>,
+    flat: bool,
+    past: impl Fn(Point3, f64) -> Ivl,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, OffsetError> {
     let ruled = matches!(
         g.surface(),
         Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
     );
     let mut far = f64::NEG_INFINITY;
-    for u in (flat || ruled).then(|| g.uses())? {
+    if !flat && !ruled {
+        return Ok(None);
+    }
+    for u in g.uses() {
+        step(budget, stop, 1)?;
         far = far.max(past(u.start().point(), 0.).hi);
         let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
             continue;
         };
-        far = far.max(if let Curve::Circle(c) = curve {
-            (past(c.frame().origin(), 0.) + Ivl::from(c.radius().mm() * (1. + FRAME))).hi
-        } else {
-            let (hull, rounding) = curve.hull_points(interval.min(), interval.max())?;
-            let of = |p: Point3| past(p, rounding).hi;
-            hull.into_iter().map(of).fold(f64::NEG_INFINITY, f64::max)
-        });
+        let mut reaches = |hull: &[Point3], rounding: f64| {
+            let of = |p: &Point3| past(*p, rounding).hi;
+            far = hull.iter().map(of).fold(far, f64::max);
+            true
+        };
+        let (a, b) = (interval.min(), interval.max());
+        let held = match curve {
+            Curve::Circle(c) => {
+                let r = Ivl::from(c.radius().mm() * (1. + FRAME));
+                far = far.max((past(c.frame().origin(), 0.) + r).hi);
+                true
+            }
+            // (its two ends: the use's unit has paid)
+            Curve::Line(_) => (curve.hull_points(a, b)).is_some_and(|(p, r)| reaches(&p, r)),
+            _ => {
+                let walked = curve.walk_hull(a, b, budget, stop, reaches);
+                walked.map_err(|e| match e {
+                    CurveError::Stopped => OffsetError::Stopped,
+                    _ => OffsetError::Exhausted,
+                })? == Some(true)
+            }
+        };
+        if !held {
+            return Ok(None);
+        }
     }
-    far.is_finite().then_some(far)
+    Ok(far.is_finite().then_some(far))
+}
+
+/// How far the records of `f`'s rim and its own may stand off, a unit for each use before it is read.
+fn rim_reach(
+    f: Face<'_>,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, OffsetError> {
+    let mut far = f.accuracy().map_or(0., |a| a.length().mm());
+    for u in f.uses() {
+        step(budget, stop, 1)?;
+        let e = u.edge();
+        for a in [e.start().accuracy(), e.end().accuracy(), e.accuracy()] {
+            far = far.max(reach(a, res));
+        }
+    }
+    Ok(far)
 }
 
 /// How far the farthest corner of `body`'s box is from the origin, by its largest coordinate.
@@ -129,36 +184,46 @@ fn size(body: &Brep) -> f64 {
 }
 
 /// Whether the edges of one of the two faces show it to stand clear of the other's whole surface: to one side of its
-/// plane, or inside its cylinder or ball, by four times what the check allows the two at most.
-fn plainly_clear(res: Resolution, size: f64, f: Face<'_>, g: Face<'_>) -> bool {
-    let rim = |f: Face<'_>| {
-        let of = |u: Use<'_>| {
-            let ends = [u.edge().start().accuracy(), u.edge().end().accuracy()];
-            let all = ends.into_iter().chain([u.edge().accuracy()]);
-            all.map(|a| reach(a, res)).fold(0., f64::max)
-        };
-        let own = f.accuracy().map_or(0., |a| a.length().mm());
-        f.uses().map(of).fold(own, f64::max)
-    };
-    let allowed = zone_reach_3d(Length::from_mm(rim(f).max(rim(g))), size).mm();
-    let inside = |f: Face<'_>, g: Face<'_>| {
+/// plane, or inside its cylinder or ball, by four times what the check allows the two at most. `rim` is the farther
+/// [`rim_reach`] of the two.
+fn plainly_clear(
+    size: f64,
+    rim: f64,
+    [f, g]: [Face<'_>; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    let allowed = zone_reach_3d(Length::from_mm(rim), size).mm();
+    for (f, g) in [(f, g), (g, f)] {
         let Some(past) = past(f.surface()) else {
-            return false;
+            continue;
         };
-        let to = |sign: f64| {
-            let far = largest(g, false, |p, r| Ivl::from(sign) * past(p, r));
-            far.is_some_and(|far| far < -4. * allowed)
+        let both = [1., -1.];
+        let signs = if matches!(f.surface(), Surface::Plane(_)) {
+            &both[..]
+        } else {
+            &both[..1]
         };
-        to(1.) || (matches!(f.surface(), Surface::Plane(_)) && to(-1.))
-    };
-    inside(f, g) || inside(g, f)
+        for &sign in signs {
+            let off = |p, r| Ivl::from(sign) * past(p, r);
+            let far = largest_on(g, false, off, budget, stop)?;
+            if far.is_some_and(|far| far < -4. * allowed) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
-/// `n` units more of `budget`, and a look at `stop`.
+/// `n` units more of `budget`, and a look at `stop`. A limit within the `n` is passed by one unit, however
+/// many are asked for at once.
 fn step(budget: &mut Budget, stop: &Stop, n: usize) -> Result<(), OffsetError> {
     stop.check().map_err(|_| OffsetError::Stopped)?;
     let n = u64::try_from(n).map_err(|_| OffsetError::Exhausted)?;
-    budget.charge(n).map_err(|_| OffsetError::Exhausted)
+    let past = budget.remaining().saturating_add(1);
+    budget
+        .charge(n.min(past))
+        .map_err(|_| OffsetError::Exhausted)
 }
 
 /// The number of uses of `face`.
@@ -423,6 +488,97 @@ fn was_there(
     Ok(feet.is_some_and(|(p, q)| p.distance(q) <= allowed))
 }
 
+/// The pairs of near faces of `made`, a move of faces of `body`, that bound no shell in common and that
+/// their edges do not show clear.
+///
+/// Every look is paid for before it is taken, and polls the stop: the slots and the numbers of the two bodies' records,
+/// the first building of the boxes, each face the move could have changed, each box its search comes to, whether or
+/// not the pair is one of two shells ([`scx_check::pairs_since_by`]), and each rim, once for its reach and at every
+/// scan of it.
+fn near_pairs(
+    body: &Brep,
+    made: &Brep,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(FaceId, FaceId)>, OffsetError> {
+    let near = scx_check::pairs_since_by(made, body, |n| step(budget, stop, n), of_two_shells)?;
+    let (res, size) = (made.resolution(), size(made));
+    let mut rims: BTreeMap<FaceId, f64> = BTreeMap::new();
+    let mut pairs = Vec::new();
+    for (a, b) in near {
+        step(budget, stop, 1)?;
+        let Some((f, g)) = made.face(a).zip(made.face(b)) else {
+            continue;
+        };
+        let mut rim = 0_f64;
+        for f in [f, g] {
+            let read = if let Some(&known) = rims.get(&f.id()) {
+                known
+            } else {
+                rim_reach(f, res, budget, stop)?
+            };
+            rims.insert(f.id(), read);
+            rim = rim.max(read);
+        }
+        if !plainly_clear(size, rim, [f, g], budget, stop)? {
+            pairs.push((a, b));
+        }
+    }
+    Ok(pairs)
+}
+
+/// The most work a pair of walls may take of [`stand_clear`]. Measured on a block with a slot, a cone and
+/// crossing bores, walls from 1e-5 to 1 mm: half of it leaves a pair open that it settles (bores of radius
+/// 5 and 4, 0.1 out), and four times it settles no more, only takes longer to say so.
+const CLEAR_WORK: u64 = 1 << 16;
+
+/// `done`, walls grown from the faces of `body` on both sides of it, where no wall of one shell meets
+/// one of another. They were grown away from each other, so a pair that takes more than [`CLEAR_WORK`] or
+/// that could not be told is no refusal: it is owed ([`Owed::EditPairs`]).
+///
+/// # Errors
+///
+/// [`OffsetUnsupported::TopologyChanges`] with the faces of `body` whose walls meet;
+/// [`OffsetError::Exhausted`] and [`OffsetError::Stopped`].
+pub(crate) fn stand_clear<K>(
+    body: &Brep,
+    mut done: Done<K>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<K>, OffsetError> {
+    let before = budget.used();
+    let pairs = near_pairs(body, &done.body, budget, cx.stop)?;
+    let found =
+        scx_check::faces_touch_pairs_within(&done.body, &pairs, CLEAR_WORK, budget, cx.stop);
+    let (list, open) = found.map_err(|e| match e {
+        CheckError::Cancelled => OffsetError::Stopped,
+        _ => OffsetError::Exhausted,
+    })?;
+    if open.iter().any(scx_check::Undecided::ran_short) {
+        return Err(OffsetError::Exhausted);
+    }
+    if let Some(&(Finding::FacesCross { a, b, .. } | Finding::ShellsTouch { a, b, .. })) =
+        list.first()
+    {
+        return Err(OffsetError::Unsupported(
+            OffsetUnsupported::TopologyChanges {
+                faces: [a, b]
+                    .into_iter()
+                    .filter_map(|f| face_was(body, &done, f))
+                    .collect(),
+                cause: None,
+            },
+        ));
+    }
+    if !open.is_empty() {
+        let mark = cx.scratch.owed_mark();
+        cx.scratch.owe(Owed::EditPairs, None);
+        done.settle(cx.scratch, mark);
+    }
+    done.report = done.report.plus_work(budget.used() - before);
+    Ok(done)
+}
+
 /// The touches of `done`, a move of faces of `body`, between two shells, and whether a pair was left
 /// undecided. One that `body` had ([`was_there`]) is not listed.
 fn new_touches<K>(
@@ -432,19 +588,7 @@ fn new_touches<K>(
     stop: &Stop,
 ) -> Result<(Vec<Touch>, bool), OffsetError> {
     let made = &done.body;
-    let (res, size) = (made.resolution(), size(made));
-    let mut pairs = Vec::new();
-    for (a, b) in scx_check::pairs_since(made, body) {
-        step(budget, stop, 1)?;
-        let both = made.face(a).zip(made.face(b));
-        let Some((f, g)) = both.filter(|&(f, g)| of_two_shells(f, g)) else {
-            continue;
-        };
-        step(budget, stop, f.uses().count() + g.uses().count())?;
-        if !plainly_clear(res, size, f, g) {
-            pairs.push((a, b));
-        }
-    }
+    let pairs = near_pairs(body, made, budget, stop)?;
     if pairs.is_empty() {
         return Ok((Vec::new(), false));
     }
@@ -523,10 +667,12 @@ pub(crate) fn apart<K>(
     }
     // one balance for all of it
     let mut budget = cx.budget();
-    let made = parted(body, done, &mut budget, cx);
-    cx.scratch.note_charged(budget.used());
+    let mut nested = 0;
+    let made = parted(body, done, &mut budget, &mut nested, cx);
+    let own = budget.used().saturating_sub(nested);
+    cx.scratch.note_charged(own);
     made.map(|mut done| {
-        done.report = done.report.plus_work(budget.used());
+        done.report = done.report.plus_work(own);
         done
     })
 }
@@ -536,6 +682,7 @@ fn parted<K>(
     body: &Brep,
     mut done: Done<K>,
     budget: &mut Budget,
+    nested: &mut u64,
     cx: &mut Cx<'_>,
 ) -> Result<Done<K>, OffsetError> {
     let stop = cx.stop;
@@ -558,7 +705,13 @@ fn parted<K>(
         corners = Some(pair);
     }
     if let (Some([v, w]), Some(touch)) = (corners, found.first()) {
-        let one = match scx_local::join_vertex_fans(&done.body, v, w, cx) {
+        // the join on what is left of the balance; its work is noted and reported by itself
+        let before = budget.used();
+        let one = cx.metered(budget, |cx| {
+            scx_local::join_vertex_fans(&done.body, v, w, cx)
+        });
+        *nested += budget.used().saturating_sub(before);
+        let one = match one {
             Ok(one) => one.kind(),
             // further apart than their own accuracies, or the ends of one edge
             Err(LocalError::Refused(LocalRefusal::Fans(

@@ -36,6 +36,12 @@
 //! - A face crossing twelve or more of its surface's `v` breaks is taken in bands between them
 //!   ([`crate::bands`]): `base` is then the floor of the piece's own band, and each band's full
 //!   height under the trims is integrated once along `u`, not at every sample above it.
+//! - A trim beside a pole turns `u` half a round in about its distance from it, and its own `u`
+//!   there is known no better than the coordinates' rounding over that distance. `G` from a base
+//!   far off is a whole meridian's flux, so it carries that rounding into the integral, however
+//!   fine the steps. Where that is over the accuracy asked, `G` beside a pole over the trims is taken
+//!   from it ([`pole_over`]): it goes to nothing with the distance, and the turn no longer counts
+//!   (PF11784). Beside a pole under them it does from the lowest trim already.
 
 use scx_brep::pcurve::gap_work;
 use scx_brep::{EdgeShape, Entity, Face, FaceId, UseGeom};
@@ -49,12 +55,13 @@ use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet;
+use scx_num::tol::rounding_of_copies;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Boundary as Side, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Aim, Definition, GapError, IsoU, NetProof, Surface, SurfaceJets, pcurve_edge_gap,
+    Aim, Definition, GapError, IsoU, NetProof, Short, Surface, SurfaceJets, pcurve_edge_gap,
 };
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -62,20 +69,29 @@ use std::sync::Arc;
 use crate::bands::Bands;
 use crate::breaks::{
     Dir, Extent, SHORT, base_v, cell_lines, crossing_samples, crossings, curve_breaks, excursions,
-    short_spans, strip_lines, surface_breaks,
+    in_span, short_spans, strip_lines, surface_breaks,
 };
 use crate::closure::{self, EdgeRail, FaceRail, Strip};
 use crate::enclose::{BLOCK, Toll, numbers, span_area, walked};
 use crate::error::{MassDefect, MassError, MassUnsupported};
-use crate::integrand::Set;
+use crate::integrand::{Set, monomial};
 use crate::kronrod::{
     self, Fail, G3, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Nodes, Rule, Tol, Travel,
 };
+use crate::narrow::{self, Reading};
+use crate::patch::short_of;
 use crate::rounding::{gamma, larger};
 use crate::turn::{self, End, One, Watch};
 
 /// The samples a piece is read at to find its crossings, its extent and its length.
 const SAMPLES: u32 = 16;
+
+/// The most golden sections a trim is looked at by about a sample for how near it passes a pole: past
+/// a double's digits the two ends are one.
+const SECTIONS: u32 = 75;
+
+/// The part of a range a golden section keeps.
+const GOLDEN: f64 = 0.618_033_988_749_894_9;
 
 /// A face's integral about its reference: [`Set`]-ordered values and error estimates.
 #[derive(Debug, Clone, Copy)]
@@ -88,6 +104,9 @@ pub(crate) struct FaceIntegral {
     pub(crate) edges: f64,
     /// Whether every gap the closure rests on is proved ([`crate::Mass::gaps_proved`]).
     pub(crate) gaps_proved: bool,
+    /// The area of the strips between the trims and the edges, each as wide as its gap is recorded
+    /// or was seen ([`crate::axial::strip_area`]).
+    pub(crate) strips: f64,
     /// [`Owed::StripArea`] where a strip's area error is no bound ([`crate::Mass::area_owed`]).
     pub(crate) area_owed: Option<Owed>,
     /// [`Owed::ScxRetry`] where [`integrate`]'s second attempt made the integral:
@@ -105,7 +124,12 @@ impl scx_brep::op::Weigh for FaceIntegral {
 #[derive(Clone, Copy)]
 pub(crate) enum Path<'a> {
     /// A pcurve, forward or negated.
-    Curve { curve: &'a Curve2, sign: f64 },
+    Curve {
+        curve: &'a Curve2,
+        sign: f64,
+        /// The same use before [`local_trim`], only on the edge's own interval.
+        original: Option<&'a UseGeom>,
+    },
     /// A straight path `a + t d`, `t` in `[0, 1]`.
     Segment { a: Point2, d: Vec2 },
 }
@@ -128,10 +152,34 @@ pub(crate) struct Corner<'a> {
 }
 
 impl Piece<'_> {
+    /// The gap is measured against the original surface and edge. Undo the exact change of
+    /// frame for this search alone, on precisely the interval that supplied the moved trim.
+    /// The surface's gap search still checks the chart, parameter shift and spline itself.
+    fn for_gap(&self) -> Self {
+        if let Path::Curve {
+            original: Some(UseGeom::Pcurve { curve, interval }),
+            sign,
+            ..
+        } = self.path
+            && self.lo == interval.min()
+            && self.hi == interval.max()
+        {
+            return Self {
+                path: Path::Curve {
+                    curve,
+                    sign,
+                    original: None,
+                },
+                ..*self
+            };
+        }
+        *self
+    }
+
     /// The point and the derivative along the loop's direction at `t`.
     fn at(&self, t: f64) -> (Point2, Vec2) {
         match self.path {
-            Path::Curve { curve, sign } => {
+            Path::Curve { curve, sign, .. } => {
                 let j = curve.jet::<1>(t, Approach::Above);
                 let [d] = j.d;
                 (j.point, d * sign)
@@ -173,6 +221,42 @@ impl Piece<'_> {
                 ..
             } => c.degree() == 1 && c.weights().is_none(),
             Path::Curve { .. } => false,
+        }
+    }
+
+    /// Pays for [`Piece::read`] of the path cut in `pieces`.
+    fn pay_read(&self, pieces: usize, meter: &mut Meter<'_>) -> Result<(), Fail> {
+        match self.path {
+            Path::Curve { curve, .. } => narrow::pay_trim(curve, pieces, meter),
+            Path::Segment { .. } => Ok(()),
+        }
+    }
+
+    /// How the path is read over a piece of it, on a face of `extent` in uv, to lose no more than
+    /// `share` ([`narrow::trim`]).
+    fn read(
+        &self,
+        range: (f64, f64),
+        (extent, share): (Vec2, f64),
+        meter: &mut Meter<'_>,
+    ) -> Result<Reading<Curve2>, Fail> {
+        match self.path {
+            Path::Curve { curve, .. } => narrow::trim(curve, range, (extent, share), meter),
+            Path::Segment { .. } => Ok(Reading::AsIs(0.0)),
+        }
+    }
+
+    /// `near`, one of its pieces counted from its start and `length` long, run as the piece is.
+    fn along<'c>(&self, near: &'c Curve2, length: f64) -> Piece<'c> {
+        Piece {
+            path: Path::Curve {
+                curve: near,
+                sign: self.sign(),
+                original: None,
+            },
+            lo: 0.0,
+            hi: length,
+            strip: None,
         }
     }
 
@@ -254,6 +338,19 @@ impl Piece<'_> {
         }
     }
 
+    /// Whether `t` is one of the path's own spline's knots: what is read there is the next span.
+    fn ends_at(&self, t: f64) -> bool {
+        let Path::Curve { curve, .. } = self.path else {
+            return false;
+        };
+        let has = |knots: &[f64]| knots.binary_search_by(|k| k.total_cmp(&t)).is_ok();
+        match curve {
+            Curve2::Nurbs(n) => has(n.knots()),
+            Curve2::OnChart(c) => matches!(c.curve(), Curve::Nurbs(n) if has(n.knots())),
+            _ => false,
+        }
+    }
+
     /// Its own breaks inside `(lo, hi)`.
     fn breaks(&self) -> Vec<f64> {
         match self.path {
@@ -282,6 +379,157 @@ fn reduce(x: f64, period: Option<f64>) -> f64 {
         Some(p) => x - (x / p).round() * p,
         None => x,
     }
+}
+
+/// The surface's pole over all the trims, whose highest is at `top`, if one passes so close by it
+/// that the rounding of its own `u` there is over the accuracy `held`: `u` is an angle about the pole
+/// read from coordinates of the size `far`, so it rounds at theirs over the distance. A trim through a
+/// pole is not beside it: the loop ends there and starts anew. Nor is one farther off than a sample's
+/// step of the face's `size`: its turn is spread over the samples like any other, and where the
+/// accuracy asked is about the rounding itself the band to the pole would only add its own.
+///
+/// Whether it is named moves only where the work falls ([`crate::bands`]).
+// perf: with a curved trim alone: a net's two end rows, and on a surface with a pole a point at each
+// of the trim's samples, more only where it may come near the pole between two of them.
+fn pole_over(
+    surface: &Surface,
+    pieces: &[Piece<'_>],
+    sampled: &[(Vec<(f64, Point2)>, f64)],
+    top: f64,
+    (far, size, held): (f64, f64, f64),
+    meter: &mut Meter<'_>,
+) -> Result<Option<f64>, Fail> {
+    let near = (gamma(PCURVE_ROUNDINGS) * far / held).min(size / f64::from(SAMPLES));
+    if pieces.iter().all(Piece::straight) {
+        return Ok(None);
+    }
+    if let Some(net) = net_of(surface) {
+        let row = net.knot_vector(ParamAxis::U).point_count();
+        let across = net.knot_vector(ParamAxis::V).degree() + 1;
+        meter.charge_aside(2 * row.saturating_mul(across) as u64)?;
+    }
+    for (v, point) in pole_points(surface).into_iter().flatten() {
+        if v < top {
+            continue;
+        }
+        for (p, (pts, _)) in pieces.iter().zip(sampled) {
+            if !p.straight() && beside_pole(surface, p, pts, point, near, meter)? {
+                return Ok(Some(v));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The path of a ball's collapsed edge that runs level beside its pole, on the pole's own line: the
+/// edge is that point, however far off its pcurve was laid (a Boolean lays it through a vertex that
+/// stands within the resolution of the pole, and the disc between them is the face's). `None` where it
+/// is on the line.
+///
+/// Only where the edge's vertex is within its own accuracy, no less than the body's resolution, of the
+/// pole: a short piece of any level line is collapsed too, and has nothing to do with a pole. No other
+/// surface: a net can narrow under the resolution at an end that is no pole, and such an end stays where
+/// it is.
+fn on_the_pole<'a>(
+    face: Face<'_>,
+    vertex: scx_brep::Vertex<'_>,
+    p: &Piece<'a>,
+) -> Option<Piece<'a>> {
+    let Surface::Sphere(ball) = face.surface() else {
+        return None;
+    };
+    let (s, e) = (p.start(), p.end());
+    if s.y != e.y || s.x == e.x {
+        return None;
+    }
+    let at = vertex.point();
+    let own = vertex.accuracy().map_or(0.0, |r| r.acc.length().mm());
+    let far = at.x.abs().max(at.y.abs()).max(at.z.abs());
+    let reach = face.resolution()?.zone().mm().max(own) + rounding_of_copies(far).mm();
+    let [low, high] = ball.poles();
+    let pole = if s.y < 0.5 * (low.v + high.v) {
+        low
+    } else {
+        high
+    };
+    (pole.v != s.y && pole.point.distance(at) <= reach).then_some(Piece {
+        path: Path::Segment {
+            a: Point2::new(s.x, pole.v),
+            d: Vec2::new(e.x - s.x, 0.0),
+        },
+        lo: 0.0,
+        hi: 1.0,
+        strip: None,
+    })
+}
+
+/// The `v` and the place of each of the surface's collapsed `v` lines.
+fn pole_points(surface: &Surface) -> [Option<(f64, Point3)>; 2] {
+    if let Some(net) = net_of(surface) {
+        let (lo, hi) = ends_of(net, ParamAxis::V);
+        let (u, _) = ends_of(net, ParamAxis::U);
+        return [(Side::VMin, lo), (Side::VMax, hi)].map(|(side, v)| {
+            (surface.collapsed_side(side)).then(|| (v, surface.point(Point2::new(u, v))))
+        });
+    }
+    surface.pole_lines().map(|p| p.map(|p| (p.v, p.point)))
+}
+
+/// Whether the piece `p`, read at `pts`, comes within `near` of the `pole` without running into it.
+/// About each sample nearer than its neighbours it is looked at between them too: a screen for where to
+/// take the flux from, no proof. A pass it misses leaves the same integral, from the farther base.
+fn beside_pole(
+    surface: &Surface,
+    p: &Piece<'_>,
+    pts: &[(f64, Point2)],
+    pole: Point3,
+    near: f64,
+    meter: &mut Meter<'_>,
+) -> Result<bool, Fail> {
+    let away = |t: f64| surface.point(p.point(t)).distance(pole);
+    meter.charge_aside(pts.len() as u64)?;
+    let reads: Vec<(f64, f64)> = (pts.iter())
+        .map(|(t, q)| (*t, surface.point(*q).distance(pole)))
+        .collect();
+    let within = |d: f64| 0.0 < d && d <= near;
+    if reads.iter().any(|(_, d)| within(*d)) {
+        return Ok(true);
+    }
+    for (i, &(at, d)) in reads.iter().enumerate() {
+        let beside = [i.checked_sub(1), Some(i + 1)].map(|j| j.and_then(|j| reads.get(j)).copied());
+        let [below, above] = beside.map(|x| x.unwrap_or((at, d)));
+        if [below.1, d, above.1].contains(&0.0) || below.1 < d || above.1 < d {
+            continue;
+        }
+        // The least distance about a sample nearer than its neighbours, by golden sections.
+        let (mut a, mut b) = (below.0, above.0);
+        let place = |a: f64, b: f64, part: f64| a + (b - a) * part;
+        let (mut s, mut t) = (place(a, b, 1.0 - GOLDEN), place(a, b, GOLDEN));
+        meter.charge_aside(2)?;
+        let (mut ds, mut dt) = (away(s), away(t));
+        for _ in 0..SECTIONS {
+            if within(ds) || within(dt) {
+                return Ok(true);
+            }
+            // A trim that ran no farther than twice its chord between the two would come no nearer.
+            meter.charge_aside(2)?;
+            let (p, q) = (surface.point(p.point(a)), surface.point(p.point(b)));
+            if p.distance(pole) + q.distance(pole) - 2.0 * p.distance(q) > 2.0 * near {
+                break;
+            }
+            meter.charge_aside(1)?;
+            if ds < dt {
+                (b, t, dt) = (t, s, ds);
+                s = place(a, b, 1.0 - GOLDEN);
+                ds = away(s);
+            } else {
+                (a, s, ds) = (s, t, dt);
+                t = place(a, b, GOLDEN);
+                dt = away(t);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The path that closes a loop from `from` (where a piece ends) to `to` (where the next
@@ -395,12 +643,15 @@ fn pieces_over<'a>(
             let UseGeom::Pcurve { curve, interval } = u.geom() else {
                 continue;
             };
-            curves.push(Piece {
+            let moved = trims.next().and_then(Option::as_ref);
+            let original = moved.and_then(|_| match u.edge().shape() {
+                EdgeShape::Curve { interval: over, .. } if over == interval => Some(u.geom()),
+                _ => None,
+            });
+            let piece = Piece {
                 path: Path::Curve {
-                    curve: match trims.next() {
-                        Some(Some(moved)) => moved,
-                        _ => curve,
-                    },
+                    curve: moved.unwrap_or(curve),
+                    original,
                     sign: match u.sense() {
                         Sense::Forward => 1.0,
                         Sense::Reversed => -1.0,
@@ -409,7 +660,12 @@ fn pieces_over<'a>(
                 lo: interval.min(),
                 hi: interval.max(),
                 strip: strip(u),
-            });
+            };
+            let level = match u.edge().shape() {
+                EdgeShape::Collapsed => on_the_pole(face, u.start(), &piece),
+                EdgeShape::Curve { .. } => None,
+            };
+            curves.push(level.unwrap_or(piece));
         }
         let (mut wind_u, mut wind_v) = (0.0, 0.0);
         for (i, p) in curves.iter().enumerate() {
@@ -597,7 +853,15 @@ fn strip_error(
             None => 0.5 * wide * (asked / least).sqrt(),
         };
         let least = found.max(wide / FINEST).max(enough);
-        if let Some(gap) = proved_gap(surface, p, strip.edge, Aim::Width(least), points, meter)? {
+        let proof = p.for_gap();
+        if let Some(gap) = proved_gap(
+            surface,
+            &proof,
+            strip.edge,
+            Aim::Width(least),
+            points,
+            meter,
+        )? {
             // a record no proof stood behind is proved by one, or gives way to it; but a search that
             // ran out of points on both sides of the record says nothing of it, and it stays
             let gives_way = !proved && (gap.ended || gap.least > wide);
@@ -654,6 +918,24 @@ const GAP_POINTS_SPARED: u64 = 3584;
 /// lab bodies 4 prove none more, 8 prove 32, 16 one more than that and 64 no other.
 const RECORD_POINTS: u64 = 8;
 
+/// The poles of a spline read whole for one point of a search's budget ([`spline_reading`]). Reading
+/// this many takes about 4,600 instructions and bounding a cubic span 77,000 to 200,000, so the
+/// charge is on the high side, and still under a hundredth of the 8 points a knot that such a
+/// search is given ([`gap_work`]). A spline of fewer poles is read for nothing.
+const POLES_A_POINT: u64 = 128;
+
+/// The points a gap's search is charged for reading the edge's spline before it bounds a span: on an
+/// analytic surface it compares a charted trim's spline with the edge's and gathers its points
+/// whole, however short the trim is and whether or not the two agree.
+fn spline_reading(surface: &Surface, curve: &Curve2, edge: &Curve) -> u64 {
+    match (curve, edge) {
+        (Curve2::OnChart(_), Curve::Nurbs(c)) if surface.chart().is_some() => {
+            c.points().len() as u64 / POLES_A_POINT
+        }
+        _ => 0,
+    }
+}
+
 /// Whether `surface` is read through a fitted net whose distance from its definition is a sampled
 /// estimate ([`NetProof::Deferred`]), which [`pcurve_edge_gap`] takes for a bound.
 fn on_an_estimate(surface: &Surface) -> bool {
@@ -687,7 +969,13 @@ fn spared_work(p: &Piece<'_>, edge: &Curve) -> u64 {
 }
 
 /// Proved bounds of the gap between `p`'s pcurve and `edge`, to `aim` where the search gets so far
-/// on `points` points; `None` where it bounds nothing, or would rest on an estimate.
+/// on `points` points; `None` where it bounds nothing, or would rest on an estimate. What reading
+/// the splines takes is charged before they are read ([`spline_reading`]), and the search gets no
+/// more points than `meter` has left.
+///
+/// # Errors
+///
+/// [`Fail::Exhausted`] where `meter` ends before `points` do and the search needed more.
 fn proved_gap(
     surface: &Surface,
     p: &Piece<'_>,
@@ -702,9 +990,16 @@ fn proved_gap(
     if on_an_estimate(surface) {
         return Ok(None);
     }
-    let mut budget = Budget::new(points);
+    meter.charge_aside(spline_reading(surface, curve, edge))?;
+    let given = points.min(meter.remaining());
+    let mut budget = Budget::new(given);
     let gap = pcurve_edge_gap(surface, curve, edge, &over, aim, &mut budget, meter.stop());
     meter.charge_aside(budget.used())?;
+    let ran_out = |why: &Short| matches!(why, Short::Exhausted(_));
+    if given < points && matches!(&gap, Err(GapError::Undecided { why, .. }) if ran_out(why)) {
+        // it was the meter that ended, whether or not the search charged the point it lacked
+        meter.charge_aside(meter.remaining().saturating_add(1))?;
+    }
     let (gap, ended) = match gap {
         Ok(gap) => (gap, true),
         Err(GapError::Undecided { reached, .. }) => (reached, false),
@@ -1463,6 +1758,8 @@ pub(crate) fn fail(at: Entity, f: Fail) -> MassError {
 
 /// What the inner integral reads.
 struct Inner<'n> {
+    /// The surface whose jets are read on the cell's side of each knot.
+    surface: &'n Surface,
     set: Set,
     reference: Vec3,
     /// What its points and derivatives are summed from.
@@ -1538,6 +1835,7 @@ impl Reads {
     #[allow(clippy::too_many_arguments)]
     fn again(
         &self,
+        surface: &Surface,
         jets: &mut SurfaceJets<'_, 1>,
         (u, side): (f64, Approach),
         v: f64,
@@ -1546,10 +1844,11 @@ impl Reads {
         meter: &mut Meter<'_>,
     ) -> Result<(), Fail> {
         meter.charge(self.places.len() as u64)?;
+        let (u, side) = in_span(surface, ParamAxis::U, u, side);
         let mut line = jets.iso_u(u, side);
         for p in &self.places {
             let at = if p.moves { v } else { p.v };
-            row.push(normal_on(&mut line, at, p.side)? * (p.half * scale));
+            row.push(normal_on(surface, &mut line, at, p.side)? * (p.half * scale));
         }
         Ok(())
     }
@@ -1566,7 +1865,13 @@ fn inside(end: End) -> Approach {
 /// `S_u x S_v` on a line at `v`, read from `side`.
 // Out of line: the few reads of a normal alone leave the samples' own evaluation inlined.
 #[inline(never)]
-fn normal_on(line: &mut IsoU<'_, '_, 1>, v: f64, side: Approach) -> Result<Vec3, Fail> {
+fn normal_on(
+    surface: &Surface,
+    line: &mut IsoU<'_, '_, 1>,
+    v: f64,
+    side: Approach,
+) -> Result<Vec3, Fail> {
+    let (v, side) = in_span(surface, ParamAxis::V, v, side);
     let j = line.jet(v, side);
     let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
         return Err(Fail::NotFinite);
@@ -2395,11 +2700,6 @@ impl<'n> NetRead<'n> {
         self.over(self.terms, ParamAxis::U, u, side)
     }
 
-    /// The terms at `v`, read from above, on a [`Self::line`].
-    fn node(&self, line: (Terms, f64), v: f64) -> Terms {
-        self.on_line(line, v, Approach::Above)
-    }
-
     /// The terms at `v`, read from `side`, on a [`Self::line`].
     fn on_line(&self, (terms, past_u): (Terms, f64), v: f64, side: Approach) -> Terms {
         let (terms, past_v) = self.over(terms, ParamAxis::V, v, side);
@@ -2848,6 +3148,7 @@ impl Inner<'_> {
         }
         let n = self.set.len();
         // (u is fixed here: a turned kind's axes and trig at u are built once, XT13)
+        let (u, side) = in_span(self.surface, ParamAxis::U, u, side);
         let mut line = jets.iso_u(u, side);
         let on_net = self.net.map(|n| (n, n.line(u, side)));
         let mut ends = Vec::new();
@@ -2892,10 +3193,11 @@ impl Inner<'_> {
                 meter,
                 &mut line,
                 |line, s, out, row: Option<&mut One>, _| {
+                    let (s, up) = in_span(self.surface, ParamAxis::V, s, Approach::Above);
                     let (point, su, sv) = if let Some(a) = &self.plane {
                         ((a.origin + a.x * u + a.y * s).to_vec(), a.x, a.y)
                     } else {
-                        let j = line.jet(s, Approach::Above);
+                        let j = line.jet(s, up);
                         let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
                             return Err(Fail::NotFinite);
                         };
@@ -2916,7 +3218,7 @@ impl Inner<'_> {
                         let at = (point, p);
                         let terms = match (self.offset, &on_net) {
                             (Some(o), _) => Terms::enclosed(o, (u, side), s, (point, su, sv)),
-                            (None, Some((n, line))) => n.node(*line, s),
+                            (None, Some((n, line))) => n.on_line(*line, s, up),
                             (None, None) => self.terms,
                         };
                         self.sample_rounding(terms, at, (su, sv), nrm, out.rounding, along);
@@ -2928,7 +3230,7 @@ impl Inner<'_> {
                 },
                 |line, s, end, row, meter| {
                     meter.charge(1)?;
-                    row.set(normal_on(line, s, inside(end))?);
+                    row.set(normal_on(self.surface, line, s, inside(end))?);
                     Ok(())
                 },
             )?;
@@ -2938,7 +3240,7 @@ impl Inner<'_> {
                         n.get()
                     } else {
                         meter.charge(1)?;
-                        normal_on(&mut line, at, side)?
+                        normal_on(self.surface, &mut line, at, side)?
                     };
                     let half = 0.5 * (b - a);
                     r.places.push(Place {
@@ -3081,8 +3383,20 @@ pub(crate) fn integrate_on(
 /// The part of its face's range that a span of a net is looked at up to ([`passed_by`]), or
 /// [`INSIDE`] floats of the greatest parameter that the face reaches or the net has, whichever is
 /// longer: far from zero a span of one float is no small part of the range, and a face near zero can
-/// read a copy of a net that lies far out, at the net's own floats. Longer ones are left to the rules.
+/// read a copy of a net that lies far out, at the net's own floats. Where the net's copies there
+/// cannot be told apart the face is refused.
 const PASSED: f64 = 1e-6;
+
+/// The nominal spacings of doubles, at the greatest parameter, that a span has inside from which on what
+/// the places' rounding hides of it is left to the rules: at this length the bound's own term is about
+/// `5e-13` of a full traversal, and a trim's placement and its repeated crossings come on top, so this
+/// is a scale for the estimate and no limit on the error. Longer spans are left to the rules; one between this
+/// and [`PASSED`] is counted as the shorter are, but refuses nothing. Without it a wall ten million
+/// floats wide was read `3e-6` off with `2e-10` stated.
+///
+/// perf: a net with such spans pays for a look at each: 26,110 units a measure for a ball screw, a
+/// fifth of its area at 1e-3; none of the other 138 STEP files of the repository has one.
+const LEFT: f64 = 8_796_093_022_208.0;
 
 /// The most short spans that a face's error counts ([`passed_by`]).
 const MOST_SHORT: usize = 1 << 20;
@@ -3142,14 +3456,17 @@ pub(crate) fn passed_by(
             a.abs().max(b.abs())
         })
     });
+    // Up to where a span is counted, and up to where it refuses the face if it cannot be.
     let short = |[u, v]: [(f64, f64); 2]| {
         let of = |(lo, hi): (f64, f64), far: f64| {
             let float = lo.abs().max(hi.abs()).max(far) * f64::EPSILON;
-            (PASSED * (hi - lo)).max(INSIDE * float)
+            let must = (PASSED * (hi - lo)).max(INSIDE * float);
+            (must.max(LEFT * float), must)
         };
         let short = [of(u, far[0]), of(v, far[1])];
-        (least[0] <= short[0] || least[1] <= short[1]).then_some(short)
+        (least[0] <= short[0].0 || least[1] <= short[1].0).then_some(short)
     };
+    let refuses = |short: [(f64, f64); 2]| least[0] <= short[0].1 || least[1] <= short[1].1;
     let whole = |d: ParamDomain| match d {
         ParamDomain::Bounded(d) => (d.min(), d.max()),
         ParamDomain::Periodic { period, base, .. } => (base, base + period),
@@ -3161,9 +3478,9 @@ pub(crate) fn passed_by(
         Some(b) => [(b.x_min(), b.x_max()), (b.y_min(), b.y_max())],
         None => [whole(domain.u), whole(domain.v)],
     };
-    if short(about).is_none() {
+    let Some(known) = short(about) else {
         return Ok(());
-    }
+    };
     // The range of the loops with what of them runs past an open end, and their pieces below: their
     // uses and numbers are paid block by block, before and while they are read.
     let mut toll = Toll::new(&mut pay);
@@ -3174,7 +3491,13 @@ pub(crate) fn passed_by(
     let uv = face.uv_reach_by(|n| toll.add(usize::try_from(n).unwrap_or(usize::MAX)))?;
     toll.settle()?;
     // Without a range no wall is known to be read.
-    let uv = uv.ok_or(MassError::Defect(MassDefect::StepControl { at }))?;
+    let Some(uv) = uv else {
+        return if refuses(known) {
+            Err(MassError::Defect(MassDefect::StepControl { at }))
+        } else {
+            Ok(())
+        };
+    };
     let ranges = [(uv.x_min(), uv.x_max()), (uv.y_min(), uv.y_max())];
     let Some(short) = short(ranges) else {
         return Ok(());
@@ -3196,8 +3519,12 @@ pub(crate) fn passed_by(
         (Dir::V, ranges[1], ranges[0], short[1]),
     ] {
         // As far as the copies cannot be told apart, or with too many, no wall is known to be read.
-        let spans = short_spans(surface, dir, range, short, MOST_SHORT, |n| pay(walked(n)))?
-            .ok_or(MassError::Defect(MassDefect::StepControl { at }))?;
+        let (short, must) = short;
+        let mut spans = short_spans(surface, dir, range, short, MOST_SHORT, |n| pay(walked(n)))?;
+        if spans.is_none() && must < short {
+            spans = short_spans(surface, dir, range, must, MOST_SHORT, |n| pay(walked(n)))?;
+        }
+        let spans = spans.ok_or(MassError::Defect(MassDefect::StepControl { at }))?;
         for (place, [a, b]) in spans {
             pay(1)?;
             let own = a.abs().max(b.abs()) * f64::EPSILON;
@@ -3213,7 +3540,14 @@ pub(crate) fn passed_by(
             }
             toll.settle()?;
             if hidden > 0.0 {
-                area += hidden * span_area(surface, dir, [a, b], over, &mut pay)?;
+                let wall = span_area(surface, dir, [a, b], over, &mut pay)?;
+                // A longer one that has no bound is no wall of its own: the face's size stands for it.
+                area += hidden
+                    * if b - a > must && !wall.is_finite() {
+                        size * size
+                    } else {
+                        wall
+                    };
             }
         }
     }
@@ -3473,6 +3807,22 @@ fn local_scale(surface: &Surface, most: f64, [u, v]: [(f64, f64); 2]) -> (f64, P
     (size, Point3::new(mid.x, mid.y, 0.0), hi - lo)
 }
 
+/// Scale of the axial volume integral over a cone band, and the rounding of
+/// the radius at its trim. In the native frame the field vanishes at z = 0.
+/// The projection of a full turn is an annulus. Form its width directly,
+/// since subtracting the two radii can lose the entire width (#2463).
+fn cone_band(c: &scx_surface::Cone, lo: f64, hi: f64) -> (f64, f64) {
+    let (r, k) = (c.radius().mm(), c.slope());
+    let radius = |v: f64| (r + k * v).abs();
+    let height = |v: f64| (c.frame().origin().z + c.sense().sign() * v).abs();
+    let width = k.abs() * (hi - lo);
+    let area = std::f64::consts::PI * (radius(lo) + radius(hi)) * width;
+    // At a shared rim the wall can differ from r + k v by the product's
+    // and sum's rounding even when the frame stands at the world origin.
+    let radial = gamma(2) * (r + k.abs() * lo.abs().max(hi.abs()));
+    (area * height(lo).max(height(hi)), radial)
+}
+
 /// One attempt of [`integrate`]: each piece held to `held`, `reported` times the scale added
 /// to the error, the surface evaluated about `near`'s net where there is one and the closure as
 /// it says, the inner integrals' error read by the outer rule as `inner_error` says.
@@ -3502,7 +3852,20 @@ fn attempt(
     let periods = (domain.u.period(), domain.v.period());
     let Boundary {
         pieces, corners, ..
-    } = pieces_over(face, periods, &near.trims, strip, |_| Ok(()))?;
+    } = pieces_over(
+        face,
+        periods,
+        &near.trims,
+        // In its own frame a patch is read to its trims alone: what its recorded gaps can carry
+        // there is in its error ([`crate::axial`]), and the edges stand in the world.
+        |u| native.is_none().then(|| strip(u)).flatten(),
+        |_| Ok(()),
+    )?;
+    let corners = if native.is_none() {
+        corners
+    } else {
+        Vec::new()
+    };
 
     // Each piece's samples: the extents, the base, the lengths and the crossings.
     let mut sampled = Vec::with_capacity(pieces.len());
@@ -3535,6 +3898,7 @@ fn attempt(
     let mut error = [0.0; MAX_COMPONENTS];
     let mut edges = 0.0;
     let mut gaps_proved = true;
+    let mut strips = 0.0;
     let mut area_owed = None;
     if pieces.is_empty() || !(u_lo <= u_hi && v_lo <= v_hi) {
         return Ok(FaceIntegral {
@@ -3546,6 +3910,7 @@ fn attempt(
             error,
             edges: 0.0,
             gaps_proved: true,
+            strips: 0.0,
             area_owed: None,
             owed: None,
         });
@@ -3555,6 +3920,18 @@ fn attempt(
         .map(|(pts, _)| Extent::of(pts.iter().map(|(_, q)| *q)))
         .collect();
     let base = base_v(surface, &extents);
+    let far = reachable_far(bbox.min(), bbox.max());
+    let over = pole_over(
+        surface,
+        &pieces,
+        &sampled,
+        v_hi,
+        (far, bbox.max_length(), held),
+        meter,
+    )
+    .map_err(|f| fail(at, f))?;
+    // The inner integrals run from the pole, so the face's range does.
+    let v_hi = over.map_or(v_hi, |v| v_hi.max(v));
     let (size, reference, sides) = if let Some((s, d)) = native {
         local_scale(s, d, [(u_lo, u_hi), (v_lo.min(base), v_hi.max(base))])
     } else {
@@ -3565,23 +3942,42 @@ fn attempt(
         Some(_) => Terms::of(face.surface()).stored().length(),
         None => 0.0,
     };
-    if place > 0.0 {
-        let read = sampled.iter().map(|(pts, _)| pts.len() as u64).sum();
-        meter.charge(read).map_err(|f| fail(at, f))?;
-        let trims = sampled.iter().map(|(pts, _)| pts.iter().map(|(_, q)| *q));
-        walls_off(surface, trims, set, (place, size), &mut error);
-    }
     let area = area_estimate(sides);
     let powers = set.powers();
     let mut scale = [0.0; MAX_COMPONENTS];
     for (s, &p) in scale.iter_mut().zip(&powers) {
         *s = area * (0..p).fold(1.0, |a, _| a * size);
     }
-    let uv_area = (u_hi - u_lo) * (v_hi - v_lo);
+    let extent = Vec2::new(u_hi - u_lo, v_hi - v_lo);
+    let uv_area = extent.x * extent.y;
     let uv_area = if uv_area > 0.0 { uv_area } else { 1.0 };
     let mut density = [0.0; MAX_COMPONENTS];
     for (d, s) in density.iter_mut().zip(&scale) {
         *d = s / uv_area;
+    }
+    // The box of a thin ring includes the empty bore. Using its volume as
+    // the outer rule's floor can accept a whole arc with a large rule
+    // difference. Tighten only the z flux, keeping the inner density and
+    // the checks on travel along a trim independent of this estimate.
+    let mut trim_scale = scale;
+    let mut wall_place = place;
+    if let Some((Surface::Cone(c), _)) = native {
+        let (flux, radial) = cone_band(c, v_lo.min(base), v_hi.max(base));
+        wall_place += radial;
+        let volume = match set {
+            Set::Volume => Some(1),
+            Set::Full => Some(monomial([0, 0, 1])),
+            Set::Area => None,
+        };
+        if let Some(s) = volume.and_then(|i| trim_scale.get_mut(i)) {
+            *s = s.min(flux);
+        }
+    }
+    if wall_place > 0.0 {
+        let read = sampled.iter().map(|(pts, _)| pts.len() as u64).sum();
+        meter.charge(read).map_err(|f| fail(at, f))?;
+        let trims = sampled.iter().map(|(pts, _)| pts.iter().map(|(_, q)| *q));
+        walls_off(surface, trims, set, (wall_place, size), &mut error);
     }
     // About `c`, the reference is `reference - c`, exact ([`Local::of`] checks it); what the net's
     // own move rounds is in its terms ([`NetRead`]).
@@ -3636,6 +4032,7 @@ fn attempt(
             .map(|n| (2 * n.degree(axis)).saturating_sub(1)),
     };
     let inner = Inner {
+        surface: evaluated,
         along_v: along(ParamAxis::V),
         along_u: along(ParamAxis::U),
         set,
@@ -3669,7 +4066,11 @@ fn attempt(
     let mut jets = evaluated.jets::<1>();
     let u_lines = surface_breaks(surface, Dir::U, u_lo, u_hi);
     let cell_lines = cell_lines(surface, Dir::U, u_lo, u_hi);
-    let mut bands = Bands::new(base, &inner.v_breaks);
+    let bands = Bands::new(base, &inner.v_breaks);
+    let mut bands = match over {
+        Some(v) => bands.with_pole(v),
+        None => bands,
+    };
     let n = set.len();
     let total = if total > 0.0 { total } else { 1.0 };
     let shift = reference - Point3::new(0.0, 0.0, 0.0);
@@ -3713,6 +4114,10 @@ fn attempt(
                 .iter()
                 .map(|c| c.at),
         );
+        if let Some(split) = bands.split() {
+            let found = crossings(&vs, &[split], |t| p.point(t).y);
+            ends.extend(found.iter().map(|c| c.at));
+        }
         // perf: SD139. The excursion pass looks at every sample pair against its nearest
         // lines and finds nothing on most trims: +2.9% on a trim of 8,192 spans
         // (`a_trim_of_tiny_spans_measures_as_one_of_few`), against the coil wire's 1e-8 run
@@ -3733,16 +4138,41 @@ fn attempt(
         ends.dedup();
         let width = p.hi - p.lo;
         let build = p.build();
+        let whole = p;
         let mut band = 0;
+        p.pay_read(ends.len(), meter).map_err(|f| fail(at, f))?;
         for w in ends.windows(2) {
             let [a, b] = *w else { continue };
-            let within = bands.of(p.point(0.5 * (a + b)).y);
-            p.pass(&mut bands, (band, within), a);
+            // Where the trim's own parameter has too few floats, its piece counted from `a`; what
+            // is lost where it is read as it is goes into the error ([`narrow`]).
+            let part = 1.0 / (ends.len() * pieces.len()) as f64;
+            let read = p
+                .read((a, b), (extent, held * part), meter)
+                .map_err(|f| fail(at, f))?;
+            let counted = match &read {
+                Reading::Counted(c) => Some(p.along(c, b - a)),
+                Reading::AsIs(lost) => {
+                    for (e, s) in error.iter_mut().zip(&scale) {
+                        *e += lost * s;
+                    }
+                    None
+                }
+            };
+            let (at_a, at_b) = (a, b);
+            let (p, a, b) = match &counted {
+                Some(c) => (c, c.lo, c.hi),
+                None => (p, a, b),
+            };
+            // A node that rounds onto the piece's end is read before it.
+            let own_end = whole.ends_at(at_b);
+            let place = |t: f64| if own_end { short_of(t, a, b) } else { t };
+            let within = bands.of(p.point(place(0.5 * (a + b))).y);
+            whole.pass(&mut bands, (band, within), at_a);
             band = within;
             let base = bands.floor(band);
-            let share = len / total * (b - a) / width;
+            let share = read.floor(len / total * (b - a) / width, part);
             let mut floor = [0.0; MAX_COMPONENTS];
-            for (f, s) in floor.iter_mut().zip(&scale) {
+            for (f, s) in floor.iter_mut().zip(&trim_scale) {
                 *f = s * share;
             }
             let tol = Tol {
@@ -3835,6 +4265,7 @@ fn attempt(
                 // the trim's speed along `u` at the last sample beside what it read
                 &mut (&mut jets, Reads::default(), 0.0),
                 |(jets, reads, speed), t, out, row: Option<&mut Vec<Vec3>>, meter| {
+                    let t = place(t);
                     // Where the sample's rounding is read on an exact pcurve, its point and
                     // derivative come with their chart rounding from one curve jet.
                     let (q, d, chart_noise, chart_moved) = match &chart {
@@ -3915,9 +4346,9 @@ fn attempt(
                     Ok(())
                 },
                 |(jets, reads, speed), t, _, row, meter| {
-                    let q = p.point(t);
+                    let q = p.point(place(t));
                     let at = cell.read(q.x, point_rounding(q, build));
-                    reads.again(jets, at, q.y, *speed, row, meter)
+                    reads.again(evaluated, jets, at, q.y, *speed, row, meter)
                 },
             )
             .map_err(|f| fail(at, f))?;
@@ -3936,14 +4367,57 @@ fn attempt(
                 ends.sort_by(f64::total_cmp);
                 ends.dedup();
             }
+            p.pay_read(ends.len(), meter).map_err(|f| fail(at, f))?;
+            narrow::pay_edge(edge.curve(), ends.len(), meter).map_err(|f| fail(at, f))?;
             // the widest the strip is where it was sampled
             let mut found = 0.0_f64;
             // the farthest the edge stands off the surface
             let mut stands = 0.0_f64;
             for w in ends.windows(2) {
                 let [a, b] = *w else { continue };
-                let cells = across.cells(p.point(0.5 * (a + b)), builds);
+                // As the trim's: the trim and the edge are each counted from `a` where they are
+                // splines, and read at `a` and the count otherwise.
+                // What the trim loses as it is was stated with its own integral.
+                let part = 1.0 / (ends.len() * pieces.len()) as f64;
+                let spline = match p
+                    .read((a, b), (extent, held * part), meter)
+                    .map_err(|f| fail(at, f))?
+                {
+                    Reading::Counted(c) => Some(c),
+                    Reading::AsIs(_) => None,
+                };
+                let whole = (bbox.max_length(), held * part);
+                let own_edge = match narrow::edge(edge.curve(), (a, b), whole, meter)
+                    .map_err(|f| fail(at, f))?
+                {
+                    Reading::Counted(c) => Some(edge.along(c)),
+                    Reading::AsIs(lost) => {
+                        for (e, s) in error.iter_mut().zip(&scale) {
+                            *e += lost * s;
+                        }
+                        None
+                    }
+                };
+                let count = spline.is_some() || own_edge.is_some();
+                let (from, to) = (a, b);
+                let (a, b) = if count { (0.0, b - a) } else { (a, b) };
+                let read = |counted: bool| {
+                    move |t: f64| {
+                        if counted {
+                            t
+                        } else if count {
+                            short_of(from + t, from, to)
+                        } else {
+                            short_of(t, from, to)
+                        }
+                    }
+                };
+                let (on_trim, on_edge) = (read(spline.is_some()), read(own_edge.is_some()));
+                let edge = own_edge.as_ref().unwrap_or(&edge);
+                let p = &spline.as_ref().map_or(*p, |c| p.along(c, b));
+                let cells = across.cells(p.point(on_trim(0.5 * (a + b))), builds);
                 let share = len / total * (b - a) / width;
+                let share = if count { larger(share, part) } else { share };
                 let mut floor = [0.0; MAX_COMPONENTS];
                 for (f, s) in floor.iter_mut().zip(&scale) {
                     *f = s * share;
@@ -3968,14 +4442,14 @@ fn attempt(
                     meter,
                     |t, out, _| {
                         let rounding = out.rounds.then_some(out.rounding);
-                        let (q, d) = p.at(t);
+                        let (q, d) = p.at(on_trim(t));
                         let at = (Across::read(cells, q), d);
                         let (w, off) = closure::strip_at(
                             set,
-                            (rail, &edge),
+                            (rail, edge),
                             sign,
                             at,
-                            t,
+                            on_edge(t),
                             (out.value, &mut apart),
                             rounding,
                         )?;
@@ -4002,6 +4476,7 @@ fn attempt(
             } = strip_error(surface, (p, &ends), &strip, found, asked, meter)
                 .map_err(|f| fail(at, f))?;
             gaps_proved &= proved;
+            strips += crate::axial::strip_area(wide, length);
             if !covered {
                 area_owed = Some(Owed::StripArea);
             }
@@ -4075,7 +4550,8 @@ fn attempt(
                     Ok(())
                 },
                 |(jets, reads), u, end, row, meter| {
-                    reads.again(jets, (u, inside(end)), hi, count.abs(), row, meter)
+                    let at = (u, inside(end));
+                    reads.again(evaluated, jets, at, hi, count.abs(), row, meter)
                 },
             )
             .map_err(|f| fail(at, f))?;
@@ -4129,6 +4605,7 @@ fn attempt(
         error,
         edges,
         gaps_proved,
+        strips,
         area_owed,
         owed: missed.then_some(Owed::MissedRun),
     })
@@ -5072,6 +5549,193 @@ mod tests {
         assert!(derivative_rounding(&plain, 0.0, 0.25) <= b);
     }
 
+    /// #2385. A short tangent to the torus leaves a real gap. Its own chart can enclose it
+    /// in one span. The world edge and the locally moved spline no longer compare equal.
+    #[test]
+    fn narrowing_a_moved_torus_trim_charges_one_span() {
+        let mm = Length::from_mm;
+        let frame = Frame::new(Point3::new(5.0, 0.0, 8.0), Vec3::Z, Vec3::X).unwrap();
+        let torus = Surface::Torus(
+            scx_surface::Torus::new(frame, mm(12.0), mm(2.0), Sense::Forward).unwrap(),
+        );
+        let chart = torus.chart().unwrap();
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![[19.0, 0.0, 8.0], [19.0, 0.001, 8.0]];
+        let edge = Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into());
+        let interval = Extent1d::new(0.0, 1.0).unwrap();
+        let ends = [0.0, 1.0].map(|t| chart.inverse(edge.point(t)));
+        let on = OnChart::new(edge.clone(), chart, interval, ends).unwrap();
+        let curve = Curve2::OnChart(on.into());
+        let local = local_trim(&curve).unwrap();
+        let original = UseGeom::Pcurve { curve, interval };
+        let strip = Strip {
+            edge: &edge,
+            tol: 6.4e-5,
+            proved: true,
+            start: edge.point(0.0),
+            end: edge.point(1.0),
+            terms: closure::EdgeTerms::of(&edge),
+        };
+        let stop = scx_num::budget::Stop::new();
+        let piece = Piece {
+            path: Path::Curve {
+                curve: &local,
+                sign: -1.0,
+                original: Some(&original),
+            },
+            lo: 0.0,
+            hi: 1.0,
+            strip: Some(strip),
+        };
+        let narrow = |meter: &mut Meter<'_>| {
+            strip_error(
+                &torus,
+                (&piece, &[0.0, 1.0]),
+                &strip,
+                4e-8,
+                Some(1e-17),
+                meter,
+            )
+        };
+        let mut budget = Budget::new(1);
+        let mut meter = Meter::new(&mut budget, &stop);
+        narrow(&mut meter).unwrap();
+        assert_eq!(meter.used(), 1);
+        assert!(matches!(narrow(&mut meter), Err(Fail::Exhausted(1))));
+
+        let proof = piece.for_gap();
+        assert_eq!(proof.sign(), -1.0);
+        let mut budget = Budget::unlimited();
+        let mut meter = Meter::new(&mut budget, &stop);
+        let gap = proved_gap(
+            &torus,
+            &proof,
+            &edge,
+            Aim::Width(1e-6),
+            spared_work(&piece, &edge),
+            &mut meter,
+        )
+        .unwrap()
+        .unwrap();
+        // At t = 1 the outer radius has grown by sqrt(14² + 0.001²) - 14.
+        let actual = 1e-6 / ((196.0_f64 + 1e-6).sqrt() + 14.0);
+        assert!(
+            gap.ended && actual <= gap.most && gap.most <= 1e-6,
+            "{gap:?}"
+        );
+        stop.set();
+        assert!(matches!(narrow(&mut meter), Err(Fail::Cancelled)));
+    }
+
+    /// Review 1384P. A trim of one span on a spline of 100,000: the search reads the whole spline
+    /// before it bounds the span, so that reading is charged first, on what the caller has left,
+    /// also where the edge turns out to be another spline at its last pole.
+    #[test]
+    fn a_short_trim_on_a_long_spline_is_charged_for_reading_it() {
+        const SPANS: usize = 100_000;
+        let mm = Length::from_mm;
+        let frame = Frame::new(Point3::new(5.0, 0.0, 8.0), Vec3::Z, Vec3::X).unwrap();
+        let torus = Surface::Torus(
+            scx_surface::Torus::new(frame, mm(12.0), mm(2.0), Sense::Forward).unwrap(),
+        );
+        let chart = torus.chart().unwrap();
+        // the tangent of the test above, run on past the first of its spans
+        let tangent = |last: f64| {
+            let mut knots = vec![0.0];
+            knots.extend((0..=SPANS).map(|i| i as f64));
+            knots.push(SPANS as f64);
+            let mut points: Vec<[f64; 3]> =
+                (0..=SPANS).map(|i| [19.0, 0.001 * i as f64, 8.0]).collect();
+            points[SPANS][0] += last;
+            let knots = KnotVector::new(1, knots).unwrap();
+            Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into())
+        };
+        let (edge, late) = (tangent(0.0), tangent(1.0));
+        let interval = Extent1d::new(0.0, 1.0).unwrap();
+        let ends = [0.0, 1.0].map(|t| chart.inverse(edge.point(t)));
+        let on = OnChart::new(edge.clone(), chart, interval, ends).unwrap();
+        let curve = Curve2::OnChart(on.into());
+        let local = local_trim(&curve).unwrap();
+        let original = UseGeom::Pcurve { curve, interval };
+        let piece = Piece {
+            path: Path::Curve {
+                curve: &local,
+                sign: 1.0,
+                original: Some(&original),
+            },
+            lo: 0.0,
+            hi: 1.0,
+            strip: None,
+        };
+        // the area the strip may be off by, on a budget of `grant` points, and the points charged
+        let read = |edge: &Curve, asked: f64, grant: u64, stop: &scx_num::budget::Stop| {
+            let strip = Strip {
+                edge,
+                tol: 6.4e-5,
+                proved: true,
+                start: edge.point(0.0),
+                end: edge.point(1.0),
+                terms: closure::EdgeTerms::of(edge),
+            };
+            let mut budget = Budget::new(grant);
+            let mut meter = Meter::new(&mut budget, stop);
+            let over = (&piece, &[0.0, 1.0][..]);
+            let found = strip_error(&torus, over, &strip, 4e-8, Some(asked), &mut meter);
+            (found.map(|e| e.off), meter.used())
+        };
+        let narrow =
+            |edge: &Curve, grant: u64, stop: &scx_num::budget::Stop| read(edge, 1e-17, grant, stop);
+        let on = scx_num::budget::Stop::new();
+        let reading = (SPANS as u64 + 1) / POLES_A_POINT;
+        assert_eq!(reading, 781);
+        // the recorded width does where little is asked; else the gap is searched for, and what
+        // is stated goes with the square of a width sixty times less
+        let (recorded, used) = read(&edge, 1.0, 0, &on);
+        assert_eq!(used, 0);
+        let (found, used) = narrow(&edge, reading + 1, &on);
+        assert_eq!(used, reading + 1);
+        assert!(found.unwrap() < 1e-2 * recorded.unwrap());
+        for edge in [&edge, &late] {
+            for grant in [0, 1, reading - 1] {
+                let short = narrow(edge, grant, &on);
+                assert_eq!(short, (Err(Fail::Exhausted(grant)), reading));
+            }
+            // the reading fits, and nothing is left to bound the span with
+            assert_eq!(narrow(edge, reading, &on).0, Err(Fail::Exhausted(reading)));
+        }
+        let stopped = scx_num::budget::Stop::new();
+        stopped.set();
+        for edge in [&edge, &late] {
+            let grant = 2 * reading;
+            assert_eq!(narrow(edge, grant, &stopped), (Err(Fail::Cancelled), 0));
+        }
+    }
+
+    /// Trimming either end, even by one representable step, keeps the integration curve.
+    #[test]
+    fn a_different_gap_interval_keeps_the_local_trim() {
+        let curve = charted_quarter([0.0, -4096.0, 0.0], 0.0);
+        let local = local_trim(&curve).unwrap();
+        let interval = Extent1d::new(0.0, 1.0).unwrap();
+        let original = UseGeom::Pcurve { curve, interval };
+        for (lo, hi) in [(0.0_f64.next_up(), 1.0), (0.0, 1.0_f64.next_down())] {
+            let piece = Piece {
+                path: Path::Curve {
+                    curve: &local,
+                    sign: 1.0,
+                    original: Some(&original),
+                },
+                lo,
+                hi,
+                strip: None,
+            };
+            let Path::Curve { curve, .. } = piece.for_gap().path else {
+                panic!("a charted trim");
+            };
+            assert_eq!(curve, &local);
+        }
+    }
+
     /// Row PF7143: a net fitted to an offset under Sample stands off it by an estimate, so a gap
     /// found through the net is no bound and none is given; the same offset proved gives one.
     #[test]
@@ -5111,6 +5775,7 @@ mod tests {
             let edge = Curve::Nurbs(edge.into());
             let piece = Piece {
                 path: Path::Curve {
+                    original: None,
                     curve: &side,
                     sign: 1.0,
                 },
@@ -5157,6 +5822,7 @@ mod tests {
         let on = Curve2::OnChart(on.into());
         let piece = Piece {
             path: Path::Curve {
+                original: None,
                 curve: &on,
                 sign: 1.0,
             },
@@ -5228,6 +5894,7 @@ mod tests {
             error: [0.0; MAX_COMPONENTS],
             edges: 0.0,
             gaps_proved: true,
+            strips: 0.0,
             area_owed: Some(Owed::StripArea),
             owed: None,
         };
@@ -5272,6 +5939,7 @@ mod tests {
             let on = Curve2::Line(on);
             let piece = Piece {
                 path: Path::Curve {
+                    original: None,
                     curve: &on,
                     sign: 1.0,
                 },
@@ -5332,6 +6000,7 @@ mod tests {
             assert!((gap - w).abs() < 1e-9, "{gap:e}");
             let piece = Piece {
                 path: Path::Curve {
+                    original: None,
                     curve: &on,
                     sign: 1.0,
                 },

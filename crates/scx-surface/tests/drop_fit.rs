@@ -319,6 +319,35 @@ fn a_curve_is_marched_onto_a_nurbs_surface() {
     assert!(none.is_empty(), "{} pieces", none.len());
 }
 
+/// The march's halved steps round, and stopped a rounding short of a whole circle's
+/// end it took one more step there: a span 1e-14 long, whose kink the check finds in the edge.
+#[test]
+fn the_march_ends_on_the_end_of_a_circle() {
+    let cone = Cone::new(world(), mm(4.0), 0.3, Sense::Forward).unwrap();
+    let over = Extent2d::from_bounds(0.1, 0.0, 0.4, 20.0).unwrap();
+    let nurbs = Surface::Nurbs(Arc::new(cone.to_nurbs(&over).unwrap()));
+    for r in [0.5, 1.0, 2.0, 3.0] {
+        let c = circle(p(0.0, 20.0, 5.0), Vec3::new(0.0, -1.0, 0.0), r);
+        let (pieces, _) = trace_drop(
+            &c,
+            ext(0.0, 2.0 * PI),
+            &nurbs,
+            res(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(pieces.len(), 1, "one piece");
+        let Curve::Nurbs(n) = &pieces[0].curve else {
+            panic!("a marched drop is a spline");
+        };
+        let at: Vec<f64> = n.knot_vector().breakpoints().map(|(k, _)| k).collect();
+        assert_eq!(at.last(), Some(&(2.0 * PI)), "radius {r}");
+        let least = at.windows(2).map(|w| w[1] - w[0]).fold(1.0, f64::min);
+        assert!(least > 1e-6, "radius {r}: a span {least:e} long");
+    }
+}
+
 /// PF4267: a spindle torus's apple is a revolution (procedural), with no closed foot here:
 /// the march drops a skew line onto it within the approximation tolerance of the apple's
 /// foot (the tube circle's nearest point in the line point's meridian half-plane).

@@ -447,3 +447,135 @@ fn a_limit_normal_is_read_along_the_pcurve_and_only_where_a_term_survives() {
     );
     assert_eq!(limit_normal(&s, &line([1.0, 0.0]), whole, 0.0), None);
 }
+
+#[test]
+fn a_conic_trim_needs_a_spatial_proof() {
+    use crate::curves::conic::Radius;
+    use scx_curve::Curve2;
+    use scx_num::budget::Stop;
+    use scx_surface::Plane;
+
+    let c = NurbsCurve::from_homogeneous(
+        KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+        vec![[15., -2.], [18., 1.], [12., 4.]],
+        vec![17., 14., 20.],
+    )
+    .unwrap();
+    let interval = c.domain();
+    let trim = Curve2::Nurbs(Arc::new(c));
+    let (ball, s) = sphere();
+    let plane = Surface::Plane(Plane::new(*s.frame()));
+    let read = |surface, zone| {
+        super::conic_image(
+            &trim,
+            surface,
+            interval,
+            zone,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    assert_eq!(read(&plane, 0.0625), Some(Radius::Clear));
+    assert!(matches!(read(&plane, 0.063), Some(Radius::Below { .. })));
+    assert_eq!(read(&ball, 0.063), None);
+    // an ellipse is paid like the rest, before it is read
+    let one = Length::from_mm(1.0);
+    let ellipse = scx_curve::Ellipse2::new(scx_num::frame::Frame2::WORLD, one, one, Sense::Forward);
+    let ellipse = Curve2::Ellipse(ellipse.unwrap());
+    let grant = |units| {
+        let mut budget = Budget::new(units);
+        super::conic_image(&ellipse, &plane, interval, 0.063, &mut budget, &Stop::new()).unwrap()
+    };
+    assert_eq!(grant(0), Some(Radius::Open(crate::ShapeOpen::Exhausted)));
+    assert_eq!(grant(1), Some(Radius::Clear));
+}
+
+// Exercise the trim pass alone. Give a sheet boundary a quarter
+// ellipse and its edge the same curve, or one shifted on the plane.
+// The shift is inside the body zone and well outside scaled zero.
+#[test]
+fn replacing_a_sharp_reading_needs_the_same_lift_and_work_for_the_proof() {
+    use crate::curves::{conic::Radius, section::Sections};
+    use crate::{ShapeOpen, Undecided};
+    use scx_brep::{Document, EdgeShape, UseGeom, op::Scratch};
+    use scx_curve::{Curve, Curve2};
+    use scx_num::budget::Stop;
+    use scx_testkit::bodies::{Kind, generate};
+
+    let stop = Stop::new();
+    for shift in [0., 1e-7] {
+        let mut d = generate(Kind::QuadSheet, 0, 1).unwrap().draft;
+        let f = d.faces().next().unwrap().id();
+        let face = d.face_mut(f).unwrap();
+        // The first edge of the unit sheet runs from (0, 0) to (1, 0).
+        // Fit perpendicular control legs in the same 0.95 : 100 ratio
+        // to that chord, with the arc outside the square.
+        let ratio = 0.95 / 100.;
+        let offset = ratio / (1. + ratio * ratio);
+        let points = [[0., 0.], [ratio * offset, -offset], [1., 0.]];
+        let lifted = points.map(|[x, y]| {
+            let p = face.surface.point(Point2::new(x + shift, y));
+            [p.x, p.y, p.z]
+        });
+        let knots = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+        let weights = Some(vec![1., core::f64::consts::FRAC_1_SQRT_2, 1.]);
+        let trim = NurbsCurve::new(knots.clone(), points.to_vec(), weights.clone()).unwrap();
+        let interval = trim.domain();
+        let u = &mut face.loops[0].uses[0];
+        u.geom = UseGeom::Pcurve {
+            curve: Curve2::Nurbs(Arc::new(trim)),
+            interval,
+        };
+        let edge = u.edge;
+        let c = NurbsCurve::new(knots, lifted.to_vec(), weights).unwrap();
+        d.edge_mut(edge).unwrap().shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(c)),
+            interval,
+        };
+        let body = d
+            .finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0;
+        let mut sections = Sections::new(&body);
+        let u = body.face(f).unwrap().uses().next().unwrap();
+        let answer = sections
+            .trim_radius(u, Radius::Clear, true, &mut Budget::unlimited(), &stop)
+            .unwrap();
+        assert_eq!(answer, (shift == 0.).then_some(Radius::Clear));
+
+        let mut spent = Budget::unlimited();
+        let creases = Some(super::Creases {
+            res: body.resolution().zone().mm(),
+            stop: &stop,
+        });
+        super::run_on(
+            &body,
+            &mut Scratch::new(),
+            None,
+            creases,
+            &mut Vec::new(),
+            &mut spent,
+            &stop,
+            None,
+        )
+        .unwrap();
+        // Enough to finish all earlier readings, no unit left for
+        // the radius. The report remains available with the question open.
+        let mut open = Vec::new();
+        super::run(
+            &body,
+            &mut sections,
+            &mut open,
+            &mut Scratch::new(),
+            &mut Vec::new(),
+            &mut Budget::new(spent.used()),
+            &stop,
+        )
+        .unwrap();
+        assert!(matches!(open.as_slice(),
+            [Undecided::CurveShape { edge: e, open: ShapeOpen::Exhausted }] if *e == edge
+        ));
+    }
+}

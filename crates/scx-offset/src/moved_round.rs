@@ -495,9 +495,8 @@ pub(crate) fn run_on(
         }
         // a range on another copy is read where the net's own knots are, on both sides of the
         // cut where it passes one: the end pieces are continued past those knots alone
-        let home = net.param_domain(axis).wrapped(a, b);
         let mut out = Vec::new();
-        for (a, b) in home.unwrap_or_else(|| vec![(a, b)]) {
+        for (a, b) in (net.parts_read(axis, Ivl::new(a, b))?.iter()).map(|t| (t.lo, t.hi)) {
             if repeats && !(d.min() <= a && b <= d.max()) {
                 return None;
             }
@@ -1154,6 +1153,76 @@ mod tests {
             // clear of the steep line on every copy, the net does stay past the end
             for (lo, hi) in [(2.0, 3.0), (6.0, 7.0), (3.0, 4.0)] {
                 assert!(read(lo, hi).1, "{swapped} [{lo}, {hi}]");
+            }
+        }
+    }
+
+    /// A net is read a rounding off the exact copy of a parameter: seven periods out, on the steep
+    /// line between two others a few roundings away, which the exact copy lies past. The steep
+    /// line is asked.
+    #[test]
+    fn a_net_run_on_is_asked_where_it_is_read() {
+        let (t, steep) = (20.83771586844583, 0.30438253511249397_f64);
+        let beside = [-4.0, 4.0].map(|k| steep + k * (steep.next_up() - steep));
+        let ring = KnotVector::new(
+            1,
+            vec![
+                -1.0 / 3.0,
+                -1.0 / 3.0,
+                beside[0],
+                steep,
+                beside[1],
+                2.6,
+                2.6,
+            ],
+        );
+        let rows = [
+            (0.0, 0.0, 1.0),
+            (1.0, 0.0, 1.0),
+            (1.0, 1.0, 100.0),
+            (0.0, 1.0, 1.0),
+            (0.0, 0.0, 1.0),
+        ];
+        let net = closed_net(&ring.unwrap(), &rows, false);
+        assert!(net.period_meets_knots(ParamAxis::U));
+        assert_eq!(net.home(ParamAxis::U, t, Approach::Above).0, steep);
+        let over = Extent2d::from_bounds(t, 0.0, t, 1.01).unwrap();
+        let (_, on) = run_on(&net, &over, Vec3::Z).unwrap();
+        assert!(1.0 <= on.along && on.along < 1.0 + 1e-9, "{}", on.along);
+    }
+
+    /// A range that comes to the cut from one side, or only rounds onto it, is read at the knots'
+    /// other end too, where this net's row is 1.0001 high and not 1: run on as far again past its
+    /// open end it goes 1.0001 on.
+    #[test]
+    fn a_net_run_on_up_to_its_cut_is_asked_at_both_ends_of_it() {
+        let m = 1.0e6;
+        let ring = KnotVector::new(1, vec![-1.0, -1.0, -0.75, -0.5, -0.375, 0.0, 0.0]).unwrap();
+        let rows = [
+            (m, 0.0, 1.0001),
+            (m + 10.0, 0.0, 1.0),
+            (m + 10.0, 1.0, 1.0),
+            (m, 1.0, 1.0),
+            (m, 0.0, 1.0),
+        ];
+        for swapped in [false, true] {
+            let net = closed_net(&ring, &rows, swapped);
+            for (to, along) in [
+                (1.0, 1.0001),
+                (1.0_f64.next_down(), 1.0001),
+                (1.0_f64.next_down().next_down(), 1.0),
+            ] {
+                let over = if swapped {
+                    Extent2d::from_bounds(0.0, 0.75, 2.0, to)
+                } else {
+                    Extent2d::from_bounds(0.75, 0.0, to, 2.0)
+                };
+                let (_, on) = run_on(&net, &over.unwrap(), Vec3::Z).unwrap();
+                assert!(
+                    along <= on.along && on.along < along + 1e-9,
+                    "{swapped} {to:e}: {}",
+                    on.along
+                );
             }
         }
     }

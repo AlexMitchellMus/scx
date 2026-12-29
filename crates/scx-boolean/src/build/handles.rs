@@ -34,7 +34,7 @@ use crate::imprint::Imprint;
 /// The slits that make the group `faces` (in id order) one disc with holes, where the group
 /// has a handle; `None` for a group of genus 0 or one whose genus is not counted here
 /// (module docs).
-pub(super) fn slits(m: &Imprint, faces: &[FaceId]) -> Option<Vec<EdgeId>> {
+pub(super) fn slits(m: &Imprint, faces: &[FaceId]) -> Option<BTreeSet<EdgeId>> {
     // Each edge's uses in the group, by face.
     let mut uses: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
     let mut sum = 0_i64;
@@ -122,7 +122,7 @@ pub(super) fn slits(m: &Imprint, faces: &[FaceId]) -> Option<Vec<EdgeId>> {
             None => break,
         }
     }
-    Some(cut.into_iter().collect())
+    Some(cut)
 }
 
 /// The number of connected components of the graph of `edges` over their end vertices.

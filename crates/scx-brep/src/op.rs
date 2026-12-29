@@ -121,6 +121,16 @@ impl<'a> Cx<'a> {
         made
     }
 
+    /// Runs `f`, which counts on one budget all that the steps inside it do and gives that work beside
+    /// its answer. It stands in the scratch ([`Scratch::charged`]) for what those steps noted there
+    /// themselves, so none of it is counted twice.
+    pub fn counted<R>(&mut self, f: impl FnOnce(&mut Self) -> (R, u64)) -> R {
+        let before = self.scratch.charged;
+        let (made, work) = f(self);
+        self.scratch.charged = before.saturating_add(work);
+        made
+    }
+
     /// Runs `f`, an operation on a budget of its own; where it fails, what it spent is noted
     /// in the scratch ([`Scratch::unreported`]), as no report carries it.
     ///
@@ -1323,7 +1333,7 @@ pub enum WarningKind {
         at: [Mm; 3],
     },
     /// The blend of the entity, a picked edge of the body the operation was given, runs on past
-    /// the edge's end `end`, along the edge (row `PF6593`, rulings D114 and D132): the wall the
+    /// the edge's end `end`, along the edge (row `PF6593`, rulings D114 and D132, and D193 by the style asked): the wall the
     /// edge ends on is cut back farther in (a recess), and the blend goes on there to the wall
     /// that does stand. Said wherever that is by more than the resolution, once each end; a blend
     /// that ends on the wall of its edge's end is not named.
@@ -1333,6 +1343,21 @@ pub enum WarningKind {
         /// How far past, to within the resolution: from the plane of the wall the edge ends on, square to it in
         /// the face the blend lies on, no deeper there than the blend's setback. `None` where that is not
         /// established to that accuracy: the blend ends on those walls, how far out is not known.
+        by: Option<Mm>,
+    },
+    /// The blend of the entity, a picked edge of the body the operation was given, stops at the edge's
+    /// end `end`, on the plane of the wall the edge ends on, though the opening widens behind that wall
+    /// (row `PF11166`, Brett D193): `face`, the face the blend lies on, goes on there past the plane, and
+    /// that part of it stays as it was. Said once each end. What is blended first can tell in such a
+    /// result: a blend of the wall's own edge moves the plane this one stops on.
+    BlendStoppedAtEnd {
+        /// The end of the edge, a vertex of the body given.
+        end: VertexId,
+        /// The face that goes on past the end, of the body given.
+        face: FaceId,
+        /// How far it goes on, measured as [`WarningKind::BlendRanPastEnd`]'s: from that plane, square to it in the
+        /// face, no deeper there than the blend's setback. `None` where that is not established, nor always that it
+        /// goes on at all: it may.
         by: Option<Mm>,
     },
     /// The entity, the vertex a round's rail ends at, is up to `by` from where the face the
@@ -1397,6 +1422,16 @@ pub enum WarningKind {
     MarginFolds {
         /// Why the fold is still there.
         why: MarginFold,
+    },
+    /// The entity, an edge between two faces of one patch, is creased (row `PF11841`), where a
+    /// patch is otherwise smooth inside. Its rim asks for it, turning out of the patch at a corner
+    /// the edge starts from, or a crown does. The patch keeps to its rim and points as asked.
+    ///
+    /// It records a disagreement of the two normals that was seen. No warning is no assurance
+    /// that the edge is smooth.
+    PatchCreased {
+        /// The largest angle read between the two faces' normals along the edge: at least so much.
+        angle: Rad,
     },
     /// The entity's accuracy was raised (see the matching [`Raise`]).
     AccuracyRaised,
@@ -1561,6 +1596,16 @@ pub enum WarningKind {
     /// `PF3722`); on the body's solid region. Corners cut by the plain boxes, and the corners
     /// of a run swept by sides (always united), are not named.
     CornerNotMitred {
+        /// The corner's number along the path.
+        corner: usize,
+    },
+    /// A sweep's path corner, numbered `corner` along the path, beside an arc that bends out of
+    /// the plane of the two ways there: the walls are cut on the plane halving the corner, the
+    /// mitre plane, though the runs meet as far from the one as from the other on a curved
+    /// surface, so some of the sweep near the inside of the corner may be missing (row
+    /// `PF11451`). How much is not told, and no bound is given: it grows with the section's reach
+    /// to the inside and with the arc's bend. On the body's solid region.
+    CornerCutFlat {
         /// The corner's number along the path.
         corner: usize,
     },
@@ -1802,6 +1847,13 @@ pub enum WarningKind {
     /// wall, four faces at the corner), or the reading's own small grant ran out. Then the moved faces after it
     /// in the order asked were not read either.
     EndRunsOnUnread,
+    /// The flat top of a block was turned below the face of the plate the block stands on and cut into the
+    /// plate, where the caller did not say whether it should or should stop there (row `PF11756`, Brett's
+    /// D199). Both bodies are right. The entity is the top, an id of the body given.
+    CutIntoPlate {
+        /// The plate's face, an id of the body given.
+        plate: FaceId,
+    },
 }
 
 /// What ends short ([`WarningKind::EndedShort`]).
@@ -2930,15 +2982,10 @@ pub fn carried(
         let Some(from) = from else {
             return k.kept(id).into_iter().map(Into::into).collect();
         };
-        let origin = Origin::Operand(from, id.into());
-        let made = k.created.iter().filter(|(_, o)| o.contains(origin));
-        let took = k.merged.iter().filter(|m| m.taken.contains(&origin));
         let on = |c: &&crate::Coincidence<I>| c.operand == from && c.entity == id;
-        let mut out: Vec<Entity> = made
-            .map(|(y, _)| (*y).into())
-            .chain(took.map(|m| m.survivor.into()))
-            .chain(k.coincident.iter().filter(on).map(|c| c.onto.into()))
-            .collect();
+        let onto = k.coincident.iter().filter(on).map(|c| c.onto);
+        let became = k.from_operand(from, id).chain(onto);
+        let mut out: Vec<Entity> = became.map(Into::into).collect();
         out.sort_unstable();
         out.dedup();
         out

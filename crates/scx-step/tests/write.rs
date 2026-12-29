@@ -59,6 +59,8 @@ mod everything;
 mod general;
 #[path = "write/mesh.rs"]
 mod mesh;
+#[path = "write/mesh_links.rs"]
+mod mesh_links;
 #[path = "write/notes.rs"]
 mod notes;
 #[path = "write/occurrence_styles.rs"]

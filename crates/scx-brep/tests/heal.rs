@@ -939,6 +939,31 @@ fn dump(d: &Draft) -> String {
     s
 }
 
+/// A draft without what its edges and uses record of their accuracy.
+fn bare(d: &Draft) -> String {
+    let mut s = String::new();
+    for f in d.faces() {
+        writeln!(s, "{:?} {:?}", f.id(), f.surface()).unwrap();
+        for u in f.record().loops.iter().flat_map(|l| &l.uses) {
+            writeln!(s, "{:?} {:?} {:?}", u.edge, u.sense, u.geom).unwrap();
+        }
+    }
+    for e in d.edges() {
+        let g = e.geometry();
+        writeln!(
+            s,
+            "{:?} {:?} {:?} {:?}",
+            e.id(),
+            g.shape,
+            g.ends,
+            e.adjacency()
+        )
+        .unwrap();
+    }
+    writeln!(s, "{:?}", vertex_ids(d)).unwrap();
+    s
+}
+
 /// The vertex ids of a draft, in order.
 fn vertex_ids(d: &Draft) -> Vec<VertexId> {
     d.vertices().map(scx_brep::Vertex::id).collect()
@@ -1021,6 +1046,183 @@ fn joins_among_some_vertices_leave_every_other() {
             checked(&a);
         }
     }
+}
+
+/// `join_edges_among_anew` equals the single joins at its vertices, a run cut short at one that is
+/// not among them and a closed ring too, which keeps its last vertex. Refused by the caller at
+/// any of its asks, it leaves the draft as it was.
+#[test]
+fn joins_among_some_vertices_written_anew_equal_the_single_ones() {
+    let lattices = [([30.0, 5.0, 4.0], [30, 1, 2]), ([6.0, 5.0, 4.0], [6, 5, 4])]
+        .map(|(len, n)| lattice(len, n).draft);
+    let cylinders = [2, 3, 5, 12].map(|k| generate(Kind::Cylinder, 3, k).unwrap().draft);
+    let mut joins = 0;
+    for (i, mut start) in lattices.into_iter().chain(cylinders).enumerate() {
+        start.merge_faces(&none(), &doc()).unwrap();
+        let ids = vertex_ids(&start);
+        for some in [
+            |_: usize| true,
+            |i: usize| !i.is_multiple_of(3),
+            |i: usize| i.is_multiple_of(3),
+            |_: usize| false,
+        ] {
+            let pick = ids.iter().enumerate().filter(|(i, _)| some(*i));
+            let at: BTreeSet<VertexId> = pick.map(|(_, v)| *v).collect();
+            let (mut a, mut b) = (start.clone(), start.clone());
+            let mut asks = 0;
+            let joined = a.join_edges_among_anew(&at, &doc(), |_| {
+                asks += 1;
+                Ok::<_, ()>(())
+            });
+            let gone: BTreeSet<_> = at
+                .iter()
+                .copied()
+                .filter(|&v| b.join_edges_at_anew(v, &doc()).is_ok())
+                .collect();
+            let joined: BTreeSet<_> = joined.unwrap().edges.iter().map(|j| j.vertex).collect();
+            assert_eq!(joined, gone, "draft {i}");
+            // the records alone may differ: a ring's single joins each measure it again
+            assert_eq!(bare(&a), bare(&b), "draft {i} {}", at.len());
+            for (e, f) in a.edges().zip(b.edges()) {
+                let [e, f] = [e, f].map(|e| e.geometry().accuracy.clone());
+                let [e, f] = [e, f].map(|r| r.map_or(0.0, |r| r.acc.length().mm()));
+                assert!(e <= f * (1.0 + 1e-9), "draft {i}: {e} {f}");
+            }
+            checked(&a);
+            joins += gone.len();
+            for last in BTreeSet::from([0, asks / 2, asks - 1]) {
+                let (mut c, mut left) = (start.clone(), last);
+                let refused = c.join_edges_among_anew(&at, &doc(), |_| {
+                    left -= 1;
+                    if left < 0 { Err(()) } else { Ok(()) }
+                });
+                assert!(refused.is_err(), "draft {i}: {last} of {asks}");
+                assert_eq!(dump(&c), dump(&start), "draft {i}: {last} of {asks}");
+            }
+        }
+    }
+    assert!(joins > 100, "{joins}");
+}
+
+/// A run and a ring are paid as they are met, edge by edge: a grant or a stop that ends on the way
+/// ends the reading there, and the draft is as it was.
+#[test]
+fn a_run_joined_anew_is_paid_as_it_is_met() {
+    let long = |n: usize| lattice([30.0, 5.0, 4.0], [n, 1, 1]).draft;
+    let ring = |n: usize| generate(Kind::Cylinder, 3, n).unwrap().draft;
+    for n in [16, 32] {
+        for (what, mut start) in [("run", long(n)), ("ring", ring(n))] {
+            start.merge_faces(&none(), &doc()).unwrap();
+            // the free vertices alone, so the first one already lies on a run
+            let free = |v: &VertexId| start.clone().join_edges_at_anew(*v, &doc()).is_ok();
+            let at: BTreeSet<_> = vertex_ids(&start).into_iter().filter(free).collect();
+            assert!(at.len() >= 2 * (n - 1), "{what} {n}: {}", at.len());
+            let asks_until = |last: usize| {
+                let (mut d, mut asks) = (start.clone(), Vec::new());
+                let made = d.join_edges_among_anew(&at, &doc(), |units| {
+                    asks.push(units);
+                    if asks.len() > last { Err(()) } else { Ok(()) }
+                });
+                if made.is_err() {
+                    assert_eq!(dump(&d), dump(&start), "{what} {n}: {last}");
+                }
+                (made.is_ok(), asks)
+            };
+            let (done, asks) = asks_until(usize::MAX);
+            assert!(done);
+            // the first vertex, then one ask for each edge along its run, all before the first
+            // ask for the run as a whole
+            let met = asks[1..].iter().take_while(|&&units| units == 1).count();
+            assert!(met >= n - 1, "{what} {n}: {met} of {asks:?}");
+            for last in 0..asks.len() {
+                let (done, short) = asks_until(last);
+                assert!(!done, "{what} {n}: {last}");
+                assert_eq!(short, asks[..=last], "{what} {n}: {last}");
+            }
+        }
+    }
+}
+
+/// Where a face has no exact pcurves for its edges, here one whose plane is not theirs, the joins
+/// that need none anew are made, paid like the first way through: for each vertex, also one that
+/// is gone.
+#[test]
+fn the_joins_left_where_a_face_has_no_pcurves_are_paid_too() {
+    for n in [16, 32] {
+        let mut start = lattice([30.0, 5.0, 4.0], [n, 1, 1]).draft;
+        let mut at: BTreeSet<VertexId> = vertex_ids(&start).into_iter().collect();
+        start.merge_faces(&none(), &doc()).unwrap();
+        let faces: Vec<_> = start.faces().map(scx_brep::Face::id).collect();
+        for f in faces {
+            let face = start.face_mut(f).unwrap();
+            let Surface::Plane(p) = &face.surface else {
+                panic!("a plane")
+            };
+            let frame = *p.frame();
+            let off = frame.origin() + frame.z().as_vec();
+            let off = Frame::new(off, frame.z().into(), frame.x().into()).unwrap();
+            face.surface = Surface::Plane(Plane::new(off));
+        }
+        // vertices that are gone, as many again
+        let live = at.len();
+        let mut more = lattice([30.0, 5.0, 4.0], [2 * n, 1, 1]).draft;
+        more.merge_faces(&none(), &doc()).unwrap();
+        at.extend(vertex_ids(&more));
+        assert!(at.len() > live + n);
+        let run = |last: usize| {
+            let (mut d, mut asks) = (start.clone(), 0);
+            let made = d.join_edges_among_anew(&at, &doc(), |_| {
+                asks += 1;
+                if asks > last { Err(()) } else { Ok(()) }
+            });
+            (d, made, asks)
+        };
+        let (joined, made, asks) = run(usize::MAX);
+        let mut plain = start.clone();
+        let want = plain.join_edges_among(&at, &doc());
+        assert_eq!(made.unwrap().edges.len(), want.edges.len(), "{n}");
+        assert!(want.edges.len() >= 4 * (n - 1), "{n}: {want:?}");
+        assert_eq!(bare(&joined), bare(&plain), "{n}");
+        assert!(asks >= 2 * at.len(), "{n}: {asks}");
+        for last in 0..asks {
+            let (d, made, seen) = run(last);
+            assert!(made.is_err() && seen == last + 1, "{n}: {last} of {asks}");
+            assert_eq!(dump(&d), dump(&start), "{n}: {last} of {asks}");
+        }
+    }
+}
+
+/// Twice the pieces of a long edge are at most twice the reading, on a box whose other edges are
+/// many and stay: those are read once, not again for each join. A ring of arcs is no other.
+#[test]
+fn joins_written_anew_are_read_in_proportion() {
+    let cost = |mut d: Draft, along: &dyn Fn(Point3) -> bool| {
+        d.merge_faces(&none(), &doc()).unwrap();
+        let free = d.vertices().filter(|v| along(v.point()));
+        let at: BTreeSet<_> = free.map(scx_brep::Vertex::id).collect();
+        let mut paid = 0;
+        let made = d.join_edges_among_anew(&at, &doc(), |n| {
+            paid += n;
+            Ok::<_, ()>(())
+        });
+        (made.unwrap().edges.len(), paid)
+    };
+    let long = |n: usize, other: usize| {
+        let d = lattice([30.0, 5.0, 4.0], [n, other, 1]).draft;
+        cost(d, &|p| p.y == 0.0 && p.z == 0.0 && p.x > 0.0 && p.x < 30.0)
+    };
+    for other in [1, 24] {
+        let [(a, once), (b, twice)] = [20, 40].map(|n| long(n, other));
+        assert_eq!([a, b], [19, 39]);
+        assert!(twice <= 2 * once, "{other}: {once} {twice}");
+    }
+    let ring = |k| {
+        let d = generate(Kind::Cylinder, 3, k).unwrap().draft;
+        cost(d, &|_| true)
+    };
+    let [(a, once), (b, twice)] = [16, 32].map(ring);
+    assert!(b > a, "{a} {b}");
+    assert!(twice <= 2 * once + 40, "ring: {once} {twice}");
 }
 
 #[test]

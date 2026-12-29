@@ -9,9 +9,16 @@
 //! [`trace`] reads the same [`FullAsk`] as [`crate::blend_full`]. It returns the
 //! contacts at the reported stations. Chord tests choose where to look next.
 //! They give no bound between stations and cannot certify a fitted envelope.
+//! [`bounded`] also encloses the radial error of the interpolated ball at every
+//! parameter, including between stations, on plane and cylinder supports.
 //! A translated section can be recognized independently from the stored supports: how far each
 //! leaves the first ball moved along, and how far that can move the ball between them. Only in that case
 //! are there constant-radius edge asks for [`crate::blend`].
+
+mod contact;
+
+pub(crate) use contact::envelope;
+pub use contact::{BoundedTrace, bounded};
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,6 +54,8 @@ pub enum Failure {
     Ambiguous,
     /// The corrector did not converge.
     NoConvergence,
+    /// The radial error could not be bounded on this support.
+    Unproved(FaceId),
     /// The caller stopped the operation.
     Stopped,
     /// The common work limit was reached.
@@ -63,7 +72,9 @@ impl Failure {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Face(_) | Self::Kink(_) | Self::Short(_) => ErrorKind::Refused,
-            Self::Ends | Self::Ambiguous | Self::NoConvergence => ErrorKind::Unsupported,
+            Self::Ends | Self::Ambiguous | Self::NoConvergence | Self::Unproved(_) => {
+                ErrorKind::Unsupported
+            }
             Self::Stopped => ErrorKind::Cancelled,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Surface(e) => e.kind(),
@@ -83,6 +94,9 @@ impl fmt::Display for Failure {
             Self::Short(_) => f.write_str("the ball leaves a face before the end of the strip"),
             Self::Ambiguous => f.write_str("no regular continuation of the three contacts"),
             Self::NoConvergence => f.write_str("the full round trace did not converge"),
+            Self::Unproved(_) => {
+                f.write_str("the full round contact could not be bounded over the face")
+            }
             Self::Stopped => f.write_str("the full round trace was stopped"),
             Self::Exhausted(e) => e.fmt(f),
             Self::Surface(e) => e.fmt(f),
@@ -96,7 +110,7 @@ impl std::error::Error for Failure {}
 impl scx_brep::Located for Failure {
     fn loci(&self) -> Vec<Locus> {
         match self {
-            Self::Face(id) | Self::Kink(id) | Self::Short(id) => id.loci(),
+            Self::Face(id) | Self::Kink(id) | Self::Short(id) | Self::Unproved(id) => id.loci(),
             Self::Query(e) => e.loci(),
             _ => Vec::new(),
         }
@@ -392,6 +406,10 @@ impl<'a> Strip<'a> {
         let at = start + (end - start) * t;
         let mut p = seed + axis * (at - seed).dot(axis);
         let [a, b, c] = self.sides;
+        // The last step is short but not nothing, and the radius is asked of the edge builder:
+        // it is taken too, and the feet are read once more there.
+        // perf: one more reading of the three feet at each station
+        let mut last = false;
         for _ in 0..32 {
             work.step()?;
             let feet = [
@@ -413,7 +431,8 @@ impl<'a> Strip<'a> {
             if !step.is_finite() {
                 return Err(Failure::Ambiguous);
             }
-            if step.length() <= self.zone * 0.01 {
+            let short = step.length() <= self.zone * 0.01;
+            if short && (last || step == Vec3::ZERO) {
                 let r = z.distance.abs();
                 if !r.is_finite() || !radius_supported(r, self.zone) {
                     return Err(Failure::Ambiguous);
@@ -456,6 +475,7 @@ impl<'a> Strip<'a> {
                     beyond_end,
                 });
             }
+            last = short;
             p += step;
             if !p.is_finite() {
                 return Err(Failure::Ambiguous);
@@ -495,31 +515,6 @@ impl<'a> Strip<'a> {
         Ok(true)
     }
 
-    /// The support of `id` with its normal out of the material, where it is flat or round.
-    fn support(&self, id: FaceId) -> Option<Support> {
-        let (front, _) = material(self.body, id)?;
-        let out = if front { -1.0 } else { 1.0 };
-        match self.body.face(id)?.surface() {
-            Surface::Plane(s) => Some(Support::Flat {
-                at: s.frame().origin(),
-                out: Vec3::from(s.normal(Point2::new(0.0, 0.0))) * out,
-            }),
-            Surface::Cylinder(c) => {
-                let (at, axis) = (c.frame().origin(), c.frame().z().as_vec());
-                let uv = Point2::new(0.0, 0.0);
-                let radial = across(c.point(uv) - at, axis);
-                let turned = Vec3::from(c.normal(uv)).dot(radial) < 0.0;
-                Some(Support::Round {
-                    at,
-                    axis,
-                    radius: c.radius().mm(),
-                    out: if turned { -out } else { out },
-                })
-            }
-            _ => None,
-        }
-    }
-
     /// Whether the ball of the first station `from`, moved straight along the strip, keeps its
     /// centre, its radius and its feet within the resolution of the ball between the supports,
     /// whichever stored support of each side is under it. Read off the supports alone: trims
@@ -548,7 +543,7 @@ impl<'a> Strip<'a> {
         let mut feet = 0.0_f64;
         for ((first, id), foot) in firsts.iter_mut().zip(from.faces).zip(from.contacts) {
             work.step()?;
-            let Some(normal) = self.support(id).and_then(|s| s.normal(centre)) else {
+            let Some(normal) = Support::read(self.body, id).and_then(|s| s.normal(centre)) else {
                 return Ok(false);
             };
             *first = normal;
@@ -565,7 +560,7 @@ impl<'a> Strip<'a> {
         let mut off = 0.0_f64;
         for &id in self.sides.into_iter().flatten() {
             work.step()?;
-            let Some(support) = self.support(id) else {
+            let Some(support) = Support::read(self.body, id) else {
                 return Ok(false);
             };
             off = off.max(support.off(centre, run, signed));
@@ -575,8 +570,7 @@ impl<'a> Strip<'a> {
         for (group, normal) in self.sides.into_iter().zip(firsts) {
             for &id in group {
                 work.step()?;
-                let Some(own) = self
-                    .support(id)
+                let Some(own) = Support::read(self.body, id)
                     .and_then(|s| s.turn(centre, run, 2.0 * step, normal))
                 else {
                     return Ok(false);
@@ -626,6 +620,31 @@ enum Support {
 }
 
 impl Support {
+    /// The support of `id` with its normal out of the material, where it is flat or round.
+    fn read(body: &Brep, id: FaceId) -> Option<Self> {
+        let (front, _) = material(body, id)?;
+        let out = if front { -1.0 } else { 1.0 };
+        match body.face(id)?.surface() {
+            Surface::Plane(s) => Some(Support::Flat {
+                at: s.frame().origin(),
+                out: Vec3::from(s.normal(Point2::new(0.0, 0.0))) * out,
+            }),
+            Surface::Cylinder(c) => {
+                let (at, axis) = (c.frame().origin(), c.frame().z().as_vec());
+                let uv = Point2::new(0.0, 0.0);
+                let radial = across(c.point(uv) - at, axis);
+                let turned = Vec3::from(c.normal(uv)).dot(radial) < 0.0;
+                Some(Support::Round {
+                    at,
+                    axis,
+                    radius: c.radius().mm(),
+                    out: if turned { -out } else { out },
+                })
+            }
+            _ => None,
+        }
+    }
+
     /// The normal out of the material at the place under `p`.
     fn normal(&self, p: Point3) -> Option<Vec3> {
         match *self {
@@ -765,13 +784,17 @@ pub fn trace(
     let faces = [a.as_slice(), b.as_slice(), ask.middle.as_slice()];
     let mut work = Work { budget, stop };
     let strip = Strip::read(body, faces, &mut work)?;
+    follow(&strip, &mut work)
+}
+
+fn follow(strip: &Strip<'_>, work: &mut Work<'_>) -> Result<Trace, Failure> {
     let [p, q] = strip.ends;
-    let a = strip.station(0.0, p, &mut work)?;
-    let b = strip.station(1.0, q, &mut work)?;
+    let a = strip.station(0.0, p, work)?;
+    let b = strip.station(1.0, q, work)?;
     if a.bend != b.bend {
         return Err(Failure::Ambiguous);
     }
-    let translated = strip.translated(&mut work)? && strip.stays(&a, &mut work)?;
+    let translated = strip.translated(work)? && strip.stays(&a, work)?;
     let rounds = translated.then(|| {
         vec![BlendAsk {
             edges: strip.rims.iter().flatten().copied().collect(),
@@ -783,7 +806,7 @@ pub fn trace(
     let mut spans = Vec::new();
     let mut previous = a;
     for &t in &strip.breaks {
-        let next = strip.station(t, a.centre + (b.centre - a.centre) * t, &mut work)?;
+        let next = strip.station(t, a.centre + (b.centre - a.centre) * t, work)?;
         if next.bend != a.bend {
             return Err(Failure::Ambiguous);
         }
@@ -798,7 +821,7 @@ pub fn trace(
         if t <= lo.t || t >= hi.t {
             return Err(Failure::NoConvergence);
         }
-        let m = strip.station(t, mid, &mut work)?;
+        let m = strip.station(t, mid, work)?;
         if m.bend != a.bend {
             return Err(Failure::Ambiguous);
         }

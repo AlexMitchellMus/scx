@@ -409,6 +409,12 @@ impl<'a, S: Stage> Face<'a, S> {
         &self.rec.surface
     }
 
+    /// The resolution its body was finished under; `None` over a draft.
+    #[must_use]
+    pub fn resolution(self) -> Option<Resolution> {
+        self.at.body.map(|b| b.resolution)
+    }
+
     /// The shell on `side`.
     pub fn shell(self, side: FaceSide) -> S::Look<Shell<'a, S>> {
         S::look(self.at.shell(self.rec.side(side)))

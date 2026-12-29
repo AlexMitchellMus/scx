@@ -38,7 +38,12 @@
 //! `sm_ZeroSpeedRadiusStretch`, on the mapped trim moved to the end) a reading is that
 //! growth and is passed over.
 //!
-//! **Basis.** Each finding is [`Basis::Sampled`], owed [`Owed::TrimShape`]: the pin finds the
+//! **Exact conics (#743).** In the full check on a plane, test 13 reads an ellipse or
+//! a regular rational quadratic in space against the body's zone. The radius is proved
+//! separately on the actual interval, outside the span memo. Test 11 remains unchanged.
+//! A quadratic on another surface is no evidence about the shape in space.
+//!
+//! **Basis.** Elsewhere each finding is [`Basis::Sampled`], owed [`Owed::TrimShape`]: the pin finds the
 //! minima of the speed and the radius by its global search; here they are read at
 //! [`SAMPLES`] points inside each span and at each knot from both sides, and the edge
 //! condition of a stretch (the faces' normals parallel at the vertex, [`tangent_end`]) is
@@ -95,7 +100,7 @@ use scx_surface::one_to_one::Halted;
 use scx_surface::{ImageBound, Surface, certify_image, certify_stretch};
 
 use crate::crease_turn::{self, Reading};
-use crate::curves::spans_over;
+use crate::curves::{as_before, conic, spans_over};
 use crate::error::CheckError;
 use crate::findings::{Finding, TrimFault};
 use crate::knee::{self, Knee};
@@ -656,29 +661,104 @@ fn faults(
 /// ([`crate::knee`], `crate::crease_turn`).
 pub(crate) fn run(
     body: &Brep,
+    sections: &mut crate::curves::section::Sections<'_>,
+    open: &mut Vec<crate::Undecided>,
     scratch: &mut Scratch,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Finding>, CheckError> {
+    // Finish the original readings first. No additional radius proof
+    // can spend a later speed reading's budget or lose an earlier fault.
+    let mut pending = Vec::new();
     let creases = Some(Creases {
         res: body.resolution().zone().mm(),
         stop,
     });
-    run_on(body, scratch, None, creases, knees, budget, stop)
+    let mut out = run_on(
+        body,
+        scratch,
+        None,
+        creases,
+        knees,
+        budget,
+        stop,
+        Some(&mut pending),
+    )?;
+    let tol = body.resolution().zone().mm();
+    for (u, sharp) in pending {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            continue;
+        };
+        let edge = u.edge().id();
+        let face = u.face().id();
+        let radius = match conic_image(curve, u.face().surface(), *interval, tol, budget, stop)? {
+            Some(r) => sections.trim_radius(u, r, sharp.is_some(), budget, stop)?,
+            None => None,
+        };
+        // where the edge's own turn there is passed over, so is its trim's
+        let radius = match radius {
+            Some(r) => as_before(u.edge(), r, tol, budget, stop)?,
+            None => None,
+        };
+        match radius {
+            None => out.extend(sharp),
+            Some(conic::Radius::Clear) => {}
+            Some(conic::Radius::Below { at, value }) => out.push(Finding::TrimShape {
+                face,
+                edge,
+                fault: TrimFault::Sharp,
+                at,
+                value,
+                tol,
+                basis: Basis::Measured,
+            }),
+            Some(conic::Radius::Open(opened)) => {
+                open.push(crate::Undecided::CurveShape { edge, open: opened });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A conic in parameter space need not be a conic on the face. The affine
+/// map of a plane gives us its exact image, including the scale in mm.
+fn conic_image(
+    curve: &Curve2,
+    surface: &Surface,
+    interval: Extent1d,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<conic::Radius>, CheckError> {
+    // one unit a trim, a conic on a plane or not, before anything is read of it
+    let paid = budget.remaining() > 0 && budget.charge(1).is_ok();
+    let Surface::Plane(plane) = surface else {
+        return Ok(None);
+    };
+    match curve {
+        Curve2::Ellipse(_) if !paid => Ok(Some(conic::Radius::Open(crate::ShapeOpen::Exhausted))),
+        Curve2::Ellipse(e) => Ok(Some(conic::on_plane(e, plane.frame(), interval, tol))),
+        Curve2::Nurbs(c) => conic::planar(c, plane.frame(), interval, tol, budget, stop),
+        _ => Ok(None),
+    }
 }
 
 /// [`run`] on the uses of the edges `only` (all where `None`); a sharp reading where the crossing
 /// turns a corner on a crease (`crate::crease_turn`) is passed over with the body's resolution
-/// in `creases`, and is a fault without.
-pub(crate) fn run_on(
-    body: &Brep,
+/// in `creases`, and is a fault without. With `pending`, the plane conics are left to the caller,
+/// each with its sharp reading.
+#[expect(clippy::too_many_arguments, reason = "the check's inputs, each read")]
+pub(crate) fn run_on<'a>(
+    body: &'a Brep,
     scratch: &mut Scratch,
     only: Option<&[EdgeId]>,
     creases: Option<Creases<'_>>,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
     stop: &Stop,
+    mut pending: Option<&mut Vec<(Use<'a>, Option<Finding>)>>,
 ) -> Result<Vec<Finding>, CheckError> {
     let mut out = Vec::new();
     for face in body.faces() {
@@ -687,17 +767,23 @@ pub(crate) fn run_on(
         let mut surface: Option<Option<(Arc<[u8]>, u64)>> = None;
         for lp in face.loops() {
             for u in lp.uses() {
-                let UseGeom::Pcurve {
-                    curve: Curve2::Nurbs(trim),
-                    interval,
-                } = u.geom()
-                else {
+                let UseGeom::Pcurve { curve, interval } = u.geom() else {
                     continue;
                 };
                 if only.is_some_and(|o| !o.contains(&u.edge().id())) {
                     continue;
                 }
                 stop.check().map_err(|_| CheckError::Cancelled)?;
+                let plane = matches!(face.surface(), Surface::Plane(_));
+                if plane
+                    && matches!(curve, Curve2::Ellipse(_))
+                    && let Some(later) = pending.as_deref_mut()
+                {
+                    later.push((u, None));
+                }
+                let Curve2::Nurbs(trim) = curve else {
+                    continue;
+                };
                 let surface = surface.get_or_insert_with(|| {
                     crate::health::bits(face.surface()).map(|b| {
                         let word = bits_key(&b);
@@ -715,7 +801,30 @@ pub(crate) fn run_on(
                     )?,
                     None => read(u, scale, trim, *interval, creases, budget, stop)?,
                 };
-                out.extend(found(u, read, knees));
+                let known = knees.len();
+                let mut findings = found(u, read, knees);
+                // a trim passed over as a true knee keeps that answer
+                if plane
+                    && knees.len() == known
+                    && scale.degree() == 2
+                    && scale.weights().is_some()
+                    && let Some(later) = pending.as_deref_mut()
+                {
+                    let sharp = findings
+                        .iter()
+                        .position(|f| {
+                            matches!(
+                                f,
+                                Finding::TrimShape {
+                                    fault: TrimFault::Sharp,
+                                    ..
+                                }
+                            )
+                        })
+                        .map(|i| findings.remove(i));
+                    later.push((u, sharp));
+                }
+                out.extend(findings);
             }
         }
     }

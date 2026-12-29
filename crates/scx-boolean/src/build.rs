@@ -85,6 +85,7 @@ mod bystander;
 mod caps;
 mod crumb;
 mod cusp;
+mod frame;
 mod handles;
 mod lens;
 mod partition;
@@ -92,6 +93,7 @@ mod run_on;
 mod seam_off;
 mod wafer;
 mod wedge;
+mod whole;
 
 /// Two uses' middles closer than this in uv are one place: a cut, not a seam.
 pub(crate) const SAME_UV: f64 = 1e-7;
@@ -3178,16 +3180,20 @@ fn merge(
         // An edge of a face absorbed goes onto the survivor's surface, up to the coincidence from its
         // own: what it states holds there too before its use is written (PF8592).
         let on = m.draft.face(survivor).ok_or_else(defect)?.surface().clone();
+        // Read once: which faces lie on it, for every step below.
+        let frame = frame::Frame::read(m, &faces, survivor, kept, budget, stop)?;
         let mut moved: BTreeSet<EdgeId> = BTreeSet::new();
         for &f in &faces {
-            if m.draft.face(f).is_some_and(|v| *v.surface() != on) {
+            if !frame.holds(f) {
                 moved.extend(edges_of(m, f));
             }
         }
         for e in moved {
             standing::restate(&mut m.draft, e, &on, zone, budget, stop)?;
         }
-        let loops = splice(ops, m, &faces, survivor, kept, doc, zone, budget, stop)?;
+        let loops = splice(
+            ops, m, &faces, survivor, kept, &frame, doc, zone, budget, stop,
+        )?;
         for &f in &faces {
             if f != survivor {
                 m.draft.merge_face(f, survivor).ok_or_else(defect)?;
@@ -4326,6 +4332,7 @@ fn splice(
     faces: &[FaceId],
     survivor: FaceId,
     kept: &BTreeMap<FaceId, Kept>,
+    frame: &frame::Frame,
     doc: Document,
     zone: f64,
     budget: &mut Budget,
@@ -4343,6 +4350,7 @@ fn splice(
             faces,
             survivor,
             kept,
+            frame,
             doc,
             Seams::Kept,
             &slits,
@@ -4352,43 +4360,61 @@ fn splice(
         )?
         .map_err(refused);
     }
+    // Read and paid once: every step below looks its edges up here.
+    let group = whole::Group::read(m, faces, budget, stop)?;
     // A group in which every edge is inside covers its whole surface: walked across them all it
     // would have no loop left. Its seam is kept as a period-apart twin wherever one lies
     // (`Seams::KeptOnNet`), decided from its topology up front (PF3109: a ball inscribed in a
     // torus's tube, its face cut along the contact circle into two halves meeting a period apart
     // off the ball's own seam), as the pin completes a merged face's seam
     // (`complete_merged_face_seam`).
-    if closes_whole(m, faces) {
+    //
+    // Pieces in frames of their own share no uv to read a period in: the seam of a face that comes
+    // to both poles of its surface is made of their edges ([`whole::Group::seam`], PF11801,
+    // PF11845). So is that of a face on a ball whose pieces lie in one frame: walked across, or
+    // with the edges on the seam line alone kept, a pole inside it may close a loop of its own.
+    let one = frame.one();
+    let on_net = one && on_one_net(m, faces, survivor, kept, budget, stop)?;
+    let seam = if one && (on_net || group.closes()) {
+        None
+    } else {
+        group.seam(m, faces, survivor, frame, zone, budget, stop)?
+    };
+    // Where the pieces' one seam runs on along its own line, that is the seam, as the pin's is
+    // ([`run_on`]); along other edges only where it does not.
+    if !group.closes()
+        && seam.is_some()
+        && let run_on::Route::Cut(cut) =
+            run_on::plan(m, faces, survivor, group.inside(), zone, doc)?
+    {
         budget.charge(1)?;
+        let cut = cut.map_err(refused)?;
+        let slits = cut.edges.iter().copied().collect();
         return spliced(
             ops,
             m,
             faces,
             survivor,
             kept,
+            frame,
             doc,
-            Seams::KeptOnNet,
-            &[],
-            None,
+            Seams::Kept,
+            &slits,
+            Some(&cut),
             budget,
             stop,
         )?
         .map_err(refused);
     }
-    if on_one_net(m, faces, survivor, kept, budget, stop)? {
+    let chosen = match seam {
+        Some(run) => Some((Seams::Cut, run)),
+        None if group.closes() || on_net => Some((Seams::KeptOnNet, BTreeSet::new())),
+        None => None,
+    };
+    if let Some((seams, slits)) = chosen {
         budget.charge(1)?;
         return spliced(
-            ops,
-            m,
-            faces,
-            survivor,
-            kept,
-            doc,
-            Seams::KeptOnNet,
-            &[],
-            None,
-            budget,
-            stop,
+            ops, m, faces, survivor, kept, frame, doc, seams, &slits, None, budget, stop,
         )?
         .map_err(refused);
     }
@@ -4398,9 +4424,10 @@ fn splice(
         faces,
         survivor,
         kept,
+        frame,
         doc,
         Seams::Joined,
-        &[],
+        &BTreeSet::new(),
         None,
         budget,
         stop,
@@ -4417,9 +4444,10 @@ fn splice(
         faces,
         survivor,
         kept,
+        frame,
         doc,
         Seams::Kept,
-        &[],
+        &BTreeSet::new(),
         None,
         budget,
         stop,
@@ -4429,19 +4457,20 @@ fn splice(
     };
     // The pin's route where it applies (`complete_merged_face_seam`): the seam run on to the
     // group's boundary, decided before any slit is tried.
-    match run_on::plan(m, faces, survivor, zone, doc)? {
+    match run_on::plan(m, faces, survivor, group.inside(), zone, doc)? {
         run_on::Route::NotShape => {}
         run_on::Route::Unproved => return r.map_err(refused),
         run_on::Route::Cut(cut) => {
             budget.charge(1)?;
             let cut = cut.map_err(refused)?;
-            let slits = cut.edges.clone();
+            let slits = cut.edges.iter().copied().collect();
             let got = spliced(
                 ops,
                 m,
                 faces,
                 survivor,
                 kept,
+                frame,
                 doc,
                 Seams::Kept,
                 &slits,
@@ -4452,13 +4481,18 @@ fn splice(
             return late(m, got).map_err(refused);
         }
     }
-    let edges = inside(m, faces);
-    let singles = edges.iter().map(|&e| vec![e]);
+    let edges: Vec<EdgeId> = group.inside().iter().copied().collect();
+    let singles = edges.iter().map(|&e| BTreeSet::from([e]));
     let pairs = edges
         .iter()
         .enumerate()
         .filter(|_| edges.len() <= SLIT_PAIRS)
-        .flat_map(|(i, &e)| edges.iter().skip(i + 1).map(move |&d| vec![e, d]));
+        .flat_map(|(i, &e)| {
+            edges
+                .iter()
+                .skip(i + 1)
+                .map(move |&d| BTreeSet::from([e, d]))
+        });
     for slits in singles.chain(pairs) {
         budget.charge(1)?;
         match spliced(
@@ -4467,6 +4501,7 @@ fn splice(
             faces,
             survivor,
             kept,
+            frame,
             doc,
             Seams::Kept,
             &slits,
@@ -4481,8 +4516,8 @@ fn splice(
     r.map_err(refused)
 }
 
-/// Whether the group `faces` is two operands' pieces on one surface, turned alike (one uv),
-/// whose pieces meet a period apart only within one operand face's pieces, at one edge at
+/// Whether the group `faces`, on one surface and turned alike (one uv: [`frame::Frame::one`], asked
+/// first), is two operands' pieces, whose pieces meet a period apart only within one operand face's pieces, at one edge at
 /// least: the seam is that face's, split among its pieces, and the other operand's pieces
 /// join them at their own places (PF970: a thread's crest, winding round the shank's
 /// cylinder in one face, merged with the cylinder's pieces cut along its seam). Decided from
@@ -4499,7 +4534,7 @@ fn on_one_net(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    if one_operand_face(faces, kept) || !one_surface(m, faces, survivor, kept) {
+    if one_operand_face(faces, kept) {
         return Ok(false);
     }
     let owner = |f: FaceId| kept.get(&f).map(|k| (k.side, k.of));
@@ -4651,26 +4686,12 @@ enum Seams {
     /// Kept as the face's seam where the group is one operand face's pieces.
     Kept,
     /// Kept also where the group is two operands' pieces on one surface ([`on_one_net`]),
-    /// and wherever the group covers its whole surface ([`closes_whole`]): any twin a period
+    /// and wherever the group covers its whole surface ([`whole::Group::closes`]): any twin a period
     /// apart is then a seam.
     KeptOnNet,
-}
-
-/// Whether every face of the group `faces` lies on `survivor`'s surface, turned as it is:
-/// the faces share one uv.
-fn one_surface(
-    m: &Imprint,
-    faces: &[FaceId],
-    survivor: FaceId,
-    kept: &BTreeMap<FaceId, Kept>,
-) -> bool {
-    let Some(surface) = m.draft.face(survivor).map(|v| v.surface().clone()) else {
-        return false;
-    };
-    faces.iter().all(|&f| {
-        kept.get(&f).map(|k| k.back) == kept.get(&survivor).map(|k| k.back)
-            && m.draft.face(f).is_some_and(|v| *v.surface() == surface)
-    })
+    /// The slits alone: a seam one of the faces has is an edge inside like any other where it is
+    /// none of them ([`whole::Group::seam`]).
+    Cut,
 }
 
 /// A merged face's loops written by a step of [`splice`]'s chain after its first walk was
@@ -4700,40 +4721,6 @@ fn one_operand_face(faces: &[FaceId], kept: &BTreeMap<FaceId, Kept>) -> bool {
 /// The most edges inside a merged group whose pairs [`splice`] tries as slits.
 const SLIT_PAIRS: usize = 16;
 
-/// The edges each used once by two faces of the group `faces`, in edge order: the edges
-/// inside the group a slit may keep ([`splice`]).
-/// Whether every use in the loops of the group `faces` is of an edge [`inside`] it or of a
-/// collapsed edge (a pole): the group then covers its whole surface.
-fn closes_whole(m: &Imprint, faces: &[FaceId]) -> bool {
-    let inner = inside(m, faces);
-    faces.iter().all(|&f| {
-        m.draft.face(f).is_some_and(|v| {
-            v.record()
-                .loops
-                .iter()
-                .flat_map(|l| &l.uses)
-                .all(|u| inner.contains(&u.edge) || is_collapsed(m, u.edge))
-        })
-    })
-}
-
-fn inside(m: &Imprint, faces: &[FaceId]) -> Vec<EdgeId> {
-    let mut by_edge: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
-    for &f in faces {
-        let Some(view) = m.draft.face(f) else {
-            continue;
-        };
-        for u in view.record().loops.iter().flat_map(|l| &l.uses) {
-            by_edge.entry(u.edge).or_default().push(f);
-        }
-    }
-    by_edge
-        .into_iter()
-        .filter(|(e, fs)| matches!(fs.as_slice(), [p, q] if p != q) && !is_collapsed(m, *e))
-        .map(|(e, _)| e)
-        .collect()
-}
-
 /// [`splice`], keeping the seam where `seams` and the edges `slits` as slits; the exact writer's refusal is returned for
 /// [`splice`] to read.
 /// A refused try may leave pole edges ([`pole_use`]) no face bounds; [`edges`] sweeps them.
@@ -4745,9 +4732,10 @@ fn spliced(
     faces: &[FaceId],
     survivor: FaceId,
     kept: &BTreeMap<FaceId, Kept>,
+    frame: &frame::Frame,
     doc: Document,
     seams: Seams,
-    slits: &[EdgeId],
+    slits: &BTreeSet<EdgeId>,
     cut: Option<&run_on::Cut>,
     budget: &mut Budget,
     stop: &Stop,
@@ -4777,14 +4765,14 @@ fn spliced(
     // places, which no writer could tell apart from the edge alone.
     // On the last step that holds for two operands' pieces on any surface ([`Seams::KeptOnNet`]).
     let one_net = one_face
-        || (seams == Seams::KeptOnNet || matches!(surface, Surface::Nurbs(_)))
-            && one_surface(m, faces, survivor, kept);
+        || (seams == Seams::KeptOnNet || matches!(surface, Surface::Nurbs(_))) && frame.one();
     let net = seams == Seams::KeptOnNet;
+    let cuts = seams == Seams::Cut;
     let seams = seams != Seams::Joined;
     let mut seam_kept = false;
     // On a ball only ([`pole_to_pole`]): a cylinder's or cone's seam runs on along its ruling
     // ([`run_on`]), and elsewhere the pieces between group faces go as before.
-    let through = if cut.is_none() && pole_to_pole(&surface) {
+    let through = if cut.is_none() && !cuts && pole_to_pole(&surface) {
         seam_through(m, &by_edge, &members, slits, &record)
     } else {
         BTreeSet::new()
@@ -4810,7 +4798,7 @@ fn spliced(
         }
         // Uses on two faces of the group are twins; a collapsed edge's are the pole's
         // (below).
-        if p.0 == q.0 || slits.contains(&e) || through.contains(&e) {
+        if p.0 == q.0 && !cuts || slits.contains(&e) || through.contains(&e) {
             continue;
         }
         let fins_inside = m
@@ -4825,10 +4813,11 @@ fn spliced(
         // made again with the edge once where the walk crosses it.
         // Where the group's seams are kept, each piece passes the pole by itself, and the passes in a
         // row are made one below: pieces with a seam or another piece between them there do not run
-        // on into each other.
+        // on into each other. Beside a cut the pieces about the pole are passed in their order: from
+        // one use to the other the walk would leave out those between.
         if is_collapsed(m, e) {
             shifted = true;
-            if !net {
+            if !net && !cuts {
                 poles.extend([p, q]);
                 twin.insert(p, q);
                 twin.insert(q, p);
@@ -4854,7 +4843,7 @@ fn spliced(
                 // group's walk then winds and goes on to the slit search (Owed::ScxRetry,
                 // PF1251), about 117 single-slit walks on the capture: 59,575M to 61,454M
                 // instructions for the op (+3.2%; pin not measured).
-                if seams && (net || one_face && at_period_seam(&surface, mp)) {
+                if seams && !cuts && (net || one_face && at_period_seam(&surface, mp)) {
                     continue;
                 }
                 shifted = true;
@@ -4941,7 +4930,7 @@ fn spliced(
         });
         shifted = true;
     }
-    if (one_face || seam_kept) && !shifted && slits.is_empty() {
+    if (one_face || seam_kept) && !shifted && slits.is_empty() && !cuts {
         let mut loops = cycles
             .into_iter()
             .map(|c| {
@@ -5120,10 +5109,9 @@ fn spliced(
                 Err(e) => Err(e),
             };
         }
-        let Err(PcurveWriteError::OffSurface { edge, miss, .. }) = &got else {
+        let Some((edge, miss)) = got.as_ref().err().and_then(crate::imprint::found_off) else {
             break (got, fitted);
         };
-        let (edge, miss) = (*edge, *miss);
         let zone = doc.resolution().zone().mm();
         if recorded.contains(&edge)
             || !crate::imprint::record_off(
@@ -5198,7 +5186,7 @@ fn seam_through(
     m: &Imprint,
     by_edge: &BTreeMap<EdgeId, Vec<At>>,
     members: &BTreeSet<FaceId>,
-    slits: &[EdgeId],
+    slits: &BTreeSet<EdgeId>,
     record: &dyn Fn(At) -> Option<EdgeUse>,
 ) -> BTreeSet<EdgeId> {
     // The parameter two uses lie apart along (`true` for u), `None` at one place.
