@@ -151,6 +151,42 @@ fn the_bore_rims_round_rolls_onto_the_wall_before_the_corners_round() {
     }
 }
 
+/// PF11516: the breakout edges chamfered, then the bore's rim, its chain running on over both
+/// flats' upper edges. A flat's chamfer carried on past the bore's wall comes out beyond the bore,
+/// where its foot meets the cut's round's edge: that crossing is past the chamfer's end, not
+/// short of it. The body is the height over the plan integrated without a kernel, each foot the
+/// size along its own face at every station (good to 1e-5).
+#[test]
+fn a_flats_upper_edge_is_chamfered_up_to_the_bore() {
+    for (side, size, truth) in [
+        (3.0, 1.7, 71_266.314_77),
+        (5.0, 1.7, 71_075.999_65),
+        (5.0, 1.8, 71_073.883_49),
+        (5.0, 2.6, 71_052.109_03),
+    ] {
+        let p: Point = [
+            ("side", Value::Text("chamfer".to_string())),
+            ("side_size", Value::Num(side)),
+            ("hole", Value::Text("chamfer".to_string())),
+            ("hole_size", Value::Num(size)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        for mode in [Mode::Sample, Mode::Prove] {
+            let at = format!("side {side}, rim {size}, {mode:?}");
+            let (m, body) = run_mode_body(&load(CASE, &p).unwrap_or_default(), mode);
+            let got = m.volume.map(|(v, _)| v);
+            assert!(
+                got.is_some_and(|v| (v - truth).abs() < 5e-5),
+                "{at}: {got:?}, not {truth}"
+            );
+            let counts = body.map(|b| (b.faces().count(), b.edges().count(), b.vertices().count()));
+            assert_eq!(counts, Some((19, 49, 32)), "{at}");
+        }
+    }
+}
+
 /// Row PF8849: both edges of the corner's chamfer chamfered at its size again, wider together than
 /// it: a ridge, or one plane where that is asked for. The script holds each body to its closed form
 /// and its count of faces before the corner is cut back.
