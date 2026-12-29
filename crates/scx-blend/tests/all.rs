@@ -123,6 +123,7 @@ mod cone_chamfer;
 mod cone_contact;
 mod cone_rim_beside_seam;
 mod cone_wall;
+mod cone_wall_dish;
 mod conic_root_round;
 mod consumed;
 mod contact_turns;
