@@ -3278,6 +3278,8 @@ pub struct Plan {
     cut: CutEdges,
     /// Row `PF10807`: the pairs of vertices whose new ones stay two ([`Reads::opened`]).
     opened: Vec<[VertexId; 2]>,
+    /// Row `PF11166`: the ends with a style of their own ([`Reads::end_at`]).
+    end_at: Vec<crate::EndAt>,
     /// [`Reads::wall_foot`].
     wall_foot: crate::WallFoot,
     /// Row `PF9585`: the ends where a rail runs on over a hollow edge past the end of the blend
@@ -3382,7 +3384,15 @@ impl Plan {
             },
             opened: self.opened.as_slice(),
             wall_foot: self.wall_foot,
+            end_at: self.end_at.as_slice(),
         }
+    }
+
+    /// Whether the blend of `e` stops at `v` on the plane of the wall there, however the opening goes on
+    /// behind it ([`crate::EndStyle::Square`], [`crate::behind_front`]).
+    pub(crate) fn stops_at(&self, e: EdgeId, v: VertexId) -> bool {
+        let own = crate::ends::own_style(&self.end_at, (e, v));
+        self.stops && own.is_none_or(|x| x == crate::EndStyle::Square)
     }
 
     /// This plan with the pairs `opened` ([`Reads::opened`]).
@@ -3706,6 +3716,9 @@ pub struct Reads<'a> {
     pub opened: &'a [[VertexId; 2]],
     /// What a blend does at the foot of a wall ([`crate::BlendOptions::wall_foot`]).
     pub wall_foot: crate::WallFoot,
+    /// The ends where the opening widens that don't stop square under [`Reads::ends`]
+    /// ([`crate::BlendOptions::end_at`]), in any order; of an end listed again the first style stands.
+    pub end_at: &'a [crate::EndAt],
 }
 
 /// Reads of these proofs under the default [`SurfaceExtension`].
@@ -3718,6 +3731,7 @@ impl From<Proofs> for Reads<'_> {
             ends: crate::EndStyle::AsBefore,
             opened: &[],
             wall_foot: crate::WallFoot::Stop,
+            end_at: &[],
         }
     }
 }
@@ -3770,6 +3784,11 @@ pub fn plan_under(
     stop: &Stop,
     reads: Reads<'_>,
 ) -> Result<Plan, PlanError> {
+    let end_at = crate::ends::in_order(reads.end_at, budget, stop)?;
+    let reads = Reads {
+        end_at: &end_at,
+        ..reads
+    };
     plan_ends(
         body,
         asks,
@@ -4217,10 +4236,16 @@ fn plan_body(
         ends: style,
         opened,
         wall_foot,
+        end_at: own_styles,
     } = reads;
+    debug_assert!(crate::ends::is_in_order(own_styles), "{own_styles:?}");
     let earlier = Earlier {
         stops: style.stops(),
         ..earlier
+    };
+    // whether the blend of an edge ends on the end wall's plane where the opening widens behind it
+    let stops_at = |e: EdgeId, v: VertexId| {
+        crate::ends::own_style(own_styles, (e, v)).unwrap_or(style) == crate::EndStyle::Square
     };
     // The asked edges in first-appearance order, each with its ask and convexity.
     let mut order = Vec::new();
@@ -5378,7 +5403,7 @@ fn plan_body(
                                     || (wall_foot.is_stop()
                                         && bend_of.get(&run.at_vertex(body, v))
                                             == Some(&Bend::Convex)
-                                        && past_first_blend(body, run, (&ls, l), v, (size, tolerance.mm()), budget, stop)?
+                                        && past_first_blend(body, run, (&ls, l), v, (size, tolerance.mm(), stops_at(run.at_vertex(body, v), v)), budget, stop)?
                                             .is_some_and(|p| {
                                                 past_firsts.insert((p.edge, p.vertex), p);
                                                 true
@@ -5703,6 +5728,7 @@ fn plan_body(
         extension,
         listed: listed.to_vec(),
         opened: opened.to_vec(),
+        end_at: own_styles.to_vec(),
         chamfers: (asks.iter().enumerate())
             .filter(|(_, a)| a.section == Section::Chord)
             .map(|(i, _)| i)
@@ -8970,7 +8996,7 @@ fn past_first_blend(
     run: &Run,
     leaves: (&[Leave], &Leave),
     v: VertexId,
-    sizes: (f64, f64),
+    sizes: (f64, f64, bool),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<crate::past_first::PastFirst>, PlanError> {

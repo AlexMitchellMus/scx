@@ -505,6 +505,19 @@ impl Curve {
         self.jet_over::<Ivl, 1>(Ivl::new(a, b), Approach::Above)
     }
 
+    /// How many spans of a NURBS curve [`Curve::enclose_over`] and [`Curve::enclose_jet_over`] read at most
+    /// over `[a, b]`, `a <= b`, repeated knots counted each; 1 for any other curve. A search of the knots, so
+    /// a caller can pay for the reading before it.
+    #[must_use]
+    pub fn spans_over(&self, a: f64, b: f64) -> usize {
+        let Self::Nurbs(n) = self else {
+            return 1;
+        };
+        let knots = n.knots();
+        let past = knots.partition_point(|&k| k <= a);
+        1 + knots.partition_point(|&k| k < b).saturating_sub(past)
+    }
+
     /// [`Curve::jet_over`] from above over `t`, met, where `t` is wider than a point and the
     /// curve is a NURBS curve, with the control hulls: the point and first derivative with
     /// [`Curve::enclose_jet_over`]'s, and each higher derivative with the hull of that

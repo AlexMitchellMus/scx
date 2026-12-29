@@ -1323,7 +1323,7 @@ pub enum WarningKind {
         at: [Mm; 3],
     },
     /// The blend of the entity, a picked edge of the body the operation was given, runs on past
-    /// the edge's end `end`, along the edge (row `PF6593`, rulings D114 and D132): the wall the
+    /// the edge's end `end`, along the edge (row `PF6593`, rulings D114 and D132, and D193 by the style asked): the wall the
     /// edge ends on is cut back farther in (a recess), and the blend goes on there to the wall
     /// that does stand. Said wherever that is by more than the resolution, once each end; a blend
     /// that ends on the wall of its edge's end is not named.
@@ -1333,6 +1333,21 @@ pub enum WarningKind {
         /// How far past, to within the resolution: from the plane of the wall the edge ends on, square to it in
         /// the face the blend lies on, no deeper there than the blend's setback. `None` where that is not
         /// established to that accuracy: the blend ends on those walls, how far out is not known.
+        by: Option<Mm>,
+    },
+    /// The blend of the entity, a picked edge of the body the operation was given, stops at the edge's
+    /// end `end`, on the plane of the wall the edge ends on, though the opening widens behind that wall
+    /// (row `PF11166`, Brett D193): `face`, the face the blend lies on, goes on there past the plane, and
+    /// that part of it stays as it was. Said once each end. What is blended first can tell in such a
+    /// result: a blend of the wall's own edge moves the plane this one stops on.
+    BlendStoppedAtEnd {
+        /// The end of the edge, a vertex of the body given.
+        end: VertexId,
+        /// The face that goes on past the end, of the body given.
+        face: FaceId,
+        /// How far it goes on, measured as [`WarningKind::BlendRanPastEnd`]'s: from that plane, square to it in the
+        /// face, no deeper there than the blend's setback. `None` where that is not established, nor always that it
+        /// goes on at all: it may.
         by: Option<Mm>,
     },
     /// The entity, the vertex a round's rail ends at, is up to `by` from where the face the

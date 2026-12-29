@@ -404,7 +404,7 @@ pub(crate) fn into_earlier(
     if !convex {
         return Ok(None);
     }
-    let opts = BlendOptions {
+    let mut opts = BlendOptions {
         ends: EndStyle::Square,
         end_at,
         ..opts.clone()
@@ -415,6 +415,10 @@ pub(crate) fn into_earlier(
     let Some((first, _)) = ends.iter().find(|(_, s)| *s == EndStyle::RunOn) else {
         return Ok(None);
     };
+    // listed as picked
+    opts.end_at = reading(since, cx, |b, cx| {
+        Ok(crate::ends::in_order(&opts.end_at, b, cx.stop)?.into_owned())
+    })?;
     // a pass of a blend whose request is checked already
     let checked = Checked::default();
     blend(body, asks, (&opts, &checked), &ends, first, since, cx).map(Some)

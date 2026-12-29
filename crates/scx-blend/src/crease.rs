@@ -6142,13 +6142,83 @@ fn rail(
 /// smooth.
 pub(crate) const SMOOTH: f64 = 1e-6;
 
+/// Whether the blend of `e` stops at `v` ([`Plan::stops_at`]) before its rail on `face` comes to `p`, where the
+/// rail leaves that face toward `v`: the wall there faces the blend, `p` lies behind its plane by more than the
+/// resolution, and the face goes on past the rail ([`contact_clear`]). The blend ends on that plane, so `p` is
+/// outside the stretch of the rail that is kept, and the wall the rail would run into there has no part in it (row
+/// PF11166). Behind the plane of an outer side of the part, which faces away from the blend, is all of the blend, and
+/// that tells nothing. The caller asks of a leave the end it belongs to ([`crate::Leave::end`]), never the other: from
+/// there a wall between the two ends would look to be behind it.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn stops_before(
+    body: &Brep,
+    plan: &Plan,
+    (e, v, face): (EdgeId, VertexId, FaceId),
+    p: Point3,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(x) = body.vertex(v).filter(|_| plan.stops_at(e, v)) else {
+        return Ok(false);
+    };
+    let mut es: Vec<EdgeId> = Vec::new();
+    for o in x.edges() {
+        cx.stop.check()?;
+        budget.charge(1)?;
+        es.push(o.id());
+    }
+    es.sort_unstable();
+    es.dedup();
+    let Some(n) = end_face(body, e, &es).and_then(|g| crate::runout::outward(body, g)) else {
+        return Ok(false);
+    };
+    let Some(along) = crate::round_into_wall::leaving(body, e, v) else {
+        return Ok(false);
+    };
+    let out = p - x.point();
+    let faces_it = n
+        .dot(along)
+        .partial_cmp(&(SMOOTH * n.length() * along.length()))
+        == Some(std::cmp::Ordering::Greater);
+    if !faces_it || out.dot(n) >= -cx.doc.resolution().approx().mm() {
+        return Ok(false);
+    }
+    contact_clear(body, (e, face), out - along * out.dot(along), budget, cx)
+}
+
+/// Whether some of `face` is left past the contact of a blend of `e`, `foot` in from it, at the edge's middle.
+/// Not so for a contact on the face's far edge: an end there keeps the route it has without this.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn contact_clear(
+    body: &Brep,
+    (e, face): (EdgeId, FaceId),
+    foot: Vec3,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let (Some(into), Some(edge)) = (unit(foot), body.edge(e)) else {
+        return Ok(false);
+    };
+    let (a, b) = (edge.start().point(), edge.end().point());
+    let past = a + (b - a) * 0.5 + foot + into * (2.0 * cx.doc.resolution().zone().mm());
+    let on = scx_bodyq::face_contains(body, face, past, budget, cx.stop);
+    Ok(!crate::insert::not_on(on)?)
+}
+
 /// Whether the straight round `r` of one size ends at `v` on a planar wall its edge runs into with both its
 /// rails coming to the wall's plane: each on its face, that face's boundary included, or carried on
 /// past `v` in the line of the edge between its face and the wall ([`runs_into`]). It ends on that
 /// plane whichever way the trace read the end: a contact on the far edge of its face, or a blend
 /// deeper down the other face than its edge's side is long, is not traced to the wall (row PF7818).
 /// Not where a rail leaves its face on the way, over a wall between the edge's ends: that blend is
-/// not on its faces, and stays refused (row PF4948). Nor where another chain of the plan blends an
+/// not on its faces, and stays refused (row PF4948), but for a leave behind the plane of an end the blend stops
+/// at ([`stops_before`]). Nor where another chain of the plan blends an
 /// edge of one of its faces: two rounds that use up the face between them on a floor meet in one
 /// edge there, which their own route writes (rows PF5201, PF7192). Nor where the contact leaves a
 /// strip of its face the ask keeps ([`strip_stays`]).
@@ -6213,15 +6283,32 @@ fn ends_on_wall(
     let length = (b - a).length();
     // the trace starts at the edge's middle, so a rail not on its face all along is off it there or
     // is found to leave it between the edge's ends
-    let between = |o: &Overflow| match o {
-        Overflow::Leaves { chain, leave, .. } if *chain == r.chain => {
-            let along = (leave.point - at).dot(run);
-            along > tol && along < length - tol
+    for o in plan.overflows() {
+        cx.stop.check()?;
+        budget.charge(1)?;
+        let Overflow::Leaves {
+            chain,
+            run: k,
+            leave,
+        } = o
+        else {
+            continue;
+        };
+        let along = (leave.point - at).dot(run);
+        if *chain != r.chain || along <= tol || along >= length - tol {
+            continue;
         }
-        _ => false,
-    };
-    if plan.overflows().iter().any(between) {
-        return Ok(false);
+        // the end the rail runs to there, where it is this edge's own
+        let toward = (plan.chains().get(*chain))
+            .and_then(|c| c.trace()?.runs().get(*k)?.pieces().ends(body))
+            .and_then(|x| x.get(leave.end()).copied())
+            .filter(|w| r.ends.contains(w));
+        let (Some(w), Some(&face)) = (toward, r.faces.get(leave.rail())) else {
+            return Ok(false);
+        };
+        if !stops_before(body, plan, (r.edge, w, face), leave.point(), budget, cx)? {
+            return Ok(false);
+        }
     }
     let on = |face, q, budget: &mut Budget| match scx_bodyq::face_contains(
         body, face, q, budget, cx.stop,

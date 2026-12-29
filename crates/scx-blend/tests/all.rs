@@ -182,6 +182,7 @@ mod ellipse_rim;
 mod end;
 mod end_face_mitre;
 mod end_rail_rollover;
+mod end_rule;
 mod end_seam;
 mod end_section;
 mod end_short_of_face;
