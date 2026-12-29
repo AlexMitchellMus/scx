@@ -38,17 +38,27 @@ fn ball(r: f64, (z, x): (Vec3, Vec3)) -> Brep {
 }
 
 /// `op` of the two has the volume `want`, to what is asked, and says so.
-fn holds(name: &str, [a, b]: [&Brep; 2], op: BooleanOp, want: f64) -> Option<String> {
+fn holds(name: &str, pair: [&Brep; 2], op: BooleanOp, want: f64) -> Option<String> {
+    holds_to(ASKED, name, pair, op, want)
+}
+
+fn holds_to(
+    asked: f64,
+    name: &str,
+    [a, b]: [&Brep; 2],
+    op: BooleanOp,
+    want: f64,
+) -> Option<String> {
     let doc = Document::default();
     let body = match boolean(a, b, op, &mut PlainCx::new().cx(&doc)) {
         Ok(done) => done.body,
         Err(e) => return Some(format!("{name} {op:?}: {e}")),
     };
-    let spec = MassSpec::new(RelAccuracy::new(ASKED).unwrap());
+    let spec = MassSpec::new(RelAccuracy::new(asked).unwrap());
     let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
     let got = mass(&body, &spec, &mut scratch, &mut budget, &Stop::new()).unwrap();
     let (off, stated) = (got.volume / want - 1.0, got.error.volume / want);
-    let right = off.abs() <= ASKED && stated <= ASKED && off.abs() <= stated + 1e-14;
+    let right = off.abs() <= asked && stated <= asked && off.abs() <= stated + 1e-14;
     (!right).then(|| format!("{name} {op:?}: off {off:e}, stated {stated:e}"))
 }
 
@@ -106,6 +116,32 @@ fn a_ball_with_a_bar_beside_its_poles_has_its_volume() {
             bad.extend(holds(&name, pair, BooleanOp::Intersect, common));
             let rest = 4.0 * PI * r * r * r / 3.0 - common;
             bad.extend(holds(&name, pair, BooleanOp::Subtract, rest));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A wall `7e-6` beside the poles, nearer than the resolution: the edge meets them there, and the disc
+/// between the two is the face's still. Left out, the side that holds both poles lacked `2 pi r g^2`,
+/// `6e-12` of it.
+#[test]
+fn a_wall_nearer_the_poles_than_the_resolution_leaves_no_disc_out() {
+    let (r, g) = (5.0, 7e-6);
+    let mut bad = Vec::new();
+    for (z, x) in AXES {
+        let ball = ball(r, (z, x));
+        for side in [x, -x] {
+            // what stands past `g` along `side`
+            let corner = Point3::ORIGIN + side * g - (z + side.cross(z)) * (2.0 * r);
+            let at = Frame::new(corner, side, z).unwrap();
+            let sides = [4.0 * r, 4.0 * r, 2.0 * r].map(Length::from_mm);
+            let tool = made::block(&at, sides, &Document::default());
+            let pair = [&ball, &tool.unwrap().body];
+            let cap = PI * (r - g) * (r - g) * (2.0 * r + g) / 3.0;
+            let name = format!("wall past {side:?}");
+            bad.extend(holds_to(1e-12, &name, pair, BooleanOp::Intersect, cap));
+            let rest = 4.0 * PI * r * r * r / 3.0 - cap;
+            bad.extend(holds_to(1e-12, &name, pair, BooleanOp::Subtract, rest));
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));

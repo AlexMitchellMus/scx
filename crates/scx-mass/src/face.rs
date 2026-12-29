@@ -39,8 +39,9 @@
 //! - A trim beside a pole turns `u` half a round in about its distance from it, and its own `u`
 //!   there is known no better than the coordinates' rounding over that distance. `G` from a base
 //!   far off is a whole meridian's flux, so it carries that rounding into the integral, however
-//!   fine the steps. Where that is over the accuracy asked, `G` is taken from the pole ([`poles`]):
-//!   it goes to nothing with the distance, and the turn no longer counts (PF11784).
+//!   fine the steps. Where that is over the accuracy asked, `G` beside a pole over the trims is taken
+//!   from it ([`pole_over`]): it goes to nothing with the distance, and the turn no longer counts
+//!   (PF11784). Beside a pole under them it does from the lowest trim already.
 
 use scx_brep::pcurve::gap_work;
 use scx_brep::{EdgeShape, Entity, Face, FaceId, UseGeom};
@@ -296,39 +297,56 @@ fn reduce(x: f64, period: Option<f64>) -> f64 {
     }
 }
 
-/// The surface's poles, the lower and the upper in `v`, that a trim passes so close by that the
-/// rounding of its own `u` there is over the accuracy `held`: `u` is an angle about the pole read from
-/// coordinates of the size `far`, so it rounds at theirs over the distance. A trim through a pole is
-/// not beside it: the loop ends there and starts anew.
+/// The surface's pole over all the trims, whose highest is at `top`, if one passes so close by it
+/// that the rounding of its own `u` there is over the accuracy `held`: `u` is an angle about the pole
+/// read from coordinates of the size `far`, so it rounds at theirs over the distance. A trim through a
+/// pole is not beside it: the loop ends there and starts anew.
 ///
-/// Which poles are named moves only where the work falls ([`crate::bands`]).
+/// Whether it is named moves only where the work falls ([`crate::bands`]).
 // perf: a surface point at each of a curved trim's samples, on a surface with a pole alone, and
 // more only where a trim may come near one between two of them.
-fn poles(
+fn pole_over(
     surface: &Surface,
     pieces: &[Piece<'_>],
     sampled: &[(Vec<(f64, Point2)>, f64)],
-    far: f64,
-    held: f64,
+    top: f64,
+    (far, held): (f64, f64),
     meter: &mut Meter<'_>,
-) -> Result<[Option<f64>; 2], Fail> {
-    let mut out = [None; 2];
+) -> Result<Option<f64>, Fail> {
     let near = gamma(PCURVE_ROUNDINGS) * far / held;
-    for pole in pole_points(surface).into_iter().flatten() {
-        let (v, point) = pole;
+    for (v, point) in pole_points(surface).into_iter().flatten() {
+        if v < top {
+            continue;
+        }
         for (p, (pts, _)) in pieces.iter().zip(sampled) {
-            if p.straight() || !beside_pole(surface, p, pts, point, near, meter)? {
-                continue;
+            if !p.straight() && beside_pole(surface, p, pts, point, near, meter)? {
+                return Ok(Some(v));
             }
-            let over = pts.iter().all(|(_, q)| q.y <= v);
-            let side = usize::from(over);
-            if let Some(o) = out.get_mut(side) {
-                *o = Some(v);
-            }
-            break;
         }
     }
-    Ok(out)
+    Ok(None)
+}
+
+/// The path of a collapsed edge's use that runs level beside its pole, on the pole's own line: the
+/// edge is that point, however far off its pcurve was laid (a Boolean lays it through a vertex that
+/// stands within the resolution of the pole, and the disc between them is the face's). `None` where
+/// it is on the line, or runs along `v`.
+fn on_the_pole<'a>(surface: &Surface, p: &Piece<'a>) -> Option<Piece<'a>> {
+    let (s, e) = (p.start(), p.end());
+    if s.y != e.y || s.x == e.x {
+        return None;
+    }
+    let poles = pole_points(surface).into_iter().flatten().map(|(v, _)| v);
+    let v = poles.min_by(|a, b| (a - s.y).abs().total_cmp(&(b - s.y).abs()))?;
+    (v != s.y).then_some(Piece {
+        path: Path::Segment {
+            a: Point2::new(s.x, v),
+            d: Vec2::new(e.x - s.x, 0.0),
+        },
+        lo: 0.0,
+        hi: 1.0,
+        strip: None,
+    })
 }
 
 /// The `v` and the place of each of the surface's collapsed `v` lines.
@@ -509,7 +527,7 @@ fn pieces_over<'a>(
             let UseGeom::Pcurve { curve, interval } = u.geom() else {
                 continue;
             };
-            curves.push(Piece {
+            let piece = Piece {
                 path: Path::Curve {
                     curve: match trims.next() {
                         Some(Some(moved)) => moved,
@@ -523,7 +541,12 @@ fn pieces_over<'a>(
                 lo: interval.min(),
                 hi: interval.max(),
                 strip: strip(u),
-            });
+            };
+            let level = match u.edge().shape() {
+                EdgeShape::Collapsed => on_the_pole(face.surface(), &piece),
+                EdgeShape::Curve { .. } => None,
+            };
+            curves.push(level.unwrap_or(piece));
         }
         let (mut wind_u, mut wind_v) = (0.0, 0.0);
         for (i, p) in curves.iter().enumerate() {
@@ -3670,11 +3693,9 @@ fn attempt(
         .collect();
     let base = base_v(surface, &extents);
     let far = reachable_far(bbox.min(), bbox.max());
-    let [under, over] =
-        poles(surface, &pieces, &sampled, far, held, meter).map_err(|f| fail(at, f))?;
-    let base = under.unwrap_or(base);
-    // The inner integrals run from the poles, so the face's range does.
-    let v_lo = under.map_or(v_lo, |v| v_lo.min(v));
+    let over =
+        pole_over(surface, &pieces, &sampled, v_hi, (far, held), meter).map_err(|f| fail(at, f))?;
+    // The inner integrals run from the pole, so the face's range does.
     let v_hi = over.map_or(v_hi, |v| v_hi.max(v));
     let (size, reference, sides) = if let Some((s, d)) = native {
         local_scale(s, d, [(u_lo, u_hi), (v_lo.min(base), v_hi.max(base))])
