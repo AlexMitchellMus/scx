@@ -2346,6 +2346,7 @@ dependencies = [
  "scx-planar",
  "scx-profile",
  "scx-record",
+ "scx-stitch",
  "scx-surface",
  "scx-taper",
 ]
