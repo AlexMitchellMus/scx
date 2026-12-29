@@ -502,6 +502,68 @@ fn a_torus_box_with_all_cut_curves_rounded_builds() {
     all_curves(&b, edges);
 }
 
+/// All sixteen cut curves rounded, the uprights left sharp, over the sizes: row `PF11522`. Two
+/// rounds meet past the upright between them, in the plane at 45 degrees, where one ball touches
+/// the torus and both walls. Their traces ran short of it where the tangents' estimate fell just
+/// inside the trace's reach (15.25 to 15.7 at 0.5), and where the rails turn along each other by
+/// the largest size with a mitre, `(25 - r) / sqrt 2 - r` (16.8 of 16.824). The rib between them
+/// leaves the upright toward the torus; a march set off along the chord went the other way where
+/// the rib ends lower than it starts (at 0.5 from 16 on). The volumes are an integral of the ball
+/// rolled along one wall as far as that plane, sixteen times over.
+fn at_every_size(proofs: Proofs, sizes: &[(f64, f64, f64)]) {
+    for &(half, r, truth) in sizes {
+        let b = body_of(half);
+        let edges = edges_at(&b, &picks_of(half).0);
+        assert_eq!(edges.len(), 16);
+        let ask = scx_blend::BlendAsk {
+            edges,
+            size: scx_blend::Size::Radius(mm(r)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        let done = with_proofs(proofs, |cx| {
+            scx_blend::blend_with(&b, &[ask], &scx_blend::BlendOptions::default(), cx)
+        });
+        let body = done
+            .map_err(|e| format!("half {half}, r {r}: {e}"))
+            .unwrap()
+            .done
+            .body;
+        let report = with_cx(|cx| scx_check::check(&body, cx, Scope::Full).unwrap());
+        assert!(report.is_clean(), "half {half}, r {r}: {report:?}");
+        assert_eq!(report.class, Class::Solid);
+        let v = vol(&body);
+        assert!(
+            (v - truth).abs() < 2e-8 * truth,
+            "half {half}, r {r}: {v} against {truth}"
+        );
+    }
+}
+
+#[test]
+fn a_torus_box_s_cut_curves_round_at_every_size_with_a_mitre() {
+    let sizes = [
+        (15.25, 0.5, 8_329.913_189),
+        (15.4, 0.25, 8_196.306_867),
+        (15.4, 0.5, 8_190.848_912),
+        (15.5, 1.0, 8_065.802_674),
+        (15.7, 0.5, 7_894.699_335),
+        (16.35, 0.75, 7_166.405_652),
+        (16.8, 0.5, 6_655.562_698),
+        (16.81, 0.5, 6_643.447_436),
+    ];
+    at_every_size(Proofs::Sample, &sizes);
+}
+
+#[test]
+fn a_torus_box_s_cut_curves_round_at_every_size_with_proofs() {
+    let sizes = [
+        (15.4, 0.5, 8_190.848_912),
+        (16.55, 0.25, 6_966.045_113),
+        (16.81, 0.5, 6_643.447_436),
+    ];
+    at_every_size(Proofs::Prove, &sizes);
+}
+
 /// The same in a mirror, its curves asked for in the other order: every rib's rounds change
 /// sides and each turn's branch may be read from its other end. The rib leaves its side point
 /// 90.6 degrees off the chord to the rails' crossing (89.4 the other way), so its way there is

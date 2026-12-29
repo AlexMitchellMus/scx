@@ -136,8 +136,9 @@ fn rounding(o: Point3, size: f64) -> f64 {
 }
 
 /// [`ball_foot`] on the faces' surfaces `s` and B's share of the support `support_b`, in the
-/// frame centred at `near`.
-fn ball_on(
+/// frame centred at `near`. The trace asks it too, before there are rails, how far past a concave
+/// corner they cross (row PF11522).
+pub(crate) fn ball_on(
     s: [&Surface; 3],
     support_b: &Surface,
     r: f64,

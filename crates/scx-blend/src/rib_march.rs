@@ -2757,6 +2757,29 @@ fn heading(
     })
 }
 
+/// The way the curve of `a` and `b` leaves `ends[0]` into the band of the round `a` between its
+/// rails, `round`, on its way to `ends[1]` ([`heading`], for a trace of another kind): `None` where
+/// no band is read, or an end has no state, and the chord is all there is to go by.
+pub(crate) fn way_into(
+    [a, b]: [&Surface; 2],
+    dom: [Option<Extent2d>; 2],
+    ends: [(Point3, [Point2; 2]); 2],
+    tol: f64,
+    reach: f64,
+    round: &Extent2d,
+) -> Option<Vec3> {
+    let pair = Pair {
+        s: [a, b],
+        dom,
+        tol,
+        fin: None,
+    };
+    let [(_, from), (_, to)] = ends;
+    let (from, to) = (pair.state(from)?, pair.state(to)?);
+    let (way, strip) = heading(&pair, Some(round), &from, &to, reach)?;
+    strip.map(|_| way)
+}
+
 /// The band a rib of a round keeps to (review CAA1): the round's section parameter `k`
 /// between the rails its two ends stand on, `lo` at the start's and `hi` at the far end's,
 /// unwrapped there, and the allowance across it, in parameter.

@@ -155,7 +155,7 @@ fn march_past(
         sampled: run.sampled,
         exits: run.exits,
         exit_past_end: run.exit_past_end,
-        to_crossing: [0.0; 2],
+        to_crossing: [super::Past::default(); 2],
         fold: run.fold,
         rim: run.rim,
         on_meeting: run.on_meeting,

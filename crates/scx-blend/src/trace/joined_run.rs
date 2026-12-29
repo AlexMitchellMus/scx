@@ -426,7 +426,7 @@ fn march_joined(
             .or_else(|| at_seam.then_some(Owed::TraceAtSeam)),
         exits: first.exits,
         exit_past_end: first.exit_past_end,
-        to_crossing: [0.0; 2],
+        to_crossing: [super::Past::default(); 2],
         fold: first.fold,
         rim: on_rim,
         on_meeting: first.on_meeting,
