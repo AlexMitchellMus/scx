@@ -189,7 +189,7 @@ pub(crate) const fn unproved(e: &GapError) -> Result<(), BooleanError> {
 /// # Errors
 ///
 /// As [`unproved`].
-fn proved(
+pub(crate) fn proved(
     curve: &Curve,
     run: Extent1d,
     surface: &Surface,

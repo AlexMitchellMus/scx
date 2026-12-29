@@ -163,6 +163,17 @@ fn a_tapered_boss_drawn_longer_over_its_smooth_foot() {
     }
 }
 
+/// The tool's seam elsewhere on the wall than the boss's own (row PF8744): the seam runs over the
+/// smooth foot's rim inside it, where neither body has a corner.
+#[test]
+fn a_boss_drawn_longer_with_its_seam_turned_over_its_smooth_foot() {
+    for draft in [0.0, 5.0] {
+        for turn in [5.0, 40.0] {
+            boss(Wall { r: 11.5, draft }, Round::Smooth(6.0), turn);
+        }
+    }
+}
+
 /// Controls: a straight boss, and a circular foot with the tool's seam away from the boss's.
 #[test]
 fn a_boss_drawn_longer_over_a_foot_that_always_built() {
