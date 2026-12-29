@@ -231,7 +231,7 @@ fn overlap(curve: &Curve, span: Extent1d, way: Extent1d, slack: f64) -> bool {
 
 /// `over` of `curve` in pieces, each with the price of its derivative's enclosure: a NURBS curve is cut
 /// at its knots, so many spans a piece as make 256 products of its order, one at least; any other curve
-/// is one piece.
+/// is one piece, at a unit.
 pub(crate) fn cells(
     curve: &Curve,
     [lo, hi]: [f64; 2],
@@ -251,7 +251,14 @@ pub(crate) fn cells(
         let next = knots.partition_point(|k| *k <= at);
         let to = knots.get(next + spans - 1).map_or(hi, |k| k.min(hi));
         let from = std::mem::replace(&mut at, to);
-        Some(([from, to], spans.saturating_mul(own).div_ceil(64) as u64))
+        Some((
+            [from, to],
+            if knots.is_empty() {
+                1
+            } else {
+                spans.saturating_mul(own).div_ceil(64) as u64
+            },
+        ))
     })
 }
 

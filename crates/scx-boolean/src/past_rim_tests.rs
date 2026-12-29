@@ -447,9 +447,12 @@ fn a_dense_curve_is_read_in_paid_cells() {
     assert!(matches!(d, Err(BooleanError::Cancelled)), "{d:?}");
     assert_eq!(seen.len(), 100);
     // a curve with no knots is one cell, a repeated knot is passed, and no range has no cell
-    assert_eq!(cells(&circle(), [0.0, 1.0]).count(), 1);
-    let twice = KnotVector::new(1, vec![0.0, 0.0, 0.5, 0.5, 1.0, 1.0]).unwrap();
-    let points = [0.0, 1.0, 1.0, 2.0].map(|x| [x, 0.0, 0.0]).to_vec();
+    assert_eq!(
+        cells(&circle(), [0.0, 1.0]).collect::<Vec<_>>(),
+        [([0.0, 1.0], 1)]
+    );
+    let twice = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap();
+    let points = [0.0, 0.5, 1.0, 1.5, 2.0].map(|x| [x, 0.0, 0.0]).to_vec();
     let twice = Curve::Nurbs(Arc::new(
         scx_nurbs::NurbsCurve::new(twice, points, None).unwrap(),
     ));
