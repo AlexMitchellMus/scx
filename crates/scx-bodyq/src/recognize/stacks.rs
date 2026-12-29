@@ -2,8 +2,9 @@
 //! [`hole_stacks`]: the bores that line up through two or more touching bodies (research 74
 //! §2.3, §33, BW6; the pin's `eval::hole_stacks::stacks`).
 //!
-//! Round holes whose axes sit within `axis_tolerance` of one line form one line of holes;
-//! along it, runs of bores whose extents sit within `touching` of each other are stacks, one
+//! Two round holes meet when each one's axis sits within `axis_tolerance` of the other's and
+//! their extents sit within `touching` of each other. That is read from the two alone, whatever
+//! other holes there are, and runs of holes that meet one another are stacks, one
 //! layer per body's stretch (a counterbore and its through hole are one layer, of their
 //! narrowest opening), and a stack needs two bodies. A slot joins the line of any round hole
 //! that runs through it; slots that no round hole runs through stack on the axis through the
@@ -52,7 +53,7 @@ pub struct Options {
 
 impl Options {
     /// The largest gap between the layers of one stack (`touching`, at least 0) and the
-    /// largest offset between the axes of one line of holes (`axis_tolerance`, above 0).
+    /// largest offset between the axes of two holes that meet (`axis_tolerance`, above 0).
     ///
     /// # Errors
     ///
@@ -205,10 +206,8 @@ pub struct Stacks {
 struct Line {
     point: Vec3,
     axis: Vec3,
-    /// The point and axis its members' extents are held against each other along, either way
-    /// round: they do not depend on which of the round holes comes first.
-    frame: (Vec3, Vec3),
-    members: Vec<usize>,
+    /// The bores that hang together, each run by itself.
+    runs: Vec<Vec<usize>>,
 }
 
 /// A bore's reference: body and index.
@@ -355,6 +354,24 @@ pub fn stack_bores(
         meter.exact()?;
         Ok(one_line_exact(a, b, o.axis_tolerance))
     };
+    // `parent` holds the lines of round holes, `runs` those of a line that hang together: a pair is
+    // joined there by what the two are and nothing else, so another hole, the order or the way
+    // round an axis is given adds no pair and takes none away. The frames only find the pairs.
+    let mut runs = parent.clone();
+    let mut compare = |i: usize, j: usize, meter: &mut Meter<'_>| -> Result<(), BodyqError> {
+        if union_find::root(&mut runs, i) == union_find::root(&mut runs, j)
+            || !on_one_line(i, j, meter)?
+        {
+            return Ok(());
+        }
+        union_find::join(&mut parent, i, j);
+        if let Some((a, b)) = bore(i).zip(bore(j))
+            && touches(a, b, o.touching, meter)?
+        {
+            union_find::join(&mut runs, i, j);
+        }
+        Ok(())
+    };
     let mut lines = Lines::of(&near, centre, o.axis_tolerance, &mut meter)?;
     for (few, many) in std::mem::take(&mut lines.pairs) {
         for at in 0..lines.ways.get(few).map_or(0, |w| w.members.len()) {
@@ -367,17 +384,15 @@ pub fn stack_bores(
                     continue;
                 }
                 meter.tick()?;
-                if on_one_line(i, j, &mut meter)? {
-                    union_find::join(&mut parent, i, j);
-                }
+                compare(i, j, &mut meter)?;
             }
         }
     }
     for &i in &footless {
         for &j in &rounds {
             meter.tick()?;
-            if i != j && on_one_line(i, j, &mut meter)? {
-                union_find::join(&mut parent, i, j);
+            if i != j {
+                compare(i, j, &mut meter)?;
             }
         }
     }
@@ -389,13 +404,15 @@ pub fn stack_bores(
             continue;
         };
         let (p, axis) = (first.point.to_vec(), canonical(*first.axis));
-        let least = members.iter().filter_map(|&i| bore(i)).min_by(|a, b| {
-            let (a, b) = (place(a), place(b));
-            let by = a.iter().zip(&b).map(|(a, b)| a.total_cmp(b));
-            by.fold(Ordering::Equal, Ordering::then)
-        });
-        let frame = least.map_or((p, axis), |l| (l.point.to_vec(), canonical(*l.axis)));
         let mut members = members;
+        // The runs again, by place among the members: a slot may be on two lines and hold together
+        // what it meets on each.
+        let mut held: Vec<usize> = Vec::with_capacity(members.len());
+        let mut first_of: BTreeMap<usize, usize> = BTreeMap::new();
+        for (k, &m) in members.iter().enumerate() {
+            let root = union_find::root(&mut runs, m);
+            held.push(*first_of.entry(root).or_insert(k));
+        }
         for &s in &slots {
             meter.tick()?;
             if let Some(sl) = bore(s)
@@ -404,26 +421,39 @@ pub fn stack_bores(
             {
                 // The slot joins the line only where a round bore could actually run with
                 // it: a bore far along the axis never reaches the slot's stretch.
-                let st = extent(sl, p, axis);
-                let near = members.iter().any(|&m| {
-                    bore(m).is_some_and(|b| {
-                        let (m0, m1) = extent(b, p, axis);
-                        m0 <= st.1 + o.touching && st.0 <= m1 + o.touching
-                    })
-                });
+                let own = members.len();
+                held.push(own);
+                let mut near = false;
+                for (k, &m) in members.iter().enumerate() {
+                    meter.tick()?;
+                    if union_find::root(&mut held, k) != union_find::root(&mut held, own)
+                        && let Some(b) = bore(m)
+                        && touches(sl, b, o.touching, &mut meter)?
+                    {
+                        near = true;
+                        union_find::join(&mut held, k, own);
+                    }
+                }
                 if near {
                     members.push(s);
                     if let Some(x) = threaded.get_mut(s) {
                         *x = true;
                     }
+                } else {
+                    held.pop();
                 }
             }
         }
+        let places: Vec<usize> = (0..members.len()).collect();
+        let runs = groups(&mut held, &places).into_iter().map(|run| {
+            let of = run.iter().filter_map(|&k| members.get(k).copied());
+            of.collect()
+        });
+        let runs = runs.collect();
         lines.push(Line {
             point: p,
             axis,
-            frame,
-            members,
+            runs,
         });
     }
     // Slots that no round hole runs through, on one centre line: the axis through the middle
@@ -471,12 +501,14 @@ pub fn stack_bores(
                 let mid = lo / 2.0 + hi / 2.0;
                 let point = first.point.to_vec() + *sa.along * mid;
                 let axis = canonical(*first.axis);
-                lines.push(Line {
-                    point,
-                    axis,
-                    frame: (point, axis),
-                    members: std::mem::take(&mut run),
-                });
+                let runs = slot_runs(
+                    &std::mem::take(&mut run),
+                    &bore,
+                    (point, axis),
+                    o,
+                    &mut meter,
+                )?;
+                lines.push(Line { point, axis, runs });
                 lo = f64::NEG_INFINITY;
                 hi = f64::INFINITY;
             }
@@ -488,67 +520,43 @@ pub fn stack_bores(
             let mid = lo / 2.0 + hi / 2.0;
             let point = first.point.to_vec() + *sa.along * mid;
             let axis = canonical(*first.axis);
-            lines.push(Line {
-                point,
-                axis,
-                frame: (point, axis),
-                members: run,
-            });
+            let runs = slot_runs(&run, &bore, (point, axis), o, &mut meter)?;
+            lines.push(Line { point, axis, runs });
         }
     }
-    // Along each line, runs of extents that sit within `touching`, one layer per body's
-    // stretch: a clevis around its lug gives two layers of one body.
+    // Each run, one layer per body's stretch: a clevis around its lug gives two layers of one body.
     let mut in_stack = vec![false; refs.len()];
     let mut out = Vec::new();
     for line in &lines {
-        let mut pieces: Vec<([End; 2], usize)> = Vec::new();
-        for &m in &line.members {
-            if let Some(h) = bore(m) {
-                pieces.push((ends(h, line.frame.0, line.frame.1), m));
+        for run in line.runs.iter().filter(|run| run.len() > 1) {
+            // The layers are in the order of their ends along the least of the run's own round
+            // holes, and go the line's own way.
+            let rounds = run
+                .iter()
+                .filter_map(|&m| bore(m).filter(|b| b.slot.is_none()));
+            let least = rounds.map(|b| (place(b), b)).min_by(|(a, _), (b, _)| {
+                let by = a.iter().zip(b).map(|(a, b)| a.total_cmp(b));
+                by.fold(Ordering::Equal, Ordering::then)
+            });
+            let (from, way) = least.map_or((line.point, line.axis), |(_, l)| {
+                (l.point.to_vec(), canonical(*l.axis))
+            });
+            let mut pieces: Vec<Laid> = Vec::with_capacity(run.len());
+            for &m in run {
+                let Some(h) = bore(m) else { continue };
+                let [first, last] = ends(h, from, way, &mut meter)?;
+                pieces.push(if way.dot(line.axis) < 0.0 {
+                    ([last.turned(), first.turned()], m)
+                } else {
+                    ([first, last], m)
+                });
             }
-        }
-        let in_order = |(a, m): &([End; 2], usize), (b, n): &([End; 2], usize)| {
-            let ends = a.iter().zip(b).map(|(a, b)| a.total_cmp(b));
-            ends.fold(Ordering::Equal, Ordering::then).then(m.cmp(n))
-        };
-        pieces.sort_by(in_order);
-        // Two bores meet where the one's first end is no more than `touching` past the other's
-        // last, so a run reaches as far as the furthest of its last ends.
-        let mut runs: Vec<Vec<([End; 2], usize)>> = Vec::new();
-        let mut reach_end: Option<End> = None;
-        for piece in pieces {
-            let [from, to] = piece.0;
-            match (runs.last_mut(), &mut reach_end) {
-                (Some(run), Some(end)) if from.past(end) <= o.touching => {
-                    run.push(piece);
-                    if end.total_cmp(&to).is_lt() {
-                        *end = to;
-                    }
-                }
-                _ => {
-                    runs.push(vec![piece]);
-                    reach_end = Some(to);
-                }
-            }
-        }
-        // The layers go the line's own way, which may be the other one.
-        if line.frame.1.dot(line.axis) < 0.0 {
-            runs.reverse();
-            for run in &mut runs {
-                for ([from, to], _) in run.iter_mut() {
-                    (*from, *to) = (to.turned(), from.turned());
-                }
-                run.sort_by(in_order);
-            }
-        }
-        let extent_of = |&(_, m): &([End; 2], usize)| {
-            let (t0, t1) = extent(bore(m)?, line.point, line.axis);
-            Some((t0, t1, m))
-        };
-        let runs = runs
-            .iter()
-            .map(|run| run.iter().filter_map(extent_of).collect::<Vec<_>>());
-        for run in runs {
+            pieces.sort_by(in_order);
+            let extents = pieces.iter().filter_map(|&(_, m)| {
+                let (t0, t1) = extent(bore(m)?, line.point, line.axis);
+                Some((t0, t1, m))
+            });
+            let run: Vec<(f64, f64, usize)> = extents.collect();
             let mut layers: Vec<(Layer, Vec<usize>)> = Vec::new();
             for (t0, t1, m) in &run {
                 let (Some(h), Some(&(body, bi))) = (bore(*m), refs.get(*m)) else {
@@ -647,6 +655,50 @@ pub fn stack_bores(
         })
         .collect();
     Ok(Stacks { stacks: out, lone })
+}
+
+/// A bore's ends along a line, and which bore it is.
+type Laid = ([End; 2], usize);
+
+fn in_order((a, m): &Laid, (b, n): &Laid) -> Ordering {
+    let ends = a.iter().zip(b).map(|(a, b)| a.total_cmp(b));
+    ends.fold(Ordering::Equal, Ordering::then).then(m.cmp(n))
+}
+
+/// The runs of slots on one centre line, along the `frame` they share: a run reaches as far as the
+/// furthest of its last ends, and the next slot is of it where it begins no more than `touching`
+/// past that.
+fn slot_runs<'b>(
+    slots: &[usize],
+    bore: &impl Fn(usize) -> Option<&'b Bore>,
+    frame: (Vec3, Vec3),
+    o: &Options,
+    meter: &mut Meter<'_>,
+) -> Result<Vec<Vec<usize>>, BodyqError> {
+    let mut pieces: Vec<Laid> = Vec::with_capacity(slots.len());
+    for &m in slots {
+        if let Some(h) = bore(m) {
+            pieces.push((ends(h, frame.0, frame.1, meter)?, m));
+        }
+    }
+    pieces.sort_by(in_order);
+    let mut runs: Vec<Vec<usize>> = Vec::new();
+    let mut reach_end: Option<End> = None;
+    for ([from, to], m) in pieces {
+        match (runs.last_mut(), &mut reach_end) {
+            (Some(run), Some(end)) if from.past(end) <= o.touching => {
+                run.push(m);
+                if end.total_cmp(&to).is_lt() {
+                    *end = to;
+                }
+            }
+            _ => {
+                runs.push(vec![m]);
+                reach_end = Some(to);
+            }
+        }
+    }
+    Ok(runs)
 }
 
 /// The extent a bore's wall reaches along its axis.
@@ -1081,17 +1133,22 @@ impl End {
 }
 
 /// The [`extent`] of a bore along `axis`, measured from `p`, each end let out by what the bore's
-/// coordinates may be off by, as decimals are: a few last places, and never more than
-/// [`End::OFF`]. Being in the ends, it is in their order too, and which of two bores with one
+/// own coordinates may be off by, as decimals are: a few last places of them, wherever `p` is, and
+/// never more than [`End::OFF`]. Being in the ends, it is in their order too, and which of two bores with one
 /// extent comes first decides nothing. Where rounding would tell by more than that, an end is
 /// worked out exactly and rounded once, into two numbers.
-fn ends(h: &Bore, p: Vec3, axis: Vec3) -> [End; 2] {
-    let long = norm(h.point.to_vec() - p) + h.t[0].abs().max(h.t[1].abs());
-    let off = 1e-15 * long;
-    if off <= End::OFF || !finite(h) || !p.is_finite() {
+///
+/// Turning `axis` round, or `h`, gives the same two ends to the bit, each negated and in the other's
+/// place where `axis` is turned.
+fn ends(h: &Bore, p: Vec3, axis: Vec3, meter: &mut Meter<'_>) -> Result<[End; 2], BodyqError> {
+    let deep = h.t[0].abs().max(h.t[1].abs());
+    let off = (1e-15 * (norm(h.point.to_vec()) + deep)).min(End::OFF);
+    let rounding = 1e-15 * (norm(h.point.to_vec() - p) + deep);
+    if rounding <= End::OFF || !finite(h) || !p.is_finite() {
         let (t0, t1) = extent(h, p, axis);
-        return [End::new(t0, -off), End::new(t1, off)];
+        return Ok([End::new(t0, -off), End::new(t1, off)]);
     }
+    meter.exact()?;
     let along = expansion::vec3(axis);
     let base = expansion::dot3(&expansion::difference3(h.point, p.to_point()), &along);
     let share = expansion::dot3(&expansion::vec3(*h.axis), &along);
@@ -1112,13 +1169,51 @@ fn ends(h: &Bore, p: Vec3, axis: Vec3) -> [End; 2] {
     } else {
         h.t
     };
-    [end(t0, -End::OFF), end(t1, End::OFF)]
+    Ok([end(t0, -off), end(t1, off)])
 }
 
-/// A round bore's place, in numbers to order bores by.
+/// Whether the extents of two bores on one line sit within `touching` of each other, measured from
+/// either one's point along its axis: two that lean part by a little more along the one than along
+/// the other, and the nearer counts. The points, axes and allowances are the two bores' own, and
+/// which is named first or turned round changes none of them.
+fn touches(a: &Bore, b: &Bore, touching: f64, meter: &mut Meter<'_>) -> Result<bool, BodyqError> {
+    for (own, other) in [(a, b), (b, a)] {
+        let (p, axis) = (own.point.to_vec(), *own.axis);
+        // Rounded, where the gap clears `touching` by more than its rounding and what the ends may
+        // be let out by.
+        let (from, to) = extent(own, p, axis);
+        let (other_from, other_to) = extent(other, p, axis);
+        let gap = (other_from - to).max(from - other_to);
+        let Vec3 { x, y, z } = other.point.to_vec() - p;
+        let size = [
+            x, y, z, own.t[0], own.t[1], other.t[0], other.t[1], touching,
+        ];
+        let doubt = 3.0 * End::OFF + ROUNDING * size.iter().map(|x| x.abs()).sum::<f64>();
+        if gap + doubt <= touching {
+            return Ok(true);
+        }
+        if gap - doubt > touching {
+            continue;
+        }
+        let [from, to] = ends(own, p, axis, meter)?;
+        let [other_from, other_to] = ends(other, p, axis, meter)?;
+        if other_from.past(&to) <= touching && from.past(&other_to) <= touching {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// A round bore's place, in numbers to order bores by: the same whichever way round its axis is
+/// given, and whatever the signs of its zeros.
 fn place(b: &Bore) -> [f64; 8] {
-    let (p, a) = (b.point, *b.axis);
-    [p.x, p.y, p.z, a.x, a.y, a.z, b.t[0], b.t[1]]
+    let (p, a) = (b.point, canonical(*b.axis));
+    let [t0, t1] = if a.dot(*b.axis) < 0.0 {
+        [-b.t[1], -b.t[0]]
+    } else {
+        b.t
+    };
+    [p.x, p.y, p.z, a.x, a.y, a.z, t0, t1].map(|x| x + 0.0)
 }
 
 /// Whether two round bores are on one line: their axes part by no more than `tol` over the longer
