@@ -15,7 +15,7 @@
 )]
 
 use scx_dxf::{
-    ArcPieces, NoArc, WirePlacement, arc_pieces, bulge_middle, circle_pieces, object_frame,
+    ArcPieces, NoArc, Turn, WirePlacement, arc_pieces, bulge_middle, circle_pieces, object_frame,
 };
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
@@ -26,6 +26,34 @@ use scx_planar::wire3d::{MEET, arc_from_3_points};
 const UP: Frame = Frame::WORLD;
 /// `f64::MAX` modulo 360.
 const MAX_PAST_TURNS: f64 = 128.0;
+
+#[test]
+fn a_turn_keeps_the_sweep_and_the_gap_between_the_written_angles() {
+    for angles in [[0.0, 360.0], [360.0, 0.0], [0.0, 720.0]] {
+        let turn = Turn::of(angles).unwrap();
+        assert!(turn.is_whole());
+        assert_eq!((turn.from, turn.sweep, turn.left_out), (0.0, 360.0, 0.0));
+    }
+
+    let across_zero = Turn::of([350.0, 10.0]).unwrap();
+    assert!(!across_zero.is_whole());
+    assert_eq!(
+        (across_zero.from, across_zero.sweep, across_zero.left_out),
+        (350.0, 20.0, 340.0)
+    );
+    assert_eq!(Turn::of([10.0, 10.0]), None);
+}
+
+#[test]
+fn a_gap_too_small_to_change_the_sweep_still_rules_out_a_whole_turn() {
+    let gap = 1.0e-14;
+    let short = Turn::of([360.0, gap]).unwrap();
+    let long = Turn::of([gap, 360.0]).unwrap();
+    assert_eq!(short.sweep, gap);
+    assert_eq!(long.sweep, 360.0);
+    assert_eq!(long.left_out, gap);
+    assert!(!long.is_whole());
+}
 
 fn p3(x: f64, y: f64, z: f64) -> Point3 {
     Point3::new(x, y, z)
