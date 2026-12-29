@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The three independent resource references of a reading (QIF 3.0, issue 2426).
 
-use super::{At, BTreeSet, ReadError, Reader, Skipped, Wrong, id};
+use super::{At, BTreeSet, ReadError, Reader, Skipped, Work, id};
 use crate::read::xml;
 
 /// A device in this document's `MeasurementResources/MeasurementDevices`.
@@ -31,6 +31,9 @@ pub enum ResourceError {
     Missing(u32),
     /// The number identifies something other than the required kind.
     WrongKind(u32),
+    /// The number has a target of the required kind, and another device, process,
+    /// characteristic or part of the results has the same number. None was chosen.
+    Ambiguous(u32),
     /// The reference names another document. No local lookup was made.
     External {
         /// Local number of the external document.
@@ -38,13 +41,25 @@ pub enum ResourceError {
         /// The number in that document (`xId`).
         id: u32,
     },
+    /// The reference names another document by a number that `ExternalQIFReferences` does
+    /// not list.
+    UnlistedDocument(u32),
     /// An invalid reference or a list member other than `Id`.
     Invalid,
     /// The list was present without any entries. QIF requires at least one.
     EmptyList,
     /// More than one list or more than one process reference. None was chosen.
     Repeated,
+    /// Readings that share an item each repeat its permitted devices and what is wrong with
+    /// them. Together these copies take more bytes than
+    /// [`Limits::work`](crate::read::Limits::work), so this reading has no list of them.
+    Limit,
 }
+
+/// The sections of the two tables. A fault in their numbers makes a link unreadable, never the
+/// readings.
+pub(super) const SECTIONS: [&str; 2] =
+    ["MeasurementResources", "ManufacturingProcessTraceabilities"];
 
 /// The head of the QIF 3.0 substitution group and its members, including the
 /// substitutions for `CMM` and `ManualMeasurementDevice` (`QIFMeasurementResources`).
@@ -83,29 +98,47 @@ pub(super) fn is_device(name: &str) -> bool {
 pub(super) struct Tables {
     devices: BTreeSet<u32>,
     processes: BTreeSet<u32>,
+    /// The numbers that two of them have.
+    twice: BTreeSet<u32>,
+    /// The bytes of the copies of permitted devices, counted apart from the reader's work so
+    /// that they take no reading.
+    copies: Work,
 }
 
 impl Tables {
-    pub(super) fn read(root: At<'_, '_>) -> Result<Self, Wrong> {
-        let mut devices = BTreeSet::new();
-        if let Some(resources) = root.only("MeasurementResources")?
-            && let Some(list) = resources.only("MeasurementDevices")?
+    pub(super) fn read(root: At<'_, '_>, most: usize) -> Self {
+        let section = |name: &'static str| {
+            root.children()
+                .filter(move |e| e.name() == name)
+                .flat_map(At::children)
+        };
+        let [resources, traceabilities] = SECTIONS;
+        let mut out = Self {
+            devices: BTreeSet::new(),
+            processes: BTreeSet::new(),
+            twice: BTreeSet::new(),
+            copies: Work::new(most),
+        };
+        // Of the resources only `MeasurementDevices` is kept.
+        let devices = section(resources).flat_map(At::children);
+        for number in devices
+            .filter(|e| is_device(e.name()))
+            .filter_map(At::number)
         {
-            devices.extend(
-                list.children()
-                    .filter(|e| is_device(e.name()))
-                    .filter_map(At::number),
-            );
+            if !out.devices.insert(number) {
+                out.twice.insert(number);
+            }
         }
-        let mut processes = BTreeSet::new();
-        if let Some(list) = root.only("ManufacturingProcessTraceabilities")? {
-            processes.extend(
-                list.children()
-                    .filter(|e| e.name() == "ManufacturingProcessTraceability")
-                    .filter_map(At::number),
-            );
+        for number in section(traceabilities)
+            .filter(|e| e.name() == "ManufacturingProcessTraceability")
+            .filter_map(At::number)
+        {
+            if out.devices.contains(&number) || !out.processes.insert(number) {
+                out.twice.insert(number);
+                out.processes.insert(number);
+            }
         }
-        Ok(Self { devices, processes })
+        out
     }
 }
 
@@ -113,14 +146,28 @@ impl Reader<'_, '_> {
     fn local(&self, link: At<'_, '_>, targets: &BTreeSet<u32>) -> Result<u32, ResourceError> {
         let number = id(link.text()).ok_or(ResourceError::Invalid)?;
         if let Some(other) = link.given("xId") {
-            return Err(ResourceError::External {
-                document: number,
-                id: id(other).ok_or(ResourceError::Invalid)?,
+            let id = id(other).ok_or(ResourceError::Invalid)?;
+            return Err(if self.others.contains_key(&number) {
+                ResourceError::External {
+                    document: number,
+                    id,
+                }
+            } else {
+                ResourceError::UnlistedDocument(number)
             });
         }
+        let tables = &self.resources;
+        let elsewhere = self.by_id.contains_key(&number);
         if targets.contains(&number) {
-            Ok(number)
-        } else if self.by_id.contains_key(&number) {
+            if elsewhere || tables.twice.contains(&number) {
+                Err(ResourceError::Ambiguous(number))
+            } else {
+                Ok(number)
+            }
+        } else if elsewhere
+            || tables.devices.contains(&number)
+            || tables.processes.contains(&number)
+        {
             Err(ResourceError::WrongKind(number))
         } else {
             Err(ResourceError::Missing(number))
@@ -128,37 +175,46 @@ impl Reader<'_, '_> {
     }
 
     pub(super) fn devices(
-        &self,
+        &mut self,
         owner: At<'_, '_>,
         role: ResourceRole,
         set: u32,
         measurement: u32,
         lost: &mut Vec<Skipped>,
     ) -> Option<Vec<DeviceId>> {
-        let mut report = |why| {
-            lost.push(Skipped::Resource {
-                set,
-                measurement,
-                role,
-                why,
-            });
+        let problem = |why| Skipped::Resource {
+            set,
+            measurement,
+            role,
+            why,
         };
         let list = owner
             .only("MeasurementDeviceIds")
-            .map_err(|_| report(ResourceError::Repeated))
+            .map_err(|_| lost.push(problem(ResourceError::Repeated)))
             .ok()??;
         if list.children().next().is_none() {
-            report(ResourceError::EmptyList);
+            lost.push(problem(ResourceError::EmptyList));
         }
+        let before = lost.len();
         let mut devices = Vec::new();
         for entry in list.children() {
-            if entry.name() != "Id" {
-                report(ResourceError::Invalid);
-                continue;
+            let link = if entry.name() == "Id" {
+                self.local(entry, &self.resources.devices)
+            } else {
+                Err(ResourceError::Invalid)
+            };
+            // Only an item is read again for each reading that names it.
+            if role == ResourceRole::PermittedDevice {
+                let bytes = link.map_or(size_of::<Skipped>(), |_| size_of::<DeviceId>());
+                if self.resources.copies.spend(bytes).is_none() {
+                    lost.truncate(before);
+                    lost.push(problem(ResourceError::Limit));
+                    return None;
+                }
             }
-            match self.local(entry, &self.resources.devices) {
+            match link {
                 Ok(number) => devices.push(DeviceId(number)),
-                Err(why) => report(why),
+                Err(why) => lost.push(problem(why)),
             }
         }
         Some(devices)

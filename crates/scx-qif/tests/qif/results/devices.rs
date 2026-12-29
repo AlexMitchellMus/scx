@@ -3,8 +3,8 @@
 
 use super::{MM, OWN, STANDARD, all, item, measured, one, read, results};
 use scx_qif::read::{
-    DeviceId, Measurement, ProcessId, Quantity, ResourceError, ResourceRole, Results, Skipped,
-    Status,
+    DeviceId, Measurement, ProcessId, Quantity, ReadOptions, ResourceError, ResourceRole, Results,
+    Skipped, Status,
 };
 
 const BOTH: &str = r#"<MeasurementDeviceIds n="2"><Id>41</Id><Id>42</Id></MeasurementDeviceIds>"#;
@@ -298,4 +298,148 @@ fn a_matching_name_outside_the_table_is_not_a_device() {
             why: ResourceError::WrongKind(42),
         }]
     );
+}
+
+/// A fault in the numbers of the two tables is told of a link that needs them. The reading is the
+/// one a document without them gives.
+#[test]
+fn a_wrong_device_table_takes_no_reading() {
+    use ResourceError::{Ambiguous, Missing};
+    use ResourceRole::{ManufacturingProcess, UsedDevice};
+    let good = document("", &[reading(61, SECOND, PROCESS)]);
+    let second = r#"<MeasurementDevice id="42">"#;
+    let process = r#"<ManufacturingProcessTraceability id="71">"#;
+    let end = "</MeasurementResources>";
+    let again = r#"</MeasurementResources><MeasurementResources><MeasurementDevices n="1">
+        <CMM id="42"/></MeasurementDevices></MeasurementResources>"#;
+    let device = |id: u32| format!(r#"<MeasurementDevice id="{id}">"#);
+    let traced = |id: u32| format!(r#"<ManufacturingProcessTraceability id="{id}">"#);
+    let used = |why| problem(UsedDevice, why);
+    let made = |why| problem(ManufacturingProcess, why);
+    for (from, to, lost) in [
+        // Two devices with the number, in one table or in two.
+        (
+            r#"id="41""#,
+            r#"id="42""#.to_owned(),
+            vec![used(Ambiguous(42))],
+        ),
+        (end, again.to_owned(), vec![used(Ambiguous(42))]),
+        // One without the number, or with none.
+        (second, device(43), vec![used(Missing(42))]),
+        (second, device(0), vec![used(Missing(42))]),
+        // A process with a device's number, and one with the item's, which the reading keeps.
+        (
+            process,
+            traced(42),
+            vec![used(Ambiguous(42)), made(Missing(71))],
+        ),
+        (process, traced(51), vec![made(Missing(71))]),
+    ] {
+        assert_eq!(good.matches(from).count(), 1, "{from}");
+        let r = results(good.replace(from, &to).as_bytes()).unwrap();
+        let m = diameter(&r);
+        assert_eq!(r.skipped, lost, "{to}");
+        let told = |of| {
+            let of_role = |s: &Skipped| matches!(s, Skipped::Resource { role, .. } if *role == of);
+            lost.iter().any(of_role)
+        };
+        let device = if told(UsedDevice) {
+            vec![]
+        } else {
+            vec![DeviceId(42)]
+        };
+        assert_eq!(m.used_devices, Some(device));
+        let found = !told(ManufacturingProcess);
+        assert_eq!(m.manufacturing_process, found.then_some(ProcessId(71)));
+    }
+
+    // The item and a device share a number: the item is still the item.
+    let xml =
+        document("", &[reading(61, &SECOND.replace("42", "51"), "")]).replace(second, &device(51));
+    let r = results(xml.as_bytes()).unwrap();
+    diameter(&r);
+    assert_eq!(r.skipped, [used(Ambiguous(51))]);
+}
+
+#[test]
+fn a_document_that_is_not_listed_is_told_from_one_that_is() {
+    let used = r#"<MeasurementDeviceIds n="1"><Id xId="42">81</Id></MeasurementDeviceIds>"#;
+    let process = r#"<ManufacturingProcessId xId="none">81</ManufacturingProcessId>"#;
+    let r = results(document("", &[reading(61, used, process)]).as_bytes()).unwrap();
+    let m = diameter(&r);
+    assert_eq!(
+        (&m.used_devices, m.manufacturing_process),
+        (&Some(vec![]), None)
+    );
+    assert_eq!(
+        r.skipped,
+        [
+            problem(
+                ResourceRole::UsedDevice,
+                ResourceError::UnlistedDocument(81)
+            ),
+            problem(ResourceRole::ManufacturingProcess, ResourceError::Invalid),
+        ]
+    );
+}
+
+/// Each reading of one item repeats the item's list, so a short document could ask for any
+/// amount of them. The copies end at the limit. The readings and their own links do not.
+#[test]
+fn the_permitted_devices_of_many_readings_end_and_the_readings_do_not() {
+    const READINGS: u32 = 200;
+    let list = |id: u32| {
+        let ids = format!("<Id>{id}</Id>").repeat(100);
+        format!(r#"<MeasurementDeviceIds n="100">{ids}</MeasurementDeviceIds>"#)
+    };
+    let readings: Vec<_> = (1000..1000 + READINGS)
+        .map(|id| reading(id, SECOND, PROCESS))
+        .collect();
+    let read = |permitted: u32, work: Option<usize>| {
+        let mut options = ReadOptions::default();
+        if let Some(work) = work {
+            options.limits.work = work;
+        }
+        let xml = document(&list(permitted), &readings);
+        let r = scx_qif::read::results(xml.as_bytes(), &options).unwrap();
+        for (m, id) in one(&r).iter().zip(1000..) {
+            check(m, id);
+            assert_eq!(m.used_devices, Some(vec![DeviceId(42)]));
+            assert_eq!(m.manufacturing_process, Some(ProcessId(71)));
+        }
+        assert_eq!(one(&r).len(), READINGS as usize);
+        r
+    };
+    let limits = |r: &Results| {
+        let over = |s: &&Skipped| {
+            matches!(
+                s,
+                Skipped::Resource {
+                    role: ResourceRole::PermittedDevice,
+                    why: ResourceError::Limit,
+                    ..
+                }
+            )
+        };
+        r.skipped.iter().filter(over).count()
+    };
+    let work = 50_000;
+    // 200 lists of 100 numbers of four bytes are 80,000 bytes.
+    let r = read(41, Some(work));
+    let given = one(&r)
+        .iter()
+        .filter_map(|m| m.requirement.permitted_devices.as_ref());
+    let given: Vec<_> = given.map(Vec::len).collect();
+    assert_eq!(given, [100; 125]);
+    assert_eq!((limits(&r), r.skipped.len()), (75, 75));
+    // What is wrong with them is longer than they are.
+    let r = read(75, Some(work));
+    let over = limits(&r);
+    assert!(over > 125 && over < READINGS as usize, "{over}");
+    let told = r.skipped.len() - over;
+    assert_eq!(told, 100 * (READINGS as usize - over));
+    assert!(told * size_of::<Skipped>() <= work);
+    // At the ordinary limit all are there.
+    let r = read(75, None);
+    assert_eq!((limits(&r), r.skipped.len()), (0, 20_000));
 }

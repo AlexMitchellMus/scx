@@ -289,8 +289,21 @@ impl<'a> Tree<'a> {
 
     /// Every element with a number, by it.
     pub fn by_id(&self) -> Result<BTreeMap<u32, At<'_, 'a>>, Wrong> {
+        self.by_id_but(&[])
+    }
+
+    /// [`Tree::by_id`] without what the root's children named in `aside` hold: a wrong or a
+    /// repeated number there refuses nothing.
+    pub fn by_id_but(&self, aside: &[&str]) -> Result<BTreeMap<u32, At<'_, 'a>>, Wrong> {
         let mut out = BTreeMap::new();
-        for index in 0..self.nodes.len() {
+        // The elements are in document order, so each section is one run of them.
+        let sections = self.root().children().flat_map(|section| {
+            let next = section.node().map_or(0, |n| n.next);
+            let end = if next == 0 { self.nodes.len() } else { next };
+            let kept = !aside.contains(&section.name());
+            (section.index..end).filter(move |_| kept)
+        });
+        for index in std::iter::once(0).chain(sections) {
             let at = At { tree: self, index };
             if at.given("id").is_some() && out.insert(at.id()?, at).is_some() {
                 return Err(at.wrong(Malformed::RepeatedId));

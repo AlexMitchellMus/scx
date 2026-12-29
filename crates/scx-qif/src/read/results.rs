@@ -179,7 +179,8 @@ pub struct Requirement {
     /// The characteristic item measured.
     pub item: Reference,
     /// Devices the item permits, in order, independent of [`Measurement::used_devices`].
-    /// The same list conventions apply. An external item gives no local list.
+    /// The same list conventions apply. An external item gives no local list, and none is
+    /// given past [`ResourceError::Limit`].
     pub permitted_devices: Option<Vec<DeviceId>>,
     /// The characteristic nominal it stands for; `None` where the item is in another document.
     pub nominal: Option<Reference>,
@@ -465,8 +466,8 @@ fn read(tree: &Tree<'_>, options: &ReadOptions) -> Result<Results, Wrong> {
     };
     let mut reader = Reader {
         units: Units::read(root, options.assume_units)?,
-        by_id: tree.by_id()?,
-        resources: resources::Tables::read(root)?,
+        by_id: tree.by_id_but(&resources::SECTIONS)?,
+        resources: resources::Tables::read(root, options.limits.work),
         others: others(root)?,
         components: BTreeSet::new(),
         work: Work::new(options.limits.work),
