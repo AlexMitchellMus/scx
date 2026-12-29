@@ -1898,15 +1898,79 @@ fn convex_on_planes(body: &Brep, plan: &Plan, corner: &Corner, route: &CornerRou
         && !crate::mixed::convex_nxn::crossing_class(body, plan, corner)
 }
 
-/// Whether one round ends at `corner` between two end faces ([`Corner::same_side`]). The edge the
-/// two share meets the round past its rails' ends, so its net would be run on to be cut there:
-/// between walls proved planes it is the planes' to build or refuse.
-fn between_end_faces(body: &Brep, corner: &Corner) -> bool {
+/// Where one round ends at `corner` between two end faces ([`Corner::same_side`]): each with the
+/// support it goes on from, and whether the edge they share leaves the corner towards the round. That edge then meets the round
+/// past its rails' ends; where it leaves the other way the end faces stand out from the supports.
+/// Towards the round is towards the middle between the two supports, square to the round's edge:
+/// each support's own way in is read from its side edge there.
+fn end_between(body: &Brep, corner: &Corner) -> Option<([[FaceId; 2]; 2], bool)> {
     let [edge] = corner.blended() else {
-        return false;
+        return None;
     };
-    body.edge(*edge)
-        .is_some_and(|e| e.fins().any(|f| corner.same_side(f.face).is_some()))
+    let faces: Vec<FaceId> = body.edge(*edge)?.fins().map(|f| f.face).collect();
+    let supports = <[FaceId; 2]>::try_from(faces).ok()?;
+    corner.same_side(supports[0])?;
+    let (shared, [f, g]) = crate::corner::two_end_faces(body, corner.others(), supports)?;
+    let leaving = |x: EdgeId| crate::runout::leaving(body, x, corner.vertex());
+    let (along, line) = (leaving(*edge)?, leaving(shared)?);
+    let mut middle = Vec3::ZERO;
+    for &side in corner.others().iter().filter(|&&x| x != shared) {
+        let t = leaving(side)?;
+        middle += Vec3::from((t - along * t.dot(along)).normalized()?);
+    }
+    let pairs = [[supports[0], f], [supports[1], g]];
+    Some((pairs, line.dot(middle) > scx_local::TANGENT_ANGLE))
+}
+
+/// Whether the round that ends at `corner` between two end faces ([`end_between`]) is the planes'
+/// to build or refuse: its net would be run on to be cut past its rails' ends, and the end faces
+/// are flat and bend away from their supports. The supports are put on their planes whole, so the same is asked of the round's
+/// other end where that lies between two end faces too.
+///
+/// Beside a curved end face, one that goes straight on from its support, and where the end faces
+/// stand out from the supports, the round keeps its net: the planes' ends there refuse, or take more or less than the part has to lose (a chamfer of 1.5 before
+/// end faces of radius 150 that start 1 degree down took 110.5 mm3 for 50.4, its net the 50.4).
+///
+/// perf: each support and end face read once as a plane, at such an end alone
+///
+/// # Errors
+///
+/// [`InsertError`] where the budget runs out or the call is stopped.
+fn between_flat_ends(
+    body: &Brep,
+    plan: &Plan,
+    corner: &Corner,
+    flats: &mut Flats,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    if end_between(body, corner).is_none() {
+        return Ok(false);
+    }
+    let own = corner.blended();
+    for at in plan.corners().iter().filter(|c| c.blended() == own) {
+        budget.charge(1)?;
+        let Some((pairs, towards)) = end_between(body, at) else {
+            continue;
+        };
+        if !towards {
+            return Ok(false);
+        }
+        for [support, end] in pairs {
+            budget.charge(2)?;
+            let (Some(p), Some(q)) = (
+                flats.plane(body, support, 0, budget, cx)?,
+                flats.plane(body, end, 0, budget, cx)?,
+            ) else {
+                return Ok(false);
+            };
+            let [p, q] = [p, q].map(|x| Vec3::from(x.frame().z()));
+            if p.cross(q).length() <= scx_local::TANGENT_ANGLE {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// NURBS faces to put on their planes, cylinders and spheres, and the corner they are asked for by.
@@ -1916,7 +1980,7 @@ pub(crate) struct CornerFlats {
     /// Whether a turn of two net rounds that builds on its nets
     /// ([`crate::corner::turns_on_nets`]), or a convex N x N corner ([`convex_on_planes`], row
     /// `PF6552`), or an apex of four or more ([`crate::corner::apex_on_nets`], row `PF7984`), or
-    /// an end between two end faces ([`between_end_faces`]), is among the corners whose faces these are: the planes replace that route, and
+    /// an end between two flat end faces ([`between_flat_ends`]), is among the corners whose faces these are: the planes replace that route, and
     /// it is not tried after them.
     pub replaces: bool,
     /// Each face with its surface.
@@ -1938,8 +2002,8 @@ impl CornerFlats {
 /// setback as `NotPlanar` or refuse as a turn ([`flattens`]), or turn on two nets
 /// ([`crate::corner::turns_on_nets`]), or that are convex N x N ([`convex_on_planes`]), or whose
 /// crowded end the free cap would close on its nets ([`crate::free_cap::crowded_nets`], row
-/// `PF6955`), or where a round ends between two end faces
-/// ([`between_end_faces`]), where every round at the corner is a line edge between planes once its NURBS curve is read as a line ([`line_of`]) and its NURBS faces as planes
+/// `PF6955`), or where a round ends between two flat end faces
+/// ([`between_flat_ends`]), where every round at the corner is a line edge between planes once its NURBS curve is read as a line ([`line_of`]) and its NURBS faces as planes
 /// ([`Flats::plane`]). A corner with a face or edge that is not so proved adds nothing, so
 /// its refusal stands; a corner with no NURBS face adds nothing (it is refused for another
 /// reason). With them come the NURBS planes at those rounds' ends ([`Flats::at_ends`]). At a
@@ -1981,7 +2045,8 @@ pub(crate) fn corner_flats<R>(
             || crate::corner::apex_on_nets(body, plan, asks, corner, route);
         // a crowded end is its caller's to leave to the planes (row `PF6955`)
         let left = flattens(route) || crate::free_cap::crowded_nets(body, corner);
-        let replaces = replaces || (!left && between_end_faces(body, corner));
+        let replaces =
+            replaces || (!left && between_flat_ends(body, plan, corner, &mut flats, budget, cx)?);
         if !replaces && !left {
             // row PF7233: a turn of two nets on one curved wall that is a cylinder
             if let Some(shared) = crate::turn::nets_on_a_wall(body, plan, corner)
