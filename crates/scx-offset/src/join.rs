@@ -444,7 +444,21 @@ pub(crate) fn offset_faces_by(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    let done = offset_faces_as(body, &OwnSurfaces::new(), asks, Offsetting::Faces, join, cx)?.done;
+    let read = flanks_apart(body, asks, cx)?;
+    faces_moved(body, asks, join, read, cx).inspect_err(|_| cx.scratch.note_unreported(read))
+}
+
+/// [`offset_faces_by`] past the reading of the threads, which took `read`.
+pub(crate) fn faces_moved(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    join: Join,
+    read: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    let mut done =
+        offset_faces_as(body, &OwnSurfaces::new(), asks, Offsetting::Faces, join, cx)?.done;
+    done.report.extend(Report::empty(read));
     // A boss on a face, its foot past the face's edge at the new place, stays whole (PF8548).
     // The pin leaves it cut open.
     let picked: Vec<FaceId> = asks.iter().map(|a| a.0).collect();
@@ -497,7 +511,8 @@ pub(crate) fn offset_faces_opened(
 ) -> Result<Gated, OffsetError> {
     // An inward offset (every distance below zero) is the pin's inset.
     let inset = asks.iter().all(|&(_, d)| d.mm() < 0.0);
-    offset_faces_as(
+    let read = flanks_apart(body, asks, cx)?;
+    let mut made = offset_faces_as(
         body,
         &OwnSurfaces::new(),
         asks,
@@ -505,6 +520,35 @@ pub(crate) fn offset_faces_opened(
         join,
         cx,
     )
+    .inspect_err(|_| cx.scratch.note_unreported(read))?;
+    made.done.report.extend(Report::empty(read));
+    Ok(made)
+}
+
+/// That no two flanks of a thread of `body` come together as its faces move by `asks` (row
+/// `PF11388`, `crate::thread_bands::flanks_meet`): moved past each other they may leave a sound body of
+/// another shape. What the reading took.
+///
+/// # Errors
+///
+/// [`TopologyCause::ThreadFlanksMeet`], naming the two; the stop and the budget.
+fn flanks_apart(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<u64, OffsetError> {
+    let by: BTreeMap<FaceId, f64> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
+    cx.own_budget(|budget, cx| {
+        let work = &mut crate::thread_bands::Work {
+            budget,
+            stop: cx.stop,
+        };
+        let moved = |f: FaceId| by.get(&f).copied().unwrap_or(0.0);
+        match crate::thread_bands::flanks_meet(body, moved, work)? {
+            None => Ok(budget.used()),
+            Some(met) => Err(met.refusal()),
+        }
+    })
 }
 
 /// An offset, with the body its route's gate passed whole where the route ends on one (row
