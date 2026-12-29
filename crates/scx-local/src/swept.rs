@@ -2171,7 +2171,8 @@ fn through<K>(
                 continue;
             };
             let [a, b] = b.span_along(from, z);
-            let deep = b.min(hi) - a.max(lo);
+            let over =
+                |a: f64, b: f64| b.min(hi) - a.max(lo) > if b - a <= zone { -zone } else { zone };
             let level = match g.surface() {
                 Surface::Plane(s) => {
                     let m = s.frame().z().as_vec();
@@ -2201,10 +2202,14 @@ fn through<K>(
                         onto = Some((g.surface().clone(), most));
                     }
                 }
-            } else if deep > if b - a <= zone { -zone } else { zone } {
+            } else if over(a, b) {
                 // Any other face only where the way goes past it, not where it touches: a wall
-                // of no thickness is the replacement's to name.
-                met.insert(g.id());
+                // of no thickness is the replacement's to name. The box of a flat one that stands
+                // askew to the axes reaches past the face, so its own edges are read then.
+                let own = span_of_flat(g, from, z, &mut search.budget, cx.stop)?;
+                if own.is_none_or(|s| over(s.lo, s.hi)) {
+                    met.insert(g.id());
+                }
             }
         }
         let turned = search.turned((body, *f, q), &moved, cx.stop)?;
