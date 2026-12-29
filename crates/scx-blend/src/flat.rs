@@ -1043,6 +1043,8 @@ pub(crate) struct Flats {
     read: BTreeMap<FaceId, (usize, Option<Plane>)>,
     /// Nets read on planes given for them ([`Self::given`]), each with its natural normal.
     given: BTreeMap<FaceId, Plane>,
+    /// The loops of the faces read so far ([`crate::opening`]).
+    pub(crate) loops: crate::opening::Loops,
 }
 
 impl Flats {

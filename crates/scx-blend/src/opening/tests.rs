@@ -6,12 +6,11 @@
     clippy::cast_precision_loss
 )]
 
-use core::convert::Infallible;
-
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, FaceId};
 use scx_curve::{Curve, Line};
 use scx_make::Span;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -20,7 +19,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{Region, Segment};
 
-use super::{Bound, Seen, bound, comes_past, other_foot};
+use super::{Bound, Loops, Seen, bound, comes_past, other_foot};
+use crate::flat::Halt;
 
 /// The plane of the body's face.
 fn plane_of(body: &Brep, face: FaceId) -> scx_surface::Plane {
@@ -123,7 +123,7 @@ fn both(ring: &[Segment], feet: &[usize], reach: f64) -> [Option<Bound>; 2] {
         let ring = ring.map(|s| if flip { mirrored(s) } else { *s }).collect();
         let (body, face, sides) = plate(ring);
         let mine: Vec<EdgeId> = feet.iter().map(|&i| sides[i]).collect();
-        let is_foot = |e| Ok::<_, Infallible>(mine.contains(&e));
+        let is_foot = |e, _: &mut Budget| Ok::<_, Halt>(mine.contains(&e));
         let plane = plane_of(&body, face);
         let found = bound(
             &body,
@@ -131,6 +131,8 @@ fn both(ring: &[Segment], feet: &[usize], reach: f64) -> [Option<Bound>; 2] {
             [mine[0], sides[0]],
             reach,
             1e-5,
+            &mut Loops::default(),
+            (&mut Budget::unlimited(), &Stop::new()),
             is_foot,
         )
         .unwrap();
@@ -251,7 +253,9 @@ fn how_far_past_the_plane_is_not_said_where_it_is_not_established() {
             .iter()
             .map(|[_, [x, y]]| seen.as_deep(Point3::new(*x, *y, 0.0), reach))
             .collect();
-        seen.farthest(&run, &met, reach, 1e-5).by
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let read = seen.farthest(&run, &met, reach, 1e-5, &mut budget, &stop);
+        read.unwrap().by
     };
     let near = |by: Option<f64>, want: f64| by.is_some_and(|by| (by - want).abs() <= 1e-5);
     let slant = [[1.0, 0.0], [3.0, 10.0]];
@@ -394,7 +398,7 @@ fn a_foot_that_leads_back_is_kept_as_far_as_the_blend_is_deep() {
         let (ring, feet) = posted(&pieces);
         let (body, face, sides) = plate(ring);
         let mine: Vec<EdgeId> = feet.iter().map(|&i| sides[i]).collect();
-        let is_foot = |e| Ok::<_, Infallible>(mine.contains(&e));
+        let is_foot = |e, _: &mut Budget| Ok::<_, Halt>(mine.contains(&e));
         let plane = plane_of(&body, face);
         let found = bound(
             &body,
@@ -402,6 +406,8 @@ fn a_foot_that_leads_back_is_kept_as_far_as_the_blend_is_deep() {
             [mine[0], sides[0]],
             3.5,
             1e-5,
+            &mut Loops::default(),
+            (&mut Budget::unlimited(), &Stop::new()),
             is_foot,
         )
         .unwrap();
@@ -589,10 +595,17 @@ fn nurbs(degree: usize, points: &[[f64; 2]]) -> Curve {
     Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into())
 }
 
+/// What [`comes_past`] reads, which must be known.
 fn past(curve: &Curve, over: [f64; 2], back: f64) -> bool {
+    past_or_not(curve, over, back).unwrap()
+}
+
+fn past_or_not(curve: &Curve, over: [f64; 2], back: f64) -> Option<bool> {
     let (o, x, y) = (Point3::ORIGIN, Vec3::X, Vec3::Y);
     let over = Extent1d::new(over[0], over[1]).unwrap();
-    comes_past(curve, over, (o, y), (o, x), back, 1e-5)
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let read = comes_past(curve, over, (o, y), (o, x), back, 1e-5, &mut budget, &stop);
+    read.unwrap()
 }
 
 /// t2's foot, `(1 + 2 t, 0.4 t - t^2)`: 0.04 past the plane at a fifth, under it at the middle and
@@ -638,15 +651,16 @@ fn a_foot_just_past_the_plane_is_past_whole_and_in_part() {
 }
 
 /// t2's foot over an interval no number divides, `[1, next_up(1)]`: its middle rounds to an end,
-/// where it stands on the plane, and it is past the plane by 0.04 inside.
+/// where it stands on the plane, and it is past the plane by 0.04 inside. That is not known, and never said
+/// to be past.
 #[test]
-fn a_foot_over_an_interval_that_does_not_divide_is_read_whole() {
+fn a_foot_over_an_interval_that_does_not_divide_is_not_read() {
     let (a, b) = (1.0, 1.0_f64.next_up());
     let knots = KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap();
     let points = [[1.0, 0.0], [2.0, 0.2], [3.0, -0.6]];
     let points = points.iter().map(|p| [p[0], p[1], 0.0]).collect();
     let bow = Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into());
-    assert!(past(&bow, [a, b], 5.0));
+    assert_eq!(past_or_not(&bow, [a, b], 5.0), None);
 }
 
 /// Rows `PF6353`, `PF6593` (D132): a column 10 x 10 beside a step 9 down, and a recess behind a
@@ -724,8 +738,8 @@ fn a_column_beside_a_step_is_told_from_a_recess_by_the_edge_s_other_face() {
                 (near(a, end) && near(b, far)) || (near(a, far) && near(b, end))
             })
             .unwrap();
-        let mut budget = scx_num::budget::Budget::unlimited();
-        let stop = scx_num::budget::Stop::new();
+        let mut budget = Budget::unlimited();
+        let stop = Stop::new();
         let at = Point3::new(within[0], within[1], within[2]);
         let face = pick
             .fins()
@@ -737,7 +751,9 @@ fn a_column_beside_a_step_is_told_from_a_recess_by_the_edge_s_other_face() {
         let mut concave = |g: EdgeId| {
             crate::carry_on::concave_edge(body, g, reach, &mut budget, &cx).unwrap() == Some(true)
         };
-        let foot = super::beside(body, face, pick.id())
+        let mut loops = Loops::default();
+        let read = loops.of(body, face, &mut Budget::unlimited(), &stop);
+        let foot = (read.unwrap().beside(pick.id()))
             .unwrap()
             .into_iter()
             .find(|&g| {
@@ -747,9 +763,18 @@ fn a_column_beside_a_step_is_told_from_a_recess_by_the_edge_s_other_face() {
             })
             .unwrap();
         assert!(concave(foot), "{what}");
-        let other = other_foot(body, face, [foot, pick.id()]).unwrap();
+        let feet = [foot, pick.id()];
+        let other = other_foot(
+            body,
+            face,
+            feet,
+            &mut loops,
+            &mut Budget::unlimited(),
+            &stop,
+        );
+        let other = other.unwrap().unwrap();
         assert_eq!(concave(other), shelf, "{what}");
-        let is_foot = |e| Ok::<_, Infallible>(concave(e));
+        let is_foot = |e, _: &mut Budget| Ok::<_, Halt>(concave(e));
         let plane = plane_of(body, face);
         let run = bound(
             body,
@@ -757,9 +782,57 @@ fn a_column_beside_a_step_is_told_from_a_recess_by_the_edge_s_other_face() {
             [foot, pick.id()],
             reach,
             1e-5,
+            &mut Loops::default(),
+            (&mut Budget::unlimited(), &Stop::new()),
             is_foot,
         )
         .unwrap();
         assert!(matches!(run, Some(Bound::Across { .. })), "{what}: {run:?}");
     }
+}
+
+/// A loop is walked once a body: asked again it costs its question alone. A stop asked while the run is walked
+/// ends it at the next step, and one asked before is answered before the loop is read.
+#[test]
+fn a_loop_is_walked_once_and_a_stop_is_heard_on_the_way() {
+    let window = [
+        [0.0, -15.0],
+        [0.0, 15.0],
+        [1.0, 15.0],
+        [3.0, 18.0],
+        [3.0, 25.0],
+        [4.0, 25.0],
+        [4.0, -15.0],
+    ];
+    let (body, face, sides) = plate(sides_of(&window));
+    let plane = plane_of(&body, face);
+    let mut loops = Loops::default();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    loops.of(&body, face, &mut budget, &stop).unwrap();
+    assert_eq!(budget.used(), 1 + sides.len() as u64);
+    loops.of(&body, face, &mut budget, &stop).unwrap();
+    assert_eq!(budget.used(), 2 + sides.len() as u64);
+    let mut asked = 0;
+    let is_foot = |e: EdgeId, _: &mut Budget| {
+        asked += 1;
+        stop.set();
+        Ok::<_, Halt>(sides[1..4].contains(&e))
+    };
+    let feet = [sides[1], sides[0]];
+    let paid = (&mut budget, &stop);
+    let found = bound(
+        &body,
+        (face, &plane),
+        feet,
+        5.0,
+        1e-5,
+        &mut loops,
+        paid,
+        is_foot,
+    );
+    assert!(matches!(found, Err(Halt::Stopped)));
+    assert_eq!(asked, 1);
+    let mut fresh = Budget::unlimited();
+    let none = Loops::default().of(&body, face, &mut fresh, &stop).is_err();
+    assert!(none && fresh.used() == 0);
 }

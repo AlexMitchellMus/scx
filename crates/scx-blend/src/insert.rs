@@ -3493,19 +3493,12 @@ fn step_read(
     (since, read): (u64, &mut u64),
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let mut of_ends =
-        |cx: &mut Cx<'_>, f: &dyn Fn(&mut Budget, &Stop) -> Result<_, InsertError>| {
-            let before = cx.scratch.charged();
-            let found = reading(since, cx, |b, cx| f(b, cx.stop));
-            *read += cx.scratch.charged().saturating_sub(before);
-            found
-        };
-    let asked = |b: &mut Budget, stop: &Stop| crate::ends::asked(body, asks, opts, b, stop);
+    let asked = |b: &mut Budget, cx: &mut Cx<'_>| crate::ends::asked(body, asks, opts, b, cx.stop);
     // where every end stops square the blend does not need them: it goes first, so that a refusal is its own
     let first = if opts.end_at.is_empty() && opts.ends == crate::EndStyle::Square {
         None
     } else {
-        Some(of_ends(cx, &asked)?)
+        Some(counted((since, &mut *read), cx, asked)?)
     };
     // the styles the ends have, not one asked for ends that all have their own
     let as_before = first
@@ -3516,7 +3509,9 @@ fn step_read(
                     b: &mut Budget,
                     cx: &mut Cx<'_>| { widening(body, asks, ends, b, cx) };
     let wide = match &first {
-        Some(ends) if !as_before => reading(since, cx, |b, cx| widening(ends, b, cx))?,
+        Some(ends) if !as_before => {
+            counted((since, &mut *read), cx, |b, cx| widening(ends, b, cx))?
+        }
         _ => Vec::new(),
     };
     let own = BlendOptions {
@@ -3527,7 +3522,7 @@ fn step_read(
         },
         end_at: (wide.iter().filter(|w| w.style != crate::EndStyle::Square))
             .map(|w| crate::EndAt {
-                edge: w.edge,
+                edge: w.piece,
                 vertex: w.vertex,
                 style: w.style,
             })
@@ -3535,8 +3530,8 @@ fn step_read(
         ..opts.clone()
     };
     if own.ends.stops() && !cx.promotes() {
-        of_ends(cx, &|b, stop| {
-            crate::ends::refuse_wide_on_nets(body, asks, opts, b, stop).map(|()| Vec::new())
+        counted((since, &mut *read), cx, |b, cx| {
+            crate::ends::refuse_wide_on_nets(body, asks, opts, b, cx.stop)
         })?;
     }
     // the rule of each end is settled here, before anything is built
@@ -3553,19 +3548,18 @@ fn step_read(
         let blend = |cx: &mut Cx<'_>| blend_unplaced(body, asks, &own, cx);
         let done = noted(since, cx, blend, |m| m.done.report.work)?;
         if own.ends.stops() {
-            of_ends(cx, &|b, stop| {
-                crate::ends::keeps_far_edge(body, asks, opts, &done.made, b, stop)
-                    .map(|()| Vec::new())
+            counted((since, &mut *read), cx, |b, cx| {
+                crate::ends::keeps_far_edge(body, asks, opts, &done.made, b, cx.stop)
             })?;
         }
         done
     };
     let ends = match first {
         Some(ends) => ends,
-        None => of_ends(cx, &asked)?,
+        None => counted((since, &mut *read), cx, asked)?,
     };
     let wide = if opts.end_at.is_empty() && opts.ends == crate::EndStyle::Square {
-        reading(since, cx, |b, cx| widening(&ends, b, cx))?
+        counted((since, &mut *read), cx, |b, cx| widening(&ends, b, cx))?
     } else {
         wide
     };
@@ -3592,9 +3586,29 @@ fn step_read(
     Ok(done)
 }
 
-/// An end of a picked edge behind whose front wall the opening widens ([`crate::behind_front::Behind::Widens`]).
+/// [`reading`] of the ends, its work added to `read` whether or not it gives an answer.
+///
+/// # Errors
+///
+/// `f`'s.
+fn counted<T>(
+    (since, read): (u64, &mut u64),
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Budget, &mut Cx<'_>) -> Result<T, InsertError>,
+) -> Result<T, InsertError> {
+    let before = cx.scratch.charged();
+    let found = reading(since, cx, f);
+    *read += cx.scratch.charged().saturating_sub(before);
+    found
+}
+
+/// An end of a picked edge behind whose front wall the opening widens ([`crate::behind_front::Behind::Widens`]),
+/// or may: the one decision both the style built there and the warning go by.
 struct Widening {
+    /// The edge picked, which the report names, and its piece that ends there, which the blend is built on
+    /// ([`crate::BlendEnd`]).
     edge: EdgeId,
+    piece: EdgeId,
     vertex: VertexId,
     /// The style asked there.
     style: crate::EndStyle,
@@ -3618,15 +3632,113 @@ impl Widening {
     }
 }
 
-/// Those of `ends` behind whose front wall the opening widens as deep as the blend of `asks` is there, a
-/// front that has a plane of its own. A face or a bend that is not read says nothing: the blend itself refuses
-/// what it needs.
+/// What the openings do at one end of a picked edge ([`at_opening`]).
+#[derive(Debug, Default)]
+pub(crate) struct AtOpening {
+    /// Each face on which the opening widens behind the front wall.
+    pub(crate) widens: Vec<GoesOn>,
+    /// The first face beside a wall there on which what it does is not established: it may widen.
+    pub(crate) unread: Option<FaceId>,
+}
+
+/// A face that goes on behind the front wall an edge ends on.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GoesOn {
+    pub(crate) face: FaceId,
+    /// How far it goes on there; `None` where that is not established.
+    pub(crate) past: Option<f64>,
+}
+
+/// What the openings do at the end `vertex` of `edge`, the piece of a picked edge that ends there, on each of its
+/// `faces`, as deep as the blend `ask` is there ([`crate::behind_front::behind`]). It is asked of a straight edge on
+/// a flat face, where the front has a plane to stop on: the end of a round made before has none, and there no
+/// style differs from the rule before.
+///
+/// # Errors
+///
+/// A spent budget or a stop. An edge that is not read is no error: [`AtOpening::unread`].
+// perf: PF11166: at each end, two feet read, and where one is hollow the run of them as deep as the blend, twice
+// where the opening widens; the loops once a face
+pub(crate) fn at_opening(
+    body: &Brep,
+    ask: &BlendAsk,
+    (edge, vertex, faces): (EdgeId, VertexId, [FaceId; 2]),
+    flats: &mut crate::flat::Flats,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<AtOpening, InsertError> {
+    use crate::behind_front::{Behind, Fold, behind, end_of};
+    let tol = cx.doc.resolution().approx().mm();
+    let size = ask.size.scale().mm();
+    let mut out = AtOpening::default();
+    for face in faces {
+        let beside = flats.loops.of(body, face, budget, cx.stop)?.beside(edge);
+        let at_end = |&g: &EdgeId| end_of(body, [g, edge]) == Some(vertex);
+        let Some(foot) = beside.into_iter().flatten().find(at_end) else {
+            continue;
+        };
+        let read = (|| {
+            if !concave_foot(body, foot, size, budget, cx)? {
+                return Ok(None);
+            }
+            let band = WallBand::of(body, edge, face, ask, size, flats, budget, cx)?;
+            let (Some(band), Some(plane)) = (band.value, flats.plane(body, face, 0, budget, cx)?)
+            else {
+                return Ok(None);
+            };
+            let Some(back) = band.back_at(body, vertex) else {
+                return Ok(None);
+            };
+            let mut behind_at = |back: f64| {
+                let is_wall = |g, budget: &mut Budget| concave_foot(body, g, size, budget, cx);
+                let (on, at) = ((face, &plane), [foot, edge]);
+                let paid = (&mut *budget, cx.stop);
+                behind(
+                    body,
+                    on,
+                    at,
+                    (back, tol),
+                    None,
+                    &mut flats.loops,
+                    paid,
+                    is_wall,
+                )
+            };
+            let read = behind_at(back)?;
+            // no deeper than the front itself, to within the resolution: nothing goes on behind it
+            if matches!(read, Behind::Widens { .. })
+                && let less @ Behind::Plain { .. } = behind_at(back - tol)?
+            {
+                return Ok(Some(less));
+            }
+            Ok(Some(read))
+        })();
+        match read {
+            // (a fold that is not read is no smooth one: the face does go on)
+            Ok(Some(Behind::Widens {
+                past,
+                fold: Fold::Sharp | Fold::Unread,
+                ..
+            })) => out.widens.push(GoesOn { face, past }),
+            Ok(Some(Behind::Unread)) => out.unread = out.unread.or(Some(face)),
+            Ok(_) => {}
+            Err(InsertError::Plan(PlanError::Exhausted(x))) => return Err(x.into()),
+            Err(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => {
+                return Err(e);
+            }
+            Err(_) => out.unread = out.unread.or(Some(face)),
+        }
+    }
+    Ok(out)
+}
+
+/// Those of `ends` behind whose front wall the opening widens as deep as the blend of `asks` is there, or may
+/// ([`at_opening`]).
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
-// perf: PF11166: under a style asked by name, at each end of a convex pick: the feet beside it on its two
-// faces, and where one is hollow the run of them as deep as the blend
+// perf: PF11166: the picks indexed once, then one reading an end
 fn widening(
     body: &Brep,
     asks: &[BlendAsk],
@@ -3634,68 +3746,39 @@ fn widening(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Widening>, InsertError> {
-    use crate::behind_front::{Behind, behind, end_of};
-    let tol = cx.doc.resolution().approx().mm();
+    let mut asked: BTreeMap<EdgeId, &BlendAsk> = BTreeMap::new();
+    for ask in asks {
+        for &e in &ask.edges {
+            cx.stop.check()?;
+            budget.charge(1)?;
+            asked.entry(e).or_insert(ask);
+        }
+    }
     let mut flats = crate::flat::Flats::default();
     let mut out: Vec<Widening> = Vec::new();
     for (end, style) in ends {
-        let Some(ask) = asks.iter().find(|a| a.edges.contains(&end.edge)) else {
+        cx.stop.check()?;
+        budget.charge(1)?;
+        let Some(ask) = asked.get(&end.edge) else {
             continue;
         };
-        let size = ask.size.scale().mm();
-        let mut found: Option<Widening> = None;
-        for face in end.faces {
-            let beside = crate::opening::beside(body, face, end.edge);
-            let at_end = |&g: &EdgeId| end_of(body, [g, end.edge]) == Some(end.vertex);
-            let Some(foot) = beside.into_iter().flatten().find(at_end) else {
-                continue;
-            };
-            let read = (|| {
-                if !concave_foot(body, foot, size, budget, cx)? {
-                    return Ok(None);
-                }
-                let band = WallBand::of(body, end.edge, face, ask, size, &mut flats, budget, cx)?;
-                let (Some(band), Some(plane)) =
-                    (band.value, flats.plane(body, face, 0, budget, cx)?)
-                else {
-                    return Ok(None);
-                };
-                let Some(back) = band.back_at(body, end.vertex) else {
-                    return Ok(None);
-                };
-                let is_wall = |g| concave_foot(body, g, size, budget, cx);
-                let at = [foot, end.edge];
-                behind(body, (face, &plane), at, (back, tol), None, is_wall).map(Some)
-            })();
-            let past = match read {
-                Ok(Some(Behind::Widens {
-                    past,
-                    smooth: false,
-                    ..
-                })) => past,
-                Err(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => {
-                    return Err(e);
-                }
-                Ok(_) | Err(_) => continue,
-            };
-            let (face, past) = match &found {
-                Some(was) => match (was.past, past) {
-                    (Some(a), Some(b)) if b <= a => (was.face, Some(a)),
-                    (Some(_), Some(b)) => (face, Some(b)),
-                    (None, _) => (was.face, None),
-                    (_, None) => (face, None),
-                },
-                None => (face, past),
-            };
-            found = Some(Widening {
-                edge: end.edge,
-                vertex: end.vertex,
-                style: *style,
-                face,
-                past,
-            });
-        }
-        out.extend(found);
+        let at = (end.piece, end.vertex, end.faces);
+        let read = at_opening(body, ask, at, &mut flats, budget, cx)?;
+        // where both faces go on, the one that goes farther, or whose distance is not known
+        let far = |x: &GoesOn| x.past.unwrap_or(f64::INFINITY);
+        let on = read
+            .widens
+            .into_iter()
+            .reduce(|a, b| if far(&b) > far(&a) { b } else { a })
+            .or_else(|| read.unread.map(|face| GoesOn { face, past: None }));
+        out.extend(on.map(|on| Widening {
+            edge: end.edge,
+            piece: end.piece,
+            vertex: end.vertex,
+            style: *style,
+            face: on.face,
+            past: on.past,
+        }));
     }
     Ok(out)
 }
@@ -7483,7 +7566,7 @@ fn blend_ends_read(
                             end
                             @ (EndKind::AtSmooth { .. } | EndKind::OnEndFace | EndKind::RunsOut),
                         ),
-                } => crate::side_trim::reached(body, asks, (*vertex, *end), cx)?,
+                } => crate::side_trim::reached(body, asks, opts, (*vertex, *end), cx)?,
                 // a round past the height the wall's foot ends at, whose contact line leaves the
                 // side there: the section it has where the wall stands is the same
                 _ => match round_too_large(asks, &refused) {
@@ -10347,6 +10430,8 @@ mod gap_tests {
     }
 }
 
+#[cfg(test)]
+mod ends_widening;
 mod pole_seat;
 #[cfg(test)]
 mod seam_stays;
@@ -19317,7 +19402,9 @@ impl WallBand {
             return Ok(Some(false));
         }
         // the edge stands on the wall's top: a shelf
-        if let Some(g) = crate::opening::other_foot(body, face, [end, edge])
+        let feet = [end, edge];
+        if let Some(g) =
+            crate::opening::other_foot(body, face, feet, &mut flats.loops, budget, cx.stop)?
             && concave_foot(body, g, size, budget, cx)?
         {
             return Ok(Some(false));
@@ -19331,12 +19418,15 @@ impl WallBand {
             return Ok(Some(true));
         }
         let plane = flats.plane(body, face, 0, budget, cx)?;
-        let concave = |g| concave_foot(body, g, size, budget, cx);
+        let concave = |g, budget: &mut Budget| concave_foot(body, g, size, budget, cx);
         let unknown = if between { None } else { Some(false) };
         let Some(plane) = plane else {
             return Ok(unknown);
         };
-        let run = crate::opening::bound(body, (face, &plane), [end, edge], back, tol, concave)?;
+        let paid = (&mut *budget, cx.stop);
+        let loops = &mut flats.loops;
+        let run =
+            crate::opening::bound(body, (face, &plane), feet, back, tol, loops, paid, concave)?;
         Ok(run.map_or(unknown, |run| {
             Some(matches!(run, crate::opening::Bound::Across { .. }))
         }))
@@ -19518,8 +19608,12 @@ impl WallBand {
                     if !inside(joint) || !concave_foot(body, g.id(), size, budget, cx)? {
                         break;
                     }
-                    if crate::opening::comes_past(curve, *interval, plane, (start, into), back, tol)
-                    {
+                    // (what is not read is taken as past)
+                    let into = (start, into);
+                    let past = crate::opening::comes_past(
+                        curve, *interval, plane, into, back, tol, budget, cx.stop,
+                    )?;
+                    if past != Some(false) {
                         let asked = uses.get(at).map(|(e, _)| e.id());
                         let walled = match asked {
                             Some(e) => {

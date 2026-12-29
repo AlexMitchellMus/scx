@@ -17,16 +17,19 @@
 //! the plane the next one ends on, so what is blended first decides how far the other goes: 114.57
 //! or 117.32 mm3 for the same chamfers. Brett's answer is that this is said, not cured.
 
+use std::collections::BTreeSet;
+
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::Vec3;
 use scx_surface::Plane;
 
 use scx_brep::op::Cx;
 
+use crate::flat::Halt;
 use crate::insert::InsertError;
-use crate::opening::{Bound, bound, comes_past, other_foot, seen_at};
+use crate::opening::{Bound, Loops, bound, comes_past, other_foot, seen_at};
 use crate::round_into_wall::leaving;
 
 /// How far from one line two feet's unit directions read as running on into each other.
@@ -50,9 +53,8 @@ pub(crate) enum Behind {
         whole: bool,
         until: Option<Extent1d>,
         past: Option<f64>,
-        /// The front runs into the wall behind it without a fold (the end of a round made before): there
-        /// is no front plane to stop on.
-        smooth: bool,
+        /// Whether there is a front plane to stop on.
+        fold: Fold,
     },
     /// No wall stands behind ([`Bound::Around`]), or the edge stands on the front wall's top.
     Shelf,
@@ -60,75 +62,100 @@ pub(crate) enum Behind {
     Unread,
 }
 
+/// How the front wall runs into the wall behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fold {
+    /// In a fold: the front has a plane of its own.
+    Sharp,
+    /// Without one (the end of a round made before): there is no front plane to stop on.
+    Smooth,
+    /// Not established: never one of the others.
+    Unread,
+}
+
 /// What the opening does behind the front wall whose foot `foot` leaves the end of `pick` on the plane
 /// `face`, as deep as the blend is there (`reach`). `is_wall` tells the feet of walls; of a run
-/// of them read already, `run` holds those that count.
+/// of them read already, `run` holds those that count. `loops` are those of the body's faces read so far.
 ///
 /// # Errors
 ///
-/// `is_wall`'s.
-pub(crate) fn behind<E>(
+/// `is_wall`'s, a spent budget or a stop.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn behind<E: From<Halt>>(
     body: &Brep,
     on @ (face, _): (FaceId, &Plane),
     [foot, pick]: [EdgeId; 2],
     (reach, tol): (f64, f64),
-    run: Option<&[EdgeId]>,
-    mut is_wall: impl FnMut(EdgeId) -> Result<bool, E>,
+    run: Option<&BTreeSet<EdgeId>>,
+    loops: &mut Loops,
+    (budget, stop): (&mut Budget, &Stop),
+    mut is_wall: impl FnMut(EdgeId, &mut Budget) -> Result<bool, E>,
 ) -> Result<Behind, E> {
-    if let Some(top) = other_foot(body, face, [foot, pick])
-        && is_wall(top)?
+    if let Some(top) = other_foot(body, face, [foot, pick], loops, budget, stop)?
+        && is_wall(top, budget)?
     {
         return Ok(Behind::Shelf);
     }
-    let own = |e: EdgeId| match run {
+    let own = |e: EdgeId, budget: &mut Budget| match run {
         Some(run) => Ok(run.contains(&e)),
-        None => is_wall(e),
+        None => is_wall(e, budget),
     };
-    Ok(match bound(body, on, [foot, pick], reach, tol, own)? {
-        None => Behind::Unread,
-        Some(Bound::Around) => Behind::Shelf,
-        Some(Bound::Across {
-            feet,
-            whole,
-            until,
-            past: Some(past),
-        }) if past <= tol => Behind::Plain {
-            feet,
-            whole,
-            until,
-            past,
+    let at = [foot, pick];
+    Ok(
+        match bound(body, on, at, reach, tol, loops, (&mut *budget, stop), own)? {
+            None => Behind::Unread,
+            Some(Bound::Around) => Behind::Shelf,
+            Some(Bound::Across {
+                feet,
+                whole,
+                until,
+                past: Some(past),
+            }) if past <= tol => Behind::Plain {
+                feet,
+                whole,
+                until,
+                past,
+            },
+            Some(Bound::Across {
+                feet,
+                whole,
+                until,
+                past,
+            }) => Behind::Widens {
+                fold: fold(body, on, at, &feet, (reach, tol), loops, budget, stop)?,
+                feet,
+                whole,
+                until,
+                past,
+            },
         },
-        Some(Bound::Across {
-            feet,
-            whole,
-            until,
-            past,
-        }) => Behind::Widens {
-            smooth: no_fold(body, on, [foot, pick], &feet, (reach, tol)),
-            feet,
-            whole,
-            until,
-            past,
-        },
-    })
+    )
 }
 
-/// Whether the run `feet` leaves the front wall's plane without a fold before it: on a curved foot, or
-/// one that runs on smoothly from the front's. `false` where that is not read.
-fn no_fold(
+/// How the run `feet` leaves the front wall's plane: [`Fold::Smooth`] on a curved foot, or on one that runs on
+/// smoothly from the front's.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+#[allow(clippy::too_many_arguments)]
+fn fold(
     body: &Brep,
     on: (FaceId, &Plane),
     at: [EdgeId; 2],
     feet: &[EdgeId],
     (reach, tol): (f64, f64),
-) -> bool {
-    let Some((from, into, away)) = seen_at(body, on, at) else {
-        return false;
+    loops: &mut Loops,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Fold, Halt> {
+    let Some((from, into, away)) = seen_at(body, on, at, loops, budget, stop)? else {
+        return Ok(Fold::Unread);
     };
     let mut before: Option<EdgeId> = None;
     for &g in feet {
         let Some(e) = body.edge(g) else {
-            return false;
+            return Ok(Fold::Unread);
         };
         if let Some(b) = before {
             let joint = body
@@ -137,18 +164,23 @@ fn no_fold(
             let way = |e| joint.and_then(|v| leaving(body, e, v));
             match (way(b), way(g)) {
                 (Some(p), Some(q)) if p.cross(q).length() <= IN_LINE && p.dot(q) < 0.0 => {}
-                _ => return false,
+                (Some(_), Some(_)) => return Ok(Fold::Sharp),
+                _ => return Ok(Fold::Unread),
             }
         }
         let EdgeShape::Curve { curve, interval } = e.shape() else {
-            return false;
+            return Ok(Fold::Unread);
         };
-        if comes_past(curve, *interval, (from, away), (from, into), reach, tol) {
-            return true;
+        let (front, start) = ((from, away), (from, into));
+        match comes_past(curve, *interval, front, start, reach, tol, budget, stop)? {
+            Some(true) => return Ok(Fold::Smooth),
+            Some(false) => {}
+            None => return Ok(Fold::Unread),
         }
         before = Some(g);
     }
-    false
+    // (the run goes past the plane by the distance read on it, and no one foot of it was found to)
+    Ok(Fold::Unread)
 }
 
 /// The end the edges `foot` and `pick` share.

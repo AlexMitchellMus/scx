@@ -22,7 +22,7 @@ use scx_num::budget::Stop;
 use scx_surface::blend::Section;
 
 use crate::past_first_blend as notch;
-use crate::sc::{block, cut, edge_at, extrude_xy, mm, polygon, sound, vol};
+use crate::sc::{block, cut, edge_at, extrude_xy, mm, polygon, sound, union, vol};
 
 /// The slope of the fold's front: tan 22.5 degrees.
 const K: f64 = core::f64::consts::SQRT_2 - 1.0;
@@ -282,10 +282,12 @@ fn the_order_of_blends_is_said_where_a_blend_stops() {
 }
 
 /// A notch whose first blend is a chamfer: the second one, however deep, stops on that chamfer's plane. The
-/// integral stands in `past_first_blend`.
+/// integral stands in `past_first_blend`. On one lean the notch's floor comes up to the second chamfer's
+/// contact a little before the edge's other end: cut under, it is what the integral has; with the floor kept,
+/// it is refused there, for the plane at this end says nothing of that one.
 #[test]
 fn a_blend_in_a_notch_stops_on_the_plane_of_the_chamfer_before_it() {
-    let mut wrong = Vec::new();
+    let (mut wrong, mut refused) = (Vec::new(), 0);
     for lean in notch::LEANS {
         let e = notch::axes(lean);
         let b = notch::block(e);
@@ -313,12 +315,24 @@ fn a_blend_in_a_notch_stops_on_the_plane_of_the_chamfer_before_it() {
                             wrong.push(format!("{lean:?} {cuts:?} {style:?}: {got} {want} {said}"));
                         }
                     }
-                    Err(e) => wrong.push(format!("{lean:?} {cuts:?} {style:?}: {want}: {e}")),
+                    Err(e) => {
+                        let floor =
+                            (lean, cuts) == ([-8.0, -13.5, 2.0], [(2.0, true), (4.0, true)]);
+                        if floor
+                            && style.2 == WallFoot::Stop
+                            && e.contains("into the body's material")
+                        {
+                            refused += 1;
+                        } else {
+                            wrong.push(format!("{lean:?} {cuts:?} {style:?}: {want}: {e}"));
+                        }
+                    }
                 }
             }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(refused, 1);
 }
 
 /// The five notches of rows PF11166 and PF11376, each a chamfer and a second blend that reaches past it. The
@@ -424,4 +438,155 @@ fn a_blend_as_large_as_the_wall_stops_beside_one_square_side() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A straight run along x from the wall that ends it at x = 0 to the outer side of the part at x = 10, whose
+/// normal is that wall's own: `cut` is taken out of the top, or a boss stands on it, `wide` at x = `at`.
+fn between_like_planes(at: f64, wide: f64, boss: bool) -> Brep {
+    let wall = block([-5.0, -5.0, -10.0], [5.0, 15.0, 15.0]);
+    let run = block([-1.0, 0.0, -10.0], [11.0, 10.0, 10.0]);
+    let b = union(&wall, &run);
+    let from = |z: f64| block([at - 0.5 * wide, 0.5, z], [wide, 2.5, 4.0]);
+    if boss {
+        union(&b, &from(-0.5))
+    } else {
+        cut(&b, &from(-3.0))
+    }
+}
+
+/// What stands across a blend's contact between its two ends is in the blend's way, seen from either of them.
+/// The far end is the part's outer side: all of the run is behind that plane, and it is no wall to stop on. The
+/// styles differ at none of these ends, so a blend that stops is the one of the rule before, or both are refused.
+#[test]
+fn what_stands_between_the_ends_is_not_left_out_by_the_far_one() {
+    let mut wrong = Vec::new();
+    for at in [2.0, 5.0, 8.0] {
+        for boss in [false, true] {
+            let b = between_like_planes(at, 0.4, boss);
+            let p = [0.3, 0.0, 0.0];
+            let edge = edge_at(&b, p);
+            for cut @ (round, d) in [(false, 1.0), (true, 1.0), (false, 0.4)] {
+                let run = |opts: &BlendOptions| {
+                    [Proofs::Sample, Proofs::Prove].map(|x| go(&b, p, cut, opts, x).map(|x| x.1.0))
+                };
+                let before = run(&styled(EndStyle::AsBefore, WallFoot::Stop));
+                let mut each = vec![styled(EndStyle::Square, WallFoot::Stop)];
+                for v in b.edge(edge).unwrap().ends() {
+                    each.push(BlendOptions {
+                        end_at: vec![EndAt {
+                            edge,
+                            vertex: v,
+                            style: EndStyle::AsBefore,
+                        }],
+                        ..styled(EndStyle::Square, WallFoot::Stop)
+                    });
+                }
+                // the band along the whole run, less what the pocket had taken of it
+                let open = |y: f64| height(round, d, y) * if y > 0.5 && !boss { 9.6 } else { 10.0 };
+                let n = 200_000_u32;
+                let step = d / f64::from(n);
+                let want: f64 = (0..n)
+                    .map(|i| open((f64::from(i) + 0.5) * step) * step)
+                    .sum();
+                for opts in each {
+                    for (got, was) in run(&opts).into_iter().zip(&before) {
+                        let same = match (&got, was) {
+                            (Ok(a), Ok(b)) => (a - b).abs() < 1e-9,
+                            (Err(_), Err(_)) => true,
+                            _ => false,
+                        };
+                        let right = boss || got.as_ref().is_ok_and(|x| (x - want).abs() < 1e-5);
+                        if !same || !right {
+                            wrong.push(format!(
+                                "{at} boss {boss} {cut:?} {:?}: {got:?}, before {was:?}, {want}",
+                                opts.end_at
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Behind the front the opening widens to a wall, deeper than the contact reaches there, and a pocket in the
+/// ceiling crosses the contact on the way. Such a pocket is refused by the rule before too, with no recess
+/// behind the front as well: a blend that stops is the right one or refused for the pocket, never one that
+/// takes the pocket for a part of the wall behind the plane.
+#[test]
+fn a_pocket_on_the_way_counts_and_the_wall_behind_the_plane_does_not() {
+    let mut wrong = Vec::new();
+    for y in [-10.0, 0.0, 10.0] {
+        let b = cut(&recess(5.0), &block([1.5, y - 0.2, 44.0], [1.1, 0.4, 6.0]));
+        let p = [0.0, 5.0, 45.0];
+        let want = stopped(false, 2.0, (30.0, 0.0)) - 0.5 * 0.5 * 0.5 * 0.4;
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            match go(
+                &b,
+                p,
+                (false, 2.0),
+                &styled(EndStyle::Square, WallFoot::Stop),
+                proofs,
+            ) {
+                Ok((_, (off, said))) => {
+                    if (off - want).abs() > 1e-6 || stops(&b, p, &said).len() != 1 {
+                        wrong.push(format!("{y} {proofs:?}: {off} {want} {said:?}"));
+                    }
+                }
+                Err(e) => {
+                    let before = styled(EndStyle::AsBefore, WallFoot::Stop);
+                    let was = go(&b, p, (false, 2.0), &before, proofs).map(|x| x.1.0);
+                    if was.as_ref().err() != Some(&e) {
+                        wrong.push(format!("{y} {proofs:?}: {want}: {e}, before {was:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Behind the front the wall runs out to an open side of the ceiling, and neither ends the blend for sure: how
+/// far the opening goes on is not known. A blend that stops there does so on the plane, and says that the
+/// ceiling may go on, by no distance.
+#[test]
+fn an_opening_that_is_not_read_is_said_to_be_so() {
+    let opening = |far: f64| {
+        [
+            [-1.0, far],
+            [5.0, far],
+            [5.0, 25.0],
+            [3.25, 25.0],
+            [3.0, 18.0],
+            [1.0, 15.0],
+            [-1.0, 15.0],
+        ]
+    };
+    let wall = block([0.0, -30.0, 0.0], [4.0, 70.0, 60.0]);
+    // the wall behind the front stands as far as (3, 18), and past it the part is open from top to bottom
+    let slot = extrude_xy(
+        polygon(&[[3.0, 18.0], [3.25, 25.0], [2.6, 25.0]]),
+        vec![],
+        -1.0,
+        61.0,
+    );
+    let b = cut(&wall, &slot);
+    let b = cut(
+        &b,
+        &extrude_xy(polygon(&opening(-31.0)), vec![], 15.0, 45.0),
+    );
+    let p = [0.0, 0.0, 45.0];
+    let opts = styled(EndStyle::Square, WallFoot::Stop);
+    let (_, (off, said)) = go(&b, p, (false, 3.5), &opts, Proofs::Sample).unwrap();
+    assert!((off - 0.5 * 3.5 * 3.5 * 45.0).abs() < 1e-6, "{off}");
+    let blind = |w: &Warning| match w.kind {
+        WarningKind::BlendStoppedAtEnd { end, by, .. } => {
+            Some((b.vertex(end).unwrap().point().y, by.is_none()))
+        }
+        _ => None,
+    };
+    let at: Vec<(f64, bool)> = said.iter().filter_map(blind).collect();
+    assert!(at.len() == 1 && at[0].1, "{said:?}");
+    assert!((at[0].0 - 15.0).abs() < 1e-9, "{said:?}");
 }

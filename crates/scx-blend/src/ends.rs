@@ -50,6 +50,11 @@ pub enum EndStyle {
     /// The blend stops at the end of the edge picked: square to it, or on the face across it
     /// ([`EndsNow`] tells which). Where only a support's seam parts the edge, the
     /// edge picked is all of it, over the seam.
+    ///
+    /// A wall across the end holds the blend on its whole plane, at every angle and also past where the
+    /// wall itself ends (Brett D193). Beside a shelf that leans over the edge at a small angle the blend so
+    /// fades in past the shelf's end, over the stations the shelf's plane is still within it, where
+    /// [`EndStyle::AsBefore`] has the whole section from the shelf's end on.
     Square,
     /// The blend's section at the end goes straight on along the edge's line, through the piece
     /// of stock it starts in, until that piece ends. It never follows the next edge.
@@ -115,6 +120,9 @@ pub struct BlendEnd {
     pub choice: EndChoice,
     /// What the rule before Brett's D166 did there, for the size and the options asked.
     pub old_rule: OldRule,
+    /// The piece of the edge that ends at `vertex`: `edge` itself, or the last one past the seams of a
+    /// support. What is read or built there is asked of it, and what is said names `edge`.
+    pub(crate) piece: EdgeId,
 }
 
 impl BlendEnd {
@@ -483,6 +491,7 @@ fn ends_of(
             default,
             choice,
             old_rule,
+            piece: e,
         });
     }
     Ok(out)

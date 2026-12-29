@@ -1346,7 +1346,8 @@ pub enum WarningKind {
         /// The face that goes on past the end, of the body given.
         face: FaceId,
         /// How far it goes on, measured as [`WarningKind::BlendRanPastEnd`]'s: from that plane, square to it in the
-        /// face, no deeper there than the blend's setback. `None` where that is not established.
+        /// face, no deeper there than the blend's setback. `None` where that is not established, nor always that it
+        /// goes on at all: it may.
         by: Option<Mm>,
     },
     /// The entity, the vertex a round's rail ends at, is up to `by` from where the face the
