@@ -164,6 +164,44 @@ fn prism_on(at: &[[f64; 2]], on: &Frame, [from, to]: [f64; 2]) -> Brep {
     })
 }
 
+/// The same with a bevel of 2 along the block's front, which closes on the way in, so the move is made in steps
+/// round that closing (row PF10982): the rib is left on nothing there too, and the refusal is the same.
+#[test]
+fn a_move_that_parts_the_body_past_a_closing_bevel_is_refused_by_name() {
+    let side = Frame::new(Point3::new(0., 0., 0.), Vec3::X, Vec3::Y).unwrap();
+    let at = [
+        [2., 0.],
+        [18., 0.],
+        [18., 5.],
+        [24., 5.],
+        [24., 9.],
+        [18., 9.],
+        [18., 12.],
+        [0., 12.],
+        [0., 2.],
+    ];
+    let b = prism_on(&at, &side, [0., 36.]);
+    let under = facing(&b, -Vec3::Z, 0.);
+    // Past the bevel and short of the rib's top the body stays whole.
+    let kept = 36. * (18. * 6. + 6. * 3.);
+    for (how, made) in each(&b, under, -6.) {
+        let got = volume(&made.unwrap_or_else(|e| panic!("{how}: {e:?}")));
+        assert!((got - kept).abs() < 1e-5, "{how}: {got} for {kept}");
+    }
+    for (how, made) in each(&b, under, -10.) {
+        assert!(
+            matches!(
+                &made,
+                Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                    MoveRefusal::Separates { faces }
+                )))) if *faces == [under]
+            ),
+            "{how}: {:?}",
+            made.map(|b| (b.lumps().count(), pieces(&b)))
+        );
+    }
+}
+
 /// The other side of that rule: a rib shorter than the side leaves the wall round it, which is not passed
 /// whole. The rib is stock nobody picked and stays, as a post does (ruling D129).
 #[test]
