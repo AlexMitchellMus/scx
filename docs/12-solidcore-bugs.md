@@ -3664,9 +3664,10 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
   4. `is_contained_by` of the empty extent in `[0.8, 0.2]` and in `[0.2, 0.8]`;
   5. `add_interval` of 0.5 to 1 to `[0, 0.5]`;
   6. `add_interval` of 0.8 to 0.2 to `[0, 1]` without the flag for the whole circle, which is the point on the seam;
-  7. `add_interval` of `3z/4` to `1 - 3z/4` to the point 0.5.
-- Truth: 1. held, as every other end is; 2. `[0.8, 0.6]`; 3. the point on the seam, whose complement is the whole circle; 4. nothing lies in everything, so yes to both; 5. the whole circle; 6. `[0.8, 0.2]`; 7. the span: it leaves out `3z/2`, as it would anywhere else on the circle.
-- solidcore: 1. not held, so two intervals that touch there are called disjoint; 2. `[0.2, 0.2 - z/2]`: the start of the union is lost; 3. the whole circle; 4. yes to the first, no to the second; 5. `[0, 1]`, not said to be the whole circle; 6. and 7. the whole circle.
+  7. `add_interval` of `3z/4` to `1 - 3z/4` to the point 0.5;
+  8. `set_min_max(0.3 + z/2, 0.3)` as a single point, then `mid`.
+- Truth: 1. held, as every other end is; 2. `[0.8, 0.6]`; 3. the point on the seam, whose complement is the whole circle; 4. nothing lies in everything, so yes to both; 5. the whole circle; 6. `[0.8, 0.2]`; 7. the span: it leaves out `3z/2`, as it would anywhere else on the circle; 8. 0.3.
+- solidcore: 1. not held, so two intervals that touch there are called disjoint; 2. `[0.2, 0.2 - z/2]`: the start of the union is lost; 3. the whole circle; 4. yes to the first, no to the second; 5. `[0, 1]`, not said to be the whole circle; 6. and 7. the whole circle; 8. 0.8: the pair is read as a span across the seam.
 - scx: right since PR #2364, PR #2370 and PR #2378, with our corrections. No operation of the kernel uses the type.
 - Evidence: `pin_defects::pe_add_interval`, `pin_truths::pe_values`, `pin_truths::pe_pair`; scx-num `periodic_extent1d::tests`.
 - Row: none (scx right). Seen: current pin.

@@ -714,7 +714,8 @@ fn pe_set_min_max_follows_the_definition() {
         let z = sz(&[p]);
         let want = if (y - x).abs() < z {
             if single {
-                pe([x, y, p], false)
+                // a point, its ends in order
+                pe([x.min(y), x.max(y), p], false)
             } else {
                 pe([0.0, p, p], true)
             }

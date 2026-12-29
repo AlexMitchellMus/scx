@@ -416,7 +416,8 @@ pub fn pe_set_min_max() -> TruthDefect<(V, bool, f64, f64, Option<f64>, bool)> {
         let sz = scaled_zero(&[p]).0;
         let e = if (y - x).abs() < sz {
             if sp {
-                PeriodicExtent1d::from_parts(x, y, p, false)
+                // a point, its ends in order
+                PeriodicExtent1d::from_parts(x.min(y), x.max(y), p, false)
             } else {
                 PeriodicExtent1d::from_parts(0.0, p, p, true)
             }

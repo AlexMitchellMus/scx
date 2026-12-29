@@ -68,6 +68,9 @@
 //!   that leaves out up to `sz` at each side of the seam for the whole circle.
 //! - `add_interval` to the point on the seam stored as `[0, period]` without the flag adds to that
 //!   point; upstream takes the extent for the whole circle.
+//! - `set_min_max` stores a point whose ends agree the wrong way round with its ends in order;
+//!   upstream stores them as given, and `add_interval` and `mid` then take it for a span across
+//!   the seam.
 //! - `complement` of the point on the seam `[period, 0]` is the full period, as of any other
 //!   point; upstream swaps the ends.
 
@@ -81,6 +84,12 @@ use crate::tol::{self, ScaledZero};
 /// - `min < max`: the interval `[min, max]`, not containing the seam.
 /// - `min > max`: crosses the seam, `[min, period]` plus `[0, max]`.
 /// - `min == max`: a single point.
+/// - `min > max` by less than the period's scaled zero: the pair alone does not say whether it is a
+///   point or all of the circle but the part between. [`Self::set_min_max`] is told, and stores the
+///   point with its ends in order (`min < max`) and the other as the full period; a span given to
+///   [`Self::add_interval`] has a direction, and is the full period. Such a pair is stored only by
+///   [`Self::from_parts`], unchecked: `add_interval` then takes it for a span, while
+///   [`Self::contains_value`] and [`Self::complement`] take it for a point, as upstream does.
 /// - `min == 0`, `max == period`: the full period when [`Self::is_full_period`],
 ///   otherwise a point on the seam. Only [`Self::from_parts`] makes the latter, and only
 ///   [`Self::add_interval`] takes it for that point: the rest read its ends as they stand,
@@ -248,8 +257,9 @@ impl PeriodicExtent1d {
 
     /// Extends the extent to include the span from `from` to `to`, moving forward
     /// (increasing, across the seam if needed) when `forward`, else backward
-    /// (`AddInterval`). Adding to an empty extent sets `min = from`, `max = to` and
-    /// `full_period = false` (WR-6) unless the interval already spans the full period.
+    /// (`AddInterval`). A span that leaves out no more than the period's scaled zero is the full
+    /// period, so one from `v` forward to a little less than `v` is not a point. Adding any other
+    /// to an empty extent sets `min = from`, `max = to` and `full_period = false` (WR-6).
     ///
     /// # Errors
     ///
@@ -383,7 +393,7 @@ impl PeriodicExtent1d {
                     }
                 }
                 // what is left out is no more than the tolerance
-                if self.min > self.max && self.min <= self.max + sz {
+                if self.min > self.max && self.is_whole(self.min, self.max) {
                     self.set_full();
                 }
             }
@@ -405,11 +415,14 @@ impl PeriodicExtent1d {
         Ok(())
     }
 
-    /// Whether `[min, max]`, not across the seam, leaves out no more of the circle than the period's
-    /// scaled zero `z`, before `min` and after `max` together. Written as the test across the seam is
-    /// (`min <= max + z`), so that both agree where that is `z` exactly.
+    /// Whether the span forward from `min` to `max` leaves out no more of the circle than the
+    /// period's scaled zero `z`: between `max` and `min` where it crosses the seam, else before
+    /// `min` and after `max` together, written alike so that both agree where that is `z` exactly.
     fn is_whole(&self, min: f64, max: f64) -> bool {
         let sz = self.period.scaled_zero();
+        if min > max {
+            return min <= max + sz;
+        }
         // the ends each at theirs, which a negative period needs
         tol::in_tol(min, 2.0 * sz)
             && tol::in_tol(max - self.period, 2.0 * sz)
@@ -454,8 +467,8 @@ impl PeriodicExtent1d {
 
     /// Sets the interval to `[min, max]` (crossing the seam when `max < min`), with
     /// a new period when `period` is given (`SetMinMax`). When `min` and `max` agree to
-    /// the scaled zero the extent becomes the point `[min, max]` if `single_point`,
-    /// else the full period.
+    /// the scaled zero the extent becomes the point between them if `single_point`, its ends in
+    /// order (`min()` is then the smaller of the two), else the full period.
     ///
     /// # Errors
     ///
@@ -480,9 +493,9 @@ impl PeriodicExtent1d {
 
         if (max - min).abs() < sz {
             if single_point {
-                // degen pt inv
-                self.min = min;
-                self.max = max;
+                // degen pt inv, its ends in order: the other way round they would be a span
+                // that leaves out only what is between them (`add_interval`)
+                (self.min, self.max) = if min > max { (max, min) } else { (min, max) };
                 self.full_period = false;
             } else {
                 // Full period inv

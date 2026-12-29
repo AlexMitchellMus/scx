@@ -227,6 +227,76 @@ fn a_gap_is_lost_only_up_to_the_tolerance() {
     }
 }
 
+/// Two ends that agree to the tolerance the wrong way round: `set_min_max` is told whether they are
+/// a point or the whole circle, and keeps to it. The point takes in one beside either of its ends,
+/// refuses one apart and is left as it was.
+#[test]
+fn a_point_declared_with_its_ends_the_wrong_way_round_stays_a_point() {
+    let sz = PERIOD.scaled_zero();
+    let (from, to) = (3.0 + 0.5 * sz, 3.0);
+    let mut point = PeriodicExtent1d::full(PERIOD);
+    point.set_min_max(from, to, None, true).unwrap();
+    assert_eq!((point.min(), point.max()), (to, from));
+    assert!((point.mid() - 3.0).abs() < sz);
+    let mut other = point;
+    other.complement();
+    assert!(other.is_full_period());
+    for v in [3.0 + 1.25 * sz, 3.0 - 0.75 * sz] {
+        assert!(point.contains_value(v));
+        for forward in [true, false] {
+            let mut e = point;
+            e.add_interval(v, v, forward).unwrap();
+            assert_eq!((e.min(), e.max()), (to.min(v), from.max(v)));
+            assert!(!e.is_full_period() && !e.contains_value(6.0), "{v}: {e:?}");
+            assert!(e.contains_value(from) && e.contains_value(to) && e.contains_value(v));
+        }
+    }
+    let mut e = point;
+    assert!(e.add_interval(9.0, 9.0, true).is_err());
+    assert_eq!(e, point);
+    e.set_min_max(from, to, None, false).unwrap();
+    assert_eq!(e, PeriodicExtent1d::full(PERIOD));
+}
+
+/// A span has a direction: from a little past `3` forward to `3` it is the whole circle, whatever it
+/// is added to and whichever way it is given, and from `3` forward to a little past it a point.
+#[test]
+fn a_span_that_nearly_closes_is_the_whole_circle() {
+    let sz = PERIOD.scaled_zero();
+    let empty = PeriodicExtent1d::from_parts(
+        scx_num::math::BIG_DOUBLE,
+        -scx_num::math::BIG_DOUBLE,
+        PERIOD,
+        false,
+    );
+    assert!(empty.is_empty());
+    let nine = PeriodicExtent1d::from_parts(9.0, 9.0, PERIOD, false);
+    let (past, at) = (3.0 + 0.5 * sz, 3.0);
+    for extent in [empty, nine] {
+        // the same span forward and backward
+        for (x, y, forward) in [(past, at, true), (at, past, false)] {
+            let mut e = extent;
+            e.add_interval(x, y, forward).unwrap();
+            assert_eq!(e, PeriodicExtent1d::full(PERIOD), "{extent:?} {forward}");
+        }
+        // the point between them, forward and backward
+        for (x, y, forward) in [(at, past, true), (past, at, false)] {
+            let mut e = extent;
+            if extent.is_empty() {
+                e.add_interval(x, y, forward).unwrap();
+                assert_eq!(e, PeriodicExtent1d::from_parts(at, past, PERIOD, false));
+            } else {
+                assert!(e.add_interval(x, y, forward).is_err());
+                assert_eq!(e, extent);
+            }
+        }
+        // a gap over the tolerance stays
+        let mut e = extent;
+        e.add_interval(3.0 + 1.5 * sz, 3.0, true).unwrap();
+        assert!(!e.is_full_period() && e.contains_value(6.0), "{e:?}");
+    }
+}
+
 /// Nothing is called contained that is not.
 #[test]
 fn an_extent_lies_only_in_what_covers_it() {

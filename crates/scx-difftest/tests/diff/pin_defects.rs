@@ -1352,8 +1352,12 @@ fn pe_union(
     }
 }
 
-/// Whether `[min, max]` runs from the seam to the seam and leaves out no more than `z`.
+/// Whether the span forward from `min` to `max` leaves out no more than `z`, across the seam or
+/// from the seam to the seam.
 fn pe_whole(min: f64, max: f64, period: f64, z: f64) -> bool {
+    if min > max {
+        return min <= max + z;
+    }
     let ends = min.abs() <= 2.0 * z && (max - period).abs() <= 2.0 * z;
     ends && period <= max + (z - min)
 }
