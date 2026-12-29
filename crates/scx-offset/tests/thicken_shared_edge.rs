@@ -41,11 +41,11 @@ fn rect(at: [f64; 3], u: [f64; 3], v: [f64; 3]) -> Brep {
 }
 
 /// Part of the cylinder of radius `r` about the line at `at` along `axis`, from the angle `a` to
-/// `b` from `x`, `long` along the axis.
+/// `b` from `x`, `long` along the axis. Whole quarter turns only: the surface's parameter is the
+/// arc's length there, and not quite between them.
 fn arc(at: [f64; 3], axis: [f64; 3], x: [f64; 3], r: f64, [a, b]: [f64; 2], long: f64) -> Brep {
     let on = frame(at, axis, x);
     let s = Surface::Cylinder(Cylinder::new(on, mm(r), Sense::Forward).unwrap());
-    // the turn is measured along the arc
     let over = Bound::Box(Extent2d::from_bounds(a * r, 0.0, b * r, long).unwrap());
     with_cx(|cx| scx_make::face(&s, &over, cx).unwrap().body)
 }
@@ -253,18 +253,68 @@ fn ribs_that_cross_are_joined_once() {
 }
 
 #[test]
+fn a_rib_between_a_floor_and_a_wall_is_flush_with_both() {
+    // the wall stands at the floor's end, as high as the rib is; floor and wall meet in a mitre
+    let (h, z) = ([0.0, 15.0, 0.0], [0.0, 0.0, 20.0]);
+    let sheet = stitched(&[
+        rect([-20.0, 0.0, 0.0], [40.0, 0.0, 0.0], h),
+        rect([-20.0, -15.0, 0.0], [40.0, 0.0, 0.0], h),
+        rect([20.0, 0.0, 0.0], h, z),
+        rect([20.0, -15.0, 0.0], h, z),
+        rect([-20.0, 0.0, 0.0], [40.0, 0.0, 0.0], z),
+    ]);
+    right(&[("gusset", sheet, 5082.0, 14)]);
+}
+
+#[test]
+fn a_bracket_in_halves_thickens_as_the_whole_one_does() {
+    // no edge of three faces: a crease that runs on through the joint of two flat halves
+    let (h, z) = ([0.0, 15.0, 0.0], [0.0, 0.0, 20.0]);
+    let halves = |slant: f64| {
+        let mut all = vec![
+            rect([-20.0, 0.0, 0.0], [40.0, 0.0, 0.0], h),
+            rect([-20.0, -15.0, 0.0], [40.0, 0.0, 0.0], h),
+        ];
+        if slant > 0.0 {
+            all.push(rect([20.0, 0.0, 0.0], h, z));
+            all.push(rect([20.0, -15.0, 0.0], h, z));
+        } else {
+            all.push(rect([20.0, -15.0, 0.0], [0.0, 30.0, 0.0], z));
+        }
+        stitched(&all)
+    };
+    // a mitre outside, the corner once inside: 40 + 20 along the middle, and 1 more or less
+    for (sheet, faces) in [(halves(1.0), 12), (halves(0.0), 10)] {
+        for proofs in BOTH {
+            for (how, right) in [
+                (both(1.0), [3600.0, 3600.0]),
+                (Thicken::Out(mm(2.0)), [3480.0, 3720.0]),
+            ] {
+                let done = made(&sheet, how, proofs).unwrap();
+                let b = &done.body;
+                let clean = with(proofs, |cx| check(b, cx, Scope::Full).unwrap());
+                let got = vol(b);
+                assert!(clean.is_clean(), "{clean:?}");
+                assert!(right.iter().any(|r| (got - r).abs() < 1e-7), "{got}");
+                assert_eq!(b.faces().len(), faces);
+            }
+        }
+    }
+}
+
+#[test]
 fn curved_ribs_and_floors_leave_no_sliver() {
     let x = [1.0, 0.0, 0.0];
-    // a floor arched about an axis 40 below, 60 degrees of it, its halves meeting at the top
+    // a floor arched about an axis 40 below, half a pipe, its halves meeting at the top
     let arched = |up: f64| {
         let half = |a: f64| {
-            let span = [a.to_radians(), (a + 30.0).to_radians()];
+            let span = [a.to_radians(), (a + 90.0).to_radians()];
             arc([0.0, 0.0, -40.0], [0.0, -1.0, 0.0], x, 40.0, span, 30.0)
         };
         let flat = rect([0.0, -30.0, 0.0], [0.0, 30.0, 0.0], [0.0, 0.0, up]);
-        stitched(&[half(60.0), half(90.0), flat])
+        stitched(&[half(0.0), half(90.0), flat])
     };
-    let floor_of = 80.0 * PI / 3.0 * 30.0;
+    let floor_of = 80.0 * PI * 30.0;
     // a rib that leaves the floor upright and bends over by a quarter turn of radius 5
     let bent = arc(
         [5.0, 30.0, 0.0],

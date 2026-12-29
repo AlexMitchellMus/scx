@@ -3170,11 +3170,19 @@ impl Read {
             return Err(fail());
         };
         let round = self.ups.get(&v).ok_or_else(defect)?;
+        // A plane that runs on from `f` or `g` holds a straight crease's image: it ends nothing.
+        let holds = |k: FaceId, up: Vec3| {
+            matches!(curve, Curve::Line(_))
+                && matches!(faces.get(&k), Some(Surface::Plane(_)))
+                && round
+                    .iter()
+                    .any(|&(o, u)| (o == f || o == g) && same_dir(u, up))
+        };
         let target = match self.walls_at.get(&v) {
             Some(w) => Some(w),
             None => round
                 .iter()
-                .find(|(k, _)| *k != f && *k != g)
+                .find(|&&(k, up)| k != f && k != g && !holds(k, up))
                 .and_then(|(k, _)| faces.get(k)),
         };
         // A closed crease met only by smooth edges (a seam of each face beside it, as round
@@ -3189,6 +3197,7 @@ impl Read {
                 .ok_or_else(fail)?
         } else {
             self.seam_on_crease(body, v, curve, edges)
+                .or_else(|| self.joint_on_crease(body, v, curve, edges, zone))
                 .ok_or_else(fail)?
         };
         for (k, _) in round {
@@ -3388,6 +3397,55 @@ impl Read {
             }
         }
         Ok(true)
+    }
+
+    /// Where a straight crease runs on through `v`, at the joint of two faces that are one plane
+    /// (a floor in two halves with a wall along its end, row `PF7243`): the point of its image
+    /// `crease` that the images of the smooth edges at `v`, all lines, cross. `None` where there is
+    /// no such edge, or their images do not all cross the crease in one point within `zone`, as those
+    /// of two that leave the crease at different slants do not.
+    fn joint_on_crease(
+        &self,
+        body: &Brep,
+        v: VertexId,
+        crease: &Curve,
+        edges: &BTreeMap<EdgeId, EdgeShape>,
+        zone: f64,
+    ) -> Option<Point3> {
+        let Curve::Line(crease) = crease else {
+            return None;
+        };
+        let (at, d) = (crease.origin(), crease.direction());
+        let off = |w: Vec3, d: Vec3| w - d * (w.dot(d) / d.dot(d));
+        let mut met: Option<Point3> = None;
+        for e in body.vertex(v)?.edges() {
+            if !matches!(self.kinds.get(&e.id()), Some(Kind::Smooth(_))) {
+                continue;
+            }
+            let Some(EdgeShape::Curve {
+                curve: Curve::Line(joint),
+                ..
+            }) = edges.get(&e.id())
+            else {
+                return None;
+            };
+            let p = if let Some(p) = met {
+                p
+            } else {
+                // the crease's point nearest the joint's line
+                let across = off(d, joint.direction());
+                let size = across.dot(across);
+                if size <= SAME * d.dot(d) {
+                    return None;
+                }
+                let gap = off(joint.origin() - at, joint.direction());
+                *met.insert(at + d * (gap.dot(across) / size))
+            };
+            if off(p - joint.origin(), joint.direction()).length() > zone {
+                return None;
+            }
+        }
+        met
     }
 
     /// Where the image of a smooth edge at `v` (a line on its face's offset) crosses the

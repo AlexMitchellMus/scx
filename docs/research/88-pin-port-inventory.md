@@ -177890,6 +177890,13 @@ order of the parts does not matter.
 - **Refused, naming the edge** (`SheetWhy::Shared`): no two faces run on (`NoneRunsOn`), it is not clear which do (`Unclear`), a part
   comes back to the edge (`OnItself`), the wall is not the same on both sides (`SideNotSaid`).
 - **Said:** `PartInsideWall`, a rib no higher than the wall reaches: it leaves no face on the body.
+- **A rib nearer the floor's border than the wall reaches** stands out over it, as the parts thickened by hand and joined do: the
+  body is that union, at any distance.
+- **A bracket in halves.** A crease that runs on straight through a vertex, floor and wall each in two halves of one plane, was
+  refused (`SheetWhy::Corner`): `corner` took a face in the crease's own plane for one that ends it. Such a face is passed over, and
+  the vertex goes where the images of the joints there cross the crease's (`joint_on_crease`). A rib between a floor and a wall
+  needs it.
+- **A film** thinner than the resolution goes in the union, as in any Boolean.
 - **The pin** has no such sheet: its stitch joins two of the faces and leaves the third beside them (docs/12
   `three-sheets-on-one-edge-joins-two`).
 - **Open:** one-sided walls, with a side said for each part.
