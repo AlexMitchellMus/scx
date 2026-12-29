@@ -35,6 +35,7 @@ mod extend_step;
 mod face_rebuild;
 mod fans;
 mod fold_in_plane;
+mod groove_sectors;
 mod junction;
 mod local_events;
 mod mate;
