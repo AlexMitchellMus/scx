@@ -7871,6 +7871,26 @@ mod tests {
             assert!(some == all || some.len() > most, "{most}: {}", some.len());
         }
         assert!(patches(&s, Ivl::new(lo, hi), Ivl::from(0.5)).is_none());
+        // `patches` asks for 64: a stopped list has more, whatever the number of its lines, and
+        // the first box of fewer lines than that where the walk did not stop is read.
+        for (short, count, read) in [
+            (19, 65, false),
+            (20, 64, false),
+            (21, 63, false),
+            (22, 62, true),
+        ] {
+            let hi = hi - f64::from(short) * period / 41.0;
+            let lines = |most| sure_breaks(&s, Dir::U, (lo, hi), Lines::Inner, most).unwrap();
+            assert_eq!(lines(usize::MAX).len(), count);
+            let some = lines(64);
+            assert!(
+                some.len() == if read { count } else { 67 },
+                "{short}: {}",
+                some.len()
+            );
+            let patched = patches(&s, Ivl::new(lo, hi), Ivl::from(0.5));
+            assert_eq!(patched.is_some(), read, "{short}");
+        }
     }
 
     /// A box about a cut has the part on each side of it, each read by its own formula, on a copy

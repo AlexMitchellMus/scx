@@ -1268,6 +1268,47 @@ mod tests {
         Surface::Nurbs(std::sync::Arc::new(net))
     }
 
+    /// Beside each cut the knots stand on neighbouring floats, and two copies' lines on one. A list
+    /// with a limit has every line, or is longer than the limit, for each limit and in each mode.
+    #[test]
+    fn a_limited_list_beside_a_cut_is_complete_or_longer_than_its_limit() {
+        let mut stopped = 0;
+        for (a, mid, b) in [
+            (0.0, 0.15, 0.3),
+            // the first knot moved by a period is some floats short of the last one
+            (-1.0, -0.2, 0.13),
+            (-3.345_983_226_087_408, -3.1, -2.979_011_146_220_043),
+        ] {
+            for near in 0..4 {
+                let mut inner = vec![mid];
+                inner.extend((0..near).map(|k| (0..=k).fold(a, |x: f64, _| x.next_up())));
+                inner.extend((0..near).map(|k| (0..=k).fold(b, |x: f64, _| x.next_down())));
+                inner.sort_by(f64::total_cmp);
+                let s = closed(a, &inner, b);
+                for m in [-46.0, -3.0, 0.0, 1.0, 46.0] {
+                    let cut = patch::copy_start(b - a, [a, b], m);
+                    let low = (0..12).fold(cut, |x: f64, _| x.next_down());
+                    let high = (0..12).fold(cut, |x: f64, _| x.next_up());
+                    for range in [(low, high), (low, cut), (cut, high), (low, high + b - a)] {
+                        for which in [Lines::Inner, Lines::Cells, Lines::Breaks] {
+                            let list = |most| net_lines(&s, Dir::U, range, which, most).unwrap();
+                            let all = list(usize::MAX);
+                            for most in 0..all.len() + 2 {
+                                let some = list(most);
+                                assert!(
+                                    some == all || some.len() > most,
+                                    "{a} near {near} copy {m} {range:?} {which:?}: {most}"
+                                );
+                                stopped += usize::from(some != all);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(stopped > 100, "{stopped}");
+    }
+
     /// Far out the quotient and the copy's start each round. Near `-2^51.8` two copies of a period
     /// of a few floats have the span to the last knot on one float, and no copy is told from the
     /// next there. Where they are told, the walk finds each lost span, and ends.
