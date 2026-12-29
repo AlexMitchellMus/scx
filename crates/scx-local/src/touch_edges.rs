@@ -14,7 +14,9 @@
 //!   holds the sides together (the foot of two posts on one plate) stays one vertex, on both
 //!   edges. Where the split parts a shell, each piece gets its own.
 //!   The edge is left as it is where the two faces of a pair do not face one shell on their
-//!   other side: a pair of its own would make one space of two.
+//!   other side: a pair of its own would make one space of two. So it is where the two faces of
+//!   a pair leave it the same way (the floor and the bore that touches it from above, on one
+//!   side of the line): what lies between them closes to nothing at the edge.
 //! - [`join_touching_edges`]: the inverse, after an operation that may have shortened or split
 //!   the edges on either side. The edges lie on one curve; each is cut where another ends, and
 //!   the pieces over one stretch become one edge, its fins in radial order
@@ -26,17 +28,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
-    Absent, Brep, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Fin, Origin,
+    Absent, Brep, Draft, Edge, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Fin, Origin,
     ShellId, UseGeom, VertexId,
 };
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
+use scx_num::vector3d::Vec3;
+use scx_nurbs::Approach;
 
 use crate::error::{LocalDefect, LocalError};
 use crate::fans::FanRefusal;
 use crate::part::{Ring, across, fans, split_ends, write_ends};
 use crate::remove::NoItems;
+
+/// The sine of the angle up to which two faces leave an edge the same way.
+const SAME_WAY: f64 = 1e-6;
 
 /// What stays whole on each side of a touch along an edge when it is split.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +91,7 @@ pub fn split_touching_edge(
     let Some(pairs) = across(body, &fins, side == TouchSide::Material) else {
         return Ok(None);
     };
-    if !pairs.iter().all(|&[a, b]| closes(body, a, b)) {
+    if !pairs.iter().all(|&[a, b]| closes(body, a, b)) || !opens(e, &pairs) {
         return Ok(None);
     }
     let mut draft = body.edit();
@@ -388,6 +395,36 @@ fn one_shell(draft: &mut Draft, edge: EdgeId) -> Result<(), LocalError> {
 fn closes(body: &Brep, a: Fin, b: Fin) -> bool {
     let side = |f: Fin, s: FaceSide| body.face(f.face).map(|x| x.record().side(s));
     side(b, after(b.sense)) == side(a, after(a.sense).other())
+}
+
+/// Whether the two faces of each of `pairs` leave `edge` two ways, read at its middle. A face not
+/// read there is taken not to.
+fn opens(edge: Edge<'_>, pairs: &[[Fin; 2]]) -> bool {
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return false;
+    };
+    let at = interval.mid();
+    let Some(along) = curve.tangent_dir(at, Approach::Above) else {
+        return false;
+    };
+    let ways: Vec<(Fin, Vec3)> = (edge.uses())
+        .filter_map(|u| {
+            let UseGeom::Pcurve { curve: on, .. } = u.geom() else {
+                return None;
+            };
+            let up = u.face().surface();
+            let up = up.normal(on.point(at), [Approach::Above; 2])?.as_vec();
+            let way = up.cross(along.as_vec()) * u.sense().sign();
+            Some((u.fin(), way.normalized()?.as_vec()))
+        })
+        .collect();
+    let way = |f: Fin| ways.iter().find(|w| w.0 == f).map(|w| w.1);
+    pairs.iter().all(|&[a, b]| {
+        let (Some(a), Some(b)) = (way(a), way(b)) else {
+            return false;
+        };
+        a.dot(b) <= 0.0 || a.cross(b).length() > SAME_WAY
+    })
 }
 
 /// The side of its face a fin's sector is on, turning counter-clockwise about the edge.
