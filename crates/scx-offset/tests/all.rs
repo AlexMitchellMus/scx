@@ -57,6 +57,7 @@ mod draft_rim;
 mod draft_rounded_rim;
 mod draft_shelled_walls;
 mod draft_standing;
+mod drafted_box_shell;
 mod ec1_probe;
 mod ec3_matrix;
 mod edges_meet;

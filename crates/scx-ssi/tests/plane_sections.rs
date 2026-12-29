@@ -943,6 +943,33 @@ fn a_cone_and_a_plane_a_hair_less_steep_than_its_generators() {
     }
 }
 
+/// A plane tangent to a cone along a generator is met along that one line at every half angle, as a
+/// drafted wall meets its corner's cone. The plane's lean and the cone's slope are each rounded, and
+/// so are `|nz| - s k` and `nz^2 - k^2 s^2`, which are zero in truth: at 9 and 13 degrees and many
+/// others the first came out at or below zero and the second above it, and the section was the apex
+/// alone (row `PF12068`). Stated every tenth of a degree, in both senses.
+#[test]
+fn a_plane_tangent_to_a_cone_meets_it_along_one_line_at_every_half_angle() {
+    for tenths in 1..=300 {
+        let half = f64::from(tenths) / 10.0 * (PI / 180.0);
+        let (sa, ca) = fmath::sin_cos(half);
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let up = sense.sign();
+            let k = cone(world(), 3.0, half, sense, TURN, [0.0, 4.0]);
+            // the outward normal at the generator of angle 0, and a point on it
+            let wall = big_plane(p(3.0, 0.0, 0.0), v(ca, 0.0, -sa * up), v(0.0, 1.0, 0.0));
+            let got = check(
+                &format!("{tenths} {sense:?}"),
+                &k,
+                &wall,
+                Expect::Generators,
+            );
+            let line = vec![(Class::Line, Contact::Tangent)];
+            assert_eq!(kinds(&got), line, "{tenths} {sense:?}: {got:?}");
+        }
+    }
+}
+
 #[test]
 fn torus_sections() {
     for sense in [Sense::Forward, Sense::Reversed] {

@@ -178400,3 +178400,9 @@ Offset Face on the wall of a pocket or bar whose roof folds, the next wall leani
 - **Measured** on 14,370 moves at the origin, against 0.2.0: no right one is lost and none is newly wrong. Of the 37 that 0.1.0 refused and 0.2.0 gave wrong, 36 are refused; the other is a bar 8 wide made thinner by 7.9, the edge of the kind left alone, and it carries the warning. 1,278 moves wrong in both versions stay wrong. The 84 of PF11885 stay refused.
 - **Right moves it refuses:** past two folds another face ends the edge, and the piece the test reads is not the one in the raw offset. SolidCraft's tables hold 155 right moves that 0.2.0 built and this refuses by name: 73 of 1,540 shapes with two and three folds, 82 of 3,600 with folds 0.003 to 1 mm apart. The tables above have none of that kind. Accepted for 0.3.0; PF11636 and PF11885 stay open.
 - Tests: `wall_shows_past_a_fold.rs`, the unit tests in `shown.rs`. sampled: none new. retries: none. slow-downs: only where such an edge turns round, up to five winding numbers of the raw offset and of the body for each.
+
+## PF12068 as built (12-29): a plane that touches a cone, at every draft
+
+- **Fault.** The section of a cone by a plane took "ellipse or not" from `nz^2 - k^2 s^2` and the touch from `|nz| - s |k|`, the same sign from two roundings. A drafted wall touches its corner's cone, so both are nothing but rounding there. Where they disagreed the touching line was lost, and the shell of a drafted box was refused (`Gap(NoCurve)`): at 9 and 13 degrees as drawn, at 5 degrees turned by 30.
+- **Cure.** One sign, read once. No tolerance was added or widened.
+- **Checked.** Shells of drafted boxes, triangles and polygons against an integral over the height, before and after: no right body lost, and none wrong. Tests: `plane_sections.rs` at every tenth of a degree to 30, both senses; `drafted_box_shell.rs`. sampled: none new. retries: none new.

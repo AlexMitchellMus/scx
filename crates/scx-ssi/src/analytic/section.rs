@@ -1305,8 +1305,11 @@ pub(super) fn cone(
             return Some(());
         }
     }
-    // Off the apex: the conic. An ellipse is that however near the apex the plane passes.
-    let ellipse = nz * nz - kk * kk * s * s > 0.0;
+    // Off the apex: the conic. An ellipse is that however near the apex the plane passes. Its sign
+    // is `den`'s, read once: of a plane tangent along a generator the squares' difference may round
+    // to the other side of zero, and the plane was then neither the touch above nor the generators
+    // below, but an ellipse of no size, which left the apex alone (row `PF12068`).
+    let ellipse = den > 0.0;
     if delta.abs() > tol || ellipse && !parabolic((kk, za), (nz, s), delta, [v0, v1], tol) {
         return conic(&axes, (kk, za), &leant, delta, [v0, v1], tol, found);
     }
