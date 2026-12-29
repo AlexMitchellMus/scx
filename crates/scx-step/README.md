@@ -61,6 +61,26 @@ them.
 A file that names no length or angle unit is refused unless the caller says what to assume. A body
 that cannot be built is reported with its cause, and the rest of the file is still built.
 
+## Cubic Bézier triangles in AP242
+
+`write::write_cubic_face` writes one standalone face in editions 2, 3 or 4.
+Give it the points in millimetres and a row of ten zero-based point indices
+for each patch. In each row the poles run around the boundary in barycentric
+order 300, 210, 120, 030, 021, 012, 003, 102, 201, then 111 at the centre.
+Two neighbours can share four point indices in opposite order on one edge.
+
+The [EXPRESS declaration](https://github.com/expresslang/smrlv11/blob/235d9ef42ed644f18d4da9b57d49139afcca23b3/schemas/resources/geometric_model_schema/geometric_model_schema.exp#L1962-L2000)
+requires ten slots and empty normals. It leaves the slot order open.
+Supply a checked `tessellated::CubicOrder` giving the file slot of each pole.
+The writer makes indices one-based and returns the file and face number.
+To facet the result, pass that number, the same order, a scale of 1 mm per
+unit and a distance limit to `tessellated::cubic_mesh`. Its deviation bound
+applies to the approximation. The file keeps the original control net.
+
+Edition 1 and out-of-range indices refuse the write. The ordinary import
+still reports an unsupported face because it cannot infer a producer's
+order. No exact or hybrid solid is built.
+
 ## How it fits
 
 - Builds on [scx-num](../scx-num/README.md), [scx-nurbs](../scx-nurbs/README.md),
