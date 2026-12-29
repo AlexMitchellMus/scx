@@ -177876,3 +177876,12 @@ A sheet of several faces round one axis could be extended past the room its othe
 - **Measured**, union, common and difference in both orders and both modes, volumes against closed forms and a Full check: spindle grooves in sectors 576 of 576, a leaning ball mill's cuts 216 of 216.
 - **Left, refused by name:** the halves of a domed rod whose seam lies inside one of them (the second part). And row PF11683: a sector of 350 degrees joined with the 10 left, the seam opposite the side between them, under Prove; some overlapping sectors in one mode or the other; a piece cut out over the seam of a turned rod and put back, under Sample; some halves of a rod turned in one with its dome, under Prove. There the net's certified search ends without an answer.
 - Tests: `seam_walls.rs` in `scx-local`, `eval_tp.rs` in `scx-surface`. sampled: none new. retries: none.
+
+## PF11523, first part, as built (12-29): two spindles that touch only at the end of an extent
+
+- **The case.** Case `spindles`, `crossed`, a copy turned about z: refused `ssi_pair`, "the march stalled", at turns 5 to 30 and 330 to 355 (tilt 0.5) and at small tilts. The pin builds them.
+- **A touch only the extents reach.** A tip whose rim is its valleys' lowest point has an extent that ends at the touch with the next spindle, and no vertex there. Such a pair was given to the general march, which stalls. The window is opened past such a rim already (`spindle_windows`); the pair is now declined only where the surface itself ends there (`opened`, which both read).
+- Sample only: under Prove the general march stays, and it refuses these turns as before (PF11701).
+- **Not in this part.** Turns at which the walk loses its way where all four spindles pass through one point (`nurbs`, 160 and 200).
+- The difference touches itself at two of the four points all the spindles pass through, and the check names both (`VertexNotManifold`): its volume is right and it is no valid body. The pin calls it valid.
+- Tests: `near_spindles.rs`. sampled: none new (`BandNode` as before). retries: none.
