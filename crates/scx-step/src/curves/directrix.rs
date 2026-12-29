@@ -9,6 +9,11 @@
 //! `REPARAMETRISED_COMPOSITE_CURVE_SEGMENT` says.
 
 mod at;
+mod cubic;
+mod quadratic;
+
+pub(crate) use cubic::Cubic;
+pub(crate) use quadratic::Quadratic;
 
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -18,6 +23,7 @@ use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
+use scx_num::vector3d::Point3;
 use scx_p21::error::{EntityCause, InvalidValue};
 use scx_p21::part42::geom::{Curve as FileCurve, Trim, TrimPreference};
 use scx_p21::part42::read::MAX_GEOM_DEPTH;
@@ -28,8 +34,8 @@ use super::{
     parent_of, weight,
 };
 use crate::BuildError;
-use crate::geom::NotMade;
-use crate::geom::bounded::{self, CurvePiece, Drawn, Feet};
+use crate::geom::bounded::{self, CurvePiece, Drawn, Feet, Rounded, Written};
+use crate::geom::{self, NotMade};
 use crate::import::{DirectrixFault, GeomCause};
 use crate::skeleton::{fail, get, wrong};
 use crate::units::Resolved;
@@ -41,10 +47,17 @@ pub(crate) struct Stretch {
     pub entity: u64,
     /// The piece, run as the whole curve is.
     pub piece: CurvePiece,
+    /// How far the points that its curve is made of are off.
+    pub rounded: Rounded,
     /// The parameters of the whole that it is between.
     over: [At; 2],
     /// Whether it runs evenly along that.
     even: bool,
+    /// How far (mm) the disc at either end of the piece may be from where the file's numbers put it.
+    /// That is of the place alone: a segment that says how long it is changes `over`, not this.
+    strays: [f64; 2],
+    /// Whether a segment says how long it is, so that `over` has no doubt of the piece in it.
+    stated: bool,
 }
 
 impl Stretch {
@@ -54,27 +67,88 @@ impl Stretch {
         hi.minus(lo).value()
     }
 
+    /// The open parabola that it is, which a wall is fitted along. One that is an arc within `zone`, as
+    /// a spline with weights may be, is none: a disc is swept along that arc.
+    pub(crate) fn quadratic(&self, zone: f64) -> Option<Quadratic> {
+        let CurvePiece { curve, range } = &self.piece;
+        match curve.as_arc(*range, zone) {
+            Some(_) => None,
+            None => Quadratic::of(&self.piece),
+        }
+    }
+
+    /// The open cubic that it is, which a wall is fitted along.
+    pub(crate) fn cubic(&self) -> Option<Cubic> {
+        Cubic::of(&self.piece)
+    }
+
+    /// How far (mm) the disc of `radius` goes at most where an end of the piece, its `last` or its first,
+    /// is moved by `off` of its own parameter, either way: any distance where that is not known.
+    fn strays(&self, off: f64, last: bool, [radius, zone]: [f64; 2]) -> f64 {
+        if off == 0.0 {
+            return 0.0;
+        }
+        let CurvePiece { curve, range: r } = &self.piece;
+        let by = match curve {
+            // It may go past a corner, and be faster there.
+            Curve::Nurbs(n) if n.degree() == 1 => {
+                let at = if last { r.max() } else { r.min() };
+                let over = n.domain();
+                let a = (at - off).next_down().max(over.min());
+                let b = (at + off).next_up().min(over.max());
+                let from = curve.point(at);
+                curve.farthest_from_segment(a, b, from, from)
+            }
+            _ => self.reaches(off / r.length(), last, [radius, zone]),
+        };
+        by.filter(|by| !by.is_nan()).unwrap_or(f64::INFINITY)
+    }
+
+    /// How far (mm) the disc at an end is off in all, where `by` is what the parameter it is asked at
+    /// leaves in doubt or moves it by, and `strays` is of the piece: a length that was counted has the
+    /// one in the other.
+    fn off(&self, by: f64, strays: f64) -> f64 {
+        if self.stated {
+            by + strays
+        } else {
+            by.max(strays)
+        }
+    }
+
     /// How far (mm) any point of the disc of `radius` that faces along it is at most from where it is
     /// at its first point, or at its `last`, over so much (`part`, 1 for all) of it next to that. `None`
     /// where that is not known.
     ///
-    /// On a circle the disc turns about the centre, so its rim goes farther than the curve. A spline is
-    /// one where a disc is swept along it, and else is refused for what it is: there it is the curve
-    /// alone that is asked.
+    /// On a circle the disc turns about the centre, so its rim goes farther than the curve.
+    /// On a parabola the turn is counted too, and the curve past its ends, which may run faster
+    /// there. Other splines have to stand for circular arcs to be swept along.
     fn reaches(&self, part: f64, last: bool, [radius, zone]: [f64; 2]) -> Option<f64> {
         let CurvePiece { curve, range: r } = &self.piece;
         let of = r.length() * part;
-        if let Some(pace) = pace(&self.piece, radius).filter(|_| self.even) {
-            return Some(of * pace);
+        let circle = curve.as_arc(*r, zone);
+        if circle.is_none() && self.even {
+            if let Some(quadratic) = Quadratic::of(&self.piece) {
+                return Some(quadratic.reaches(part, radius));
+            }
+            if let Some(cubic) = self.cubic() {
+                return cubic.reach(part, radius);
+            }
+            if let Some(pace) = pace(&self.piece, radius) {
+                return Some(of * pace);
+            }
         }
-        let (a, b) = if last {
-            (r.max() - of, r.max())
-        } else {
-            (r.min(), r.min() + of)
-        };
-        if a >= b {
+        if of <= 0.0 {
             return Some(0.0);
         }
+        // No less than all of it, also where that is less than the next double is away; and as much of
+        // the curve past the end, where there is more.
+        let whole = match curve {
+            Curve::Nurbs(n) => n.domain(),
+            _ => *r,
+        };
+        let at = if last { r.max() } else { r.min() };
+        let a = (at - of).next_down().max(whole.min());
+        let b = (at + of).next_up().min(whole.max());
         // A weighted spline of two points is made a line, which does not run at its parameter
         // (`geom::segment`): how far that is on the spline is not known from it.
         if matches!(curve, Curve::Line(_)) {
@@ -83,7 +157,7 @@ impl Stretch {
         let [first, end] = self.piece.ends();
         let from = if last { end } else { first };
         let far = curve.farthest_from_segment(a, b, from, from)?;
-        let Some((circle, _)) = curve.as_arc(*r, zone) else {
+        let Some((circle, _)) = circle else {
             return Some(far);
         };
         let arc = circle.radius().mm();
@@ -254,8 +328,11 @@ impl Directrix<'_> {
             let mut left = self.work.budget.unwrap_or_else(|| *cx.budget());
             let mut feet = Feet {
                 near: self.near,
+                scaled: self.source.scaled,
                 budget: &mut left,
                 stop: cx.stop,
+                #[cfg(test)]
+                looked_at: 0,
             };
             let pieces = bounded::pieces(&part, &mut feet);
             self.work.budget = Some(left);
@@ -298,7 +375,11 @@ impl Directrix<'_> {
             entity: id,
             over: [piece.range.min(), piece.range.max()].map(At::of),
             piece,
+            // A curve with no ends is made of no points.
+            rounded: Rounded::default(),
             even: true,
+            strays: [0.0; 2],
+            stated: false,
         };
         Ok((pieces.into_iter().map(stretch).collect(), moved))
     }
@@ -340,6 +421,7 @@ impl Directrix<'_> {
                     let of = out.get_mut(first..).unwrap_or_default();
                     for s in &mut *of {
                         s.over = s.over.map(place);
+                        s.stated = true;
                     }
                     if let Some(last) = of.last_mut() {
                         last.over[1] = end;
@@ -367,11 +449,14 @@ impl Directrix<'_> {
             }
             _ => None,
         };
+        let rounded = |r: Extent1d| {
+            let most = trims.unwrap_or(0.0) + TAU + r.max().abs() + r.min().abs();
+            most * 4.0 * f64::EPSILON
+        };
         let params = |r: Extent1d| {
             let whole = At::of(r.max()).minus(At::of(r.min()));
             let Some(rate) = rate else { return whole };
-            let most = trims.unwrap_or(0.0) + TAU + r.max().abs() + r.min().abs();
-            whole.within(most * 4.0 * f64::EPSILON).over(rate)
+            whole.within(rounded(r)).over(rate)
         };
         // A rational spline runs at a pace of its own, but for one whose weights are all the same.
         let weighted = |w: &[f64]| {
@@ -381,27 +466,111 @@ impl Directrix<'_> {
         let even =
             !matches!(under, FileCurve::BSpline(b) if b.weights.as_deref().is_some_and(weighted));
         let mut end = start;
-        for Drawn { piece, .. } in run {
+        let zone = cx.doc.resolution().zone().mm();
+        for Drawn { mut piece, written } in run {
             self.work.follow(weight(bounded::made_of(&piece)))?;
-            for range in straight(&piece) {
+            // A spline of two points is made a line, which starts where its parameter is zero: that may
+            // be so far away that its points are rounded by more than the zone, or lean a wide disc by
+            // more. Those of the spline itself are counted from its own ends.
+            if rate.is_none()
+                && let Curve::Line(line) = &piece.curve
+            {
+                let most = piece.range.min().abs().max(piece.range.max().abs());
+                let far = line.origin().to_vec().length() + line.direction().length() * most;
+                let by = far * 4.0 * f64::EPSILON;
+                let own = as_spline(&curve, &piece, &written, self.near).filter(|_| even);
+                if let Some(own) = own {
+                    piece = own;
+                } else if by.is_nan() || by > zone {
+                    let cause = DirectrixFault::Unsure;
+                    return Err(BuildError::Directrix { entity: id, cause }.into());
+                }
+            }
+            let mut ranges = straight(&piece).peekable();
+            let mut first = true;
+            while let Some(range) = ranges.next() {
                 self.step(1, cx)?;
                 self.work.follow(1)?;
                 let from = end;
-                end = from.plus(params(range));
+                let mut takes = params(range);
+                // The knots between are the file's own; a rate has the trims in it.
+                let ends = [first, ranges.peek().is_none()];
+                if rate.is_none() && ends != [false; 2] {
+                    takes = takes.within(written.off);
+                }
+                let lost = if rate.is_some() {
+                    rounded(range)
+                } else {
+                    written.off
+                };
+                first = false;
+                end = from.plus(takes);
                 let piece = CurvePiece {
                     curve: piece.curve.clone(),
                     range,
                 };
-                out.push(Stretch {
+                let mut s = Stretch {
                     entity: id,
                     piece,
+                    rounded: written.rounded,
                     over: [from, end],
                     even,
-                });
+                    strays: [0.0; 2],
+                    stated: false,
+                };
+                let [starts, stops] = ends.map(|end| if end { lost } else { 0.0 });
+                let of = [self.radius, zone];
+                s.strays = [s.strays(starts, false, of), s.strays(stops, true, of)];
+                out.push(s);
             }
         }
         Ok(end)
     }
+}
+
+/// `piece`, a line that the spline of two points under every trim of `c` was made, on the spline itself:
+/// it is the same, at the same parameters. `None` where that is not told: of a replica, whose points
+/// are moved, and where an end the file gives a point for is not `near` it there.
+fn as_spline(
+    mut c: &FileCurve,
+    piece: &CurvePiece,
+    written: &Written,
+    near: f64,
+) -> Option<CurvePiece> {
+    loop {
+        c = match c {
+            FileCurve::SurfaceCurve { curve_3d, .. } => curve_3d,
+            FileCurve::Trimmed { basis, .. } => basis,
+            FileCurve::BSpline(_) | FileCurve::Polyline(_) => break,
+            _ => return None,
+        };
+    }
+    let Curve::Line(line) = &piece.curve else {
+        return None;
+    };
+    let made = geom::curve(c).ok()?;
+    let Curve::Nurbs(n) = &made else { return None };
+    let [p, q] = n.points() else { return None };
+    if n.degree() != 1 || !n.knot_vector().is_clamped() {
+        return None;
+    }
+    let along = Point3::from_array(*q) - Point3::from_array(*p);
+    let curve = if line.direction().dot(along) < 0.0 {
+        made.reversed()
+    } else {
+        made
+    };
+    let own = CurvePiece {
+        curve,
+        range: piece.range,
+    };
+    let Curve::Nurbs(n) = &own.curve else {
+        return None;
+    };
+    let over = n.domain();
+    let within = over.min() <= own.range.min() && own.range.max() <= over.max();
+    let meets = |(at, p): (Point3, Option<Point3>)| p.is_none_or(|p| at.distance(p) <= near);
+    (within && own.ends().into_iter().zip(written.ends).all(meets)).then_some(own)
 }
 
 /// The curves made of the one that is their second attribute.
@@ -450,7 +619,7 @@ fn straight(piece: &CurvePiece) -> impl Iterator<Item = Extent1d> + '_ {
 }
 
 /// How many millimetres any point of the disc of `radius` that faces along `piece` goes at most for one
-/// of its own parameter, where it is of a circle or straight, and somewhere at all.
+/// of its own parameter on a line, circle or ellipse.
 fn pace(piece: &CurvePiece, radius: f64) -> Option<f64> {
     let pace = match &piece.curve {
         Curve::Circle(c) => c.radius().mm() + radius,
@@ -628,11 +797,43 @@ fn cut(
             };
             s.piece.range = range;
         }
+        // Between its ends a piece is off by no more than at one of them.
+        let most = s.strays[0].max(s.strays[1]);
+        if from > 0.0 {
+            s.strays[0] = most;
+        }
+        if to < 1.0 {
+            s.strays[1] = most;
+        }
         out.push(s);
     }
-    if out.is_empty() {
+    let (Some(first), Some(last)) = (out.first(), out.last()) else {
         return fault(id, DirectrixFault::Outside);
+    };
+    let ends = [
+        (first, first.strays[0], moved[0], doubt[0], is_ends[0]),
+        (last, last.strays[1], moved[1], doubt[1], is_ends[1]),
+    ];
+    let mut off = [0.0; 2];
+    for (off, (s, strays, moved, doubt, is_end)) in off.iter_mut().zip(ends) {
+        let (by, most) = if is_end {
+            (moved, allowed)
+        } else {
+            (doubt, zone)
+        };
+        *off = s.off(by, strays);
+        if off.is_nan() || *off > most {
+            return fault(s.entity, DirectrixFault::Unsure);
+        }
     }
-    let by = moved.into_iter().zip(is_ends).filter(|(_, end)| *end);
-    Ok((out, by.map(|(by, _)| by).fold(0.0, f64::max)))
+    // A fitted wall reports the wall bound even below the zone. Include
+    // uncertainty in the interior cuts as well as a snap to a curve end.
+    let by = off.into_iter().zip(is_ends).filter(|(_, end)| *end);
+    let mut most = by.map(|(by, _)| by).fold(0.0, f64::max);
+    if let [s] = out.as_slice()
+        && (s.quadratic(zone).is_some() || s.cubic().is_some())
+    {
+        most = most.max(off[0]).max(off[1]);
+    }
+    Ok((out, most))
 }
