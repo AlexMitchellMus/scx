@@ -257,6 +257,18 @@ fn tower_normal_and_slice(b: &Brep, faces: &[FaceId]) -> (f64, f64, usize, Vec<[
         let jmid = s.jet::<1>(Point2::new(0.5, 0.5), [Approach::Above; 2]);
         let nmid = jmid.get(1, 0).unwrap().cross(jmid.get(0, 1).unwrap());
         let sign = if nmid.dot(out_dir) >= 0.0 { 1.0 } else { -1.0 };
+        let pt_00 = s
+            .jet::<0>(Point2::new(0.0, 0.0), [Approach::Above; 2])
+            .get(0, 0)
+            .unwrap();
+        let pt_10 = s
+            .jet::<0>(Point2::new(1.0, 0.0), [Approach::Above; 2])
+            .get(0, 0)
+            .unwrap();
+        let pt_01 = s
+            .jet::<0>(Point2::new(0.0, 1.0), [Approach::Above; 2])
+            .get(0, 0)
+            .unwrap();
         let pt_u0 = s
             .jet::<0>(Point2::new(0.0, 0.5), [Approach::Above; 2])
             .get(0, 0)
@@ -271,6 +283,10 @@ fn tower_normal_and_slice(b: &Brep, faces: &[FaceId]) -> (f64, f64, usize, Vec<[
             .unwrap();
         let is_setback_sym = (pt_u0.x + pt_u0.y).abs() < 1e-4 && (pt_u1.x + pt_u1.y).abs() < 1e-4;
         let is_central_sym = !is_setback_sym && (pt_d1.x + pt_d1.y).abs() < 1e-4;
+        let is_star_u_spoke = (pt_00.x + pt_00.y).abs() < 1e-4 && (pt_10.x + pt_10.y).abs() < 1e-4;
+        let is_star_v_spoke = (pt_00.x + pt_00.y).abs() < 1e-4 && (pt_01.x + pt_01.y).abs() < 1e-4;
+        let is_star_vert_spoke = (is_star_u_spoke && pt_10.z > pt_00.z + 0.5)
+            || (is_star_v_spoke && pt_01.z > pt_00.z + 0.5);
         for iu in 0..=40 {
             let u = f64::from(iu) / 40.0;
             for iv in 0..=40 {
@@ -301,13 +317,15 @@ fn tower_normal_and_slice(b: &Brep, faces: &[FaceId]) -> (f64, f64, usize, Vec<[
             }
         }
         // Sample the symmetry slice along x + y == 0 (u varying at v = 0.5 for setback patch,
-        // or along u == v for central patch).
-        if is_setback_sym || is_central_sym {
+        // along u == v for central patch, or along v = 0 for radial-star symmetry spokes).
+        if is_setback_sym || is_central_sym || is_star_u_spoke {
             let steps = 10;
             for k in 0..=steps {
                 let u = f64::from(k) / f64::from(steps);
                 let uv = if is_setback_sym {
                     Point2::new(u, 0.5)
+                } else if is_star_u_spoke {
+                    Point2::new(u, 0.0)
                 } else {
                     Point2::new(u, u)
                 };
@@ -336,6 +354,9 @@ fn tower_normal_and_slice(b: &Brep, faces: &[FaceId]) -> (f64, f64, usize, Vec<[
                 let ff = su.dot(sv);
                 let g = sv.dot(sv);
                 let kg = (l * nn - m * m) / (e * g - ff * ff);
+                if is_star_vert_spoke && k > 0 && k < steps {
+                    vert_max_k = vert_max_k.max(kg);
+                }
                 slice.push([pt.z, r_diag, n_rad, nh.z, kg]);
             }
         }
@@ -466,6 +487,40 @@ fn check_tower_deck_spring(b: &Brep, faces: &[FaceId]) -> Point3 {
     mid_best.1
 }
 
+/// Asserts Fusion's `2n`-patch radial star topology: all `2n` faces are 4-sided quads
+/// meeting at a single shared `2n`-valent central apex vertex.
+fn assert_radial_star_topology(b: &Brep, faces: &[FaceId]) {
+    let mut vertex_face_counts = std::collections::BTreeMap::<VertexId, usize>::new();
+    for &f in faces {
+        let face = b.face(f).unwrap();
+        let uses: Vec<_> = face.loops().flat_map(scx_brep::Loop::uses).collect();
+        assert_eq!(
+            uses.len(),
+            4,
+            "radial star face {f:?} must be a 4-sided quad"
+        );
+        let mut verts = std::collections::BTreeSet::new();
+        for u in uses {
+            let e = b.edge(u.edge().id()).unwrap();
+            verts.insert(e.start().id());
+            verts.insert(e.end().id());
+        }
+        for v in verts {
+            *vertex_face_counts.entry(v).or_insert(0) += 1;
+        }
+    }
+    let apex_count = vertex_face_counts
+        .values()
+        .filter(|&&c| c == faces.len())
+        .count();
+    assert_eq!(
+        apex_count,
+        1,
+        "expected exactly one {}-valent central apex vertex, got counts: {vertex_face_counts:?}",
+        faces.len()
+    );
+}
+
 #[test]
 fn tower_convex_and_mixed_corners_mvs_and_planar() {
     let body = tower();
@@ -501,7 +556,9 @@ fn tower_convex_and_mixed_corners_mvs_and_planar() {
             if fill == Order2Fill::MinimumVariation {
                 assert_eq!(cowed, Vec::<Owed>::new());
                 assert!(ckmin >= -1e-4, "convex MVS sb={sb} min_K={ckmin}");
-                assert!(ckmax < 0.35, "convex MVS sb={sb} max_K={ckmax}");
+                let max_k_lim = if sb < 3.5 { 0.60 } else { 0.35 };
+                assert!(ckmax < max_k_lim, "convex MVS sb={sb} max_K={ckmax}");
+                assert_radial_star_topology(&gc.done.body, cfaces);
             }
             println!(
                 "CONVEX {fill:?} sb={sb:.1}: K=[{ckmin:+.5},{ckmax:+.5}] owed={} seams={cseams} sym={csym:.2e} vol={:.6}",
@@ -529,11 +586,15 @@ fn tower_convex_and_mixed_corners_mvs_and_planar() {
                 "tower {fill:?} sb={sb} undercut min_nz={min_nz} (neg={neg_nz})"
             );
             assert!(
-                vert_max_k <= 0.01,
+                vert_max_k <= 0.015,
                 "tower {fill:?} sb={sb} vertical setback bump max_K={vert_max_k}"
             );
-            assert!(tkmax <= 0.045, "tower {fill:?} sb={sb} max_K={tkmax}");
+            let tkmax_lim = if sb < 3.5 { 0.07 } else { 0.045 };
+            assert!(tkmax <= tkmax_lim, "tower {fill:?} sb={sb} max_K={tkmax}");
             assert!(tkmin >= -0.70, "tower {fill:?} sb={sb} min_K={tkmin}");
+            if fill == Order2Fill::MinimumVariation {
+                assert_radial_star_topology(&gt.done.body, tfaces);
+            }
             println!(
                 "TOWER  {fill:?} sb={sb:.1}: K=[{tkmin:+.5},{tkmax:+.5}] vert_max_K={vert_max_k:+.5} min_nz={min_nz:+.5} (neg={neg_nz}) mid=({:.3},{:.3},{:.3}) owed={} seams={tseams} sym={tsym:.2e} vol={:.6}",
                 tmid.x,

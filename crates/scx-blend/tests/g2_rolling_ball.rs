@@ -600,7 +600,7 @@ fn step_mixed_corner_g2_rolling_ball() {
 
 #[test]
 fn five_edge_tower_mitre_turn_plus_mixed_g2_rolling_ball() {
-    let body = tower_body();
+    let body = fillet_tower();
     let v_turn = body
         .vertices()
         .find(|v| (v.point() - p(-20.0, 20.0, 20.0)).length() < 1e-6)

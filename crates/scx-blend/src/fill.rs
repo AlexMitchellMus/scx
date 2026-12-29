@@ -92,9 +92,10 @@ use crate::corner::{BlendOptions, Order2Fill, ask_of, room_and_cut, smooth_plana
 use crate::planar_fill::curved::{CurvedInput, FillFace, curved_fill};
 use crate::planar_fill::graph::{common_point, graph_fill};
 use crate::planar_fill::mvs::mvs_fill_g2;
+use crate::planar_fill::star::star_fill_g2;
 use crate::planar_fill::{
-    FacePlane, FillSheet, FillSide, HomNet, PlanarFillRefusal, Work, certify, clear_of_faces,
-    planar_fill, sheet,
+    FacePlane, FillSheet, FillSide, FillTopology, HomNet, PlanarFillRefusal, Work, certify,
+    clear_of_faces, planar_fill, sheet, star_clear_of_faces, star_sheet,
 };
 use crate::runout::outward;
 use crate::setback::piece::{Chart, CornerPiece, Holds, OtherEdge, section_trace};
@@ -1714,7 +1715,11 @@ fn order2_fill(
         },
         // asked for by the caller: its refusal is the corner's, never the planar fill instead
         Order2Fill::MinimumVariation => {
-            let fill = mvs_fill_g2(&sides, tolerance, work)?;
+            let fill = if sides.len() >= 3 && sides.iter().all(|s| s.section.len() >= 3) {
+                star_fill_g2(&sides, tolerance, work)?
+            } else {
+                mvs_fill_g2(&sides, tolerance, work)?
+            };
             if !fill.shaped {
                 return Err(FillError::Planar(
                     PlanarFillRefusal::MinimumVariationNotCertified,
@@ -1723,12 +1728,23 @@ fn order2_fill(
             fill
         }
     };
-    if !clear_of_faces(&sides, &fill.nets, vertex, tolerance, work)? {
+    let clear = match fill.topology {
+        FillTopology::SetbackAndInterior => {
+            clear_of_faces(&sides, &fill.nets, vertex, tolerance, work)?
+        }
+        FillTopology::RadialStar => {
+            star_clear_of_faces(&sides, &fill.nets, vertex, tolerance, work)?
+        }
+    };
+    if !clear {
         return Err(FillError::Planar(PlanarFillRefusal::ReachesFace));
     }
     let doc = Document::with_resolution(body.resolution());
     let owed = (!fill.shaped).then_some(Owed::ConvexFill);
-    let FillSheet { body, faces, rims } = sheet(&fill.surfaces, doc, owed)?;
+    let FillSheet { body, faces, rims } = match fill.topology {
+        FillTopology::SetbackAndInterior => sheet(&fill.surfaces, doc, owed)?,
+        FillTopology::RadialStar => star_sheet(&fill.surfaces, doc, owed)?,
+    };
     Ok(CornerFill {
         retried: None,
         hole,

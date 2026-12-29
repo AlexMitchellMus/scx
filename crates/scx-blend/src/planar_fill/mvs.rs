@@ -1169,6 +1169,7 @@ fn mvs_fill_g2_one(
         surfaces,
         degree: d,
         shaped,
+        topology: super::FillTopology::SetbackAndInterior,
     })
 }
 
