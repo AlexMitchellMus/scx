@@ -158,10 +158,10 @@ impl Ring {
         self.away(p).lo > reach
     }
 
-    /// Whether the arc of `c` over `t`, a circle of the ball, is proved farther than `reach` from the circle,
-    /// all to one side of its plane `p`. A place of the ball is the farther from the circle the farther
-    /// it stands from that plane, so the arc is asked where it comes nearest the plane: at an end, or where it
-    /// runs along it.
+    /// Whether the arc of `c` over `t`, a circle of the ball, stands farther than `reach` from the circle, all
+    /// to one side of its plane `p`. A place of the ball is the farther from the circle the farther it
+    /// stands from that plane, so the arc is asked ([`Self::clear_of`]) where it comes nearest the plane:
+    /// at an end, which is a pole's own place, or where it runs along it, to the rounding of that place.
     pub(crate) fn clear_of_stretch(&self, c: &Circle, p: &Plane, t: Extent1d, reach: f64) -> bool {
         let course = Course::of(c, p);
         let turn = fmath::atan2(course.y.enclosure().mid(), course.x.enclosure().mid());
