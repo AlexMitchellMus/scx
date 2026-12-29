@@ -20,11 +20,13 @@
 
 use std::collections::BTreeSet;
 use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, PointClass, classify_point};
 use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, EdgeShape, Entity, FaceId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, FaceId};
+use scx_curve::Curve;
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -33,6 +35,7 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_planar::{Region, Segment};
 use scx_plastic::FeatureError;
 use scx_plastic::emboss::{
@@ -1213,13 +1216,18 @@ fn a_profile_not_told_from_the_wall_s_edge_is_undecided() {
     }
 }
 
-/// Stopped, or out of work, while it looks for where a profile lies off the wall, the wrap says so, and does
-/// not call the profile off the wall.
+/// Stopped, or out of work, while it reads the wall or looks for where a profile lies off it, the wrap says so
+/// at whatever grant, and does not call the profile off the wall. So does the search for a wall alone.
 #[test]
 fn an_interrupted_search_for_a_miss_is_no_miss() {
     let body = slanted_flat();
     let past = polygon(&[[-14.0, 8.0], [-10.0, 8.0], [-10.0, 12.0], [-14.0, 12.0]]);
-    for regions in [vec![past.clone()], vec![badge(), past]] {
+    for (regions, infer) in [
+        (vec![past.clone()], false),
+        (vec![badge(), past.clone()], false),
+        (vec![past.clone()], true),
+        (vec![badge(), past], true),
+    ] {
         let profile = regions.len();
         let e = CylinderEmboss {
             regions: &regions,
@@ -1228,25 +1236,50 @@ fn an_interrupted_search_for_a_miss_is_no_miss() {
             depth: 1.0,
         };
         let d = doc();
+        let ask = |limit: u64, stop: &Stop| {
+            let mut plain = PlainCx::with_budget(limit);
+            let mut cx = plain.cx_stopping(&d, stop);
+            let got = if infer {
+                infer_cylinder_emboss(&body, &e, &cx).map(|at| at.is_some())
+            } else {
+                emboss_cylinder(&body, &e, &mut cx).map(|_| true)
+            };
+            got.map_err(|e| match e {
+                FeatureError::Op { cause, .. } => cause,
+                other => panic!("{other:?}"),
+            })
+        };
         let stop = Stop::new();
         stop.set();
-        let stopped = emboss_cylinder(&body, &e, &mut PlainCx::new().cx_stopping(&d, &stop));
-        let spent = emboss_cylinder(&body, &e, &mut PlainCx::with_budget(0).cx(&d));
-        for (got, want) in [
-            (stopped, BodyqError::Cancelled),
-            (spent, BodyqError::Exhausted { limit: 0 }),
-        ] {
-            let Err(FeatureError::Op { cause, .. }) = got else {
-                panic!("{:?}", got.map(|_| ()));
-            };
-            let EmbossCause::Interrupted {
-                profile: of, why, ..
-            } = cause
-            else {
-                panic!("{cause:?}");
-            };
-            assert_eq!((of, why), (profile, want));
+        assert_eq!(
+            ask(u64::MAX, &stop),
+            Err(EmbossCause::Fit(BodyqError::Cancelled))
+        );
+        // the reading of the wall runs out first, then the search for the place of the miss
+        let (mut reading, mut placing) = (0, 0);
+        let done = (0..100_000).find_map(|limit| {
+            let out = BodyqError::Exhausted { limit };
+            match ask(limit, &Stop::new()) {
+                Err(EmbossCause::Fit(why)) if why == out && placing == 0 => reading += 1,
+                Err(EmbossCause::Interrupted {
+                    profile: of, why, ..
+                }) if why == out && of == profile => placing += 1,
+                other => return Some(other),
+            }
+            None
+        });
+        assert!(reading > 4, "{reading}");
+        if infer && profile == 1 {
+            // no profile reaches the wall
+            assert_eq!((done, placing), (Some(Ok(false)), 0));
+            continue;
         }
+        assert!(placing > 0);
+        assert!(
+            matches!(&done, Some(Err(EmbossCause::NotFitting { profiles }))
+                if matches!(profiles[..], [Missed { profile: of, why: Miss::Off, .. }] if of == profile)),
+            "{done:?}"
+        );
     }
 }
 
@@ -1317,7 +1350,7 @@ fn wrapped_round_pocket(r: f64, rho: f64, depth: f64) -> Brep {
 
 /// The pocket's floor edge: on the floor's radius (its wrapped curve within its fit), at the
 /// sketch's height.
-fn pocket_floor(pocket: &Brep, r: f64, rho: f64, depth: f64) -> Vec<scx_brep::EdgeId> {
+fn pocket_floor(pocket: &Brep, r: f64, rho: f64, depth: f64) -> Vec<EdgeId> {
     let floor: Vec<_> = pocket
         .edges()
         .filter(|e| {
@@ -1736,6 +1769,296 @@ fn an_inferred_pick_is_on_the_wall_and_names_it() {
                 volume(made.unwrap_or_else(|e| panic!("{what}: {e}")).body.body())
             });
             close(a, c, 1e-12, &what);
+        }
+    }
+}
+
+/// A band all round has a cut where its edges start, here at `+x`, and a pick on that cut is on neither of
+/// its sides: with one wall in reach it is no pick on that wall, with two it names neither. A ten-thousandth
+/// of a millimetre to either side it is on the band.
+#[test]
+fn a_pick_on_the_cut_of_a_whole_band_names_no_wall() {
+    let b = grooved();
+    let v0 = volume(&b);
+    for y in [0.0, 1e-7, 1e-4, -1e-4] {
+        let at = Some(Point3::new(R, y, 7.0));
+        let one = wrap_at(&b, upright(2.0, 5.0, 10.0), at);
+        let two = wrap_at(&b, upright(2.0, 10.0, 22.0), at).err();
+        if y.abs() < 1e-5 {
+            assert_eq!(one.err(), Some(EmbossCause::Pick), "{y}");
+            assert_eq!(two, Some(EmbossCause::NoWall), "{y}");
+        } else {
+            let raised = volume(&one.unwrap()) - v0;
+            close(raised, wrapped(20.0, R, R + 1.0), 1e-7, &format!("{y}"));
+            assert_eq!(two, Some(EmbossCause::CrossesEdge { profile: 1 }), "{y}");
+        }
+    }
+}
+
+/// The wall opposite has a round hole across it, whose edge is of no shape an outline is read of: whether a
+/// profile or a pick is on that wall is not known. It stays in the running until the pick is on the other, and
+/// is not called missed.
+#[test]
+fn a_wall_whose_outline_is_not_read_is_not_missed() {
+    let bore = cylinder(
+        &frame([0.0, -20.0, 7.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(2.0),
+        Length::from_mm(15.0),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let b = with_cx(|cx| boolean(&two_slotted_walls(), &bore, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let v0 = volume(&b);
+    let near = Point3::new(0.0, R, 7.0);
+    let out = wrap_at(&b, badge(), Some(near)).unwrap();
+    close(volume(&out) - v0, wrapped(20.0, R, R + 1.0), 1e-7, "near");
+    // on the wall that is not read, in the hole of it, and on the flat between the two
+    let (far, hole) = (Point3::new(0.0, -R, 2.0), Point3::new(0.0, -R, 7.0));
+    let beside = Point3::new(R, 0.0, 7.0);
+    for (at, want) in [
+        (None, EmbossCause::AmbiguousWall),
+        (Some(far), EmbossCause::WallShape),
+        (Some(hole), EmbossCause::WallShape),
+        (Some(beside), EmbossCause::WallShape),
+    ] {
+        assert_eq!(wrap_at(&b, badge(), at).err(), Some(want.clone()), "{at:?}");
+        let regions = [badge()];
+        let e = CylinderEmboss {
+            regions: &regions,
+            plane: sketch(true),
+            at,
+            depth: 1.0,
+        };
+        let Err(FeatureError::Op { cause, .. }) = with_cx(|cx| infer_cylinder_emboss(&b, &e, cx))
+        else {
+            panic!("{at:?}");
+        };
+        assert_eq!(cause, want, "{at:?}");
+    }
+}
+
+/// A slanted cut across the top gives each wall a peak between the ends of its edge. A pick just under that peak is
+/// on the wall, though it is above every fourth part of the edge; one above the peak is on none.
+#[test]
+fn a_pick_under_the_peak_of_a_slanted_cut_is_on_the_wall() {
+    let s = 0.4_f64;
+    // the plane z = 14 + s (x sin t + y cos t): the wall about +y is highest at t, off the middle of its edge
+    let (t, n) = (0.1_f64, s.hypot(1.0));
+    let (sin, cos) = t.sin_cos();
+    let over = block(
+        &frame(
+            [
+                40.0 * (-cos - sin / n),
+                40.0 * (sin - cos / n),
+                14.0 - 40.0 * s / n,
+            ],
+            [-s * sin, -s * cos, 1.0],
+            [cos, -sin, 0.0],
+        ),
+        [80.0, 80.0, 30.0].map(Length::from_mm),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let mut b = short_rod(R);
+    for (lo, hi) in [
+        ([6.0, -20.0, -1.0], [20.0, 20.0, 21.0]),
+        ([-20.0, -20.0, -1.0], [-6.0, 20.0, 21.0]),
+    ] {
+        b = cut_box(&b, lo, hi);
+    }
+    b = with_cx(|cx| boolean(&b, &over, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let long = || upright(HALF_TURN, 5.0, 8.0);
+    let at = |z: f64| Some(Point3::new(R * sin, R * cos, z));
+    for (z, want) in [
+        (18.0 - 1e-4, EmbossCause::CrossesEdge { profile: 1 }),
+        (18.0 + 1e-4, EmbossCause::NoWall),
+    ] {
+        assert_eq!(wrap_at(&b, long(), at(z)).err(), Some(want), "{z}");
+    }
+}
+
+/// The tip of a notch cut into the wall's end by two leaning planes points straight up it. A pick is clear of the
+/// tip or it is not on the wall: one just inside the notch, and one just past the tip too, though the wall is there
+/// and at the four points a tolerance off it both ways.
+#[test]
+fn a_pick_beside_the_tip_of_a_notch_is_off_the_wall() {
+    let c = std::f64::consts::FRAC_1_SQRT_2;
+    let tool = block(
+        &frame([0.0, -20.0, 3.0], [0.0, 1.0, 0.0], [c, 0.0, -c]),
+        [10.0, 10.0, 12.0].map(Length::from_mm),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let b = with_cx(|cx| boolean(&short_rod(R), &tool, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    for (up, on) in [(-5e-6, false), (5e-6, false), (5e-5, true)] {
+        let got = wrap_at(&b, badge(), Some(Point3::new(0.0, -R, 3.0 + up)));
+        if on {
+            let (more, want) = (
+                volume(&got.unwrap()) - volume(&b),
+                wrapped(20.0, R, R + 1.0),
+            );
+            close(more, want, 1e-7, "clear of the tip");
+        } else {
+            assert_eq!(got.err(), Some(EmbossCause::Pick), "{up}");
+        }
+    }
+}
+
+/// Which of the rims' pieces is a circle still, by its place in the wall's loop.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kept {
+    First,
+    Last,
+    None,
+}
+
+/// The arc of `c` from `lo` to `hi` as a cubic spline that is at each parameter where the arc is, to 1e-7.
+fn at_its_angle(c: &Curve, lo: f64, hi: f64) -> Curve {
+    let spans = 24;
+    let h = (hi - lo) / f64::from(spans);
+    let (mut knots, mut points) = (vec![lo; 4], vec![c.point(lo)]);
+    for k in 0..spans {
+        let [a, b] = [k, k + 1].map(|k| {
+            if k == spans {
+                hi
+            } else {
+                lo + h * f64::from(k)
+            }
+        });
+        let [at_a, at_b] = [a, b].map(|t| c.jet::<1>(t, Approach::Above));
+        points.push(at_a.point + at_a.d[0] * (h / 3.0));
+        points.push(at_b.point - at_b.d[0] * (h / 3.0));
+        knots.extend([b; 2]);
+    }
+    points.push(c.point(hi));
+    knots.extend([hi; 2]);
+    let knots = KnotVector::new(3, knots).unwrap();
+    let points = points.iter().map(|p| [p.x, p.y, p.z]).collect();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+}
+
+/// The rod, each rim in `n` pieces, every one a spline but the one `kept`.
+fn splined(n: u32, kept: Kept) -> Brep {
+    let rod = rod();
+    let wall = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+    let wall = rod.faces().find(wall).unwrap().id();
+    let circle = |e: &scx_brep::Edge<'_>| {
+        matches!(
+            e.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Circle(_),
+                ..
+            }
+        )
+    };
+    let rims: Vec<EdgeId> = rod.edges().filter(circle).map(|e| e.id()).collect();
+    assert_eq!(rims.len(), 2);
+    let mut draft = rod.edit();
+    let mut pieces = Vec::new();
+    for rim in rims {
+        let EdgeShape::Curve { interval, .. } = rod.edge(rim).unwrap().shape().clone() else {
+            panic!("no curve");
+        };
+        let at = |k| interval.min() + interval.length() * f64::from(k) / f64::from(n);
+        let cuts: Vec<f64> = (1..n).map(at).collect();
+        let made = draft.split_edge_at(rim, &cuts).unwrap();
+        pieces.extend([rim].into_iter().chain(made.into_iter().map(|(_, e)| e)));
+    }
+    let circle = (kept != Kept::None).then_some(pieces[0]);
+    for &e in pieces.iter().filter(|&&e| Some(e) != circle) {
+        let shape = &mut draft.edge_mut(e).unwrap().shape;
+        if let EdgeShape::Curve { curve, interval } = shape {
+            *curve = at_its_angle(curve, interval.min(), interval.max());
+        }
+    }
+    let uses = &mut draft.face_mut(wall).unwrap().loops[0].uses;
+    if let Some(at) = uses.iter().position(|u| Some(u.edge) == circle) {
+        uses.rotate_left(if kept == Kept::First { at } else { at + 1 });
+    }
+    let out = draft.finish(&doc()).map_err(|u| u.cause).unwrap().0;
+    let read: Vec<bool> = out
+        .face(wall)
+        .unwrap()
+        .uses()
+        .map(|u| circle.is_some_and(|c| u.record().edge == c))
+        .collect();
+    assert_eq!(read.len(), 2 * n as usize + 2);
+    assert_eq!(read[0], kept == Kept::First);
+    assert_eq!(read[read.len() - 1], kept == Kept::Last);
+    out
+}
+
+/// Every step of the search for a wall is paid for before it is made, from the first: a body with no round wall at
+/// all, and a wall whose edges are read to the last for a circle, there or not. At no grant short of the work,
+/// nothing at all included, and under no stop is the answer that there is no wall.
+#[test]
+fn a_search_that_finds_no_wall_is_paid_for_from_its_first_step() {
+    let regions = [badge()];
+    let e = CylinderEmboss {
+        regions: &regions,
+        plane: sketch(true),
+        at: None,
+        depth: 1.0,
+    };
+    let d = doc();
+    let ask = |body: &Brep, infer: bool, limit: u64, stop: &Stop| {
+        let mut plain = PlainCx::with_budget(limit);
+        let mut cx = plain.cx_stopping(&d, stop);
+        let got = if infer {
+            infer_cylinder_emboss(body, &e, &cx).map(|at| at.is_some())
+        } else {
+            emboss_cylinder(body, &e, &mut cx).map(|_| true)
+        };
+        got.map_err(|e| match e {
+            FeatureError::Op { cause, .. } => cause,
+            other => panic!("{other:?}"),
+        })
+    };
+    // the least grant that gives the answer, every one below it said to be too small
+    let price = |body: &Brep, infer: bool, want: &Result<bool, EmbossCause>| {
+        let set = Stop::new();
+        set.set();
+        let stopped = Err(EmbossCause::Fit(BodyqError::Cancelled));
+        assert_eq!(ask(body, infer, u64::MAX, &set), stopped);
+        let short = |limit: &u64| {
+            let got = ask(body, infer, *limit, &Stop::new());
+            let out = EmbossCause::Fit(BodyqError::Exhausted { limit: *limit });
+            if got == Err(out) {
+                return false;
+            }
+            assert_eq!(&got, want, "{limit}");
+            true
+        };
+        (0..100_000).find(short).unwrap()
+    };
+    let block = box_of([-10.0, -10.0, 0.0], [10.0, 10.0, 20.0]);
+    for infer in [false, true] {
+        let missed = if infer {
+            Ok(false)
+        } else {
+            Err(EmbossCause::NoWall)
+        };
+        assert!(price(&block, infer, &missed) > 2 * 6);
+        // the wall is found, and refused as its outline has splines
+        let found = Err(EmbossCause::WallShape);
+        for n in [6, 12] {
+            let [first, last] =
+                [Kept::First, Kept::Last].map(|k| price(&splined(n, k), infer, &found));
+            // every use before the only circle is what it costs more, less the circle's own as the outline is
+            // read, up to the first spline
+            let before = 2 * u64::from(n) + 1;
+            assert_eq!(last - first, before - 1, "{n}, infer {infer}");
+            let none = price(&splined(n, Kept::None), infer, &missed);
+            assert!(none > 4 * u64::from(n), "{n}, infer {infer}: {none}");
         }
     }
 }
