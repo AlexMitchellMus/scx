@@ -19,7 +19,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, CopySpan, NurbsSurface, ParamAxis};
-use scx_surface::{Definition, Lines, Procedural, Surface};
+use scx_surface::{Definition, Lines, Motion, Procedural, Surface};
 
 /// A surface read piece by piece (module docs).
 pub(crate) enum Form<'a> {
@@ -71,6 +71,15 @@ impl<'a> Form<'a> {
         (surface.exact_net()).map_or(0, |n| {
             n.knots(ParamAxis::U).len() + n.knots(ParamAxis::V).len()
         })
+    }
+
+    /// Whether `surface` is a screw's sweep, as a thread's flank is. The questions asked of every
+    /// edge of a finished body do not read one ([`crate::along::Edge::but_screws`]).
+    pub(crate) fn is_screw(surface: &Surface) -> bool {
+        matches!(surface, Surface::Procedural(p) if matches!(
+            p.definition(),
+            Definition::Sweep(s) if matches!(s.motion(), Motion::Screw(_))
+        ))
     }
 
     /// Whether a caller that proves or samples ([`crate::proof_reads`]) is to prove along
