@@ -585,12 +585,15 @@ scx tube_window_seam seam_on_corner
 scx twisted_bar along
 scx twisted_bar along_nurbs
 scx twisted_bar end_small
+scx twisted_star_sweeps arc9_all_nurbs
 scx twisted_star_sweeps arc9_along
 scx twisted_star_sweeps arc9_along_nurbs
+scx twisted_star_sweeps arc9_caps_nurbs
 scx twisted_star_sweeps arc9_hole_vertex
 scx twisted_star_sweeps arc9_hole_vertex_nurbs
 scx twisted_star_sweeps arc9_holes
 scx twisted_star_sweeps arc9_holes_nurbs
+scx twisted_star_sweeps arc9_root_vertex
 scx twisted_star_sweeps arc9_roots
 scx twisted_star_sweeps arc9_roots_nurbs
 scx twisted_star_sweeps arc9_tips
