@@ -5,7 +5,7 @@
 
 **Purpose:** STEP import and export of solids and sheets, on `scx_p21`.
 
-**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 878 (878 with a doc comment)
+**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 879 (879 with a doc comment)
 
 ### Entry-point functions
 
@@ -177,6 +177,7 @@
 | `Waits::name` | `const fn name(self) -> &'static str` | [import.rs](../../crates/scx-step/src/import.rs) | The cause's stable name. |
 | `scx_step::World` | `enum World` | [products.rs](../../crates/scx-step/src/products.rs) | Where something sits in the file's world frame. |
 | `World::placed` | `const fn placed(&self) -> Option<&Affine>` | [products.rs](../../crates/scx-step/src/products.rs) | The placement, when there is one. |
+| `scx_step::Written` | `struct Written` | [turned.rs](../../crates/scx-step/src/turned.rs) | How far a place an occurrence gives may be off by the directions of its axes: by the digits they are written with, and by the rounding of what is worked out from them. |
 | `scx_step::assemble::Assembled` | `struct Assembled` | [assemble.rs](../../crates/scx-step/src/assemble.rs) | What an assembly says besides its body. |
 | `scx_step::assemble::Assembler` | `struct Assembler<'a>` | [assemble.rs](../../crates/scx-step/src/assemble.rs) | One body's assembly: the caller adds its vertices, edges and faces in its own order, then `finish`es it. |
 | `Assembler::new` | `fn new(doc: &'a Document, kind: SolidOrSheet, uncertainty: Uncertainty, proved_to: ProvedTo, shells: Vec<ShellSpec>, join: Option<f64>) -> Self` | [assemble.rs](../../crates/scx-step/src/assemble.rs) | An empty assembly of a `kind` body of `shells` in `doc`, whose source states `uncertainty`, its gaps proved to `proved_to` (`ProvedTo`). |
@@ -1022,6 +1023,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::UseFault` | `UseFault` | [products.rs](../../crates/scx-step/src/products.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::Waits` | `Waits` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::World` | `World` | [products.rs](../../crates/scx-step/src/products.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
+| `scx_step::Written` | `Written` | [turned.rs](../../crates/scx-step/src/turned.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::attributes::Item` | `Item` | [target.rs](../../crates/scx-step/src/attributes/target.rs) | [attributes.rs](../../crates/scx-step/src/attributes.rs) |
 | `scx_step::attributes::Measure` | `Measure` | [value.rs](../../crates/scx-step/src/attributes/value.rs) | [attributes.rs](../../crates/scx-step/src/attributes.rs) |
 | `scx_step::attributes::On` | `On` | [target.rs](../../crates/scx-step/src/attributes/target.rs) | [attributes.rs](../../crates/scx-step/src/attributes.rs) |

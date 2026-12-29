@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 3: the analytic surface kinds, in closed form (research 63 §4).
 
-**Layer:** 3 · **Path:** `scx_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md) · **Public items:** 1786 (1786 with a doc comment)
+**Layer:** 3 · **Path:** `scx_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md) · **Public items:** 1787 (1787 with a doc comment)
 
 ### Entry-point functions
 
@@ -135,6 +135,7 @@
 | `scx_surface::is_chart_image` | `fn is_chart_image(curve: &Curve, pc: &Curve2, surface: &Surface) -> bool` | [pcurve.rs](../../crates/scx-surface/src/pcurve.rs) | Whether `pc` sends each of `curve`'s points to its place in `surface`'s own chart, by its construction and not by a look at samples: a plane's orthogonal projection of a line or a spline (its affine uv, `is_projection`), or a curve through an analytic surface's chart (`OnChart`). |
 | `scx_surface::is_projection` | `fn is_projection(curve: &Curve, pc: &Curve2, plane: &Plane) -> bool` | [pcurve.rs](../../crates/scx-surface/src/pcurve.rs) | Whether `pc` is `curve`'s own projection onto `plane`, bit for bit as `pcurve_of` makes it. |
 | `scx_surface::knot_span_sample_params` | `fn knot_span_sample_params(knots: &[&[f64]], over: &Extent1d) -> Vec<f64>` | [sampled.rs](../../crates/scx-surface/src/gap/sampled.rs) | The pin's knot-span samples over `over` (the NURBS form of `sample_normalized_values`, as `edge_face_sample_params` takes them) of curves whose knot vectors are `knots`, read together: the ends and centre of every span between consecutive distinct knots of any of them inside `over`, an even number of at least two a span, together at least `EDGE_FACE_SAMPLES - 1` steps. |
+| `scx_surface::leans_from_quadric` | `fn leans_from_quadric(base: &Surface, exact: &Surface, over: &Extent2d, deviation: Length, lean: f64, budget: &mut Budget, stop: &Stop) -> Result<bool, SurfaceError>` | [recognize.rs](../../crates/scx-surface/src/recognize.rs) | Whether the normals of the NURBS `base` over `over`, proved within `deviation` of the analytic `exact` with its normals on its side, are proved to stand nowhere at more than `lean` radians from `exact`'s (`most_tilt`). |
 | `scx_surface::lifts_in_kind` | `fn lifts_in_kind(pc: &Curve2, curve: &Curve, surface: &Surface) -> bool` | [pcurve.rs](../../crates/scx-surface/src/pcurve.rs) | Whether the image of `pc` on `surface` is, by what the two are, a curve of the kind the line or conic `curve` is, at its pace: affine in `t` for a line, `P + A cos t + B sin t` for a circle or an ellipse, and `P + A t + B t^2` or `P + A cosh t + B sinh t` for a parabola's or a hyperbola's own form on a plane. |
 | `scx_surface::match_side` | `fn match_side(surface: &Surface, over: Extent2d, target: &[Point3]) -> Result<Boundary, MatchSideError>` | [match_side.rs](../../crates/scx-surface/src/match_side.rs) | The side of `surface` over the rectangle `over` that a surface match moves to meet the chain `target` (its points in order, the first again at the end of a closed one). |
 | `scx_surface::meet_curvature` | `fn meet_curvature(a: &Surface, ua: Point2, b: &Surface, ub: Point2, side: [Approach; 2]) -> Option<f64>` | [meet_curvature.rs](../../crates/scx-surface/src/meet_curvature.rs) | The curvature `\|k\|` of the crossing of `a` and `b` at the point `a(ua)` = `b(ub)` (module docs), each read on the pieces `side` picks. |
@@ -2294,6 +2295,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_surface::is_chart_image` | `is_chart_image` | [pcurve.rs](../../crates/scx-surface/src/pcurve.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::is_projection` | `is_projection` | [pcurve.rs](../../crates/scx-surface/src/pcurve.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::knot_span_sample_params` | `knot_span_sample_params` | [sampled.rs](../../crates/scx-surface/src/gap/sampled.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
+| `scx_surface::leans_from_quadric` | `leans_from_quadric` | [recognize.rs](../../crates/scx-surface/src/recognize.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::lifts_in_kind` | `lifts_in_kind` | [pcurve.rs](../../crates/scx-surface/src/pcurve.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::match_side` | `match_side` | [match_side.rs](../../crates/scx-surface/src/match_side.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::meet_curvature` | `meet_curvature` | [meet_curvature.rs](../../crates/scx-surface/src/meet_curvature.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |

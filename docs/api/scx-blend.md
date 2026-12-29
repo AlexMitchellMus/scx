@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 10: fillet and chamfer (research 80, tasks BL1-BL27).
 
-**Layer:** 12 · **Path:** `scx_blend` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-local`](scx-local.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 603 (603 with a doc comment)
+**Layer:** 12 · **Path:** `scx_blend` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-local`](scx-local.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 606 (606 with a doc comment)
 
 ### Entry-point functions
 
@@ -41,6 +41,7 @@
 | `scx_blend::flat_ends` | `fn flat_ends(body: &Brep, blend: FaceId, supports: [FaceId; 2], budget: &mut Budget, stop: &Stop) -> Result<Vec<FlatEnd>, BodyqError>` | [flat_end.rs](../../crates/scx-blend/src/flat_end.rs) | The flat ends of the face `blend` of `body`, a blend of the edge of `supports`, by face (module docs). A tangency is proved only for a plane that stands as a flat end does. |
 | `scx_blend::folds_back` | `fn folds_back(body: &Brep, end: &SquareEnd, budget: &mut Budget, stop: &Stop) -> Result<bool, BodyqError>` | [square_end.rs](../../crates/scx-blend/src/square_end.rs) | Whether a support of the blend is seen to fold back along `end`: from the tip, a side of the end and another edge of the support it stands on run one on the other. |
 | `scx_blend::full_exact::plan` | `fn plan(body: &Brep, walls: [FaceId; 2], middle: FaceId) -> Result<Plan, Refusal>` | [full_exact.rs](../../crates/scx-blend/src/full_exact.rs) | Read a complete annulus or a straight-sided wedge. Each side is one wall. A caller can dispatch `Refusal::Other` to the ordinary parallel or traced construction. |
+| `scx_blend::full_trace::bounded` | `fn bounded(body: &Brep, ask: &FullAsk, budget: &mut Budget, stop: &Stop) -> Result<BoundedTrace, Failure>` | [contact.rs](../../crates/scx-blend/src/full_trace/contact.rs) | Trace one open strip with one plane or cylinder per support, refining until the three contact errors are bounded by the document resolution. |
 | `scx_blend::full_trace::trace` | `fn trace(body: &Brep, ask: &FullAsk, budget: &mut Budget, stop: &Stop) -> Result<Trace, Failure>` | [full_trace.rs](../../crates/scx-blend/src/full_trace.rs) | Trace the ball between the two sides and the middle of `FullAsk`. |
 | `scx_blend::g1_scale` | `fn g1_scale(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner, opts: &BlendOptions, grid: ScaleGrid, budget: &mut Budget, stop: &Stop) -> Result<ScaleSearch, FillError>` | [fill.rs](../../crates/scx-blend/src/fill.rs) | The least scale on `grid` of the setbacks at `corner` under `opts` at which the hole has a fill that builds and is G1 (`setback_fill`, `SetbackFill::is_g1`): `BL14a`'s `search_scale` with that predicate as it is. |
 | `scx_blend::keep_edge::cylinder_is_upright` | `fn cylinder_is_upright(x_axis: UnitVec3, y_axis: UnitVec3, nf: UnitVec3) -> bool` | [keep_edge.rs](../../crates/scx-blend/src/keep_edge.rs) | Whether a cylinder with frame axes `x_axis`, `y_axis` is about the floor's normal `nf` (an upright end). |
@@ -294,6 +295,7 @@
 | `MadeBetween::face` | `const fn face(&self) -> FaceId` | [between.rs](../../crates/scx-blend/src/between.rs) | The face, in the blended body. |
 | `MadeBetween::between` | `const fn between(&self) -> [FaceId; 2]` | [between.rs](../../crates/scx-blend/src/between.rs) | The face of side A and the one of side B, as its ask names them, the round starts on at its lower end, in the body asked. |
 | `MadeBetween::ask` | `const fn ask(&self) -> usize` | [between.rs](../../crates/scx-blend/src/between.rs) | The ask it was made for. |
+| `MadeBetween::contact_bound` | `const fn contact_bound(&self) -> Option<[Length; 2]>` | [between.rs](../../crates/scx-blend/src/between.rs) | For an extruded spline profile, upper bounds on the separation of the round and each supporting wall along the complete contact lines, in `Self::between` order. |
 | `MadeBetween::blend` | `const fn blend(&self) -> &MadeBlend` | [between.rs](../../crates/scx-blend/src/between.rs) | The blend definition. |
 | `scx_blend::MadeBlend` | `enum MadeBlend` | [insert.rs](../../crates/scx-blend/src/insert.rs) | What a made face's ball rolls on (row `PF2305`, ruled 12-08): its definition as the ball really touches the body. |
 | `MadeBlend::rolled` | `const fn rolled(&self) -> Option<&Blend>` | [insert.rs](../../crates/scx-blend/src/insert.rs) | The two-support definition, where the ball rolls between two supports. |
@@ -508,6 +510,7 @@
 | `scx_blend::fit_search::FitSearch` | `struct FitSearch<B, E>` | [fit_search.rs](../../crates/scx-blend/src/fit_search.rs) | What `largest_that_fits` found: the largest size it built, with its result, or (none built) the smallest size it tried and that candidate's own refusal, so a caller can say what was tried instead of repeating the first refusal's estimate. |
 | `scx_blend::full_exact::Plan` | `struct Plan` | [full_exact.rs](../../crates/scx-blend/src/full_exact.rs) | One middle face, bounded by two walls and either two plane ends or no ends. |
 | `scx_blend::full_exact::Refusal` | `enum Refusal` | [full_exact.rs](../../crates/scx-blend/src/full_exact.rs) | Why the faces admit no such analytic plan. |
+| `scx_blend::full_trace::BoundedTrace` | `struct BoundedTrace` | [contact.rs](../../crates/scx-blend/src/full_trace/contact.rs) | A trace with a certificate for every consecutive pair of stations. |
 | `scx_blend::full_trace::Station` | `struct Station` | [full_trace.rs](../../crates/scx-blend/src/full_trace.rs) | A ball on the three original supports. |
 | `scx_blend::full_trace::Trace` | `struct Trace` | [full_trace.rs](../../crates/scx-blend/src/full_trace.rs) | Stations in order, and a request for rounds of one radius where a geometric bound with an estimated floating-point allowance allows it. |
 | `scx_blend::keep_edge::Lean` | `struct Lean` | [keep_edge.rs](../../crates/scx-blend/src/keep_edge.rs) | The wall's lean against the floor in the section square to the edge: its direction's components along the floor (`wx`) and along the floor's normal (`wy`, positive). |
@@ -873,6 +876,8 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_blend::fill_past_rim` | `fill_past_rim` | [fill_past_rim.rs](../../crates/scx-blend/src/fill_past_rim.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::flat_ends` | `flat_ends` | [flat_end.rs](../../crates/scx-blend/src/flat_end.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::folds_back` | `folds_back` | [square_end.rs](../../crates/scx-blend/src/square_end.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
+| `scx_blend::full_trace::BoundedTrace` | `BoundedTrace` | [contact.rs](../../crates/scx-blend/src/full_trace/contact.rs) | [full_trace.rs](../../crates/scx-blend/src/full_trace.rs) |
+| `scx_blend::full_trace::bounded` | `bounded` | [contact.rs](../../crates/scx-blend/src/full_trace/contact.rs) | [full_trace.rs](../../crates/scx-blend/src/full_trace.rs) |
 | `scx_blend::g1_scale` | `g1_scale` | [fill.rs](../../crates/scx-blend/src/fill.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::kept` | `kept` | [kept.rs](../../crates/scx-blend/src/kept.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |
 | `scx_blend::law_at_wedge` | `law_at_wedge` | [size.rs](../../crates/scx-blend/src/size.rs) | [lib.rs](../../crates/scx-blend/src/lib.rs) |

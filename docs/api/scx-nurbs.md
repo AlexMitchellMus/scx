@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: NURBS as plain data over `scx-num`.
 
-**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 409 (409 with a doc comment)
+**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 410 (410 with a doc comment)
 
 ### Entry-point functions
 
@@ -199,6 +199,7 @@
 | `NurbsCurve::insert_knot` | `fn insert_knot(&self, u: f64, times: usize) -> Result<Self>` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | The same curve with the knot `u` inserted `times` times (A5.1). |
 | `NurbsCurve::insert_knot_direct` | `fn insert_knot_direct(&self, u: f64, times: usize) -> Result<Self>` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | `NurbsCurve::insert_knot` with each combination's second factor from its own knot difference, `(hi - u) / (hi - lo)`, not `1 - alpha` (the pin's `eval::pcurve::insert_guide_knot`, which its guide-curve restriction and its `spline_space::embed` insert with): beside a heavy weight a factor of a few ulps keeps its share of the point (PF1828). |
 | `NurbsCurve::split` | `fn split(&self, u: f64) -> Result<(Self, Self)>` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | The two pieces of the curve over `[U[p], u]` and `[u, U[m-p]]`, for `u` strictly inside the domain, as `crv_split` at the pin: `u` is inserted until its multiplicity is the degree, and each piece gets end knots of multiplicity `p + 1`. |
+| `NurbsCurve::piece_from` | `fn piece_from(&self, a: f64, b: f64) -> Option<Self>` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | The one polynomial (or rational) piece the curve is on `[a, b]`, its parameter counted from `a`: the piece at `s` is the curve at `a + s`, for `s` in `[0, b - a]`. |
 | `NurbsCurve::elevate` | `fn elevate(&self, times: usize) -> Result<Self>` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | The same curve with its degree raised by `times` (A5.9): every distinct knot gains `times` in multiplicity, so the continuity at each is kept. |
 | `NurbsCurve::embed` | `fn embed(&self, to: &KnotVector) -> Result<Self, NurbsError>` | [embed.rs](../../crates/scx-nurbs/src/embed.rs) | The same curve on the knot vector `to`, which contains the curve's space (module docs of `embed`): the same domain, a degree at least the curve's, and every knot of the curve with its degree raised to `to`'s. |
 | `NurbsCurve::jet` | `fn jet<const K: usize>(&self, u: f64, side: Approach) -> Result<([f64; D], [[f64; D]; K])>` | [eval_over.rs](../../crates/scx-nurbs/src/eval_over.rs) | `C(u)` and its first `K` derivatives `C^(k)(u)` on the piece `side` picks: the values of `NurbsCurve::derivs``::<{K + 1}>`, bit for bit, with the point apart. |
