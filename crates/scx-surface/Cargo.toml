@@ -1,7 +1,7 @@
 # Written for solidcorex.
 [package]
 name = "scx-surface"
-description = "The analytic surface kinds in closed form: plane, cylinder, cone, sphere and torus"
+description = "The surface kinds of scx: plane, cylinder, cone, sphere, torus, NURBS, and revolved, extruded, swept and blend surfaces, with inversion and bounds"
 edition.workspace = true
 license.workspace = true
 version.workspace = true

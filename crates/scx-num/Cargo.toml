@@ -1,7 +1,7 @@
 # Written for solidcorex.
 [package]
 name = "scx-num"
-description = "Scalars, vectors, small matrices, transforms, extents, scalar tolerances and interval arithmetic"
+description = "The numbers under scx: vectors, transforms, extents, interval arithmetic, exact predicates, certified elementary functions, tolerances and work budgets"
 edition.workspace = true
 license.workspace = true
 version.workspace = true

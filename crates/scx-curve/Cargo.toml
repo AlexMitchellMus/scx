@@ -2,7 +2,7 @@
 [package]
 autotests = false
 name = "scx-curve"
-description = "Analytic curves as plain data (line, circle, ellipse, in 3-D and 2-D): validated construction, points, fixed-order jets, scalar-generic evaluation, and the Curve and Curve2 enums that dispatch them"
+description = "The curve kinds of scx, in 3-D and 2-D: line, circle, ellipse, parabola, hyperbola and NURBS, with derivatives, nearest points, offsets, helices and arc length"
 edition.workspace = true
 license.workspace = true
 version.workspace = true

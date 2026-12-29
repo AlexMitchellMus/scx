@@ -1,7 +1,7 @@
 # Written for solidcorex.
 [package]
 name = "scx-prismatic"
-description = "Prismatic cuts and bosses (hole, pocket, extruded cut, up to next, pattern) that keep the contract"
+description = "Holes, pockets, cuts and bosses from a profile and a direction, up to the next body, and patterns of them"
 edition.workspace = true
 license.workspace = true
 version.workspace = true

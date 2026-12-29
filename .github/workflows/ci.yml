@@ -138,6 +138,8 @@ jobs:
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-4vcpu-ubuntu-2404' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # a release commit is told by its parent's version (xtask/src/publish.rs)
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: lint

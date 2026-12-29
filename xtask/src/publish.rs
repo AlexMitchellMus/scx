@@ -163,6 +163,9 @@ fn rewritten(
         let bare = strip_comment(line).trim();
         if bare.starts_with('[') {
             bare.clone_into(&mut table);
+            if bare.contains("dependencies.scx-") {
+                return Err(format!("write {bare} as a line of its dependency table"));
+            }
         }
         let key = bare.split_once('=').map_or("", |(k, _)| k.trim());
         if kernel && table == "[package]" {
@@ -342,7 +345,12 @@ fn epoch_of(root: &Path) -> Result<String, String> {
 pub(crate) fn check_epoch(root: &Path) -> Result<String, String> {
     let version = |text: &str| string_in(text, "[workspace.package]", "version");
     let Ok(parent) = super::git_in(root, &["show", "HEAD^:Cargo.toml"]) else {
-        return Ok("results epoch: not compared, the parent commit is not here".to_owned());
+        let why = "the parent commit is not here (CI: `fetch-depth: 2`)";
+        return if std::env::var_os("CI").is_some() {
+            Err(format!("results epoch: {why}"))
+        } else {
+            Ok(format!("results epoch: not compared, {why}"))
+        };
     };
     if version(&parent) == version(&read(&root.join("Cargo.toml"))?) {
         return Ok("results epoch: not a release commit".to_owned());
@@ -360,19 +368,30 @@ pub(crate) fn check_epoch(root: &Path) -> Result<String, String> {
     }
 }
 
+/// The three numbers of a version like `0.2.0`.
+fn numbers(version: &str) -> Result<[u32; 3], String> {
+    let number = |n: &str| {
+        let plain = n.bytes().all(|b| b.is_ascii_digit()) && (n == "0" || !n.starts_with('0'));
+        n.parse().ok().filter(|_| plain)
+    };
+    let all: Option<Vec<u32>> = version.split('.').map(number).collect();
+    all.and_then(|v| v.try_into().ok())
+        .ok_or_else(|| format!("{version} is not a version like 0.2.0"))
+}
+
 /// `release VERSION`: see the notes at the top.
 pub(crate) fn release(root: &Path, args: &[String]) -> Result<String, String> {
     let [version] = args else {
         return Err("usage: cargo xtask release <version>".to_owned());
     };
-    let numbers: Vec<_> = version.split('.').collect();
-    if numbers.len() != 3 || numbers.iter().any(|n| n.parse::<u32>().is_err()) {
-        return Err(format!("{version} is not a version like 0.2.0"));
-    }
     let path = root.join("Cargo.toml");
     let text = read(&path)?;
     let old = string_in(&text, "[workspace.package]", "version")
         .ok_or("Cargo.toml: `[workspace.package]` has no version")?;
+    // The same version again is for the first release, which the workspace's version names already.
+    if numbers(version)? < numbers(&old)? {
+        return Err(format!("{version} is below the present version, {old}"));
+    }
     let (head, tail) = text
         .split_once("[workspace.package]")
         .ok_or("Cargo.toml: no `[workspace.package]`")?;
@@ -428,6 +447,15 @@ mod tests {
     }
 
     #[test]
+    fn versions_are_three_plain_numbers_in_order() {
+        assert_eq!(numbers("0.10.2"), Ok([0, 10, 2]));
+        assert!(numbers("0.10.0") > numbers("0.9.9"));
+        for bad in ["0.1", "0.1.0.0", "0.1.x", "0.+1.0", "0.01.0", "", "0..1"] {
+            assert!(numbers(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn what_cannot_be_published_is_refused() {
         let head = "[package]\nname = \"scx-algo\"\npublish.workspace = true\n";
         let unpublished = format!("{head}[dependencies]\nscx-qif = {{ path = \"../scx-qif\" }}\n");
@@ -438,6 +466,8 @@ mod tests {
         );
         assert!(rewritten("scx-algo", &odd, &requirements()).is_err());
         assert!(rewritten("scx-algo", "[package]\n", &requirements()).is_err());
+        let table = format!("{head}[dependencies.scx-num]\npath = \"../scx-num\"\n");
+        assert!(rewritten("scx-algo", &table, &requirements()).is_err());
         let own = format!("{head}version = \"0.3.0\"\n");
         assert!(rewritten("scx-algo", &own, &requirements()).is_err());
     }
