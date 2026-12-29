@@ -1825,6 +1825,34 @@ pub(crate) mod tests {
         assert!(std::ptr::eq(proc_surface.net().unwrap(), proc.net()));
     }
 
+    /// A turned or drawn curve has a net and no exact net, and the net's points are its own at
+    /// the same uv, within its bound and the rounding of the two evaluations.
+    #[test]
+    fn a_fitted_surfaces_net_holds_its_points_within_its_bound() {
+        let line = scx_curve::Curve::Line(
+            scx_curve::Line::through(Point3::new(2.0, 0.0, 0.0), Point3::new(1.0, 0.0, 3.0))
+                .unwrap(),
+        );
+        let unit = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+        let turned = crate::Revolution::new(&line, unit, Point3::ORIGIN, Vec3::Z).unwrap();
+        let drawn = crate::Extrusion::new(&line, unit, Vec3::Y, unit).unwrap();
+        for held in [Procedural::new(turned), Procedural::new(drawn)].map(Result::unwrap) {
+            let bound = held.bound();
+            let surface = Surface::from(Arc::new(held));
+            assert!(surface.exact_net().is_none());
+            let net = surface.net().unwrap();
+            let domain = net.domain();
+            let own = Surface::from(net.clone());
+            for i in 0_u32..=8 {
+                for j in 0_u32..=8 {
+                    let uv = domain.evaluate(f64::from(i) / 8.0, f64::from(j) / 8.0);
+                    let gap = (own.point(uv) - surface.point(uv)).length();
+                    assert!(gap <= bound + 1e-14, "{gap:e} past {bound:e} at {uv:?}");
+                }
+            }
+        }
+    }
+
     /// A C0 knot line: the normal differs by side, and the enum follows `side`.
     #[test]
     fn a_nurbs_normal_follows_the_side_at_a_crease() {

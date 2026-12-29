@@ -1113,7 +1113,7 @@ impl Rules for FieldRules<'_> {
             let f = self.fold(uv.mid(), bbox);
             return Ok(f.filter(|f| f.neck <= NECK * self.tol).map(|f| {
                 let at = cell.uv.clamp_point(f.uv);
-                (at, up(outside(bbox, self.ns.point(at))))
+                (at, up(bbox.min_distance_to_point(self.ns.point(at))))
             }));
         }
         let found = self.crossing(bbox, budget, stop)?;
@@ -1394,17 +1394,6 @@ pub(super) const NODE: f64 = 0.125;
 /// coincidence sooner. Either way the trace is refused, never read without a branch
 /// ([`node_arms`]).
 const NECKS: f64 = 4.0;
-
-/// How far `p` lies outside `b`.
-fn outside(b: &Extent3d, p: Point3) -> f64 {
-    let past = |x: f64, lo: f64, hi: f64| (lo - x).max(x - hi).max(0.0);
-    Vec3::new(
-        past(p.x, b.x_min(), b.x_max()),
-        past(p.y, b.y_min(), b.y_max()),
-        past(p.z, b.z_min(), b.z_max()),
-    )
-    .length()
-}
 
 impl FieldRules<'_> {
     /// The saddle of a difference form by the box `bbox` of the net side, from the uv `from`:

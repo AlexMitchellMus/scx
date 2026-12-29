@@ -2202,24 +2202,12 @@ fn in_band(
     Ok(false)
 }
 
-/// The corners of a box.
-fn corners(b: &Extent3d) -> [Point3; 8] {
-    let (lo, hi) = (b.min(), b.max());
-    core::array::from_fn(|i| {
-        Point3::new(
-            if i & 1 == 0 { lo.x } else { hi.x },
-            if i & 2 == 0 { lo.y } else { hi.y },
-            if i & 4 == 0 { lo.z } else { hi.z },
-        )
-    })
-}
-
 /// A certified lower bound on the `|angle|` at which the drafted surface first reaches the
 /// box `b`, sweeping from 0 toward `angle`; `None` when the old surface already passes
 /// through the box or no bound is proved.
 fn clear_angle(mv: &Move, b: &Extent3d, angle: f64) -> Option<f64> {
     let s = angle.signum();
-    let cs = corners(b);
+    let cs = b.corners();
     match *mv {
         Move::Plane {
             hinge,
