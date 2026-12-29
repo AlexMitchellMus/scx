@@ -26,13 +26,16 @@
 //!   an edge of it is covered, the end is unread.
 //! - Not read: an end that the back cuts short of the open side of a step and that spreads over that side level with
 //!   the step's wall. No old edge is covered there.
+//! - How coarse the coordinates are is read off the box and the feet of the edge asked about and off the corners of the
+//!   finished body as they are paid for. No box of that body is built for it. Where they are too coarse, the edge is
+//!   unread.
 //! - Faces on one surface that share an edge are one face here, in how many pieces it may be.
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_bodyq::{BodyqError, PointClass};
-use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, FaceId, Region, Use};
+use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, FaceId, Region, Use, Vertex};
 use scx_curve::{Curve, CurveError};
 use scx_num::Proofs;
 use scx_num::budget::Exhausted;
@@ -120,8 +123,6 @@ struct Finished<'m> {
     /// The planes that bound what the end put in or took out: its own, moved, and those beside it.
     /// Each a point, the normal, and how far along it from there the plane stands.
     planes: Vec<(Point3, Vec3, f64)>,
-    /// Whether the coordinates here are too coarse to place a point to the resolution.
-    coarse: bool,
     /// The way of the other faces moved.
     others: &'m [Sweep],
     /// Whether every face beside what the end became is flat.
@@ -189,10 +190,6 @@ impl<'a> End<'a> {
             holes: Holes::of(self.body, self.face, meter)?,
             proofs,
             planes: vec![(self.at, self.ahead, self.travel)],
-            coarse: [self.body, made].iter().any(|b| {
-                let over = b.bounding_box().map(|x| [x.min(), x.max()]);
-                over.is_none_or(|x| grain(&x) > BORDER * self.zone)
-            }),
             others,
             flat: true,
             ends: Vec::new(),
@@ -536,24 +533,26 @@ impl<'a> End<'a> {
         if made.edge(e.id()).is_some_and(|x| ends(x) == ends(e)) {
             return Ok(Covered::No);
         }
-        if finished.coarse {
-            return Ok(Covered::Unread);
-        }
         let (lo, hi) = (interval.min(), interval.max());
+        // The points asked about below lie in the box round the edge, or are the feet of such on the end before and after.
+        let asked: Vec<Point3> = corners(curve, [lo, hi], Point3::ORIGIN, meter)?
+            .map(Vec3::to_point)
+            .flat_map(|p| {
+                let off = self.before(p);
+                [0., -off, self.travel - off].map(|by| p + self.ahead * by)
+            })
+            .collect();
+        let places = made.vertices().map(Vertex::point);
+        let on = if coarse(&asked, self.zone) {
+            None
+        } else {
+            corners_on(curve, *interval, places, self.zone, meter)?
+        };
+        let Some(on) = on else {
+            return Ok(Covered::Unread);
+        };
         let mut cuts = vec![lo, hi];
-        for v in made.vertices() {
-            meter.spend(1)?;
-            let foot = meter
-                .walk(|budget, stop| curve.invert_within(v.point(), Some(interval), budget, stop));
-            match foot {
-                Ok(x) if x.foot().distance <= self.zone => cuts.push(x.foot().at),
-                Ok(_) => {}
-                Err(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => {
-                    return Err(e);
-                }
-                Err(_) => return Ok(Covered::Unread),
-            }
-        }
+        cuts.extend(on);
         let line = straight(e);
         // A crossing with a plane reads a freeform curve through.
         let walk = walked(curve, [lo, hi]);
@@ -654,6 +653,38 @@ impl<'a> End<'a> {
         }
         Ok(told)
     }
+}
+
+/// Whether coordinates like those of `points` are too coarse to place a point to the resolution.
+fn coarse(points: &[Point3], zone: f64) -> bool {
+    grain(points) > BORDER * zone
+}
+
+/// Where the corners at `places` lie on `curve` over `over`. `None` where one can't be told, or stands so far out that the
+/// body it is of is too coarse to be asked. Each is paid for before it is read.
+pub(super) fn corners_on(
+    curve: &Curve,
+    over: Extent1d,
+    places: impl Iterator<Item = Point3>,
+    zone: f64,
+    meter: &mut Meter<'_>,
+) -> Result<Option<Vec<f64>>, LocalError> {
+    let mut out = Vec::new();
+    for p in places {
+        meter.spend(1)?;
+        if coarse(&[p], zone) {
+            return Ok(None);
+        }
+        match meter.walk(|budget, stop| curve.invert_within(p, Some(&over), budget, stop)) {
+            Ok(x) if x.foot().distance <= zone => out.push(x.foot().at),
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => {
+                return Err(e);
+            }
+            Err(_) => return Ok(None),
+        }
+    }
+    Ok(Some(out))
 }
 
 /// `cuts`, in their order, without those that a stretch no longer than `zone` parts from the one before, all of it: two

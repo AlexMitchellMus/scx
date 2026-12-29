@@ -887,6 +887,118 @@ fn a_dense_rim_is_read_once_and_paid_for() {
     });
 }
 
+/// `body` with nothing derived kept from before: no box is built.
+fn cold(body: &Brep, cx: &Cx<'_>) -> Brep {
+    let out = body.edit().finish(cx.doc).unwrap().0;
+    assert!(!boxed(&out));
+    out
+}
+
+/// Whether the boxes of `body` are built.
+fn boxed(body: &Brep) -> bool {
+    let text = format!("{body:?}");
+    let (yes, no) = (text.contains("boxes: true"), text.contains("boxes: false"));
+    assert_ne!(yes, no);
+    yes
+}
+
+/// The quarter of a block raised past the flat beside it, a second stop, with a post of 1,500 sides apart from it that no
+/// part of the reading is about. How coarse the finished body is, is read off its corners as they are paid
+/// for: no box of it is built before that, where a grant ends as where it doesn't, and one built before changes neither
+/// the verdict nor the charge.
+#[test]
+fn a_cold_result_is_not_read_through_unpaid() {
+    with_cx(|cx| {
+        let corners = [[0., 0.], [30., 0.], [30., 30.], [0., 30.]];
+        let low = corners.map(|[x, y]| Point3::new(x, y, -1.5 * x + 1.4 * y - 9.));
+        let high = corners.map(|[x, y]| Point3::new(x, y, 90.));
+        let all: Vec<Point3> = low.into_iter().chain(high).collect();
+        let mut rings = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
+        rings.extend((0..4).map(|i| vec![i, (i + 1) % 4, 4 + (i + 1) % 4, 4 + i]));
+        let quarter = scx_make::polyhedron(&all, &rings, cx).unwrap().body;
+        let block = between([-20., -20., 0.], [20., 20., 20.], cx);
+        let block = boolean(&block, &quarter, BooleanOp::Subtract, cx).unwrap();
+        let post = prism(1500, [200., 0.], 5., 0., 25., cx);
+        let body = boolean(&block.body, &post, BooleanOp::Union, cx).unwrap();
+        let body = body.body;
+        let bad = facing(&body, Vec3::new(1.5, -1.4, 1.), 19.);
+        let goes = Vec3::Z * 60.;
+        let made = crate::move_faces_unread(&body, &[bad], Motion::Translate(goes), cx).unwrap();
+        let stop = Stop::new();
+        let picks = BTreeSet::from([bad]);
+        let free = &mut Budget::unlimited();
+        let went = Went::of(&made.changes.faces, &mut Meter::new(free, &stop)).unwrap();
+        // The reading by itself, on a grant of its own.
+        let read = |on: &Brep, grant: Option<u64>| {
+            let free = &mut Budget::unlimited();
+            let meter = &mut Meter::new(free, &stop);
+            let mut end = End::of(&body, bad, &Goes::By(goes), meter)
+                .unwrap()
+                .unwrap();
+            let mut own = grant.map_or_else(Budget::unlimited, Budget::new);
+            let meter = &mut Meter::new(&mut own, &stop);
+            let told = end.gone_round(&picks, on, &went, &[], Proofs::Prove, meter);
+            (told.map(|r| (r.first, r.second, r.unread)), own.used())
+        };
+        let corners = made.body.vertices().len() as u64;
+        assert!(corners > 3000);
+        for grant in [0, 100, corners / 2, corners] {
+            let on = cold(&made.body, cx);
+            let (told, _) = read(&on, Some(grant));
+            assert!(spent(&told.unwrap_err()) && !boxed(&on), "{grant}");
+        }
+        let (on, warm) = (cold(&made.body, cx), cold(&made.body, cx));
+        assert!(warm.bounding_box().is_some() && boxed(&warm));
+        let (told, work) = read(&on, None);
+        let told = told.unwrap();
+        assert!(told.1.is_some() && !told.2, "{told:?}");
+        assert!(work > corners, "{work}");
+        let (again, same) = read(&warm, None);
+        assert_eq!((again.unwrap(), same), (told.clone(), work));
+        for on in [cold(&made.body, cx), warm] {
+            assert_eq!(read(&on, Some(work)).0.unwrap(), told);
+            assert!(spent(&read(&on, Some(work - 1)).0.unwrap_err()));
+        }
+    });
+}
+
+/// The corners of a finished body are paid for one by one. A stop at one is a stop before the next, and one too
+/// far out to place a point to the resolution leaves the edge unread, wherever it comes.
+#[test]
+fn corners_are_read_one_by_one_and_a_far_one_is_too_coarse() {
+    let edge = line([0., 0., 0.], Vec3::X);
+    let over = scx_num::extent1d::Extent1d::new(0., 10.).unwrap();
+    let at = |i: usize| Point3::new(i as f64 * 0.01, if i == 500 { 0. } else { 1. }, 0.);
+    let read = |far: Option<usize>, halt: Option<usize>, grant: Option<u64>| {
+        let (stop, seen) = (Stop::new(), AtomicUsize::new(0));
+        let places = (0..1000).map(|i| {
+            seen.fetch_add(1, Ordering::Relaxed);
+            if halt == Some(i) {
+                stop.set();
+            }
+            let out = if far == Some(i) { 1e9 } else { 0. };
+            at(i) + Vec3::Z * out
+        });
+        let mut own = grant.map_or_else(Budget::unlimited, Budget::new);
+        let told =
+            gone_round::corners_on(&edge, over, places, 1e-5, &mut Meter::new(&mut own, &stop));
+        (told, seen.load(Ordering::Relaxed), own.used())
+    };
+    let (told, _, work) = read(None, None, None);
+    let told = told.unwrap().unwrap();
+    assert!(told.len() == 1 && (told[0] - 5.).abs() < 1e-9, "{told:?}");
+    assert!(work >= 1000);
+    for at in [0, 400, 999] {
+        assert_eq!(read(Some(at), None, None).0.unwrap(), None);
+        let (told, seen, _) = read(None, Some(at), None);
+        assert!(matches!(told, Err(LocalError::Stopped)) && seen == at + 1);
+    }
+    for grant in [0, 1, work / 2, work - 1] {
+        let (told, seen, _) = read(None, None, Some(grant));
+        assert!(spent(&told.unwrap_err()) && seen as u64 <= grant + 1);
+    }
+}
+
 /// A wall as a net against its place after: lengthened it holds the outline before; moved square it is measured off it; cut
 /// to a stretch that neither holds nor is held by the one before, its outline's feet are on the net's rim, and nothing
 /// is told.
