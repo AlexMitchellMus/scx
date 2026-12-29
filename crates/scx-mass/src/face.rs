@@ -105,7 +105,12 @@ impl scx_brep::op::Weigh for FaceIntegral {
 #[derive(Clone, Copy)]
 pub(crate) enum Path<'a> {
     /// A pcurve, forward or negated.
-    Curve { curve: &'a Curve2, sign: f64 },
+    Curve {
+        curve: &'a Curve2,
+        sign: f64,
+        /// The same use before [`local_trim`], only on the edge's own interval.
+        original: Option<&'a UseGeom>,
+    },
     /// A straight path `a + t d`, `t` in `[0, 1]`.
     Segment { a: Point2, d: Vec2 },
 }
@@ -128,10 +133,34 @@ pub(crate) struct Corner<'a> {
 }
 
 impl Piece<'_> {
+    /// The gap is measured against the original surface and edge. Undo the exact change of
+    /// frame for this search alone, on precisely the interval that supplied the moved trim.
+    /// The surface's gap search still checks the chart, parameter shift and spline itself.
+    fn for_gap(&self) -> Self {
+        if let Path::Curve {
+            original: Some(UseGeom::Pcurve { curve, interval }),
+            sign,
+            ..
+        } = self.path
+            && self.lo == interval.min()
+            && self.hi == interval.max()
+        {
+            return Self {
+                path: Path::Curve {
+                    curve,
+                    sign,
+                    original: None,
+                },
+                ..*self
+            };
+        }
+        *self
+    }
+
     /// The point and the derivative along the loop's direction at `t`.
     fn at(&self, t: f64) -> (Point2, Vec2) {
         match self.path {
-            Path::Curve { curve, sign } => {
+            Path::Curve { curve, sign, .. } => {
                 let j = curve.jet::<1>(t, Approach::Above);
                 let [d] = j.d;
                 (j.point, d * sign)
@@ -395,12 +424,15 @@ fn pieces_over<'a>(
             let UseGeom::Pcurve { curve, interval } = u.geom() else {
                 continue;
             };
+            let moved = trims.next().and_then(Option::as_ref);
+            let original = moved.and_then(|_| match u.edge().shape() {
+                EdgeShape::Curve { interval: over, .. } if over == interval => Some(u.geom()),
+                _ => None,
+            });
             curves.push(Piece {
                 path: Path::Curve {
-                    curve: match trims.next() {
-                        Some(Some(moved)) => moved,
-                        _ => curve,
-                    },
+                    curve: moved.unwrap_or(curve),
+                    original,
                     sign: match u.sense() {
                         Sense::Forward => 1.0,
                         Sense::Reversed => -1.0,
@@ -597,7 +629,15 @@ fn strip_error(
             None => 0.5 * wide * (asked / least).sqrt(),
         };
         let least = found.max(wide / FINEST).max(enough);
-        if let Some(gap) = proved_gap(surface, p, strip.edge, Aim::Width(least), points, meter)? {
+        let proof = p.for_gap();
+        if let Some(gap) = proved_gap(
+            surface,
+            &proof,
+            strip.edge,
+            Aim::Width(least),
+            points,
+            meter,
+        )? {
             // a record no proof stood behind is proved by one, or gives way to it; but a search that
             // ran out of points on both sides of the record says nothing of it, and it stays
             let gives_way = !proved && (gap.ended || gap.least > wide);
@@ -5072,6 +5112,109 @@ mod tests {
         assert!(derivative_rounding(&plain, 0.0, 0.25) <= b);
     }
 
+    /// #2385. A short tangent to the torus leaves a real gap. Its own chart can enclose it
+    /// in one span. The world edge and the locally moved spline no longer compare equal.
+    #[test]
+    fn narrowing_a_moved_torus_trim_charges_one_span() {
+        let mm = Length::from_mm;
+        let frame = Frame::new(Point3::new(5.0, 0.0, 8.0), Vec3::Z, Vec3::X).unwrap();
+        let torus = Surface::Torus(
+            scx_surface::Torus::new(frame, mm(12.0), mm(2.0), Sense::Forward).unwrap(),
+        );
+        let chart = torus.chart().unwrap();
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![[19.0, 0.0, 8.0], [19.0, 0.001, 8.0]];
+        let edge = Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into());
+        let interval = Extent1d::new(0.0, 1.0).unwrap();
+        let ends = [0.0, 1.0].map(|t| chart.inverse(edge.point(t)));
+        let on = OnChart::new(edge.clone(), chart, interval, ends).unwrap();
+        let curve = Curve2::OnChart(on.into());
+        let local = local_trim(&curve).unwrap();
+        let original = UseGeom::Pcurve { curve, interval };
+        let strip = Strip {
+            edge: &edge,
+            tol: 6.4e-5,
+            proved: true,
+            start: edge.point(0.0),
+            end: edge.point(1.0),
+            terms: closure::EdgeTerms::of(&edge),
+        };
+        let stop = scx_num::budget::Stop::new();
+        let piece = Piece {
+            path: Path::Curve {
+                curve: &local,
+                sign: -1.0,
+                original: Some(&original),
+            },
+            lo: 0.0,
+            hi: 1.0,
+            strip: Some(strip),
+        };
+        let narrow = |meter: &mut Meter<'_>| {
+            strip_error(
+                &torus,
+                (&piece, &[0.0, 1.0]),
+                &strip,
+                4e-8,
+                Some(1e-17),
+                meter,
+            )
+        };
+        let mut budget = Budget::new(1);
+        let mut meter = Meter::new(&mut budget, &stop);
+        narrow(&mut meter).unwrap();
+        assert_eq!(meter.used(), 1);
+        assert!(matches!(narrow(&mut meter), Err(Fail::Exhausted(1))));
+
+        let proof = piece.for_gap();
+        assert_eq!(proof.sign(), -1.0);
+        let mut budget = Budget::unlimited();
+        let mut meter = Meter::new(&mut budget, &stop);
+        let gap = proved_gap(
+            &torus,
+            &proof,
+            &edge,
+            Aim::Width(1e-6),
+            spared_work(&piece, &edge),
+            &mut meter,
+        )
+        .unwrap()
+        .unwrap();
+        // At t = 1 the outer radius has grown by sqrt(14² + 0.001²) - 14.
+        let actual = 1e-6 / ((196.0_f64 + 1e-6).sqrt() + 14.0);
+        assert!(
+            gap.ended && actual <= gap.most && gap.most <= 1e-6,
+            "{gap:?}"
+        );
+        stop.set();
+        assert!(matches!(narrow(&mut meter), Err(Fail::Cancelled)));
+    }
+
+    /// Trimming either end, even by one representable step, keeps the integration curve.
+    #[test]
+    fn a_different_gap_interval_keeps_the_local_trim() {
+        let curve = charted_quarter([0.0, -4096.0, 0.0], 0.0);
+        let local = local_trim(&curve).unwrap();
+        let interval = Extent1d::new(0.0, 1.0).unwrap();
+        let original = UseGeom::Pcurve { curve, interval };
+        for (lo, hi) in [(0.0_f64.next_up(), 1.0), (0.0, 1.0_f64.next_down())] {
+            let piece = Piece {
+                path: Path::Curve {
+                    curve: &local,
+                    sign: 1.0,
+                    original: Some(&original),
+                },
+                lo,
+                hi,
+                strip: None,
+            };
+            let Path::Curve { curve, .. } = piece.for_gap().path else {
+                panic!("a charted trim");
+            };
+            assert_eq!(curve, &local);
+        }
+    }
+
     /// Row PF7143: a net fitted to an offset under Sample stands off it by an estimate, so a gap
     /// found through the net is no bound and none is given; the same offset proved gives one.
     #[test]
@@ -5111,6 +5254,7 @@ mod tests {
             let edge = Curve::Nurbs(edge.into());
             let piece = Piece {
                 path: Path::Curve {
+                    original: None,
                     curve: &side,
                     sign: 1.0,
                 },
@@ -5157,6 +5301,7 @@ mod tests {
         let on = Curve2::OnChart(on.into());
         let piece = Piece {
             path: Path::Curve {
+                original: None,
                 curve: &on,
                 sign: 1.0,
             },
@@ -5272,6 +5417,7 @@ mod tests {
             let on = Curve2::Line(on);
             let piece = Piece {
                 path: Path::Curve {
+                    original: None,
                     curve: &on,
                     sign: 1.0,
                 },
@@ -5332,6 +5478,7 @@ mod tests {
             assert!((gap - w).abs() < 1e-9, "{gap:e}");
             let piece = Piece {
                 path: Path::Curve {
+                    original: None,
                     curve: &on,
                     sign: 1.0,
                 },
