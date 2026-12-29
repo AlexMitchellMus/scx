@@ -37,30 +37,36 @@ pub(super) struct ModifierWord<'a> {
 }
 
 impl<'a> ModifierWord<'a> {
-    fn read(modifier: &'a Param, expected: &str) -> Self {
+    fn read(modifier: &'a Param, expected: &[&str]) -> Self {
         let Some(word) = word(modifier) else {
             return Self::default();
         };
         let wrong_type = match modifier {
-            Param::Typed { name, .. } if name != expected => Some(name.as_str()),
+            Param::Typed { name, .. } if !expected.contains(&name.as_str()) => Some(name.as_str()),
             _ => None,
         };
         Self { word, wrong_type }
     }
 
     pub(super) fn tolerance(m: &'a Param) -> Self {
-        Self::read(m, "GEOMETRIC_TOLERANCE_MODIFIER")
+        Self::read(m, &["GEOMETRIC_TOLERANCE_MODIFIER"])
     }
 
+    /// The attribute is a select, `DATUM_REFERENCE_MODIFIER`. Its values are written by the type
+    /// chosen, but a file that gives the select's own name names this attribute and no other.
     pub(super) fn datum(m: &'a Param) -> Self {
-        Self::read(m, "SIMPLE_DATUM_REFERENCE_MODIFIER")
+        let own = [
+            "SIMPLE_DATUM_REFERENCE_MODIFIER",
+            "DATUM_REFERENCE_MODIFIER",
+        ];
+        Self::read(m, &own)
     }
 
     pub(super) fn valued(v: &'a Instance) -> Self {
         let Some(kind) = v.params().first() else {
             return Self::default();
         };
-        Self::read(kind, "DATUM_REFERENCE_MODIFIER_TYPE")
+        Self::read(kind, &["DATUM_REFERENCE_MODIFIER_TYPE"])
     }
 
     fn held(self) -> Option<&'a str> {
