@@ -351,6 +351,245 @@ fn voids_on_no_plane_are_charged() {
     assert_eq!(stopped, Err(BuildError::Cancelled));
 }
 
+/// The ways [`Voids`] reads the loops of a body.
+#[derive(Clone, Copy, Debug)]
+enum Route {
+    Flat,
+    Facets,
+}
+
+/// How many voids `voids` finds, by `route`.
+fn found(voids: &mut Voids<'_>, body: &ImportedBody, route: Route) -> Result<usize, BuildError> {
+    match route {
+        Route::Flat => voids.flat(body).map(|flat| flat.len()),
+        Route::Facets => voids
+            .exterior_facets(body)
+            .map(|keep| keep.map_or(0, |k| k.len())),
+    }
+}
+
+impl Text {
+    /// A solid whose outer shell is a triangle on `plane`, with a void of one face for each of
+    /// `voids`, a loop and its surface.
+    fn voids_of(mut self, plane: u64, voids: &[(u64, u64)]) -> Exchange {
+        let corners = ["0.,0.", "1.,0.", "0.,1."]
+            .map(|at| self.add(&format!("CARTESIAN_POINT('',({at},0.))")));
+        let triangle = self.add(&format!("POLY_LOOP('',({}))", ids(&corners)));
+        let mut face = |rim: u64, on: u64| {
+            let bound = self.add(&format!("FACE_OUTER_BOUND('',#{rim},.T.)"));
+            self.add(&format!("ADVANCED_FACE('',(#{bound}),#{on},.T.)"))
+        };
+        let outer = face(triangle, plane);
+        let voids: Vec<Vec<u64>> = voids.iter().map(|&(rim, on)| vec![face(rim, on)]).collect();
+        self.solid(&[outer], &voids)
+    }
+
+    /// A spline surface of two rows of `poles` poles, the last of them `last`.
+    fn net(&mut self, poles: usize, last: u64) -> u64 {
+        let p = self.add("CARTESIAN_POINT('',(0.,0.,0.))");
+        let row = vec![p; poles];
+        let mut end = row.clone();
+        end[poles - 1] = last;
+        let (times, knots) = clamped(poles);
+        self.add(&format!(
+            "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,(({}),({})),.UNSPECIFIED.,.F.,.F.,.U.,(2,2),\
+             ({times}),(0.,1.),({knots}),.UNSPECIFIED.)",
+            ids(&row),
+            ids(&end)
+        ))
+    }
+
+    /// A loop of two edges in z = 0: one on a spline of `poles` poles, and one on the line back.
+    /// With `on` the spline is the curve of a `SURFACE_CURVE` on that surface.
+    fn splined(&mut self, poles: usize, on: Option<u64>) -> u64 {
+        let ends = ["0.,0.", "9.,0."].map(|at| {
+            let p = self.add(&format!("CARTESIAN_POINT('',({at},0.))"));
+            (p, self.add(&format!("VERTEX_POINT('',#{p})")))
+        });
+        let beside = self.add("CARTESIAN_POINT('',(5.,5.,0.))");
+        let mut net: Vec<u64> = (0..poles).map(|k| [ends[1].0, beside][k % 2]).collect();
+        (net[0], net[poles - 1]) = (ends[0].0, ends[1].0);
+        let (times, knots) = clamped(poles);
+        let mut curve = self.add(&format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',1,({}),.UNSPECIFIED.,.F.,.U.,({times}),({knots}),\
+             .UNSPECIFIED.)",
+            ids(&net)
+        ));
+        if let Some(on) = on {
+            curve = self.add(&format!("SURFACE_CURVE('',#{curve},(#{on}),.CURVE_3D.)"));
+        }
+        let x = self.add("DIRECTION('',(-1.,0.,0.))");
+        let back = self.add(&format!("VECTOR('',#{x},1.)"));
+        let line = self.add(&format!("LINE('',#{},#{back})", ends[1].0));
+        let sides = [(0, 1, curve), (1, 0, line)].map(|(a, b, on)| {
+            let (a, b) = (ends[a].1, ends[b].1);
+            let e = self.add(&format!("EDGE_CURVE('',#{a},#{b},#{on},.T.)"));
+            self.add(&format!("ORIENTED_EDGE('',*,*,#{e},.T.)"))
+        });
+        self.add(&format!("EDGE_LOOP('',({}))", ids(&sides)))
+    }
+}
+
+/// The multiplicities and the knots of a clamped spline of degree 1 with `poles` poles.
+fn clamped(poles: usize) -> (String, String) {
+    let mut times = vec!["1"; poles];
+    (times[0], times[poles - 1]) = ("2", "2");
+    let knots: Vec<String> = (0..poles).map(|k| format!("{k}.")).collect();
+    (times.join(","), knots.join(","))
+}
+
+/// A long loop is paid for before it is read, block by block, whichever way asks for it and also
+/// where its last reference is bad: a budget that ends before it or inside it buys no more points
+/// than it paid for, and says that it ran out, not that the loop cannot be read.
+#[test]
+fn a_loop_is_paid_for_before_it_is_read() {
+    const N: usize = 5_000;
+    for (edges, bad) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut text = Text::default();
+        let (plane, _) = text.disc(3);
+        let a = text.add("CARTESIAN_POINT('',(0.,0.,0.))");
+        let b = text.add("CARTESIAN_POINT('',(1.,0.,0.))");
+        let mut list: Vec<u64> = (0..N).map(|k| [a, b][k % 2]).collect();
+        if edges {
+            let [v, w] = [a, b].map(|p| text.add(&format!("VERTEX_POINT('',#{p})")));
+            let x = text.add("DIRECTION('',(1.,0.,0.))");
+            let along = text.add(&format!("VECTOR('',#{x},1.)"));
+            let line = text.add(&format!("LINE('',#{a},#{along})"));
+            let e = text.add(&format!("EDGE_CURVE('',#{v},#{w},#{line},.T.)"));
+            list = vec![text.add(&format!("ORIENTED_EDGE('',*,*,#{e},.T.)")); N];
+        }
+        if bad {
+            list[N - 1] = plane;
+        }
+        let kind = if edges { "EDGE_LOOP" } else { "POLY_LOOP" };
+        let rim = text.add(&format!("{kind}('',({}))", ids(&list)));
+        let ex = text.voids_of(plane, &[(rim, plane)]);
+        let body = body_of(&ex);
+        let uses = count(&ex, faces_of(&body));
+        for route in [Route::Flat, Route::Facets] {
+            let case = format!("{kind}, bad {bad}, {route:?}");
+            for grant in [0, 1, 3, 20, 1_000, 1_500, 4_000] {
+                let (mut work, stop) = (Budget::new(grant), Stop::new());
+                let mut voids = Voids::new(&ex, &body, 1e-7, &uses, (&mut work, &stop));
+                let ended = found(&mut voids, &body, route);
+                let ran_out = matches!(ended, Err(BuildError::Exhausted(_)));
+                assert!(ran_out, "{case}, {grant}: {ended:?}");
+                // Two points for each side of an EDGE_LOOP.
+                let read = voids.seen.points as u64;
+                assert!(read <= 2 * grant, "{case}, {grant}: {read}");
+                assert_eq!(read > 100, grant >= 1_500, "{case}, {grant}: {read}");
+            }
+            let (mut work, stop) = (Budget::unlimited(), Stop::new());
+            let mut voids = Voids::new(&ex, &body, 1e-7, &uses, (&mut work, &stop));
+            let flat = usize::from(matches!(route, Route::Flat) && !bad);
+            assert_eq!(found(&mut voids, &body, route), Ok(flat), "{case}");
+            assert!(work.used() >= N as u64, "{case}: {}", work.used());
+
+            stop.set();
+            let mut voids = Voids::new(&ex, &body, 1e-7, &uses, (&mut work, &stop));
+            let ended = found(&mut voids, &body, route);
+            assert_eq!(ended, Err(BuildError::Cancelled), "{case}");
+            assert_eq!(voids.seen.points, 0, "{case}");
+        }
+    }
+}
+
+/// A curve is decoded only once its poles are paid for, and its hull held against another plane only
+/// once that is: a budget that ends after the ends of the loop buys none of it, though the hull is
+/// there from the plane before.
+#[test]
+fn a_hull_is_paid_for_on_every_plane() {
+    const POLES: usize = 3_000;
+    const HULL: usize = 2 * (POLES - 1);
+    let mut text = Text::default();
+    let (plane, _) = text.disc(3);
+    let origin = text.add("CARTESIAN_POINT('',(7.,0.,0.))");
+    let axes = text.add(&format!("AXIS2_PLACEMENT_3D('',#{origin},$,$)"));
+    let other = text.add(&format!("PLANE('',#{axes})"));
+    let rim = text.splined(POLES, None);
+    let ex = text.voids_of(plane, &[(rim, plane), (rim, other)]);
+    let body = body_of(&ex);
+    let uses = count(&ex, faces_of(&body));
+    let run = |work: &mut Budget| {
+        let stop = Stop::new();
+        let mut voids = Voids::new(&ex, &body, 1e-7, &uses, (work, &stop));
+        let flat = voids.flat(&body).map(|flat| flat.len());
+        (flat, voids.seen.held, voids.seen.curves.len())
+    };
+    let mut all = Budget::unlimited();
+    // The four ends of the two sides and the hull, on each plane; the spline and the line once.
+    assert_eq!(run(&mut all), (Ok(2), 2 * (4 + HULL), 2));
+    let (flat, held, _) = run(&mut Budget::new(all.used() - HULL as u64 + 10));
+    assert!(matches!(flat, Err(BuildError::Exhausted(_))), "{flat:?}");
+    assert_eq!(held, 4 + HULL + 4);
+    let (flat, held, curves) = run(&mut Budget::new(POLES as u64));
+    assert!(matches!(flat, Err(BuildError::Exhausted(_))), "{flat:?}");
+    assert_eq!((held, curves), (4, 0));
+}
+
+/// Each surface is asked for once, whatever number of voids is on it, and decoded only where it is
+/// written as a plane or as one trimmed: a spline surface is none, read or not.
+#[test]
+fn a_surface_is_read_once_and_only_as_a_plane() {
+    let mut text = Text::default();
+    let (plane, rim) = text.disc(3);
+    let p = text.add("CARTESIAN_POINT('',(0.,0.,0.))");
+    let trimmed = text.add(&format!(
+        "RECTANGULAR_TRIMMED_SURFACE('',#{plane},0.,1.,0.,1.,.T.,.T.)"
+    ));
+    let nets = [p, plane, plane].map(|last| text.net(4, last));
+    let on_net = text.add(&format!(
+        "RECTANGULAR_TRIMMED_SURFACE('',#{},0.,1.,0.,1.,.T.,.T.)",
+        nets[0]
+    ));
+    let mut surfaces = vec![plane, trimmed, on_net];
+    surfaces.extend(nets);
+    let voids: Vec<(u64, u64)> = (0..10)
+        .flat_map(|_| surfaces.iter().map(|&on| (rim, on)))
+        .collect();
+    let ex = text.voids_of(plane, &voids);
+    let body = body_of(&ex);
+    let uses = count(&ex, faces_of(&body));
+    let (mut work, stop) = (Budget::unlimited(), Stop::new());
+    let mut voids = Voids::new(&ex, &body, 1e-7, &uses, (&mut work, &stop));
+    assert_eq!(voids.exterior_facets(&body), Ok(None));
+    assert_eq!(voids.flat(&body).unwrap().len(), 20);
+    surfaces.sort_unstable();
+    voids.seen.planes.sort_unstable();
+    assert_eq!(voids.seen.planes, surfaces);
+    voids.seen.surfaces.sort_unstable();
+    assert_eq!(voids.seen.surfaces, [plane, trimmed]);
+}
+
+/// Curves on one surface pay for its poles once, as the reader keeps it; where it cannot be read
+/// the reader reads it again for each of them, and each pays.
+#[test]
+fn a_surface_curve_pays_for_its_surface() {
+    const POLES: usize = 1_000;
+    const VOIDS: usize = 5;
+    for bad in [false, true] {
+        let mut text = Text::default();
+        let (plane, _) = text.disc(3);
+        let p = text.add("CARTESIAN_POINT('',(0.,0.,0.))");
+        let net = text.net(POLES, if bad { plane } else { p });
+        let voids: Vec<(u64, u64)> = (0..VOIDS)
+            .map(|_| (text.splined(4, Some(net)), plane))
+            .collect();
+        let ex = text.voids_of(plane, &voids);
+        let body = body_of(&ex);
+        let uses = count(&ex, faces_of(&body));
+        let (mut work, stop) = (Budget::unlimited(), Stop::new());
+        let mut voids = Voids::new(&ex, &body, 1e-7, &uses, (&mut work, &stop));
+        let flat = voids.flat(&body).unwrap().len();
+        assert_eq!(flat, if bad { 0 } else { VOIDS });
+        // Its poles, its knots and their multiplicities.
+        let net = 4 * POLES as u64;
+        let times = if bad { VOIDS as u64 } else { 1 };
+        let used = work.used();
+        assert!((times * net..(times + 1) * net).contains(&used), "{used}");
+    }
+}
+
 /// Four million uses out of a file of 2,000 edges are refused with no work by every way a body is
 /// built, and no face of it is built alone to be sewn.
 #[test]

@@ -12,22 +12,27 @@
 //! has none. A file may list one loop for any number of faces, so each loop and each curve is
 //! read once, and held against each different plane once. Voids that take more than that limit
 //! even so are not looked for further: the body is refused as one of so many uses.
+//!
+//! All of it is paid for before it is done, a list in blocks of [`REFS_AT_ONCE`]: the build's
+//! budget or a stop ends it inside a long loop or hull, and what it ends is no answer about the
+//! loop. A curve is decoded only for a loop whose ends all lie in the plane, a surface only where
+//! it can be a plane.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::vector3d::{Point3, UnitVec3};
 use scx_p21::part42::geom as file;
-use scx_p21::part42::read::Reader;
-use scx_p21::{Exchange, Param};
+use scx_p21::part42::read::{MAX_GEOM_DEPTH, Reader};
+use scx_p21::{Exchange, Instance, Param};
 
 use super::uses::{Uses, loop_of};
 use super::{BuildError, Result};
 use crate::geom;
-use crate::skeleton::{boolean, reference, refs};
+use crate::skeleton::{REFS_AT_ONCE, boolean, reference};
 use crate::{FacePlan, ImportedBody, ShellRole};
 
 /// A face's plane: a point of it and its unit normal.
@@ -53,13 +58,8 @@ struct Outline {
     corners: Option<[Point3; 3]>,
 }
 
-/// An edge's whole curve.
-enum Reach {
-    /// A line: it lies between the ends of its side.
-    Straight,
-    /// Points whose hull holds it, with their rounding.
-    Hull(Vec<Point3>, f64),
-}
+/// Points whose hull holds the whole of a curve, with their rounding.
+type Hull = (Vec<Point3>, f64);
 
 /// A plane as its coordinates' bits: the key of what was held against it.
 type PlaneKey = [u64; 6];
@@ -84,8 +84,12 @@ pub(super) struct Voids<'a> {
     planes: BTreeMap<u64, Option<Plane>>,
     /// The loops read, and `None` for one that cannot be read here.
     outlines: BTreeMap<u64, Option<Rc<Outline>>>,
-    /// The curves read, and `None` for one that cannot be read or has no bounded hull.
-    curves: BTreeMap<u64, Option<Reach>>,
+    /// The curves read, and `None` for one that cannot be read.
+    curves: BTreeMap<u64, Option<Rc<Curve>>>,
+    /// The hulls made, and `None` for a curve with no bounded one.
+    hulls: BTreeMap<u64, Option<Rc<Hull>>>,
+    /// The entities whose reading is paid: those of every curve that was read ([`Voids::pay`]).
+    paid: BTreeSet<u64>,
     /// Whether a part lies in a plane, once it was asked.
     held: BTreeMap<(Part, PlaneKey), bool>,
     /// The uses of all the body's faces, the flat voids' too.
@@ -94,9 +98,29 @@ pub(super) struct Voids<'a> {
     /// more than the body has.
     asked: usize,
     /// Charged one for each void and each face looked at, and one for each point read or held against
-    /// a plane.
+    /// a plane; for a curve, one for each entity and each item listed that it is read from, and what
+    /// [`Curve::walk_hull`] takes.
     work: &'a mut Budget,
     stop: &'a Stop,
+    /// What was done, for the tests.
+    #[cfg(test)]
+    pub(super) seen: Seen,
+}
+
+/// What a search did, counted where it is done and not where it is charged.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(super) struct Seen {
+    /// The surfaces [`Voids::read_plane`] was asked for, each time.
+    pub(super) planes: Vec<u64>,
+    /// The surfaces decoded.
+    pub(super) surfaces: Vec<u64>,
+    /// The curves decoded.
+    pub(super) curves: Vec<u64>,
+    /// The points of loops read.
+    pub(super) points: usize,
+    /// The points held against a plane.
+    pub(super) held: usize,
 }
 
 impl<'a> Voids<'a> {
@@ -115,11 +139,15 @@ impl<'a> Voids<'a> {
             planes: BTreeMap::new(),
             outlines: BTreeMap::new(),
             curves: BTreeMap::new(),
+            hulls: BTreeMap::new(),
+            paid: BTreeSet::new(),
             held: BTreeMap::new(),
             uses,
             asked: 0,
             work,
             stop,
+            #[cfg(test)]
+            seen: Seen::default(),
         }
     }
 
@@ -211,8 +239,7 @@ impl<'a> Voids<'a> {
         let mut within = false;
         if let Some(outline) = self.outline(id)? {
             self.asked = self.asked.saturating_add(outline.sides);
-            self.charge(outline.ends.len())?;
-            within = outline.ends.iter().all(|&p| on(plane, self.tol, p, 0.0));
+            within = self.all_on(&outline.ends, 0.0, plane)?;
             for &c in &outline.curves {
                 within = within && self.curve_in(c, plane)?;
             }
@@ -221,24 +248,38 @@ impl<'a> Voids<'a> {
         Ok(within)
     }
 
-    /// [`Voids::face_in`] of the curve `id`, already read. A line lies between the ends of its
-    /// side, which are asked themselves.
+    /// [`Voids::face_in`] of the curve `id`. A line lies between the ends of its side, which are
+    /// asked themselves.
     fn curve_in(&mut self, id: u64, plane: &Plane) -> Result<bool> {
         let key = (Part::Curve(id), plane_key(plane));
         if let Some(&known) = self.held.get(&key) {
             return Ok(known);
         }
-        let (within, points) = match self.curves.get(&id) {
-            Some(Some(Reach::Straight)) => (true, 0),
-            Some(Some(Reach::Hull(points, rounding))) => {
-                let on = |&p: &Point3| on(plane, self.tol, p, *rounding);
-                (points.iter().all(on), points.len())
-            }
-            _ => (false, 0),
+        let within = match self.curve(id)?.as_deref() {
+            None => false,
+            Some(Curve::Line(_)) => true,
+            Some(curve) => match self.hull(id, curve)?.as_deref() {
+                None => false,
+                Some((points, rounding)) => self.all_on(points, *rounding, plane)?,
+            },
         };
-        self.charge(points)?;
         self.held.insert(key, within);
         Ok(within)
+    }
+
+    /// Whether every one of `points` is within the allowance of `plane` ([`on`]).
+    fn all_on(&mut self, points: &[Point3], rounding: f64, plane: &Plane) -> Result<bool> {
+        for some in points.chunks(REFS_AT_ONCE) {
+            self.charge(some.len())?;
+            #[cfg(test)]
+            {
+                self.seen.held += some.len();
+            }
+            if !some.iter().all(|&p| on(plane, self.tol, p, rounding)) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The faces to keep of a solid with voids whose voids are doubled triangles some of which
@@ -346,6 +387,13 @@ impl<'a> Voids<'a> {
     }
 
     fn read_plane(&mut self, id: u64) -> Option<Plane> {
+        #[cfg(test)]
+        self.seen.planes.push(id);
+        if !self.may_be_plane(id) {
+            return None;
+        }
+        #[cfg(test)]
+        self.seen.surfaces.push(id);
         let read = self.reader.surface(id).ok()?;
         let (basis, _) = geom::untrimmed(&read);
         let file::Surface::Plane { position } = basis else {
@@ -353,6 +401,24 @@ impl<'a> Voids<'a> {
         };
         let f = geom::frame(position)?;
         Some((f.origin(), f.z()))
+    }
+
+    /// Whether the surface `id` is written as a `PLANE`, or as one trimmed: any other is none,
+    /// whatever its poles, so it is not decoded for that.
+    fn may_be_plane(&self, mut id: u64) -> bool {
+        for _ in 0..=MAX_GEOM_DEPTH {
+            match self.ex.get(id) {
+                Some(e) if !e.is_complex() && e.name() == "PLANE" => return true,
+                Some(e) if !e.is_complex() && e.name() == "RECTANGULAR_TRIMMED_SURFACE" => {
+                    let Some(basis) = e.params().get(1).and_then(Param::as_ref_id) else {
+                        return false;
+                    };
+                    id = basis;
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// The corners of the face `plan` where it is a triangle the pin's `facet_points` takes:
@@ -371,11 +437,18 @@ impl<'a> Voids<'a> {
         let Some(outline) = self.outline(only)? else {
             return Ok(None);
         };
-        let straight = |c| matches!(self.curves.get(c), Some(Some(Reach::Straight)));
-        Ok(outline
+        let Some(corners) = outline
             .corners
             .filter(|[p, q, r]| p != q && q != r && r != p)
-            .filter(|_| outline.curves.iter().all(straight)))
+        else {
+            return Ok(None);
+        };
+        for &c in &outline.curves {
+            if !matches!(self.curve(c)?.as_deref(), Some(Curve::Line(_))) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(corners))
     }
 
     /// The bounds the face `id` lists; `None` where it has no such list.
@@ -392,90 +465,204 @@ impl<'a> Voids<'a> {
         if let Some(read) = self.outlines.get(&id) {
             return Ok(read.clone());
         }
-        let read = self.read_loop(id).map(Rc::new);
-        self.charge(read.as_ref().map_or(1, |o| o.ends.len()))?;
+        let read = self.read_loop(id)?.map(Rc::new);
         self.outlines.insert(id, read.clone());
         Ok(read)
     }
 
-    fn read_loop(&mut self, lid: u64) -> Option<Outline> {
-        let ex = self.ex;
-        let le = ex.get(lid)?;
-        let mut curves = BTreeSet::new();
-        if let Some(vp) = le.record("VERTEX_LOOP") {
-            let ends = vec![self.vertex(reference(lid, vp, 1).ok()?)?];
-            let corners = None;
-            return Some(Outline {
-                ends,
+    /// The loop `id` as written, each block of its list charged before it is read; `None` where it
+    /// cannot be read here.
+    fn read_loop(&mut self, id: u64) -> Result<Option<Outline>> {
+        self.charge(1)?;
+        let Some(e) = self.ex.get(id) else {
+            return Ok(None);
+        };
+        if let Some(p) = e.record("VERTEX_LOOP") {
+            let at = reference(id, p, 1).ok().and_then(|v| self.vertex(v));
+            return Ok(at.map(|at| Outline {
+                ends: vec![at],
                 sides: 1,
-                curves,
-                corners,
-            });
+                curves: BTreeSet::new(),
+                corners: None,
+            }));
         }
-        if let Some(pp) = le.record("POLY_LOOP") {
-            let mut pts = refs(lid, pp, 1).ok()?;
-            pts.dedup();
-            if pts.len() > 1 && pts.first() == pts.last() {
-                pts.pop();
-            }
-            let ends = pts
-                .iter()
-                .map(|&q| self.point(q))
-                .collect::<Option<Vec<_>>>()?;
-            let corners = <[Point3; 3]>::try_from(ends.as_slice()).ok();
-            return Some(Outline {
-                sides: ends.len(),
-                ends,
-                curves,
-                corners,
-            });
+        if let Some(p) = e.record("POLY_LOOP") {
+            return self.read_poly(p);
         }
-        let lp = le.record("EDGE_LOOP")?;
+        let Some(list) = e
+            .record("EDGE_LOOP")
+            .and_then(|p| p.get(1))
+            .and_then(Param::as_list)
+        else {
+            return Ok(None);
+        };
         let (mut starts, mut stops) = (Vec::new(), Vec::new());
-        for oid in refs(lid, lp, 1).ok()? {
-            let oe = ex.get(oid)?;
-            let op = oe
-                .record("ORIENTED_EDGE")
-                .or_else(|| oe.record("SEAM_EDGE"))?;
-            let ec = reference(oid, op, 3).ok()?;
-            let forward = boolean(oid, op, 4).ok()?;
-            let cp = ex.get(ec)?.record("EDGE_CURVE")?;
-            let (v1, v2, g) = (
-                reference(ec, cp, 1).ok()?,
-                reference(ec, cp, 2).ok()?,
-                reference(ec, cp, 3).ok()?,
-            );
-            let (a, b) = (self.vertex(v1)?, self.vertex(v2)?);
-            if curves.insert(g) && !self.curves.contains_key(&g) {
-                let reach = self.reach(g);
-                self.curves.insert(g, reach);
+        let mut curves = BTreeSet::new();
+        for some in list.chunks(REFS_AT_ONCE) {
+            self.charge(some.len())?;
+            for side in some {
+                let Some((from, to, curve)) = side.as_ref_id().and_then(|s| self.side(s)) else {
+                    return Ok(None);
+                };
+                starts.push(from);
+                stops.push(to);
+                curves.insert(curve);
             }
-            starts.push(if forward { a } else { b });
-            stops.push(if forward { b } else { a });
         }
         let corners = <[Point3; 3]>::try_from(starts.as_slice()).ok();
         let sides = starts.len();
         starts.append(&mut stops);
-        Some(Outline {
+        Ok(Some(Outline {
             ends: starts,
             sides,
             curves,
             corners,
+        }))
+    }
+
+    /// The `POLY_LOOP` of record `p`: a point listed again right after itself, or last as it is
+    /// first, is one corner.
+    fn read_poly(&mut self, p: &[Param]) -> Result<Option<Outline>> {
+        let Some(list) = p.get(1).and_then(Param::as_list) else {
+            return Ok(None);
+        };
+        let (mut first, mut last) = (None, None);
+        let mut ends = Vec::new();
+        for some in list.chunks(REFS_AT_ONCE) {
+            self.charge(some.len())?;
+            for point in some {
+                let Some(id) = point.as_ref_id() else {
+                    return Ok(None);
+                };
+                if last == Some(id) {
+                    continue;
+                }
+                let Some(at) = self.point(id) else {
+                    return Ok(None);
+                };
+                first = first.or(Some(id));
+                last = Some(id);
+                ends.push(at);
+            }
+        }
+        if ends.len() > 1 && first == last {
+            ends.pop();
+        }
+        Ok(Some(Outline {
+            sides: ends.len(),
+            corners: <[Point3; 3]>::try_from(ends.as_slice()).ok(),
+            ends,
+            curves: BTreeSet::new(),
+        }))
+    }
+
+    /// Where the side `id` of an `EDGE_LOOP` starts and stops, and its edge's curve.
+    fn side(&mut self, id: u64) -> Option<(Point3, Point3, u64)> {
+        let e = self.ex.get(id)?;
+        let p = e
+            .record("ORIENTED_EDGE")
+            .or_else(|| e.record("SEAM_EDGE"))?;
+        let edge = reference(id, p, 3).ok()?;
+        let forward = boolean(id, p, 4).ok()?;
+        let p = self.ex.get(edge)?.record("EDGE_CURVE")?;
+        let a = self.vertex(reference(edge, p, 1).ok()?)?;
+        let b = self.vertex(reference(edge, p, 2).ok()?)?;
+        let curve = reference(edge, p, 3).ok()?;
+        Some(if forward {
+            (a, b, curve)
+        } else {
+            (b, a, curve)
         })
     }
 
-    /// The whole of the curve `id`; `None` where it cannot be read or has no bounded hull.
-    fn reach(&mut self, id: u64) -> Option<Reach> {
-        let read = self.reader.curve(id).ok()?;
-        let (curve, _) = geom::edge_curve(&read).ok()?;
-        if matches!(curve, Curve::Line(_)) {
-            return Some(Reach::Straight);
+    /// The curve `id`, paid for and read the first time it is asked for; `None` where it cannot be
+    /// read.
+    fn curve(&mut self, id: u64) -> Result<Option<Rc<Curve>>> {
+        if let Some(read) = self.curves.get(&id) {
+            return Ok(read.clone());
         }
-        whole_hull(&curve).map(|(points, rounding)| Reach::Hull(points, rounding))
+        let mut from = self.pay(id)?;
+        #[cfg(test)]
+        self.seen.curves.push(id);
+        let read = self.reader.curve(id).ok();
+        if read.is_some() {
+            // What the reader fails on it reads again for the next curve that names it, so that is
+            // paid again.
+            self.paid.append(&mut from);
+        }
+        let made = read
+            .and_then(|read| geom::edge_curve(&read).ok())
+            .map(|(curve, _)| Rc::new(curve));
+        self.curves.insert(id, made.clone());
+        Ok(made)
+    }
+
+    /// Charges what the reader takes to read the curve `id`: one for each entity it is made from and
+    /// each item one of them lists, but for those already paid. Answers the entities.
+    fn pay(&mut self, id: u64) -> Result<BTreeSet<u64>> {
+        let ex = self.ex;
+        let mut from = BTreeSet::new();
+        let mut next = vec![id];
+        while let Some(id) = next.pop() {
+            if self.paid.contains(&id) || !from.insert(id) {
+                continue;
+            }
+            self.charge(1)?;
+            let Some(e) = ex.get(id) else {
+                continue;
+            };
+            for list in e
+                .records()
+                .iter()
+                .flat_map(|r| &r.params)
+                .filter_map(Param::as_list)
+            {
+                for some in list.chunks(REFS_AT_ONCE) {
+                    self.charge(some.len())?;
+                    for row in some.iter().filter_map(Param::as_list) {
+                        self.charge(row.len())?;
+                    }
+                }
+            }
+            next.extend(made_from(e));
+        }
+        Ok(from)
+    }
+
+    /// The hull of the whole of `curve`, the curve `id`, made the first time it is asked for; `None`
+    /// where it has no bounded one.
+    fn hull(&mut self, id: u64, curve: &Curve) -> Result<Option<Rc<Hull>>> {
+        if let Some(made) = self.hulls.get(&id) {
+            return Ok(made.clone());
+        }
+        let over = match curve.domain() {
+            ParamDomain::Bounded(e) => Some((e.min(), e.max())),
+            // one period of a closed one
+            ParamDomain::Periodic { period, base, .. } => Some((base, base + period)),
+            _ => None,
+        };
+        let mut made = None;
+        if let Some((a, b)) = over {
+            let (mut points, mut rounding) = (Vec::new(), 0.0_f64);
+            let walked = curve.walk_hull(a, b, self.work, self.stop, |some, by| {
+                points.extend_from_slice(some);
+                rounding = rounding.max(by);
+                true
+            });
+            match walked {
+                Ok(Some(true)) => made = Some(Rc::new((points, rounding))),
+                Err(CurveError::Exhausted(e)) => return Err(BuildError::Exhausted(e)),
+                Err(CurveError::Stopped) => return Err(BuildError::Cancelled),
+                // No bounded hull; the walk has no other error.
+                Ok(_) | Err(_) => {}
+            }
+        }
+        self.hulls.insert(id, made.clone());
+        Ok(made)
     }
 
     /// Where `VERTEX_POINT` `v` is written.
-    fn vertex(&self, v: u64) -> Option<Point3> {
+    fn vertex(&mut self, v: u64) -> Option<Point3> {
         let at = self
             .ex
             .get(v)?
@@ -486,7 +673,11 @@ impl<'a> Voids<'a> {
     }
 
     /// Where `CARTESIAN_POINT` `id` is.
-    fn point(&self, id: u64) -> Option<Point3> {
+    fn point(&mut self, id: u64) -> Option<Point3> {
+        #[cfg(test)]
+        {
+            self.seen.points += 1;
+        }
         let q = self.reader.point(id).ok()?;
         Some(Point3::new(q[0], q[1], q[2]))
     }
@@ -502,15 +693,37 @@ fn plane_key((origin, normal): &Plane) -> PlaneKey {
     [a, b, c, d, e, f].map(f64::to_bits)
 }
 
-/// Points whose hull holds the whole of `curve` (one period of a closed one), with their
-/// rounding; `None` for a curve with no bounded domain.
-fn whole_hull(curve: &Curve) -> Option<(Vec<Point3>, f64)> {
-    let (a, b) = match curve.domain() {
-        ParamDomain::Bounded(e) => (e.min(), e.max()),
-        ParamDomain::Periodic { period, base, .. } => (base, base + period),
-        _ => return None,
+/// The entities a curve or surface `e` is read from, which may list much: what it trims, moves or
+/// sweeps, and for a curve on surfaces those too. A placement or an axis lists next to nothing.
+fn made_from(e: &Instance) -> impl Iterator<Item = u64> + '_ {
+    let several = match e.name() {
+        "TRIMMED_CURVE"
+        | "OFFSET_CURVE_3D"
+        | "CURVE_REPLICA"
+        | "DEFINITIONAL_REPRESENTATION"
+        | "SURFACE_OF_REVOLUTION"
+        | "SURFACE_OF_LINEAR_EXTRUSION"
+        | "OFFSET_SURFACE"
+        | "RECTANGULAR_TRIMMED_SURFACE"
+        | "SURFACE_REPLICA" => 1,
+        "PCURVE"
+        | "SURFACE_CURVE"
+        | "SEAM_CURVE"
+        | "INTERSECTION_CURVE"
+        | "BOUNDED_SURFACE_CURVE" => 2,
+        _ => 0,
     };
-    curve.hull_points(a, b)
+    let given = e
+        .params()
+        .iter()
+        .skip(1)
+        .take(if e.is_complex() { 0 } else { several });
+    given.flat_map(|p| {
+        let listed = p.as_list().unwrap_or_default().iter().take(2);
+        p.as_ref_id()
+            .into_iter()
+            .chain(listed.filter_map(Param::as_ref_id))
+    })
 }
 
 /// The key of a triangle with corners `p` ([`TriangleKey`]).
