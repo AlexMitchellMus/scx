@@ -13651,13 +13651,9 @@ fn clear_of_walls(
         mine.insert(m.face(), m);
     }
     let index = ByChain::of(plan, &made.made, &mut pay)?;
-    // the first read of the box tree builds it, of a box for each face made of its edges'
-    for f in out.faces() {
-        pay()?;
-        for _ in f.uses() {
-            pay()?;
-        }
-    }
+    // the first read of the box tree builds it, of a box for each face
+    price_boxes(out, |n| spend_units(budget, stop, n))?;
+    let mut pay = || spend(budget, stop);
     let mut pairs: BTreeSet<(FaceId, FaceId)> = BTreeSet::new();
     for (i, one, walls, whole) in asked {
         // the blend's own supports meet it along its rails
@@ -13718,6 +13714,19 @@ fn clear_of_walls(
     }
     made.done.report.work += budget.used() - before;
     Ok(made)
+}
+
+/// The boxes of all of `out`, paid by what they are made of, a slot with nothing in it too, and built:
+/// as much where an earlier read has built them.
+///
+/// # Errors
+///
+/// `pay`'s, at once.
+fn price_boxes(
+    out: &Brep,
+    mut pay: impl FnMut(u64) -> Result<(), InsertError>,
+) -> Result<(), InsertError> {
+    out.read_boxes_by(|n| pay(n as u64))
 }
 
 /// The made faces by the chain they are of ([`clear_of_walls`]).
@@ -24214,8 +24223,13 @@ type RidgeEnd = (VertexId, Point3, Vec<(EdgeId, usize, f64)>);
 /// One unit of `budget` charged and `stop` polled: a turn of a loop whose own work charges
 /// nothing else (row `PF1443`).
 pub(crate) fn spend(budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
+    spend_units(budget, stop, 1)
+}
+
+/// [`spend`] of `n` units at once.
+fn spend_units(budget: &mut Budget, stop: &Stop, n: u64) -> Result<(), InsertError> {
     stop.check().map_err(|_| InsertError::Stopped)?;
-    Ok(budget.charge(1)?)
+    Ok(budget.charge(n)?)
 }
 
 /// An edge with its pcurve on a face, over its interval.
@@ -52372,6 +52386,128 @@ mod beside_tests {
                 assert!((p.x * s - p.y * c).abs() < 2.0 * half, "{p:?}");
             }
             other => panic!("{:?}", other.map(|b| b.done.body.faces().len())),
+        }
+    }
+
+    /// A post's rim chamfered, beside a far block: the walls behind the chamfer are asked of a body whose
+    /// boxes are all paid for first, the far block's by the 4,000 spans of its rim and net and not by its
+    /// faces and uses, which are as many as with four, and the slots a block taken away left. It costs as
+    /// much where the boxes were read before. Every short grant ends it, and so does a stop while the boxes
+    /// are priced, at that payment.
+    #[test]
+    fn the_boxes_of_a_far_face_are_paid_before_the_walls_are_asked() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let [r, h] = [3.0, 2.0].map(Length::from_mm);
+        let at = Frame::new(Point3::new(100.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let post = scx_make::cylinder(&at, r, h, &mut cx).unwrap().body;
+        let on_top = |e: &scx_brep::Edge<'_>| e.bounding_box().unwrap().min().z > 1.9;
+        let asks = [BlendAsk {
+            edges: (post.edges().filter(on_top))
+                .map(scx_brep::Edge::id)
+                .collect(),
+            size: crate::Size::Chamfer(crate::Chamfer::Equal(Length::from_mm(0.1))),
+            section: scx_surface::blend::Section::Chord,
+        }];
+        let tol = post.resolution().approx();
+        let plan = crate::plan::plan(&post, &asks, tol, &mut Budget::unlimited(), &stop).unwrap();
+        let done = blend_with(&post, &asks, &BlendOptions::default(), &mut cx).unwrap();
+        // the blended body with a block of so many spans beside it, there or taken away again
+        let beside = |spans: u32, there: bool| {
+            let mut knots = vec![0.0, 0.0];
+            knots.extend((0..=spans).map(|i| f64::from(i) / f64::from(spans)));
+            knots.extend([1.0, 1.0]);
+            let fall = vec![1.0; knots.len() - 3];
+            let (block, _) = scx_testkit::bodies::joined_block(1.0, &knots, &fall, &doc).unwrap();
+            let block = block.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            let mut both = done.done.body.edit();
+            both.append(&block).unwrap();
+            let both = both.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            if there {
+                return both;
+            }
+            let kept = &done.done.body;
+            let mut less = both.edit();
+            for f in both.faces().filter(|f| kept.face(f.id()).is_none()) {
+                less.remove_face(f.id()).unwrap();
+            }
+            for e in both.edges().filter(|e| kept.edge(e.id()).is_none()) {
+                less.remove_edge(e.id()).unwrap();
+            }
+            for v in both.vertices().filter(|v| kept.vertex(v.id()).is_none()) {
+                less.remove_vertex(v.id()).unwrap();
+            }
+            for s in both.shells().filter(|s| kept.shell(s.id()).is_none()) {
+                less.remove_shell(s.id()).unwrap();
+            }
+            for r in both.regions().filter(|r| kept.region(r.id()).is_none()) {
+                less.remove_region(r.id()).unwrap();
+            }
+            less.finish(&doc).map_err(|u| u.cause).unwrap().0
+        };
+        let mut asked = |body: &Brep, cold: bool, grant: u64| {
+            let mut made = done.clone();
+            made.done.body = body.clone();
+            if cold {
+                made.done.body.shed_cells();
+            }
+            let mut budget = Budget::new(grant);
+            let got = clear_of_walls((&post, &plan, &asks), made, &mut budget, &mut cx);
+            (got.map(|m| m.done.report.work), budget.used())
+        };
+        let priced = |body: &Brep| {
+            let (mut all, mut steps) = (0, 0_usize);
+            price_boxes(body, |n| {
+                (all, steps) = (all + n, steps + 1);
+                Ok(())
+            })
+            .unwrap();
+            (all, steps)
+        };
+        let [few, many, gone] = [(4, true), (4000, true), (4, false)].map(|(n, t)| beside(n, t));
+        let shape = |b: &Brep| {
+            let uses = b.faces().flat_map(scx_brep::Face::uses).count();
+            [b.faces().len(), uses, b.edges().len(), b.vertices().len()]
+        };
+        assert_eq!(shape(&few), shape(&many));
+        assert_eq!(shape(&gone), shape(&done.done.body));
+        let mut took = Vec::new();
+        for body in [&done.done.body, &gone, &few, &many] {
+            let [cold, warm] = [true, false].map(|cold| asked(body, cold, u64::MAX));
+            assert!(cold.0.is_ok());
+            assert_eq!(cold.1, warm.1);
+            took.push((cold.1, priced(body)));
+        }
+        // the walks beside the boxes are the same: a far block meets none of them
+        let [bare, gone, few, dense] = took[..] else {
+            unreachable!()
+        };
+        assert_eq!(dense.0 - few.0, dense.1.0 - few.1.0);
+        assert!(dense.0 > few.0 + 4000, "{took:?}");
+        assert_eq!(gone.0 - bare.0, gone.1.0 - bare.1.0);
+        assert!(gone.0 > bare.0, "{took:?}");
+        for part in (0..32).map(|i| dense.0 * i / 32).chain([dense.0 - 1]) {
+            let short = asked(&many, true, part).0;
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{part}");
+        }
+        // a stop set while a payment is asked for ends it there, with nothing more charged
+        let steps = dense.1.1;
+        for last in (0..32).map(|i| steps * i / 32).chain([steps - 1]) {
+            let (mut free, stop) = (Budget::unlimited(), Stop::new());
+            let mut cold = many.clone();
+            cold.shed_cells();
+            let (mut at, mut before) = (0, 0);
+            let ended = price_boxes(&cold, |n| {
+                if at == last {
+                    before = free.used();
+                    stop.set();
+                }
+                at += 1;
+                spend_units(&mut free, &stop, n)
+            });
+            assert!(matches!(ended, Err(InsertError::Stopped)), "{last}");
+            assert_eq!((at, free.used()), (last + 1, before));
         }
     }
 

@@ -1229,13 +1229,14 @@ impl Curve {
         self.path_within(other, from, to, radius, &mut || Ok(stop.check()?))
     }
 
-    /// [`Self::proved_along`] with every piece paid before it is bounded: one enclosure of each
-    /// curve ([`enclosure_units`](crate::enclosure_units)). For a caller whose budget must end it;
-    /// the answer is the same.
+    /// [`Self::proved_along`] with its work paid before it is done: the first read of both curves,
+    /// of all their points, weights and knots where they are NURBS, then for every piece one
+    /// enclosure of each ([`enclosure_units`](crate::enclosure_units)). For a caller whose budget
+    /// must end it; the answer is the same.
     ///
     /// # Errors
     ///
-    /// [`CurveError::Exhausted`] and [`CurveError::Stopped`] between pieces.
+    /// [`CurveError::Exhausted`] and [`CurveError::Stopped`] before that read and between pieces.
     pub fn proved_along_paid(
         &self,
         other: &Self,
@@ -1246,6 +1247,13 @@ impl Curve {
         stop: &Stop,
     ) -> Result<bool, CurveError> {
         let units = enclosure_units(self) + enclosure_units(other);
+        let stored = |c: &Self| match c {
+            Self::Nurbs(n) => (n.points().len() + n.knots().len()) as u64 / 16,
+            _ => 0,
+        };
+        // two curves on one basis are compared whole before the first piece, and may be proved so
+        stop.check()?;
+        budget.charge(units + stored(self) + stored(other))?;
         self.path_within(other, from, to, radius, &mut || {
             stop.check()?;
             Ok(budget.charge(units)?)

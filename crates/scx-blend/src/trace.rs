@@ -18938,15 +18938,30 @@ impl<'a> Tracer<'a> {
         stop: &Stop,
     ) -> Result<Vec<FaceId>, TraceError> {
         let face = self.face(j)?;
+        self.walls_across(face.id(), face.uses(), every, budget, stop)
+    }
+
+    /// [`Self::any_wall`] of `face` over its `uses`: not one is taken unless `every` is asked for.
+    fn walls_across<'u>(
+        &self,
+        face: FaceId,
+        uses: impl Iterator<Item = scx_brep::Use<'u>>,
+        every: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<FaceId>, TraceError> {
+        if !every {
+            return Ok(Vec::new());
+        }
         let mut walls = BTreeSet::new();
-        for u in face.uses().filter(|_| every) {
+        for u in uses {
             pay_one(budget, stop)?;
             if self.edge.covers(u.edge().id()) {
                 continue;
             }
             for f in u.edge().fins() {
                 pay_one(budget, stop)?;
-                if f.face != face.id() {
+                if f.face != face {
                     walls.insert(f.face);
                 }
             }
@@ -19055,7 +19070,6 @@ impl<'a> Tracer<'a> {
             } else {
                 to.1
             };
-            budget.charge(read_units(rail) + read_units(c.curve))?;
             let (from, to) = ([from.0, from.1], [to.0, t]);
             (rail.proved_along_paid(c.curve, from, to, within, budget, stop)).or_else(failed)
         };
@@ -23060,8 +23074,17 @@ mod tests {
             // where the way or the edges cannot be read, each wall but the blended edge's is asked
             let every = t.any_wall(0, true, &mut Budget::unlimited(), &Stop::new());
             assert_eq!(every.unwrap().len(), outline.len() - 1);
+            // none is read where the search goes deeper anyway: nothing pays for it there
             let none = t.any_wall(0, false, &mut Budget::new(0), &Stop::new());
             assert!(none.unwrap().is_empty());
+            for (every, want) in [(true, outline.len()), (false, 0)] {
+                let mut taken = 0;
+                let uses = whole.uses().inspect(|_| taken += 1);
+                let (mut free, go) = (Budget::unlimited(), Stop::new());
+                let got = t.walls_across(whole.id(), uses, every, &mut free, &go);
+                assert_eq!(got.unwrap(), t.any_wall(0, every, &mut free, &go).unwrap());
+                assert_eq!(taken, want);
+            }
             let short = t.any_wall(0, true, &mut Budget::new(3), &Stop::new());
             assert!(matches!(short, Err(TraceError::Exhausted(_))));
             // an open cell names its walls

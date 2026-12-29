@@ -463,6 +463,49 @@ fn a_reach_that_is_no_length_and_a_budget_that_ends_are_refused() {
     assert!(matches!(ask(REACH, 3), Err(CurveError::Exhausted(_))));
 }
 
+/// Two curves on one basis are proved by their control points, before any piece: that read is paid
+/// for and stopped as the pieces are, and costs more the more points there are.
+#[test]
+fn a_pair_on_one_basis_is_paid_before_its_points_are_read() {
+    let bow = |spans: usize| {
+        let mut knots = vec![0.0; 3];
+        knots.extend((0..=spans).map(|i| i as f64 / spans as f64));
+        knots.extend([1.0; 3]);
+        let points = (0..spans + 3).map(|i| [i as f64, (i % 2) as f64, 0.0]);
+        let knots = KnotVector::new(3, knots).unwrap();
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(knots, points.collect(), None).unwrap(),
+        ))
+    };
+    let round = nurbs_circle(&Frame::WORLD, 10.0);
+    let mut spent = Vec::new();
+    for n in [round, bow(100), bow(10_000)] {
+        // the whole of it against itself, and a pairing its basis does not give
+        for (to, held) in [([1.0, 1.0], true), ([1.0, 0.75], false)] {
+            let ask = |budget: &mut Budget, stop: &Stop| {
+                n.proved_along_paid(&n, [0.0, 0.0], to, 1e-6, budget, stop)
+            };
+            let mut all = Budget::unlimited();
+            assert_eq!(ask(&mut all, &Stop::new()).unwrap(), held);
+            for grant in [0, all.used() - 1] {
+                let short = ask(&mut Budget::new(grant), &Stop::new());
+                assert!(matches!(short, Err(CurveError::Exhausted(_))), "{grant}");
+            }
+            let (mut none, set) = (Budget::unlimited(), Stop::new());
+            set.set();
+            assert!(matches!(ask(&mut none, &set), Err(CurveError::Stopped)));
+            assert_eq!(none.used(), 0);
+            if held {
+                spent.push(all.used());
+            }
+        }
+    }
+    let [_, few, many] = spent[..] else {
+        panic!("{spent:?}")
+    };
+    assert!(many > 50 * few && many >= 2 * 20_000 / 16, "{spent:?}");
+}
+
 /// The paid proof answers as the unpaid one does, pays more for a harder pair, and ends at any grant
 /// short of what it takes and at a stop.
 #[test]
