@@ -6,7 +6,8 @@
 //!
 //! Not asked, as the type does not answer it: `0` and the period are one place of the circle and two
 //! values to it, so two extents that meet only there are apart, and one that ends at one of them does
-//! not hold the other.
+//! not hold the other. An arc across the seam has both, and is asked: it lies in one that ends there
+//! where the rest of it does.
 #![allow(clippy::unwrap_used, clippy::float_cmp)]
 
 use scx_num::periodic_extent1d::PeriodicExtent1d;
@@ -297,15 +298,26 @@ fn a_span_that_nearly_closes_is_the_whole_circle() {
     }
 }
 
-/// Nothing is called contained that is not.
+/// Nothing is called contained that is not, and an arc across the seam is called contained where it is.
 #[test]
 fn an_extent_lies_only_in_what_covers_it() {
-    let (_, arcs) = arcs(PERIOD.scaled_zero());
+    let sz = PERIOD.scaled_zero();
+    let (ends, arcs) = arcs(sz);
+    let fine: Vec<f64> = ends.iter().copied().chain(places()).collect();
     for a in &arcs {
         for b in &arcs {
+            // (an end of `a` is on it to rounding)
+            let covered = |by: f64| {
+                fine.iter()
+                    .all(|&v| !a.holds(v, 0.1 * sz) || b.holds(v, by))
+            };
+            let apart = a.extent().are_disjoint(&b.extent());
+            assert_eq!(apart, b.extent().are_disjoint(&a.extent()), "{a:?}, {b:?}");
             if a.extent().is_contained_by(&b.extent()) {
-                let covered = places().all(|v| !a.holds(v, 0.0) || b.holds(v, 0.0));
-                assert!(covered, "{a:?} is not in {b:?}");
+                assert!(covered(1.1 * sz), "{a:?} is not in {b:?}");
+                assert!(!apart, "{a:?} is in {b:?} and apart from it");
+            } else if a.from > a.to {
+                assert!(!covered(0.4 * sz), "{a:?} is in {b:?}");
             }
         }
     }

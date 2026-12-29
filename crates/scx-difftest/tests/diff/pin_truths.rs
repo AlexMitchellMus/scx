@@ -35,7 +35,8 @@ const NAN_PERIOD: &str = "the pin's scaled zero of a NaN period is NaN, so no to
 const SEAM_START: &str = "the pin leaves the start of an extent across the seam out of it; and \
                           the scaled zero of a NaN period (`NAN_PERIOD`)";
 const SEAM_PAIR: &str = "the pin leaves the start of an extent across the seam out of it, and \
-                         puts nothing, or the whole period, in the wrong extents; and the \
+                         puts nothing, or the whole period, in the wrong extents, and the \
+                         point on the seam in none that ends there; and the \
                          scaled zero of a NaN period (`NAN_PERIOD`)";
 const HULL_START: &str = "the pin's empty hull [1e20, -1e20] loses values of that size; \
                           scx's hull skips NaN";
@@ -331,8 +332,8 @@ pub fn e3_expand() -> TruthDefect<(B, f64)> {
 
 // --- PeriodicExtent1d with a NaN period. Its scaled zero is `EFF_ZERO` ([`scaled_zero`]:
 // the NaN gives no magnitude), the same as period 0's. `contains_value`, `is_contained_by`
-// and `are_disjoint` use the period only through that scaled zero, so their truth is the
-// same extent with 0 for the NaN period (scx's own, since QK14: the difftest builds without
+// and `are_disjoint` use the period only through that scaled zero, or where it is above 0, so their
+// truth is the same extent with 0 for the NaN period (scx's own, since QK14: the difftest builds without
 // the pin; the period-0 answers are compared with the pin's on their own rows). `normalize_value` and `set_min_max` also use
 // the period itself; their truth is their definition, written out here.
 
@@ -357,7 +358,8 @@ fn held(a: V, full: bool, v: f64) -> bool {
     }
 }
 
-/// Whether `a` lies in `b`: nothing lies in everything, and the whole period only in itself.
+/// Whether `a` lies in `b`: nothing lies in everything, and the whole period only in itself. An arc
+/// across the seam lies in one that ends there where it is past the seam by less than the zero.
 fn within((a, f): (V, bool), (b, g): (V, bool)) -> bool {
     let sz = scaled_zero(&[a[2]]).0;
     if g || nothing(a) {
@@ -369,7 +371,12 @@ fn within((a, f): (V, bool), (b, g): (V, bool)) -> bool {
     let crosses = |e: V| e[1] < e[0];
     match (crosses(a), crosses(b)) {
         (true, true) => a[1] < b[1] + sz && a[0] > b[0] - sz,
-        (true, false) => false,
+        // in one piece, the seam at 0 or at the period
+        (true, false) => {
+            let p = a[2];
+            let (at_zero, at_period) = (a[0] - p > b[0] - sz, a[1] < (b[1] - p) + sz);
+            p > 0.0 && ((at_zero && held(b, g, a[1])) || (at_period && held(b, g, a[0])))
+        }
         (false, true) => {
             a[..2].iter().all(|&v| v < b[1] + sz) || a[..2].iter().all(|&v| v > b[0] - sz)
         }
