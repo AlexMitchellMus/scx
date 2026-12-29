@@ -367,7 +367,7 @@ fn iso_within(
     // up to three times the spans.
     let lw = if layout == IsoLayout::Ring {
         lw.into_iter()
-            .map(|side| evened(side, spec.tol, budget, stop))
+            .map(|side| evened(side, (EVEN_SHARE * spec.tol).min(0.5 * zone), budget, stop))
             .collect::<Result<Vec<_>, _>>()?
     } else {
         lw
@@ -1041,23 +1041,38 @@ fn side_curve(work: &[Side], side: &[Share]) -> Result<Side, PatchError> {
 }
 
 /// The most a ring side's working curve may stand off the side, as a share of the fill's
-/// tolerance: the rest is the certificate's, which reads the patch against the edge itself.
+/// tolerance, and at most half the zone: the rest is the certificate's, which reads the patch
+/// against the edge itself. The fill's tolerance grows with the body, and past half the zone the
+/// edge has no pcurve on the patch as near it as a fitted use is held.
 const EVEN_SHARE: f64 = 0.1;
 
-/// A ring side with its working curve on few, even knots, where that at least halves them: the
-/// C2 cubic within [`EVEN_SHARE`] of `tol` of it at every parameter ([`fit_within`],
-/// certified), through its ends along its tangents, its knots found by halving, so on the grid
-/// the fill's own spans are halved on. Decided from the side alone, before anything is solved.
+/// The most breaks a ring side has that is left as it is where a fit halves only its stored
+/// knots, not its breaks. It chooses the working curve and nothing else. Measured on 585 rims:
+/// the raw sides the fill folded on or had no answer for had 26 breaks and more in at least one
+/// side, and rims with 19 or 20 to a side are filled as they are.
+const FEW_BREAKS: usize = 24;
+
+/// A ring side with its working curve on few, even knots, where that at least halves its breaks,
+/// or, past [`FEW_BREAKS`], its knots as they are stored (a trace's are double or triple, the
+/// fit's single): the C2 cubic `within` ([`EVEN_SHARE`]) of it at every parameter
+/// ([`fit_within`], certified), through its ends along its tangents, its knots found by halving,
+/// so on the grid the fill's own spans are halved on. Decided from the side alone, before
+/// anything is solved.
 ///
 /// A trace's own knots are where its proof's spans ended: about eighty to a side of a rim cut
 /// under Prove, some a thousandth of a side apart. Carried into the patch each is a span of it,
 /// and the fill folds or its equations cannot be solved, by where the rim's vertex happens to
-/// stand (row PF7479). The rule is the same whichever mode the rim was cut in; one cut under
-/// Sample has a quarter as many and stays as it is, as the pin's do; so does a side no such fit reaches (a kink inside it) and a rational one.
-fn evened(side: Side, tol: f64, budget: &mut Budget, stop: &Stop) -> Result<Side, PatchError> {
+/// stand (row PF7479). The rule is the same whichever mode the rim was cut in. A side no such
+/// fit reaches (a kink inside it) stays as it is, and a rational one.
+fn evened(side: Side, within: f64, budget: &mut Budget, stop: &Stop) -> Result<Side, PatchError> {
     let c = &side.work;
-    let knots = c.knot_vector().interior_breakpoints().count();
-    if knots < 2 || c.points().iter().any(|h| h[3] != 1.0) {
+    // The breaks, and the knots stored at them.
+    let count = |k: &KnotVector| {
+        k.interior_breakpoints()
+            .fold((0_usize, 0_usize), |(n, all), (_, m)| (n + 1, all + m))
+    };
+    let (breaks, knots) = count(c.knot_vector());
+    if breaks < 2 || c.points().iter().any(|h| h[3] != 1.0) {
         return Ok(side);
     }
     let points = c.points().iter().map(|h| [h[0], h[1], h[2]]).collect();
@@ -1065,7 +1080,7 @@ fn evened(side: Side, tol: f64, budget: &mut Budget, stop: &Stop) -> Result<Side
         .map_err(PatchError::Compatible)?;
     let (d0, d1) = (on_work(&side, 0.0)?.1, on_work(&side, 1.0)?.1);
     let aim = FitAim {
-        within: EVEN_SHARE * tol,
+        within,
         degree: 3,
         start: Some(d0.to_array()),
         end: Some(d1.to_array()),
@@ -1076,7 +1091,8 @@ fn evened(side: Side, tol: f64, budget: &mut Budget, stop: &Stop) -> Result<Side
         Err(FitError::Stopped(_)) => return Err(PatchError::Stopped),
         _ => return Ok(side),
     };
-    if 2 * fitted.knot_vector().interior_breakpoints().count() > knots {
+    let (few, held) = count(fitted.knot_vector());
+    if 2 * few > breaks && (breaks <= FEW_BREAKS || 2 * held > knots) {
         return Ok(side);
     }
     let points = fitted
