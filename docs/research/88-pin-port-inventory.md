@@ -178110,21 +178110,23 @@ A shaft of 15 between flats at x = 6 and x = -3, the edge at x = 6 chamfered 1.8
   - *Clear* of a polygon: their boxes are two zones apart, or all the loop is on one side of the polygon's plane by two zones more than the polygon's own corners stand off that plane and rounding can make. The point asked at is a corner of the loop as stored: the middle of 1,600 corners at 2^30 is rounded by more than a gap of 2.4e-5 (t2 1386R). Such loops that share a corner are in one part of space, so one winding number does for all of them.
   - *Touched* by it: the same, but for a strip of the loop's plane that is less than a 64th of a zone wide, by the angle of the two planes. A loop that goes past a polygon's plane by less than the zone is not such a one: a rectangle leaning by 2e-4 over 6 mm and past a block's top by 9e-6 has 0.26 mm of its width outside (t2 1386R).
   - *Laid on its plane.* The full reading lays a loop on the plane through the first corner of the first loop there, and a corner may be a 64th of a zone off that. How far the corners go is counted with the rounding for the boxes, the sides, the touch and the point asked at: that rectangle with its high corners on the block's top and 1e-7 off its own face's plane has a strip 0.003 wide past it (t2 1388Q).
-  - *The planes stay those of the full reading,* in its order: one is left out only where every loop laid on it changes nothing. A loop that does nothing may be the one whose first corner sets the plane, and the next loop, a hair off that, is read there and not on its own (two treads of one solid, t2 1389M).
+  - *The planes stay those of the full reading,* in its order: one is left out only where every loop that lies on it changes nothing. A loop that does nothing may be the one whose first corner sets the plane, and the next loop, a hair off that, is read there and not on its own (two treads of one solid, t2 1389M).
+  - *A loop lies on every plane that all its corners are within the zone of,* also where its own plane is another, or one of the raw offset: so the full reading has it, and nothing but such a loop can tell what is above a plane without polygons from what is below it. Every loop of the body as given is asked on each such plane. Of three treads at 0, 1.5 and 0.75 zones the last lies on the planes of both others, and on the second has a strip 0.45 wide past the block's top (t2 1390Z).
+  - *Corners taken onto the plane.* The full reading takes a corner of a polygon of the raw offset that is within the zone of the plane onto it. Where a polygon that touches the loop leans little, that moves the line it crosses the plane on, wide into the loop: a block's top falling by 1.6 zones to the mm from the loop's side, with a bend half a mm on, is read as stock up to the bend. How far such corners are off counts with the strip of a touch.
   - The winding number is the sum of solid angles over the polygons of the loop's own solid, asked only where they close by themselves; the rounding of each angle is summed with it.
-- **Work and time**, `offset_faces`, Prove, median of 7; before PF10982 on one CI runner, the other two on two of one speed:
+- **Work and time**, `offset_faces`, Prove, median of 7; before PF10982 from an earlier CI run, the other two from two runners at one time (with nothing changed the second was up to 8 % faster on the large bodies):
 
 | body | before | with PF10982 | now |
 |---|---|---|---|
-| post of 6 | 7,188; 0.57 ms | 45,140; 1.05 ms | 19,787; 0.74 ms |
-| post of 100 | 164,638; 3.03 ms | 1,635,336; 9.53 ms | 240,601; 3.38 ms |
-| post of 400 | 2,321,938; 17.8 ms | 21,171,484; 80.5 ms | 3,058,877; 18.2 ms |
-| post of 1,600 | 36,151,138; 189 ms | 319,924,422; 1,050 ms | 46,642,333; 182 ms |
-| pit of 6 | 7,764; 0.58 ms | 43,457; 1.04 ms | 21,450; 0.76 ms |
-| pit of 100 | 169,538; 3.15 ms | 1,533,665; 9.23 ms | 327,804; 3.90 ms |
-| pit of 400 | 2,340,638; 19.0 ms | 19,752,103; 75.1 ms | 4,340,400; 25.4 ms |
-| pit of 1,600 | 36,225,038; 210 ms | 297,566,033; 967 ms | 66,947,520; 298 ms |
+| post of 6 | 7,188; 0.57 ms | 45,140; 1.12 ms | 20,109; 0.80 ms |
+| post of 100 | 164,638; 3.03 ms | 1,635,336; 10.8 ms | 259,112; 3.65 ms |
+| post of 400 | 2,321,938; 17.8 ms | 21,171,484; 89.0 ms | 3,312,738; 19.7 ms |
+| post of 1,600 | 36,151,138; 189 ms | 319,924,422; 1,169 ms | 50,535,290; 197 ms |
+| pit of 6 | 7,764; 0.58 ms | 43,457; 1.13 ms | 21,760; 0.83 ms |
+| pit of 100 | 169,538; 3.15 ms | 1,533,665; 10.2 ms | 346,303; 4.19 ms |
+| pit of 400 | 2,340,638; 19.0 ms | 19,752,103; 83.5 ms | 4,594,249; 27.3 ms |
+| pit of 1,600 | 36,225,038; 210 ms | 297,566,033; 1,069 ms | 70,840,465; 321 ms |
 
 - **What is left over the time before.** With the riser staying the work is 46.3 million at 1,600 sides against 36.2, in the same time: polygons read for each sample were not charged before, and what is left of a face that may close is now read. With the riser used up the body as given is cut by the raw offset's own 8 planes, which is most of the rest on a small body. Over a pit its floor and the tread's old hole stand above the new tread, and each piece there is read against both outlines, corner by corner: up to about 1.6 times the time before (row PF11912).
-- **Checked against the full reading:** every loop told so also had its plane read in full, over 472 tests of the crate and a sweep of 4,800 moves (leaning posts and pits, tilted caps from 0 to 1e-3 off the tread's end, turned, up to 1e7 out): 31,690 loops, no face on any of their planes. The sweep's 4,800 answers are those of main, one by one.
-- Tests: `swallowed_post.rs` (volumes by hand, all three operations, both modes; the work with the riser used up against that with it staying), `planar/idle.rs` (the verdicts, both cases of t2, a solid open by itself, 40,000 random loops near the sides of a turned block up to 1e7 out, every short grant, a stop inside a long loop). sampled: none. retries: none.
+- **Checked against the full reading** (the planes of a plain pass over all the loops beside those kept): the kept ones are the same to the bit and in the same order, and each one left out was read in full and has no face. 474 tests of the crate: 6,213 kept, 14,432 left out. A sweep of 4,800 moves (leaning posts and pits, tilted caps from 0 to 1e-3 off the tread's end, turned, up to 1e7 out): 13,332 left out, and the 4,800 answers are those of main, one by one. 200,000 bodies of 2 to 5 near treads, steps of 0.1 to 3 zones, all in a random order: 1,628,862 kept, 940,602 left out. 100,000 blocks with bends that touch a loop: none left out with a face; without the count of the corners taken onto the plane the second one drawn has one.
+- Tests: `swallowed_post.rs` (volumes by hand, all three operations, both modes; the work with the riser used up against that with it staying), `planar/idle.rs` (the verdicts, the cases of t2, the bend under a loop, 1,000 bodies of 2 to 5 near treads set against the full reading, a solid open by itself, 40,000 random loops near the sides of a turned block up to 1e7 out, every short grant, a stop inside a long loop). sampled: none. retries: none.
