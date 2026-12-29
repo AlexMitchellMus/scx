@@ -13,7 +13,7 @@
 |---|---|---|---|
 | `scx_base::hash::finalize` | `const fn finalize(z: u64) -> u64` | [hash.rs](../../crates/scx-base/src/hash.rs) | `SplitMix64`'s output function: a bijection of `u64` with full avalanche. |
 | `scx_base::mix` | `fn mix(words: &[u64]) -> u64` | [hash.rs](../../crates/scx-base/src/hash.rs) | The fixed hash of a sequence of words: starting from 0, each word is xored in, then the state takes one `SplitMix64` step (`finalize(h ^ w + GAMMA)`). |
-| `scx_base::union_find::join` | `fn join(parent: &mut [usize], a: usize, b: usize)` | [union_find.rs](../../crates/scx-base/src/union_find.rs) | Makes the sets of `a` and `b` one, under the lower of their roots. |
+| `scx_base::union_find::join` | `fn join(parent: &mut [usize], a: usize, b: usize)` | [union_find.rs](../../crates/scx-base/src/union_find.rs) | Makes the sets of `a` and `b` one, under the lower of their roots. It joins nothing where a root is outside `parent`. |
 | `scx_base::union_find::root` | `fn root(parent: &mut [usize], mut i: usize) -> usize` | [union_find.rs](../../crates/scx-base/src/union_find.rs) | The root of `i`'s set, halving the path to it: each index passed is hung from the one two above it, which changes no set and no root. An index outside `parent` is its own root. |
 
 ### Types

@@ -1933,7 +1933,7 @@ pub fn trim_shape(
     stop: &Stop,
 ) -> Result<Vec<Finding>, CheckError> {
     stop.check().map_err(|_| CheckError::Cancelled)?;
-    trims::on_use(u, trim, interval, &mut Vec::new(), budget)
+    trims::on_use(u, trim, interval, &mut Vec::new(), budget, stop)
 }
 
 /// Whether one vertex's ball or one edge's tube, at its recorded reach whatever its width,

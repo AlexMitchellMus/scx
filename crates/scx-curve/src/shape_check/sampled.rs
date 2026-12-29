@@ -57,8 +57,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 
 use super::minimum::{Named, NoValue};
 use super::{
-    EndSupport, Io, Run, ShapeCheck, ShapeTest, ShapeVerdict, Undecided, cross, distinct_inner,
-    norm,
+    Breaks, EndSupport, Io, Run, ShapeCheck, ShapeTest, ShapeVerdict, Undecided, cross, norm,
 };
 use crate::property::{charge_units, enclosure_units, pieces};
 use crate::straight_stop::rounds_to_straight;
@@ -86,7 +85,7 @@ enum Least {
 }
 
 /// The tolerances and stops of tests 12 and 14 ([`ShapeCheck::scan_with`]'s).
-pub(super) struct Tests {
+pub(super) struct Tests<'a> {
     /// Test 12's speed tolerance.
     pub(super) tol: f64,
     /// Test 14's radius tolerance (row PF4510).
@@ -95,6 +94,8 @@ pub(super) struct Tests {
     pub(super) size: f64,
     /// The curve's ends that are zero-speed ends it may stop at.
     pub(super) stops: [bool; 2],
+    /// The curve's distinct inner knots, in order.
+    pub(super) breaks: &'a Breaks,
     /// Every failure is listed (one a test, as the pin reports), not only the first.
     pub(super) every: bool,
 }
@@ -104,7 +105,7 @@ pub(super) struct Tests {
 pub(super) fn tests_12_14(
     licence: &Licence<'_>,
     check: &ShapeCheck,
-    tests: &Tests,
+    tests: &Tests<'_>,
     fail: &mut dyn FnMut(ShapeTest, f64, bool) -> Option<ShapeVerdict>,
     note: &mut dyn FnMut(ShapeTest, Undecided),
     budget: &mut Budget,
@@ -128,13 +129,13 @@ pub(super) fn tests_12_14(
         inner: [false; 2],
         edge,
     };
-    let breaks: Vec<f64> = distinct_inner(c.knots()).copied().collect();
+    let breaks = tests.breaks;
     // perf: both goals in one pass first, as the certified scan screens a run; only where
     // that fails is each test screened on its own, as the pin does
-    let both = whole.enclosed_clears(&breaks, tests.tol, tests.radius_tol, budget, stop)?;
-    let speed_clears = both || whole.enclosed_clears(&breaks, tests.tol, 0.0, budget, stop)?;
-    let radius_clears = both
-        || whole.enclosed_clears(&breaks, f64::MIN_POSITIVE, tests.radius_tol, budget, stop)?;
+    let both = whole.enclosed_clears(breaks, tests.tol, tests.radius_tol, budget, stop)?;
+    let speed_clears = both || whole.enclosed_clears(breaks, tests.tol, 0.0, budget, stop)?;
+    let radius_clears =
+        both || whole.enclosed_clears(breaks, f64::MIN_POSITIVE, tests.radius_tol, budget, stop)?;
 
     // Test 12: the answers in order, those on the curve's ends skipped.
     let speeds = if speed_clears {

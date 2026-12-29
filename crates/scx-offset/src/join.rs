@@ -154,7 +154,9 @@ pub fn offset_faces(
     let done = something_left(offset_unsaid(body, asks, join, cx)?)?;
     let done = in_all(crate::shells_meet::apart(body, done, cx)?, cx)?;
     note_said(&done, before, cx);
-    let done = done.say_used_up(body, &picked);
+    let done = done.say_used_up(body, &picked, || {
+        cx.stop.check().map_err(|_| OffsetError::Stopped)
+    })?;
     let goes = |&(f, d): &(FaceId, Length)| (f, scx_local::Goes::Out(d.mm()));
     let goes: Vec<_> = asks.iter().map(goes).collect();
     let done = scx_local::say_left_standing(done, body, &goes, cx);
