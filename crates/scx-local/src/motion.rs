@@ -81,6 +81,8 @@
 mod cap;
 mod ends;
 mod foot;
+#[cfg(test)]
+mod tests;
 mod unread;
 pub use cap::clip_end;
 pub(crate) use cap::closing_end;
@@ -109,8 +111,8 @@ use crate::left_standing::{Goes, say_left_standing};
 use crate::passes::{PassError, Squeezed};
 use crate::read_nets::{Pick, Read};
 use crate::replace::{Carry, GapCause, ReplaceRefusal, absent, replace_carrying};
-use crate::runs_on::say_runs_on;
-use crate::swept::{Apart, Swept};
+use crate::runs_on::{Meter, say_runs_on};
+use crate::swept::{Apart, Search, Swept};
 use unread::{pay, step};
 
 /// The most the normals of two faces across an edge may differ, radians, for the edge to be
@@ -442,8 +444,11 @@ fn moved(
     sweep: Sweep,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, LocalError> {
+    let since = cx.scratch.unreported();
     let mut done = moved_by_route(body, faces, by, sweep, cx)?;
     if let Some(done) = &mut done {
+        // What was read on the way, and is in no step's report yet, is this move's.
+        done.report.work += cx.scratch.take_unreported(since);
         something_left(&done.body, faces)?;
         // a spline face's offset is given as the net fitted to it, which says nothing of its base
         if matches!(by, Motion::Offset(_)) {
@@ -699,11 +704,22 @@ fn by_passes(
     // The faces that close on the way and the planes that land are read first, as the offset
     // reads them (row PF3485, [`crate::passes`]): a move and an offset of the same planes by
     // the same distance make the same body. Chosen from the motion and the faces, up front.
-    if let Some(asks) = level_asks(body, faces, by)? {
-        match crate::passes::squeezed::<Moved>(body, &asks, cx).map_err(pass_error)? {
-            Some(_) if sweep == Sweep::Known => return Ok(None),
-            Some(Squeezed::Landed(done)) => return Ok(Some(done)),
-            Some(Squeezed::Closed(pre)) => {
+    // One grant for all of it, counted however it ends.
+    let mut read = cx.budget();
+    let asks = level_asks(body, faces, by, &mut Meter::new(&mut read, cx.stop));
+    let squeezed = match asks {
+        Ok(Some(asks)) => {
+            crate::passes::squeezed_on::<Moved>(body, &asks, &mut read, cx).map_err(pass_error)
+        }
+        Ok(None) => Ok(None),
+        Err(e) => Err(e),
+    };
+    cx.scratch.note_unreported(read.used());
+    if let Some(squeezed) = squeezed? {
+        match squeezed {
+            _ if sweep == Sweep::Known => return Ok(None),
+            Squeezed::Landed(done) => return Ok(Some(done)),
+            Squeezed::Closed(pre) => {
                 // The planes that landed are gone; the rest move on, on the body the passes
                 // leave.
                 let rest: Vec<FaceId> = faces
@@ -718,7 +734,6 @@ fn by_passes(
                     moved_as_given(&pre.body, &rest, (by, map), (sweep, &BTreeSet::new()), cx)?;
                 return Ok(done.map(|done| pre.then(done)));
             }
-            None => {}
         }
     }
     moved_as_given(body, faces, (by, map), (sweep, &BTreeSet::new()), cx)
@@ -739,12 +754,13 @@ pub(crate) fn something_left(made: &Brep, faces: &[FaceId]) -> Result<(), MoveRe
 /// face by its distance along its outward normal, as `scx-offset` asks; a translation moves
 /// a plane face onto its plane offset by the translation's part along its outward normal,
 /// the same plane, so a translation of plane faces is read as that offset. `None` for a
-/// rotation, or a translation of a face that is no plane or has no material side: those are
-/// met as given.
+/// rotation, or a translation of a face that is no plane, nor a flat net, or has no material side: those are
+/// met as given. What a net's read costs is paid on `meter`.
 fn level_asks(
     body: &Brep,
     faces: &[FaceId],
     by: Motion,
+    meter: &mut Meter<'_>,
 ) -> Result<Option<Vec<(FaceId, Length)>>, LocalError> {
     match by {
         Motion::Offset(d) => Ok(Some(faces.iter().map(|&f| (f, d)).collect())),
@@ -752,13 +768,19 @@ fn level_asks(
             let mut asks = Vec::with_capacity(faces.len());
             for &f in faces {
                 let face = body.face(f).ok_or(LocalRefusal::NoFace(f))?;
-                let Surface::Plane(p) = face.surface() else {
+                let out = match face.surface() {
+                    Surface::Plane(p) => out_side(body, f)?.map(|out| p.frame().z().as_vec() * out),
+                    Surface::Nurbs(_) => {
+                        let zone = body.resolution().zone().mm();
+                        let spend = |n| meter.spend(usize::try_from(n).unwrap_or(usize::MAX));
+                        crate::loops::flat_face_by(face, zone, spend)?.map(|(_, out)| out)
+                    }
+                    _ => None,
+                };
+                let Some(out) = out else {
                     return Ok(None);
                 };
-                let Some(out) = out_side(body, f)? else {
-                    return Ok(None);
-                };
-                asks.push((f, Length::from_mm(out * p.frame().z().as_vec().dot(t))));
+                asks.push((f, Length::from_mm(out.dot(t))));
             }
             Ok(Some(asks))
         }
@@ -783,6 +805,23 @@ fn pass_error(e: PassError) -> LocalError {
     }
 }
 
+/// `body` with every net proved to be an analytic surface over its whole domain read as that surface,
+/// every id kept ([`with_analytics`]); `None` where it has none.
+///
+/// # Errors
+///
+/// [`LocalError::Boolean`] where the reading fails, [`LocalError::Stopped`].
+pub fn nets_read(
+    body: &Brep,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Brep>, LocalError> {
+    with_analytics(body, cx.doc, cx.settings.proofs, budget, cx.stop).map_err(|e| match e {
+        BooleanError::Cancelled => LocalError::Stopped,
+        e => LocalError::Boolean(e),
+    })
+}
+
 /// [`crate::swept::read_through`] of a move, its flat nets read as the planes they are: the sweep
 /// reads heights over planes, and a flat net moved past another face is no less wrong for being
 /// one, or for standing between walls that are nets. The body is read as a Boolean writes its
@@ -804,6 +843,7 @@ fn swept(
     with: &[(FaceId, Surface)],
     by: Motion,
     map: Option<&Affine>,
+    search: &mut Search,
     cx: &mut Cx<'_>,
 ) -> Result<Swept<Moved>, LocalError> {
     // A side of the space is put on the face beside it, and closes only on a surface with no end.
@@ -817,25 +857,21 @@ fn swept(
         .flat_map(|x| x.uses().collect::<Vec<_>>())
         .flat_map(|u| u.edge().fins().map(|x| x.face).collect::<Vec<_>>());
     if !with.iter().map(|w| w.0).chain(beside).any(|f| net(&f)) {
-        return crate::swept::read_through(body, with, Apart::Left, cx);
+        return crate::swept::read_through(body, with, Apart::Left, search, cx);
     }
     if !cx.promotes() {
-        let done = crate::swept::read_through(body, with, Apart::Left, cx)?;
+        let done = crate::swept::read_through(body, with, Apart::Left, search, cx)?;
         if !matches!(done, Swept::Unread) {
             return Ok(done);
         }
     }
-    let mut budget = cx.budget();
-    let read = with_analytics(body, cx.doc, cx.settings.proofs, &mut budget, cx.stop);
-    let read = read.map_err(|e| match e {
-        BooleanError::Cancelled => LocalError::Stopped,
-        e => LocalError::Boolean(e),
-    })?;
-    cx.scratch.note_unreported(budget.used());
-    let Some(read) = read else {
+    let before = search.budget.used();
+    let read = nets_read(body, &mut search.budget, cx);
+    cx.scratch.note_unreported(search.budget.used() - before);
+    let Some(read) = read? else {
         // No net of it is another surface: it is swept as it stands, or not at all.
         return if cx.promotes() {
-            crate::swept::read_through(body, with, Apart::Left, cx)
+            crate::swept::read_through(body, with, Apart::Left, search, cx)
         } else {
             Ok(Swept::Unread)
         };
@@ -855,7 +891,8 @@ fn swept(
         };
         onto.push((*f, Surface::Plane(*p).transformed(&by)?.0));
     }
-    let done = crate::swept::read_through(&read, &onto, Apart::LeftOfNets, cx)?;
+    search.forget();
+    let done = crate::swept::read_through(&read, &onto, Apart::LeftOfNets, search, cx)?;
     if matches!(done, Swept::Made(_)) && !cx.promotes() {
         return Err(MoveRefusal::PassesAsNet {
             faces: with.iter().map(|w| w.0).collect(),
@@ -991,10 +1028,17 @@ fn met_around(
         .filter(|w| changed.contains(&w.0))
         .cloned()
         .collect();
+    // One grant for the search round the moved faces: the walls passed, the nets read, the spaces.
+    let mut search = Search::new(cx.budget());
+    if sweep != Sweep::Alone {
+        let clear = search.none_left_behind(body, &sweeps, cx.stop);
+        cx.scratch.note_unreported(search.budget.used());
+        clear?;
+    }
     // The whole body moved as one stands to itself as it did.
     let clear = sweep == Sweep::Alone
         || rigid && with.len() == body.faces().len()
-        || match swept(body, &sweeps, by, map.as_ref(), cx)? {
+        || match swept(body, &sweeps, by, map.as_ref(), &mut search, cx)? {
             Swept::Made(done) => return Ok(Some(*done)),
             Swept::Clear => true,
             Swept::Unread if sweep == Sweep::Known => return Ok(None),
