@@ -546,6 +546,9 @@ pub(super) struct Anchors<'a> {
     pub items: &'a [Vec<u64>],
     /// The `ADVANCED_FACE`s of each.
     pub faces: &'a [Vec<(FaceId, u64)>],
+    /// The surface of each face written in pieces, by its first piece: a mesh of the face has one
+    /// link, and the pieces have that in common.
+    pub surfaces: &'a BTreeMap<u64, u64>,
 }
 
 /// What the meshes of a part wrote.
@@ -619,17 +622,18 @@ fn one(
     {
         exact.entry(f).or_insert(id);
     }
+    let linked = |id: u64| anchors.surfaces.get(&id).copied().unwrap_or(id);
     let list = coordinates(w, m)?;
     let mut faces = Vec::with_capacity(m.faces.len());
     for f in &m.faces {
         let link = match f.face {
             None => Param::Unset,
-            Some(id) => r(*exact.get(&id).ok_or(WriteError::Mesh {
+            Some(id) => r(linked(*exact.get(&id).ok_or(WriteError::Mesh {
                 mesh: k,
                 cause: MeshCause::NotItsFace {
                     at: Entity::Face(id),
                 },
-            })?),
+            })?)),
         };
         let id = face(w, list, m, f, link)?;
         if let Some(c) = &f.colour {

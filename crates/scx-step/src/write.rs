@@ -123,7 +123,7 @@ pub use primitive::PrimitiveCause;
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
 pub use scan::{Scan, ScanCause, ScanChannel};
 pub use style::{BadColour, Colour, OccurrenceStyle, StyleFault, style};
-pub use topology::{Layout, Piece, layout, sheet};
+pub use topology::{Layout, Piece, Uncut, layout, sheet};
 pub use validation::Validation;
 pub use validation::items::ItemValidation;
 pub use validation::meshes::MeshValidation;
@@ -598,10 +598,14 @@ pub struct Written {
     pub needing: Vec<Need>,
     /// The distance uncertainty the context states, mm.
     pub uncertainty: f64,
-    /// Each face written and its `ADVANCED_FACE`, by part and body in the input's order. A body
+    /// Each face written and its `ADVANCED_FACE`, by part and body in the input's order: several
+    /// for a face between two solids, and for one that winds round its surface
+    /// ([`uncut`](Self::uncut)). A body
     /// written as a primitive ([`WriteOptions::with_primitive`]) has none.
     pub faces: Vec<Vec<Vec<(FaceId, u64)>>>,
     /// Each edge written and its `EDGE_CURVE`, by part and body.
+    /// An edge that the cuts of a face cross is written in parts, and the seam of a face written in
+    /// pieces ([`uncut`](Self::uncut)) is left out.
     /// A sphere's seam from pole to pole may be left out, whole or in pieces between the holes that
     /// lie across it: the face is then bounded by a pole, and each hole's rim, instead. One that
     /// the part's PMI, an identifier or a net is on, or whose pole PMI or a net is on, is always here.
@@ -619,6 +623,13 @@ pub struct Written {
     /// The edges, vertices and procedural faces (their nets' gaps, PF1477) written whose
     /// accuracy is worse than the resolution.
     pub accuracies: Vec<EntityAccuracy>,
+    /// Each face that winds round its surface for more than a whole turn and is written as one
+    /// `ADVANCED_FACE` all the same, and why. Other such faces, a thread's, are written in pieces
+    /// of less than a turn each: [`faces`](Self::faces) has every piece under the one face, and
+    /// [`edges`](Self::edges) every part of an edge the cuts cross. The file is as true of a face
+    /// not cut, but a reader may misread its turns, so this is no reason for
+    /// [`OnUnwritable::Refuse`] to refuse it.
+    pub uncut: Vec<(u64, Uncut)>,
     /// The validation properties written, one per part with a body.
     pub validation: Vec<Validation>,
     /// Those of its meshes, one per part with a mesh.
@@ -1190,6 +1201,14 @@ fn first_of_each(written: &[(FaceId, u64)], asked: bool) -> BTreeMap<FaceId, u64
     first
 }
 
+/// What of the cut faces of `written` is not at the resolution, and which faces were not cut.
+fn cuts_of(written: &topology::Out, out: &mut Written) {
+    for &(entity, accuracy) in &written.cuts {
+        out.accuracies.push(EntityAccuracy { entity, accuracy });
+    }
+    out.uncut.extend(&written.uncut);
+}
+
 /// Writes the part tree under `root` as one AP242 file.
 ///
 /// `cx` gives the document (its resolution is the context's uncertainty), the budget, the stop
@@ -1681,6 +1700,7 @@ fn instances(
         meshes: Vec::new(),
         scans: Vec::new(),
         accuracies: Vec::new(),
+        uncut: Vec::new(),
         validation: Vec::new(),
         mesh_validation: Vec::new(),
         omitted,
@@ -1777,6 +1797,10 @@ fn instances(
         let mut materials: Vec<(Option<&Material>, &str, Vec<u64>)> = Vec::new();
         // Each body's items, for the meshes tied to them.
         let mut written_items: Vec<Vec<u64>> = Vec::new();
+        // Each body's faces once each time they are in the file, those written in pieces by
+        // their first, and the surfaces of those.
+        let mut whole_faces: Vec<Vec<(FaceId, u64)>> = Vec::with_capacity(p.bodies.len());
+        let mut cut_surfaces: BTreeMap<u64, u64> = BTreeMap::new();
         for (bi, b) in p.bodies.iter().enumerate() {
             let mut budget = cx.budget();
             let face_name = |f: FaceId| {
@@ -1869,9 +1893,13 @@ fn instances(
                 b.body.face(*f).ok_or_else(not_its)?;
                 // A face no shell uses is not written, so it has nothing to style (as the pin).
                 if let Some(&id) = by_face.get(f) {
-                    styled.push(style(&mut w, id, c)?);
+                    for id in written.all_of(id) {
+                        styled.push(style(&mut w, id, c)?);
+                    }
                 }
             }
+            whole_faces.push(written.whole_faces());
+            cut_surfaces.extend(&written.surfaces);
             if !items.is_empty() {
                 materials.push((b.material, b.name, items.clone()));
             }
@@ -1882,6 +1910,7 @@ fn instances(
                 solids: written.solids.clone(),
                 sheets: written.sheets.into_iter().chain(written.closed).collect(),
                 sheets_from: written.sheets_from,
+                rest: written.rest.clone(),
             });
             if as_primitive.is_none() {
                 solids.extend(written.solids.iter().copied());
@@ -1904,13 +1933,16 @@ fn instances(
                     });
                 }
             }
+            cuts_of(&written, &mut out);
             // A procedural face written as its net past the resolution (PF1477, the pin's
             // `as_form`): listed with the net's gap, and the write owes its certificate, in
             // the provenance it hands back (PF3474).
             for &(f, gap) in &written.loose {
                 let entity = by_face.get(&f).copied();
                 if let (Some(entity), Some(accuracy)) = (entity, gap) {
-                    out.accuracies.push(EntityAccuracy { entity, accuracy });
+                    for entity in written.all_of(entity) {
+                        out.accuracies.push(EntityAccuracy { entity, accuracy });
+                    }
                 }
                 out.provenance.export(Owed::ExportNetGap);
             }
@@ -1998,7 +2030,8 @@ fn instances(
                 ctx,
                 bodies: &p.bodies,
                 items: &written_items,
-                faces: out.faces.get(pi).map_or(&[][..], Vec::as_slice),
+                faces: &whole_faces,
+                surfaces: &cut_surfaces,
             },
             cx,
         )?;
@@ -2184,7 +2217,7 @@ fn instances(
             }));
         }
         if let Some(accuracy) = opts.validation.filter(|_| !p.bodies.is_empty()) {
-            let faces = out.faces.get(pi).into_iter().flatten().map(Vec::as_slice);
+            let faces = whole_faces.iter().map(Vec::as_slice);
             let bodies: Vec<&Brep> = p.bodies.iter().map(|b| b.body).collect();
             let each = bodies.iter().copied().zip(faces);
             let mut budget = cx.budget();
@@ -2225,7 +2258,7 @@ fn instances(
                 accuracy,
                 bodies: &p.bodies,
                 written: &stated,
-                faces: out.faces.get(pi).map_or(&[][..], Vec::as_slice),
+                faces: &whole_faces,
                 edges: out.edges.get(pi).map_or(&[][..], Vec::as_slice),
                 reps,
                 pds,

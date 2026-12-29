@@ -40,6 +40,8 @@ use scx_step::{ClosedModels, Note};
 use scx_surface::{Extrusion, Offset, Procedural, Surface};
 
 mod validation_files;
+#[path = "wound/bodies.rs"]
+mod wound;
 
 use validation_files::{
     Opened, at, block, cells, cube_with_a_flap, described, file, frame, gaps_inside, open, open_as,
@@ -226,6 +228,23 @@ fn a_block_states_the_values_of_its_body_faces_and_edges() {
             && shown.contains(": its length is as the file states, compared to within 0."),
         "{shown}"
     );
+}
+
+/// A thread's cylinder and its long edges, written in pieces (#2462), state their values once,
+/// on all of the pieces.
+#[test]
+fn a_face_written_in_pieces_states_its_area_once() {
+    let b = wound::square(2.0, &scx_brep::Document::default());
+    let opened = open(&part(&[&b], ItemValidation::ALL));
+    let report = opened.compare();
+    assert!(
+        report.answers.iter().all(|a| a.outcome == Outcome::Matches),
+        "{report:#?}"
+    );
+    let aspects = all(&opened.ex, "SHAPE_ASPECT").len();
+    // but for the two stretches of the seam that the pieces do not have
+    assert_eq!(aspects, 1 + b.faces().len() + b.edges().len() - 2);
+    assert!(all(&opened.ex, "ADVANCED_FACE").len() > b.faces().len() + 3);
 }
 
 /// Nothing but the part's own values is stated unless it is asked for, and each kind of item by

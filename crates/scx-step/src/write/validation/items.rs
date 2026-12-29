@@ -10,6 +10,8 @@
 //! `ITEM_IDENTIFIED_REPRESENTATION_USAGE`, the practice's form for more than one; a body with
 //! both solids and sheets has an aspect for each. [`crate::validation::compare`] reads them back.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use scx_brep::op::Cx;
 use scx_brep::{EdgeId, Entity, FaceId};
 use scx_mass::{Estimate, MassError, RelAccuracy, edge_length, face_area};
@@ -72,6 +74,17 @@ pub(crate) struct Written {
     /// The first id of its surface models' entities: what is at or past it is in the sheets'
     /// representation.
     pub sheets_from: Option<u64>,
+    /// The other entities of a face or an edge written in several, by the first of them.
+    pub rest: BTreeMap<u64, Vec<u64>>,
+}
+
+impl Written {
+    /// `of` with every entity it is written as where it is the first of them; none for another
+    /// of them, whose values are the first one's.
+    fn items(&self, of: u64, later: &BTreeSet<u64>) -> Option<Vec<u64>> {
+        let rest = self.rest.get(&of).into_iter().flatten().copied();
+        (!later.contains(&of)).then(|| core::iter::once(of).chain(rest).collect())
+    }
 }
 
 /// A part whose items state values.
@@ -117,9 +130,13 @@ impl Items<'_> {
                     error,
                 });
             };
+            let later: BTreeSet<u64> = written.rest.values().flatten().copied().collect();
             let faces = self.faces.get(body).filter(|_| self.which.faces);
             for &(id, entity) in faces.into_iter().flatten() {
                 let Some(face) = b.body.face(id) else {
+                    continue;
+                };
+                let Some(items) = written.items(entity, &later) else {
                     continue;
                 };
                 match face_area(face, self.accuracy, cx.scratch, &mut budget, cx.stop) {
@@ -127,7 +144,7 @@ impl Items<'_> {
                         sampled += usize::from(!e.gaps_proved);
                         let sheet = in_surface_model(face);
                         let of = format!("face #{entity}");
-                        let aspect = self.aspect(w, &of, written, &[entity])?;
+                        let aspect = self.aspect(w, &of, written, &items)?;
                         let item = area_item(w, sheet, e.value)?;
                         let name = if sheet {
                             "independent surface area"
@@ -145,11 +162,14 @@ impl Items<'_> {
                 let Some(edge) = b.body.edge(id) else {
                     continue;
                 };
+                let Some(items) = written.items(entity, &later) else {
+                    continue;
+                };
                 match edge_length(edge, self.accuracy, &mut budget, cx.stop) {
                     Ok(e) if stands(&e, self.accuracy) => {
                         sampled += usize::from(!e.gaps_proved);
                         let of = format!("edge #{entity}");
-                        let aspect = self.aspect(w, &of, written, &[entity])?;
+                        let aspect = self.aspect(w, &of, written, &items)?;
                         let item = w.add_distinct(Instance::simple(
                             "MEASURE_REPRESENTATION_ITEM",
                             vec![

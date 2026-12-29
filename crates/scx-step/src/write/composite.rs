@@ -1529,11 +1529,14 @@ impl Writing<'_, '_> {
                 out.accuracies.push(EntityAccuracy { entity, accuracy });
             }
         }
+        super::cuts_of(&written, out);
         let by_face = super::first_of_each(&written.faces, !written.loose.is_empty());
         for &(f, gap) in &written.loose {
             let entity = by_face.get(&f).copied();
             if let (Some(entity), Some(accuracy)) = (entity, gap) {
-                out.accuracies.push(EntityAccuracy { entity, accuracy });
+                for entity in written.all_of(entity) {
+                    out.accuracies.push(EntityAccuracy { entity, accuracy });
+                }
             }
             out.provenance.export(Owed::ExportNetGap);
         }
@@ -1544,8 +1547,9 @@ impl Writing<'_, '_> {
                 out.provenance.net(proof);
             }
         }
+        let faces = written.whole_faces();
         let sheets = written.sheets.into_iter().chain(written.closed).collect();
-        Ok((written.solids, sheets, written.faces))
+        Ok((written.solids, sheets, faces))
     }
 
     fn table(
