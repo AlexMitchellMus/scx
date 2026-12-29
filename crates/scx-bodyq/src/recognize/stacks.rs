@@ -265,11 +265,16 @@ pub fn stack_bores(
     }
     for &(i, foot) in &feet {
         for (&level, &width) in widths.range(foot.level..) {
+            meter.tick()?;
             for near in around(foot.cell(width)) {
-                for &j in cells.get(&(level, near)).into_iter().flatten() {
-                    if level == foot.level && i >= j {
-                        continue; // each pair once, over both buckets
-                    }
+                let members = cells.get(&(level, near)).map_or(&[][..], Vec::as_slice);
+                // Each pair once, over both buckets: a bucket lists its bores in rising order.
+                let from = if level == foot.level {
+                    members.partition_point(|&j| j <= i)
+                } else {
+                    0
+                };
+                for &j in members.get(from..).unwrap_or_default() {
                     meter.tick()?;
                     let (Some(a), Some(b)) = (bore(i), bore(j)) else {
                         continue;

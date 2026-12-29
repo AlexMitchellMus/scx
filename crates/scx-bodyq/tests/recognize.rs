@@ -1204,10 +1204,28 @@ fn many_parallel_holes_are_compared_with_their_neighbours_only() {
                 .collect()
         };
         let (a, b) = (plate(0.0), plate(5.0));
-        let mut budget = Budget::new(30_000);
+        let mut budget = Budget::new(40_000);
         let s = stack_bores(&[&a, &b], &opts(), &mut budget, &Stop::new()).unwrap();
         assert_eq!((s.stacks.len(), s.lone.len()), (2500, 0), "at {x}");
     }
+}
+
+/// Holes of many lengths fall in buckets of many widths, and each width looked in is paid for,
+/// whether or not it holds another bore.
+#[test]
+fn each_width_of_bucket_looked_in_is_paid_for() {
+    let row: Vec<Bore> = (0..12)
+        .map(|i| {
+            let long = 1000.0 / f64::from(1_u32 << i);
+            hole([50_000.0 * f64::from(i), 0.0, 0.0], [0.0, long], 4.0)
+        })
+        .collect();
+    let spent = |grant: u64| {
+        let mut budget = Budget::new(grant);
+        stack_bores(&[&row], &opts(), &mut budget, &Stop::new()).map(|s| s.lone.len())
+    };
+    assert_eq!(spent(1_000), Ok(12));
+    assert_eq!(spent(24), Err(BodyqError::Exhausted { limit: 24 }));
 }
 
 /// `too_many_nearly_coaxial_holes_refuse`: the pin refused past 4,000,000 comparisons; here the
