@@ -62,9 +62,12 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 
+use crate::join::join_until;
+use crate::pinch::{by_value, in_order, position};
+use crate::region::{Halt, scan};
 use crate::{
     Chain, JoinError, LooseFault, NurbsSegmentsError, PlanarError, Region, Segment, SketchPiece,
-    SketchProjectionError, join, nurbs_segments, read_in_plane,
+    SketchProjectionError, nurbs_segments, read_in_plane,
 };
 
 /// One region the curves bound, with the walls its segments make.
@@ -285,20 +288,20 @@ pub fn region_of_curves(
     }
     let frame =
         Frame::new(plane.origin, plane.normal.as_vec(), x).ok_or(CurveRegionsError::NotPlanar)?;
-    let read = read_all(pieces, &frame, res, budget, stop)?;
+    let read = read_all(pieces, &frame, res, false, budget, stop)?;
     let (read, frame) = if first_runs_clockwise(&read)? {
         // the right-hand rule about the first piece's loop: read again in the frame turned
         // over
         // perf: the pieces are read twice where the first loop runs clockwise (reading
         // is linear in the control points, small beside the pairwise loop checks)
         let over = frame.half_turn_about_x();
-        (read_all(pieces, &over, res, budget, stop)?, over)
+        (read_all(pieces, &over, res, false, budget, stop)?, over)
     } else {
         (read, frame)
     };
     Ok(CurveRegions {
         frame,
-        regions: nest(&read, res, stop)?,
+        regions: nest(&read, res, stop, &mut |_| Ok(()))?,
     })
 }
 
@@ -317,6 +320,47 @@ pub fn regions_in_frame(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<CurveRegion>, CurveRegionsError> {
+    let read = read_in_frame(pieces, frame, res, false, budget, stop)?;
+    nest(&read, res, stop, &mut |_| Ok(()))
+}
+
+/// [`regions_in_frame`] with the joining and the checks of the loops charged to `budget` too, for
+/// a caller who only tries whether the pieces bound a region: the regions are the same, or it ends
+/// where the budget or `stop` ends it.
+///
+/// Work: beside each piece's reading, a unit for each two ends that meet, which are as many as the
+/// square of the pieces where all start at one point. Then each time a loop is checked, alone and
+/// with every other one, a unit for each of its segments, and two for each pair of segments whose
+/// boxes meet, which are as many as the square of the segments where long ones run side by side
+/// askew. Each step is charged before it is taken, and `stop` is polled with it.
+///
+/// # Errors
+///
+/// As [`regions_in_frame`]; [`CurveRegionsError::Projection`] where the budget or the stop ends
+/// the checks, at the least piece of the loop being checked.
+pub fn regions_in_frame_paid(
+    pieces: &[(Curve, Extent1d)],
+    frame: &Frame,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<CurveRegion>, CurveRegionsError> {
+    let read = read_in_frame(pieces, frame, res, true, budget, stop)?;
+    nest(&read, res, stop, &mut |units| {
+        stop.check()?;
+        Ok(budget.charge(units)?)
+    })
+}
+
+/// The pieces read into `frame`, each within the zone of its plane.
+fn read_in_frame(
+    pieces: &[(Curve, Extent1d)],
+    frame: &Frame,
+    res: Resolution,
+    paid: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Read, CurveRegionsError> {
     if pieces.is_empty() {
         return Err(CurveRegionsError::NoPieces);
     }
@@ -338,8 +382,7 @@ pub fn regions_in_frame(
             }
         }
     }
-    let read = read_all(pieces, frame, res, budget, stop)?;
-    nest(&read, res, stop)
+    read_all(pieces, frame, res, paid, budget, stop)
 }
 
 /// The pieces read into a plane: the input piece of each segment, the chains, and whether
@@ -350,10 +393,13 @@ struct Read {
     pinched: bool,
 }
 
+/// Reads and joins the pieces; the joining is charged to `budget` where it is `paid`, and polls
+/// `stop` either way.
 fn read_all(
     pieces: &[(Curve, Extent1d)],
     frame: &Frame,
     res: Resolution,
+    paid: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Read, CurveRegionsError> {
@@ -385,7 +431,15 @@ fn read_all(
                 cause: why.into(),
             }
         })?;
-    let joined = join(&segments, res).map_err(|e| match e {
+    let joined = join_until(&segments, res, |units| {
+        stop.check()?;
+        if paid {
+            budget.charge(units)?;
+        }
+        Ok(())
+    })
+    .map_err(|cause| CurveRegionsError::Projection { piece: 0, cause })?
+    .map_err(|e| match e {
         JoinError::NotFinite { piece } => CurveRegionsError::NotFinite {
             piece: piece_of.get(piece).copied().unwrap_or(piece),
         },
@@ -405,7 +459,7 @@ fn read_all(
         joined
             .chains
             .into_iter()
-            .flat_map(|c| cut_at(c, &pinches))
+            .flat_map(|c| cut_at(c, &pinches, || {}))
             .collect()
     };
     Ok(Read {
@@ -540,21 +594,32 @@ pub(crate) fn pinch_vertices<E>(
             segments.extend_from_slice(moved.segments());
         }
     }
-    made.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    made.sort_by(|a, b| in_order(*a, *b));
     Ok(made)
 }
 
 /// Chain `c` cut at each of `pinches` it passes more than once: from each pass to the next
-/// is a loop of its own.
-fn cut_at(c: Chain, pinches: &[Point2]) -> Vec<Chain> {
-    let starts: Vec<_> = c.segments.iter().map(Segment::start).collect();
-    let twice = |p: &Point2| starts.iter().filter(|q| *q == p).count() > 1;
-    let cuts: Vec<usize> = starts
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| pinches.contains(p) && twice(p))
-        .map(|(i, _)| i)
+/// is a loop of its own. `pinches` are in [`pinch_vertices`]' order. `compared` is told of each
+/// two starts held against each other (the tests count them).
+fn cut_at(c: Chain, pinches: &[Point2], mut compared: impl FnMut()) -> Vec<Chain> {
+    // perf: one sort of the starts, so the passes of a vertex stand together, and one search
+    // among the pinches for each vertex passed twice
+    let mut starts: Vec<(Point2, usize)> = c.segments.iter().map(Segment::start).zip(0..).collect();
+    starts.sort_by(|a, b| {
+        compared();
+        by_value(a.0, b.0)
+    });
+    let mut cuts: Vec<usize> = starts
+        .chunk_by(|a, b| a.0 == b.0)
+        .filter(|at| at.len() > 1)
+        .filter(|at| {
+            at.first()
+                .is_some_and(|&(p, _)| position(pinches, p).is_some())
+        })
+        .flatten()
+        .map(|&(_, i)| i)
         .collect();
+    cuts.sort_unstable();
     let n = c.segments.len();
     if cuts.len() < 2 || n == 0 {
         return vec![c];
@@ -630,25 +695,28 @@ struct Lone {
     area: f64,
 }
 
-/// The loops of `read` nested into regions at even depth.
-fn nest(read: &Read, res: Resolution, stop: &Stop) -> Result<Vec<CurveRegion>, CurveRegionsError> {
-    // pinched curves let loops meet at their pinches; others are checked as before
-    let region = |outer: Vec<Segment>, holes: Vec<Vec<Segment>>| {
-        if read.pinched {
-            Region::with_pinches(outer, holes, res)
-        } else {
-            Region::new(outer, holes, res)
-        }
-    };
+/// The loops of `read` nested into regions at even depth. `pay` is asked for the units of each
+/// step before it is taken ([`Region::paid`]).
+fn nest(
+    read: &Read,
+    res: Resolution,
+    stop: &Stop,
+    pay: &mut impl FnMut(u64) -> Result<(), SketchProjectionError>,
+) -> Result<Vec<CurveRegion>, CurveRegionsError> {
+    let ended = |piece: usize| move |cause| CurveRegionsError::Projection { piece, cause };
     let mut lone = Vec::with_capacity(read.chains.len());
     for c in &read.chains {
         let least = read.least(c);
-        let region = Region::new(c.segments.clone(), Vec::new(), res).map_err(|cause| {
-            CurveRegionsError::Loop {
-                piece: least,
-                cause,
-            }
-        })?;
+        pay(scan(c.segments.len())).map_err(ended(least))?;
+        let region = Region::paid(c.segments.clone(), Vec::new(), res, false, pay).map_err(
+            |halt| match halt {
+                Halt::Refused(cause) => CurveRegionsError::Loop {
+                    piece: least,
+                    cause,
+                },
+                Halt::Ended(cause) => ended(least)(cause),
+            },
+        )?;
         let pieces = region.outer().sources().spread(&read.pieces(c));
         let area = region.area();
         lone.push(Lone {
@@ -677,27 +745,29 @@ fn nest(read: &Read, res: Resolution, stop: &Stop) -> Result<Vec<CurveRegion>, C
                 piece: small.least,
                 cause: why.into(),
             })?;
-            let hole = small.region.outer().segments().to_vec();
-            match region(big.region.outer().segments().to_vec(), vec![hole]) {
+            let (outer, hole) = (
+                big.region.outer().segments(),
+                small.region.outer().segments(),
+            );
+            pay(scan(outer.len() + hole.len())).map_err(ended(small.least))?;
+            // pinched curves let loops meet at their pinches; others are checked as before
+            let (outer, holes) = (outer.to_vec(), vec![hole.to_vec()]);
+            let cause = match Region::paid(outer, holes, res, read.pinched, pay) {
                 Ok(_) => {
                     if let Some(v) = inside.get_mut(si) {
                         v.push(bi);
                     }
+                    continue;
                 }
-                Err(PlanarError::HoleOutside { .. }) => {}
-                Err(PlanarError::Crossing { .. }) => {
-                    return Err(CurveRegionsError::Crossing {
-                        a: a.least,
-                        b: b.least,
-                    });
-                }
-                Err(PlanarError::Touching { .. }) => {
-                    return Err(CurveRegionsError::Touching {
-                        a: a.least,
-                        b: b.least,
-                    });
-                }
-                Err(cause) => {
+                Err(Halt::Refused(cause)) => cause,
+                Err(Halt::Ended(cause)) => return Err(ended(small.least)(cause)),
+            };
+            let (a, b) = (a.least, b.least);
+            match cause {
+                PlanarError::HoleOutside { .. } => {}
+                PlanarError::Crossing { .. } => return Err(CurveRegionsError::Crossing { a, b }),
+                PlanarError::Touching { .. } => return Err(CurveRegionsError::Touching { a, b }),
+                cause => {
                     return Err(CurveRegionsError::Nesting {
                         piece: big.least,
                         cause,
@@ -723,20 +793,30 @@ fn nest(read: &Read, res: Resolution, stop: &Stop) -> Result<Vec<CurveRegion>, C
     let mut out = Vec::with_capacity(order.len());
     for o in order {
         let Some(outer) = lone.get(o) else { continue };
+        pay(scan(n)).map_err(ended(outer.least))?;
         let holes: Vec<&Lone> = (0..n)
             .filter(|&h| parent.get(h).copied().flatten() == Some(o))
             .filter_map(|h| lone.get(h))
             .collect();
-        let region = region(
+        let segments = |l: &Lone| l.region.outer().segments().len();
+        let all = segments(outer) + holes.iter().map(|h| segments(h)).sum::<usize>();
+        pay(scan(all)).map_err(ended(outer.least))?;
+        let region = Region::paid(
             outer.region.outer().segments().to_vec(),
             holes
                 .iter()
                 .map(|h| h.region.outer().segments().to_vec())
                 .collect(),
+            res,
+            read.pinched,
+            pay,
         )
-        .map_err(|cause| CurveRegionsError::Nesting {
-            piece: outer.least,
-            cause,
+        .map_err(|halt| match halt {
+            Halt::Refused(cause) => CurveRegionsError::Nesting {
+                piece: outer.least,
+                cause,
+            },
+            Halt::Ended(cause) => ended(outer.least)(cause),
         })?;
         let own = core::iter::once(region.outer()).chain(region.holes());
         let loops: Vec<Vec<usize>> = own
@@ -756,4 +836,263 @@ fn joins_of(pieces: &[usize]) -> Vec<bool> {
     (0..n)
         .map(|i| n > 1 && pieces.get(i) == pieces.get((i + n - 1) % n))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_curve::Line;
+    use scx_num::vector3d::Point3;
+
+    use super::*;
+    use crate::join;
+
+    /// `n` long segments side by side, their ends joined in turn: a simple loop. Every two of
+    /// their boxes meet where they run `askew`, and no more than neighbours' where they are level.
+    fn long_ones(n: u32, askew: bool) -> Vec<Point2> {
+        let l = f64::from(4 * n);
+        let mut out = Vec::new();
+        for i in 0..n {
+            let k = f64::from(i);
+            let mut ends = [(k, 2. * k), (l + k, l + 2. * k)];
+            if i % 2 == 1 {
+                ends.reverse();
+            }
+            out.extend(ends);
+        }
+        out.extend([(f64::from(n - 1) - l, 2. * f64::from(n - 1) - l), (-l, -l)]);
+        let y = |(x, y)| if askew { y } else { y - x };
+        let point = |p: (f64, f64)| Point2::new(p.0, y(p));
+        out.into_iter().map(point).collect()
+    }
+
+    fn lines(points: &[Point2]) -> Vec<Segment> {
+        let next = points.iter().cycle().skip(1);
+        let line = |(&start, &end)| Segment::Line { start, end };
+        points.iter().zip(next).map(line).collect()
+    }
+
+    fn square(x: f64, y: f64, side: f64) -> Vec<Segment> {
+        let corners = [(0., 0.), (side, 0.), (side, side), (0., side)];
+        lines(&corners.map(|(a, b)| Point2::new(x + a, y + b)))
+    }
+
+    /// The loops as the reading gives them.
+    fn read_of(loops: &[Vec<Segment>], pinched: bool) -> Read {
+        let chains = loops
+            .iter()
+            .map(|l| join(l, Resolution::default()).unwrap());
+        Read {
+            piece_of: (0..loops.iter().map(Vec::len).sum()).collect(),
+            chains: chains.flat_map(|j| j.chains).collect(),
+            pinched,
+        }
+    }
+
+    /// The pairs of a loop's boxes are paid for as they are found, not once all of them are held:
+    /// a grant or a stop that ends among them ends the loop there.
+    #[test]
+    fn the_pairs_of_a_loop_are_paid_for_as_they_are_found() {
+        let res = Resolution::default();
+        // On `most` asks: whether there is a region, and how often it was asked.
+        let on = |n: u32, askew: bool, most: u64| {
+            let mut asked = 0;
+            let mut pay = |_| {
+                asked += 1;
+                if asked > most { Err(()) } else { Ok(()) }
+            };
+            let outer = lines(&long_ones(n, askew));
+            let made = Region::paid(outer, Vec::new(), res, false, &mut pay);
+            assert!(!matches!(made, Err(Halt::Refused(_))), "{made:?}");
+            (made.is_ok(), asked)
+        };
+        let mut before = 0;
+        for n in [64, 128] {
+            let pairs = u64::from(n * (n - 1) / 2);
+            let ((made, all), (level, few)) = (on(n, true, u64::MAX), on(n, false, u64::MAX));
+            assert!(made && level);
+            assert!(all > 2 * pairs && few < pairs, "{n}: {all}, {few}");
+            // Before the first is checked every pair is found: these end among those found.
+            let own = u64::from(2 * n + 2);
+            for most in [own + pairs / 4, own + pairs / 2, pairs] {
+                assert_eq!(on(n, true, most), (false, most + 1), "{n}");
+            }
+            assert!(!on(n, true, all - 1).0 && on(n, true, all).0);
+            assert!(before == 0 || all > 3 * before, "{n}: {before}, {all}");
+            before = all;
+        }
+    }
+
+    /// Each time a loop is checked, alone, with every other one and with its holes, is paid for:
+    /// it ends at whichever step is not granted, and at a late stop as one that was cancelled.
+    #[test]
+    fn every_check_of_the_loops_ends_where_it_is_not_paid_for() {
+        let res = Resolution::default();
+        let far = square(-200., -200., 500.);
+        let apart = [
+            far.clone(),
+            lines(&long_ones(8, true)),
+            square(-150., -150., 5.),
+        ];
+        // The second and the third each meet the first at a corner of theirs on its side.
+        let tilted = |y: f64| {
+            let corners = [(-200., y), (-190., y - 5.), (-180., y), (-190., y + 5.)];
+            lines(&corners.map(|(a, b)| Point2::new(a, b)))
+        };
+        let mut cut = vec![Point2::new(-200., 60.), Point2::new(-200., 20.)];
+        cut.extend(
+            [(-200., -200.), (300., -200.), (300., 300.), (-200., 300.)]
+                .map(|(a, b)| Point2::new(a, b)),
+        );
+        let meeting = [lines(&cut), tilted(20.), tilted(60.)];
+        for (loops, pinched) in [(&apart, false), (&meeting, true)] {
+            let read = read_of(loops, pinched);
+            let free = nest(&read, res, &Stop::new(), &mut |_| Ok(())).unwrap();
+            assert_eq!(free.len(), 1);
+            assert_eq!(free[0].region.pinches().len(), if pinched { 2 } else { 0 });
+            // Stopped at ask `at`.
+            let until = |at: usize| {
+                let (stop, mut asked) = (Stop::new(), 0);
+                let made = nest(&read, res, &Stop::new(), &mut |_| {
+                    asked += 1;
+                    if asked == at {
+                        stop.set();
+                    }
+                    Ok(stop.check()?)
+                });
+                (made, asked)
+            };
+            let (made, all) = until(usize::MAX);
+            assert_eq!(format!("{made:?}"), format!("{:?}", Ok::<_, ()>(&free)));
+            assert!(all > 100, "{all}");
+            for at in 1..=all {
+                let (made, asked) = until(at);
+                assert_eq!(
+                    (made.unwrap_err().kind(), asked),
+                    (ErrorKind::Cancelled, at)
+                );
+            }
+        }
+    }
+
+    /// The caller who pays gets the regions of one who does not, or nothing.
+    #[test]
+    fn a_paid_region_is_the_same_or_none() {
+        let res = Resolution::default();
+        let corners = long_ones(32, true);
+        let at = |p: Point2| Point3::new(p.x, p.y, 0.);
+        let pieces: Vec<(Curve, Extent1d)> = lines(&corners)
+            .iter()
+            .map(|s| {
+                let (a, b) = (at(s.start()), at(s.end()));
+                let line = Line::through(a, b).unwrap();
+                (Curve::Line(line), Extent1d::new(0., 1.).unwrap())
+            })
+            .collect();
+        let on = |limit: u64, paid: bool| {
+            let regions = if paid {
+                regions_in_frame_paid
+            } else {
+                regions_in_frame
+            };
+            let mut budget = Budget::new(limit);
+            let made = regions(&pieces, &Frame::WORLD, res, &mut budget, &Stop::new());
+            (made, budget.used())
+        };
+        let ((free, reading), (made, price)) = (on(u64::MAX, false), on(u64::MAX, true));
+        assert!(made.is_ok(), "{made:?}");
+        assert_eq!(format!("{made:?}"), format!("{free:?}"));
+        let pairs = 32 * 31 / 2;
+        assert!(price > reading + 2 * pairs, "{reading}, {price}");
+        // The other's price is the reading alone, as before.
+        assert!(on(reading, false).0.is_ok() && on(price, true).0.is_ok());
+        for limit in [reading, reading + pairs, price - 1] {
+            let (made, used) = on(limit, true);
+            assert_eq!(made.unwrap_err().kind(), ErrorKind::Exhausted, "{limit}");
+            assert!(used > limit);
+        }
+    }
+
+    /// Ends that all meet at one point are as many pairs as their square: each is asked for before
+    /// it is kept, and the joining ends where one is not granted.
+    #[test]
+    fn the_ends_at_one_point_are_paid_for_as_they_are_found() {
+        let res = Resolution::default();
+        let on = |n: u32, most: u64| {
+            let mut points = Vec::new();
+            for i in 0..n {
+                let k = 10. * f64::from(i) + 10.;
+                points.extend([(0., 0.), (k, 1.), (k, 2.)].map(|(x, y)| Point2::new(x, y)));
+            }
+            let mut asked = 0;
+            let joined = join_until(&lines(&points), res, |_| {
+                asked += 1;
+                if asked > most { Err(()) } else { Ok(()) }
+            });
+            (joined.map(|j| j.unwrap().joins.len()), asked)
+        };
+        for n in [50, 100] {
+            // Two ends of each of the `n` loops; the two of one piece are never one pair.
+            let pairs = u64::from(n * (2 * n - 1));
+            let (joined, all) = on(n, u64::MAX);
+            assert_eq!(joined, Ok(3 * n as usize), "{n}");
+            assert!(
+                (pairs..pairs + 60 * u64::from(n)).contains(&all),
+                "{n}: {all}"
+            );
+            for most in [0, pairs / 2, all - 1] {
+                assert_eq!(on(n, most), (Err(()), most + 1), "{n}");
+            }
+        }
+    }
+
+    /// A chain is cut at each vertex it passes again, however many there are, without holding
+    /// every start against every other.
+    #[test]
+    fn a_chain_with_many_repeated_joints_is_cut_once_through() {
+        let mut before = 0;
+        for n in [500_u32, 1_000] {
+            // `n` triangles from one vertex, and then `n` vertices that are each passed twice.
+            let o = Point2::new(0., 0.);
+            let mut fan = Vec::new();
+            for i in 0..n {
+                let k = f64::from(i) + 1.;
+                // The zeros of one vertex may differ in sign.
+                let o = if i % 2 == 0 { o } else { Point2::new(-0., 0.) };
+                fan.extend([o, Point2::new(k, 1.), Point2::new(k, 2.)]);
+            }
+            let row = (0..2 * n)
+                .map(|i| Point2::new(f64::from(i % n), 7.))
+                .collect();
+            let row: Vec<Point2> = row;
+            for (points, pinches, loops, each) in [
+                (fan, vec![o], n, 3),
+                (row.clone(), row[..n as usize].to_vec(), 2 * n, 1),
+                // Passed twice, yet no pinch.
+                (row, Vec::new(), 1, 2 * n),
+            ] {
+                let segments = lines(&points);
+                let members = (0..segments.len())
+                    .map(|piece| crate::Member {
+                        piece,
+                        reversed: false,
+                    })
+                    .collect();
+                let whole = Chain {
+                    segments,
+                    members,
+                    closed: true,
+                };
+                let mut compared = 0_u64;
+                let cut = cut_at(whole.clone(), &pinches, || compared += 1);
+                assert_eq!(cut.len(), loops as usize);
+                assert!(cut.iter().all(|c| c.segments.len() == each as usize));
+                let again: Vec<Segment> = cut.into_iter().flat_map(|c| c.segments).collect();
+                assert_eq!(again, whole.segments);
+                // A sort's share of the starts, not their square.
+                assert!(compared < 20 * points.len() as u64, "{n}: {compared}");
+                before += compared;
+            }
+        }
+        assert!(before > 0);
+    }
 }

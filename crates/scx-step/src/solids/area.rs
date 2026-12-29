@@ -21,7 +21,7 @@ use scx_p21::error::{Counted, EntityCause, InvalidValue, Limit};
 use scx_p21::part42::geom::{Axis1, Surface, Swept};
 use scx_p21::part42::read::Reader;
 use scx_p21::{Exchange, P21Error, Param};
-use scx_planar::{CurveRegion, Segment, regions_in_frame};
+use scx_planar::{CurveRegion, Segment, regions_in_frame, regions_in_frame_paid};
 
 use crate::build::MAX_BOUNDS;
 use crate::curves::{self, Bound, MAX_CURVES};
@@ -417,13 +417,17 @@ impl Area {
             cause,
         };
         let res = cx.doc.resolution();
-        let mut found =
-            regions_in_frame(&drawn, &self.frame, res, work, cx.stop).map_err(|cause| {
-                if cause.kind() == ErrorKind::Cancelled {
-                    return BuildError::Cancelled;
-                }
-                fault(AreaFault::Curves(cause))
-            })?;
+        let regions = if self.priced {
+            regions_in_frame_paid
+        } else {
+            regions_in_frame
+        };
+        let mut found = regions(&drawn, &self.frame, res, work, cx.stop).map_err(|cause| {
+            if cause.kind() == ErrorKind::Cancelled {
+                return BuildError::Cancelled;
+            }
+            fault(AreaFault::Curves(cause))
+        })?;
         match (found.pop(), found.len()) {
             (Some(region), 0) => {
                 let loops = std::iter::once(region.region.outer()).chain(region.region.holes());

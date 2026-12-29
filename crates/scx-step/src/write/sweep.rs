@@ -119,7 +119,7 @@ mod tests {
     use std::f64::consts::TAU;
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-    use scx_brep::op::PlainCx;
+    use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings};
     use scx_brep::{Brep, Document};
     use scx_curve::Curve;
     use scx_num::budget::{Budget, Stop};
@@ -128,7 +128,7 @@ mod tests {
     use scx_p21::units::Units;
 
     use super::*;
-    use crate::write::geometry;
+    use crate::write::{Omitted, WriteOptions, geometry, write_bodies};
 
     /// An extrusion of the face with the one bound `#20`, and `more`.
     fn file(more: &str) -> Exchange {
@@ -393,5 +393,91 @@ ENDSEC;\nDATA;\n#9000=DIRECTION('',(0.,0.,1.));\nENDSEC;\nEND-ISO-10303-21;\n";
         // Once something was looked up it is as in one section.
         assert!(ex.get(9_000).is_some() && ex.sections.is_indexed());
         assert_eq!(tried(8), (true, price));
+    }
+
+    /// One loop of `n` long lines side by side whose boxes all meet where they run `askew`.
+    fn long_ones(n: u32, askew: bool) -> Exchange {
+        let l = f64::from(4 * n);
+        let mut at = Vec::new();
+        for i in 0..n {
+            let k = f64::from(i);
+            let mut ends = [(k, 2. * k), (l + k, l + 2. * k)];
+            if i % 2 == 1 {
+                ends.reverse();
+            }
+            at.extend(ends);
+        }
+        let k = f64::from(n - 1);
+        at.extend([(k - l, 2. * k - l), (-l, -l)]);
+        let (mut points, mut list) = (Vec::new(), Vec::new());
+        for (i, (x, y)) in at.into_iter().enumerate() {
+            let y = if askew { y } else { y - x };
+            points.push(format!(
+                "#{}=CARTESIAN_POINT('',({x:?},{y:?},0.));\n",
+                100 + i
+            ));
+            list.push(format!("#{}", 100 + i));
+        }
+        file(&format!(
+            "#20=POLY_LOOP('',({}));\n{}",
+            list.join(","),
+            points.concat()
+        ))
+    }
+
+    /// One simple loop can have as many pairs of boxes that meet as the square of its lines. Each
+    /// is paid for as it is found, so a grant that ends among them ends the trial there: the
+    /// ordinary file, to the byte, and why.
+    #[test]
+    fn the_pairs_of_one_loop_are_paid_for_as_they_are_found() {
+        let doc = Document::default();
+        let small = polygon(8);
+        let mut own = PlainCx::new();
+        let mut work = Budget::unlimited();
+        let body = solids::rebuild_sweep(&small, 8, 1e-5, &mut own.cx(&doc), &mut work).unwrap();
+        let mut before = 0;
+        for n in [128, 256] {
+            let pairs = u64::from(n * (n - 1) / 2);
+            let (level, ex) = (long_ones(n, false), long_ones(n, true));
+            let ((made, least), (askew, price)) =
+                (profile_of(&level, u64::MAX), profile_of(&ex, u64::MAX));
+            assert!(made.is_some() && askew.is_some());
+            // The loop is checked alone and as the region's: each time a pair is found and checked.
+            let more = price - least;
+            assert!(
+                (4 * pairs..12 * pairs).contains(&more),
+                "{n}: {least}, {more}"
+            );
+            assert!(before == 0 || more > 3 * before, "{n}: {before}, {more}");
+            before = more;
+            if n == 128 {
+                continue;
+            }
+
+            // Enough for all that comes before the pairs, not for finding each of them once.
+            let limit = 3 * pairs / 4;
+            assert!(least < limit, "{least}, {limit}");
+            let (made, used) = profile_of(&ex, limit);
+            assert_eq!((made.is_some(), used), (false, limit + 1), "{n}");
+
+            let context = crate::units::resolve(&ex, None, Some(Units::default())).unwrap();
+            let solid = Reader::new(&ex, context.units).solid(8).unwrap();
+            let sweep = Sweep {
+                source: SourceSolid { entity: 8, solid },
+                exchange: Arc::new(ex),
+                context,
+            };
+            let out = |opts: &WriteOptions| {
+                let (stop, mut scratch) = (Stop::new(), Scratch::default());
+                let settings = Settings::new().with_budget(limit);
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                write_bodies("part", &[Body::new("body", &body)], opts, &mut cx).unwrap()
+            };
+            let plain = WriteOptions::default().without_validation();
+            let got = out(&plain.clone().with_sweep(0, 0, sweep));
+            let cause = SweepCause::Unverified;
+            assert_eq!(got.omitted, [(0, Omitted::Sweep { body: 0, cause })]);
+            assert_eq!(got.into_parts().0.text, out(&plain).into_parts().0.text);
+        }
     }
 }
