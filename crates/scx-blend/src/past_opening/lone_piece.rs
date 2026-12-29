@@ -53,7 +53,7 @@ use super::{
     slot::Slot, support,
 };
 use crate::carry_on::{failed, stopped, stops};
-use crate::insert::{Blended, InsertError};
+use crate::insert::{Blended, InsertError, NoItems};
 use crate::plan::{Character, character};
 use crate::{Bend, BlendAsk, BlendOptions, Chamfer, Size};
 
@@ -2222,70 +2222,240 @@ fn bends_one_way(bends: &mut BTreeMap<FaceId, Bend>, wall: FaceId, bend: Bend) -
     *bends.entry(wall).or_insert(bend) == bend
 }
 
-/// Takes the pieces past the openings out of the history of edges that do not lie on them, and the
-/// picked ones out of that of edges that do. The filling makes one edge of the pick and the pieces past
-/// the openings, so each edge of the blend would come from all of them: a saved pick of the unpicked
-/// piece would find the blend's rails, or another piece (row `PF12132`).
-fn own_pieces(changes: &mut Changes, out: &Brep, body: &Brep, ends: &[LoneEnd]) {
-    for l in ends {
-        let Some(e) = body.edge(l.next) else { continue };
-        let [Some(a), Some(b)] = e
-            .ends()
-            .map(|v| body.vertex(v).map(scx_brep::Vertex::point))
-        else {
-            continue;
-        };
+/// The piece past an opening that nobody picked, as it lay in the part.
+struct Unpicked {
+    a: Point3,
+    run: Vec3,
+    near: f64,
+}
+
+impl Unpicked {
+    /// Whether the edge `id` of `out` lies on the piece.
+    fn holds(&self, out: &Brep, id: EdgeId) -> bool {
         // near the piece itself: a length on the way round by `p` would grow with its square
-        let run = b - a;
         let on = |p: Point3| {
-            let along = ((p - a).dot(run) / run.dot(run)).clamp(0.0, 1.0);
-            p.distance(a + run * along) <= l.near
+            let along = ((p - self.a).dot(self.run) / self.run.dot(self.run)).clamp(0.0, 1.0);
+            p.distance(self.a + self.run * along) <= self.near
         };
-        let own = |id: EdgeId| {
-            super::edge_middle(out, id).is_some_and(on)
-                && out.edge(id).is_some_and(|e| {
-                    let ends = e.ends().into_iter();
-                    ends.filter_map(|v| out.vertex(v)).all(|v| on(v.point()))
-                })
-        };
-        only_where(&mut changes.edges, l.next, own);
-        only_where(&mut changes.edges, l.edge, |id| !own(id));
+        super::edge_middle(out, id).is_some_and(on)
+            && out.edge(id).is_some_and(|e| {
+                let ends = e.ends().into_iter();
+                ends.filter_map(|v| out.vertex(v)).all(|v| on(v.point()))
+            })
     }
 }
 
-/// Leaves of the places `changes` give for the edge `of` those `holds` tells.
-fn only_where(
-    changes: &mut scx_brep::EntityChanges<EdgeId>,
-    of: EdgeId,
-    holds: impl Fn(EdgeId) -> bool,
-) {
-    let from = Origin::Edge(of);
-    for (id, os) in &mut changes.created {
-        if os.contains(from) && !holds(*id) {
-            *os = Origins::new(os.iter().copied().filter(|o| *o != from).collect());
+/// The edges at the openings, and where each may be found in the blended part: a piece nobody picked on
+/// itself, a picked one off each such piece it ends beside.
+struct Places {
+    pieces: Vec<Unpicked>,
+    /// By edge, each piece that tells of it and whether it is that piece.
+    of: BTreeMap<EdgeId, Vec<(usize, bool)>>,
+}
+
+impl Places {
+    fn read(
+        body: &Brep,
+        ends: &[LoneEnd],
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Self, InsertError> {
+        let mut places = Self {
+            pieces: Vec::with_capacity(ends.len()),
+            of: BTreeMap::new(),
+        };
+        for l in ends {
+            pay(1, budget, cx)?;
+            let Some(e) = body.edge(l.next) else { continue };
+            let [Some(a), Some(b)] = e
+                .ends()
+                .map(|v| body.vertex(v).map(scx_brep::Vertex::point))
+            else {
+                continue;
+            };
+            let i = places.pieces.len();
+            places.pieces.push(Unpicked {
+                a,
+                run: b - a,
+                near: l.near,
+            });
+            places.of.entry(l.next).or_default().push((i, true));
+            places.of.entry(l.edge).or_default().push((i, false));
+        }
+        Ok(places)
+    }
+
+    /// Whether the edge `id` of `out` may have come from `from`: yes of an edge not at an opening. A unit
+    /// is paid for each piece `id` is held against.
+    fn allow(
+        &self,
+        from: EdgeId,
+        (out, id): (&Brep, EdgeId),
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        for &(i, own) in self.of.get(&from).into_iter().flatten() {
+            pay(1, budget, cx)?;
+            if (self.pieces.get(i)).is_some_and(|p| p.holds(out, id) != own) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Those of `from` that `id` may have come from. A unit is paid for each, whether it is told of or not.
+    fn origins(
+        &self,
+        from: &[Origin],
+        at: (&Brep, EdgeId),
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Vec<Origin>, InsertError> {
+        let mut left = Vec::with_capacity(from.len());
+        for &o in from {
+            pay(1, budget, cx)?;
+            let allowed = match o {
+                Origin::Edge(e) => self.allow(e, at, budget, cx)?,
+                _ => true,
+            };
+            if allowed {
+                left.push(o);
+            }
+        }
+        Ok(left)
+    }
+}
+
+/// Gives each edge its own history back, once the openings are cut again. The filling makes one edge of the
+/// pick and the pieces past the openings, so each edge of the blend would come from all of them, and the
+/// one edge's name stays on whichever piece the cut leaves it: a saved pick of one would find another (row
+/// `PF12132`). So a piece that has another's name gets a new one first, and then each edge at an opening
+/// keeps only the places it may be found at ([`Places`]). `false` where the part with the new names does
+/// not finish.
+///
+/// # Errors
+///
+/// A spent budget or a stop: every entry of the edges' changes is paid for before it is read, each origin,
+/// absorbed edge and split piece in it too, and each look at where an edge lies.
+fn own_pieces(
+    done: &mut Done<NoItems>,
+    body: &Brep,
+    ends: &[LoneEnd],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let places = Places::read(body, ends, budget, cx)?;
+    let mut misnamed = Vec::new();
+    for &e in places.of.keys() {
+        pay(1, budget, cx)?;
+        if done.body.edge(e).is_some() && !places.allow(e, (&done.body, e), budget, cx)? {
+            misnamed.push(e);
         }
     }
-    for split in changes.split.iter_mut().filter(|s| s.from == of) {
-        split.pieces.retain(|p| holds(*p));
+    // perf: PF12132: one more edit of the part and its changes composed again, only where the one edge's
+    // name stayed on another piece
+    if !misnamed.is_empty() {
+        let Some((named, changes)) = named_anew(&done.body, &misnamed, budget, cx)? else {
+            return Ok(false);
+        };
+        done.changes = super::then(Some(core::mem::take(&mut done.changes)), changes, &named);
+        done.body = named;
     }
-    // one piece left is that edge with a new name, which its origin says
-    changes.split.retain(|s| s.from != of || s.pieces.len() > 1);
-    // it did not merge into an edge elsewhere: its name is gone, and what stands in its place, if
+    let (out, changes) = (&done.body, &mut done.changes.edges);
+    for (id, from) in &mut changes.created {
+        pay(1, budget, cx)?;
+        let left = places.origins(from.as_slice(), (out, *id), budget, cx)?;
+        if left.len() < from.as_slice().len() {
+            *from = Origins::new(left);
+        }
+    }
+    let mut splits = Vec::with_capacity(changes.split.len());
+    for mut split in core::mem::take(&mut changes.split) {
+        pay(1, budget, cx)?;
+        let mut left = Vec::with_capacity(split.pieces.len());
+        for p in split.pieces {
+            pay(1, budget, cx)?;
+            if places.allow(split.from, (out, p), budget, cx)? {
+                left.push(p);
+            }
+        }
+        // one piece left is that edge with a new name, which its origin says
+        if left.len() > 1 {
+            split.pieces = left;
+            splits.push(split);
+        }
+    }
+    changes.split = splits;
+    // an edge that did not merge into one elsewhere: its name is gone, and what stands in its place, if
     // anything does, names it as an origin
-    let mut gone = false;
-    for m in &mut changes.merged {
-        if (m.taken.contains(&from) || m.absorbed.contains(&of)) && !holds(m.survivor) {
-            m.taken.retain(|o| *o != from);
-            gone |= m.absorbed.contains(&of);
-            m.absorbed.retain(|a| *a != of);
+    let mut gone = BTreeSet::new();
+    let mut merges = Vec::with_capacity(changes.merged.len());
+    for mut m in core::mem::take(&mut changes.merged) {
+        pay(1, budget, cx)?;
+        let at = (out, m.survivor);
+        m.taken = places.origins(&m.taken, at, budget, cx)?;
+        let mut absorbed = Vec::with_capacity(m.absorbed.len());
+        for a in m.absorbed {
+            pay(1, budget, cx)?;
+            if places.allow(a, at, budget, cx)? {
+                absorbed.push(a);
+            } else {
+                gone.insert(a);
+            }
+        }
+        m.absorbed = absorbed;
+        if !(m.absorbed.is_empty() && m.taken.is_empty()) {
+            merges.push(m);
         }
     }
-    changes
-        .merged
-        .retain(|m| !(m.absorbed.is_empty() && m.taken.is_empty()));
-    if gone && let Err(at) = changes.removed.binary_search(&of) {
-        changes.removed.insert(at, of);
+    changes.merged = merges;
+    if !gone.is_empty() {
+        for &e in &changes.removed {
+            pay(1, budget, cx)?;
+            gone.insert(e);
+        }
+        changes.removed = gone.into_iter().collect();
     }
+    Ok(true)
+}
+
+/// `body` with each of `edges` under a new name, which comes from the old one; `None` where it does not
+/// finish.
+///
+/// # Errors
+///
+/// A spent budget or a stop: each use of a face beside such an edge is paid for.
+fn named_anew(
+    body: &Brep,
+    edges: &[EdgeId],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<(Brep, Changes)>, InsertError> {
+    let mut draft = body.edit();
+    for &old in edges {
+        pay(1, budget, cx)?;
+        let Some((geom, beside)) = draft.remove_edge(old) else {
+            continue;
+        };
+        let new = draft.add_edge(geom)?;
+        let faces: BTreeSet<FaceId> = beside.fins.iter().map(|f| f.face).collect();
+        for f in faces {
+            let uses = body.face(f).map_or(0, |f| f.uses().count());
+            pay(uses as u64, budget, cx)?;
+            draft.edit_face(f, |r| {
+                for u in r.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                    if u.edge == old {
+                        u.edge = new;
+                    }
+                }
+            });
+        }
+        if let Some(a) = draft.adjacency_mut(new) {
+            a.fins = beside.fins;
+        }
+        draft.derive(new, Origin::Edge(old))?;
+    }
+    Ok(draft.finish(cx.doc).ok())
 }
 
 /// [`beside_openings`] on a body whose faces about the openings are planes, cylinders and cones;
@@ -2446,12 +2616,19 @@ fn on_quadrics(
         mark,
     };
     match built(body, asks, opts, made, meter, cx) {
-        Ok(done) => Ok(done
-            .map(|mut d| {
-                own_pieces(&mut d.done.changes, &d.done.body, body, ends);
-                Some(d)
+        Ok(Some(mut d)) => {
+            let before = meter.used();
+            let named = own_pieces(&mut d.done, body, ends, &mut meter.budget, cx);
+            let spent = meter.used().saturating_sub(before);
+            cx.scratch.note_charged(spent);
+            d.done.report.work = d.done.report.work.saturating_add(spent);
+            Ok(if named? {
+                Ok(Some(d))
+            } else {
+                Err((edge, wall, BesideWhy::NotBuilt))
             })
-            .ok_or((edge, wall, BesideWhy::NotBuilt))),
+        }
+        Ok(None) => Ok(Err((edge, wall, BesideWhy::NotBuilt))),
         Err(InsertError::BesideOpening { edge, wall, why }) => Ok(Err((edge, wall, why))),
         Err(e) => Err(e),
     }
@@ -2862,6 +3039,84 @@ mod tests {
         assert!(long >= few + 4 * 3 * (more - edges), "{few} {long}");
         let (wide, _) = read(8, 4);
         assert!(wide >= 2 * few, "{few} {wide}");
+    }
+
+    /// Three pieces, the first and the last picked, the others under new names that each say they come from
+    /// all three, with changes that tell mostly of other edges. Each end, name, entry, origin, absorbed edge and split piece is paid for,
+    /// whether it is of an edge at an opening or not; one unit short nothing is given, nor at a late stop.
+    #[test]
+    fn each_entry_is_paid_for_as_the_pieces_get_their_names_back() {
+        use scx_brep::op::Report;
+        use scx_brep::{Merge, Split};
+
+        let body = bored(2, 1, 0);
+        let asks = every_other(&body, 2);
+        let mut unsure = Vec::new();
+        let ends = in_cx(|cx| {
+            let budget = &mut Budget::unlimited();
+            read_ends(&body, &asks, &mut Forms::default(), &mut unsure, budget, cx)
+        })
+        .unwrap();
+        assert_eq!(ends.len(), 2);
+        let (left, middle, right) = (asks[0].edges[0], ends[0].next, asks[0].edges[1]);
+        let (out, moved) = in_cx(|cx| {
+            let free = &mut Budget::unlimited();
+            let (out, _) = named_anew(&body, &[middle, right], free, cx)
+                .unwrap()
+                .unwrap();
+            let at = |x: f64| {
+                let on = Point3::new(x, 0.0, 20.0);
+                let near = |e: &scx_brep::Edge<'_>| {
+                    edge_middle(&out, e.id()).is_some_and(|m| m.distance(on) < 1.0)
+                };
+                out.edges().find(near).unwrap().id()
+            };
+            let (m, r) = (at(40.0), at(73.0));
+            (out, [m, r])
+        });
+        let far = |k: u32| EdgeId::from_raw(10_000 + k);
+        let changes = |others: u32| {
+            let mut c = Changes::default();
+            // all three were one edge once, and so say both new ones
+            let all = [left, middle, right].map(Origin::Edge).to_vec();
+            c.edges.created = moved.map(|e| (e, Origins::new(all.clone()))).to_vec();
+            c.edges.removed = vec![middle, right];
+            c.edges.removed.sort_unstable();
+            c.edges.split = vec![Split {
+                from: right,
+                pieces: moved.to_vec(),
+            }];
+            c.edges.merged = (0..others)
+                .map(|k| Merge {
+                    survivor: far(3 * k),
+                    absorbed: vec![far(3 * k + 1)],
+                    taken: vec![Origin::Edge(far(3 * k + 2))],
+                })
+                .collect();
+            c
+        };
+        let run = |others: u32| {
+            paid(|budget, cx| {
+                let made = changes(others);
+                let mut done = Done::new(out.clone(), made, Report::empty(0));
+                assert!(own_pieces(&mut done, &body, &ends, budget, cx)?);
+                Ok(done)
+            })
+        };
+        let (done, few) = run(0);
+        let edges = &done.changes.edges;
+        assert_eq!(edges.kept(middle), [moved[0]]);
+        assert_eq!(edges.kept(right), [moved[1]]);
+        // an entry, what it absorbed and what it took in, for each merge of other edges
+        assert_eq!(run(50).1, few + 3 * 50);
+
+        // a new name takes the edge as it stands
+        let placed = body.edge(right).unwrap().ends();
+        let (done, _) = paid(|budget, cx| named_anew(&body, &[right], budget, cx));
+        let (named, changes) = done.unwrap();
+        let kept = changes.edges.kept(right);
+        assert!(named.edge(right).is_none() && kept.len() == 1 && kept[0] != right);
+        assert_eq!(named.edge(kept[0]).unwrap().ends(), placed);
     }
 
     /// No piece lies past the edge at the length asked: each edge is paid before it is looked at.

@@ -110,6 +110,58 @@ fn right(
     assert_eq!(still, edge_at(&done.done.body, other), "{case}");
 }
 
+/// Each of the three pieces between two bores and beside them, picked alone, whichever bore was cut first.
+/// The first cut gives the pieces their names, and after the blend the middle one stood under the last one's:
+/// a saved pick of the last found it too (row `PF12132`). Each other piece is found as the one edge that lies
+/// where it lay, and the picked one only off both.
+#[test]
+fn each_piece_is_found_again_whichever_bore_was_cut_first() {
+    // the pieces' middles, each with how long its prism is to the bores' axes and how many it ends beside
+    let pieces = [
+        ([5.0, 0.0, 20.0], (16.0, 1.0)),
+        ([30.0, 0.0, 20.0], (27.0, 2.0)),
+        ([55.0, 0.0, 20.0], (17.0, 1.0)),
+    ];
+    let two = |first: f64, second: f64| {
+        move |along| Chamfer::Distances {
+            first: mm(first),
+            second: mm(second),
+            along,
+        }
+    };
+    let (far, near) = ((43.0, 0.35), (16.0, 0.65));
+    for order in [[far, near], [near, far]] {
+        let body = (order.iter()).fold(plain(), |b, &(x, seam)| bored(&b, x, -1.0, seam));
+        for (at, prism) in pieces {
+            for (x, z) in [(9.0, 11.0), (3.0, 5.5)] {
+                for proofs in MODES {
+                    let case = format!("{order:?}, {at:?}, {x} by {z}, {proofs:?}");
+                    let done = chamfered(&body, at, two(x, z), true, proofs).unwrap();
+                    takes(&case, &body, &done, [x, z], prism);
+                    let (out, changes) = (&done.done.body, &done.done.changes.edges);
+                    let others = pieces.iter().filter(|p| p.0 != at);
+                    let mut stay = Vec::new();
+                    for &(other, _) in others {
+                        let was = edge_at(&body, other);
+                        let there = edge_at(out, other);
+                        assert_eq!(changes.kept(was), [there], "{case}: {other:?}");
+                        let same = (span(&body, was).iter().zip(&span(out, there)))
+                            .all(|(a, b)| (a - b).abs() < 1e-9);
+                        assert!(same, "{case}: {other:?}");
+                        stay.push(there);
+                    }
+                    let picked = changes.kept(edge_at(&body, at));
+                    // the ends beside the bores say they come from it; an end on the bore's wall alone does not
+                    assert!(x < 8.0 || !picked.is_empty(), "{case}");
+                    for e in picked {
+                        assert!(out.edge(e).is_some() && !stay.contains(&e), "{case}: {e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Two distances either way round, a distance and an angle from either face, and two offsets, each past
 /// the bore (8 deep on the edge) or within it, from either piece, wherever the bore's seam lies. Before,
 /// each past the bore took both pieces and said nothing.
