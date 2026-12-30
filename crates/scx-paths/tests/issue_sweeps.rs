@@ -243,19 +243,36 @@ fn a_springs_outer_wall_moves_out() {
     wrong.done();
 }
 
-/// A coil made whole and made in two parts, their common part and their difference (#73). One
-/// turn; the issue has three as well.
+/// A coil made whole and made in two parts, their common part and their difference (#73): one
+/// turn from the x axis, and three that start at 200 degrees.
 #[test]
 fn a_coil_in_two_parts_is_the_whole_coil() {
+    coil_in_two_parts(0.0, 0.4, 1.0);
+}
+
+/// As [`a_coil_in_two_parts_is_the_whole_coil`].
+#[test]
+fn a_coil_of_three_turns_in_two_parts_is_the_whole_coil() {
+    coil_in_two_parts(200.0, 1.4, 3.0);
+}
+
+/// `turns` turns from `start` degrees on, the first part of them `first` long.
+fn coil_in_two_parts(start: f64, first: f64, turns: f64) {
     let mut wrong = Wrong::default();
     let k = Kit(Proofs::Sample);
     let s = [46.0, 54.0, -4.0, 4.0];
-    let whole = coil(k, s, [0.0, 0.0], 20.0, 1.0);
+    let whole = coil(k, s, [start, 0.0], 20.0, turns);
     let parts = k.union(
-        &coil(k, s, [0.0, 0.0], 20.0, 0.4),
-        &coil(k, s, [144.0, 8.0], 20.0, 0.6),
+        &coil(k, s, [start, 0.0], 20.0, first),
+        &coil(
+            k,
+            s,
+            [start + 360.0 * first, 20.0 * first],
+            20.0,
+            turns - first,
+        ),
     );
-    let want = 2.0 * PI * 50.0 * 64.0;
+    let want = 2.0 * PI * 50.0 * 64.0 * turns;
     let both = k.join(&whole, &parts, BooleanOp::Intersect);
     wrong.solid(("common part", k), both, (want, 1e-4), Some(6));
     match k.join(&whole, &parts, BooleanOp::Subtract) {
