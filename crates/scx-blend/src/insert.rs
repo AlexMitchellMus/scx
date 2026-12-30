@@ -3642,10 +3642,6 @@ pub(crate) fn step_within(
         // no style asked: the rule before D166, at its own cost, its ends recorded for the caller
         let before = cx.scratch.charged();
         let done = blend_unplaced(body, asks, opts, cx)?;
-        // a route may tell steps that it did not charge: they are spent all the same
-        let spent = cx.scratch.charged().saturating_sub(before);
-        cx.scratch
-            .note_charged(done.done.report.work.saturating_sub(spent));
         let mut done = placed_whole(body, asks, opts, done, before, cx)?;
         within_budget(before, cx)?;
         done.ends = crate::ends::records_as_before(body, asks, &done.made, cx.stop);

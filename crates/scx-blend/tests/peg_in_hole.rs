@@ -13,7 +13,7 @@ use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, KeepError, Size, blend};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
@@ -358,8 +358,15 @@ fn a_blend_over_a_peg_ends_where_its_budget_does() {
     let again = run(all).unwrap().done;
     assert_eq!(volume_of(&whole.body), volume_of(&again.body));
     for limit in (0..24).map(|k| all * k / 24).chain([all - 1]) {
-        let short = run(limit).unwrap_err();
-        assert_eq!(short.kind(), ErrorKind::Exhausted, "{limit}: {short}");
+        match run(limit) {
+            Err(short) => assert_eq!(short.kind(), ErrorKind::Exhausted, "{limit}: {short}"),
+            // only the look for the edges it cut may end short: the blend is made then, and says so
+            Ok(made) => {
+                assert_eq!(volume_of(&whole.body), volume_of(&made.done.body));
+                let unread = |w: &Warning| w.kind == WarningKind::BlendCutsUnread;
+                assert!(made.done.report.warnings.iter().any(unread), "{limit}");
+            }
+        }
     }
 }
 
