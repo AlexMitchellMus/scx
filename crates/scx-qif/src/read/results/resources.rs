@@ -101,7 +101,8 @@ pub(super) fn is_device(name: &str) -> bool {
 }
 
 /// Only XML white space may surround a link, a target number, a study's status word
-/// or a calibration date. The device and master strings keep even that white space.
+/// or a calibration date. The device and master strings keep even that white space, but for the
+/// device's name, a token.
 pub(super) fn is_exact(parent: &str, name: &str) -> bool {
     match parent {
         "MeasurementDeviceIds" | "ResultsIds" => name == "Id",

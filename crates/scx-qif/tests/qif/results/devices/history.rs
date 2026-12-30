@@ -199,6 +199,34 @@ fn identity_and_date_faults_stay_with_their_owner() {
     assert_eq!(b.issues, [DeviceIssue::Repeated("SerialNumber")]);
 }
 
+/// QIF 3.0 has `Name` as an xs:token and the other three as xs:string. A no-break space is no
+/// white space to either.
+#[test]
+fn a_name_is_a_token_and_the_numbers_stay_as_written() {
+    for (written, name) in [
+        ("  Bore gauge ", "Bore gauge"),
+        ("Bore\n\t gauge", "Bore gauge"),
+        ("&#9;Bore&#13;&#10;gauge", "Bore gauge"),
+        ("&#160;Bore&#160; gauge", "\u{a0}Bore\u{a0} gauge"),
+        ("Bore<!-- --> <![CDATA[ gauge ]]>", "Bore gauge"),
+        ("  ", ""),
+        ("", ""),
+    ] {
+        let fields = format!(
+            "<Name>{written}</Name><Manufacturer> A  B </Manufacturer>\
+             <ModelNumber>\tG</ModelNumber><SerialNumber>  </SerialNumber>"
+        );
+        let xml = document("", &[reading(61, FIRST, "")]).replace("<Name>D1</Name>", &fields);
+        let r = results(xml.as_bytes()).unwrap();
+        let gauge = &r.devices[&DeviceId(41)];
+        assert_eq!(gauge.name.as_deref(), Some(name), "{written:?}");
+        assert_eq!(gauge.manufacturer.as_deref(), Some(" A  B "));
+        assert_eq!(gauge.model_number.as_deref(), Some("\tG"));
+        assert_eq!(gauge.serial.as_deref(), Some("  "));
+        assert!(gauge.issues.is_empty(), "{written:?}: {:?}", gauge.issues);
+    }
+}
+
 #[test]
 fn the_list_count_never_allocates_or_selects_records() {
     for declared in [None, Some("bad"), Some("0"), Some("4294967295")] {

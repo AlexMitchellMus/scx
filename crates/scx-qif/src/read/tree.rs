@@ -359,8 +359,9 @@ impl<'a> Tree<'a> {
 /// four a plan can hold (QIF 3.0 `PlanType` and every type it leads to). The fixed plan token
 /// applies to an empty element, whereas a run of spaces alone is no token. Where one holds
 /// elements, as the outer of two `TextInstruction`, the space between them is none of these.
-/// The results reader marks device and master fields exact so their spelling survives
-/// without changing how a measured part's serial number is read.
+/// The results reader marks device and master fields exact so that the strings among them survive
+/// as written, without changing how a measured part's serial number is read. A device's `Name`
+/// is an xs:token and none of these.
 fn keep_spaces(node: &Node<'_>) -> bool {
     matches!(
         node.name,
@@ -371,11 +372,7 @@ fn keep_spaces(node: &Node<'_>) -> bool {
             | "OtherMeasureActionGroupFunction"
             | "OtherFileSpec"
             | "Description"
-    ) || (node.exact
-        && matches!(
-            node.name,
-            "Name" | "Manufacturer" | "ModelNumber" | "SerialNumber"
-        ))
+    ) || (node.exact && matches!(node.name, "Manufacturer" | "ModelNumber" | "SerialNumber"))
 }
 
 /// The attributes that are an xs:string: the names of a user's own attributes and the value of

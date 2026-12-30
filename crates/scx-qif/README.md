@@ -103,6 +103,15 @@ space may stand round a number. A bad entry leaves the other local links, value 
 verdict intact. Readings that share an item each get its list: past the limit on
 these copies, a reading has none and says so (`ResourceError::Limit`).
 
+`Results::devices` has each of these devices once, by its `DeviceId`: the kind, name,
+manufacturer, model and serial number, and its calibration records in file order. For
+gauge 41 with serial number `G-001`, look up `results.devices[&DeviceId(41)]`. The number 41
+means that gauge in this document only. A record whose date is missing or cannot be read
+keeps its place, and `Calibration::issues` says why. No record is chosen for a reading,
+and no dates are compared. A device whose number any second QIF element has is not in the
+table. Text beside the elements of a calibration list ends the read, as elsewhere in the
+device table.
+
 These reasons are given for links that a reading or its item asks for. A wrong or
 repeated number in a table that no link asks for, and a list's `n`, are not checked.
 Malformed XML, text beside elements and the reader's limits still end the read. The

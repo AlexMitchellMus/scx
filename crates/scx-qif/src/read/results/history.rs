@@ -2,6 +2,7 @@
 //! Device identity and calibration records (QIF 3.0 `QIFMeasurementResources`, issue 3476).
 
 use super::{At, is_date_time};
+use crate::read::tree::xml_space;
 
 /// The direct children of any kind of device that the results reader keeps.
 pub(super) fn device_field(name: &str) -> bool {
@@ -18,9 +19,10 @@ pub(super) fn device_field(name: &str) -> bool {
 pub struct MeasurementDevice {
     /// QIF element name, for example `CMM`.
     pub kind: String,
-    /// The required `Name`. A missing name is reported in [`Self::issues`].
+    /// The required `Name`, an `xs:token`: single spaces between its words and none round
+    /// them. A missing name is reported in [`Self::issues`].
     pub name: Option<String>,
-    /// The declared manufacturer.
+    /// The declared manufacturer. This and the numbers below are as written, spaces too.
     pub manufacturer: Option<String>,
     /// The manufacturer's model number.
     pub model_number: Option<String>,
@@ -114,6 +116,12 @@ fn text(
     Some(value.text().to_owned())
 }
 
+/// `value` as an `xs:token`, in which any run of XML's white space is one space.
+fn token(value: &str) -> String {
+    let words: Vec<_> = value.split(xml_space).filter(|w| !w.is_empty()).collect();
+    words.join(" ")
+}
+
 fn date(
     record: At<'_, '_>,
     name: &'static str,
@@ -164,7 +172,7 @@ impl MeasurementDevice {
         let mut issues = Vec::new();
         Self {
             kind: device.name().to_owned(),
-            name: text(device, "Name", true, &mut issues),
+            name: text(device, "Name", true, &mut issues).map(|name| token(&name)),
             manufacturer: text(device, "Manufacturer", false, &mut issues),
             model_number: text(device, "ModelNumber", false, &mut issues),
             serial: text(device, "SerialNumber", false, &mut issues),
