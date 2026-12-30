@@ -198,6 +198,73 @@ fn a_companion_the_long_way_round_a_rim_is_not_beside_the_place() {
     assert_eq!(left(rim(true, 0.5)), 2);
 }
 
+/// `g` as straight pieces through `points`, the first ending at the knot `u` of `[0, 2]` and the place at
+/// 2: another `u` runs the same way at another pace.
+fn paced(points: [[f64; 3]; 4], u: f64) -> (Curve, Extent1d) {
+    let knots = KnotVector::new(1, vec![0.0, 0.0, u, 2.0, 3.0, 3.0]).unwrap();
+    let curve = NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+    (Curve::Nurbs(Arc::new(curve)), over(0.0, 3.0))
+}
+
+/// An edge that passes the place twice: along the x axis from the corner, and before that down an arm
+/// from (0.03, 1) that ends 1.4e-5 over it. A companion that goes back round and down the arm is beside
+/// the edge all the way, and comes to the place, but has nothing beside the stretch that `g` runs along.
+/// The pace of `g` changes nothing.
+#[test]
+fn a_companion_on_another_arm_of_the_edge_is_not_beside_the_place() {
+    let round = |off: f64| {
+        [
+            [0.0, 0.0, 0.0],
+            [-2.0, 0.0, 0.0],
+            [-2.0, 1.0, 0.0],
+            [0.03, 1.0, 0.0],
+            [0.03, off, 0.0],
+            [0.7, 1.0, 0.0],
+        ]
+    };
+    let mut arms = round(1.4e-5).to_vec();
+    arms.reverse();
+    arms.push([2.0, 0.0, 0.0]);
+    let run = [
+        [0.0, 0.0, 0.0],
+        [3e-6, 1e-9, 0.0],
+        [0.03, 0.0, 0.0],
+        [0.7, -1.0, 0.0],
+    ];
+    for u in [3e-4, 0.5, 1.0, 1.9] {
+        let left = |h| left(chain(&arms), paced(run, u), 2.0, [5.0, 5.015], h);
+        assert_eq!(left(chain(&round(7e-6))), 2, "{u}");
+        assert_eq!(left(line([0.0; 3], [1.5, 0.0, 0.0])), 1, "{u}");
+    }
+}
+
+/// The same round a rim of radius 8, `g` a chord of 0.002 rad: a companion the long way round that ends
+/// 3e-6 before the place, or past it, is not beside it, and one the short way is, wherever the rim has
+/// its seam: at the corner, elsewhere, between the corner and the place, or at the place.
+#[test]
+fn a_companion_goes_the_same_way_round_a_rim_as_the_edge_that_leaves() {
+    let tau = core::f64::consts::TAU;
+    let turn = 0.002;
+    let at = |a: f64| [8.0 * fmath::cos(a), 8.0 * fmath::sin(a), 0.0];
+    let (w, p) = (at(0.0), at(turn));
+    let on = |l: f64| core::array::from_fn(|i| w[i] + l * (p[i] - w[i]));
+    let run = [w, on(1e-4), p, on(2.0)];
+    let arc = |down: bool, by: f64| (circle([0.0; 3], 8.0, Vec3::X, down), over(0.0, by));
+    for seam in [0.0, 1.0, 0.0007, turn] {
+        let rim = || {
+            let x = pt(at(seam)) - pt([0.0; 3]);
+            (circle([0.0; 3], 8.0, x, false), over(0.0, tau))
+        };
+        let s = [0.0, turn].map(|a: f64| (a - seam).rem_euclid(tau));
+        for u in [3e-4, 1.0, 1.9] {
+            let left = |h| left(rim(), paced(run, u), 2.0, s, h);
+            assert_eq!(left(arc(true, tau - turn - 4e-7)), 2, "{seam} {u}");
+            assert_eq!(left(arc(true, tau - 0.5 * turn)), 2, "{seam} {u}");
+            assert_eq!(left(arc(false, 0.5)), 1, "{seam} {u}");
+        }
+    }
+}
+
 /// The rim as a rational spline of `spans` spans, asked with a grant.
 fn asked_of_a_spline_rim(
     spans: usize,
@@ -222,12 +289,15 @@ fn asked_of_a_spline_rim(
             .fold(whole, |c, &u| c.insert_knot(u, 1).unwrap()),
     ));
     let (g, t) = (over_the_rim(), 4.0 * LEAN);
+    // the spline's own parameter at the place: it does not run at the arc's pace
+    let foot = rim.invert_within(g.0.point(t), None, &mut Budget::unlimited(), &Stop::new());
+    let at_place = foot.unwrap().foot().at;
     let (a, b) = (
         wires(&[(rim, over(0.0, tau))]),
         wires(&[g, (round, over(0.0, 0.5))]),
     );
     let mut budget = Budget::new(grant);
-    let given = contacts(&a, &b, t, [0.0, 2.0 * LEAN]);
+    let given = contacts(&a, &b, t, [0.0, at_place]);
     let left = without_meetings_before_leaving(Operands { a: &a, b: &b }, given, &mut budget, stop);
     (left.map(|kept| kept.len()), budget.used())
 }

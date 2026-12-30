@@ -27,13 +27,19 @@
 //! and `g` and not `h`, so the piece of `e` that `h` lies on was missing. An arc against a line states
 //! the same place as one touch.
 //!
-//! **The proof.** `g` is proved to run along `e` from `w` to that place, within the coincidence of the
-//! two edges ([`runs_along`]). `h` is proved to run along `e` from `w` to its other end, or as far as `e`
-//! goes, and on that very stretch it comes to the place, the way `g` does: so the whole piece of `e`
-//! from `w` to the place has both beside it. What is left out is the contact of `e` and `g` there, a cut
-//! of `e` that `h` doesn't have. `g` is not proved to run along `e` to its end: if it does after all, both
-//! lie on `e` and the cut parts nothing either. The two bounds are each to `e`; nothing is said of how
-//! far `g` and `h` are from each other.
+//! **The proof.** One stretch of `e` is asked for ([`Stretch`]): from the parameter of `w` on it to the
+//! place's, and on a closed `e` one way round or the other, through the seam where that is on the way. `g`
+//! from `w` to the place and `h` from `w` to its own point there are each proved to run along that very
+//! stretch: a path of parameter pairs that starts at `w` on both, ends at the place on both, never turns
+//! back and stays within the coincidence of the two edges ([`Curve::proved_along_paid`]). So the whole
+//! piece of `e` from `w` to the place has both beside it, and an edge that comes to the place over another
+//! arm of `e`, or round the other way, does not count. A proof that finds nothing leaves the place in.
+//!
+//! What is left out is the contact of `e` and `g` there, a cut of `e` that `h` doesn't have. Two more
+//! questions only keep places in: `h` must also run along `e` to its other end, or as far as `e` goes, and
+//! where `g` is found to do so too the place stays ([`runs_along`]). Not finding it says nothing of `g`: if
+//! it runs on along `e` after all, both lie on `e` and the cut parts nothing either. The bounds are each to
+//! `e`; nothing is said of how far `g` and `h` are from each other.
 //!
 //! **A seam of `e` before the place** is a vertex that both `g` and `h` pass within coincidence. Read on
 //! both, it made one edge of the two up to there, with four faces. By the same proof it is on `h` alone.
@@ -45,7 +51,7 @@
 //! Where `e` ends at the place, or before it and another edge of its body goes on, the place stays: a
 //! corner of that body is a place of its own.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_brep::{Edge, EdgeId, EdgeShape, Vertex, VertexId};
@@ -179,8 +185,41 @@ struct Meetings<'a> {
     walk: Walk,
     stars: BTreeMap<(Side, VertexId), Star>,
     // perf: listed at the first question, which few Booleans ask.
-    corners: Option<BTreeSet<(Side, VertexId, Under)>>,
+    corners: Option<BTreeMap<(Side, VertexId, Under), Vec<f64>>>,
     arcs: EdgeArcs,
+}
+
+/// A stretch of an edge between two of its parameters, straight on or through the seam of a closed edge:
+/// then it leaves the edge's interval at one end and comes in at the other.
+#[derive(Clone, Copy)]
+struct Stretch {
+    from: f64,
+    to: f64,
+    seam: Option<[f64; 2]>,
+}
+
+impl Stretch {
+    /// The stretches of an edge over `interval` from the parameter `from` to `to`: the one between them,
+    /// and on a closed edge the one the other way round.
+    fn between(
+        interval: &Extent1d,
+        closed: bool,
+        [from, to]: [f64; 2],
+    ) -> impl Iterator<Item = Self> {
+        let (lo, hi) = (interval.min(), interval.max());
+        // the seam is one place, named by the interval's start
+        let named = |s: f64| if closed && s == hi { lo } else { s };
+        let (from, to) = (named(from), named(to));
+        [[hi, lo], [lo, hi]].into_iter().filter_map(move |seam| {
+            let up = seam == [hi, lo];
+            let straight = if up { from < to } else { to < from };
+            (straight || closed).then_some(Self {
+                from,
+                to,
+                seam: (!straight).then_some(seam),
+            })
+        })
+    }
 }
 
 /// `contacts` without the places where an edge meets one it hasn't left yet since a corner on it
@@ -253,17 +292,18 @@ impl Meetings<'_> {
                     // pass one place: a foot for each edge at the corner, and no run is proved for
                     // any other.
                     self.walk.step(budget, stop)?;
-                    if self.passes((side, e), c, h, budget, stop)?
-                        && self.on_edge((other, w), (side, e), budget, stop)?
-                        && self.leaves_beside(
-                            (side, e),
-                            c,
-                            (g, [from, at_g]),
-                            (h, w),
-                            budget,
-                            stop,
-                        )?
-                    {
+                    if !self.passes((side, e), c, h, budget, stop)? {
+                        continue;
+                    }
+                    let corner = self.on_edge((other, w), (side, e), budget, stop)?;
+                    if self.leaves_beside(
+                        (side, e),
+                        (c, &corner),
+                        (g, [from, at_g]),
+                        (h, w),
+                        budget,
+                        stop,
+                    )? {
                         return Ok(true);
                     }
                 }
@@ -349,100 +389,169 @@ impl Meetings<'_> {
         )
     }
 
-    /// Whether a contact has the corner `w` of one side on the other side's edge `e`, or at its end.
+    /// Where the contacts have the corner `w` of one side on the other side's edge `e`: its parameters
+    /// there, and the end of `e` that `w` is at.
     fn on_edge(
         &mut self,
         (at, w): (Side, VertexId),
         (side, e): (Side, EdgeId),
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<bool, BooleanError> {
+    ) -> Result<Vec<f64>, BooleanError> {
         if self.corners.is_none() {
-            let mut corners = BTreeSet::new();
+            let mut corners = BTreeMap::<_, Vec<f64>>::new();
             for c in self.contacts {
                 self.walk.step(budget, stop)?;
                 for at in Side::BOTH {
                     let On::Vertex(w) = of(c, at).on else {
                         continue;
                     };
-                    let under = match (as_vertex(self.ops, at.other(), c), of(c, at.other()).on) {
-                        (Some(v), _) => Under::Vertex(v),
-                        (None, On::Edge { edge, .. }) => Under::Edge(edge),
-                        (None, On::Vertex(_) | On::Face { .. }) => continue,
-                    };
-                    corners.insert((at, w, under));
+                    let (under, t) =
+                        match (as_vertex(self.ops, at.other(), c), of(c, at.other()).on) {
+                            (Some(v), _) => (Under::Vertex(v), None),
+                            (None, On::Edge { edge, t }) => (Under::Edge(edge), Some(t)),
+                            (None, On::Vertex(_) | On::Face { .. }) => continue,
+                        };
+                    corners.entry((at, w, under)).or_default().extend(t);
                 }
             }
             self.corners = Some(corners);
         }
-        let ends = self
-            .ops
-            .of(side)
-            .edge(e)
-            .map(|e| e.ends().map(Under::Vertex));
-        Ok(self.corners.as_ref().is_some_and(|corners| {
-            ends.into_iter()
-                .flatten()
-                .chain([Under::Edge(e)])
-                .any(|under| corners.contains(&(at, w, under)))
-        }))
+        let (Some(corners), Some(edge)) = (&self.corners, self.ops.of(side).edge(e)) else {
+            return Ok(Vec::new());
+        };
+        let on = corners.get(&(at, w, Under::Edge(e)));
+        let mut found: Vec<f64> = on.into_iter().flatten().copied().collect();
+        let [a, b] = edge.ends();
+        // a closed edge's seam is one place
+        let at_end = ends(edge)
+            .take(if a == b { 1 } else { 2 })
+            .filter(|(v, _)| corners.contains_key(&(at, w, Under::Vertex(*v))));
+        found.extend(at_end.map(|(_, t)| t));
+        found.sort_by(f64::total_cmp);
+        found.dedup();
+        Ok(found)
     }
 
-    /// Whether the other side's `g` is proved to run along `side`'s edge `e` over the two parameters
-    /// and not to stay on it, and `h`, from the same corner `w`, is proved to stay and to come to the
-    /// place `c` on that stretch, the way `g` does.
+    /// Whether the other side's `g` and `h`, from the same corner `w`, are both proved to run along one
+    /// stretch of `side`'s edge `e`, from one of `w`'s parameters `corner` on it to the place `c`, `g`
+    /// between its two parameters, and only `h` is found to stay on `e`.
     fn leaves_beside(
         &self,
         (side, e): (Side, EdgeId),
-        c: &Contact,
+        (c, corner): (&Contact, &[f64]),
         (g, [from, to]): (Edge<'_>, [f64; 2]),
         (h, w): (Edge<'_>, VertexId),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, BooleanError> {
-        if !self.runs((side, e), g, [from, to], budget, stop)? {
+        let Some(rim) = self.ops.of(side).edge(e) else {
             return Ok(false);
+        };
+        let EdgeShape::Curve { interval, .. } = rim.shape() else {
+            return Ok(false);
+        };
+        let [a, b] = rim.ends();
+        let place = match of(c, side).on {
+            On::Edge { edge, t } if edge == e => t,
+            // a closed edge at its seam
+            _ => interval.min(),
+        };
+        for &start in corner {
+            for along in Stretch::between(interval, a == b, [start, place]) {
+                if self.follows((side, e), along, g, [from, to], budget, stop)?
+                    && self.goes_on_beside((side, e), (c, along), (h, w), budget, stop)?
+                {
+                    return Ok(self.stays((side, e), g, from, budget, stop)?.is_none());
+                }
+            }
         }
-        // Between the corner and the place, on `e`: round a closed edge there are two ways.
-        let (Some(rim), EdgeShape::Curve { curve, .. }) = (self.ops.of(side).edge(e), g.shape())
-        else {
-            return Ok(false);
-        };
-        let EdgeShape::Curve {
-            curve: along,
-            interval,
-        } = rim.shape()
-        else {
-            return Ok(false);
-        };
-        let middle = foot_within(
-            along,
-            interval,
-            curve.point(0.5 * (from + to)),
-            budget,
-            stop,
-        )
-        .map_err(|err| curve_failed(err, e, side))?;
-        let between = along.point(middle);
-        let reach = self.reach((side, e), h);
-        let mut on = false;
+        Ok(false)
+    }
+
+    /// Whether `h` is proved to run from its corner `w` along the stretch `along` of `side`'s edge `e` to
+    /// the place `c`, and to stay on `e` to its other end or as far as `e` goes.
+    fn goes_on_beside(
+        &self,
+        (side, e): (Side, EdgeId),
+        (c, along): (&Contact, Stretch),
+        (h, w): (Edge<'_>, VertexId),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, BooleanError> {
+        let (place, near) = (of(c, side).point, self.reach((side, e), h).max(c.reach));
         for (_, start) in ends(h).filter(|(v, _)| *v == w) {
             let Some(end) = self.stays((side, e), h, start, budget, stop)? else {
                 continue;
             };
-            let at = (of(c, side).point, reach.max(c.reach));
-            on = on
-                || comes_to(
-                    side.other(),
-                    h,
-                    [start, end],
-                    at,
-                    (between, reach),
-                    budget,
-                    stop,
-                )?;
+            let Some(proved) = Extent1d::new(start.min(end), start.max(end)) else {
+                continue;
+            };
+            let there = beside(side.other(), h, &proved, place, near, budget, stop)?;
+            if let Some(there) = there
+                && self.follows((side, e), along, h, [start, there], budget, stop)?
+            {
+                return Ok(true);
+            }
         }
-        Ok(on && self.stays((side, e), g, from, budget, stop)?.is_none())
+        Ok(false)
+    }
+
+    /// Whether `x`, an edge of the other side, is proved to run between its two parameters along the
+    /// stretch `along` of `side`'s edge `e`, the first at its start and the second at its end, within the
+    /// coincidence of the two edges: one path of parameter pairs, which never turns back, cut at the seam
+    /// where the stretch goes through it. The work is paid before it is done.
+    fn follows(
+        &self,
+        (side, e): (Side, EdgeId),
+        along: Stretch,
+        x: Edge<'_>,
+        [from, to]: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, BooleanError> {
+        let (
+            Some(EdgeShape::Curve {
+                curve: rim,
+                interval,
+            }),
+            EdgeShape::Curve { curve, .. },
+        ) = (self.ops.of(side).edge(e).map(Edge::shape), x.shape())
+        else {
+            return Ok(false);
+        };
+        let reach = self.reach((side, e), x);
+        let path = |[t0, t1]: [f64; 2], [s0, s1]: [f64; 2], budget: &mut Budget| {
+            // the feet that steer the path fall on the curve in closed form, where one is
+            if matches!(rim, Curve::Nurbs(_)) && !matches!(curve, Curve::Nurbs(_)) {
+                rim.proved_along_paid(curve, [s0, t0], [s1, t1], reach, budget, stop)
+            } else {
+                curve.proved_along_paid(rim, [t0, s0], [t1, s1], reach, budget, stop)
+            }
+            .map_err(|err| curve_failed(err, e, side))
+        };
+        let Some([out, back]) = along.seam else {
+            return path([from, to], [along.from, along.to], budget);
+        };
+        // A stretch from the seam or to it is one piece.
+        if along.from == out {
+            return path([from, to], [back, along.to], budget);
+        }
+        if along.from == back && along.to == back {
+            return path([from, to], [back, out], budget);
+        }
+        if along.to == back {
+            return path([from, to], [along.from, out], budget);
+        }
+        let Some(over) = Extent1d::new(from.min(to), from.max(to)) else {
+            return Ok(false);
+        };
+        let seam = rim.point(interval.min());
+        let Some(cut) = beside(side.other(), x, &over, seam, reach, budget, stop)? else {
+            return Ok(false);
+        };
+        Ok(path([from, cut], [along.from, out], budget)?
+            && path([cut, to], [back, along.to], budget)?)
     }
 
     /// Where `x`, an edge of the other side, is proved to run along `side`'s edge `e` to from its end at
@@ -538,30 +647,6 @@ fn ends(x: Edge<'_>) -> impl Iterator<Item = (VertexId, f64)> {
     };
     at.into_iter()
         .flat_map(move |at| x.ends().into_iter().zip(at))
-}
-
-/// Whether `h` over the stretch proved comes within its distance of `place`, and before that of
-/// `between`.
-fn comes_to(
-    of: Side,
-    h: Edge<'_>,
-    [start, end]: [f64; 2],
-    (place, near): (Point3, f64),
-    (between, reach): (Point3, f64),
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, BooleanError> {
-    let over = |s: f64| Extent1d::new(start.min(s), start.max(s));
-    let Some(proved) = over(end) else {
-        return Ok(false);
-    };
-    let Some(there) = beside(of, h, &proved, place, near, budget, stop)? else {
-        return Ok(false);
-    };
-    let Some(before) = over(there) else {
-        return Ok(false);
-    };
-    Ok(beside(of, h, &before, between, reach, budget, stop)?.is_some())
 }
 
 /// The parameter in `over` at which `x`, an edge of `side`, is nearest to `at`, where it is within

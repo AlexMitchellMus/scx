@@ -186,9 +186,10 @@ fn circumcircle(a: Point3, b: Point3, c: Point3) -> Option<(Point3, Vec3)> {
 fn pieces(n: &NurbsCurve<3>, over: Extent1d) -> impl Iterator<Item = Extent1d> + '_ {
     let mut lo = over.min();
     n.knot_vector()
-        .breakpoints()
+        .breakpoints_from(over.min())
         .map(|(u, _)| u)
-        .filter(move |&u| u > over.min() && u < over.max())
+        .skip_while(move |&u| u <= over.min())
+        .take_while(move |&u| u < over.max())
         .chain(core::iter::once(over.max()))
         .filter_map(move |hi| {
             let piece = if hi > lo { Extent1d::new(lo, hi) } else { None };
