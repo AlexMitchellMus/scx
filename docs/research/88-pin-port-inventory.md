@@ -179729,3 +179729,11 @@ A rim rounded wider than what is left of the wall above a boss's foot rolls off 
 - **Its work.** Each use of an edge or a face, each edge at a corner and each pole of the pick or a side stored as a spline is paid for before it is read, and the stop asked; both go on to the caller.
 - sampled: none. retries: none. slow-downs: at an end on a square wall, the wall's edges read once more. splits: none.
 - Tests: `run_on_past_a_step.rs`, `end_rule_run_on.rs`, `insert/ends_widening.rs` (a side of 32,769 poles).
+
+### PF12713 as built (12-30): small rounds of unlike radii at a corner whose walls lean unlike (#3437)
+
+- **Was:** where two rounds of unlike radii turn across a sharp edge, the shallower one's side rail ends where it meets the deeper round. `rail_on_cylinder` looked for that place by walking the rail in 64 equal steps and watching for a change of side. The rail crosses the deeper round in a stretch about as long as the radius. Where a step is longer than that (an edge of 30 has steps of 0.47, the rounds were 0.061 and 0.071) it was stepped over, and the corner was refused `blend_corner_solve`, "two rail ends are 0.012 mm apart". The length named is only how far apart the two rails reach the sharp edge. The limit goes with the edge's length: radii of 1.22 and 1.41 were refused so on edges of 600.
+- **Now:** a line's two meetings with a cylinder are the roots of a quadratic, already solved for a meeting past the rail's end (`past_end`, row `PF933`). `line_on_cylinder` takes the one nearest the rail's end inside the run as well. Any rail that is no line has its meetings isolated (`nearest_meeting`), as a circle's were. The walk is gone.
+- **Solidcore** asks its intersector for every crossing of the rail with the round's surface (`rail_crossings`, `fillet_geom/p4.rs`), so nothing is stepped over there.
+- **Warnings:** where the deeper round is crossed twice inside the run, the rail's end was recorded as sampled (`Owed::RailEnd`). It is now the closed form's, and that record is gone from such corners.
+- Tests: `small_unlike_rounds.rs`, `turn.rs` `a_line_meets_a_cylinder_nearest_its_end_however_long_it_is`. sampled: one site fewer. retries: none. slow-downs: none.
