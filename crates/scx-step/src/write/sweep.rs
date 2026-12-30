@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 
+use scx_num::budget::Budget;
+
 use super::{Body, Cx, Exchange, Header, Instance, Param, Solid, WriteError, Writer};
 use super::{nets, p42, r, s, topology};
 use crate::{Resolved, SourceSolid, solids};
@@ -40,6 +42,37 @@ pub enum SweepCause {
     Mismatch,
 }
 
+/// The record of the sweep `source` of the file `from`, which `context` is of, on what is left of
+/// `work`: the profile as a face, in mm and radians, and the solid named `name`.
+pub(super) fn record(
+    w: &mut Writer,
+    name: &str,
+    source: SourceSolid,
+    (from, context): (&Exchange, &Resolved),
+    uncertainty: f64,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+) -> Result<u64, SweepCause> {
+    use SweepCause::Unverified;
+
+    let (kind, along, size) = match source.solid {
+        Solid::Extruded {
+            direction, depth, ..
+        } => ("EXTRUDED_FACE_SOLID", p42::direction(w, direction), depth),
+        // Not the angle the source has written: a whole turn from a rounded degree is a hair
+        // off, and a reader could take that for a slit.
+        Solid::Revolved { axis, angle, .. } => ("REVOLVED_FACE_SOLID", p42::axis1(w, &axis), angle),
+        _ => return Err(SweepCause::NotSweep),
+    };
+    let along = along.map_err(|_| Unverified)?;
+    let sheet = solids::sweep_profile(from, source, context, cx, work).ok_or(Unverified)?;
+    let stopped = || cx.stop.is_set();
+    let face = topology::profile(w, &sheet, uncertainty, work, cx.stop, &stopped);
+    let face = face.ok_or(Unverified)?;
+    let item = Instance::simple(kind, vec![s(name), r(face), r(along), Param::Real(size)]);
+    w.add_distinct(item).map_err(|_| Unverified)
+}
+
 /// Try the entire construction in a fresh section. Only records made here
 /// are candidates for the output, never entity numbers or text from the input.
 fn trial(
@@ -48,39 +81,32 @@ fn trial(
     uncertainty: f64,
     cx: &mut Cx<'_>,
 ) -> Result<(Exchange, u64, super::Brep), SweepCause> {
-    use SweepCause::Unverified;
-
     let mut w = Writer::new();
     let mut work = cx.budget();
-    let (kind, along, size) = match sweep.source.solid {
-        Solid::Extruded {
-            direction, depth, ..
-        } => (
-            "EXTRUDED_FACE_SOLID",
-            p42::direction(&mut w, direction),
-            depth,
-        ),
-        // Not the angle the source has written: a whole turn from a rounded degree is a hair
-        // off, and a reader could take that for a slit.
-        Solid::Revolved { axis, angle, .. } => {
-            ("REVOLVED_FACE_SOLID", p42::axis1(&mut w, &axis), angle)
-        }
-        _ => return Err(SweepCause::NotSweep),
-    };
-    let along = along.map_err(|_| Unverified)?;
-    let sheet = solids::sweep_profile(&sweep.exchange, sweep.source, &sweep.context, cx, &mut work)
-        .ok_or(Unverified)?;
-    let stopped = || cx.stop.is_set();
-    let face = topology::profile(&mut w, &sheet, uncertainty, &mut work, cx.stop, &stopped)
-        .ok_or(Unverified)?;
-    let item = Instance::simple(kind, vec![s(name), r(face), r(along), Param::Real(size)]);
-    let id = w.add_distinct(item).map_err(|_| Unverified)?;
+    let from = (&*sweep.exchange, &sweep.context);
+    let id = record(&mut w, name, sweep.source, from, uncertainty, cx, &mut work)?;
     let ex = Exchange::new(Header::default(), w.finish(None));
-    let made = solids::rebuild_sweep(&ex, id, uncertainty, cx, &mut work).ok_or(Unverified)?;
-    Ok((ex, id, made))
+    let made = solids::rebuild_sweep(&ex, id, uncertainty, cx, &mut work);
+    Ok((ex, id, made.ok_or(SweepCause::Unverified)?))
 }
 
-/// Commit exactly the checked records, shifting only their local references.
+/// Commit exactly the checked records of `ex`, shifting only their local references: the number of
+/// its `#id` in the output.
+pub(super) fn commit(
+    w: &mut Writer,
+    ex: &Exchange,
+    id: u64,
+    cx: &Cx<'_>,
+) -> Result<u64, WriteError> {
+    let offset = w.len() as u64;
+    for (_, e) in ex.instances() {
+        super::scan::go_on(&|| cx.stop.is_set())?;
+        w.add_distinct(nets::shifted(e, offset)?)?;
+    }
+    Ok(offset + id)
+}
+
+/// The sweep in place of the faces of `body`, where it is that body to the bit.
 /// In particular no trial changes the numbering of a fallback file.
 pub(super) fn checked(
     w: &mut Writer,
@@ -106,12 +132,7 @@ pub(super) fn checked(
     if !made.same_content(body.body) {
         return Ok(Err(SweepCause::Mismatch));
     }
-    let offset = w.len() as u64;
-    for (_, e) in ex.instances() {
-        super::scan::go_on(&|| cx.stop.is_set())?;
-        w.add_distinct(nets::shifted(e, offset)?)?;
-    }
-    Ok(Ok(offset + id))
+    commit(w, &ex, id, cx).map(Ok)
 }
 
 #[cfg(test)]
@@ -122,7 +143,7 @@ mod tests {
     use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings};
     use scx_brep::{Brep, Document};
     use scx_curve::Curve;
-    use scx_num::budget::{Budget, Stop};
+    use scx_num::budget::Stop;
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_p21::part42::read::Reader;
     use scx_p21::units::Units;

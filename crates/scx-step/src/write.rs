@@ -90,6 +90,7 @@ mod scan;
 mod style;
 mod sweep;
 mod topology;
+mod tree;
 mod validation;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -134,6 +135,7 @@ pub use scan::{Scan, ScanCause, ScanChannel, Scanner};
 pub use style::{BadColour, Colour, OccurrenceStyle, StyleFault, style};
 pub use sweep::{Sweep, SweepCause};
 pub use topology::{Layout, Piece, Uncut, layout, sheet};
+pub use tree::{Tree, TreeCause};
 pub use validation::Validation;
 pub use validation::items::ItemValidation;
 pub use validation::meshes::MeshValidation;
@@ -221,6 +223,9 @@ pub struct WriteOptions {
     /// Sweeps requested by part and body index ([`Self::with_sweep`]). Empty by default.
     /// If both maps name the same body the primitive takes precedence.
     pub sweeps: BTreeMap<(usize, usize), Sweep>,
+    /// Trees of operations and copies requested by part and body index ([`Self::with_tree`]).
+    /// Empty by default. One of the maps above that names the same body takes precedence.
+    pub trees: BTreeMap<(usize, usize), Tree>,
     /// Surface looks on individual paths from the root, in addition to the parts' own
     /// colours. An invalid or conflicting assignment follows [`Self::unwritable`].
     pub occurrence_styles: Vec<OccurrenceStyle>,
@@ -283,6 +288,7 @@ impl Default for WriteOptions {
             face_names: Vec::new(),
             primitives: BTreeMap::new(),
             sweeps: BTreeMap::new(),
+            trees: BTreeMap::new(),
             occurrence_styles: Vec::new(),
             meshes: Vec::new(),
             scans: Vec::new(),
@@ -307,12 +313,13 @@ impl WriteOptions {
     #[must_use]
     pub fn with_primitive(mut self, part: usize, body: usize, solid: Solid) -> Self {
         self.sweeps.remove(&(part, body));
+        self.trees.remove(&(part, body));
         self.primitives.insert((part, body), solid);
         self
     }
 
     /// Ask for one `EXTRUDED_FACE_SOLID` or `REVOLVED_FACE_SOLID` in the part's frame,
-    /// replacing any previous sweep or primitive request for this body. The writer resolves
+    /// replacing any previous request of the kind for this body. The writer resolves
     /// the profile in the source file and rebuilds the proposed records in mm and radians.
     /// Unless the entire boundary agrees and no other records need it, the ordinary body
     /// is written and [`Omitted::Sweep`] says why, even under [`OnUnwritable::Refuse`].
@@ -320,7 +327,22 @@ impl WriteOptions {
     #[must_use]
     pub fn with_sweep(mut self, part: usize, body: usize, sweep: Sweep) -> Self {
         self.primitives.remove(&(part, body));
+        self.trees.remove(&(part, body));
         self.sweeps.insert((part, body), sweep);
+        self
+    }
+
+    /// Ask for the operations a body is made by as one `CSG_SOLID`, or for the copy it is as one
+    /// `SOLID_REPLICA`, in the part's frame, replacing any previous request of the kind for this
+    /// body. The writer writes each node of the tree in mm and radians and rebuilds the whole.
+    /// Unless the entire boundary agrees and no other records need it, the ordinary body is written
+    /// and [`Omitted::Tree`] says why, even under [`OnUnwritable::Refuse`]. The rebuild does all
+    /// operations again, on the budget of the body. Use only with readers known to take them.
+    #[must_use]
+    pub fn with_tree(mut self, part: usize, body: usize, tree: Tree) -> Self {
+        self.primitives.remove(&(part, body));
+        self.sweeps.remove(&(part, body));
+        self.trees.insert((part, body), tree);
         self
     }
 
@@ -685,8 +707,8 @@ pub struct Written {
     pub mesh_validation: Vec<MeshValidation>,
     /// What was left out and which written records depart from schema rules, each with the
     /// index of its part and why. The user attributes of all parts come first, then the
-    /// primitive and sweep requests for no body there is. Then, for a part, its other requests
-    /// ([`Omitted::Primitive`], [`Omitted::Sweep`]), its scans and meshes ([`Omitted::Scan`], [`Omitted::Mesh`]),
+    /// primitive, sweep and tree requests for no body there is. Then, for a part, its other requests
+    /// ([`Omitted::Primitive`], [`Omitted::Sweep`], [`Omitted::Tree`]), its scans and meshes ([`Omitted::Scan`], [`Omitted::Mesh`]),
     /// then that none of its PMI is ([`Omitted::WholePmi`]), then each
     /// record in the order the writer comes to them (datums, dimensions, datum targets,
     /// tolerances), the sets of datum targets that got smaller, the records in the file that do
@@ -757,6 +779,13 @@ pub enum Omitted {
         body: usize,
         /// Why the sweep could not replace the faces.
         cause: SweepCause,
+    },
+    /// A tree of operations or a copy left out of the file ([`WriteOptions::with_tree`]).
+    Tree {
+        /// Its index in the part.
+        body: usize,
+        /// Why it could not replace the faces.
+        cause: TreeCause,
     },
     /// A primitive that is not in the file ([`WriteOptions::with_primitive`]): the body is
     /// written by its faces.
@@ -1641,6 +1670,11 @@ fn instances(
         ))
     })?;
     omitted.extend(none);
+    let none: Vec<_> = primitive::gather(opts.trees.keys(), &stopped, |key @ &(part, body)| {
+        let cause = TreeCause::NotABody;
+        missing(key).then_some((part, Omitted::Tree { body, cause }))
+    })?;
+    omitted.extend(none);
     // The records and the edition before the first instance: the second states the protocol's
     // year. A record that does not write is out first, so that it asks for no edition.
     let refused = |part: usize, held: &pmi::Held<'_>| {
@@ -1823,7 +1857,7 @@ fn instances(
         .collect();
     // The bodies whose faces a name or a mesh stands on, gathered once for all the requests.
     let mut by_faces: BTreeSet<(usize, usize)> = BTreeSet::new();
-    if !opts.primitives.is_empty() || !opts.sweeps.is_empty() {
+    if !(opts.primitives.is_empty() && opts.sweeps.is_empty() && opts.trees.is_empty()) {
         let names = opts.face_names.iter().map(|n| (n.part, Some(n.body)));
         let meshes = opts.meshes.iter().map(|m| (m.part, m.body));
         by_faces = primitive::gather(names.chain(meshes), &|| cx.stop.is_set(), |(p, b)| {
@@ -1971,6 +2005,11 @@ fn instances(
                             || opts.item_validation.edges))
             };
             let sweep = opts.sweeps.get(&(pi, bi));
+            let tree = opts.trees.get(&(pi, bi));
+            if tree.is_some() && (sweep.is_some() || opts.primitives.contains_key(&(pi, bi))) {
+                let cause = TreeCause::AnotherRequested;
+                out.omitted.push((pi, Omitted::Tree { body: bi, cause }));
+            }
             let constructed = if let Some(solid) = opts.primitives.get(&(pi, bi)) {
                 if sweep.is_some() {
                     out.omitted.push((
@@ -1994,6 +2033,14 @@ fn instances(
                     Ok(id) => Some(id),
                     Err(cause) => {
                         out.omitted.push((pi, Omitted::Sweep { body: bi, cause }));
+                        None
+                    }
+                }
+            } else if let Some(request) = tree {
+                match tree::checked(&mut w, b, request, uncertainty, needs_boundary(), cx)? {
+                    Ok(id) => Some(id),
+                    Err(cause) => {
+                        out.omitted.push((pi, Omitted::Tree { body: bi, cause }));
                         None
                     }
                 }
