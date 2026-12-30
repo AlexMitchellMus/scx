@@ -118,6 +118,7 @@ mod cliff;
 mod cliff_and_same_end;
 mod cliff_joins;
 mod cliff_section_end;
+mod climbing_bore;
 mod closed_angle;
 mod closed_cliff;
 mod closed_end_cut;

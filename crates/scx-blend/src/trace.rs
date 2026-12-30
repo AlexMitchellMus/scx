@@ -2150,6 +2150,7 @@ fn ran_on_out(
             on,
             |e| ask.rims.is_asked(e),
             |v| (ask.e.at_vertex(ask.body, v)).is_some_and(|e| ask.rims.meets(e, v)),
+            |own, other| ask.rims.turned(own, other),
             budget,
             ask.stop,
         )

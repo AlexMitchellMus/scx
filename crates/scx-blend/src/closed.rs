@@ -333,6 +333,15 @@ impl<'a> Rims<'a> {
         self.chains.get(&e).map(|(c, k)| (&**c, *k))
     }
 
+    /// Whether the plan holds asked edges `a` and `b` in two chains (row `PF12455`): where they
+    /// meet it turns from one round to the other. `false` where it has not given their chains.
+    pub(crate) fn turned(&self, a: EdgeId, b: EdgeId) -> bool {
+        match (self.chains.get(&a), self.chains.get(&b)) {
+            (Some((a, _)), Some((b, _))) => !Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
     /// These rims for a plan run under the caller's `proofs` (row PF3742): its traces take
     /// the decision site `SampledTrace`'s fork under them.
     pub(crate) const fn under(mut self, proofs: Proofs) -> Self {
