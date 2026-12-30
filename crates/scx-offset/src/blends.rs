@@ -946,7 +946,7 @@ fn picked(
         Err(e)
             if e.spent()
                 || (is_blend(&e, BlendWhy::Supports)
-                    && cuts::rounds_edges(body, f, &flanks, cx)?)
+                    && cx.metered(balance, |cx| cuts::rounds_edges(body, f, &flanks, cx))?)
                 || (is_blend(&e, BlendWhy::Chain) && rounds_an_edge(body, f, &flanks, cx)?) =>
         {
             return Err(e);
@@ -972,7 +972,7 @@ fn picked(
         return Ok(None);
     }
     // The pin's `at_an_angle`, as `sampled` reads it; between pieces in one section of the round.
-    if split.contains(&f) && !cuts::rounds_edges(body, f, &flanks, cx)? {
+    if split.contains(&f) && !cx.metered(balance, |cx| cuts::rounds_edges(body, f, &flanks, cx))? {
         return Ok(None);
     }
     let mut normals = [Vec3::ZERO; 2];

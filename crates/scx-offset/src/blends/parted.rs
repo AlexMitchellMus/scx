@@ -32,8 +32,8 @@ use scx_num::units::{Length, Resolution};
 use scx_surface::{Cylinder, Surface, Torus, same_surface};
 
 use super::{
-    BlendWhy, Offset, OffsetError, PIN_TANGENCY_DEG, Route, feet, nets, normal_at, rail_middle,
-    unsupported,
+    BlendWhy, Offset, OffsetError, PIN_TANGENCY_DEG, Route, feet, nets, normal_at, onward,
+    rail_middle, unsupported,
 };
 use crate::faces::offset_surfaces;
 use crate::join::{counted, settled};
@@ -69,7 +69,8 @@ fn alike(body: &Brep) -> Option<Resolution> {
     Resolution::new(Length::from_mm(body.resolution().approx().mm() / 4.0))
 }
 
-/// A face and its box, which is read once: at a step for each of its edges, as it holds them all.
+/// A face and its box, which is read once: at a step for each of its edges and of its net's poles, as it
+/// holds them all.
 type Boxed<'b> = (Face<'b>, Option<Extent3d>);
 
 /// [`Boxed`], paid for before it is read.
@@ -81,6 +82,11 @@ fn boxed<'b>(
     for _ in face.uses() {
         feet::pay((&mut *balance, cx.stop))?;
         cx.scratch.note_charged(1);
+    }
+    if let Surface::Nurbs(net) = face.surface() {
+        let work = onward::poles(net);
+        cx.scratch.note_charged(work);
+        balance.charge(work).map_err(|_| OffsetError::Exhausted)?;
     }
     Ok((face, face.bounding_box()))
 }

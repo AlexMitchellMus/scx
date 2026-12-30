@@ -35,7 +35,8 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use super::{
-    Carried, Route, at_an_angle, middle_of, normal_at, parted, rail_normal, rules, unsupported,
+    Carried, Route, at_an_angle, feet, middle_of, normal_at, parted, rail_normal, rules,
+    unsupported,
 };
 use crate::error::{BlendWhy, OffsetError};
 
@@ -173,12 +174,12 @@ pub(super) fn picked(
 /// differ though the wall is one. A round's parameters run along it and across it, so another edge's
 /// place in that section has the first's parameter along and its own across.
 ///
-/// **Cost.** One walk of the edges of `f`, the stop polled at each; no search.
+/// **Cost.** A step for each use of the edges of `f`; no search.
 pub(super) fn rounds_edges(
     body: &Brep,
     f: FaceId,
     on: &BTreeSet<FaceId>,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<bool, OffsetError> {
     let Some(face) = body.face(f) else {
         return Ok(false);
@@ -186,8 +187,10 @@ pub(super) fn rounds_edges(
     let surface = face.surface();
     // the first edge's place, its normal, and whether the round runs along its first parameter there
     let mut first: Option<(Point2, Vec3, bool)> = None;
+    let mut balance = cx.budget();
     for u in face.uses() {
-        cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+        feet::pay((&mut balance, cx.stop))?;
+        cx.scratch.note_charged(1);
         if !u.edge().fins().any(|n| on.contains(&n.face)) {
             continue;
         }
