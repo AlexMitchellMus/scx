@@ -13,7 +13,9 @@ use core::f64::consts::TAU;
 use std::collections::BTreeMap;
 
 use scx_base::union_find::{join, root};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::fmath::atan2;
+use scx_num::interval::Ivl;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 
@@ -55,8 +57,8 @@ pub struct LinedWalks {
     pub places: Vec<Point2>,
 }
 
-/// The most pairs of a line with a side of the region, or with another line, that
-/// [`Region::walks_along`] holds against each other.
+/// The most pairs [`Region::walks_along`] takes: for `L` lines on a region of `S` sides they are
+/// `L (S + L)`, each line with every side and with every line, itself and both orders counted.
 pub const MAX_LINE_PAIRS: usize = 1 << 20;
 
 /// Why a face of a region cannot have the lines given drawn on it.
@@ -68,11 +70,15 @@ pub enum LinesFault {
     /// decided.
     NotHeld,
     /// Each line is held against every side and every other line, and that is more pairs than
-    /// [`MAX_LINE_PAIRS`].
+    /// [`MAX_LINE_PAIRS`], as they are counted there.
     TooMany {
         /// The pairs.
         pairs: usize,
     },
+    /// The budget ran out before that was done.
+    Exhausted(Exhausted),
+    /// The caller stopped it.
+    Stopped(Stopped),
     /// With this line they cut the region in two, or close a ring in it: more faces than one.
     Cut {
         /// The line.
@@ -89,8 +95,10 @@ impl core::fmt::Display for LinesFault {
             ),
             Self::TooMany { pairs } => write!(
                 f,
-                "{pairs} pairs of a line with a side or another line: at most {MAX_LINE_PAIRS} are held"
+                "{pairs} pairs of a line with a side or a line: at most {MAX_LINE_PAIRS} are held"
             ),
+            Self::Exhausted(e) => write!(f, "{e}"),
+            Self::Stopped(e) => write!(f, "{e}"),
             Self::Cut { line } => write!(f, "line {line} cuts the region in two"),
         }
     }
@@ -125,10 +133,30 @@ impl Region {
     /// from the one it came by. Where the boundary touches itself, at a pinch, there is a joint for
     /// each part of the region there, and a line belongs to the one it runs into.
     ///
+    /// It costs `budget` a unit for each pair of a line with a side or another line, and one for 64
+    /// distances between ends; `stop` is asked all through.
+    ///
     /// # Errors
     ///
     /// [`LinesFault`].
-    pub fn walks_along(&self, lines: &[InnerLine]) -> Result<LinedWalks, LinesFault> {
+    pub fn walks_along(
+        &self,
+        lines: &[InnerLine],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<LinedWalks, LinesFault> {
+        self.walks_paid(lines, &mut |work| {
+            stop.check().map_err(LinesFault::Stopped)?;
+            budget.charge(work).map_err(LinesFault::Exhausted)
+        })
+    }
+
+    /// [`Region::walks_along`], with `pay` given the units before each part of the work.
+    fn walks_paid(
+        &self,
+        lines: &[InnerLine],
+        pay: &mut impl FnMut(u64) -> Result<(), LinesFault>,
+    ) -> Result<LinedWalks, LinesFault> {
         // Each side: which it is, its walk, itself, and the sides after and before it there.
         let mut sides: Vec<Side> = Vec::new();
         let own = self.walks();
@@ -154,8 +182,10 @@ impl Region {
         }
         let only: Vec<Segment> = sides.iter().map(|s| s.segment).collect();
         let res = self.resolution().zone().mm();
-        let held = held_ends(&only, lines, res).filter(|_| self.holds_lines(lines));
-        let held = held.ok_or(LinesFault::NotHeld)?;
+        let held = held_ends(&only, lines, res, pay)?.ok_or(LinesFault::NotHeld)?;
+        if !self.holds_ends(&only, lines, &held, pay)? {
+            return Err(LinesFault::NotHeld);
+        }
 
         // Every joint is a node, by the side that starts there, and then every place inside. At a
         // pinch several start: a line is at the one whose part of the region it runs into.
@@ -165,13 +195,16 @@ impl Region {
         for (i, s) in sides.iter().enumerate() {
             joints.entry(bits(s.segment.start())).or_default().push(i);
         }
-        let joint = |at: Point2, way: Vec2| {
-            let [one] = joints.get(&bits(at))?[..] else {
-                let beside = |&i: &usize| Some((beside(&sides, i, way)?, i));
-                let all = joints.get(&bits(at))?.iter().filter_map(beside);
-                return all.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, i)| i);
-            };
-            Some(one)
+        let mut joint = |at: Point2, way: Vec2| {
+            let all = joints.get(&bits(at)).ok_or(LinesFault::NotHeld)?;
+            if let [one] = all[..] {
+                return Ok(one);
+            }
+            pay(all.len() as u64)?;
+            let beside = |&i: &usize| Some((beside(&sides, i, way)?, i));
+            let least = all.iter().filter_map(beside);
+            let least = least.min_by(|a, b| a.0.total_cmp(&b.0));
+            least.map(|(_, i)| i).ok_or(LinesFault::NotHeld)
         };
         let mut inside = BTreeMap::new();
         let mut places = Vec::new();
@@ -185,11 +218,10 @@ impl Region {
                 if k == places.len() {
                     places.push(e.at);
                 }
-                Some(sides.len() + k)
+                Ok(sides.len() + k)
             };
             let [a, b] = *two;
-            let [a, b] = [node(a, b), node(b, a)];
-            nodes.push([a.ok_or(LinesFault::NotHeld)?, b.ok_or(LinesFault::NotHeld)?]);
+            nodes.push([node(a, b)?, node(b, a)?]);
         }
 
         // Each walk is one tree, loops that touch being one, and each place another: a line within
@@ -322,14 +354,30 @@ fn outside(leaves: &Segment, arrives: Option<&Segment>) -> Vec2 {
     )
 }
 
-/// How far `p` lies from the straight stretch from `a` to `b`.
-fn off(p: Point2, [a, b]: [Point2; 2]) -> f64 {
-    let d = b - a;
-    let long = d.dot(d);
-    if long == 0.0 {
-        return p.distance(a);
+/// Whether `p` is proved nearer to the straight stretch from `a` to `b`, or to the place `a` where
+/// they are one, than `res`, each coordinate given being a float either way of what it stands for.
+///
+/// In intervals, the squares compared: a distance found as a float from a far end keeps the digits of
+/// that end alone (1.00001e-5 beside a side of 2^24 read as 0.99999e-5). What rounding leaves open is
+/// not nearer.
+fn nearer(p: Point2, [a, b]: [Point2; 2], res: f64) -> bool {
+    let given = |x: f64| Ivl::new(x.next_down(), x.next_up());
+    let way = |from: Point2, to: Point2| [given(to.x) - given(from.x), given(to.y) - given(from.y)];
+    let dot = |[x, y]: [Ivl; 2], [z, w]: [Ivl; 2]| x * z + y * w;
+    let (d, from_a, from_b) = (way(a, b), way(a, p), way(b, p));
+    let square = |[x, y]: [Ivl; 2]| x.square() + y.square();
+    let within = |far: Ivl| far.hi < Ivl::from(res).square().lo;
+    // The stretch holds its ends, and the foot of `p` where that is proved between them.
+    if within(square(from_a)) || within(square(from_b)) {
+        return true;
     }
-    p.distance(a + d * ((p - a).dot(d) / long).clamp(0.0, 1.0))
+    if !(dot(from_a, d).lo > 0.0 && dot(from_b, d).hi < 0.0) {
+        return false;
+    }
+    let [x, y] = d;
+    let [z, w] = from_a;
+    let long = square(d);
+    long.lo > 0.0 && within((z * y - w * x).square() / long)
 }
 
 /// The corners of a closed outline that are left, each with its neighbours, while the places where
@@ -366,12 +414,6 @@ impl Outline {
         }
     }
 
-    /// Whether `far`, a distance of `p` from something as near the origin, is less than the
-    /// resolution by more than it rounds.
-    fn thin(&self, far: f64, p: Point2) -> bool {
-        far + 16.0 * f64::EPSILON * (p.x.abs() + p.y.abs() + self.res) < self.res
-    }
-
     /// Takes corner `gone` out. The side to the next corner then starts at the one before it, and
     /// lies on `side`.
     fn drop(&mut self, gone: usize, side: Option<[Point2; 2]>) -> Option<()> {
@@ -396,7 +438,7 @@ impl Outline {
             let [a, next] = *self.beside.get(c)?;
             let last = if wide { next } else { c };
             let [_, b] = *self.beside.get(last)?;
-            if wide && (self.count < 4 || !self.thin(at(c)?.distance(at(last)?), at(c)?)) {
+            if wide && (self.count < 4 || !nearer(at(c)?, [at(last)?; 2], self.res)) {
                 return None;
             }
             let (to_a, to_b) = (at(c)?.distance(at(a)?), at(last)?.distance(at(b)?));
@@ -406,7 +448,7 @@ impl Outline {
             } else {
                 (b, *self.side.get(a)?)
             };
-            let back = to_a.min(to_b) > self.res && self.thin(off(at(near)?, across), at(near)?);
+            let back = to_a.min(to_b) > self.res && nearer(at(near)?, across, self.res);
             back.then_some((near, last, a, b, across))
         });
         let (near, last, a, b, across) = tip?;
@@ -416,7 +458,7 @@ impl Outline {
             self.drop(last, self.side.get(last).copied())?;
         }
         self.drop(c, Some(across))?;
-        if self.thin(self.at.get(a)?.distance(*self.at.get(b)?), *self.at.get(a)?) {
+        if nearer(*self.at.get(a)?, [*self.at.get(b)?; 2], self.res) {
             *self.same.get_mut(b)? = a;
             self.drop(b, self.side.get(b).copied())?;
         }
@@ -583,4 +625,43 @@ pub fn outline_region(
         })
     })?;
     Ok((region, lines))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stop set while the lines are held against each other ends it at the next part of the work,
+    /// wherever that is: among the ends of one name, the pairs, or before a ring is found.
+    #[test]
+    fn a_stop_ends_the_walks_inside_the_search() {
+        let corners = [(0., 0.), (10., 0.), (10., 10.), (0., 10.)].map(|(x, y)| Point2::new(x, y));
+        let (square, _) = outline_region(&corners, &[], Resolution::default()).unwrap();
+        let one = InnerLine {
+            ends: [Point2::new(2., 2.), Point2::new(3., 3.)],
+            names: [7, 7],
+            on_loop: [false; 2],
+            spread: 0.,
+        };
+        let lines = vec![one; 200];
+        let run = |last: usize| {
+            let mut calls = 0;
+            let found = square.walks_paid(&lines, &mut |_| {
+                calls += 1;
+                if calls == last {
+                    Err(LinesFault::Stopped(Stopped))
+                } else {
+                    Ok(())
+                }
+            });
+            (found, calls)
+        };
+        let (found, all) = run(usize::MAX);
+        assert_eq!(found, Err(LinesFault::Cut { line: 1 }));
+        // two sets of ends, asked from each of them; each line's sides, and the lines after it
+        assert!(all > 800, "{all}");
+        for last in (1..=all).step_by(37).chain([all]) {
+            assert_eq!(run(last), (Err(LinesFault::Stopped(Stopped)), last));
+        }
+    }
 }

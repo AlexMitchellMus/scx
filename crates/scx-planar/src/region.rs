@@ -4,6 +4,7 @@
 //! loop is.
 
 use core::convert::Infallible;
+use std::collections::BTreeMap;
 
 use scx_algo::box_tree::BoxTree;
 use scx_num::certified::Verdict;
@@ -87,62 +88,98 @@ pub(crate) struct End {
     pub(crate) joint: bool,
 }
 
+/// The distances asked between two calls of `pay` in [`held_ends`], and how many are one unit.
+const NEAR: usize = 1024;
+const NEAR_UNIT: u64 = 64;
+/// The pairs held against each other between two calls of `pay` in [`Region::holds_ends`], a unit each.
+const HELD: usize = 64;
+
 /// The ends of `lines` as [`Region::holds_lines`] holds them beside the region's segments
 /// `loops`, whatever order the lines are given in. The ends of one name that lie within `res` of
 /// each other, or through others of that name, are one: held at the loops' joint where one of them
 /// is on it, else at the least of their points, by x and then y. `None` where that is not one
 /// place: an end near two joints, or one further than `res` from where it would be held.
-pub(crate) fn held_ends(loops: &[Segment], lines: &[InnerLine], res: f64) -> Option<Vec<[End; 2]>> {
-    /// An end as given: where, its name, and the loops' joint it is on.
-    type Given = (Point2, u32, Option<Point2>);
+///
+/// Each end is held against each joint, and against the others of its name once.
+///
+/// # Errors
+///
+/// `pay`'s, asked before each [`NEAR`] distances.
+pub(crate) fn held_ends<E>(
+    loops: &[Segment],
+    lines: &[InnerLine],
+    res: f64,
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<Vec<[End; 2]>>, E> {
+    /// An end as given: where, the loops' joint it is on, and its place among the ends.
+    type Given = (Point2, Option<Point2>, usize);
     let near = |a: Point2, b: Point2| a.distance(b) <= res;
-    let given = |at: Point2, name: u32, on_loop: bool| -> Option<Given> {
-        let mut joints = loops
-            .iter()
-            .flat_map(|s| [s.start(), s.end()])
-            .filter(|&p| on_loop && near(p, at));
-        let joint = joints.next();
-        joints
-            .all(|p| Some(p) == joint)
-            .then_some((at, name, joint))
-    };
-    let mut all = Vec::with_capacity(lines.len());
-    for l in lines {
+    let mut names: BTreeMap<u32, Vec<Given>> = BTreeMap::new();
+    let ends = lines.iter().flat_map(|l| {
         let ([a, b], [m, n], [p, q]) = (l.ends, l.names, l.on_loop);
-        all.push([given(a, m, p)?, given(b, n, q)?]);
-    }
-    let held = |one: Given| -> Option<End> {
-        let mut cluster = vec![one];
-        let mut left: Vec<Given> = all.iter().flatten().copied().collect();
-        left.retain(|o| o.1 == one.1);
-        loop {
-            let (more, rest): (Vec<Given>, Vec<Given>) = left
-                .into_iter()
-                .partition(|o| cluster.iter().any(|c| near(c.0, o.0)));
-            if more.is_empty() {
-                break;
+        [(a, m, p), (b, n, q)]
+    });
+    for (i, (at, name, on_loop)) in ends.enumerate() {
+        let mut joint: Option<Point2> = None;
+        for some in loops.chunks(NEAR).filter(|_| on_loop) {
+            pay(2 * some.len() as u64 / NEAR_UNIT)?;
+            for p in some.iter().flat_map(|s| [s.start(), s.end()]) {
+                if near(p, at) && *joint.get_or_insert(p) != p {
+                    return Ok(None);
+                }
             }
-            cluster.extend(more);
-            left = rest;
         }
-        let least = |a: Point2, b: Point2| {
-            let order = a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y));
-            if order.is_gt() { b } else { a }
-        };
-        let mut joints = cluster.iter().filter_map(|o| o.2);
-        let at = match joints.next() {
-            Some(j) => joints.all(|k| k == j).then_some(j)?,
-            None => cluster.iter().map(|o| o.0).fold(one.0, least),
-        };
-        cluster.iter().all(|o| near(o.0, at)).then_some(End {
-            at,
-            name: one.1,
-            joint: one.2.is_some(),
-        })
+        names.entry(name).or_default().push((at, joint, i));
+    }
+    let mut held: Vec<Option<End>> = vec![None; 2 * lines.len()];
+    for (name, mut left) in names {
+        while let Some(first) = left.pop() {
+            // all that hang together with it, each asked once what is near it
+            let mut cluster = vec![first];
+            let mut asked = 0;
+            while let Some(&(from, ..)) = cluster.get(asked) {
+                asked += 1;
+                let mut rest = Vec::with_capacity(left.len());
+                for some in left.chunks(NEAR) {
+                    pay(some.len() as u64 / NEAR_UNIT)?;
+                    for &o in some {
+                        let to = if near(from, o.0) {
+                            &mut cluster
+                        } else {
+                            &mut rest
+                        };
+                        to.push(o);
+                    }
+                }
+                left = rest;
+            }
+            pay(cluster.len() as u64 / NEAR_UNIT)?;
+            let least = |a: Point2, b: Point2| {
+                let order = a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y));
+                if order.is_gt() { b } else { a }
+            };
+            let mut joints = cluster.iter().filter_map(|o| o.1);
+            let at = match joints.next() {
+                Some(j) if joints.all(|k| k == j) => j,
+                Some(_) => return Ok(None),
+                None => cluster.iter().map(|o| o.0).fold(first.0, least),
+            };
+            for (p, joint, i) in cluster {
+                if !near(p, at) {
+                    return Ok(None);
+                }
+                if let Some(end) = held.get_mut(i) {
+                    let joint = joint.is_some();
+                    *end = Some(End { at, name, joint });
+                }
+            }
+        }
+    }
+    let two = |two: &[Option<End>]| match *two {
+        [Some(a), Some(b)] => Some([a, b]),
+        _ => None,
     };
-    all.iter()
-        .map(|&[a, b]| Some([held(a)?, held(b)?]))
-        .collect()
+    Ok(held.chunks(2).map(two).collect())
 }
 
 /// A straight line drawn inside a region ([`Region::holds_lines`]), bounding nothing. It may
@@ -962,13 +999,34 @@ impl Region {
             .chain(&self.holes)
             .flat_map(|l| l.segments().iter().copied())
             .collect();
-        let Some(ends) = held_ends(&loops, lines, res) else {
+        let mut free = |_| Ok::<(), Infallible>(());
+        let Ok(ends) = held_ends(&loops, lines, res, &mut free);
+        let Some(ends) = ends else {
             return false;
         };
+        let Ok(held) = self.holds_ends(&loops, lines, &ends, &mut free);
+        held
+    }
+
+    /// [`Region::holds_lines`] with the `ends` that [`held_ends`] gave for the `lines` beside the
+    /// region's segments `loops`.
+    ///
+    /// # Errors
+    ///
+    /// `pay`'s, asked before each [`HELD`] pairs of a line with a segment or another line, a unit for
+    /// each.
+    pub(crate) fn holds_ends<E>(
+        &self,
+        loops: &[Segment],
+        lines: &[InnerLine],
+        ends: &[[End; 2]],
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let res = self.resolution.zone().mm();
         let held: Vec<([End; 2], Segment, f64)> = lines
             .iter()
             .zip(ends)
-            .map(|(l, two)| {
+            .map(|(l, &two)| {
                 let ([a, b], [from, to]) = (l.ends, two);
                 // past the rounding of the distances
                 let moved = from.at.distance(a).max(to.at.distance(b));
@@ -1001,23 +1059,38 @@ impl Region {
             let off = off + 8.0 * f64::EPSILON * size;
             contact(&Shape::new(&rest), &Shape::new(other), &[], off) == Contact::Apart
         };
-        held.iter().enumerate().all(|(i, (ends, line, off))| {
+        for (i, (ends, line, off)) in held.iter().enumerate() {
             let shared = |with: &dyn Fn(&End) -> bool| -> Vec<Point2> {
                 ends.iter().filter(|e| with(e)).map(|e| e.at).collect()
             };
-            loops.iter().all(|s| {
-                let on = shared(&|e| e.joint && (e.at == s.start() || e.at == s.end()));
-                apart(line, s, &on, *off) && clear(line, s, &on, *off)
-            }) && held.iter().skip(i + 1).all(|(others, other, more)| {
-                let one = |e: &End, o: &End| e.name == o.name && e.at == o.at;
-                let on = shared(&|e| others.iter().any(|o| one(e, o)));
-                let off = off + more;
-                // both ways round: the same answer whichever is given first
-                apart(line, other, &on, off)
-                    && clear(line, other, &on, off)
-                    && clear(other, line, &on, off)
-            }) && self.classify_within(line.point_at(0.5), res + off) == Ok(Place::Inside)
-        })
+            for some in loops.chunks(HELD) {
+                pay(some.len() as u64)?;
+                if !some.iter().all(|s| {
+                    let on = shared(&|e| e.joint && (e.at == s.start() || e.at == s.end()));
+                    apart(line, s, &on, *off) && clear(line, s, &on, *off)
+                }) {
+                    return Ok(false);
+                }
+            }
+            for some in held.get(i + 1..).unwrap_or_default().chunks(HELD) {
+                pay(some.len() as u64)?;
+                if !some.iter().all(|(others, other, more)| {
+                    let one = |e: &End, o: &End| e.name == o.name && e.at == o.at;
+                    let on = shared(&|e| others.iter().any(|o| one(e, o)));
+                    let off = off + more;
+                    // both ways round: the same answer whichever is given first
+                    apart(line, other, &on, off)
+                        && clear(line, other, &on, off)
+                        && clear(other, line, &on, off)
+                }) {
+                    return Ok(false);
+                }
+            }
+            if self.classify_within(line.point_at(0.5), res + off) != Ok(Place::Inside) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// [`Region::classify`] with the boundary band `r` in place of the region's resolution:

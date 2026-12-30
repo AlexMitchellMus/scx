@@ -10,6 +10,7 @@
     clippy::panic
 )]
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_planar::{
@@ -19,6 +20,17 @@ use scx_planar::{
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
+}
+
+/// [`Region::walks_along`] with nothing to end it.
+trait Along {
+    fn along(&self, lines: &[InnerLine]) -> Result<LinedWalks, LinesFault>;
+}
+
+impl Along for Region {
+    fn along(&self, lines: &[InnerLine]) -> Result<LinedWalks, LinesFault> {
+        self.walks_along(lines, &mut Budget::unlimited(), &Stop::new())
+    }
 }
 
 fn points(of: &[(f64, f64)]) -> Vec<Point2> {
@@ -85,7 +97,7 @@ fn a_closed_notch_is_a_line_from_the_side() {
                 let (region, lines) = read(&outline, &[]).unwrap();
                 assert_eq!(region.area(), 6000.);
                 assert_eq!(region.outer().segments().len(), 5);
-                let found = region.walks_along(&lines).unwrap();
+                let found = region.along(&lines).unwrap();
                 assert_eq!((found.walks.len(), found.places.len()), (1, 1));
                 let walk = walked(&region, &lines, &found);
                 assert_eq!(
@@ -125,7 +137,7 @@ fn a_bent_notch_and_a_slanted_mouth_are_lines_too() {
     ];
     let (region, lines) = read(&bent, &[]).unwrap();
     assert_eq!((region.area(), lines.len()), (6000., 2));
-    let found = region.walks_along(&lines).unwrap();
+    let found = region.along(&lines).unwrap();
     let walk = walked(&region, &lines, &found);
     assert_eq!(walk.len(), 1);
     assert_eq!(
@@ -148,7 +160,7 @@ fn a_bent_notch_and_a_slanted_mouth_are_lines_too() {
     assert_eq!(region.outer().segments().len(), 6);
     let ends = lines[0].ends;
     assert_eq!(ends.map(|e| (e.x, e.y)), [(10., 30.), (50., 30.)]);
-    region.walks_along(&lines).unwrap();
+    region.along(&lines).unwrap();
 }
 
 /// A hole closed whole onto one line is no hole: the line stands inside, a walk of its own. One
@@ -160,7 +172,7 @@ fn a_hole_closed_onto_a_line_is_that_line() {
     let (region, lines) = read(&plate, &[&shut]).unwrap();
     assert!(region.holes().is_empty());
     assert_eq!((lines.len(), lines[0].on_loop), (1, [false; 2]));
-    let found = region.walks_along(&lines).unwrap();
+    let found = region.along(&lines).unwrap();
     assert_eq!(found.walks.len(), 2);
     assert_eq!(found.places.len(), 2);
     assert!(matches!(found.walks[0][0], LinedStep::Segment(r) if r.in_loop == LoopId::Outer));
@@ -179,7 +191,7 @@ fn a_hole_closed_onto_a_line_is_that_line() {
     let (region, lines) = read(&plate, &[&shut.map(|(x, _)| (x, 50.)), &slot]).unwrap();
     assert_eq!((region.holes().len(), lines.len()), (1, 2));
     assert_eq!(region.area(), 5800.);
-    let found = region.walks_along(&lines).unwrap();
+    let found = region.along(&lines).unwrap();
     // the outer loop, the hole with its line, and the line alone
     assert_eq!(
         found.walks.iter().map(Vec::len).collect::<Vec<_>>(),
@@ -267,7 +279,7 @@ fn the_walk_keeps_the_region_on_its_left() {
         vec![on, high, low],
         vec![high, on, low],
     ] {
-        let found = square.walks_along(&lines).unwrap();
+        let found = square.along(&lines).unwrap();
         let walk = walked(&square, &lines, &found);
         assert_eq!(walk.len(), 1);
         // round the corner clockwise: the high one first, coming down the side x = 0
@@ -291,29 +303,26 @@ fn the_walk_keeps_the_region_on_its_left() {
     let hole = [(4., 4.), (4., 6.), (6., 6.), (6., 4.)];
     let (ring, _) = read(&plate, &[&hole]).unwrap();
     let bridge = line((0., 0.), (4., 4.), [0, 1], [true; 2]);
-    let found = ring.walks_along(&[bridge]).unwrap();
+    let found = ring.along(&[bridge]).unwrap();
     assert_eq!(walked(&ring, &[bridge], &found)[0].len(), 10);
     assert_eq!(found.walks.len(), 1);
     assert!(found.ends[0].iter().all(|e| matches!(e, LineEnd::Joint(_))));
     // a second one cuts the ring in two, as a line across the square does
     let second = line((10., 10.), (6., 6.), [2, 3], [true; 2]);
     assert_eq!(
-        ring.walks_along(&[bridge, second]),
+        ring.along(&[bridge, second]),
         Err(LinesFault::Cut { line: 1 })
     );
     let across = line((0., 0.), (10., 10.), [0, 1], [true; 2]);
-    assert_eq!(
-        square.walks_along(&[across]),
-        Err(LinesFault::Cut { line: 0 })
-    );
+    assert_eq!(square.along(&[across]), Err(LinesFault::Cut { line: 0 }));
     let out = line((0., 0.), (12., 5.), [0, 1], [true, false]);
-    assert_eq!(square.walks_along(&[out]), Err(LinesFault::NotHeld));
+    assert_eq!(square.along(&[out]), Err(LinesFault::NotHeld));
 
     let arms = [(8., 5.), (5., 8.), (2., 5.), (5., 2.)];
     let star: Vec<_> = (0..4)
         .map(|i| line((5., 5.), arms[i], [0, 1 + i as u32], [false; 2]))
         .collect();
-    let found = square.walks_along(&star).unwrap();
+    let found = square.along(&star).unwrap();
     let walk = walked(&square, &star, &found);
     assert_eq!(walk.len(), 2);
     let tips: Vec<_> = from(&walk[1], (8., 5.))
@@ -328,7 +337,7 @@ fn the_walk_keeps_the_region_on_its_left() {
     let seam = disc.start();
     let disc = Region::new(vec![disc], vec![], Resolution::default()).unwrap();
     let spoke = line((seam.x, seam.y), (0., 0.), [0, 1], [true, false]);
-    let found = disc.walks_along(&[spoke]).unwrap();
+    let found = disc.along(&[spoke]).unwrap();
     assert_eq!(found.walks.iter().map(Vec::len).collect::<Vec<_>>(), [3]);
 }
 
@@ -384,11 +393,39 @@ fn only_what_is_thinner_than_the_resolution_is_taken_out() {
                 let (region, lines) = got.unwrap_or_else(|e| panic!("{what}: {e:?}"));
                 assert_eq!(lines.len(), 1, "{what}");
                 assert!((region.area() - 6000.).abs() < 1e-5 * 60., "{what}");
-                region.walks_along(&lines).unwrap();
+                region.along(&lines).unwrap();
             } else if let Ok((region, lines)) = got {
                 assert!(lines.is_empty(), "{what}");
                 let open = 6000. - 25. * (mouth + end);
                 assert!((region.area() - open).abs() < 1e-9, "{what}");
+            }
+        }
+    }
+}
+
+/// The same beside a side whose far end is at 2^24, where a distance kept as a float from that end
+/// loses the last part in 1500 of the resolution: a corner 1.0001 of it from that side read as nearer.
+/// Another slit, which has the outline refused as it was given, changes nothing.
+#[test]
+fn a_width_beside_a_far_corner_is_measured_to_its_last_digits() {
+    let far = 16_777_216.0;
+    for (part, thin) in [(0.8, true), (1.0001, false), (1.001, false)] {
+        let d = part * 1e-5 / core::f64::consts::SQRT_2;
+        let wedge = [
+            (0., 0.),
+            (far, far),
+            (-1. - d, -1. + d),
+            (-11., 9.),
+            (far, far + 20.),
+            (far + 25., far - 5.),
+            (10., -10.),
+        ];
+        let slit = [(5., -5.), (6., -4.), (5., -5.)];
+        for (outline, other) in [(wedge.to_vec(), 0), ([&wedge[..], &slit].concat(), 1)] {
+            for outline in every_way(&outline) {
+                let what = format!("{part}: {outline:?}");
+                let (_, lines) = read(&outline, &[]).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert_eq!(lines.len(), other + usize::from(thin), "{what}");
             }
         }
     }
@@ -463,7 +500,7 @@ fn arms_that_meet_inside_are_each_a_line() {
         for turn in 0..lines.len() {
             let mut lines = lines.clone();
             lines.rotate_left(turn);
-            let found = region.walks_along(&lines).unwrap();
+            let found = region.along(&lines).unwrap();
             assert_eq!((found.walks.len(), found.walks[0].len()), (1, 5 + 8));
             walked(&region, &lines, &found);
         }
@@ -490,10 +527,7 @@ fn many_corners_and_many_lines() {
     assert_eq!((region.area(), lines.len()), (30_000., n));
     let pairs = n * (region.outer().segments().len() + n);
     assert!(pairs > MAX_LINE_PAIRS);
-    assert_eq!(
-        region.walks_along(&lines),
-        Err(LinesFault::TooMany { pairs })
-    );
+    assert_eq!(region.along(&lines), Err(LinesFault::TooMany { pairs }));
 
     let mut comb = vec![(0., 10.), (0., 0.)];
     for i in 1..=600 {
@@ -503,8 +537,56 @@ fn many_corners_and_many_lines() {
     comb.extend([(601., 0.), (601., 10.)]);
     let (region, lines) = read(&comb, &[]).unwrap();
     assert_eq!((region.area(), lines.len()), (6010., 600));
-    let found = region.walks_along(&lines).unwrap();
+    let found = region.along(&lines).unwrap();
     assert_eq!((found.walks.len(), found.walks[0].len()), (1, 604 + 1200));
+}
+
+/// The work is that of the pairs: many ends of one name are put together once, and what is found is
+/// used again. It is paid for, so a short budget ends it and a set stop does, also where the lines
+/// would be refused for a ring.
+#[test]
+fn many_lines_with_one_name_cost_their_pairs() {
+    let square = points(&[(0., 0.), (10., 0.), (10., 10.), (0., 10.)]);
+    let (square, _) = outline_region(&square, &[], Resolution::default()).unwrap();
+    let copies = |n: usize, names: [u32; 2]| {
+        let ends = [p(2., 2.), p(3., 3.)];
+        let one = InnerLine {
+            ends,
+            names,
+            on_loop: [false; 2],
+            spread: 0.,
+        };
+        vec![one; n]
+    };
+    let run = |lines: &[InnerLine], grant: u64| {
+        let mut budget = Budget::new(grant);
+        let found = square.walks_along(lines, &mut budget, &Stop::new());
+        (found, budget.used())
+    };
+    for names in [[7, 7], [7, 8]] {
+        let n = 256;
+        let (found, cost) = run(&copies(n, names), u64::MAX);
+        assert_eq!(found, Err(LinesFault::Cut { line: 1 }));
+        // each pair once, and the ends of a name against each other in units of 64
+        let pairs = (n * 4 + n * (n - 1) / 2) as u64;
+        assert!(pairs <= cost && cost <= pairs + pairs / 4, "{cost} {pairs}");
+        for grant in [0, 1, 1000, cost - 1] {
+            let (found, _) = run(&copies(n, names), grant);
+            assert!(matches!(found, Err(LinesFault::Exhausted(_))), "{found:?}");
+        }
+        assert_eq!(run(&copies(n, names), cost).0, found);
+    }
+    // the most lines that are taken on four sides, and one more
+    let (most, _) = run(&copies(1022, [7, 7]), 100);
+    assert!(matches!(most, Err(LinesFault::Exhausted(_))), "{most:?}");
+    let pairs = 1023 * (4 + 1023);
+    let (more, _) = run(&copies(1023, [7, 7]), 100);
+    assert_eq!(more, Err(LinesFault::TooMany { pairs }));
+
+    let stop = Stop::new();
+    stop.set();
+    let found = square.walks_along(&copies(2, [7, 7]), &mut Budget::unlimited(), &stop);
+    assert!(matches!(found, Err(LinesFault::Stopped(_))));
 }
 
 /// A hole of one place, or no longer than the resolution, is refused as [`Region::new`] refuses it,
@@ -552,7 +634,7 @@ fn a_line_at_a_pinch_goes_with_the_part_it_runs_into() {
         let region = Region::with_pinches(sides(&plate), holes, Resolution::default()).unwrap();
         assert_eq!((region.walks().len(), region.pinches().len()), (2, 2));
         // no line at all: the region's own walks
-        let found = region.walks_along(&[]).unwrap();
+        let found = region.along(&[]).unwrap();
         let own: Vec<Vec<_>> = region.walks();
         let own: Vec<Vec<_>> = own
             .iter()
@@ -591,7 +673,7 @@ fn a_line_at_a_pinch_goes_with_the_part_it_runs_into() {
             (vec![above, below], true, true),
             (vec![below, above], true, true),
         ] {
-            let found = region.walks_along(&lines).unwrap();
+            let found = region.along(&lines).unwrap();
             assert_eq!(found.walks.len(), 2);
             let walk = walked(&region, &lines, &found);
             assert_eq!(from(&walk[0], (0., 60.)), with(up, down), "{turn}");
@@ -599,7 +681,7 @@ fn a_line_at_a_pinch_goes_with_the_part_it_runs_into() {
 
         // from the pinch to the hole that stands alone, which is on the walk then
         let join = line((20., 20.), (60., 30.), [3, 4], [true; 2]);
-        let found = region.walks_along(&[join]).unwrap();
+        let found = region.along(&[join]).unwrap();
         assert_eq!((found.walks.len(), found.walks[0].len()), (1, 11 + 3 + 2));
         walked(&region, &[join], &found);
         // the plate and the holes that touch it are one walk: a line between them cuts the region
@@ -608,7 +690,7 @@ fn a_line_at_a_pinch_goes_with_the_part_it_runs_into() {
             line((30., 50.), (100., 60.), [3, 4], [true; 2]),
         ] {
             assert_eq!(
-                region.walks_along(&[cut]),
+                region.along(&[cut]),
                 Err(LinesFault::Cut { line: 0 }),
                 "{turn}"
             );

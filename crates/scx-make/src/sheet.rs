@@ -16,7 +16,7 @@ use scx_num::budget::Stop;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_nurbs::NurbsCurve;
-use scx_planar::{InnerLine, LineEnd, LinedStep, LoopId, Region, Segment};
+use scx_planar::{InnerLine, LineEnd, LinedStep, LinesFault, LoopId, Region, Segment};
 use scx_surface::{Plane, Surface};
 
 use crate::Made;
@@ -70,7 +70,9 @@ pub fn sheet(
 /// # Errors
 ///
 /// As [`sheet`], and [`Refusal::Lines`](crate::Refusal::Lines) for lines the region does not hold
-/// or that cut it in two.
+/// or that cut it in two, more of them than [`scx_planar::MAX_LINE_PAIRS`] allows, or that the budget
+/// of `cx` ran out over ([`MakeError::kind`] tells that one apart). A set stop ends it while they are
+/// held against each other too.
 pub fn sheet_with_lines(
     region: &Region,
     lines: &[InnerLine],
@@ -82,8 +84,11 @@ pub fn sheet_with_lines(
     check(core::slice::from_ref(region), doc.resolution())?;
     region.unpinched()?;
     let drawn = region
-        .walks_along(lines)
-        .map_err(|e| MakeError::Refused(Refusal::Lines(e)))?;
+        .walks_along(lines, &mut cx.budget(), cx.stop)
+        .map_err(|e| match e {
+            LinesFault::Stopped(e) => MakeError::Stopped(e),
+            e => MakeError::Refused(Refusal::Lines(e)),
+        })?;
     let lost = || MakeError::Defect(Defect::Interval);
     let place = Place::of(frame);
     let plane = Frame::new(place.at(Point2::new(0.0, 0.0), 0.0), *frame.z(), *frame.x())

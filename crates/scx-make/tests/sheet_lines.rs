@@ -9,12 +9,13 @@
     clippy::pedantic
 )]
 
-use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Finding, Scope, check};
 use scx_make::{MakeError, Refusal, sheet, sheet_with_lines};
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -218,5 +219,38 @@ fn with_no_lines_it_is_the_plain_sheet() {
         let lined = sheet_with_lines(&region, &[], &place, &mut pc.cx(&doc)).unwrap();
         let text = |b: &Brep| scx_record::write_text(b).unwrap();
         assert_eq!(text(&plain.body), text(&lined.body));
+    }
+}
+
+/// Holding the lines against each other is paid for from the caller's budget: one too short ends it,
+/// as such and as no refusal of the lines.
+#[test]
+fn a_short_budget_ends_the_sheet_by_name() {
+    let doc = Document::default();
+    let plate = points(&[(0., 0.), (100., 0.), (100., 60.), (0., 60.)]);
+    let (region, _) = outline_region(&plate, &[], doc.resolution()).unwrap();
+    let lines: Vec<_> = (1..=30)
+        .map(|i| InnerLine {
+            ends: [
+                Point2::new(f64::from(i), 10.),
+                Point2::new(f64::from(i), 20.),
+            ],
+            names: [2 * i as u32, 2 * i as u32 + 1],
+            on_loop: [false; 2],
+            spread: 0.,
+        })
+        .collect();
+    let settings = Settings::default();
+    // 30 lines on four sides, and the pairs of them
+    for (grant, enough) in [(120 + 434, false), (120 + 435, true)] {
+        let mut scratch = Scratch::new();
+        let settings = settings.with_budget(grant);
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = sheet_with_lines(&region, &lines, &places()[0], &mut cx);
+        match made {
+            Ok(_) => assert!(enough),
+            Err(e) => assert!(!enough && e.kind() == ErrorKind::Exhausted, "{e:?}"),
+        }
     }
 }

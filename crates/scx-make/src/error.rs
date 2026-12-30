@@ -584,6 +584,8 @@ impl MakeError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(Refusal::Screw(ScrewFault::Meeting(e))) => e.kind(),
+            Self::Refused(Refusal::Lines(LinesFault::Exhausted(e))) => e.kind(),
+            Self::Refused(Refusal::Lines(LinesFault::Stopped(e))) | Self::Stopped(e) => e.kind(),
             Self::Unsupported(
                 Unsupported::EndsJoin(e) | Unsupported::SkinHole(e) | Unsupported::CornerJoin(e),
             ) => e.kind(),
@@ -618,7 +620,6 @@ impl MakeError {
                 Defect::Surface(SurfaceError::Stopped) | Defect::Curve(CurveError::Stopped),
             ) => ErrorKind::Cancelled,
             Self::Defect(_) => ErrorKind::Defect,
-            Self::Stopped(e) => e.kind(),
             Self::Loft(e) => e.kind(),
         }
     }
