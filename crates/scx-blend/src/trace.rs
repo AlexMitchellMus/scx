@@ -57,6 +57,7 @@ mod ball_regular;
 mod centre;
 #[cfg(test)]
 pub(crate) use centre::{sets_the_stop, stops_after};
+mod dips;
 mod end_ball;
 mod joined_run;
 mod neighbour;
@@ -312,8 +313,8 @@ pub struct Run {
     /// Per support, the axis and length of the seam it is unrolled across ([`crate::unroll`]):
     /// a group joined on from the run goes on along those copies (row `PF9123`).
     unrolled: [Option<(ParamAxis, f64)>; 2],
-    /// [`Run::held`].
-    held: Vec<FaceId>,
+    /// [`Run::held`] and [`Run::places`].
+    held: HeldFeet,
     /// The proofs it was traced under ([`Run::proofs`]).
     proofs: Proofs,
     /// [`Run::stops`].
@@ -786,8 +787,16 @@ impl Run {
     /// grazing rule), and those across an edge that a rail of any blend may cross unseen in a cell
     /// at the exit search's last depth ([`Tracer::rim_unseen`], row PF11161). The feet between the
     /// places read are not told to clear those walls, so the finished body is asked (row PF11295).
-    pub(crate) fn held(&self) -> &[FaceId] {
-        &self.held
+    pub(crate) const fn held(&self) -> &BTreeSet<FaceId> {
+        &self.held.walls
+    }
+
+    /// [`Owed::ExitSamples`], where a stretch of a rail past the face's edges was let be on places
+    /// that are all held at one, not bounded between them ([`Tracer::dips`], row `PF12016`): what the
+    /// faces built from the run record, those of a closed form too. `None` where every such stretch
+    /// was bounded.
+    pub(crate) const fn places(&self) -> Option<Owed> {
+        self.held.places
     }
 
     /// Everything its trace owes: what it is sampled for, its exits, its spine, and what it was
@@ -4114,11 +4123,13 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
     };
     // row PF2664: a lone edge starts a quarter in only where its middle's foot is off its
     // face by more than the tolerance; row PF5487: at a corner of the blend, or where the
-    // foot is behind a curved end face at one of its ends ([`off_past_an_end`])
+    // foot is behind a curved end face at one of its ends ([`off_past_an_end`]); row PF12016: where
+    // a held chamfer is off over a smooth edge between two places on its faces ([`over_and_back`])
     let lone_off = match &middle {
         Err(TraceError::StartsOutside { face, .. }) if lone(n, ask.joins) => {
-            (ask.cornered || off_past_an_end(ask, *face, budget)?)
-                && !middle_on_boundary(ask, *face, budget)?
+            ((ask.cornered || off_past_an_end(ask, *face, budget)?)
+                && !middle_on_boundary(ask, *face, budget)?)
+                || over_and_back(ask, *face, budget)?
         }
         _ => false,
     };
@@ -5264,9 +5275,49 @@ fn off_over_smooth(
         return Ok(false);
     };
     match edge_within(ask.body, face, foot, f64::INFINITY, budget, ask.stop)? {
-        Some(x) if !ask.e.covers(x) => crate::chain::smooth_seam(ask.body, x, budget, ask.stop),
+        Some(x) if !ask.e.covers(x) => {
+            match crate::chain::smooth_seam(ask.body, x, budget, ask.stop) {
+                // a sheet's own boundary: nothing to roll over
+                Err(TraceError::NotTwoFaces { .. }) => Ok(false),
+                r => r,
+            }
+        }
         _ => Ok(false),
     }
+}
+
+/// Row `PF12016`: whether a chamfer held from a lone edge is off a face over a smooth edge at the
+/// edge's middle ([`off_over_smooth`]) and stands on both its faces a quarter in from either end
+/// ([`lone_starts`]): it runs over that edge and back. A round's run starts at an end then
+/// ([`end_on_faces`]); a chamfer's is dropped there, as off the first face it asks about
+/// (`marched_with` in [`run`], row PF11284), so both faces are asked, `face` first.
+fn over_and_back(
+    ask: &LinkAsk<'_, '_>,
+    face: FaceId,
+    budget: &mut Budget,
+) -> Result<bool, TraceError> {
+    if !ask.size.held_law(ask.section) {
+        return Ok(false);
+    }
+    let Some(faces) = ask.m.reading.as_ref().ok().map(|r| r.faces) else {
+        return Ok(false);
+    };
+    let other = faces.into_iter().find(|f| *f != face);
+    if !off_over_smooth(ask, face, budget)?
+        && !other.map_or(Ok(false), |f| off_over_smooth(ask, f, budget))?
+    {
+        return Ok(false);
+    }
+    let (_, tv) = ask.e.curve(ask.body)?;
+    for t in lone_starts(tv) {
+        budget.charge(1)?;
+        match ask.run_with::<FirstStation>(Some(t), false, [None; 2], false, budget) {
+            Ok(()) => {}
+            Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+            Err(_) => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 /// Whether a link is a chain of one open edge (row `PF2602`): no join at either end.
@@ -5283,7 +5334,8 @@ fn lone(n: usize, joins: [Option<VertexId>; 2]) -> bool {
 /// at both quarters stays off ([`crate::Overflow::Off`]); the ends themselves are not tried,
 /// as at an open end of a longer chain (`starts`). Only a lone edge ending at a corner of the
 /// blend ([`Chain::is_cornered`]), or whose middle's foot is behind a curved end face at one
-/// of its ends (row PF5487, [`off_past_an_end`]), starts so: a lone edge whose two ends run
+/// of its ends (row PF5487, [`off_past_an_end`]), or a chamfer off over a smooth edge between
+/// (row PF12016, a plate's edge over the round at a boss's foot), starts so: a lone edge whose two ends run
 /// out keeps the plan past the face, which builds the #851 arc round alone at the wall's full height (r
 /// 10, `851-fillet-arc-top-edge-full-wall-height`) where the quarter's run-out end refuses
 /// it, and refuses the rounds too large for the cone wall and the open seam's boss at main's
@@ -5971,6 +6023,15 @@ enum AfterExit {
     ByEdge,
 }
 
+/// Where the feet of a run's rails were held at an edge of their face.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct HeldFeet {
+    /// [`Run::held`].
+    walls: BTreeSet<FaceId>,
+    /// [`Run::places`].
+    places: Option<Owed>,
+}
+
 struct Tracer<'a> {
     body: &'a Brep,
     edge: LinkEdge<'a>,
@@ -5978,9 +6039,8 @@ struct Tracer<'a> {
     blend: Blend,
     edge_t: [f64; 2],
     tol: f64,
-    /// The walls a chamfer's feet were held at ([`Run::held`]), one list for the tracers made
-    /// of one another.
-    held: Arc<Mutex<BTreeSet<FaceId>>>,
+    /// Where feet were held, one list for the tracers made of one another.
+    held: Arc<Mutex<HeldFeet>>,
     /// The asked size's scale, for the knife-edge rule on a boundary edge at a join.
     scale: f64,
     /// The joint a span with an end at its parameter owes (a [`RailJoint`]'s side of it),
@@ -8954,7 +9014,10 @@ fn run<R: Reach>(
                 rails: m.rails,
                 ends: m.ends,
                 exact: m.exact,
-                held: m.closed.held.clone(),
+                held: HeldFeet {
+                    walls: m.closed.held.iter().copied().collect(),
+                    places: None,
+                },
                 closed: Some(m.closed),
                 joints: Vec::new(),
                 closes,
@@ -11719,7 +11782,7 @@ fn far_edge_samples(
 
 /// Row `PF3798`: whether `foot`, the foot on `reading.faces[k]` that the face's region tells
 /// outside, lies within the tracer's tolerance of an edge of that face that runs on smoothly
-/// into the face beyond ([`neighbour::smooth_neighbours`]), so on the face. There the ball
+/// into the face beyond ([`neighbour::is_smooth_seam`]), so on the face. There the ball
 /// touches the face beyond at the same point with the same normal, and the side is on its
 /// face, not rolled over: the pin's `tangent_rollover_supports` rolls a side over a smooth
 /// far edge only where its contact lies past that edge by more than the body's tolerance.
@@ -11745,8 +11808,7 @@ fn on_smooth_seam(
     let Some(seam) = edge_within(tracer.body, face, foot, tracer.tol, budget, stop)? else {
         return Ok(false);
     };
-    let smooth = neighbour::smooth_neighbours(tracer, face, other, budget, stop)?;
-    Ok(smooth.iter().any(|(e, _)| *e == seam))
+    neighbour::is_smooth_seam(tracer, [face, other], seam, budget, stop)
 }
 
 /// Row `PF1171`: whether the centre curve of a ball rolled on `supports` along `curve` is a
@@ -11820,8 +11882,7 @@ fn rolls_across(
     let Some((_, seam)) = nearest.nearest else {
         return Ok(false);
     };
-    let smooth = neighbour::smooth_neighbours(tracer, face, other, budget, stop)?;
-    Ok(smooth.iter().any(|(e, _)| *e == seam))
+    neighbour::is_smooth_seam(tracer, [face, other], seam, budget, stop)
 }
 
 /// Row `PF2222`: whether `foot`, a point on `face`'s surface that the face's region tells
@@ -12319,7 +12380,7 @@ fn march_run<R: Reach>(
         sampled: tracer.sampled.or_else(|| {
             (tracer.far_edge.contains(&Some(FarEdge::Sampled))).then_some(Owed::ChamferAlong)
         }),
-        held: tracer.held_walls(&[]),
+        held: tracer.held_feet(&HeldFeet::default()),
         exits: tracer.exits,
         exit_past_end: tracer
             .exit_past_end
@@ -18861,16 +18922,175 @@ impl<'a> Tracer<'a> {
             }
             Err(e) => return Err(e),
         };
+        // row PF12016: the search's cells step over a dip shorter than one of them, so a foot
+        // proved off the face between two of its edges ends a search of its own
+        let whole = [cur.t(), knot.t()];
+        for at in self.dips(j, [a, b], whole, &end_station, span, budget, stop)? {
+            let over = [cur.t(), at.t()];
+            let x = self.exit_search(j, ([a, b], span), over, at, &mut track, budget, stop)?;
+            if x.is_some() {
+                return Ok((x, track));
+            }
+        }
         let x = self.exit_search(
             j,
             ([a, b], span),
-            [cur.t(), knot.t()],
+            whole,
             end_station,
             &mut track,
             budget,
             stop,
         )?;
         Ok((x, track))
+    }
+
+    /// Row `PF12016`: the stations of `span` (between the knots `ends`, the march's way `over`, which
+    /// ends at the station `last`) with rail `j` off its plane face between two of the face's edges, or
+    /// between one and an end of the span ([`dips::passages`]), in the march's order. A rail that dips
+    /// over an edge by little is there for less than a cell of the exits' search ([`Self::first_exit`]).
+    /// A place held at an edge is none, so every one of [`dips::PLACES`] is looked at. Where all are held,
+    /// the whole stretch is bounded against what is left of the edges' allowance ([`dips::bounded`]);
+    /// the decision site `ExitSamples`'s Sample arm ([`Tracer::exits`]) takes the places for it.
+    /// A stretch that runs off the face to `last` is left to the search, which asks that end.
+    /// On a face that is no plane the search alone reads the span.
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::RegionUnproved`] where an edge or a side is not told; a station's, the budget's
+    /// and the stop's.
+    #[allow(clippy::too_many_arguments)]
+    fn dips(
+        &self,
+        j: usize,
+        [a, b]: [&RailKnot; 2],
+        [from, to]: [f64; 2],
+        last: &Station,
+        span: &RailSpan,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Station>, TraceError> {
+        let mut out: Vec<Station> = Vec::new();
+        let face = self.face(j)?;
+        let Some(controls) = span.controls().get(j).copied() else {
+            return Ok(out);
+        };
+        if !matches!(face.surface(), Surface::Plane(_)) || self.on_throughout(j) {
+            return Ok(out);
+        }
+        let inward = self.inward.get(j).copied().unwrap_or_default();
+        let own = |e: EdgeId| self.edge.covers(e);
+        let stored = controls.map(|c| c + inward);
+        let [lo, hi] = span.t();
+        let stretches = dips::passages(face, own, stored, (self.tol, dips::MOST), budget, stop)?;
+        if stretches.is_empty() {
+            return Ok(out);
+        }
+        let untold = || TraceError::RegionUnproved { face: face.id() };
+        // the rail as its feet are, and the edges they are held at ([`Self::held_by`])
+        let bound = span.bound().get(j).copied().unwrap_or(f64::INFINITY);
+        let points = controls.map(|c| face.surface().point(c));
+        let whole = dips::Whole::new(points, bound, self.tol).ok_or_else(untold)?;
+        let cands = match crate::leave::candidates_within(self.body, face.id(), budget, stop) {
+            Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+            list => list.unwrap_or_default(),
+        };
+        let mut rims = Vec::with_capacity(cands.len());
+        for c in &cands {
+            rims.push(dips::Rim {
+                curve: c.curve,
+                over: Extent1d::new(c.interval[0], c.interval[1]).ok_or_else(untold)?,
+                boxed: self
+                    .body
+                    .edge(c.edge)
+                    .and_then(scx_brep::Edge::bounding_box),
+                allowed: self.tol + c.accuracy,
+            });
+        }
+        let near = whole.is_near(&rims);
+        let chord = self.blend.section() == Section::Chord;
+        // whether a piece is held whole. A chamfer's is then subject to the test of the finished body,
+        // as a foot of one is
+        let held = |piece: [f64; 2], budget: &mut Budget| {
+            let Some(k) = whole.held_at(piece, &rims, budget, stop)? else {
+                return Ok(false);
+            };
+            if let Some(c) = cands.get(k).filter(|c| chord && !self.edge.covers(c.edge)) {
+                (self.held.lock())
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .walls
+                    .insert(c.onto);
+            }
+            Ok::<_, TraceError>(true)
+        };
+        let share = |t: f64| (t - lo) / (hi - lo);
+        let over = [share(from.min(to)).max(0.0), share(from.max(to)).min(1.0)];
+        for [p, q] in stretches {
+            let end = if to < from { p <= 0.0 } else { q >= 1.0 };
+            if end && self.place_at(j, face, last, budget, stop)? == dips::Place::Off {
+                continue;
+            }
+            let [p, q] = [p.max(over[0]), q.min(over[1])];
+            if p >= q {
+                continue;
+            }
+            // a corner of two edges, met by each a rounding apart, or a graze. A chamfer's wall is asked
+            // at its feet first, but where all of the stretch is one place
+            if (!chord || whole.is_place([p, q], 0.1 * self.tol)) && held([p, q], budget)? {
+                continue;
+            }
+            let look = |s: f64, budget: &mut Budget| {
+                let at = self.station_at(a, b, lo + (hi - lo) * s, budget)?;
+                let place = self.place_at(j, face, &at, budget, stop)?;
+                let place = dips::spoken(place, near, || {
+                    side_told_within(face, dips::cubic_at(stored, s), budget, stop)
+                })?;
+                Ok::<_, TraceError>((at, place))
+            };
+            let places = dips::PLACES.into_iter().map(|share| p + (q - p) * share);
+            let mut read = dips::first_off(places, |s| look(s, budget))?;
+            // Places held say nothing of what is between them. The Sample arm of the decision site
+            // ExitSamples takes them for all of it, and the run and its faces owe that ([`Run::places`])
+            if let (dips::Stretch::Held, Some(owed)) = (&read, self.exits) {
+                (self.held.lock())
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .places = Some(owed);
+                continue;
+            }
+            if matches!(read, dips::Stretch::Held | dips::Stretch::Untold) {
+                read = dips::bounded([p, q], dips::PIECES, budget, held, look)?;
+            }
+            match read {
+                dips::Stretch::On | dips::Stretch::Held => {}
+                dips::Stretch::Off(at) => out.push(at),
+                dips::Stretch::Untold => return Err(untold()),
+            }
+        }
+        if to < from {
+            out.reverse();
+        }
+        Ok(out)
+    }
+
+    /// Where the foot on rail `j` of the station `at` is against `face`, the rail's own.
+    fn place_at(
+        &self,
+        j: usize,
+        face: scx_brep::Face<'_>,
+        at: &Station,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<dips::Place, TraceError> {
+        let inward = self.inward.get(j).copied().unwrap_or_default();
+        let side = match at.uv().get(j) {
+            Some(&uv) => side_told_within(face, uv + inward, budget, stop)?,
+            None => None,
+        };
+        Ok(match side {
+            Some(UvSide::Inside) => dips::Place::On,
+            _ if self.held_on_face(j, at, budget, stop)? => dips::Place::Held,
+            Some(UvSide::Outside) => dips::Place::Off,
+            _ => dips::Place::Untold,
+        })
     }
 
     /// [`Self::first_exit`] from the span's whole cell, or, where the decision site
@@ -19131,6 +19351,7 @@ impl<'a> Tracer<'a> {
     fn ask_walls(&self, walls: &[FaceId]) {
         (self.held.lock())
             .unwrap_or_else(PoisonError::into_inner)
+            .walls
             .extend(walls);
     }
 
@@ -19497,13 +19718,14 @@ impl<'a> Tracer<'a> {
         self.held_by(j, end, &mut None, budget, stop)
     }
 
-    /// The walls feet were held at ([`Run::held`]), with those `before` it: each once, in order.
-    fn held_walls(&self, before: &[FaceId]) -> Vec<FaceId> {
+    /// Where feet were held, with what the run `before` it has.
+    fn held_feet(&self, before: &HeldFeet) -> HeldFeet {
         let mut all = (self.held.lock())
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        all.extend(before);
-        all.into_iter().collect()
+        all.walls.extend(&before.walls);
+        all.places = all.places.or(before.places);
+        all
     }
 
     /// [`Tracer::held_on_face`] with the face's boundary edges read once into `cands` (left
@@ -19548,6 +19770,7 @@ impl<'a> Tracer<'a> {
                 }
                 (self.held.lock())
                     .unwrap_or_else(PoisonError::into_inner)
+                    .walls
                     .insert(c.onto);
             }
             held = true;
@@ -23744,7 +23967,10 @@ mod tests {
                         )
                         .unwrap();
                     assert_eq!(got.is_some(), leaves, "{h} {exits:?}");
-                    assert!(leaves || t.held_walls(&[]).is_empty(), "{h} {exits:?}");
+                    assert!(
+                        leaves || t.held_feet(&HeldFeet::default()).walls.is_empty(),
+                        "{h} {exits:?}"
+                    );
                     if let Some((at, _)) = got {
                         // where it crosses the edge, the round rail's own angle
                         assert!((at[0] - from).abs() < 1e-3 * h + 4e-5 / (0.9 * h), "{at:?}");

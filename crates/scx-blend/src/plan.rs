@@ -78,6 +78,7 @@ use crate::trace::{
 };
 use crate::{Chain, Leave, Run, Size, SurfaceExtension, Trace, TraceEnd, TraceError};
 
+mod rolls;
 mod sampled;
 
 use crate::earlier_cut::CutEdges;
@@ -486,6 +487,8 @@ pub struct Planned {
     trace: Option<Trace>,
     leaves: Vec<Vec<Leave>>,
     seams: Vec<Seam>,
+    /// The way of the seams' pieces, read off them once.
+    rolls: rolls::Rolls,
     /// Runs that end at a smooth crossing where the next link already joins (row `PF1029`):
     /// the run's index and the crossing, its section the join's; no piece rolls on from it.
     joined: Vec<(usize, Crossing)>,
@@ -645,26 +648,68 @@ impl Planned {
     /// closed chain of several links ([`back_on`]): the run's edge, the seam crossed there and
     /// back, the face rolled off and the face rolled onto. Its first piece is the one whose
     /// seam's run is the run it comes back to.
-    pub(crate) fn backs(&self) -> Vec<Back> {
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives, asked before each roll-on is read.
+    pub(crate) fn backs<E>(&self, pay: &mut impl FnMut() -> Result<(), E>) -> Result<Vec<Back>, E> {
+        let mut out = Vec::new();
         let Some(runs) = self.trace().map(Trace::runs) else {
-            return Vec::new();
+            return Ok(out);
         };
-        if !self.chain.is_closed() || self.chain.links().len() < 2 {
-            return Vec::new();
+        if one_closed(&self.chain) {
+            return Ok(out);
         }
-        self.seams
-            .iter()
-            .filter(|s| s.next == Some(s.run))
-            .filter_map(|s| {
-                let run = runs.get(s.run)?;
+        for s in &self.seams {
+            pay()?;
+            let run = runs.get(self.rolled_off(s)).filter(|_| self.comes_back(s));
+            let next = self.rolls.on(s.piece).and_then(|n| self.seams.get(n));
+            out.extend(run.and_then(|run| {
                 Some(Back {
                     edge: run.lead(),
                     boundary: s.boundary,
+                    again: next.map_or(s.boundary, |n| n.boundary),
                     off: *run.faces().get(s.at.rail)?,
                     onto: s.at.onto,
                 })
-            })
-            .collect()
+            }));
+        }
+        Ok(out)
+    }
+
+    /// The run whose roll-on `s` is one of: the run it starts at, or the one the pieces before it
+    /// started at.
+    pub(crate) fn rolled_off(&self, s: &Seam) -> usize {
+        self.rolls.off(s.run)
+    }
+
+    /// Whether no piece rolls on from the one past `s`.
+    fn is_last(&self, s: &Seam) -> bool {
+        self.rolls.on(s.piece).is_none()
+    }
+
+    /// The faces of the chain's face `i`: a run's, or a roll-on piece's.
+    fn faces_of(&self, i: usize) -> Option<[FaceId; 2]> {
+        if let Some(run) = self.trace().and_then(|t| t.runs().get(i)) {
+            return Some(run.faces());
+        }
+        let s = self.seams.get(self.rolls.start(i)?)?;
+        self.rolled.get(s.traced?).map(Run::faces)
+    }
+
+    /// Whether the crossing `s` is one off a run's face and back onto it ([`back_on`]): toward a
+    /// join the run's own first crossing, its pieces ending on the run (row `PF4306`); toward the
+    /// chain's end (row `PF12016`) each crossing off the run's faces whose next piece is on them
+    /// again.
+    pub(crate) fn comes_back(&self, s: &Seam) -> bool {
+        if s.next.is_some() {
+            return s.next == Some(s.run);
+        }
+        let own = self.faces_of(self.rolled_off(s));
+        own.is_some()
+            && self.faces_of(s.run) == own
+            && (self.rolls.on(s.piece).and_then(|n| self.seams.get(n)))
+                .is_some_and(|n| self.faces_of(n.piece) == own)
     }
 
     /// Drops the roll-ons to the End at `vertex` (row `PF1002`, [`Toward::End`]), for
@@ -683,6 +728,12 @@ impl Planned {
                 }
             }
         }
+        let read = rolls::Rolls::of(
+            steps(&self.seams),
+            || Ok::<(), std::convert::Infallible>(()),
+        );
+        let Ok(rolls) = read;
+        self.rolls = rolls;
     }
 
     /// The run of `e` that ends at `v`, and the seam it rolled on over to get there: a
@@ -692,10 +743,13 @@ impl Planned {
         for s in &self.seams {
             if s.next.is_none()
                 && s.at.vertex == v
+                && self.is_last(s)
                 && let Some(r) = s.traced.and_then(|i| self.rolled.get(i))
                 && r.covers(e)
             {
-                return Some((r, Some(s.boundary)));
+                // back on the run's own faces it ends as the run would have (row PF12016)
+                let onto = self.faces_of(s.piece) != self.faces_of(self.rolled_off(s));
+                return Some((r, onto.then_some(s.boundary)));
             }
         }
         let run = self.trace()?.runs().iter().find(|r| r.covers(e))?;
@@ -708,6 +762,7 @@ impl Planned {
         self.seams
             .iter()
             .filter(|s| s.next.is_none() && s.at.vertex == v && s.at.to == Toward::End)
+            .filter(|s| self.is_last(s))
             .find_map(|s| {
                 let i = s.traced?;
                 let run = self.rolled.get(i).filter(|r| r.covers(e))?;
@@ -729,6 +784,9 @@ impl Planned {
                 s.next.is_none()
                     && s.at.vertex == v
                     && s.traced.is_some_and(|i| !self.rolled_leaves(i).is_empty())
+                    // a piece back on the run's own faces ends there as the run would have
+                    // (row PF12016)
+                    && self.faces_of(s.piece) != self.faces_of(self.rolled_off(s))
             })
             .map(|s| s.boundary)
             // row PF2402: a run's rail crossed the split on its way to the free end
@@ -1051,7 +1109,8 @@ fn chained_seams(
     for (i, (at, boundary, run)) in pieces.into_iter().enumerate() {
         seams.push(Seam {
             run: from,
-            next: Some(next),
+            // toward the chain's end no link goes on (row PF12016)
+            next: (at.to == Toward::Join).then_some(next),
             piece: piece + i,
             at,
             boundary,
@@ -2963,14 +3022,21 @@ fn round_closed_leaves(
     }
 }
 
+/// The face each of `seams` rolls off and the piece it starts, for [`rolls::Rolls`].
+fn steps(seams: &[Seam]) -> impl Iterator<Item = [usize; 2]> + '_ {
+    seams.iter().map(|s| [s.run, s.piece])
+}
+
 /// Row `PF4306`: a roll-on off a run's own face and back onto it mid-link, as the insert
 /// writes it ([`Planned::backs`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Back {
     /// The run's edge.
     pub(crate) edge: EdgeId,
-    /// The smooth seam crossed off and back.
+    /// The smooth seam crossed off the face.
     pub(crate) boundary: EdgeId,
+    /// The one crossed back onto it: the same, or another edge of one curve parted between.
+    pub(crate) again: EdgeId,
     /// The face rolled off and back onto: the consumed band runs across it to the seam.
     pub(crate) off: FaceId,
     /// The face rolled onto, notched at the seam between the two crossings.
@@ -3009,6 +3075,7 @@ fn back_on(
     t: &Trace,
     k: usize,
     bridged: [bool; 2],
+    closed: bool,
     (tol, scale): (f64, f64),
     budget: &mut Budget,
     stop: &Stop,
@@ -3029,15 +3096,18 @@ fn back_on(
         let Some(&vertex) = vertices.get(l.end()) else {
             return Ok(Backed::Not);
         };
-        // the run's other rail runs on to the join at that end
+        // the run's other rail runs on to the join at that end, or, where an open chain ends
+        // there (row PF12016), past the End's plane, where the cap cuts it
         let kept = run
             .ends()
             .get(1 - l.rail())
             .and_then(|e| e.get(l.end()))
             .copied();
-        if kept != Some(TraceEnd::Join { vertex }) {
-            return Ok(Backed::Not);
-        }
+        let to = match kept {
+            Some(TraceEnd::Join { vertex: v }) if v == vertex => Toward::Join,
+            Some(TraceEnd::RunsOut { .. } | TraceEnd::Boundary { .. }) if !closed => Toward::End,
+            _ => return Ok(Backed::Not),
+        };
         let [lo, hi] = l.t();
         let at = Crossing {
             t: 0.5 * (lo + hi),
@@ -3045,14 +3115,19 @@ fn back_on(
             vertex,
             onto: l.onto(),
             rail: l.rail(),
-            to: Toward::Join,
+            to,
             swing: 0.0,
             beyond: None,
             capped: false,
             cut: None,
             owed: l.owed_along(),
         };
-        if roll_on_next(body, t.runs(), k, at).is_some() {
+        if to == Toward::Join && roll_on_next(body, t.runs(), k, at).is_some() {
+            return Ok(Backed::Not);
+        }
+        // a face an end face meets carries the ball on to the end ([`onto_ends`]); any other has
+        // to give it back before that
+        if to == Toward::End && meets_end_face(body, run, vertex, l.onto(), budget, stop)? {
             return Ok(Backed::Not);
         }
         match roll_on_chained(
@@ -3067,13 +3142,18 @@ fn back_on(
             scale,
             budget,
             stop,
-        )? {
-            Some((pieces, n))
+        ) {
+            Ok(Some((pieces, n)))
                 if n == k
                     && pieces.len() > 1
                     && pieces.last().is_some_and(|p| p.2.faces() == run.faces()) =>
             {
                 out.push((*l, pieces));
+            }
+            // round a closed chain a cause names what the piece met; an open one goes on to the
+            // other readings of its end
+            Err(e) if closed || matches!(e, TraceError::Exhausted(_) | TraceError::Stopped) => {
+                return Err(e);
             }
             _ => return Ok(Backed::Refused),
         }
@@ -3082,6 +3162,44 @@ fn back_on(
         return Ok(Backed::Not);
     }
     Ok(Backed::On(ls, out))
+}
+
+/// Whether a face at `v` other than `run`'s own two shares an edge with `face`, or is it.
+///
+/// # Errors
+///
+/// The budget's (a unit for each edge read, before it is read) and the stop's.
+fn meets_end_face(
+    body: &Brep,
+    run: &Run,
+    v: VertexId,
+    face: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let mut ends: BTreeSet<FaceId> = BTreeSet::new();
+    for e in body.vertex(v).iter().flat_map(|x| x.edges()) {
+        stop.check()?;
+        budget.charge(1)?;
+        for fin in e.fins() {
+            if !run.faces().contains(&fin.face) {
+                ends.insert(fin.face);
+            }
+        }
+    }
+    for u in body
+        .face(face)
+        .iter()
+        .flat_map(|f| f.loops())
+        .flat_map(scx_brep::Loop::uses)
+    {
+        stop.check()?;
+        budget.charge(1)?;
+        if u.edge().fins().any(|fin| ends.contains(&fin.face)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// What [`back_on`] finds of a run's mid-link roll-ons (row `PF4306`).
@@ -5106,18 +5224,20 @@ fn plan_body(
                     // rail at each tangent crossing, `ProcessRollOver`)
                     let rolled = match rolled {
                         None if !neighbours
-                            && chain.is_closed()
                             && !one_closed(&chain)
                             && matches!(unsettled, Some(TraceError::NoCrossing { .. })) =>
                         {
                             let at = (tolerance.mm(), a.size.scale().mm());
-                            match back_on(body, &t, k, bridged, at, budget, stop)
+                            match back_on(body, &t, k, bridged, chain.is_closed(), at, budget, stop)
                                 .map_err(|cause| PlanError::trace(ask, cause))?
                             {
                                 Backed::On(ls, pieces) => {
                                     back.extend(pieces.into_iter().map(|(l, p)| (k, l, p)));
                                     Some(ls)
                                 }
+                                // an open chain not rolled back is read as before: rolled on
+                                // to its end, or refused by what reads it next
+                                Backed::Refused if !chain.is_closed() => None,
                                 Backed::Refused => {
                                     if let Some(cause) = unsettled {
                                         return Err(PlanError::trace(ask, cause));
@@ -5751,16 +5871,24 @@ fn plan_body(
             }
         }
         // a piece to a free end (row PF953) left its faces where the end's cut takes it
+        let way = rolls::Rolls::of(steps(&seams), || {
+            stop.check()?;
+            Ok::<(), PlanError>(budget.charge(1)?)
+        })?;
+        let mut free_at: BTreeMap<usize, &Seam> = BTreeMap::new();
+        for s in seams.iter().filter(|s| s.next.is_none()) {
+            stop.check()?;
+            budget.charge(1)?;
+            if let Some(i) = s.traced {
+                free_at.entry(i).or_insert(s);
+            }
+        }
         let mut rolled_leaves = Vec::with_capacity(rolled.len());
         for (i, piece) in rolled.iter().enumerate() {
-            let free = seams
-                .iter()
-                .any(|s| s.next.is_none() && s.traced == Some(i))
-                && piece
-                    .ends()
-                    .iter()
-                    .flatten()
-                    .any(|e| matches!(e, TraceEnd::Boundary { .. }));
+            // (one that rolls on again before the end, row PF12016, ends at that crossing)
+            let at_end = free_at.get(&i).copied();
+            let free = at_end.is_some_and(|s| way.on(s.piece).is_none())
+                && (piece.ends().iter().flatten()).any(|e| matches!(e, TraceEnd::Boundary { .. }));
             if !free {
                 rolled_leaves.push(Vec::new());
                 continue;
@@ -5771,11 +5899,8 @@ fn plan_body(
             if let Some(cause) = got.unsettled {
                 return Err(PlanError::trace(ask, cause));
             }
-            let at_end = seams
-                .iter()
-                .find(|s| s.next.is_none() && s.traced == Some(i));
             if let Some(s) = at_end
-                && let Some(run) = traced.as_ref().and_then(|t| t.runs().get(s.run))
+                && let Some(run) = (traced.as_ref()).and_then(|t| t.runs().get(way.off(s.run)))
                 && let Some(f) = end_cut(body, run, s.at.vertex, &rims)
             {
                 cut_short(body, piece, &got.read, s, f, tolerance.mm(), budget, stop)
@@ -5790,6 +5915,7 @@ fn plan_body(
             trace: traced,
             leaves: left,
             seams,
+            rolls: way,
             joined,
             rolled,
             past_end,
@@ -9908,6 +10034,9 @@ impl scx_brep::Located for Overflow {
         }
     }
 }
+
+#[cfg(test)]
+mod back_tests;
 
 #[cfg(test)]
 mod closing_tests;

@@ -751,8 +751,8 @@ impl Insert<'_> {
         Ok(out)
     }
 
-    /// The exits of the seams that end at a vertex of an edge the closed round `got` rolls over
-    /// and back ([`Insert::creased_closed`]), where the strip takes that vertex: a circle has one,
+    /// The exits of the seams that end at a vertex of an edge the round `got` rolls over
+    /// and back ([`super::passed::Passed`]), where the strip takes that vertex: a circle has one,
     /// and it may lie anywhere on it, so on the arc the round covers too.
     ///
     /// # Errors
@@ -765,26 +765,20 @@ impl Insert<'_> {
         seams: &mut SeamsOf,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
-        let Some((edge, creases)) = self.creased_closed() else {
-            return Ok(());
-        };
-        if !got.iter().any(|f| f.covers(edge)) {
-            return Ok(());
+        let creases = self.passed.crossed_by(got);
+        let mut ends: BTreeSet<VertexId> = BTreeSet::new();
+        for crease in &creases {
+            spend(budget, self.stop)?;
+            ends.extend(self.draft.edge(*crease).iter().flat_map(|e| e.ends()));
         }
+        let at = super::passed::edges_at(self.draft, Some(&ends), budget, self.stop)?;
         for crease in creases {
-            let Some(mut ends) = self.draft.edge(crease).map(|e| e.ends().to_vec()) else {
+            let Some(ends) = self.draft.edge(crease).map(|e| BTreeSet::from(e.ends())) else {
                 continue;
             };
-            ends.dedup();
             for v in ends {
-                let mut others: Vec<EdgeId> = Vec::new();
-                for x in self.draft.vertex(v).iter().flat_map(|x| x.edges()) {
-                    spend(budget, self.stop)?;
-                    if x.id() != crease {
-                        others.push(x.id());
-                    }
-                }
-                for x in others {
+                let others = (at.get(&v).into_iter().flatten()).filter(|x| **x != crease);
+                for &x in others {
                     let Some((face, run)) = self.seam_run(x, v, seams, budget)? else {
                         continue;
                     };
