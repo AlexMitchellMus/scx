@@ -100,7 +100,8 @@ use crate::flat::Halt;
 use crate::insert::{Blended, InsertError, MadeFace, RunOutWhy};
 use crate::opening::{self, Bound};
 use crate::past_opening::{
-    edge_middle, edge_middle_along, edges_through, faces_at, faces_of, op, prism, then,
+    edge_middle, edge_middle_along, edges_beside, edges_through, faces_at, faces_of, op, prism,
+    then,
 };
 use crate::short_box::{Stretch, clear_of, short_of, spread, stretches};
 use crate::straight_on::reading;
@@ -4798,8 +4799,9 @@ fn all_into_walls(
     let before = cuts.unwrap_or_default();
     // the picked edges again, through their middles
     let mut found: Vec<Vec<EdgeId>> = Vec::with_capacity(mids.len());
-    for &(m, along) in &mids {
-        let Some(through) = edges_through(&without, m, along, tolerance, None, cx)? else {
+    let beside = edges_beside(&without, cx)?;
+    for &mid in &mids {
+        let Some(through) = edges_through(&without, &beside, mid, tolerance, None, cx)? else {
             return Ok(None);
         };
         if through.is_empty() {
