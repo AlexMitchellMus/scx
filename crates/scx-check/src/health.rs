@@ -13,6 +13,8 @@
 //!
 //! The work charged is each net's size (its control points): the tests are linear in the
 //! net, and a refinement and an offset's crossing search are capped by `scx_surface`.
+//! Where a sheet has a flat corner we also charge for reading the trim and locating
+//! the corners against it. This part belongs to the face and is never memoised by surface.
 //!
 //! **The memo (row `PF4571`).** A surface's health reads the surface and nothing else (no
 //! tolerance, resolution, proofs mode or scope), so its answer is kept in the caller's
@@ -34,7 +36,8 @@
 use std::collections::BTreeSet;
 
 use scx_brep::op::{Memo, Proofs, Scratch, Weigh, bits_key};
-use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId, Use, UseGeom, VertexId};
+use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId, FaceSide, Use, UseGeom, UvSide, VertexId};
+use scx_curve::CurveError;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -47,7 +50,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_record::{Record, Sink, WriteError, Writer};
 use scx_surface::{
     Aim, Definition, Flaw, GapError, Health, Procedural, Short, Surface, crossings_beside,
-    flat_corners, nurbs_health, partials_flat, pcurve_edge_gap, procedural_health,
+    flat_corner_params, nurbs_health, partials_flat, pcurve_edge_gap, procedural_health,
 };
 
 use crate::cross::speeds;
@@ -104,19 +107,21 @@ pub(crate) fn run(
                 }
             }
         };
-        let mut flaws = health.flaws;
-        flaws.retain(|flaw| !(matches!(flaw, Flaw::FlatCorner { .. }) && fades_out(body, face)));
-        let mut kept = Vec::with_capacity(flaws.len());
-        for flaw in flaws {
+        for mut flaw in health.flaws {
+            if matches!(flaw, Flaw::FlatCorner { .. }) {
+                let Some(corner) = kept_corner(body, face, flaw, budget, stop)? else {
+                    continue;
+                };
+                flaw = corner;
+            }
             if !held_by_seam(body, face, &flaw, budget, stop)? {
-                kept.push(flaw);
+                out.push(Finding::SurfaceFlaw {
+                    face: face.id(),
+                    flaw,
+                    basis: health.basis,
+                });
             }
         }
-        out.extend(kept.into_iter().map(|flaw| Finding::SurfaceFlaw {
-            face: face.id(),
-            flaw,
-            basis: health.basis,
-        }));
     }
     Ok(out)
 }
@@ -376,6 +381,56 @@ fn side_slack(u: &Use<'_>, axis: ParamAxis, side: f64, ends: [f64; 2]) -> Option
     (across <= rounding && along <= rounding).then_some([across, along])
 }
 
+/// The first flat corner a NURBS sheet uses (#2995). The net's health names only
+/// the first one, which can be outside while a later one is on the face. The trim
+/// must prove a corner outside to discard it. A corner on the rim still counts.
+/// A solid's surface check and a procedural surface's base tests stay as they are.
+fn kept_corner(
+    body: &Brep,
+    face: Face<'_>,
+    first: Flaw,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Flaw>, CheckError> {
+    let corners = flat_corner_params(face.surface());
+    if corners.is_empty() {
+        return Ok(Some(first));
+    }
+    if fades_out(body, face, &corners) {
+        return Ok(None);
+    }
+    let Surface::Nurbs(net) = face.surface() else {
+        return Ok(Some(first));
+    };
+    if [FaceSide::Front, FaceSide::Back]
+        .into_iter()
+        .any(|side| face.shell(side).region().is_solid())
+    {
+        return Ok(Some(first));
+    }
+    // The health test uses the knot ends. Do not substitute a rounded period end.
+    let (u, v) = (ParamAxis::U, ParamAxis::V);
+    if !net.period_meets_knots(u) || !net.period_meets_knots(v) {
+        return Ok(Some(first));
+    }
+    match face.read_region_within(budget, stop) {
+        Ok(()) => {}
+        Err(CurveError::Exhausted(e)) => return Err(CheckError::Exhausted { limit: e.limit }),
+        Err(CurveError::Stopped) => return Err(CheckError::Cancelled),
+        Err(_) => return Ok(Some(first)),
+    }
+    for uv in corners {
+        let side = face.contains_uv_by(uv, |work| crate::trims::pay(work, budget, stop))?;
+        if side != Some(UvSide::Outside) {
+            return Ok(Some(Flaw::FlatCorner {
+                u_max: uv.x == net.knot_vector(u).ends().1,
+                v_max: uv.y == net.knot_vector(v).ends().1,
+            }));
+        }
+    }
+    Ok(None)
+}
+
 /// Whether every flat corner of `face`'s surface is where a sharp edge fades out into the face
 /// (row `PF5177`, Brett D61 12-17): a setback corner across an unselected sharp edge between
 /// two rounds ends the edge at its setback point `C*`, where the fill is tangent to both of
@@ -385,19 +440,18 @@ fn side_slack(u: &Use<'_>, axis: ParamAxis, side: f64, ends: [f64; 2]) -> Option
 /// the face's two edges run on `E`'s two faces, one each; and the face's edges leave the
 /// vertex along `E`'s line, both the same way and `E` the other way (the face's boundary is
 /// a cusp closing onto `E`), by the flat-corner test's own angle ([`partials_flat`]). A flat
-/// corner anywhere else, or a face with any other, keeps its finding.
-fn fades_out(body: &Brep, face: Face<'_>) -> bool {
-    let corners = flat_corners(face.surface());
+/// corner anywhere else has no such exemption. On sheets [`kept_corner`] also checks the trim.
+fn fades_out(body: &Brep, face: Face<'_>, corners: &[Point2]) -> bool {
     let zone = body.resolution().zone().mm();
-    !corners.is_empty()
-        && corners.iter().all(|&at| {
-            let mut ends = face.uses().flat_map(|u| u.edge().ends());
-            let near = ends.find(|&v| {
-                body.vertex(v)
-                    .is_some_and(|x| x.point().distance(at) <= reach_mm(x.accuracy(), zone))
-            });
-            near.is_some_and(|v| cusp_onto_edge(body, face.id(), v))
-        })
+    corners.iter().all(|&uv| {
+        let at = face.surface().point(uv);
+        let mut ends = face.uses().flat_map(|u| u.edge().ends());
+        let near = ends.find(|&v| {
+            body.vertex(v)
+                .is_some_and(|x| x.point().distance(at) <= reach_mm(x.accuracy(), zone))
+        });
+        near.is_some_and(|v| cusp_onto_edge(body, face.id(), v))
+    })
 }
 
 /// Whether vertex `v` of face `face` is a cusp of the face closing onto a sharp edge that
