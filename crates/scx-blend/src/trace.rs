@@ -55,6 +55,8 @@ use crate::unroll;
 
 mod ball_regular;
 mod centre;
+#[cfg(test)]
+pub(crate) use centre::{sets_the_stop, stops_after};
 mod end_ball;
 mod joined_run;
 mod neighbour;
@@ -4960,7 +4962,7 @@ pub(crate) fn side_told(face: scx_brep::Face<'_>, uv: Point2) -> Option<UvSide> 
 /// ([`scx_brep::Face::read_region_within`]) before anything of the face is read, then each step
 /// of the look at the point where the face's box puts it ([`scx_brep::Face::contains_uv_by`]).
 /// The answer is the same.
-fn side_told_within(
+pub(crate) fn side_told_within(
     face: scx_brep::Face<'_>,
     uv: Point2,
     budget: &mut Budget,
@@ -4970,12 +4972,12 @@ fn side_told_within(
         return Ok(None);
     };
     #[cfg(test)]
-    centre::sets_the_stop(stop, budget.used());
+    sets_the_stop(stop, budget.used());
     crate::graze::region(face, budget, stop)?;
     face.contains_uv_by(wrapped(face, cell, None).mid(), |units| {
         budget.charge(units)?;
         #[cfg(test)]
-        centre::sets_the_stop(stop, budget.used());
+        sets_the_stop(stop, budget.used());
         Ok(stop.check()?)
     })
 }

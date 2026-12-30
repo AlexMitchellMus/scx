@@ -791,6 +791,7 @@ mod two_end_faces;
 mod two_pillars;
 mod two_rotated_boxes;
 mod u_rim_roll_on;
+mod under_a_standing_box;
 mod unequal_chamfers;
 mod unequal_join_chain;
 mod unequal_nets;
