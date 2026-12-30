@@ -2698,7 +2698,7 @@ fn grid_face(
         }));
     }
     let mut quad_done = false;
-    if !whole && grid.is_sampled() && bare {
+    if !whole && bare {
         let (lo, hi) = grid.bounds();
         let tol = (grid.chord() * 1e-4).max(grid.zone);
         if let Some(side) = crate::grid::collapsed_side_of(surface, lo, hi, tol)
@@ -2729,18 +2729,20 @@ fn grid_face(
                 if extrusion.is_some() {
                     s.shape = None;
                 }
-            } else if let (Some(axis), Some(sampled)) = (extrusion, grid.sampled_lines())
-                && crate::curved::structured_extrusion(
+            } else if let Some(axis) = extrusion {
+                let empty_lines = [Vec::new(), Vec::new()];
+                let sampled = grid.sampled_lines().unwrap_or(&empty_lines);
+                if crate::curved::structured_extrusion(
                     s,
                     surface,
                     axis,
                     sampled,
-                    grid.has_edge_length(),
+                    grid.has_edge_length() && grid.sampled_lines().is_some(),
                     &|c| bound(c).ok(),
-                )
-            {
-                quad_done = true;
-                s.shape = None;
+                ) {
+                    quad_done = true;
+                    s.shape = None;
+                }
             }
         }
     }

@@ -24,7 +24,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{Fullness, Section, SmoothOrder};
-use scx_tess::{MeshTolerance, spec_for, tessellate};
+use scx_tess::{MeshTolerance, display_mesh, spec_for, tessellate};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 const G2_UNIMODAL: Section = Section::Smooth {
@@ -242,12 +242,32 @@ fn time_case(name: &str, body: &Brep, asks: &[BlendAsk], opts: &BlendOptions) ->
 
     let tol = MeshTolerance::display(0.05);
     let spec = spec_for(&tol, b).unwrap().with_min_angle(0.25).unwrap();
+    let (mut dbudget, dstop) = (Budget::unlimited(), Stop::new());
+    let td = Instant::now();
+    let dmesh = display_mesh(b, &spec, &mut dbudget, &dstop);
+    let disp_ms = td.elapsed().as_secs_f64() * 1000.0;
+    let dtris = dmesh
+        .as_ref()
+        .map(|(m, _)| m.triangles().len())
+        .unwrap_or(0);
+    if let Ok((dm, _)) = &dmesh
+        && name.starts_with("tilted_tower")
+    {
+        let mut counts = std::collections::BTreeMap::<usize, usize>::new();
+        for fid in dm.face_of() {
+            *counts.entry(fid.index()).or_default() += 1;
+        }
+        eprintln!("  [{name}] display_mesh: {disp_ms:.2}ms total_tris={dtris} per-face={counts:?}");
+    }
     let (mut tbudget, tstop) = (Budget::unlimited(), Stop::new());
     let t2 = Instant::now();
     let mesh = tessellate(b, &spec, &mut tbudget, &tstop);
     let tess_ms = t2.elapsed().as_secs_f64() * 1000.0;
     let (tris, status) = match mesh {
-        Ok(m) => (m.triangles.len(), "ok".to_string()),
+        Ok(m) => (
+            m.triangles.len(),
+            format!("ok (disp {disp_ms:.1}ms/{dtris}t)"),
+        ),
         Err(e) => (0, format!("tess err: {e}")),
     };
     TimingRow {
