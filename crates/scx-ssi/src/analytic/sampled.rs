@@ -23,6 +23,7 @@ use super::Intersection;
 use super::screw::{
     Asked, MIN_SINE, On, Root, clear_of, crossings, helices, quadratic_crossings, straight_spans,
 };
+use super::screw_ends::with_ends;
 
 /// Samples per knot span of the profile inside the window.
 const SAMPLES: usize = 16;
@@ -64,7 +65,7 @@ pub(super) fn screw_cylinder(
                     .then_some(roots)
             }
             // A rational quadratic profile: the closed form in every mode (row PF5320).
-            None if at.quadratic.is_some() => quadratic_crossings(at, tol),
+            None if at.quadratic.is_some() => quadratic_crossings(at),
             None => sampled_roots(licence, g, at, tol),
         },
     );
@@ -75,8 +76,9 @@ pub(super) fn screw_cylinder(
 /// samples per knot span of the profile's distance from the axis less the radius: each change
 /// of sign bisected to a root. `None` (the general way) for a profile of another kind, a
 /// grazing crossing ([`MIN_SINE`]), a sample within [`Asked::clear`] of the radius where the
-/// distance turns (a touch the samples may not part), or more than [`MAX_ROOTS`] crossings; no
-/// root only where every sample stands farther than [`Asked::clear`] from the radius.
+/// distance turns (a touch the samples may not part), or more than [`MAX_ROOTS`] crossings. An
+/// end of the window within that distance of the radius is read by [`with_ends`]; no root only
+/// where every sample stands farther from it.
 fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked, tol: f64) -> Option<Vec<Root>> {
     let Generator::Nurbs(n) = g else {
         return None;
@@ -151,15 +153,6 @@ fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked, tol: f64) -> Option
     if let Some(&(v, 0.0)) = samples.last() {
         roots.push(v);
     }
-    if roots.is_empty() {
-        return samples
-            .iter()
-            .all(|&(_, d)| d.abs() > at.clear)
-            .then_some(Vec::new());
-    }
-    if roots.len() > MAX_ROOTS {
-        return None;
-    }
     roots.dedup();
     let mut out = Vec::with_capacity(roots.len());
     for v in roots {
@@ -173,7 +166,7 @@ fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked, tol: f64) -> Option
         if !(sine.abs() > MIN_SINE) {
             return None;
         }
-        out.push(Root {
+        let root = Root {
             v,
             at: p,
             side: if v >= hi - tol {
@@ -183,9 +176,14 @@ fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked, tol: f64) -> Option
             },
             touch: false,
             stray: 0.0,
-        });
+        };
+        out.push((root, sine));
     }
-    Some(out)
+    let (out, _) = with_ends(n, at, out)?;
+    if out.is_empty() && samples.iter().any(|&(_, d)| !(d.abs() > at.clear)) {
+        return None;
+    }
+    (out.len() <= MAX_ROOTS).then(|| out.into_iter().map(|(r, _)| r).collect())
 }
 
 /// The sampled arm of the decision site `CoincideBudget` (row PF4645): two NURBS nets whose

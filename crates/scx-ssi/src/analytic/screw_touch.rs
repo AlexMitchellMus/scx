@@ -235,18 +235,18 @@ fn parted(c: &[Ivl], at: Ivl) -> (Vec<Ivl>, Vec<Ivl>) {
 }
 
 /// The profile asked for its touches.
-struct Profile<'a> {
-    n: &'a NurbsCurve<3>,
-    at: &'a Asked,
+pub(super) struct Profile<'a> {
+    pub(super) n: &'a NurbsCurve<3>,
+    pub(super) at: &'a Asked,
 }
 
 impl Profile<'_> {
-    fn point(&self, v: f64, from: Approach) -> Option<Point3> {
+    pub(super) fn point(&self, v: f64, from: Approach) -> Option<Point3> {
         self.n.point(v, from).ok().map(Point3::from_array)
     }
 
     /// How much farther than the radius it stands from the axis at `v`.
-    fn off(&self, v: f64, from: Approach) -> Option<f64> {
+    pub(super) fn off(&self, v: f64, from: Approach) -> Option<f64> {
         let q = self.point(v, from)? - self.at.o;
         let off = (q - self.at.k * q.dot(self.at.k)).length() - self.at.radius;
         off.is_finite().then_some(off)
@@ -254,7 +254,7 @@ impl Profile<'_> {
 
     /// The sine of its angle with the circle of its own distance from the axis at `v`, positive
     /// where that grows.
-    fn sine(&self, v: f64, from: Approach) -> Option<f64> {
+    pub(super) fn sine(&self, v: f64, from: Approach) -> Option<f64> {
         let [p, d] = self.n.derivs::<2>(v, from).ok()?;
         let q = Point3::from_array(p) - self.at.o;
         let (q, d) = (q - self.at.k * q.dot(self.at.k), Vec3::from_array(d));
