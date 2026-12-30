@@ -48,6 +48,7 @@ mod corner_sliver;
 mod corner_spur;
 mod counterbore_off_axis;
 mod countersink_tangent_side;
+mod covered_rim_touch;
 mod crack_band_end;
 mod crease_by_round;
 mod crevice_frames;

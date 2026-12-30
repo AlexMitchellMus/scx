@@ -18027,6 +18027,184 @@ fn to_own_end(
     Ok(Extent1d::new(lo, hi).map(|t| (t, [i, j])))
 }
 
+/// How deep a wall may go into the other body and still count as leaving it, as a part of the
+/// approximation tolerance: what rounding leaves of a true right angle.
+const SQUARE_PART: f64 = 0.01;
+
+/// The one unit direction the face of `body` that the use `fin` of its edge `ed` bounds leaves that
+/// edge by, all along it: a plane beside a line, or a cylinder beside a circle round its axis, square
+/// to it to within `slight` over the circle. `None` for any other.
+fn way_into(
+    body: &scx_brep::Brep,
+    ed: Edge<'_>,
+    fin: scx_brep::Fin,
+    side: Side,
+    slight: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, BooleanError> {
+    let (Some(face), EdgeShape::Curve { curve, interval }) = (body.face(fin.face), ed.shape())
+    else {
+        return Ok(None);
+    };
+    let s = face.surface();
+    let at = interval.mid();
+    let run = curve.jet::<1>(at, Approach::Above).d[0] * fin.sense.sign();
+    match (s, curve) {
+        (Surface::Plane(p), Curve::Line(_)) => {
+            let way = p.frame().z().as_vec().cross(run).normalized();
+            Ok(way.map(scx_num::math::UnitVec3::as_vec))
+        }
+        (Surface::Cylinder(k), Curve::Circle(c)) => {
+            let axis = k.frame().z().as_vec();
+            let off = axis.cross(c.frame().z().as_vec()).length();
+            if off * c.radius().mm() > slight {
+                return Ok(None);
+            }
+            let foot = s
+                .invert(curve.point(at), None, None, budget, stop)
+                .map_err(|err| {
+                    BooleanError::of_surface(
+                        err,
+                        side.operand(),
+                        fin.face,
+                        crate::error::NurbsSite::SurfaceFoot,
+                    )
+                })?
+                .foot()
+                .at;
+            let Some(n) = s.normal(foot, [Approach::Above; 2]) else {
+                return Ok(None);
+            };
+            // the middle says only which of the axis' two ways it is
+            let up = n.as_vec().cross(run).dot(axis);
+            Ok((up != 0.0).then(|| axis * up.signum()))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Whether nothing of the face `on` of `body` lies farther along any of `ways` than its edge `ed`
+/// does, by more than `slight`. All of the face counts, a part that comes back past an end of `ed`
+/// too. A plane's or a cylinder's point has a straight line of the surface through it, along which it
+/// goes at least as far until it meets the trim, so the edges' curves say how far the face goes; any
+/// other surface is not told, which is no.
+fn none_past(
+    body: &scx_brep::Brep,
+    (side, ed): (Side, Edge<'_>),
+    on: FaceId,
+    ways: &[Vec3],
+    slight: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Some(face), EdgeShape::Curve { curve, interval }) = (body.face(on), ed.shape()) else {
+        return Ok(false);
+    };
+    if !matches!(face.surface(), Surface::Plane(_) | Surface::Cylinder(_)) {
+        return Ok(false);
+    }
+    let about = curve.point(interval.mid());
+    let mut far = |e: Edge<'_>, way: Vec3| -> Result<Option<Ivl>, BooleanError> {
+        stop.check()?;
+        budget.charge(1).map_err(BooleanError::of_budget)?;
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            // a point, no farther than what is round it
+            return Ok(Some(Ivl::from(f64::NEG_INFINITY)));
+        };
+        let over = (interval.min(), interval.max());
+        let reach = curve
+            .reach_along_within(over, way, about, budget, stop)
+            .map_err(|err| curve_failed(err, e.id(), side))?;
+        Ok(reach.map(|[_, most]| most))
+    };
+    for &way in ways {
+        let Some(own) = far(ed, way)? else {
+            return Ok(false);
+        };
+        for u in face.loops().flat_map(scx_brep::Loop::uses) {
+            match far(u.edge(), way)? {
+                Some(most) if most.hi - own.lo <= slight => {}
+                _ => return Ok(false),
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Whether every face of the edge `ed` stays out of the other body beside its rim `rim`, an edge of
+/// its plane face `on`: nothing of either goes under `on`, nor on the way the rim's other wall goes,
+/// farther than `ed` itself by more than a part ([`SQUARE_PART`]) of the approximation tolerance; and
+/// nothing of that other wall comes up over `on` past the rim by more.
+///
+/// A foot set down on a plate has its walls going up from the plate's rim, and the rim may stand for
+/// a run of the foot's edge beside it. A pocket's wall goes down beside the plate's side: the run
+/// parts the strip left between them, and with it dropped the pocket opened the side all along at its
+/// foot and not at the top, two faces through each other. A foot turned a hair goes as deep as it is
+/// wide times the turn, a wall may lean out at one end of its edge and back at the other, and one that
+/// goes up from all of its edge may come down again beside it, so the faces are read whole
+/// ([`none_past`]). Not told is no; so is an edge without two faces, one on each side.
+pub(crate) fn walls_part(
+    ops: Operands<'_>,
+    (side, ed): (Side, Edge<'_>),
+    rim: Edge<'_>,
+    on: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    // the six fins read next
+    stop.check()?;
+    budget.charge(6).map_err(BooleanError::of_budget)?;
+    let two = |e: Edge<'_>| {
+        let mut fins = e.fins();
+        match [fins.next(), fins.next(), fins.next()] {
+            [Some(a), Some(b), None] if a.face != b.face => Some([a, b]),
+            _ => None,
+        }
+    };
+    let (Some(walls), Some(rims)) = (two(ed), two(rim)) else {
+        return Ok(false);
+    };
+    let past = match rims {
+        [flat, past] | [past, flat] if flat.face == on => past,
+        _ => return Ok(false),
+    };
+    let far = side.other();
+    let top = ops.of(far).face(on).and_then(|f| match f.surface() {
+        Surface::Plane(p) => outward(f, p),
+        _ => None,
+    });
+    let Some(top) = top else {
+        return Ok(false);
+    };
+    let slight = SQUARE_PART * ops.a.resolution().approx().mm();
+    let Some(down) = way_into(ops.of(far), rim, past, far, slight, budget, stop)? else {
+        return Ok(false);
+    };
+    let mut clear = none_past(
+        ops.of(far),
+        (far, rim),
+        past.face,
+        &[top],
+        slight,
+        budget,
+        stop,
+    )?;
+    for fin in walls {
+        clear = clear
+            && none_past(
+                ops.of(side),
+                (side, ed),
+                fin.face,
+                &[-top, down],
+                slight,
+                budget,
+                stop,
+            )?;
+    }
+    Ok(clear)
+}
+
 /// The kept pieces of one stage-2 span, into `out`.
 fn lying(
     ops: Operands<'_>,
@@ -18176,6 +18354,40 @@ fn lying(
         if let (Some(e), [Some(i), Some(j)], [Some(p), _]) = (along, ends, at)
             && i == j
             && !held_on(ops, p, fside, e)
+        {
+            continue;
+        }
+        // A run up to a crossing may start at the edge's own vertex
+        // inside the coincidence band without the merge holding that
+        // vertex on the other rim. There is no matching rim piece with
+        // those ends to share. As for an open end below, the rim stands
+        // for the touch only if it covers the entire run. Use the two
+        // edges' records alone, never a wider face or vertex ball.
+        // Where a wall of this edge runs down beside the rim's own wall
+        // ([`walls_part`]), the run is a side of the strip between the two, and is kept.
+        if let (Some(e), [Some(p), Some(q)]) = (along, at)
+            && match [p, q].map(|v| held_on(ops, v, fside, e)) {
+                [true, false] => own_end(q),
+                [false, true] => own_end(p),
+                _ => false,
+            }
+            && let Some(rim) = ops.of(fside).edge(e)
+            && let EdgeShape::Curve {
+                curve: other,
+                interval: over,
+            } = rim.shape()
+            && walls_part(ops, (side, ed), rim, face.id(), budget, stop)?
+            && curve
+                .proved_near(
+                    &t,
+                    other,
+                    over,
+                    ops.coincidence(acc, recorded(rim.accuracy())),
+                    &[],
+                    budget,
+                    stop,
+                )
+                .map_err(|err| curve_failed(err, span.edge, side))?
         {
             continue;
         }
