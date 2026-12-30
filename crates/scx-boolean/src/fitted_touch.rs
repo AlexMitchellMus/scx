@@ -35,7 +35,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_ssi::analytic::{self, Intersection, IntersectionCurve, Rims};
+use scx_ssi::analytic::{self, Intersection, IntersectionCurve};
 use scx_surface::{
     Closed, Contact as HitContact, CurveSurfaceHit, Surface, SurfaceError, intersect_curve,
 };
@@ -528,14 +528,8 @@ fn touches_of(
     let crossed = analytic::profile_pairs(sa, sb, ops.a.resolution());
     pay(crossed, budget, stop)?;
     pay(records([mine, theirs]), budget, stop)?;
-    let [pa, pb] = pair_accuracy(ops, faces, budget, stop)?;
-    let met = ops.closed_form(
-        [a.surface(), b.surface()],
-        [&ae, &be],
-        pa,
-        pb,
-        Rims::default(),
-    )?;
+    let read = pair_accuracy(ops, faces, budget, stop)?;
+    let met = ops.closed_form_unless_one([sa, sb], [&ae, &be], read)?;
     let curves = match met {
         Closed::Solved(Intersection::Pieces { curves, .. }) => curves,
         _ => Vec::new(),

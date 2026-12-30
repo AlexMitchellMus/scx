@@ -1055,6 +1055,35 @@ pub fn intersect_lens(
     )
 }
 
+/// [`intersect`], but two NURBS nets are not asked to be certified one surface: for a caller that takes one
+/// surface as it takes [`Closed::General`]. Such a pair is told by the arms after the certificate, each by its own
+/// proof, or not at all.
+// perf: the certificate reads dense nets against each other piece by piece, minutes for two of 412,000 and
+// 172,000 points (row PF12845).
+#[must_use]
+pub fn intersect_unless_one(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+) -> Closed<Intersection> {
+    lens_by(
+        a,
+        ae,
+        b,
+        be,
+        acc,
+        res,
+        Rims::default(),
+        ThinLens::Touch,
+        Places::AsStored,
+        Beyond::default(),
+        &mut |_, _, _, _| None,
+    )
+}
+
 /// [`intersect_lens`] under `proofs`: two NURBS nets are certified one surface at the
 /// decision site `CoincideBudget` (row PF4645): under [`Proofs::Sample`] the pin's budgeted
 /// proof is asked first ([`coincide::within_budget`]), and only a pair past the budget is
