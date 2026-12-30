@@ -334,6 +334,88 @@ impl Valleys<'_> {
     }
 }
 
+/// Where the profile `n` passes the radius in its window when its distance from the axis is proved to
+/// run one way wherever it comes near (row `PF11534`): once, or not at all. A thread's flank moved off
+/// is such a profile, a cubic one, for which [`super::screw`] has no closed form. `None` for a profile
+/// that turns near the radius or runs along it ([`touches`]), and for one that grazes it
+/// ([`MIN_SINE`]).
+///
+/// The stretches are read as [`touches`] reads them. Between two that are clear the distance only grows,
+/// or only falls, the same way in all, so it passes the radius no second time. An end of the window
+/// within the clearance of the radius is the crossing where the profile does not reach it.
+pub(super) fn crosses_once(n: &NurbsCurve<3>, at: &Asked) -> Option<Vec<Root>> {
+    let [lo, hi] = at.window;
+    if !(lo < hi && at.clear > 0.0 && at.clear < at.radius) {
+        return None;
+    }
+    let x = at.k.normalized()?.any_perp().as_vec();
+    let y = at.k.cross(x);
+    let profile = Profile { n, at };
+    let inner = n.knot_vector().breakpoints().map(|(k, _)| k);
+    let mut cuts = vec![lo];
+    cuts.extend(inner.filter(|&k| k > lo && k < hi));
+    cuts.push(hi);
+    let mut way = 0.0;
+    for w in cuts.windows(2) {
+        let &[a, b] = w else { return None };
+        let (gap, weight) = n.radial_gap(a, b, at.o, x, y, at.radius)?;
+        let mut stack = vec![Stretch {
+            v: [a, b],
+            gap,
+            weight,
+            depth: 0,
+        }];
+        while let Some(s) = stack.pop() {
+            match s.reads(at.radius, at.clear) {
+                Reads::Clear(_) => {}
+                Reads::OneWay(w) if way == 0.0 || way == w => way = w,
+                Reads::Halve => stack.extend(s.halve()?),
+                Reads::OneWay(_) | Reads::Turns(_) | Reads::Strip => return None,
+            }
+        }
+    }
+    if way == 0.0 {
+        // Clear of the radius all along.
+        return Some(Vec::new());
+    }
+    let ahead = |v, from| Some(way * profile.off(v, from)?);
+    let (first, last) = (ahead(lo, Approach::Above)?, ahead(hi, Approach::Below)?);
+    if first > at.clear || last < -at.clear {
+        return Some(Vec::new());
+    }
+    let v = if first >= 0.0 {
+        lo
+    } else if last <= 0.0 {
+        hi
+    } else {
+        let (mut a, mut b) = (lo, hi);
+        loop {
+            let m = 0.5 * (a + b);
+            if m <= a || m >= b {
+                break;
+            }
+            if ahead(m, Approach::Above)? < 0.0 {
+                a = m;
+            } else {
+                b = m;
+            }
+        }
+        b
+    };
+    let side = if v >= hi {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    (profile.sine(v, side)?.abs() > MIN_SINE).then_some(())?;
+    Some(vec![Root {
+        v,
+        at: profile.point(v, side)?,
+        side,
+        touch: false,
+    }])
+}
+
 /// Where the profile `n` touches the cylinder of [`Asked::radius`] in the window, each place a
 /// helix the surfaces are tangent along (module docs); none for a profile farther than
 /// [`Asked::clear`] from the radius everywhere. `None` for any other: one that crosses the

@@ -229,6 +229,13 @@ fn a_band_refused_or_out_of_budget_is_the_shell_s_own_answer() {
         start: 37.0,
     };
     let bodies = [thread.body(), with_pin(thread)];
+    // over three turns a band's Boolean asks for more than its local edit
+    let long = Thread {
+        turns: 3.0,
+        start: 35.0,
+        ..thread
+    };
+    let long = [long.body(), with_pin(long)];
     let refused = |body: &Brep, w: f64, limit: Option<u64>| {
         let doc = Document::default();
         let settings = Settings::new().with_proofs(Proofs::Sample);
@@ -243,12 +250,12 @@ fn a_band_refused_or_out_of_budget_is_the_shell_s_own_answer() {
     assert_eq!(alone, pinned);
     assert_eq!(alone.unwrap_err().0, ErrorKind::Unsupported);
     // the budget of the reading, of a band's local edit and of its Boolean
-    for (w, limit, name) in [
-        (0.5, 1_000, "offset_exhausted"),
-        (3.0, 400_000, "offset_local"),
-        (0.5, 200_000, "exhausted"),
+    for (bodies, w, limit, name) in [
+        (&bodies, 0.5, 1_000, "offset_exhausted"),
+        (&bodies, 3.0, 400_000, "offset_local"),
+        (&long, 0.5, 225_000, "exhausted"),
     ] {
-        for body in &bodies {
+        for body in bodies {
             let got = refused(body, w, Some(limit)).unwrap_err();
             assert_eq!(got, (ErrorKind::Exhausted, name), "wall {w}, {limit}");
         }

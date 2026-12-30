@@ -1493,12 +1493,14 @@ fn lens_by(
         .map(Intersection::swapped),
         // An extrusion along the cylinder's axis, else a revolution about it (row PF2241):
         // each route proves its own reading of the net before it solves, and a net read as
-        // both (a NURBS cylinder on the axis) is an extrusion.
+        // both (a NURBS cylinder on the axis) is an extrusion. Else a screw's sweep about it, a
+        // thread's flank moved off (row PF11534).
         (Surface::Nurbs(n), Surface::Cylinder(c)) => {
             swept::cylinder(n, ae, (b, c), (be, beyond), tol.mm(), res.zone().mm(), true)
                 .or_else(|| {
                     swept::revolution((a, n), ae, (b, c), be, tol.mm(), res.zone().mm(), true)
                 })
+                .or_else(|| screw::net_cylinder(n, ae, (b, c), be, (tol.mm(), true)))
                 .map_or_else(
                     || coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()),
                     Closed::Solved,
@@ -1514,6 +1516,7 @@ fn lens_by(
             false,
         )
         .or_else(|| swept::revolution((b, n), be, (a, c), ae, tol.mm(), res.zone().mm(), false))
+        .or_else(|| screw::net_cylinder(n, be, (a, c), ae, (tol.mm(), false)))
         .map_or_else(
             || coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()),
             Closed::Solved,

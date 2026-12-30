@@ -14,12 +14,14 @@ use scx_num::cert::{Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::{Length, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Cylinder, Procedural, Screw, Surface, Sweep, offset_screwed};
 
-use super::{Intersection, screw_cylinder_under};
+use super::{Closed, Intersection, intersect, screw_cylinder_under};
 
 const RADIUS: f64 = 5.5;
 
@@ -110,6 +112,81 @@ fn a_cubic_flank_meets_a_coaxial_cylinder_by_sampled_rows_under_sample_only() {
     }
 }
 
+/// The same flank as a plain net, as a face moved off a thread is stored, is cut by the cylinder in
+/// closed form with nothing sampled, whichever comes first (row PF11534): one row of the net itself, at
+/// the radius, through both turns. A cylinder the profile stands clear of meets it nowhere; one about
+/// another axis, and a net that is no screw's sweep, go the general way as before.
+#[test]
+fn a_flank_stored_as_a_net_meets_a_coaxial_cylinder_along_its_own_row() {
+    let (wall, we) = flank();
+    // A move leaves its rounding on the net: every other row off by more than an exact arc may be.
+    let n = wall.shared_net();
+    let mut pts = n.points().clone();
+    for i in (3..pts.nrows()).step_by(2) {
+        for p in pts.row_mut(i).unwrap() {
+            p[0] += 3e-10;
+        }
+    }
+    let net = NurbsSurface::new(
+        n.knot_vector(ParamAxis::U).clone(),
+        n.knot_vector(ParamAxis::V).clone(),
+        pts,
+        n.weights().cloned(),
+    );
+    let net = Surface::Nurbs(net.unwrap().into());
+    let acc = [Accuracy::ZERO; 2];
+    let (c, ce) = cylinder();
+    for wall_first in [true, false] {
+        let found = if wall_first {
+            intersect(&net, &we, &c, &ce, acc, res())
+        } else {
+            intersect(&c, &ce, &net, &we, acc, res())
+        };
+        let Closed::Solved(Intersection::Pieces { curves, points }) = found else {
+            panic!("{found:?}");
+        };
+        assert!(points.is_empty());
+        assert_eq!(curves.len(), 1);
+        let got = &curves[0];
+        let row = got.pcurves[usize::from(!wall_first)].as_ref().unwrap();
+        let mut heights = [f64::INFINITY, f64::NEG_INFINITY];
+        for i in 0..=64 {
+            let t = got.span.min() + got.span.length() * f64::from(i) / 64.0;
+            let p = got.curve.point(t);
+            let rho = scx_num::fmath::hypot(p.x, p.y);
+            assert!((rho - RADIUS).abs() < 1e-9, "{rho}");
+            let [u, v] = row.curve.point(t, Approach::Above).unwrap();
+            assert!(net.point(Point2::new(u, v)).distance(p) < 1e-9, "{t}");
+            heights = [heights[0].min(p.z), heights[1].max(p.z)];
+        }
+        // two turns at pitch 2
+        assert!((heights[1] - heights[0] - 4.0).abs() < 1e-9, "{heights:?}");
+    }
+    let about = |x: f64, r: f64| {
+        let f = Frame::new(Point3::new(x, 0.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+        let c = Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+        let ce = Extent2d::from_bounds(0.0, 0.0, TAU * r, 10.0).unwrap();
+        intersect(&net, &we, &Surface::Cylinder(c), &ce, acc, res())
+    };
+    assert!(matches!(
+        about(0.0, 6.01),
+        Closed::Solved(Intersection::Empty)
+    ));
+    assert!(matches!(about(0.01, RADIUS), Closed::General));
+    let Surface::Nurbs(n) = &net else { panic!() };
+    let mut pts = n.points().clone();
+    pts.row_mut(6).unwrap()[1][2] += 1e-3;
+    let bent = NurbsSurface::new(
+        n.knot_vector(ParamAxis::U).clone(),
+        n.knot_vector(ParamAxis::V).clone(),
+        pts,
+        n.weights().cloned(),
+    )
+    .unwrap();
+    let bent = intersect(&Surface::Nurbs(bent.into()), &we, &c, &ce, acc, res());
+    assert!(matches!(bent, Closed::General));
+}
+
 /// A straight flank's offset (the pin's linear fit, row PF4397) is a screw sweep of straight
 /// spans, so the certified form answers it under Prove with no mark: the route the pin's
 /// `thread_cylinder_section` certifies on its linear profile, which the sampled arm stands
@@ -142,6 +219,13 @@ fn a_straight_flanks_offset_meets_a_coaxial_cylinder_by_the_certified_form() {
     };
     let we = Extent2d::from_bounds(0.0, 0.0, 2.0 * TAU, 1.0).unwrap();
     let (c, ce) = cylinder();
+    // The flank itself as a net keeps the traced meeting (row PF11534).
+    let Surface::Procedural(own) = &flank else {
+        panic!("{flank:?}");
+    };
+    let net = Surface::Nurbs(own.shared_net().clone());
+    let met = intersect(&net, &we, &c, &ce, [Accuracy::ZERO; 2], res());
+    assert!(matches!(met, Closed::General), "{met:?}");
     let mut mark = None;
     let proved = screw_cylinder_under(Proofs::Prove, (wall, &we), (&c, &ce), within(), true)
         .settle_with(|m| mark = Some(m));
@@ -209,7 +293,7 @@ fn an_offset_flanks_rail_stands_within_the_fit_of_the_exact_offset() {
     for i in 0..=256 {
         let t = rail.span.min() + rail.span.length() * f64::from(i) / 256.0;
         let [u, v] = on_net.curve.point(t, Approach::Above).unwrap();
-        let uv = scx_num::vector2d::Point2::new(u, v);
+        let uv = Point2::new(u, v);
         let n = source.normal(uv, [Approach::Above; 2]).unwrap().as_vec();
         let exact = source.point(uv) + n * d;
         worst = worst.max((rail.curve.point(t) - exact).length());
