@@ -166,7 +166,9 @@ pub enum LocalSplineFault {
     /// more than one degree along an axis, another entity in the same instance, or a patch that says it
     /// crosses itself.
     Unsupported,
-    /// The grid or the work of expanding the terms exceeds the import limit.
+    /// The grid or the work of expanding the terms exceeds the import limit. The spline itself may be
+    /// valid: many functions of a high degree, each over much of the grid, are too much work also on a
+    /// grid that is small enough.
     Size,
     /// The knot pointers, multiplicities, domain or lists disagree.
     Support,

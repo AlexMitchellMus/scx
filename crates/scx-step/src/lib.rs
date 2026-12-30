@@ -66,8 +66,11 @@
 //!   points and weights moves the patch or curve itself, or a copy of it, but not what is offset
 //!   from it.
 //!   The grid is limited to 4096 nodes, with 65,536 node-term pairs for a surface and 1,048,576 for a
-//!   curve; what long numbers and high degrees cost beyond that is limited too. An instance may be simple or complex; in a complex one every component is checked. A free
-//!   surface counts in the unused surface report.
+//!   curve. What long numbers and high degrees cost beyond that is limited too, so that a valid
+//!   spline within the grid's limit can still be refused for its size
+//!   ([`LocalSplineFault::Size`]): one of 850 functions of degree 31 that each skip every other
+//!   knot is. An instance may be simple or complex; in a complex one every component is checked. A
+//!   free surface counts in the unused surface report.
 //!   Refusals ([surfaces](BuildError::LocalSpline), [curves](BuildError::LocalCurve)) name the form
 //!   and what is on it. Functions of more than one degree along an axis are refused. Curves in the
 //!   parameters of a surface or in a drawing's plane, those a disc is swept along, and volumes remain
