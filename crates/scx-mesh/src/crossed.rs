@@ -45,8 +45,8 @@ use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_brep::op::Cx;
 use scx_make::{MakeError, Span, Unsupported, prism};
-use scx_mass::{RelAccuracy, volume};
-use scx_num::budget::Budget;
+use scx_mass::{MassError, RelAccuracy, volume};
+use scx_num::budget::{Budget, Exhausted};
 use scx_num::fmath::{atan2, cos, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::line::triangle_point_distance_2d;
@@ -317,8 +317,14 @@ pub(crate) fn crossed_on(
     let (Ok(accuracy), true) = (accuracy, allowed > 0.0) else {
         return not(NotCrossed::Volume);
     };
-    let Ok(measured) = volume(&body, accuracy, cx.scratch, budget, cx.stop) else {
-        return not(NotCrossed::Volume);
+    let measured = match volume(&body, accuracy, cx.scratch, budget, cx.stop) {
+        Ok(measured) => measured,
+        // A run cut short says nothing of the mesh.
+        Err(MassError::Cancelled) => return Err(MeshError::Stopped),
+        Err(MassError::Exhausted { limit }) => {
+            return Err(MeshError::Exhausted(Exhausted { limit }));
+        }
+        Err(_) => return not(NotCrossed::Volume),
     };
     if let Some(owed) = measured.owed {
         // scx's own integration retry made part of the measure (PF1222).
