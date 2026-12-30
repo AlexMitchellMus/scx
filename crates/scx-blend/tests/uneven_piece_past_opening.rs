@@ -217,6 +217,74 @@ fn the_middle_piece_and_a_copy_in_nets_are_chamfered_alone_too() {
     assert!((took - truth).abs() < 1e-4, "nets: {took}, not {truth}");
 }
 
+/// A block 40 x 24 x 18, a bore of radius 5 down at 20 along it and 2 inside the front, its floor 10 deep.
+/// The chamfer on one piece stays within the bore's width and runs past its floor, and its rail lies
+/// about as far beyond the bore's axis as the edge lies before it: exactly as far, a hair off, and well off.
+/// Before, exactly as far took both pieces and said nothing (row `PF12130`).
+#[test]
+fn a_rail_as_far_past_the_bores_axis_as_the_edge_leaves_the_other_piece() {
+    let plain = block([0.0; 3], [40.0, 24.0, 18.0]);
+    // the chamfer's height times the length left beside the bore, by Simpson
+    let truth = |x: f64, z: f64| {
+        let left = |s: f64| z * (1.0 - s / x) * (20.0 - (25.0 - (s - 2.0) * (s - 2.0)).sqrt());
+        let (n, h) = (2000, x / 2000.0);
+        let sum: f64 = (1..n)
+            .map(|i| left(h * f64::from(i)) * if i % 2 == 1 { 4.0 } else { 2.0 })
+            .sum();
+        (left(0.0) + left(x) + sum) * h / 3.0
+    };
+    for seam in [0.0, 0.6131, 1.5, 3.0] {
+        let to = [fmath::cos(seam), fmath::sin(seam), 0.0];
+        let at = frame([20.0, 2.0, 8.0], [0.0, 0.0, 1.0], to);
+        let bore = with_cx(|cx| scx_make::cylinder(&at, mm(5.0), mm(30.0), cx).unwrap().body);
+        let body = cut(&plain, &bore);
+        for proofs in MODES {
+            for x in [
+                3.0,
+                4.0 - 1e-7,
+                4.0_f64.next_down(),
+                4.0,
+                4.0_f64.next_up(),
+                4.0 + 1e-7,
+                5.0,
+            ] {
+                for (along, other) in [(5.0, 35.0), (35.0, 5.0)] {
+                    let [edge, other] = [along, other].map(|x| edge_at(&body, [x, 0.0, 18.0]));
+                    let top = body.edge(edge).unwrap().fins().map(|f| f.face).find(|f| {
+                        let uses = body
+                            .face(*f)
+                            .unwrap()
+                            .loops()
+                            .flat_map(scx_brep::Loop::uses);
+                        uses.flat_map(|u| u.edge().ends())
+                            .all(|v| (body.vertex(v).unwrap().point().z - 18.0).abs() < 1e-9)
+                    });
+                    let ask = BlendAsk {
+                        edges: vec![edge],
+                        size: Size::Chamfer(Chamfer::Distances {
+                            first: mm(x),
+                            second: mm(12.0),
+                            along: top.unwrap(),
+                        }),
+                        section: Section::Chord,
+                    };
+                    let case = format!("{x} from {along}, seam {seam}, {proofs:?}");
+                    let settings = Settings::new().with_proofs(proofs);
+                    let (doc, mut scratch, stop) =
+                        (Document::default(), Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let done = scx_blend::blend(&body, &[ask], &mut cx).unwrap();
+                    sound(&case, &done.done.body);
+                    let took = vol(&body) - vol(&done.done.body);
+                    let truth = truth(x, 12.0);
+                    assert!((took - truth).abs() < 1e-5, "{case}: {took}, not {truth}");
+                    assert_eq!(done.done.changes.edges.kept(other).len(), 1, "{case}");
+                }
+            }
+        }
+    }
+}
+
 /// A block 15 x 12 x 10, a bore of radius 2.125 down at 5 along it and 1 inside the front, to `floor`:
 /// the volumes of a chamfer on the piece left of it, each the integral of its height over the length left,
 /// `5 - sqrt(2.125^2 - (s - 1)^2)`, worked out by hand and apart from any kernel.
@@ -302,5 +370,87 @@ fn past_the_bores_floor_the_largest_pair_is_named() {
             (30.0, 1.0),
             RIGHT,
         );
+    }
+}
+
+/// The blend `size` of the piece of the top's front edge at `x` along a block 15 long, 10 high and
+/// `deep`, a bore of radius 2.125 down at 5 along it and 1 inside the front, its floor at `floor`.
+fn beside_a_bore(
+    [deep, floor, x]: [f64; 3],
+    size: impl Fn(FaceId) -> Chamfer,
+    proofs: Proofs,
+) -> (Brep, Result<Blended, InsertError>) {
+    let at = frame([5.0, 1.0, floor], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bore = with_cx(|cx| {
+        scx_make::cylinder(&at, mm(2.125), mm(20.0), cx)
+            .unwrap()
+            .body
+    });
+    let body = cut(&block([0.0; 3], [15.0, deep, 10.0]), &bore);
+    let edge = edge_at(&body, [x, 0.0, 10.0]);
+    let level = |f: &FaceId| {
+        let uses = body
+            .face(*f)
+            .unwrap()
+            .loops()
+            .flat_map(scx_brep::Loop::uses);
+        uses.flat_map(|u| u.edge().ends())
+            .all(|v| (body.vertex(v).unwrap().point().z - 10.0).abs() < 1e-9)
+    };
+    let top = (body.edge(edge).unwrap().fins().map(|f| f.face)).find(level);
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Chamfer(size(top.unwrap())),
+        section: Section::Chord,
+    };
+    let settings = Settings::new().with_proofs(proofs);
+    let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = scx_blend::blend(&body, &[ask], &mut cx);
+    (body, done)
+}
+
+/// A chamfer whose rail touches the bore's far side, 3.125 inside the front, 7 down past the bore's
+/// floor: no flat end lies within the bore, so it has none and is refused. Before, it took both pieces,
+/// 121.554371395, and said nothing (row `PF12205`). A hair less ends on the bore: the integral of
+/// `7 (1 - s / x) (L - sqrt(2.125^2 - (s - 1)^2))` over `s` to `x`, `L` = 5 or 10.
+#[test]
+fn a_rail_that_touches_the_bores_far_side_never_takes_the_other_piece() {
+    for proofs in MODES {
+        for (along, length) in [(1.0, 5.0), (14.0, 10.0)] {
+            for x in [3.1249, 3.125] {
+                let case = format!("{x} from {along}, {proofs:?}");
+                let two = |top| Chamfer::Distances {
+                    first: mm(x),
+                    second: mm(7.0),
+                    along: top,
+                };
+                let (body, done) = beside_a_bore([12.0, 4.0, along], two, proofs);
+                if x > 3.1249 {
+                    assert!(
+                        matches!(done, Err(InsertError::RunsIntoUnpicked { .. })),
+                        "{case}: {:?}",
+                        done.map(|d| vol(&body) - vol(&d.done.body))
+                    );
+                    continue;
+                }
+                let done = done.unwrap();
+                sound(&case, &done.done.body);
+                // `s = 1 + 2.125 sin t`, smooth at the far side, by Simpson's rule
+                let r = 2.125;
+                let (a, b) = (fmath::asin(-1.0 / r), fmath::asin((x - 1.0) / r));
+                let f = |t: f64| {
+                    let c = r * fmath::cos(t);
+                    7.0 * (1.0 - (1.0 + r * fmath::sin(t)) / x) * (length - c) * c
+                };
+                let h = (b - a) / 2000.0;
+                let inner: f64 = (1..2000)
+                    .map(|i| f(a + h * f64::from(i)) * if i % 2 == 1 { 4.0 } else { 2.0 })
+                    .sum();
+                let truth = (f(a) + f(b) + inner) * h / 3.0;
+                let took = vol(&body) - vol(&done.done.body);
+                assert!((took - truth).abs() < 1e-6, "{case}: {took}, not {truth}");
+            }
+        }
     }
 }
