@@ -78,6 +78,9 @@ pub(super) fn is_ring(side: &BlendSide<'_>) -> bool {
 /// The spans of a rim's curve its gap is bounded over at once.
 const SPANS: usize = 64;
 
+/// More than all the turns of a station round a unit vector by: some ten roundings a turn.
+const ROUNDED: f64 = 1e-13;
+
 /// The turns a section's direction is followed in, from one rim to the other.
 const SECTION_STEPS: usize = 16;
 
@@ -382,8 +385,10 @@ fn over_faces(
 }
 
 /// How well the band carries the first rim's way round over to the second's, from `-1` to `1`:
-/// the first's tangent at each station taken along the section there, turned only as the section
-/// itself turns, against the second's, the mean over the stations. A tube that bends round onto
+/// the first's tangent at each station, turned by the [`SECTION_STEPS`] least turns from each to the
+/// next of the section's directions at evenly spaced parameters, both ends' among them, against the
+/// second's, the mean over the stations. That is all it is: a number read at those directions, which
+/// says nothing of how the section or the band runs between them. A tube that bends round onto
 /// itself, whose two rims lie side by side in one plane, runs round them opposite ways as seen
 /// from above, where one cup within another is joined at the lip the same way round; the rims'
 /// planes alone don't tell the two apart.
@@ -417,14 +422,16 @@ fn carried(
 /// What one station says to [`carried`], and how much that changes at most where one of the two
 /// points is moved by `zone` and the directions there stay.
 ///
-/// **The bound.** The section's direction is read at [`SECTION_STEPS`] places and the tangent turned
-/// by the least turn from each to the next, so the tangent is carried along a path of great arcs.
+/// **The bound.** The tangent is carried along the great arcs from each direction read to the next.
 /// Moving a point moves the chord and with it each place of that path by an angle [`half_turn`]
 /// bounds; its two ends are the directions out of the faces, which stay. The carried tangent then
 /// turns by the area between the two paths, the sum over the arcs of what each sweeps: an end moved
 /// by `x` sweeps no more than `x tan(d / 2)`, `d` the most the arc is long on the way. Where that is
 /// not bounded, a direction near nothing or an arc near half a turn, the part can be anything, which
 /// is 2 off at most.
+///
+/// Rounding is in it: each direction, the ends' too, moves by what forming it rounds by beside, which
+/// an arc near half a turn makes much of, and [`ROUNDED`] is for the turning itself.
 fn across(
     [(p, t), (q, s)]: [Station; 2],
     [out_a, out_b]: [Vec3; 2],
@@ -437,7 +444,7 @@ fn across(
     let [da, db] = [out_a * speed[0], out_b * -speed[1]].map(|d| d * chord.length());
     let mut turned = t;
     // the area swept, as long as it is bounded
-    let mut swept = (chord.length() > zone).then_some(0.0);
+    let mut swept = (chord.length() > zone).then_some(ROUNDED);
     let mut from: Option<(Vec3, Option<f64>)> = None;
     for k in 0..=SECTION_STEPS {
         #[allow(clippy::cast_precision_loss)] // a few steps
@@ -445,22 +452,24 @@ fn across(
         let y = 1.0 - x;
         let part = [y * (1.0 - 3.0 * x), 6.0 * x * y, x * (3.0 * x - 2.0)];
         // the cubic's derivative there, and the most it moves
-        let along = da * part[0] + chord * part[1] + db * part[2];
-        let moved = zone * (part[1] + part[0].abs() * sped[0] + part[2].abs() * sped[1]);
-        let moves = if k == 0 || k == SECTION_STEPS {
-            Some(0.0)
+        let terms = [da * part[0], chord * part[1], db * part[2]];
+        let along = terms[0] + terms[1] + terms[2];
+        let moved = if k == 0 || k == SECTION_STEPS {
+            0.0
         } else {
-            half_turn(moved, along.length())
+            zone * (part[1] + part[0].abs() * sped[0] + part[2].abs() * sped[1])
         };
+        let rounds = 16.0 * f64::EPSILON * terms.map(Vec3::length).iter().sum::<f64>();
+        let moves = half_turn(moved + rounds, along.length());
         let Some(to) = along.normalized().map(Vec3::from) else {
             swept = None;
             continue;
         };
         if let Some((from, moves_from)) = from {
-            turned = swung(turned, from, to);
-            swept = swept
-                .zip(moves_from.zip(moves))
+            let after = swung(turned, from, to);
+            swept = (after.and(swept).zip(moves_from.zip(moves)))
                 .and_then(|(sum, (a, b))| Some(sum + sweep(from, to, [a, b])?));
+            turned = after.unwrap_or(turned);
         }
         from = Some((to, moves));
     }
@@ -470,7 +479,8 @@ fn across(
 /// The most area between the great arc from `from` to `to` and that between the two moved, by
 /// angles whose halves have the tangents `moved`; `None` where the arc could come to half a turn.
 fn sweep(from: Vec3, to: Vec3, [a, b]: [f64; 2]) -> Option<f64> {
-    let half = from.cross(to).length() / (1.0 + from.dot(to));
+    // not by the cosine, which has lost the angle near half a turn; the sum there is exact
+    let half = (from - to).length() / (from + to).length();
     let more = (a + b) / (1.0 - a * b);
     let longest = (half + more) / (1.0 - half * more);
     // an angle is less than twice the tangent of its half
@@ -502,14 +512,13 @@ fn plane_turn(ring: &[Point3], zone: f64) -> Option<f64> {
     half_turn(moved, loop_area(ring).length())
 }
 
-/// `v` turned as the least turn from the unit vector `from` to `to` does.
-fn swung(v: Vec3, from: Vec3, to: Vec3) -> Vec3 {
-    let (w, c) = (from.cross(to), from.dot(to));
-    if c <= -1.0 {
-        return v;
-    }
-    let x = w.cross(v);
-    v + x + w.cross(x) * (1.0 / (1.0 + c))
+/// `v` turned as the least turn from the unit vector `from` to `to` does: by half a turn about
+/// `from` and half a turn about the middle of the two, which keeps `v`'s length however near they
+/// are to opposite. `None` where the two are too near it to have a middle.
+fn swung(v: Vec3, from: Vec3, to: Vec3) -> Option<Vec3> {
+    let middle = Vec3::from((from + to).normalized()?);
+    let about = |axis: Vec3, v: Vec3| axis * (2.0 * axis.dot(v)) - v;
+    Some(about(middle, about(from, v)))
 }
 
 /// The mean of `of` over two rims' stations, the last, which is the first again, left out.
@@ -912,6 +921,109 @@ mod tests {
         }
         assert!(open > 100 && tight > 5_000, "{open} {tight}");
         assert!(closest > 0.1, "{closest}");
+    }
+
+    /// Where the section turns back by all but nothing less than half a turn between two of its
+    /// directions, the tangent is still carried over as it is, and what its doubt says holds. All in
+    /// one plane here, so that it ends against the second's whatever the numbers.
+    #[test]
+    fn a_section_that_all_but_reverses_keeps_its_digits() {
+        let score = |long: f64, y: f64| {
+            let b = one([-long, y, 0.0], Vec3::Y);
+            told(&one([0.0; 3], Vec3::Y), &b, [Vec3::X; 2], [0.0; 2])
+        };
+        let holds = |long: f64, y: f64| {
+            let ((c, doubt), (moved, _)) = (score(long, y), score(long, y + 9.99e-6));
+            for c in [c, moved] {
+                assert!((c + 1.0).abs() <= doubt, "{long} {y}: {c}, {doubt}");
+            }
+            assert!(
+                (moved - c).abs() <= doubt,
+                "{long} {y}: {c} to {moved}, {doubt}"
+            );
+            doubt
+        };
+        // the cosine loses the first two, and the third is far enough off
+        for (long, y) in [(1e5, 3.882e-4), (1e6, 0.014_361)] {
+            holds(long, y);
+            for y in [y, y + 9.99e-6] {
+                assert!((score(long, y).0 + 1.0).abs() < 1e-9, "{long} {y}");
+            }
+        }
+        assert!(holds(1e6, 100.0) < 1e-6);
+        for long in [1.0, 1e3, 1e5, 1e6, 1e8] {
+            for k in 0..=400 {
+                let y = scx_num::fmath::exp(f64::from(k) * 0.08 - 28.0);
+                holds(long, y);
+            }
+        }
+    }
+
+    /// The same out of the plane, against the exact turn: `from` nearly opposite `to`, `v` square to
+    /// both stays, and `from` itself goes to `to`.
+    #[test]
+    fn the_least_turn_near_half_a_turn_is_a_turn() {
+        assert_eq!(swung(Vec3::Y, Vec3::X, -Vec3::X), None);
+        // and a station with such a turn can say anything
+        let back = one([-1e8, 0.0, 0.0], Vec3::Y);
+        assert!(told(&one([0.0; 3], Vec3::Y), &back, [Vec3::X; 2], [0.0; 2]).1 >= 2.0);
+        for gap in [1e-12_f64, 1e-8, 1e-4, 1.0, 3.0] {
+            let (s, c) = scx_num::fmath::sin_cos(gap);
+            let (from, to) = (Vec3::X, Vec3::new(-c, s, 0.0));
+            // `to` is itself rounded, which turns the middle by as much over the gap
+            let off = 1e-14 + 4.0 * f64::EPSILON / gap;
+            assert!(
+                (swung(Vec3::Z, from, to).unwrap() - Vec3::Z).length() < 1e-14,
+                "{gap}"
+            );
+            assert!(
+                (swung(from, from, to).unwrap() - to).length() < off,
+                "{gap}"
+            );
+            // square to `from` in their plane, it goes a quarter turn past `to`
+            let past = Vec3::new(-s, -c, 0.0);
+            assert!(
+                (swung(Vec3::Y, from, to).unwrap() - past).length() < off,
+                "{gap}"
+            );
+        }
+    }
+
+    /// Long sections that all but turn back on themselves, a little out of the plane any way: the
+    /// doubt covers a point moved by the zone.
+    #[test]
+    fn the_doubt_holds_beside_a_reversal() {
+        let (mut open, mut tight) = (0, 0);
+        for long in [1.0, 1e3, 1e5, 1e6] {
+            for k in 0..4_000_u32 {
+                let a = f64::from(k) * 2.399_963;
+                let (sin, cos) = scx_num::fmath::sin_cos(a);
+                let side = scx_num::fmath::exp(f64::from(k % 400) * 0.07 - 21.0);
+                let out = Vec3::new(1.0, 1e-9 * side * cos, 0.0).normalized().unwrap();
+                let at = [-long, side * cos, side * sin];
+                let by = Vec3::new(0.3, -sin, cos).normalized().unwrap();
+                let by = Vec3::from(by) * ZONE;
+                let read = |p| {
+                    told(
+                        &one([0.0; 3], Vec3::Y),
+                        &one(p, Vec3::Z),
+                        [Vec3::X, out.into()],
+                        [0.0; 2],
+                    )
+                };
+                let (c, doubt) = read(at);
+                let (moved, _) = read([at[0] + by.x, at[1] + by.y, at[2] + by.z]);
+                let change = (moved - c).abs();
+                assert!(
+                    c.abs().max(moved.abs()) <= 1.0 + 1e-12,
+                    "{long} {side}: {c}"
+                );
+                assert!(change <= doubt, "{long} {side}: {change} of {doubt}");
+                open += usize::from(doubt >= 2.0);
+                tight += usize::from(doubt < 1e-2);
+            }
+        }
+        assert!(open > 100 && tight > 100, "{open} {tight}");
     }
 
     /// The plane of a long narrow ring turns by the zone over its width, not over its length; one
