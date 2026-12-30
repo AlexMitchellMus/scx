@@ -1955,7 +1955,11 @@ mod tests {
             let (got, spent) = std::thread::scope(|s| {
                 s.spawn(|| {
                     // not before one whole answer: a stop set at once would only be heard at the start
-                    while !begun.load(Ordering::Relaxed) {
+                    // and not waited for without end, where that one fails
+                    for _ in 0..1_000_000 {
+                        if begun.load(Ordering::Relaxed) {
+                            break;
+                        }
                         std::thread::yield_now();
                     }
                     (0..i).for_each(|_| core::hint::spin_loop());
@@ -1966,6 +1970,7 @@ mod tests {
                     let mut budget = Budget::unlimited();
                     let got = f(&mut budget, &stop);
                     if got.is_err() {
+                        assert!(begun.load(Ordering::Relaxed), "failed with no stop set");
                         break (got, budget.used());
                     }
                     assert!(!late, "a stop set before the answer was not heard");

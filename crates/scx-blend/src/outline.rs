@@ -6817,7 +6817,11 @@ mod tests {
             let (said, used) = std::thread::scope(|s| {
                 s.spawn(|| {
                     // not before one whole walk: a stop set at once would only be heard at the start
-                    while !begun.load(std::sync::atomic::Ordering::Relaxed) {
+                    // and not waited for without end, where that one fails
+                    for _ in 0..1_000_000 {
+                        if begun.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
                         std::thread::yield_now();
                     }
                     (0..k % 2_000).for_each(|_| core::hint::spin_loop());
@@ -6828,6 +6832,10 @@ mod tests {
                     let mut budget = Budget::unlimited();
                     let said = walk(&mut budget, &stop);
                     if said.is_err() {
+                        assert!(
+                            begun.load(std::sync::atomic::Ordering::Relaxed),
+                            "failed with no stop set"
+                        );
                         break (said, budget.used());
                     }
                     assert!(!late, "a stop set before the walk was not heard");
