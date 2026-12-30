@@ -178853,3 +178853,17 @@ A round or a chamfer that uses up a flat ring leaves one rim for two walls, and 
 - A circle about the axis of a revolved spline of any degree takes its pcurve at the generator's nearest point, checked as a circle of the surface before it is used. The height's root it was read from is lost at the top or bottom of a section, and there was none above degree 2.
 - The groove's circles are still traced and fitted, as before this row. Closed forms for a revolution of any section on a common axis are not part of it.
 - Tests: `scx-make/tests/turned_grooves.rs`, the volume by a quadrature that knows no kernel. sampled: none new. retries: none.
+
+## PF12068 as built (12-29): a plane that touches a cone, at every draft
+
+- **Fault.** The section of a cone by a plane took "ellipse or not" from `nz^2 - k^2 s^2` and the touch from `|nz| - s |k|`, the same sign from two roundings. A drafted wall touches its corner's cone, so both are nothing but rounding there. Where they disagreed the touching line was lost, and the shell of a drafted box was refused (`Gap(NoCurve)`): at 9 and 13 degrees as drawn, at 5 degrees turned by 30.
+- **Cure.** One sign, read once. No tolerance was added or widened.
+- **What the sign cannot say.** One sign ends the contradiction, it does not prove a touch, and the older ways to a tangent line had the same weakness: each read it from a small difference of large terms. So every tangent line of a cone passes one gate at the end (`touches_plane`): the line as given is measured from the plane as stored, by exact differences and products, at both ends of the cone, and it must stay within the tolerance with the line's own rounding added. Else there is no closed form and the general reader answers. That happens only for a cone of about 10^9 mm and more, or a plane whose origin lies as far off.
+- **Checked.** Shells of drafted boxes, triangles and polygons against an integral over the height, before and after: no right body lost, and none wrong. Tests: `plane_sections.rs` at every tenth of a degree to 30, both senses; `drafted_box_shell.rs`. sampled: none new. retries: none new.
+
+## PF12072 as built (12-29): a wall as thick as a triangle's corner radius
+
+- **Fault.** An arc through three points has a radius like 2.5000000000000004, so a wall of 2.5 leaves a round of 4e-16 in the cavity. Rounds a hair wide are taken off where the walls turn by no more than 90 degrees, as the pin does. A triangle's walls turn further, so they stayed, and the shell was refused (`Gap(NoCurve)`).
+- **Cure.** Past the limit such a round goes too where the sharp corner is within the zone of it: `(r - t) tan(a / 2) < zone`, in intervals (`within_the_zone`). It goes only where the same holds of all the corners recognised for this simplification (`hair_round`; a corner it does not recognise has no say): a sharp corner beside a round a hair wide is not built, and all of them a hair wide are.
+- **Left:** a wall 1e-5 under the radius of a triangle is refused as before.
+- Tests: `drafted_box_shell.rs`. sampled: none new. retries: none new.

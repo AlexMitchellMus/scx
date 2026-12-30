@@ -819,6 +819,7 @@ dependencies = [
  "scx-ssi",
  "scx-stitch",
  "scx-surface",
+ "scx-taper",
  "scx-tess",
  "scx-testkit",
 ]
