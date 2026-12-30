@@ -615,6 +615,7 @@ fn cut(
                     edge,
                     chain: 0,
                     ask: 0,
+                    wedge: None,
                     blend: b.blend.clone(),
                 });
             }

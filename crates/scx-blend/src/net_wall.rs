@@ -62,7 +62,7 @@ use scx_surface::blend::Section;
 use crate::balance::{noted, on_balance};
 use crate::carry_on::{concave_edge, failed, own_by, stopped, stops};
 use crate::insert::{Blended, InsertError, MadeFace, RunOutWhy};
-use crate::past_opening::{edge_middle_along, edges_through, faces_of};
+use crate::past_opening::{edge_middle_along, edges_beside, edges_through, faces_of};
 use crate::plan::Character;
 use crate::round_into_wall::{Pick, carried_by, followed_by, joined_by, picks_by, vertex_near};
 use crate::{BlendAsk, BlendOptions, EdgeOverflow, NetGoal};
@@ -562,13 +562,14 @@ fn taken(
         .flat_map(scx_brep::Edge::ends)
         .collect();
     let low = low.one_face_across(&picked, left, cx)?;
+    let beside = on_balance(left, cx, |cx| edges_beside(&low.body, cx), |_| 0)?
+        .map_err(|e| stopped(e.kind(), cx))?;
     let mut found = Vec::with_capacity(each.len());
     for p in each {
-        let Some((m, along)) = edge_middle_along(body, p.edge) else {
+        let Some(mid) = edge_middle_along(body, p.edge) else {
             return Ok(None);
         };
-        pay(low.body.edges().len(), left, cx)?;
-        let through = |cx: &mut Cx<'_>| edges_through(&low.body, m, along, tol, None, cx);
+        let through = |cx: &mut Cx<'_>| edges_through(&low.body, &beside, mid, tol, None, cx);
         let through = on_balance(left, cx, through, |_| 0)?;
         match through.map_err(|e| {
             if stops(e.kind()) {
