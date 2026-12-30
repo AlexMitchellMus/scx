@@ -1176,14 +1176,52 @@ pub(crate) fn replace_open(
         let spent = budget.used().min(budget.limit());
         cx.scratch.note_unreported(spent);
     }
-    let opened = opened?;
-    let body = opened.as_ref().map_or(body, |(b, _)| b);
-    let (done, touched) = replace_placed(body, with, &replaced, &mut known, cx)?;
-    let Some((_, first)) = opened else {
-        return Ok((done, touched));
+    let Some(opened) = opened? else {
+        return replace_placed(body, with, &replaced, &mut known, cx);
     };
-    let changes = first.then(done.changes, &done.body, |o| o);
+    let with = known.pieces(with, &opened.pieces);
+    let mut replaced = replaced;
+    for &(of, made) in &opened.pieces {
+        if replaced.contains(&of) {
+            replaced.insert(made);
+        }
+    }
+    let (done, touched) = replace_placed(&opened.body, &with, &replaced, &mut known, cx)?;
+    let changes = opened.changes.then(done.changes, &done.body, |o| o);
     Ok((Done::new(done.body, changes, done.report), touched))
+}
+
+impl Known {
+    /// `with`, and what is known of its faces, for a body in which each of `pieces` is a new face made
+    /// of the one before it (row `PF12548`): the piece goes where that face was to go. Left where it was,
+    /// the top of the second of two touching bosses runs a shell's cavity through that boss's lid.
+    fn pieces(
+        &mut self,
+        with: &[(FaceId, Surface)],
+        pieces: &[(FaceId, FaceId)],
+    ) -> Vec<(FaceId, Surface)> {
+        let mut to: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
+        let mut with = with.to_vec();
+        for &(of, made) in pieces {
+            if let Some(&s) = to.get(&of) {
+                to.insert(made, s);
+                with.push((made, s.clone()));
+            }
+            if let Some(&fit) = self.fits.get(&of) {
+                self.fits.insert(made, fit);
+            }
+            if let Some(&reach) = self.reaches.get(&of) {
+                self.reaches.insert(made, reach);
+            }
+            if let Some(&along) = self.moves.along.get(&of) {
+                self.moves.along.insert(made, along);
+            }
+            if self.open.contains(&of) {
+                self.open.insert(made);
+            }
+        }
+        with
+    }
 }
 
 /// [`replace_open`] past its crevice step.
@@ -1300,10 +1338,10 @@ fn replace_parting(
     // parting up front (`split_moved_face_pinches` / `split_kept_face_pinches`, ported in
     // [`touches_parting`]). Owed where the parted rerun's result is taken; removing it means
     // deciding the edge touches up front too (PF1652).
-    let Some(parted) = crate::part::part(body, &new, None, cx)? else {
+    let Some(made) = parted_whole(body, with, new, known, cx)? else {
         return Err(refused);
     };
-    match replace_parted(body, parted, with, known, cx) {
+    match made {
         Err(e @ LocalError::Refused(_)) => Err(e),
         // a stop, a spent budget (PF6291) or a defect (PF9764) is the rerun's answer, never the
         // first refusal
@@ -1314,6 +1352,39 @@ fn replace_parting(
             held
         }
     }
+}
+
+/// The replacement with every touch of `body` parted ([`crate::part`]), a face in lobes at one in
+/// its pieces first ([`crate::crevice::lobes_at`]); `None` where no touch parts.
+fn parted_whole(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    new: BTreeMap<FaceId, Surface>,
+    known: &mut Known,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Result<Parted, LocalError>>, LocalError> {
+    let mut budget = cx.budget();
+    let lobes = crate::crevice::lobes_at(body, &new, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    let Some(lobes) = lobes? else {
+        let parted = crate::part::part(body, &new, None, cx)?;
+        return Ok(parted.map(|parted| replace_parted(body, parted, with, known, cx)));
+    };
+    let mut new = new;
+    for &(of, made) in &lobes.pieces {
+        if let Some(s) = new.get(&of).cloned() {
+            new.insert(made, s);
+        }
+    }
+    let Some(parted) = crate::part::part(&lobes.body, &new, None, cx)? else {
+        return Ok(None);
+    };
+    let with = known.pieces(with, &lobes.pieces);
+    let made = replace_parted(&lobes.body, parted, &with, known, cx).map(|(done, touched)| {
+        let changes = lobes.changes.then(done.changes, &done.body, |o| o);
+        (Done::new(done.body, changes, done.report), touched)
+    });
+    Ok(Some(made))
 }
 
 /// The replacement on `parted`, every face that held a parted vertex proved to bound a region

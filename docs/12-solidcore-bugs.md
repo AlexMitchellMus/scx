@@ -10966,3 +10966,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 42939542c5, run with every fix on): the moves are refused `BlendsNotFollowed` ("mitred blends on a moved face could not be taken off together"), the wall of 1.5 `Collapses`, a wall of 0.5 on the ball `NotManifoldSolid`. The same slot through a block of 36 builds in all of them.
 - scx (PF12378): builds the ball and the post as the block, Full clean.
 - Row: none. Evidence: scx-offset `tests/rounded_slot.rs`.
+
+### `shell-of-touching-bosses-not-opened`
+
+**The shell of a plate with two round bosses that touch along an upright line, its bottom open, comes out as a body and a hollow that are not joined at the opening.**
+
+- Input: a plate 50 x 50 x 8, two bosses of radius 8 on it up to z = 20, their axes 16 apart, joined; shelled inward by 2 with the bottom open.
+- Truth: the part less its hollow, by hand: 24825.486316 - 15410.336053 = 9415.150263.
+- solidcore (pin 42939542c5, `solidcore_ops::offset::shell` called directly, run): both lids stand at z = 18, but the result is no manifold solid, its check says valid, and its volume reads 40235.822369, the part and the hollow added up. With the bosses 0.00002 apart it gives 9415.150263, a solid.
+- scx: 9415.150263, one solid, the full check clean, exact and sampled.
+- Row: PF12548. Evidence: scx-offset `tests/shell_touching_bosses.rs`.

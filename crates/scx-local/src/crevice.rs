@@ -47,7 +47,7 @@ use std::sync::Arc;
 use scx_brep::op::Cx;
 use scx_brep::record::{EdgeShape, FaceRecord, Fin, LoopRecord, UseGeom};
 use scx_brep::{Brep, Changes, Draft, EdgeId, FaceId, Origin, PcurveWriteError, UvSide, VertexId};
-use scx_curve::{Curve, Curve2, Line};
+use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{Basis, Cert, Claim, Method, Proofs, Reads, Recorded};
 use scx_num::consts::MAX_ACCURACY_RATIO;
@@ -58,25 +58,38 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Surface, curve_surface_gap};
 
+use crate::error::LocalError;
+use crate::part::{slots, stored, stored_uv, touching_edges};
 use crate::replace::record_aim;
 
+/// A body with closed crevices opened, or with faces in lobes parted ([`lobes_at`]).
+pub(crate) struct Opened {
+    /// The body, its points as they were but on the touch lines.
+    pub(crate) body: Brep,
+    /// How it came from the one it was made of.
+    pub(crate) changes: Changes,
+    /// Each face made by [`split_lobes`], after the face it was a piece of till then, in the order
+    /// they were made. Both lie on the one surface, so what is asked of the first is asked of both.
+    pub(crate) pieces: Vec<(FaceId, FaceId)>,
+}
+
 /// `body` with every closed crevice beside a replaced face that the replacement parts opened
-/// into its touch (module docs), and the changes; `None` where there is none.
+/// into its touch (module docs); `None` where there is none.
 pub(crate) fn reopen(
     body: &Brep,
     with: &[(FaceId, Surface)],
     replaced: &BTreeSet<FaceId>,
     cx: &Cx<'_>,
     budget: &mut Budget,
-) -> Result<Option<(Brep, Changes)>, Halted> {
+) -> Result<Option<Opened>, Halted> {
     let new: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
     let res = body.resolution();
-    let mut out: Option<(Brep, Changes)> = None;
+    let mut out: Option<Opened> = None;
     // A crevice whose ends are not the shape read here stays closed; those opened before it
     // stay open.
     let mut closed: BTreeSet<EdgeId> = BTreeSet::new();
     loop {
-        let now = out.as_ref().map_or(body, |(b, _)| b);
+        let now = out.as_ref().map_or(body, |o| &o.body);
         let Some(c) = replaced
             .iter()
             .find_map(|&f| crevice_on(now, f, &new, res, &closed))
@@ -98,16 +111,26 @@ pub(crate) fn reopen(
             Some(faces) => c.part(&mut draft, &faces, budget, cx.stop)?,
             None => None,
         };
-        let finished = parted.and_then(|()| draft.finish(cx.doc).ok());
-        let Some((made, changes)) = finished else {
+        let finished = parted.and_then(|p| Some((draft.finish(cx.doc).ok()?, p)));
+        let Some(((made, changes), parted)) = finished else {
             closed.insert(c.keep);
             continue;
         };
         out = Some(match out {
-            None => (made, changes),
-            Some((_, before)) => {
-                let changes = before.then(changes, &made, |o| o);
-                (made, changes)
+            None => Opened {
+                body: made,
+                changes,
+                pieces: parted,
+            },
+            Some(before) => {
+                let changes = before.changes.then(changes, &made, |o| o);
+                let mut pieces = before.pieces;
+                pieces.extend(parted);
+                Opened {
+                    body: made,
+                    changes,
+                    pieces,
+                }
             }
         });
     }
@@ -492,23 +515,17 @@ impl Crevice {
         Some(faces)
     }
 
-    /// The `faces` round the opened crevice parted at its ends ([`split_lobes`]). `None` where the
-    /// draft does not take a split.
+    /// The `faces` round the opened crevice parted at its ends ([`split_lobes`]), and the faces made,
+    /// each after the one it is of. `None` where the draft does not take a split.
     fn part(
         &self,
         draft: &mut Draft,
         faces: &BTreeSet<FaceId>,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<()>, Halted> {
-        for &f in faces {
-            for &(k, _) in &self.ends {
-                if split_lobes(draft, f, k, budget, stop)?.is_none() {
-                    return Ok(None);
-                }
-            }
-        }
-        Ok(Some(()))
+    ) -> Result<Option<Vec<(FaceId, FaceId)>>, Halted> {
+        let ends: BTreeSet<VertexId> = self.ends.iter().map(|&(k, _)| k).collect();
+        split_all(draft, faces.iter().map(|&f| (f, &ends)), budget, stop)
     }
 
     /// Where the touch line meets the plane of the arcs at one end of the crevice (`ends`: the
@@ -638,6 +655,98 @@ impl Crevice {
     }
 }
 
+/// Each of `faces` parted at each of the vertices beside it ([`split_lobes`]), and the faces made, each
+/// after the one it is of. `None` where the draft does not take a split.
+///
+/// perf: a face is walked once for each of its vertices, and so is each piece made of it: n bosses in a
+/// row whose tops are one face take n x n.
+fn split_all<'a>(
+    draft: &mut Draft,
+    faces: impl IntoIterator<Item = (FaceId, &'a BTreeSet<VertexId>)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<(FaceId, FaceId)>>, Halted> {
+    let mut pieces: Vec<(FaceId, FaceId)> = Vec::new();
+    for (f, at) in faces {
+        // a piece made at one vertex may be in lobes at the next
+        let mut left = vec![f];
+        while let Some(f) = left.pop() {
+            for &v in at {
+                match split_lobes(draft, f, v, budget, stop)? {
+                    None => return Ok(None),
+                    Some(None) => {}
+                    Some(Some(made)) => {
+                        pieces.push((f, made));
+                        left.push(made);
+                    }
+                }
+            }
+        }
+    }
+    Ok(Some(pieces))
+}
+
+/// `body` with every face in its pieces ([`split_lobes`]) that is in lobes at an end of an edge along
+/// which a face of `moved` touches another; `None` where no face is. The tops of two bosses that touch
+/// along an upright line, written as one face: where the walls part, that face would have two outer
+/// loops.
+///
+/// perf: the body's edge ids are gone through once, and its uses where an edge touches,
+/// and again for the check of a copy that is made; all of it is paid.
+pub(crate) fn lobes_at(
+    body: &Brep,
+    moved: &BTreeMap<FaceId, Surface>,
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<Opened>, LocalError> {
+    let at: BTreeSet<VertexId> = touching_edges(body, budget, cx.stop)?
+        .into_iter()
+        .filter_map(|e| body.edge(e))
+        .filter(|e| e.fins().any(|x| moved.contains_key(&x.face)))
+        .flat_map(scx_brep::Edge::ends)
+        .collect();
+    if at.is_empty() {
+        return Ok(None);
+    }
+    let mut twice: BTreeMap<FaceId, BTreeSet<VertexId>> = BTreeMap::new();
+    for f in body.faces() {
+        for l in f.loops() {
+            let mut seen = BTreeSet::new();
+            for u in l.uses() {
+                cx.stop.check().map_err(Halted::from)?;
+                budget.charge(1).map_err(Halted::from)?;
+                let v = u.start().id();
+                if at.contains(&v) && !seen.insert(v) {
+                    twice.entry(f.id()).or_default().insert(v);
+                }
+            }
+        }
+    }
+    if twice.is_empty() {
+        return Ok(None);
+    }
+    let mut draft = body.edit();
+    let faces = twice.iter().map(|(&f, at)| (f, at));
+    let pieces = split_all(&mut draft, faces, budget, cx.stop)?;
+    let Some(pieces) = pieces.filter(|p| !p.is_empty()) else {
+        return Ok(None);
+    };
+    let all = u64::try_from(slots(body)).unwrap_or(u64::MAX);
+    budget.charge(all).map_err(Halted::from)?;
+    // the copy is checked round every face of a shell that changed, as in [`crate::part`]
+    for u in body.faces().flat_map(scx_brep::Face::uses) {
+        cx.stop.check().map_err(Halted::from)?;
+        let along = stored_uv(u.geom()) + stored(u.edge().shape());
+        let along = u64::try_from(along).unwrap_or(u64::MAX);
+        budget.charge(along).map_err(Halted::from)?;
+    }
+    Ok(draft.finish(cx.doc).ok().map(|(body, changes)| Opened {
+        body,
+        changes,
+        pieces,
+    }))
+}
+
 /// Where `face` (other than the crevice's own) has a loop that passes `v` (the opened end)
 /// twice, in two lobes, each read as bounding a region from outside or as a hole (proved,
 /// [`LoopRecord::is_outer`]), the lobes that bound regions of their own become faces, as the
@@ -656,9 +765,9 @@ impl Crevice {
 /// A blend asks it too, where a round's rail touches an edge of the face it rolls on (rows
 /// `PF3143`, `PF11009`) or two rounds' rails end on one point of it (row `PF7932`).
 ///
-/// **Cost.** A unit for each use walked, copied or enclosed (a NURBS pcurve's, one for each control
-/// point), and the region's own again for each point asked against it, whether or not its
-/// boundary was read before.
+/// **Cost.** A unit for each use walked, copied or enclosed (one stored in many numbers, a unit for
+/// each: [`stored_uv`]), each part a lobe's area is refined through, and the region's own again for each
+/// point asked against it, whether or not its boundary was read before.
 ///
 /// # Errors
 ///
@@ -705,7 +814,11 @@ pub fn split_lobes(
     let other = LoopRecord::new(tail.iter().chain(head).cloned().collect());
     let mut outer = |l: &LoopRecord| -> Result<Option<bool>, Halted> {
         pay(l, budget, stop)?;
-        Ok(l.is_outer(&rec.surface))
+        l.is_outer_paid(&rec.surface, |work| {
+            stop.check()?;
+            budget.charge(u64::try_from(work).unwrap_or(u64::MAX))?;
+            Ok(())
+        })
     };
     let turns = [outer(&one)?, outer(&other)?];
     // a lobe that is a hole stays in the face only beside the face's own outer loop
@@ -823,7 +936,7 @@ impl From<Stopped> for Halted {
     }
 }
 
-impl From<Halted> for crate::LocalError {
+impl From<Halted> for LocalError {
     fn from(h: Halted) -> Self {
         match h {
             Halted::Exhausted(e) => scx_curve::CurveError::Exhausted(e).into(),
@@ -832,18 +945,12 @@ impl From<Halted> for crate::LocalError {
     }
 }
 
-/// Charges one walk over the uses of `l`, before it: a unit each, a NURBS pcurve's for each of its
-/// control points.
+/// Charges one walk over the uses of `l`, before it: a unit each, more for a trim stored in many
+/// numbers ([`stored_uv`]).
 fn pay(l: &LoopRecord, budget: &mut Budget, stop: &Stop) -> Result<(), Halted> {
     for u in &l.uses {
         stop.check()?;
-        budget.charge(match &u.geom {
-            UseGeom::Pcurve {
-                curve: Curve2::Nurbs(n),
-                ..
-            } => n.points().len() as u64,
-            _ => 1,
-        })?;
+        budget.charge(u64::try_from(stored_uv(&u.geom)).unwrap_or(u64::MAX))?;
     }
     Ok(())
 }
@@ -946,7 +1053,8 @@ mod part_tests {
     use super::*;
     use scx_brep::EdgeUse;
     use scx_brep::ShellId;
-    use scx_curve::Line2;
+    use scx_curve::{Chart, ChartKind, Curve2, Line2, OnChart};
+    use scx_num::frame::Frame;
     use scx_num::vector2d::{Point2, Vec2};
     use scx_surface::Plane;
 
@@ -978,7 +1086,7 @@ mod part_tests {
         });
         let whole = LoopRecord::new(parts.iter().flat_map(|l| l.uses.clone()).collect());
         let loops = core::iter::once(whole).chain(holes).chain(last).collect();
-        let plane = Surface::Plane(Plane::new(scx_num::frame::Frame::WORLD));
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
         let sides = [ShellId::from_raw(0); 2];
         (FaceRecord::new(plane, sides, loops), parts)
     }
@@ -1032,5 +1140,35 @@ mod part_tests {
         stop.set();
         let got = part(6, None, &mut Budget::unlimited(), &stop);
         assert_eq!(got, Err(Halted::Stopped));
+    }
+
+    /// A trim on a chart holds few numbers of its own, and is walked by those of its space curve.
+    #[test]
+    fn a_trim_on_a_chart_is_paid_by_the_curve_beneath() {
+        let n = 400_u32;
+        let points = (0..=n).map(|i| [f64::from(i), 0.0, 0.0]);
+        let ends = [0.0, f64::from(n)];
+        let knots = core::iter::once(ends[0])
+            .chain((0..=n).map(f64::from))
+            .chain([ends[1]])
+            .collect();
+        let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+        let line = scx_nurbs::NurbsCurve::new(knots, points.collect(), None).unwrap();
+        let chart = Chart::new(Frame::WORLD, Sense::Forward, ChartKind::Plane).unwrap();
+        let interval = Extent1d::new(ends[0], ends[1]).unwrap();
+        let from_to = ends.map(|x| Point2::new(x, 0.0));
+        let trim = OnChart::new(Curve::Nurbs(line.into()), chart, interval, from_to).unwrap();
+        let geom = UseGeom::Pcurve {
+            curve: trim.into(),
+            interval,
+        };
+        let l = LoopRecord::new(vec![EdgeUse::new(
+            EdgeId::from_raw(0),
+            Sense::Forward,
+            geom,
+        )]);
+        let mut budget = Budget::unlimited();
+        pay(&l, &mut budget, &Stop::new()).unwrap();
+        assert_eq!(budget.used(), 1 + 401 + 403);
     }
 }
