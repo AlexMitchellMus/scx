@@ -666,8 +666,9 @@ pub enum LoftRefusal {
         segments: [usize; 2],
     },
     /// The ruled walls between two sections in parallel planes, paired as matched, would fold
-    /// through themselves (their normal turns over) by more than the resolution, from every start
-    /// of a smooth section (the pin's `LoftWallsFold`, #27055; sampled, `Owed::WallsFold`).
+    /// through themselves (their normal turns over), from every start of a smooth section, by what
+    /// was read as more than the resolution, or up to a corner by less (the pin's `LoftWallsFold`, #27055). Sampled: a loft
+    /// that is built instead owes `Owed::WallsFold`, for a fold may be missed or read as less.
     WallsFold {
         /// The first of the two sections.
         section: usize,

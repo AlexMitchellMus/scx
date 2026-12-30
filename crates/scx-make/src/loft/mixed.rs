@@ -98,7 +98,8 @@ pub fn loft_open_space(
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
     let rows = matched(sections, cx)?;
-    sheet(&rows, false, MAX_DEGREE, None, cx)
+    let mut budget = cx.budget();
+    sheet(&rows, false, MAX_DEGREE, None, &mut budget, cx)
 }
 
 /// The open `sections` of [`loft_open_space`] matched, each as one curve with its pieces (or runs)

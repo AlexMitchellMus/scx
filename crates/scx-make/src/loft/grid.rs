@@ -843,7 +843,9 @@ impl Wall {
         };
         let way: Vec3 = (*a1 - *a0).normalized()?.into();
         let at = |p: Point3| (p - *a0).dot(way);
-        let near = |p: &Point3| (*p - *a0 - way * at(*p)).length() <= zone;
+        // A wall as wide as the resolution has a face; only a thinner one is left out. Its width comes
+        // with rounding, so what is within a millionth of the resolution is as wide.
+        let near = |p: &Point3| (*p - *a0 - way * at(*p)).length() < zone * (1.0 - 1e-6);
         if !sides
             .iter()
             .all(|s| straight(s, zone) && s.iter().all(near))
@@ -851,6 +853,8 @@ impl Wall {
             return None;
         }
         // The sides' points are not all: a section between the first and the last may leave the line.
+        // The wall is in the hull of its net, its weights being above 0, so no point of it is farther
+        // off than the farthest of these. (One within `zone` whose net is not is refused too.)
         let net = self.skin.points().rows().flatten();
         if !net.copied().map(Point3::from_array).all(|p| near(&p)) {
             return Some(Rows::Bowed);

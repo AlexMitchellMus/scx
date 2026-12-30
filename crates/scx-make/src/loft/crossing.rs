@@ -131,7 +131,7 @@ pub(super) fn crossing(
         }
     }
     stop.check().map_err(LoftError::Stopped)?;
-    let copies = centred(walls, zone)?;
+    let copies = centred(walls, zone, budget, stop)?;
     let neck = match faulty(skin, level, zone) {
         Some(Fault::Pinched(pinch)) if pinch.along => {
             return Err(LoftError::Refused(LoftRefusal::Pinched { at: pinch.at }));
@@ -142,7 +142,10 @@ pub(super) fn crossing(
         neck => neck.is_some(),
     };
     let on = rails(skin, us);
-    let crossed = swapped(skin, us, &on, zone).or_else(|| reversed(skin, us, &on, zone));
+    let crossed = match swapped(skin, us, &on, zone, budget, stop)? {
+        None => reversed(skin, us, &on, zone),
+        found => found,
+    };
     if let Some((at, by)) = crossed {
         return Err(walls_cross(skin, at, Crossed::Walls, by.max(zone)));
     }
@@ -194,7 +197,7 @@ pub(super) fn crossing_alone(
     if !round && flat(skin, 0, skin.points().nrows().saturating_sub(1), zone) {
         return Ok(Necks::default());
     }
-    let found = Necks::of(centred(walls, zone)?, false);
+    let found = Necks::of(centred(walls, zone, budget, stop)?, false);
     let turned = round
         .then(|| reversed(skin, us, &rails(skin, us), zone))
         .flatten();
@@ -214,31 +217,62 @@ pub(super) fn crossing_alone(
 
 /// The refusal for walls of `skin` that cross at `at`, by about `by`.
 fn walls_cross(skin: &NurbsSurface<3>, at: [f64; 2], how: Crossed, by: f64) -> LoftError {
-    let place = skin
-        .point(at, [Approach::Above; 2])
-        .map_or(Point3::ORIGIN, Point3::from_array);
-    LoftError::Refused(LoftRefusal::WallsCross {
-        place,
-        by,
-        how,
-        apart: None,
-    })
+    match place_on(skin, at) {
+        Ok(place) => LoftError::Refused(LoftRefusal::WallsCross {
+            place,
+            by,
+            how,
+            apart: None,
+        }),
+        Err(e) => e,
+    }
+}
+
+/// The point of `skin` at `at`, for a refusal to name.
+///
+/// # Errors
+///
+/// [`LoftDefect::Matching`] where the skin has no finite point there: it was read there before, so
+/// that is ours, and no other place is named for it.
+pub(super) fn place_on(skin: &NurbsSurface<3>, at: [f64; 2]) -> Result<Point3, LoftError> {
+    let place = skin.point(at, [Approach::Above; 2]).map(Point3::from_array);
+    (place.ok())
+        .filter(|p| p.is_finite())
+        .ok_or(LoftError::Defect(LoftDefect::Matching))
+}
+
+/// Polls `stop` and charges `units` for the reads that follow.
+pub(super) fn spend(budget: &mut Budget, stop: &Stop, units: u64) -> Result<(), LoftError> {
+    stop.check().map_err(LoftError::Stopped)?;
+    budget.charge(units).map_err(LoftError::Exhausted)
 }
 
 /// How far a signed distance `read` across the sections gets before the stretch `on`, in which it
 /// goes through 0, and after it, before it is 0 again: the less of the two. Read at [`ALONG`]
 /// places a span between the `knots`, and nearer and nearer `on`, but not in it: where in it the
-/// distance is 0 is not known.
-fn either_way(on: [f64; 2], knots: &[f64], read: impl Fn(f64, Approach) -> Option<f64>) -> f64 {
+/// distance is 0 is not known. So it is no bound: it may be a little more between two places.
+/// Listing a place costs one unit, and reading it `price` more, read or not.
+fn either_way(
+    on: [f64; 2],
+    knots: &[f64],
+    price: u64,
+    budget: &mut Budget,
+    stop: &Stop,
+    read: impl Fn(f64, Approach) -> Option<f64>,
+) -> Result<f64, LoftError> {
     let [from, to] = on;
-    let spans = knots.windows(2).flat_map(|w| parts(w, ALONG));
+    let mut places: Vec<f64> = Vec::new();
+    for w in knots.windows(2) {
+        spend(budget, stop, u64::from(ALONG))?;
+        places.extend(parts(w, ALONG));
+    }
     let ends = [knots.first(), knots.last()].into_iter().flatten();
-    let near = ends.zip([from, to]).flat_map(|(&end, at)| {
-        let nearer = (0..CLOSE).map(move |k| at + (end - at) * powi(0.5, k));
-        nearer.chain([at])
-    });
+    for (&end, at) in ends.zip([from, to]) {
+        spend(budget, stop, u64::from(CLOSE.unsigned_abs()) + 1)?;
+        places.extend((0..CLOSE).map(|k| at + (end - at) * powi(0.5, k)));
+        places.push(at);
+    }
     // At one place alone the distance is 0 but for its rounding, which has any sign.
-    let mut places: Vec<f64> = spans.chain(near).collect();
     places.retain(|&v| from < to || v != from);
     places.sort_by(f64::total_cmp);
     let before = places.iter().take_while(|&&v| v <= from).count();
@@ -246,7 +280,7 @@ fn either_way(on: [f64; 2], knots: &[f64], read: impl Fn(f64, Approach) -> Optio
     let (before, after) = (places.get(..before), places.get(past..));
     let (before, after) = (before.unwrap_or_default(), after.unwrap_or_default());
     let last = knots.last().copied();
-    let most = |ways: &mut dyn Iterator<Item = &f64>| {
+    let mut most = |ways: &mut dyn Iterator<Item = &f64>| -> Result<f64, LoftError> {
         let mut most = 0.0_f64;
         for &v in ways {
             let side = if last == Some(v) {
@@ -254,6 +288,7 @@ fn either_way(on: [f64; 2], knots: &[f64], read: impl Fn(f64, Approach) -> Optio
             } else {
                 Approach::Above
             };
+            spend(budget, stop, price)?;
             let Some(off) = read(v, side) else { continue };
             if off * most < 0.0 {
                 break;
@@ -262,19 +297,24 @@ fn either_way(on: [f64; 2], knots: &[f64], read: impl Fn(f64, Approach) -> Optio
                 most = off;
             }
         }
-        most.abs()
+        Ok(most.abs())
     };
-    most(&mut before.iter().rev()).min(most(&mut after.iter()))
+    Ok(most(&mut before.iter().rev())?.min(most(&mut after.iter())?))
 }
 
 /// What the scale of the slices of `walls` does between the sections, where they are copies of one
 /// shape; refused where the wall is proved to run through its centre and back.
-fn centred(walls: &Walls<'_>, zone: f64) -> Result<Option<Scale>, LoftError> {
+fn centred(
+    walls: &Walls<'_>,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Scale>, LoftError> {
     let found = scale(walls.skin, walls.stations, walls.points, zone);
     match found {
         Some(Scale::Crosses(v)) => {
             let at = [walls.us.first().copied().unwrap_or(0.0), v];
-            let by = turned_over(walls.skin, at, zone).max(zone);
+            let by = turned_over(walls.skin, walls.stations, at, budget, stop)?.max(zone);
             Err(walls_cross(walls.skin, at, Crossed::Centre, by))
         }
         _ => Ok(found),
@@ -282,29 +322,45 @@ fn centred(walls: &Walls<'_>, zone: f64) -> Result<Option<Scale>, LoftError> {
 }
 
 /// About how wide `skin`, whose slices are copies of one shape, is where it is turned over beside
-/// `at`, or where it is not where that is less: from the rail there to the place of the first
-/// section farthest from it, or of the last where the first is a point.
-fn turned_over(skin: &NurbsSurface<3>, at: [f64; 2], zone: f64) -> f64 {
+/// `at`, or where it is not where that is less: from the rail there to the place of a section
+/// farthest from it, of all `stations`, for the first may be a point.
+// perf: only for a wall that is refused: two points of the skin for each place read.
+fn turned_over(
+    skin: &NurbsSurface<3>,
+    stations: &[f64],
+    at: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, LoftError> {
     let dom = skin.domain();
     let point = |u: f64, v: f64, side: Approach| {
         let p = skin.point([u, v], [Approach::Above, side]).ok()?;
         Some(Point3::from_array(p))
     };
     let to = |u: f64, v: f64, side| Some(point(u, v, side)? - point(at[0], v, side)?);
-    let widest = |v: f64, side: Approach| {
-        let from = |u: f64| to(u, v, side).map_or(0.0, Vec3::length);
-        let us = parts(&[dom.x_min(), dom.x_max()], AROUND);
-        let far = us.max_by(|&a, &b| from(a).total_cmp(&from(b)))?;
-        let way = to(far, v, side).filter(|d| d.length() > zone)?;
-        Some((far, Vec3::from(way.normalized()?)))
-    };
-    let far = widest(dom.y_min(), Approach::Above);
-    let Some((far, d)) = far.or_else(|| widest(dom.y_max(), Approach::Below)) else {
-        return 0.0;
+    let mut far: Option<(f64, Vec3)> = None;
+    for &v in stations {
+        let side = if v < dom.y_max() {
+            Approach::Above
+        } else {
+            Approach::Below
+        };
+        for u in parts(&[dom.x_min(), dom.x_max()], AROUND) {
+            spend(budget, stop, 2)?;
+            let Some(d) = to(u, v, side) else { continue };
+            if far.is_none_or(|(_, most)| d.length_squared() > most.length_squared()) {
+                far = Some((u, d));
+            }
+        }
+    }
+    let Some((far, d)) = far.and_then(|(u, d)| Some((u, Vec3::from(d.normalized()?)))) else {
+        return Ok(0.0);
     };
     let across = skin.knot_vector(ParamAxis::V);
     let knots: Vec<f64> = across.breakpoints().map(|(t, _)| t).collect();
-    either_way([at[1]; 2], &knots, |v, side| Some(to(far, v, side)?.dot(d)))
+    either_way([at[1]; 2], &knots, 2, budget, stop, |v, side| {
+        Some(to(far, v, side)?.dot(d))
+    })
 }
 
 /// Whether a point of `skin` off its first row (its last where not `first`) is proved on the end
@@ -537,8 +593,12 @@ fn swapped(
     us: &[f64],
     on: &[Option<usize>],
     zone: f64,
-) -> Option<([f64; 2], f64)> {
-    let faces = us.len().checked_sub(1)?;
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<([f64; 2], f64)>, LoftError> {
+    let Some(faces) = us.len().checked_sub(1) else {
+        return Ok(None);
+    };
     let curved: Vec<bool> = on
         .windows(2)
         .map(|w| match *w {
@@ -549,8 +609,8 @@ fn swapped(
     let across = skin.knot_vector(ParamAxis::V);
     let line = |c: usize| line(skin, across, c);
     for (j, &u) in us.iter().take(faces).enumerate() {
-        let before = (j + faces).checked_sub(1)? % faces;
-        if !(curved.get(j).copied()? && curved.get(before).copied()?) {
+        let before = (j + faces - 1) % faces;
+        if ![j, before].iter().all(|&w| curved.get(w) == Some(&true)) {
             continue;
         }
         // The seam's rail is the first line and the last.
@@ -558,11 +618,9 @@ fn swapped(
         let (Some(&Some(c)), Some(&Some(d))) = (on.get(j), near) else {
             continue;
         };
-        let (Some(rail), Some(next), Some(prev)) = (
-            line(c),
-            line(c.checked_add(1)?),
-            d.checked_sub(1).and_then(line),
-        ) else {
+        let (Some(rail), Some(next), Some(prev)) =
+            (line(c), line(c + 1), d.checked_sub(1).and_then(line))
+        else {
             continue;
         };
         let rail = Rail {
@@ -570,11 +628,11 @@ fn swapped(
             next,
             prev,
         };
-        if let Some((v, by)) = rail.crosses(zone) {
-            return Some(([u, v], by));
+        if let Some((v, by)) = rail.crosses(zone, budget, stop)? {
+            return Ok(Some(([u, v], by)));
         }
     }
-    None
+    Ok(None)
 }
 
 /// The curve of control line `c` of `skin`, along `across`.
@@ -886,12 +944,19 @@ impl Rail {
     /// About where along the rail the walls are proved to change places
     /// ([`changes`](Self::changes)), and about how far they stand off each other on the side of it
     /// they do less on.
-    fn crosses(&self, zone: f64) -> Option<(f64, f64)> {
-        let on = self.changes(zone)?;
+    fn crosses(
+        &self,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(f64, f64)>, LoftError> {
+        let Some(on) = self.changes(zone) else {
+            return Ok(None);
+        };
         let across = self.on.knot_vector();
         let knots: Vec<f64> = across.breakpoints().map(|(t, _)| t).collect();
-        let by = either_way(on, &knots, |v, side| self.off(v, side));
-        Some((f64::midpoint(on[0], on[1]), by))
+        let by = either_way(on, &knots, 3, budget, stop, |v, side| self.off(v, side))?;
+        Ok(Some((f64::midpoint(on[0], on[1]), by)))
     }
 
     /// Between which places along the rail the walls are proved to change places through an angle of
@@ -1019,6 +1084,8 @@ pub(super) fn length([a, b, c]: [Ivl; 3]) -> Ivl {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use core::sync::atomic::{AtomicU32, Ordering};
+
     use scx_nurbs_surface::Net;
 
     use super::*;
@@ -1085,7 +1152,8 @@ mod tests {
         for k in 1u32..40 {
             let end = -0.025 * f64::from(k);
             let rail = rail(straight, [a; 3], [b, b, [1.0, end, 0.0]]);
-            let (at, by) = rail.crosses(1.0e-5).unwrap();
+            let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+            let (at, by) = rail.crosses(1.0e-5, budget, &stop).unwrap().unwrap();
             let zero = 0.5 + 0.5 / (1.0 - end);
             assert!((at - zero).abs() < 1.0 / 32.0, "{end}: {at} {zero}");
             let want = -end / (1.0 + end * end).sqrt();
@@ -1322,5 +1390,76 @@ mod tests {
             let on = stretches(&skin, &reaches(&skin, &cap).unwrap(), &face, zone);
             assert!(on.iter().any(|&[lo, hi]| lo <= 2.0 && 3.0 <= hi), "{on:?}");
         }
+    }
+
+    /// The least of a wave's two sides of its zero, over spans of its own; the reads.
+    fn waved(limit: u64, stop_at: Option<u32>, missed: bool) -> (Result<f64, LoftError>, u64, u32) {
+        let (stop, mut budget) = (Stop::new(), Budget::new(limit));
+        let reads = AtomicU32::new(0);
+        let by = either_way([1.0; 2], &[0.0, 1.0, 3.0], 3, &mut budget, &stop, |v, _| {
+            let read = reads.fetch_add(1, Ordering::Relaxed) + 1;
+            if stop_at == Some(read) {
+                stop.set();
+            }
+            // Down to -1 at 0 before, up to 4 at 2 and back to 0 at 3 after.
+            let off = if v < 1.0 {
+                v - 1.0
+            } else {
+                4.0 * (v - 1.0) * (3.0 - v)
+            };
+            (!missed).then_some(off)
+        });
+        (by, budget.used(), reads.into_inner())
+    }
+
+    #[test]
+    fn every_read_of_a_depth_is_paid_before_it_and_a_miss_is_too() {
+        let (by, used, reads) = waved(u64::MAX, None, false);
+        assert_eq!(by, Ok(1.0));
+        let listed = 2 * u64::from(ALONG) + 2 * u64::from(CLOSE.unsigned_abs() + 1);
+        assert_eq!(used, listed + 3 * u64::from(reads));
+        // A skin that gives no point pays the same.
+        let (none, paid, asked) = waved(u64::MAX, None, true);
+        assert_eq!((none, paid, asked), (Ok(0.0), used, reads));
+        for limit in 0..used {
+            let (short, _, read) = waved(limit, None, false);
+            assert!(
+                matches!(short, Err(LoftError::Exhausted(_))),
+                "{limit}: {short:?}"
+            );
+            // Nothing is read that was not paid for.
+            assert!(
+                read == 0 || listed + 3 * u64::from(read) <= limit,
+                "{limit}: {read}"
+            );
+        }
+        assert_eq!(waved(used, None, false).0, Ok(1.0));
+    }
+
+    #[test]
+    fn a_stop_set_during_the_reads_of_a_depth_ends_them() {
+        let (_, _, reads) = waved(u64::MAX, None, false);
+        for at in [1, 2, reads / 2, reads - 1] {
+            let (by, _, read) = waved(u64::MAX, Some(at), false);
+            assert!(matches!(by, Err(LoftError::Stopped(_))), "{at}: {by:?}");
+            assert_eq!(read, at);
+        }
+    }
+
+    /// A place off the skin is an error of ours, not the origin.
+    #[test]
+    fn a_place_that_is_not_found_is_not_named() {
+        let row = |y: f64| [0.0, 1.0].map(|x| [x + 7.0, y, 3.0]);
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(2, 2, [row(0.0), row(1.0)].concat()).unwrap();
+        let skin = NurbsSurface::new(knots(), knots(), net, None).unwrap();
+        let there = walls_cross(&skin, [0.5, 0.5], Crossed::Walls, 1.0);
+        assert!(
+            matches!(there, LoftError::Refused(LoftRefusal::WallsCross { place, .. })
+                if place == Point3::new(7.5, 0.5, 3.0)),
+            "{there:?}"
+        );
+        let off = walls_cross(&skin, [f64::NAN, 0.5], Crossed::Walls, 1.0);
+        assert_eq!(off, LoftError::Defect(LoftDefect::Matching));
     }
 }

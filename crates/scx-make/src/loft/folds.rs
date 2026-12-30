@@ -27,8 +27,19 @@
 //! length it runs back for, the least speed summed over the stretch, and leaves itself on both sides
 //! of that slice. Where the stretch does not end inside the wall but at a corner, or is the whole of
 //! a closed wall, all of it is turned round: it is over what is beside it by as much as it is wide,
-//! in the section where it is less wide. A fold no deeper than the resolution is none (issue 1477):
-//! the sections' own points are no better known.
+//! in the section where it is less wide. So is it taken where a place of the stretch cannot be read:
+//! a fold is never called shallow for what was not seen of it.
+//!
+//! A fold that ends inside the wall and is read as no deeper than the resolution is not refused
+//! (issue 1477). One that goes on to a corner is, however narrow: the wall lies over the one beside it
+//! there, and a side of about the resolution turned round so gave a body whose edges cross. For the
+//! first: the sections' own points
+//! are no better known. That is a reading and not a proof. The depth is summed over places, so a fold
+//! a little deeper may be read as within the resolution, and what is built then owes
+//! `Owed::WallsFold` as every loft of two level sections does.
+//!
+//! **Work.** Every sample and every place a depth is read at charges the budget one unit for each
+//! of the two curves, and polls the stop, before it is read.
 //!
 //! **A smooth start.** Two sections that are each one smooth run pair by their runs'
 //! parameters from their starts, so the second section's start is the one choice their pairing
@@ -39,14 +50,16 @@
 //!
 //! Sampled (`Owed::WallsFold`): the angle is read at samples, not bounded over each piece.
 
-use core::f64::consts::PI;
+use core::f64::consts::{FRAC_PI_2, PI};
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 
-use super::error::LoftError;
+use super::crossing::spend;
+use super::error::{LoftDefect, LoftError};
 use super::nurbs::{self, Ends};
 use super::runs::joined_pieces;
 use super::section::{Placed, nearest, started_at, stations};
@@ -148,23 +161,31 @@ fn samples(pieces: usize) -> usize {
 pub(super) struct Fold {
     /// Where the wall turns over, about the middle of the stretch that does.
     pub(super) place: Point3,
-    /// How far the wall runs back over itself there, in mm (the [module](self)'s **Depth**).
+    /// How far the wall runs back over itself there, in mm (the [module](self)'s **Depth**): read at
+    /// places, no bound.
     pub(super) by: f64,
+    /// Whether it goes on to a corner of the wall, or all round a closed one.
+    pub(super) corner: bool,
 }
 
 /// Where the ruled walls between the two matched sections `placed` (in parallel planes; any
 /// other count is not looked at), with
 /// `joins[j]` saying piece `j` goes on the run of the one before, fold through themselves by more
-/// than `gap` (the [module](self)'s rule): the deepest such place, sampled on the curves the skin is
-/// made of. Pieces meet within `gap`, the resolution.
+/// than `gap`, or up to a corner (the [module](self)'s rule): the deepest such place, sampled on the curves the skin is
+/// made of. Pieces meet within `gap`, the resolution. `None` says that no deeper fold was read, not
+/// that there is none.
 ///
 /// # Errors
 ///
+/// [`LoftError::Exhausted`] and [`LoftError::Stopped`] where the reads run out of `budget` or `stop`
+/// is set: what is left unread is not taken for a wall that does not fold.
 /// As [`nurbs::written`].
 pub(super) fn walls_fold(
     placed: &[Placed],
     joins: Option<&[bool]>,
     gap: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Fold>, LoftError> {
     if placed.len() != 2 {
         return Ok(None);
@@ -196,6 +217,7 @@ pub(super) fn walls_fold(
         };
         let mut turns = Vec::with_capacity(count);
         for i in 0..count {
+            spend(budget, stop, 2)?;
             let Some(pair) = wall.at(i as f64) else {
                 return Ok(None);
             };
@@ -204,8 +226,9 @@ pub(super) fn walls_fold(
         if furthest_within(turns.iter().copied(), one_run, f64::INFINITY).is_some() {
             continue;
         }
-        for fold in wall.folds(&turns) {
-            if fold.by > deepest.map_or(gap, |d| d.by) {
+        for fold in wall.folds(&turns, budget, stop)? {
+            let told = fold.corner || fold.by > gap;
+            if told && deepest.is_none_or(|d| fold.by > d.by) {
                 deepest = Some(fold);
             }
         }
@@ -245,7 +268,12 @@ impl Ruled<'_> {
 
     /// The stretches of the wall that turn over, where its samples `turns` are at half a turn or
     /// past it, going round continuously from the sample that turns least.
-    fn folds(&self, turns: &[Option<f64>]) -> Vec<Fold> {
+    fn folds(
+        &self,
+        turns: &[Option<f64>],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Fold>, LoftError> {
         let n = self.count;
         let known = turns
             .iter()
@@ -253,7 +281,7 @@ impl Ruled<'_> {
             .filter_map(|(i, t)| Some((i, (*t)?)));
         let least = known.min_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()));
         let Some((first, start)) = least else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         // The samples in order each way from the first, round to it again in a closed wall, with the
         // angle followed.
@@ -295,31 +323,40 @@ impl Ruled<'_> {
                 continue;
             }
             // The place between a sample that is not over and one that is.
-            let edge = |mut out: f64, mut within: f64| {
+            let mut edge = |mut out: f64, mut within: f64| {
                 for _ in 0..HALVED {
                     let mid = f64::midpoint(out, within);
-                    if self.turned(mid, t).is_some_and(|x| x > 0.0) {
+                    spend(budget, stop, 2)?;
+                    if self.is_past(mid, t) {
                         within = mid;
                     } else {
                         out = mid;
                     }
                 }
-                within
+                Ok::<f64, LoftError>(within)
             };
             let before = read.iter().rfind(|(i, _)| *i < from).map(|b| b.0);
             let after = read.iter().find(|(i, _)| *i > to).map(|a| a.0);
             let ends = [
-                before.map_or(from, |b| edge(b, from)),
-                after.map_or(to, |a| edge(a, to)),
+                before.map_or(Ok(from), |b| edge(b, from))?,
+                after.map_or(Ok(to), |a| edge(a, to))?,
             ];
-            out.extend(self.fold(ends, t, before.is_some() && after.is_some()));
+            let inside = before.is_some() && after.is_some();
+            out.push(self.fold(ends, from, t, inside, budget, stop)?);
         }
-        out
+        Ok(out)
+    }
+
+    /// Whether the wall is past half a turn the way of `t` at `s`, a place beside one that is. An
+    /// angle within a quarter turn of 0 is not: two sections that run the same way there have it
+    /// on either side of 0 by rounding alone.
+    fn is_past(&self, s: f64, t: f64) -> bool {
+        let angle = self.at(s).and_then(turn).map(|x| x * t.signum());
+        angle.is_some_and(|x| x <= -FRAC_PI_2 || x >= PI - HALF_TURN_TOL)
     }
 
     /// How far the wall runs back at `s` for a sample's step, where it is past half a turn the
-    /// way of `t`: the least speed of a slice through the wall's line there, negative where it is
-    /// not past.
+    /// way of `t`: the least speed of a slice through the wall's line there, 0 where it is not past.
     fn turned(&self, s: f64, t: f64) -> Option<f64> {
         let (p, a, q, b) = self.steps(s)?;
         let apart = a - b;
@@ -331,42 +368,62 @@ impl Ruled<'_> {
         } else {
             across.length() / apart.length()
         };
-        least.is_finite().then_some(past * least)
+        least.is_finite().then_some((past * least).max(0.0))
     }
 
-    /// The fold over the stretch `ends`, turned the way of `t`; `inside` where the wall goes on
-    /// unfolded at both of them.
-    fn fold(&self, ends: [f64; 2], t: f64, inside: bool) -> Option<Fold> {
+    /// The fold over the stretch `ends`, turned the way of `t`, with the sample `seen` in it;
+    /// `inside` where the wall goes on unfolded at both of them.
+    fn fold(
+        &self,
+        ends: [f64; 2],
+        seen: f64,
+        t: f64,
+        inside: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Fold, LoftError> {
         let [from, to] = ends;
+        let lost = || LoftError::Defect(LoftDefect::Matching);
         let parts = ((to - from).max(1.0) * PARTS).min(MOST_PARTS).ceil();
         let part = (to - from) / parts;
         let places = (0..parts as usize).map(|i| from + (i as f64 + 0.5) * part);
-        let by = if inside {
-            let back = places.clone().filter_map(|s| self.turned(s, t));
-            back.map(|x| x.max(0.0) * part).sum()
+        let mut back = inside.then_some(0.0);
+        for s in places.clone() {
+            let Some(sum) = back else { break };
+            spend(budget, stop, 2)?;
+            // A place not read leaves the length unknown: the whole stretch counts then.
+            back = self.turned(s, t).map(|x| sum + x * part);
+        }
+        let by = if let Some(back) = back {
+            back
         } else {
-            let (p, _, q, _) = self.at(from)?;
-            let wide = places
-                .clone()
-                .chain([to])
-                .filter_map(|s| self.at(s))
-                .map(|(x, _, y, _)| [x.distance(p), y.distance(q)])
-                .fold([0.0; 2], |[a, b]: [f64; 2], [x, y]| [a.max(x), b.max(y)]);
+            let (p, _, q, _) = self.at(from).ok_or_else(lost)?;
+            let mut wide = [0.0_f64; 2];
+            for s in places.chain([to]) {
+                spend(budget, stop, 2)?;
+                let (x, _, y, _) = self.at(s).ok_or_else(lost)?;
+                wide = [wide[0].max(x.distance(p)), wide[1].max(y.distance(q))];
+            }
             wide[0].min(wide[1])
         };
-        // Where it is the thinnest along its line. In the middle of the stretch both curves may
-        // stand still, as at a joint of two that do, and say nothing of it: then as near as one does.
-        let middle = f64::midpoint(from, to);
-        let thinnest = |s: f64| {
-            let (p, a, q, b) = self.steps(s)?;
+        // The slice that stands still or runs back there; where the middle has none, that of the
+        // sample the fold was seen at.
+        for s in [f64::midpoint(from, to), seen] {
+            spend(budget, stop, 2)?;
+            let Some((p, a, q, b)) = self.steps(s) else {
+                continue;
+            };
             let v = (a.dot(a - b) / (a - b).length_squared()).clamp(0.0, 1.0);
             let place = p + (q - p) * v;
-            place.is_finite().then_some(place)
-        };
-        let mut near: Vec<f64> = places.collect();
-        near.sort_by(|a, b| (a - middle).abs().total_cmp(&(b - middle).abs()));
-        let place = core::iter::once(middle).chain(near).find_map(thinnest)?;
-        Some(Fold { place, by })
+            if place.is_finite() {
+                return Ok(Fold {
+                    place,
+                    by,
+                    corner: !inside,
+                });
+            }
+        }
+        Err(lost())
     }
 }
 

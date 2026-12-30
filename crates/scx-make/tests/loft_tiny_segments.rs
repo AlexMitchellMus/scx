@@ -16,7 +16,8 @@ use scx_curve::{Curve, Line};
 use scx_make::loft::{
     End, Leave, Loft, LoftEnd, LoftError, LoftRefusal, OpenSection, Section, SectionPoint, loft,
     loft_capped, loft_connectors, loft_hull, loft_hull_to_point, loft_open, loft_open_space,
-    loft_sheet, loft_sheet_planar_g1, loft_to_point, loft_uncapped, open_connectors,
+    loft_sheet, loft_sheet_end_frames, loft_sheet_planar_g1, loft_to_point, loft_uncapped,
+    open_connectors,
 };
 use scx_make::{MakeError, PatchSide};
 use scx_mass::{RelAccuracy, area, volume};
@@ -259,6 +260,95 @@ fn what_is_left_of_a_hulls_section_must_still_meet() {
         "a pyramid that meets",
     );
     assert_eq!(to_point(9e-6).unwrap_err(), open(0));
+}
+
+/// A place on a sheet's end names the curves as given: past a column of points it is where it was, and
+/// on one it is the corner there.
+#[test]
+fn a_place_on_an_end_past_a_column_of_points_keeps_its_place() {
+    let line = |a: Point3, b: Point3| {
+        let line = Line::through(a, b).unwrap();
+        PatchSide::new(Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap())
+    };
+    let strip = |y: f64| {
+        let p = [0.0, 4.0, 4.0 + 4e-6, 10.0].map(|x| Point3::new(x, y, 0.0));
+        vec![line(p[0], p[1]), line(p[1], p[2]), line(p[2], p[3])]
+    };
+    let sections = [strip(0.0), strip(5.0)];
+    let frames = |segment, fraction| {
+        let on = SectionPoint { segment, fraction };
+        with_cx(|cx| loft_sheet_end_frames(&sections, 1, [on; 2], cx))
+    };
+    for (segment, fraction, x) in [(0, 0.5, 2.0), (1, 0.5, 4.0), (2, 0.0, 4.0), (2, 0.5, 7.0)] {
+        for (frame, y) in frames(segment, fraction).unwrap().iter().zip([0.0, 5.0]) {
+            let want = Point3::new(x, y, 0.0);
+            assert!(frame.foot.distance(want) < 1e-5, "{segment}: {frame:?}");
+        }
+    }
+    let e = frames(3, 0.5).unwrap_err();
+    let off = LoftRefusal::PointOffSection { section: 0 };
+    assert_eq!(e, MakeError::Loft(LoftError::Refused(off)));
+}
+
+/// Half a turn of an arc whose ends are about the resolution apart is longer than that, and so is a
+/// side. Against a section with no such side it turns right round, up to its corner: that is refused,
+/// though it lies over what is beside it by less than the resolution. (It was built, with edges that
+/// cross.)
+#[test]
+fn a_tiny_side_turned_round_to_its_corner_is_refused() {
+    let p = Point2::new;
+    let k = 0.5523;
+    let egg = |x: f64, y: f64, l: f64| {
+        let q = |a: f64, b: f64| p(a + x, b + y);
+        let (from, to) = (q(-12.0, 0.0), q(-12.0 + 0.6 * l, 0.8 * l));
+        let mut sides = vec![
+            Segment::Cubic {
+                start: q(12.0, 0.0),
+                c1: q(12.0, 7.0 * k),
+                c2: q(12.0 * k, 7.0),
+                end: q(0.0, 7.0),
+            },
+            Segment::Cubic {
+                start: q(0.0, 7.0),
+                c1: q(-12.0 * k, 7.0),
+                c2: q(-12.0, 7.0 * k),
+                end: from,
+            },
+            Segment::Cubic {
+                start: to,
+                c1: q(-12.0, -7.0 * k),
+                c2: q(-12.0 * k, -7.0),
+                end: q(0.0, -7.0),
+            },
+            Segment::Cubic {
+                start: q(0.0, -7.0),
+                c1: q(12.0 * k, -7.0),
+                c2: q(12.0, -7.0 * k),
+                end: q(12.0, 0.0),
+            },
+        ];
+        if l > 0.0 {
+            let middle = p(0.5 * (from.x + to.x), 0.5 * (from.y + to.y));
+            sides.insert(2, Segment::arc(middle, from, to, Sense::Forward));
+        }
+        sides
+    };
+    for swapped in [false, true] {
+        let mut s = [at(0.0, egg(0.0, 0.0, 9.9e-6)), at(15.0, egg(2.0, 1.0, 0.0))];
+        if swapped {
+            s = [at(0.0, egg(0.0, 0.0, 0.0)), at(15.0, egg(2.0, 1.0, 9.9e-6))];
+        }
+        let made = with_cx(|cx| loft(&s, &Loft::new(), cx).map(|m| m.body.faces().count()));
+        assert!(
+            matches!(
+                made,
+                Err(MakeError::Loft(LoftError::Refused(
+                    LoftRefusal::WallsFold { .. }
+                )))
+            ),
+            "{swapped}: {made:?}"
+        );
+    }
 }
 
 /// A section of points only has nothing to loft.
