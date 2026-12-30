@@ -1071,6 +1071,7 @@ fn first_closing(
     // The faces that close already, by any moved face.
     let mut taken = BTreeSet::new();
     let mut kept = None;
+    let mut corners = MovedAt::default();
     let mut stays: Option<f64> = None;
     for &(f, p) in &planes {
         let Some(face) = body.face(f) else {
@@ -1107,7 +1108,7 @@ fn first_closing(
                 let gap = height.abs() - distance.abs();
                 // Within the resolution of its closing the move ends there: it goes along no slope.
                 if let (true, Level::Plane(p)) = (k.at_corner && gap < -tol, p)
-                    && ends_on_a_slope(body, c, (p.normal, distance), moved, meter)?
+                    && ends_on_a_slope(body, c, (p.normal, distance), moved, &mut corners, meter)?
                 {
                     kept.get_or_insert(c);
                     continue;
@@ -1584,10 +1585,43 @@ fn sides<'a>(
     Ok(all)
 }
 
+/// How far a corner stands off the line between two others ([`off_the_line`]).
+#[derive(Debug, PartialEq)]
+enum Off {
+    /// By no more than the corners' stored bounds and their rounding.
+    No,
+    /// By more than that, and surely less than the resolution.
+    Less,
+    /// By the resolution or more, as far as rounding tells; or it does not stand between the two.
+    Yes,
+}
+
+/// How far `m` stands off the line from `a` to `b`, `stored` being what the three may be off their places.
+fn off_the_line([a, m, b]: [Point3; 3], stored: f64, tol: f64) -> Off {
+    let (way, to) = (b - a, m - a);
+    let (along, long) = (way.dot(to), way.length());
+    if !(along > 0.0 && along < way.dot(way)) {
+        return Off::Yes;
+    }
+    let rounding = [a, m, b]
+        .iter()
+        .map(|p| rounding_of_copies(p.x.abs().max(p.y.abs()).max(p.z.abs())).mm())
+        .sum::<f64>();
+    let off = way.cross(to).length();
+    if off <= (stored.min(tol) + rounding) * long {
+        Off::No
+    } else if off + rounding * long < tol * long {
+        Off::Less
+    } else {
+        Off::Yes
+    }
+}
+
 /// Whether the corner between the two sides `at` of the face `c`, the second after the first, only divides the
 /// straight line between `ends`: both are straight, and it stands between the two on their line. It is off it by no
-/// more than what the three corners' stored bounds and their rounding leave open; or by `tol` at most, where the same
-/// faces lie across both, or two flat ones that are parts of one plane ([`in_one_plane`]): they meet `c` in one line.
+/// more than what the three corners' stored bounds and their rounding leave open; or by surely less than `tol`, where
+/// the same faces lie across both, or two flat ones that are parts of one plane ([`in_one_plane`]). A corner that
+/// stands `tol` off the line is one of the body's own (D190: what is as high as the resolution stays).
 ///
 /// # Errors
 ///
@@ -1616,19 +1650,12 @@ fn divides(
         return Ok(false);
     }
     let corners = [ends[0], at[1].ends[0], ends[1]];
-    let [a, m, b] = corners.map(scx_brep::Vertex::point);
-    let (way, to) = (b - a, m - a);
-    let (along, off) = (way.dot(to), way.cross(to).length());
-    if !(along > 0.0 && along < way.dot(way) && off <= tol * way.length()) {
-        return Ok(false);
-    }
-    let bound = |v: &scx_brep::Vertex<'_>| {
-        let p = v.point();
-        let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
-        v.accuracy().map_or(0.0, |r| r.acc.length().mm()) + rounding_of_copies(size).mm()
-    };
-    if off <= corners.iter().map(bound).sum::<f64>() * way.length() {
-        return Ok(true);
+    let stored = |v: &scx_brep::Vertex<'_>| v.accuracy().map_or(0.0, |r| r.acc.length().mm());
+    let stored = corners.iter().map(stored).sum();
+    match off_the_line(corners.map(scx_brep::Vertex::point), stored, tol) {
+        Off::No => return Ok(true),
+        Off::Less => {}
+        Off::Yes => return Ok(false),
     }
     let across = |e: scx_brep::Edge<'_>| -> BTreeSet<FaceId> {
         e.fins().map(|x| x.face).filter(|&f| f != c).collect()
@@ -1645,6 +1672,42 @@ fn divides(
         return Ok(false);
     };
     in_one_plane(body, [(f, n), (g, o)], [x, y], tol, meter)
+}
+
+/// The edges of the moved faces at each corner, found from those faces' own outlines when first asked for: the body's
+/// table of the edges at a vertex ([`scx_brep::Vertex::edges`]) is built from every slot it has.
+#[derive(Default)]
+struct MovedAt(Option<BTreeMap<VertexId, BTreeSet<EdgeId>>>);
+
+impl MovedAt {
+    /// Those at `v`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Meter::spend`]: each edge of the moved faces, once.
+    fn of<'s>(
+        &'s mut self,
+        body: &Brep,
+        moved: &Moving,
+        v: VertexId,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<&'s BTreeSet<EdgeId>>, LocalError> {
+        if self.0.is_none() {
+            let mut at: BTreeMap<VertexId, BTreeSet<EdgeId>> = BTreeMap::new();
+            for u in (moved.asked.iter())
+                .filter_map(|&f| body.face(f))
+                .flat_map(scx_brep::Face::uses)
+            {
+                let e = u.edge();
+                meter.spend(looks(e))?;
+                for v in e.ends() {
+                    at.entry(v).or_default().insert(e.id());
+                }
+            }
+            self.0 = Some(at);
+        }
+        Ok(self.0.as_ref().and_then(|at| at.get(&v)))
+    }
 }
 
 /// Whether the flat wall `c` beside a face moved `by` along its normal `out` is upright and ends on a face that slopes along it, as
@@ -1665,12 +1728,13 @@ fn divides(
 ///
 /// # Errors
 ///
-/// As [`Meter::spend`]: a unit for each edge of the wall, and for each it is read with.
+/// As [`Meter::spend`]: a unit for each edge of the wall, and for each it is read with ([`MovedAt`]).
 fn ends_on_a_slope(
     body: &Brep,
     c: FaceId,
     (out, by): (Vec3, f64),
     moved: &Moving,
+    corners: &mut MovedAt,
     meter: &mut Meter<'_>,
 ) -> Result<bool, LocalError> {
     let Some(wall) = body.face(c) else {
@@ -1742,14 +1806,13 @@ fn ends_on_a_slope(
         };
         let mut leaves = false;
         let mut beside = false;
-        for v in e.ends().into_iter().filter_map(|v| body.vertex(v)) {
-            for x in v.edges() {
+        for v in e.ends() {
+            for x in corners.of(body, moved, v, meter)?.into_iter().flatten() {
+                let Some(x) = body.edge(*x) else { continue };
                 meter.spend(looks(x))?;
-                if is_moved(x) {
-                    leaves = true;
-                    if x.fins().any(|y| y.face == slope) {
-                        beside |= !(draws_back && in_line(x, meter)?);
-                    }
+                leaves = true;
+                if x.fins().any(|y| y.face == slope) {
+                    beside |= !(draws_back && in_line(x, meter)?);
                 }
             }
         }
@@ -2500,6 +2563,157 @@ mod tests {
                 }
                 assert_eq!(read(&body, all, None).1.unwrap(), None);
             }
+        }
+    }
+
+    /// A corner of the body's own, as high as the resolution or higher, divides no line; one surely lower may, and one
+    /// within the stored bounds and rounding does. Beside the origin and far from it.
+    #[test]
+    fn a_corner_as_high_as_the_resolution_divides_no_line() {
+        let zone = 1e-5;
+        for far in [0.0, 1000.0] {
+            let at = |x: f64, y: f64| Point3::new(far + x, far + y, 0.0);
+            let off = |h: f64, stored| {
+                off_the_line([at(0.0, 0.0), at(4.0, h), at(8.0, 0.0)], stored, zone)
+            };
+            assert_eq!(off(0.0, 0.0), Off::No);
+            assert_eq!(off(4e-6, 0.0), Off::Less);
+            assert_eq!(off(4e-6, 5e-6), Off::No);
+            assert_eq!(off(zone - 1e-9, 0.0), Off::Less);
+            assert_eq!(off(zone, 0.0), Off::Yes);
+            assert_eq!(off(zone + 1e-9, 0.0), Off::Yes);
+            // As the stored bounds alone say.
+            assert_eq!(off(zone, zone), Off::No);
+            assert_eq!(off(-zone, 0.0), Off::Yes);
+        }
+        let [a, b] = [Point3::ORIGIN, Point3::new(8.0, 0.0, 0.0)];
+        for x in [-1.0, 0.0, 8.0, 9.0] {
+            let m = Point3::new(x, 0.0, 0.0);
+            assert_eq!(off_the_line([a, m, b], 0.0, zone), Off::Yes, "{x}");
+        }
+    }
+
+    /// A step 12 x 12 on ground that climbs from its foot and rises along y, up to the top's far corner: the top is
+    /// lowered past the side between, which is kept. What that costs does not change with the slots the body has free,
+    /// nor with whether the edges at its corners are found already, and does not find them. A grant one short of it at
+    /// any place ends the reading, and so does a stop.
+    #[test]
+    fn a_wall_kept_on_a_slope_is_read_from_the_moved_faces_alone() {
+        let doc = scx_brep::Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let at = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
+        let corners = [
+            at(0.0, 0.0, -5.0),
+            at(20.0, 0.0, -5.0),
+            at(20.0, 12.0, -5.0),
+            at(0.0, 12.0, -5.0),
+            at(0.0, 0.0, 1.5),
+            at(12.0, 0.0, 1.5),
+            at(12.0, 12.0, 1.5),
+            at(0.0, 12.0, 1.5),
+            at(12.0, 0.0, 0.0),
+            at(20.0, 0.0, 4.0),
+            at(20.0, 12.0, 5.5),
+        ];
+        let rings: [&[usize]; 8] = [
+            &[0, 3, 2, 1],
+            &[0, 1, 9, 8, 5, 4],
+            &[1, 2, 10, 9],
+            &[2, 3, 7, 6, 10],
+            &[3, 0, 4, 7],
+            &[4, 5, 6, 7],
+            &[8, 6, 5],
+            &[8, 9, 10, 6],
+        ];
+        let rings = rings.map(<[usize]>::to_vec);
+        let step = scx_make::polyhedron(&corners, &rings, &mut own.cx(&doc));
+        let step = step.unwrap().body;
+        let level = |n: usize, z: f64| {
+            let on = |f: &scx_brep::Face<'_>| {
+                f.uses().count() == n && f.uses().all(|u| u.start().point().z >= z)
+            };
+            step.faces().find(on).unwrap().id()
+        };
+        let (top, side) = (level(4, 1.5), level(3, 0.0));
+        let read = |body: &Brep, grant: u64, stop_after: Option<u64>| {
+            let stop = Stop::new();
+            let mut budget = Budget::new(grant);
+            let mut meter = Meter::new(&mut budget, &stop);
+            meter.stop_after = stop_after;
+            let made = kept_on_a_slope(body, &[(top, Length::from_mm(-2.5))], &mut meter);
+            (budget.used(), made)
+        };
+        let found = |body: &Brep| format!("{body:?}").contains("adjacency: true");
+        let free = |n: u32| {
+            let mut draft = step.edit();
+            draft.skip(scx_brep::EntityKind::Edge, n).unwrap();
+            draft.skip(scx_brep::EntityKind::Vertex, n).unwrap();
+            draft.finish(&doc).unwrap().0
+        };
+        let (all, made) = read(&free(0), u64::MAX, None);
+        assert_eq!(made.unwrap(), Some(side));
+        for n in [0, 8_192, 65_536] {
+            let body = free(n);
+            assert!(!found(&body));
+            for warm in [false, true] {
+                if warm {
+                    body.read_stars_by(|_| Ok::<_, LocalError>(())).unwrap();
+                    assert!(found(&body));
+                }
+                let (used, made) = read(&body, u64::MAX, None);
+                assert_eq!((used, made.unwrap()), (all, Some(side)), "{n} {warm}");
+                for grant in 0..all {
+                    let (used, made) = read(&body, grant, None);
+                    assert!(made.is_err_and(|e| e.spent()) && used <= grant + 2);
+                    let (used, made) = read(&body, u64::MAX, Some(grant));
+                    let stopped = matches!(made, Err(LocalError::Stopped));
+                    assert!(stopped || grant + 2 > all, "{n} {grant}: {made:?}");
+                    assert!(used <= grant + 2, "{grant}: {used}");
+                }
+                assert_eq!(found(&body), warm);
+            }
+        }
+    }
+
+    /// Whether two faces lie in one plane is read from the boxes of both, and they from their trims: every use is paid
+    /// for, the same the first time and after, and a grant that ends on the way is spent.
+    #[test]
+    fn the_boxes_of_two_faces_in_one_plane_are_paid_for_by_their_uses() {
+        let doc = scx_brep::Document::default();
+        for n in [6_u32, 48] {
+            let k = n as usize;
+            let ring = |z: f64| {
+                (0..n).map(move |i| {
+                    let a = core::f64::consts::TAU * f64::from(i) / f64::from(n);
+                    Point3::new(20.0 * fmath::cos(a), 20.0 * fmath::sin(a), z)
+                })
+            };
+            let corners: Vec<Point3> = ring(0.0).chain(ring(10.0)).collect();
+            let mut rings: Vec<Vec<usize>> = vec![(0..k).rev().collect(), (k..2 * k).collect()];
+            rings.extend((0..k).map(|i| vec![i, (i + 1) % k, k + (i + 1) % k, k + i]));
+            let mut own = scx_brep::op::PlainCx::new();
+            let post = scx_make::polyhedron(&corners, &rings, &mut own.cx(&doc));
+            let post = post.unwrap().body;
+            let top = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z > 5.0);
+            let top = post.faces().find(top).unwrap();
+            let e = top.uses().next().unwrap().edge();
+            let read = |grant: u64, stop: &Stop| {
+                let mut budget = Budget::new(grant);
+                let meter = &mut Meter::new(&mut budget, stop);
+                let made = in_one_plane(&post, [(top.id(), Vec3::Z); 2], [e, e], 1e-5, meter);
+                (budget.used(), made)
+            };
+            let go = Stop::new();
+            let points: u64 = top.uses().map(|u| 1 + u.geom().stored_points()).sum();
+            for grant in 0..2 + 2 * points {
+                let (_, made) = read(grant, &go);
+                assert!(made.is_err_and(|e| e.spent()), "{n} {grant}");
+            }
+            let (first, made) = read(u64::MAX, &go);
+            assert!(made.unwrap() && first >= 2 + 2 * points);
+            assert_eq!(read(u64::MAX, &go).0, first);
+            go.set();
+            assert!(matches!(read(u64::MAX, &go), (0, Err(LocalError::Stopped))));
         }
     }
 }

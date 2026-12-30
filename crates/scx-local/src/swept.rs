@@ -953,7 +953,8 @@ fn turns_off(x: Edge<'_>, next: Edge<'_>, z: Vec3, zone: f64) -> bool {
 ///
 /// # Errors
 ///
-/// As [`Meter::spend`]: a unit for each of the two, and one for each edge of theirs where the bounds decide.
+/// As [`Meter::spend`]: a unit for each of the two, what the box of each is read from ([`paid_box`]), and one for each
+/// edge of theirs where the bounds decide.
 pub(crate) fn in_one_plane(
     body: &Brep,
     sides: [(FaceId, Vec3); 2],
@@ -963,13 +964,11 @@ pub(crate) fn in_one_plane(
 ) -> Result<bool, LocalError> {
     meter.spend(sides.len())?;
     let [(f, n), (g, m)] = sides;
-    let part = |id: FaceId| {
-        Some((
-            flat(body, id)?.frame().origin(),
-            body.face(id)?.surface_box()?,
-        ))
+    let (Some(p), Some(q)) = (flat(body, f), flat(body, g)) else {
+        return Ok(false);
     };
-    let (Some((p, a)), Some((q, b))) = (part(f), part(g)) else {
+    let (p, q) = (p.frame().origin(), q.frame().origin());
+    let (Some(a), Some(b)) = (paid_box(body, f, meter)?, paid_box(body, g, meter)?) else {
         return Ok(false);
     };
     let over = a.union(b);
@@ -1005,6 +1004,24 @@ pub(crate) fn in_one_plane(
     }
     let stored = stored.into_iter().fold(0.0, f64::max).min(zone);
     Ok(apart <= stored + zone)
+}
+
+/// The box of the face `f` ([`Face::surface_box`]), what its trims hold paid for before it is read: 1 for each use and
+/// the stored points of its pcurve, and what [`Face::uv_box_by`] tells. The same whether an earlier read has filled it.
+///
+/// # Errors
+///
+/// As [`Meter::spend`].
+fn paid_box(body: &Brep, f: FaceId, meter: &mut Meter<'_>) -> Result<Option<Extent3d>, LocalError> {
+    let Some(face) = body.face(f) else {
+        return Ok(None);
+    };
+    let units = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+    for u in face.uses() {
+        meter.spend(units(1 + u.geom().stored_points()))?;
+    }
+    face.uv_box_by(|n| meter.spend(units(n)))?;
+    Ok(face.surface_box())
 }
 
 /// A wall a moved face ends on, with the faces level with it that it goes on in across an edge: what bounds it ahead
