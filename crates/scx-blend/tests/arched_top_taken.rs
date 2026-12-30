@@ -846,6 +846,34 @@ fn unequal_volume(d: f64, [outer, inner]: [f64; 2]) -> f64 {
     )
 }
 
+/// Take the two top rims in disc, bore order or the reverse. The radius
+/// belongs to the rim even when the order changes.
+fn check_rim_rounds(
+    b: &Brep,
+    pair: [EdgeId; 2],
+    (outer, inner): (f64, f64),
+    radii: [f64; 2],
+    want: f64,
+    reverse: bool,
+) {
+    let mut asks = [0, 1].map(|i| scx_blend::BlendAsk {
+        edges: vec![pair[i]],
+        size: Size::Radius(mm(radii[i])),
+        section: Section::Circle,
+    });
+    if reverse {
+        asks.reverse();
+    }
+    for proofs in BOTH {
+        let case =
+            format!("radii {radii:?}, seams {outer}/{inner}, reversed {reverse}, {proofs:?}");
+        let out = asked(proofs, b, &asks).unwrap_or_else(|e| panic!("{case}: {e}"));
+        sound(&case, &out);
+        let got = vol(&out);
+        assert!((got - want).abs() < 1e-5, "{case}: {got} {want}");
+    }
+}
+
 /// Two asks in one call. In the first pair both rounds run past the
 /// opposite rim, in the second only the larger does. Swap which is larger.
 #[test]
@@ -877,24 +905,8 @@ fn unequal_rounds_on_an_eccentric_bore_at_fixed_seams() {
             *edges.iter().find(at).unwrap()
         };
         let pair = [edge(15.0), edge(5.0)];
-        let check = |radii: [f64; 2], want: f64, reverse: bool| {
-            let mut asks = [0, 1].map(|i| scx_blend::BlendAsk {
-                edges: vec![pair[i]],
-                size: Size::Radius(mm(radii[i])),
-                section: Section::Circle,
-            });
-            if reverse {
-                asks.reverse();
-            }
-            for proofs in BOTH {
-                let case = format!(
-                    "radii {radii:?}, seams {outer}/{inner}, reversed {reverse}, {proofs:?}"
-                );
-                let out = asked(proofs, &b, &asks).unwrap_or_else(|e| panic!("{case}: {e}"));
-                sound(&case, &out);
-                let got = vol(&out);
-                assert!((got - want).abs() < 1e-5, "{case}: {got} {want}");
-            }
+        let check = |radii, want, reverse| {
+            check_rim_rounds(&b, pair, (outer, inner), radii, want, reverse);
         };
         for (radii, want) in cases {
             check(radii, want, false);
@@ -905,6 +917,38 @@ fn unequal_rounds_on_an_eccentric_bore_at_fixed_seams() {
             check(cases[0].0, cases[0].1, true);
             let clear = [0.05, 0.03];
             check(clear, unequal_volume(d, clear), false);
+        }
+    }
+}
+
+/// #649. With the larger cut first, the second cut could lose a span at the
+/// bore seam. Change each seam separately, then turn both by half a turn.
+#[test]
+fn crossing_rim_rounds_in_either_pick_order() {
+    let d = 9.9;
+    for seams @ (outer, inner) in [(200., 27.6), (199.9, 27.6), (200., 27.7), (20., 207.6)] {
+        let b = bored_disc(d, outer, inner);
+        let mut edges = rim(&b, Point3::new(0., 0., HIGH), Vec3::Z);
+        let radius = |e| match b.edge(e).unwrap().shape() {
+            EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } => c.radius().mm(),
+            _ => panic!("expected a circular rim"),
+        };
+        edges.sort_by(|&a, &b| radius(b).total_cmp(&radius(a)));
+        let pair = edges.try_into().unwrap();
+        let check = |radii, expected: f64| {
+            let want = unequal_volume(d, radii);
+            assert!((want - expected).abs() < 1e-6, "{radii:?}: {want}");
+            for reverse in [false, true] {
+                check_rim_rounds(&b, pair, seams, radii, want, reverse);
+            }
+        };
+        check([0.8, 0.2], 3_128.812_612_939);
+        check([0.2, 0.8], 3_136.615_446_198);
+        if seams == (200., 27.6) {
+            check([0.5, 0.5], 3_135.087_086_227);
         }
     }
 }

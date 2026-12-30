@@ -3837,7 +3837,22 @@ fn prepare(
             pieces.push((i, j, piece));
         }
     }
-    let tools = tools_of(&rounds, (regions, sections), pieces, tol, budget, cx)?;
+    let mut tools = tools_of(&rounds, (regions, sections), pieces, tol, budget, cx)?;
+    // Two crossing whole rims on one flat (#649). Take the shallower cut first:
+    // it leaves the other cylinder intact at the deeper round's wall contact.
+    // The deeper cut first can split the opposite wall below the shallow round
+    // and leave a short span beside its seam for the second Boolean to follow.
+    // Only the tools change order. Each still names its own round in the plan.
+    if !fill
+        && let [a, b] = rounds.as_slice()
+        && let (Some((_, r)), Some((_, s))) = (a.circle, b.circle)
+        && r > s
+        && a.faces
+            .iter()
+            .any(|&face| b.faces.contains(&face) && returning_pair(body, [a, b], None, face, gap))
+    {
+        tools.reverse();
+    }
     let walls = ends_cuts.iter().flatten().flatten();
     let tips = walls
         .filter_map(|c| c.end_wall)
@@ -4274,7 +4289,7 @@ fn taken(
         overflow: Box::new(overflow),
         why,
     };
-    // the Booleans, in plan order, their changes composed into one edit of `body`
+    // the Booleans, in tool order, their changes composed into one edit of `body`
     // (step `i`'s region is the composed edit's operand `i + 1`)
     let mut at = body.clone();
     let mut changes: Option<Changes> = None;
