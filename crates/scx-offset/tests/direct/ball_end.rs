@@ -386,3 +386,74 @@ fn a_pin_split_along_its_axis_keeps_its_upper_end() {
         }
     }
 }
+
+/// A half ball on a rod of its own radius, 7, or at the foot of such a hole, the wall as it was made
+/// and as a net (#2747). The ball grown by `g` meets the wall again `sqrt((7 + g)^2 - 49)` over its
+/// middle and as far under it: the wall runs on to the upper circle. The plain move and the direct
+/// edit refuse the made wall's round by name.
+#[test]
+fn a_half_ball_grown_runs_its_wall_on() {
+    let mut px = PlainCx::new();
+    let doc = Document::default();
+    let cx = &mut px.cx(&doc);
+    let pin = Pin {
+        foot: 7.0,
+        slope: 0.0,
+        rim: 15.0,
+        ball: 7.0,
+    };
+    let drum = PI * WIDE * WIDE * DEEP;
+    for (made, hole) in [(pin.turned(cx), false), (pin.hole(cx), true)] {
+        let wall = made
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius() == mm(7.0)))
+            .unwrap()
+            .id();
+        let net = scx_local::convert_faces(&made, &[wall], cx).unwrap();
+        for (b, is_net) in [(&made, false), (&net.done.body, true)] {
+            for g in [1.0, 3.0, 10.0] {
+                let solid = pin.volume(0.0, g);
+                let (want, by) = if hole { (drum - solid, -g) } else { (solid, g) };
+                let pick = [(ball(b), mm(by))];
+                let grown =
+                    scx_offset::offset_faces(b, &pick, scx_offset::Join::Extend, cx).unwrap();
+                let v = valid(&grown.body, cx);
+                assert!((v - want).abs() < 1e-7 * want, "grown {g}: {v}, not {want}");
+                if is_net {
+                    both(b, Motion::Offset(mm(by)), want, cx);
+                }
+            }
+        }
+    }
+}
+
+/// A dome of height `h` on a rod of radius 5, grown (#1561): up to a half ball the rim is on the
+/// ball's upper circle and stays there, over it on the lower one. The height changes the circle at 5
+/// alone, from the resolution on. The rim's height tells, by hand.
+#[test]
+fn a_dome_higher_than_half_a_ball_keeps_the_circle_under_its_middle() {
+    let mut px = PlainCx::new();
+    let doc = Document::default();
+    let cx = &mut px.cx(&doc);
+    let line = Segment::line;
+    for h in [2.0, 4.9999, 5.0, 5.000005, 5.0125, 5.5, 9.0] {
+        let r = (25.0 + h * h) / (2.0 * h);
+        let [low, foot, rim] = [(0.0, 0.0), (5.0, 0.0), (5.0, 60.0)].map(at);
+        let (centre, high) = (60.0 + h - r, at((0.0, 60.0 + h)));
+        let arc = Segment::arc(at((0.0, centre)), rim, high, Sense::Forward);
+        let sides = vec![line(low, foot), line(foot, rim), arc, line(high, low)];
+        let b = turn(sides, cx);
+        for g in [0.01, 1.0, 8.0] {
+            let pick = [(ball(&b), mm(g))];
+            let grown = scx_offset::offset_faces(&b, &pick, scx_offset::Join::Extend, cx).unwrap();
+            valid(&grown.body, cx);
+            let half = ((r + g) * (r + g) - 25.0).sqrt();
+            let want = centre + if h > 5.0 { -half } else { half };
+            let at = self::rim(&grown.body);
+            assert!(!at.is_empty());
+            for z in at {
+                assert!((z - want).abs() < 1e-5, "{h}, grown {g}: {z}, not {want}");
+            }
+        }
+    }
+}

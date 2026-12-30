@@ -31,8 +31,17 @@
 //! On a net there is no such form. There the angle at the place tells, past [`SQUARE`]: a reading at
 //! one point, which does not say how near the next place is.
 //!
+//! **A smooth joint** (a half ball on a rod of its own radius, #1561, #2747). There the old corner is a
+//! touch ([`grazes`]) and tells no sense by itself. Where a kept wall's edge runs straight into a
+//! surface that is replaced, the bend of that surface does: past the corner the edge leaves it to the
+//! side it bends away from. So the ball grown takes the circle that the rod is run on to, and nothing
+//! hangs over. Touching is meant as the body records it, within what its places may be off. An edge
+//! that bends itself, or whose faces move too, tells nothing: a round that a wall is moved into ends
+//! where it first meets the wall, not where it comes round to it again. A place that such an edge
+//! passes the other way is no corner for another curve either that tells nothing there.
+//!
 //! Between places passed alike (a line through a ring) the choice is as before. Nothing is told where
-//! the old corner was a touch, and nothing in an inward shell, whose edges may have shrunk past
+//! the old corner was any other touch, and nothing in an inward shell, whose edges may have shrunk past
 //! nothing. Where the old corner is told, a new place that is not does not win over another that lies
 //! apart from it, nor on a section that was itself not told from another ([`Work::doubted`]): the
 //! corner is refused ([`GapCause::NearTouch`]).
@@ -172,6 +181,54 @@ fn crossing(
         s *= 2.0;
     }
     Ok(None)
+}
+
+/// Whether `c` only touches a surface about its parameter `t`, a place of both: it comes from one side
+/// and goes back to it, as far as the pad and `tol` tell places apart.
+///
+/// Proved over a stretch `[t - s, t + s]` of the curve inside its domain: at both ends the curve is off
+/// the surface by more than the pad, on one side, and from each end inwards it comes nearer all the
+/// way, the form's rate of one sign, until no more than the pad and `tol` is left of the way to `t`.
+fn grazes(
+    on: &Formed,
+    (c, t): (&Curve, f64),
+    tol: f64,
+    mut pay: impl FnMut(u64) -> Result<(), LocalError>,
+) -> Result<bool, LocalError> {
+    let speed = c.jet::<1>(t, Approach::Above).d[0].length();
+    let core = (tol + on.pad) / speed;
+    if !(core.is_finite() && core > 0.0) {
+        return Ok(false);
+    }
+    let inside = |a: f64, b: f64| match c.domain() {
+        ParamDomain::Bounded(d) => d.min() <= a && b <= d.max(),
+        ParamDomain::AtLeast { from, .. } => from <= a,
+        ParamDomain::AtMost { to, .. } => b <= to,
+        _ => true,
+    };
+    // the rate on `[t + a, t + b]`, and the side at a place
+    let rises = |a: f64, b: f64| {
+        let over = c.enclose_derivs_over::<1>(Ivl::new(t + a, t + b));
+        let grad = on.form.grad(widened(over.point.to_vec(), on.pad));
+        one_sign(grad.dot(over.d[0]))
+    };
+    let side = |at: f64| one_sign(on.about(c.point_over(Ivl::from(at)).to_vec()));
+    let (mut s, mut off) = (core, None);
+    while s.is_finite() && t + s > t && inside(t - 2.0 * s, t + 2.0 * s) {
+        pay(4 + c.spans_over(t - 2.0 * s, t + 2.0 * s) as u64)?;
+        let (Some(before), Some(after)) = (rises(-2.0 * s, -s), rises(s, 2.0 * s)) else {
+            return Ok(false);
+        };
+        // off to the side it goes to: up after it and down before it
+        if before == after || *off.get_or_insert(after) != after {
+            return Ok(false);
+        }
+        s *= 2.0;
+        if side(t - s) == Some(after) && side(t + s) == Some(after) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The sign of `(a x b) . t` for the normals of two surfaces where they meet about the place `p` of
@@ -463,6 +520,11 @@ impl<'a> Work<'a, '_> {
         ) else {
             return Ok(None);
         };
+        let grazed = if changed || !self.new.contains_key(&t) {
+            None
+        } else {
+            self.past_joint((e, v), (of_t, on_t))?
+        };
         let (way, was) = if changed {
             let ran = runs(was_on, from);
             let crossed = if a == b {
@@ -487,7 +549,8 @@ impl<'a> Work<'a, '_> {
         } else {
             let foot = self.feet.invert(c, old, None, self.budget, self.stop)?;
             let from = foot.foot().at;
-            (Way::Own, self.passes((c, from), (of_t, on_t))?)
+            let passed = self.passes((c, from), (of_t, on_t))?;
+            (Way::Own, passed.or(grazed))
         };
         let Some(was) = was else {
             return Ok(None);
@@ -527,7 +590,83 @@ impl<'a> Work<'a, '_> {
                     .map(|(with, passed)| (with == passed) == was),
             );
         }
+        if grazed.is_some() {
+            let other = told.iter().zip(hits).filter(|(t, _)| **t == Some(false));
+            self.passed_other.extend(other.map(|(_, (_, p, _))| *p));
+        }
         Ok(Some((told, formed)))
+    }
+
+    /// Which side of `s` the edge `e` is to pass to, as its curve runs, where it only touched `s` at
+    /// its end `v` (module docs, **A smooth joint**): `None` where it did not, and where
+    /// [`Self::bends_off`] tells nothing.
+    fn past_joint(
+        &mut self,
+        (e, v): (EdgeId, VertexId),
+        (s, at): (&Surface, On),
+    ) -> Result<Option<bool>, LocalError> {
+        let (Some(side), Some((c, t))) = (self.bends_off((e, v), (s, at))?, self.old_end(e, v)?)
+        else {
+            return Ok(None);
+        };
+        let Some(on) = Formed::of(s, c.point(t), (at.normal, at.off)) else {
+            return Ok(None);
+        };
+        let tol = self.tol;
+        Ok(grazes(&on, (c, t), tol, |n| self.spend(n))?.then_some(side))
+    }
+
+    /// Which side of `s` the edge `e` goes to past its end `v`, as its curve runs, by the bend of `s`
+    /// alone; `None` where `e` closes or bends there itself, or where `s` does not bend along it.
+    fn bends_off(
+        &self,
+        (e, v): (EdgeId, VertexId),
+        (s, at): (&Surface, On),
+    ) -> Result<Option<bool>, LocalError> {
+        let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let [start, end] = edge.ends().map(|x| x == v);
+        let Some((c, t)) = self.old_end(e, v)?.filter(|_| start != end) else {
+            return Ok(None);
+        };
+        let [first, second] = c.jet::<2>(t, Approach::Above).d;
+        let own = second.dot(at.normal) / (at.normal.length() * first.dot(first));
+        let Some(bend) = s.normal_curvature(at.uv, SIDES, first) else {
+            return Ok(None);
+        };
+        let straight = own.abs() <= SQUARE * bend.along.abs();
+        Ok((straight && bend.along != 0.0).then_some(if bend.along < 0.0 { end } else { start }))
+    }
+
+    /// Whether the face `f`, which stays, has an edge between faces that stay which runs straight into
+    /// the bend of `g`, replaced, at one of the ends `at` of the edge between the two.
+    pub(super) fn runs_into(
+        &mut self,
+        f: FaceId,
+        at: [VertexId; 2],
+        g: FaceId,
+    ) -> Result<bool, LocalError> {
+        let body = self.body;
+        if self.new.contains_key(&f) || !self.new.contains_key(&g) {
+            return Ok(false);
+        }
+        let was = body.face(g).ok_or_else(|| absent(g.into()))?.surface();
+        for v in at {
+            let vertex = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+            for e in vertex.edges() {
+                shared_corner::pay(self.budget, self.stop)?;
+                let on: Vec<FaceId> = e.fins().map(|x| x.face).collect();
+                if !on.contains(&f) || on.iter().any(|x| self.new.contains_key(x)) {
+                    continue;
+                }
+                let Some(place) = self.corner_on(g, v)? else {
+                    break;
+                };
+                if self.bends_off((e.id(), v), (was, place))?.is_some() {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// The old edge's curve and its parameter at the end `v`; `None` for a pole.
@@ -756,6 +895,30 @@ mod tests {
         let (alike, near) = weigh(&hits, &told, (old, 1e-5), how, || Ok(())).unwrap();
         let kept = hits.iter().zip(&alike.keep).filter(|(_, keep)| **keep);
         (kept.map(|(h, _)| h.0).collect(), alike.crossed, near)
+    }
+
+    /// A line up a ball's side at its widest touches it, also where the ball's centre stands off the
+    /// place by less than is told apart; not at the ends of a chord 1.8 apart, nor where it runs through.
+    #[test]
+    fn a_line_up_the_widest_of_a_ball_touches_it() {
+        let ball = Sphere::new(frame(Point3::ORIGIN), Length::from_mm(7.0), Sense::Forward);
+        let ball = Surface::Sphere(ball.unwrap());
+        let touches = |x: f64, z: f64, off: f64| {
+            let p = Point3::new(x, 0.0, z);
+            let on = Formed::of(&ball, p, (Vec3::X, off)).unwrap();
+            let line = Curve::Line(scx_curve::Line::new(p, Vec3::Z).unwrap());
+            let through = crossing(&on, (&line, 0.0), |_| Ok(())).unwrap();
+            let told = grazes(&on, (&line, 0.0), 1e-5, |_| Ok(())).unwrap();
+            assert!(through.is_none() || !told, "{x}, {z}, {off}");
+            told
+        };
+        for off in [0.0, 1e-9, 1e-7] {
+            assert!(touches(7.0, 0.0, off), "{off}");
+        }
+        assert!(touches(7.0, 1e-7, 1e-7));
+        for z in [0.9, -0.9, 6.0] {
+            assert!(!touches((49.0_f64 - z * z).sqrt(), z, 0.0), "{z}");
+        }
     }
 
     /// Among places apart one not told is never the corner, and never hidden by one farther off.

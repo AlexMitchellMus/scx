@@ -1655,6 +1655,7 @@ fn replace_once(
         noded: Vec::new(),
         unplaced: None,
         doubted: BTreeSet::new(),
+        passed_other: Vec::new(),
         turns: BTreeMap::new(),
         node_runs: Vec::new(),
         cone_pairs: cone_pair::ConePairs::default(),
@@ -3078,6 +3079,9 @@ pub(crate) struct Work<'a, 'b> {
     /// The edges at the corner being placed whose section was taken beside another without being
     /// told from it ([`same_sense`]).
     pub(crate) doubted: BTreeSet<EdgeId>,
+    /// The places that a curve of the vertex being placed was found to pass the crossed face at the
+    /// other way than the old corner ([`same_sense`]).
+    pub(crate) passed_other: Vec<Point3>,
     /// The edges between a round and a wall turned against each other ([`turned`], row `PF9517`).
     pub(crate) turns: BTreeMap<EdgeId, turned::Turn>,
     /// The certified runs of traced crossings beside their crossing nodes ([`NodeRun`]).
@@ -6495,6 +6499,7 @@ impl Work<'_, '_> {
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
         self.unplaced = None;
+        self.passed_other.clear();
         // The first crossing places the vertex; a touch (a curve tangent to the surface, as a
         // tangent meet's are) only when no candidate crosses, since its root is as wide as
         // the square root of the zone along the curve.
@@ -7095,6 +7100,10 @@ impl Work<'_, '_> {
                     .get_or_insert(GapCause::OtherCrossing { edge });
             }
             crossed = alike.crossed;
+        } else if from.2.is_some() {
+            // a place that another curve passes the other way is none here either
+            let (other, tol) = (&self.passed_other, self.tol);
+            hits.retain(|(_, p, _)| other.iter().all(|q| p.distance(*q) > tol));
         }
         let all = if keep {
             shared_corner::copied(&hits, self.budget, self.stop)?
@@ -9737,6 +9746,7 @@ pub(crate) mod reach_extent_tests {
             noded: Vec::new(),
             unplaced: None,
             doubted: BTreeSet::new(),
+            passed_other: Vec::new(),
             turns: BTreeMap::new(),
             node_runs: Vec::new(),
             cone_pairs: cone_pair::ConePairs::default(),
@@ -10492,6 +10502,7 @@ pub(crate) mod reach_extent_tests {
             noded: Vec::new(),
             unplaced: None,
             doubted: BTreeSet::new(),
+            passed_other: Vec::new(),
             turns: BTreeMap::new(),
             node_runs: Vec::new(),
             cone_pairs: cone_pair::ConePairs::default(),
