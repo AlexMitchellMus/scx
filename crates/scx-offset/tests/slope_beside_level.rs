@@ -336,3 +336,32 @@ fn a_direct_step_counts_the_same_far_from_the_origin() {
         );
     }
 }
+
+/// The direct edit leaves a leaning face where it is under a slide exactly in its plane, however long.
+#[test]
+fn a_direct_slide_of_any_length_is_no_step() {
+    let bar = leaning_bar_at(false, 0.0);
+    let leaning = bar.faces().find_map(|f| {
+        let n = f.outward_flat()?.1;
+        let lean = [n.x, n.y, n.z].iter().filter(|c| c.abs() > 0.01).count();
+        (lean == 2).then_some((f.id(), n))
+    });
+    let (face, n) = leaning.unwrap();
+    // Exactly square to the normal, and a power of two keeps it so.
+    let along = if n.x == 0.0 {
+        Vec3::new(0.0, n.z, -n.y)
+    } else if n.y == 0.0 {
+        Vec3::new(n.z, 0.0, -n.x)
+    } else {
+        Vec3::new(n.y, -n.x, 0.0)
+    };
+    for power in [27, 37, 40, 500] {
+        let by = Motion::Translate(along * scx_num::fmath::powi(2.0, power));
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let made = with_cx(proofs, |cx| {
+                direct::move_faces(&bar, &[face], by, cx).unwrap()
+            });
+            assert!(made.changes.is_empty(), "{power} {proofs:?}");
+        }
+    }
+}

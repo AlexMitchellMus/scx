@@ -29,11 +29,14 @@ impl Motion {
     /// is not quite of length one either: that is a few roundings of the resolution. A slide
     /// that is itself not quite along the surface is part of the step, however little it adds or takes.
     ///
+    /// A part of exactly nothing is no step, however long the slide. Beside a slide so long that its last
+    /// digit reaches the resolution (from about 1e11 at 1e-5), any other part counts.
+    ///
     /// `None` for a turn, an offset, a translation that is not finite, and a spline or procedural
     /// surface: they are not judged here.
     #[must_use]
     pub fn steps_off(self, surface: &Surface, res: Resolution) -> Option<bool> {
-        let t = self.translation().filter(|t| t.length().is_finite())?;
+        let t = self.translation().filter(|t| t.is_finite())?;
         let by = vec3(t);
         let square = |x: &Expansion| x.mul(x);
         // The part that counts, times the length of the direction it is told by, both squared; and the
@@ -57,6 +60,9 @@ impl Motion {
             }
             _ => return None,
         };
+        if part.sign() == 0 {
+            return Some(false);
+        }
         let zone = res.zone().mm();
         let digit = |x: f64| x.abs().next_up() - x.abs();
         let stored = [t.x, t.y, t.z].into_iter().zip(share);

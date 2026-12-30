@@ -2207,3 +2207,46 @@ fn an_inside_bevel_closing_between_moved_faces_is_refused_here() {
     moved(&b, &[end, wall], by, (400. - 9.5 * 10.) * 20.5);
     moved(&b, &[wall, other], by, (400. - 9.5 * 9.5) * 20.);
 }
+
+/// A slide exactly in a leaning top or along a leaning hole is no step, however long it is: also where its
+/// last digit is coarser than the resolution. What is not exactly nothing beside such a slide counts.
+#[test]
+fn a_slide_of_any_length_is_no_step() {
+    use scx_surface::{Cylinder, Plane};
+    let d = doc();
+    let res = d.resolution();
+    let f = Frame::new(Point3::ORIGIN, Vec3::new(1.0, 1.0, 0.0), Vec3::Z).unwrap();
+    let plane = Surface::Plane(Plane::new(f));
+    let hole = Surface::Cylinder(Cylinder::new(f, mm(2.0), Sense::Forward).unwrap());
+    let cx = &mut PlainCx::new();
+    let cube = scx_make::block(&f, [mm(10.0); 3], &mut cx.cx(&d)).unwrap();
+    let axis = f.origin() + f.x().as_vec() * 5.0 + f.y().as_vec() * 5.0 - f.z().as_vec();
+    let axis = Frame::new(axis, Vec3::new(1.0, 1.0, 0.0), Vec3::Z).unwrap();
+    let rod = scx_make::cylinder(&axis, mm(2.0), mm(12.0), &mut cx.cx(&d)).unwrap();
+    let bored = boolean(&cube.body, &rod.body, BooleanOp::Subtract, &mut cx.cx(&d));
+    let bored = bored.unwrap().body;
+    let wall = bored
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+    let wall = wall.unwrap().id();
+    for s in [1e8, 1e10, 1e11, 1e12, 1e153, 1e155, -1e12] {
+        let (over, along) = (Vec3::new(s, -s, 0.0), Vec3::new(s, s, 0.0));
+        let (over, along) = (Motion::Translate(over), Motion::Translate(along));
+        assert_eq!(over.steps_off(&plane, res), Some(false), "{s}");
+        assert_eq!(along.steps_off(&hole, res), Some(false), "{s}");
+        let made = mv(&cube.body, &[cube.faces.top], over).unwrap();
+        assert!(made.changes.is_empty(), "{s}");
+        let made = mv(&bored, &[wall], along).unwrap();
+        assert!(made.changes.is_empty(), "{s}");
+    }
+    for s in [1e8, 1e11, 1e12] {
+        let over = Motion::Translate(Vec3::new(s + 0.5, 0.5 - s, 0.0));
+        let along = Motion::Translate(Vec3::new(s + 0.5, s - 0.5, 0.0));
+        assert_eq!(over.steps_off(&plane, res), Some(true), "{s}");
+        assert_eq!(along.steps_off(&hole, res), Some(true), "{s}");
+    }
+    // A step of about 0.7 is made beside a slide of 1e8.
+    let by = Motion::Translate(Vec3::new(1e8 + 0.5, 0.5 - 1e8, 0.0));
+    let made = mv(&cube.body, &[cube.faces.top], by).unwrap();
+    assert!(!made.changes.is_empty());
+}
