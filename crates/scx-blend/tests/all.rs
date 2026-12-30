@@ -572,6 +572,7 @@ mod rounds_a_hair_apart;
 mod rounds_off_a_seam_or_knot;
 mod run_on;
 mod run_on_image;
+mod run_on_past_a_step;
 mod run_out;
 mod runon_inclusive;
 mod saddle_flush_end;

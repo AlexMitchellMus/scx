@@ -3976,9 +3976,12 @@ pub(crate) struct AtOpening {
     /// The first face beside a wall there on which what it does is not established: it may widen.
     pub(crate) unread: Option<FaceId>,
     /// Whether a wall whose foot leaves the end on a face the blend lies on stands square to that face or leans in
-    /// over it. Straight on lies its stock; past a wall that leans away a run-on ends on its outer side instead (row
-    /// `PF7967`).
+    /// over it. Past a wall that leans away a run-on ends on its outer side (row `PF7967`), and what the opening does
+    /// is not asked.
     pub(crate) wall: bool,
+    /// Whether such a wall shuts a straight run-on in, so that one is always refused: a wall that leans in, or one
+    /// with stock behind it that lets the run-on out through no outer side ([`shut_in`], row `PF12622`).
+    pub(crate) shut: bool,
     /// Whether the edge is hollow, or not read: the blend fills it, and a run-on of it is never one over an opening.
     pub(crate) fill: bool,
 }
@@ -4017,6 +4020,7 @@ pub(crate) fn at_opening(
     let tol = cx.doc.resolution().approx().mm();
     let size = ask.size.scale().mm();
     let mut out = AtOpening::default();
+    let mut square = Vec::new();
     match concave_foot(body, edge, size, budget, cx) {
         Ok(hollow) => out.fill = hollow,
         Err(InsertError::Plan(PlanError::Exhausted(x))) => return Err(x.into()),
@@ -4069,14 +4073,19 @@ pub(crate) fn at_opening(
         })();
         if !matches!(read, Ok(None)) {
             match wall_turn(body, foot, vertex, budget, cx) {
-                Ok(turn) => {
-                    out.wall |= turn.is_some_and(|c| c >= -SQUARE_WALL);
+                Ok(Some(turn)) if turn >= -SQUARE_WALL => {
+                    out.wall = true;
+                    if turn > SQUARE_WALL {
+                        out.shut = true;
+                    } else {
+                        square.push((face, foot));
+                    }
                 }
                 Err(InsertError::Plan(PlanError::Exhausted(x))) => return Err(x.into()),
                 Err(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => {
                     return Err(e);
                 }
-                Err(_) => {}
+                Ok(_) | Err(_) => {}
             }
         }
         match read {
@@ -4103,6 +4112,13 @@ pub(crate) fn at_opening(
                 return Err(e);
             }
             Err(_) => out.unread = out.unread.or(Some(face)),
+        }
+    }
+    // the straight run-on is the one asked about only where no opening widens
+    if !out.fill && out.widens.is_empty() && out.unread.is_none() {
+        for on in square {
+            out.shut =
+                out.shut || shut_in::shut_in(body, ask, (edge, vertex), on, flats, budget, cx)?;
         }
     }
     Ok(out)
@@ -11633,6 +11649,7 @@ mod run_on_image;
 mod seam_exit;
 mod seam_foot;
 mod seam_run;
+mod shut_in;
 
 /// The box `grown` an end face's surface `own` is continued over for a cut that uses the box
 /// `used` of it: `own`'s domain on each side the cut does not pass, and past a side it does, as

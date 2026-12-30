@@ -349,15 +349,22 @@ pub(crate) fn straight(
     e: EdgeId,
     tol: f64,
 ) -> Option<(scx_brep::Edge<'_>, Vec3, [FaceId; 2])> {
+    let (edge, along, faces) = between_two(body, e)?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    crate::flat::line_of(curve, *interval, tol)?;
+    Some((edge, along, faces))
+}
+
+/// `e` where it runs from one vertex to another between two faces, whatever its curve is in between: the
+/// direction from end to end, and the faces.
+fn between_two(body: &Brep, e: EdgeId) -> Option<(scx_brep::Edge<'_>, Vec3, [FaceId; 2])> {
     let edge = body.edge(e)?;
     if edge.start().id() == edge.end().id() {
         return None;
     }
     let (_, along) = (edge.end().point() - edge.start().point()).length_and_unit()?;
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return None;
-    };
-    crate::flat::line_of(curve, *interval, tol)?;
     let mut fins = edge.fins();
     let faces = [fins.next()?.face, fins.next()?.face];
     let two = fins.next().is_none() && faces[0] != faces[1];
@@ -391,7 +398,7 @@ pub(crate) fn wedge_on_line(
 }
 
 /// [`wedge_on_line`], each face of `with` read as the plane it is proved to be
-/// ([`crate::flat::run_on_flats`]).
+/// ([`crate::flat::run_on_flats`]). A spline's poles are paid for as they are read, once.
 pub(crate) fn wedge_on_planes(
     body: &Brep,
     e: EdgeId,
@@ -401,13 +408,14 @@ pub(crate) fn wedge_on_planes(
     cx: &Cx<'_>,
 ) -> Result<Option<Wedge>, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
-    let Some((edge, chord, faces)) = straight(body, e, tol) else {
+    let Some((edge, chord, faces)) = between_two(body, e) else {
         return Ok(None);
     };
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Ok(None);
     };
-    let Some((at, dir)) = crate::flat::line_of(curve, *interval, tol) else {
+    let line = curve.line_within_paid(*interval, tol, || crate::opening::pay(budget, cx.stop))?;
+    let Some((at, dir)) = line else {
         return Ok(None);
     };
     let Some(concave) = concave_edge(body, e, size, budget, cx)? else {
