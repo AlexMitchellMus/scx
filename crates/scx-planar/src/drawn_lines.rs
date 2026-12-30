@@ -108,22 +108,55 @@ fn root(up: &[usize], mut i: usize) -> usize {
     i
 }
 
+/// A segment as the region's own walks ([`Region::walks`]) run it.
+struct Run {
+    at: SegmentRef,
+    segment: Segment,
+    /// Its walk, and the segments before and after it there, by their places among all.
+    walk: usize,
+    before: usize,
+    after: usize,
+}
+
+/// The region's part at the joint where `run` starts: the way back along the segment before it, and
+/// how far clockwise from there the region goes on, to the way `run` leaves by.
+fn part_at(runs: &[Run], run: &Run) -> Option<(Vec2, f64)> {
+    let [_, arrive] = ways(&runs.get(run.before)?.segment);
+    let [leave, _] = ways(&run.segment);
+    let inside = clockwise(arrive, leave);
+    Some((arrive, if inside == 0.0 { TAU } else { inside }))
+}
+
 impl Region {
-    /// The walks that bound a face of the region with `lines` drawn on it: each loop, the region on
-    /// its left, going out along every line that starts at one of its joints and back, and a walk of
-    /// its own round the lines that no loop reaches. A line from one loop to another joins the two
-    /// into one walk. At a joint the walk takes the way next clockwise from the one it came by.
+    /// The walks that bound a face of the region with `lines` drawn on it: each of
+    /// [`Region::walks`], the region on its left, going out along every line that starts at one of
+    /// its joints and back, and a walk of its own round the lines that no loop reaches. A line from
+    /// one walk to another joins the two into one. At a joint the walk takes the way next clockwise
+    /// from the one it came by. Where the boundary touches itself, at a pinch, there is a joint for
+    /// each part of the region there, and a line belongs to the one it runs into.
     ///
     /// # Errors
     ///
     /// [`LinesFault`].
     pub fn walks_along(&self, lines: &[InnerLine]) -> Result<LinedWalks, LinesFault> {
-        let refs: Vec<SegmentRef> = self.walks().into_iter().flatten().collect();
-        let loops: Vec<(SegmentRef, Segment)> = refs
-            .into_iter()
-            .filter_map(|r| Some((r, *self.in_loop(r.in_loop)?.segments().get(r.segment)?)))
-            .collect();
-        let only: Vec<Segment> = loops.iter().map(|(_, s)| *s).collect();
+        let own = self.walks();
+        let mut runs: Vec<Run> = Vec::new();
+        for (walk, steps) in own.iter().enumerate() {
+            let (first, n) = (runs.len(), steps.len());
+            for (k, &at) in steps.iter().enumerate() {
+                let of = self.in_loop(at.in_loop);
+                let segment = of.and_then(|l| l.segments().get(at.segment)).copied();
+                runs.push(Run {
+                    at,
+                    segment: segment.ok_or(LinesFault::NotHeld)?,
+                    walk,
+                    before: first + (k + n - 1) % n,
+                    after: first + (k + 1) % n,
+                });
+            }
+        }
+        let run = |at: SegmentRef| runs.iter().find(|r| r.at == at);
+        let only: Vec<Segment> = runs.iter().map(|r| r.segment).collect();
         let res = self.resolution().zone().mm();
         let held = held_ends(&only, lines, res).filter(|_| self.holds_lines(lines));
         let held = held.ok_or(LinesFault::NotHeld)?;
@@ -132,10 +165,23 @@ impl Region {
         let mut ends = Vec::with_capacity(lines.len());
         for two in &held {
             let mut end = |e: usize| -> Option<LineEnd> {
-                let e = two.get(e)?;
+                let (e, far) = (two.get(e)?, two.get(1 - e)?);
                 if e.joint {
-                    let at = loops.iter().find(|(_, s)| s.start() == e.at)?;
-                    return Some(LineEnd::Joint(at.0));
+                    // how far beside the region's part there the line runs, which is not at all
+                    // for one of them but for rounding
+                    let beside = |r: &Run| {
+                        let (arrive, inside) = part_at(&runs, r)?;
+                        let to = clockwise(arrive, far.at - e.at);
+                        Some(if to <= inside {
+                            0.0
+                        } else {
+                            (to - inside).min(TAU - to)
+                        })
+                    };
+                    let here = runs.iter().filter(|r| r.segment.start() == e.at);
+                    let here = here.filter_map(|r| Some((beside(r)?, r.at)));
+                    let at = here.min_by(|a, b| a.0.total_cmp(&b.0))?;
+                    return Some(LineEnd::Joint(at.1));
                 }
                 let one = (e.at, e.name);
                 let known = places.iter().position(|p| *p == one);
@@ -150,17 +196,18 @@ impl Region {
             ]);
         }
 
-        // Each loop is one node and each place another: a line within one tree closes a ring.
+        // Each walk is one node, loops that touch being one, and each place another: a line within
+        // one tree closes a ring.
         let node = |e: LineEnd| match e {
-            LineEnd::Inside(k) => self.holes().len() + 1 + k,
-            LineEnd::Joint(at) => match at.in_loop {
-                crate::LoopId::Outer => 0,
-                crate::LoopId::Hole(h) => 1 + h,
-            },
+            LineEnd::Inside(k) => Some(own.len() + k),
+            LineEnd::Joint(at) => run(at).map(|r| r.walk),
         };
-        let mut up: Vec<usize> = (0..=self.holes().len() + places.len()).collect();
-        for (line, two) in ends.iter().enumerate() {
-            let [a, b] = two.map(|e| root(&up, node(e)));
+        let mut up: Vec<usize> = (0..own.len() + places.len()).collect();
+        for (line, &[a, b]) in ends.iter().enumerate() {
+            let (Some(a), Some(b)) = (node(a), node(b)) else {
+                return Err(LinesFault::NotHeld);
+            };
+            let [a, b] = [a, b].map(|e| root(&up, e));
             if a == b {
                 return Err(LinesFault::Cut { line });
             }
@@ -174,20 +221,10 @@ impl Region {
             let from = match at {
                 LineEnd::Inside(_) => Vec2::new(1.0, 0.0),
                 LineEnd::Joint(r) => {
-                    let segment = |f: &dyn Fn(&Segment) -> bool| only.iter().find(|s| f(s));
-                    let leaves = loops.iter().find(|(l, _)| *l == r).map(|(_, s)| s);
-                    let place = leaves.map(Segment::start);
-                    let arrives = segment(&|s| Some(s.end()) == place);
-                    let (Some(leaves), Some(arrives)) = (leaves, arrives) else {
+                    let Some((arrive, inside)) = run(r).and_then(|r| part_at(&runs, r)) else {
                         return Vec::new();
                     };
-                    let ([leave, _], [_, arrive]) = (ways(leaves), ways(arrives));
-                    let inside = clockwise(arrive, leave);
-                    let half = if inside == 0.0 {
-                        0.0
-                    } else {
-                        0.5 * (TAU - inside)
-                    };
+                    let half = 0.5 * (TAU - inside);
                     let (sin, cos) = (scx_num::fmath::sin(half), scx_num::fmath::cos(half));
                     Vec2::new(
                         arrive.x * cos - arrive.y * sin,
@@ -214,8 +251,7 @@ impl Region {
         let next = |step: LinedStep| -> Option<LinedStep> {
             match step {
                 LinedStep::Segment(r) => {
-                    let end = loops.iter().find(|(l, _)| *l == r)?.1.end();
-                    let at = loops.iter().find(|(_, s)| s.start() == end)?.0;
+                    let at = runs.get(run(r)?.after)?.at;
                     let first = out(LineEnd::Joint(at)).first().copied();
                     Some(first.unwrap_or(LinedStep::Segment(at)))
                 }
@@ -234,9 +270,9 @@ impl Region {
             }
         };
         let along = |line| [false, true].map(|back| LinedStep::Line { line, back });
-        let steps: Vec<LinedStep> = loops
+        let steps: Vec<LinedStep> = runs
             .iter()
-            .map(|(r, _)| LinedStep::Segment(*r))
+            .map(|r| LinedStep::Segment(r.at))
             .chain((0..lines.len()).flat_map(along))
             .collect();
         let mut walks: Vec<Vec<LinedStep>> = Vec::new();
@@ -286,7 +322,8 @@ fn off(p: Point2, a: Point2, b: Point2) -> f64 {
 /// At such a tip, a corner or a side no longer than the resolution `res`, the two sides beside it
 /// lie on one another as far as the shorter goes. That stretch is the line, and the outline goes on
 /// from its foot; there may be the next tip, of a slit with a bend in it. A slit left alone, with no
-/// area beside it, is lines only.
+/// area beside it, is lines only. Corners that run over no line are left as they are, too few for an
+/// outline or all at one place though they be.
 fn take_spurs(corners: &mut Vec<Corner>, res: f64) -> Vec<[Corner; 2]> {
     let mut lines: Vec<[Corner; 2]> = Vec::new();
     // `gone` is within the resolution of `kept`, or is the same place
@@ -330,12 +367,14 @@ fn take_spurs(corners: &mut Vec<Corner>, res: f64) -> Vec<[Corner; 2]> {
         i = corners.iter().position(|k| k.given == a.given).unwrap_or(0);
         plain = 0;
     }
-    if let [a, b] = corners[..] {
+    match corners[..] {
         // out and back again, with nothing between
-        lines.push([a, b]);
-        corners.clear();
-    } else if corners.len() == 1 {
-        corners.clear();
+        [a, b] if a.at.distance(b.at) > res => {
+            lines.push([a, b]);
+            corners.clear();
+        }
+        [_] | [_, _] if !lines.is_empty() => corners.clear(),
+        _ => {}
     }
     lines
 }
@@ -397,10 +436,11 @@ pub fn outline_region(
         .enumerate()
     {
         let (corners, lines, first) = read(c);
-        found.extend(lines);
-        if l == 0 || !corners.is_empty() {
+        // a hole of no line and no corner is still given, and named as [`Region::new`] names it
+        if l == 0 || !corners.is_empty() || lines.is_empty() {
             left.push((l, corners, first));
         }
+        found.extend(lines);
     }
     if found.is_empty() {
         return Err(refused);
@@ -417,6 +457,11 @@ pub fn outline_region(
             PlanarError::HoleInHole { outer, inner } => PlanarError::HoleInHole {
                 outer: hole(outer),
                 inner: hole(inner),
+            },
+            PlanarError::Empty {
+                in_loop: crate::LoopId::Hole(k),
+            } => PlanarError::Empty {
+                in_loop: crate::LoopId::Hole(hole(k)),
             },
             e => e,
         };

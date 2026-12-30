@@ -331,3 +331,125 @@ fn the_walk_keeps_the_region_on_its_left() {
     let found = disc.walks_along(&[spoke]).unwrap();
     assert_eq!(found.walks.iter().map(Vec::len).collect::<Vec<_>>(), [3]);
 }
+
+/// Where the boundary touches itself: a hole with a corner on the plate's side, and one that
+/// touches that hole in turn, all one walk. A line from the pinch goes with the part of the region
+/// it runs into, above the hole or below, and a line from walk to walk joins them.
+#[test]
+fn a_line_at_a_pinch_goes_with_the_part_it_runs_into() {
+    let line = |a: (f64, f64), b: (f64, f64), names: [u32; 2], on_loop: [bool; 2]| InnerLine {
+        ends: [p(a.0, a.1), p(b.0, b.1)],
+        names,
+        on_loop,
+        spread: 0.0,
+    };
+    let sides = |c: &[(f64, f64)]| -> Vec<Segment> {
+        let next = c.iter().cycle().skip(1);
+        let side = |(a, b): (&(f64, f64), &(f64, f64))| Segment::line(p(a.0, a.1), p(b.0, b.1));
+        c.iter().zip(next).map(side).collect()
+    };
+    let plate = [(0., 0.), (100., 0.), (100., 60.), (0., 60.), (0., 30.)];
+    let hole = [(0., 30.), (20., 40.), (20., 20.)];
+    let next = [(20., 40.), (30., 50.), (30., 40.)];
+    let far = [(60., 30.), (70., 40.), (70., 20.)];
+    for turn in 0..3 {
+        let mut hole = hole;
+        hole.rotate_left(turn);
+        let holes = vec![sides(&hole), sides(&next), sides(&far)];
+        let region = Region::with_pinches(sides(&plate), holes, Resolution::default()).unwrap();
+        assert_eq!((region.walks().len(), region.pinches().len()), (2, 2));
+        // no line at all: the region's own walks
+        let found = region.walks_along(&[]).unwrap();
+        let own: Vec<Vec<_>> = region.walks();
+        let own: Vec<Vec<_>> = own
+            .iter()
+            .map(|w| w.iter().map(|r| LinedStep::Segment(*r)).collect())
+            .collect();
+        assert_eq!(found.walks, own);
+
+        let above = line((0., 30.), (5., 50.), [0, 1], [true, false]);
+        let below = line((5., 10.), (0., 30.), [2, 0], [false, true]);
+        let around = [
+            (0., 60.),
+            (0., 30.),
+            (20., 40.),
+            (30., 50.),
+            (30., 40.),
+            (20., 40.),
+            (20., 20.),
+            (0., 30.),
+            (0., 0.),
+            (100., 0.),
+            (100., 60.),
+        ];
+        let with = |up: bool, down: bool| {
+            let mut all = around.to_vec();
+            if down {
+                all.splice(8..8, [(5., 10.), (0., 30.)]);
+            }
+            if up {
+                all.splice(2..2, [(5., 50.), (0., 30.)]);
+            }
+            all
+        };
+        for (lines, up, down) in [
+            (vec![above], true, false),
+            (vec![below], false, true),
+            (vec![above, below], true, true),
+            (vec![below, above], true, true),
+        ] {
+            let found = region.walks_along(&lines).unwrap();
+            assert_eq!(found.walks.len(), 2);
+            let walk = walked(&region, &lines, &found);
+            assert_eq!(from(&walk[0], (0., 60.)), with(up, down), "{turn}");
+        }
+
+        // from the pinch to the hole that stands alone, which is on the walk then
+        let join = line((20., 20.), (60., 30.), [3, 4], [true; 2]);
+        let found = region.walks_along(&[join]).unwrap();
+        assert_eq!((found.walks.len(), found.walks[0].len()), (1, 11 + 3 + 2));
+        walked(&region, &[join], &found);
+        // the plate and the holes that touch it are one walk: a line between them cuts the region
+        for cut in [
+            line((20., 20.), (0., 0.), [3, 4], [true; 2]),
+            line((30., 50.), (100., 60.), [3, 4], [true; 2]),
+        ] {
+            assert_eq!(
+                region.walks_along(&[cut]),
+                Err(LinesFault::Cut { line: 0 }),
+                "{turn}"
+            );
+        }
+    }
+}
+
+/// A hole of no corner or of one, or of corners all at one place, is refused beside a closed notch
+/// as it is without one, and named by its place among the holes given, whichever were closed whole.
+#[test]
+fn a_hole_too_short_is_refused_beside_a_closed_notch_too() {
+    let plate = [(0., 0.), (100., 0.), (100., 60.), (0., 60.)];
+    let notched = [
+        (0., 0.),
+        (100., 0.),
+        (100., 60.),
+        (0., 60.),
+        (0., 30.),
+        (50., 30.),
+        (0., 30.),
+    ];
+    let shut: &[(f64, f64)] = &[(60., 10.), (90., 10.), (90., 10.)];
+    let hole: &[(f64, f64)] = &[(60., 40.), (60., 50.), (70., 50.)];
+    let one = (80., 40.);
+    for short in [&[][..], &[one], &[one; 2], &[one; 3]] {
+        let alone = read(&plate, &[hole, short]).unwrap_err();
+        assert_eq!(read(&notched, &[hole, short]).unwrap_err(), alone);
+        if short.is_empty() {
+            let in_loop = LoopId::Hole(1);
+            assert_eq!(alone, PlanarError::Empty { in_loop });
+        }
+        // after a hole that is closed whole
+        assert_eq!(read(&notched, &[shut, short]).unwrap_err(), alone);
+        assert_eq!(read(&plate, &[shut, short]).unwrap_err(), alone);
+    }
+    assert_eq!(read(&notched, &[shut, hole]).unwrap().1.len(), 2);
+}
