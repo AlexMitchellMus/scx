@@ -1957,7 +1957,9 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 /// the mitre plane and the runs stitched, where the two runs meet on one curve of it.
 ///
 /// A chain drawn part way along the path, its plane crossing it, is carried back to the start
-/// as [`sweep`]'s plain profile is (KC-2); one still not square at the start is carried
+/// as [`sweep`]'s plain profile is (KC-2), from the crossing nearest its middle: of two equally
+/// near, to within the resolution, from the start where that is one, else from the first along
+/// the path (round a closed path; along an open one a plane through the start is taken there). One still not square at the start is carried
 /// rigidly from where it lies (KC-18 item 2), as SolidCraft sweeps it where it lies, on the
 /// walls by kind (module `walls`) along smooth paths too, not the procedural walls (SD55).
 /// Along a path of lines a chain tilted at the start (its plane through the start, not
@@ -2097,12 +2099,22 @@ fn open_joined(
     let carried = if !round && along::starts_on(plane, path, zone)? {
         None
     } else {
+        // on what the call has left, the walls and the side after it on the rest
+        let mut left = cx.settings.budget();
+        left.record(cx.scratch.charged().saturating_sub(before));
+        let mut pay = |work: usize| -> Result<(), MakeError> {
+            cx.stop.check()?;
+            cx.scratch.note_charged(work as u64);
+            left.charge(work as u64)
+                .map_err(|e| MakeError::Unsupported(Unsupported::SideWork(e)))
+        };
         match placed::carried_back(
             walls::Profile::Chain(profile),
             plane,
             path,
             zone,
             (Beside::Stays, round),
+            &mut pay,
         )? {
             Some(m) => Some((placed::moved_chain(profile, m.by)?, m.plane)),
             None => None,
@@ -2146,15 +2158,20 @@ fn open_from_start(
     } else {
         walls::build_open(profile, joins, plane, path, doc)?
     };
-    if let (true, Some(along)) = (
-        profile.closed(),
-        placed::carried_along(profile, plane, path),
-    ) {
+    if profile.closed() {
         let mut left = cx.settings.budget();
         left.record(cx.scratch.charged().saturating_sub(before));
-        made.body = cx.metered(&mut left, |cx| {
-            crate::closed_walls_face_out(made.body, profile, plane, along, cx)
-        })?;
+        // the chain's length, area and middle are read for the direction
+        cx.stop.check()?;
+        let work = 3 * profile.segments().len() as u64;
+        cx.scratch.note_charged(work);
+        left.charge(work)
+            .map_err(|e| MakeError::Unsupported(Unsupported::SideWork(e)))?;
+        if let Some(along) = placed::carried_along(profile, plane, path) {
+            made.body = cx.metered(&mut left, |cx| {
+                crate::closed_walls_face_out(made.body, profile, plane, along, cx)
+            })?;
+        }
     }
     Ok(made)
 }

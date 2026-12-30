@@ -481,8 +481,9 @@ pub enum Unsupported {
     /// The caller's budget ran out before it was decided whether a sweep whose path comes back
     /// near itself runs into itself.
     CrossingWork(Exhausted),
-    /// The caller's budget ran out before the walls of a closed sheet were turned to look out of
-    /// it ([`closed_walls_face_out`](crate::closed_walls_face_out)).
+    /// The caller's budget ran out before an open sweep found where along the path its chain is
+    /// drawn, or before the walls of a closed sheet were turned to look out of it
+    /// ([`closed_walls_face_out`](crate::closed_walls_face_out)).
     SideWork(Exhausted),
     /// The cut of a sweep's profile along the axis of a bend it reaches past (module
     /// `sweep::bent`, KC-1) was not decided: the planar Boolean's cause, other than its
@@ -1145,7 +1146,10 @@ impl fmt::Display for MakeError {
                 "the wall along path piece {piece} is lost in the union of a sweep whose ends lie back to back"
             ),
             Self::Unsupported(Unsupported::SideWork(e)) => {
-                write!(f, "turning a closed sheet's walls outward: {e}")
+                write!(
+                    f,
+                    "placing a sheet's chain or turning its closed walls outward: {e}"
+                )
             }
             Self::Unsupported(Unsupported::CrossingWork(e)) => write!(
                 f,

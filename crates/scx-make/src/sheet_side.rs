@@ -136,7 +136,7 @@ const CROSSING_ROUNDING: f64 = 1e-12;
 /// left as they are.
 ///
 /// `along` is the unit direction in which the path carries the middle of the profile's area as it
-/// leaves `plane`, and how far off that direction may be. Profile, plane and direction are to be
+/// leaves `plane`, and an allowance for how far off that direction is. Profile, plane and direction are to be
 /// those the walls were made of, all at one place of the path: a profile drawn part way along a
 /// bend and carried back to its start crosses another way where it was drawn.
 ///
@@ -152,7 +152,8 @@ const CROSSING_ROUNDING: f64 = 1e-12;
 ///
 /// # Errors
 ///
-/// [`Refusal::ClosedSide`] where the walls close and that sign is not proved;
+/// [`Refusal::ClosedSide`] where the walls close and that sign is not told past the area's rounding and
+/// that allowance;
 /// [`Unsupported::SideWork`] and [`MakeError::Stopped`] for the caller's budget (a unit for each
 /// segment, edge, face and loop read, and for each edge use, pole and pcurve point turned) and
 /// stop; [`Defect::Turn`] and [`Defect::Finish`] where the turned sheet is not written.

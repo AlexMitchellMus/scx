@@ -1267,10 +1267,12 @@ fn within(phi: f64, a0: f64, sweep: f64) -> bool {
     off > 0.0 && off < sweep
 }
 
-/// The most by which the area `chain` encloses, closed along the axis where it is open, differs
-/// once [`Reading::rh`] and [`arc_kind`] have put on the axis what is within `zone` of it. A line's
-/// ends move across it: half of what both move, over its height. An arc moves as a whole by no
-/// more than its ends, its centre and its circle do, over its length.
+/// By how much the area `chain` encloses, closed along the axis where it is open, may differ once
+/// [`Reading::rh`] and [`arc_kind`] have put on the axis what is within `zone` of it. For a line
+/// that is exact: half of what both ends move, over its height. For a curve it is an allowance, its
+/// length times twice what its ends, its centre and its circle are moved towards the axis. It
+/// doesn't cover every refit: a sphere's centre put on the axis is also slid along it to go through
+/// the arc's ends ([`Rh::through`]), by more than this where those ends are at nearly one height.
 fn put_on_axis(chain: &[Segment], zone: f64) -> f64 {
     let off = |p: Point2| {
         let x = p.x.abs();
