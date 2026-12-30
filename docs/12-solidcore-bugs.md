@@ -10737,3 +10737,23 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 6589c047a1, read, not run): the voids are left out and the outer shell is written as the solid.
 - scx: the solid is refused by the name of the void's first face that was not read, and a file's other solids are read. Every void listed is read.
 - Row: PF11869. Evidence: scx-iges `tests/iges.rs`, `a_solid_is_not_read_without_its_void`, `a_solid_left_out_for_its_void_leaves_the_others`, `the_last_of_many_voids_is_read_too`.
+
+### `ring-round-an-island-not-filled`
+
+**A ring-shaped recess round a flat island is not taken out by Delete Face: the island "would be left with no edges".**
+
+- Input: a block 40 x 40 x 20 with a ring 5 deep between radii 6 and 10 cut in its top, the ring's two walls and floor deleted; the same with a bore, a blind pocket or a boss on the island, and with a round groove (8, 2).
+- Truth: the block without the ring, 32000, less the bore or pocket or with the boss: top and island are one flat again.
+- solidcore (pin 6589c047a1, `kernel-solidcore` `delete_faces`, every fix on, run): refuses all of them, "would be left with no edges, because every face around it is deleted" for the plain island and "the neighbouring faces do not close the gap" where something stands in it.
+- scx: builds them at the volume by hand. An island a resolution (1e-5) or more higher or lower than the flat is refused by name: two parallel flats do not meet.
+- Row: PF11925 (PR #2519). Evidence: scx-local `tests/delete_gaps.rs`, `an_annular_cut_merges_the_surrounding_plane_and_its_island` and the ring tests after it.
+
+### `ring-groove-grown-through-a-wall-refused`
+
+**A ring groove grown through a wall it does not touch is refused, where a pocket or a cavity grown so opens the wall.**
+
+- Input: a block 45 x 28 x 22 with a ring groove (8, 2) in its top, 0.3 from a side wall, the ring's faces offset 0.5 into the material.
+- Truth: the block less the groove of tube radius 2.5, open through the wall.
+- solidcore (pin 6589c047a1, its own test `a_ring_groove_grows_beside_a_wall_and_stays_refused_where_it_would_break_through`): `ReachUncertified`, since "no edge's bound sees" the crossing. A limit of its proof, not a rule: the same move of a ball pocket opens the wall there (#32412).
+- scx: opens the wall, the body the wider groove's cut gives.
+- Row: PF11925 (PR #2519). Evidence: scx-offset `tests/offset_ring_reach.rs`, `a_ring_groove_grows_beside_a_wall_and_opens_it_at_breakthrough`.
