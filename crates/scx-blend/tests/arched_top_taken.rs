@@ -956,6 +956,30 @@ fn crossing_rim_rounds_in_either_pick_order() {
     }
 }
 
+/// #649. Two rounds of one size asked for one by one are the two of one ask, in either order.
+#[test]
+fn equal_rim_rounds_asked_one_by_one_at_any_seam() {
+    let (d, radii) = (9.9, [0.5, 0.5]);
+    let want = unequal_volume(d, radii);
+    assert!((want - 3_135.087_086_227).abs() < 1e-6, "{want}");
+    for seams @ (outer, inner) in RIM_SEAMS {
+        let b = bored_disc(d, outer, inner);
+        let mut edges = rim(&b, Point3::new(0., 0., HIGH), Vec3::Z);
+        let long = |e: &EdgeId| match b.edge(*e).unwrap().shape() {
+            EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } => c.radius().mm() > 10.,
+            _ => panic!("expected a circular rim"),
+        };
+        edges.sort_by_key(|e| !long(e));
+        let pair = edges.try_into().unwrap();
+        for reverse in [false, true] {
+            check_rim_rounds(&b, pair, seams, radii, want, reverse);
+        }
+    }
+}
+
 /// #649. The same body by hand: the disc's rim is rounded by 0.8 first, then a turned ring takes the
 /// bore's rim off by 0.2. The first round runs down the bore's wall, along an edge stored as a
 /// spline about 5e-6 off it, and that edge crosses the ring's foot at a shallow angle. At some places
