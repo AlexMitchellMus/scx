@@ -949,6 +949,13 @@ impl Scratch {
         self.overruns.load(Ordering::Relaxed)
     }
 
+    /// Adds `count` step budgets that ran out in another scratch: a caller that ran a part of its
+    /// work on a scratch of the part's own carries its [`overruns`](Self::overruns) here, as it
+    /// does the work by [`note_charged`](Self::note_charged).
+    pub fn note_overruns(&mut self, count: u64) {
+        self.overruns.fetch_add(count, Ordering::Relaxed);
+    }
+
     /// Takes back what [`unreported`](Self::unreported) grew by since it read `since`: a caller
     /// that puts that work in its own report, so that it is counted once.
     pub const fn take_unreported(&mut self, since: u64) -> u64 {

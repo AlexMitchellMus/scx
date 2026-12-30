@@ -37,6 +37,7 @@ mod exit;
 mod extrude_cut;
 mod extrude_to_next;
 mod hole;
+mod opening;
 mod params;
 mod pattern;
 mod pocket;
