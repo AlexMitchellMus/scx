@@ -180259,3 +180259,17 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 **Pin.** Its check asks no pair of faces, so it has no answer to compare.
 
 **Tests.** `scx-make/tests/bead_tip.rs`: the bead of #3458 with its stated spans, its three others, other sizes and leaning sections, and walls that dip through a neighbour at the same place, which are never cleared.
+## PF12843 as built (12-30, issue #3566): a round beside a post higher than the plate
+
+- Case: a short plate joined with an upright post that stands higher, the plate's top edge rounded up to the post. For some sizes and
+  plate lengths the round ended on the plane that touches the post at the edge's end and left material beside the post, with a clean check.
+  Under `SurfaceExtension::Follow` every size was right.
+- Cause: `round_into_wall`, asked where the round's contact line runs into the post's foot, cuts off what stands above the plate,
+  blends the rest and gives the top back. On the cut part the post is level with the plate, and there the caller's choice (D120) says
+  what closes the round: under `Tangent` the flat end.
+- Rule (`ends_on_walls`): the choice is for a face that stops at the wall. Where the pick ends in the part as drawn at a foot of a
+  column's wall, and that wall meets the pick's other face there too, the wall stands there and the round follows it under every
+  choice. Every other end keeps what was asked. A post level with the plate as drawn has no foot there, so nothing changes at it.
+- Truth: the part less, at each distance from the edge, the round's depth times the plate's length left beside the post.
+- Tests: scx-blend `round_beside_tall_post`. sampled: none new. retries: none new. slow-downs: on this route only, the edges at
+  each pick's ends are read once.

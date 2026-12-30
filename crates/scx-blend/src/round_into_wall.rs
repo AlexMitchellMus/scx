@@ -73,6 +73,10 @@
 //! it would stand there without the arm. The floor under the hub, which the blend does not come near,
 //! takes no part ([`carried_run`]).
 //!
+//! **A round's end on a wall that stands there** (row `PF12843`): step 1 leaves the wall level with the
+//! face, and there [`crate::SurfaceExtension`] would choose what closes the round. The wall is there
+//! in the part as drawn, so the round ends on it under every choice ([`ends_on_walls`]).
+//!
 //! The pin's third wall kind, a surface of extrusion along the face's normal: scx holds no
 //! `SurfOfExtrusion` kind, so it is a NURBS wall whose net is one (`net_is_extrusion`), its foot
 //! cut into the segments of its spans.
@@ -115,7 +119,8 @@ use crate::past_opening::{
 use crate::short_box::{Stretch, clear_of, short_of, spread, stretches};
 use crate::straight_on::reading;
 use crate::{
-    BlendAsk, BlendOptions, CornerAt, EdgeOverflow, EndStyle, RunOnWhy, SetBack, Size, WallFoot,
+    BlendAsk, BlendOptions, CornerAt, EdgeExtension, EdgeOverflow, EndStyle, RunOnWhy, SetBack,
+    Size, SurfaceExtension, WallFoot,
 };
 
 /// How far past a picked edge, in blend sizes, a wall's foot can be for the blend to run into
@@ -4567,6 +4572,96 @@ fn past_ends_read(
     Ok(out)
 }
 
+/// What the blend on `without` carries on at each end of its edges, where a pick ends in `body` on a
+/// wall of `columns` that goes on past both of the pick's faces (row PF12843); `None` where no pick does.
+///
+/// With the box below cut away such a wall ends level with the face, and there
+/// [`crate::SurfaceExtension`] would choose the end of the round, as it does at a wall drawn so. But
+/// in `body` the wall stands there, and a round ends on a face that is there under every choice. So these
+/// ends follow the wall; every other end keeps what is asked of it.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn ends_on_walls(
+    (body, without): (&Brep, &Brep),
+    columns: &[WallColumn],
+    (each, found): (&[Pick], &[Vec<EdgeId>]),
+    opts: &BlendOptions,
+    tolerance: f64,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Option<Vec<EdgeExtension>>, InsertError> {
+    let mut walls: BTreeMap<EdgeId, FaceId> = BTreeMap::new();
+    for c in columns {
+        for &g in &c.feet {
+            opening::pay(budget, stop)?;
+            walls.extend(
+                faces_of(body, g)
+                    .into_iter()
+                    .find(|w| *w != c.face)
+                    .map(|w| (g, w)),
+            );
+        }
+    }
+    let mut any = false;
+    let mut out = Vec::new();
+    for (p, pieces) in each.iter().zip(found) {
+        let sides = faces_of(body, p.edge);
+        let mut on_wall = Vec::new();
+        for v in ends(body, p.edge).into_iter().flatten() {
+            let Some(at) = body.vertex(v) else {
+                continue;
+            };
+            // the walls with a foot at the vertex on one side of the pick, and the faces that meet
+            // the other side there
+            let (mut feet, mut met) = (Vec::new(), Vec::new());
+            for e in at.edges().filter(|e| e.id() != p.edge) {
+                opening::pay(budget, stop)?;
+                let on = faces_of(body, e.id());
+                for &side in on.iter().filter(|f| sides.contains(f)) {
+                    let wall = walls.get(&e.id()).filter(|w| **w != side);
+                    feet.extend(wall.map(|&w| (w, side)));
+                    met.extend(on.iter().filter(|f| **f != side).map(|&f| (f, side)));
+                }
+            }
+            if feet
+                .iter()
+                .any(|(w, side)| met.iter().any(|(f, other)| f == w && other != side))
+            {
+                on_wall.push(at.point());
+            }
+        }
+        any |= !on_wall.is_empty();
+        for &e in pieces {
+            for w in ends(without, e).into_iter().flatten() {
+                opening::pay(budget, stop)?;
+                let stands = without.vertex(w).is_some_and(|x| {
+                    on_wall
+                        .iter()
+                        .any(|q| (x.point() - *q).length() <= tolerance)
+                });
+                let asked = crate::corner::extension_at(
+                    opts.surface_extension,
+                    &opts.edge_extensions,
+                    e,
+                    w,
+                );
+                let extension = if stands {
+                    Some(SurfaceExtension::Follow)
+                } else {
+                    asked
+                };
+                out.extend(extension.map(|extension| EdgeExtension {
+                    edge: e,
+                    extension,
+                    vertex: Some(w),
+                }));
+            }
+        }
+    }
+    Ok(any.then_some(out))
+}
+
 /// The picks into the walls of one plan. `stand`: only where picks stand low on a wall's side,
 /// over the box below and too near the face to leave a box under them (a low step, its top edge
 /// picked too, row PF6819): those are blended first on the part as drawn, each pick cut as it is
@@ -5249,6 +5344,20 @@ fn all_into_walls(
             return Ok(None);
         };
         moved_opts.end_at = styles;
+    }
+    // an end on a wall that stands there keeps it, whatever is asked of a face that stops (row PF12843)
+    let mut budget = cx.budget();
+    let on_walls = ends_on_walls(
+        (body, &without),
+        &columns,
+        (&each, &found),
+        &moved_opts,
+        tolerance,
+        (&mut budget, cx.stop),
+    );
+    cx.scratch.note_charged(budget.used());
+    if let Some(ends) = on_walls? {
+        moved_opts.edge_extensions = ends;
     }
     // the rounds of several picks that keep an outer far edge once the walls are gone (row PF7336)
     let now = (picked.iter().zip(&found)).map(|(&e, now)| (e, now.as_slice()));
