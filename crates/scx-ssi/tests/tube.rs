@@ -1568,3 +1568,75 @@ fn a_rod_a_rounding_off_a_rings_plane_leaves_its_nodes_without_a_bend_of_their_o
         }
     }
 }
+
+/// A cylinder's frame far down its line from the ring, as an extruded edge's may be: the crossing is where it is for a
+/// frame beside the ring, and near the neck, 1e-3 from `X = 0`, the rounding of a sum of 1e8 is magnified (PF12570's
+/// review). By projection alone, in `W = (x + y) / sqrt 2` along the axis and `Y = (y - x) / sqrt 2`:
+/// - square axes, tube and rod of radius `r`: `|Y| <= c + r` and `W^2 + Y^2 >= (R - r)^2` at every crossing;
+/// - a secant (`R - r < c < R`): on the near loops, where `rho - R` has the sign of `Y - c`,
+///   `W^2 = (R - c)(R + c + 2 (Y - c)) >= (R - c)(R + c - 2 r)`;
+/// - parallel axes, a rod of `k < r` just short of the ring's outside: `rho <= c + k`, so
+///   `W^2 >= r^2 - (c + k - R)^2`.
+#[test]
+fn a_rod_whose_frame_is_far_down_its_line_is_crossed_where_it_is() {
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let diagonal = v(1.0, 1.0, 0.0);
+    let up = v(0.0, 0.0, 1.0);
+    let cases = [
+        ("square", 1e8, -99_999_998.585_787_56, 0.5, 1e-5),
+        ("square", 1e7, -9_999_998.585_786_508, 0.5, 1e-6),
+        ("secant", 1e8, -1e8 + (2.0 - 8e-7) / half, 0.5, 1e-5),
+        ("parallel", 1e8, -1e8 + (2.3 - 8e-7) / half, 0.2, 1e-5),
+        ("parallel", 1e7, -1e7 + (2.3 - 8e-8) / half, 0.2, 1e-6),
+    ];
+    for (name, far, y, k, tol) in cases {
+        let c = (y + far) * half;
+        let least = match name {
+            "square" => (1.5 - c - k) * (1.5 + c + k),
+            "secant" => (2.0 - c) * (2.0 + c - 2.0 * k),
+            _ => (2.5 - c - k) * (c + k - 1.5),
+        }
+        .sqrt();
+        let axis = if name == "parallel" { diagonal } else { up };
+        let across = if name == "parallel" { up } else { diagonal };
+        let place = frame(p(0.0, 0.0, 0.0), axis, across);
+        let ring = torus(place, 2.0, 0.5, Sense::Forward, TURN, TURN);
+        let along = far * 2.0_f64.sqrt();
+        let rod = cylinder(
+            frame(p(-far, y, 0.0), diagonal, up),
+            k,
+            Sense::Forward,
+            TURN,
+            [along - 6.0, along + 6.0],
+        );
+        let Answer::Traced(t) = ask(&ring, &rod, tol) else {
+            panic!("{name} {far:e}: not traced")
+        };
+        let (mut told, mut lowest) = (0, f64::INFINITY);
+        for b in &t.branches {
+            let CurveBound::ToIntersection(claim) = b.certificate.curve else {
+                panic!("{name} {far:e}: no crossing claimed")
+            };
+            let knots = b.curve.knots();
+            for &s in &knots[b.curve.degree()..knots.len() - b.curve.degree()] {
+                let q = b.curve.point(s, Approach::Above).unwrap();
+                let (w, y) = ((q[0] + q[1]) * half, (q[1] - q[0]) * half);
+                if name == "secant" && (hypot(w, y) - 2.0) * (y - c) < 1e-3 {
+                    continue;
+                }
+                told += 1;
+                lowest = lowest.min(w.abs());
+                let miss = least - w.abs();
+                assert!(
+                    miss <= claim.mm(),
+                    "{name} {far:e}: {miss:e} for {claim:?} at {q:?}"
+                );
+            }
+        }
+        // the neck itself is reached
+        assert!(
+            told > 0 && lowest < 1.01 * least + tol,
+            "{name} {far:e}: {lowest:e}"
+        );
+    }
+}

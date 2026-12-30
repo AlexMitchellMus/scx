@@ -123,7 +123,7 @@
 //! extent's rim or a periodic seam (a node can sit on the cylinder's seam; read at its
 //! cylinder's angle the bisection ran over the wrong stretch of the loop). Taken only where
 //! the equalities other than `|c| = R` are proved exact and `R - |c|` is off `0` and `2 r` by
-//! more than `cu`'s rounding; `cu`'s rounding is in every point's forward error.
+//! more than the numbers' rounding; `c`'s own error is in every point's forward error.
 //!
 //! # Beside a node
 //!
@@ -146,6 +146,13 @@
 //! the node ([`Pair::off_equal`]). A blend 300 mm out rolls a bore's round and the next side's
 //! so: radii 0.49999999999999977 and 0.5, and a height of 1e-13, `sqrt(2 r h)` 3e-7 beside a
 //! first span of 1.5e-5 (PF12570).
+//!
+//! **`c` is read from the exact numbers** (PF12570, `axis_offset`), and so is the axis's place on the
+//! torus's plane for parallel axes (`Apart`). A cylinder's frame may stand 1e8 down its line from
+//! where it meets the torus, and `o . u` is then out by 1.5e-8; the root magnifies that by `|Y| /
+//! |X|`, past the bar where the neck brings `X` to 1.5e-3. Points are placed from beside the torus
+//! then, too (`Seat`). What is left, a few units of `c`, is in the root's enclosure, in its bend and in
+//! each point's error, so a pair whose certificate cannot meet the bar is left to the general method.
 //!
 //! With parallel axes the levels' factors of `Q` read `R + r - rho = (g_t + 2 B sin^2(th/2))
 //! / (R + r + rho)` and `rho - (R - r) = (g_b + 2 B cos^2(th/2)) / (rho + R - r)`
@@ -255,7 +262,7 @@
 //! angle) need no other chart.
 
 use scx_num::budget::{Budget, Stop};
-use scx_num::expansion::Expansion;
+use scx_num::expansion::{Expansion, cross3, difference3, dot3, scale3, sub3, vec3};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -296,8 +303,8 @@ struct Pair<'s> {
     beta: f64,
     a2: f64,
     b2: f64,
-    /// The cylinder's height of the torus's centre plane, and `Z_k . Z_t` (+-1).
-    h0: f64,
+    /// Where its points are placed from, and `Z_k . Z_t` (+-1).
+    seat: Seat,
     s: f64,
     /// The cylinder's direction `e(t)` in the torus's plane: `ex`, `ey`.
     ex: [f64; 2],
@@ -347,33 +354,27 @@ struct Apart {
     d: f64,
     /// The offset's parts summed: `d` is within a few units of it.
     far: f64,
+    /// The cylinder's axis where it passes the torus's plane, along the torus's axes: each part the
+    /// nearest double to a few units of its own.
+    c: [f64; 2],
 }
 
 impl Apart {
-    /// The axes through `at` along `along` (the torus's, the cylinder's; any lengths), `d` their
-    /// distance to a few units of the offset.
-    fn of(at: [Point3; 2], along: [Vec3; 2], d: f64) -> Self {
-        let dot = |a: &[Expansion; 3], b: &[Expansion; 3]| {
-            a[0].mul(&b[0]).add(&a[1].mul(&b[1])).add(&a[2].mul(&b[2]))
-        };
-        let [zt, zk] = along.map(|v| [v.x, v.y, v.z].map(Expansion::of));
-        let [ot, ok] = at;
-        let o = [
-            Expansion::difference(ok.x, ot.x),
-            Expansion::difference(ok.y, ot.y),
-            Expansion::difference(ok.z, ot.z),
-        ];
-        let (k, h) = (dot(&zt, &zk), dot(&o, &zt));
-        let n = [
-            o[0].mul(&k).sub(&zk[0].mul(&h)),
-            o[1].mul(&k).sub(&zk[1].mul(&h)),
-            o[2].mul(&k).sub(&zk[2].mul(&h)),
-        ];
+    /// The axes through `at` along `along` (the torus's, the cylinder's; any lengths), the torus's
+    /// plane along `across`. The place is read once from exact numbers, `(o (z_t . z_k) - z_k (o . z_t)) /
+    /// (z_t . z_k)`: the offset `o` of a frame far down its line is long, and its rounding, or a lean's
+    /// over that length, would stand in a `d` it is no part of.
+    fn of([ot, ok]: [Point3; 2], [zt, zk]: [Vec3; 2], across: [Vec3; 2]) -> Self {
+        let (zt, zk, o) = (vec3(zt), vec3(zk), difference3(ok, ot));
+        let (k, h) = (dot3(&zt, &zk), dot3(&o, &zt));
+        let n = sub3(&scale3(&o, &k), &scale3(&zk, &h));
+        let c = across.map(|x| dot3(&n, &vec3(x)).quotient(&k));
         Self {
             k2: k.mul(&k),
-            n2: dot(&n, &n),
-            d,
+            n2: dot3(&n, &n),
+            d: fmath::hypot(c[0], c[1]),
             far: o.iter().map(|x| x.enclosure().mag()).sum::<f64>(),
+            c,
         }
     }
 
@@ -439,6 +440,8 @@ enum Form {
     /// far apart to ask).
     Square {
         cu: f64,
+        /// A bound on `cu`'s error ([`axis_offset`]).
+        cu_err: f64,
         g0: f64,
         h: f64,
         ku: [f64; 2],
@@ -563,8 +566,57 @@ fn height_apart((gap, err): (f64, f64), g: f64, least: f64) -> f64 {
     height.min(up(e / ((least + low) * under)))
 }
 
-/// The rounding of the offset `o . u` of a cylinder's axis from a torus's centre along the unit
-/// square to both axes: `o`'s parts, `u`'s and the dot product's. `radii` is the sum of the pair's.
+/// The offset of a cylinder's axis from a torus's centre along the unit square to both axes, `o . (z_t x
+/// z_k) / |z_t x z_k|`, and a bound on its error: both read once from exact numbers, so it is a few units of
+/// the offset itself. Rounded as it is summed it is out by units of `o`, which is as long as the cylinder's
+/// frame is far down its line, and a curve near `X = 0` by that over `|X|` (PF12570).
+fn axis_offset([ot, ok]: [Point3; 2], [zt, zk]: [Vec3; 2]) -> [f64; 2] {
+    let n = cross3(&vec3(zt), &vec3(zk));
+    let along = dot3(&difference3(ok, ot), &n).enclosure().mid();
+    let cu = along / dot3(&n, &n).enclosure().mid().sqrt();
+    [cu, up(4.0 * f64::EPSILON * cu.abs())]
+}
+
+/// Where on the cylinder's axis its points are placed from. That is the frame's origin, unless it stands more
+/// than 16 of the pair's own sizes down the axis, whose rounding is past what each point's error and
+/// [`Pair::residual`] allow for: then it is the axis's point beside the torus, read once from exact numbers
+/// (PF12570: from a frame 1e8 off, points were 1.5e-8 out, across the axis too).
+#[derive(Clone, Copy, Debug)]
+struct Seat {
+    foot: Point3,
+    /// The torus's own place along the axis from `foot`: 0 but for the origin.
+    lift: f64,
+    /// `foot`'s height on the cylinder: 0 for the origin.
+    down: f64,
+}
+
+impl Seat {
+    /// `lift` is the torus's place along the axis from `ok` as summed, `size` the largest number about the
+    /// ring, `normal` a direction whose plane through `ot` cuts the axis at the foot.
+    fn of([ot, ok]: [Point3; 2], zk: Vec3, normal: Vec3, lift: f64, size: f64) -> Self {
+        let here = Self {
+            foot: ok,
+            lift,
+            down: 0.0,
+        };
+        if lift.abs() <= 16.0 * size {
+            return here;
+        }
+        let (o, zk, normal) = (difference3(ok, ot), vec3(zk), vec3(normal));
+        let (k, h) = (dot3(&zk, &normal), dot3(&o, &normal));
+        let n = sub3(&scale3(&o, &k), &scale3(&zk, &h));
+        let [x, y, z] = [&n[0], &n[1], &n[2]].map(|e| e.quotient(&k));
+        Self {
+            foot: ot + Vec3::new(x, y, z),
+            lift: 0.0,
+            down: -h.quotient(&k),
+        }
+    }
+}
+
+/// How far the numbers may stand from the offset the pair was drawn with: `o`'s parts, `u`'s and a dot
+/// product's rounding. It tells which form a pair is read as; what [`axis_offset`]'s own error is, is not
+/// this. `radii` is the sum of the pair's.
 fn cu_rounding(o: Vec3, radii: f64) -> f64 {
     up(8.0 * f64::EPSILON * (o.x.abs() + o.y.abs() + o.z.abs() + radii))
 }
@@ -624,9 +676,9 @@ impl<'s> Pair<'s> {
             .fold(1.0_f64, |m, x| m.max(x.abs()));
         // how far along the cylinder's axis from its origin the curves go, which a tilt acts over
         let travel = reach.max(up(o.dot(zk).abs() + big + small));
-        let cu_err = cu_rounding(o, big + small + rk);
+        let drawn = cu_rounding(o, big + small + rk);
         // what the numbers may stand from the pair they were made to be
-        let (rounding, most) = stored.map_or((0.0, 0.0), |[s, bar]| (up(cu_err + s), 0.25 * bar));
+        let (rounding, most) = stored.map_or((0.0, 0.0), |[s, bar]| (up(drawn + s), 0.25 * bar));
         let square = |sine: f64| sine <= tilt || up(sine * travel) <= most;
         let leans = zt.cross(zk).length();
         let mut sides = [true; 2];
@@ -635,7 +687,7 @@ impl<'s> Pair<'s> {
         } else if square(zt.dot(zk).abs()) {
             let (h, lean) = (o.dot(zt), zk.dot(zt));
             let u = zt.cross(zk).normalized()?.as_vec();
-            let cu = o.dot(u);
+            let [mut cu, cu_err] = axis_offset([ot, ok], [zt, zk]);
             // The cylinder's axis on a tangent of the centre circle, the radii equal: the
             // tubes touch along a meridian (module docs, "Touching"). Exact only: the curves
             // are the ideal pair's, and a gap would part the circle. The rounded `h` and tilt
@@ -645,12 +697,14 @@ impl<'s> Pair<'s> {
             let proved =
                 ((small - rk).abs() <= gap.max(rounding)).then(|| Proved::of(ot, ok, zt, zk, big));
             let exact = small == rk && proved.is_some_and(|p| p.on_plane);
+            if proved.is_some_and(|p| p.tangent) {
+                cu = big.copysign(cu);
+            }
             // The axis a secant of the centre circle (module docs, "Secant"), off both ends
-            // of its range by more than `cu`'s rounding: `R - |c|` above zero and under
+            // of its range by more than the numbers' rounding: `R - |c|` above zero and under
             // `2 r`, and `R + |c|` above `2 r`, so the near loops keep off `X = 0`.
             let dd = big - cu.abs();
-            let secant =
-                dd > cu_err && dd < 2.0 * rk - cu_err && big + cu.abs() > 2.0 * rk + cu_err;
+            let secant = dd > drawn && dd < 2.0 * rk - drawn && big + cu.abs() > 2.0 * rk + drawn;
             // How far the numbers stand from those equalities: the radii's difference, the
             // axis's height off the torus's plane, its tilt out of it over the travel, and
             // `R - |c|` (PF2676: a pair made turned, each a rounding off).
@@ -742,19 +796,20 @@ impl<'s> Pair<'s> {
                     sides = open;
                 }
                 // `X` keeps its sign along each piece, and the nodes are real (module docs).
-                // Within the rounding of `cu` of the equality `R - |c| = 2 r_k` the pair is
+                // Within the numbers' rounding of the equality `R - |c| = 2 r_k` the pair is
                 // that equality's, where `X` falls to zero on a piece: its curvature bound
                 // there is unbounded and the steps fall to rounding (row PF2363: 20516's
                 // cylinder with a flat, `R - |c| - 2 r_k` a rounding of `3e-15`, crawled at
                 // steps of `2e-15`)
                 if !(square || rounded)
                     || cu.is_nan()
-                    || big - cu.abs() <= 2.0 * rk.max(small) + cu_err
+                    || big - cu.abs() <= 2.0 * rk.max(small) + drawn
                 {
                     return None;
                 }
                 Form::Square {
                     cu,
+                    cu_err,
                     g0: -o.dot(zk),
                     h: if rounded {
                         0.0
@@ -768,6 +823,11 @@ impl<'s> Pair<'s> {
         } else {
             return None;
         };
+        // the largest number about the ring
+        let size = [ot.x, ot.y, ot.z, big + small, rk]
+            .iter()
+            .fold(1.0_f64, |m, x| m.max(x.abs()));
+        let at = [ot, ok];
         if let Form::Square { ku, .. } | Form::Touching { ku, .. } = form {
             return Some(Self {
                 torus,
@@ -787,7 +847,7 @@ impl<'s> Pair<'s> {
                 beta: fmath::atan2(ku[1], ku[0]),
                 a2: 0.0,
                 b2: 0.0,
-                h0: 0.0,
+                seat: Seat::of(at, zk, zk, -o.dot(zk), size),
                 s: 1.0,
                 ex: [0.0; 2],
                 ey: [0.0; 2],
@@ -802,12 +862,12 @@ impl<'s> Pair<'s> {
                 meets: sides,
             });
         }
-        let c = [o.dot(xt), o.dot(yt)];
-        let d = fmath::hypot(c[0], c[1]);
+        let apart = Apart::of([ot, ok], [zt, zk], [xt, yt]);
+        let (c, d) = (apart.c, apart.d);
         let ex = [xk.dot(xt), xk.dot(yt)];
         let ey = [yk.dot(xt), yk.dot(yt)];
         let beta = fmath::atan2(c[0] * ey[0] + c[1] * ey[1], c[0] * ex[0] + c[1] * ex[1]);
-        let gaps = Gaps::of(&Apart::of([ot, ok], [zt, zk], d), [big, small, rk]);
+        let gaps = Gaps::of(&apart, [big, small, rk]);
         Some(Self {
             torus,
             cyl,
@@ -826,7 +886,7 @@ impl<'s> Pair<'s> {
             beta,
             a2: d * d + rk * rk,
             b2: 2.0 * d * rk,
-            h0: -o.dot(zt),
+            seat: Seat::of(at, zk, zt, -o.dot(zt), size),
             s: zk.dot(zt).signum(),
             ex,
             ey,
@@ -941,7 +1001,7 @@ impl<'s> Pair<'s> {
             })
     }
 
-    /// The rounding of `cu`, the cylinder's axis's offset ([`cu_rounding`]).
+    /// How far the numbers may stand from the offset drawn ([`cu_rounding`]).
     fn cu_rounding(&self) -> f64 {
         cu_rounding(self.ok - self.ot, self.big + self.small + self.rk)
     }
@@ -959,10 +1019,14 @@ impl<'s> Pair<'s> {
     /// The closed form at the cylinder's angle `t`, on the curve `way`.
     fn at(&self, t: f64, way: Way) -> Pt {
         if let Form::Square {
-            cu, g0, ku, charge, ..
+            cu,
+            cu_err,
+            ku,
+            charge,
+            ..
         } = self.form
         {
-            let mut q = self.at_square(t, way, [cu, g0], ku);
+            let mut q = self.at_square(t, way, [cu, cu_err], ku);
             if charge > 0.0 {
                 q.fe = up(q.fe + charge);
             }
@@ -970,14 +1034,13 @@ impl<'s> Pair<'s> {
         }
         if let Form::Touching {
             cu,
-            g0,
             delta,
             cu_err,
             charge,
             ..
         } = self.form
         {
-            let mut q = self.at_touching(t, way, cu, g0, [delta, cu_err]);
+            let mut q = self.at_touching(t, way, cu, [delta, cu_err]);
             if charge > 0.0 {
                 q.fe = up(q.fe + charge);
             }
@@ -997,8 +1060,8 @@ impl<'s> Pair<'s> {
         let qq = (small - rho + big) * (small + rho - big);
         let w = sigma * qq.max(0.0).sqrt();
         // the cylinder's height of the torus's height `w`
-        let v = (w + self.h0) * self.s;
-        let p = self.ok + (self.xk * ct + self.yk * st) * self.rk + self.zk * v;
+        let v = (w + self.seat.lift) * self.s;
+        let p = self.placed([ct, st], v);
         // its exact distances, from where it was placed
         let reach = self.reach(&p);
         let res = self.residual(&p);
@@ -1015,7 +1078,8 @@ impl<'s> Pair<'s> {
         } else {
             dq.sqrt().min(dq / w.abs())
         };
-        let fe = up(root * (1.0 + 4.0 * eps) + 8.0 * eps * (w.abs() + self.h0.abs() + reach));
+        let fe =
+            up(root * (1.0 + 4.0 * eps) + 8.0 * eps * (w.abs() + self.seat.lift.abs() + reach));
         let (st, _) = self.steps(&p);
         Pt {
             t,
@@ -1023,7 +1087,7 @@ impl<'s> Pair<'s> {
             w,
             p,
             st,
-            sk: [t, v],
+            sk: [t, v + self.seat.down],
             res,
             off: rho - big,
             fe,
@@ -1154,8 +1218,8 @@ impl<'s> Pair<'s> {
         let qq = ft * fb / dd;
         let w = way.sigma * qq.max(0.0).sqrt();
         let (st, ct) = fmath::sin_cos(t);
-        let v = (w + self.h0) * self.s;
-        let p = self.ok + (self.xk * ct + self.yk * st) * self.rk + self.zk * v;
+        let v = (w + self.seat.lift) * self.s;
+        let p = self.placed([ct, st], v);
         let reach = self.reach(&p);
         let res = self.residual(&p);
         // The root to 16 units of its own, and `th`'s rounding (`t - beta` and the half)
@@ -1173,7 +1237,7 @@ impl<'s> Pair<'s> {
         let own = 4.0 * eps * (gt.abs() + gb.abs() + 2.0 * b2) * sum + 8.0 * eps * qq.abs() * dd;
         let root = (up(2.0 * b2 * (sum + over) * e_th + own) / dd).sqrt();
         let e_w = (16.0 * eps * w.abs() + slope * e_th).min(up(root));
-        let fe = up(e_w + 8.0 * eps * (w.abs() + self.h0.abs() + reach));
+        let fe = up(e_w + 8.0 * eps * (w.abs() + self.seat.lift.abs() + reach));
         let (stt, _) = self.steps(&p);
         Pt {
             t,
@@ -1181,7 +1245,7 @@ impl<'s> Pair<'s> {
             w,
             p,
             st: stt,
-            sk: [t, v],
+            sk: [t, v + self.seat.down],
             res,
             off: rho - big,
             fe,
@@ -1275,7 +1339,7 @@ impl<'s> Pair<'s> {
         if self.lean > 0.0 || sin <= 0.0 || !c.is_finite() || 4.0 * c > sin * sin {
             return f64::INFINITY;
         }
-        let placed = 8.0 * eps * (q.w.abs() + self.h0.abs() + self.reach(&q.p));
+        let placed = 8.0 * eps * (q.w.abs() + self.seat.lift.abs() + self.reach(&q.p));
         up((res + 2.0 * self.rk * c / sin + placed) * (1.0 + 16.0 * eps))
     }
 
@@ -1319,7 +1383,9 @@ impl<'s> Pair<'s> {
     /// apart (PF12570).
     fn bend_over(&self, a: &Pt, b: &Pt) -> f64 {
         let whole = match self.form {
-            Form::Square { cu, .. } => square_curvature(self.big, cu, self.rk),
+            Form::Square { cu, cu_err, .. } => {
+                square_curvature(self.big, up(cu.abs() + cu_err), self.rk)
+            }
             Form::Touching { .. } => self.touching_curvature(self.way(a, b)),
             Form::Parallel => f64::INFINITY,
         };
@@ -1342,16 +1408,20 @@ impl<'s> Pair<'s> {
         let from = wrap(a.t - self.beta, TAU);
         let to = from + wrap(b.t - a.t, TAU);
         let (scale, rest, r) = match self.form {
-            Form::Square { cu, .. } => {
-                let (sum, less) = (f(self.big) + f(cu), f(self.big) - f(cu));
+            Form::Square { cu, cu_err, .. } => {
+                let c = Ivl::new(cu - cu_err, cu + cu_err);
+                let (sum, less) = (f(self.big) + c, f(self.big) - c);
                 if way.s * fmath::cos(0.5 * (from + to)) > 0.0 {
                     (less, sum, self.rk)
                 } else {
                     (sum, less, -self.rk)
                 }
             }
-            Form::Touching { cu, delta, .. } if delta != 0.0 && way.s == 0.0 => {
-                let (sum, less) = (f(self.big) + f(cu.abs()), f(self.big) - f(cu.abs()));
+            Form::Touching {
+                cu, delta, cu_err, ..
+            } if delta != 0.0 && way.s == 0.0 => {
+                let c = Ivl::new(cu.abs() - cu_err, cu.abs() + cu_err);
+                let (sum, less) = (f(self.big) + c, f(self.big) - c);
                 (less, sum, self.rk.copysign(cu))
             }
             Form::Touching { .. } | Form::Parallel => return None,
@@ -1409,6 +1479,11 @@ impl<'s> Pair<'s> {
         up(section * (1.0 + 16.0 * f64::EPSILON))
     }
 
+    /// The cylinder's point at the cosine and sine `[ct, st]` of its angle, `v` up its axis from the seat.
+    fn placed(&self, [ct, st]: [f64; 2], v: f64) -> Point3 {
+        self.seat.foot + (self.xk * ct + self.yk * st) * self.rk + self.zk * v
+    }
+
     /// `p`'s exact distances to the torus and to the cylinder (rounding included).
     fn residual(&self, p: &Point3) -> f64 {
         let (big, small) = (self.big, self.small);
@@ -1416,7 +1491,7 @@ impl<'s> Pair<'s> {
         let (x, y, h) = (l.dot(self.xt), l.dot(self.yt), l.dot(self.zt));
         let rp = fmath::hypot(x, y);
         let dt = (fmath::hypot(rp - big, h) - small).abs();
-        let m = *p - self.ok;
+        let m = *p - self.seat.foot;
         let radial = m - self.zk * m.dot(self.zk);
         let dk = (radial.length() - self.rk).abs();
         up(dt.max(dk) + 64.0 * f64::EPSILON * self.reach(p))
@@ -1437,7 +1512,7 @@ impl<'s> Pair<'s> {
         ([fmath::atan2(y, x), fmath::atan2(h, rp - self.big)], rp)
     }
 
-    /// [`Pair::at`] with the axes square (module docs): `o` is `[cu, g0]` of [`Form::Square`]. The
+    /// [`Pair::at`] with the axes square (module docs): `o` is `[cu, cu_err]` of [`Form::Square`]. The
     /// point is of the pair of the cylinder's radius on both, in one plane, so `rho - R` is
     /// `+- r cos tau` itself, which keeps its digits at a node. What parts the two is each span's to
     /// charge ([`Pair::off_equal`]).
@@ -1447,7 +1522,7 @@ impl<'s> Pair<'s> {
     /// turn aside from the node besides, by `sqrt(2 r h)` for a height `h`, and the first span took a
     /// bend from that which the curve through the node has not (PF12570).
     fn at_square(&self, t: f64, way: Way, o: [f64; 2], ku: [f64; 2]) -> Pt {
-        let [cu, g0] = o;
+        let [cu, cu_err] = o;
         let (big, rk) = (self.big, self.rk);
         let (st, ct) = fmath::sin_cos(t);
         let eu = ct * ku[0] + st * ku[1];
@@ -1458,15 +1533,15 @@ impl<'s> Pair<'s> {
         let rho = big + off;
         let ff = (rho - y) * (rho + y);
         let x = way.sigma * ff.max(0.0).sqrt();
-        let v = x + g0;
-        let p = self.ok + (self.xk * ct + self.yk * st) * rk + self.zk * v;
+        let v = x + self.seat.lift;
+        let p = self.placed([ct, st], v);
         let res = self.residual(&p);
         let reach = self.reach(&p);
-        // The forward error of `X`: `Y` and `rho` to a few units in their terms, `F = (rho - Y)(rho +
-        // Y)` to its factors' errors and cross term, and the root to `dF / |X|` or `sqrt(dF)`; the
-        // placement adds its own rounding.
+        // The forward error of `X`: `Y` to `cu`'s own error, it and `rho` to a few units in their
+        // terms, `F = (rho - Y)(rho + Y)` to its factors' errors and cross term, and the root to
+        // `dF / |X|` or `sqrt(dF)`; the placement adds its own rounding.
         let eps = f64::EPSILON;
-        let e_y = 4.0 * eps * (cu.abs() + rk);
+        let e_y = up(cu_err + 4.0 * eps * (cu.abs() + rk));
         let e_rr = 4.0 * eps * rk;
         let e_rho = if way.s == 0.0 {
             0.0
@@ -1481,7 +1556,8 @@ impl<'s> Pair<'s> {
         } else {
             df.sqrt().min(df / x.abs())
         };
-        let fe = up(root * (1.0 + 4.0 * eps) + 8.0 * eps * (x.abs() + g0.abs() + reach));
+        let fe =
+            up(root * (1.0 + 4.0 * eps) + 8.0 * eps * (x.abs() + self.seat.lift.abs() + reach));
         let (stt, _) = self.steps(&p);
         Pt {
             t,
@@ -1489,7 +1565,7 @@ impl<'s> Pair<'s> {
             w: x,
             p,
             st: stt,
-            sk: [t, v],
+            sk: [t, v + self.seat.down],
             res,
             off,
             fe,
@@ -1500,7 +1576,7 @@ impl<'s> Pair<'s> {
     /// circle or a near loop (`way.s` zero, `way.sigma` the sign of `X`) `t` is the cylinder's
     /// angle; on the crossing loop it is `beta + pi / 2 + phi`, the loop's angle `phi` from
     /// `X = 0` beside `tau = pi / 2`. `d` is `[delta, cu_err]`.
-    fn at_touching(&self, t: f64, way: Way, cu: f64, g0: f64, d: [f64; 2]) -> Pt {
+    fn at_touching(&self, t: f64, way: Way, cu: f64, d: [f64; 2]) -> Pt {
         let eps = f64::EPSILON;
         let (big, rk) = (self.big, self.rk);
         let [delta, cu_err] = d;
@@ -1543,25 +1619,38 @@ impl<'s> Pair<'s> {
             } else {
                 (2.0 * rk * one * (big + cu.abs())).sqrt()
             };
+            // `cu`'s error at the same `phi`: `delta`'s is `e / 2 r`, the lobe's `lobe (e / (4 r (1 +
+            // delta)) + e / (2 (R + |c|)))`, many times `e` for a slim tube, and `cos tau`'s `cos^2 phi e / 2 r`, so
+            // `r tau`'s at most `e / (2 sqrt((1 + delta)(1 - delta + (1 + delta) sin^2 phi)))`; a hundredth over
+            // for the change of these over `e`
+            let under = one * (1.0 - delta + one * (sp * sp)) - 4.0 * cu_err / rk;
+            let moved = if cu_err == 0.0 {
+                0.0
+            } else if under > 0.0 {
+                let far = lobe * (0.25 / (rk * one) + 0.5 / (big + cu.abs()));
+                1.01 * cu_err * (far + 0.5 / under.sqrt())
+            } else {
+                f64::INFINITY
+            };
             // `phi`'s rounding times the loop's speed (`|X'| <= lobe`, `|tau'| <=
-            // sqrt(2 (1 + delta)) <= 1.5 + delta`), `tau`'s own few units, and `delta`'s
-            // rounding and `cu`'s, which move the loop by about `r` times theirs
+            // sqrt(2 (1 + delta)) <= 1.5 + delta`), `tau`'s own few units, and `delta`'s rounding,
+            // which moves the loop by about `r` times its own
             let e_phi = up(2.0 * eps * (t.abs() + self.beta.abs() + PI));
             let e = up(e_phi * (lobe + (1.5 + delta) * rk)
                 + 8.0 * eps * rk * (1.0 + tau.abs())
                 + if delta == 0.0 {
                     0.0
                 } else {
-                    4.0 * eps * rk + cu_err + 2.0 * eps * lobe
+                    4.0 * eps * rk + moved + 2.0 * eps * lobe
                 });
             (self.beta + tau, lobe * sp, e)
         };
         let (st, ct) = fmath::sin_cos(tc);
-        let v = x + g0;
-        let p = self.ok + (self.xk * ct + self.yk * st) * rk + self.zk * v;
+        let v = x + self.seat.lift;
+        let p = self.placed([ct, st], v);
         let res = self.residual(&p);
         let reach = self.reach(&p);
-        let fe = up(e_t + 8.0 * eps * (rk + x.abs() + g0.abs() + reach));
+        let fe = up(e_t + 8.0 * eps * (rk + x.abs() + self.seat.lift.abs() + reach));
         let (stt, _) = self.steps(&p);
         Pt {
             t,
@@ -1569,7 +1658,7 @@ impl<'s> Pair<'s> {
             w: x,
             p,
             st: stt,
-            sk: [tc, v],
+            sk: [tc, v + self.seat.down],
             res,
             off: 0.0,
             fe,
@@ -1624,9 +1713,11 @@ impl<'s> Pair<'s> {
     fn touching_curvature(&self, way: Way) -> f64 {
         let rk = self.rk;
         let eps = f64::EPSILON;
-        let (cu, delta) = match self.form {
-            Form::Touching { cu, delta, .. } => (cu, delta),
-            Form::Square { .. } | Form::Parallel => (0.0, 0.0),
+        let (cu, cu_err, delta) = match self.form {
+            Form::Touching {
+                cu, cu_err, delta, ..
+            } => (cu, cu_err, delta),
+            Form::Square { .. } | Form::Parallel => (0.0, 0.0, 0.0),
         };
         if delta == 0.0 {
             return if way.s == 0.0 {
@@ -1639,17 +1730,19 @@ impl<'s> Pair<'s> {
         let dd = self.big - cu.abs();
         let k = self.big + cu.abs();
         if way.s == 0.0 {
-            let m = 2.0 * rk * dd * pad;
-            let fmin = dd * (k - 2.0 * rk) * (1.0 - 8.0 * eps);
+            let m = 2.0 * rk * (dd + cu_err) * pad;
+            let fmin = (dd - cu_err) * (k - cu_err - 2.0 * rk) * (1.0 - 8.0 * eps);
             if fmin.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
                 return f64::INFINITY;
             }
             let x = fmin.sqrt() * (1.0 - 2.0 * eps);
             up((rk + m / (2.0 * x) + m * m / (4.0 * x * x * x)) * pad)
         } else {
-            let one = 1.0 + delta;
-            let lobe = (2.0 * rk * one * k).sqrt();
-            let a = one * (1.0 - delta) * (1.0 - 4.0 * eps);
+            // the most of `delta`
+            let most = delta + 0.5 * cu_err / rk;
+            let one = 1.0 + most;
+            let lobe = (2.0 * rk * one * (k + cu_err)).sqrt();
+            let a = one * (1.0 - most) * (1.0 - 4.0 * eps);
             if a.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
                 return f64::INFINITY;
             }
@@ -1680,7 +1773,7 @@ impl<'s> Pair<'s> {
         let l = p.p - self.ot;
         let (x, y, h) = (l.dot(self.xt), l.dot(self.yt), l.dot(self.zt));
         let rp = fmath::hypot(x, y);
-        let m = p.p - self.ok;
+        let m = p.p - self.seat.foot;
         let nk = m - self.zk * m.dot(self.zk);
         if rp == 0.0 {
             return [Vec3::new(0.0, 0.0, 0.0), nk];
@@ -1926,6 +2019,8 @@ impl Walk for Ctx<'_> {
             },
         );
         let eps = up(on[0] + on[1]);
+        // a height so far up the cylinder is itself rounded: of the pcurve alone, no distance to the wall
+        let slip = 4.0 * f64::EPSILON * self.p.seat.down.abs();
         let len = (b.p - a.p).length();
         let s0 = self.p.sine(a).min(self.p.sine(b));
         let mut to = f64::INFINITY;
@@ -2006,6 +2101,7 @@ impl Walk for Ctx<'_> {
         } else {
             cross = to;
         }
+        let on = [on[0], up(on[1] + slip)];
         Bounds { on, to, cross }
     }
 
