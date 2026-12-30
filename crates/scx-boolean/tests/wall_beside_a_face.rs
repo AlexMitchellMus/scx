@@ -91,7 +91,11 @@ const OFF: f64 = -4e-6;
 const SIZE: [f64; 3] = [4.0 - OFF, 5.0, 3.0];
 
 fn block(doc: Document) -> Brep {
-    let low = Point3::new(5.0 + OFF, 3.0, 3.0);
+    block_off(OFF, doc)
+}
+
+fn block_off(off: f64, doc: Document) -> Brep {
+    let low = Point3::new(5.0 + off, 3.0, 3.0);
     let at = Frame::new(low, Vec3::Z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
     made::block(&at, SIZE.map(Length::from_mm), &doc)
         .unwrap()
@@ -173,6 +177,27 @@ fn a_union_pinched_along_the_walls_seam_inside_a_slit_is_refused_by_name() {
                 (got - want).abs() < near,
                 "{proofs:?} {op:?}: {got}, not {want}"
             );
+        }
+    }
+}
+
+/// The same wall with its net cut a span earlier, the block's face at `x = 5` or 4e-6 out: the two touch
+/// along a line that ends inside a face, which is cut into it. That is a touch, not a pinch, and is built.
+#[test]
+fn a_contact_line_cut_into_a_face_beside_the_wall_is_no_pinch() {
+    let doc = Document::default();
+    let wall = column(&wall(-1.1e-5), 2, doc);
+    for off in [0.0, 4e-6] {
+        let block = block_off(off, doc);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = boolean(&wall, &block, BooleanOp::Union, &mut cx)
+                .unwrap_or_else(|e| panic!("{off} {proofs:?}: {e:?}"))
+                .body;
+            let found = scx_check::check(&got, &mut cx, Scope::Full).unwrap();
+            assert!(found.is_clean(), "{off} {proofs:?}: {found:?}");
         }
     }
 }

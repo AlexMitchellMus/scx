@@ -9,12 +9,13 @@
 //! faces are one surface to the resolution. That is no body of this resolution, and is refused.
 //!
 //! Asked of the draft the shells are made from: a strip that the steps before them close (a wafer, a
-//! lens, a crumb) is no slit of the result.
+//! lens, a crumb) is no slit of the result. And only at an edge that was pinched before contact lines
+//! were cut into the faces they end in: a line cut so has two uses of each face too, and is a touch.
 //!
 //! Only a piece with straight edges is read: its corners span it, so the wall's height over their
 //! feet is its height over the piece. A piece with a curved edge is left as it is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{EdgeId, EdgeShape, Face, FaceId};
 use scx_num::budget::{Budget, Stop};
@@ -30,24 +31,12 @@ use crate::error::{BooleanError, BooleanRefusal, NurbsSite};
 use crate::geom::{Operands, Side};
 use crate::imprint::Imprint;
 
-/// Refuses a kept piece of a plane face that the other operand's bent wall runs along within the
-/// pair's coincidence, all of the way from an edge at which both faces go on past each other to another
-/// edge the two have in common.
-///
-/// # Errors
-///
-/// [`BooleanRefusal::ThinnerThanResolution`] naming the two faces.
-// perf: one pass over the kept faces' uses, not charged; charged: a foot on the wall for each corner of a piece at an edge
-// with two kept pieces of each operand, and the wall's height over it.
-pub(super) fn refuse_pinched(
-    ops: Operands<'_>,
-    m: &Imprint,
-    kept: &BTreeMap<FaceId, Kept>,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(), BooleanError> {
-    // the kept uses at each edge: the piece, its side and its operand's face
-    let mut at: BTreeMap<EdgeId, Vec<(FaceId, Side, FaceId)>> = BTreeMap::new();
+/// A kept piece at an edge: the piece, its side and its operand's face.
+type At = (FaceId, Side, FaceId);
+
+/// The kept uses at each edge.
+fn uses_at(m: &Imprint, kept: &BTreeMap<FaceId, Kept>) -> BTreeMap<EdgeId, Vec<At>> {
+    let mut at: BTreeMap<EdgeId, Vec<At>> = BTreeMap::new();
     for (&f, k) in kept {
         let Some(face) = m.draft.face(f) else {
             continue;
@@ -58,10 +47,55 @@ pub(super) fn refuse_pinched(
                 .push((f, k.side, k.of));
         }
     }
-    let passes = |uses: &[(FaceId, Side, FaceId)], side: Side, of: FaceId| {
-        uses.iter().filter(|u| (u.1, u.2) == (side, of)).count() >= 2
+    at
+}
+
+/// Whether the face `of` of `side` goes on past the edge with these uses.
+fn passes(uses: &[At], side: Side, of: FaceId) -> bool {
+    uses.iter().filter(|u| (u.1, u.2) == (side, of)).count() >= 2
+}
+
+/// The edges at which a face of each operand goes on past the other's.
+// perf: one pass over the kept faces' uses, not charged.
+pub(super) fn pinched(m: &Imprint, kept: &BTreeMap<FaceId, Kept>) -> BTreeSet<EdgeId> {
+    let both = |uses: &[At]| {
+        [Side::A, Side::B].into_iter().all(|s| {
+            uses.iter()
+                .any(|&(_, side, of)| side == s && passes(uses, side, of))
+        })
     };
-    for uses in at.values().filter(|u| u.len() >= 4) {
+    uses_at(m, kept)
+        .into_iter()
+        .filter(|(_, u)| u.len() >= 4 && both(u))
+        .map(|(e, _)| e)
+        .collect()
+}
+
+/// Refuses a kept piece of a plane face that the other operand's bent wall runs along within the
+/// pair's coincidence, all of the way from an edge at which both faces go on past each other to another
+/// edge the two have in common.
+///
+/// # Errors
+///
+/// [`BooleanRefusal::ThinnerThanResolution`] naming the two faces.
+// perf: nothing where no edge is pinched; else one pass over the kept uses, not charged, and a foot on the wall for each corner of a piece at an edge
+// with two kept pieces of each operand, and the wall's height over it.
+pub(super) fn refuse_pinched(
+    ops: Operands<'_>,
+    m: &Imprint,
+    kept: &BTreeMap<FaceId, Kept>,
+    pinched: &BTreeSet<EdgeId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    if pinched.is_empty() {
+        return Ok(());
+    }
+    let at = uses_at(m, kept);
+    let still = at
+        .iter()
+        .filter(|(e, u)| pinched.contains(e) && u.len() >= 4);
+    for (_, uses) in still {
         for &(piece, side, of) in uses {
             let Some(plane) = ops.of(side).face(of) else {
                 continue;
