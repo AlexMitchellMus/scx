@@ -18,22 +18,25 @@
 //!   front, and the front is now the other side, so each loop's uses are taken in reverse
 //!   order with each sense flipped. Each use's pcurve and interval are kept, since a use in
 //!   [`Sense::Reversed`] runs its pcurve from the end of the interval.
-//! - **The edges, vertices and shells are the same.** Both sides of a sheet's face are in
-//!   one shell of the outside region, so neither the sides nor the regions change, and the
-//!   edges keep their ids and curves.
+//! - **The edges, vertices and shells are the same**, and the edges keep their ids and curves.
+//!   Both sides of an open sheet's face are in one shell of the outside region, so its sides do
+//!   not change. A closed sheet may part the space inside it from the outside (a solid's faces
+//!   with the material taken out): its faces' sides are in two shells, neither of a solid. The
+//!   space stays as it is, so the two sides change places with the front (`PF12274`): the inside
+//!   recorded is still the inside, behind a face or before it.
 //!
 //! Reversing twice gives the sheet back: the negation of `v` is exact, and the loops return
 //! in their order with their senses.
 //!
-//! A face of a solid (its sides in different shells, or in a solid region) is refused: with
-//! its sides kept its solid would be inside out. The one exception is a solid region laid out
+//! A face of a solid (a side of it in a solid region) is refused: a solid's faces look out of it.
+//! The one exception is a solid region laid out
 //! inside out already ([`Draft::turn_inside_out`]): every face on its shells turns, its sides
 //! kept, and the region comes the right way out.
 //!
 //! **An edge of more than two fins** keeps its radial order: a face leaves the edge along
 //! `sense * N x T`, and turning it over flips both the sense and the normal, so each fin stays
-//! where it was among the others with its sense flipped. That is so for sheet faces only
-//! ([`Draft::turn_over`]); [`Draft::turn_inside_out`] refuses such an edge, whose sectors lie
+//! where it was among the others with its sense flipped, and so does each shell between two of
+//! them. That is so for sheet faces only ([`Draft::turn_over`]); [`Draft::turn_inside_out`] refuses such an edge, whose sectors lie
 //! in different regions.
 
 use core::fmt;
@@ -55,8 +58,7 @@ use crate::record::{EdgeUse, LoopRecord};
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum ReverseError {
-    /// The face is a side of a solid: its two sides are in different shells, or in a solid
-    /// region.
+    /// The face is a side of a solid: one of its two sides is in a solid region.
     NotSheet {
         /// The face.
         face: FaceId,
@@ -116,6 +118,15 @@ impl core::error::Error for ReverseError {
     }
 }
 
+/// The two shells of a face turned over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sides {
+    /// Each stays where it is in space: the front's becomes the back's.
+    StayPut,
+    /// The front's stays the front's, for faces laid out inside out.
+    GoWithTheFace,
+}
+
 impl Draft {
     /// Turns every face over (module docs): the surfaces reversed, the loops run the other
     /// way, the same edges. The draft's faces must all be sheet faces.
@@ -135,8 +146,9 @@ impl Draft {
     /// Turns each of `faces` over, as [`Draft::reverse_sheet`] turns every face (module docs),
     /// leaving the draft's other faces as they are: the pin's `Body::turn_over_listed`, which
     /// the record's reader uses for a face an open shell uses backward. Each listed face must be
-    /// a sheet face. An edge of more than two fins keeps their radial order (module docs). A
-    /// face listed twice is turned once.
+    /// a sheet face, with no solid on either side; one between two shells, as a closed sheet that
+    /// records its inside has them, keeps each shell where it is (module docs). An edge of more
+    /// than two fins keeps their radial order (module docs). A face listed twice is turned once.
     ///
     /// # Errors
     ///
@@ -146,12 +158,8 @@ impl Draft {
         if let Some(&edge) = self.pending.first() {
             return Err(ReverseError::Pcurve(TransformError::Pending { edge }));
         }
-        let mut picked: Vec<FaceId> = Vec::with_capacity(faces.len());
-        for &id in faces {
-            if !picked.contains(&id) {
-                picked.push(id);
-            }
-        }
+        let mut seen = std::collections::BTreeSet::new();
+        let picked: Vec<FaceId> = faces.iter().copied().filter(|&f| seen.insert(f)).collect();
         for &id in &picked {
             let f = self
                 .t
@@ -166,11 +174,11 @@ impl Draft {
                     .and_then(|s| self.t.regions.get(s.region))
                     .is_none_or(|r| r.solid)
             };
-            if a != b || solid(a) {
+            if solid(a) || solid(b) {
                 return Err(ReverseError::NotSheet { face: id });
             }
         }
-        self.turn_faces(*doc, &picked)
+        self.turn_faces(*doc, &picked, Sides::StayPut)
     }
 
     /// Turns each bounded solid region laid out inside out the right way out, and returns the
@@ -227,7 +235,7 @@ impl Draft {
                 }
             }
         }
-        self.turn_faces(*doc, &faces)?;
+        self.turn_faces(*doc, &faces, Sides::GoWithTheFace)?;
         Ok(turned)
     }
 
@@ -236,9 +244,14 @@ impl Draft {
         self.t.adjacency.get(edge).map_or(0, |a| a.fins.len())
     }
 
-    /// Turns each of `faces` (each once, each in the draft) over, its sides kept (module
-    /// docs).
-    fn turn_faces(&mut self, doc: Document, picked: &[FaceId]) -> Result<(), ReverseError> {
+    /// Turns each of `faces` (each once, each in the draft) over, its shells as `sides` says
+    /// (module docs).
+    fn turn_faces(
+        &mut self,
+        doc: Document,
+        picked: &[FaceId],
+        sides: Sides,
+    ) -> Result<(), ReverseError> {
         if let Some(&edge) = self.pending.first() {
             return Err(ReverseError::Pcurve(TransformError::Pending { edge }));
         }
@@ -296,6 +309,9 @@ impl Draft {
             self.edit_face(id, |f: &mut crate::record::FaceRecord| {
                 f.surface = surface;
                 f.loops = loops;
+                if sides == Sides::StayPut {
+                    f.sides.reverse();
+                }
             });
         }
         for (edge, fins) in orders {

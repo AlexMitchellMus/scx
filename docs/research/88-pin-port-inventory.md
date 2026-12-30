@@ -179290,3 +179290,10 @@ Pinned: `a_box_is_cut_as_the_whole_net_is` (both kinds of factor), `a_small_box_
 - **Unlike the pin, and left:** an OPEN tube of a circle along a single arc. The pin's always looks outward (a quarter turn by 1: 2171.31); here it follows chain and path (2171.31 or 1776.53), as the pin's own do along lines.
 - Turned over by the caller, such a tube looks inward and `Out` goes inside, as the pin's does. Ruled so (Brett, D204, 12-30): `Out` follows the faces, on a closed sheet that records no inside as on an open one.
 - Tests: scx-offset `closed_sheet_side.rs` (the ring far out from each first side, both ways; profiles drawn part way round; thin discs and needles); scx-make `sheet_side/tests.rs` (stops, short budgets); scx-paths `path_sweep.rs` `a_closed_tube_s_walls_look_outward`. Sampled: none. Retries: none. Slow-downs: a sweep of a closed chain round a closed path looks at its edges once.
+
+## PF12274 as built (12-30): a closed sheet that records its inside turns over
+
+- A solid's faces with the material taken out part space: each face has the outside on one side and an empty region on the other. `Draft::turn_over` refused them (`NotSheet`), since it asked for both sides in one shell. It now refuses a face only where a side of it is in a solid.
+- The recorded inside stays the inside. Fronts turn, so each face's two sides change places in its record; shells and regions are not touched. `thicken` reads `Out` from the regions, so it is outside before and after, by any number of faces turned. Turned twice the sheet is the first one again.
+- A sheet in one shell keeps its sides as before, and its `Out` follows its faces.
+- Tests: scx-offset `closed_sheet_turned.rs` (a box, a tube and a bored plate, recorded and not, turned once and twice, one face; solids refused). Sampled: none. Retries: none. Slow-downs: none; a face listed twice is found by a set, not by a walk of the list for each face.

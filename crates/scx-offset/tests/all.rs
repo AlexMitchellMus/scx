@@ -31,6 +31,7 @@ mod chamfers_consumed;
 mod clipped_caps;
 mod closed_chain;
 mod closed_sheet_side;
+mod closed_sheet_turned;
 mod closed_shell_no_cavity;
 mod closes_at_a_corner_of_four;
 mod closes_between_moved;
