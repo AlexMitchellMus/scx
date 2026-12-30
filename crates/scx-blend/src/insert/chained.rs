@@ -553,6 +553,45 @@ mod tests {
         }
     }
 
+    /// A seam carried to a vertex goes in between the two parts of the one rail there. With a second rail
+    /// through the vertex, in any order, nothing says which the loop goes on by.
+    #[test]
+    fn a_carried_seam_goes_in_between_the_parts_of_one_rail() {
+        let v = VertexId::from_raw;
+        let used = |e: u32, sense| {
+            let at = UseGeom::Point(Point2::new(0.0, 0.0));
+            EdgeUse::new(EdgeId::from_raw(e), sense, at)
+        };
+        let on = Sense::Forward;
+        // a side from 2 to 1, and the seam out from 0 to 5 and back
+        let stored = || {
+            vec![
+                vec![Some((used(1, on), [v(2), v(1)])), None],
+                vec![
+                    Some((used(2, on), [v(0), v(5)])),
+                    Some((used(2, Sense::Reversed), [v(5), v(0)])),
+                    None,
+                ],
+            ]
+        };
+        let part = |e: u32, ends: [u32; 2]| (vec![used(e, on)], ends.map(v));
+        let ask = |parts: Vec<FacePiece>| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            chained(stored(), Rails::Told(parts), &[v(0)], &mut budget, &stop).unwrap()
+        };
+        let one = [part(3, [1, 0]), part(4, [0, 2])];
+        for parts in [one.to_vec(), one.iter().rev().cloned().collect()] {
+            let want = [(1, on), (3, on), (2, on), (2, Sense::Reversed), (4, on)];
+            let want = want.map(|(e, s)| (EdgeId::from_raw(e), s)).to_vec();
+            assert_eq!(named(&ask(parts).unwrap()), [want]);
+        }
+        let mut two = [one, [part(6, [7, 0]), part(8, [0, 7])]].concat();
+        for _ in 0..two.len() {
+            two.rotate_left(1);
+            assert!(ask(two.clone()).is_none());
+        }
+    }
+
     /// The loops on the two sides of a seam are one without it, whole or in pieces; a seam both of
     /// whose uses run one way, or are apart in one loop, stays.
     #[test]

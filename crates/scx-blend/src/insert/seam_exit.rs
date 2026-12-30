@@ -188,6 +188,16 @@ struct Reading {
     owed: Option<Owed>,
 }
 
+/// What the reading `met` gives, and what it owes, `None` where it is proved: a reading that is not is
+/// taken in either mode, and owed. `None` where it gives nothing.
+fn given(met: Met) -> Option<(Found, Option<Owed>)> {
+    match met {
+        Met::Miss => Some((Found::Miss, None)),
+        Met::Contacts(c) => Some((Found::Contacts(c), None)),
+        Met::Undecided(u) => (u.unproved).map(|u| (u.found, Some(u.owed.unwrap_or(Owed::RailEnd)))),
+    }
+}
+
 /// A place on the seam, going from its foot: the piece of its run, and how far along that piece in
 /// its parameter. The vertex two pieces share is the later one's start.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
@@ -271,6 +281,16 @@ impl Border {
                 && (t.along >= p.place.along || t.point.distance(p.point) <= reach)
         });
         (p.out && !touches_kept).then_some(p)
+    }
+
+    /// Whether a seam from the strip to a vertex the round takes lies in the strip whole: the border
+    /// comes to it nowhere, and that is proved. Such a seam goes with all it has, so nothing is left
+    /// that could owe what the readings do (`owed`): `None` where they owe.
+    const fn holds_whole(&self, owed: Option<Owed>) -> Option<bool> {
+        if !self.passed.is_empty() || !self.touched.is_empty() {
+            return Some(false);
+        }
+        if owed.is_some() { None } else { Some(true) }
     }
 
     /// Whether the seam's foot is outside the strip: the border's first passage over the seam goes
@@ -820,7 +840,7 @@ impl Insert<'_> {
             }
         } else if self.rolled_over_at(face, at) {
             border.at_ends(self.reach).ok_or_else(|| undecided(x))?;
-            if border.passed.is_empty() && border.touched.is_empty() {
+            if border.holds_whole(owed).ok_or_else(|| undecided(x))? {
                 return Ok(Some(Leaves::Nowhere));
             }
         }
@@ -946,19 +966,11 @@ impl Insert<'_> {
             Err(e) => Err(e),
         };
         let (found, owed) = match read {
-            Ok(Met::Miss) => return Ok(Some(Reading { owed: None })),
-            Ok(Met::Contacts(c)) => (c, None),
-            // taken in either mode, and owed: no proof stands beside it yet
-            Ok(Met::Undecided(u)) => {
-                let Some(u) = u.unproved else {
-                    return Ok(None);
-                };
-                let owed = Some(u.owed.unwrap_or(Owed::RailEnd));
-                match u.found {
-                    Found::Miss => return Ok(Some(Reading { owed })),
-                    Found::Contacts(c) => (c, owed),
-                }
-            }
+            Ok(met) => match given(met) {
+                None => return Ok(None),
+                Some((Found::Miss, owed)) => return Ok(Some(Reading { owed })),
+                Some((Found::Contacts(c), owed)) => (c, owed),
+            },
             Err(Unread::Stopped) => return Err(InsertError::Stopped),
             Err(Unread::Exhausted) => {
                 // the budget's own refusal
@@ -1051,9 +1063,13 @@ impl Insert<'_> {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use super::{Along, At, Border, Passage, Place, Point3, Standing, Touched, VertexId};
+    use super::{
+        Along, At, Border, Found, Met, Owed, Passage, Place, Point3, Standing, Touched, VertexId,
+        given, owes,
+    };
     use scx_brep::Draft;
     use scx_brep::record::VertexRecord;
+    use scx_brep::seam::{Undecided, Unproved};
 
     const REACH: f64 = 4e-5;
 
@@ -1133,6 +1149,53 @@ mod tests {
         // nor two at one vertex that stand apart
         let far = end(1, v, 1.0 + 2.0 * REACH, false, 1.0);
         assert!(border(&[], &[a, far]).one_exit(REACH).is_none());
+    }
+
+    /// A seam up to a vertex the round takes goes whole only where every rail is proved to miss it: a
+    /// miss that owes leaves nothing to owe it on, and a rail not read says nothing.
+    #[test]
+    fn a_seam_goes_whole_only_on_a_proved_miss() {
+        let missed = |owed| {
+            Met::Undecided(Undecided {
+                at: at(0.0),
+                unproved: Some(Unproved {
+                    found: Found::Miss,
+                    owed,
+                    as_pcurve: false,
+                }),
+            })
+        };
+        let unread = Met::Undecided(Undecided {
+            at: at(0.0),
+            unproved: None,
+        });
+        // the rails one after another, as they are read
+        let whole = |rails: &[Met]| {
+            let mut owed = None;
+            for met in rails {
+                let (found, more) = given(met.clone())?;
+                assert_eq!(found, Found::Miss);
+                owed = owes(owed, more);
+            }
+            Border::default().holds_whole(owed)
+        };
+        assert_eq!(whole(&[Met::Miss]), Some(true));
+        assert_eq!(whole(&[Met::Miss, Met::Miss]), Some(true));
+        // a rail's own gap not proved is named for it
+        for owed in [Some(Owed::RailMeetings), Some(Owed::SeamWallSpeed), None] {
+            let named = Some(owed.unwrap_or(Owed::RailEnd));
+            assert_eq!(given(missed(owed)), Some((Found::Miss, named)));
+            assert_eq!(whole(&[missed(owed)]), None);
+            assert_eq!(whole(&[Met::Miss, missed(owed)]), None);
+            assert_eq!(whole(&[missed(owed), Met::Miss]), None);
+        }
+        assert_eq!(whole(core::slice::from_ref(&unread)), None);
+        assert_eq!(whole(&[Met::Miss, unread]), None);
+        // a seam the border passes has an exit to look for, which owes for itself
+        let passed = border(&[passage(0, (0, 5.0), None, true)], &[]);
+        for owed in [None, Some(Owed::RailMeetings)] {
+            assert_eq!(passed.holds_whole(owed), Some(false));
+        }
     }
 
     #[test]

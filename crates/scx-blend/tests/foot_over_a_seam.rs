@@ -115,12 +115,28 @@ fn united(a: &Brep, b: &Brep) -> Brep {
 
 /// The two, the pipe's axis through `from`.
 fn disc_and_pipe(seam: f64, own: f64, from: Point3) -> [Brep; 2] {
+    disc_and_pipe_run((seam, own), from, [false; 2])
+}
+
+/// The same two bodies, the disc's cylinder and the pipe's each run the other way where `back` says so,
+/// so that the seam and the rims are.
+fn disc_and_pipe_run((seam, own): (f64, f64), from: Point3, back: [bool; 2]) -> [Brep; 2] {
     let ([x, y], [z, along]) = (plane_dir(seam), plane_dir(own));
-    let disc = cylinder(Point3::ORIGIN, Vec3::Z, Vec3::new(x, y, 0.0), 50.0, 40.0);
+    let (base, up) = if back[0] {
+        (Point3::new(0.0, 0.0, 40.0), Vec3::new(0.0, 0.0, -1.0))
+    } else {
+        (Point3::ORIGIN, Vec3::Z)
+    };
+    let disc = cylinder(base, up, Vec3::new(x, y, 0.0), 50.0, 40.0);
     let rims = [0.0, 40.0].map(|z| edge_at(&disc, Point3::new(-50.0, 0.0, z)));
     let disc = rounded(&disc, rims.to_vec(), 6.0, &Settings::new());
-    let out = Vec3::new(0.0, 1.0, 0.0);
-    let pipe = cylinder(from, out, Vec3::new(along, 0.0, z), 12.0, 90.0);
+    let (start, out) = if back[1] {
+        (Point3::new(from.x, 90.0, from.z), -1.0)
+    } else {
+        (from, 1.0)
+    };
+    let (out, x) = (Vec3::new(0.0, out, 0.0), Vec3::new(along, 0.0, z));
+    let pipe = cylinder(start, out, x, 12.0, 90.0);
     [disc, pipe]
 }
 
@@ -176,11 +192,16 @@ fn seam_edges(b: &Brep, seam: f64) -> [usize; 2] {
 /// full, and has the disc's seam where it was on both rims, and on the side where that still goes
 /// round. A foot over a rim parts the side, which goes round no more and is one face without it.
 fn feet_are_right((seam, own): (f64, f64), feet: &[f64], proofs: Proofs) {
-    let body = piped_disc(seam, own);
+    let what = format!("seam {seam}, pipe's {own}");
+    feet_on_are_right((&piped_disc(seam, own), seam, &what), feet, proofs);
+}
+
+/// [`feet_are_right`] of a disc with its pipe, its seam at `seam`.
+fn feet_on_are_right((body, seam, body_is): (&Brep, f64, &str), feet: &[f64], proofs: Proofs) {
     let settings = Settings::new().with_proofs(proofs);
     for &foot in feet {
-        let what = format!("seam {seam}, pipe's {own}, foot {foot}, {proofs:?}");
-        let made = rounded(&body, foot_of(&body), foot, &settings);
+        let what = format!("{body_is}, foot {foot}, {proofs:?}");
+        let made = rounded(body, foot_of(body), foot, &settings);
         let found =
             with_settings(&settings, |cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
         assert!(found.is_clean(), "{what}: {found:?}");
@@ -278,6 +299,64 @@ fn the_pipes_seam_is_in_the_round_too() {
 fn both_seams_are_in_the_stretch_over_one_rim() {
     feet_are_right((TOUCH, 0.0), &[2.0, 2.1, 3.0], Proofs::Sample);
     feet_are_right((47.0, 357.0), &[2.1], Proofs::Prove);
+}
+
+/// `b` with the disc's seam, at `seam`, cut at each of the `heights`.
+fn stepped(b: Brep, seam: f64, heights: &[f64]) -> Brep {
+    let [x, y] = plane_dir(seam);
+    heights.iter().fold(b, |b, &z| {
+        let p = Point3::new(50.0 * x, 50.0 * y, z);
+        let found = b.edges().find_map(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return None;
+            };
+            let [a, c] = [interval.min(), interval.max()].map(|t| curve.point(t));
+            let on = a.distance(p) + p.distance(c) - a.distance(c) < 1e-9;
+            let t = interval.min() + interval.length() * (a.distance(p) / a.distance(c));
+            on.then(|| (e.id(), t))
+        });
+        let (e, t) = found.unwrap_or_else(|| panic!("no seam at height {z}"));
+        with_settings(&Settings::new(), |cx| scx_local::split_edge(&b, e, t, cx))
+            .unwrap()
+            .done
+            .body
+    })
+}
+
+const RUNS: [[bool; 2]; 4] = [[false, false], [true, false], [false, true], [true, true]];
+
+/// Whichever way the disc's cylinder and the pipe's run. The foot is a chain of links where the seam
+/// parts it (30, 48), and one closed edge where the seam is clear of it (0) or only of its edge (62.7).
+#[test]
+fn the_foot_is_right_whichever_way_the_walls_run() {
+    let from = Point3::new(35.0, 0.0, 20.0);
+    for back in RUNS {
+        for seam in [0.0, 30.0, 48.0, 62.7] {
+            let [disc, pipe] = disc_and_pipe_run((seam, ASIDE), from, back);
+            let what = format!("seam {seam}, run back {back:?}");
+            let body = united(&disc, &pipe);
+            feet_on_are_right((&body, seam, &what), &[2.1], Proofs::Sample);
+        }
+    }
+}
+
+/// The seam in pieces between the foot and the rims, run either way: at 30 it leaves the round past
+/// some of them, and at 48 the round of 2.1 takes them all.
+#[test]
+fn a_seam_in_pieces_ends_in_the_round_or_goes_with_it() {
+    let from = Point3::new(35.0, 0.0, 20.0);
+    let cuts: [(f64, &[f64]); 2] = [
+        (30.0, &[7.0, 8.5, 10.8, 29.2, 32.0]),
+        (48.0, &[6.8, 7.5, 32.9]),
+    ];
+    for back in RUNS {
+        for (seam, heights) in cuts {
+            let [disc, pipe] = disc_and_pipe_run((seam, ASIDE), from, back);
+            let body = stepped(united(&disc, &pipe), seam, heights);
+            let what = format!("seam {seam} in pieces, run back {back:?}");
+            feet_on_are_right((&body, seam, &what), &[1.0, 2.1], Proofs::Sample);
+        }
+    }
 }
 
 /// Off the disc's middle plane, through (33, 0, 21.5): both feet reach the upper rim and stay clear of

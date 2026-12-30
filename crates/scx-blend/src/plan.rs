@@ -631,6 +631,7 @@ impl Planned {
     /// seam's run is the run it comes back to. The same where the stretch rolled over holds a join
     /// of two links on that face (a seam of it ends there), each link's own piece past its crossing
     /// meeting the other's at the join ([`Seam::meets`]): the two that name each other's run there.
+    /// Where more than two do, which of them meet is not told, and none is taken.
     ///
     /// # Errors
     ///
@@ -657,9 +658,11 @@ impl Planned {
                 kept: *run.faces().get(1 - s.at.rail)?,
             })
         };
-        let mut waits: BTreeMap<_, &Seam> = BTreeMap::new();
-        let mut pairs: Vec<[&Seam; 2]> = Vec::new();
-        for s in &self.seams {
+        // the pieces that meet at a join over one edge, by the two runs, each run's apart; and the
+        // keys in the order their second piece comes
+        let mut meet: BTreeMap<_, [Vec<(usize, &Seam)>; 2]> = BTreeMap::new();
+        let mut met = Vec::new();
+        for (i, s) in self.seams.iter().enumerate() {
             pay()?;
             if s.next == Some(s.run) {
                 out.extend(back(s, s));
@@ -667,14 +670,27 @@ impl Planned {
             let Some(next) = s.next.filter(|_| s.meets) else {
                 continue;
             };
-            let at = |of: usize, on: usize| (of, on, s.at.vertex, s.boundary, s.at.onto);
-            if let Some(first) = waits.remove(&at(next, s.run)) {
-                pairs.push([first, s]);
+            let runs = [s.run.min(next), s.run.max(next)];
+            let key = (runs, s.at.vertex, s.boundary, s.at.onto);
+            let sides = meet.entry(key).or_default();
+            let [low, high] = &mut *sides;
+            if s.run <= next {
+                low.push((i, s));
             } else {
-                waits.insert(at(s.run, next), s);
+                high.push((i, s));
+            }
+            if let [[_], [_]] = [low.as_slice(), high.as_slice()] {
+                met.push(key);
             }
         }
-        for [s, o] in pairs {
+        for key in met {
+            let Some([low, high]) = meet.get(&key) else {
+                continue;
+            };
+            let ([a], [b]) = (low.as_slice(), high.as_slice()) else {
+                continue;
+            };
+            let (s, o) = if a.0 < b.0 { (a.1, b.1) } else { (b.1, a.1) };
             // each link on its own edge's face, and the crossed seam clear of the join
             let own = |b: &Back| {
                 (b.edges.iter().filter_map(|e| body.edge(*e)))

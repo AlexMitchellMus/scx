@@ -36774,7 +36774,8 @@ impl Insert<'_> {
     }
 
     /// Whether a piece of a round that rolls off a face and back onto it ([`Self::back_on`]), one on
-    /// `face` (that face, or the one the round keeps) and not yet in its loops, passes `q`.
+    /// `face` (that face, or the one the round keeps) and not yet in its loops, passes `q`, and no
+    /// other does ([`seam_run::one_rail_through`]).
     fn comes_back_through(
         &self,
         face: FaceId,
@@ -36784,6 +36785,7 @@ impl Insert<'_> {
         if !self.backs.beside(face) {
             return Ok(false);
         }
+        let mut uses: Vec<[VertexId; 2]> = Vec::new();
         for (on, news, ..) in &self.free_pieces {
             spend(budget, self.stop)?;
             if *on != face {
@@ -36791,12 +36793,10 @@ impl Insert<'_> {
             }
             for u in news {
                 spend(budget, self.stop)?;
-                if (self.draft.edge(u.edge)).is_some_and(|e| e.ends().contains(&q)) {
-                    return Ok(true);
-                }
+                uses.extend(self.draft.edge(u.edge).map(scx_brep::Edge::ends));
             }
         }
-        Ok(false)
+        Ok(seam_run::one_rail_through(&uses, q))
     }
 
     /// Whether a new vertex made at old vertex `key` lies on `seam` (its foot on it within

@@ -21,6 +21,14 @@ pub(super) enum Carried {
     Unread,
 }
 
+/// Whether one rail alone goes through `q`, `uses` being the ends of every use of the pieces that go
+/// into the seam's face later: it comes there once and leaves once. Where two do (two rounds' ways
+/// back that share the vertex), which of them the seam is carried across is not told by it.
+pub(super) fn one_rail_through<V: Copy + PartialEq>(uses: &[[V; 2]], q: V) -> bool {
+    let there = uses.iter().flatten().filter(|&&v| v == q).count();
+    (1..=2).contains(&there)
+}
+
 /// The order of a loop of `n` uses once the run of its seam (`is_seam`) that leaves `q` follows the
 /// one other use that comes to `q`. `span` is a use's start and end, where the draft holds its edge.
 ///
@@ -184,6 +192,29 @@ mod tests {
         let n = two.len();
         two[n - 1][1] = Q;
         assert_eq!(read(two), Carried::Unread);
+    }
+
+    /// One rail through `Q`, in one piece or in two that end there, whichever way each runs, and none
+    /// or two of them.
+    #[test]
+    fn two_ways_back_through_one_vertex_are_not_told_apart() {
+        let one = [[1, Q], [Q, 2]];
+        let other = [[3, Q], [Q, 4]];
+        assert!(one_rail_through(&one, Q) && one_rail_through(&other, Q));
+        assert!(one_rail_through(&[[1, Q]], Q));
+        assert!(!one_rail_through(&[[1, 2], [3, 4]], Q));
+        let mut both = [one, other].concat();
+        for _ in 0..both.len() {
+            both.rotate_left(1);
+            assert!(!one_rail_through(&both, Q));
+            // the second only ends there
+            assert!(!one_rail_through(&both[..3], Q));
+            for k in 0..both.len() {
+                let mut turned = both.clone();
+                turned[k].reverse();
+                assert!(!one_rail_through(&turned, Q));
+            }
+        }
     }
 
     /// A budget one short of the loop stops it before the first place, and a stop set during
