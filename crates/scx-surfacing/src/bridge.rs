@@ -2125,6 +2125,15 @@ fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>
 /// the face is closed round them, on one seam edge along the first curve across.
 /// A sheet; its face and edges are new.
 ///
+/// **Its side** follows the drawing (the pin's rule, solidcore 0.77.0): the face's normal is
+/// `u x v`, with `v` the way the first of the curves `v` is drawn and `u` the way the curve of
+/// `u` it starts on is drawn. With one curve in a direction, the other direction counts as U,
+/// whichever way round they are given; so does the one direction that is closed, or the one
+/// that is held G1 or G2. Curves in one direction only face the way the first is drawn, times the way
+/// from the first to the next. An edge is drawn the way its curve runs, a chain from its first
+/// edge into its second. The order the other curves are listed in, and how they are drawn,
+/// change nothing.
+///
 /// # Errors
 ///
 /// [`BridgeError::ClosedBothWays`], [`BridgeError::ClosedAndOpen`] and
@@ -2257,16 +2266,35 @@ pub fn boundary_surface(
         refuse_corners(&us, 0)?;
         refuse_corners(&vs, u.len())?;
     }
-    if closes && let Some(corner) = flat_corner(&us, &vs, zone) {
-        return flat_loop(&us, &vs, corner, cx);
-    }
+    let corner = if closes {
+        flat_corner(&us, &vs, zone)
+    } else {
+        None
+    };
     if let ([u0, u1], [v0, v1]) = (us.as_slice(), vs.as_slice()) {
-        let sides = [u0.clone(), v1.clone(), u1.clone(), v0.clone()];
-        let m = scx_make::coons(&sides, cx).map_err(|e| missed(e, u.len()))?;
+        // The patch runs from the first side towards the second: the sides are placed so its
+        // normal is the drawing's. A loop that does not close keeps the order given, for its
+        // refusal.
+        let ([a, b], [c, d]) = if closes {
+            placed_four([u0, u1], [v0, v1], zone)
+        } else {
+            ([0, 1], [0, 1])
+        };
+        let of = |cs: &[PatchSide], k: usize| cs.get(k).cloned().ok_or_else(|| count.clone());
+        let sides = [of(&us, a)?, of(&vs, d)?, of(&us, b)?, of(&vs, c)?];
+        if let Some(corner) = corner {
+            return flat_loop(&sides, corner, cx);
+        }
+        // the curve each side is, the u-curves counted first
+        let ids = [a, 2 + d, b, 2 + c];
+        let m = scx_make::coons(&sides, cx).map_err(|e| missed(e, ids))?;
         return Ok(Made {
             body: m.body,
             faces: plain(m.faces.face),
         });
+    }
+    if let Some((u, v, at)) = corner {
+        return Err(BridgeError::FlatCorner { u, v, at });
     }
     let m = scx_make::gordon(&us, &vs, cx).map_err(BridgeError::Patch)?;
     Ok(Made {
@@ -2392,19 +2420,55 @@ fn refuse_corners(sides: &[PatchSide], at: usize) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// The Coons patch's refusal of a network of two curves each way (`us` u-curves): a loop that
-/// does not close at a join ([`scx_make::PatchRefusal::Gap`]) is the two curves either side
-/// of it not meeting ([`BridgeError::Miss`]); the loop runs `u0, v1, u1, v0`.
-fn missed(e: PatchError, us: usize) -> BridgeError {
+/// The order the curves of a network of two each way are placed in (indices into `us` and `vs`),
+/// so that the patch of the loop `u0, v1, u1, v0` has the normal `u x v` of the drawing: `v` the
+/// way the first of `vs` runs, `u` the way the u-curve it starts on runs (the pin's `build`;
+/// `scx_make::gordon`'s rule). A side collapsed to a point runs no way: the other curve of its
+/// direction stands for it. The loop closes (`loop_runs`).
+fn placed_four(us: [&PatchSide; 2], vs: [&PatchSide; 2], zone: f64) -> ([usize; 2], [usize; 2]) {
+    let start = |s: &PatchSide| s.curve.point(s.interval.min());
+    // which of `cs` has an end nearer `p`
+    let at = |cs: [&PatchSide; 2], p: Point3| {
+        let [a, b] = cs.map(|s| {
+            [s.interval.min(), s.interval.max()]
+                .map(|t| s.curve.point(t).distance(p))
+                .into_iter()
+                .fold(f64::INFINITY, f64::min)
+        });
+        if b < a { [1, 0] } else { [0, 1] }
+    };
+    let [v0, v1] = vs;
+    let u_order = at(us, start(if is_point(v0, zone) { v1 } else { v0 }));
+    let [u0, u1] = if u_order == [0, 1] {
+        us
+    } else {
+        let [a, b] = us;
+        [b, a]
+    };
+    let v_order = at(vs, start(if is_point(u0, zone) { u1 } else { u0 }));
+    (u_order, v_order)
+}
+
+/// The Coons patch's refusal of a network of two curves each way, its sides the curves `ids`
+/// (the u-curves counted first): a loop that does not close at a join
+/// ([`scx_make::PatchRefusal::Gap`]) is the two curves either side of it not meeting
+/// ([`BridgeError::Miss`]). A refusal of one side counts the sides as the curves are given,
+/// round the loop `u0, v1, u1, v0`.
+fn missed(e: PatchError, ids: [usize; 4]) -> BridgeError {
+    use scx_make::PatchRefusal as R;
+    let id = |k: usize| ids.get(k % ids.len()).copied().unwrap_or(0);
+    let side = |k: usize| [0, 2, 3, 1].get(id(k)).copied().unwrap_or(k);
     match e {
-        PatchError::Refused(scx_make::PatchRefusal::Gap { join, gap }) => {
-            let ids = [0, us + 1, 1, us];
-            let id = |k: usize| ids.get(k % ids.len()).copied().unwrap_or(0);
-            BridgeError::Miss {
-                a: id(join),
-                b: id(join + 1),
-                gap,
-            }
+        PatchError::Refused(R::Gap { join, gap }) => BridgeError::Miss {
+            a: id(join),
+            b: id(join + 1),
+            gap,
+        },
+        PatchError::Refused(R::Closed(k)) => {
+            BridgeError::Patch(PatchError::Refused(R::Closed(side(k))))
+        }
+        PatchError::Refused(R::Interval(k)) => {
+            BridgeError::Patch(PatchError::Refused(R::Interval(side(k))))
         }
         other => BridgeError::Patch(other),
     }
@@ -2462,22 +2526,18 @@ fn flat_corner<'s>(
 /// corner has no surface here: no four-sided surface through those sides has a corner the check
 /// accepts.
 ///
-/// The face's normal is the one the patch route gives the same sides: the right-hand rule about
-/// the loop `u0, v1, u1, v0` run from `u0` towards `v1`, as the patch maker orders it
+/// The face's normal is the one the patch route gives the same `sides`: the right-hand rule about
+/// the loop run from the first towards the second, as the patch maker orders it
 /// ([`loop_runs`]), so a network's normal does not turn over with whether a corner is tangent.
 fn flat_loop(
-    us: &[PatchSide],
-    vs: &[PatchSide],
+    sides: &[PatchSide; 4],
     (u, v, at): (usize, usize, Point3),
     cx: &mut Cx<'_>,
 ) -> Result<Made<BoundaryFace>, BridgeError> {
     let refused = BridgeError::FlatCorner { u, v, at };
-    let ([u0, u1], [v0, v1]) = (us, vs) else {
-        return Err(refused);
-    };
     let doc = *cx.doc;
     let zone = doc.resolution().zone().mm();
-    let sides = [u0, v1, u1, v0];
+    let sides = sides.each_ref();
     let runs = loop_runs(&sides, zone).ok_or_else(|| refused.clone())?;
     // a side collapsed to a point (the apex of a three-sided loop) is no piece: the sides
     // beside it meet there. The first piece is run the way the loop runs: the region's frame
