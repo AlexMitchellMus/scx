@@ -46,7 +46,7 @@ pub fn edge_faces_along(
 /// `uses` ([`crate::Wedge::uses`], in either order), each with its outward unit normal at the edge's
 /// middle dotted with `dir`, in the same order. Of an edge of two faces its two uses give what
 /// [`edge_faces_along`] gives. It does not ask whether the uses bound a wedge: the blend does. The
-/// work is a walk over the edge's uses and two normals.
+/// work is a walk over the edge's uses and those of the two faces, and two normals.
 ///
 /// # Errors
 ///
@@ -67,12 +67,19 @@ pub fn wedge_faces_along(
     stop.check()?;
     budget.charge(2 + e.fins().len() as u64)?;
     let not_two = TraceError::NotTwoFaces { edge };
-    if uses[0] == uses[1] {
+    if uses[0] == uses[1] || !uses.iter().all(|u| e.fins().any(|f| f == *u)) {
         return Err(not_two);
+    }
+    // a use is found among its face's loops
+    for (i, u) in uses.iter().enumerate() {
+        if i == 0 || u.face != uses[0].face {
+            let face = body.face(u.face).ok_or(not_two)?;
+            crate::picked_wedge::uses_paid::<TraceError>(face, budget, stop)?;
+        }
     }
     // the outward normal, and whether the use, seen from outside, runs against the edge
     let read = |fin: Fin| -> Result<(FaceId, f64, bool), TraceError> {
-        let on = e.uses().find(|u| u.fin() == fin).ok_or(not_two)?;
+        let on = (e.uses_on(|f| f.id() == fin.face).find(|u| u.fin() == fin)).ok_or(not_two)?;
         let lost = TraceError::NoFoot {
             edge,
             face: fin.face,

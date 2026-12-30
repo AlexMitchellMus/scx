@@ -24,11 +24,12 @@ use std::sync::Arc;
 use scx_base::union_find::Sets;
 use scx_brep::op::{Cx, Warning, WarningKind};
 use scx_brep::{
-    Across, Brep, EdgeId, EdgePairs, EdgeShape, Entity, Fin, Origin, UsePairs, Vertex, VertexId,
+    Across, Brep, EdgeId, EdgePairs, EdgeShape, Entity, Face, FaceId, Fin, Origin, UsePairs,
+    Vertex, VertexId,
 };
 use scx_curve::Curve;
 use scx_local::TouchSide;
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
@@ -39,6 +40,9 @@ use crate::blended_fans::{Split, Touch, fans, paid};
 use crate::ends::BlendEnd;
 use crate::plan::BlendAsk;
 use crate::{BlendOptions, Blended, InsertError, Size};
+
+/// The items read from one payment, and look at the stop, to the next.
+const BLOCK: usize = 256;
 
 /// The sine under which two lines from one vertex leave it the same way.
 const ALONG: f64 = 1e-9;
@@ -169,13 +173,19 @@ impl fmt::Display for WedgeWhy {
 }
 
 /// A use's place in an order that does not hang on how the edge holds its uses.
-fn place(f: Fin) -> (scx_brep::FaceId, bool) {
+fn place(f: Fin) -> (FaceId, bool) {
     (f.face, matches!(f.sense, Sense::Reversed))
 }
 
 /// The use of a wedge that comes first by [`place`].
 fn first([a, b]: [Fin; 2]) -> Fin {
     if place(a) <= place(b) { a } else { b }
+}
+
+/// Two uses in an order of their own, to look a wedge up by them however they are given.
+fn both(uses: [Fin; 2]) -> [(FaceId, bool); 2] {
+    let [a, b] = uses.map(place);
+    if a <= b { [a, b] } else { [b, a] }
 }
 
 /// The wedges between `fins`, the uses of an edge in order round it, material first; `None` where
@@ -234,7 +244,50 @@ fn plain(opts: &BlendOptions) -> BlendOptions {
 /// on and, for each, its uses and the asks that blend it.
 type Picked = BTreeMap<EdgeId, (Across, Vec<([Fin; 2], BTreeSet<usize>)>)>;
 
+/// The wedges of an edge that a request names, each with the asks that blend it.
+struct Choices {
+    wedges: Vec<Wedge>,
+    /// The place of each wedge in `wedges`, by its uses ([`both`]).
+    at: BTreeMap<[(FaceId, bool); 2], usize>,
+    /// The side the wedges named lie on.
+    side: Option<Across>,
+    /// The asks of each wedge.
+    asks: Vec<BTreeSet<usize>>,
+}
+
+impl Choices {
+    /// Of an edge with the uses `fins`, none named yet.
+    ///
+    /// # Errors
+    ///
+    /// As [`listed`]; a spent budget and a stop.
+    fn of(
+        body: &Brep,
+        edge: EdgeId,
+        fins: &[Fin],
+        pairs: Option<&UsePairs<'_>>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, InsertError> {
+        stop.check()?;
+        budget.charge(fins.len() as u64)?;
+        let wedges = listed(body, edge, fins, pairs)?;
+        let mut at = BTreeMap::new();
+        for (i, w) in wedges.iter().enumerate() {
+            at.entry(both(w.uses)).or_insert(i);
+        }
+        Ok(Self {
+            asks: vec![BTreeSet::new(); wedges.len()],
+            side: None,
+            wedges,
+            at,
+        })
+    }
+}
+
 /// [`Picked`] of the request, each entry checked.
+///
+/// An edge's wedges are listed once, however often it is named.
 ///
 /// # Errors
 ///
@@ -245,74 +298,115 @@ fn picked(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Picked, InsertError> {
-    let refuse = |edge, why| Err(InsertError::Wedge { edge, why });
-    // the body is walked only where an asked edge has more than one wedge
-    let pairs = paid(cx, |budget, stop| {
+    let (out, owed) = paid(cx, |budget, stop| {
         stop.check()?;
         let named = asks.iter().map(|a| a.edges.len()).sum::<usize>() + opts.wedges.len();
-        budget.charge(named as u64)?;
-        if !shared(body, asks) {
-            return Ok(None);
-        }
-        let read = UsePairs::read(body, budget, stop).map_err(|e| match e {
-            scx_brep::need::Unsettled::Exhausted(x) => InsertError::Exhausted(x),
-            scx_brep::need::Unsettled::Stopped => InsertError::Stopped,
-        })?;
-        Ok(Some(read))
+        budget.charge((asks.len() + named) as u64)?;
+        // the body is walked only where an asked edge has more than one wedge
+        let pairs = if shared(body, asks) {
+            let read = UsePairs::read(body, budget, stop).map_err(|e| match e {
+                scx_brep::need::Unsettled::Exhausted(x) => InsertError::Exhausted(x),
+                scx_brep::need::Unsettled::Stopped => InsertError::Stopped,
+            })?;
+            Some(read)
+        } else {
+            None
+        };
+        let out = chosen(body, asks, opts, pairs.as_ref(), budget, stop)?;
+        let owed = pairs.and_then(|p| p.owed()).filter(|_| !out.is_empty());
+        Ok((out, owed))
     })?;
+    if let Some(owed) = owed {
+        cx.scratch.owe(owed, None);
+    }
+    Ok(out)
+}
+
+/// [`picked`], one look-up for each edge an ask lists and each entry paid for by the caller.
+///
+/// # Errors
+///
+/// As [`picked`].
+fn chosen(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    pairs: Option<&UsePairs<'_>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Picked, InsertError> {
+    let refuse = |edge, why| Err(InsertError::Wedge { edge, why });
+    // the edges each ask lists; without an entry nobody looks in it
+    let mut lists: BTreeSet<(usize, EdgeId)> = BTreeSet::new();
+    if !opts.wedges.is_empty() {
+        for (i, a) in asks.iter().enumerate() {
+            stop.check()?;
+            lists.extend(a.edges.iter().map(|&e| (i, e)));
+        }
+    }
     let mut named: BTreeSet<(usize, EdgeId)> = BTreeSet::new();
-    let mut out = Picked::new();
+    let mut choices: BTreeMap<EdgeId, Choices> = BTreeMap::new();
     for w in &opts.wedges {
-        if !asks.get(w.ask).is_some_and(|a| a.edges.contains(&w.edge)) {
+        stop.check()?;
+        if !lists.contains(&(w.ask, w.edge)) {
             return refuse(w.edge, WedgeWhy::NotAsked);
         }
         // the plan refuses an edge the body does not have, by name
         let Some(edge) = body.edge(w.edge) else {
             continue;
         };
-        let fins: Vec<Fin> = edge.fins().collect();
-        let is = |uses: [Fin; 2]| uses == w.uses || uses == [w.uses[1], w.uses[0]];
-        if let [a, b] = *fins.as_slice() {
-            if is([a, b]) {
+        if edge.fins().len() == 2 {
+            let mut fins = edge.fins();
+            if let (Some(a), Some(b)) = (fins.next(), fins.next())
+                && both([a, b]) == both(w.uses)
+            {
                 continue;
             }
             return refuse(w.edge, WedgeWhy::NotAWedge { wedges: Vec::new() });
         }
-        let list = listed(body, w.edge, &fins, pairs.as_ref())?;
-        let Some(wedge) = list.iter().find(|x| is(x.uses)).copied() else {
-            return refuse(w.edge, WedgeWhy::NotAWedge { wedges: list });
+        let of = match choices.entry(w.edge) {
+            Entry::Occupied(of) => of.into_mut(),
+            Entry::Vacant(slot) => {
+                let fins: Vec<Fin> = edge.fins().collect();
+                slot.insert(Choices::of(body, w.edge, &fins, pairs, budget, stop)?)
+            }
         };
-        let (side, on) = out
-            .entry(w.edge)
-            .or_insert_with(|| (wedge.across, Vec::new()));
-        if *side != wedge.across {
+        let at = of.at.get(&both(w.uses)).copied();
+        let Some((wedge, by)) = at.and_then(|i| Some((of.wedges.get(i)?, of.asks.get_mut(i)?)))
+        else {
+            let wedges = of.wedges.clone();
+            return refuse(w.edge, WedgeWhy::NotAWedge { wedges });
+        };
+        if *of.side.get_or_insert(wedge.across) != wedge.across {
             return refuse(w.edge, WedgeWhy::BothSides);
         }
-        match on.iter_mut().find(|(uses, _)| *uses == wedge.uses) {
-            Some((_, asks)) => {
-                asks.insert(w.ask);
-            }
-            None => on.push((wedge.uses, BTreeSet::from([w.ask]))),
-        }
+        by.insert(w.ask);
         named.insert((w.ask, w.edge));
     }
     for (i, a) in asks.iter().enumerate() {
+        stop.check()?;
         for &e in &a.edges {
             let Some(edge) = body.edge(e).filter(|e| e.fins().len() > 2) else {
                 continue;
             };
             if !named.contains(&(i, e)) {
                 let fins: Vec<Fin> = edge.fins().collect();
-                let wedges = listed(body, e, &fins, pairs.as_ref())?;
+                let wedges = Choices::of(body, e, &fins, pairs, budget, stop)?.wedges;
                 return refuse(e, WedgeWhy::Unnamed { wedges });
             }
         }
     }
-    for (_, on) in out.values_mut() {
+    let mut out = Picked::new();
+    for (edge, of) in choices {
+        let Some(side) = of.side else {
+            continue;
+        };
+        let mut on: Vec<([Fin; 2], BTreeSet<usize>)> = (of.wedges.into_iter().zip(of.asks))
+            .filter(|(_, by)| !by.is_empty())
+            .map(|(w, by)| (w.uses, by))
+            .collect();
         on.sort_by_key(|(uses, _)| place(first(*uses)));
-    }
-    if let Some(owed) = pairs.and_then(|p| p.owed()).filter(|_| !out.is_empty()) {
-        cx.scratch.owe(owed, None);
+        out.insert(edge, (side, on));
     }
     Ok(out)
 }
@@ -370,12 +464,14 @@ fn parted(
             let why = WedgeWhy::Held;
             return Err(InsertError::Wedge { edge, why });
         };
+        // the edge made for each use
+        let on: BTreeMap<_, _> = (made.edges.iter())
+            .filter_map(|&e| made.done.body.edge(e))
+            .flat_map(|e| e.fins().map(move |f| (place(f), e.id())))
+            .collect();
         for (wedge, by) in wedges {
-            let of = |e: &&EdgeId| {
-                let e = made.done.body.edge(**e);
-                e.is_some_and(|e| wedge.iter().all(|u| e.fins().any(|f| f == *u)))
-            };
-            let Some(&own) = made.edges.iter().find(of) else {
+            let [a, b] = wedge.map(|f| on.get(&place(f)).copied());
+            let Some(own) = a.filter(|_| a == b) else {
                 let why = WedgeWhy::Held;
                 return Err(InsertError::Wedge { edge, why });
             };
@@ -406,16 +502,26 @@ fn parted(
         given: body,
         split: &split.body,
     };
-    // every asked edge as it was and as it is, by ask
-    let mut edges: Vec<Vec<[EdgeId; 2]>> = Vec::with_capacity(asks.len());
-    for (i, a) in asks.iter().enumerate() {
-        let own = |&e: &EdgeId| now.get(&(i, e)).cloned().unwrap_or_else(|| vec![e]);
-        let own = a.edges.iter().map(|e| (*e, own(e)));
-        edges.push(
-            own.flat_map(|(e, own)| own.into_iter().map(move |n| [e, n]))
-                .collect(),
-        );
-    }
+    // every asked edge as it was and as it is, by ask; a shared one listed twice is asked once
+    let edges = paid(cx, |budget, stop| {
+        let mut edges: Vec<Vec<[EdgeId; 2]>> = Vec::with_capacity(asks.len());
+        for (i, a) in asks.iter().enumerate() {
+            stop.check()?;
+            budget.charge(1 + a.edges.len() as u64)?;
+            let mut list = Vec::with_capacity(a.edges.len());
+            for &e in &a.edges {
+                match now.get_mut(&(i, e)).map(core::mem::take) {
+                    Some(own) => {
+                        budget.charge(own.len() as u64)?;
+                        list.extend(own.into_iter().map(|n| [e, n]));
+                    }
+                    None => list.push([e, e]),
+                }
+            }
+            edges.push(list);
+        }
+        Ok(edges)
+    })?;
     let asks = (asks.iter().zip(&edges))
         .map(|(a, edges)| BlendAsk {
             edges: edges.iter().map(|e| e[1]).collect(),
@@ -432,7 +538,7 @@ fn parted(
             section: a.section,
         })
         .collect();
-    let opts = ids.options(opts, &edges.concat());
+    let opts = paid(cx, |budget, stop| ids.options(opts, &edges, budget, stop))?;
     Ok(Some(Parted {
         split,
         asks,
@@ -459,15 +565,52 @@ impl Ids<'_> {
     /// `opts` on the body split, where the asked edges are `edges`, each as it was and as it is. A choice
     /// for an edge holds for each wedge of it asked; one that names nothing asked is left as given, for
     /// the blend to refuse or to say.
-    fn options(&self, opts: &BlendOptions, edges: &[[EdgeId; 2]]) -> BlendOptions {
-        let of = |e: EdgeId| {
-            let mut own: Vec<[EdgeId; 2]> = edges.iter().filter(|p| p[0] == e).copied().collect();
-            own.sort_unstable();
-            own.dedup();
-            if own.is_empty() {
-                own.push([e, e]);
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    fn options(
+        &self,
+        opts: &BlendOptions,
+        edges: &[Vec<[EdgeId; 2]>],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<BlendOptions, InsertError> {
+        let on_edges = (opts.setbacks.iter().map(|x| x.edge))
+            .chain(opts.edge_turns.iter().map(|x| x.edge))
+            .chain(opts.edge_extensions.iter().map(|x| x.edge))
+            .chain(opts.end_at.iter().map(|x| x.edge));
+        let given = opts.setbacks.len()
+            + opts.edge_turns.len()
+            + opts.edge_extensions.len()
+            + opts.end_at.len()
+            + opts.corner_at.len();
+        // what each edge is now, and each vertex at an end of one
+        let mut own: BTreeMap<EdgeId, BTreeSet<EdgeId>> = BTreeMap::new();
+        let mut at: BTreeMap<VertexId, BTreeSet<VertexId>> = BTreeMap::new();
+        if given > 0 {
+            stop.check()?;
+            budget.charge((given + edges.iter().map(Vec::len).sum::<usize>()) as u64)?;
+            for &[was, now] in edges.iter().flatten() {
+                if own.entry(was).or_default().insert(now)
+                    && let (Some(was), Some(now)) = (self.given.edge(was), self.split.edge(now))
+                {
+                    for (was, now) in was.ends().into_iter().zip(now.ends()) {
+                        at.entry(was).or_default().insert(now);
+                    }
+                }
             }
-            own
+            // what is written below
+            let made = on_edges.map(|e| own.get(&e).map_or(1, BTreeSet::len));
+            let made = made.sum::<usize>()
+                + (opts.corner_at.iter())
+                    .map(|c| at.get(&c.vertex).map_or(1, BTreeSet::len))
+                    .sum::<usize>();
+            stop.check()?;
+            budget.charge(made as u64)?;
+        }
+        let of = |e: EdgeId| -> Vec<[EdgeId; 2]> {
+            (own.get(&e)).map_or_else(|| vec![[e, e]], |own| own.iter().map(|&n| [e, n]).collect())
         };
         let end = |p: [EdgeId; 2], v: VertexId| self.end(p, v).unwrap_or(v);
         let mut out = BlendOptions {
@@ -512,18 +655,13 @@ impl Ids<'_> {
             .collect();
         out.corner_at = (opts.corner_at.iter())
             .flat_map(|c| {
-                let mut at: BTreeSet<VertexId> = edges
-                    .iter()
-                    .filter_map(|&p| self.end(p, c.vertex))
-                    .collect();
-                if at.is_empty() {
-                    at.insert(c.vertex);
-                }
-                at.into_iter()
+                let now = (at.get(&c.vertex))
+                    .map_or_else(|| vec![c.vertex], |now| now.iter().copied().collect());
+                now.into_iter()
                     .map(move |vertex| crate::CornerAt { vertex, ..*c })
             })
             .collect();
-        out
+        Ok(out)
     }
 }
 
@@ -672,20 +810,23 @@ fn ends_at_a_point(
     stop: &Stop,
 ) -> Result<Option<InsertError>, InsertError> {
     let zone = body.resolution().zone().mm();
-    let mut all = |b: &Brep| -> Result<Vec<(Point3, usize)>, InsertError> {
+    let read = |b: &Brep, budget: &mut Budget| -> Result<Vec<(Point3, usize)>, InsertError> {
+        // its tables, then the uses of every face, whose loops are paid for before they are counted
         stop.check()?;
-        let uses = b.faces().map(|f| f.uses().count()).sum::<usize>();
-        budget.charge(uses as u64)?;
+        budget.charge((b.face_slots() + b.edge_slots() + b.vertex_slots()) as u64)?;
+        for f in b.faces() {
+            uses_paid::<InsertError>(f, budget, stop)?;
+        }
         Ok(scx_check::pinched(b)
             .into_iter()
             .filter_map(|p| Some((b.vertex(p.vertex)?.point(), p.pieces)))
             .collect())
     };
-    let now = all(out)?;
+    let now = read(out, budget)?;
     if now.is_empty() {
         return Ok(None);
     }
-    let was = all(body)?;
+    let was = read(body, budget)?;
     let pieces = |of: &[(Point3, usize)], at: Point3| {
         let there = of.iter().filter(|(p, _)| p.distance(at) <= zone);
         there.map(|p| p.1).max().unwrap_or(1)
@@ -699,8 +840,13 @@ fn ends_at_a_point(
             .into_iter()
             .flat_map(|e| [e.start(), e.end()])
         {
+            stop.check()?;
+            budget.charge((now.len() + was.len()) as u64)?;
             if pieces(&now, v.point()) <= pieces(&was, v.point()) {
                 continue;
+            }
+            for e in v.edges() {
+                budget.charge(1 + e.fins().len() as u64)?;
             }
             first.get_or_insert((edge, uses));
             add.extend(v.edges().map(scx_brep::Edge::id).filter(|e| {
@@ -721,6 +867,24 @@ fn ends_at_a_point(
         let why = WedgeWhy::EndsAtAPoint { uses, add };
         InsertError::Wedge { edge, why }
     }))
+}
+
+/// The uses of the face `f`, paid for: its loops before they are counted, then the uses in them.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+pub(crate) fn uses_paid<E: From<Exhausted> + From<Stopped>>(
+    f: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), E> {
+    for loops in f.record().loops.chunks(BLOCK) {
+        stop.check()?;
+        budget.charge(loops.len() as u64)?;
+        budget.charge(loops.iter().map(|l| l.uses.len()).sum::<usize>() as u64)?;
+    }
+    Ok(())
 }
 
 /// What a blend too large for the faces beside a picked wedge comes down to, where `e` is the refusal of
@@ -809,14 +973,15 @@ fn share(body: &Brep, e: EdgeId, ask: &BlendAsk) -> Option<f64> {
     least.is_finite().then_some(least)
 }
 
-/// The asks of each pass, and the work it took to tell them.
-type Passes = (Vec<Vec<BlendAsk>>, u64);
+/// The asks of each pass.
+type Passes = Vec<Vec<BlendAsk>>;
 
 /// The passes for chamfers of straight edges that leave one vertex the same way: wedges the body touches
 /// itself between, which at that end stand on one another's faces (two pockets that touch, at their
 /// floors). Each is an ordinary end once the other is cut. Every asked edge that shares a corner with one
 /// of them is in its pass, and what shares none is in the first. `None` where no two leave a vertex so,
-/// another asked edge ends there too, or they share a corner elsewhere.
+/// another asked edge ends there too, or they share a corner elsewhere. The reading is paid for and noted
+/// in the scratch, whatever it finds.
 ///
 /// # Errors
 ///
@@ -831,15 +996,42 @@ pub(crate) fn passes(
     if count < 2 || !asks.iter().any(flat) {
         return Ok(None);
     }
-    // the asked edges at each vertex, and whether each is a chord or a chamfer
-    let mut at: BTreeMap<VertexId, Vec<(EdgeId, bool)>> = BTreeMap::new();
-    for a in asks {
-        for &e in &a.edges {
-            for v in body.edge(e).map_or_else(Vec::new, |e| e.ends().to_vec()) {
-                at.entry(v).or_default().push((e, flat(a)));
+    paid(cx, |budget, stop| {
+        // the asked edges at each vertex, and whether each is a chord or a chamfer
+        let mut at: BTreeMap<VertexId, BTreeMap<EdgeId, bool>> = BTreeMap::new();
+        for a in asks {
+            stop.check()?;
+            budget.charge(1)?;
+            for edges in a.edges.chunks(BLOCK) {
+                stop.check()?;
+                budget.charge(edges.len() as u64)?;
+                for &e in edges {
+                    for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
+                        *at.entry(v).or_default().entry(e).or_insert(true) &= flat(a);
+                    }
+                }
             }
         }
-    }
+        let (mut apart, mut joined) = (Vec::new(), Vec::new());
+        for (v, on) in at {
+            stop.check()?;
+            budget.charge(on.len() as u64)?;
+            let same = same_way(body, v, &on);
+            let on: Vec<EdgeId> = on.into_keys().collect();
+            if same { &mut apart } else { &mut joined }.push(on);
+        }
+        if apart.is_empty() {
+            return Ok(None);
+        }
+        stop.check()?;
+        budget.charge((count as u64).saturating_mul(1 + apart.len() as u64))?;
+        Ok(in_passes(asks, &apart, &joined))
+    })
+}
+
+/// Whether two asked edges or more, all chords or chamfers of straight edges, leave the vertex `v` the
+/// same way.
+fn same_way(body: &Brep, v: VertexId, on: &BTreeMap<EdgeId, bool>) -> bool {
     let away = |e: EdgeId, v: VertexId| {
         let e = body.edge(e)?;
         let EdgeShape::Curve {
@@ -854,46 +1046,28 @@ pub(crate) fn passes(
         let way = (far.point() - body.vertex(v)?.point()).normalized()?;
         Some(way.as_vec())
     };
-    let same_way = |v: VertexId, on: &[(EdgeId, bool)]| {
-        let mut ways = on.iter().map(|&(e, flat)| away(e, v).filter(|_| flat));
-        let Some(first) = ways.next().flatten() else {
-            return false;
-        };
-        on.len() > 1
-            && ways
-                .all(|w| w.is_some_and(|w| w.dot(first) > 0.0 && w.cross(first).length() < ALONG))
+    let mut ways = on.iter().map(|(&e, &flat)| away(e, v).filter(|_| flat));
+    let Some(first) = ways.next().flatten() else {
+        return false;
     };
-    let (apart, joined): (Vec<_>, Vec<_>) = at.iter().partition(|(v, on)| same_way(**v, on));
-    if apart.is_empty() {
-        return Ok(None);
-    }
-    paid(cx, |budget, stop| {
-        stop.check()?;
-        budget.charge((count as u64).saturating_mul(1 + apart.len() as u64))?;
-        Ok(in_passes(asks, &apart, &joined).map(|turns| (turns, budget.used())))
-    })
+    on.len() > 1
+        && ways.all(|w| w.is_some_and(|w| w.dot(first) > 0.0 && w.cross(first).length() < ALONG))
 }
 
-/// The asked edges that meet at a vertex.
-type AtVertex<'a> = (&'a VertexId, &'a Vec<(EdgeId, bool)>);
-
-/// `asks` in passes, no two edges of one of `apart` in one pass, those linked by `joined` in one.
-fn in_passes(
-    asks: &[BlendAsk],
-    apart: &[AtVertex<'_>],
-    joined: &[AtVertex<'_>],
-) -> Option<Vec<Vec<BlendAsk>>> {
+/// `asks` in passes, no two edges of one of `apart` in one pass, those linked by `joined` in one. Each of
+/// both is the asked edges that meet at a vertex.
+fn in_passes(asks: &[BlendAsk], apart: &[Vec<EdgeId>], joined: &[Vec<EdgeId>]) -> Option<Passes> {
     let mut links = Sets::default();
-    for (_, on) in joined {
+    for on in joined {
         for pair in on.windows(2) {
-            if let [(a, _), (b, _)] = pair {
+            if let [a, b] = pair {
                 links.join(*a, *b);
             }
         }
     }
     let mut pass: BTreeMap<EdgeId, usize> = BTreeMap::new();
-    for (_, on) in apart {
-        let roots: BTreeSet<EdgeId> = on.iter().map(|(e, _)| links.root(*e)).collect();
+    for on in apart {
+        let roots: BTreeSet<EdgeId> = on.iter().map(|e| links.root(*e)).collect();
         let mut taken: BTreeSet<usize> =
             roots.iter().filter_map(|l| pass.get(l).copied()).collect();
         let given = roots.iter().filter(|l| pass.contains_key(l)).count();
@@ -974,3 +1148,6 @@ pub(crate) fn ends(
     }
     Ok(ends)
 }
+
+#[cfg(test)]
+mod tests;

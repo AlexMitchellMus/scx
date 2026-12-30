@@ -8467,12 +8467,23 @@ fn blend_uncut(
     }
     // chamfers of two wedges the body touches itself between, from one vertex: one after another
     // ([`crate::picked_wedge::passes`])
-    // perf: PF12569: the ends of the asked edges of a chamfer of two edges or more
-    if opts.setbacks.is_empty()
-        && let Some((turns, work)) = crate::picked_wedge::passes(body, asks, cx)?
-        && let Some(made) = in_turns(body, asks, &turns, work, Later::Carried, opts, earlier, cx)?
-    {
-        return Ok(made);
+    // perf: PF12569: the ends of the asked edges of a chamfer of two edges or more, paid for; the routes
+    // from here on have what it left
+    let before = cx.scratch.charged();
+    let turns = if opts.setbacks.is_empty() {
+        crate::picked_wedge::passes(body, asks, cx)?
+    } else {
+        None
+    };
+    let read = cx.scratch.charged().saturating_sub(before);
+    let mut rest = Budget::new(cx.settings.budget.saturating_sub(read));
+    if let Some(turns) = turns {
+        let made = cx.metered(&mut rest, |cx| {
+            in_turns(body, asks, &turns, read, Later::Carried, opts, earlier, cx)
+        });
+        if let Some(made) = made.map_err(|e| of_the_whole(e, read))? {
+            return Ok(made);
+        }
     }
     // an equal chamfer of an edge ending on a flat face narrower than it that turns
     // tangentially into a curved wall: carried on past that face until it leaves the part,
@@ -8483,9 +8494,12 @@ fn blend_uncut(
     // Booleans per edge instead of the blend
     // a run-out planned and not built leaves the blend to answer, owing PinRetry (RD110); a
     // step's defect is this call's answer
-    if let Some(made) =
-        crate::carry_on::carry_on(body, asks, opts, crate::carry_on::Route::NarrowEnd, cx)?
-    {
+    let read = cx.scratch.charged().saturating_sub(before);
+    let made = cx.metered(&mut rest, |cx| {
+        crate::carry_on::carry_on(body, asks, opts, crate::carry_on::Route::NarrowEnd, cx)
+    });
+    if let Some(mut made) = made.map_err(|e| of_the_whole(e, read))? {
+        made.done.report.work += read;
         return Ok(made);
     }
     // two edges opposite each other at a corner, with no wall in common, that the corner's closed

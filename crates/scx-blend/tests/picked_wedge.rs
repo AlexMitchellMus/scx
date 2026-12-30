@@ -953,6 +953,104 @@ fn a_wedge_is_paid_for_as_one_blend() {
     }
 }
 
+/// Names given over and over are names given once: one body, and work that grows with the names alone. Both
+/// wedges of the line are named by two asks.
+#[test]
+fn names_given_again_say_nothing_new() {
+    let body = blocks();
+    let line = edge_at(&body, LINE);
+    let all = wedges(&body, line, Across::Material);
+    let doc = Document::default();
+    let bottom = body.edge(line).unwrap().start().id();
+    let go = |n: usize| {
+        let asks = [2.0, 3.0].map(|size| round_ask(vec![line; n], size));
+        let picks = (0..n).flat_map(|_| all.iter().enumerate().map(|(i, &u)| pick(i, line, u)));
+        let end = scx_blend::EndAt {
+            edge: line,
+            vertex: bottom,
+            style: scx_blend::EndStyle::AsBefore,
+        };
+        let opts = BlendOptions {
+            wedges: picks.collect(),
+            end_at: vec![end],
+            ..BlendOptions::default()
+        };
+        let mut plain = PlainCx::new();
+        let got = blend_with(&body, &asks, &opts, &mut plain.cx(&doc));
+        let done = got.unwrap_or_else(|e| panic!("{n}: {e}")).done;
+        close(
+            vol(&done.body),
+            2000.0 - 10.0 * (area(FRAC_PI_2, 2.0, true) + area(FRAC_PI_2, 3.0, true)),
+            REL,
+            "named again",
+        );
+        assert_eq!(plain.charged(), done.report.work);
+        done.report.work
+    };
+    let (once, more, most) = (go(1), go(1024), go(4096));
+    // names: two asks of the edge and two wedges
+    let named = 4 * 4095;
+    assert!((named..4 * named).contains(&(most - once)));
+    assert_eq!((most - once) * 1023, (more - once) * 4095);
+}
+
+/// Chamfers that no pair of wedges asks to be cut one by one pay for being asked about, and count it.
+#[test]
+fn chamfers_of_ordinary_edges_pay_for_the_question() {
+    let body = block([0.0; 3], [10.0; 3]);
+    let edges = [p3(0.0, 0.0, 5.0), LINE].map(|p| edge_at(&body, p));
+    let doc = Document::default();
+    let on = |grant| {
+        let mut plain = PlainCx::with_budget(grant);
+        let asks = [chamfer_ask(edges.to_vec(), 2.0)];
+        let got = blend_with(&body, &asks, &BlendOptions::default(), &mut plain.cx(&doc));
+        (got, plain.charged())
+    };
+    let (got, charged) = on(u64::MAX);
+    let done = got.unwrap().done;
+    close(vol(&done.body), 960.0, REL, "two chamfers");
+    let work = done.report.work;
+    assert_eq!(charged, work);
+    for grant in 0..work {
+        let e = on(grant).0.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant} of {work}: {e}");
+    }
+}
+
+/// A use is found among its face's loops, and they are paid for: a wedge whose face has 40 holes.
+#[test]
+fn a_large_face_beside_a_wedge_is_paid_for() {
+    let mut body = blocks();
+    for i in 0..40 {
+        let (x, z) = (f64::from(i % 8) + 1.0, f64::from(i / 8) * 1.5 + 1.5);
+        body = cut(&body, &cylinder([x, 8.0, z], [0.0, 1.0, 0.0], 0.2, 3.0));
+    }
+    let line = edge_at(&body, LINE);
+    let face = face_at(&body, p3(5.55, 10.0, 0.5));
+    let held = body.face(face).unwrap();
+    assert!(held.loops().len() >= 41);
+    let all = wedges(&body, line, Across::Material);
+    let uses = *all
+        .iter()
+        .find(|u| u.iter().any(|f| f.face == face))
+        .unwrap();
+    let on = |grant, stop: &scx_num::budget::Stop| {
+        let mut budget = scx_num::budget::Budget::new(grant);
+        let got = wedge_faces_along(&body, line, uses, Vec3::Y, &mut budget, stop);
+        (got, budget.used())
+    };
+    let stop = scx_num::budget::Stop::new();
+    let (got, cost) = on(u64::MAX, &stop);
+    assert!(got.unwrap().contains(&(face, 1.0)));
+    assert!(cost >= (held.loops().len() + held.uses().count()) as u64);
+    assert!(on(cost, &stop).0.is_ok());
+    for grant in 0..cost {
+        assert!(on(grant, &stop).0.is_err(), "{grant} of {cost}");
+    }
+    stop.set();
+    assert!(on(u64::MAX, &stop).0.is_err());
+}
+
 /// A rod that lies on a plate shares a line with it. The wedges of material beside the line are the thin
 /// ones between the plate and the rod, whose faces leave the line the same way.
 #[test]

@@ -145,6 +145,7 @@ pub fn split_touching_edge(
 ///
 /// A face that holds the sides together at an end of the edge (the plate two posts stand on) has its loop
 /// cut in two there, as [`crate::split_vertex_fans`] cuts it, so that each side has a corner of its own.
+/// `None` too where `kept` is no use of the edge.
 ///
 /// # Errors
 ///
@@ -205,8 +206,12 @@ fn parted(
     let Some(mut pairs) = body.fins_across(&fins, side == TouchSide::Material) else {
         return Ok(None);
     };
-    let first = kept.and_then(|kept| pairs.iter().position(|p| p.contains(&kept)));
-    pairs.rotate_left(first.unwrap_or(0));
+    if let Some(kept) = kept {
+        let Some(first) = pairs.iter().position(|p| p.contains(&kept)) else {
+            return Ok(None);
+        };
+        pairs.rotate_left(first);
+    }
     if !pairs.iter().all(|&[a, b]| closes(body, a, b)) || !opens(body, e, &pairs, pay)? {
         return Ok(None);
     }
