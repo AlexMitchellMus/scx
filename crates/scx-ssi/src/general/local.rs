@@ -47,6 +47,11 @@
 //! The finer grid is not better for every pair: where two surfaces touch almost exactly, the answer
 //! depends on the frame's place at any size, and a small such pair could claim more on it than on the
 //! grid of `4s`.
+//!
+//! Nor does it end the trouble at every size. Past about 150 m the rounding at the pair's own size,
+//! over so small an angle, is near that bar by itself: a pair 2e-5 from tangent may be refused there
+//! in any frame, at the origin too, and which one is depends on the frame. Two pipes 200 m long built
+//! on the grid of `4s` in one order and are refused on this one; many more are the other way round.
 
 use std::sync::Arc;
 
