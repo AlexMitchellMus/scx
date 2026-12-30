@@ -21,22 +21,22 @@ use scx_num::vector3d::Point3;
 use crate::sc::b5::{chamfer_ask, round_ask};
 use crate::sc::{block, cut, cylinder, edge_at, frame, mm, p3, sound, union, vol, with_cx};
 
-const MODES: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
+pub(crate) const MODES: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
 /// Where a bore's seam lies, from the edge's direction: beside the edge, at the top of the run
 /// across, near it on either side, and outside the block.
-const SEAMS: [f64; 5] = [0.0, FRAC_PI_2, 1.2, 2.0, -FRAC_PI_2];
+pub(crate) const SEAMS: [f64; 5] = [0.0, FRAC_PI_2, 1.2, 2.0, -FRAC_PI_2];
 
 /// A blend's ask of some edges by its size.
-type Ask = fn(Vec<EdgeId>, f64) -> BlendAsk;
+pub(crate) type Ask = fn(Vec<EdgeId>, f64) -> BlendAsk;
 
 /// Half the gap in the edge's line at a bore of radius 5 about `y = 2`.
-fn half() -> f64 {
+pub(crate) fn half() -> f64 {
     21.0_f64.sqrt()
 }
 
 /// The block less upright bores of radius 5 about `y = 2`, at each `x` in their order, their seams
 /// `seam` round from the edge's direction.
-fn bored(at: &[f64], seam: f64) -> Brep {
+pub(crate) fn bored(at: &[f64], seam: f64) -> Brep {
     let whole = block([0.0; 3], [70.0, 25.0, 15.0]);
     at.iter().fold(whole, |b, x| {
         let to = [fmath::cos(seam), fmath::sin(seam), 0.0];
@@ -59,7 +59,7 @@ fn places(b: &Brep, e: EdgeId) -> [Point3; 3] {
 }
 
 /// The pieces of the upper front edge, left to right.
-fn pieces(b: &Brep) -> Vec<EdgeId> {
+pub(crate) fn pieces(b: &Brep) -> Vec<EdgeId> {
     let mut on: Vec<(f64, EdgeId)> = b
         .edges()
         .map(scx_brep::Edge::id)
@@ -71,7 +71,7 @@ fn pieces(b: &Brep) -> Vec<EdgeId> {
     on.into_iter().map(|x| x.1).collect()
 }
 
-fn blended(case: &str, b: &Brep, asks: &[BlendAsk], proofs: Proofs) -> Blended {
+pub(crate) fn blended(case: &str, b: &Brep, asks: &[BlendAsk], proofs: Proofs) -> Blended {
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -116,7 +116,7 @@ fn beside(round: bool, long: f64) -> f64 {
 
 /// The bored block made of its right part first and its left part after, joined at `x`, inside a
 /// bore: the names of the pieces on the right come first.
-fn right_first(b: &Brep, x: f64) -> Brep {
+pub(crate) fn right_first(b: &Brep, x: f64) -> Brep {
     let right = cut(b, &block([-50.0; 3], [50.0 + x, 150.0, 150.0]));
     let left = cut(b, &block([x, -50.0, -50.0], [100.0, 150.0, 150.0]));
     let whole = union(&right, &left);
@@ -173,6 +173,13 @@ fn itself(case: &str, b: &Brep, done: &Blended, at: [f64; 3], ends: [[f64; 3]; 2
                 changes.vertices.kept(v.id()),
                 [now.id()],
                 "{case}: the end {ends:?}"
+            );
+            let from = b.vertices().map(scx_brep::Vertex::id);
+            let from = from.filter(|v| changes.vertices.kept(*v).contains(&now.id()));
+            assert_eq!(
+                from.collect::<Vec<_>>(),
+                [v.id()],
+                "{case}: what leads to the end {ends:?}"
             );
             if let Some(origins) = changes.vertices.origins(now.id()) {
                 assert_eq!(

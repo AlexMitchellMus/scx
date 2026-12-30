@@ -2872,7 +2872,7 @@ pub(super) fn rename(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
-    pay_to_compose((&done.body, &done.changes), edges, budget, cx)?;
+    pay_to_compose((&done.body, &done.changes), (edges, &[]), budget, cx)?;
     let Some((named, changes)) = named_anew(&done.body, edges, budget, cx)? else {
         return Ok(false);
     };
@@ -2990,8 +2990,8 @@ fn held<I: Tracked>(k: &EntityChanges<I>, id: I) -> u64 {
     made.or_else(merged).unwrap_or(1) as u64
 }
 
-/// Pays for composing `changes`, which left `body`, with an edit of it that gives `edges` new names
-/// ([`Changes::then`]), before it begins: each entry of every kind and what it holds, and for each piece told
+/// Pays for composing `changes`, which left `body`, with an edit of it that gives `edges` and `faces` new
+/// names ([`Changes::then`]), before it begins: each entry of every kind and what it holds, and for each piece told
 /// of the edge or face it was cut from what sets its place among the pieces.
 ///
 /// # Errors
@@ -2999,7 +2999,7 @@ fn held<I: Tracked>(k: &EntityChanges<I>, id: I) -> u64 {
 /// A spent budget and a stop.
 pub(super) fn pay_to_compose(
     (body, changes): (&Brep, &Changes),
-    edges: &[EdgeId],
+    (edges, faces): (&[EdgeId], &[FaceId]),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<(), InsertError> {
@@ -3020,7 +3020,7 @@ pub(super) fn pay_to_compose(
         body.face(f)
             .map_or(Ok(1), |f| rim(f, Some(changes), budget, cx))
     };
-    pay_for_kind(&changes.faces, &[], face, budget, cx)
+    pay_for_kind(&changes.faces, faces, face, budget, cx)
 }
 
 /// [`pay_to_compose`] for one kind, whose `place` pays for finding what the place of one costs and gives it;
@@ -4163,8 +4163,9 @@ mod tests {
             c
         };
         for n in [8, 64, 256] {
-            let price =
-                |c: &Changes| paid(|budget, cx| pay_to_compose((&body, c), &[e], budget, cx)).1;
+            let price = |c: &Changes| {
+                paid(|budget, cx| pay_to_compose((&body, c), (&[e], &[]), budget, cx)).1
+            };
             let plain = price(&history(n, None));
             // a merge that keeps its name has no place to find
             assert_eq!(price(&history(n, Some(far))), plain + 1, "{n}");

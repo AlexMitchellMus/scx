@@ -5354,7 +5354,7 @@ pub(crate) mod tests {
 
     impl Failing<'_> {
         /// How many steps would still go first, `None` where the step has failed.
-        fn left(&self) -> Option<usize> {
+        pub(crate) fn left(&self) -> Option<usize> {
             let fails = FAILS.lock().unwrap();
             fails.get(&(key(self.stop), self.what)).copied()
         }
