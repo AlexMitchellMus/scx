@@ -53,7 +53,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::analytic::Contact;
 use scx_surface::Surface;
 
@@ -229,12 +229,11 @@ impl<'a> Sheet<'a> {
     /// Whether the piece of a net that `at` was read on (the one above a knot at `at`) holds all of the
     /// way along the tangent vector `t`, to first order: no knot on the way, whatever joins there. A
     /// closed form is one piece, and so is a procedural surface here, whose kinks are not asked.
-    // perf: a walk over the knots on the way, only for a net beside one of two crossings that a tangency
-    // stands for.
+    // perf: a search of the knots, only for a net beside one of two crossings that a tangency stands for.
     fn one_piece(&self, at: &Local, t: Vec3) -> bool {
-        if !matches!(self.surface, Surface::Nurbs(_)) {
+        let Surface::Nurbs(net) = self.surface else {
             return true;
-        }
+        };
         let step = at.in_partials(t);
         [(ParamAxis::U, at.at.x), (ParamAxis::V, at.at.y)]
             .into_iter()
@@ -243,13 +242,27 @@ impl<'a> Sheet<'a> {
                 // going down from a knot leaves the piece above it at once
                 let lo = if d < 0.0 { x + d } else { x };
                 let hi = if d < 0.0 { x.next_up() } else { x + d };
-                d == 0.0
-                    || self
-                        .surface
-                        .piece_breaks(axis, lo, hi)
-                        .is_some_and(|k| k.is_empty())
+                d == 0.0 || !breaks_between(net, axis, lo, hi)
             })
     }
+}
+
+/// Whether a knot line of `net` across `axis` lies strictly between `lo` and `hi`, or none can be told
+/// ([`Surface::piece_breaks`] lists them).
+// perf: a binary search on the net's own copy; past it, on another copy of a closed net, a walk to the first
+// line.
+fn breaks_between(net: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> bool {
+    if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+        return true;
+    }
+    let own = net.knot_vector(axis).ends();
+    if net.period(axis).is_none() || (own.0 <= lo && hi <= own.1) {
+        let knots = net.knots(axis);
+        let next = knots.get(knots.partition_point(|&k| k <= lo));
+        return next.is_some_and(|&k| k < hi);
+    }
+    net.knot_lines(axis, lo, hi)
+        .is_none_or(|mut lines| lines.next().is_some())
 }
 
 /// A surface's normal and second fundamental form at a point.

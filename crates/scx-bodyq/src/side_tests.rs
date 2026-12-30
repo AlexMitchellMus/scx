@@ -23,6 +23,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::analytic::Contact;
 use scx_surface::{Cylinder, Plane, Sphere, Surface};
 use scx_testkit::bodies::made::{block, sphere};
@@ -400,7 +401,7 @@ fn wall_with(inner: &[f64], degree: usize, z: &[f64]) -> Surface {
         })
         .collect();
     Surface::from(
-        scx_nurbs_surface::NurbsSurface::new(
+        NurbsSurface::new(
             scx_nurbs::KnotVector::new(degree, knots.clone()).unwrap(),
             scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
             scx_nurbs_surface::Net::new(z.len(), 2, points).unwrap(),
@@ -457,6 +458,47 @@ fn a_bend_that_starts_at_a_knot_says_nothing_of_the_wall_before_it() {
                     (read(&wall, &floor), read(&floor, &wall)),
                     (sides(above), sides(below)),
                     "{z:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The first knot line on the way is told as the list of them tells it, on an open net and on every copy of
+/// a closed one, also from and to a line.
+#[test]
+fn a_knot_on_the_way_is_found_as_the_list_has_it() {
+    let knots = |k: &[f64], p| scx_nurbs::KnotVector::new(p, k.to_vec()).unwrap();
+    let u = knots(&[0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0], 2);
+    let v = knots(&[0.0, 0.0, 1.0, 1.0], 1);
+    let ring = [
+        [3.0, 0.0],
+        [3.0, 3.0],
+        [0.0, 3.0],
+        [-3.0, 3.0],
+        [-3.0, 0.0],
+        [0.0, -3.0],
+        [3.0, 0.0],
+    ];
+    let points = (ring.iter())
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+        .collect();
+    let points = scx_nurbs_surface::Net::new(ring.len(), 2, points).unwrap();
+    let open = NurbsSurface::new(u, v, points, None).unwrap();
+    let closed = open.clone().with_period(ParamAxis::U).unwrap();
+    let at: Vec<f64> = (-10..=18)
+        .map(|i| 0.25 * f64::from(i))
+        .flat_map(|x| [x, x.next_up(), x.next_down()])
+        .collect();
+    for net in [open, closed] {
+        let s = Surface::from(net.clone());
+        for &lo in &at {
+            for &hi in at.iter().filter(|&&hi| lo <= hi) {
+                let listed = s.piece_breaks(ParamAxis::U, lo, hi).unwrap();
+                assert_eq!(
+                    super::breaks_between(&net, ParamAxis::U, lo, hi),
+                    !listed.is_empty(),
+                    "{lo:e} {hi:e}: {listed:?}"
                 );
             }
         }
