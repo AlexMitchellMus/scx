@@ -440,20 +440,64 @@ fn an_area_whose_table_is_left_out_is_listed_after_it() {
     assert_eq!(of(&left), [Record::Table(0), Record::NoSpliceArea(0)]);
 }
 
-/// A ply in the tables of two parts: the area would be a definition of one of them, and nothing
-/// says of which. It is left out, and neither laminate is.
+/// A ply, or a piece of one, in the tables of two parts: the area would be a definition of one of
+/// them, and nothing says of which. It is left out in either order of the tables, and also where one
+/// of them is left out: that says no more of the area's part.
 #[test]
 fn an_area_on_a_ply_of_two_parts_is_left_out() {
     let b = [sheet(0.), sheet(0.125)];
-    let mut c = plate(&b);
-    let mut second = c.tables[0].clone();
-    second.part = 1;
-    c.tables.push(second);
-    let cause = CompositeCause::NoSplicePly { area: 0 };
-    assert_eq!(left_out(&b[0], &c), [(0, Record::NoSpliceArea(0), cause)]);
-    // Two tables of one part are no such case.
-    c.tables[1].part = 0;
-    assert_eq!(left_out(&b[0], &c), []);
+    let area = (
+        0,
+        Record::NoSpliceArea(0),
+        CompositeCause::NoSplicePly { area: 0 },
+    );
+    for piece in [false, true] {
+        for owners in [[0, 1], [1, 0]] {
+            for lost in [None, Some(0), Some(1)] {
+                let mut c = plate(&b);
+                if piece {
+                    c.plies[0].pieces = vec![1];
+                    c.tables[0].sequences.truncate(1);
+                }
+                c.tables.push(c.tables[0].clone());
+                for (t, part) in c.tables.iter_mut().zip(owners) {
+                    t.part = part;
+                }
+                let mut want = Vec::new();
+                if let Some(table) = lost {
+                    // A ply table states no thickness.
+                    c.tables[table].thickness = Some(1.);
+                    let cause = CompositeCause::Mismatch { table };
+                    want.push((owners[table], Record::Table(table), cause));
+                }
+                want.push(area.clone());
+                assert_eq!(left_out(&b[0], &c), want, "{piece} {owners:?} {lost:?}");
+            }
+        }
+    }
+}
+
+/// Several tables of one part name one part: the area is written as long as one of them is.
+#[test]
+fn an_area_on_a_ply_in_two_tables_of_one_part_is_written() {
+    let b = [sheet(0.), sheet(0.125)];
+    for piece in [false, true] {
+        for lost in [None, Some(0), Some(1)] {
+            let mut c = plate(&b);
+            if piece {
+                c.plies[0].pieces = vec![1];
+                c.tables[0].sequences.truncate(1);
+            }
+            c.tables.push(c.tables[0].clone());
+            let mut want = Vec::new();
+            if let Some(table) = lost {
+                c.tables[table].thickness = Some(1.);
+                let cause = CompositeCause::Mismatch { table };
+                want.push((0, Record::Table(table), cause));
+            }
+            assert_eq!(left_out(&b[0], &c), want, "{piece} {lost:?}");
+        }
+    }
 }
 
 /// The practice does not say that the outline is closed or flat, or how many curves it is of: each

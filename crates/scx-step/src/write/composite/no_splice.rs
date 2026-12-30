@@ -19,40 +19,43 @@ pub struct PlyShapeId(pub u64);
 /// A no-splice area, which edition 4 holds. One without its ply, outline or frame is left out with
 /// a cause for each that is missing; the laminate and the other areas are written.
 ///
-/// The outline and the frame are items of one representation in the part's coordinates, as the
-/// ply's shapes are, and are written as given: the frame does not move the outline.
+/// The practice says that a shape aspect may locate the area, and not of what. This writer's own
+/// convention is an outline and a frame as the items of its representation, both in the part's
+/// coordinates as the ply's shapes are: the frame does not move the outline.
 #[derive(Clone, Debug)]
 pub struct NoSpliceArea<'a> {
     /// The area's product definition id.
     pub id: &'a str,
     /// The key of the [`PlyShape`](super::PlyShape) the area is on. A key that two shapes have
     /// names neither, also where one of them is left out of the file. A ply made of pieces and a
-    /// piece can each be named. A ply in the tables of two parts cannot: the area would be of one of
-    /// them, and nothing says of which.
+    /// piece can each be named. A ply in the tables of two parts cannot, also where one of the tables
+    /// is left out: the area would be of one of them, and nothing says of which.
     pub target: Option<PlyShapeId>,
     /// Its boundary in mm. The practice does not ask for a closed or a flat one (a ply can be
     /// curved), so neither is checked. The entity id in it is not used.
     pub outline: Option<Outline>,
-    /// The area's own frame, before any placement of the part in an assembly.
+    /// A frame that describes the area, in the part's coordinates before any placement of the part
+    /// in an assembly.
     pub frame: Option<Placement>,
 }
 
 impl Held {
     /// Checks the areas, once it is known which tables are written and before the edition is
-    /// chosen. A key counts on a ply that is left out too: leaving out one of two plies must not
-    /// move the area to the other.
+    /// chosen. A key counts on a ply that is left out too, and a part whose table is left out
+    /// counts as one that has the ply: leaving out one of two must not move the area to the other.
     pub(crate) fn check_areas(&mut self, c: &Composite<'_>) {
         if c.no_splice_areas.is_empty() {
             return;
         }
-        let parts = c.owners(|i| self.holds(i));
+        let parts = c.owners(|_| true);
+        let written = c.owners(|i| self.holds(i));
         let mut targets = BTreeMap::new();
         for (i, p) in c.plies.iter().enumerate() {
             let part = parts
                 .get(&i)
                 .copied()
                 .flatten()
-                .filter(|_| p.kind == PlyKind::Ply);
+                .filter(|_| p.kind == PlyKind::Ply && written.contains_key(&i));
             for key in p.shapes.iter().filter_map(|shape| shape.key) {
                 targets.entry(key).and_modify(|v| *v = None).or_insert(part);
             }
