@@ -237,14 +237,14 @@ impl LocalError {
             Self::Refused(_) => ErrorKind::Refused,
             Self::Unsupported(LocalCause::Move(
                 MoveUnsupported::ClipBudget { .. } | MoveUnsupported::CarryExhausted,
-            )) => ErrorKind::Exhausted,
-            Self::Unsupported(_) => ErrorKind::Unsupported,
-            Self::Defect(
+            ))
+            | Self::Defect(
                 LocalDefect::Curve(CurveError::Exhausted(_))
                 | LocalDefect::Surface(SurfaceError::Exhausted(_)),
             )
             | Self::RailProjectionExhausted(_)
             | Self::SeamProofExhausted(_) => ErrorKind::Exhausted,
+            Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Defect(LocalDefect::Pcurves(e)) => match e.kind() {
                 spent @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => spent,
                 _ => ErrorKind::Defect,
