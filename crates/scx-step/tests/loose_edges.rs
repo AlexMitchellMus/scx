@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::Stop;
@@ -25,7 +25,12 @@ use scx_step::{
 type P = [f64; 3];
 
 fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
-    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    run_in(Proofs::Prove, f)
+}
+
+fn run_in<R>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let settings = Settings::new().with_proofs(proofs);
+    let (doc, stop) = (Document::default(), Stop::new());
     let mut scratch = Scratch::default();
     f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
@@ -262,9 +267,20 @@ impl File {
             text += &format!("#{}={e};\n", k + 100);
         }
         text += "ENDSEC;\nEND-ISO-10303-21;\n";
-        let ex = scx_p21::parse(&text).unwrap().exchange;
-        run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap()
+        let proved = read_in(Proofs::Prove, &text);
+        let sampled = read_in(Proofs::Sample, &text);
+        let gist = |i: &Import| {
+            let built = i.built.iter().map(|b| (b.kind, wide(b)));
+            (built.collect::<Vec<_>>(), i.unbuilt.len())
+        };
+        assert_eq!(gist(&proved), gist(&sampled));
+        proved
     }
+}
+
+fn read_in(proofs: Proofs, text: &str) -> Import {
+    let ex = scx_p21::parse(text).unwrap().exchange;
+    run_in(proofs, |cx| import(&ex, &ReadOptions::default(), cx)).unwrap()
 }
 
 fn vol(body: &Brep) -> f64 {
@@ -322,18 +338,23 @@ fn refused(imp: &Import) -> (f64, Option<Blocked>) {
 
 /// A rod of radius 5 and height 10 whose wall and top lie `off` past its rims.
 fn rod(off: f64) -> (Import, [u64; 2]) {
+    rod_of([5.0, 10.0], off)
+}
+
+/// [`rod`], of radius `r` and height `h`.
+fn rod_of([r, h]: [f64; 2], off: f64) -> (Import, [u64; 2]) {
     let mut f = File::default();
-    let rims = [f.circle([0.0; 3], 5.0), f.circle([0.0, 0.0, 10.0], 5.0)];
-    let seam = [[5.0, 0.0, 0.0], [5.0, 0.0, 10.0]];
+    let rims = [f.circle([0.0; 3], r), f.circle([0.0, 0.0, h], r)];
+    let seam = [[r, 0.0, 0.0], [r, 0.0, h]];
     let uses = vec![
         f.used(rims[0], true),
         f.line(seam[0], seam[1]),
         f.used(rims[1], false),
         f.line(seam[1], seam[0]),
     ];
-    let wall = f.cylinder([0.0; 3], 5.0 + off);
+    let wall = f.cylinder([0.0; 3], r + off);
     let mut faces = vec![f.face(wall, true, vec![uses])];
-    for (rim, z, up) in [(rims[0], 0.0, false), (rims[1], 10.0 + off, true)] {
+    for (rim, z, up) in [(rims[0], 0.0, false), (rims[1], h + off, true)] {
         let plane = f.plane([0.0, 0.0, z], [0.0, 0.0, if up { 1.0 } else { -1.0 }]);
         let rim = f.used(rim, up);
         faces.push(f.face(plane, true, vec![vec![rim]]));
@@ -366,6 +387,21 @@ fn a_rod_farther_off_its_rims_is_refused() {
         assert!((off - 1e-9..off + 1e-5).contains(&gap), "{off}: {gap}");
         assert_eq!(blocked, None);
     }
+}
+
+/// A rod of radius 1 and 40 long, its limit 0.80. A wall 0.4 inside its rims is on a radius of 0.6 and
+/// kept, as one 0.79 outside them is. One 0.79 inside them is on a radius of 0.21: farther off than
+/// that, it says nothing of the rod any more.
+#[test]
+fn a_wall_farther_off_its_rims_than_its_own_radius_is_refused() {
+    for off in [-0.4, 0.79] {
+        let (imp, rims) = rod_of([1.0, 40.0], off);
+        let named: Vec<u64> = wide(solid(&imp)).iter().map(|n| n.0).collect();
+        assert_eq!(named, rims, "{off}");
+    }
+    let (gap, blocked) = refused(&rod_of([1.0, 40.0], -0.79).0);
+    assert!((0.79 - 1e-9..0.79 + 1e-5).contains(&gap), "{gap}");
+    assert_eq!(blocked, None);
 }
 
 /// A plate 20 x 20 with a side `off` its four edges: 0.3 thick, two of them are shorter than a gap
@@ -723,4 +759,65 @@ fn two_halves_of_shifted_balls_are_not_joined() {
     let (gap, blocked) = refused(&f.read(&faces, true));
     assert!((0.099..0.1001).contains(&gap), "{gap}");
     assert_eq!(blocked, None);
+}
+
+/// A rod of radius 2 and 200 long whose lower half is written on a cylinder of 1 about the same
+/// axis, the two flat steps between the halves left out. The step of 1 is well within a fiftieth of
+/// the size (4.0), but the two round walls are 1 apart all the way round and are not joined.
+#[test]
+fn a_rod_of_two_radii_without_its_steps_is_not_joined() {
+    let mut f = File::default();
+    let up = [0.0, 0.0, 1.0];
+    let ends = [0.0, 200.0].map(|z| ([2.0, 0.0, z], [0.0, 0.0, z], [-2.0, 0.0, z]));
+    let upper = ends.map(|(a, c, b)| f.arc([a, c, b], 2.0, up));
+    let lower = ends.map(|(a, c, b)| f.arc([b, c, a], 2.0, up));
+    let mut faces = Vec::new();
+    for (k, z) in [(0, -1.0), (1, 1.0)] {
+        let plane = f.plane(ends[k].1, [0.0, 0.0, z]);
+        let arcs = if k == 0 {
+            [lower[k], upper[k]]
+        } else {
+            [upper[k], lower[k]]
+        };
+        let uses = arcs.map(|a| f.used(a, k == 1)).to_vec();
+        faces.push(f.face(plane, true, vec![uses]));
+    }
+    let (right, left) = ((ends[0].0, ends[1].0), (ends[0].2, ends[1].2));
+    for (arcs, radius, from, to) in [(upper, 2.0, right, left), (lower, 1.0, left, right)] {
+        let wall = f.cylinder([0.0; 3], radius);
+        let uses = vec![
+            f.used(arcs[0], true),
+            f.line(to.0, to.1),
+            f.used(arcs[1], false),
+            f.line(from.1, from.0),
+        ];
+        faces.push(f.face(wall, true, vec![uses]));
+    }
+    let (gap, blocked) = refused(&f.read(&faces, true));
+    assert!((1.0 - 1e-9..1.0 + 1e-5).contains(&gap), "{gap}");
+    assert_eq!(blocked, None);
+}
+
+/// A rod read with a gap and written comes back with the same gap, edge by edge, and the same
+/// volume.
+#[test]
+fn a_solid_with_a_wide_gap_is_written_and_read_again() {
+    use scx_step::write::{Body, WriteOptions, write_bodies};
+    let (imp, _) = rod(0.2);
+    let b = solid(&imp);
+    let written = run(|cx| {
+        write_bodies(
+            "rod",
+            &[Body::new("rod", &b.body)],
+            &WriteOptions::default(),
+            cx,
+        )
+        .unwrap()
+    });
+    let again = read_in(Proofs::Prove, &written.into_parts().0.text);
+    let c = solid(&again);
+    let gaps = |b: &Built| wide(b).iter().map(|n| n.1).collect::<Vec<_>>();
+    assert_eq!(gaps(c), gaps(b));
+    let (v, w) = (vol(&b.body), vol(&c.body));
+    assert!((v - w).abs() < 1e-9 * v, "{v} {w}");
 }
