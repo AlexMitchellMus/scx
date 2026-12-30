@@ -41,6 +41,14 @@ them.
   in a plane that is turned against the part's axes. When that changes the
   rebuilt body, or the profile cannot be verified, the ordinary body goes out and
   `Omitted::Sweep` gives the reason. No sweep is requested by default.
+- For a body made by a tree with operations, or a copy, ask for
+  `WriteOptions::with_tree(part, body, Tree { source, exchange, context })` with the same three
+  values as for a sweep. The operations go out as one `CSG_SOLID` whose tree has a `BOOLEAN_RESULT`
+  for each, a copy as a `SOLID_REPLICA`. A node several operations use is written once. The writer
+  does all operations again and applies the same boundary check, within the limits of the read
+  and the budget of the body. A tree with a solid given by its faces or a swept disc in it, and the copy
+  of a copy, keep their faces: `Omitted::Tree` names the entity. The last request made for a body
+  replaces the others.
 - A face that winds round its surface for more than a whole turn, such as the cylinder of a thread, is
   written in pieces of at most half a turn, and the edges its cuts cross in parts. The body in memory
   is not changed. A reader finds the pieces as faces of their own, and this crate's reader keeps them

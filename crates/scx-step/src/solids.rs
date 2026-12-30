@@ -58,7 +58,7 @@ pub(crate) use area::ahead;
 use disc::Disc;
 use touch::{Axis, Near, Touch};
 use tree::Count;
-pub(crate) use tree::{ByFaces, ENTRIES, Met};
+pub(crate) use tree::{ByFaces, ENTRIES, Listed, Met};
 pub use tree::{MAX_TREE_DEPTH, MAX_TREE_NODES, MAX_TREE_WORK};
 
 /// What a body is planned as: what it is, and its shells.
@@ -322,6 +322,63 @@ pub(crate) fn rebuild_sweep(
     }
     let (body, notes) = made(ex, id, plan, &context, cx, work).ok()?;
     notes.is_empty().then_some(body)
+}
+
+/// The nodes of the tree or the copy `source`, each after those it is made of, on what is left of
+/// `work`. As in [`sweep_profile`] a trial is one more read of the file, which pays for all that it
+/// looks at before it does.
+pub(crate) fn listed(
+    ex: &Exchange,
+    source: SourceSolid,
+    context: &Resolved,
+    cx: &Cx<'_>,
+    work: &mut Budget,
+) -> Option<Vec<Listed>> {
+    // The first look-up would go through the whole file and sort it, unpaid and unstopped.
+    if !ex.sections.is_indexed() {
+        return None;
+    }
+    let solid = Reader::new(ex, context.units).solid(source.entity).ok()?;
+    if solid != source.solid {
+        return None;
+    }
+    let mut met = Met::default();
+    let stopped = || cx.stop.is_set();
+    let mut count = Count::for_build(source.entity, &mut met, &stopped, work);
+    ahead(ex, source.entity, &mut |entries| count.charge(entries)).ok()?;
+    tree::listed(ex, source.entity, context, &mut count).ok()
+}
+
+/// Rebuild the writer's candidate tree or copy in the output context, just as on import. It has no
+/// solid by its faces.
+pub(crate) fn rebuild_tree(
+    ex: &Exchange,
+    id: u64,
+    uncertainty: f64,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+) -> Option<Brep> {
+    let units = Some(scx_p21::units::Units::default());
+    let mut context = crate::units::resolve(ex, None, units).ok()?;
+    context.uncertainty = crate::Uncertainty::Stated(uncertainty);
+    let body = ImportedBody {
+        entity: id,
+        number: ImportedBody::UNNUMBERED,
+        name: String::new(),
+        kind: SolidOrSheet::Solid,
+        representation: None,
+        context,
+        shells: Vec::new(),
+        proved_to: crate::ProvedTo::default(),
+    };
+    let stopped = || cx.stop.is_set();
+    let mut met = Met::default();
+    let mut count = Count::for_build(id, &mut met, &stopped, work);
+    ahead(ex, id, &mut |entries| count.charge(entries)).ok()?;
+    let tree = tree::read_again(ex, &body, &stopped, work).ok()?.priced();
+    let by_faces: ByFaces = |ex, body, cx, _| crate::build(ex, body, cx);
+    let (made, parts) = tree::build(ex, &body, tree, by_faces, cx, work).ok()?;
+    parts.notes.is_empty().then_some(made)
 }
 
 /// Rebuild the writer's candidate primitive by the same rules as an import. Its records
