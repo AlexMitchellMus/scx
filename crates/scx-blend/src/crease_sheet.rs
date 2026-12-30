@@ -82,7 +82,8 @@ use scx_bodyq::PointClass;
 use scx_boolean::{BooleanError, Cut as BoolCut, Tool, imprint_curves, split_faces};
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Merge, Operand, Origin, UvSide, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Merge, Operand, Origin, Origins, UvSide,
+    VertexId,
 };
 use scx_curve::{Curve, Curve2, Inversion, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -112,6 +113,7 @@ mod spent_wall;
 
 use even_rail::{EvenRail, Rail};
 use spent_wall::{FloorFoot, SpentWall};
+use touching::step;
 
 /// The intervals of each run's reach it is marched at to find its swaps (as the crease trim's
 /// first stations).
@@ -610,12 +612,13 @@ impl CreaseSheet {
         }
         // each kept piece with the sheet face it is of: a face cut keeps its id among its
         // pieces, one not cut is its own piece
+        let dropped: BTreeSet<FaceId> = gone.iter().copied().collect();
         let mut of = Vec::new();
         for (i, sf) in self.faces.iter().enumerate() {
             let split = changes.faces.split_of(sf.face);
             let all =
                 split.map_or_else(|| core::slice::from_ref(&sf.face), |s| s.pieces.as_slice());
-            of.extend(all.iter().filter(|p| !gone.contains(p)).map(|&p| (p, i)));
+            of.extend(all.iter().filter(|p| !dropped.contains(p)).map(|&p| (p, i)));
         }
         let kept = if gone.is_empty() {
             pieces
@@ -740,7 +743,10 @@ impl CreaseSheet {
         cx: &mut Cx<'_>,
     ) -> Result<Option<Vec<(EdgeId, Lies)>>, InsertError> {
         let tol = cx.doc.resolution().approx().mm();
-        let faces = body_faces(body);
+        let mut sheet_face = BTreeMap::new();
+        for &(p, i) in of {
+            sheet_face.entry(p).or_insert(i);
+        }
         let walls = Operand::from_raw(1);
         let mut on = Vec::new();
         for e in kept.edges() {
@@ -795,11 +801,7 @@ impl CreaseSheet {
                 (None, true) => {}
             }
             // a rail's stretch: on one of its piece's supports
-            let Some(sf) = of
-                .iter()
-                .find(|&&(p, _)| p == fin.face)
-                .and_then(|&(_, i)| self.faces.get(i))
-            else {
+            let Some(sf) = (sheet_face.get(&fin.face)).and_then(|&i| self.faces.get(i)) else {
                 return Ok(None);
             };
             // a step's own side is the body's edge it runs on past (row PF7501)
@@ -822,7 +824,7 @@ impl CreaseSheet {
                     Some(w) if w.wall == s => (w.floor, cx.doc.resolution().zone().mm()),
                     _ => (s, tol),
                 };
-                let Some((_, surface)) = faces.iter().find(|(g, _)| *g == s) else {
+                let Some(surface) = body.face(s).map(scx_brep::Face::surface) else {
                     return Ok(None);
                 };
                 let inv = match surface.invert(mid, None, None, budget, cx.stop) {
@@ -1035,13 +1037,6 @@ fn runs_along(
     Ok(true)
 }
 
-/// Each face of `body` with its surface.
-fn body_faces(body: &Brep) -> Vec<(FaceId, Surface)> {
-    body.faces()
-        .map(|f| (f.id(), f.surface().clone()))
-        .collect()
-}
-
 /// The pieces of a [`CreaseSheet`] in the body's material ([`CreaseSheet::inside`]).
 #[derive(Debug, Clone)]
 pub struct Inside {
@@ -1178,16 +1173,16 @@ impl Inside {
         // the stitch as an edit of the imprinted body: the lamina's pieces (operand 1) made
         // along their links' edges, the rest of it new; what the take-off removed, removed
         // (a step's along its wall)
+        let mut sheet_face = BTreeMap::new();
+        for &(p, i) in &self.of {
+            sheet_face.entry(p).or_insert(i);
+        }
         let piece_of = |f: FaceId| {
-            self.of
-                .iter()
-                .find(|&&(p, _)| p == f)
-                .and_then(|&(_, i)| sheet.faces.get(i))
-                .map(|s| {
-                    s.step
-                        .as_ref()
-                        .map_or(Origin::Edge(s.edge), |t| Origin::Face(t.wall))
-                })
+            (sheet_face.get(&f).and_then(|&i| sheet.faces.get(i))).map(|s| {
+                s.step
+                    .as_ref()
+                    .map_or(Origin::Edge(s.edge), |t| Origin::Face(t.wall))
+            })
         };
         let mut stitched = done.changes;
         // each step's pieces, by the face each is now: every one of them, or no trim
@@ -1208,20 +1203,23 @@ impl Inside {
         of_the_body(&mut stitched, piece_of);
         let result = &done.body;
         let ib = &imprint.body;
+        let removed: BTreeSet<FaceId> = stitched.faces.removed.iter().copied().collect();
         let mut faces: Vec<FaceId> = ib
             .faces()
             .map(scx_brep::Face::id)
-            .filter(|f| result.face(*f).is_none() && !stitched.faces.removed.contains(f))
+            .filter(|f| result.face(*f).is_none() && !removed.contains(f))
             .collect();
+        let removed: BTreeSet<EdgeId> = stitched.edges.removed.iter().copied().collect();
         let mut edges: Vec<EdgeId> = ib
             .edges()
             .map(scx_brep::Edge::id)
-            .filter(|e| result.edge(*e).is_none() && !stitched.edges.removed.contains(e))
+            .filter(|e| result.edge(*e).is_none() && !removed.contains(e))
             .collect();
+        let removed: BTreeSet<VertexId> = stitched.vertices.removed.iter().copied().collect();
         let mut vertices: Vec<VertexId> = ib
             .vertices()
             .map(scx_brep::Vertex::id)
-            .filter(|v| result.vertex(*v).is_none() && !stitched.vertices.removed.contains(v))
+            .filter(|v| result.vertex(*v).is_none() && !removed.contains(v))
             .collect();
         stitched.faces.removed.append(&mut faces);
         stitched.edges.removed.append(&mut edges);
@@ -1256,7 +1254,7 @@ impl Inside {
             Share::One => budget,
         };
         let body = &cut.body;
-        let mut by_face: Vec<(FaceId, Vec<BoolCut>)> = Vec::new();
+        let mut by_face: BTreeMap<FaceId, Vec<BoolCut>> = BTreeMap::new();
         for (e, lies) in &self.on {
             if matches!(lies, Lies::Section(_) | Lies::Along(_)) {
                 continue;
@@ -1272,10 +1270,7 @@ impl Inside {
             };
             for &f in faces {
                 let cut = BoolCut::over(curve.clone(), *interval);
-                match by_face.iter_mut().find(|(g, _)| *g == f) {
-                    Some((_, cuts)) => cuts.push(cut),
-                    None => by_face.push((f, vec![cut])),
-                }
+                by_face.entry(f).or_default().push(cut);
             }
         }
         // a planar support at a section end, cut from the vertex to the end of the lamina's
@@ -1310,12 +1305,8 @@ impl Inside {
                 return Ok(None);
             };
             let leg = BoolCut::over(Curve::Line(line), over);
-            match by_face.iter_mut().find(|(g, _)| *g == f) {
-                Some((_, cuts)) => cuts.push(leg),
-                None => by_face.push((f, vec![leg])),
-            }
+            by_face.entry(f).or_default().push(leg);
         }
-        by_face.sort_by_key(|(f, _)| *f);
         let mut out = body.clone();
         let mut changes: Option<Changes> = Some(cut.changes.clone());
         let mut edges: Vec<EdgeId> = cut.edges.clone();
@@ -1370,7 +1361,7 @@ impl Inside {
                     .map(|(e, _)| *e),
             );
             // the stretches of the face's own edges that a cut runs along stand as its imprint
-            budget.charge(edges.len() as u64)?;
+            budget.charge(edges.len() as u64 + chain.len() as u64)?;
             let mut taken: BTreeSet<EdgeId> = edges.iter().copied().collect();
             for lp in out.face(f).into_iter().flat_map(scx_brep::Face::loops) {
                 for u in lp.uses() {
@@ -1550,11 +1541,28 @@ impl Inside {
     /// keeps one.
     #[must_use]
     pub fn bare_edge(&self, sheet: &CreaseSheet) -> Option<EdgeId> {
-        sheet.rounds().map(SheetFace::edge).find(|&e| {
-            !self.of.iter().any(|&(_, i)| {
-                (sheet.faces.get(i)).is_some_and(|f| f.edge == e && f.step.is_none())
-            })
-        })
+        let Ok(bare) = self.bare_edge_by(sheet, || Ok::<(), core::convert::Infallible>(()));
+        bare
+    }
+
+    /// [`Self::bare_edge`], `charge` called before each piece and each round is read.
+    fn bare_edge_by<E>(
+        &self,
+        sheet: &CreaseSheet,
+        mut charge: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<EdgeId>, E> {
+        let mut kept = BTreeSet::new();
+        for &(_, i) in &self.of {
+            charge()?;
+            kept.extend((sheet.faces.get(i).filter(|f| f.step.is_none())).map(SheetFace::edge));
+        }
+        for e in sheet.rounds().map(SheetFace::edge) {
+            charge()?;
+            if !kept.contains(&e) {
+                return Ok(Some(e));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -1621,37 +1629,29 @@ impl Imprint {
     /// `openings` go with them: the floor's pieces over a wall already taken out.
     fn taken_off(&self, openings: &[FaceId], cx: &Cx<'_>) -> Option<Brep> {
         let b = &self.body;
-        let mut gone: Vec<FaceId> = openings.to_vec();
-        gone.sort_unstable();
-        gone.dedup();
-        let mut front: Vec<FaceId> = gone.clone();
+        let imprint: BTreeSet<EdgeId> = self.edges.iter().copied().collect();
+        let mut gone: BTreeSet<FaceId> = openings.iter().copied().collect();
+        let mut front: Vec<FaceId> = gone.iter().copied().collect();
         for &e in &self.chain {
-            for fin in b.edge(e)?.fins() {
-                if !gone.contains(&fin.face) {
-                    gone.push(fin.face);
-                    front.push(fin.face);
-                }
-            }
+            let beside = b.edge(e)?.fins().map(|fin| fin.face);
+            front.extend(beside.filter(|&f| gone.insert(f)));
         }
         while let Some(f) = front.pop() {
             for lp in b.face(f)?.loops() {
                 for u in lp.uses() {
                     let e = u.record().edge;
-                    if self.edges.contains(&e) {
+                    if imprint.contains(&e) {
                         continue;
                     }
-                    for fin in b.edge(e)?.fins() {
-                        if !gone.contains(&fin.face) {
-                            gone.push(fin.face);
-                            front.push(fin.face);
-                        }
-                    }
+                    let beside = b.edge(e)?.fins().map(|fin| fin.face);
+                    front.extend(beside.filter(|&f| gone.insert(f)));
                 }
             }
         }
         if gone.is_empty() || gone.len() >= b.faces().count() {
             return None;
         }
+        let gone: Vec<FaceId> = gone.into_iter().collect();
         b.without_faces(&gone, cx.doc).ok()
     }
 }
@@ -1767,36 +1767,36 @@ fn trimmed_in(
     (share, budget): (Share, &mut Budget),
     cx: &mut Cx<'_>,
 ) -> Result<Option<Creased>, InsertError> {
+    let mut own = cx.budget();
+    let own = &mut *own;
     let Some(inside) = sheet.inside_on(body, (share, &mut *budget), cx)? else {
         return Ok(None);
     };
-    if inside.bare_edge(sheet).is_some() {
+    let stop = cx.stop;
+    let paid = match share {
+        Share::Apart => &mut *own,
+        Share::One => &mut *budget,
+    };
+    if (inside.bare_edge_by(sheet, || step(paid, stop))?).is_some() {
         return Ok(None);
     }
-    let Some(sewn) = inside.sewn_into(sheet, body, (share, budget), cx)? else {
+    let Some(sewn) = inside.sewn_into(sheet, body, (share, &mut *budget), cx)? else {
         return Ok(None);
     };
     let Some((done, changes)) = steps_merged(sewn, sheet, cx)? else {
         return Ok(None);
     };
+    let paid = match share {
+        Share::Apart => own,
+        Share::One => budget,
+    };
     let mut made = Vec::new();
-    for (f, os) in &changes.faces.created {
-        let Some(edge) = os.iter().find_map(|o| match *o {
-            Origin::Edge(e) => Some(e),
-            _ => None,
-        }) else {
-            continue;
-        };
-        // the piece's blend: the first sheet face of that edge whose piece it is
-        let of = |s: &SheetFace| s.edge == edge && s.step.is_none();
-        let Some((i, s)) = sheet.faces.iter().enumerate().find(|(_, s)| of(s)) else {
-            continue;
-        };
-        let Some(blend) = sheet.blends.get(i) else {
+    for (f, edge, i) in made_of(&sheet.faces, &changes.faces.created, paid, stop)? {
+        let (Some(s), Some(blend)) = (sheet.faces.get(i), sheet.blends.get(i)) else {
             return Ok(None);
         };
         made.push(MadeFace {
-            face: *f,
+            face: f,
             edge,
             chain: s.chain,
             ask: s.ask,
@@ -1818,6 +1818,39 @@ fn trimmed_in(
         return Ok(None);
     };
     Ok(Some((done, changes, made, Vec::new())))
+}
+
+/// Each of the faces `created` along an edge a round of `faces` is of, with that edge and the place of the
+/// first such round: whose piece it is. A step a sheet face, a face made and an origin of it.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn made_of(
+    faces: &[SheetFace],
+    created: &[(FaceId, Origins)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(FaceId, EdgeId, usize)>, InsertError> {
+    let mut first: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    for (i, s) in faces.iter().enumerate() {
+        step(budget, stop)?;
+        if s.step.is_none() {
+            first.entry(s.edge).or_insert(i);
+        }
+    }
+    let mut made = Vec::new();
+    for (f, origins) in created {
+        step(budget, stop)?;
+        for o in origins {
+            step(budget, stop)?;
+            if let Origin::Edge(e) = *o {
+                made.extend(first.get(&e).map(|&i| (*f, e, i)));
+                break;
+            }
+        }
+    }
+    Ok(made)
 }
 
 /// Whether the sampled held chamfer of `body`'s face `f` turns back somewhere over the part of
@@ -2058,10 +2091,9 @@ fn recorded_sampled(
 ) -> Result<Option<Brep>, InsertError> {
     let mut rests = None;
     let mut far = 0.0_f64;
-    for s in sheet
-        .rounds()
-        .filter(|s| made.iter().any(|m| m.edge == s.edge))
-    {
+    let along: BTreeSet<EdgeId> = made.iter().map(|m| m.edge).collect();
+    for s in sheet.rounds().filter(|s| along.contains(&s.edge)) {
+        cx.stop.check()?;
         if let Some(b) = s.basis {
             rests = Some(b);
             far = far.max(s.bound + gap);
@@ -3081,6 +3113,7 @@ fn of_the_body(stitched: &mut Changes, piece_of: impl Fn(FaceId) -> Option<Origi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::touching_rims::tests::paid_and_polled;
     use scx_num::vector3d::Vec3;
     use scx_nurbs::{KnotVector, NurbsCurve};
 
@@ -3252,18 +3285,10 @@ mod tests {
         assert_eq!(faces.iter().filter(|&&g| in_plane(g)).count(), 1);
     }
 
-    /// Step 3 (the pin's "a blended edge whose blend keeps no face in the body"): a link
-    /// whose sheet faces keep no piece is named, the first in chain order; one piece of
-    /// any of its faces is enough.
-    #[test]
-    fn a_link_with_no_piece_kept_is_named_bare() {
-        let empty = scx_brep::Draft::new()
-            .finish(&scx_brep::Document::default())
-            .unwrap_or_else(|_| unreachable!("an empty body finishes"))
-            .0;
-        let (e0, e1) = (EdgeId::from_raw(3), EdgeId::from_raw(7));
-        let face = |k: u32, edge: EdgeId| SheetFace {
-            face: FaceId::from_raw(k),
+    /// A convex sheet of no geometry: a round of each of `edges`, in turn.
+    fn rounds_of(edges: &[EdgeId]) -> CreaseSheet {
+        let face = |(k, &edge): (usize, &EdgeId)| SheetFace {
+            face: FaceId::from_raw(k as u32),
             edge,
             faces: [FaceId::from_raw(20), FaceId::from_raw(21)],
             over: [0.0, 1.0],
@@ -3273,9 +3298,9 @@ mod tests {
             ask: 0,
             step: None,
         };
-        let sheet = CreaseSheet {
-            body: empty.clone(),
-            faces: vec![face(0, e0), face(1, e1), face(2, e1)],
+        CreaseSheet {
+            body: nothing(),
+            faces: edges.iter().enumerate().map(face).collect(),
             bend: Bend::Convex,
             ends: Vec::new(),
             curved: Vec::new(),
@@ -3284,12 +3309,104 @@ mod tests {
             spent: None,
             filled: None,
             stops: false,
-        };
-        let inside = |of: Vec<(FaceId, usize)>| Inside {
-            body: empty.clone(),
+        }
+    }
+
+    fn nothing() -> Brep {
+        let made = scx_brep::Draft::new().finish(&scx_brep::Document::default());
+        made.unwrap_or_else(|_| unreachable!("an empty body finishes"))
+            .0
+    }
+
+    fn inside(of: Vec<(FaceId, usize)>) -> Inside {
+        Inside {
+            body: nothing(),
             of,
             on: Vec::new(),
-        };
+        }
+    }
+
+    /// Whether every edge keeps a piece is told in a step a piece and a round, however many: the last
+    /// round's missing piece too, twice as many at twice the cost.
+    #[test]
+    fn a_bare_edge_is_looked_for_in_one_pass() {
+        for n in [500, 1_000] {
+            let edges: Vec<EdgeId> = (0..n as u32).map(EdgeId::from_raw).collect();
+            let sheet = rounds_of(&edges);
+            // the pieces of the last rounds first
+            let all: Vec<(FaceId, usize)> = (0..n)
+                .rev()
+                .map(|i| (FaceId::from_raw(i as u32), i))
+                .collect();
+            for (of, bare) in [(&all[..], None), (&all[1..], edges.last().copied())] {
+                let inside = inside(of.to_vec());
+                let cost = paid_and_polled(&|budget, stop| {
+                    let told = inside.bare_edge_by(&sheet, || step(budget, stop));
+                    assert_eq!(told.map_err(|e| e.kind())?, bare);
+                    Ok(())
+                });
+                assert_eq!(cost, (of.len() + n) as u64);
+                assert_eq!(inside.bare_edge(&sheet), bare);
+            }
+        }
+    }
+
+    /// The faces made are matched with their rounds in a step a round, a face and an origin read, the last
+    /// with no round of its own or not: twice as many at twice the cost. Of two rounds of one edge the
+    /// first is taken, and the first of a face's edges alone counts.
+    #[test]
+    fn the_faces_made_are_matched_in_one_pass() {
+        let (e, f) = (EdgeId::from_raw, FaceId::from_raw);
+        for n in [500_u32, 1_000] {
+            let edges: Vec<EdgeId> = (0..n).map(e).collect();
+            let of = |k: u32| Origins::new(vec![Origin::Face(f(k)), Origin::Edge(e(k))]);
+            for last in [0, n] {
+                // the last round's face first; the last face is of the first round, or of none
+                let mut created: Vec<_> = (1..n).rev().map(|k| (f(k), of(k))).collect();
+                created.push((f(n), of(last)));
+                let read: usize = (created.iter())
+                    .map(|(_, os)| {
+                        1 + os
+                            .iter()
+                            .take_while(|o| !matches!(o, Origin::Edge(_)))
+                            .count()
+                    })
+                    .sum();
+                let sheet = rounds_of(&edges);
+                let cost = paid_and_polled(&|budget, stop| {
+                    let made = made_of(&sheet.faces, &created, budget, stop);
+                    let made = made.map_err(|e| e.kind())?;
+                    assert_eq!(made.len(), n as usize - usize::from(last == n));
+                    assert_eq!(made[0], (f(n - 1), e(n - 1), n as usize - 1));
+                    Ok(())
+                });
+                assert_eq!(cost, u64::from(n) * 2 + read as u64);
+            }
+        }
+        let sheet = rounds_of(&[e(3), e(7), e(7)]);
+        let created = [
+            (f(4), Origins::new(vec![Origin::Edge(e(7))])),
+            (
+                f(5),
+                Origins::new(vec![Origin::Edge(e(5)), Origin::Edge(e(7))]),
+            ),
+        ];
+        let made = made_of(
+            &sheet.faces,
+            &created,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert_eq!(made.unwrap(), vec![(f(4), e(7), 1)]);
+    }
+
+    /// Step 3 (the pin's "a blended edge whose blend keeps no face in the body"): a link
+    /// whose sheet faces keep no piece is named, the first in chain order; one piece of
+    /// any of its faces is enough.
+    #[test]
+    fn a_link_with_no_piece_kept_is_named_bare() {
+        let (e0, e1) = (EdgeId::from_raw(3), EdgeId::from_raw(7));
+        let sheet = rounds_of(&[e0, e1, e1]);
         let f = FaceId::from_raw;
         assert_eq!(inside(vec![]).bare_edge(&sheet), Some(e0));
         assert_eq!(inside(vec![(f(0), 0)]).bare_edge(&sheet), Some(e1));

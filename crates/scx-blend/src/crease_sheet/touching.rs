@@ -91,7 +91,7 @@ struct Ring {
 /// # Errors
 ///
 /// A spent budget or a stop.
-fn step(budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
+pub(super) fn step(budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
     steps(1, budget, stop)
 }
 
