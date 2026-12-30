@@ -486,6 +486,7 @@ mod rim_middle_over_round;
 mod rim_near_axis;
 mod rim_onto_spline_round;
 mod rim_over_corner;
+mod rim_over_shallow_step;
 mod rim_over_smooth_circle;
 mod rim_ring_on_nurbs;
 mod rim_roll_at_plate_corner;
