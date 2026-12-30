@@ -26,6 +26,15 @@ pub(in crate::trace) fn sets_the_stop(stop: &Stop, used: u64) {
     }
 }
 
+/// What `run` answers with a stop that is set once `at` units are spent.
+pub(in crate::trace) fn stopped_at<T>(at: u64, run: impl FnOnce(&Stop) -> T) -> T {
+    let stop = Stop::new();
+    STOPS.lock().unwrap().insert(key(&stop), at);
+    let out = run(&stop);
+    STOPS.lock().unwrap().remove(&key(&stop));
+    out
+}
+
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }

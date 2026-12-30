@@ -53,6 +53,7 @@ use crate::unroll;
 
 mod ball_regular;
 mod centre;
+mod dips;
 mod end_ball;
 mod joined_run;
 mod neighbour;
@@ -4063,11 +4064,13 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
     };
     // row PF2664: a lone edge starts a quarter in only where its middle's foot is off its
     // face by more than the tolerance; row PF5487: at a corner of the blend, or where the
-    // foot is behind a curved end face at one of its ends ([`off_past_an_end`])
+    // foot is behind a curved end face at one of its ends ([`off_past_an_end`]); row PF12016: where
+    // a held chamfer is off over a smooth edge between two places on its faces ([`over_and_back`])
     let lone_off = match &middle {
         Err(TraceError::StartsOutside { face, .. }) if lone(n, ask.joins) => {
-            (ask.cornered || off_past_an_end(ask, *face, budget)?)
-                && !middle_on_boundary(ask, *face, budget)?
+            ((ask.cornered || off_past_an_end(ask, *face, budget)?)
+                && !middle_on_boundary(ask, *face, budget)?)
+                || over_and_back(ask, *face, budget)?
         }
         _ => false,
     };
@@ -5073,9 +5076,49 @@ fn off_over_smooth(
         return Ok(false);
     };
     match edge_within(ask.body, face, foot, f64::INFINITY, budget, ask.stop)? {
-        Some(x) if !ask.e.covers(x) => crate::chain::smooth_seam(ask.body, x, budget, ask.stop),
+        Some(x) if !ask.e.covers(x) => {
+            match crate::chain::smooth_seam(ask.body, x, budget, ask.stop) {
+                // a sheet's own boundary: nothing to roll over
+                Err(TraceError::NotTwoFaces { .. }) => Ok(false),
+                r => r,
+            }
+        }
         _ => Ok(false),
     }
+}
+
+/// Row `PF12016`: whether a chamfer held from a lone edge is off a face over a smooth edge at the
+/// edge's middle ([`off_over_smooth`]) and stands on both its faces a quarter in from either end
+/// ([`lone_starts`]): it runs over that edge and back. A round's run starts at an end then
+/// ([`end_on_faces`]); a chamfer's is dropped there, as off the first face it asks about
+/// (`marched_with` in [`run`], row PF11284), so both faces are asked, `face` first.
+fn over_and_back(
+    ask: &LinkAsk<'_, '_>,
+    face: FaceId,
+    budget: &mut Budget,
+) -> Result<bool, TraceError> {
+    if !ask.size.held_law(ask.section) {
+        return Ok(false);
+    }
+    let Some(faces) = ask.m.reading.as_ref().ok().map(|r| r.faces) else {
+        return Ok(false);
+    };
+    let other = faces.into_iter().find(|f| *f != face);
+    if !off_over_smooth(ask, face, budget)?
+        && !other.map_or(Ok(false), |f| off_over_smooth(ask, f, budget))?
+    {
+        return Ok(false);
+    }
+    let (_, tv) = ask.e.curve(ask.body)?;
+    for t in lone_starts(tv) {
+        budget.charge(1)?;
+        match ask.run_with::<FirstStation>(Some(t), false, [None; 2], false, budget) {
+            Ok(()) => {}
+            Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+            Err(_) => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 /// Whether a link is a chain of one open edge (row `PF2602`): no join at either end.
@@ -5092,7 +5135,8 @@ fn lone(n: usize, joins: [Option<VertexId>; 2]) -> bool {
 /// at both quarters stays off ([`crate::Overflow::Off`]); the ends themselves are not tried,
 /// as at an open end of a longer chain (`starts`). Only a lone edge ending at a corner of the
 /// blend ([`Chain::is_cornered`]), or whose middle's foot is behind a curved end face at one
-/// of its ends (row PF5487, [`off_past_an_end`]), starts so: a lone edge whose two ends run
+/// of its ends (row PF5487, [`off_past_an_end`]), or a chamfer off over a smooth edge between
+/// (row PF12016, a plate's edge over the round at a boss's foot), starts so: a lone edge whose two ends run
 /// out keeps the plan past the face, which builds the #851 arc round alone at the wall's full height (r
 /// 10, `851-fillet-arc-top-edge-full-wall-height`) where the quarter's run-out end refuses
 /// it, and refuses the rounds too large for the cone wall and the open seam's boss at main's
@@ -11230,7 +11274,7 @@ fn far_edge_samples(
 
 /// Row `PF3798`: whether `foot`, the foot on `reading.faces[k]` that the face's region tells
 /// outside, lies within the tracer's tolerance of an edge of that face that runs on smoothly
-/// into the face beyond ([`neighbour::smooth_neighbours`]), so on the face. There the ball
+/// into the face beyond ([`neighbour::is_smooth_seam`]), so on the face. There the ball
 /// touches the face beyond at the same point with the same normal, and the side is on its
 /// face, not rolled over: the pin's `tangent_rollover_supports` rolls a side over a smooth
 /// far edge only where its contact lies past that edge by more than the body's tolerance.
@@ -11256,8 +11300,7 @@ fn on_smooth_seam(
     let Some(seam) = edge_within(tracer.body, face, foot, tracer.tol, budget, stop)? else {
         return Ok(false);
     };
-    let smooth = neighbour::smooth_neighbours(tracer, face, other, budget, stop)?;
-    Ok(smooth.iter().any(|(e, _)| *e == seam))
+    neighbour::is_smooth_seam(tracer, [face, other], seam, budget, stop)
 }
 
 /// Row `PF1171`: whether the centre curve of a ball rolled on `supports` along `curve` is a
@@ -11331,8 +11374,7 @@ fn rolls_across(
     let Some((_, seam)) = nearest.nearest else {
         return Ok(false);
     };
-    let smooth = neighbour::smooth_neighbours(tracer, face, other, budget, stop)?;
-    Ok(smooth.iter().any(|(e, _)| *e == seam))
+    neighbour::is_smooth_seam(tracer, [face, other], seam, budget, stop)
 }
 
 /// Row `PF2222`: whether `foot`, a point on `face`'s surface that the face's region tells
@@ -18363,16 +18405,64 @@ impl<'a> Tracer<'a> {
             }
             Err(e) => return Err(e),
         };
-        let x = self.exit_search(
-            j,
-            [a, b],
-            [cur.t(), knot.t()],
-            end_station,
-            &mut track,
-            budget,
-            stop,
-        )?;
+        // row PF12016: the search's cells step over a dip shorter than one of them, so a foot
+        // proved off the face between two of its edges ends a search of its own
+        let whole = [cur.t(), knot.t()];
+        for at in self.dips(j, [a, b], whole, span, budget, stop)? {
+            let over = [cur.t(), at.t()];
+            let x = self.exit_search(j, [a, b], over, at, &mut track, budget, stop)?;
+            if x.is_some() {
+                return Ok((x, track));
+            }
+        }
+        let x = self.exit_search(j, [a, b], whole, end_station, &mut track, budget, stop)?;
         Ok((x, track))
+    }
+
+    /// Row `PF12016`: the stations of `span` (between the knots `ends`, the march's way `over`)
+    /// with rail `j` off its plane face between two meetings with the face's edges
+    /// ([`dips::passages`]), in the march's order. A rail that dips over an edge by little is there
+    /// for less than a cell of the exits' search ([`Self::first_exit`]). A place held at an edge is
+    /// none; a dip away from it is left to the search. On a face that is no plane the search alone
+    /// reads the span.
+    fn dips(
+        &self,
+        j: usize,
+        [a, b]: [&RailKnot; 2],
+        [from, to]: [f64; 2],
+        span: &RailSpan,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Station>, TraceError> {
+        let mut out: Vec<Station> = Vec::new();
+        let face = self.face(j)?;
+        let Some(controls) = span.controls().get(j).copied() else {
+            return Ok(out);
+        };
+        if !matches!(face.surface(), Surface::Plane(_)) || self.on_throughout(j) {
+            return Ok(out);
+        }
+        let inward = self.inward.get(j).copied().unwrap_or_default();
+        let own = |e: EdgeId| self.edge.covers(e);
+        let at = controls.map(|c| c + inward);
+        let [lo, hi] = span.t();
+        for share in dips::passages(face, own, at, self.tol, budget, stop)? {
+            let t = lo + (hi - lo) * share;
+            if !(from.min(to) < t && t < from.max(to)) {
+                continue;
+            }
+            let at = self.station_at(a, b, t, budget)?;
+            let Some(&uv) = at.uv().get(j) else { continue };
+            if side_told_within(face, uv + inward, budget, stop)? == Some(UvSide::Outside)
+                && !self.held_on_face(j, &at, budget, stop)?
+            {
+                out.push(at);
+            }
+        }
+        if to < from {
+            out.reverse();
+        }
+        Ok(out)
     }
 
     /// [`Self::first_exit`] from the span's whole cell, or, where the decision site
