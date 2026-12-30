@@ -6764,7 +6764,8 @@ fn seams_across(mut blended: Blended, cx: &mut Cx<'_>) -> Result<Blended, Insert
         .map(|(f, _)| *f)
         .chain(faces.replaced.iter().map(|(f, _)| *f))
     {
-        cut |= cut_seams_across(&mut draft, f, &mut budget, cx)?;
+        let done = scx_brep::seam::cut_across_holes(&mut draft, f, cx.doc, &mut budget, cx.stop);
+        cut |= cut_noted(done, f, &mut budget, cx)?;
     }
     if !cut {
         blended.done.settle(cx.scratch, mark);
@@ -6788,28 +6789,33 @@ fn seams_across(mut blended: Blended, cx: &mut Cx<'_>) -> Result<Blended, Insert
     Ok(Blended::new(done, made, corners))
 }
 
-/// The seam of face `f` cut across its holes ([`scx_brep::seam::cut_across_holes`]), and whether any
-/// was: what the cut owes is noted on the face.
+/// Whether the seam of face `f` was cut across its holes ([`scx_brep::seam::cut_across_holes`]): what
+/// the cut owes is noted on the face.
 ///
 /// # Errors
 ///
 /// As [`seams_across`], but for the finish.
-fn cut_seams_across(
-    draft: &mut Draft,
+fn cut_noted(
+    done: Result<scx_brep::seam::SeamCut, scx_brep::seam::SeamError>,
     f: FaceId,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<bool, InsertError> {
-    let done =
-        scx_brep::seam::cut_across_holes(draft, f, cx.doc, budget, cx.stop).map_err(|cause| {
-            match cause {
-                scx_brep::seam::SeamError::Unread { stopped: true, .. } => InsertError::Stopped,
-                scx_brep::seam::SeamError::Undecided { face, seam, edge } => {
-                    InsertError::SeamUndecided { face, seam, edge }
-                }
-                cause => InsertError::SeamAcross { face: f, cause },
-            }
-        })?;
+    let done = match done {
+        Ok(done) => done,
+        Err(scx_brep::seam::SeamError::Unread { stopped: true, .. }) => {
+            return Err(InsertError::Stopped);
+        }
+        Err(cause @ scx_brep::seam::SeamError::Unread { .. }) => {
+            // the budget's own refusal
+            budget.charge(budget.remaining().saturating_add(1))?;
+            return Err(InsertError::SeamAcross { face: f, cause });
+        }
+        Err(scx_brep::seam::SeamError::Undecided { face, seam, edge }) => {
+            return Err(InsertError::SeamUndecided { face, seam, edge });
+        }
+        Err(cause) => return Err(InsertError::SeamAcross { face: f, cause }),
+    };
     for owed in done.owed {
         cx.scratch.owe(owed, Some(Entity::Face(f)));
     }
@@ -23535,7 +23541,8 @@ fn once_routed(
     // a face a seam went from as a whole (row PF12387) has loops once round it, which no face may
     // end with: its other seams are cut across the band here, not in the body ([`seams_across`])
     for f in parted_seams {
-        cut_seams_across(&mut draft, f, budget, cx)?;
+        let done = scx_brep::seam::cut_across_holes_paid(&mut draft, f, cx.doc, budget, cx.stop);
+        cut_noted(done, f, budget, cx)?;
     }
     let torn = whole_turns(body, &mut draft);
     let (out, changes) = draft.finish(cx.doc).map_err(|u| match &u.cause {
@@ -26631,7 +26638,7 @@ impl Insert<'_> {
                     continue;
                 }
                 if let Some(face) = self.exits.inside_on(x) {
-                    self.hold_inside(x, v, face)?;
+                    self.hold_inside(x, v, face, budget)?;
                     continue;
                 }
                 if let Some((_, support)) = smooth.filter(|s| s.0 == x) {

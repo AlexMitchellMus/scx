@@ -16,7 +16,7 @@
 //! may be in any number of pieces, split by features, and a hole may take the vertex between
 //! two of them, or a torus's corner, with it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -295,7 +295,7 @@ impl Across {
     /// torus's corner, row `PF12387`: both its seams run through one hole beside it), the others stay
     /// joined there. `None` where an end of it is a touch on the vertex between two pieces, or a
     /// vertex one other piece alone runs on from.
-    fn without(&self, draft: &Draft, face: FaceId, i: usize, j: usize) -> Option<Self> {
+    fn without(&self, at: &AtVertices, i: usize, j: usize) -> Option<Self> {
         let mut out = self.clone();
         let p = out.pieces.get_mut(i)?;
         let last = p.cuts.len();
@@ -312,22 +312,9 @@ impl Across {
                 continue;
             }
             let v = *p.ends.get(k)?;
-            let seam = |e: EdgeId| self.pieces.iter().any(|p| p.seam == e);
-            let mut uses = (draft.face(face)?.record().loops.iter()).flat_map(|l| &l.uses);
-            if uses
-                .any(|u| !seam(u.edge) && draft.edge(u.edge).is_some_and(|e| e.ends().contains(&v)))
-            {
+            if at.others.contains(&v) {
                 out.left.push(v);
-            } else {
-                // its own end among them, and none that went already
-                let ends = (self.pieces.iter()).flat_map(|p| p.states().into_iter().zip(p.ends));
-                if ends
-                    .filter(|&(state, x)| x == v && state == Some(true))
-                    .count()
-                    >= 3
-                {
-                    continue;
-                }
+            } else if at.live.get(&v).is_none_or(|&n| n < 3) {
                 return None;
             }
         }
@@ -336,6 +323,33 @@ impl Across {
         }
         p.kept = p.cuts.first().is_some_and(|c| c.kept()[0]);
         Some(out)
+    }
+}
+
+/// What stands at the vertices of a face's seam where [`Across::without`] may end a stretch.
+struct AtVertices {
+    /// Those another edge of the face ends at.
+    others: BTreeSet<VertexId>,
+    /// How many of the pieces' ends lie in the face at each: one that went counts no more.
+    live: BTreeMap<VertexId, usize>,
+}
+
+impl AtVertices {
+    fn of(draft: &Draft, face: FaceId, a: &Across) -> Self {
+        let seams: BTreeSet<EdgeId> = a.pieces.iter().map(|p| p.seam).collect();
+        let uses = draft.face(face).map(|f| f.record().loops.iter());
+        let others = (uses.into_iter().flatten().flat_map(|l| &l.uses))
+            .filter(|u| !seams.contains(&u.edge))
+            .filter_map(|u| draft.edge(u.edge))
+            .flat_map(crate::Edge::ends)
+            .collect();
+        let mut live = BTreeMap::new();
+        for (state, v) in (a.pieces.iter()).flat_map(|p| p.states().into_iter().zip(p.ends)) {
+            if state == Some(true) {
+                *live.entry(v).or_default() += 1;
+            }
+        }
+        Self { others, live }
     }
 }
 
@@ -1053,15 +1067,18 @@ fn span(draft: &Draft, u: &EdgeUse) -> Option<[VertexId; 2]> {
 ///
 /// [`SeamError::Split`] where a table is full (the splits are decided inside their edges),
 /// [`SeamError::Undecided`] where the loops do not join into one (the cut would part the
-/// face), and [`SeamError::SeamShape`] where the records do not run as decided.
+/// face), [`SeamError::SeamShape`] where the records do not run as decided, and the first error of
+/// `pay`, asked before each stretch is left out for what that and the next writing take: the
+/// draft's edges, copied with it, the face's uses and the cuts.
 pub(super) fn write(
     draft: &mut Draft,
     face: FaceId,
     a: &Across,
+    pay: &mut dyn FnMut(usize) -> Result<(), SeamError>,
 ) -> Result<Vec<VertexId>, SeamError> {
     let mut a = a.clone();
     let stretches: usize = a.pieces.iter().map(|p| p.cuts.len() + 1).sum();
-    // perf: the draft is copied once, and once more for each stretch left out.
+    // perf: the draft is copied once, and once more for each stretch left out, paid for before.
     for _ in 0..=stretches {
         let mut next = draft.clone();
         let between = write_as(&mut next, face, &a)?;
@@ -1069,10 +1086,22 @@ pub(super) fn write(
             *draft = next;
             return Ok(a.left);
         }
-        let Some(less) = between
-            .iter()
-            .find_map(|&(i, j)| a.without(draft, face, i, j))
-        else {
+        let loops = draft.face(face).map(|f| f.record().loops.as_slice());
+        let loops = loops.unwrap_or_default();
+        pay(loops.len())?;
+        let uses: usize = loops.iter().map(|l| l.uses.len()).sum();
+        pay(draft.edge_slots() + uses + stretches)?;
+        let at = AtVertices::of(draft, face, &a);
+        let mut less = None;
+        for (i, j) in between {
+            // each try copies the cuts
+            pay(stretches)?;
+            less = a.without(&at, i, j);
+            if less.is_some() {
+                break;
+            }
+        }
+        let Some(less) = less else {
             break;
         };
         a = less;

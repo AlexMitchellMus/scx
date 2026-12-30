@@ -19,6 +19,7 @@ use scx_make::{cylinder, torus};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -67,10 +68,9 @@ fn ring(tool: Tool, seam: f64, pose: Pose, cx: &mut Cx<'_>) -> Brep {
     boolean(&ring, &pin, op, cx).unwrap().body
 }
 
-/// `b`'s edge on the ring's outer side between ring and pin (and the inner one, as `pose` says), in
-/// however many pieces the seams part it, blended by `size`; the volume of the body, checked Full
-/// clean.
-fn outer_blended(b: &Brep, pose: Pose, size: &Size, what: &str, cx: &mut Cx<'_>) -> f64 {
+/// The ask for `b`'s edge on the ring's outer side between ring and pin (and the inner one, as `pose`
+/// says), in however many pieces the seams part it, blended by `size`.
+fn outer(b: &Brep, pose: Pose, size: &Size) -> BlendAsk {
     let (s, c) = fmath::sin_cos(pose.lean.to_radians());
     let axis = Vec3::new(c, 0.0, s);
     let edges: Vec<_> = b
@@ -95,11 +95,16 @@ fn outer_blended(b: &Brep, pose: Pose, size: &Size, what: &str, cx: &mut Cx<'_>)
         Size::Chamfer(_) => Section::Chord,
         _ => Section::Circle,
     };
-    let ask = BlendAsk {
+    BlendAsk {
         edges,
         size: size.clone(),
         section,
-    };
+    }
+}
+
+/// `b` with [`outer`] blended; the volume of the body, checked Full clean.
+fn outer_blended(b: &Brep, pose: Pose, size: &Size, what: &str, cx: &mut Cx<'_>) -> f64 {
+    let ask = outer(b, pose, size);
     let out = blend_with(b, &[ask], &BlendOptions::default(), cx)
         .unwrap_or_else(|e| panic!("{what}: {e:?}"))
         .done
@@ -200,4 +205,37 @@ fn a_raised_pins_round_goes_on_beside_the_point_where_the_rings_seams_cross() {
     };
     let size = Size::Radius(mm(1.5));
     same_at(Tool::Pin, pose, &size, &[0.0, 5.0, -10.0]);
+}
+
+/// The point in the band, where a piece goes whole and what is left is cut across the band: a balance
+/// too short for it says so, wherever it ends, and is never told as a seam that is not decided. A stop
+/// is told as one.
+#[test]
+fn a_short_balance_over_the_point_where_the_rings_seams_cross_is_told_as_one() {
+    let (doc, size) = (Document::default(), Size::Radius(mm(1.5)));
+    let run = |body: Option<&Brep>, limit: u64, stop: &Stop| {
+        let settings = Settings::new()
+            .with_proofs(Proofs::Sample)
+            .with_budget(limit);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let Some(b) = body else {
+            return Ok((ring(Tool::Pin, 10.0, FLAT, &mut cx), 0));
+        };
+        let ask = [outer(b, FLAT, &size)];
+        blend_with(b, &ask, &BlendOptions::default(), &mut cx)
+            .map(|b| (b.done.body, b.done.report.work))
+            .map_err(|e| e.kind())
+    };
+    let go = Stop::new();
+    let (body, _) = run(None, u64::MAX, &go).unwrap();
+    let (_, work) = run(Some(&body), u64::MAX, &go).unwrap();
+    for k in 0..12 {
+        let short = run(Some(&body), work * k / 12, &go).map(|b| b.1);
+        assert_eq!(short, Err(ErrorKind::Exhausted), "{k} of 12 of {work}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    let stopped = run(Some(&body), u64::MAX, &stop).map(|b| b.1);
+    assert_eq!(stopped, Err(ErrorKind::Cancelled));
 }
