@@ -11,7 +11,7 @@ use scx_num::tol::least_apart_along;
 use scx_num::units::Length;
 use scx_num::vector2d::Vec2;
 use scx_num::vector3d::Vec3;
-use scx_planar::{LoopId, PlanarError, Segment, SegmentRef, bounds_region};
+use scx_planar::{PlanarError, Segment, bounds_region};
 
 use crate::error::LocalError;
 use crate::loops::{loops_bound_until, plane_frame};
@@ -57,42 +57,6 @@ pub struct LeastGap<'b> {
     kept: u64,
 }
 
-/// Two straight sides of one loop of `loops`, the outer first, that run along each other and are not farther
-/// apart than `r` by more than the rounding of their places ([`scx_planar::runs_along`]). The check of a body
-/// reads the width of the strip between them in space, where it may be the rounding short of what it is in the
-/// plane's own coordinates, and takes no error for it: such a strip would be a finding there. Two loops that
-/// far apart are left to the error of their separation.
-/// Asked only of loops with a contact; each side beside the later ones is paid before they are gone through.
-fn strip(
-    loops: &[Vec<Segment>],
-    r: f64,
-    meter: &mut Meter<'_>,
-) -> Result<Option<(SegmentRef, SegmentRef)>, LocalError> {
-    let size = |s: &Segment| {
-        let [p, q] = [s.start(), s.end()];
-        p.x.abs().max(p.y.abs()).max(q.x.abs()).max(q.y.abs())
-    };
-    for (l, sides) in loops.iter().enumerate() {
-        let in_loop = l.checked_sub(1).map_or(LoopId::Outer, LoopId::Hole);
-        for (i, a) in sides.iter().enumerate() {
-            let rest = sides.get(i + 1..).unwrap_or_default();
-            meter.pay(1 + u64::try_from(rest.len() / 64).unwrap_or(u64::MAX))?;
-            let beside = |b: &Segment| {
-                let off = 8.0 * f64::EPSILON * size(a).max(size(b));
-                scx_planar::runs_along(a, b, r + off)
-            };
-            if let Some(k) = rest.iter().position(beside) {
-                return Ok(Some(
-                    [i, i + 1 + k]
-                        .map(|segment| SegmentRef { in_loop, segment })
-                        .into(),
-                ));
-            }
-        }
-    }
-    Ok(None)
-}
-
 impl<'b> LeastGap<'b> {
     /// Nothing of `body` is read yet.
     #[must_use]
@@ -109,9 +73,7 @@ impl<'b> LeastGap<'b> {
     /// the resolution less the rounding of the body's places along it ([`least_apart_along`]), and the
     /// resolution itself where that is not told. The body's vertices are read for the first such corner of
     /// any of its faces, a unit a slot, and not again. Loops that do not hold so are read once more by the error of
-    /// each separation alone ([`loops_bound_until`]); where that fails too, the first answer stands. A strip between
-    /// two straight sides of one loop holds only where it is wider than the resolution by the rounding of its
-    /// places ([`strip`]). The steps of both are paid as they are counted.
+    /// each separation alone ([`loops_bound_until`]); where that fails too, the first answer stands. The steps of both are paid as they are counted.
     ///
     /// # Errors
     ///
@@ -136,12 +98,6 @@ impl<'b> LeastGap<'b> {
             let way = frame.x().as_vec() * n.x + frame.y().as_vec() * n.y;
             self.along(way, pay)
         });
-        let strict = read.is_ok() && !asked;
-        if !strict && !matches!(read, Err(Unread::Halted(_))) {
-            if let Some((a, b)) = strip(&again, res.zone().mm(), meter)? {
-                return Ok(Err(PlanarError::Touching { a, b }));
-            }
-        }
         match read {
             Ok(()) => {
                 self.kept += u64::from(asked);

@@ -1591,25 +1591,6 @@ fn apart_at_equality(
         && !(a.in_loop == b.in_loop && sliver(la, less))
 }
 
-/// Whether two straight segments run along each other within `r` for longer than `r`, by their stored places:
-/// what is between them is a strip no wider than `r`. `false` for a segment of any other kind.
-#[must_use]
-pub fn runs_along(a: &Segment, b: &Segment, r: f64) -> bool {
-    let (&Segment::Line { start, end }, &Segment::Line { start: p, end: q }) = (a, b) else {
-        return false;
-    };
-    let (length, way) = (start.distance(end), end - start);
-    if length <= r {
-        return false;
-    }
-    let u = way * (1.0 / length);
-    let [(s0, h0), (s1, h1)] = [p, q].map(|x| ((x - start).dot(u), u.cross(x - start)));
-    // the run they share along `a`, and how far `b` stands off at its ends
-    let (lo, hi) = (s0.min(s1).max(0.0), s0.max(s1).min(length));
-    let off = |at: f64| (h0 + (h1 - h0) * ((at - s0) / (s1 - s0))).abs();
-    hi - lo > r && off(lo) <= r && off(hi) <= r
-}
-
 /// The error of the separation of `a` and `b` where they stand within `2 r` of each other: both
 /// places' errors along the direction between them, the least over the places found (the ends,
 /// the foot of a circle's centre on a line, the line of two centres, and any place of a line

@@ -2387,7 +2387,12 @@ fn plane_holds(
         return Ok(true);
     }
     let outer = loops.remove(0);
-    match gaps.bounds(face, (outer, loops), meter)? {
+    let read = gaps.bounds(face, (outer, loops), meter)?;
+    if matches!(read, Ok(()) | Err(PlanarError::Degenerate { .. })) && has_strip(face, res, meter)?
+    {
+        return Err(ReplaceRefusal::LoopCrossesItself { face: f }.into());
+    }
+    match read {
         Err(PlanarError::Crossing { a, b } | PlanarError::Touching { a, b })
             if a.in_loop == b.in_loop =>
         {
@@ -2407,6 +2412,47 @@ fn plane_holds(
         Ok(()) | Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) => Ok(true),
         Err(_) => Ok(false),
     }
+}
+
+/// Whether two straight edges of one loop of `face` run along each other for longer than the resolution and
+/// stand no farther apart than it, by their vertices' places in space. The check of a body reads the width of
+/// such a strip there, with no error for the places: one that is the resolution wide in the plane's own
+/// coordinates and a rounding less in space is a finding of its. Each edge beside the later ones of its loop
+/// is paid before they are gone through.
+///
+/// perf: asked only of a face whose loops come within [`LOOP_BOX_PAD`] resolutions of themselves.
+fn has_strip(face: Face<'_>, res: Resolution, meter: &mut Meter<'_>) -> Result<bool, LocalError> {
+    let r = res.zone().mm();
+    for lp in face.loops() {
+        let sides: Vec<[Point3; 2]> = (lp.uses().map(|u| u.edge()))
+            .filter(|e| matches!(e.curve(), Curve::Line(_)))
+            .map(|e| [e.start().point(), e.end().point()])
+            .collect();
+        for (i, &[p, q]) in sides.iter().enumerate() {
+            let rest = sides.get(i + 1..).unwrap_or_default();
+            meter.pay(1 + u64::try_from(rest.len() / 64).unwrap_or(u64::MAX))?;
+            let long = p.distance(q);
+            if long <= r {
+                continue;
+            }
+            let u = (q - p) * (1.0 / long);
+            // how far along the side a place is, and how far it stands off
+            let read = |x: Point3| {
+                let at = (x - p).dot(u);
+                (at, (x - p) - u * at)
+            };
+            let beside = rest.iter().any(|&[x, y]| {
+                let [(s, a), (t, b)] = [read(x), read(y)];
+                let (lo, hi) = (s.min(t).max(0.0), s.max(t).min(long));
+                let off = |at: f64| (a + (b - a) * ((at - s) / (t - s))).length();
+                hi - lo > r && off(lo) <= r && off(hi) <= r
+            });
+            if beside {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `made` is a plane face proved to have lost its outer loop: its loops wind the wrong
