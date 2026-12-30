@@ -797,7 +797,7 @@ fn foot_on(
 }
 
 /// Charges `units`, `stop` asked first.
-fn pay(units: u64, budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
+pub(crate) fn pay(units: u64, budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
     stop.check()?;
     budget.charge(units)?;
     Ok(())

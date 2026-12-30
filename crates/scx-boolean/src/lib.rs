@@ -66,6 +66,7 @@ mod error;
 mod faceface;
 mod filled;
 mod film;
+mod fitted_touch;
 mod foot_along;
 mod footprint;
 mod geom;
