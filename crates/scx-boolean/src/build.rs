@@ -44,8 +44,8 @@ use scx_brep::{
     FaceSide, Fin, FitCause, KeptUses, LinePiece, LoopRecord, Origin, PcurveWriteError, RegionId,
     ShellId, ShellRecord, UseGeom, UvSide, VertexId, turns_past_check,
 };
-use scx_curve::Curve;
 use scx_curve::circle_gap::{arc_gap, same_circle};
+use scx_curve::{Curve, CurveError};
 use scx_mass::Sign;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
@@ -2403,6 +2403,7 @@ fn selected(
     join_edges(ops, &mut m, &joinable, doc, budget, stop)?;
     vertices(&mut m);
     stop.check()?;
+    made_where_b_was(ops, &mut m, &kept, budget, stop)?;
     // Before the shells, whose nesting reads a finished copy of the draft: a face's loops
     // passing one vertex are one loop there already.
     one_loop(&mut m, &mut kept, ops.a.resolution().zone(), budget, stop)?;
@@ -5487,6 +5488,45 @@ const fn loop_sense(k: Kept) -> BooleanError {
 /// loop, with the holes inside it, goes to a new face on the surface, kept as `f` was.
 /// Each look at a face's loops charges `budget` a unit and polls `stop` (row `PF1443`).
 ///
+/// Gives each kept piece of a face of `b` that was cut and keeps no box of its own the region of that
+/// face, as where it was made (row PF12617). The draft's finish does so for `a`'s
+/// ([`scx_brep::FaceRecord::made_box`]): it starts with them.
+// perf: a search along the traced edges of each such face, paid for, once a face; a piece the
+// selection dropped, a face not cut and one that keeps its box cost nothing.
+fn made_where_b_was(
+    ops: Operands<'_>,
+    m: &mut Imprint,
+    kept: &BTreeMap<FaceId, Kept>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    let mut read: BTreeMap<FaceId, Option<Extent2d>> = BTreeMap::new();
+    for (&f, k) in kept {
+        if k.side != Side::B || !m.cut_b.contains(&k.of) {
+            continue;
+        }
+        let (Some(face), Some(was)) = (m.draft.face(f), ops.b.face(k.of)) else {
+            continue;
+        };
+        if face.record().made_box().is_some() || face.surface() != was.surface() {
+            continue;
+        }
+        if let Entry::Vacant(first) = read.entry(k.of) {
+            first.insert(match was.record().made_for_pieces_within(budget, stop) {
+                Ok(made) => made,
+                Err(CurveError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
+                Err(CurveError::Stopped) => return Err(BooleanError::Cancelled),
+                Err(_) => None,
+            });
+        }
+        let made = read.get(&k.of).copied().flatten();
+        if made.is_some() {
+            m.draft.edit_face(f, |r| *r = r.clone().made_on(made));
+        }
+    }
+    Ok(())
+}
+
 /// Two loops of one piece of a periodic face cut by its seam share the seam's pieces, each
 /// used once by each loop a period apart. Moved by whole periods to run on from the vertex,
 /// the other loop can bring such a piece's two uses to one place, where the face lies on

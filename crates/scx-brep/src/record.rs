@@ -24,7 +24,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Curve, Curve2, CurveError};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -156,6 +157,29 @@ impl FaceRecord {
             return None;
         }
         self.made_box().or_else(|| self.uv_extent())
+    }
+
+    /// [`FaceRecord::made_for_pieces`], the search for the region paid for from `budget`, one unit a
+    /// cell of it, and ended by `stop`. A face that keeps its box costs nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] or [`CurveError::Stopped`] if interrupted.
+    pub fn made_for_pieces_within(
+        &self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Extent2d>, CurveError> {
+        if !self.surface.is_analytic() {
+            return Ok(None);
+        }
+        if let Some(made) = self.made_box() {
+            return Ok(Some(made));
+        }
+        match self.extent_within(budget, stop) {
+            Err(e @ (CurveError::Exhausted(_) | CurveError::Stopped)) => Err(e),
+            found => Ok(found.ok().flatten()),
+        }
     }
 
     /// This record as a piece of a face made over `uv` on this record's surface: what an edit

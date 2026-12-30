@@ -731,6 +731,75 @@ mod bend_through_a_plate {
         }
     }
 
+    /// Row PF12617: a part read from its record keeps no box. Its pieces in a union are then made over
+    /// what its faces were in the part, whichever operand it is; a face not cut keeps none.
+    #[test]
+    fn a_part_read_from_its_record_was_made_as_it_was_read() {
+        let doc = Document::default();
+        let read = |b: &Brep| {
+            let bytes = scx_record::encode(b).unwrap();
+            scx_record::decode(&bytes, &doc, scx_record::Limits::default()).unwrap()
+        };
+        let part = read(&bend(-85.0));
+        assert!(part.faces().all(|f| f.record().made_box().is_none()));
+        let tube = |b: &Brep| {
+            let mut boxes: Vec<_> = (b.faces())
+                .filter(|f| matches!(f.surface(), Surface::Torus(_)))
+                .map(|f| f.record().made_box())
+                .collect();
+            assert_eq!(boxes.len(), 3);
+            boxes.dedup();
+            boxes
+        };
+        let was = part
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Torus(_)))
+            .unwrap();
+        let want = vec![was.uv_extent()];
+        assert_eq!(tube(&union(&plate(), &part)), want);
+        assert_eq!(tube(&union(&part, &plate())), want);
+        // The bend's ends, planes the plate doesn't reach.
+        let flat = |b: &Brep| {
+            (b.faces())
+                .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+                .filter(|f| f.record().made_box().is_none())
+                .count()
+        };
+        assert_eq!(flat(&union(&plate(), &part)), flat(&union(&part, &plate())));
+    }
+
+    /// Row PF12617: where a piece's face was made is read once, and paid for: nothing where the face keeps
+    /// its box, a search along each traced edge where it keeps none, all of it or a refusal.
+    #[test]
+    fn where_a_face_was_made_is_paid_for() {
+        let b = union(&plate(), &bend(0.0));
+        let kept = (b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Torus(_)))
+            .unwrap())
+        .record();
+        let read = |r: &scx_brep::FaceRecord, grant: u64| {
+            let mut budget = Budget::new(grant);
+            (
+                r.made_for_pieces_within(&mut budget, &Stop::new()),
+                budget.used(),
+            )
+        };
+        assert_eq!(read(kept, 0), (Ok(kept.made_box()), 0));
+        assert!(kept.made_box().is_some());
+        // The same face with no box kept, each time read anew.
+        let bare =
+            || scx_brep::FaceRecord::new(kept.surface.clone(), kept.sides, kept.loops.clone());
+        let (whole, cost) = read(&bare(), u64::MAX - 1);
+        assert_eq!(whole.unwrap(), bare().uv_extent());
+        assert!(cost > 0);
+        assert!(read(&bare(), cost).0.is_ok());
+        assert!(matches!(
+            read(&bare(), cost - 1).0,
+            Err(scx_curve::CurveError::Exhausted(_))
+        ));
+    }
+
     const INWARD: f64 = 8_793.003_225_717;
     const OUTWARD: f64 = 10_089.365_940_976;
 }
