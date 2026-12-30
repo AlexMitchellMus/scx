@@ -70,10 +70,10 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{StandIn, Surface};
 
-use crate::rim_beside_edge::RimBesideEdge;
 use crate::chain::{curve_of, read, rolls_on, runs_on};
 use crate::foot_on_foot::Beside;
 use crate::retried::Retried;
+use crate::rim_beside_edge::RimBesideEdge;
 use crate::trace::{
     Crossing, Toward, roll_on_chained, roll_on_next, trace_on_rims, trace_tried, traced_past,
 };

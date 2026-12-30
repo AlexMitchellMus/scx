@@ -16967,7 +16967,7 @@ pub(crate) fn after_lead(
                     stops: opts.ends.stops(),
                     cut,
                     rims: None,
-        beside: None,
+                    beside: None,
                 };
                 match onward {
                     Onward::Together => blend_after(at, &second, &opts, earlier, cx),
