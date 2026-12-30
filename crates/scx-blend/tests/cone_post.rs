@@ -464,6 +464,11 @@ fn the_plane_round_respects_a_stop_a_short_grant_and_a_body_in_the_way() {
 /// A pin of radius 5 with a 45 degree tip 1 mm under the top of a plate at z = 0, leaning by
 /// `lean` degrees; the whole part turned by `turn` degrees about (1, 2, 3) and moved by `off`.
 fn placed(lean: f64, turn: f64, off: Vec3) -> (Brep, Vec<scx_brep::EdgeId>) {
+    pinned((5.0, 1.0), lean, turn, off)
+}
+
+/// [`placed`] with a pin of radius `a`, its tip `deep` under the top of the plate.
+fn pinned((a, deep): (f64, f64), lean: f64, turn: f64, off: Vec3) -> (Brep, Vec<scx_brep::EdgeId>) {
     let about = Vec3::new(1.0, 2.0, 3.0) * (1.0 / 14.0_f64.sqrt());
     let (s, c) = scx_num::fmath::sincosd(turn);
     let to = |v: Vec3| v * c + about.cross(v) * s + about * (about.dot(v) * (1.0 - c));
@@ -474,12 +479,12 @@ fn placed(lean: f64, turn: f64, off: Vec3) -> (Brep, Vec<scx_brep::EdgeId>) {
     let (sin, cos) = scx_num::fmath::sincosd(lean);
     let axis = Vec3::new(sin, 0.0, cos);
     let side = Vec3::new(cos, 0.0, -sin);
-    let foot = frame(at(-axis), to(axis), to(side));
-    let rod = with_cx(|cx| scx_make::cylinder(&foot, mm(5.0), mm(20.0), cx))
+    let foot = frame(at(-axis * deep), to(axis), to(side));
+    let rod = with_cx(|cx| scx_make::cylinder(&foot, mm(a), mm(20.0), cx))
         .unwrap()
         .body;
-    let end = edge_at(&rod, at(side * 5.0 - axis));
-    let pin = with_cx(|cx| blend(&rod, &[chamfer_ask(vec![end], 5.0)], cx))
+    let end = edge_at(&rod, at(side * a - axis * deep));
+    let pin = with_cx(|cx| blend(&rod, &[chamfer_ask(vec![end], a)], cx))
         .unwrap()
         .done
         .body;
@@ -548,5 +553,50 @@ fn sizes_beside_a_change_of_contact_build() {
             let got = added(&leaning, &ring, r + d, Proofs::Sample);
             close_abs(got, want, 0.02, &format!("leaning, {r} and {d}"));
         }
+    }
+}
+
+/// A square pin of radius 4.25, its tip 0.75 deep, so that the shaft begins 3.5 over the plate (review
+/// 1410Y). A strip of the shaft up to the resolution of 1e-5 is left out and the round stays on the rim; a
+/// wider one is rolled on. At 3.50001 itself the stored difference is a rounding over 1e-5, and the size is
+/// refused: no size at equality is promised. The volume is in closed form, the quarter circle turned about
+/// the pin.
+#[test]
+fn a_shaft_strip_of_just_the_resolution_is_the_one_refused_size() {
+    let (a, deep) = (4.25, 0.75);
+    let (body, ring) = pinned((a, deep), 0.0, 0.0, Vec3::new(0.0, 0.0, 0.0));
+    let pi = std::f64::consts::PI;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        for (r, on_shaft) in [(3.500_009_999_9, false), (3.500_010_000_1, true)] {
+            let what = format!("{r} {proofs:?}");
+            let ask = round_ask(ring.clone(), r);
+            let got = with_settings(&settings, |cx| blend(&body, &[ask], cx))
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let out = &got.done.body;
+            let found =
+                with_settings(&settings, |cx| scx_check::check(out, cx, Scope::Full)).unwrap();
+            assert!(found.is_clean(), "{what}: {found:?}");
+            for made in &got.made {
+                let rolled = matches!(made.blend(), MadeBlend::Rolled(_));
+                assert_eq!(rolled, on_shaft, "{what}: {:?}", made.blend());
+            }
+            let want = 32_000.0
+                + pi * a * a * (20.0 - deep)
+                + pi * r * r * (2.0 * a + 5.0 * r / 3.0 - pi * (a + r) / 2.0);
+            close_abs(vol(out), want, 1e-4, &what);
+        }
+        let ask = round_ask(ring.clone(), 3.500_01);
+        let refused = with_settings(&settings, |cx| blend(&body, &[ask], cx)).unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                scx_blend::InsertError::Unrolled {
+                    why: scx_blend::RollWhy::NotExact,
+                    ..
+                }
+            ),
+            "{proofs:?}: {refused:?}"
+        );
     }
 }
