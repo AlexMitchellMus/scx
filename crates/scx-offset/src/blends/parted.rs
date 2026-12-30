@@ -154,16 +154,15 @@ fn pieces(
             if all.contains(&other) || by(asked, other) != by(asked, f) {
                 continue;
             }
-            let next = match read.get(&other) {
-                Some(&known) => known,
-                None => {
-                    let Some(face) = body.face(other) else {
-                        continue;
-                    };
-                    let new = boxed(face, balance, cx)?;
-                    read.insert(other, new);
-                    new
-                }
+            let next = if let Some(&known) = read.get(&other) {
+                known
+            } else {
+                let Some(face) = body.face(other) else {
+                    continue;
+                };
+                let new = boxed(face, balance, cx)?;
+                read.insert(other, new);
+                new
             };
             if one_surface(&next, &piece, res) {
                 all.insert(other);
