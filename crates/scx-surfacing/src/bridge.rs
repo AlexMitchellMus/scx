@@ -52,12 +52,15 @@ use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::Basis;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::fit::{End, Param, interpolate, parameters};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_planar::{CurveRegionsError, region_of_curves};
+use scx_planar::{
+    CrossError, CurveRegion, CurveRegionsError, LoopCrossing, LoopId, PlanarError, SegmentRef,
+    loop_crossing_wider, region_of_curves,
+};
 use scx_stitch::{StitchError, Want, gather, sew_within, stitch};
 use scx_surface::{Aim, Bracket, GapError, curve_curve_gap, partials_flat};
 
@@ -2040,8 +2043,9 @@ fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>
 /// [`BridgeError::NoSide`] where the drawing gives no side: two points in one direction and the
 /// other two curves drawn the same way, or ends so close together that it can't be told which
 /// curves meet (four curves between the same two points, say);
-/// [`BridgeError::Region`] and [`BridgeError::Regions`] for a flat loop with a corner that points
-/// in and that crosses or touches itself;
+/// [`BridgeError::Region`] and [`BridgeError::Regions`] for a flat loop with a corner that is
+/// tangent or points in and that crosses or touches itself, also where two neighbours cross again
+/// beside the corner they share and the strip between is wider than the resolution;
 /// the patch's refusals ([`BridgeError::Patch`]).
 pub fn boundary_surface(
     u: &[BoundaryCurve],
@@ -2575,7 +2579,9 @@ struct PlaneLoop {
 impl PlaneLoop {
     /// The loop of `sides`, `None` for one that does not close within the document's zone, or one
     /// that no plane holds within it. The plane and the corners are read from every number the
-    /// curves store, so those are paid for first.
+    /// curves store, so those are paid for before they are read here. The scan for sharp joints
+    /// before it ([`refuse_corners`]) reads the knots unpaid, and [`PlaneLoop::face`] works on a
+    /// grant of its own.
     ///
     /// # Errors
     ///
@@ -2679,8 +2685,13 @@ impl PlaneLoop {
         let doc = *cx.doc;
         let mut budget = cx.budget();
         let found = region_of_curves(&self.pieces, doc.resolution(), &mut budget, cx.stop);
+        let sound = match found.as_ref().map(|f| f.regions.as_slice()) {
+            Ok([one]) => uncrossed(one, doc.resolution(), &mut budget, cx.stop),
+            _ => Ok(()),
+        };
         cx.scratch.note_charged(budget.used());
         let found = found.map_err(BridgeError::Region)?;
+        sound?;
         let [one] = found.regions.as_slice() else {
             return Err(BridgeError::Regions(found.regions.len()));
         };
@@ -2701,6 +2712,44 @@ impl PlaneLoop {
                 basis: None,
             },
         })
+    }
+}
+
+/// Refuses the region of one loop two of whose curves are proved to cross away from a corner they
+/// share, the strip between them wider than the resolution. [`region_of_curves`] gives all that
+/// lies within a corner's reach (some hundredths of a millimetre for curves of a few) to the
+/// corner, so it passes two neighbours that cross again in there. The refusal is the one it has
+/// for a crossing further off.
+// perf: the box pairs of the loop, and the crossings of neighbours that turn enough to meet again.
+fn uncrossed(
+    one: &CurveRegion,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BridgeError> {
+    match loop_crossing_wider(one.region.outer().segments(), res, budget, stop) {
+        Ok(LoopCrossing::Crosses {
+            segments: [a, b], ..
+        }) => {
+            let given = |segment| {
+                let at = SegmentRef {
+                    in_loop: LoopId::Outer,
+                    segment,
+                };
+                one.region.given(at).unwrap_or(at)
+            };
+            Err(BridgeError::Region(CurveRegionsError::Loop {
+                piece: 0,
+                cause: PlanarError::Crossing {
+                    a: given(a),
+                    b: given(b),
+                },
+            }))
+        }
+        Err(CrossError::Exhausted(e)) => Err(e.into()),
+        Err(CrossError::Stopped(e)) => Err(e.into()),
+        // A doubt is no proof of a crossing, and `loop_crossing_wider` has no other error.
+        Ok(_) | Err(_) => Ok(()),
     }
 }
 

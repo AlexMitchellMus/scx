@@ -11,7 +11,7 @@ use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_planar::{LoopCrossing, Segment, loop_crossing};
+use scx_planar::{LoopCrossing, Segment, loop_crossing, loop_crossing_wider};
 
 const RES: f64 = 1e-5;
 
@@ -611,4 +611,65 @@ fn a_stop_ends_a_search_of_many_unsettled_arcs() {
 fn a_segment_out_of_range_is_undecided() {
     let far = lines(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1e12), (0.0, 1.0)]);
     assert_eq!(asked(&far), LoopCrossing::Undecided { segments: [1, 1] });
+}
+
+/// A tip at the origin between a line along x and a cubic that leaves it on the wrong side by the
+/// slope `e / 2`: `y = -3 e t + (3 + 6 e) t^2 - 3 e t^3`, back on the line near `t = e`, and
+/// `0.75 e^2` below it on the way to `e^3`.
+fn tip(e: f64) -> Vec<Segment> {
+    vec![
+        Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+        Segment::line(p(10.0, 0.0), p(12.0, 8.0)),
+        Segment::line(p(12.0, 8.0), p(5.0, 3.0)),
+        Segment::cubic(p(5.0, 3.0), p(3.0, 1.0), p(2.0, -e), p(0.0, 0.0)),
+    ]
+}
+
+/// A crossing beside a joint is passed over where the strip between is thinner than the
+/// resolution (6.75e-6 at `e` = 0.003) and named where it is wider (1.2e-5 at 0.004), wherever the
+/// loop starts, whichever way it runs and wherever it lies. A thin strip at one joint does not
+/// hide a wide one at the next.
+#[test]
+fn a_crossing_beside_a_joint_counts_from_the_resolution_on() {
+    let res = Resolution::new(Length::from_mm(RES)).unwrap();
+    let wider = |segments: &[Segment]| match loop_crossing_wider(
+        segments,
+        res,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    {
+        LoopCrossing::NoneFound => None,
+        LoopCrossing::Crosses { segments, .. } => Some(segments),
+        other => panic!("{other:?}"),
+    };
+    for (e, named) in [(0.003, false), (0.004, true), (0.02, true)] {
+        for t in [0.0, 0.6131, 2.0] {
+            for start in 0..4 {
+                for over in [false, true] {
+                    let mut drawn = turned(&tip(e), t);
+                    drawn.rotate_left(start);
+                    if over {
+                        drawn.reverse();
+                        drawn = drawn.iter().map(Segment::reversed).collect();
+                    }
+                    let what = format!("{e} {t} {start} {over}");
+                    let two = found(&drawn);
+                    assert!(two.is_some(), "{what}");
+                    assert_eq!(wider(&drawn), two.filter(|_| named), "{what}");
+                }
+            }
+        }
+    }
+    // the thin tip at the origin, and a wide one like it at (10, 0) turned half round
+    let both = [
+        Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+        Segment::cubic(p(10.0, 0.0), p(8.0, -0.02), p(7.0, 1.0), p(5.0, 3.0)),
+        Segment::cubic(p(5.0, 3.0), p(3.0, 1.0), p(2.0, -0.003), p(0.0, 0.0)),
+    ];
+    assert_eq!(wider(&both), Some([0, 1]));
+    let thin_first = [both[2], both[0], both[1]];
+    assert_eq!(found(&thin_first), Some([0, 1]));
+    assert_eq!(wider(&thin_first), Some([1, 2]));
 }

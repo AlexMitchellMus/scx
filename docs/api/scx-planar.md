@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`).
 
-**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 642 (642 with a doc comment)
+**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 643 (643 with a doc comment)
 
 ### Entry-point functions
 
@@ -79,6 +79,7 @@
 | `scx_planar::loop_corner::moved_corner` | `fn moved_corner(prev: MovedSide, next: MovedSide, corner: Point2, d: f64) -> Result<Point2, MovedCornerError>` | [loop_corner.rs](../../crates/scx-planar/src/loop_corner.rs) | Where the moved sides of a corner cross, nearest `corner`, the old one: an arc's circle is already moved, a line is moved here, `d` to its right. |
 | `scx_planar::loop_corner::opening_corner` | `fn opening_corner(into: CornerEnd, out: CornerEnd, d: f64, closed: Opening) -> OpenCorner` | [loop_corner.rs](../../crates/scx-planar/src/loop_corner.rs) | Closes the corner between a segment that ends at `into` and one that starts at `out`, both moved `d` to their right, where the walls open out: `into.along x out.along` has the sign of `d`. |
 | `scx_planar::loop_crossing` | `fn loop_crossing(segments: &[Segment], res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<LoopCrossing, CrossError>` | [loop_crossing.rs](../../crates/scx-planar/src/loop_crossing.rs) | Whether two segments of the closed loop `segments` cross more than the resolution `res` from a joint they share: the first two proved to, else the first two that may, else the first two whose search did not finish. |
+| `scx_planar::loop_crossing_wider` | `fn loop_crossing_wider(segments: &[Segment], res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<LoopCrossing, CrossError>` | [loop_crossing.rs](../../crates/scx-planar/src/loop_crossing.rs) | `loop_crossing`, passing over a crossing beside a joint where the strip between the two segments is no wider than the resolution: to the resolution that is the joint, as a `Region` reads it. |
 | `scx_planar::loop_ellipse` | `fn loop_ellipse(lp: &Loop2) -> Option<LoopEllipse>` | [recognition.rs](../../crates/scx-planar/src/recognition.rs) | Conservatively recognize one turn of an ellipse from rational quadratic pieces. |
 | `scx_planar::loop_lines::facing` | `fn facing(a: [Point2; 2], b: [Point2; 2]) -> Option<[Point2; 2]>` | [loop_lines.rs](../../crates/scx-planar/src/loop_lines.rs) | Where parallel lines `a` and `b` face each other: a point on `a`, in the middle of the stretch of it that `b` lies square across from, or `a`'s end nearer `b` where there is none; and its foot on `b`'s line. |
 | `scx_planar::loop_lines::foot` | `fn foot(p: Point2, line: [Point2; 2]) -> Option<Point2>` | [loop_lines.rs](../../crates/scx-planar/src/loop_lines.rs) | The point nearest `p` on the endless line through `line`'s two points: `None` where they are one. |
@@ -889,6 +890,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_planar::line_or_point` | `line_or_point` | [sketch_projection.rs](../../crates/scx-planar/src/sketch_projection.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::loop_circle` | `loop_circle` | [recognition.rs](../../crates/scx-planar/src/recognition.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::loop_crossing` | `loop_crossing` | [loop_crossing.rs](../../crates/scx-planar/src/loop_crossing.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::loop_crossing_wider` | `loop_crossing_wider` | [loop_crossing.rs](../../crates/scx-planar/src/loop_crossing.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::loop_ellipse` | `loop_ellipse` | [recognition.rs](../../crates/scx-planar/src/recognition.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::loop_nearest` | `loop_nearest` | [placement.rs](../../crates/scx-planar/src/placement.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::loop_orientation` | `orientation` | [winding.rs](../../crates/scx-planar/src/winding.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |

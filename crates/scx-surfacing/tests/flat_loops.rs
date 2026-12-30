@@ -411,6 +411,76 @@ fn a_flat_loop_that_crosses_itself_is_refused() {
     }
 }
 
+/// The square of side 10 whose right side is the cubic from (10, 0) by `second` and (8, 5) to
+/// (10, 10), one span or two.
+fn square_beside(second: P) -> [[Side; 4]; 2] {
+    let c = [[10.0, 0.0], second, [8.0, 5.0], [10.0, 10.0]];
+    [Side::Cubic(c), Side::Divided(c)].map(|right| {
+        let mut sides = lines([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
+        sides[1] = right;
+        sides
+    })
+}
+
+/// The square is refused, naming the crossing, one span or two and in every way it can be given.
+fn is_refused_as_crossed(second: P) {
+    for sides in square_beside(second) {
+        for (what, place, sides, _) in every_way(&sides) {
+            let e = through(&sides, &place).expect_err(&what);
+            let BridgeError::Region(scx_planar::CurveRegionsError::Loop { cause, .. }) = e else {
+                panic!("{second:?}, {what}: {e:?}");
+            };
+            assert!(
+                matches!(
+                    cause,
+                    scx_planar::PlanarError::Crossing { .. }
+                        | scx_planar::PlanarError::Touching { .. }
+                ),
+                "{second:?}, {what}: {cause:?}"
+            );
+        }
+    }
+}
+
+/// Neighbours that cross once more beside the corner they share bound no region: refused, naming
+/// the crossing, as one further off is. By (9, -0.012) the cubic is `x = 10 - 3 t + 3 t^3`,
+/// `y = t (-0.036 + 15.072 t - 5.036 t^2)`: it leaves (10, 0) below the bottom side and is back on
+/// it at `t = 0.00239044`, `x = 9.992829`, 0.007 from the corner; by (9, -0.1) 0.06 from it.
+#[test]
+fn neighbours_that_cross_again_beside_their_corner_are_refused() {
+    is_refused_as_crossed([9.0, -0.012]);
+    is_refused_as_crossed([9.0, -0.1]);
+}
+
+/// A strip thinner than the resolution between the corner and the second crossing is none: by
+/// (9.5, -0.006) the cubic is 5.4e-6 below the bottom side at most, and the area is the integral
+/// of `x dy`, 92.8732. By (9.5, -0.01) it is 1.5e-5 below, and refused.
+#[test]
+fn a_second_crossing_counts_from_the_resolution_on() {
+    for sides in square_beside([9.5, -0.006]) {
+        is_its_region(&sides, 92.8732, 1e-7, true);
+    }
+    is_refused_as_crossed([9.5, -0.01]);
+}
+
+/// The same where the two leave their corner nearly along each other, a corner the patch has no
+/// normal at: by (8, -0.02) the cubic is 6e-5 below
+/// the bottom side at most.
+#[test]
+fn neighbours_that_cross_again_beside_a_tangent_corner_are_refused() {
+    is_refused_as_crossed([8.0, -0.02]);
+}
+
+/// By (11, -0.1) the cubic dips under the bottom's line past the bottom's end, so nothing crosses:
+/// `x = 10 + 3 t - 12 t^2 + 9 t^3`, `y = -0.3 t + 15.6 t^2 - 5.3 t^3`, and the area is the
+/// integral of `x dy`, 96.22.
+#[test]
+fn a_side_that_dips_past_the_end_of_its_neighbour_keeps_its_face() {
+    for sides in square_beside([11.0, -0.1]) {
+        is_its_region(&sides, 96.22, 1e-9, true);
+    }
+}
+
 /// Four lines round the corner (6, 6) that points in, the last one ending `gap` short of the
 /// first one's start. The gap runs along the last line, so the area inside is 120 with any gap.
 fn open_at_the_last_join(gap: f64) -> [Side; 4] {

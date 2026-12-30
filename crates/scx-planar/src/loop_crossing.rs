@@ -46,6 +46,7 @@ use crate::contact::{Contact, Shape, joint_reach};
 use crate::cross::{CrossError, Curve2, Meet, crossings};
 use crate::error::{LoopId, PlanarError};
 use crate::general::{Param, sweep};
+use crate::own_crossing::crosses_itself;
 use crate::profiles::{HALVINGS, halves};
 use crate::region::{Pending, check_numbers, contacts_until};
 use crate::segment::Segment;
@@ -95,6 +96,61 @@ pub enum LoopCrossing {
 pub fn loop_crossing(
     segments: &[Segment],
     res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<LoopCrossing, CrossError> {
+    search(segments, res, false, budget, stop)
+}
+
+/// [`loop_crossing`], passing over a crossing beside a joint where the strip between the two
+/// segments is no wider than the resolution: to the resolution that is the joint, as a
+/// [`Region`](crate::Region) reads it. The strip is measured at sixteenths of the way, so one a
+/// hair wider may be passed over too; one that is named has a point of one segment further than
+/// the resolution from all of the other.
+///
+/// # Errors
+///
+/// [`loop_crossing`]'s.
+pub fn loop_crossing_wider(
+    segments: &[Segment],
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<LoopCrossing, CrossError> {
+    search(segments, res, true, budget, stop)
+}
+
+/// Whether the segments `p` and `q` of the loop `segments`, which cross at `at`, stay within the
+/// `zone` of each other from there to a joint they share: each point asked of `p` between the two
+/// lies that near `q`. For one segment against itself, whether its own loop reaches no further.
+/// `false` for two that share no joint.
+fn thin(segments: &[Segment], [p, q]: [usize; 2], at: Point2, zone: f64) -> bool {
+    let (Some(a), Some(b)) = (segments.get(p), segments.get(q)) else {
+        return false;
+    };
+    if p == q {
+        return matches!(a, Segment::Cubic { .. }) && !crosses_itself(a, zone);
+    }
+    let n = segments.len();
+    let joints = [((q + 1) % n == p, 0.0), ((p + 1) % n == q, 1.0)];
+    let Some(there) = a.closest_param(at) else {
+        return false;
+    };
+    let near = |s: f64| {
+        let on = a.point_at(s);
+        b.closest_param(on)
+            .is_some_and(|t| on.distance(b.point_at(t)) <= zone)
+    };
+    joints.iter().any(|&(shared, joint)| {
+        shared && (1..16).all(|k| near(joint + (there - joint) * f64::from(k) / 16.0))
+    })
+}
+
+/// [`loop_crossing`], or with `wider` [`loop_crossing_wider`].
+fn search(
+    segments: &[Segment],
+    res: Resolution,
+    wider: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<LoopCrossing, CrossError> {
@@ -203,6 +259,7 @@ pub fn loop_crossing(
             let first = parts_of.get(k)?.start;
             tracks.get(k)?.as_ref()?.side(part - first)
         };
+        let of_loop = segments;
         let segments = [p, q];
         let (Some(a), Some(b)) = (side(p, i), side(q, j)) else {
             // An arc with no conics to it, its numbers degenerate.
@@ -218,7 +275,8 @@ pub fn loop_crossing(
             alone: p == q,
             zone,
         };
-        match pair.cross(res, budget, stop)? {
+        let passed = |at: Point2| wider && thin(of_loop, segments, at, zone);
+        match pair.cross(res, passed, budget, stop)? {
             Pair::Apart => {}
             Pair::Undecided => {
                 if doubt == LoopCrossing::NoneFound {
@@ -629,7 +687,14 @@ struct Tracks<'a> {
 }
 
 impl Tracks<'_> {
-    fn cross(&self, res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<Pair, CrossError> {
+    /// The first meet of the two proved a crossing, those `passed` left out.
+    fn cross(
+        &self,
+        res: Resolution,
+        passed: impl Fn(Point2) -> bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Pair, CrossError> {
         let mut meets: Vec<Meet> = Vec::new();
         let mut settled = self.a.track.settled && self.b.track.settled;
         let told = settled;
@@ -661,6 +726,7 @@ impl Tracks<'_> {
                 || !inside(m.a, self.a.track)
                 || !inside(m.b, self.b.track)
                 || ends.iter().any(|joint| m.at.distance(*joint) <= self.zone)
+                || passed(m.at)
             {
                 continue;
             }
