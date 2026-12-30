@@ -40,7 +40,7 @@ use super::{
     Band, Bound, Distances, Plan, RING_PIECES, Stretch, Tube, anchored, arc_between, beside_plane,
     beyond_fill, bounds_region, changed_uses, held_toward, in_cone, in_tube, keeps_out,
     misses_boxes, nearest_run, net_apart, net_held, net_keeps_off, off_rim, off_tube, on_seam,
-    only_joints, outside_trim, planning, read_as, surface_pieces, within,
+    only_joints, outside_trim, plane_apart, planning, read_as, surface_pieces, within,
 };
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::replace::{ReplaceRefusal, Work};
@@ -4915,4 +4915,73 @@ fn groups_taken_off_in_turn_keep_what_each_says() {
         let said = said.filter(|w| w.kind == WarningKind::FeatureRemoved { how });
         assert_eq!(said.count(), 1, "{:?}", done.report.warnings);
     }
+}
+
+/// PF10639. Every plane a flat heal is held against is paid for by itself, whether the heal keeps to
+/// one side of it or not: each edge, use and control point read. A grant one short of the last plane
+/// is spent, and a stop in its walk is heard.
+#[test]
+fn each_plane_a_heal_is_held_against_is_paid_for() {
+    use super::slide::tests::{Step, with_errors};
+    let doc = Document::default();
+    let up = |r: f64, h: f64| Frame::new(Point3::new(r, r, h), Vec3::Z, Vec3::X).unwrap();
+    let mut cx = PlainCx::new();
+    let block = scx_make::block(&up(0.0, 0.0), [mm(10.0); 3], &mut cx.cx(&doc)).unwrap();
+    let rod = scx_make::cylinder(&up(5.0, -1.0), mm(2.0), mm(12.0), &mut cx.cx(&doc)).unwrap();
+    let op = scx_boolean::BooleanOp::Subtract;
+    let flat = scx_boolean::boolean(&block.body, &rod.body, op, &mut cx.cx(&doc))
+        .unwrap()
+        .body;
+    let wall = |b: &Brep| -> Vec<FaceId> {
+        let round = |f: &Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+        b.faces().filter(round).map(Face::id).collect()
+    };
+    let gone = wall(&flat);
+    assert_eq!(gone.len(), 1);
+    let net = scx_bodyq::nurbs_twin_of(&flat, &gone).unwrap().body;
+    let mut costs = Vec::new();
+    for body in [&flat, &net] {
+        // Four sides clear of the hole, and the two ends it opens in.
+        let planes: Vec<FaceId> = body
+            .faces()
+            .map(Face::id)
+            .filter(|f| !gone.contains(f))
+            .collect();
+        assert_eq!(planes.len(), 6);
+        let run = |rounds: usize, limit: u64, at: Option<u64>| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let steps = at.map(|k| (Step::Paid(k), LocalError::Stopped));
+            let out = with_errors(&stop, steps.into_iter().collect(), || {
+                let res = doc.resolution();
+                let of = (res, res.xsect().mm());
+                let mut work = planning(body, of, &mut budget, &stop, Distances::Automatic);
+                let tips = [Point3::new(5.0, 5.0, 5.0)];
+                let mut clear = 0;
+                for &f in planes.iter().cycle().take(6 * rounds) {
+                    clear += usize::from(plane_apart(&mut work, f, &gone, &tips, 1e-6)?);
+                }
+                Ok::<_, LocalError>(clear)
+            });
+            (out, budget.used())
+        };
+        let (out, once) = run(1, u64::MAX, None);
+        assert_eq!(out.unwrap(), 4);
+        assert_eq!(once % 6, 0, "every plane costs the same");
+        for rounds in [2, 5, 20] {
+            let (out, full) = run(rounds, u64::MAX, None);
+            assert_eq!((out.unwrap(), full), (4 * rounds, once * rounds as u64));
+            assert!(run(rounds, full, None).0.is_ok());
+            for limit in [0, full / 2, full - once / 6, full - 1] {
+                assert!(run(rounds, limit, None).0.unwrap_err().spent(), "{limit}");
+            }
+            let (out, used) = run(rounds, u64::MAX, Some(full - 1));
+            assert!(matches!(out, Err(LocalError::Stopped)), "{out:?}");
+            assert_eq!(used, full - 1);
+        }
+        costs.push(once);
+    }
+    assert!(
+        costs[1] > costs[0],
+        "the net's points are paid for: {costs:?}"
+    );
 }

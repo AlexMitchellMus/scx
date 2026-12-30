@@ -188,8 +188,8 @@ mod tests {
                 (e, _) => assert!(e.is_ok(), "{k}: {e:?}"),
             }
         }
-        // Two kept junctions a corner, four edges at each and two fins an edge.
-        assert_eq!(heard.len(), 12 * 2 * 4 * 3, "of {total}: {heard:?}");
+        // Two kept junctions a corner, four edges at each and two fins an edge; and its spoke.
+        assert_eq!(heard.len(), 12 * (2 * 4 * 3 + 1), "of {total}: {heard:?}");
         // Nothing is charged past the stop, however late.
         assert!(heard.iter().all(|h| h.1 == heard[0].1), "{heard:?}");
     }
