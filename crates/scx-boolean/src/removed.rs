@@ -16,18 +16,21 @@
 
 use scx_brep::op::Removal;
 use scx_brep::{Brep, EdgeShape, Face, FaceId, LinePiece};
+use scx_curve::arcs::Arcs;
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
-use scx_num::certified::gamma;
+use scx_num::certified::{above, gamma};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::general::SharedRegion;
-use scx_surface::Surface;
+use scx_surface::{Cone, Cylinder, Sphere, Surface, Torus};
 
 use crate::cells::{Labels, Membership, Rule, pick};
 use crate::classify::{Class, Classes, Contrary, material_back};
@@ -79,8 +82,7 @@ pub(crate) struct Dent {
     /// Where `a`'s face is planar, its normal: the direction from `a`'s surface toward `b`'s
     /// where `s >= 0`.
     pub(crate) normal: Option<Vec3>,
-    /// Whether the two are round walls of one kind, read over all they share ([`rods_of`],
-    /// [`near_round`]).
+    /// Whether the two are round walls of one kind, read over all they share ([`rods_of`]).
     pub(crate) rods: bool,
 }
 
@@ -211,10 +213,7 @@ pub(crate) fn films(
         let area = shared.area;
         let pair = Pair::new([face_a, face_b]);
         // PF12137: two round walls of one kind are read over all they share, not at places in it alone.
-        let rods = match rods_of(ops, [face_a, face_b], &shared) {
-            None => near_round(ops, &pair, &shared, budget, stop)?,
-            some => some,
-        };
+        let rods = rods_of(ops, [face_a, face_b], &shared);
         if let Some(rods) = &rods {
             let toward = ask.same.unwrap_or(rods.toward);
             let slots = ways.iter_mut().zip(&mut owner).zip(&mut crossing);
@@ -310,7 +309,7 @@ pub(crate) fn films(
 /// Two round walls near each other, and on which sides of the first the second may stand.
 struct Rods {
     /// Whether `b`'s wall may stand past `a`'s along `a`'s normal somewhere on what they share, then
-    /// behind it. `false` is proved, but for what the numbers stored round square to the axes.
+    /// behind it. `false` is proved, but for what the stored numbers round ([`Apart::within`]).
     sides: [bool; 2],
     /// Whether they are cylinders whose axes lean, by more than a rounding.
     lean: bool,
@@ -318,9 +317,93 @@ struct Rods {
     toward: bool,
 }
 
-/// `faces` (`a`'s, then `b`'s) as [`Rods`], over all of the heights and the angles of what they
-/// `shared`, or of `a`'s face where that has no corners; `None` for any other pair, and for walls whose
-/// axes stand farther apart there than twice what two walls read as one do.
+impl Rods {
+    /// The sides `read` does not prove clear, the two walls of `senses`.
+    fn of(read: &Apart, senses: [Sense; 2]) -> Self {
+        // A figure that is no number proves nothing.
+        let past = !above(read.within, read.out);
+        let behind = !above(read.least, -read.within);
+        Self {
+            sides: if senses[0].sign() > 0.0 {
+                [past, behind]
+            } else {
+                [behind, past]
+            },
+            lean: read.lean,
+            toward: senses[0] == senses[1],
+        }
+    }
+}
+
+/// How `b`'s round wall stands to `a`'s over all of a box of `a`'s heights and angles, counted out of
+/// `a`'s axis, centre or tube.
+struct Apart {
+    /// No place of `b`'s wall is farther out than this.
+    out: f64,
+    /// And none nearer than this, negative inside `a`'s.
+    least: f64,
+    /// What counts as nothing.
+    within: f64,
+    /// Whether they are cylinders whose axes lean, by more than a rounding.
+    lean: bool,
+}
+
+/// `faces` (`a`'s, then `b`'s) as [`Rods`] where both are cylinders, cones, balls or rings, over the box
+/// round what they `shared`, or round `a`'s face where that has no corners. `None` for any other pair, for
+/// walls that stand farther apart there than twice what two walls read as one do (a cylinder's or a
+/// ball's by a quarter of its radius), for cones past their apex, and for a face with no box: those are
+/// asked at points.
+///
+/// The bounds of [`Apart`] hold over the whole box, in closed form: no place between two others is left
+/// unasked. A side they do not prove clear is taken: something may be left out there (PF12137).
+///
+/// The shared outline is the faces' own to within `reach`, so the box is taken wider by that, but for a
+/// cone's heights: two cones on one base circle touch at the outline's end and cross nowhere on it.
+fn rods_of(ops: Operands<'_>, faces: [Face<'_>; 2], shared: &Shared) -> Option<Rods> {
+    let reach = crate::footprint::reach(ops, faces);
+    let over = || Extent2d::hull(shared.corners.iter().copied()).or_else(|| faces[0].uv_cover());
+    let (read, senses) = match faces.map(Face::surface) {
+        [Surface::Cylinder(c), Surface::Cylinder(w)] => {
+            (rods_apart([c, w], over()?, reach)?, [c.sense(), w.sense()])
+        }
+        [Surface::Cone(c), Surface::Cone(w)] => {
+            (cones_apart([c, w], over()?, reach)?, [c.sense(), w.sense()])
+        }
+        [Surface::Sphere(c), Surface::Sphere(w)] => {
+            (balls_apart([c, w], over()?, reach)?, [c.sense(), w.sense()])
+        }
+        [Surface::Torus(c), Surface::Torus(w)] => {
+            (rings_apart([c, w], over()?, reach)?, [c.sense(), w.sense()])
+        }
+        _ => return None,
+    };
+    Some(Rods::of(&read, senses))
+}
+
+/// The angles `arcs` turns through over `e`, wider at both ends by `slack` radians and by their own
+/// rounding. Inside a quarter the parameter is not the angle times the radius.
+fn angles(arcs: Arcs, e: Extent1d, slack: f64) -> [f64; 2] {
+    let (from, to) = (arcs.angle(e.min()), arcs.angle(e.max()));
+    let slack = slack + gamma(16) * (1.0 + from.abs() + to.abs());
+    [from - slack, to + slack]
+}
+
+/// The most the direction from an axis turns between two places no farther apart than `reach`, both at
+/// least `r` from it: `2 asin(x / 2) <= (pi / 2) x`.
+fn swing(reach: f64, r: f64) -> f64 {
+    if r > 0.0 {
+        core::f64::consts::FRAC_PI_2 * reach / r
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// The parts of `d` along the unit directions `x` and `y`.
+fn parts(d: Vec3<Ivl>, [x, y]: [Vec3; 2]) -> [Ivl; 2] {
+    [x, y].map(|a| d.dot(a.map(Ivl::from)))
+}
+
+/// Two cylinders as [`Apart`].
 ///
 /// Proof. In the plane square to `a`'s axis at a height, `b`'s axis stands at `e` from it and `b`'s
 /// section is an ellipse that holds the disc of its radius `s` about `e` and lies in the one of
@@ -328,22 +411,20 @@ struct Rods {
 /// farther out than `e . d + s / cos` and no nearer than `e . d + s - |e|^2 / s`. `e` runs straight along
 /// the axis, so the first is largest and the second least at an end of the heights. No place between
 /// them is asked, and the ends are not left out: a wall may come past the other in the last
-/// thousandth of the height alone (PF12137).
+/// thousandth of the height alone.
 ///
 /// What the numbers round is read square to the axes only. An origin far out along its axis moves no
 /// wall.
-fn rods_of(ops: Operands<'_>, faces: [Face<'_>; 2], shared: &Shared) -> Option<Rods> {
-    let [Surface::Cylinder(c), Surface::Cylinder(w)] = faces.map(Face::surface) else {
-        return None;
-    };
-    let on = (c.frame().origin(), c.frame().z().as_vec());
+fn rods_apart([c, w]: [&Cylinder; 2], over: Extent2d, reach: f64) -> Option<Apart> {
+    // `v` runs along the axis in the wall's own sense.
+    let on = (
+        c.frame().origin(),
+        c.frame().z().as_vec() * c.sense().sign(),
+    );
     let of = (w.frame().origin(), w.frame().z().as_vec());
     let (r, s) = (c.radius().mm(), w.radius().mm());
-    let reach = crate::footprint::reach(ops, faces);
-    let over = Extent2d::hull(shared.corners.iter().copied()).or_else(|| faces[0].uv_cover())?;
     let (u, v) = (over.x_interval(), over.y_interval());
-    // The outline's sides are the faces' own to within what they were read as one at.
-    let (from, to) = ((u.min() - reach) / r, (u.max() + reach) / r);
+    let sector = angles(c.arcs(), u, swing(reach, r));
     let along = of.1.dot(on.1);
     let sin = on.1.cross(of.1).length();
     if sin > 0.5 {
@@ -354,17 +435,16 @@ fn rods_of(ops: Operands<'_>, faces: [Face<'_>; 2], shared: &Shared) -> Option<R
     let (mut out, mut inward) = (f64::NEG_INFINITY, f64::INFINITY);
     let mut lever = 0.0_f64;
     for h in [v.min() - reach, v.max() + reach] {
-        // `b`'s axis at that height of `a`'s, turned a quarter turn.
+        // `b`'s axis at that height of `a`'s.
         let t = (Ivl::from(h) - up) / Ivl::from(along);
-        let e = scx_ssi::analytic::axis_across(on, of, t);
-        let far = e.norm().hi;
+        let across = scx_ssi::analytic::axis_across(on, of, t);
+        let far = across.norm().hi;
         if far.is_nan() || far > 2.0 * reach || far > 0.25 * s {
             return None;
         }
-        let part = |d: Vec3| e.dot(d.map(Ivl::from));
-        let (ex, ey) = (-part(c.frame().y().as_vec()), part(c.frame().x().as_vec()));
-        out = out.max(most_toward([ex, ey], far, [from, to]));
-        inward = inward.min(-most_toward([-ex, -ey], far, [from, to]) - far * far / s);
+        let e = off_line(across, c.frame(), c.sense());
+        out = out.max(most_toward(e, far, sector));
+        inward = inward.min(-most_toward(e.map(|x| -x), far, sector) - far * far / s);
         lever = lever.max(h.abs() + t.mag());
     }
     let wide = sin + gamma(8);
@@ -377,140 +457,265 @@ fn rods_of(ops: Operands<'_>, faces: [Face<'_>; 2], shared: &Shared) -> Option<R
         Vec3::new(o.x.abs(), o.y.abs(), o.z.abs()).dot(square)
     };
     let noise = if sin <= gamma(16) { sin * lever } else { 0.0 };
-    let within =
-        STORED_ROUNDINGS * f64::EPSILON * (stored(on) + stored(of)) + gamma(16) * (r + s) + noise;
     let wider = Ivl::difference(s, r);
-    let past = out + wider.hi + steep > within;
-    let behind = inward + wider.lo < -within;
-    Some(Rods {
-        sides: if c.sense().sign() > 0.0 {
-            [past, behind]
-        } else {
-            [behind, past]
-        },
+    Some(Apart {
+        out: out + wider.hi + steep,
+        least: inward + wider.lo,
+        within: STORED_ROUNDINGS * f64::EPSILON * (stored(on) + stored(of))
+            + gamma(16) * (r + s)
+            + noise,
         lean: sin > gamma(8),
-        toward: c.sense() == w.sense(),
     })
 }
 
-/// Two cones, balls or rings of one kind, near each other all over what they `shared`, as [`Rods`];
-/// `None` for any other pair, and where that has no corners.
+/// [`scx_ssi::analytic::axis_across`] of a line about `frame`'s z in `sense`, turned back the quarter
+/// turn: its parts along `frame`'s x and y.
+fn off_line(across: Vec3<Ivl>, frame: &Frame, sense: Sense) -> [Ivl; 2] {
+    let [x, y] = parts(across, [frame.x().as_vec(), frame.y().as_vec()]);
+    // `d x z` along `x` is `d . y`, along `y` it is `-d . x`.
+    if sense.sign() > 0.0 { [-y, x] } else { [y, -x] }
+}
+
+/// Two cones as [`Apart`], counted square to `a`'s axis.
 ///
-/// `b`'s offset from `a` is read on a grid of the shared box, its ends in it. That proves nothing for the
-/// places between, so each reading stands for what lies up to half a step round it: along `a`'s normal
-/// the offset is what one surface is moved by to be the other. It is a sum of the origins' difference, the
-/// axes' lean by the lever and the radii's difference, of which only the last is the same all round. The
-/// others together, `moved`, turn with the normal, so they change by no more than `moved` times the angle.
-/// Up a cone the offset runs straight, but for the square of the lean, and is read at the outline's own
-/// ends: two cones on one base circle touch there and cross nowhere. A side such a cell may reach is
-/// taken: something may be left out there.
-///
-/// perf: at most 17 by 9 feet, for a pair of these the selection may leave something out of.
-///
-/// # Errors
-///
-/// The feet's errors.
-fn near_round(
-    ops: Operands<'_>,
-    pair: &Pair<'_>,
-    shared: &Shared,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<Rods>, BooleanError> {
-    let turn = core::f64::consts::TAU;
-    let Some(over) = Extent2d::hull(shared.corners.iter().copied()) else {
-        return Ok(None);
-    };
-    let lean = |a: Vec3, b: Vec3| a.cross(b).length();
-    let reach = crate::footprint::reach(ops, pair.faces);
-    // How far `b` is moved off `a`, but for a difference that is the same all round, the angle a step
-    // of `v` turns the normal by (none up a cone), and the narrowest the wall bends.
-    let (moved, up, small) = match pair.surfaces() {
-        [Surface::Cone(c), Surface::Cone(w)] => {
-            let [on, of] = [c, w].map(|x| (x.frame().origin(), x.frame().z().as_vec()));
-            let off = |v: f64| scx_ssi::analytic::axis_off(of, on, Ivl::from(v)).hi;
-            let (lo, hi) = (over.min().y, over.max().y);
-            let radii = [lo, hi].map(|v| (c.radius().mm() + c.slope() * v).abs());
-            let lean = lean(on.1, of.1);
-            let wide = radii[0].max(radii[1]) * (1.0 + c.slope().abs());
-            (
-                off(lo).max(off(hi)) + lean * wide,
-                0.0,
-                radii[0].min(radii[1]),
-            )
-        }
-        [Surface::Sphere(c), Surface::Sphere(w)] => {
-            let from = w.frame().origin() - c.frame().origin();
-            (from.length(), 0.5 * turn, c.radius().mm())
-        }
-        [Surface::Torus(c), Surface::Torus(w)] => {
-            let from = w.frame().origin() - c.frame().origin();
-            let (big, small) = (c.major().mm(), c.minor().mm());
-            let wide = (w.major().mm() - big).abs()
-                + lean(c.frame().z().as_vec(), w.frame().z().as_vec()) * (big + small);
-            (from.length() + wide, turn, small)
-        }
-        _ => return Ok(None),
-    };
-    if moved.is_nan() || moved > 2.0 * reach {
-        return Ok(None);
+/// Proof. At the height `h` of `a`'s axis, where its radius is `r`, `b`'s axis stands at `e` from it, `t`
+/// up its own, where `b`'s radius is `s`. `b`'s slope is `m` and its axis leans by `sin k`, `k` square to
+/// `a`'s. The place of `a`'s wall in the direction `d` stands `t + (r d - e) . k sin` up `b`'s axis, and
+/// off it by `|r d - e|`, or less by no more than the part `1 - cos` of that; and `|r d - e|` is
+/// `r - e . d`, or more by at most `|e|^2 / r` (where `r > 2 |e|`; `2 |e|` anywhere). So `b`'s wall is
+/// farther out than `a`'s by `(e + m r sin k) . d + s - r`, but for `|m e| sin` either way, `(r + |e|)
+/// sin^2` out and that square in. The first is straight in `h`, so largest at an end of the heights,
+/// and so are the rest.
+fn cones_apart([c, w]: [&Cone; 2], over: Extent2d, reach: f64) -> Option<Apart> {
+    let z = c.frame().z().as_vec() * c.sense().sign();
+    let own = w.frame().z().as_vec() * w.sense().sign();
+    let turned = own.dot(z).signum();
+    let (k, m) = (c.slope(), w.slope() * turned);
+    let (lean, own) = tilt(z, own * turned);
+    if lean > 0.5 {
+        return None;
     }
-    let steps = |angle: f64, most: u32| {
-        let part = f64::from(most) * (angle / turn);
-        (1..most).find(|&n| f64::from(n) >= part).unwrap_or(most)
+    let from = {
+        let from = w.frame().origin() - c.frame().origin();
+        let (r, s) = (c.radius().mm(), w.radius().mm());
+        // One cone from two places on its axis, by its radii or by the places.
+        let same = [(s - r) / k, from.dot(z)].map(|up| z * up);
+        let spare = gamma(16) * (r + s) / k.abs();
+        moved_from([c.frame().origin(), w.frame().origin()], &same, z * spare)
     };
-    let (wide, high) = (over.x_interval(), over.y_interval());
-    let cells = [
-        steps(wide.length() * turn, 16),
-        steps(high.length() * up, 16),
-    ];
-    let angle = |e: Extent1d, whole: f64, n: u32| 0.5 * e.length() * whole / f64::from(n);
-    let round = angle(wide, turn, cells[0]) + angle(high, up, cells[1]);
-    let between = moved * (round + (reach / small).min(turn));
-    let at = |e: Extent1d, i: u32, n: u32| {
-        if i == n {
-            e.max()
+    let (on, of) = ((Point3::ORIGIN, z), (Point3::ORIGIN + from, own));
+    let up = from.map(Ivl::from).dot(z.map(Ivl::from));
+    let along = Ivl::from(own.dot(z));
+    let axes = [c.frame().x().as_vec(), c.frame().y().as_vec()];
+    let tip = parts(own.map(Ivl::from), axes);
+    let v = over.y_interval();
+    let radii =
+        [v.min(), v.max()].map(|h| Ivl::from(c.radius().mm()) + Ivl::from(k) * Ivl::from(h));
+    let narrow = radii[0].lo.min(radii[1].lo);
+    if radii.iter().any(|r| r.hi < 0.0) {
+        return None;
+    }
+    let sector = angles(Arcs::turn(1.0), over.x_interval(), swing(reach, narrow));
+    let (mut out, mut inward) = (f64::NEG_INFINITY, f64::INFINITY);
+    let (mut far, mut over_out, mut size) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (h, r) in [v.min(), v.max()].into_iter().zip(radii) {
+        let t = (Ivl::from(h) - up) / along;
+        let across = scx_ssi::analytic::axis_across(on, of, t);
+        let off = across.norm().hi;
+        let e = off_line(across, c.frame(), c.sense());
+        let grown = Ivl::from(m) * r;
+        let e = if lean > 0.0 {
+            [e[0] + grown * tip[0], e[1] + grown * tip[1]]
         } else {
-            e.min() + e.length() * (f64::from(i) / f64::from(n))
+            e
+        };
+        let most = off + lean * grown.mag();
+        if most.is_nan() || most + lean * r.mag() > 2.0 * reach {
+            return None;
         }
-    };
-    let mut sides = [false; 2];
-    let mut with = None;
-    for i in 0..=cells[0] {
-        for j in 0..=cells[1] {
-            let uv = Point2::new(at(wide, i, cells[0]), at(high, j, cells[1]));
-            let Some((s, toward, rounding)) = offset(pair, Some(uv), None, budget, stop)? else {
-                continue;
-            };
-            let between = if between > rounding { between } else { 0.0 };
-            sides[0] |= s + between > rounding;
-            sides[1] |= s - between < -rounding;
-            with = with.or(Some(toward));
-        }
+        let rise = Ivl::from(m) * t;
+        let wider = Ivl::from(w.radius().mm()) + rise - r;
+        out = out.max(most_toward(e, most, sector) + wider.hi);
+        inward = inward.min(wider.lo - most_toward(e.map(|x| -x), most, sector));
+        far = far.max(off);
+        over_out = over_out.max((r.mag() + off) * lean * lean);
+        size = size.max(w.radius().mm() + rise.mag() + c.radius().mm() + (k * h).abs());
     }
-    Ok(with.map(|toward| Rods {
-        sides,
+    let bend = if narrow > 2.0 * far {
+        far * far / narrow
+    } else {
+        2.0 * far
+    };
+    let round = 1.0 + gamma(16);
+    Some(Apart {
+        out: out + (m.abs() * lean * far + over_out) * round,
+        least: inward - (m.abs() * lean * far + bend) * round,
+        within: gamma(8) * size,
         lean: false,
-        toward,
-    }))
+    })
+}
+
+/// Two balls as [`Apart`].
+///
+/// Proof. `b`'s centre stands at `e` from `a`'s, so in the direction `d` its wall stands no farther out
+/// than `e . d + s` and no nearer than `e . d + s - |e|^2 / s`. `d` at a latitude is the direction square
+/// to the axis times its cosine, which is not negative, and the axis times its sine: the most over the
+/// longitudes stands for the first in the most over the latitudes.
+fn balls_apart([c, w]: [&Sphere; 2], over: Extent2d, reach: f64) -> Option<Apart> {
+    let (r, s) = (c.radius().mm(), w.radius().mm());
+    let from = moved_from(
+        [c.frame().origin(), w.frame().origin()],
+        &[Vec3::splat(0.0)],
+        Vec3::splat(0.0),
+    );
+    let from = from.map(Ivl::from);
+    let far = from.norm().hi;
+    if far.is_nan() || far > 2.0 * reach || far > 0.25 * s {
+        return None;
+    }
+    let pole = core::f64::consts::FRAC_PI_2;
+    let [low, high] = angles(Arcs::half(), over.y_interval(), swing(reach, r));
+    let lat = [low.max(-pole), high.min(pole)];
+    let narrow = r * fmath::cos(lat[0].abs().max(lat[1].abs()));
+    let lon = angles(Arcs::turn(1.0), over.x_interval(), swing(reach, narrow));
+    let [x, y] = parts(from, [c.frame().x().as_vec(), c.frame().y().as_vec()]);
+    let z = from.dot((c.frame().z().as_vec() * c.sense().sign()).map(Ivl::from));
+    let most = |x: Ivl, y: Ivl, z: Ivl| {
+        most_toward([Ivl::from(most_toward([x, y], far, lon)), z], far, lat)
+    };
+    let wider = Ivl::difference(s, r);
+    Some(Apart {
+        out: most(x, y, z) + wider.hi,
+        least: wider.lo - most(-x, -y, -z) - far * far / s,
+        within: gamma(8) * (r + s),
+        lean: false,
+    })
+}
+
+/// Two rings as [`Apart`], counted square to `a`'s tube.
+///
+/// Proof. `M` and `m` are `a`'s radii, `b`'s centre stands at `e` from `a`'s, its axis leans by `sin k`,
+/// `k` square to `a`'s, and its centre circle is wider by `g`. At the angle `d` round the axis and `n`
+/// round the tube, `(cos, sin)`, `b`'s tube stands farther out than `a`'s by the tubes' difference and
+/// `n . (e . d + g, e . z - M sin k . d)`, but for what is square in `far = |e| + |g| + (M + m) sin`.
+/// With `N = M - m` the least a place of `a` stands off its axis, `q = (M + m) / N`, `far <= N / 16` and
+/// `8 q far <= m`: `b`'s height of a place of `a` is off the first order by `sin^2 (M + m + |e|) + |e|
+/// sin <= 2.1 far^2 / N`, its distance from `b`'s axis by at most `6 q^2 far^2 / N`, and the length of
+/// the two from `b`'s centre circle exceeds their part along `n` by at most `16 q^2 far^2 / m`. All are
+/// in `25 q^2 far^2 / min(N, m)`. Where that does not hold no side is proved clear.
+fn rings_apart([c, w]: [&Torus; 2], over: Extent2d, reach: f64) -> Option<Apart> {
+    let (big, small) = (c.major().mm(), c.minor().mm());
+    let z = c.frame().z().as_vec() * c.sense().sign();
+    let own = w.frame().z().as_vec();
+    let (lean, own) = tilt(z, own * own.dot(z).signum());
+    let from = moved_from(
+        [c.frame().origin(), w.frame().origin()],
+        &[Vec3::splat(0.0)],
+        Vec3::splat(0.0),
+    );
+    let from = from.map(Ivl::from);
+    let wider = Ivl::difference(w.major().mm(), big);
+    let off = from.norm().hi;
+    let far = (off + wider.mag() + lean * (big + small)) * (1.0 + gamma(8));
+    if far.is_nan() || far > 2.0 * reach {
+        return None;
+    }
+    let narrow = big - small;
+    let lon = angles(Arcs::turn(1.0), over.x_interval(), swing(reach, narrow));
+    let round = angles(Arcs::turn(1.0), over.y_interval(), swing(reach, small));
+    let axes = [c.frame().x().as_vec(), c.frame().y().as_vec()];
+    // What a vector's part toward the longitudes runs over.
+    let toward = |[x, y]: [Ivl; 2], far: f64| {
+        Ivl::new(
+            -most_toward([-x, -y], far, lon),
+            most_toward([x, y], far, lon),
+        )
+    };
+    let level = toward(parts(from, axes), off) + wider;
+    let rise = from.dot(z.map(Ivl::from));
+    let rise = if lean > 0.0 {
+        rise - toward(parts(own.map(Ivl::from), axes), lean) * Ivl::from(big)
+    } else {
+        rise
+    };
+    let fat = (big + small) / narrow;
+    let rest = if far <= 0.0 {
+        0.0
+    } else if narrow > 0.0 && 16.0 * far <= narrow && 8.0 * fat * far <= small {
+        25.0 * (1.0 + gamma(16)) * (fat * far) * (fat * far) / narrow.min(small)
+    } else {
+        f64::INFINITY
+    };
+    let tubes = Ivl::difference(w.minor().mm(), small);
+    Some(Apart {
+        out: most_toward([level, rise], far, round) + tubes.hi + rest,
+        least: tubes.lo - most_toward([-level, -rise], far, round) - rest,
+        within: gamma(8) * (big + small + w.major().mm() + w.minor().mm()),
+        lean: false,
+    })
+}
+
+/// The sine of the angle of the unit directions `z` and `own`, rounded up, and `own`; none, and `z`,
+/// where that is a rounding.
+fn tilt(z: Vec3, own: Vec3) -> (f64, Vec3) {
+    let sin = z.cross(own).length();
+    if sin <= gamma(16) {
+        (0.0, z)
+    } else {
+        (sin + gamma(8), own)
+    }
+}
+
+/// How far the second of two origins stands from the first. Where one of `same`, at which the two walls
+/// would be one, is as near as a few of the last places of the coordinates stored and `spare` say, it is
+/// that: only there does what the coordinates round count as nothing.
+fn moved_from([a, b]: [Point3; 2], same: &[Vec3], spare: Vec3) -> Vec3 {
+    let from = b - a;
+    let is = |at: Vec3| {
+        [
+            (from.x - at.x, a.x, b.x, spare.x),
+            (from.y - at.y, a.y, b.y, spare.y),
+            (from.z - at.z, a.z, b.z, spare.z),
+        ]
+        .iter()
+        .all(|(d, a, b, more)| {
+            d.abs() <= STORED_ROUNDINGS * f64::EPSILON * (a.abs() + b.abs()) + more.abs()
+        })
+    };
+    same.iter().copied().find(|&at| is(at)).unwrap_or(from)
 }
 
 /// How many of the last places of a coordinate a wall placed by a few steps may stand off by.
 const STORED_ROUNDINGS: f64 = 4.0;
 
-/// The most `e . d` is, rounded up, `d` the unit directions at the angles `[from, to]` and `e` a vector
-/// no longer than `far`.
+/// The most `e . d` is, rounded up, `d` the unit directions at the angles `[from, to]` and `e` any vector
+/// of the box no longer than `far`.
+///
+/// Where no vector of the box points into the sector, each is most toward one of its ends. A box that does
+/// not hold zero lies in a half plane, so its directions lie between those of its corners.
 fn most_toward(e: [Ivl; 2], far: f64, [from, to]: [f64; 2]) -> f64 {
     let turn = core::f64::consts::TAU;
-    let at = scx_num::fmath::atan2(e[1].mid(), e[0].mid());
-    // Where the angle is not well known the length is near nothing, or the ends say as much.
-    let wide = |x: Ivl| x.hi - x.lo;
-    let known = far > 4.0 * (wide(e[0]) + wide(e[1]));
-    if !known || at + ((from - at) / turn).ceil() * turn <= to {
+    let holds_zero = e.iter().all(|x| x.lo <= 0.0 && x.hi >= 0.0);
+    if holds_zero || !above(turn, to - from) {
+        return far;
+    }
+    let mid = fmath::atan2(e[1].mid(), e[0].mid());
+    let (mut low, mut high) = (0.0_f64, 0.0_f64);
+    for x in [e[0].lo, e[0].hi] {
+        for y in [e[1].lo, e[1].hi] {
+            let d = fmath::atan2(y, x) - mid;
+            let d = d - (d / turn).round() * turn;
+            (low, high) = (low.min(d), high.max(d));
+        }
+    }
+    let slack = gamma(32) * (1.0 + from.abs() + to.abs());
+    let (low, high) = (mid + low - slack, mid + high + slack);
+    // The first turn of those directions that ends past the sector's start.
+    if low + ((from - high) / turn).ceil() * turn <= to {
         return far;
     }
     let end = |a: f64| {
-        let d = [scx_num::fmath::cos(a), scx_num::fmath::sin(a)].map(Ivl::from);
+        let d = [fmath::cos(a), fmath::sin(a)].map(Ivl::from);
         (e[0] * d[0] + e[1] * d[1]).hi + gamma(8) * (1.0 + a.abs()) * far
     };
     end(from).max(end(to)).min(far)
@@ -2083,7 +2288,7 @@ fn ring_bound(surfaces: [&Surface; 2], ring: &Circle, rounding: f64) -> Option<(
     if !(k > 0.0 && d > 0.0 && w < arc.unwrap_or(1.0 / k) && reach < near && at_ring) {
         return None;
     }
-    let side = arc.map_or(2.0 * w, |r| 2.0 * r * scx_num::fmath::asin(w / r));
+    let side = arc.map_or(2.0 * w, |r| 2.0 * r * fmath::asin(w / r));
     let area = core::f64::consts::TAU * (deep.x.abs() + reach) * side * (1.0 + gamma(32));
     area.is_finite().then_some((area, d))
 }
@@ -2185,11 +2390,7 @@ fn strip_bound(faces: [Face<'_>; 2], at: Point3, rounding: f64) -> Option<(f64, 
                 continue;
             };
             let r = rod.radius().mm();
-            let half = if arc {
-                r * scx_num::fmath::asin(w / r)
-            } else {
-                w / cos
-            };
+            let half = if arc { r * fmath::asin(w / r) } else { w / cos };
             let area = 2.0 * half * h * (1.0 + gamma(32));
             if area.is_finite() && best.is_none_or(|b| area * d < b.0 * b.1) {
                 best = Some((area, d));
@@ -2219,7 +2420,7 @@ fn strip_bound(faces: [Face<'_>; 2], at: Point3, rounding: f64) -> Option<(f64, 
 /// `(R - slip - r) / r (R - slip)`: read so, from an `R - slip` rounded down, it is a bound
 /// from below however near the two radii are.
 fn strip_section(
-    rod: &scx_surface::Cylinder,
+    rod: &Cylinder,
     other: &Surface,
     at: Point3,
     travel: f64,
@@ -2346,7 +2547,7 @@ fn crescent_area(rod: Option<f64>, chord: f64, length: f64) -> f64 {
         .map(|r| 2.0 * r)
         .filter(|wide| chord < *wide)
         .map_or(core::f64::consts::FRAC_PI_2 * chord, |wide| {
-            wide * scx_num::fmath::asin(chord / wide)
+            wide * fmath::asin(chord / wide)
         });
     arc * (length + 2.0 * chord) * (1.0 + gamma(32))
 }
@@ -2518,10 +2719,7 @@ fn closed_bend(surface: &Surface, p: Point3, d: Vec3) -> Option<f64> {
 mod tests {
     use core::f64::consts::TAU;
 
-    use scx_num::frame::{Frame, Sense};
-    use scx_num::interval::Ivl;
     use scx_num::units::Length;
-    use scx_surface::Cylinder;
 
     use super::*;
 
@@ -2629,7 +2827,7 @@ mod tests {
     fn a_touch_read_off_its_deepest_place_is_bounded_at_it() {
         let ball = |x: f64, r: f64| {
             let f = on([x, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-            let s = scx_surface::Sphere::new(f, Length::from_mm(r), Sense::Forward);
+            let s = Sphere::new(f, Length::from_mm(r), Sense::Forward);
             Surface::Sphere(s.unwrap())
         };
         let pi = core::f64::consts::PI;
@@ -2664,7 +2862,7 @@ mod tests {
     fn crossed_rods_are_bounded_from_their_axes() {
         let (r, big, h) = (2.0, 3.0, 5e-6);
         for deg in [90.0_f64, 30.0, 1.0] {
-            let (s, c) = scx_num::fmath::sin_cos(deg.to_radians());
+            let (s, c) = fmath::sin_cos(deg.to_radians());
             let one =
                 Surface::Cylinder(rod([0.0, 7.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], big));
             let two = |z: f64| {
@@ -2868,5 +3066,247 @@ mod tests {
             let got = crescent_area(Some(r), chord, length);
             assert!(side <= got && got <= side + 2.1 * chord * chord, "{length}");
         }
+    }
+
+    /// `b`'s wall counted out of the place `p` of `a`'s: positive where `p` is inside it.
+    fn inside(b: &Surface, p: Point3) -> f64 {
+        let (f, sense) = match b {
+            Surface::Cylinder(c) => (c.frame(), c.sense()),
+            Surface::Cone(c) => (c.frame(), c.sense()),
+            Surface::Sphere(c) => (c.frame(), c.sense()),
+            Surface::Torus(c) => (c.frame(), c.sense()),
+            _ => unreachable!("a round wall"),
+        };
+        let d = p - f.origin();
+        let z = f.z().as_vec() * sense.sign();
+        let (up, off) = (d.dot(z), d.cross(z).length());
+        match b {
+            Surface::Cylinder(c) => c.radius().mm() - off,
+            Surface::Cone(c) => c.radius().mm() + c.slope() * up - off,
+            Surface::Sphere(c) => c.radius().mm() - d.length(),
+            Surface::Torus(c) => c.minor().mm() - fmath::hypot(off - c.major().mm(), up),
+            _ => f64::NAN,
+        }
+    }
+
+    fn apart(a: &Surface, b: &Surface, over: Extent2d) -> Option<Apart> {
+        match (a, b) {
+            (Surface::Cylinder(c), Surface::Cylinder(w)) => rods_apart([c, w], over, 1e-5),
+            (Surface::Cone(c), Surface::Cone(w)) => cones_apart([c, w], over, 1e-5),
+            (Surface::Sphere(c), Surface::Sphere(w)) => balls_apart([c, w], over, 1e-5),
+            (Surface::Torus(c), Surface::Torus(w)) => rings_apart([c, w], over, 1e-5),
+            _ => None,
+        }
+    }
+
+    fn window(u: [f64; 2], v: [f64; 2]) -> Extent2d {
+        Extent2d::from_corners(Point2::new(u[0], v[0]), Point2::new(u[1], v[1])).unwrap()
+    }
+
+    /// PF12137 (review 1401Y): a rod's wall leaning 1e-6 out of one of radius 2, thinner by .958 of
+    /// what it leans at 4, over a patch of the other from 3 to 4 up. Where the patch starts at the
+    /// parameter .6 its angle is .2842 and the rod reaches 7.6e-9 past its corner; at .6 / 2 it would
+    /// not. So for the patch mirrored in the quarter, and for walls that run against their frames.
+    #[test]
+    fn a_partial_turn_is_read_at_its_own_angles() {
+        let quarter = TAU / 2.0;
+        let thin = 2.0 - 0.958 * 4e-6;
+        for (lo, past, reach) in [
+            (0.5, true, 5.806_108_35e-8),
+            (0.6, true, 7.578_270_23e-9),
+            (0.7, false, -5.300_826_40e-8),
+        ] {
+            for (z, u) in [
+                ([1e-6, 0.0, 1.0], [lo, 0.8]),
+                ([0.0, 1e-6, 1.0], [quarter - 0.8, quarter - lo]),
+            ] {
+                let b = rod([0.0; 3], z, [1.0, 0.0, 0.0], thin);
+                for sense in [Sense::Forward, Sense::Reversed] {
+                    let at = on([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+                    let a = Cylinder::new(at, Length::from_mm(2.0), sense).unwrap();
+                    let v = if sense.sign() > 0.0 {
+                        [3.0, 4.0]
+                    } else {
+                        [-4.0, -3.0]
+                    };
+                    let read = rods_apart([&a, &b], window(u, v), 1e-5).unwrap();
+                    let rods = Rods::of(&read, [sense, Sense::Forward]);
+                    let mut sides = [past, true];
+                    if sense.sign() < 0.0 {
+                        sides.reverse();
+                    }
+                    assert_eq!(rods.sides, sides, "{lo} {z:?} {sense:?}: {}", read.out);
+                    assert!((read.out - reach).abs() < 1e-10, "{lo}: {}", read.out);
+                }
+            }
+        }
+    }
+
+    /// Review 1401Y: a vector known to a box only is most toward any direction it may point in, not
+    /// toward the middle one; and every vector of a box stays under the bound of the box.
+    #[test]
+    fn the_most_toward_a_sector_holds_for_every_vector_of_the_box() {
+        let e = [Ivl::from(1e-6), Ivl::new(-3e-8, 1e-8)];
+        let far = 1e-6 * (1.0_f64 + 9e-4).sqrt();
+        assert!(most_toward(e, far, [0.0, 0.1]) >= 1e-6 * 1.0001_f64.sqrt());
+        for i in 0..36_u32 {
+            let mid = f64::from(i) * TAU / 36.0;
+            for (from, long) in [(0.0, 0.3), (6.1, 0.5), (-3.3, 0.2), (2.0, 4.0), (9.0, 7.0)] {
+                let (y, x) = fmath::sin_cos(mid);
+                let e = [x, y].map(|c| Ivl::new(c - 0.03, c + 0.03));
+                let most = most_toward(e, 1.05, [from, from + long]);
+                for k in 0..=50_u32 {
+                    let (s, c) = fmath::sin_cos(from + long * f64::from(k) / 50.0);
+                    let at = (e[0] * Ivl::from(c) + e[1] * Ivl::from(s)).hi.min(1.0);
+                    assert!(at <= most + 1e-15, "{mid} {from} {long}: {at} over {most}");
+                }
+            }
+        }
+    }
+
+    /// PF12137 (review 1401Y): what two cones, balls, rings or rods are read to part by holds at every
+    /// place of the patch, between any grid's as well: the least and the most found at 1,681 places are
+    /// inside the bounds. A lean, a move, a turned frame and walls against their frames are in it.
+    #[test]
+    fn round_walls_part_nowhere_by_more_than_is_read() {
+        let mm = Length::from_mm;
+        let kinds = |f: Frame, dr: f64, sense: Sense| {
+            [
+                Surface::Cylinder(Cylinder::new(f, mm(2.0 + dr), sense).unwrap()),
+                Surface::Cone(Cone::new(f, mm(2.0 + dr), 0.4 + dr, sense).unwrap()),
+                Surface::Cone(Cone::new(f, mm(6.0 + dr), -0.4, sense).unwrap()),
+                Surface::Sphere(Sphere::new(f, mm(2.0 + dr), sense).unwrap()),
+                Surface::Torus(Torus::new(f, mm(5.0 + dr), mm(2.0 - dr), sense).unwrap()),
+            ]
+        };
+        let bases = [
+            ([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            ([1.0, -2.0, 0.5], [0.3, -0.5, 0.8], [0.7, 0.6, 0.1]),
+        ];
+        let moves = [
+            ([1e-6, 2e-6, 0.0], 0.0, 0.0),
+            ([0.0, -1e-6, 3e-6], 1e-6, 2e-7),
+            ([-2e-6, 0.0, -1e-6], -3e-7, -1e-6),
+        ];
+        let mut read = 0;
+        for (at, z, x) in bases {
+            for (by, dr, lean) in moves {
+                let moved = on(
+                    [at[0] + by[0], at[1] + by[1], at[2] + by[2]],
+                    [z[0] + lean, z[1] - lean, z[2]],
+                    x,
+                );
+                for [sa, sb] in [
+                    [Sense::Forward; 2],
+                    [Sense::Reversed; 2],
+                    [Sense::Reversed, Sense::Forward],
+                    [Sense::Forward, Sense::Reversed],
+                ] {
+                    // A cone's slope is told along its own axis, so one against its frame is another cone.
+                    let (from, to) = (kinds(on(at, z, x), 0.0, sa), kinds(moved, dr, sb));
+                    for (a, b) in from.iter().zip(&to) {
+                        if sa != sb && matches!(a, Surface::Cone(_)) {
+                            continue;
+                        }
+                        let turn = match a {
+                            Surface::Cylinder(_) => TAU * 2.0,
+                            _ => 1.0,
+                        };
+                        let v = match a {
+                            Surface::Sphere(_) | Surface::Torus(_) => [0.1, 0.45],
+                            _ => [1.0, 4.0],
+                        };
+                        for u in [[0.0, 1.0], [0.03, 0.2], [0.85, 1.1]] {
+                            let u = u.map(|u| u * turn);
+                            let bounds = apart(a, b, window(u, v)).unwrap();
+                            let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+                            for i in 0..=40_u32 {
+                                for j in 0..=40_u32 {
+                                    let [i, j] = [i, j].map(|i| f64::from(i) / 40.0);
+                                    let uv = Point2::new(
+                                        u[0] + (u[1] - u[0]) * i,
+                                        v[0] + (v[1] - v[0]) * j,
+                                    );
+                                    let d = inside(b, a.point(uv));
+                                    (low, high) = (low.min(d), high.max(d));
+                                }
+                            }
+                            let what = format!("{a:?} {b:?} {u:?}");
+                            assert!(high <= bounds.out + 1e-14, "{what}: {high} {}", bounds.out);
+                            assert!(
+                                low >= bounds.least - 1e-14,
+                                "{what}: {low} {}",
+                                bounds.least
+                            );
+                            read += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(read, 288);
+    }
+
+    /// Review 1401Y: a move of 16.5 last places between two unit balls is told toward it, over a cell
+    /// whose ends alone do not show it. Two balls, rings and cones that are one part nowhere, far out on
+    /// a slant too, and so do two cones on one base circle past it.
+    #[test]
+    fn a_hair_is_told_from_a_rounding_of_the_same_place() {
+        let mm = Length::from_mm;
+        let ball = |x: f64, r: f64| {
+            let f = on([x, x, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            Surface::Sphere(Sphere::new(f, mm(r), Sense::Forward).unwrap())
+        };
+        let sides = |a: &Surface, b: &Surface, over: Extent2d| {
+            Rods::of(&apart(a, b, over).unwrap(), [Sense::Forward; 2]).sides
+        };
+        let by = 16.5 * f64::EPSILON / 2.0_f64.sqrt();
+        let cell = window([0.09375, 0.15625], [0.4999, 0.5001]);
+        assert_eq!(sides(&ball(0.0, 1.0), &ball(by, 1.0), cell), [true, false]);
+        assert_eq!(sides(&ball(0.0, 1.0), &ball(0.0, 1.0), cell), [false; 2]);
+        for far in [0.0, 134_217_728.3] {
+            // A few last places off.
+            let at = |k: f64| {
+                on(
+                    [far, far * (1.0 + k * f64::EPSILON), 0.0],
+                    [0.3, -0.5, 0.8],
+                    [0.7, 0.6, 0.1],
+                )
+            };
+            let pairs = [0.0, 1.0].map(|k| {
+                [
+                    Surface::Sphere(Sphere::new(at(k), mm(2.0), Sense::Forward).unwrap()),
+                    Surface::Torus(Torus::new(at(k), mm(5.0), mm(2.0), Sense::Forward).unwrap()),
+                    Surface::Cone(Cone::new(at(k), mm(2.0), 0.4, Sense::Forward).unwrap()),
+                ]
+            });
+            for (a, b) in pairs[0].iter().zip(&pairs[1]) {
+                let over = window([0.0, 1.0], [0.0, 0.5]);
+                assert_eq!(sides(a, b, over), [false; 2], "{a:?} {b:?}");
+            }
+        }
+        let cone = |half: f64| {
+            let f = on([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            Surface::Cone(Cone::new(f, mm(2.0), half, Sense::Forward).unwrap())
+        };
+        let up = window([0.0, 1.0], [0.0, 2.0]);
+        assert_eq!(sides(&cone(-0.4), &cone(-0.4 + 1e-6), up), [true, false]);
+        assert_eq!(sides(&cone(-0.4 + 1e-6), &cone(-0.4), up), [false, true]);
+    }
+
+    /// Review 1401Y: two balls whose shared patch has no corners are read over the whole face.
+    #[test]
+    fn a_face_without_corners_is_read_whole() {
+        let doc = scx_brep::Document::default();
+        let ball = |x: f64| {
+            let f = on([x, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let made = scx_testkit::bodies::made::sphere(&f, Length::from_mm(5.0), &doc);
+            made.unwrap().body
+        };
+        let (a, b) = (ball(0.0), ball(3e-6));
+        let ops = Operands { a: &a, b: &b };
+        let faces = [&a, &b].map(|x| x.faces().next().unwrap());
+        let rods = rods_of(ops, faces, &Shared::default()).unwrap();
+        assert_eq!(rods.sides, [true; 2]);
     }
 }

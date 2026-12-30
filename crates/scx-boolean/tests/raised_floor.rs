@@ -17,10 +17,13 @@ use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{block, cone, cylinder, sphere, torus};
+use scx_testkit::bodies::made::{
+    Region, Segment, Span, block, cone, cylinder, extrude, sphere, torus,
+};
 
 /// A square plate and the round pocket in the middle of it, in mm.
 #[derive(Clone, Copy, Debug)]
@@ -438,6 +441,57 @@ fn a_tool_moved_by_a_hair_leaves_a_crescent_that_is_said() {
             let twice = run(&once, moved, BooleanOp::Subtract, proofs, &what);
             assert_eq!(once.faces().count(), twice.faces().count(), "{what}: faces");
             assert!(!twice.removed().is_empty(), "{what}: nothing said");
+        }
+    }
+}
+
+/// PF12137 (review 1401Y): a plate with a land of radius 2 that reaches into a wider hole over a part of
+/// a turn, and a pin leaning 1e-6 toward a place .3 of a radian off one of the land's ends. The pin comes
+/// past the land there, nowhere else, and near the plate's top only, or stays clear by a thousandth of
+/// that. A quarter arc's parameter is not the angle: read as one, the first says nothing where the land
+/// is long, and the second names a hair that is not there where it is short.
+#[test]
+fn a_hair_at_the_end_of_a_partial_wall_is_said_and_no_other() {
+    let doc = Document::default();
+    let (low, high, r, lean) = (3.0, 4.0, 2.0, 1e-6);
+    let at = |r: f64, a: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(a);
+        Point2::new(r * c, r * s)
+    };
+    let o = Point2::new(0.0, 0.0);
+    let plate = |land: [f64; 2]| {
+        let square = [[-6.0, -6.0], [6.0, -6.0], [6.0, 6.0], [-6.0, 6.0]];
+        let square = square.map(|[x, y]| Point2::new(x, y));
+        let outer = (0..4).map(|i| Segment::line(square[i], square[(i + 1) % 4]));
+        let [from, to] = land;
+        let hole = vec![
+            Segment::arc(o, at(3.0, to), at(3.0, from), Sense::Forward),
+            Segment::line(at(3.0, from), at(r, from)),
+            Segment::arc(o, at(r, from), at(r, to), Sense::Forward),
+            Segment::line(at(r, to), at(3.0, to)),
+        ];
+        let region = Region::new(outer.collect(), vec![hole], doc.resolution()).unwrap();
+        extrude(&region, &Frame::WORLD, Span::new(mm(low), mm(high)), &doc)
+            .unwrap()
+            .body
+    };
+    for long in [0.5, 1.2] {
+        let land = [0.4, 0.4 + long];
+        let plate = plate(land);
+        for toward in [land[0] - 0.3, land[1] + 0.3] {
+            for f in [0.999, 1.001] {
+                let d = at(lean, toward);
+                let on = Frame::new(Point3::ORIGIN, Vec3::new(d.x, d.y, 1.0), Vec3::X).unwrap();
+                let thin = f * lean * high * scx_num::fmath::cos(0.3);
+                let pin = cylinder(&on, mm(r - thin), mm(9.0), &doc).unwrap().body;
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    for (a, b) in [(&plate, &pin), (&pin, &plate)] {
+                        let what = format!("{proofs:?}, {long} long, toward {toward}, {f}");
+                        let made = run(a, b, BooleanOp::Subtract, proofs, &what);
+                        assert_eq!(made.removed().is_empty(), f > 1.0, "{what}");
+                    }
+                }
+            }
         }
     }
 }
