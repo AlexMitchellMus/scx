@@ -337,6 +337,7 @@ fn a_boss_beside_a_round_that_takes_away_does_not_stand_for_the_peg() {
 }
 
 /// On any budget short of the whole the blend over a peg ends for want of it, and on the whole it is the same.
+/// Its last 26 steps look for the edges it cut: a budget that ends in them leaves the blend made, and is told of.
 #[test]
 fn a_blend_over_a_peg_ends_where_its_budget_does() {
     let body = blind(&rod(HOLE, [5.0, 16.0], 2.5, 0.0), 0.0);
@@ -357,11 +358,18 @@ fn a_blend_over_a_peg_ends_where_its_budget_does() {
     let all = whole.report.work;
     let again = run(all).unwrap().done;
     assert_eq!(volume_of(&whole.body), volume_of(&again.body));
-    for limit in (0..24).map(|k| all * k / 24).chain([all - 1]) {
+    let made_by = all - 26;
+    for limit in (0..24)
+        .map(|k| all * k / 24)
+        .chain([made_by - 1, made_by, all - 1])
+    {
         match run(limit) {
-            Err(short) => assert_eq!(short.kind(), ErrorKind::Exhausted, "{limit}: {short}"),
-            // only the look for the edges it cut may end short: the blend is made then, and says so
+            Err(short) => {
+                assert_eq!(short.kind(), ErrorKind::Exhausted, "{limit}: {short}");
+                assert!(limit < made_by, "{limit}");
+            }
             Ok(made) => {
+                assert!(limit >= made_by, "{limit}");
                 assert_eq!(volume_of(&whole.body), volume_of(&made.done.body));
                 let unread = |w: &Warning| w.kind == WarningKind::BlendCutsUnread;
                 assert!(made.done.report.warnings.iter().any(unread), "{limit}");
