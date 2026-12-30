@@ -177,7 +177,7 @@ impl<'a> Lumps<'a> {
                 faces: skin,
             }]
         } else if skin.is_empty() {
-            match self.build.units(sheets.into_iter(), &[]) {
+            match self.build.units(sheets.into_iter(), &[], budget, cx.stop) {
                 Ok(units) => units,
                 // open, or it cannot be oriented
                 Err(StitchError::Refused(_) | StitchError::Unsupported(_)) => return Ok(None),
