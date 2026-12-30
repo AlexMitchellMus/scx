@@ -3637,7 +3637,8 @@ impl Plan {
     /// The face beyond a smooth far edge of `off` that the ball of asked edge `edge` is too large
     /// for, and the radius of the largest that is not, in mm.
     pub(crate) fn outgrown_onto(&self, edge: EdgeId, off: FaceId) -> Option<(FaceId, f64)> {
-        self.outgrown
+        self.rest
+            .outgrown
             .iter()
             .find(|(r, _)| r.edge == edge && r.off == off)
             .map(|(r, most)| (r.onto, *most))
