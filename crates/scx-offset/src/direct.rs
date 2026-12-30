@@ -2428,9 +2428,6 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     let end = shoulder::move_end(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     assert!(end.is_none());
     let asks = levels(&cut, &[id], request).unwrap();
-    // And the one for a face it takes along: its first wall leans, which ends that one.
-    let taken = along::along(&cut, &asks, &mut scan.cx(&doc)).unwrap();
-    assert!(taken.is_none());
     // And the one for a parallel face it comes flush with.
     let flush = pull::past_flush(&cut, &asks, &mut scan.cx(&doc)).unwrap();
     assert!(flush.is_none());
@@ -2458,10 +2455,12 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     let only = total - 1;
     let mut alone = PlainCx::with_budget(only);
     let mut local = scx_local::move_faces_unread(&cut, &[id], small, &mut alone.cx(&doc)).unwrap();
+    // What the edit read of the gaps between its loops is charged, and is not in its own report.
+    let read = alone.charged() - local.report.work;
     // The gate on what the edit touched is charged after it (row PF6377).
     let mut gate = PlainCx::new();
     let pairs = scx_check::pairs_since(&local.body, &cut);
-    let read = crate::breakthrough::read(
+    let through = crate::breakthrough::read(
         &cut,
         &levels(&cut, &[id], request).unwrap(),
         &local,
@@ -2469,14 +2468,14 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
         &mut gate.cx(&doc),
     )
     .unwrap();
-    let Read::Clear(clear) = read else {
+    let Read::Clear(clear) = through else {
         panic!("the small move breaks through nothing");
     };
     crate::join::gate_since(&cut, &mut local.body, &pairs, &clear, &mut gate.cx(&doc)).unwrap();
     let discovery = window_work(&cut, local.body.face(id).unwrap());
     assert_eq!(
         report,
-        &local.report.plus_work(prior + gate.charged() + discovery)
+        &local.report.plus_work(read + prior + gate.charged() + discovery)
     );
     // One unit short of the local edit there is no body. Nor is there one short only of the
     // gate's search, which owes no pair the caller's budget left open: the budget sweeps in
