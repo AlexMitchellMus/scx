@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_brep::Document;
+use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 
 use super::*;
@@ -24,6 +25,13 @@ fn polygon(p: &[(f64, f64)]) -> Vec<Segment> {
             Segment::line(at(a.0, a.1), at(b.0, b.1))
         })
         .collect()
+}
+
+/// The rule's own search along the helix of rise `b`, and what it charged.
+fn searched(c: &Coils<'_>, b: f64) -> (Option<Shared>, u64) {
+    let (mut budget, stop) = (Budget::unlimited(), scx_num::budget::Stop::new());
+    let found = c.meet(b, DEEP * ZONE, &mut Spend::new(&mut budget, &stop));
+    (found.unwrap(), budget.used())
 }
 
 fn disc(x: f64, y: f64, r: f64) -> Vec<Segment> {
@@ -208,7 +216,7 @@ fn a_place_found_is_in_both_sections_and_none_is_missed() {
             for (pitch, lead) in [(1.2, 0.0), (-2.6, 7.0), (3.1, 0.0), (-3.9, 0.0), (5.6, 7.0)] {
                 let what = format!("{law} {profile} at {pitch}");
                 let case = Case::new((8.0, pitch, turns), lead, shape);
-                let found = case.read(outline, |run, c| c.meet(run.rise, DEEP * ZONE, &mut 0));
+                let found = case.read(outline, |run, c| searched(c, run.rise).0);
                 if let Some(s) = found {
                     met += 1;
                     let [a, b] = s.phi;
@@ -253,31 +261,43 @@ fn a_place_found_is_in_both_sections_and_none_is_missed() {
     assert!(met >= 30 && clear >= 20, "{met} meet, {clear} stay apart");
 }
 
-/// The reads spent: none where the profile's height keeps the coils apart, one section's where
+/// The units spent: none where the profile's height keeps the coils apart, one section's where
 /// they plainly meet, and a search where they come close.
 #[test]
 fn the_search_is_spent_only_where_coils_come_close() {
     let counted = |outline: &[Segment], a: f64, pitch: f64, shape: Shape| {
         Case::new((a, pitch, 2.0), 0.0, shape).read(outline, |run, c| {
-            let mut n = 0;
-            (c.meet(run.rise, DEEP * ZONE, &mut n).is_some(), n)
+            let (found, n) = searched(c, run.rise);
+            (found.is_some(), n)
         })
     };
     let reads = |outline: &[Segment], a, pitch| counted(outline, a, pitch, Shape::PLAIN);
     let three = disc(0.0, 0.0, 3.0);
     assert_eq!(reads(&three, 10.0, 8.0), (false, 0), "2 apart");
-    assert_eq!(reads(&three, 10.0, 5.0), (true, 64), "1 into each other");
-    assert_eq!(reads(&three, 10.0, 6.03), (false, 126), "0.002 apart");
+    // a place read costs a unit, and up to two more where it is near the next section
+    let within = |(met, n): (bool, u64), want: bool, most: u64, what: &str| {
+        assert!(met == want && n > 0 && n <= most, "{what}: {met} {n}");
+    };
+    within(reads(&three, 10.0, 5.0), true, 3 * 64, "1 into each other");
+    within(reads(&three, 10.0, 6.03), false, 3 * 126, "0.002 apart");
     let bar = polygon(&[(-2.0, -1.0), (2.0, -1.0), (2.0, 1.0), (-2.0, 1.0)]);
     assert_eq!(reads(&bar, 10.0, 6.0), (false, 0), "a bar well apart");
-    assert_eq!(reads(&bar, 10.0, 4.4), (false, 3676), "a bar that turns by");
+    within(
+        reads(&bar, 10.0, 4.4),
+        false,
+        6 * 3676,
+        "a bar that turns by",
+    );
     // Kept upright to the axis every section stands alike, so one is read: its 64 points, and at
     // most 31 more to refine each. The bar leans 36.9 degrees (`Case::new`), 2 / 0.8 = 2.5 tall
     // along the axis at any radius.
     let axis = Vec3::new(1.0, 2.0, 2.0).normalized().unwrap();
     let (_, upright) = laws(axis)[3];
     let (met, n) = counted(&bar, 10.0, 2.6, upright);
-    assert!(!met && n <= 64 * 32, "{met} {n} reads for an upright bar");
+    assert!(
+        !met && n <= 6 * 64 * 32,
+        "{met} {n} units for an upright bar"
+    );
     assert!(counted(&bar, 10.0, 2.4, upright).0, "too low a pitch");
 }
 
@@ -300,4 +320,107 @@ fn pieces_of_one_helix_run_on() {
     let two = of(&[piece(0.0, 1.0, b), piece(5.0, 1.0, 1.5 * b)]);
     assert_eq!(two.len(), 2);
     assert_eq!((two[0].piece, two[1].piece), (0, 1));
+}
+
+/// A ring of `n` cubics about `(0, 0)` that waves between the radii 2 and 2.4.
+fn wavy(n: usize) -> Vec<Segment> {
+    let (r, w) = (2.2, 0.2);
+    let k = 12.0;
+    let point = |t: f64| {
+        let (s, c) = fmath::sin_cos(t);
+        let r = r + w * fmath::sin(k * t);
+        at(r * c, r * s)
+    };
+    let slope = |t: f64| {
+        let (s, c) = fmath::sin_cos(t);
+        let (r, d) = (r + w * fmath::sin(k * t), w * k * fmath::cos(k * t));
+        Vec2::new(d * c - r * s, d * s + r * c)
+    };
+    let step = TAU / n as f64;
+    (0..n)
+        .map(|i| {
+            let (a, b) = (step * i as f64, step * ((i + 1) % n) as f64);
+            let (p, q) = (point(a), point(b));
+            Segment::Cubic {
+                start: p,
+                c1: p + slope(a) * (step / 3.0),
+                c2: q - slope(b) * (step / 3.0),
+                end: q,
+            }
+        })
+        .collect()
+}
+
+/// What a long outline costs is charged: more with more segments, and a grant one short of it ends
+/// the search as a limit, never as an answer. A growing profile is read at every section.
+#[test]
+fn a_long_outline_is_paid_and_ends_with_the_grant() {
+    let grown = Shape {
+        end_scale: 1.05,
+        ..Shape::PLAIN
+    };
+    let asked = |n: usize, limit: u64| {
+        // the turns are 4.98 apart and the ring reaches 2.52 at most, 4.8 across as drawn
+        Case::new((10.0, 4.95, 3.0), 0.0, grown).read(&wavy(n), |run, c| {
+            let mut budget = Budget::new(limit);
+            let stop = scx_num::budget::Stop::new();
+            let found = c.meet(run.rise, DEEP * ZONE, &mut Spend::new(&mut budget, &stop));
+            (found.map(|s| s.is_some()), budget.used())
+        })
+    };
+    let (few, some) = asked(48, u64::MAX);
+    let (many, all) = asked(192, u64::MAX);
+    assert_eq!((few, many), (Ok(false), Ok(false)));
+    assert!(all > 3 * some, "{some} for 48 segments, {all} for 192");
+    let (spent, _) = asked(192, all - 1);
+    assert_eq!(spent.unwrap_err().kind(), ErrorKind::Exhausted);
+    assert_eq!(asked(192, all), (Ok(false), all), "just enough");
+}
+
+/// A stop set from another thread ends the search on its way: this one would run for minutes.
+#[test]
+fn a_stop_ends_the_search_on_its_way() {
+    let grown = Shape {
+        end_scale: 1.05,
+        ..Shape::PLAIN
+    };
+    let outline = wavy(3000);
+    let stop = scx_num::budget::Stop::new();
+    let (found, units) = Case::new((10.0, 4.95, 60.0), 0.0, grown).read(&outline, |run, c| {
+        let mut budget = Budget::unlimited();
+        let found = std::thread::scope(|threads| {
+            threads.spawn(|| {
+                std::thread::sleep(core::time::Duration::from_millis(50));
+                stop.set();
+            });
+            c.meet(run.rise, DEEP * ZONE, &mut Spend::new(&mut budget, &stop))
+        });
+        (found, budget.used())
+    });
+    assert_eq!(found.unwrap_err().kind(), ErrorKind::Cancelled);
+    assert!(units > 0, "stopped before the first place");
+}
+
+/// The pitch a refusal names is one the search finds clear, for a small cost whatever the outline,
+/// and also with next to nothing left to spend.
+#[test]
+fn the_pitch_named_is_clear_and_cheap() {
+    let slab = polygon(&[(-3.0, -1.0), (3.0, -1.0), (3.0, 1.0), (-3.0, 1.0)]);
+    for (what, outline) in [
+        ("disc", disc(0.0, 0.0, 3.0)),
+        ("slab", slab),
+        ("wavy", wavy(200)),
+    ] {
+        Case::new((10.0, 4.0, 3.0), 0.0, Shape::PLAIN).read(&outline, |run, c| {
+            assert!(searched(c, run.rise).0.is_some(), "{what}: meets at 4");
+            for limit in [u64::MAX, 100, 0] {
+                let (mut budget, stop) = (Budget::new(limit), scx_num::budget::Stop::new());
+                let needs = c.clear_pitch(&mut Spend::new(&mut budget, &stop)).unwrap();
+                assert!(needs > 4.0 && needs < 7.0, "{what}: {needs}");
+                assert!(budget.used() <= PITCH_WORK.min(limit), "{what}");
+                let (met, _) = searched(c, needs / TAU);
+                assert!(met.is_none(), "{what}: meets at {needs}");
+            }
+        });
+    }
 }

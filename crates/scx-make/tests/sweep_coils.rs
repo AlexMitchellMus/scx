@@ -31,6 +31,7 @@ use scx_check::{Class, Scope};
 use scx_make::{MakeError, Orientation, Path, PathFrame, Piece, Shape, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
@@ -162,23 +163,28 @@ fn chord(a: f64, pitch: f64) -> f64 {
 /// How deep a corner of a section of the bar `2 u x 2 v`, carried square to `h` from flat, lies in
 /// the section a turn on or a turn back at the most (below nothing while the coils stay apart):
 /// each corner's place in space, the section whose plane holds it found by halving the turn, and
-/// how far inside the four sides it lies there.
-fn corners(h: Helix, (u, v): (f64, f64)) -> f64 {
+/// how far inside the four sides it lies there. The bar turns by `twist` more about the path and
+/// grows to `scale` of its size, both evenly over the helix.
+fn corners(h: Helix, (u, v): (f64, f64), (twist, scale): (f64, f64)) -> f64 {
     let (a, b, end) = (h.a, h.rise(), h.turns * TAU);
     let c = fmath::hypot(a, b);
     // the section at the turn `p`: its place, the tangent, and the bar's own two directions, which
-    // turn back about the tangent by `b p / c`
+    // turn back about the tangent by `b p / c` and on by the twist
     let section = |p: f64| {
-        let ((s, co), (ts, tc)) = (fmath::sin_cos(p), fmath::sin_cos(-b * p / c));
+        let ((s, co), (ts, tc)) = (
+            fmath::sin_cos(p),
+            fmath::sin_cos(twist * p / end - b * p / c),
+        );
         let (out, on) = (Vec3::new(co, s, 0.0), Vec3::new(-s, co, 0.0));
         let t = (on * a + Vec3::Z * b) * (1.0 / c);
         let side = t.cross(out);
         let at = Point3::ORIGIN + out * a + Vec3::Z * (b * p);
         (at, t, out * tc + side * ts, side * tc - out * ts)
     };
+    let size = |p: f64| 1.0 + (scale - 1.0) * p / end;
     let inside = |p: f64, (x, y): (f64, f64), way: f64| {
         let (at, _, ex, ey) = section(p);
-        let q = at + ex * x + ey * y;
+        let q = at + (ex * x + ey * y) * size(p);
         let ahead = |p: f64| {
             let (at, t, ..) = section(p);
             t.dot(q - at) > 0.0
@@ -196,7 +202,7 @@ fn corners(h: Helix, (u, v): (f64, f64)) -> f64 {
         }
         let (at, _, ex, ey) = section(lo);
         let w = q - at;
-        (u - w.dot(ex).abs()).min(v - w.dot(ey).abs())
+        (u * size(lo) - w.dot(ex).abs()).min(v * size(lo) - w.dot(ey).abs())
     };
     let mut most = f64::NEG_INFINITY;
     for corner in [(u, v), (u, -v), (-u, v), (-u, -v)] {
@@ -379,10 +385,10 @@ fn a_bar_that_stands_up_half_way_is_refused() {
     refused(coil(5.0).sweep(&bar, Shape::PLAIN), "6.3 turns");
     // the pitch at which it just fits, 6.35675, and two ten thousandths either side of it
     let half = (3.0, 1.0);
-    let fits = solve((6.0, 7.0), 0.0, |p| -corners(coil(p), half));
+    let fits = solve((6.0, 7.0), 0.0, |p| -corners(coil(p), half, (0.0, 1.0)));
     assert!((fits - 6.356_75).abs() < 1e-4, "{fits}");
     let (under, over) = (coil(fits - 2.0 * NEAR), coil(fits + 2.0 * NEAR));
-    assert!(corners(under, half) > NEAR && corners(over, half) < -NEAR);
+    assert!(corners(under, half, (0.0, 1.0)) > NEAR && corners(over, half, (0.0, 1.0)) < -NEAR);
     refused(under.sweep(&bar, Shape::PLAIN), "just too low a pitch");
     let body = over.sweep(&bar, Shape::PLAIN).unwrap();
     full(&body, "just fitting");
@@ -391,6 +397,63 @@ fn a_bar_that_stands_up_half_way_is_refused() {
     let body = h.sweep(&bar, Shape::PLAIN).unwrap();
     full(&body, "2 turns");
     near(volume(&body), 12.0 * h.length(), 1e-6, "2 turns");
+}
+
+/// A bar twisted along the helix, one that grows and one that does both and shrinks: the pitch at
+/// which each just fits is followed in space, corner by corner ([`corners`]), and two ten
+/// thousandths either side of it the sweep is refused and built.
+#[test]
+fn the_limit_of_a_twisted_and_of_a_growing_bar() {
+    let half = (2.0, 1.0);
+    let bar = region(rectangle((-half.0, half.0), (-half.1, half.1)), Vec::new());
+    for (what, twist, scale) in [
+        ("twisted", 2.0, 1.0),
+        ("twisted back", -2.0, 1.0),
+        ("growing", 0.0, 1.5),
+        ("twisted and shrinking", 1.0, 0.7),
+    ] {
+        let coil = |pitch: f64| Helix::new(10.0, pitch, 3.3);
+        let deep = |pitch: f64| corners(coil(pitch), half, (twist, scale));
+        let fits = solve((2.0, 8.0), 0.0, |p| -deep(p));
+        let (under, over) = (fits - 2.0 * NEAR, fits + 2.0 * NEAR);
+        assert!(
+            deep(under) > 0.5 * NEAR && deep(over) < -0.5 * NEAR,
+            "{what}"
+        );
+        let shape = Shape {
+            twist,
+            end_scale: scale,
+            ..Shape::PLAIN
+        };
+        refused(coil(under).sweep(&bar, shape), what);
+        let body = coil(over)
+            .sweep(&bar, shape)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(body.faces().count(), 6, "{what}");
+    }
+}
+
+/// The search is paid from the call's budget: with a grant too short for it the sweep ends as a
+/// limit, neither built nor refused.
+#[test]
+fn a_grant_too_short_for_the_search_ends_the_sweep_as_a_limit() {
+    // read at every section: its corners reach 2.5, more than half the way between the turns,
+    // and never face each other
+    let growing = Shape {
+        end_scale: 1.01,
+        ..Shape::PLAIN
+    };
+    let h = Helix::new(10.0, 5.0, 3.0);
+    let square = region(rectangle((-1.75, 1.75), (-1.75, 1.75)), Vec::new());
+    let with = |own: &mut PlainCx| {
+        let d = doc();
+        let path = Path::new(&[h.piece()], d.resolution()).unwrap();
+        let frame = PathFrame::Shaped(growing);
+        sweep(&square, &h.plane(), &path, &frame, &mut own.cx(&d)).map(|_| ())
+    };
+    with(&mut PlainCx::new()).unwrap();
+    let e = with(&mut PlainCx::with_budget(500)).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Exhausted, "{e}");
 }
 
 /// One turn or less is never refused for its coils, whatever the pitch. (A whole turn of pitch 5
@@ -425,6 +488,36 @@ fn the_limit_of_an_upright_rectangle_is_its_inner_corner() {
             .sweep(&bar(tall - NEAR), UPRIGHT)
             .unwrap_or_else(|e| panic!("{what}: {e}"));
         assert_eq!(body.faces().count(), 6, "{what}");
+    }
+}
+
+/// A flat spring whose sides lie on the next coil's along their whole length, with no gap and no
+/// overlap, builds; a ten thousandth higher it is refused. The same a hundredth and a thousand
+/// times the size, and far from the origin.
+#[test]
+fn a_flat_spring_whose_coils_just_touch_builds() {
+    let far = Point3::new(6e4, -7e4, 4e4);
+    for (size, centre) in [
+        (1.0, Point3::ORIGIN),
+        (1.0, far),
+        (0.01, Point3::ORIGIN),
+        (1000.0, Point3::ORIGIN),
+    ] {
+        let what = format!("{size} times, about {centre:?}");
+        let (a, pitch) = (8.0 * size, 3.0 * size);
+        let h = Helix {
+            centre,
+            ..Helix::new(a, pitch, 2.25)
+        };
+        let tall = solve((0.5 * pitch, 1.1 * pitch), pitch, |t| {
+            upright(a, pitch, a - size, t)
+        });
+        let spring = |t: f64| region(rectangle((-size, size), (-0.5 * t, 0.5 * t)), Vec::new());
+        let body = h
+            .sweep(&spring(tall), UPRIGHT)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(body.faces().count(), 6, "{what}");
+        refused(h.sweep(&spring(tall + NEAR), UPRIGHT), &what);
     }
 }
 

@@ -6348,8 +6348,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   A path with a corner, or a closed one with an arc, is not swept in halves: there two pieces that
   cross are cut at the corners and united, a section with a hole too, and where they cannot be (no
   corner between them, an arc of a tube) refused with the two and the place (`Refusal::PiecesMeet`, issue 638).
-- Evidence: research 88, "PF4127 as built (area-bend-axis-1)"; `crates/scx-make/tests/sweep_crosses.rs`.
-- Seen: pin 22ba5d37ce.
+- Along a helix the same (issue 2253): a disc of radius 3 on two turns of radius 10 and pitch 5, whose turns
+  are 4.984 apart, is built by solidcore (42939542c5, every fix on, run) as one body of 3 faces, its full check
+  clean, volume 3564.288, the plain Pappus sum with the shared part counted twice; so are the same with a
+  straight end of 12 on each side (4242.873) and a flat bar 6 by 2 on 6.3 turns (4765.099). scx refuses each
+  as `Refusal::CoilsMeet` and names a pitch at which the coils were found apart. Its search is sampled:
+  coils it does not find to meet are built as before.
+- Evidence: research 88, "PF4127 as built (area-bend-axis-1)"; `crates/scx-make/tests/sweep_crosses.rs`,
+  `crates/scx-make/tests/sweep_coils.rs`.
+- Seen: pin 22ba5d37ce, 42939542c5.
 
 ### `flat-weld-face-cuts-the-rod`
 

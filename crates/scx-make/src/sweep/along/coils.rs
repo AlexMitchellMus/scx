@@ -21,20 +21,23 @@
 //! **The search** for the deepest point is sampled: the outline in steps, sections every
 //! [`STEP`] of the profile's turn about the path, and every rise between them that could reach
 //! the limit is refined. What it misses builds, as before. Coils that a bound on the profile's
-//! height keeps apart are not searched at all.
+//! height keeps apart are not searched at all. The search and the one for the pitch it names are
+//! paid from the call's budget and end at its stop ([`Spend`]).
 //!
 //! **Not read:** an open chain's sheet, rails, a profile kept parallel (its sections lie in
 //! parallel planes and never meet), other pieces of the path, and a helix of one turn or less.
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{Segment, loop_winding};
 
 use super::Carriage;
-use crate::error::{MakeError, Refusal};
+use crate::error::{MakeError, Refusal, Unsupported};
 use crate::frames::{Path, Piece};
 use crate::sweep::Orientation;
 
@@ -57,6 +60,32 @@ const POINTS: (usize, usize) = (64, 4);
 
 /// Steps of a golden section search: a bracket narrows to `1e-6` of itself.
 const GOLDEN: usize = 29;
+
+/// The most units spent on narrowing the pitch a refusal names.
+const PITCH_WORK: u64 = 1 << 16;
+
+/// Outline segments whose boxes and turns about a place are read for one unit.
+const SEGMENTS_A_UNIT: usize = 8;
+
+/// What the search may spend, and the caller's stop.
+pub(super) struct Spend<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+}
+
+impl<'a> Spend<'a> {
+    pub(super) const fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
+        Self { budget, stop }
+    }
+
+    /// Charges `work` units and polls the stop.
+    fn charge(&mut self, work: u64) -> Result<(), MakeError> {
+        self.stop.check()?;
+        self.budget
+            .charge(work)
+            .map_err(|e| MakeError::Unsupported(Unsupported::CrossingWork(e)))
+    }
+}
 
 /// The helix pieces of a path that run on as one helix.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -131,8 +160,13 @@ fn runs(path: &Path, gap: f64) -> Vec<Run> {
 ///
 /// # Errors
 ///
-/// [`Refusal::CoilsMeet`] at the first helix whose coils meet.
-pub(super) fn clear(path: &Path, carried: &Carriage<'_>) -> Result<(), MakeError> {
+/// [`Refusal::CoilsMeet`] at the first helix whose coils meet; [`Unsupported::CrossingWork`] where
+/// `spend` runs out before the search ends; [`MakeError::Stopped`].
+pub(super) fn clear(
+    path: &Path,
+    carried: &Carriage<'_>,
+    spend: &mut Spend<'_>,
+) -> Result<(), MakeError> {
     for run in runs(path, carried.zone * 1e-3) {
         if run.angle <= TAU {
             continue;
@@ -140,11 +174,11 @@ pub(super) fn clear(path: &Path, carried: &Carriage<'_>) -> Result<(), MakeError
         let Some(coils) = Coils::new(&run, carried) else {
             continue;
         };
-        if coils.same_place() || coils.meet(run.rise, DEEP * coils.zone, &mut 0).is_some() {
+        if coils.same_place() || coils.meet(run.rise, DEEP * coils.zone, spend)?.is_some() {
             return Err(MakeError::Refused(Refusal::CoilsMeet {
                 piece: run.piece,
                 pitch: TAU * run.rise.abs(),
-                needs: coils.needs(),
+                clear_at: coils.clear_pitch(spend)?,
             }));
         }
     }
@@ -169,9 +203,20 @@ struct Read {
     shared: Shared,
 }
 
+/// What the search finds in one section.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Section {
+    /// The deepest place found in the next coil (mm).
+    Clear(f64),
+    /// A place where the walls of the two coils cross.
+    Crosses(Shared),
+}
+
 /// A profile carried square to a helix by shape laws.
 struct Coils<'a> {
     outline: &'a [Segment],
+    /// Each segment's box.
+    boxes: Vec<Extent2d>,
     /// Points round the outline, by segment and parameter: `i + s`.
     params: Vec<f64>,
     /// The outline's box, as drawn.
@@ -230,8 +275,8 @@ impl<'a> Coils<'a> {
         let axis = |q: Point2| in_plane(placed.apply((carried.lift)(q) - o));
         let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
         let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for s in outline {
-            let e = s.bounds()?;
+        let boxes: Vec<Extent2d> = outline.iter().map(Segment::bounds).collect::<Option<_>>()?;
+        for e in &boxes {
             (lo.x, lo.y) = (lo.x.min(e.min().x), lo.y.min(e.min().y));
             (hi.x, hi.y) = (hi.x.max(e.max().x), hi.y.max(e.max().y));
         }
@@ -256,6 +301,7 @@ impl<'a> Coils<'a> {
             .collect();
         Some(Self {
             outline,
+            boxes,
             params,
             lo,
             hi,
@@ -375,8 +421,37 @@ impl<'a> Coils<'a> {
 
     /// The outline's point at `t` in the section at `phi`, read against the next coil; `None`
     /// where no section of the next turn holds it.
-    fn read(&self, b: f64, phi: f64, t: f64, reads: &mut usize) -> Option<Read> {
-        *reads += 1;
+    fn read(
+        &self,
+        b: f64,
+        phi: f64,
+        t: f64,
+        spend: &mut Spend<'_>,
+    ) -> Result<Option<Read>, MakeError> {
+        spend.charge(1)?;
+        let Some((q, on, p, law)) = self.meets_plane(b, phi, t) else {
+            return Ok(None);
+        };
+        let size = self.x.length() * law.1;
+        // no point off the outline's box is nearer to the outline than to the box
+        let off = away((self.lo, self.hi), p);
+        let depth = if off > 10.0 * self.zone {
+            Some(-off)
+        } else {
+            self.inside(p, spend)?
+        };
+        Ok(depth.map(|depth| Read {
+            depth: depth * size,
+            shared: Shared {
+                phi: [phi, on],
+                drawn: [q, p],
+            },
+        }))
+    }
+
+    /// The outline's point at `t`, drawn; the next turn's section that holds its place in the
+    /// section at `phi`; that place drawn in it; and that section's law.
+    fn meets_plane(&self, b: f64, phi: f64, t: f64) -> Option<(Point2, f64, Point2, (Vec2, f64))> {
         let n = self.outline.len();
         let i = (t.floor() as usize).min(n - 1);
         let q = self.outline.get(i)?.point_at(t - i as f64);
@@ -385,44 +460,47 @@ impl<'a> Coils<'a> {
             return None;
         }
         let law = self.law(b, on);
-        let p = self.drawn(law, w)?;
-        let size = self.x.length() * law.1;
-        // no point off the outline's box is nearer to the outline than to the box
-        let off = Vec2::new(
-            (self.lo.x - p.x).max(p.x - self.hi.x).max(0.0),
-            (self.lo.y - p.y).max(p.y - self.hi.y).max(0.0),
-        )
-        .length();
-        let depth = if off > 10.0 * self.zone {
-            -off
-        } else {
-            let mut near = f64::INFINITY;
-            for s in self.outline {
-                near = near.min(s.distance_to(p)?);
-            }
-            if loop_winding(self.outline, p)? == 0 {
-                -near
-            } else {
-                near
-            }
+        Some((q, on, self.drawn(law, w)?, law))
+    }
+
+    /// How far inside the outline the drawn point `p` lies (below nothing outside); `None` where
+    /// that is not decided.
+    fn inside(&self, p: Point2, spend: &mut Spend<'_>) -> Result<Option<f64>, MakeError> {
+        spend.charge(self.outline.len().div_ceil(SEGMENTS_A_UNIT) as u64)?;
+        let gaps = || self.boxes.iter().map(|e| away((e.min(), e.max()), p));
+        let Some((first, _)) = gaps().enumerate().min_by(|a, b| a.1.total_cmp(&b.1)) else {
+            return Ok(None);
         };
-        Some(Read {
-            depth: depth * size,
-            shared: Shared {
-                phi: [phi, on],
-                drawn: [q, p],
-            },
-        })
+        // the segment of the nearest box, then those whose box is nearer than what was found
+        let mut near = f64::INFINITY;
+        let rest = gaps().enumerate().filter(|&(i, _)| i != first);
+        for (i, gap) in core::iter::once((first, 0.0)).chain(rest) {
+            if gap >= near {
+                continue;
+            }
+            spend.charge(1)?;
+            let Some(d) = self.outline.get(i).and_then(|s| s.distance_to(p)) else {
+                return Ok(None);
+            };
+            near = near.min(d);
+        }
+        Ok(loop_winding(self.outline, p).map(|w| if w == 0 { -near } else { near }))
     }
 
     /// The deepest place the outline of the section at `phi` has in the next coil, as far as it
-    /// matters: a point deeper than `deep` ends the search. `Err` where the walls cross there.
-    fn section(&self, b: f64, phi: f64, deep: f64, reads: &mut usize) -> Result<f64, Shared> {
+    /// matters: a point deeper than `deep` ends the search.
+    fn section(
+        &self,
+        b: f64,
+        phi: f64,
+        deep: f64,
+        spend: &mut Spend<'_>,
+    ) -> Result<Section, MakeError> {
         let at: Vec<Option<Read>> = self
             .params
             .iter()
-            .map(|&t| self.read(b, phi, t, reads))
-            .collect();
+            .map(|&t| self.read(b, phi, t, spend))
+            .collect::<Result<_, _>>()?;
         let n = at.len();
         let depth = |j: usize| {
             at.get(j % n)
@@ -455,7 +533,7 @@ impl<'a> Coils<'a> {
             most = most.max(here);
             if here > deep {
                 if let (true, Some(Some(r))) = (leaves(j), at.get(j)) {
-                    return Err(r.shared);
+                    return Ok(Section::Crosses(r.shared));
                 }
                 continue;
             }
@@ -472,18 +550,18 @@ impl<'a> Coils<'a> {
             }
             let mut found = None;
             let top = golden((from, to), deep, |t| {
-                let r = self.read(b, phi, around(t), reads);
+                let r = self.read(b, phi, around(t), spend)?;
                 if let Some(r) = r.filter(|r| r.depth > deep) {
                     found = Some(r.shared);
                 }
-                r.map_or(f64::NEG_INFINITY, |r| r.depth)
-            });
+                Ok(r.map_or(f64::NEG_INFINITY, |r| r.depth))
+            })?;
             most = most.max(top);
             if let (Some(shared), true) = (found, leaves(j)) {
-                return Err(shared);
+                return Ok(Section::Crosses(shared));
             }
         }
-        Ok(most)
+        Ok(Section::Clear(most))
     }
 
     /// A bound for the search (not a proof) on how much faster than along the profile a place
@@ -508,10 +586,12 @@ impl<'a> Coils<'a> {
 
     /// A place of one coil deeper than `deep` (mm) in the next along the helix of rise `b`, where
     /// the search finds one; below nothing, `deep` is how far apart the two are to stay.
-    fn meet(&self, b: f64, deep: f64, reads: &mut usize) -> Option<Shared> {
-        let end = self.angle - self.least(b)?;
+    fn meet(&self, b: f64, deep: f64, spend: &mut Spend<'_>) -> Result<Option<Shared>, MakeError> {
+        let Some(end) = self.least(b).map(|least| self.angle - least) else {
+            return Ok(None);
+        };
         if end <= 0.0 {
-            return None;
+            return Ok(None);
         }
         let rate = self.twist / self.angle - b / fmath::hypot(self.radius, b);
         // sections of one size come round again with the profile's turn about the path
@@ -530,9 +610,9 @@ impl<'a> Coils<'a> {
         let phi = |i: usize| last * i as f64 / n.max(1) as f64;
         let mut most = Vec::with_capacity(n + 1);
         for i in 0..=n {
-            match self.section(b, phi(i), deep, reads) {
-                Ok(d) => most.push(d),
-                Err(s) => return Some(s),
+            match self.section(b, phi(i), deep, spend)? {
+                Section::Clear(d) => most.push(d),
+                Section::Crosses(s) => return Ok(Some(s)),
             }
         }
         let depth = |i: usize| most.get(i).copied().unwrap_or(f64::NEG_INFINITY);
@@ -548,57 +628,93 @@ impl<'a> Coils<'a> {
                 continue;
             }
             let mut found = None;
-            golden(
-                (phi(i.saturating_sub(1)), phi((i + 1).min(n))),
-                deep,
-                |f| match self.section(b, f, deep, reads) {
-                    Ok(d) => d,
-                    Err(s) => {
+            golden((phi(i.saturating_sub(1)), phi((i + 1).min(n))), deep, |f| {
+                Ok(match self.section(b, f, deep, spend)? {
+                    Section::Clear(d) => d,
+                    Section::Crosses(s) => {
                         found = Some(s);
                         f64::INFINITY
                     }
-                },
-            );
+                })
+            })?;
             if found.is_some() {
-                return found;
+                return Ok(found);
             }
         }
-        None
+        Ok(None)
     }
 
-    /// The least pitch from the helix's own up (mm), to the zone, at which the search finds the
-    /// coils [`CLEAR`] zones apart, the radius, the turns and the laws kept.
-    fn needs(&self) -> f64 {
-        let near = |b: f64| {
-            let deep = -CLEAR * self.zone;
-            self.meet(b * self.rise.signum(), deep, &mut 0).is_some()
-        };
-        let mut lo = self.rise.abs();
-        let mut hi = lo.max(10.0 * self.zone);
-        while near(hi) {
-            lo = hi;
-            hi *= 2.0;
-        }
-        while TAU * (hi - lo) > self.zone {
-            let mid = 0.5 * (lo + hi);
-            if mid <= lo || mid >= hi {
-                break;
+    /// A pitch above the helix's own (mm) at which the search finds the coils [`CLEAR`] zones
+    /// apart, the radius, the turns and the laws kept: from the pitch at which the profile's
+    /// height keeps them apart ([`Self::least`]), halved towards the helix's own to the zone or
+    /// until [`PITCH_WORK`] or the budget is spent. Every halving keeps a pitch found clear, so
+    /// one that stops early names a larger pitch, never a worse one. Under a profile that turns
+    /// there may be lower ones too.
+    fn clear_pitch(&self, spend: &mut Spend<'_>) -> Result<f64, MakeError> {
+        let own = self.rise.abs();
+        // `pi b^2 >= 2 a far` keeps any profile's coils apart
+        let high = (self.radius * self.far).sqrt().max(own);
+        let mut hi = halved((own, high), 0.0, |b| Ok(self.least(b).is_none()))?;
+        let limit = PITCH_WORK.min(spend.budget.remaining());
+        let mut work = Budget::new(limit);
+        let mut ask = Spend::new(&mut work, spend.stop);
+        let found = halved((own, hi), self.zone / TAU, |b| {
+            let clear = self
+                .meet(b * self.rise.signum(), -CLEAR * self.zone, &mut ask)?
+                .is_none();
+            if clear {
+                hi = b;
             }
-            if near(mid) {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
+            Ok(clear)
+        });
+        match found {
+            Ok(_) | Err(MakeError::Unsupported(Unsupported::CrossingWork(_))) => {}
+            Err(e) => return Err(e),
         }
-        TAU * hi
+        spend.charge(work.used().min(limit))?;
+        Ok(TAU * hi)
     }
 }
 
+/// The upper end of `lo..hi` halved to `width` (or to neighbouring numbers) towards the place
+/// where `clear` stops holding; it is taken to hold at `hi`.
+fn halved(
+    (mut lo, mut hi): (f64, f64),
+    width: f64,
+    mut clear: impl FnMut(f64) -> Result<bool, MakeError>,
+) -> Result<f64, MakeError> {
+    while hi - lo > width {
+        let mid = 0.5 * (lo + hi);
+        if mid <= lo || mid >= hi {
+            break;
+        }
+        if clear(mid)? {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    Ok(hi)
+}
+
+/// How far the point `p` lies off the box from `lo` to `hi`.
+fn away((lo, hi): (Point2, Point2), p: Point2) -> f64 {
+    Vec2::new(
+        (lo.x - p.x).max(p.x - hi.x).max(0.0),
+        (lo.y - p.y).max(p.y - hi.y).max(0.0),
+    )
+    .length()
+}
+
 /// The most of `f` found by golden section over `lo..hi`, ended by a value past `enough`.
-fn golden((mut lo, mut hi): (f64, f64), enough: f64, mut f: impl FnMut(f64) -> f64) -> f64 {
+fn golden(
+    (mut lo, mut hi): (f64, f64),
+    enough: f64,
+    mut f: impl FnMut(f64) -> Result<f64, MakeError>,
+) -> Result<f64, MakeError> {
     const IN: f64 = 0.618_033_988_749_894_9;
     let (mut p, mut q) = (hi - IN * (hi - lo), lo + IN * (hi - lo));
-    let (mut fp, mut fq) = (f(p), f(q));
+    let (mut fp, mut fq) = (f(p)?, f(q)?);
     let mut most = fp.max(fq);
     for _ in 0..GOLDEN {
         if most > enough {
@@ -607,16 +723,16 @@ fn golden((mut lo, mut hi): (f64, f64), enough: f64, mut f: impl FnMut(f64) -> f
         if fp > fq {
             (hi, q, fq) = (q, p, fp);
             p = hi - IN * (hi - lo);
-            fp = f(p);
+            fp = f(p)?;
             most = most.max(fp);
         } else {
             (lo, p, fp) = (p, q, fq);
             q = lo + IN * (hi - lo);
-            fq = f(q);
+            fq = f(q)?;
             most = most.max(fq);
         }
     }
-    most
+    Ok(most)
 }
 
 #[cfg(test)]

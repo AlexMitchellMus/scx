@@ -237,16 +237,17 @@ pub enum Refusal {
         piece: usize,
     },
     /// The coils of a sweep along a helix piece of more than one turn run into each other: a
-    /// place of the profile lies inside its section a turn on (issue 2253). Helix pieces that run
-    /// on as one are named by the first.
+    /// place of the profile lies inside its section a turn on. Helix pieces that run on as one
+    /// are named by the first.
     CoilsMeet {
         /// The path piece.
         piece: usize,
         /// The helix's pitch: how far it rises along its axis in a whole turn (mm).
         pitch: f64,
-        /// The pitch the profile needs, to the resolution, with the same radius, turns and laws
-        /// (mm).
-        needs: f64,
+        /// A larger pitch at which the same search finds the coils apart, with the same radius,
+        /// turns and laws (mm). There may be a lower one, and the search reads places of the
+        /// profile, not all of it: a pitch to try, not a proved limit.
+        clear_at: f64,
     },
     /// A sweep's line piece is too short for the mitres at its ends: some profile point's
     /// two mitres are not more than the resolution apart along it, so the walls would fold.
@@ -907,10 +908,10 @@ impl fmt::Display for MakeError {
             Self::Refused(Refusal::CoilsMeet {
                 piece,
                 pitch,
-                needs,
+                clear_at,
             }) => write!(
                 f,
-                "path piece {piece}'s helix rises {pitch} mm a turn, and the coils of the profile run into each other: it needs a pitch of {needs} mm"
+                "path piece {piece}'s helix rises {pitch} mm a turn, and the coils of the profile run into each other: they were found apart at a pitch of {clear_at} mm"
             ),
             Self::Refused(Refusal::MitresMeet { piece }) => write!(
                 f,

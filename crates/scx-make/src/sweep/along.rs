@@ -59,6 +59,7 @@
 use core::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+use scx_brep::op::Cx;
 use scx_brep::{Document, EdgeId, EdgeUse, FaceId, Fin, LoopRecord, UseGeom, VertexId};
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line, Line2};
@@ -2255,13 +2256,12 @@ impl Reach<'_> {
 /// ([`Reach`]), and every helix piece's radius of curvature (`(a^2 + b^2) / a`, `a` its
 /// radius and `b` its rise per radian, constant along it) its reach in every direction, by
 /// more than `zone`: a section square to the path turns about the centre of curvature,
-/// which it must not reach, or the walls fold. Then, along a helix of more than one turn, the
-/// coils of a profile carried by shape laws keep clear of each other (module `coils`).
+/// which it must not reach, or the walls fold.
 ///
 /// # Errors
 ///
 /// [`Refusal::TightArc`] (its `radius` the helix's radius of curvature for a helix piece),
-/// [`Refusal::ArcTurn`], [`Refusal::CoilsMeet`].
+/// [`Refusal::ArcTurn`].
 pub(super) fn clear_of_axes(
     path: &Path,
     largest: &Reach<'_>,
@@ -2316,10 +2316,29 @@ pub(super) fn clear_of_axes(
             return Err(MakeError::Refused(Refusal::ArcTurn { piece: i, angle }));
         }
     }
-    match largest {
-        Reach::Carried(carried) if square => coils::clear(path, carried),
-        _ => Ok(()),
-    }
+    Ok(())
+}
+
+/// Along every helix of more than one turn, the coils of a profile carried by shape laws keep
+/// clear of each other, as far as the search in module `coils` finds. It is paid from the step's
+/// budget.
+///
+/// # Errors
+///
+/// [`Refusal::CoilsMeet`]; [`Unsupported::CrossingWork`] where the budget runs out first;
+/// [`MakeError::Stopped`].
+pub(super) fn clear_of_coils(
+    path: &Path,
+    largest: &Reach<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<(), MakeError> {
+    let Reach::Carried(carried) = largest else {
+        return Ok(());
+    };
+    let mut budget = cx.budget();
+    let read = coils::clear(path, carried, &mut coils::Spend::new(&mut budget, cx.stop));
+    cx.scratch.note_charged(budget.used().min(budget.limit()));
+    read
 }
 
 /// Every piece moves each profile vertex (and the path's own point) provably farther than the
