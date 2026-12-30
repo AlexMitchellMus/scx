@@ -1024,14 +1024,24 @@ fn picked_with(
     let (read, s) = match face.surface() {
         Surface::Cylinder(c) => (
             cx.metered(balance, |cx| {
-                let with = (asked, Moves::Offset, (&mut *linked, &mut split), (true, true));
+                let with = (
+                    asked,
+                    Moves::Offset,
+                    (&mut *linked, &mut split),
+                    (true, true),
+                );
                 analytic(body, f, c.radius(), with, cx)
             }),
             Some(-c.sense().sign()),
         ),
         Surface::Torus(t) => (
             cx.metered(balance, |cx| {
-                let with = (asked, Moves::Offset, (&mut *linked, &mut split), (true, true));
+                let with = (
+                    asked,
+                    Moves::Offset,
+                    (&mut *linked, &mut split),
+                    (true, true),
+                );
                 analytic(body, f, t.minor(), with, cx)
             }),
             Some(-t.sense().sign()),
