@@ -11300,11 +11300,27 @@ fn settled_to(near: FeetNear, settled: f64) -> Result<FeetNear, StationError> {
     }
 }
 
+/// Where the first section of a rolled side is solved from: `seeds` where Newton comes to the root
+/// from there, within `settled`; else where Newton gets to when it runs on while the system falls
+/// ([`Blend::feet_settled_from`]). A root moved in its last digits only can lose a section further
+/// along, so one that was found is not solved on.
+fn rolled_seed(
+    b: &Blend,
+    t: f64,
+    seeds: [Point2; 2],
+    settled: f64,
+) -> Result<[Point2; 2], StationError> {
+    if b.feet_from(t, seeds)?.residual <= settled {
+        return Ok(seeds);
+    }
+    Ok(b.feet_settled_from(t, seeds)?.uv)
+}
+
 /// [`first_station`] of a link with a side rolled onto the face beyond the edge's own. Its foot
 /// starts from a point beside the edge, off that face, and the centre curve is no other start: its
-/// end balls are told by growing the edge, which is not on that support. So Newton runs on while its
-/// system falls ([`Blend::feet_settled_from`]), its second step longer than its first where the ball
-/// rolls far round the face, and the station is proved from where it settles.
+/// end balls are told by growing the edge, which is not on that support. So Newton runs on where it
+/// stopped short ([`rolled_seed`]), its second step longer than its first where the ball rolls far
+/// round the face, and the station is proved from there.
 #[allow(clippy::too_many_arguments)]
 fn first_station_rolled(
     tracer: &Tracer<'_>,
@@ -11316,6 +11332,8 @@ fn first_station_rolled(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Station, TraceError> {
+    // the feet are solved up to twice before the station ([`rolled_seed`])
+    budget.charge(2)?;
     first_solved(
         tracer,
         reading,
@@ -11325,7 +11343,7 @@ fn first_station_rolled(
         size,
         budget,
         stop,
-        |b, t, s| b.station_from(t, b.feet_settled_from(t, s)?.uv),
+        |b, t, s| b.station_from(t, rolled_seed(b, t, s, SETTLED * tracer.tol)?),
     )
 }
 
@@ -11351,7 +11369,7 @@ fn first_near_rolled(
         size,
         budget,
         stop,
-        |b, t, s| settled_to(b.feet_settled_from(t, s)?, settled),
+        |b, t, s| settled_to(b.feet_from(t, rolled_seed(b, t, s, settled)?)?, settled),
     )
 }
 

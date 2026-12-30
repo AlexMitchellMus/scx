@@ -1781,3 +1781,27 @@ fn a_round_near_half_the_height_rolls_onto_the_lower_rim_s_round() {
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// The same up to half the height, where the ball stands on the lower round's end and the two places
+/// it could stand at meet: short of it the right one is found, and from it on the round is refused.
+#[test]
+fn a_round_up_to_half_the_height_finds_the_lower_round_s_own_side() {
+    let block = BowedBlock {
+        depth: 14.43,
+        w: 11.56,
+        bow: 3.613,
+        h: 7.21,
+        upright: 7.87,
+        low: 6.06,
+    };
+    let body = block.body();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for r in [1.2, 3.2, 3.6, 3.6046] {
+            let wrong = block.wrong(&body, r, proofs);
+            assert!(wrong.is_empty(), "{wrong:#?}");
+        }
+    }
+    for r in [3.605, 3.64] {
+        assert!(run_all(&body, block.rim(&body, block.h), r).is_err(), "{r}");
+    }
+}
