@@ -56,10 +56,11 @@
 //!
 //! **What is checked** before the body is written (refused as
 //! [`DraftUnsupported::Roof`](crate::DraftUnsupported) otherwise): every side's face chains
-//! into one ring, every ring corner lies on its drafted plane to the resolution, every ring's
-//! area seen along the pull is positive and they add up to the floor's (so the roof is a graph
-//! over the floor, each point under one face), and every ridge is under the top or on it
-//! within the zone. The body is
+//! into one ring that does not run across itself, every ring corner lies on its drafted plane to
+//! the resolution, every ring's area seen along the pull is positive and they add up to the
+//! floor's (so the roof is a graph over the floor, each point under one face: every ridge is run
+//! once each way, so the rings' turns about a point add up to 1, and one that does not cross
+//! itself takes none away), and every ridge is under the top or on it within the zone. The body is
 //! then written by editing the input: the sides keep their ids with their new planes and
 //! loops, the floor is untouched, each vertical edge becomes the skeleton arc from its floor
 //! corner, and the top with its edges and vertices is removed.
@@ -230,6 +231,25 @@ fn area2(pts: &[P2]) -> f64 {
         .zip(pts.iter().cycle().skip(1))
         .map(|(a, b)| cross(*a, *b))
         .sum()
+}
+
+/// Whether the ring over `pts` runs across itself: two of its sides cross, the ends of each more
+/// than `tol` off the other's line, on both sides of it.
+fn crosses_itself(pts: &[P2], tol: f64) -> bool {
+    let sides: Vec<[P2; 2]> = (pts.iter().copied())
+        .zip(pts.iter().copied().cycle().skip(1))
+        .map(|(a, b)| [a, b])
+        .collect();
+    let parts = |[a, b]: [P2; 2], of: [P2; 2]| {
+        let along = sub(b, a);
+        let far = tol * fmath::hypot(along[0], along[1]);
+        let [p, q] = of.map(|p| cross(along, sub(p, a)));
+        (p > far && q < -far) || (p < -far && q > far)
+    };
+    sides.iter().enumerate().any(|(i, &a)| {
+        let later = sides.iter().skip(i + 2);
+        later.into_iter().any(|&b| parts(a, b) && parts(b, a))
+    })
 }
 
 impl Skel {
@@ -1244,7 +1264,10 @@ fn roof(
             .map(|&k| sk.nodes.get(k).map(|q| [q[0], q[1]]).ok_or_else(defect))
             .collect::<Result<_, _>>()?;
         let a2 = area2(&flat);
-        if a2 <= 0.0 {
+        // perf: each two sides of a ring once, those next to each other apart, paid for before.
+        let pairs = (flat.len() as u64).pow(2) / 2;
+        Meter::new(budget, stop).pay(pairs)?;
+        if a2 <= 0.0 || crosses_itself(&flat, tol) {
             return Err(refuse(top.id()));
         }
         total += a2;

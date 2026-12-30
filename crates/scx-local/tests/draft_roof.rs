@@ -612,3 +612,61 @@ fn a_draft_to_a_point_pays_for_the_nets_it_reads() {
     assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
     assert!(run(&few, Some(20_000)).is_ok());
 }
+
+/// A block with an arm, two of its walls in one plane either side of the arm, a long way out on nets: once
+/// the arm has closed the two run on side by side, and where they meet is only their rounding. Such a front
+/// makes no body whose faces run over each other: it is refused, or it is the right body.
+#[test]
+fn walls_in_one_plane_either_side_of_an_arm_make_no_crossed_faces() {
+    let pts = [
+        [0.0, 0.0],
+        [30.0, 0.0],
+        [30.0, 8.0],
+        [44.0, 8.0],
+        [44.0, 14.0],
+        [30.0, 14.0],
+        [30.0, 30.0],
+        [0.0, 30.0],
+    ];
+    let at = Point3::new(1e5, -7e4, 3e4);
+    let frame = Frame::new(at, Vec3::new(1.0, 2.0, 2.5), Vec3::new(2.0, -1.0, 0.0)).unwrap();
+    for (degrees, under) in [(5.0, 0.0), (5.0, 5e-6), (20.0, 5e-6), (20.0, 0.0)] {
+        let angle = degrees * DEG;
+        let high = 15.0 / fmath::tan(angle) - under;
+        let outer: Vec<Segment> = (0..pts.len())
+            .map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+            })
+            .collect();
+        let region = Region::new(outer, vec![], doc().resolution()).unwrap();
+        let span = Span::new(mm(0.0), mm(high));
+        let made = with_cx(|cx| scx_make::extrude(&region, &frame, span, cx)).unwrap();
+        let sides = made.faces.walls[0].clone();
+        let nets = scx_bodyq::nurbs_twin(&made.body, &[]).unwrap().body;
+        let floor = Plane::new(frame);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (doc, settings) = (doc(), Settings::new().with_proofs(proofs));
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            match draft_faces(
+                &nets,
+                &sides,
+                &floor,
+                frame.z(),
+                DraftAngle::FromPull(angle),
+                &mut cx,
+            ) {
+                Ok(done) => {
+                    let found =
+                        with_cx(|cx| scx_check::check(&done.body, cx, Scope::Full)).unwrap();
+                    assert!(found.is_clean(), "{degrees} {under}: {:?}", found.list);
+                }
+                Err(e) => assert!(
+                    matches!(e, LocalError::Unsupported(_) | LocalError::Refused(_)),
+                    "{degrees} {under}: {e:?}"
+                ),
+            }
+        }
+    }
+}
