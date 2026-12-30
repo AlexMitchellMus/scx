@@ -1726,6 +1726,44 @@ fn overlapping_bars_shell_inward_across_overlap_angles() {
     });
 }
 
+/// The segment of a bar's end in the V between two bars can't open, and a shell with a whole wall behind it is not built: the cavities stay up under it,
+/// and each segment is said to have a wall of at least so much behind it (row PF11994; Brett, D203). By hand, in the plane of the axes: the least distance is
+/// from the segment, on z = 80 from the V to the bar's rim at 13, to the rim of the other bar's cavity, 11 off its axis at 80 along it.
+#[test]
+fn overlapping_bars_say_how_thick_the_wall_is_behind_a_segment_at_least() {
+    for deg in [15.7_f64, 16.0, 17.0, 18.0, 18.4] {
+        let (s, c) = scx_num::fmath::sin_cos(deg.to_radians());
+        let (x, z) = (80.0 * s - 11.0 * c, 80.0 * c + 11.0 * s);
+        let want = scx_num::fmath::hypot(x - x.clamp(80.0 * (1.0 - c) / s, 13.0), z - 80.0);
+        with_cx(|cx| {
+            let (body, far, _) = overlapping_bars(deg, [0.0; 2], [80.0; 2], 2.0, cx);
+            let done = shell(&body, &far, mm(-2.0), Join::Extend, cx).unwrap();
+            let shut = |f: Entity| {
+                done.report
+                    .warnings
+                    .iter()
+                    .any(|w| w.entity == f && matches!(w.kind, WarningKind::PickNotHonoured { .. }))
+            };
+            let mut told = 0;
+            for w in &done.report.warnings {
+                if let WarningKind::ThinBehindPick { at_least, asked } = w.kind {
+                    let least = at_least.unwrap().mm();
+                    assert!(
+                        least <= want + 1e-9 && least > want - 1e-5,
+                        "{deg}: {least} for {want}"
+                    );
+                    assert!(
+                        (asked.mm() - 2.0).abs() < 1e-12 && shut(w.entity),
+                        "{deg}: {w:?}"
+                    );
+                    told += 1;
+                }
+            }
+            assert_eq!(told, 2, "{deg}: {:?}", done.report.warnings);
+        });
+    }
+}
+
 /// A shell only the last route builds, with less and less work allowed: it is built, or it says that
 /// its budget is spent, and never that the shape is refused.
 #[test]
@@ -1733,8 +1771,12 @@ fn overlapping_bars_out_of_budget_say_so() {
     use scx_num::error::ErrorKind;
     let (body, far, want) = with_cx(|cx| overlapping_bars(17.0, [0.0; 2], [80.0; 2], 2.0, cx));
     let (mut built, mut spent) = (0, 0);
-    for power in 0..28 {
-        let limit = 1_u64 << power;
+    // and with little less than all it takes, which ends while the walls behind the segments are measured
+    let mut p = PlainCx::new();
+    let whole = shell(&body, &far, mm(-2.0), Join::Extend, &mut p.cx(&doc())).unwrap();
+    let whole = whole.report.work;
+    let near = [0, 1, 10, 100, 1000, 3000, 6000, 9000, 11_000].map(|less| whole - less);
+    for limit in (0..28).map(|power| 1_u64 << power).chain(near) {
         let mut p = PlainCx::with_budget(limit);
         match shell(&body, &far, mm(-2.0), Join::Extend, &mut p.cx(&doc())) {
             Ok(done) => {

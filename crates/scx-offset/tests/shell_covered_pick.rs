@@ -260,3 +260,95 @@ fn a_covered_ledge_smooth_with_a_closed_face_keeps_a_whole_wall() {
     let off = 16. * (1. - core::f64::consts::FRAC_PI_4);
     covers(&b, &ledge, &ledge, 5., 3900. - off);
 }
+
+/// A rod of radius 5 with a ball end cut off flat at 3.1 over the ball's middle, the flat and what is left of the ball asked open
+/// at a wall of 2. The rod's wall runs up to the outside (`capsule_wall.rs`; Brett, D126, D202), so the ring stays closed, and it is said how thick the wall
+/// behind it is at least. By hand: from the ring's rim to the cavity's, level with it at the flat.
+#[test]
+fn the_ring_of_a_cut_ball_end_says_how_thick_its_wall_is_at_least() {
+    let ball = run(Proofs::Prove, |cx| {
+        let at = Frame::new(Point3::new(0., 0., 10.), Vec3::Z, Vec3::X).unwrap();
+        scx_make::sphere(&at, Length::from_mm(5.), cx).unwrap().body
+    });
+    let rod = joined(&[(Vec3::Z, 5., [0., 10.])], &[]);
+    let above = joined(&[], &[[[-9., 9.], [-9., 9.], [13.1, 20.]]]);
+    let b = run(Proofs::Prove, |cx| {
+        let whole = boolean(&rod, &ball, BooleanOp::Union, cx).unwrap().body;
+        boolean(&whole, &above, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let high = |f: &scx_brep::Face<'_>| f.bounding_box().unwrap().max().z > 13.;
+    let open: Vec<FaceId> = (b.faces().filter(high)).map(scx_brep::Face::id).collect();
+    let made = run(Proofs::Prove, |cx| {
+        shell(&b, &open, Length::from_mm(-2.), Join::Extend, cx).unwrap()
+    });
+    let told: Vec<_> = (made.report.warnings.iter())
+        .filter_map(|w| match w.kind {
+            WarningKind::ThinBehindPick { at_least, .. } => {
+                Some((w.entity, at_least.unwrap().mm()))
+            }
+            _ => None,
+        })
+        .collect();
+    let want = (25_f64 - 3.1 * 3.1).sqrt() - 3.;
+    assert!(!told.is_empty(), "{:?}", made.report.warnings);
+    for (ring, least) in told {
+        let Entity::Face(ring) = ring else {
+            panic!("{ring:?}")
+        };
+        assert!(matches!(
+            b.face(ring).unwrap().surface(),
+            scx_surface::Surface::Sphere(_)
+        ));
+        assert!(
+            least <= want + 1e-9 && least > want - 1e-5,
+            "{least} for {want}"
+        );
+    }
+}
+
+/// Where the shell with a whole wall behind a covered pick can't be built, the thin one is given only with a wall proved there. A
+/// rod of radius 6 from x = -1 has a block from -2 to 3 around the lower part of that end, up to z = 2. A wall of 4 leaves a bore of radius 2,
+/// and with the rod's end asked open it runs up to that end's plane: it touches what is out in the open of the end, at (-1, 0, 2). That is
+/// refused, though other picks open.
+#[test]
+fn a_covered_pick_that_the_cavity_touches_is_refused() {
+    let b = joined(
+        &[(Vec3::X, 6., [-1., 14.])],
+        &[[[-2., 3.], [-5., 4.], [-8., 2.]]],
+    );
+    let open: Vec<FaceId> = [-2., -1., 3., 14.]
+        .into_iter()
+        .flat_map(|x| on(&b, 0, x))
+        .collect();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let made = run(proofs, |cx| {
+            shell(&b, &open, Length::from_mm(-4.), Join::Extend, cx)
+        });
+        assert!(made.is_err(), "{:?}", made.map(|d| d.report.warnings));
+    }
+}
+
+/// A block x 2 to 9 with a rod of radius 4 through it, all ends asked open at a wall of 1. The rod parts the block's side at x = 2 into a large face, which
+/// opens, and a small one in the corner, which does not. The two meet at a point, and what the opening leaves of the
+/// large one is no wall behind the small one: the shell is given, or a whole wall is behind it.
+#[test]
+fn the_rim_of_an_opening_that_meets_a_covered_pick_is_no_wall_behind_it() {
+    let b = joined(
+        &[(Vec3::X, 4., [0., 11.])],
+        &[[[2., 9.], [-4., 5.], [-7., 1.]]],
+    );
+    let mut open: Vec<FaceId> = [2., 9., 11.]
+        .into_iter()
+        .flat_map(|x| on(&b, 0, x))
+        .collect();
+    open.extend(on(&b, 1, 5.));
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let made = run(proofs, |cx| {
+            shell(&b, &open, Length::from_mm(-1.), Join::Extend, cx).unwrap()
+        });
+        let got = volume(&made.body);
+        assert!((got - 305.7968762).abs() < 1e-5, "{got}");
+    }
+}

@@ -93,7 +93,7 @@ use scx_boolean::{
     BooleanError, BooleanOp, BooleanRefusal, Fact, Incidences, NoItems, ReadRepaired, Repair,
     analytic_reading, boolean, boolean_given, uncontacted, with_analytics_repaired,
 };
-use scx_brep::op::{Cx, Done, NotHonoured, Proofs, Report, Warning, WarningKind};
+use scx_brep::op::{Cx, Done, Mm, NotHonoured, Proofs, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, EntityChanges, FaceId,
     FaceRecord, FaceSide, Fin, FitCause, FittedUse, LoopRecord, Origin, PcurveWriteError, RegionId,
@@ -205,7 +205,9 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 ///
 /// An open face that the walls beside it cover completely can't be opened. The shell is then the one without that
 /// pick, with the full wall behind the face too, and names the face by a [`NotHonoured::ShellSealed`]
-/// warning (row `PF11994`, [`as_unpicked`]). Where all picks are covered it is a closed hollow, each pick named. A face that
+/// warning (row `PF11994`, [`as_unpicked`]). Where all picks are covered it is a closed hollow, each pick named. Where the shell
+/// without the pick can't be built, the one with the thin wall is given if another pick opens and a wall is proved behind the
+/// face, and a [`WarningKind::ThinBehindPick`] says how thick it is at least ([`kept_thin`]). A face that
 /// opens at all, however little, is open. A result walled where it was asked open is refused
 /// ([`ShellWhy::OpeningLost`]; row `PF7356`, [`declared_openings`]).
 ///
@@ -346,9 +348,10 @@ pub fn shell(
     .and_then(|done| declared_openings(body, open, t, done, cx));
     let made = match made {
         Ok((first, covered)) if !covered.is_empty() => {
-            // Its body is not the one given back, so only what it says of the covered picks stays.
-            let mut said = first.report;
-            let spent = tried.work(cx).max(said.work);
+            // Of its report only what it says of the covered picks holds for a shell without them.
+            let mut said = first.report.clone();
+            let told = said.work;
+            let spent = tried.work(cx).max(told);
             said.warnings.retain(|w| {
                 matches!(w.entity, Entity::Face(f) if covered.contains(&f))
                     && matches!(w.kind, WarningKind::PickNotHonoured { .. })
@@ -356,7 +359,19 @@ pub fn shell(
             said.skipped.clear();
             said.raised.clear();
             said.closed.clear();
-            return as_unpicked(given, open, (thickness, join), said, spent, cx);
+            match as_unpicked(given, open, (thickness, join), said, spent, cx) {
+                Err(e) if !matches!(e, OffsetError::Exhausted | OffsetError::Stopped) => {
+                    let mut first = first;
+                    // the work of the shell refused after it is told with it
+                    let all = tried.work(cx).max(spent);
+                    first.report = first.report.plus_work(all.saturating_sub(told));
+                    match kept_thin(body, open, &covered, t, first, cx)? {
+                        Some(kept) => Ok(kept),
+                        None => return Err(e),
+                    }
+                }
+                made => return made,
+            }
         }
         Err(e) if let Some(face) = covered_pick(&e, open) => {
             let mut said = Report::empty(0);
@@ -484,17 +499,20 @@ fn declared_openings(
             kind: WarningKind::PickNotHonoured { why },
         });
     }
-    done.report.warnings.sort();
-    let mut own = Vec::new();
+    let (mut own, mut ends) = (Vec::new(), Vec::new());
     for &f in &covered {
         let pieces = pieces_of(body, open, f);
         // a piece of a face that opens beside it is part of that opening
-        if pieces.iter().all(|p| covered.contains(p))
-            && !ends_a_wall(body, open, &pieces, t, &done.body, cx)?
-        {
-            own.push(f);
+        if pieces.iter().all(|p| covered.contains(p)) {
+            if ends_a_wall(body, open, &pieces, t, &done.body, cx)? {
+                ends.push(f);
+            } else {
+                own.push(f);
+            }
         }
     }
+    said_behind(body, &ends, t, &mut done, cx)?;
+    done.report.warnings.sort();
     Ok((done, own))
 }
 
@@ -542,6 +560,81 @@ fn ends_a_wall(
         }
     }
     Ok(false)
+}
+
+/// Says of each of the picks `covered`, left closed by `done`, the shell of `body` by `t`, how thick the wall behind it is
+/// at least ([`WarningKind::ThinBehindPick`]): a proved lower bound on the distance from the face to the cavity's walls, by
+/// [`scx_bodyq::faces_contact`]. A bound under the resolution is none: the two may touch. Nothing is said of a wall
+/// as thick as asked. What it takes is paid on top of the work `done` tells.
+///
+/// perf: one closest-distance search for each such pick, on what is left of the budget.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`].
+fn said_behind(
+    body: &Brep,
+    covered: &[FaceId],
+    t: f64,
+    done: &mut Done<Shelled>,
+    cx: &Cx<'_>,
+) -> Result<Said, OffsetError> {
+    let mut said = Said {
+        proved: true,
+        paid: true,
+    };
+    if covered.is_empty() {
+        return Ok(said);
+    }
+    let zone = body.resolution().zone().mm();
+    let mut budget = cx.budget();
+    let mut report = core::mem::replace(&mut done.report, Report::empty(0));
+    budget.record(report.work);
+    let before = budget.used();
+    // Every face but those shown to be the body's outside, as what an opening left of its face, which a pick may meet at a
+    // corner. One not shown so may only make the bound smaller.
+    let walls = cavity_walls(
+        body,
+        body.faces(),
+        &done.body,
+        done.body.faces(),
+        &mut budget,
+        cx,
+    )?;
+    let aim = scx_surface::Aim::Width(0.1 * zone);
+    for &f in covered {
+        // the walls are gone over for each pick; a spent budget is told by the search
+        budget.record(1 + walls.len() as u64);
+        let near =
+            scx_bodyq::faces_contact(body, &[f], &done.body, &walls, aim, &mut budget, cx.stop);
+        cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+        let least = match near {
+            Ok(gap) => gap.gap.lower(),
+            Err(scx_bodyq::ContactError::Short { reached, .. }) => reached.gap.lower(),
+            Err(scx_bodyq::ContactError::Query(_)) => 0.0,
+        };
+        said.proved &= least >= zone;
+        if least < t.abs() - zone {
+            report.warnings.push(Warning {
+                entity: Entity::Face(f),
+                kind: WarningKind::ThinBehindPick {
+                    at_least: (least >= zone).then(|| Mm::new(least)),
+                    asked: Mm::new(t.abs()),
+                },
+            });
+        }
+    }
+    done.report = report.plus_work(budget.used() - before);
+    said.paid = budget.used() <= budget.limit();
+    Ok(said)
+}
+
+/// What [`said_behind`] found.
+struct Said {
+    /// A wall of the resolution or more is proved behind each of the picks.
+    proved: bool,
+    /// The budget held.
+    paid: bool,
 }
 
 /// The picks of `open` that are pieces of one face with `face`, itself among them: those reached from it across
@@ -613,6 +706,51 @@ fn as_unpicked(
             Err(e)
         }
     }
+}
+
+/// `done`, a shell of `body` by `t` that ends on the planes of the picks `covered` though they stay closed, for where the
+/// shell without them, with the whole wall behind each, can't be built (Brett, D203). It is given only where another
+/// pick opens and a wall of at least the resolution is proved behind every pick that stays closed so, and each is
+/// named with it ([`said_behind`]). `None` otherwise, also where the cavity touches such a face or whether it does is
+/// not told.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`], [`OffsetError::Stopped`].
+fn kept_thin(
+    body: &Brep,
+    open: &[FaceId],
+    covered: &[FaceId],
+    t: f64,
+    mut done: Done<Shelled>,
+    cx: &Cx<'_>,
+) -> Result<Option<Done<Shelled>>, OffsetError> {
+    let looks = (open.len() + done.report.warnings.len()) as u64;
+    let mut budget = cx.budget();
+    let report = core::mem::replace(&mut done.report, Report::empty(0));
+    budget.record(report.work);
+    budget.charge(looks).map_err(|_| OffsetError::Exhausted)?;
+    done.report = report.plus_work(looks);
+    let shut: BTreeSet<FaceId> = (done.report.warnings.iter())
+        .filter(|w| matches!(w.kind, WarningKind::PickNotHonoured { .. }))
+        .filter_map(|w| match w.entity {
+            Entity::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    if open.iter().all(|f| shut.contains(f)) {
+        return Ok(None);
+    }
+    let said = said_behind(body, covered, t, &mut done, cx)?;
+    if !said.proved {
+        return if said.paid {
+            Ok(None)
+        } else {
+            Err(OffsetError::Exhausted)
+        };
+    }
+    done.report.warnings.sort();
+    Ok(Some(done))
 }
 
 /// `done`, the shell of `body` by `t` open at `open`, with every lip said beside which an inward wall
@@ -847,6 +985,21 @@ fn runs_on(e: &EdgeShape, by: &[EdgeShape], tol: f64) -> bool {
     let EdgeShape::Curve { curve, interval } = e else {
         return by.iter().any(|x| matches!(x, EdgeShape::Collapsed));
     };
+    let (stretches, slack) = shared(curve, *interval, by, tol);
+    let reached = stretches.iter().fold(interval.min(), |at, s| {
+        if s[0] <= at + slack { at.max(s[1]) } else { at }
+    });
+    !stretches.is_empty() && reached >= interval.max() - slack
+}
+
+/// The stretches of `curve` over `interval` that the edges `by` run along ([`runs_on`]), in order, by its own parameter, and the slack of
+/// that parameter.
+fn shared<'a>(
+    curve: &Curve,
+    interval: Extent1d,
+    by: impl IntoIterator<Item = &'a EdgeShape>,
+    tol: f64,
+) -> (Vec<[f64; 2]>, f64) {
     // The stretch of `e`'s own parameter another edge covers, and the parameter's slack.
     let (at, slack) = match curve {
         Curve::Line(l) => {
@@ -856,7 +1009,7 @@ fn runs_on(e: &EdgeShape, by: &[EdgeShape], tol: f64) -> bool {
         _ => (None, 1e-9 * interval.length()),
     };
     let mut stretches: Vec<[f64; 2]> = by
-        .iter()
+        .into_iter()
         .filter_map(|x| {
             let EdgeShape::Curve {
                 curve: own,
@@ -881,10 +1034,207 @@ fn runs_on(e: &EdgeShape, by: &[EdgeShape], tol: f64) -> bool {
     // An edge that only touches its end is no part of it.
     stretches.retain(|s| s[1].min(interval.max()) > s[0].max(interval.min()));
     stretches.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    let reached = stretches.iter().fold(interval.min(), |at, s| {
-        if s[0] <= at + slack { at.max(s[1]) } else { at }
+    (stretches, slack)
+}
+
+/// The faces of a body that share a surface, and the edges that bound them all together: those with another face, or none, on
+/// a side.
+struct OneSurface<'a> {
+    faces: Vec<scx_brep::Face<'a>>,
+    bounds: Vec<&'a EdgeShape>,
+    /// The uses of their edges: what one look at all of these faces goes over.
+    uses: u64,
+}
+
+/// Those of `faces`, faces of the shell `made` of `body`, not shown to be the body's outside ([`on_outside`]); `own` are all of the
+/// body's faces. Where the work runs out the rest of them count too.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`].
+fn cavity_walls<'a>(
+    body: &'a Brep,
+    own: impl Iterator<Item = scx_brep::Face<'a>>,
+    made: &'a Brep,
+    faces: impl Iterator<Item = scx_brep::Face<'a>>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<FaceId>, OffsetError> {
+    use scx_surface::one_to_one::Halted;
+    let work = &mut crate::thread_bands::Work {
+        budget: &mut *budget,
+        stop: cx.stop,
+    };
+    let sides = match by_surface(body, own, work) {
+        Ok(sides) => sides,
+        Err(Halted::Stopped) => return Err(OffsetError::Stopped),
+        Err(Halted::Exhausted(_)) => Vec::new(),
+    };
+    let mut walls = Vec::new();
+    for f in faces {
+        if !on_outside(body, &sides, made, f, budget, cx)? {
+            walls.push(f.id());
+        }
+    }
+    Ok(walls)
+}
+
+/// The faces `own` of `body` by surface, each surface once. A unit for each look at a surface and at an edge's use.
+///
+/// # Errors
+///
+/// [`Halted`](scx_surface::one_to_one::Halted).
+fn by_surface<'a>(
+    body: &'a Brep,
+    own: impl Iterator<Item = scx_brep::Face<'a>>,
+    work: &mut crate::thread_bands::Work<'_>,
+) -> Result<Vec<OneSurface<'a>>, scx_surface::one_to_one::Halted> {
+    let Some(over) = body.bounding_box() else {
+        return Ok(Vec::new());
+    };
+    let mut groups: Vec<Vec<scx_brep::Face<'a>>> = Vec::new();
+    for f in own {
+        work.pay(1 + groups.len() as u64)?;
+        let same = |g: &&mut Vec<scx_brep::Face<'a>>| {
+            g.first().is_some_and(|g| {
+                scx_surface::same_surface(f.surface(), g.surface(), &over, body.resolution())
+            })
+        };
+        match groups.iter_mut().find(same) {
+            Some(g) => g.push(f),
+            None => groups.push(vec![f]),
+        }
+    }
+    let mut out = Vec::with_capacity(groups.len());
+    for faces in groups {
+        let ids: BTreeSet<FaceId> = faces.iter().map(|f| f.id()).collect();
+        let mut seen = BTreeSet::new();
+        let (mut bounds, mut uses) = (Vec::new(), 0);
+        for f in &faces {
+            for e in f.uses().map(scx_brep::Use::edge) {
+                work.pay(1)?;
+                uses += 1;
+                let within = e.fins().count() > 1 && e.fins().all(|x| ids.contains(&x.face));
+                if !within && seen.insert(e.id()) {
+                    bounds.push(e.shape());
+                }
+            }
+        }
+        out.push(OneSurface {
+            faces,
+            bounds,
+            uses,
+        });
+    }
+    Ok(out)
+}
+
+/// Whether all of `face`, a face of the shell `made` of `body`, is shown to lie on faces of `body`, so that none of it is a wall
+/// of the cavity. `sides` are the body's faces by surface ([`by_surface`]). A wall in the plane of an outside face may be one
+/// face with it, whose id tells nothing. With a point
+/// inside `face` on those faces, some of it is off them only if an edge that bounds them comes inside it. Along each of
+/// those edges, but where an edge of `face` runs on it, a point off `face` clears what is nearer to it than `face` is.
+///
+/// `false` too where it is not told, as where the work runs out: such a face counts as a wall, and the distance to more walls is
+/// no greater, so a bound found with it is still one.
+///
+/// perf: a few points for each edge of the body on that surface, only for a face with a point on the body's own; every look is paid.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`].
+fn on_outside(
+    body: &Brep,
+    sides: &[OneSurface<'_>],
+    made: &Brep,
+    face: scx_brep::Face<'_>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let shown = shown_outside(body, sides, made, face, budget, cx);
+    cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+    Ok(shown == Some(true))
+}
+
+/// [`on_outside`]; `None` where it is not told.
+fn shown_outside(
+    body: &Brep,
+    sides: &[OneSurface<'_>],
+    made: &Brep,
+    face: scx_brep::Face<'_>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Option<bool> {
+    /// The points tried before it is left unknown: an effort bound, no tolerance.
+    const TRIES: usize = 4096;
+    let pay = |budget: &mut Budget, units: u64| -> Option<()> {
+        cx.stop.check().ok()?;
+        budget.charge(units).ok()
+    };
+    let over = body.bounding_box()?;
+    let (res, zone) = (body.resolution(), body.resolution().zone().mm());
+    pay(budget, 1 + sides.len() as u64)?;
+    let on = sides.iter().find(|s| {
+        (s.faces.first())
+            .is_some_and(|f| scx_surface::same_surface(f.surface(), face.surface(), &over, res))
     });
-    !stretches.is_empty() && reached >= interval.max() - slack
+    let Some(on) = on else {
+        return Some(false);
+    };
+    let point = |uv| {
+        pay(budget, on.uses)?;
+        on_faces(body, &on.faces, face.surface().point(uv), budget, cx)
+    };
+    if !settled(face, point)? {
+        return Some(false);
+    }
+    let rim = || face.uses().map(|u| u.edge().shape());
+    let sides_of_it = rim().count() as u64;
+    let mut tried = 0;
+    for e in &on.bounds {
+        let EdgeShape::Curve { curve, interval } = e else {
+            continue;
+        };
+        pay(budget, 1 + sides_of_it)?;
+        let (run, _) = shared(curve, *interval, rim(), zone);
+        let (mut left, mut at) = (Vec::new(), interval.min());
+        for [a, b] in run {
+            left.push([at, a]);
+            at = at.max(b);
+        }
+        left.push([at, interval.max()]);
+        while let Some([a, b]) = left.pop() {
+            if a >= b {
+                continue;
+            }
+            pay(budget, 1 + sides_of_it)?;
+            let (near, mid) = (curve.enclose_over(a, b), 0.5 * (a + b));
+            let p = curve.point(mid);
+            let far = [(near.x, p.x), (near.y, p.y), (near.z, p.z)];
+            let [x, y, z] = far.map(|(over, at)| (over.hi - at).max(at - over.lo));
+            // no point of the stretch is farther from its middle than the farthest corner of its box
+            let reach = scx_num::vector3d::Vec3::new(x, y, z).length();
+            if reach <= zone {
+                continue;
+            }
+            if tried == TRIES {
+                return None;
+            }
+            tried += 1;
+            if scx_bodyq::face_interior(made, face.id(), p, budget, cx.stop).ok()? {
+                return Some(false);
+            }
+            let mut gap = f64::INFINITY;
+            for u in face.uses() {
+                let d = scx_bodyq::edge_distance(made, u.edge().id(), p, budget, cx.stop).ok()?;
+                gap = gap.min(d.mm());
+            }
+            if gap <= reach {
+                left.extend([[a, mid], [mid, b]]);
+            }
+        }
+    }
+    Some(true)
 }
 
 /// What a shell made behind a face it was asked to open and left whole ([`behind`]).
@@ -4432,6 +4782,198 @@ mod tests {
     use scx_num::budget::Stop;
     use scx_num::extent2d::Extent2d;
     use scx_num::frame::Frame;
+
+    /// A block with a ledge 2 high beside it, open over the ledge at a wall of 2: the cavity's floor is level with the ledge and runs on into it.
+    /// A face with a point of the floor inside it is not shown to be the outside, whatever its id; what is left of the open side is.
+    #[test]
+    fn a_floor_level_with_a_ledge_is_not_taken_for_the_outside() {
+        use scx_num::vector3d::Vec3;
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mut block = |x: f64, size: [f64; 3]| {
+            let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&at, size.map(Length::from_mm), cx)
+                .unwrap()
+                .body
+        };
+        let [high, ledge] = [
+            block(0.0, [30.0, 20.0, 12.0]),
+            block(30.0, [5.0, 20.0, 2.0]),
+        ];
+        let body = boolean(&high, &ledge, BooleanOp::Union, cx).unwrap().body;
+        let has = |b: &Brep, p: [f64; 3]| -> Vec<FaceId> {
+            let p = Point3::new(p[0], p[1], p[2]);
+            let inside = |f: &FaceId| {
+                let n = &mut Budget::unlimited();
+                scx_bodyq::face_interior(b, *f, p, n, &Stop::new()).unwrap()
+            };
+            b.faces().map(scx_brep::Face::id).filter(inside).collect()
+        };
+        let open = has(&body, [30.0, 10.0, 6.0]);
+        assert_eq!(open.len(), 1);
+        let made = shell(&body, &open, Length::from_mm(-2.0), Join::Extend, cx)
+            .unwrap()
+            .body;
+        let sides = by_surface(
+            &body,
+            body.faces(),
+            &mut crate::thread_bands::Work {
+                budget: &mut Budget::unlimited(),
+                stop: &Stop::new(),
+            },
+        )
+        .unwrap();
+        for (at, outside) in [
+            ([10.0, 10.0, 2.0], false),
+            ([2.0, 10.0, 6.0], false),
+            ([30.0, 1.0, 6.0], true),
+            ([10.0, 10.0, 12.0], true),
+            ([10.0, 10.0, 0.0], true),
+        ] {
+            let faces = has(&made, at);
+            assert_eq!(faces.len(), 1, "{at:?}");
+            let face = made.face(faces[0]).unwrap();
+            let shown = on_outside(&body, &sides, &made, face, &mut Budget::unlimited(), cx);
+            assert_eq!(shown.unwrap(), outside, "{at:?}");
+        }
+    }
+
+    /// A block of `n` posts on a plate and the plate's shell with nothing open, 2 thick.
+    fn posts(n: u32, cx: &mut Cx<'_>) -> (Brep, Brep) {
+        use scx_num::vector3d::Vec3;
+        let mut block = |x: f64, y: f64, z: f64, size: [f64; 3]| {
+            let at = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&at, size.map(Length::from_mm), cx)
+                .unwrap()
+                .body
+        };
+        let mut body = block(0.0, 0.0, 0.0, [3.0 * f64::from(n) + 1.0, 20.0, 12.0]);
+        let posts: Vec<Brep> = (0..n)
+            .map(|k| block(3.0 * f64::from(k) + 1.0, 9.0, 12.0, [2.0, 2.0, 1.0]))
+            .collect();
+        for post in &posts {
+            body = boolean(&body, post, BooleanOp::Union, cx).unwrap().body;
+        }
+        let made = shell(&body, &[], Length::from_mm(-2.0), Join::Extend, cx)
+            .unwrap()
+            .body;
+        (body, made)
+    }
+
+    /// The look for the walls of the cavity is paid by what it goes over: the body's faces are put together by surface
+    /// once, not for each face of the shell. A grant that ends on the way leaves more faces as walls, never fewer.
+    #[test]
+    fn the_walls_of_a_cavity_are_looked_for_once_and_paid() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut paid = Vec::new();
+        for n in [4, 16] {
+            let cx = &mut plain.cx(&doc);
+            let (body, made) = posts(n, cx);
+            let read = |limit: u64| {
+                let budget = &mut Budget::new(limit);
+                let walls = cavity_walls(&body, body.faces(), &made, made.faces(), budget, cx);
+                (walls.unwrap(), budget.used())
+            };
+            let (all, whole) = read(u64::MAX);
+            assert_eq!(all.len(), made.faces().len() - body.faces().len());
+            paid.push(whole);
+            // the looks at a surface alone: every face against every surface before it
+            assert!(whole > (made.faces().len() + body.faces().len()) as u64);
+            let mut short = 0;
+            for limit in (0..=64).map(|k| whole * k / 64) {
+                let (walls, _) = read(limit);
+                assert!(all.iter().all(|f| walls.contains(f)), "{n}, {limit}");
+                short += usize::from(walls.len() > all.len());
+            }
+            assert!(short > 32, "{n}: {short}");
+        }
+        // four times the posts: with the faces of a surface sought anew for each face, and each edge against every
+        // other, it would be the cube
+        assert!(paid[1] < 20 * paid[0], "{paid:?}");
+    }
+
+    /// A stop while the body's faces are put together, and one while the shell's are looked at, ends the look there.
+    #[test]
+    fn a_stop_in_the_middle_of_the_look_for_walls_is_heard() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let (body, made) = posts(4, &mut plain.cx(&doc));
+        for (first, at) in [(true, 0), (true, 9), (false, 0), (false, 9)] {
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut asked = [0, 0];
+            let [own, faces] = &mut asked;
+            let walls = cavity_walls(
+                &body,
+                body.faces().inspect(|_| {
+                    if first && *own == at {
+                        stop.set();
+                    }
+                    *own += 1;
+                }),
+                &made,
+                made.faces().inspect(|_| {
+                    if !first && *faces == at {
+                        stop.set();
+                    }
+                    *faces += 1;
+                }),
+                &mut Budget::unlimited(),
+                &cx,
+            );
+            assert!(matches!(walls, Err(OffsetError::Stopped)), "{first} {at}");
+            assert_eq!(asked[usize::from(!first)], at + 1, "{first} {at}");
+        }
+    }
+
+    /// The bound behind a face where the work ends while the walls are looked for: more faces count as walls then, never fewer,
+    /// so it is no greater than the true one, and what is said of the face stays true.
+    #[test]
+    fn a_bound_from_a_look_cut_short_is_a_bound() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let (body, made) = posts(2, &mut plain.cx(&doc));
+        let under = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z == 0.0);
+        let pick = body.faces().find(under).unwrap().id();
+        let look = |limit: u64| {
+            let (mut p, budget) = (PlainCx::new(), &mut Budget::new(limit));
+            let cx = &p.cx(&doc);
+            let walls = cavity_walls(&body, body.faces(), &made, made.faces(), budget, cx);
+            (walls.unwrap(), budget.used())
+        };
+        let (walls, whole) = look(u64::MAX);
+        let mut more = 0;
+        for limit in (0..whole).chain([u64::MAX]) {
+            // the bound over the walls such a look leaves
+            let (left, _) = look(limit);
+            more += usize::from(left.len() > walls.len());
+            let aim = scx_surface::Aim::Width(1e-6);
+            let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+            let gap = scx_bodyq::faces_contact(&body, &[pick], &made, &left, aim, budget, stop);
+            assert!(gap.unwrap().gap.lower() <= 2.0, "{limit}");
+            // and what is said on that work
+            let mut p = PlainCx::with_budget(limit);
+            let cx = &p.cx(&doc);
+            let mut done = Done::new(made.clone(), Changes::default(), Report::empty(0));
+            let said = said_behind(&body, &[pick], -3.0, &mut done, cx).unwrap();
+            let [w] = done.report.warnings.as_slice() else {
+                panic!("{limit}: {:?}", done.report.warnings);
+            };
+            let WarningKind::ThinBehindPick { at_least, .. } = w.kind else {
+                panic!("{limit}: {w:?}");
+            };
+            assert_eq!(said.proved, at_least.is_some(), "{limit}");
+            assert_eq!(said.paid, limit == u64::MAX, "{limit}");
+            let least = at_least.map_or(0.0, Mm::mm);
+            assert!(least <= 2.0, "{limit}: {least}");
+            if said.paid {
+                assert!(least > 2.0 - 1e-5, "{least}");
+            }
+        }
+        assert!(more > 0);
+    }
 
     /// An opening is whole where it stays itself and no other goes into it, as `kept` says face by face,
     /// for a unit a record and a face, however many of either.

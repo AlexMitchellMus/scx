@@ -1783,6 +1783,17 @@ pub enum WarningKind {
         /// shell at a thinner one.
         largest: Mm,
     },
+    /// The wall behind a face asked open that a shell left closed is thinner than asked (row `PF11994`). The entity
+    /// is that face, of the body given, and a [`Self::PickNotHonoured`] says that it stayed closed. Either the shell with a
+    /// whole wall there can't be built and another pick opens, or the face runs on smoothly from the closed wall beside it,
+    /// which ends in it. It speaks of the wall behind this face only.
+    ThinBehindPick {
+        /// A proved lower bound on the distance from the face to the walls of the cavity: the wall behind it is at
+        /// least this thick, and may be thicker. `None` where none of the resolution or more was proved.
+        at_least: Option<Mm>,
+        /// The wall asked for.
+        asked: Mm,
+    },
     /// A part of a sheet standing on another, a rib on a floor, has no face left on the thickened
     /// body: no face of it comes from one of the part's, on either side (row `PF7243`). The part's
     /// wall lies inside the others', or stands out by no more than the resolution, a film the union
