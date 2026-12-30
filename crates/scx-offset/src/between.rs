@@ -67,7 +67,7 @@ use scx_surface::Surface;
 use crate::error::{OffsetError, OffsetUnsupported, TopologyCause};
 use crate::join::{Offset, counted, resolve, settled};
 use crate::read_nets::OwnSurfaces;
-use crate::used_up::{End, Left, farthest, one_distance, spread};
+use crate::used_up::{End, Left, farthest, farthest_out, one_distance, spread};
 
 /// How near a face closes, in zones, on a body handed over, for the faces beside it to cut it off as they
 /// pass rather than be taken out first. Over the tables of the rows `PF10982` and `PF10972` (12-28, 8,183 such
@@ -157,8 +157,8 @@ pub(crate) struct Closings {
     slit: bool,
     /// Those that would close within the zone past the end, and of which something is left there.
     pub(crate) hairs: Vec<FaceId>,
-    /// The opposite flanks of each strip which closes just past the end of the move.
-    ridges: Vec<[FaceId; 2]>,
+    /// The opposite flanks of each strip which closes just past the end of the move, each pair once, the lower id first.
+    ridges: BTreeSet<[FaceId; 2]>,
 }
 
 impl Closings {
@@ -284,7 +284,7 @@ fn first_held(
         None => 1.0,
     };
     let (mut shut, mut hairs, mut turns) = (Vec::new(), Vec::new(), None);
-    let mut ridges = Vec::new();
+    let mut ridges = BTreeSet::new();
     for f in near.into_iter().filter_map(|f| body.face(f)) {
         read(budget, 1, stop)?;
         goes.read_plane(f, budget, stop)?;
@@ -343,7 +343,7 @@ fn first_held(
                 && goes_in.iter().all(|&d| d <= 0.0)
                 && goes_in != [0.0; 2]
             {
-                ridges.push([p, q]);
+                ridges.insert([p.min(q), p.max(q)]);
             }
             let short = at < 1.0 && !together(f.id(), at, 1.0);
             if n.dot(m) > 0.0 && moved.contains_key(&f.id()) && short {
@@ -1404,43 +1404,43 @@ enum Ridge {
     At(f64),
 }
 
-/// The strip between the two rails of [`Closings::ridges`]. The outward normals
-/// have opposite senses: a positive signed width is stock, a negative one a slot.
+/// The strip between the two rails of [`Closings::ridges`], `go` the distance of every face asked for. The outward
+/// normals have opposite senses: a positive signed width is stock, a negative one a slot.
 /// Read the difference and both travels together, even for plane origins far
 /// apart along the planes. Rounding each moved plane first can lose the strip.
 ///
-/// Flanks drawn from corners of their own have opposite normals within a rounding only. They are read
-/// as opposite where that turns neither off the other, over the faces and between the planes' origins, by more than
-/// the rounding of their places. Only the travel of the two counts, whatever else moves.
+/// Only the travel of the two flanks counts, whatever else moves. Flanks drawn from corners of their own have opposite
+/// normals within a rounding only. They are read as opposite where that turns neither off the other, over the
+/// boxes of their edges and between the planes' origins, by more than the rounding of their places. The width is
+/// allowed the same rounding, so at the limit of both this is a reading, not a proof.
+///
+/// `out` is [`farthest_out`] of the body, once read for one of the pairs.
 fn ridge(
     body: &Brep,
     sides: [FaceId; 2],
-    asks: &[(FaceId, Length)],
+    go: &BTreeMap<FaceId, f64>,
+    out: &mut Option<[f64; 3]>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Ridge>, OffsetError> {
+    read(budget, 2, stop)?;
     let [a, b] = sides.map(|id| body.face(id).and_then(crate::thin::outward_plane));
     let (Some((p, n)), Some((q, m))) = (a, b) else {
         return Ok(None);
     };
     let res = body.resolution();
     let zone = res.zone().mm();
-    let own = asks.iter().filter(|a| sides.contains(&a.0));
-    let travel = own.fold(Expansion::default(), |sum, &(_, d)| {
-        sum.sub(&Expansion::of(d.mm()))
-    });
+    let own = sides.iter().filter_map(|f| go.get(f));
+    let travel = own.fold(Expansion::default(), |sum, &d| sum.sub(&Expansion::of(d)));
     let width = dot3(&difference3(p, q), &vec3(n)).sub(&travel);
     if width.sign() <= 0 || width.enclosure().lo > zone * (1.0 + HELD) {
         return Ok(None);
     }
     // At least one flank runs into a tread. A whole block is not a ridge.
     let mut step = false;
-    // How far from the first plane's origin the two are read.
-    let mut reach = (q - p).length();
     for wall in sides.into_iter().filter_map(|id| body.face(id)) {
         for u in wall.uses() {
             read(budget, 1, stop)?;
-            reach = reach.max((u.start().point() - p).length());
             step |= matches!(
                 scx_bodyq::convex_mid(body, u.edge().id(), scx_local::TANGENT_ANGLE),
                 Ok(scx_bodyq::Convexity::Concave)
@@ -1450,19 +1450,24 @@ fn ridge(
     if !step {
         return Ok(None);
     }
-    let mut at = [0.0_f64; 3];
-    for v in body.vertices() {
-        read(budget, 1, stop)?;
-        let r = v.point();
-        for (c, x) in at.iter_mut().zip([r.x, r.y, r.z]) {
-            *c = c.max(x.abs());
-        }
-    }
+    let at = if let Some(at) = *out {
+        at
+    } else {
+        // The places left empty are gone over too.
+        let holes = body.vertex_slots().saturating_sub(body.vertices().len());
+        read(budget, holes, stop)?;
+        *out.insert(farthest_out(body, budget, stop)?)
+    };
     let Some(least) = least_apart_along(res, n, at) else {
         return Ok(None);
     };
-    if n != -m && (n + m).length() * reach > zone - least.mm() {
-        return Ok(None);
+    if n != -m {
+        let Some(reach) = reach_of(body, sides, p, budget, stop)? else {
+            return Ok(None);
+        };
+        if (n + m).length() * reach.max((q - p).length()) > zone - least.mm() {
+            return Ok(None);
+        }
     }
     if width.sub(&Expansion::of(least.mm())).sign() < 0 {
         // The winding join takes flat faces alone; the routes for any other body drop the strip themselves.
@@ -1483,6 +1488,86 @@ fn ridge(
     Ok(Some(Ridge::At(1.0 - short.quotient(&travel))))
 }
 
+/// The farthest that the edges of the two `faces` can stand from `p`, by their boxes, and so the flat faces in them.
+/// `None` where an edge has no box.
+fn reach_of(
+    body: &Brep,
+    faces: [FaceId; 2],
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, OffsetError> {
+    let mut reach = 0.0_f64;
+    for u in faces
+        .iter()
+        .filter_map(|&f| body.face(f))
+        .flat_map(Face::uses)
+    {
+        let edge = u.edge();
+        // A spline's box is made from its knots and poles.
+        let knots = match edge.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(c),
+                ..
+            } => c.knots().len(),
+            _ => 0,
+        };
+        read(budget, 1 + knots, stop)?;
+        let Some(held) = edge.bounding_box() else {
+            return Ok(None);
+        };
+        reach = reach.max(held.max_distance_to_point(p));
+    }
+    Ok(Some(reach))
+}
+
+/// What the strips of [`Closings::ridges`] ask of the move.
+#[derive(Debug, Default)]
+struct Ridges {
+    /// Whether the call is one strip's flanks alone, and that strip goes.
+    thin: bool,
+    /// The fraction of its distance that a flank goes, where that is not all of it.
+    ///
+    /// A flank of two strips takes the smaller fraction, so neither is thinner than it is to be. Either may then be
+    /// wider: a flank holds back at most what its strip lacked that asked for the most, so a strip is widened by at most
+    /// twice the largest correction of the call. A correction is at most twice what [`least_apart_along`] leaves off the
+    /// resolution, a rounding.
+    parts: BTreeMap<FaceId, f64>,
+}
+
+/// Reads all of `pairs` ([`ridge`]). The asks and the body's extent are read once.
+fn ridges(
+    body: &Brep,
+    pairs: &BTreeSet<[FaceId; 2]>,
+    asks: &[(FaceId, Length)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Ridges, OffsetError> {
+    let mut found = Ridges::default();
+    if pairs.is_empty() {
+        return Ok(found);
+    }
+    read(budget, asks.len(), stop)?;
+    let go: BTreeMap<FaceId, f64> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
+    let mut out = None;
+    for &sides in pairs {
+        match ridge(body, sides, &go, &mut out, budget, stop)? {
+            None => {}
+            // Beside other moves the routes for the body as given decide.
+            Some(Ridge::Thin) => {
+                found.thin |= go.len() == sides.iter().filter(|f| go.contains_key(f)).count();
+            }
+            Some(Ridge::At(k)) => {
+                for f in sides {
+                    let part = found.parts.entry(f).or_insert(k);
+                    *part = part.min(k);
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// [`staged`], each body made by `by`.
 fn staged_by(
     by: &Makes<'_>,
@@ -1496,22 +1581,7 @@ fn staged_by(
     let mut next = first(body, asks, budget, cx.stop)?;
     hairs.append(&mut next.hairs);
     if !next.walked(body, asks, budget, cx)? {
-        let (mut parts, mut thin) = (BTreeMap::<FaceId, f64>::new(), false);
-        for sides in next.ridges {
-            let alone = asks.iter().all(|a| sides.contains(&a.0));
-            match ridge(body, sides, asks, budget, cx.stop)? {
-                None => {}
-                // Beside other moves the routes for the body as given drop the strip.
-                Some(Ridge::Thin) => thin |= alone,
-                Some(Ridge::At(k)) => {
-                    for f in sides {
-                        // A flank of two ridges stops where both of them stand.
-                        let part = parts.entry(f).or_insert(k);
-                        *part = part.min(k);
-                    }
-                }
-            }
-        }
+        let Ridges { thin, parts } = ridges(body, &next.ridges, asks, budget, cx.stop)?;
         if thin && parts.is_empty() {
             let wound = |cx: &mut Cx<'_>| crate::join::wound(body, asks, cx);
             return counted(budget, cx, wound, |d| Some(&d.report))?.map(Some);
@@ -1519,6 +1589,7 @@ fn staged_by(
         if parts.is_empty() {
             return Ok(None);
         }
+        read(budget, asks.len(), cx.stop)?;
         let part = |&(f, d): &(FaceId, Length)| {
             let k = parts.get(&f).copied().unwrap_or(1.0);
             (f, Length::from_mm(d.mm() * k))
@@ -2069,6 +2140,65 @@ pub(crate) mod tests {
     /// The first closings of a move, as [`ends_when_asked`] reads them.
     fn paid_and_heard(b: &Brep, asks: &[(FaceId, Length)], most: usize) -> (Closings, u64) {
         ends_when_asked(|budget, stop| first(b, asks, budget, stop), most)
+    }
+
+    /// `n` ribs left exactly the resolution wide by one call: the asks and the corners are read once, and each
+    /// rib by itself, all of it charged before it is read and heard by a stop.
+    #[test]
+    fn many_ridges_are_read_in_proportion_to_their_number() {
+        let read_all = |n: u32| {
+            let mut pts = vec![(0.0, 0.0), (4.0 * f64::from(n), 0.0)];
+            for x in (0..n).rev().map(|i| 4.0 * f64::from(i)) {
+                pts.extend([
+                    (x + 2.0, 5.0),
+                    (x + 2.0, 6.0),
+                    (x + 1.0, 6.0),
+                    (x + 1.0, 5.0),
+                ]);
+            }
+            pts.insert(2, (4.0 * f64::from(n), 5.0));
+            pts.push((0.0, 5.0));
+            let pts: Vec<_> = pts.into_iter().map(|(x, y)| Point2::new(x, y)).collect();
+            let b = prism(&pts);
+            let zone = b.resolution().zone().mm();
+            let flank = |f: &Face<'_>| {
+                let (o, m) = scx_local::flat_face(*f, 1e-6).unwrap();
+                let inside = o.x > 0.5 && o.x < 4.0 * f64::from(n) - 0.5;
+                (m.x.abs() > 0.5 && inside).then(|| (f.id(), Length::from_mm(-0.5 * (1.0 - zone))))
+            };
+            let asks: Vec<_> = b.faces().filter_map(|f| flank(&f)).collect();
+            assert_eq!(asks.len(), 2 * n as usize);
+            let pairs = first(&b, &asks, &mut Budget::unlimited(), &Stop::new())
+                .unwrap()
+                .ridges;
+            assert_eq!(pairs.len(), n as usize);
+            let of = |budget: &mut Budget, stop: &Stop| ridges(&b, &pairs, &asks, budget, stop);
+            let (found, work) = ends_when_asked(of, b.vertices().len());
+            assert!(!found.thin && found.parts.len() == asks.len());
+            work
+        };
+        // A rib: two asks, two planes, four edges on each of two flanks and eight corners. The bar: eight corners.
+        assert_eq!([4, 32].map(read_all), [4 * 20 + 8, 32 * 20 + 8]);
+    }
+
+    /// The rim of a disc has one corner: what lies across from it is read from the edge's box.
+    #[test]
+    fn how_far_a_flat_face_reaches_is_read_from_its_edges() {
+        let doc = Document::default();
+        let [r, h] = [3.0, 1.0].map(Length::from_mm);
+        let made = scx_make::cylinder(&Frame::WORLD, r, h, &mut PlainCx::new().cx(&doc));
+        let b = made.unwrap().body;
+        let caps = b
+            .faces()
+            .filter(|f| scx_local::flat_face(*f, 1e-6).is_some());
+        let caps: Vec<_> = caps.map(Face::id).collect();
+        let &[low, high] = caps.as_slice() else {
+            panic!("{caps:?}")
+        };
+        let corner = b.face(low).unwrap().uses().next().unwrap().start().point();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let reach = reach_of(&b, [low, high], corner, &mut budget, &stop).unwrap();
+        assert!(reach.unwrap() >= 6.0, "{reach:?}");
     }
 
     /// What `f` gives and its work: at every grant short of that a spent budget, no more than one charge,

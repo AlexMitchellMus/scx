@@ -17,7 +17,7 @@ use scx_offset::{Join, OffsetError, draft_faces, offset_faces};
 use scx_surface::Plane;
 
 use crate::sc_b11::{
-    cut, cylinder, extrude_in, extrude_xy, face_at, frame, mm, polygon, vol, with_cx,
+    block, cut, cylinder, extrude_in, extrude_xy, face_at, frame, mm, polygon, union, vol, with_cx,
 };
 
 /// The full check of a body built at the knife: a solid with nothing found and nothing left
@@ -305,6 +305,78 @@ fn two_ridges_narrowed_at_once_stay_at_the_resolution() {
             let got = vol(&made.body);
             assert!((got - 2000. - ridges).abs() < 1e-8, "{case}: {got}");
         }
+    }
+}
+
+/// One flank shared by two ridges, both left exactly the resolution wide, with a taller block between them. The flank goes
+/// by the fraction of the ridge that asks for the larger correction, and the other ridge's own flank by its own, so
+/// that ridge is wider than either correction makes it: by less than twice the larger one.
+#[test]
+fn two_ridges_on_one_flank_are_a_rounding_wider_at_most() {
+    let floor = block([0., 0., 0.], [40., 10., 20.]);
+    let low = block([10., 10., 0.], [1., 1., 5.]);
+    let tall = block([10., 10., 5.], [25., 2., 10.]);
+    let high = block([10., 10., 15.], [10., 1., 5.]);
+    let b = [low, tall, high].iter().fold(floor, |b, t| union(&b, t));
+    let [flank, near, far] =
+        [[10., 11., 10.], [11., 10.5, 2.5], [20., 10.5, 17.5]].map(|p| face_at(&b, p));
+    let res = b.resolution();
+    let zone = res.zone().mm();
+    let off = zone
+        - scx_num::tol::least_apart_along(res, Vec3::X, [40., 12., 20.])
+            .unwrap()
+            .mm();
+    let mut asks = [(flank, -0.9), (near, zone - 0.1), (far, zone - 9.1)].map(|(f, d)| (f, mm(d)));
+    for _ in 0..2 {
+        let made = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx)).unwrap();
+        decided("one flank", &made.body);
+        assert!(
+            made.report.warnings.is_empty(),
+            "{:?}",
+            made.report.warnings
+        );
+        assert_eq!(made.body.faces().len(), b.faces().len());
+        let got = vol(&made.body);
+        assert!((got - 8482. - 10. * zone).abs() < 1e-8, "{got}");
+        let widths = [0., 20.].map(|z| {
+            let on =
+                |p: &scx_num::vector3d::Point3| (p.z - z).abs() < 1e-9 && (p.y - 11.).abs() < 1e-9;
+            let xs = made
+                .body
+                .vertices()
+                .map(scx_brep::Vertex::point)
+                .filter(on)
+                .map(|p| p.x);
+            let (lo, hi) = xs.fold((f64::MAX, f64::MIN), |(l, h), x| (l.min(x), h.max(x)));
+            hi - lo
+        });
+        // A correction is twice `off` at most, and here `off`; the rest is the rounding of these places.
+        for w in widths {
+            assert!(w >= zone && w < zone + 2. * off + 1e-14, "{widths:?} {off}");
+        }
+        assert!(widths[1] > zone + 1.5 * off, "{widths:?} {off}");
+        asks.reverse();
+    }
+}
+
+/// A known limit, as before #2683: where one move leaves two ridges on a shared flank exactly the resolution wide and
+/// uses up the step between their other flanks, both are lost, with warnings. By hand 4800.0002 is left.
+#[test]
+fn two_ridges_on_one_flank_go_with_the_step_between_them() {
+    let floor = block([0., 0., 0.], [24., 10., 20.]);
+    let low = block([10., 10., 0.], [1., 1., 20.]);
+    let high = block([11., 10., 10.], [2., 1., 10.]);
+    let b = union(&union(&floor, &low), &high);
+    let zone = b.resolution().zone().mm();
+    let flank = (face_at(&b, [10., 10.5, 5.]), mm(zone - 1.));
+    let upper = (face_at(&b, [13., 10.5, 15.]), mm(-2.));
+    for asks in [[flank, upper], [upper, flank]] {
+        let made = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx)).unwrap();
+        decided("a step between", &made.body);
+        assert_eq!(made.body.faces().len(), 6);
+        assert!(!made.report.warnings.is_empty());
+        let got = vol(&made.body);
+        assert!((got - 4800.).abs() < 1e-9, "{got}");
     }
 }
 
