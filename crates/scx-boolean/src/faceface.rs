@@ -96,6 +96,7 @@ use crate::geom::{
     EdgeFoot, Operands, Side, accuracy_near, edge_foot, face_foot, recorded, surface_foot,
 };
 use crate::imprint::{planes_shift, unbounded};
+use crate::node_runs::{self, NodeRun};
 use crate::one_sphere::{one_sphere, sphere_region};
 use crate::own_crossing::{OwnCrossings, SeamPast};
 use crate::points::{Point, SharedWall, VertexTouch};
@@ -354,6 +355,9 @@ pub(crate) struct Touch {
 pub(crate) struct FaceFace {
     /// The kept curve pieces.
     pub(crate) sections: Vec<Section>,
+    /// The proved runs beside a crossing of cylinder walls, before a refit replaces the
+    /// branch. Only a section end of that pair can take the run (PF2491).
+    pub(crate) node_runs: BTreeMap<[FaceId; 2], Vec<NodeRun>>,
     /// The pairs left untraced as one cut made the rims of both ([`crate::Fact::OneCut`]).
     pub(crate) by_cut: Vec<[FaceId; 2]>,
     /// The operand edges lying on faces of the other, by side, edge, face, start.
@@ -497,6 +501,25 @@ pub(crate) struct FaceFace {
 }
 
 impl FaceFace {
+    /// The runs at the crossing nodes of the trace `t` of `faces` ([`node_runs::at_nodes`]), a unit
+    /// for each branch and each end of an open one.
+    fn keep_node_runs(
+        &mut self,
+        faces: [FaceId; 2],
+        t: &Traced,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), BooleanError> {
+        let runs = node_runs::at_nodes(t, &mut || {
+            stop.check()?;
+            Ok(budget.charge(1)?)
+        })?;
+        if !runs.is_empty() {
+            self.node_runs.entry(faces).or_default().extend(runs);
+        }
+        Ok(())
+    }
+
     /// `e` from a later stage, refused as [`BooleanUnsupported::Nurbs`] at the first of
     /// [`FaceFace::feet`] where it is a defect: imprint and the build do not yet read every
     /// point placed on a curved NURBS edge, so a failure after one is that edge's, as
@@ -9804,6 +9827,39 @@ fn pairs<'o>(
                 if read {
                     out.nets.insert([fa, fb], gaps);
                     out.net_reads.insert([fa, fb], [na.clone(), nb.clone()]);
+                }
+                // A tangent cross bore (#652). The sampled march places the section as
+                // before. Its samples cannot say how far the crossing runs beside the
+                // node, so ask the proved march for that measurement alone. A missing
+                // certificate leaves the vertex at its measured gap as before.
+                // perf: one additional trace only for sampled cylinders with a crossing node.
+                let read = if matches!((sa, sb), (Surface::Cylinder(_), Surface::Cylinder(_))) {
+                    node_runs::read_at_crossing(&traced, &mut || {
+                        stop.check()?;
+                        Ok(budget.charge(1)?)
+                    })?
+                } else {
+                    None
+                };
+                if let Some(read) = read {
+                    if read {
+                        // At most half of what is left, so that this alone never spends the
+                        // grant. What it does spend is the Boolean's: a grant that would just
+                        // have held the rest may not hold it after this.
+                        let mut own = Budget::new(budget.remaining() / 2);
+                        let proved =
+                            general::intersect(na, &wa, nb, &wb, acc, res, within, &mut own, stop);
+                        budget.record(own.used().min(own.limit()));
+                        match proved {
+                            Ok(proved) => out.keep_node_runs([fa, fb], &proved, budget, stop)?,
+                            Err(e @ SsiError::Stopped) => {
+                                return Err(BooleanError::of_ssi(e, fa, fb, kinds));
+                            }
+                            Err(_) => {}
+                        }
+                    } else {
+                        out.keep_node_runs([fa, fb], &traced, budget, stop)?;
+                    }
                 }
                 Found::traced(
                     traced,

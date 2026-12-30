@@ -714,14 +714,16 @@ impl Closing {
                 })
                 .collect()
         });
-        self.shape.write(body, &self.with, &mut draft, cx)?;
+        let mut budget = cx.budget();
+        self.shape
+            .write(body, &self.with, &mut draft, &mut budget, cx)?;
         let (made, changes) = draft
             .finish(cx.doc)
             .map_err(|u| LocalDefect::Finish(u.cause))?;
         Ok(Done::new(
             made,
             changes,
-            Report::new(warnings, Vec::new(), Vec::new(), 0),
+            Report::new(warnings, Vec::new(), Vec::new(), budget.used()),
         ))
     }
 }
@@ -732,6 +734,7 @@ impl Shape {
         body: &Brep,
         with: &[(FaceId, Surface)],
         draft: &mut Draft,
+        budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<(), LocalError> {
         let unit = Extent1d::new(0.0, 1.0).ok_or_else(defect)?;
@@ -836,12 +839,9 @@ impl Shape {
         if let Some((one, two, _)) = self.ridge {
             draft.merge_edge(two, one).ok_or_else(defect)?;
         }
-        for (&v, &(keep, _)) in &self.tips {
-            if v != keep {
-                draft.merge_vertex(v, keep).ok_or_else(defect)?;
-            }
-        }
-        Ok(())
+        let tips = self.tips.iter().map(|(&v, &(keep, _))| (v, keep));
+        let merges: Vec<_> = tips.filter(|(v, keep)| v != keep).collect();
+        crate::merge::pairs(draft, &merges, budget, cx.stop)
     }
 }
 

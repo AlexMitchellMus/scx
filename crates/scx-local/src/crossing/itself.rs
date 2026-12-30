@@ -148,7 +148,7 @@ fn resolve_face(
     if found.len() < 2 || !found.len().is_multiple_of(2) {
         return Ok(None);
     }
-    let Some(xs) = cut_at(&mut draft, &found)? else {
+    let Some(xs) = cut_at(&mut draft, &found, &mut budget, stop)? else {
         return Ok(None);
     };
 

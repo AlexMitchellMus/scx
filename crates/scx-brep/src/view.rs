@@ -29,8 +29,8 @@ use scx_surface::Surface;
 use crate::body::BodyCells;
 use crate::id::{EdgeId, FaceId, RegionId, ShellId, VertexId};
 use crate::record::{
-    EdgeAdj, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, FaceSide, Fin, LoopRecord, RegionRecord,
-    ShellRecord, UseGeom, VertexRecord,
+    CrossingRun, EdgeAdj, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, FaceSide, Fin, LoopRecord,
+    RegionRecord, ShellRecord, UseGeom, VertexRecord,
 };
 use crate::table::Id;
 use crate::tables::Tables;
@@ -850,6 +850,12 @@ impl<'a, S: Stage> Vertex<'a, S> {
     #[must_use]
     pub fn accuracy(self) -> Option<&'a Recorded> {
         self.rec.accuracy.as_deref()
+    }
+
+    /// The runs of the crossings noted here ([`VertexRecord::crossing_runs`]).
+    #[must_use]
+    pub fn crossing_runs(self) -> &'a [CrossingRun] {
+        self.rec.crossing_runs()
     }
 
     /// The edges that start or end here, each once, in id order. Over a draft, scans the

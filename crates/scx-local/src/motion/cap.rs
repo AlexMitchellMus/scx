@@ -891,7 +891,8 @@ fn direct(
         match cut.side(a) {
             Ordering::Greater => continue,
             Ordering::Equal => {
-                d.merge_vertex(b.id(), a.id())?;
+                (d.merge_vertices(&[b.id()], a.id(), &mut || tick().ok_or(()))
+                    .ok())??;
                 pillars.insert(a.id(), (a.id(), None));
                 continue;
             }

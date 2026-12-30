@@ -1916,8 +1916,8 @@ fn replace_once(
             draft.note_removed(step.left);
         }
     }
-    flip::build(&mut draft, &plan.reshape)?;
-    seam_end::build(&mut draft, &plan.seam_ends)?;
+    flip::build(&mut draft, &plan.reshape, budget, cx.stop)?;
+    seam_end::build(&mut draft, &plan.seam_ends, budget, cx.stop)?;
     capping.extend(step::build(&mut draft, &plan.steps)?);
     // A curved face whose one loop crosses itself (a band the move turns over, #25013)
     // bounds no region of its surface, whichever way the body is finished: the move changes

@@ -13095,11 +13095,8 @@ fn apply(
         };
         scx_brep::op::rewrite(&mut geom.accuracy, None);
     }
-    for (absorbed, survivor) in &plan.merges {
-        draft
-            .merge_vertex(*absorbed, *survivor)
-            .ok_or_else(|| absent((*absorbed).into()))?;
-    }
+    let merges: Vec<_> = plan.merges.iter().map(|(&v, &to)| (v, to)).collect();
+    crate::merge::pairs(&mut draft, &merges, budget, cx.stop)?;
     for (v, p) in &plan.points {
         let rec = draft.vertex_mut(*v).ok_or_else(|| absent((*v).into()))?;
         rec.point = *p;

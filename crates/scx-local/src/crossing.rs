@@ -552,7 +552,7 @@ fn resolve_face(
     }
 
     let mut draft = body.edit();
-    let Some(crossing_vertices) = cut_at(&mut draft, &found)? else {
+    let Some(crossing_vertices) = cut_at(&mut draft, &found, &mut budget, stop)? else {
         return Ok(None);
     };
 
@@ -989,7 +989,9 @@ fn resolve_face(
                                 carried.insert(e);
                                 match at {
                                     None => at = Some(v),
-                                    Some(keep) => merge_into(&mut draft, v, keep)?,
+                                    Some(keep) => {
+                                        merge_into(&mut draft, [v, keep], work.budget, work.stop)?;
+                                    }
                                 }
                                 continue;
                             }
@@ -1016,7 +1018,9 @@ fn resolve_face(
                         };
                         match at {
                             None => at = Some(j),
-                            Some(keep) => merge_into(&mut draft, j, keep)?,
+                            Some(keep) => {
+                                merge_into(&mut draft, [j, keep], work.budget, work.stop)?;
+                            }
                         }
                     }
                     let j = if let Some(j) = at {
@@ -1108,7 +1112,12 @@ fn resolve_face(
 /// Each edge of `draft` cut at the crossings `found`, and each crossing made one vertex of
 /// both passes, at its point: the vertices, in `found`'s order. `None` where an edge does not
 /// split there.
-fn cut_at(draft: &mut Draft, found: &[Crossing]) -> Result<Option<Vec<VertexId>>, LocalError> {
+fn cut_at(
+    draft: &mut Draft,
+    found: &[Crossing],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<VertexId>>, LocalError> {
     // The cuts, each edge's in rising order: the edge keeps its first piece and each cut
     // makes a new edge of the rest.
     let mut per_edge: BTreeMap<EdgeId, Vec<(f64, usize, usize)>> = BTreeMap::new();
@@ -1137,7 +1146,7 @@ fn cut_at(draft: &mut Draft, found: &[Crossing]) -> Result<Option<Vec<VertexId>>
         let [Some(keep), Some(gone)] = *vs else {
             return Ok(None);
         };
-        merge_into(draft, gone, keep)?;
+        merge_into(draft, [gone, keep], budget, stop)?;
         let v = draft.vertex_mut(keep).ok_or_else(|| absent(keep.into()))?;
         v.point = c.at;
         crossing_vertices.push(keep);
@@ -1220,8 +1229,14 @@ fn crossing_side(
     None
 }
 
-/// Merges vertex `gone` into `keep`, the edges ending at `gone` ending at `keep` instead.
-fn merge_into(draft: &mut Draft, gone: VertexId, keep: VertexId) -> Result<(), LocalError> {
+/// Merges vertex `gone` into `keep`, the edges ending at `gone` ending at `keep` instead: a unit for
+/// it, and for each run of a crossing read there. Nothing where the two are one.
+fn merge_into(
+    draft: &mut Draft,
+    [gone, keep]: [VertexId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), LocalError> {
     let ends: Vec<EdgeId> = draft
         .vertex(gone)
         .map_or_else(Vec::new, |v| v.edges().map(scx_brep::Edge::id).collect());
@@ -1233,7 +1248,7 @@ fn merge_into(draft: &mut Draft, gone: VertexId, keep: VertexId) -> Result<(), L
             }
         }
     }
-    draft.merge_vertex(gone, keep);
+    let _one = draft.merge_vertices(&[gone], keep, &mut || crate::merge::look(budget, stop))?;
     Ok(())
 }
 

@@ -289,9 +289,8 @@ fn joined(
             geom.ends = to;
         }
     }
-    draft
-        .merge_vertex(other, survivor)
-        .ok_or_else(|| absent(other.into()))?;
+    let mut budget = cx.budget();
+    crate::merge::pairs(&mut draft, &[(other, survivor)], &mut budget, cx.stop)?;
     let (out, changes) = draft
         .finish(cx.doc)
         .map_err(|u| LocalError::Defect(LocalDefect::Finish(u.cause)))?;

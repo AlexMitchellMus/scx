@@ -48,6 +48,7 @@ use scx_brep::{
     Brep, Draft, Drafting, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, Fin, UseGeom, VertexId,
 };
 use scx_curve::{Curve, Line};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
@@ -1567,16 +1568,23 @@ pub(super) fn meet(line: (Point3, Vec3), plane: (Point3, Vec3), tol: f64) -> Opt
 /// Writes the reshape into `draft`: each squeezed edge's vertices merged, and each flip's
 /// edges rewired and its new edge put into its sides' loops. The gone edges are already
 /// removed with their uses.
-pub(super) fn build(draft: &mut Draft, reshape: &Reshape) -> Result<(), LocalError> {
+///
+/// The merges are paid for, a unit for each vertex and for each run of a crossing read there.
+pub(super) fn build(
+    draft: &mut Draft,
+    reshape: &Reshape,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), LocalError> {
+    let mut merges = Vec::with_capacity(reshape.squeezed.len());
     for &(_, keep, gone) in &reshape.squeezed {
         if keep == gone {
             continue;
         }
         rewire(draft, gone, keep, None)?;
-        draft
-            .merge_vertex(gone, keep)
-            .ok_or_else(|| absent(gone.into()))?;
+        merges.push((gone, keep));
     }
+    crate::merge::pairs(draft, &merges, budget, stop)?;
     for f in &reshape.flips {
         let [v0, v1] = f.ends;
         rewire(draft, v1, v0, Some(f.wall_edges[1]))?;
@@ -2068,10 +2076,7 @@ mod tests {
             let to = Vec3::new(1.0, 0.0, turn);
             let moved = Frame::new(Point3::new(now, 0.0, 1.0), to, Vec3::Y).unwrap();
             let new = BTreeMap::from([(wall, Surface::Plane(Plane::new(moved)))]);
-            let (mut budget, stop) = (
-                scx_num::budget::Budget::unlimited(),
-                scx_num::budget::Stop::new(),
-            );
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let mut work = super::super::reach_extent_tests::beside_open(
                 &body,
                 new,

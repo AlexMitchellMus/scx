@@ -69,6 +69,7 @@ mod grown;
 mod junction;
 mod left_standing;
 mod loops;
+mod merge;
 mod motion;
 mod net_check;
 mod part;
