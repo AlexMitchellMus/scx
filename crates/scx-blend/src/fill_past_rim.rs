@@ -1026,7 +1026,7 @@ pub enum Unplanned {
         /// The edge.
         edge: EdgeId,
     },
-    /// No face, or two that neither plan, is shared by every edge.
+    /// No face is shared by every edge, or two are, and both give a plan or neither does.
     NoFloor,
     /// A face beside the floor's boundary, or a wall, is not a plane or a cylinder
     /// (exact, or proved), or does not hold the walls' direction.
@@ -1060,7 +1060,7 @@ impl Unplanned {
     const fn reason(self) -> &'static str {
         match self {
             Self::NotConcave { .. } => "an edge is not a concave sharp edge between two faces",
-            Self::NoFloor => "no one face is shared by every edge",
+            Self::NoFloor => "no one face beside the edges serves as the floor",
             Self::NotRuled { .. } => {
                 "a face beside the floor or a wall is not a plane or a cylinder along the walls"
             }
@@ -1470,8 +1470,9 @@ pub fn fill_past_rim(
                     Err(e)
                 }
                 (Ok(p), Err(_)) | (Err(_), Ok(p)) => Ok(p),
-                (Ok(_), Ok(_)) => Err(Unplanned::NoFloor.into()),
-                (Err(e), Err(_)) => Err(e),
+                // neither face is more the floor than the other, so neither one's reason is given:
+                // which comes first is only the order of the edge's fins
+                (Ok(_), Ok(_)) | (Err(_), Err(_)) => Err(Unplanned::NoFloor.into()),
             }
         }
         _ => Err(Unplanned::NoFloor.into()),
@@ -1667,19 +1668,22 @@ mod tests {
         );
     }
 
-    fn pocketed(tool: &Brep) -> Brep {
+    fn less(part: &Brep, tool: &Brep) -> Brep {
+        with_cx(|cx| {
+            scx_boolean::boolean(part, tool, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        })
+    }
+    fn with_cx<T>(f: impl FnOnce(&mut scx_brep::op::Cx<'_>) -> T) -> T {
         use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
         let doc = scx_brep::Document::default();
-        let lo = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
-        let mm = Length::from_mm;
-        let part = scx_testkit::bodies::made::block(&lo, [mm(100.0), mm(60.0), mm(20.0)], &doc)
-            .unwrap()
-            .body;
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        scx_boolean::boolean(&part, tool, scx_boolean::BooleanOp::Subtract, &mut cx)
-            .unwrap()
-            .body
+        f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+    }
+    /// The block 100 by 60 by 20 less `tool`.
+    fn pocketed(tool: &Brep) -> Brep {
+        less(&block_tool(O, [100.0, 60.0, 20.0]), tool)
     }
 
     /// The plane face of `body` at height `z` facing up or down.
@@ -1947,5 +1951,91 @@ mod tests {
         assert_eq!(query(&body, &[], 5.0), Err(FillPastRimError::NoEdges));
         let edge = floor_edges(&body, floor)[0];
         assert_eq!(query(&body, &[edge], 0.0), Err(FillPastRimError::Reach));
+    }
+
+    /// A cone about the vertical at (50, 30) from z 10 up to 30, its radii there.
+    fn cone_tool(radii: [f64; 2]) -> Brep {
+        let mm = Length::from_mm;
+        let at = Frame::new(Point3::new(50.0, 30.0, 10.0), Vec3::Z, Vec3::X).unwrap();
+        with_cx(|cx| {
+            scx_make::cone(&at, radii.map(mm), mm(20.0), cx)
+                .unwrap()
+                .body
+        })
+    }
+    fn unplanned(why: Unplanned) -> Result<FillPastRim, FillPastRimError> {
+        Err(FillPastRimError::Unplanned(why))
+    }
+
+    /// The floor circle of a round pocket under a conical wall: the floor names the cone, the cone taken as
+    /// the floor has no rim, and neither is the answer. No floor, whichever way the cone opens, and also
+    /// where a tunnel parts the circle in two arcs that share both faces.
+    #[test]
+    fn edges_with_no_plan_on_either_of_two_faces_have_no_floor() {
+        for radii in [[15.0, 17.0], [17.0, 15.0]] {
+            let body = pocketed(&cone_tool(radii));
+            let floor = floor_at(&body, 10.0);
+            let edges = floor_edges(&body, floor);
+            assert_eq!(edges.len(), 1);
+            let cone = (body.edge(edges[0]).unwrap().fins())
+                .map(|f| f.face)
+                .find(|&f| f != floor)
+                .unwrap();
+            let on = |f: FaceId| {
+                let (sizes, stop) = ([1e-7, 118.0], Stop::new());
+                plan_with_floor(
+                    &body,
+                    &edges,
+                    f,
+                    5.0,
+                    sizes,
+                    &mut Budget::unlimited(),
+                    &stop,
+                )
+            };
+            assert_eq!(on(floor), unplanned(Unplanned::NotRuled { face: cone }));
+            assert_eq!(on(cone), unplanned(Unplanned::NoRim));
+            assert_eq!(query(&body, &edges, 5.0), unplanned(Unplanned::NoFloor));
+
+            let tunnel = block_tool(Point3::new(-1.0, 25.0, 10.0), [102.0, 10.0, 5.0]);
+            let body = less(&body, &tunnel);
+            let arcs: Vec<EdgeId> = floor_edges(&body, floor_at(&body, 10.0))
+                .into_iter()
+                .filter(|&e| {
+                    let mut faces = body.edge(e).unwrap().fins().map(|f| f.face);
+                    faces.any(|f| matches!(body.face(f).unwrap().surface(), Surface::Cone(_)))
+                })
+                .collect();
+            assert_eq!(arcs.len(), 2);
+            assert_eq!(query(&body, &arcs, 5.0), unplanned(Unplanned::NoFloor));
+        }
+    }
+
+    /// A budget that runs out or a stop is the answer, not a missing floor: both faces of the edge give no
+    /// plan here.
+    #[test]
+    fn a_spent_budget_or_a_stop_is_no_missing_floor() {
+        let body = pocketed(&cone_tool([15.0, 17.0]));
+        let edges = floor_edges(&body, floor_at(&body, 10.0));
+        let ask = |budget: &mut Budget, stop: &Stop| {
+            fill_past_rim(&body, &edges, Length::from_mm(5.0), budget, stop)
+        };
+        let mut all = Budget::unlimited();
+        let whole = ask(&mut all, &Stop::new());
+        assert_eq!(whole, unplanned(Unplanned::NoFloor));
+        let used = all.used();
+        assert!(used > 0);
+        assert_eq!(ask(&mut Budget::new(used), &Stop::new()), whole);
+        for limit in [0, used / 2, used - 1] {
+            let got = ask(&mut Budget::new(limit), &Stop::new());
+            assert!(
+                matches!(got, Err(FillPastRimError::Exhausted(_))),
+                "{limit} of {used}: {got:?}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        let got = ask(&mut Budget::unlimited(), &stop);
+        assert_eq!(got, Err(FillPastRimError::Stopped));
     }
 }
