@@ -578,29 +578,7 @@ fn behind_walls(
 
 /// A piece's start and end.
 pub(super) fn ends(p: &Piece) -> (Point3, Point3) {
-    match *p {
-        Piece::Line { from, to } => (from, to),
-        Piece::Arc {
-            centre,
-            axis,
-            start,
-            angle,
-        }
-        | Piece::Helix {
-            centre,
-            axis,
-            start,
-            angle,
-            ..
-        } => {
-            let rise = match *p {
-                Piece::Helix { rise, .. } => axis.as_vec() * (rise * angle),
-                _ => Vec3::ZERO,
-            };
-            let end = centre + Rotation::about(axis, angle).apply(start - centre) + rise;
-            (start, end)
-        }
-    }
+    (p.start(), p.end())
 }
 
 /// The path's straight lines and its other pieces, one after the other, `all` its corners: lines
@@ -2220,7 +2198,7 @@ fn behind_locus(
             segs.iter()
                 .map(|g| {
                     gone(&|d| {
-                        let off = (sec.origin - ends_start(piece)).dot(d);
+                        let off = (sec.origin - piece.start()).dot(d);
                         let (lo, hi) = walls::extent_along(
                             core::slice::from_ref(g),
                             Vec2::new(sec.x.dot(d), sec.y.dot(d)),
@@ -2231,11 +2209,6 @@ fn behind_locus(
                 .collect()
         })
         .collect()
-}
-
-/// A piece's start.
-fn ends_start(p: &Piece) -> Point3 {
-    ends(p).0
 }
 
 /// The convex outline `poly` where `a x + b y + c >= 0` (one Sutherland-Hodgman pass).
@@ -2329,8 +2302,7 @@ fn clear_of(a: &Hull, b: Hull, lean: f64) -> bool {
 /// A [`Defect`] for a path whose stations do not place; [`Refusal::Path`] for one that doubles
 /// back where it closes, as the walls refuse it.
 fn turn_round(path: &Path) -> Result<Rotation, MakeError> {
-    let end = frames(path, &[Stop::At(1.0)]).map_err(|e| MakeError::Defect(Defect::Station(e)))?;
-    let end = end.first().ok_or(MakeError::Defect(Defect::Interval))?;
+    let end = bent::station(path, 1.0)?;
     let (first, _, _) = path
         .joints()
         .next()
@@ -2528,26 +2500,16 @@ pub(super) fn vertex_taken(
     k: usize,
     v: VertexId,
 ) -> Option<VertexId> {
-    let o = Origin::Operand(Operand::from_raw(u32::try_from(k).ok()?), Entity::Vertex(v));
+    let operand = Operand::from_raw(u32::try_from(k).ok()?);
     let vs = &changes.vertices;
-    vs.created
-        .iter()
-        .find(|(_, os)| os.contains(o))
-        .map(|(id, _)| *id)
-        .or_else(|| {
-            vs.merged
-                .iter()
-                .find(|m| m.taken.contains(&o))
-                .map(|m| m.survivor)
-        })
-        .or_else(|| {
-            (k == 0).then_some(())?;
-            vs.merged
-                .iter()
-                .find(|m| m.absorbed.contains(&v))
-                .map(|m| m.survivor)
-                .or_else(|| body.vertex(v).map(|_| v))
-        })
+    vs.from_operand(operand, v).next().or_else(|| {
+        (k == 0).then_some(())?;
+        vs.merged
+            .iter()
+            .find(|m| m.absorbed.contains(&v))
+            .map(|m| m.survivor)
+            .or_else(|| body.vertex(v).map(|_| v))
+    })
 }
 
 /// A face at a cut corner ([`SweepFaces::corners`]).
@@ -3398,21 +3360,8 @@ fn in_plane(m: &Mitre, at: &Section<'_>, t: Vec3) -> Result<bool, MakeError> {
 
 /// Where face `g` of operand `k` of a stitch went.
 pub(crate) fn stitched_face(changes: &Changes, k: usize, g: FaceId) -> Option<FaceId> {
-    let o = Origin::Operand(Operand::from_raw(u32::try_from(k).ok()?), Entity::Face(g));
-    changes
-        .faces
-        .created
-        .iter()
-        .find(|(_, os)| os.contains(o))
-        .map(|(id, _)| *id)
-        .or_else(|| {
-            changes
-                .faces
-                .merged
-                .iter()
-                .find(|m| m.taken.contains(&o))
-                .map(|m| m.survivor)
-        })
+    let operand = Operand::from_raw(u32::try_from(k).ok()?);
+    changes.faces.from_operand(operand, g).next()
 }
 
 /// The pieces, not yet cut at their corners (`meet`), of each run whose two leads are swept
