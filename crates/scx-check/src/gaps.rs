@@ -20,6 +20,14 @@
 //! the surface's lower bound past `re`. What neither decides is [`Undecided::EdgeOffFace`]:
 //! no trim-restricted gap is built (74 §28 argues why the check does not need one).
 //!
+//! **A spline edge on a spline wall** is first compared with its image over whole knot cells
+//! ([`compose`]), where its trim is a parameter line, or a slanted straight line across cells
+//! of a bounded degree. Both are written as homogeneous polynomials in one parameter and
+//! subtracted before they are bounded, so weights of another scale or knots of their own cost
+//! nothing. It takes at most a sixteenth of the question's work and leaves the search at least
+//! 32,768 units; a bound within the limit is a proof, and where it gives none the search
+//! answers as before. It never makes a finding.
+//!
 //! **A recorded certificate** (04 SP2, 74 §35): under [`Scope::Import`] and
 //! [`Scope::Stitched`], a gap the body records with a [`Cert`](scx_num::cert::Cert) of the question's claim whose
 //! bound is within the question's allowance is taken as decided, not proved again: a use's
