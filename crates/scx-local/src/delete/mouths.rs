@@ -48,8 +48,7 @@ use scx_surface::{Contact as Crossing, CurveSurfaceHit, Surface, intersect_curve
 use super::{
     Bound, Carry, Held, Ins, NewEdge, NewLoop, OpenArc, Plan, Reach, Run, bound_use, box_corners,
     closed_near, cut_at, enclose, extend, face_curves, grown_reach, growth, nth, open_arc,
-    out_reversed, own_seam, placed, rail_of, rail_sense, runs_of, shared_ok, span_of, spoke_growth,
-    within,
+    out_reversed, own_seam, rail_of, rail_sense, runs_of, shared_ok, span_of, spoke_growth, within,
 };
 use crate::error::{LocalDefect, LocalError};
 use crate::replace::{NewCurve, Work, absent};
@@ -1068,8 +1067,7 @@ fn heal(
             pairs.push((c.seam, c.curve.clone()));
         }
     }
-    let prior = placed(plan);
-    let Some(extended) = extend(work, &pairs, &places.moved, &prior)? else {
+    let Some(extended) = extend(work, &pairs, &places.moved, &*plan)? else {
         return Ok(None);
     };
     if !laid.is_empty() {

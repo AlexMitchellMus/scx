@@ -183,19 +183,7 @@ fn closed(
     let Some((len, along)) = rest else {
         return Ok(None);
     };
-    // Where the closures before this one put the dividers' other ends: those alone, not every
-    // place of the plan, which a body with many such cuts would copy for each.
-    let mut before = BTreeMap::new();
-    for (id, _) in &spokes {
-        let e = body.edge(*id).ok_or_else(|| absent((*id).into()))?;
-        for v in e.geometry().ends {
-            let of = plan.merges.get(&v).filter(|s| plan.points.contains_key(s));
-            if let Some(p) = plan.points.get(of.unwrap_or(&v)) {
-                before.insert(v, *p);
-            }
-        }
-    }
-    let Some(trimmed) = extend(work, &spokes, &moved, &before)? else {
+    let Some(trimmed) = extend(work, &spokes, &moved, &*plan)? else {
         return Ok(None);
     };
     let mut edges: Vec<Option<(Curve, super::Extent1d, [VertexId; 2])>> = Vec::new();
@@ -400,7 +388,7 @@ fn core(
 
 /// Pays a unit for the next edge or use of a walk and asks whether to stop, before it is read: a
 /// spent budget is passed by no more than the unit that ran out.
-fn pay(work: &mut Work<'_, '_>) -> Result<(), LocalError> {
+pub(super) fn pay(work: &mut Work<'_, '_>) -> Result<(), LocalError> {
     #[cfg(test)]
     {
         use super::slide::tests::{Step, enter};

@@ -73,6 +73,7 @@ mod motion;
 mod net_check;
 mod part;
 pub mod passes;
+mod places;
 mod plug;
 mod project_trim;
 mod reach;
