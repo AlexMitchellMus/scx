@@ -41,12 +41,51 @@ use scx_surface::{Aim, GapError, Short, curve_curve_gap};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Each face's seam pieces by their edges, read the first time one of its seams is asked for;
-/// `None` for a face whose seams are not read.
+/// The most pairs of pieces one search for the places where two curves come near each other looks at
+/// ([`scx_curve::Curve::proved_places`]): what it is charged.
+const PLACES: u64 = 2048;
+
+/// The seams read so far, and the draft's edges by the vertices they end at.
 #[derive(Debug, Default)]
-struct SeamsOf(BTreeMap<FaceId, Option<BTreeMap<EdgeId, SeamEdge>>>);
+struct SeamsOf {
+    /// Each face's seam pieces by their edges, read the first time one of its seams is asked for;
+    /// `None` for a face whose seams are not read.
+    faces: BTreeMap<FaceId, Option<BTreeMap<EdgeId, SeamEdge>>>,
+    /// Each vertex's edges in id order, a closed one once.
+    stars: Option<BTreeMap<VertexId, Vec<EdgeId>>>,
+}
 
 impl SeamsOf {
+    /// The edges that end at `v`.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Exhausted`] and [`InsertError::Stopped`]: the table is paid for before it is
+    /// read.
+    // perf: one read of the draft's edge table for all the seams of a blend: a draft finds a
+    // vertex's edges by the whole of it. Only where a seam is followed
+    fn star(
+        &mut self,
+        v: VertexId,
+        of: &Insert<'_>,
+        budget: &mut Budget,
+    ) -> Result<&[EdgeId], InsertError> {
+        if self.stars.is_none() {
+            pay(budget, of.stop, of.draft.edge_slots() as u64)?;
+            let mut stars: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
+            for e in of.draft.edges() {
+                let [a, b] = e.ends();
+                stars.entry(a).or_default().push(e.id());
+                if b != a {
+                    stars.entry(b).or_default().push(e.id());
+                }
+            }
+            self.stars = Some(stars);
+        }
+        let star = self.stars.as_ref().and_then(|stars| stars.get(&v));
+        Ok(star.map_or(&[], Vec::as_slice))
+    }
+
     /// The seam pieces of `face`.
     ///
     /// # Errors
@@ -59,7 +98,7 @@ impl SeamsOf {
         of: &Insert<'_>,
         budget: &mut Budget,
     ) -> Result<Option<&BTreeMap<EdgeId, SeamEdge>>, InsertError> {
-        let slot = match self.0.entry(face) {
+        let slot = match self.faces.entry(face) {
             Entry::Occupied(read) => return Ok(read.into_mut().as_ref()),
             Entry::Vacant(slot) => slot,
         };
@@ -114,9 +153,18 @@ pub(super) struct SeamExits {
     /// Those of the seams that end on an edge the strip crosses, at a vertex it takes
     /// ([`Insert::crossed_exits`]): written with that edge.
     crossed: Vec<SeamExit>,
+    /// What the reading owes that a closed rim's seam leaves the strip in no piece but its first,
+    /// by the rim's vertex: the crossing the rail's own reading finds there rests on it.
+    past: BTreeMap<VertexId, Owed>,
 }
 
 impl SeamExits {
+    /// What is owed for the seams at a closed rim's vertex `v` not to be crossed past their first
+    /// piece. `None` where that is proved, or no seam there goes on.
+    pub(super) fn owed_past(&self, v: VertexId) -> Option<Owed> {
+        self.past.get(&v).copied()
+    }
+
     /// Whether the seam `x` ending at `v` was read here.
     pub(super) fn holds(&self, x: EdgeId, v: VertexId) -> bool {
         self.read.contains(&(x, v))
@@ -217,6 +265,17 @@ enum Last {
     Elsewhere,
     /// The seam ends in the strip, or the border comes to it again beside that passage or past it.
     Undecided,
+}
+
+/// Where a seam in pieces leaves its strip ([`Insert::last_exit`]).
+#[derive(Debug)]
+enum Left {
+    /// Here.
+    At(SeamExit),
+    /// In none of the pieces read, and what that owes.
+    Nowhere(Option<Owed>),
+    /// No rail of the strip lies on its face: the seam is not this reading's.
+    OffFace,
 }
 
 /// What the rails of a strip do with one seam.
@@ -478,15 +537,21 @@ impl Insert<'_> {
                     let strip = strip.get_or_init(|| {
                         self.strip(all, chain, turns.get_or_init(|| self.turns(all)))
                     });
-                    let exit = match self.seam_exit(strip, (x, v), face, &run, budget) {
-                        // several passages, or one along a piece of it
-                        Err(e @ InsertError::SeamUndecided { .. }) => {
-                            match self.last_exit(strip, (x, v), face, &run, budget)? {
-                                None => return Err(e),
-                                last => last,
+                    let exit = if run.len() > 1 {
+                        match self.last_exit(strip, (x, v), face, (&run, 0), budget)? {
+                            Left::At(exit) => Some(exit),
+                            Left::OffFace => None,
+                            // it starts in the strip, and nothing it crosses lets it out
+                            Left::Nowhere(_) => {
+                                return Err(InsertError::SeamUndecided {
+                                    face,
+                                    seam: x,
+                                    edge: x,
+                                });
                             }
                         }
-                        exit => exit?,
+                    } else {
+                        self.seam_exit(strip, (x, v), face, &run, budget)?
                     };
                     if let Some(exit) = exit {
                         out.read.push((x, v));
@@ -495,7 +560,7 @@ impl Insert<'_> {
                 }
             }
             for v in closed {
-                for x in self.split_seams(v) {
+                for x in self.split_seams(v, budget)? {
                     if out.holds(x, v) || self.ended_apart(x, v) {
                         continue;
                     }
@@ -506,10 +571,18 @@ impl Insert<'_> {
                         self.strip(all, chain, turns.get_or_init(|| self.turns(all)))
                     });
                     // in the piece that ends on the rim the rail's own reading finds it
-                    // ([`Insert::crossings`]), and says so where nothing is found
-                    if let Some(exit) = self.last_exit(strip, (x, v), face, &run, budget)? {
-                        out.read.push((x, v));
-                        out.exits.push(exit);
+                    // ([`Insert::crossings`]), and says so where nothing is found. That reading sees
+                    // no other piece, so it is asked only where none of them is crossed
+                    match self.last_exit(strip, (x, v), face, (&run, 1), budget)? {
+                        Left::At(exit) => {
+                            out.read.push((x, v));
+                            out.exits.push(exit);
+                        }
+                        Left::Nowhere(Some(owed)) => {
+                            let both = owes(out.past.get(&v).copied(), Some(owed));
+                            out.past.extend(both.map(|o| (v, o)));
+                        }
+                        Left::Nowhere(None) | Left::OffFace => {}
                     }
                 }
             }
@@ -536,11 +609,15 @@ impl Insert<'_> {
     /// The seams at a closed edge's vertex `v` that go on past their other end in another piece of
     /// one face: two walls joined end to end keep each its own seam, and what is left of the edge
     /// between them runs from the one to the other.
-    // perf: topology alone, on the edges the corner holds already
-    fn split_seams(&self, v: VertexId) -> Vec<EdgeId> {
-        let others = self.plan.corner(v).map(crate::plan::Corner::others);
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Exhausted`] and [`InsertError::Stopped`]: each edge at `v` takes a unit.
+    // perf: topology alone, so a rim whose seam is one piece reads no face. The body has each
+    // vertex's edges at hand; what the draft made of them since is [`Self::seam_run`]'s to say
+    fn split_seams(&self, v: VertexId, budget: &mut Budget) -> Result<Vec<EdgeId>, InsertError> {
         let face_of = |x: EdgeId| {
-            let e = self.draft.edge(x)?;
+            let e = self.body.edge(x)?;
             let mut fins = e.fins().map(|f| f.face);
             match (fins.next(), fins.next(), fins.next()) {
                 (Some(a), Some(b), None) if a == b && e.ends()[0] != e.ends()[1] => Some(a),
@@ -549,16 +626,19 @@ impl Insert<'_> {
         };
         let goes_on = |x: EdgeId| {
             let face = face_of(x)?;
-            let far = self.draft.edge(x)?.ends().into_iter().find(|&w| w != v)?;
-            let mut on = self.draft.vertex(far)?.edges().map(scx_brep::Edge::id);
+            let far = self.body.edge(x)?.ends().into_iter().find(|&w| w != v)?;
+            let mut on = self.body.vertex(far)?.edges().map(scx_brep::Edge::id);
             let two = (on.next()?, on.next()?, on.next());
             let (a, b, None) = two else { return None };
             let next = if a == x { b } else { a };
             (face_of(next)? == face).then_some(x)
         };
-        (others.unwrap_or_default().iter())
-            .filter_map(|&x| goes_on(x))
-            .collect()
+        let mut out = Vec::new();
+        for &x in self.plan.corner(v).map_or(&[][..], |c| c.others()) {
+            spend(budget, self.stop)?;
+            out.extend(goes_on(x));
+        }
+        Ok(out)
     }
 
     /// Whether a roll takes the edge `x` or ends it anew at `v`: it has no exit of its own there.
@@ -789,15 +869,13 @@ impl Insert<'_> {
         if face != twin || e.ends()[0] == e.ends()[1] {
             return Ok(None);
         }
-        let Some(pieces) = seams.on(face, self, budget)? else {
-            return Ok(None);
-        };
         let mut run: Vec<SeamEdge> = Vec::new();
         let mut passed: BTreeSet<EdgeId> = BTreeSet::new();
         let (mut at, mut next) = (v, x);
         loop {
             spend(budget, self.stop)?;
-            let Some(s) = pieces.get(&next).filter(|s| !s.slit) else {
+            let read = seams.on(face, self, budget)?;
+            let Some(s) = read.and_then(|p| p.get(&next)).filter(|s| !s.slit) else {
                 return Ok(None);
             };
             let far = if s.ends[0] == at {
@@ -807,17 +885,16 @@ impl Insert<'_> {
             };
             run.push(s.clone());
             passed.insert(next);
-            let Some(end) = self.draft.vertex(far) else {
-                return Ok(None);
-            };
             // on through a vertex only the seam's two pieces end at
-            let mut on = end.edges().map(scx_brep::Edge::id);
-            let more = match (on.next(), on.next(), on.next()) {
-                (Some(a), Some(b), None) if a != b => [a, b]
-                    .into_iter()
-                    .find(|e| pieces.contains_key(e) && !passed.contains(e)),
+            let on = match *seams.star(far, self, budget)? {
+                [a, b] => Some([a, b]),
                 _ => None,
             };
+            let Some(pieces) = seams.on(face, self, budget)? else {
+                return Ok(None);
+            };
+            let more =
+                (on.into_iter().flatten()).find(|e| pieces.contains_key(e) && !passed.contains(e));
             let Some(more) = more else {
                 return Ok(Some((face, run)));
             };
@@ -892,51 +969,102 @@ impl Insert<'_> {
         exit.map(Some).ok_or_else(|| undecided(x))
     }
 
-    /// The exit of the seam `run` of `face`, whose foot is in the `strip`, past the first of its
-    /// pieces: where it leaves the strip for the last time. `None` where it does so in the first
-    /// piece, or where that is not decided.
+    /// Where the seam `run` of `face`, whose foot is in the `strip`, leaves the strip for the last
+    /// time, read from its far end down to its piece `first`.
     ///
     /// Two walls joined end to end keep each its own seam, and what is left of the edge between them
     /// runs from the one to the other, along the rim: a rail may cross that step several times or run
-    /// along it. What lies nearer the foot than the last passage goes, in the strip or not. No other
-    /// edge ends on it ([`Self::seam_run`]), so it is a cut in the face's chart alone, and what is
-    /// kept of the seam is the one cut the face needs.
+    /// along it. What is kept, from the far end to the first passage met, lies in the kept face as a
+    /// whole. What lies nearer the foot goes, in the strip or not: no other edge ends on it
+    /// ([`Self::seam_run`]), so it is a cut in the face's chart alone, and the face needs one.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::SeamUndecided`] where a piece before that passage is not decided, or the
+    /// passage goes into the strip: another nearer the foot would leave the seam in the strip.
     // perf: from the far end, so the pieces before the exit are not read
     fn last_exit(
         &self,
         strip: &[(usize, &[BlendFace])],
         foot: (EdgeId, VertexId),
         face: FaceId,
-        run: &[SeamEdge],
+        (run, first): (&[SeamEdge], usize),
         budget: &mut Budget,
-    ) -> Result<Option<SeamExit>, InsertError> {
-        let run = Run::new(run, foot.1);
-        for piece in (1..run.0.len()).rev() {
-            let mut border = Border::default();
-            let mut owed = None;
-            for &(chain, got) in strip {
-                for (i, f) in got.iter().enumerate() {
-                    for (j, r) in f.rails().iter().enumerate() {
-                        if r.is_pole() || r.face() != face {
-                            continue;
-                        }
-                        let rail = ([chain, i, j], f, r);
-                        let Some(read) =
-                            self.read_rail(rail, (piece, &run), &mut border, budget)?
-                        else {
-                            return Ok(None);
-                        };
-                        owed = owes(owed, read.owed);
-                    }
-                }
-            }
-            match border.last_exit(self.reach) {
-                Last::Undecided => return Ok(None),
-                Last::Elsewhere => {}
-                Last::Out(p) => return Ok(run.exit(foot, &p, owed)),
+    ) -> Result<Left, InsertError> {
+        let undecided = |edge: EdgeId| InsertError::SeamUndecided {
+            face,
+            seam: foot.0,
+            edge,
+        };
+        let mut rails = Vec::new();
+        for &(chain, got) in strip {
+            for (i, f) in got.iter().enumerate() {
+                spend(budget, self.stop)?;
+                let on = (f.rails().iter().enumerate())
+                    .filter(|(_, r)| !r.is_pole() && r.face() == face);
+                rails.extend(on.map(|(j, r)| ([chain, i, j], f, r)));
             }
         }
-        Ok(None)
+        if rails.is_empty() {
+            return Ok(Left::OffFace);
+        }
+        let run = Run::new(run, foot.1);
+        // the pieces past the exit are not crossed: it owes that as well
+        let mut owed = None;
+        for piece in (first..run.0.len()).rev() {
+            let mut border = Border::default();
+            let (mut owes_here, mut unread) = (None, None);
+            for &rail in &rails {
+                let Some(read) = self.read_rail(rail, (piece, &run), &mut border, budget)? else {
+                    unread = Some(rail.1.lead());
+                    break;
+                };
+                owes_here = owes(owes_here, read.owed);
+            }
+            let last = if unread.is_none() {
+                border.last_exit(self.reach)
+            } else {
+                Last::Undecided
+            };
+            // a rail along the piece at the zone's very edge isn't read, but doesn't cross it either
+            if last == Last::Undecided && self.clear_of(&rails, run.0.get(piece), budget)? {
+                continue;
+            }
+            owed = owes(owed, owes_here);
+            match last {
+                Last::Undecided => return Err(undecided(unread.unwrap_or(foot.0))),
+                Last::Elsewhere => {}
+                Last::Out(p) => {
+                    let exit = run.exit(foot, &p, owed);
+                    return exit.map(Left::At).ok_or_else(|| undecided(foot.0));
+                }
+            }
+        }
+        Ok(Left::Nowhere(owed))
+    }
+
+    /// Whether every one of `rails` is proved to stay more than half the zone away from the piece
+    /// `s` of a seam: none crosses it, however near the zone's edge it runs.
+    // perf: one search a rail, only where the piece's own reading is not decided
+    fn clear_of(
+        &self,
+        rails: &[([usize; 3], &BlendFace, &FaceRail)],
+        s: Option<&SeamEdge>,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let Some(s) = s else {
+            return Ok(false);
+        };
+        let half = 0.5 * self.body.resolution().zone().mm();
+        for (_, _, r) in rails {
+            pay(budget, self.stop, PLACES)?;
+            let (seam, its) = (s.piece.curve(), s.piece.interval());
+            let places = (r.curve()).proved_places(r.over(), seam, its, half, self.stop)?;
+            if !places.is_some_and(|p| p.is_empty()) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Whether rail `r` between its parameters `a` and `b` stays within the zone of the piece `s`

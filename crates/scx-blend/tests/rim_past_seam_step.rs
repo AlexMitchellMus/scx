@@ -16,6 +16,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{cos, hypot, sin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -169,15 +170,20 @@ fn blended(b: &Brep, on: &[(f64, bool, f64)], proofs: Proofs) -> Result<Made, &'
             }
         })
         .collect();
+    checked(b, &asks, proofs)
+}
+
+/// [`blended`] with the blends asked for as they are.
+fn checked(b: &Brep, asks: &[BlendAsk], proofs: Proofs) -> Result<Made, &'static str> {
     run(proofs, |cx| {
-        let body = match blend(b, &asks, cx) {
+        let body = match blend(b, asks, cx) {
             Ok(made) => made.done.body,
             Err(e) => return Err(e.name()),
         };
         let c = scx_check::check(&body, cx, scx_check::Scope::Full).unwrap();
         assert!(
             c.is_clean() && c.class == scx_check::Class::Solid,
-            "{on:?} {proofs:?}: {c:?}"
+            "{proofs:?}: {c:?}"
         );
         let volume = scx_mass::volume(
             &body,
@@ -394,6 +400,181 @@ fn a_seam_in_two_pieces_and_a_rim_in_two_edges_change_nothing() {
                 let off = (volume - hole_left(12.0, round, s)).abs();
                 assert!(off < 1e-6, "{what}: {volume}, off {off}");
             }
+        }
+    }
+}
+
+/// A low plate pulled up twice, both rims blended at once: each seam piece before its own rail goes, and
+/// the two rails end the one piece between the steps at its two ends.
+#[test]
+fn both_rims_end_on_the_wall_between_two_steps() {
+    let taken = |round, s| hole_left(12.0, round, 0.0) - hole_left(12.0, round, s);
+    for degrees in [30.0, 180.0] {
+        let mut b = Kind::Hole.part(0.0, 2.0, 0.0);
+        for (lo, hi, at) in [(2.0, 10.0, degrees), (10.0, 12.0, 2.0 * degrees)] {
+            b = cut(&b, &Kind::Hole.part(lo, hi, at), BooleanOp::Union);
+        }
+        for proofs in BOTH {
+            for [(top, s), (foot, t)] in [
+                [(true, 3.0), (true, 3.0)],
+                [(false, 4.0), (true, 2.5)],
+                [(true, 3.0), (false, 1.0)],
+                [(false, 1.0), (false, 3.0)],
+            ] {
+                let what = format!("{degrees} {proofs:?} {top} {s}, {foot} {t}");
+                let made = blended(&b, &[(12.0, top, s), (0.0, foot, t)], proofs);
+                let (volume, faces, _) = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+                let left = hole_left(12.0, top, s) - taken(foot, t);
+                assert!((volume - left).abs() < 1e-6, "{what}: {volume}, not {left}");
+                assert_eq!(faces, 9, "{what}");
+            }
+        }
+    }
+}
+
+/// A chamfer with unequal setbacks passes the step by the setback along the wall, whatever the one on
+/// the top is.
+#[test]
+fn an_unequal_chamfer_passes_the_step_by_its_setback_on_the_wall() {
+    let b = Kind::Hole.pulled(&[2.0], 30.0);
+    let on = rim(&b, 12.0);
+    let top = (b.edge(on[0]).unwrap().fins().map(|f| f.face))
+        .find(|&f| matches!(b.face(f).unwrap().surface(), Surface::Plane(_)))
+        .unwrap();
+    for proofs in BOTH {
+        for (across, down) in [(1.5, 3.0), (3.0, 1.5), (1.5, 2.0), (3.0, 2.0 + 1.1e-5)] {
+            let size = Size::Chamfer(Chamfer::Distances {
+                first: mm(across),
+                second: mm(down),
+                along: top,
+            });
+            let ask = BlendAsk {
+                edges: on.clone(),
+                size,
+                section: Section::Chord,
+            };
+            let (volume, faces, _) = checked(&b, &[ask], proofs).unwrap();
+            // the cut triangle's centroid stands a third of `across` outside the hole
+            let off = PI * across * down * (R + across / 3.0);
+            let left = hole_left(12.0, true, 0.0) - off;
+            assert!(
+                (volume - left).abs() < 1e-6,
+                "{across} {down}: {volume}, not {left}"
+            );
+            assert_eq!(faces, 8, "{across} {down}");
+        }
+    }
+}
+
+/// A grant that doesn't cover the reading of the seam ends the call as exhausted, never as a refusal.
+#[test]
+fn a_short_grant_ends_the_reading_of_the_step_as_exhausted() {
+    let b = Kind::Hole.pulled(&[2.0], 30.0);
+    let ask = [BlendAsk {
+        edges: rim(&b, 12.0),
+        size: Size::Radius(mm(3.0)),
+        section: Section::Circle,
+    }];
+    let within = |limit: u64| {
+        let doc = Document::default();
+        let settings = Settings::new().with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend(&b, &ask, &mut cx).map(|made| made.done.report.work)
+    };
+    let work = within(u64::MAX).unwrap();
+    for sixteenth in 0..16 {
+        let e = within(work * sixteenth / 16).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{sixteenth}: {e:?}");
+    }
+}
+
+/// The tilt of a leaning top, in degrees.
+const LEAN: f64 = 8.0;
+
+/// The part between the heights `lo` and 13, its seam at `degrees` and its top leaning by [`LEAN`] about
+/// the line along y through the hole's axis.
+fn leaning(lo: f64, degrees: f64) -> Brep {
+    let (s, c) = (sin(LEAN.to_radians()), cos(LEAN.to_radians()));
+    let along = Vec3::new(c, 0.0, s);
+    let corner = Point3::new(20.0, 20.0, 13.0) + along * -100.0 + Vec3::Y * -100.0;
+    let over = Frame::new(corner, Vec3::new(-s, 0.0, c), along).unwrap();
+    let size = [200.0, 200.0, 50.0].map(mm);
+    let over = run(Proofs::Prove, |cx| scx_make::block(&over, size, cx)).unwrap();
+    cut(
+        &Kind::Hole.part(lo, 30.0, degrees),
+        &over.body,
+        BooleanOp::Subtract,
+    )
+}
+
+/// The hole's upper rim on the leaning top.
+fn leaning_rim(b: &Brep) -> Vec<EdgeId> {
+    let slope = sin(LEAN.to_radians()) / cos(LEAN.to_radians());
+    let on = b.edges().filter(|e| {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return false;
+        };
+        [interval.min(), interval.mid(), interval.max()]
+            .iter()
+            .all(|&t| {
+                let p = curve.point(t);
+                (p.z - 13.0 - slope * (p.x - 20.0)).abs() < 1e-6
+                    && hypot(p.x - 20.0, p.y - 20.0) < 6.0
+            })
+    });
+    on.map(Edge::id).collect()
+}
+
+/// Under a leaning top the rail leans too, and may cross the wall's level step twice beside the seam that
+/// goes down from the rim. Each size gives the body of the part made in one, or says that where the seam
+/// is crossed isn't decided: never a body whose seam runs through the blend.
+#[test]
+fn a_leaning_rim_over_a_step_is_right_or_undecided_by_name() {
+    let one = leaning(0.0, 0.0);
+    for (old, new) in [(0.0, 300.0), (90.0, 0.0), (0.0, 180.0)] {
+        let low = Kind::Hole.part(0.0, LOW, old);
+        let b = cut(&low, &leaning(LOW, new), BooleanOp::Union);
+        for round in [true, false] {
+            for s in [1.5, 2.9, 3.0, 3.4, 5.0] {
+                let what = format!("seams {old} {new}, {round} {s}");
+                let ask = |b: &Brep| {
+                    let (size, section) = sized(round, s);
+                    BlendAsk {
+                        edges: leaning_rim(b),
+                        size,
+                        section,
+                    }
+                };
+                let want = checked(&one, &[ask(&one)], Proofs::Prove).unwrap();
+                match checked(&b, &[ask(&b)], Proofs::Prove) {
+                    Ok(got) => {
+                        assert!((got.0 - want.0).abs() < 1e-5, "{what}: {got:?} {want:?}");
+                        assert_eq!(got.1, want.1, "{what}");
+                    }
+                    Err(e) => {
+                        assert_eq!(e, "blend_seam_undecided", "{what}");
+                        assert!((2.0..4.0).contains(&s), "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where the plate is made of nets and the rail runs 1e-5 over the step, all along it, how the two lie
+/// isn't read at the zone's edge. The rail is clear of the step, and the seam ends in its first piece.
+#[test]
+fn a_rail_at_the_zone_s_edge_over_the_step_is_clear_of_it() {
+    let pulled = Kind::Hole.pulled(&[1.0], 30.0);
+    let b = scx_bodyq::nurbs_twin(&pulled, &[]).unwrap().body;
+    for proofs in BOTH {
+        for round in [true, false] {
+            let s = 1.0 - 1e-5;
+            let (volume, faces, _) = blended(&b, &[(11.0, round, s)], proofs).unwrap();
+            let off = (volume - hole_left(11.0, round, s)).abs();
+            assert!(off < 1e-4, "{round}: {volume}, off {off}");
+            assert_eq!(faces, 8, "{round}");
         }
     }
 }

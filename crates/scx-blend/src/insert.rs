@@ -27499,14 +27499,22 @@ impl Insert<'_> {
                     }
                     let found =
                         self.crossings(*v, r, closed, facing, (k, *ends), (got, olds), budget)?;
-                    cuts.extend(found.cuts.into_iter().map(|cut| (cut, *v, None, None)));
+                    // #2623: the crossing found on a seam's first piece is the one that ends it
+                    // only where the rail crosses none of the pieces after it
+                    let past = closed.then(|| self.exits.owed_past(*v)).flatten();
+                    // no cut: the seam ends at the rail's own end, which rests on it then
+                    let at_end = past.filter(|_| found.cuts.is_empty());
+                    cuts.extend(found.cuts.into_iter().map(|mut cut| {
+                        cut.proved &= past.is_none();
+                        (cut, *v, None, past)
+                    }));
                     for h in found.seams {
                         match h.cut {
                             Some(cut) => cuts.push((cut, h.key, Some(h.seam), None)),
                             None => seam_ends.push((k, h)),
                         }
                     }
-                    *unproved = found.unproved.then_some(Owed::RailEnd);
+                    *unproved = found.unproved.then_some(Owed::RailEnd).or(at_end);
                 }
                 cuts.extend(feet.iter().filter(|c| c.rail == [chain, i, j]).map(|c| {
                     let cut = Cut {
