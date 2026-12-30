@@ -1187,8 +1187,10 @@ mod tests {
         ] {
             let [both, full, guard, neither] = trims(kind, 60);
             assert_eq!(full, 0, "{kind:?}");
+            // more are refused beside an arc that goes on round its tip
+            let most = if matches!(kind, Arcs::Round) { 12 } else { 6 };
             assert!(
-                both >= 10 && neither >= 10 && guard <= 12,
+                both >= 10 && neither >= 10 && guard <= most,
                 "{kind:?} {both} {guard} {neither}"
             );
         }
