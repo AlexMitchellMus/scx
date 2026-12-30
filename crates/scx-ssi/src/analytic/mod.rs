@@ -229,7 +229,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis, coincide};
-use scx_surface::{Closed, Cylinder, Plane, Procedural, Sphere, Surface};
+use scx_surface::{
+    Closed, Cylinder, Definition, Plane, Procedural, Sphere, Surface, net_revolution_proved,
+};
 
 /// The sine of the angle within which a crossing is a tangent: `sin 2deg` (the pin's
 /// `deg2rad(2.0)` with `is_perpendicular_to`), for the extrusion routes' crossings.
@@ -1187,6 +1189,31 @@ pub fn one_sweep(
     let [acc_a, acc_b] = acc;
     let tol = coincident(res, acc_a, acc_b);
     swept::pair(x, ae, y, be, tol.mm(), res.zone().mm())
+}
+
+/// How many pairs of poles [`intersect`] may cross of the profiles of `a` and `b`: where both are nets of
+/// extrusions, and where both are revolutions of a generator. Whether the two share their line or axis is not
+/// asked. 0 for any other pair: it is answered, or not, from a reading of each surface by itself.
+// perf: a pass or two over each net, the second's only where the first is of the kind.
+#[must_use]
+pub fn profile_pairs(a: &Surface, b: &Surface, res: Resolution) -> u64 {
+    let swept = |s: &Surface| match s {
+        Surface::Nurbs(n) => swept::profile_poles(n, res.zone().mm()),
+        _ => None,
+    };
+    let turned = |s: &Surface| match s {
+        Surface::Nurbs(n) => net_revolution_proved(n).map(|r| r.meridian.points().len()),
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Revolution(r) => Some(r.generator_points()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let both = |of: &dyn Fn(&Surface) -> Option<usize>| -> Option<u64> {
+        Some((of(a)? as u64).saturating_mul(of(b)? as u64))
+    };
+    let [swept, turned] = [both(&swept), both(&turned)].map(Option::unwrap_or_default);
+    swept.saturating_add(turned)
 }
 
 /// What [`near_node`] answers.
