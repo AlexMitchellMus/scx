@@ -20,34 +20,43 @@
 //! finds a fold where a sample is within [`HALF_TURN_TOL`] of half a turn, or where two samples
 //! in a row lie on either side of it.
 //!
-//! **Depth.** A slice across the loft at `v` runs at the speed `(1 - v) A' + v B'`. Over a stretch
-//! of `u` past half a turn the slice where that speed is least, `|A' x B'| / |A' - B'|` (or a
-//! section's own, where no slice between them is slower), runs back: the way it goes elsewhere is
-//! the other way round. So the wall lies over itself there by the
-//! length it runs back for, the least speed summed over the stretch, and leaves itself on both sides
+//! **Depth.** A slice across the loft at `v` runs at the speed `(1 - v) A' + v B'`. Where the angle is
+//! just half a turn, at each end of a fold, one slice has a cusp: that at `v = |A'| / (|A'| + |B'|)`.
+//! Past the one cusp it runs back until the other, so the wall lies over itself there by the length
+//! between the fold's two ends in the slice halfway between those two, and leaves itself on both sides
 //! of that slice. Where the stretch does not end inside the wall but at a corner, or is the whole of
 //! a closed wall, all of it is turned round: it is over what is beside it by as much as it is wide,
-//! in the section where it is less wide. So is it taken where a place of the stretch cannot be read:
-//! a fold is never called shallow for what was not seen of it.
+//! in the section where it is less wide. So is it taken where a cusp cannot be read.
 //!
-//! That length is read at places, for the message, and decides nothing.
+//! That length is a reading, for the message, and decides nothing.
 //!
 //! **Which folds are let go.** A fold that ends inside the wall is not refused where it is shown to be
-//! no deeper than the resolution (issue 1477, [`Ruled::shallow`]). Take one direction `e` in the
-//! sections' plane, and the stretch between the last sample before the fold and the first after it.
-//! Going along a slice, `S(u, v) . e` moves by `(1 - v) A' . e + v B' . e`, so no slice there runs back
-//! along `e` by more than the section that runs back more along it. How far a section does is bounded
-//! above by its control polygon's own way back, piece by piece (a curve with weights above 0 crosses
-//! no plane more often than its polygon), in enclosed arithmetic. `e` is square to the way the two
-//! sections part, along which they run against each other. Every sample of the stretch must have been
-//! read, and neither section may stand still in it: at a joint without speed the walls' edges have no
-//! direction. Where any of this is not shown the fold is refused.
-//! One that goes on to a corner is, however narrow: the wall lies over the one beside it
-//! there, and a side of about the resolution turned round so gave a body whose edges cross. For the
-//! first: the sections' own points
-//! are no better known. That is a reading and not a proof. The depth is summed over places, so a fold
-//! a little deeper may be read as within the resolution, and what is built then owes
-//! `Owed::WallsFold` as every loft of two level sections does.
+//! no deeper than the resolution in space (issue 1477, [`Ruled::shallow`]). The slices lie at different
+//! heights, so the wall can only meet itself inside one: at two places `u1 < u2` of a slice at `v`, and
+//! between them the slice is a loop. Every loop between the last sample before the fold and the first
+//! after it is shown to be no wider than the resolution, in every direction:
+//!
+//! - The slice has a cusp only where the angle is just half a turn, at the two ends of the fold. `V` is
+//!   the stretch of `v` round these two, a little wider; `g` is the way the slice in its middle runs
+//!   past the fold, and `h` is square to it in the plane.
+//! - Before `V` the slices run one way along `h`, for the first section does and so does the slice where
+//!   `V` begins, and every slice between them is a mean of the two. Behind `V` they run the other way
+//!   along `h`, by the same reasoning. What never turns back along `h` has no loop. Nor does either
+//!   section stand still, where the wall's edge would have no direction.
+//! - In `V` a slice runs back along `g`, or along `h`, by no more than the slice at one end of `V` or
+//!   the other does. A loop ends where it began, so it is no wider along either than the slice runs back
+//!   along it: its width is at most the root of the sum of the two squares.
+//!
+//! How far a slice runs back is bounded above by its control polygon's own way back, piece by piece (a
+//! curve crosses no plane more often than its polygon), and that a slice runs one way along `h` is read
+//! off the polygon's steps, all in enclosed arithmetic.
+//!
+//! Where any of this is not shown the fold is refused, as before: one that goes on to a corner, one with
+//! a place that could not be read or without speed, one that is deeper, one whose slices bend so much
+//! beside it that no direction `h` serves, one in a wall whose control points turn back on themselves
+//! where a section's do ([`step_turns_back`]: the full check reads any fold of such a net as a flaw,
+//! however shallow), and one between rational sides (arcs), which this does not
+//! read.
 //!
 //! **Work.** Every sample and every place a depth is read at charges the budget one unit for each
 //! of the two curves, and polls the stop, before it is read.
@@ -70,6 +79,7 @@ use scx_num::math::EFF_ZERO_RAD;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::piece_bounds::enclosed_piece;
 use scx_nurbs::{Approach, NurbsCurve};
+use scx_surface::{step_has_direction, step_turns_back};
 
 use super::crossing::spend;
 use super::error::{LoftDefect, LoftError};
@@ -94,12 +104,14 @@ const MOST_STARTS: usize = 2048;
 const NORMAL_SHARE: f64 = 1e-12;
 /// How often the step between two samples is halved toward the end of a fold.
 const HALVED: u32 = 40;
-/// How often [`Ruled::shallow`] halves a piece of a section, and the share of the resolution each piece
+/// How often [`Ruled::shallow`] halves a piece of the wall, and the share of the resolution each piece
 /// may count too much.
 const HALVINGS: u32 = 24;
 const SLACK: f64 = 1.0 / 65_536.0;
-/// How many parts of each step between samples a fold's depth is summed over, and of all of it at
-/// most.
+/// How wide a loop may be to the side for the stretch `V` of slices round a fold, as shares of the
+/// resolution, tried in this order.
+const SHARES: [f64; 3] = [1.0 / 128.0, 1.0 / 16.0, 1.0 / 3.0];
+/// How many parts of each step between samples a fold's width is read at, and of all of it at most.
 const PARTS: f64 = 64.0;
 const MOST_PARTS: f64 = 65_536.0;
 
@@ -178,8 +190,8 @@ fn samples(pieces: usize) -> usize {
 pub(super) struct Fold {
     /// Where the wall turns over, about the middle of the stretch that does.
     pub(super) place: Point3,
-    /// How far the wall runs back over itself there, in mm (the [module](self)'s **Depth**): read at
-    /// places, no bound.
+    /// How far the wall runs back over itself there, in mm (the [module](self)'s **Depth**): a
+    /// reading, no bound.
     pub(super) by: f64,
     /// Whether it ends inside the wall and is shown to be no deeper than the resolution.
     pub(super) shallow: bool,
@@ -360,7 +372,6 @@ impl Ruled<'_> {
             let mut fold = self.fold(
                 ends,
                 from,
-                t,
                 before.is_some() && after.is_some(),
                 budget,
                 stop,
@@ -385,23 +396,48 @@ impl Ruled<'_> {
         angle.is_some_and(|x| x <= -FRAC_PI_2 || x >= PI - HALF_TURN_TOL)
     }
 
-    /// How far the wall runs back at `s` for a sample's step, where it is past half a turn the
-    /// way of `t`: the least speed of a slice through the wall's line there, 0 where it is not past.
-    fn turned(&self, s: f64, t: f64) -> Option<f64> {
-        let (p, a, q, b) = self.steps(s)?;
-        let apart = a - b;
-        let across = a.cross(b);
-        // Past half a turn one way is short of it the other way.
-        let past = -t.signum() * across.dot(q - p).signum();
-        let least = if a.dot(apart) < 0.0 || b.dot(apart) > 0.0 {
-            a.length().min(b.length())
-        } else {
-            across.length() / apart.length()
-        };
-        least.is_finite().then_some((past * least).max(0.0))
+    /// How far from the first section to the second the slice is that has a cusp at `s`, where the two
+    /// sections run just against each other.
+    fn cusp(&self, s: f64) -> Option<f64> {
+        let (_, a, _, b) = self.at(s)?;
+        let v = a.length() / (a.length() + b.length());
+        (0.0 < v && v < 1.0).then_some(v)
     }
 
-    /// Whether the fold seen between the samples `reach`, over about `ends`, is shown to be no deeper
+    /// Whether the control points of `c` on this wall turn back on themselves, as the health test of the
+    /// wall's face reads them.
+    fn net_turns_back(&self, c: &NurbsCurve<3>) -> bool {
+        let (d, p) = (c.domain(), c.degree());
+        let samples = if self.closed {
+            self.count
+        } else {
+            self.count - 1
+        };
+        // The wall's ends are knots, which the shares of the domain come near.
+        let half = 0.5 * self.step;
+        let within = [
+            self.from - half,
+            self.from + (samples as f64 + 0.5) * self.step,
+        ]
+        .map(|u| d.min() + d.length() * u);
+        let knots = c.knot_vector().knots();
+        // The point `i` is of the spans from its knot `i` to its knot `i + p + 1`.
+        let on: Vec<Point3> = (c.points().iter().enumerate())
+            .filter(|(i, _)| {
+                let of = knots.get(i + 1..=i + p).unwrap_or_default();
+                of.iter().all(|&k| within[0] <= k && k <= within[1])
+            })
+            .map(|(_, &q)| Point3::from_array(q))
+            .collect();
+        let steps: Vec<Vec3> = (on.iter().zip(on.iter().skip(1)))
+            .filter(|&(&p, &q)| step_has_direction(p, q))
+            .map(|(&p, &q)| q - p)
+            .collect();
+        let round = steps.last().zip(steps.first()).filter(|_| self.closed);
+        (steps.iter().zip(steps.iter().skip(1)).chain(round)).any(|(&a, &b)| step_turns_back(a, b))
+    }
+
+    /// Whether the fold seen between the samples `reach`, over `ends`, is shown to be no deeper in space
     /// than `gap` (the [module](self)'s rule), the sections square to `level`.
     fn shallow(
         &self,
@@ -412,46 +448,88 @@ impl Ruled<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, LoftError> {
+        let [first, second] = self.curves;
+        if first.domain() != second.domain() {
+            return Ok(false);
+        }
         spend(budget, stop, 8)?;
-        let steps = |[from, to]: [f64; 2]| {
-            let ((p, _, q, _), (x, _, y, _)) = (self.at(from)?, self.at(to)?);
-            Some((x - p, y - q))
-        };
-        let (Some((a, b)), Some((on_a, on_b))) = (steps(ends), steps(reach)) else {
+        let [from, to] = ends.map(|s| self.cusp(s));
+        let [start, end] = reach.map(|s| self.at(s));
+        let (Some(((from, to), ((p, _, q, _), (x, _, y, _)))), true) =
+            (from.zip(to).zip(start.zip(end)), level.length() > 0.0)
+        else {
             return Ok(false);
         };
-        let Some(e) = level.cross(a - b).normalized().map(Vec3::from) else {
+        let (a, b) = (x - p, y - q);
+        let middle = f64::midpoint(from, to);
+        let Some(g) = (a * (1.0 - middle) + b * middle).normalized() else {
             return Ok(false);
         };
-        let e = if (on_a + on_b).dot(e) < 0.0 { -e } else { e };
-        for c in self.curves {
-            let d = c.domain();
-            let u = reach.map(|s| self.from + s * self.step);
-            // A closed wall's stretch may go on past its end, at its start.
-            let parts = if self.closed && u[0] >= 1.0 {
-                vec![[u[0] - 1.0, u[1] - 1.0]]
-            } else if self.closed && u[1] > 1.0 {
-                vec![[u[0], 1.0], [0.0, u[1] - 1.0]]
-            } else {
-                vec![[u[0], u[1].min(1.0)]]
-            };
-            let parts = parts
-                .into_iter()
-                .map(|p| p.map(|u| d.min() + d.length() * u));
-            if !runs_back_within(c, parts, e, gap, budget, stop)? {
+        let g = Vec3::from(g);
+        let Some(h) = level.cross(g).normalized().map(Vec3::from) else {
+            return Ok(false);
+        };
+        // The second section goes on along `h`, the first back.
+        let apart = (b - a).dot(h);
+        let h = if apart < 0.0 { -h } else { h };
+        let d = first.domain();
+        let u = reach.map(|s| self.from + s * self.step);
+        // A closed wall's stretch may go on past its end, at its start.
+        let [from_u, to_u] = u;
+        let parts = if self.closed && from_u >= 1.0 {
+            vec![[from_u - 1.0, to_u - 1.0]]
+        } else if self.closed && to_u > 1.0 {
+            // It goes on there only where it ends in the point it started from.
+            if self
+                .curves
+                .iter()
+                .any(|c| c.points().first() != c.points().last())
+            {
                 return Ok(false);
             }
+            vec![[from_u, 1.0], [0.0, to_u - 1.0]]
+        } else {
+            vec![[from_u, to_u.min(1.0)]]
+        };
+        let parts: Vec<[f64; 2]> = (parts.into_iter())
+            .map(|p| p.map(|u| d.min() + d.length() * u))
+            .collect();
+        spend(
+            budget,
+            stop,
+            (first.points().len() + second.points().len()) as u64,
+        )?;
+        if self.curves.iter().any(|c| self.net_turns_back(c)) {
+            return Ok(false);
         }
-        Ok(true)
+        let nets = self.curves.map(from_first);
+        // The narrower `V`, the less of the resolution its width takes; the wider, the more the slices
+        // beside it may bend.
+        for share in SHARES {
+            let more = share * gap / apart.abs();
+            let slices = [from.min(to) - more, from.max(to) + more];
+            if !slices.iter().all(|v| (0.0..1.0).contains(v)) {
+                return Ok(false);
+            }
+            let read = Slices {
+                curves: self.curves,
+                nets: &nets,
+                at: slices,
+                ways: [g.to_array(), h.to_array()],
+            };
+            if read.loops_within(&parts, gap, budget, stop)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
-    /// The fold over the stretch `ends`, turned the way of `t`, with the sample `seen` in it;
+    /// The fold over the stretch `ends`, with the sample `seen` in it;
     /// `inside` where the wall goes on unfolded at both of them.
     fn fold(
         &self,
         ends: [f64; 2],
         seen: f64,
-        t: f64,
         inside: bool,
         budget: &mut Budget,
         stop: &Stop,
@@ -461,14 +539,13 @@ impl Ruled<'_> {
         let parts = ((to - from).max(1.0) * PARTS).min(MOST_PARTS).ceil();
         let part = (to - from) / parts;
         let places = (0..parts as usize).map(|i| from + (i as f64 + 0.5) * part);
-        let mut back = inside.then_some(0.0);
-        for s in places.clone() {
-            let Some(sum) = back else { break };
-            spend(budget, stop, 2)?;
-            // A place not read leaves the length unknown: the whole stretch counts then.
-            back = self.turned(s, t).map(|x| sum + x * part);
-        }
-        let by = if let Some(back) = back {
+        spend(budget, stop, 4)?;
+        let back = || {
+            let v = f64::midpoint(self.cusp(from)?, self.cusp(to)?);
+            let ((p, _, q, _), (x, _, y, _)) = (self.at(from)?, self.at(to)?);
+            Some(((x - p) * (1.0 - v) + (y - q) * v).length())
+        };
+        let by = if let Some(back) = inside.then(back).flatten() {
             back
         } else {
             let mut start = None;
@@ -504,105 +581,183 @@ impl Ruled<'_> {
     }
 }
 
-/// Whether `c` is shown to run back along `e` by no more than `gap` in all over the stretches
-/// `parts` of its parameter, one after the other, and to stand still nowhere on them. A piece costs
-/// one unit for each of its control points, before it is read.
-fn runs_back_within(
-    c: &NurbsCurve<3>,
-    parts: impl Iterator<Item = [f64; 2]>,
-    e: Vec3,
-    gap: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, LoftError> {
-    let Some(&o) = c.points().first() else {
-        return Ok(false);
+/// The control points of a curve, each from the first, enclosed, their weights left out
+/// ([`unweighted`]).
+fn from_first(c: &NurbsCurve<3>) -> Vec<[Ivl; 4]> {
+    let Some(&[a, b, c0]) = c.points().first() else {
+        return Vec::new();
     };
-    // The control points from the first, times their weights, and the weights.
-    let from_first = |[x, y, z]: [f64; 3]| {
-        let [a, b, c] = o;
-        [(x, a), (y, b), (z, c)].map(|(p, o)| Ivl::from(p) - Ivl::from(o))
-    };
-    let held: Vec<[Ivl; 4]> = match c.weights().zip(c.weighted_points()) {
-        Some((w, q)) => (c.points().iter().zip(w).zip(q))
-            .map(|((&p, &w), &[qx, qy, qz])| {
-                let w = Ivl::from(w);
-                let ([x, y, z], [a, b, c]) = (from_first(p), o);
-                let on = |p: Ivl, q: f64, o: f64| (w * p).hull(Ivl::from(q) - w * Ivl::from(o));
-                [on(x, qx, a), on(y, qy, b), on(z, qz, c), w]
-            })
-            .collect(),
-        None => (c.points().iter())
-            .map(|&p| {
-                let [x, y, z] = from_first(p);
-                [x, y, z, Ivl::from(1.0)]
-            })
-            .collect(),
-    };
-    let dot = |[x, y, z]: [Ivl; 3], [a, b, c]: [f64; 3]| {
-        x * Ivl::from(a) + y * Ivl::from(b) + z * Ivl::from(c)
-    };
-    let less = |[x, y, z]: [Ivl; 3], [a, b, c]: [Ivl; 3]| [x - a, y - b, z - c];
-    let e = e.to_array();
-    let price = c.degree() as u64 + 1;
-    let mut back = Ivl::from(0.0);
-    let mut before: Option<[Ivl; 3]> = None;
-    for [lo, hi] in parts {
-        spend(budget, stop, c.points().len() as u64)?;
-        let knots = c.knot_vector().knots();
-        let mut at = vec![lo];
-        at.extend(knots.iter().copied().filter(|&k| lo < k && k < hi));
-        at.push(hi);
-        at.dedup();
-        // The pieces still to be read, the next one last.
-        let mut left: Vec<(f64, f64, u32)> = (at.windows(2).rev())
-            .filter_map(|w| Some((*w.first()?, *w.last()?, 0)))
-            .collect();
-        while let Some((lo, hi, halved)) = left.pop() {
-            spend(budget, stop, price)?;
-            let Some(net) = enclosed_piece(c.knot_vector(), &held, lo, hi) else {
-                return Ok(false);
-            };
-            if !net.iter().all(|[_, _, _, w]| w.is_positive()) {
-                return Ok(false);
-            }
-            let net: Vec<[Ivl; 3]> = (net.iter())
-                .map(|&[x, y, z, w]| [x / w, y / w, z / w])
-                .collect();
-            let (Some(&first), Some(&last)) = (net.first(), net.last()) else {
-                return Ok(false);
-            };
-            let way = less(last, first);
-            let over = way.map(Ivl::mid);
-            let steps = || {
-                net.iter()
-                    .zip(net.iter().skip(1))
-                    .map(|(&a, &b)| less(b, a))
-            };
-            // Every step of the polygon goes the way of its chord, so the curve moves everywhere.
-            let moves = steps().all(|s| dot(s, over).is_positive());
-            let against = |s: [Ivl; 3]| (-dot(s, e).lo).max(0.0);
-            let most = steps().fold(Ivl::from(0.0), |sum, s| sum + Ivl::from(against(s)));
-            // The curve runs back by no less than its ends do.
-            let least = (-dot(way, e).hi).max(0.0);
-            let mid = f64::midpoint(lo, hi);
-            if moves && (most.hi - least <= gap * SLACK || halved == HALVINGS) {
-                // From the end of the piece before, in case the curve jumps there.
-                let from = before.map_or(0.0, |b| against(less(first, b)));
-                back = back + most + Ivl::from(from);
-                before = Some(last);
-                if back.hi > gap {
+    let less = |p: f64, o: f64| Ivl::from(p) - Ivl::from(o);
+    (c.points().iter())
+        .map(|&[x, y, z]| [less(x, a), less(y, b), less(z, c0), Ivl::from(1.0)])
+        .collect()
+}
+
+/// Whether every control point the knot span of `c` from `lo` on is made of has the weight 1. (A section
+/// is written with weights throughout, for the arcs it may hold.)
+fn unweighted(c: &NurbsCurve<3>, lo: f64) -> bool {
+    let Some(w) = c.weights() else { return true };
+    let after = c.knot_vector().knots().partition_point(|&k| k <= lo);
+    let on = after
+        .checked_sub(c.degree() + 1)
+        .and_then(|i| w.get(i..after));
+    on.is_some_and(|w| w.iter().all(|&w| w == 1.0))
+}
+
+/// A Bezier's control points at one degree more.
+fn raised(net: &[[Ivl; 3]]) -> Vec<[Ivl; 3]> {
+    let count = net.len();
+    let share = |i: usize| Ivl::from(i as f64) / Ivl::from(count as f64);
+    let none = [Ivl::from(0.0); 3];
+    let before = core::iter::once(&none).chain(net);
+    let after = net.iter().chain([&none]);
+    (before.zip(after).enumerate())
+        .map(|(i, (a, b))| mean_of([a, b], share(count - i)))
+        .collect()
+}
+
+/// `(1 - v) a + v b`.
+fn mean_of([a, b]: [&[Ivl; 3]; 2], v: Ivl) -> [Ivl; 3] {
+    let u = Ivl::from(1.0) - v;
+    let ([x, y, z], [i, j, k]) = (*a, *b);
+    [u * x + v * i, u * y + v * j, u * z + v * k]
+}
+
+/// `a . b`.
+fn dot([x, y, z]: [Ivl; 3], [a, b, c]: [f64; 3]) -> Ivl {
+    x * Ivl::from(a) + y * Ivl::from(b) + z * Ivl::from(c)
+}
+
+/// How far one after another the control points `net` go along `way`.
+fn steps(net: &[[Ivl; 3]], way: [f64; 3]) -> impl Iterator<Item = Ivl> {
+    net.iter().zip(net.iter().skip(1)).map(move |(a, b)| {
+        let ([x, y, z], [i, j, k]) = (*a, *b);
+        dot([i - x, j - y, k - z], way)
+    })
+}
+
+/// The slices of the wall between two sections, `curves`, about those `at` two shares of the way from
+/// the first to the second.
+struct Slices<'a> {
+    curves: [&'a NurbsCurve<3>; 2],
+    /// [`from_first`] of each.
+    nets: &'a [Vec<[Ivl; 4]>; 2],
+    at: [f64; 2],
+    /// The [module](self)'s `g` and `h`.
+    ways: [[f64; 3]; 2],
+}
+
+impl Slices<'_> {
+    /// Whether every loop of a slice over the stretches `parts` of the curves' parameter, one after the
+    /// other, is shown to be no wider than `gap` (the [module](self)'s rule). A piece costs one unit for
+    /// each control point of the four curves read on it, before it is read.
+    fn loops_within(
+        &self,
+        parts: &[[f64; 2]],
+        gap: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, LoftError> {
+        let [a, b] = self.curves;
+        let [g, h] = self.ways;
+        let against = h.map(|x| -x);
+        let price = 4 * (a.degree().max(b.degree()) as u64 + 1);
+        // How far the slice where `V` begins and the one where it ends run back along `g`, and how far
+        // they go along `h`, each its own way.
+        let mut back = [Ivl::from(0.0); 2];
+        let mut aside = [Ivl::from(0.0); 2];
+        for &[lo, hi] in parts {
+            let knots = [a, b].map(|c| c.knot_vector().knots());
+            spend(budget, stop, knots.iter().map(|k| k.len() as u64).sum())?;
+            let mut at = vec![lo, hi];
+            for (c, knots) in self.curves.iter().zip(knots) {
+                let inside: Vec<f64> = (knots.iter().copied())
+                    .filter(|&k| lo < k && k < hi)
+                    .collect();
+                // A knot held as often as this may part the curve.
+                if inside.chunk_by(|x, y| x == y).any(|k| k.len() > c.degree()) {
                     return Ok(false);
                 }
-            } else if halved < HALVINGS && lo < mid && mid < hi {
-                left.push((mid, hi, halved + 1));
-                left.push((lo, mid, halved + 1));
-            } else {
+                at.extend(inside);
+            }
+            at.sort_by(f64::total_cmp);
+            at.dedup();
+            // Between sides with weights the wall's slices are not read.
+            let plain = |&lo: &f64| self.curves.iter().all(|c| unweighted(c, lo));
+            if !at.iter().take(at.len() - 1).all(plain) {
                 return Ok(false);
             }
+            // The pieces still to be read, the next one last.
+            let mut left: Vec<(f64, f64, u32)> = (at.windows(2).rev())
+                .filter_map(|w| Some((*w.first()?, *w.last()?, 0)))
+                .collect();
+            while let Some((lo, hi, halved)) = left.pop() {
+                spend(budget, stop, price)?;
+                let Some([a, s, t, b]) = self.nets_on(lo, hi) else {
+                    return Ok(false);
+                };
+                let one_way = |net: &[[Ivl; 3]], way| steps(net, way).all(Ivl::is_positive);
+                let parted = one_way(&a, against)
+                    && one_way(&s, against)
+                    && one_way(&t, h)
+                    && one_way(&b, h);
+                let runs = [&s, &t].map(|net| {
+                    let most = steps(net, g)
+                        .fold(Ivl::from(0.0), |sum, s| sum + Ivl::from((-s.lo).max(0.0)));
+                    // It runs back by no less than its ends do.
+                    let all = steps(net, g).fold(Ivl::from(0.0), |sum, s| sum + s);
+                    (most, (-all.hi).max(0.0))
+                });
+                let close = runs
+                    .iter()
+                    .all(|(most, least)| most.hi - least <= gap * SLACK);
+                let mid = f64::midpoint(lo, hi);
+                if parted && (close || halved == HALVINGS) {
+                    for (sum, (most, _)) in back.iter_mut().zip(runs) {
+                        *sum = *sum + most;
+                    }
+                    for (sum, (net, way)) in aside.iter_mut().zip([(&s, against), (&t, h)]) {
+                        *sum = steps(net, way).fold(*sum, |sum, s| sum + s);
+                    }
+                    if back.iter().any(|b| b.hi > gap) {
+                        return Ok(false);
+                    }
+                } else if halved < HALVINGS && lo < mid && mid < hi {
+                    left.push((mid, hi, halved + 1));
+                    left.push((lo, mid, halved + 1));
+                } else {
+                    return Ok(false);
+                }
+            }
         }
+        // A slice in `V` runs back one way along `h` no farther than the one end's slice goes that way,
+        // and the other way no farther than the other's.
+        let ([s, t], [i, j]) = (back, aside);
+        let (along, across) = (Ivl::from(s.hi.max(t.hi)), Ivl::from(i.hi.min(j.hi)));
+        Ok((along * along + across * across).sqrt().hi <= gap)
     }
-    Ok(back.hi <= gap)
+
+    /// The Bezier control points over `[lo, hi]`, a piece of one knot span of both, of the first
+    /// section, the slices [`Slices::at`] and the second section, all of one degree.
+    fn nets_on(&self, lo: f64, hi: f64) -> Option<[Vec<[Ivl; 3]>; 4]> {
+        let ([a, b], [on_a, on_b]) = (self.curves, self.nets);
+        let net = |c: &NurbsCurve<3>, on: &[[Ivl; 4]]| -> Option<Vec<[Ivl; 3]>> {
+            let net = enclosed_piece(c.knot_vector(), on, lo, hi)?;
+            Some(net.into_iter().map(|[x, y, z, _]| [x, y, z]).collect())
+        };
+        let (mut a, mut b) = (net(a, on_a)?, net(b, on_b)?);
+        while a.len() < b.len() {
+            a = raised(&a);
+        }
+        while b.len() < a.len() {
+            b = raised(&b);
+        }
+        let [s, t] = self.at.map(|v| {
+            let v = Ivl::from(v);
+            a.iter().zip(&b).map(|(a, b)| mean_of([a, b], v)).collect()
+        });
+        Some([a, s, t, b])
+    }
 }
 
 /// The closed section `p` as one run: its pieces joined at the speed they meet with

@@ -284,6 +284,71 @@ fn a_fold_at_a_joint_with_speed_goes_by_its_depth() {
     }
 }
 
+/// `of` with every point (x, y) moved to (x, y + k x), then turned by `turn` about z and moved by `to`.
+fn sheared(of: &Section, k: f64, turn: f64, to: [f64; 2]) -> Section {
+    let (sin, cos) = (fmath::sin(turn), fmath::cos(turn));
+    let at = |p: Point2| {
+        let (x, y) = (p.x, p.y + k * p.x);
+        Point2::new(cos * x - sin * y + to[0], sin * x + cos * y + to[1])
+    };
+    let segments = (of.segments.iter())
+        .map(|s| match *s {
+            Segment::Cubic { start, c1, c2, end } => Segment::Cubic {
+                start: at(start),
+                c1: at(c1),
+                c2: at(c2),
+                end: at(end),
+            },
+            ref s => Segment::line(at(s.start()), at(s.end())),
+        })
+        .collect();
+    Section::new(of.frame, segments)
+}
+
+/// The same sections sheared: where the wall lies over itself it runs along (1, k), so a fold `b` deep
+/// is one `b sqrt(1 + k^2)` deep there. That length decides, not the one along the x axis, square to
+/// which the two sections part. (A fold 6e-6 along x and 1.34e-5 long was built, with a finding.) For `k`
+/// 1 and 2 the side's control points turn right back on themselves, and the full check reads any fold of
+/// such a net as a flaw: there the refusal stays, however shallow the fold.
+#[test]
+fn a_sheared_fold_goes_by_its_depth_in_space() {
+    let depth = |b: f64, k: f64| b * (1.0 + k * k).sqrt();
+    for k in [0.0, 0.3, -0.8, 1.0, 2.0] {
+        for b in [4.0e-6, 6.0e-6, 9.5e-6, 1.1e-5] {
+            for (first, turn, to) in [
+                (0, 0.0, [0.0, 0.0]),
+                (2, 0.0, [0.0, 0.0]),
+                (0, 0.7, [300.0, -200.0]),
+            ] {
+                let e = with_back(b);
+                let sections = [(0.0, LOW, first), (10.0, HIGH, 0)]
+                    .map(|(z, y, first)| sheared(&section(z, y, e, first, false), k, turn, to));
+                let what = format!("k {k}, {b}, first {first}, turned by {turn}");
+                let got = lofted(&sections);
+                if depth(b, k) < 1e-5 && k < 1.0 {
+                    let body = got.unwrap_or_else(|e| panic!("{what}: {e}"));
+                    let doc = Document::default();
+                    let mut cx = PlainCx::new();
+                    let found = scx_check::check(&body, &mut cx.cx(&doc), Scope::Full).unwrap();
+                    assert!(found.list.is_empty(), "{what}: {found:?}");
+                } else {
+                    let got = got.map(|b| b.faces().count());
+                    let Err(MakeError::Loft(LoftError::Refused(LoftRefusal::WallsFold {
+                        by, ..
+                    }))) = got
+                    else {
+                        panic!("{what}: {got:?}");
+                    };
+                    assert!(
+                        (by - depth(b, k)).abs() < 1e-2 * depth(b, k),
+                        "{what}: {by}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_fold_no_deeper_than_the_resolution_is_built() {
     for b in [1e-9, 1e-7, 1e-6, 5.0e-6, 9.0e-6, 9.99e-6] {

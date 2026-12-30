@@ -123,10 +123,10 @@ fn the_place_and_the_depth_of_a_fold_are_paid_for() {
     let (got, _) = said(&|cx| run(&folded, cx), None);
     let text = got.unwrap_err().to_string();
     assert!(text.contains("fold through themselves"), "{text}");
-    // The 5 sides are walls of their own, sampled at 33 places each, two curves a place. The places
-    // of the fold come on top of that.
+    // The 5 sides are walls of their own, sampled at 33 places each, two curves a place. The halving
+    // towards the fold's two ends and the reading of its depth come on top of that.
     let least = paid("a fold", &|cx| run(&folded, cx));
-    assert!(least > 2 * 33 + 2 * 64, "{least}");
+    assert!(least > 5 * 2 * 33 + 2 * 2 * 40, "{least}");
     // A loft that does not fold pays for its samples.
     let plain = [square(0.0, 20.0), square(10.0, 14.0)];
     assert!(paid("two squares", &|cx| run(&plain, cx)) >= 2 * 33 * 4);
