@@ -1880,15 +1880,15 @@ fn without_corners(
     }
     // A whole body whose faces are pieces of one round surface keeps the edges between them: no two of the
     // new surfaces meet in one, and the face offset carries them.
-    if let Some(asks) = levels(body, faces, request)
-        && pull::in_pieces(body, &asks, &mut scx_local::Meter::new(remaining, cx.stop))
+    if let Some(asks) = &asks
+        && pull::in_pieces(body, asks, &mut scx_local::Meter::new(remaining, cx.stop))
             .map_err(OffsetError::of_move)?
     {
         let prior = remaining.used();
         let made: Done<Moved> = stage(
             cx,
             remaining,
-            |cx| crate::join::offset_faces_by(body, &asks, crate::Join::Extend, cx),
+            |cx| crate::join::offset_faces_by(body, asks, crate::Join::Extend, cx),
             |d| Some(&d.report),
         )?
         .kind();

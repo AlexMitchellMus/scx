@@ -14,12 +14,14 @@ use scx_brep::{Brep, Document, Face, FaceId};
 use scx_local::{DraftAngle, Motion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
-use scx_num::fmath::{acos, atan, powf};
-use scx_num::frame::Frame;
+use scx_num::fmath::{acos, asin, atan, powf};
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 use scx_offset::{Join, OffsetError, direct, draft_faces, offset_faces};
+use scx_planar::{Region, Segment};
 use scx_surface::{Plane, Surface};
 
 fn mm(x: f64) -> Length {
@@ -357,5 +359,49 @@ fn a_net_is_continued_under_a_wall_that_runs_off_it_by_a_hair() {
     let top = at(&b, 2, 14.);
     for by in [4.00002, 4.5] {
         moved_as_nets(&b, top, -by, 6000. + 280. * (4. - by));
+    }
+}
+
+/// t7: a top between a round wall and an upright one, all nets: the wall of radius 10 about the edge
+/// `x = 10` of the foot, the upright one at `x = 6`. They meet `sqrt(84)` over the foot; the top, at 8,
+/// goes up to there and past it by the direct move.
+#[test]
+fn a_top_beside_a_round_net_closes_where_the_walls_meet() {
+    let p = Point2::new;
+    let outer = vec![
+        Segment::line(p(0., 0.), p(6., 0.)),
+        Segment::line(p(6., 0.), p(6., 8.)),
+        Segment::line(p(6., 8.), p(4., 8.)),
+        Segment::arc(p(10., 0.), p(4., 8.), p(0., 0.), Sense::Forward),
+    ];
+    let region = Region::new(outer, vec![], Document::default().resolution()).unwrap();
+    let frame = Frame::new(Point3::ORIGIN, Vec3::new(0., -1., 0.), Vec3::X).unwrap();
+    let span = scx_make::Span::new(mm(0.), mm(20.));
+    let made = run(|cx| scx_make::extrude(&region, &frame, span, cx)).unwrap();
+    let high = 84_f64.sqrt();
+    // Under the arc up to `h`, less the strip from 6 to 10.
+    let section = |h: f64| 0.5 * (h * (100. - h * h).sqrt() + 100. * asin(h / 10.)) - 4. * h;
+    let b = nets(&made.body);
+    let top = at(&b, 2, 8.);
+    moved_as_nets(&b, top, 1., 20. * section(9.));
+    for by in [high - 8., 3.] {
+        for promoted in [true, false] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let name = format!("by {by}, promoted {promoted}, {proofs:?}");
+                let settings = Settings::new()
+                    .with_proofs(proofs)
+                    .with_geometry_promotion_disabled(!promoted);
+                let doc = Document::default();
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let made = direct::move_faces(&b, &[top], Motion::Offset(mm(by)), cx);
+                let made = made.unwrap_or_else(|e| panic!("{name}: {e:?}")).body;
+                let v = sound(&made, &name);
+                let want = 20. * section(high);
+                assert!((v - want).abs() < 1e-6, "{name}: {v} not {want}");
+                assert_eq!(made.faces().len(), 5, "{name}");
+                assert!(promoted || made.faces().all(|f| on_net(&f)), "{name}");
+            }
+        }
     }
 }
