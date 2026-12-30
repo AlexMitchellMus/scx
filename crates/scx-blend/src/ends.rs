@@ -185,7 +185,9 @@ pub enum NoChoice {
     EndsOnFace,
     /// The end is on the open border of a sheet.
     SheetEdge,
-    /// A wall ends the edge, and the opening does not widen behind it to another: the blend ends on that wall.
+    /// A wall ends the edge, the opening does not widen behind it to another, and a run-on straight on into the stock
+    /// behind, at this size, comes out through no outer side: at the side of a window or a pocket. The blend ends
+    /// on that wall. At a step to a wider part, whose own side is an outer one, [`EndStyle::RunOn`] is offered.
     EndsOnWall,
     /// The opening widens behind the wall there, and a blend of this size's kind, or beside turns that have rules of
     /// their own, can't be built on over it. Asked to run on, for the end or for the whole blend, it is refused.
@@ -493,7 +495,8 @@ fn places<'a>(
 }
 
 /// What an end beside `walls` has to choose from (row `PF11166`, Brett D193): where the opening widens behind the
-/// wall there a run-on goes over it, and into a wall it never goes.
+/// wall there a run-on goes over it. At every other wall it goes straight on, as D166 has it, and there is no choice
+/// where that is always refused: a step to a wider part keeps it, a window's side has none (row `PF12622`).
 fn over_opening(
     walls: &crate::insert::AtOpening,
     followed: bool,
@@ -516,10 +519,11 @@ fn over_opening(
             _ => OldRule::Unknown,
         };
     } else if walls.wall && *default != EndsNow::Square && *choice == EndChoice::Offered {
-        *choice = EndChoice::None(match walls.unread {
-            None => NoChoice::EndsOnWall,
-            Some(_) => NoChoice::BehindUnread,
-        });
+        match walls.unread {
+            Some(_) => *choice = EndChoice::None(NoChoice::BehindUnread),
+            None if walls.shut => *choice = EndChoice::None(NoChoice::EndsOnWall),
+            None => {}
+        }
     }
 }
 
