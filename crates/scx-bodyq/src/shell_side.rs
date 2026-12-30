@@ -212,7 +212,9 @@ const RAY_WORK: u64 = 1 << 16;
 /// faces through a point inside it, from either end: the way that stands furthest off the
 /// face's edges. The start is on the side that reaches infinity, and so is all of the ray up
 /// to the first face it meets: the region on that face's near side is the answer. The hits are
-/// certified as [`shell_side`]'s are, so no volume is measured and none need be large enough to
+/// certified as [`shell_side`]'s are. Where the first aim is a spline, one extra ray may
+/// first target a nearby plane, provided there is room for it as well as all the ordinary
+/// rays. The order and the direction are hints only. No volume is measured and none need be large enough to
 /// measure. The first clean one ends it: two of a closed shell never disagree.
 ///
 /// # Errors
@@ -234,6 +236,9 @@ pub fn beyond_shell(
     let mut faces: Vec<_> = s.faces().map(|(f, _)| f).collect();
     faces.sort_unstable_by_key(|f| f.id());
     faces.dedup_by_key(|f| f.id());
+    if let Some(region) = planar_aim(body, shell, b, &faces, budget, stop)? {
+        return Ok(Some(region));
+    }
     let aims = faces.into_iter().filter_map(|f| {
         let uv = f.inner_uv()?;
         Some((
@@ -277,4 +282,73 @@ pub fn shell_box(body: &Brep, shell: ShellId) -> Result<Option<Extent3d>, BodyqE
         b = Some(b.map_or(fb, |b| b.union(fb)));
     }
     Ok(b)
+}
+
+// Look for a supporting planar face before asking a nonlinear ray
+// intersection. Try only an aim the existing search can use. The
+// order and the direction are hints; cast_read still certifies the hit,
+// every intervening face, and all nearby edges and vertices.
+fn planar_aim(
+    body: &Brep,
+    shell: ShellId,
+    bounds: Extent3d,
+    faces: &[scx_brep::Face<'_>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<RegionId>, BodyqError> {
+    use scx_curve::Curve;
+    use scx_surface::Surface;
+    // Reserve every ordinary ray's share even if the probe fails.
+    if budget.remaining() < RAY_WORK * (1 + 2 * AIMS as u64)
+        || !faces.first().is_some_and(|f| {
+            matches!(f.surface(), Surface::Nurbs(n)
+            if n.points().points().len() <= crate::rays::PROBE_LIMIT)
+        })
+    {
+        return Ok(None);
+    }
+    let target = faces
+        .iter()
+        .take(AIMS)
+        .copied()
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+        .min_by_key(|f| {
+            f.uses()
+                .map(|u| match u.edge().shape() {
+                    scx_brep::EdgeShape::Curve {
+                        curve: Curve::Nurbs(n),
+                        ..
+                    } => n.points().len(),
+                    _ => 1,
+                })
+                .fold(0usize, usize::saturating_add)
+        });
+    let Some(f) = target else { return Ok(None) };
+    let Some(uv) = f.inner_uv() else {
+        return Ok(None);
+    };
+    let Some(n) = f.surface().normal(uv, ABOVE) else {
+        return Ok(None);
+    };
+    let p = f.surface().point(uv);
+    let reach = bounds.max_distance_to_point(p) * 1.0625 + 1.;
+    let axis = n.as_vec();
+    let d = if axis.dot(bounds.mid() - p) >= 0. {
+        axis
+    } else {
+        -axis
+    };
+    let start = p - d * reach;
+    if !start.is_finite() || !(reach * 2.).is_finite() || bounds.contains_point(start, 0.0) {
+        return Ok(None);
+    }
+    let mut share = Budget::new(RAY_WORK);
+    let result = crate::rays::cast_aim(body, shell, f.id(), start, d, 2. * reach, &mut share, stop);
+    budget.charge(share.used())?;
+    stop.check()?;
+    match result {
+        Ok(Cast::Clean(Some(region))) => Ok(Some(region)),
+        Ok(_) | Err(BodyqError::Exhausted { .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
