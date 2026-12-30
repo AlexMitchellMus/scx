@@ -1228,3 +1228,60 @@ fn a_patch_is_refused_where_something_stands_in_the_hole() {
         }
     }
 }
+
+/// A sheet that stands on the flat one goes on standing there. Where it also stands over the hole the patch
+/// fills, on a foot of its own or on one that runs on over the rim, that is a new contact: refused by name.
+#[test]
+fn a_sheet_standing_on_the_flat_one_stays_only_where_it_stood() {
+    let d = Document::default();
+    let ring = holed(&Frame::WORLD, false, &d);
+    let up = Frame::new(Point3::new(0., 10., 0.), -Vec3::Y, Vec3::X).unwrap();
+    // On two feet, from `x[0]` to `x[1]` at height `a` and from `x[2]` to `x[3]` at height `b`.
+    let feet = |x: [f64; 4], a: f64, b: f64| {
+        let [k, l, m, n] = x;
+        vec![
+            [k, a],
+            [l, a],
+            [l, 3.],
+            [m, 3.],
+            [m, b],
+            [n, b],
+            [n, 5.],
+            [k, 5.],
+        ]
+    };
+    let two = [1., 2., 8., 12.];
+    let cases = [
+        (feet(two, 0., 0.), Some([8., 12.])),
+        (feet(two, 1., 0.), Some([8., 12.])),
+        (feet(two, 0., -1.), Some([8., 12.])),
+        (feet(two, 0., 1.), None),
+        (feet([1., 2., 16., 18.], 0., 0.), None),
+        (vec![[2., 0.], [8., 0.], [8., 3.], [2., 3.]], Some([5., 8.])),
+    ];
+    for (at, refused) in cases {
+        let at: Vec<_> = at.iter().map(|&[x, z]| Point2::new(x, z)).collect();
+        let ends = at.iter().zip(at.iter().cycle().skip(1));
+        let sides = ends.map(|(a, b)| Segment::line(*a, *b)).collect();
+        let stand = Region::new(sides, vec![], d.resolution()).unwrap();
+        let stand = with_cx(&d, |cx| scx_make::sheet(&[stand], &up, cx)).unwrap();
+        let both = scx_brep::compound(&[&ring, &stand.body], &d).unwrap().0;
+        let rim = rim_of(&both, &Frame::WORLD, 0., 20.);
+        assert_eq!(rim.len(), 4);
+        for c in [Continuity::G0, Continuity::G1, Continuity::G2] {
+            let made = picked(&both, &rim, c);
+            let Some([from, to]) = refused else {
+                let made = made.unwrap().done.body;
+                assert_eq!(made.faces().len(), 2, "{c:?} {at:?}");
+                continue;
+            };
+            let e = made.unwrap_err();
+            let RepairError::Cause(RepairCause::Patch(PatchCause::Obstructed { at: p, .. })) = &e
+            else {
+                panic!("{c:?} {at:?}: {e:?}")
+            };
+            let p = p.unwrap();
+            assert!(p.x > from - 1e-5 && p.x < to + 1e-5, "{c:?} {at:?}: {p:?}");
+        }
+    }
+}

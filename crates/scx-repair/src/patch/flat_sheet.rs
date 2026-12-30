@@ -9,8 +9,9 @@
 //!
 //! **What stands in the way.** The patch fills holes that were open, and other material of the body can
 //! stand in one: another sheet, a post, the end of a solid in the same plane. The patch is held against
-//! every kept face its box meets, and where one crosses it, or meets it anew, or that is not decided, the
-//! patch is refused ([`PatchCause::Obstructed`]).
+//! every kept face its box meets, and where one crosses or touches it, or that is not decided, the
+//! patch is refused ([`PatchCause::Obstructed`]). Only a face that touched the sheet before may go on
+//! touching it there, where it is proved clear of every hole that the patch fills.
 //!
 //! **Outline or hole.** The one rim of a flat sheet is its outline. Of several the loop's area tells, by
 //! its proved sign: about the face it is a loop of, or else about the sheet's plane. Where neither can
@@ -36,7 +37,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface, plane_bound};
 
 use super::{
-    Fail, Fill, Placed, Run, STATIONS, defect, holed, pcurve_fail, plane_of, raise_to, sides_of,
+    Fail, Fill, Placed, Raise, Run, STATIONS, defect, holed, loops, pcurve_fail, plane_of,
+    raise_to, sides_of,
 };
 use crate::error::{PatchCause, RepairCause, RepairDefect, RepairError};
 
@@ -393,6 +395,20 @@ fn is_outline(
     meter.is_outer(&made.surface, lone)
 }
 
+/// Raises each edge of `projected` that stands farther off the plane than it says to that.
+fn raise(
+    draft: &mut Draft,
+    projected: &[scx_brep::Projected],
+    doc: Document,
+) -> Result<Vec<Raise>, Fail> {
+    let mut raised = Vec::new();
+    for p in projected {
+        let at = Entity::Edge(p.edge);
+        raise_to(draft, at, p.gap.upper(), doc.resolution(), &mut raised)?;
+    }
+    Ok(raised)
+}
+
 impl Sheet {
     /// The body without the sheet, its outline left with no face.
     pub fn taken_off(&self, body: &Brep) -> Result<Draft, RepairError> {
@@ -412,8 +428,9 @@ impl Sheet {
 
     /// Whether the patch `fill` of `made` is clear of all that `body` keeps beside the sheet.
     ///
-    /// A face that crosses the patch stands in its way, and one that touches it anew. One that touched the
-    /// sheet before, as a sheet laid against its outline does, may go on touching it.
+    /// A face that crosses or touches the patch stands in its way. One that touched the sheet before, as a
+    /// sheet laid against its outline does, may go on touching it there: it is clear of all that the patch
+    /// covers anew, the holes with their rims.
     ///
     /// # Errors
     ///
@@ -422,8 +439,8 @@ impl Sheet {
     pub fn clear(
         &self,
         body: &Brep,
-        made: &Brep,
-        fill: FaceId,
+        (made, fill): (&Brep, FaceId),
+        doc: Document,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), RepairError> {
@@ -448,13 +465,24 @@ impl Sheet {
         };
         let mut beside = pairs(made, fill, &mut Meter { budget, stop })?;
         beside.retain(|&g| g != fill);
-        for (face, at, crosses) in asked(made, fill, beside, budget)? {
-            if !crosses {
+        // The holes filled, made once a face asks for them.
+        let mut filled = None;
+        for (face, mut at, crosses) in asked(made, fill, beside, budget)? {
+            if !crosses && at.is_some() {
                 let mut before = pairs(body, face, &mut Meter { budget, stop })?;
                 before.retain(|g| self.faces.contains(g));
                 let before = asked(body, face, before, budget)?;
                 if before.iter().any(|(_, at, _)| at.is_some()) {
-                    continue;
+                    if filled.is_none() {
+                        filled = Some(self.holes_filled(body, doc, budget, stop)?);
+                    }
+                    if let Some(Some((on, holes))) = &filled {
+                        let anew = asked(on, face, holes.clone(), budget)?;
+                        let Some(first) = anew.first() else {
+                            continue;
+                        };
+                        at = first.1;
+                    }
                 }
             }
             let edges = self.outline.iter().map(|r| r.edge).collect();
@@ -462,6 +490,48 @@ impl Sheet {
             return Err(RepairError::Cause(RepairCause::Patch(cause)));
         }
         Ok(())
+    }
+
+    /// `body` with a face on the sheet's plane in each hole of the sheet, and those faces: what the patch
+    /// covers and the sheet did not. `None` where one cannot be made.
+    fn holes_filled(
+        &self,
+        body: &Brep,
+        doc: Document,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(Brep, Vec<FaceId>)>, RepairError> {
+        let bug = || RepairError::Defect(RepairDefect::Draft);
+        let mut meter = Meter { budget, stop };
+        let (mut open, mut within) = (Vec::new(), self.within);
+        for &e in &self.edges {
+            meter.pay(1)?;
+            let edge = body.edge(e).ok_or_else(bug)?;
+            if edge.fins().nth(1).is_none() {
+                open.push(e);
+                if let Some(own) = edge.accuracy() {
+                    within = Length::from_mm(within.mm().max(own.acc.length().mm()));
+                }
+            }
+        }
+        let mut draft = body.edit();
+        let mut holes = Vec::new();
+        for hole in loops(body, &open)? {
+            let Ok(hole) = hole else { return Ok(None) };
+            meter.pay(1 + hole.len() as u64)?;
+            let made = self
+                .face_on(&hole, within, &mut draft, doc, meter.budget, stop)
+                .and_then(|(face, projected)| {
+                    raise(&mut draft, &projected, doc)?;
+                    Ok(face)
+                });
+            match made {
+                Ok(face) => holes.push(face),
+                Err(Fail::Error(e)) => return Err(e),
+                Err(Fail::Item(_)) => return Ok(None),
+            }
+        }
+        Ok(draft.finish(&doc).ok().map(|(b, _)| (b, holes)))
     }
 
     /// The patch in `draft`: the sheet's plane inside its outline.
@@ -472,7 +542,20 @@ impl Sheet {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(FaceId, Vec<scx_brep::Projected>), Fail> {
-        let uses = self.outline.iter();
+        self.face_on(&self.outline, self.within, draft, doc, budget, stop)
+    }
+
+    /// The sheet's plane inside the loop `runs`, whose edges stand off it by no more than `within`.
+    fn face_on(
+        &self,
+        runs: &[Run],
+        within: Length,
+        draft: &mut Draft,
+        doc: Document,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(FaceId, Vec<scx_brep::Projected>), Fail> {
+        let uses = runs.iter();
         // A placeholder the writer replaces.
         let uses =
             uses.map(|r| EdgeUse::new(r.edge, r.sense, UseGeom::Point(Point2::new(0.0, 0.0))));
@@ -482,9 +565,9 @@ impl Sheet {
             vec![LoopRecord::new(uses.collect())],
         );
         let face = draft.add_face(face).map_err(|_| defect())?;
-        let edges: Vec<EdgeId> = self.outline.iter().map(|r| r.edge).collect();
+        let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
         let projected = draft
-            .write_pcurves_projecting(face, &doc, self.within, budget, stop)
+            .write_pcurves_projecting(face, &doc, within, budget, stop)
             .map_err(|cause| pcurve_fail(stop, &edges, cause))?;
         Ok((face, projected))
     }
@@ -504,11 +587,7 @@ impl Sheet {
             .charge(1)
             .map_err(|_| Fail::Error(RepairError::Exhausted { item: 0, work: 0 }))?;
         let (face, projected) = self.face_in(draft, doc, budget, stop)?;
-        let mut raised = Vec::new();
-        for p in projected {
-            let at = Entity::Edge(p.edge);
-            raise_to(draft, at, p.gap.upper(), doc.resolution(), &mut raised)?;
-        }
+        let raised = raise(draft, &projected, doc)?;
         Ok(Placed {
             fill: Fill::Plane,
             faces: vec![face],
@@ -559,7 +638,7 @@ mod tests {
                 };
                 let ids = |x: f64| b.edges().filter(move |e| near(e, x)).map(|e| e.id());
                 let rim: Vec<EdgeId> = ids(10.).collect();
-                let hole = super::super::loops(b, &rim).unwrap().remove(0).unwrap();
+                let hole = loops(b, &rim).unwrap().remove(0).unwrap();
                 let gone: BTreeSet<EdgeId> = ids(5.).collect();
                 let mut budget = Budget::new(limit);
                 let mut meter = Meter {

@@ -987,7 +987,7 @@ fn patch(
     };
     if let Host::Flat(sheet) = host {
         for &fill in placed.iter().flat_map(|(_, _, p)| &p.faces) {
-            sheet.clear(body, &result, fill, &mut budget, cx.stop)?;
+            sheet.clear(body, (&result, fill), *cx.doc, &mut budget, cx.stop)?;
         }
     }
     // The caps' raises come first: they are made before the closing stitch's.
