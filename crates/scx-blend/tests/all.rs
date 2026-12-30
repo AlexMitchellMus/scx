@@ -43,6 +43,7 @@ mod between_touching_beside;
 mod bevel_split_ends;
 mod blend_end_over_two_faces;
 mod blend_ends;
+mod blend_ends_on_cone;
 mod blend_under_plate;
 mod blob_rim_knots;
 mod bore_across_corner;
