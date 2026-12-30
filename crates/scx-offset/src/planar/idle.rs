@@ -542,7 +542,6 @@ mod tests {
             joined: BTreeMap::new(),
             welded: None,
             swept: Vec::new(),
-            past_slope: false,
             ways: Vec::new(),
             given: None,
             over: Vec::new(),

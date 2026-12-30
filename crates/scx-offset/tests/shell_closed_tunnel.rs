@@ -285,3 +285,37 @@ fn a_slot_s_corner_past_the_side_of_a_shallower_one_is_shelled() {
         });
     }
 }
+
+/// A ledge of a block asked open, and two pockets that run into one another at an angle beside it. The filling of
+/// the pockets grows with its cap standing, in stages; one of its corners runs along a slope that cuts a rim, and
+/// an edge elsewhere has turned round, which takes nothing from it (once refused for that).
+#[test]
+fn a_filling_whose_corner_runs_along_a_slope_is_grown_in_stages() {
+    let pocket = |b: &Brep, [x, y, long, wide, turn, floor]: [f64; 6]| {
+        let (sin, cos) = scx_num::fmath::sincosd(turn);
+        let (l, w) = (0.5 * long, 0.5 * wide);
+        let at = Point3::new(x - cos * l + sin * w, y - sin * l - cos * w, floor);
+        let at = Frame::new(at, Vec3::Z, Vec3::new(cos, sin, 0.)).unwrap();
+        let size = [long, wide, 29. - floor].map(Length::from_mm);
+        run(Proofs::Prove, |cx| {
+            let tool = scx_make::block(&at, size, cx).unwrap().body;
+            boolean(b, &tool, BooleanOp::Subtract, cx).unwrap().body
+        })
+    };
+    let b = with(
+        &block([[0., 30.], [0., 24.], [0., 20.]]),
+        [[20., 50.], [-18., 42.], [18., 29.]],
+        BooleanOp::Subtract,
+    );
+    let b = pocket(&b, [17., 14., 10., 2., 45., 12.]);
+    let b = pocket(&b, [22., 13., 8., 3., 105., 8.]);
+    each(&b, &on(&b, 2, 18.), -2.5, |made| {
+        let made = made.unwrap();
+        // the same as before the stages, and with them
+        assert!(
+            (volume(&made) - 8128.653_945).abs() < 1e-5,
+            "{}",
+            volume(&made)
+        );
+    });
+}
