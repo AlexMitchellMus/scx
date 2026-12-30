@@ -1,0 +1,306 @@
+// Written for solidcorex. Apache-2.0.
+//! One picked piece of an edge a bore or a groove parts, chamfered by two lengths (row `PF11976`): the
+//! chamfer ends on the opening's wall and beside it in one flat face, as an equal one does (row
+//! `PF7443`), and the pieces nobody picked stay sharp.
+//!
+//! A block 60 x 30 x 20 with a bore of radius 6 down through it, its axis 2 inside the front: the front's
+//! top edge is in two. A chamfer that takes `x` of the top and `z` of the front has `z (1 - s / x)` of the
+//! front's height at `s` inside it. A line along the edge there runs to the bore's axis' plane, less
+//! `sqrt(36 - (s - 2)^2)` where it meets the bore. With `s = 2 + 6 sin t` the integral of the second part is smooth
+//! in `t` and taken by Simpson's rule.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use scx_blend::{BesideWhy, BlendAsk, Blended, Chamfer, InsertError, Size};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
+use scx_num::fmath;
+use scx_surface::blend::Section;
+
+use crate::sc::{block, cut, edge_at, frame, mm, sound, vol, with_cx};
+
+const MODES: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
+const LEFT: [f64; 3] = [10.0, 0.0, 20.0];
+const RIGHT: [f64; 3] = [50.0, 0.0, 20.0];
+
+/// A bore of radius 6 down at `x`, 2 inside the front, from `floor` up.
+fn bored(body: &Brep, x: f64, floor: f64, seam: f64) -> Brep {
+    let to = [fmath::cos(seam), fmath::sin(seam), 0.0];
+    let at = frame([x, 2.0, floor], [0.0, 0.0, 1.0], to);
+    let bore = with_cx(|cx| scx_make::cylinder(&at, mm(6.0), mm(60.0), cx).unwrap().body);
+    cut(body, &bore)
+}
+
+fn plain() -> Brep {
+    block([0.0; 3], [60.0, 30.0, 20.0])
+}
+
+/// The edge's top face, or its front.
+fn face(body: &Brep, e: EdgeId, top: bool) -> FaceId {
+    let mut faces = body.edge(e).unwrap().fins().map(|f| f.face);
+    let level = |f: FaceId| {
+        let uses = body.face(f).unwrap().loops().flat_map(scx_brep::Loop::uses);
+        let ends = uses.flat_map(|u| u.edge().ends());
+        ends.into_iter()
+            .all(|v| (body.vertex(v).unwrap().point().z - 20.0).abs() < 1e-9)
+    };
+    faces.find(|f| level(*f) == top).unwrap()
+}
+
+fn chamfered(
+    body: &Brep,
+    at: [f64; 3],
+    size: impl Fn(FaceId) -> Chamfer,
+    top: bool,
+    proofs: Proofs,
+) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let edge = edge_at(body, at);
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Chamfer(size(face(body, edge, top))),
+        section: Section::Chord,
+    };
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_blend::blend(body, &[ask], &mut cx)
+}
+
+/// What a bore takes of the chamfer's prism on one side of its axis (the module docs).
+fn beside(x: f64, z: f64) -> f64 {
+    let angle = |s: f64| fmath::asin(((s - 2.0) / 6.0).clamp(-1.0, 1.0));
+    let (a, b) = (angle(0.0), angle(x));
+    let f = |t: f64| {
+        let c = 6.0 * fmath::cos(t);
+        z * (1.0 - (2.0 + 6.0 * fmath::sin(t)) / x) * c * c
+    };
+    let n = 2000;
+    let h = (b - a) / f64::from(n);
+    let sum: f64 = (1..n)
+        .map(|i| f(a + h * f64::from(i)) * if i % 2 == 1 { 4.0 } else { 2.0 })
+        .sum();
+    (f(a) + f(b) + sum) * h / 3.0
+}
+
+/// The chamfer takes `length` of its prism less what `bores` bores take, and is sound.
+fn takes(case: &str, body: &Brep, done: &Blended, [x, z]: [f64; 2], (length, bores): (f64, f64)) {
+    sound(case, &done.done.body);
+    let truth = 0.5 * x * z * length - bores * beside(x, z);
+    let took = vol(body) - vol(&done.done.body);
+    assert!((took - truth).abs() < 1e-6, "{case}: {took}, not {truth}");
+}
+
+/// The chamfer [`takes`] what it should, and leaves the edge at `other` as it was.
+fn right(
+    case: &str,
+    body: &Brep,
+    done: &Blended,
+    [x, z]: [f64; 2],
+    (length, bores): (f64, f64),
+    other: [f64; 3],
+) {
+    takes(case, body, done, [x, z], (length, bores));
+    let kept = done.done.changes.edges.kept(edge_at(body, other));
+    let [still] = kept[..] else {
+        panic!("{case}: the other piece is no longer one edge");
+    };
+    assert_eq!(still, edge_at(&done.done.body, other), "{case}");
+}
+
+/// Two distances either way round, a distance and an angle from either face, and two offsets, each past
+/// the bore (8 deep on the edge) or within it, from either piece, wherever the bore's seam lies. Before,
+/// each past the bore took both pieces and said nothing.
+#[test]
+fn a_chamfer_of_two_lengths_on_one_piece_stays_on_it() {
+    // how far the chamfer runs along the top and down the front
+    let pair = |first: f64, second: f64| {
+        move |along| Chamfer::Distances {
+            first: mm(first),
+            second: mm(second),
+            along,
+        }
+    };
+    for seam in [0.0, 0.6131, 1.5, 3.0] {
+        let body = bored(&plain(), 30.0, -1.0, seam);
+        for proofs in MODES {
+            for (at, other) in [(LEFT, RIGHT), (RIGHT, LEFT)] {
+                for [a, b] in [[4.0, 5.0], [10.0, 12.0], [12.0, 9.0]] {
+                    let case = format!("{a} {b} at {}, seam {seam}, {proofs:?}", at[0]);
+                    let done = chamfered(&body, at, pair(a, b), true, proofs).unwrap();
+                    right(&case, &body, &done, [a, b], (30.0, 1.0), other);
+                    let done = chamfered(&body, at, pair(a, b), false, proofs).unwrap();
+                    right(&case, &body, &done, [b, a], (30.0, 1.0), other);
+                }
+            }
+        }
+    }
+    let body = bored(&plain(), 30.0, -1.0, 0.6131);
+    let angle = fmath::atan(1.25);
+    for proofs in MODES {
+        let at_angle = |along| Chamfer::DistanceAngle {
+            distance: mm(10.0),
+            angle,
+            along,
+        };
+        let done = chamfered(&body, LEFT, at_angle, true, proofs).unwrap();
+        right(
+            "angle to the top",
+            &body,
+            &done,
+            [10.0, 12.5],
+            (30.0, 1.0),
+            RIGHT,
+        );
+        let done = chamfered(&body, RIGHT, at_angle, false, proofs).unwrap();
+        right(
+            "angle to the front",
+            &body,
+            &done,
+            [12.5, 10.0],
+            (30.0, 1.0),
+            LEFT,
+        );
+        // square faces: the point 10 off the top and 12 off the front has its feet 12 along the top
+        let offsets = |along| Chamfer::Offsets {
+            first: mm(10.0),
+            second: mm(12.0),
+            along,
+        };
+        let done = chamfered(&body, LEFT, offsets, true, proofs).unwrap();
+        right("offsets", &body, &done, [12.0, 10.0], (30.0, 1.0), RIGHT);
+    }
+}
+
+/// Where the edge `e` of `body` ends, along the block.
+fn span(body: &Brep, e: EdgeId) -> Vec<f64> {
+    let ends = body.edge(e).unwrap().ends();
+    let mut along: Vec<f64> = (ends.into_iter())
+        .map(|v| body.vertex(v).unwrap().point().x)
+        .collect();
+    along.sort_by(f64::total_cmp);
+    along
+}
+
+/// The middle one of three pieces, and a body whose every face is a net.
+///
+/// The changes of the middle one name the left piece too as a place of the right one, for an equal
+/// chamfer as well: filling the two bores makes the three pieces one edge. So each other piece is only
+/// asked to be among the places the changes give, between the ends it had.
+#[test]
+fn the_middle_piece_and_a_copy_in_nets_are_chamfered_alone_too() {
+    let two = |along| Chamfer::Distances {
+        first: mm(10.0),
+        second: mm(12.0),
+        along,
+    };
+    let body = bored(&bored(&plain(), 15.0, -1.0, 0.0), 45.0, -1.0, 0.0);
+    for proofs in MODES {
+        let done = chamfered(&body, [30.0, 0.0, 20.0], two, true, proofs).unwrap();
+        takes("middle", &body, &done, [10.0, 12.0], (30.0, 2.0));
+        for other in [[3.0, 0.0, 20.0], [57.0, 0.0, 20.0]] {
+            let was = edge_at(&body, other);
+            let there = edge_at(&done.done.body, other);
+            assert!(done.done.changes.edges.kept(was).contains(&there));
+            let (before, after) = (span(&body, was), span(&done.done.body, there));
+            let same = before.iter().zip(&after).all(|(a, b)| (a - b).abs() < 1e-9);
+            assert!(same, "{before:?}, now {after:?}");
+        }
+    }
+    let body = bored(&plain(), 30.0, -1.0, 0.0);
+    let nets = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let done = chamfered(&nets, LEFT, two, true, Proofs::Sample).unwrap();
+    let took = vol(&nets) - vol(&done.done.body);
+    let truth = 0.5 * 10.0 * 12.0 * 30.0 - beside(10.0, 12.0);
+    assert!((took - truth).abs() < 1e-4, "nets: {took}, not {truth}");
+}
+
+/// A block 15 x 12 x 10, a bore of radius 2.125 down at 5 along it and 1 inside the front, to `floor`:
+/// the volumes of a chamfer on the piece left of it, each the integral of its height over the length left,
+/// `5 - sqrt(2.125^2 - (s - 1)^2)`, worked out by hand and apart from any kernel.
+///
+/// 2.5 by 9 stays within the bore's width and runs past its floor, 6 deep: no filling is needed, and its
+/// end is the bore's cylinder carried down. Nothing is cut out under the bore.
+#[test]
+fn a_chamfer_within_the_bores_width_ends_on_the_wall_carried_down() {
+    let plain = block([0.0; 3], [15.0, 12.0, 10.0]);
+    for (floor, x, z, truth) in [
+        (4.0, 2.5, 9.0, 33.381_058_870),
+        (4.0, 2.5, 6.0, 22.254_039_247),
+        (-1.0, 5.0, 6.0, 50.803_301_035),
+    ] {
+        let at = frame([5.0, 1.0, floor], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let bore = with_cx(|cx| {
+            scx_make::cylinder(&at, mm(2.125), mm(20.0), cx)
+                .unwrap()
+                .body
+        });
+        let body = cut(&plain, &bore);
+        let edge = edge_at(&body, [1.0, 0.0, 10.0]);
+        let top = body.edge(edge).unwrap().fins().map(|f| f.face).find(|f| {
+            let uses = body
+                .face(*f)
+                .unwrap()
+                .loops()
+                .flat_map(scx_brep::Loop::uses);
+            uses.flat_map(|u| u.edge().ends())
+                .all(|v| (body.vertex(v).unwrap().point().z - 10.0).abs() < 1e-9)
+        });
+        for proofs in MODES {
+            let case = format!("{x} by {z}, floor {floor}, {proofs:?}");
+            let ask = BlendAsk {
+                edges: vec![edge],
+                size: Size::Chamfer(Chamfer::Distances {
+                    first: mm(x),
+                    second: mm(z),
+                    along: top.unwrap(),
+                }),
+                section: Section::Chord,
+            };
+            let settings = Settings::new().with_proofs(proofs);
+            let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = scx_blend::blend(&body, &[ask], &mut cx).unwrap();
+            sound(&case, &done.done.body);
+            let took = vol(&body) - vol(&done.done.body);
+            assert!((took - truth).abs() < 1e-6, "{case}: {took}, not {truth}");
+        }
+    }
+}
+
+/// Past the floor of a bore 9 deep the chamfer is refused, naming the larger of the two lengths that
+/// stays on the wall, the other in proportion: a hair under that pair builds.
+#[test]
+fn past_the_bores_floor_the_largest_pair_is_named() {
+    let body = bored(&plain(), 30.0, 11.0, 0.0);
+    let two = |k: f64| {
+        move |along| Chamfer::Distances {
+            first: mm(10.0 * k),
+            second: mm(12.0 * k),
+            along,
+        }
+    };
+    for proofs in MODES {
+        let refused = chamfered(&body, LEFT, two(1.0), true, proofs).map(|_| ());
+        let Err(InsertError::BesideOpening {
+            why: BesideWhy::WallEnds { fits },
+            ..
+        }) = refused
+        else {
+            panic!("{proofs:?}: {refused:?}");
+        };
+        assert!((fits.mm() - 9.0).abs() < 1e-3, "{proofs:?}: {}", fits.mm());
+        let k = 0.999 * fits.mm() / 12.0;
+        let done = chamfered(&body, LEFT, two(k), true, proofs).unwrap();
+        right(
+            "the pair named",
+            &body,
+            &done,
+            [10.0 * k, 12.0 * k],
+            (30.0, 1.0),
+            RIGHT,
+        );
+    }
+}

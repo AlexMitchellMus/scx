@@ -49,13 +49,13 @@ use scx_surface::Surface;
 
 use super::{
     Columns, FIND, MARGIN, Made, Meter, Opened, PastOpening, Quadric, Support, alike, built,
-    columns, constant, end_onward, faces_at, faces_of, free_ends, opened_at, plan_over_at,
+    columns, constant, end_onward, faces_at, faces_of, free_ends, opened_at, pay, plan_over_at,
     slot::Slot, support,
 };
 use crate::carry_on::{failed, stopped, stops};
 use crate::insert::{Blended, InsertError};
 use crate::plan::{Character, character};
-use crate::{Bend, BlendAsk, BlendOptions, Size};
+use crate::{Bend, BlendAsk, BlendOptions, Chamfer, Size};
 
 /// Why the end beside an opening is not built ([`InsertError::BesideOpening`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -69,10 +69,12 @@ pub enum BesideWhy {
     /// The flat end would lie past the piece beyond the opening, or before the picked one.
     PastThePart,
     /// The blend reaches past the wall's own end: a floor there, or another wall that the same
-    /// plane does not halve. The largest size (a radius, a chord or a chamfer's distance) that
-    /// stays on the wall.
+    /// plane does not halve.
     WallEnds {
-        /// That size.
+        /// The largest size whose section stays on the first wall, measured as the request's own: a
+        /// radius, a chord or a chamfer's distance; for two distances or two offsets the larger one
+        /// given, both scaled together; for a distance and an angle the distance on the named face, the
+        /// angle kept. It is that wall's limit, no promise that every later step builds.
         fits: Length,
     },
     /// Something of the part stands in the opening.
@@ -143,6 +145,8 @@ pub(crate) struct LoneEnd {
     /// The edge's two faces cut square to it, and its bend.
     sides: [Side; 2],
     bend: Bend,
+    /// What sets the section's feet, and the size's reach.
+    size: (Feet, f64),
     /// Whether the opening is filled first: a flat wall carried on needs none.
     fill: bool,
     /// How near two places about this opening are one ([`allowance`]).
@@ -312,10 +316,12 @@ impl Side {
     }
 }
 
-/// The centre of the ball of radius `r` that touches both sides near the edge, on the material's
-/// side of them (`bend` convex) or off it: Newton's steps from the flat sides' answer.
-fn ball(sides: &[Side; 2], e: Vec3, r: f64, bend: Bend) -> Option<Vec3> {
-    let at = if bend == Bend::Convex { -r } else { r };
+/// The point near the edge that stands `off` each side, on the material's side of them (`bend`
+/// convex) or off it: the centre of a ball that touches both, where the two are one length. Newton's
+/// steps from the flat sides' answer.
+fn stands_off(sides: &[Side; 2], e: Vec3, off: [f64; 2], bend: Bend) -> Option<Vec3> {
+    let [a0, a1] = off.map(|r| if bend == Bend::Convex { -r } else { r });
+    let r = off[0].abs().max(off[1].abs());
     let [s0, s1] = sides;
     let (n0, n1) = (s0.out(Vec3::ZERO)?, s1.out(Vec3::ZERO)?);
     // the point at distances `a`, `b` along the normals `n`, `m`
@@ -324,11 +330,11 @@ fn ball(sides: &[Side; 2], e: Vec3, r: f64, bend: Bend) -> Option<Vec3> {
         let q = (m.cross(e) * a + e.cross(n) * b) * (1.0 / det);
         (q.x.is_finite() && q.y.is_finite() && q.z.is_finite()).then_some(q)
     };
-    let mut q = meet(n0, at, n1, at)?;
+    let mut q = meet(n0, a0, n1, a1)?;
     for _ in 0..50 {
         let (f0, f1) = (s0.foot(q)?, s1.foot(q)?);
         let (m0, m1) = (s0.out(f0)?, s1.out(f1)?);
-        let (d0, d1) = (at - (q - f0).dot(m0), at - (q - f1).dot(m1));
+        let (d0, d1) = (a0 - (q - f0).dot(m0), a1 - (q - f1).dot(m1));
         q += meet(m0, d0, m1, d1)?;
         if d0.abs().max(d1.abs()) <= 1e-13 * r {
             return Some(q);
@@ -337,41 +343,151 @@ fn ball(sides: &[Side; 2], e: Vec3, r: f64, bend: Bend) -> Option<Vec3> {
     None
 }
 
-/// The corners of a polygon that holds the section of the blend of `size` (its `reach`) along
-/// `e`: the edge, the rails, and on a curved side the point where its tangents at the edge and at
+/// What sets the two feet of a blend's section on the sides of its edge, the same all along it: the
+/// lengths of its size as shares of the size's reach, in the order of the sides.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Feet {
+    /// The feet of the point that stands these off the sides: a ball's centre, or the point a
+    /// chamfer by its offsets, or a conic between two distances, is held by.
+    Off([f64; 2]),
+    /// Each foot the chord of this length from the edge, along its side.
+    Along([f64; 2]),
+    /// Equally far from the edge, the reach between them.
+    Apart,
+    /// The foot on side `on` the reach from the edge, along that side; the other where the line that
+    /// leaves it at `angle` to that side, seen from the edge, meets the other side.
+    Angled { angle: f64, on: usize },
+}
+
+impl Feet {
+    /// The feet of `ask` at its edge `edge` along `e`, whose faces `faces` have the sides `sides`, and
+    /// the reach: a radius, a chord, a chamfer's distance or the larger of its two. `None` for a size
+    /// that varies, and one that gives no section there: the blend itself says why.
+    pub(super) fn of(
+        ask: &BlendAsk,
+        edge: EdgeId,
+        faces: [FaceId; 2],
+        sides: &[Side; 2],
+    ) -> Option<(Self, f64)> {
+        if let Some(reach) = constant(&ask.size) {
+            let feet = match ask.size {
+                Size::Radius(_) => Self::Off([1.0; 2]),
+                Size::ChordWidth(_) => Self::Apart,
+                _ => Self::Along([1.0; 2]),
+            };
+            return Some((feet, reach));
+        }
+        let Size::Chamfer(chamfer) = ask.size else {
+            return None;
+        };
+        let reach = match chamfer {
+            Chamfer::Equal(d) | Chamfer::DistanceAngle { distance: d, .. } => d.mm(),
+            Chamfer::Distances { first, second, .. } | Chamfer::Offsets { first, second, .. } => {
+                first.mm().max(second.mm())
+            }
+        };
+        let [d0, d1] = into(sides, Bend::Concave)?;
+        let wedge = fmath::atan2(d0.cross(d1).length(), d0.dot(d1));
+        // read for its errors too: a size that gives none is the blend's to refuse
+        let at = ask.size.at_wedge(edge, faces, wedge, ask.section).ok()?;
+        let share = |lengths: [f64; 2]| lengths.map(|l| l / reach);
+        let feet = match chamfer {
+            _ if !ask.size.held_law(ask.section) => Self::Off(share(at.offsets)),
+            Chamfer::DistanceAngle { angle, along, .. } => Self::Angled {
+                angle,
+                on: usize::from(faces[0] != along),
+            },
+            _ => Self::Along(share(at.setbacks)),
+        };
+        Some((feet, reach))
+    }
+}
+
+/// How far the blend of `size` reaches, about whose section `about` stands: at an angle its other foot
+/// may lie many times its distance off.
+fn widest((feet, reach): (Feet, f64), about: &[Vec3]) -> f64 {
+    match feet {
+        Feet::Angled { .. } => about.iter().map(|c| c.length()).fold(reach, f64::max),
+        _ => reach,
+    }
+}
+
+/// The directions from the edge into each side, square to the edge.
+fn into(sides: &[Side; 2], bend: Bend) -> Option<[Vec3; 2]> {
+    let (n0, n1) = (sides[0].out(Vec3::ZERO)?, sides[1].out(Vec3::ZERO)?);
+    let away = if bend == Bend::Convex { -1.0 } else { 1.0 };
+    let into = |n: Vec3, m: Vec3| -> Option<Vec3> {
+        Some(Vec3::from((m - n * m.dot(n)).normalized()?) * away)
+    };
+    Some([into(n0, n1)?, into(n1, n0)?])
+}
+
+/// The point of `side` the chord `back` from the edge, `d` the way into the side there: a curved side's
+/// rail lies the same way along it.
+fn along(side: &Side, d: Vec3, back: f64) -> Option<Vec3> {
+    match *side {
+        Side::Flat(_) => Some(d * back),
+        Side::Arc(c, r, _) => {
+            let turn = 2.0 * fmath::asin((0.5 * back / r).min(1.0));
+            let out: Vec3 = (-c).normalized()?.into();
+            Some(c + (out * fmath::cos(turn) + d * fmath::sin(turn)) * r)
+        }
+    }
+}
+
+/// Where the line from the foot `from` on the side `near` first meets the side `far`, leaving `near` at
+/// `angle` to its tangent there toward the edge, into the blend.
+fn across_at([near, far]: [&Side; 2], from: Vec3, angle: f64, bend: Bend) -> Option<Vec3> {
+    let n = near.out(from)?;
+    let back: Vec3 = (n * from.dot(n) - from).normalized()?.into();
+    let within = if bend == Bend::Convex { -n } else { n };
+    let way = back * fmath::cos(angle) + within * fmath::sin(angle);
+    let run = match *far {
+        Side::Flat(m) => -from.dot(m) / way.dot(m),
+        Side::Arc(c, r, _) => {
+            let (half, over) = ((from - c).dot(way), (from - c).length_squared() - r * r);
+            let root = (half * half - over).sqrt();
+            [-half - root, -half + root]
+                .into_iter()
+                .filter(|t| *t > 0.0)
+                .fold(f64::NAN, f64::min)
+        }
+    };
+    (run.is_finite() && run > 0.0).then(|| from + way * run)
+}
+
+/// The corners of a polygon that holds the section of the blend whose `feet` lie so (at its `reach`)
+/// along `e`: the edge, the rails, and on a curved side the point where its tangents at the edge and at
 /// the rail meet. `None` where the section is not read.
 pub(super) fn about(
     sides: &[Side; 2],
     e: Vec3,
-    (size, reach): (&Size, f64),
+    (feet, reach): (Feet, f64),
     bend: Bend,
 ) -> Option<Vec<Vec3>> {
-    let rails: [Vec3; 2] = if matches!(size, Size::Radius(_)) {
-        let q = ball(sides, e, reach, bend)?;
-        [sides[0].foot(q)?, sides[1].foot(q)?]
+    let [s0, s1] = sides;
+    let rails: [Vec3; 2] = if let Feet::Off(off) = feet {
+        let q = stands_off(sides, e, off.map(|r| r * reach), bend)?;
+        [s0.foot(q)?, s1.foot(q)?]
     } else {
-        // from the edge into each side
-        let (n0, n1) = (sides[0].out(Vec3::ZERO)?, sides[1].out(Vec3::ZERO)?);
-        let away = if bend == Bend::Convex { -1.0 } else { 1.0 };
-        let into = |n: Vec3, m: Vec3| -> Option<Vec3> {
-            Some(Vec3::from((m - n * m.dot(n)).normalized()?) * away)
-        };
-        let (d0, d1) = (into(n0, n1)?, into(n1, n0)?);
-        let back = if matches!(size, Size::ChordWidth(_)) {
-            0.5 * reach / fmath::sin(0.5 * fmath::atan2(d0.cross(d1).length(), d0.dot(d1)))
-        } else {
-            reach
-        };
-        // a curved side's rail lies the same way along it: its chord is the distance
-        let on = |s: &Side, d: Vec3| match *s {
-            Side::Flat(_) => Some(d * back),
-            Side::Arc(c, r, _) => {
-                let turn = 2.0 * fmath::asin((0.5 * back / r).min(1.0));
-                let out: Vec3 = (-c).normalized()?.into();
-                Some(c + (out * fmath::cos(turn) + d * fmath::sin(turn)) * r)
+        let [d0, d1] = into(sides, bend)?;
+        match feet {
+            Feet::Angled { angle, on: 0 } => {
+                let from = along(s0, d0, reach)?;
+                [from, across_at([s0, s1], from, angle, bend)?]
             }
-        };
-        [on(&sides[0], d0)?, on(&sides[1], d1)?]
+            Feet::Angled { angle, .. } => {
+                let from = along(s1, d1, reach)?;
+                [across_at([s1, s0], from, angle, bend)?, from]
+            }
+            Feet::Apart => {
+                let half = 0.5 * fmath::atan2(d0.cross(d1).length(), d0.dot(d1));
+                let back = 0.5 * reach / fmath::sin(half);
+                [along(s0, d0, back)?, along(s1, d1, back)?]
+            }
+            Feet::Along([b0, b1]) => [along(s0, d0, b0 * reach)?, along(s1, d1, b1 * reach)?],
+            Feet::Off(_) => return None,
+        }
     };
     let mut out = vec![Vec3::ZERO];
     for (s, rail) in sides.iter().zip(rails) {
@@ -525,10 +641,10 @@ fn read_ends(
     let mut out = Vec::new();
     let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     // each edge's own size: what else the call asks does not matter to its end
-    let sizes: BTreeMap<EdgeId, (&Size, f64)> = asks
+    let asked_of: BTreeMap<EdgeId, &BlendAsk> = asks
         .iter()
-        .filter_map(|a| Some((a, constant(&a.size)?)))
-        .flat_map(|(a, reach)| a.edges.iter().map(move |e| (*e, (&a.size, reach))))
+        .filter(|a| !matches!(a.size, Size::Law(_)))
+        .flat_map(|a| a.edges.iter().map(move |e| (*e, a)))
         .collect();
     // an end on one wall besides the edge's two faces, round it or not: read off the topology, so
     // that a blend with no such end pays nothing more
@@ -536,7 +652,7 @@ fn read_ends(
     ends.extend(
         free_ends(body, &picked)
             .into_iter()
-            .filter(|(e, _, _, wall)| sizes.contains_key(e) && may_end_beside(body, *e, *wall)),
+            .filter(|(e, _, _, wall)| asked_of.contains_key(e) && may_end_beside(body, *e, *wall)),
     );
     if ends.is_empty() {
         return Ok(out);
@@ -557,19 +673,29 @@ fn read_ends(
         Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
         Err(_) => return Ok(out),
     };
+    // what lies past each end, and what is picked, looked up rather than searched for at every end
+    let mut past_of: BTreeMap<(EdgeId, VertexId), PastEnd> = BTreeMap::new();
+    for p in &past {
+        pay(1, budget, cx)?;
+        for x in p.ends.iter().flatten() {
+            past_of.entry((p.edge, x.at)).or_insert(x.past);
+        }
+    }
+    let mut taken: BTreeSet<EdgeId> = BTreeSet::new();
+    for e in &picked {
+        pay(1, budget, cx)?;
+        taken.insert(*e);
+    }
     for (e, v, faces, wall) in ends {
-        let Some(&(size, reach)) = sizes.get(&e) else {
+        pay(1, budget, cx)?;
+        let Some(&ask) = asked_of.get(&e) else {
             continue;
         };
-        let Some(past) = past
-            .iter()
-            .find(|p| p.edge == e)
-            .and_then(|p| p.ends.as_ref().ok())
-            .and_then(|p| p.iter().find(|x| x.at == v))
-        else {
+        let reach = ask.size.scale().mm();
+        let Some(&past) = past_of.get(&(e, v)) else {
             continue;
         };
-        let (PastEnd::Next { length, .. } | PastEnd::NotCrossed { length, .. }) = past.past else {
+        let (PastEnd::Next { length, .. } | PastEnd::NotCrossed { length, .. }) = past else {
             continue;
         };
         let Some((at, chord, _)) = end_onward(body, e, v) else {
@@ -578,29 +704,32 @@ fn read_ends(
         let near = allowance(body, at, length.mm() + reach, cx);
         let fine = resolved(body, at, length.mm() + reach, cx);
         let bulged = matches!(
-            past.past,
+            past,
             PastEnd::Next {
                 wall: OpeningWall::Bulged,
                 ..
             }
         );
-        let next = match past.past {
+        let next = match past {
             PastEnd::Next {
                 edge,
                 enters,
                 leaves,
                 length,
                 ..
-            } if !picked.contains(&edge) => Some((edge, [enters, leaves], length.mm(), false)),
+            } if !taken.contains(&edge) => Some((edge, [enters, leaves], length.mm(), false)),
             // a slot's or a notch's far wall may be another: its piece is found by the gap's length
-            PastEnd::NotCrossed { length, .. } => match piece_past(body, e, v, length.mm(), near) {
-                Some((far, [enters, leaves])) if !picked.contains(&far) => {
-                    let apart = !faces_at(body, enters).contains(&wall);
-                    Some((far, [enters, leaves], length.mm(), apart))
+            PastEnd::NotCrossed { length, .. } => {
+                let gap = length.mm();
+                match piece_past(body, (e, v), (gap, near), budget, cx)? {
+                    Some((far, [enters, leaves])) if !taken.contains(&far) => {
+                        let apart = !any_face_at(body, enters, |f| f == wall, budget, cx)?;
+                        Some((far, [enters, leaves], gap, apart))
+                    }
+                    Some(_) => continue,
+                    None => None,
                 }
-                Some(_) => continue,
-                None => None,
-            },
+            }
             _ => continue,
         };
         let Some((next, [enters, leaves], gap, apart)) = next else {
@@ -669,7 +798,10 @@ fn read_ends(
             Err(x) if stops(x.kind()) => return Err(InsertError::Plan(x)),
             Ok(_) | Err(_) => continue,
         };
-        let Some(about) = about(&sides, onward, (size, reach), bend) else {
+        let Some(size) = Feet::of(ask, e, faces, &sides) else {
+            continue;
+        };
+        let Some(about) = about(&sides, onward, size, bend) else {
             continue;
         };
         let far = body.vertex(leaves).map(|v| (v.point() - at).dot(onward));
@@ -680,7 +812,7 @@ fn read_ends(
             wall,
             sides: faces,
             section: sides,
-            round: matches!(size, Size::Radius(_)),
+            round: matches!(ask.size, Size::Radius(_)),
             at,
             onward,
             run: [back.fold(0.0, f64::min), far.unwrap_or(gap) - near],
@@ -765,6 +897,7 @@ fn read_ends(
                     far,
                     sides,
                     bend,
+                    size,
                     fill: false,
                     near,
                     fine,
@@ -813,18 +946,17 @@ fn read_ends(
             body,
             (origin, axis, radius, tan),
             past,
-            (reach, near),
+            (widest(size, &about), near),
             true,
+            budget,
             cx,
         )? {
             continue;
         }
         if apart {
             // a stored wall may go on in a spline one, which is not read as it
-            let nets = !cx.promotes()
-                && faces_at(body, enters)
-                    .iter()
-                    .any(|f| !faces.contains(f) && Forms::is_net(body, *f));
+            let other_net = |f| !faces.contains(&f) && Forms::is_net(body, f);
+            let nets = !cx.promotes() && any_face_at(body, enters, other_net, budget, cx)?;
             return Err(refuse(if nets {
                 BesideWhy::FreeForm
             } else {
@@ -844,6 +976,7 @@ fn read_ends(
             far,
             sides,
             bend,
+            size,
             fill: true,
             near,
             fine,
@@ -1443,27 +1576,55 @@ fn may_end_beside(body: &Brep, e: EdgeId, wall: FaceId) -> bool {
 }
 
 /// The straight edge that starts `gap` past the end `v` of `e` on its line and leads on, and its
-/// two ends, the nearer first.
+/// two ends, the nearer first. Every edge looked at is paid for before it is read.
 fn piece_past(
     body: &Brep,
-    e: EdgeId,
-    v: VertexId,
-    gap: f64,
-    near: f64,
-) -> Option<(EdgeId, [VertexId; 2])> {
-    let (at, onward, _) = end_onward(body, e, v)?;
+    (e, v): (EdgeId, VertexId),
+    (gap, near): (f64, f64),
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> super::Step<(EdgeId, [VertexId; 2])> {
+    let Some((at, onward, _)) = end_onward(body, e, v) else {
+        return Ok(None);
+    };
     let on = at + onward * gap;
-    body.edges().filter(|x| x.id() != e).find_map(|x| {
+    for x in body.edges() {
+        pay(1, budget, cx)?;
+        if x.id() == e {
+            continue;
+        }
         let [a, b] = x.ends();
-        [(a, b), (b, a)].into_iter().find_map(|(a, b)| {
+        let found = [(a, b), (b, a)].into_iter().find_map(|(a, b)| {
             let (p, q) = (body.vertex(a)?.point(), body.vertex(b)?.point());
             let run = q - p;
             (p.distance(on) <= near
                 && run.dot(onward) > near
                 && run.cross(onward).length() <= near + FIND * run.length())
             .then_some((x.id(), [a, b]))
-        })
-    })
+        });
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
+}
+
+/// Whether one of the faces around the vertex `v` is one `is` tells; each edge there is paid for
+/// before its faces are read.
+fn any_face_at(
+    body: &Brep,
+    v: VertexId,
+    is: impl Fn(FaceId) -> bool,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    for e in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
+        pay(1, budget, cx)?;
+        if e.fins().any(|f| is(f.face)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The plan that fills one wall of an opening ([`LoneEnd::plan`]).
@@ -1476,19 +1637,14 @@ struct Filling {
 }
 
 impl LoneEnd {
-    /// The least and greatest height along the axis `(origin, axis)` at which the blend of size
-    /// `reach` meets the wall or the end's plane: every line of it at the plane (linear over the
+    /// The least and greatest height along the axis `(origin, axis)` at which the blend, at the size
+    /// `reach`, meets the wall or the end's plane: every line of it at the plane (linear over the
     /// section, so read at the corners about it), and where the axis leans along the edge, up to
     /// `slack` to either side along the line. `None` where the section is not read.
-    fn heights(
-        &self,
-        (size, reach): (&Size, f64),
-        (origin, axis): (Point3, Vec3),
-        slack: f64,
-    ) -> Option<[f64; 2]> {
+    fn heights(&self, reach: f64, (origin, axis): (Point3, Vec3), slack: f64) -> Option<[f64; 2]> {
         let (on, m) = self.plane;
         let half = axis.dot(self.onward).abs() * slack;
-        let corners = about(&self.sides, self.onward, (size, reach), self.bend)?;
+        let corners = about(&self.sides, self.onward, (self.size.0, reach), self.bend)?;
         Some(
             corners
                 .iter()
@@ -1502,21 +1658,30 @@ impl LoneEnd {
 
     /// The fillings of the opening at this end: its wall's, and where the blend reaches past that
     /// wall's end, those of the walls about the same axis farther in. One plane halves the gap of
-    /// all of them only where the axis is square to the edge.
+    /// all of them only where the axis is square to the edge. The inner error is why there is none.
+    /// The body's boxes are paid for and read first, unless `boxed` tells they are; then it does.
     fn fillings(
         &self,
         body: &Brep,
-        (size, reach): (&Size, f64),
+        boxed: &mut bool,
+        budget: &mut Budget,
         cx: &Cx<'_>,
-    ) -> Result<Vec<PastOpening>, BesideWhy> {
+    ) -> Result<Result<Vec<PastOpening>, BesideWhy>, InsertError> {
+        if !*boxed {
+            body.read_boxes_by(|units| pay(units as u64, budget, cx))?;
+            *boxed = true;
+        }
+        let (reach, wide) = (self.size.1, widest(self.size, &self.about));
         // a wall's gap widens away from a cone's apex; the edge's own is the widest a line of the
         // blend meets on a wall that narrows from it, and twice that is past any other here
         let slack = self.gap;
         let Some(Quadric::Cone { origin, axis, .. }) = Quadric::of(body, self.wall) else {
-            return Err(BesideWhy::NotBuilt);
+            return Ok(Err(BesideWhy::NotBuilt));
         };
-        let at = |reach: f64| self.heights((size, reach), (origin, axis), slack);
-        let need = at(reach).ok_or(BesideWhy::NotBuilt)?;
+        let at = |reach: f64| self.heights(reach, (origin, axis), slack);
+        let Some(need) = at(reach) else {
+            return Ok(Err(BesideWhy::NotBuilt));
+        };
         let deep = |f: FaceId| match Quadric::of(body, f) {
             // the heights about another wall of the same axis, from its own origin and way
             Some(Quadric::Cone {
@@ -1528,26 +1693,27 @@ impl LoneEnd {
             }
             _ => None,
         };
-        let first = self
-            .plan(body, self.wall, need, reach, cx)
-            .ok_or(BesideWhy::NotBuilt)?;
+        let Some(first) = self.plan(body, self.wall, (need, wide), budget, cx)? else {
+            return Ok(Err(BesideWhy::NotBuilt));
+        };
         let stays =
             |reach: f64| at(reach).is_some_and(|[lo, hi]| lo > first.kept[0] && hi < first.kept[1]);
         if stays(reach) {
-            return Ok(vec![first.plan]);
+            return Ok(Ok(vec![first.plan]));
         }
         let square = axis.dot(self.onward).abs() <= FIND;
         let mut out = Vec::new();
-        let mut seen = vec![self.wall];
+        let mut seen = BTreeSet::from([self.wall]);
         let mut next = first.inner.clone();
         while let Some(f) = next.pop() {
-            if seen.contains(&f) {
+            pay(1, budget, cx)?;
+            if !seen.insert(f) {
                 continue;
             }
-            seen.push(f);
-            let deeper = deep(f)
-                .filter(|_| square)
-                .and_then(|need| self.plan(body, f, need, reach, cx));
+            let deeper = match deep(f).filter(|_| square) {
+                Some(need) => self.plan(body, f, (need, wide), budget, cx)?,
+                None => None,
+            };
             let Some(deeper) = deeper else {
                 // a floor, or a wall the plane does not halve
                 let (mut lo, mut hi) = (0.0, reach);
@@ -1559,15 +1725,15 @@ impl LoneEnd {
                         hi = mid;
                     }
                 }
-                return Err(BesideWhy::WallEnds {
+                return Ok(Err(BesideWhy::WallEnds {
                     fits: Length::from_mm(lo),
-                });
+                }));
             };
             next.extend(deeper.inner.iter().copied());
             out.push(deeper.plan);
         }
         out.insert(0, first.plan);
-        Ok(out)
+        Ok(Ok(out))
     }
 
     /// The notch whose near side is the end's plane ([`Notch`]); `None` where the plane leaves
@@ -1652,32 +1818,34 @@ impl LoneEnd {
     /// part, within the edge's faces' material (`both`, a convex edge) or either's, under the
     /// faces the opening comes out through. Where the wall goes on past the heights `need` the blend
     /// lies between, the filling stops short of the rest: the wall there, and its far rim, are not
-    /// touched. `None` where a face about the wall is not read.
+    /// touched. `None` where a face about the wall is not read. The body's boxes are read
+    /// already; every use of the wall's rim is paid from `budget` before it is read.
     fn plan(
         &self,
         body: &Brep,
         on: FaceId,
-        need: [f64; 2],
-        radius: f64,
+        (need, radius): ([f64; 2], f64),
+        budget: &mut Budget,
         cx: &Cx<'_>,
-    ) -> Option<Filling> {
+    ) -> super::Step<Filling> {
         let (near, both) = (self.near, self.bend == Bend::Convex);
         let [s0, s1] = faces_of(body, self.edge)[..] else {
-            return None;
+            return Ok(None);
         };
-        let Quadric::Cone {
+        let Some(Quadric::Cone {
             origin,
             axis,
             radius: rw,
             tan,
-        } = Quadric::of(body, on)?
+        }) = Quadric::of(body, on)
         else {
-            return None;
+            return Ok(None);
         };
         let height = |p: Point3| (p - origin).dot(axis);
         // past the wall and the blend, however far off the rest of the part lies
-        let wall = body.face(on)?;
-        let ext = wall.bounding_box()?;
+        let Some((wall, ext)) = body.face(on).and_then(|w| Some((w, w.bounding_box()?))) else {
+            return Ok(None);
+        };
         let (a, b) = (ext.min(), ext.max());
         let margin = MARGIN * radius;
         let (mut lo, mut hi) = (need[0] - margin, need[1] + margin);
@@ -1690,11 +1858,18 @@ impl LoneEnd {
             lo = lo.min(height(c) - margin);
             hi = hi.max(height(c) + margin);
         }
-        // the wall's own stretch along the axis
+        // the wall's own stretch along the axis, and whether an edge of it has the wall on both
+        // sides: a seam
         let (mut from, mut to) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut rim, mut seamed) = (BTreeSet::new(), false);
         for u in wall.loops().flat_map(scx_brep::Loop::uses) {
+            pay(1, budget, cx)?;
+            seamed |= !rim.insert(u.edge().id());
             for v in u.edge().ends() {
-                let h = height(body.vertex(v)?.point());
+                let Some(v) = body.vertex(v) else {
+                    return Ok(None);
+                };
+                let h = height(v.point());
                 from = from.min(h);
                 to = to.max(h);
             }
@@ -1704,23 +1879,30 @@ impl LoneEnd {
         let mut kept = [f64::NEG_INFINITY, f64::INFINITY];
         let mut lid_edges: Vec<(FaceId, EdgeId)> = Vec::new();
         for u in wall.loops().flat_map(scx_brep::Loop::uses) {
+            pay(1, budget, cx)?;
             let e = u.edge();
             for f in faces_of(body, e.id()) {
                 if f == on || f == s0 || f == s1 {
                     continue;
                 }
+                // the points its height is read at, and its middle
+                pay(6, budget, cx)?;
                 match rim_height(body, e.id(), f, (origin, axis), near) {
                     Some(h) if (h - from).abs() <= near || (h - to).abs() <= near => {
                         let low = (h - from).abs() <= (h - to).abs();
                         // the outward normal of a floor looks along the wall, an outer face's
                         // away from it
-                        let floor = match Quadric::of(body, f)? {
-                            Quadric::Plane { .. } => {
-                                let on = super::edge_middle(body, e.id())?;
-                                let n = crate::cliff::outward_at(body, f, on)?.dot(axis);
+                        let floor = match Quadric::of(body, f) {
+                            Some(Quadric::Plane { .. }) => {
+                                let n = super::edge_middle(body, e.id())
+                                    .and_then(|on| crate::cliff::outward_at(body, f, on));
+                                let Some(n) = n.map(|n| n.dot(axis)) else {
+                                    return Ok(None);
+                                };
                                 if low { n > 0.0 } else { n < 0.0 }
                             }
-                            Quadric::Cone { .. } => true,
+                            Some(Quadric::Cone { .. }) => true,
+                            None => return Ok(None),
                         };
                         if floor {
                             inner.push(f);
@@ -1765,14 +1947,6 @@ impl LoneEnd {
         // the wall's own seam: another would cut the filled wall where the part's is whole, and
         // the Booleans join the two only by their second walk (`Owed::ScxRetry`, PF1251). A wall
         // whose seam lies off its face, along its rim, say, has the filling's in the opening
-        let seamed = wall.loops().flat_map(scx_brep::Loop::uses).any(|u| {
-            let e = u.edge().id();
-            wall.loops()
-                .flat_map(scx_brep::Loop::uses)
-                .filter(|w| w.edge().id() == e)
-                .count()
-                > 1
-        });
         let x = match wall.surface() {
             Surface::Cylinder(c) if seamed => c.frame().x().into(),
             Surface::Cone(c) if seamed => c.frame().x().into(),
@@ -1781,7 +1955,9 @@ impl LoneEnd {
                 if both { -about } else { about }
             }
         };
-        let frame = Frame::new(at(0.0), axis, x)?;
+        let Some(frame) = Frame::new(at(0.0), axis, x) else {
+            return Ok(None);
+        };
         let turned = tan != 0.0;
         // a cone is its own solid turned, within a wider disc
         let (disc, levels) = if turned {
@@ -1794,8 +1970,12 @@ impl LoneEnd {
             disc,
             Point2::new(disc, 0.0),
             Sense::Forward,
-        )?;
-        let profile = Region::new(vec![circle], Vec::new(), cx.doc.resolution()).ok()?;
+        );
+        let profile =
+            circle.and_then(|c| Region::new(vec![c], Vec::new(), cx.doc.resolution()).ok());
+        let Some(profile) = profile else {
+            return Ok(None);
+        };
         let x = Vec3::from(frame.x());
         let stands = turned.then(|| Support::Turned {
             axis_from: at(lo),
@@ -1814,22 +1994,29 @@ impl LoneEnd {
                 at(h) + x * px + y * py
             })
             .collect();
-        let reach = corners.first()?.distance(*corners.last()?) + margin;
-        let supports = [
-            support(body, s0, self.at, &corners, reach)?,
-            support(body, s1, self.at, &corners, reach)?,
-        ];
+        let [first, .., last] = &corners[..] else {
+            return Ok(None);
+        };
+        let reach = first.distance(*last) + margin;
+        let sides = [s0, s1].map(|s| support(body, s, self.at, &corners, reach));
+        let [Some(a0), Some(a1)] = sides else {
+            return Ok(None);
+        };
+        let supports = [a0, a1];
         let size = a.distance(b).max(self.far);
         let own: Vec<Quadric> = [s0, s1]
             .into_iter()
             .filter_map(|f| Quadric::of(body, f))
             .collect();
         let mut lids = Vec::new();
-        let mut seen: Vec<FaceId> = Vec::new();
+        let mut seen: BTreeSet<FaceId> = inner.iter().copied().collect();
         for (f, e) in lid_edges {
-            if seen.contains(&f) || inner.contains(&f) {
+            pay(1, budget, cx)?;
+            if seen.contains(&f) {
                 continue;
             }
+            // the points it is read at, and its middle
+            pay(10, budget, cx)?;
             // one the wall meets only past a cap
             let beyond = body.edge(e).is_some_and(|x| match x.shape() {
                 scx_brep::EdgeShape::Curve { curve, interval } => [lo, hi].iter().any(|cap| {
@@ -1844,12 +2031,16 @@ impl LoneEnd {
             if beyond {
                 continue;
             }
-            seen.push(f);
+            seen.insert(f);
             if Quadric::of(body, f).is_some_and(|q| own.iter().any(|o| o.same(&q, near, size))) {
                 continue;
             }
-            let on = super::edge_middle(body, e)?;
-            lids.push(support(body, f, on, &corners, reach)?);
+            let lid =
+                super::edge_middle(body, e).and_then(|on| support(body, f, on, &corners, reach));
+            let Some(lid) = lid else {
+                return Ok(None);
+            };
+            lids.push(lid);
         }
         // a point of the opening on the filling: past the edge's end, or for a wall farther in on
         // the axis
@@ -1877,7 +2068,7 @@ impl LoneEnd {
                 .map(|h| (at(h), axis))
                 .collect(),
         };
-        Some(Filling { plan, kept, inner })
+        Ok(Some(Filling { plan, kept, inner }))
     }
 }
 
@@ -1962,18 +2153,23 @@ fn made_beside(
     let of_slots = slots.iter().flat_map(|s| s.faces().iter().copied());
     about.extend(slots.iter().flat_map(|s| faces_of(body, s.edge)));
     about.extend(of_slots.clone());
-    for wall in ends.iter().map(|l| l.wall).chain(of_slots) {
-        let rim = body.face(wall).into_iter().flat_map(Face::loops);
-        let rim = rim.flat_map(scx_brep::Loop::uses).map(|u| u.edge().id());
-        about.extend(rim.flat_map(|e| faces_of(body, e)));
-    }
     // one balance from the reading that chose this route on
     let mut meter = Meter::new(cx, spent, true, Some(wall))?;
     let before = meter.used();
-    let read: Result<(), InsertError> = about.iter().try_for_each(|f| {
-        forms.net(body, *f, &mut meter.budget, cx)?;
-        Ok(())
-    });
+    let rims = || {
+        for wall in ends.iter().map(|l| l.wall).chain(of_slots) {
+            let rim = body.face(wall).into_iter().flat_map(Face::loops);
+            for u in rim.flat_map(scx_brep::Loop::uses) {
+                pay(1, &mut meter.budget, cx)?;
+                about.extend(faces_of(body, u.edge().id()));
+            }
+        }
+        about.iter().try_for_each(|f| {
+            forms.net(body, *f, &mut meter.budget, cx)?;
+            Ok(())
+        })
+    };
+    let read: Result<(), InsertError> = rims();
     cx.scratch.note_charged(meter.used().saturating_sub(before));
     read?;
     let with: Vec<(FaceId, Surface)> = forms
@@ -2022,19 +2218,8 @@ fn made_beside(
 
 /// Sets that the opening of `wall` is filled by edges of this `bend`; `false`, and nothing set,
 /// where one of the other is set for it: one filling cannot serve both.
-fn bends_one_way(bends: &mut Vec<(FaceId, Bend)>, wall: FaceId, bend: Bend) -> bool {
-    let one = bends.iter().all(|(w, b)| *w != wall || *b == bend);
-    if one {
-        bends.push((wall, bend));
-    }
-    one
-}
-
-/// Whether one of the `plans` fills an opening of one of the `walls`.
-fn planned(plans: &[PastOpening], walls: &[FaceId]) -> bool {
-    plans
-        .iter()
-        .any(|p| p.walls.iter().any(|w| walls.contains(w)))
+fn bends_one_way(bends: &mut BTreeMap<FaceId, Bend>, wall: FaceId, bend: Bend) -> bool {
+    *bends.entry(wall).or_insert(bend) == bend
 }
 
 /// Takes the pieces past the openings out of the origins of edges that do not lie on them. The
@@ -2119,13 +2304,22 @@ fn on_quadrics(
     let Some((edge, wall)) = lone.or_else(|| slot.map(|s| (s.edge, s.wall))) else {
         return Ok(Ok(None));
     };
-    let ask_of = |e: EdgeId| asks.iter().find(|a| a.edges.contains(&e));
+    let mut asked: BTreeMap<EdgeId, &BlendAsk> = BTreeMap::new();
+    for a in asks {
+        for e in &a.edges {
+            asked.entry(*e).or_insert(a);
+        }
+    }
+    let ask_of = |e: EdgeId| asked.get(&e).copied();
     let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     let mut near = ends.iter().map(|l| l.near).fold(0.0, f64::max);
     let mut plans: Vec<PastOpening> = Vec::new();
+    // the walls whose openings they fill
+    let mut filled: BTreeSet<FaceId> = BTreeSet::new();
     let mut notches = Vec::with_capacity(ends.len());
     // one filling serves every end on its opening: they bend one way
-    let mut bends: Vec<(FaceId, Bend)> = Vec::new();
+    let mut bends: BTreeMap<FaceId, Bend> = BTreeMap::new();
+    let mut boxed = false;
     for l in ends {
         let length = body
             .edge(l.edge)
@@ -2139,16 +2333,17 @@ fn on_quadrics(
         if l.fill && !bends_one_way(&mut bends, l.wall, l.bend) {
             return Ok(Err((l.edge, l.wall, BesideWhy::MixedBends)));
         }
-        if !l.fill || plans.iter().any(|p| p.walls.contains(&l.wall)) {
+        if !l.fill || filled.contains(&l.wall) {
             continue;
         }
-        let Some((ask, reach)) = ask_of(l.edge).and_then(|a| Some((a, constant(&a.size)?))) else {
-            return Ok(Err((l.edge, l.wall, BesideWhy::NotBuilt)));
-        };
-        match l.fillings(body, (&ask.size, reach), cx) {
+        let before = meter.used();
+        let fillings = l.fillings(body, &mut boxed, &mut meter.budget, cx);
+        cx.scratch.note_charged(meter.used().saturating_sub(before));
+        match fillings? {
             Ok(fillings) => {
                 for p in fillings {
-                    if !planned(&plans, &p.walls) {
+                    if !p.walls.iter().any(|w| filled.contains(w)) {
+                        filled.extend(&p.walls);
                         plans.push(p);
                     }
                 }
@@ -2196,7 +2391,7 @@ fn on_quadrics(
         let Some(bend) = bend.filter(|b| bends_one_way(&mut bends, at.wall, *b)) else {
             return Ok(Err((edge, at.wall, BesideWhy::MixedBends)));
         };
-        if planned(&plans, &[at.wall]) {
+        if filled.contains(&at.wall) {
             continue;
         }
         let walls = [at.wall];
@@ -2204,9 +2399,9 @@ fn on_quadrics(
         let by = allowance(body, at.end.0, span, cx);
         near = near.max(by);
         let both = bend == Bend::Convex;
-        plans.extend(plan_over_at(
-            body, at, &walls, &across, reach, by, span, both, cx,
-        ));
+        let plan = plan_over_at(body, at, &walls, &across, reach, by, span, both, cx);
+        filled.extend(plan.iter().flat_map(|p| &p.walls));
+        plans.extend(plan);
     }
     let mut columns = match columns(body, &plans, true, meter, cx)? {
         Columns::Made(c) => c,
@@ -2253,7 +2448,7 @@ mod tests {
 
     use super::super::edge_middle;
     use super::*;
-    use crate::past_opening::tests::{bitten_disc, in_cx};
+    use crate::past_opening::tests::{bitten_disc, fail_after, in_cx, steps};
 
     /// No body is known whose one opening parts edges of both bends; the reading refuses one all
     /// the same, whichever comes first.
@@ -2261,7 +2456,7 @@ mod tests {
     fn one_opening_is_not_filled_by_both_bends() {
         let (_, _, wall, other) = bitten_disc(false);
         for [a, b] in [[Bend::Convex, Bend::Concave], [Bend::Concave, Bend::Convex]] {
-            let mut bends = Vec::new();
+            let mut bends = BTreeMap::new();
             assert!(bends_one_way(&mut bends, wall, a));
             assert!(bends_one_way(&mut bends, wall, a));
             assert!(!bends_one_way(&mut bends, wall, b));
@@ -2534,6 +2729,206 @@ mod tests {
         assert_eq!(stopped.kind(), ErrorKind::Cancelled);
     }
 
+    /// A block 40 long for each of `bores`, 30 deep and 20 high, `teeth` steps in its back, each bore of
+    /// radius 6 down through it 2 inside its front; and `notches` cut across the first bore's foot.
+    fn bored(bores: u32, teeth: u32, notches: u32) -> Brep {
+        let mm = Length::from_mm;
+        let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let long = 40.0 * f64::from(bores);
+        let mut plan = vec![[0.0, 0.0], [long, 0.0]];
+        let wide = long / f64::from(teeth);
+        for i in 0..teeth {
+            let x = long - wide * f64::from(i);
+            let half = x - 0.5 * wide;
+            plan.extend([[x, 29.0], [half, 29.0], [half, 30.0], [x - wide, 30.0]]);
+        }
+        in_cx(|cx| {
+            let on = |p: [f64; 3]| Frame::new(Point3::new(p[0], p[1], p[2]), z, x).unwrap();
+            let cut = |a: &Brep, b: &Brep, cx: &mut Cx<'_>| {
+                boolean(a, b, BooleanOp::Subtract, cx).unwrap().body
+            };
+            let mut body = prism(&plan, on([0.0; 3]), 20.0, cx);
+            for i in 0..bores {
+                let at = on([20.0 + 40.0 * f64::from(i), 2.0, -1.0]);
+                let bore = scx_make::cylinder(&at, mm(6.0), mm(30.0), cx).unwrap().body;
+                body = cut(&body, &bore, cx);
+            }
+            for i in 0..notches {
+                let at = on([10.0, 3.0 + 0.5 * f64::from(i), -1.0]);
+                let notch = scx_make::block(&at, [20.0, 0.2, 2.0].map(mm), cx);
+                body = cut(&body, &notch.unwrap().body, cx);
+            }
+            body
+        })
+    }
+
+    /// Every other piece of the front's top edge of [`bored`], chamfered 10 by 12: past each bore.
+    fn every_other(body: &Brep, bores: u32) -> [BlendAsk; 1] {
+        let edges: Vec<EdgeId> = (0..=bores)
+            .step_by(2)
+            .map(|i| {
+                let x = 40.0 * f64::from(i);
+                let x = x.clamp(5.0, 40.0 * f64::from(bores) - 5.0);
+                let on = Point3::new(x, 0.0, 20.0);
+                let along = |e: &scx_brep::Edge<'_>| {
+                    let [a, b] = e.ends().map(|v| body.vertex(v).unwrap().point());
+                    (a.distance(on) + b.distance(on) - a.distance(b)).abs() < 1e-9
+                };
+                body.edges().find(along).unwrap().id()
+            })
+            .collect();
+        let along = faces_of(body, edges[0])[0];
+        [BlendAsk {
+            edges,
+            size: Size::Chamfer(Chamfer::Distances {
+                first: Length::from_mm(10.0),
+                second: Length::from_mm(12.0),
+                along,
+            }),
+            section: scx_surface::blend::Section::Chord,
+        }]
+    }
+
+    /// The work of `walk` on an open balance; one unit short it is exhausted, and stopped at any of its
+    /// payments, the last too, it is cancelled.
+    fn paid<T>(walk: impl Fn(&mut Budget, &mut Cx<'_>) -> Result<T, InsertError>) -> (T, u64) {
+        let on = |limit: u64, stop: &Stop| {
+            let (doc, settings) = (Document::default(), Settings::new());
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            let mut budget = Budget::new(limit);
+            let found = walk(&mut budget, &mut cx);
+            (found, budget.used())
+        };
+        let open = u64::MAX / 2;
+        let (found, work) = on(open, &Stop::new());
+        let found = found.map_err(|e| format!("{e:?}")).unwrap();
+        assert!(on(work, &Stop::new()).0.is_ok());
+        if work > 0 {
+            let short = on(work - 1, &Stop::new()).0.map(|_| ());
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+        }
+        let stop = Stop::new();
+        let pays = steps(&stop, "pay", || drop(on(open, &stop)));
+        for after in [0, pays / 2, pays.saturating_sub(1)] {
+            if after < pays {
+                let stop = Stop::new();
+                let _step = fail_after(&stop, ("pay", after));
+                let stopped = on(open, &stop).0.map(|_| ()).unwrap_err();
+                assert_eq!(stopped.kind(), ErrorKind::Cancelled, "{after} of {pays}");
+            }
+        }
+        (found, work)
+    }
+
+    /// Two lengths on every other piece of an edge many bores part, past them all: what lies past each
+    /// end and every edge asked for something in the opening is paid, the level ones far from any bore
+    /// too, which are left out.
+    #[test]
+    fn a_wide_pick_of_two_lengths_pays_for_every_edge_it_passes() {
+        let read = |bores: u32, teeth: u32| {
+            let body = bored(bores, teeth, 0);
+            let asks = every_other(&body, bores);
+            let (ends, work) = paid(|budget, cx| {
+                let mut unsure = Vec::new();
+                read_ends(&body, &asks, &mut Forms::default(), &mut unsure, budget, cx)
+            });
+            assert_eq!(ends.len() as u32, bores);
+            assert!(ends.iter().all(|l| l.fill));
+            (work, body.edges().count() as u64)
+        };
+        let (few, edges) = read(4, 4);
+        let (long, more) = read(4, 40);
+        // four ends, each past every new edge
+        assert!(long >= few + 4 * 3 * (more - edges), "{few} {long}");
+        let (wide, _) = read(8, 4);
+        assert!(wide >= 2 * few, "{few} {wide}");
+    }
+
+    /// No piece lies past the edge at the length asked: each edge is paid before it is looked at.
+    #[test]
+    fn a_search_for_a_piece_that_finds_none_pays_for_every_edge() {
+        let search = |teeth: u32| {
+            let body = bored(1, teeth, 0);
+            let e = every_other(&body, 1)[0].edges[0];
+            let v = body.edge(e).unwrap().ends();
+            let v = v
+                .into_iter()
+                .find(|v| body.vertex(*v).unwrap().point().x > 1.0);
+            let v = v.unwrap();
+            let gap = 2.0 * 32.0_f64.sqrt();
+            let past =
+                |gap: f64| paid(|budget, cx| piece_past(&body, (e, v), (gap, 1e-5), budget, cx));
+            assert!(past(gap).0.is_some());
+            let (found, work) = past(gap + 1.0);
+            assert_eq!(found, None);
+            assert_eq!(work, body.edges().count() as u64);
+            work
+        };
+        assert!(search(40) > 5 * search(4));
+    }
+
+    /// An end on a flat wall square to the edge is the ordinary blend's: nothing is read, nothing paid.
+    #[test]
+    fn a_square_end_asks_for_no_search() {
+        let body = bored(1, 4, 0);
+        let edges = body.edges().filter(|e| {
+            let [a, b] = e.ends().map(|v| body.vertex(v).unwrap().point());
+            [a, b].iter().all(|p| p.x == 0.0 && p.z == 20.0)
+        });
+        let [ref mut ask] = every_other(&body, 1);
+        ask.edges = edges.map(scx_brep::Edge::id).collect();
+        assert_eq!(ask.edges.len(), 1);
+        ask.size = Size::Chamfer(Chamfer::Distances {
+            first: Length::from_mm(3.0),
+            second: Length::from_mm(4.0),
+            along: faces_of(&body, ask.edges[0])[0],
+        });
+        let asks = [ask.clone()];
+        let (ends, work) = paid(|budget, cx| {
+            let mut unsure = Vec::new();
+            read_ends(&body, &asks, &mut Forms::default(), &mut unsure, budget, cx)
+        });
+        assert!(ends.is_empty());
+        assert_eq!(work, 0);
+    }
+
+    /// A bore whose foot notches split into many arcs: its filling pays for each use of the rim, and
+    /// for the body's boxes, whether or not they were read before.
+    #[test]
+    fn a_filling_pays_for_a_rim_in_many_pieces() {
+        let fill = |notches: u32| {
+            let body = bored(1, 1, notches);
+            let asks = every_other(&body, 1);
+            let ends = in_cx(|cx| lone_ends(&body, &asks, &mut Forms::default(), cx).unwrap());
+            let wall = body.face(ends[0].wall).unwrap();
+            let uses = wall.loops().flat_map(scx_brep::Loop::uses).count() as u64;
+            let boxed = paid(|budget, cx| {
+                let made = ends[0].fillings(&body, &mut true, budget, cx)?;
+                Ok(made.unwrap().len())
+            });
+            assert_eq!(boxed.0, 1);
+            let cold = paid(|budget, cx| {
+                let mut body = body.clone();
+                body.shed_cells();
+                let made = ends[0].fillings(&body, &mut false, budget, cx)?;
+                Ok(made.unwrap().len())
+            });
+            let warm = paid(|budget, cx| {
+                let made = ends[0].fillings(&body, &mut false, budget, cx)?;
+                Ok(made.unwrap().len())
+            });
+            assert_eq!(cold, warm);
+            assert!(cold.1 > boxed.1);
+            (boxed.1, uses)
+        };
+        let (few, some) = fill(3);
+        let (many, more) = fill(6);
+        assert!(more >= some + 6, "{some} {more}");
+        // each walked twice
+        assert!(many >= few + 2 * (more - some), "{few} {many}");
+    }
+
     /// The prism of `outline` on `frame`, `long` up.
     fn prism(outline: &[[f64; 2]], frame: Frame, long: f64, cx: &mut Cx<'_>) -> Brep {
         let mm = Length::from_mm;
@@ -2581,7 +2976,7 @@ mod tests {
             assert_eq!(edges.len(), 1);
             [BlendAsk {
                 edges,
-                size: Size::Chamfer(crate::Chamfer::Equal(mm(1.0))),
+                size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
                 section: scx_surface::blend::Section::Chord,
             }]
         };
