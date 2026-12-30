@@ -25,7 +25,7 @@ use scx_offset::{BlendWhy, Join, OffsetError, OffsetUnsupported, offset_faces};
 use scx_surface::{Plane, Surface};
 
 use crate::sc_b12::{block, cut, cylinder, extrude_xy, face_at, fillet, frame, mm, polygon, rel};
-use crate::sc_b12::{vol, with_cx};
+use crate::sc_b12::{torus, union, vol, with_cx};
 
 /// What a round of 1 takes off a square edge 1 long.
 const Q: f64 = 1.0 - FRAC_PI_4;
@@ -833,4 +833,119 @@ fn pieces_at_three_heights_are_read_alike_whichever_is_first() {
         }
     }
     none(&bad);
+}
+
+/// A round stored as a net, carried by its radius and more as the lid rises: beside the lid whole or in
+/// pieces it stays the quarter round it was. Raised by 3 it was the other three quarters of its circle,
+/// 26391.770 for 27522.743, clean.
+#[test]
+fn a_net_round_carried_past_its_own_radius_stays_a_quarter_round() {
+    let mut bad = Vec::new();
+    for (what, b) in splits() {
+        let round = nurbs_twin_of(&b, &[face_at(&b, ROUND)]).unwrap().body;
+        for (lid, wall, by, r) in [
+            (2.5, 0.0, 0.0, 3.0),
+            (3.0, 0.0, 0.0, 3.0),
+            (12.0, 0.0, 0.0, 3.0),
+            (0.0, 6.0, 0.0, 3.0),
+            (3.0, 3.0, 0.0, 3.0),
+            (9.0, 7.0, 0.0, 3.0),
+            (2.0, 0.0, 2.0, 1.0),
+        ] {
+            let of = [(LID, lid), (WALL, wall), (ROUND, by)];
+            let of: Vec<_> = of.into_iter().filter(|a| a.1 != 0.0).collect();
+            let name = format!("{what}: lid {lid}, wall {wall}, round {by}");
+            let asks = asks(&b, &of);
+            bad.extend(built(&name, &round, &asks, left(lid, wall, r), true));
+        }
+    }
+    none(&bad);
+}
+
+/// The top of a ring rounded over whole, between two walls that do not meet: no edge's round. It moves as
+/// a face, out past both walls, with a wall in pieces as with it whole.
+#[test]
+fn a_full_round_between_walls_in_pieces_moves_as_a_face() {
+    let up = [0.0, 0.0, 1.0];
+    let ring = cut(
+        &cylinder([0.0; 3], up, 20.0, 15.0),
+        &cylinder([0.0, 0.0, -1.0], up, 12.0, 30.0),
+    );
+    let ring = union(&ring, &torus([0.0, 0.0, 15.0], 16.0, 4.0));
+    let top = [16.0 * 0.6, 16.0 * 0.8, 19.0];
+    // across: the walls 8 apart up to where they meet the circle of `r` about their middle at z 15, and
+    // the circle over that; its middle goes round at 16
+    let want = |r: f64| {
+        let below = (r * r - 16.0).sqrt();
+        let half = fmath::acos(below / r);
+        let section = 8.0 * (15.0 - below) + r * r * (PI - half) + below * 4.0;
+        2.0 * PI * 16.0 * section
+    };
+    let outer = split(
+        &ring,
+        [20.0 * 0.6, 20.0 * 0.8, 8.0],
+        [0.0; 3],
+        [0.6, 0.8, 0.0],
+    );
+    let inner = split(
+        &ring,
+        [12.0 * 0.6, 12.0 * 0.8, 8.0],
+        [0.0; 3],
+        [0.6, 0.8, 0.0],
+    );
+    let mut bad = Vec::new();
+    for (what, b) in [("whole", &ring), ("outer", &outer), ("inner", &inner)] {
+        let round = face_at(b, top);
+        let on_net = nurbs_twin_of(b, &[round]).unwrap().body;
+        for d in [0.5, 1.0, 2.0] {
+            for (kind, b) in [("", b), (" on a net", &on_net)] {
+                let name = format!("{what}{kind} by {d}");
+                bad.extend(built(&name, b, &[(round, d)], want(4.0 + d), true));
+            }
+        }
+    }
+    none(&bad);
+}
+
+/// A lid in 64 strips: right, with its work in the report. On any shorter grant the offset says so, and on
+/// a set stop it stops.
+#[test]
+fn a_lid_in_many_pieces_is_right_and_says_when_its_grant_is_short() {
+    let b = whole();
+    let at: Vec<Surface> = (1..64)
+        .map(|k| {
+            let p = [40.0 * f64::from(k) / 64.0, 0.0, 0.0];
+            Surface::Plane(Plane::new(frame(p, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0])))
+        })
+        .collect();
+    let tools: Vec<_> = at.iter().map(Tool::Surface).collect();
+    let lid = pieces(&b, LID);
+    let b = with_cx(|cx| split_faces(&b, &lid, &tools, cx))
+        .unwrap()
+        .body;
+    assert_eq!(pieces(&b, LID).len(), 64);
+    let round = face_at(&b, [35.1, ROUND[1], ROUND[2]]);
+    none(&built("64", &b, &[(round, 1.0)], left(0.0, 0.0, 2.0), true));
+    let doc = Document::default();
+    let on = |grant: u64, stopped: bool| {
+        let settings = Settings::new().with_budget(grant);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        offset_faces(&b, &[(round, mm(1.0))], Join::Extend, &mut cx)
+            .map(|d| (vol(&d.body), d.report.work))
+    };
+    let all = Settings::new().budget().limit();
+    let (_, work) = on(all, false).unwrap();
+    // (each strip has four edges: the walk alone is over 64 of them)
+    assert!(work > 64 * 4, "{work}");
+    for grant in [0, 1, 64, 64 * 4, work / 8, work / 2, work - 1] {
+        match on(grant, false) {
+            Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant}: {e:?}"),
+            Ok(got) => panic!("{grant} of {work}: {got:?}"),
+        }
+    }
+    assert_eq!(on(all, true), Err(OffsetError::Stopped));
 }
