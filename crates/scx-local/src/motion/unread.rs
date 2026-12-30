@@ -159,13 +159,8 @@ pub(super) fn step<T>(
 
 /// Asks the stop and charges one unit.
 pub(super) fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
-    pay_for(budget, 1, stop)
-}
-
-/// Asks the stop and charges `n` units.
-pub(super) fn pay_for(budget: &mut Budget, n: u64, stop: &Stop) -> Result<(), LocalError> {
     stop.check().map_err(|_| LocalError::Stopped)?;
-    Ok(budget.charge(n).map_err(CurveError::from)?)
+    Ok(budget.charge(1).map_err(CurveError::from)?)
 }
 
 /// Whether one of the flat faces `with` goes past the far end of an edge that ends on it: that

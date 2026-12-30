@@ -191,6 +191,87 @@ fn a_step_of_the_resolution_is_made_however_the_face_leans() {
     assert!(under > 0, "no step rounds to under the resolution");
 }
 
+/// Whether a step counts is told by the step alone and not by where the body stands: far out, the places
+/// the body is stored at round by more than what tells the two apart. In both directions.
+#[test]
+fn a_step_counts_the_same_far_from_the_origin() {
+    use scx_num::fmath::{cos, sin};
+    let cx = &mut PlainCx::new();
+    let d = doc();
+    let zone = d.resolution().zone().mm();
+    let leaning = |o: Point3| {
+        let z = Vec3::new(sin(224.0), cos(352.0), 0.3 + sin(96.0));
+        Frame::new(o, z, Vec3::new(0.3, 0.9, -0.2)).unwrap()
+    };
+    let upright = |o: Point3| Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+    let far = Point3::new(1e8, 1e8, 1e8);
+    let up = |z: f64| Point3::new(0.0, 0.0, z);
+    // Where a coordinate is stored to about 1e-8, a height along the normal is read to a few of that.
+    for (at, step, moves) in [
+        (upright(up(3e7)), 0.99 * zone, false),
+        (upright(up(3e7)), zone, true),
+        (upright(up(0.0)), 0.99 * zone, false),
+        (upright(far), 0.99 * zone, false),
+        (leaning(Point3::ORIGIN), zone, true),
+        (leaning(Point3::ORIGIN), 0.99 * zone, false),
+        (leaning(far), zone, true),
+        (leaning(far), 0.99 * zone, false),
+    ] {
+        let m = scx_make::block(&at, [mm(10.0); 3], &mut cx.cx(&d)).unwrap();
+        let n = m.body.face(m.faces.top).unwrap().outward_flat().unwrap().1;
+        let high = |b: &Brep| {
+            let up = b.vertices().map(|v| (v.point() - at.origin()).dot(n));
+            up.fold(f64::NEG_INFINITY, f64::max)
+        };
+        for step in [step, -step] {
+            let made = mv(&m.body, &[m.faces.top], Motion::Translate(n * step)).unwrap();
+            let went = high(&made.body) - high(&m.body);
+            let what = format!("{at:?} by {step}: {went}");
+            if moves {
+                assert!((went - step).abs() < 1e-7, "{what}");
+                assert!(!made.changes.is_empty(), "{what}");
+            } else {
+                assert!(went == 0.0 && made.changes.is_empty(), "{what}");
+            }
+        }
+    }
+}
+
+/// The part of a translation that counts: along a plane's normal, square to a cylinder's axis, all of it
+/// for a sphere. A slide a thousand times the body does not hide a step or make one.
+#[test]
+fn the_part_of_a_step_that_moves_the_surface_counts() {
+    use scx_surface::{Cylinder, Plane, Sphere};
+    let res = doc().resolution();
+    let zone = res.zone().mm();
+    for o in [Point3::ORIGIN, Point3::new(1e9, -1e9, 1e9)] {
+        let f = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+        let plane = Surface::Plane(Plane::new(f));
+        let hole = Surface::Cylinder(Cylinder::new(f, mm(2.0), Sense::Forward).unwrap());
+        let ball = Surface::Sphere(Sphere::new(f, mm(2.0), Sense::Forward).unwrap());
+        for slide in [0.0, 1e4] {
+            for (part, counts) in [(zone, true), (zone.next_down(), true), (0.99 * zone, false)] {
+                let up = Motion::Translate(Vec3::new(slide, 0.0, part));
+                assert_eq!(
+                    up.steps_off(&plane, res),
+                    Some(counts),
+                    "{o:?} {slide} {part}"
+                );
+                let across = Motion::Translate(Vec3::new(0.6 * part, 0.8 * part, slide));
+                assert_eq!(
+                    across.steps_off(&hole, res),
+                    Some(counts),
+                    "{o:?} {slide} {part}"
+                );
+            }
+        }
+        let by = Motion::Translate(Vec3::new(0.0, 0.0, 0.99 * zone));
+        assert_eq!(by.steps_off(&ball, res), Some(false));
+        assert_eq!(by.steps_off(&hole, res), Some(false));
+        assert_eq!(Motion::Offset(mm(1.0)).steps_off(&plane, res), None);
+    }
+}
+
 /// The wall of a drilled hole goes by the resolution square to its axis, and not by less, nor by a
 /// slide along it: the same limit as a flat face's.
 #[test]

@@ -110,6 +110,11 @@ fn a_slope_goes_on_up_past_the_level_beside_it() {
 /// A 12 by 12 plate, 4 thick, carrying a bar 2 wide which leans 6 over its height of 8.
 /// Cut it out of a taller block or extrude the entire outline in one piece (#2653).
 fn leaning_bar(cut: bool) -> Brep {
+    leaning_bar_at(cut, 0.0)
+}
+
+/// [`leaning_bar`] with its sole at the height `up`.
+fn leaning_bar_at(cut: bool, up: f64) -> Brep {
     use scx_num::vector2d::Point2;
     use scx_planar::{Region, Segment};
 
@@ -122,12 +127,12 @@ fn leaning_bar(cut: bool) -> Brep {
                 .map(|(p, q)| Segment::line(at(p), at(q)))
                 .collect();
             let region = Region::new(edges, vec![], cx.doc.resolution()).unwrap();
-            let plane = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+            let plane = Frame::new(Point3::new(0.0, 0.0, up), -Vec3::Y, Vec3::X).unwrap();
             let span = scx_make::Span::new(mm(-12.0 - pad), mm(pad));
             scx_make::extrude(&region, &plane, span, cx).unwrap().body
         };
         if cut {
-            let stock = block([0.0; 3], [12.0, 12.0, 14.0], cx);
+            let stock = block([0.0, 0.0, up], [12.0, 12.0, 14.0], cx);
             let tool = prism(
                 &[
                     [-1., 4.],
@@ -279,4 +284,55 @@ fn a_round_goes_with_a_face_moved_by_exactly_the_resolution() {
         }
     }
     assert!(under > 0, "no step rounds to under the resolution");
+}
+
+/// The direct edit goes by the step alone too, wherever the body stands: a block far out in a leaning
+/// frame is moved by exactly the resolution, though the step rounds to under it, and the top of a bar at a
+/// height of 3e7 is not moved by 0.99 of it, though what is stored there rounds to more.
+#[test]
+fn a_direct_step_counts_the_same_far_from_the_origin() {
+    use scx_num::fmath::{cos, sin};
+    let zone = Document::default().resolution().zone().mm();
+    let high = |b: &Brep, from: Point3, n: Vec3| {
+        let up = b.vertices().map(|v| (v.point() - from).dot(n));
+        up.fold(f64::NEG_INFINITY, f64::max)
+    };
+    let z = Vec3::new(sin(224.0), cos(352.0), 0.3 + sin(96.0));
+    let at = Point3::new(1e8, 1e8, 1e8);
+    let at = Frame::new(at, z, Vec3::new(0.3, 0.9, -0.2)).unwrap();
+    let far = with_cx(Proofs::Prove, |cx| {
+        scx_make::block(&at, [mm(10.0); 3], cx).unwrap()
+    });
+    let n = far.body.face(far.faces.top).unwrap().outward_flat();
+    let n = n.unwrap().1;
+    assert!((n * zone).dot(n) < zone);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for step in [zone, -zone] {
+            let by = Motion::Translate(n * step);
+            let made = with_cx(proofs, |cx| {
+                direct::move_faces(&far.body, &[far.faces.top], by, cx).unwrap()
+            });
+            let went = high(&made.body, at.origin(), n) - high(&far.body, at.origin(), n);
+            assert!((went - step).abs() < 1e-7, "{step} {proofs:?}: {went}");
+        }
+    }
+    let bar = leaning_bar_at(false, 3e7);
+    let top = bar.faces().find(|f| {
+        f.outward_flat()
+            .is_some_and(|(p, n)| n == Vec3::Z && p.z > 3e7 + 10.0)
+    });
+    let top = top.unwrap().id();
+    for (step, moves) in [(0.99 * zone, false), (zone, true)] {
+        let by = Motion::Translate(Vec3::Z * step);
+        let made = with_cx(Proofs::Prove, |cx| {
+            direct::move_faces(&bar, &[top], by, cx).unwrap().body
+        });
+        let sole = Point3::new(0.0, 0.0, 3e7);
+        let went = high(&made, sole, Vec3::Z) - high(&bar, sole, Vec3::Z);
+        let want = if moves { step } else { 0.0 };
+        assert!(
+            (went - want).abs() < 1e-8 * f64::from(u8::from(moves)) + 1e-12,
+            "{step}: {went}"
+        );
+    }
 }
