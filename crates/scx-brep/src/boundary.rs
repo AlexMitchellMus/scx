@@ -173,6 +173,19 @@ impl PaidRegion {
         (self.boundary.is_decided()).then(|| self.boundary.is_bounded_region())
     }
 
+    /// [`FaceRecord::contains_uv`].
+    ///
+    /// # Errors
+    ///
+    /// The first error of `pay`, which is not asked again.
+    pub fn side<E>(
+        &self,
+        p: Point2,
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        paid(pay, |pay| self.boundary.side_paid(&self.rec, p, None, pay))
+    }
+
     /// The uv box of every loop as it is drawn, no whole turn taken off: past it, and past its copies
     /// whole turns away, the loops wind round nothing. `None` where one has no enclosure, and of a
     /// record with no loop.

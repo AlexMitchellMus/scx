@@ -39,7 +39,10 @@
 //! lines (research 74 §95, `CO12b`); a cavity that vanishes there keeps the refusal.
 //! A closed shell whose pockets' grown walls break through the body's own offset (a hole
 //! beside a rim) is the body less its pockets' filled body moved in, less each pocket grown
-//! out (`crate::features`, row PF1277), with either join. Anything else keeps the refusal.
+//! out (`crate::features`, row PF1277), with either join. An outward shell whose boss grows past the face
+//! it stands on (a pipe on a disc's side, over the rounds of the disc's rims) is the grown body of what
+//! the boss stands on and the grown boss, united (`crate::bosses`, issue 2622), with [`Join::Extend`].
+//! Anything else keeps the refusal.
 //!
 //! **Rounded wall** ([`Join::Round`], research 74 §95, `CO17`). The rounded offset adds faces
 //! (tubes and balls where the offsets part), so the shell is always the Boolean of the body
@@ -1734,6 +1737,27 @@ pub(crate) fn hollow_on(
             return fell_back(made, cx);
         }
         Err(e) if reshapes(&e) => {
+            // Outwards, where every route below declines, a boss grown past the face it stands on is
+            // grown apart (`crate::bosses`), on one budget with the offset before.
+            if t > 0.0 && join == Join::Extend {
+                let mut budget = cx.budget();
+                let looked = look.used().saturating_sub(looked);
+                budget.record(tried.work(cx).saturating_add(looked));
+                let grown = crate::bosses::grown(source, &asks, &opened, &e, &mut budget, cx)?;
+                if let Some(other) = grown {
+                    let nothing = Report::empty(0);
+                    let made =
+                        cx.metered(&mut budget, |cx| by_boolean(outer, &other, t, nothing, cx));
+                    match made {
+                        // The offset's refusal names the faces; the Boolean's would name nothing asked.
+                        Err(e) if e.declines() => {
+                            let Done { report, .. } = other;
+                            cx.scratch.note_unreported(report.work);
+                        }
+                        made => return fell_back(made, cx),
+                    }
+                }
+            }
             // An empty cavity is refused (`NoSolid`): the offset's touch is local, and an
             // empty section may as well be walls crossing far past the zone, so neither shows
             // the whole cavity within the zone of gone (zzJN Q1; the band-2 answer is owed
