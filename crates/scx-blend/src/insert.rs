@@ -16145,6 +16145,8 @@ fn finish_plan(
     // fill cut away again; decided from the plan, its corners and the sections
     // perf: PF8811: on a plan with such a corner or a concave chain, the read of PF8133 at its
     // ends; where an end is capped, at least three Booleans an end and a second plan
+    // perf: PF12152, PF12078: also on a plan with a rail that leaves its face; the same where the crease trim
+    // has no cut for it
     let noted = cx.scratch.charged();
     let past = if earlier.ends.is_empty() && (opts.ends.stops() || earlier.faces.is_empty()) {
         let how = (opts, earlier.faces);

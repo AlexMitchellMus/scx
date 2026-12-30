@@ -200,6 +200,7 @@ use scx_surface::{Closest, Definition, ProceduralError, Surface, pcurve_of};
 pub(crate) mod ceiling;
 mod clear;
 mod end_piece;
+mod end_reads;
 mod lone;
 mod tip;
 
@@ -233,6 +234,8 @@ pub(crate) use rings::{rims_touch, rings, rings_meet};
 mod square_rim;
 mod tied_end;
 pub(crate) use end_piece::past_its_piece;
+pub(crate) use end_reads::EndLinks;
+use end_reads::{along_line, below_corner, three_edges};
 pub(crate) use past_rims::plate;
 use square_rim::{SquareRim, square_rim};
 pub(crate) use tip::Tip;
@@ -1040,7 +1043,8 @@ pub(crate) fn narrow(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Overflow>, InsertError> {
-    let ends = narrow_ends(body, plan, asks, Reach::RunsOut, budget, cx)?;
+    let links = &mut EndLinks::default();
+    let ends = narrow_ends(body, plan, asks, Reach::RunsOut, links, budget, cx)?;
     Ok(ends.first().map(NarrowEnd::overflow))
 }
 
@@ -1073,6 +1077,11 @@ pub(crate) struct NarrowEnd {
     pub(crate) cap: crate::narrow_end::RunOut,
     /// Whether the edge is a line and the blend of one size along it.
     pub(crate) even: bool,
+    /// Set where the blend ends on another face, `cap.on`, and `face` is the one below it that its
+    /// rail runs down to ([`low_ends`]); `vertex` is then the corner of the two and the blend's side.
+    /// The two sides from there of the piece of `face` the blend reaches: along its edge with
+    /// `cap.on`, and down its edge with the blend's side.
+    pub(crate) low: Option<[Vec3; 2]>,
 }
 
 impl NarrowEnd {
@@ -1097,6 +1106,7 @@ pub(crate) fn narrow_ends(
     plan: &Plan,
     asks: &[BlendAsk],
     reach: Reach,
+    links: &mut EndLinks,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Vec<NarrowEnd>, InsertError> {
@@ -1115,29 +1125,38 @@ pub(crate) fn narrow_ends(
                 CornerKind::End(EndKind::RunsOut | EndKind::OnEndFace)
             ),
         };
-        if !ends || plan.meets(*e, v) || plan.rolled_over().iter().any(|r| r.edge == *e) {
+        if !ends || plan.meets(*e, v) {
             continue;
         }
-        let mut es: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
-        es.sort_unstable();
-        es.dedup();
+        let paid = &mut |n| crate::flat::pay(n, budget, cx.stop);
+        // perf: PF12152: the edges at the end and at the ends of those, paid
+        let Some(es) = three_edges(body, v, paid)? else {
+            continue;
+        };
         let Some(g) = end_face(body, *e, &es) else {
             continue;
         };
         if !crate::narrow_end::runs_past(body, *e, v, g, tol) {
             continue;
         }
-        let Some((chain, ask)) = plan
-            .chains()
-            .iter()
-            .enumerate()
-            .find(|(_, p)| {
-                p.bend() == Bend::Convex && p.chain().links().iter().any(|l| l.covers(*e))
-            })
-            .map(|(k, p)| (k, p.ask()))
-        else {
+        let (chains, rolled) = links.of(plan, paid)?;
+        let Some(&chain) = chains.get(e).filter(|_| !rolled.contains(e)) else {
             continue;
         };
+        let Some(ask) = plan.chains().get(chain).map(crate::Planned::ask) else {
+            continue;
+        };
+        // what lies past the end face is read at the far ends of its edges here
+        for x in es.iter().filter(|x| *x != e).filter_map(|x| body.edge(*x)) {
+            for w in x.ends().into_iter().filter(|w| *w != v) {
+                for y in body.vertex(w).iter().flat_map(|w| w.edges()) {
+                    paid(1)?;
+                    for _ in y.fins() {
+                        paid(1)?;
+                    }
+                }
+            }
+        }
         let Some(asked) = asks.get(ask) else {
             continue;
         };
@@ -1184,10 +1203,161 @@ pub(crate) fn narrow_ends(
                 sides: r.faces,
                 cap,
                 even: r.taper.is_none() && r.turned.is_none(),
+                low: None,
             });
             if reach == Reach::RunsOut {
                 break;
             }
+        }
+    }
+    Ok(found)
+}
+
+/// The low ends of `plan` (row `PF12078`): a convex blend along a line ends on a flat face `E` that
+/// it meets nowhere past, but `E` is lower than the blend is deep. Its rail, on the side `G` they
+/// share, runs down past `E`'s corner there and on over the one face `F` below it, which draws back
+/// behind `E`. Each is told as the narrow end of `F`, capped on `E`'s plane carried on: what lies
+/// between the two is what the part lacks there.
+///
+/// Told from the section at the end: the rail meets `E`'s plane on the line of the edge `E` shares with
+/// `G`, past that edge's far corner or on it. `F` is flat and faces out along the run-out, and leaves the corner
+/// along `G` behind `E`'s plane. Its edges with `E` and `G` are lines that run on past what the blend
+/// reaches of them ([`NarrowEnd::low`]).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: PF12078: on a plan with a rail that leaves its face: the section of each chain's end and the edges there
+pub(crate) fn low_ends(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    links: &mut EndLinks,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<NarrowEnd>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let (mut flats, nets) = (Flats::default(), Nets::default());
+    let mut found = Vec::new();
+    for c in plan.corners() {
+        let paid = &mut |n| crate::flat::pay(n, budget, cx.stop);
+        paid(1)?;
+        let v = c.vertex();
+        let ([e], Some(vx)) = (c.blended(), body.vertex(v)) else {
+            continue;
+        };
+        if !matches!(
+            c.kind(),
+            CornerKind::End(EndKind::RunsOut | EndKind::OnEndFace)
+        ) || plan.meets(*e, v)
+        {
+            continue;
+        }
+        let Some(es) = three_edges(body, v, paid)? else {
+            continue;
+        };
+        let Some(end) = end_face(body, *e, &es) else {
+            continue;
+        };
+        let (chains, _) = links.of(plan, paid)?;
+        let Some((chain, planned)) = chains
+            .get(e)
+            .and_then(|&k| Some((k, plan.chains().get(k)?)))
+        else {
+            continue;
+        };
+        let Some(asked) = asks.get(planned.ask()) else {
+            continue;
+        };
+        let Some(n) = flats.outward(body, end, budget, cx)? else {
+            continue;
+        };
+        let ask = planned.ask();
+        let Ok(r) = section(
+            body, chain, ask, asked, *e, false, &nets, &mut flats, budget, cx,
+        )?
+        else {
+            continue;
+        };
+        if r.turned.is_some() || r.taper.is_some() {
+            continue;
+        }
+        let (d, feet, _) = at_end(&r, v);
+        let (at, out) = (vx.point(), -d);
+        let across = n.dot(out);
+        if across <= SMOOTH {
+            continue;
+        }
+        for (foot, side) in feet.into_iter().zip(r.faces) {
+            // where the rail meets the end face's plane, on the line of the edge the two faces share
+            let rail = foot - out * (foot.dot(n) / across);
+            let far = vx.edges().filter(|x| x.id() != *e).find_map(|x| {
+                let on = |f: FaceId| x.fins().any(|u| u.face == f);
+                let [a, b] = x.ends();
+                (on(end) && on(side)).then_some(if a == v { b } else { a })
+            });
+            let Some((corner, q)) = far.and_then(|w| Some((w, body.vertex(w)?.point()))) else {
+                continue;
+            };
+            let edge = q - at;
+            // a rail that ends on that corner fills the face as deep as the blend
+            if (rail - edge).dot(edge) < -tol * edge.length() {
+                continue;
+            }
+            let paid = &mut |n| crate::flat::pay(n, budget, cx.stop);
+            let Some((face, [with_end, with_side])) =
+                below_corner(body, corner, [end, side], paid)?
+            else {
+                continue;
+            };
+            let Some(along) = along_line(body, with_end, corner, tol, paid)? else {
+                continue;
+            };
+            let Some(down) = along_line(body, with_side, corner, tol, paid)? else {
+                continue;
+            };
+            let Some(normal) = flats.outward(body, face, budget, cx)? else {
+                continue;
+            };
+            // the face draws back: its edge with the side leaves the corner behind the end face
+            if normal.dot(out) <= SMOOTH || down.dot(n) > 0.0 {
+                continue;
+            }
+            // the piece of that face to fill over: half way from what the blend reaches to the two edges'
+            // ends, so that nothing at those ends is touched
+            let half = |full: Vec3, least: f64| {
+                let long = full.length();
+                (least < long - tol).then(|| full * (f64::midpoint(least.max(0.0), long) / long))
+            };
+            // the other rail's end on the end face, from the corner, in the two edges' directions
+            let Some(other) = r.faces.into_iter().zip(feet).find(|(f, _)| *f != side) else {
+                continue;
+            };
+            let foot2 = other.1 - out * (other.1.dot(n) / across);
+            let up = n.cross(edge);
+            let wide = foot2.dot(up) / along.dot(up) * along.length();
+            // where the rail crosses the face below
+            let deep = (foot - edge) - out * ((foot - edge).dot(normal) / normal.dot(out));
+            let (Some(across_low), Some(down)) = (half(along, wide), half(down, deep.length()))
+            else {
+                continue;
+            };
+            found.push(NarrowEnd {
+                chain,
+                edge: *e,
+                vertex: corner,
+                face,
+                normal,
+                out,
+                sides: r.faces,
+                cap: crate::narrow_end::RunOut {
+                    at,
+                    normal: -n,
+                    on: Some(end),
+                },
+                even: true,
+                low: Some([across_low, down]),
+            });
         }
     }
     Ok(found)
@@ -2477,6 +2647,11 @@ pub(crate) const fn overflow_chain(o: &Overflow) -> usize {
 /// face instead ([`crate::plan::plan_run_out`]), decided here before anything is built, as the
 /// pin decides an end face's trim from the corner's rails up front (`fillet_corner/p3.rs`
 /// `adjust_topology_nx2_with`). Reads only: sections and cut planes, no region or Boolean.
+///
+/// Asked too of a leave at a low or narrow end (row `PF12152`): a chain's link along a rim that is no
+/// line or circle, an edge that starts at a smooth corner, two rounds that meet where the arc between
+/// them is used up. There the part is filled out at that end
+/// ([`crate::past_opening::past_bevel`]).
 ///
 /// # Errors
 ///
