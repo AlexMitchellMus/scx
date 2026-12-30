@@ -4388,13 +4388,12 @@ fn short_of_walls(
             let met = step_of(both, BooleanOp::Intersect, r.chain, budget, cx)?;
             for wall in walls {
                 let (face, at, n) = (wall.face, wall.at, wall.out);
-                let past = Some((at, n));
                 let blocked = InsertError::Unrolled {
                     overflow: Box::new(ready.overflow),
                     why: RollWhy::Blocked { face },
                 };
                 let taken = (&met.body, &[&met.changes][..]);
-                match crate::past_wall::meets(body, taken, &wall.risers, past, budget, cx.stop)? {
+                match crate::past_wall::takes_standing(body, &run, &wall, taken, budget, cx.stop)? {
                     Meets::No => continue,
                     Meets::Yes => {}
                     Meets::NotTold => return Err(blocked),
