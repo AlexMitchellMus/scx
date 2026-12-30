@@ -491,7 +491,7 @@ pub fn sweep_point_path_with(
 /// (module docs): the chain placed at the stations and each run lofted as a sheet
 /// (`scx_make::loft::loft_sheet`), with no holes to cut and no caps, the runs of a path with
 /// corners stitched on their shared mitre sections into one sheet. A closed chain sweeps a
-/// tube open at both ends (round a closed path, a ring).
+/// tube open at both ends (round a closed path, a ring, its faces looking out of it).
 ///
 /// # Errors
 ///
@@ -1232,15 +1232,23 @@ fn swept(
                 )?
             }
         }
-        Carried::Chain(chain) => sheets(
-            chain.segments(),
-            &runs,
-            kept_at(&kept, 0),
-            &creases,
-            smooth,
-            cx,
-            budget,
-        )?,
+        Carried::Chain(chain) => {
+            let made = sheets(
+                chain.segments(),
+                &runs,
+                kept_at(&kept, 0),
+                &creases,
+                smooth,
+                cx,
+                budget,
+            )?;
+            // `chain`, `plane` and `start` are those the stations were laid from, and round a
+            // closed path the plane is square to the start's tangent, so every point of the
+            // chain sets out along it
+            cx.metered(budget, |cx| {
+                scx_make::closed_walls_face_out(made, chain, plane, (start.1.as_vec(), 0.0), cx)
+            })?
+        }
     };
     // the walls' proof above is the motion's; the fit is read too, by the same rule at every
     // height, where the profile comes near a bend's radius (PF11780)

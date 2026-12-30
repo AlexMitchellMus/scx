@@ -27,6 +27,7 @@
 //! (`sweep::a_profile_whose_plane_misses_a_cornered_path_is_refused`). A chain is not carried
 //! from beside the path: the pin's sheet sweep sweeps it where it lies.
 
+use scx_num::certified::gamma;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -110,7 +111,7 @@ pub(super) fn carried_to_start(
     zone: f64,
     beside: Beside,
 ) -> Result<Option<(Region, Frame)>, MakeError> {
-    match carried_back(Profile::Region(region), plane, path, zone, beside)? {
+    match carried_back(Profile::Region(region), plane, path, zone, (beside, false))? {
         Some(Moved { by, plane }) => Ok(Some((moved_region(region, by)?, plane))),
         None => Ok(None),
     }
@@ -243,6 +244,42 @@ pub(super) fn start_of(path: &Path) -> Option<(Point3, Vec3)> {
     Some((at, d.normalized()?.as_vec()))
 }
 
+/// The unit direction in which `path` carries the middle of the area of the closed chain
+/// `profile`, drawn in `plane` at the path's start, as it sets out, and how far off that may be by
+/// rounding. An arc turns each point about its axis, so one beside the start, or beyond the axis,
+/// does not go the way the path does; and the space a section sweeps out in a turn is its area
+/// times how far that middle goes across it (Pappus), whichever way its other points go. No
+/// direction, zero, for a middle on the axis; `None` for a path that starts on a helix piece.
+pub(super) fn carried_along(
+    profile: &Polycurve,
+    plane: &Frame,
+    path: &Path,
+) -> Option<(Vec3, f64)> {
+    let nowhere = Some((Vec3::ZERO, 0.0));
+    match *path.joints().next()?.0 {
+        Piece::Line { from, to } => (to - from)
+            .normalized()
+            .map_or(nowhere, |d| Some((d.as_vec(), 0.0))),
+        Piece::Arc { centre, axis, .. } => {
+            let Some(c) = profile.centroid() else {
+                return nowhere;
+            };
+            let middle = plane.origin() + plane.x().as_vec() * c.x + plane.y().as_vec() * c.y;
+            let goes = axis.as_vec().cross(middle - centre);
+            // the first moment is summed as the area is, each term times its reach
+            let (area, rounding) = scx_planar::loop_signed_area(profile.segments());
+            let long: f64 = profile.segments().iter().map(Segment::length_bound).sum();
+            let size = (middle - Point3::ORIGIN).length() + (centre - Point3::ORIGIN).length();
+            let far = c.x.abs() + c.y.abs() + long;
+            let miss = 8.0 * rounding * long / area.abs() + gamma(8) * (size + far);
+            let off = 2.0 * miss / goes.length();
+            goes.normalized()
+                .map_or(nowhere, |d| Some((d.as_vec(), off)))
+        }
+        Piece::Helix { .. } => None,
+    }
+}
+
 /// How a profile drawn in a plane is moved to sweep from the path's start
 /// ([`carried_back`], [`re_origin`]): translated in its own plane by `by` (`None`: not
 /// translated), then drawn in `plane`, every point where it was (or where the carry back put
@@ -370,6 +407,11 @@ pub enum Beside {
 /// the path's point nearest the profile's middle where `missed` is [`Beside::Carried`]
 /// (PF3443), else left. `None` where nothing moves.
 ///
+/// With `round` (a chain round a closed path) a plane through the start that crosses the path
+/// again nearer the profile is carried back from there: a ring's profile drawn half a turn on is
+/// across the axis from the start, where the walls cannot take it, and sweeps the ring it sweeps
+/// drawn a hair before or after (PF11954).
+///
 /// # Errors
 ///
 /// A [`Defect`] when a station does not place or a frame is not made, or [`re_origin`]'s.
@@ -378,7 +420,7 @@ pub(super) fn carried_back(
     plane: &Frame,
     path: &Path,
     zone: f64,
-    missed: Beside,
+    (missed, round): (Beside, bool),
 ) -> Result<Option<Moved>, MakeError> {
     let station = |f: f64| {
         frames(path, &[Stop::At(f)])
@@ -387,8 +429,11 @@ pub(super) fn carried_back(
             .copied()
             .ok_or(MakeError::Defect(Defect::Interval))
     };
-    let start = station(0.0)?.at;
-    if (start - plane.origin()).dot(plane.z().as_vec()).abs() <= zone {
+    let first = station(0.0)?;
+    let start = first.at;
+    let normal = plane.z().as_vec();
+    let on_start = (start - plane.origin()).dot(normal).abs() <= zone;
+    if on_start && !(round && normal.dot(first.tangent.as_vec()).abs() > G1_TANGENTS) {
         // drawn in a plane through the start: only moved in it
         return shift(plane, start, zone);
     }
@@ -430,6 +475,10 @@ pub(super) fn carried_back(
         return Ok(None);
     };
     let st = station(f)?;
+    if on_start && st.at.distance(centre) + zone >= start.distance(centre) {
+        // the start itself, or no nearer than it
+        return shift(plane, start, zone);
+    }
     let back: Rotation = st.turn.inverse();
     let origin = start + back.apply(plane.origin() - st.at);
     let carried = Frame::new(origin, back.apply(plane.z().as_vec()), back.apply(x))

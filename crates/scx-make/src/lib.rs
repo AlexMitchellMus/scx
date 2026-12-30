@@ -148,7 +148,7 @@ pub use sheet_blend::{
     fillet_sheets, open_section_turns, point_frames, section_frames, section_frames_across,
     section_frames_outward, section_positions,
 };
-pub use sheet_side::{SideError, face_by_profile, turned_about_y};
+pub use sheet_side::{SideError, closed_walls_face_out, face_by_profile, turned_about_y};
 pub use sphere::{SphereFaces, sphere};
 pub use spline_body::{
     BodyKind, CavityCause, SplineBody, SplineBodyFaces, SplineBodyFault, SplineEdge, SplineFace,
