@@ -699,10 +699,27 @@ impl<'a> Assembler<'a> {
 
     /// This assembly with its forked sites under `proofs` (row SD147): under Defer and
     /// Sample an edge's gap from a spline or procedural face (row PF5824) is left to its
-    /// fitted pcurve ([`Owed::StepEdgeGap`], [`Self::gaps`]), whose bound is deferred too
-    /// (row PF2830).
+    /// fitted pcurve ([`Owed::StepEdgeGap`]), whose bound is deferred too
+    /// (row PF2830). An assembly is made under [`Proofs::Prove`] until this is asked.
+    ///
+    /// What so stands unproved is the caller's to settle. An edge that stands off its face past
+    /// the zone has no pcurve within it: [`finish`](Self::finish) refuses the body, or makes it and
+    /// the body's check ([`scx_check::check_proved`] at `Scope::Import`, with
+    /// [`Assembled::proofs`]) tells. So where `finish` refuses for any cause but a stop, or that
+    /// check's list is not empty, whatever it holds, and a face is a spline's or a procedural
+    /// surface's ([`Self::has_spline_face`], asked before `finish` takes the assembly;
+    /// [`Assembled::left_to_fit`] says it of a body made), give the same vertices, edges and faces
+    /// to a new assembly under [`Proofs::Prove`] and take what that gives: the edge then records
+    /// the gap it has, or the refusal is a proved one. [`build`](crate::build) follows this rule.
+    ///
+    /// Under Sample a solid's shell, with or without such a face, also keeps the sides it was given
+    /// on an estimate of its volume, and where the sign of the volume stays undecided (row PF4357);
+    /// under Prove that sign is certified. The context owes [`Owed::SolidFacesOut`] for it. Under
+    /// Defer it is certified too, unless the context given to [`finish`](Self::finish) is itself
+    /// under Sample: give the context's own proofs here, or Prove. A caller who does not know which
+    /// way its faces point, or asks it of [`Note::TurnedShell`], assembles under Prove.
     #[must_use]
-    pub(crate) const fn under(mut self, proofs: Proofs) -> Self {
+    pub const fn under(mut self, proofs: Proofs) -> Self {
         self.mode = proofs;
         self
     }
@@ -721,8 +738,9 @@ impl<'a> Assembler<'a> {
     }
 
     /// Whether a face of the body is a spline's or a procedural surface's (where
-    /// [`Self::gaps`] leaves an edge's gap to the fit under Defer and Sample, row PF5824).
-    pub(crate) fn has_spline_face(&self) -> bool {
+    /// [`Self::under`] Defer and Sample leaves an edge's gap to the fit, row PF5824).
+    #[must_use]
+    pub fn has_spline_face(&self) -> bool {
         self.faces
             .iter()
             .any(|f| matches!(f.surface, Surface::Nurbs(_) | Surface::Procedural(_)))
