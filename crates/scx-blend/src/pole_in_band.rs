@@ -26,8 +26,8 @@
 //!
 //! **The premise**: the rail does not cross itself. The sign tells the side only of a simple curve, and
 //! nothing here shows that the rail is one: neither the area nor [`scx_brep::PaidRegion`] tells a curve
-//! that crosses itself from one that does not. It is the trace's to keep. Where it fails, the face made
-//! has a border that crosses itself, which the full check finds.
+//! that crosses itself from one that does not. It is the trace's to keep. Full checks for this,
+//! a border that crosses itself.
 //!
 //! **Only where nothing else is on the face**: the chain's edges, the face's own seams and its
 //! poles. With another edge on it (a hole) the face is left as it is, and the blend refused as before.
@@ -358,6 +358,15 @@ mod tests {
     /// `z = 10 cos(rim)`, as a net where `net`; its rim chamfered by 1: the traced faces of the one
     /// chain, and the ball's face.
     fn chamfered(z: Vec3, x: Vec3, net: bool, rim: f64) -> (Brep, Vec<BlendFace>, FaceId) {
+        let (body, ask, face) = capped(z, x, net, rim);
+        let (_, mut all) = traced(&body, ask);
+        assert_eq!(all.len(), 1);
+        let got = all.remove(0);
+        (body, got, face)
+    }
+
+    /// The body of [`chamfered`], what is asked of it, and the ball's face.
+    fn capped(z: Vec3, x: Vec3, net: bool, rim: f64) -> (Brep, BlendAsk, FaceId) {
         let doc = Document::default();
         let mut plain = PlainCx::new();
         let mut cx = plain.cx(&doc);
@@ -385,10 +394,7 @@ mod tests {
             size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
             section: Section::Chord,
         };
-        let (_, mut all) = traced(&body, ask);
-        assert_eq!(all.len(), 1);
-        let got = all.remove(0);
-        (body, got, face)
+        (body, ask, face)
     }
 
     /// The plan of `ask` on `body` and the traced faces of its chains.
@@ -495,6 +501,35 @@ mod tests {
         }
     }
 
+    /// The plan without the poles is made of the plan's own traces, not of a copy: one corner is copied,
+    /// too little for a unit, however many spans the rail has.
+    #[test]
+    fn the_plan_without_the_poles_copies_no_trace() {
+        let (sn, c) = scx_num::fmath::sin_cos(1.0);
+        let (body, ask, face) = capped(Vec3::new(sn, 0.0, c), Vec3::Y, true, 1.05);
+        let (plan, all) = traced(&body, ask);
+        let runs = plan.chains().iter().filter_map(|c| c.trace());
+        let runs = runs.flat_map(crate::trace::Trace::runs);
+        let spans: usize = runs.map(|r| r.spans().len()).sum();
+        assert!(spans > 100, "{spans}");
+        let gone = metered(u64::MAX, u64::MAX, |walk| gone(&body, &plan, &all, walk)).0;
+        let gone = gone.unwrap();
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone.first().unwrap().face, face);
+        let (without, work) = metered(0, u64::MAX, |walk| plan.with_poles_gone(gone, walk));
+        let without = without.unwrap();
+        assert_eq!(work, 0);
+        assert!(without.shares(&plan));
+        assert_eq!(without.poles_gone().len(), 1);
+        let seams = |plan: &Plan| {
+            plan.corners()
+                .iter()
+                .map(|c| c.others().len())
+                .sum::<usize>()
+        };
+        assert!(seams(&without) < seams(&plan) || seams(&plan) == 0);
+    }
+
     /// A plate of nets with 40 bores, their upper rims chamfered: no support has a pole. The walk over
     /// them is paid for whole, though each bore has too few uses to make a unit: two rails a link, and
     /// the uses of each support once, at 16 a unit.
@@ -558,7 +593,7 @@ mod tests {
             let stopped = run(u64::MAX, part).0;
             assert!(matches!(stopped, Err(InsertError::Stopped)), "{part}");
         }
-        // and the plan's own walk, where poles go: at least each chain and its link
+        // and the plan's own walk, where poles go: at least each corner and its edge
         let run = |limit, halt| metered(limit, halt, |walk| plan.with_poles_gone(Vec::new(), walk));
         let (_, work) = run(u64::MAX, u64::MAX);
         assert!(work >= 2 * 40 / 16, "{work}");

@@ -245,6 +245,24 @@ pub struct Corner {
 }
 
 impl Corner {
+    /// Pays `walk` for a copy of the corner: its lists and those in them.
+    ///
+    /// # Errors
+    ///
+    /// `walk`'s.
+    fn walked(&self, walk: &mut crate::room::Meter<'_>) -> Result<(), crate::InsertError> {
+        let edges = self.blended.len() + self.others.len() + self.turn_seams.len();
+        walk.walk(1 + edges + self.short_seams.len() + self.own_seams.len())?;
+        for s in &self.short_seams {
+            let edges = s.more.len() + s.collapsed.len() + s.touches.len();
+            walk.walk(edges + s.joints.len() + s.mouths.len())?;
+        }
+        for s in &self.own_seams {
+            walk.walk(s.collapsed.len() + s.here.as_ref().map_or(0, Vec::len))?;
+        }
+        Ok(())
+    }
+
     /// The vertex.
     #[must_use]
     pub const fn vertex(&self) -> VertexId {
@@ -3213,12 +3231,23 @@ fn joins_read(
 
 /// The plan of a blend (the module docs).
 #[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::struct_excessive_bools)] // independent readings of one blend
 pub struct Plan {
+    /// Shared, not copied, by the plan that [`Self::with_poles_gone`] makes of this one: its traces are
+    /// as long as the rails, and it lists the faces of the passes before.
+    rest: Arc<Rest>,
+    corners: Vec<Corner>,
+    /// Issue 1087: the faces whose poles all lie in a chain's band, with the seams that go there
+    /// ([`crate::pole_in_band`]), read off the traced rails.
+    poles_gone: Vec<crate::pole_in_band::PolesGone>,
+}
+
+/// What a [`Plan`] holds but for its corners.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // independent readings of one blend
+struct Rest {
     chains: Vec<Planned>,
     /// Row `PF10873`: for each chain that blends a boss's foot, the other feet's blends it meets.
     feet: Vec<Option<Beside>>,
-    corners: Vec<Corner>,
     overflows: Vec<Overflow>,
     /// Row `BL23`: the leaves (chain, run, leave) past their end face
     /// ([`past_end_face`]), overflows here, run out in [`plan_run_out`]'s plan,
@@ -3259,7 +3288,7 @@ pub struct Plan {
     extension: SurfaceExtension,
     /// Row `PF9455`: that of single ends ([`crate::BlendOptions::edge_extensions`]).
     listed: Vec<crate::EdgeExtension>,
-    /// The asks that are chamfers, by index: the choice is a round's ([`Self::follows`]).
+    /// The asks that are chamfers, by index: the choice is a round's ([`Plan::follows`]).
     chamfers: Vec<usize>,
     /// Row `PF6638`: what held back the plan across seams this one was kept over
     /// (`insert.rs` `across_seams`).
@@ -3298,9 +3327,6 @@ pub struct Plan {
     /// Row `PF9047`: the proof owed where a side of [`Self::rolled_over`] was decided at the
     /// sections of its edge ([`crate::tangent_roll::Decided::sampled`]), whatever was retried.
     rolls_owed: Option<Owed>,
-    /// Issue 1087: the faces whose poles all lie in a chain's band, with the seams that go there
-    /// ([`crate::pole_in_band`]), read off the traced rails.
-    poles_gone: Vec<crate::pole_in_band::PolesGone>,
 }
 
 /// What a pass of one blend meets of the blend's other passes: there the two are the corner
@@ -3381,75 +3407,75 @@ impl<'a> Earlier<'a> {
 impl Plan {
     /// Whether `e`'s end at `v` meets a chamfer of another pass ([`Earlier::ends`]).
     pub(crate) fn meets(&self, e: EdgeId, v: VertexId) -> bool {
-        self.meets.contains(&(e, v))
+        self.rest.meets.contains(&(e, v))
     }
 
     /// The decision the plan's reads of its rails' smooth crossings rest on
     /// ([`Owed::EndReads`]), where they were sampled.
-    pub(crate) const fn ends_owed(&self) -> Option<Owed> {
-        self.ends_owed
+    pub(crate) fn ends_owed(&self) -> Option<Owed> {
+        self.rest.ends_owed
     }
 
     /// Whether a round's piece touches a net at a smooth End unproved (the field's words).
-    pub(crate) const fn touch_owed(&self) -> bool {
-        self.touch_owed
+    pub(crate) fn touch_owed(&self) -> bool {
+        self.rest.touch_owed
     }
 
     /// The proof a roll-over decided at sections owes (the field's words).
-    pub(crate) const fn rolls_owed(&self) -> Option<Owed> {
-        self.rolls_owed
+    pub(crate) fn rolls_owed(&self) -> Option<Owed> {
+        self.rest.rolls_owed
     }
 
     /// Whether a blend's end at `v` was read on `face`, a cylinder whose arc, side edge `x`,
     /// turned back (row `PF7421`).
     pub(crate) fn turned(&self, v: VertexId, face: FaceId, x: EdgeId) -> bool {
-        self.turned.contains(&(v, face, x))
+        self.rest.turned.contains(&(v, face, x))
     }
 
     /// What the blend does at the foot of a wall ([`Reads::wall_foot`]).
-    pub(crate) const fn wall_foot(&self) -> crate::WallFoot {
-        self.wall_foot
+    pub(crate) fn wall_foot(&self) -> crate::WallFoot {
+        self.rest.wall_foot
     }
 
     /// What a further plan of the same blend is read under: `proofs`, and this plan's choice.
-    pub(crate) const fn reads(&self, proofs: Proofs) -> Reads<'_> {
+    pub(crate) fn reads(&self, proofs: Proofs) -> Reads<'_> {
         Reads {
             proofs,
-            extension: self.extension,
-            listed: self.listed.as_slice(),
-            ends: if self.stops {
+            extension: self.rest.extension,
+            listed: self.rest.listed.as_slice(),
+            ends: if self.rest.stops {
                 crate::EndStyle::Square
             } else {
                 crate::EndStyle::AsBefore
             },
-            opened: self.opened.as_slice(),
-            wall_foot: self.wall_foot,
-            end_at: self.end_at.as_slice(),
+            opened: self.rest.opened.as_slice(),
+            wall_foot: self.rest.wall_foot,
+            end_at: self.rest.end_at.as_slice(),
         }
     }
 
     /// Whether the blend of `e` stops at `v` on the plane of the wall there, however the opening goes on
     /// behind it ([`crate::EndStyle::Square`], [`crate::behind_front`]).
     pub(crate) fn stops_at(&self, e: EdgeId, v: VertexId) -> bool {
-        let own = crate::ends::own_style(&self.end_at, (e, v));
-        self.stops && own.is_none_or(|x| x == crate::EndStyle::Square)
+        let own = crate::ends::own_style(&self.rest.end_at, (e, v));
+        self.rest.stops && own.is_none_or(|x| x == crate::EndStyle::Square)
     }
 
     /// This plan with the pairs `opened` ([`Reads::opened`]).
     #[cfg(test)]
     pub(crate) fn open(&mut self, opened: &[[VertexId; 2]]) {
-        self.opened = opened.to_vec();
+        Arc::make_mut(&mut self.rest).opened = opened.to_vec();
     }
 
     /// The pairs of the body's vertices whose new ones stay two ([`Reads::opened`]).
     pub(crate) fn opened(&self) -> &[[VertexId; 2]] {
-        &self.opened
+        &self.rest.opened
     }
 
     /// Whether the blend of `e` is a chamfer. [`crate::BlendOptions::surface_extension`] is a round's
     /// choice (Brett D120): a chamfer's end is one under either value.
     pub(crate) fn chamfered(&self, e: EdgeId) -> bool {
-        crate::corner::planned_of(self, e).is_some_and(|c| self.chamfers.contains(&c.ask()))
+        crate::corner::planned_of(self, e).is_some_and(|c| self.rest.chamfers.contains(&c.ask()))
     }
 
     /// Whether the round of `e` was asked to end at `v` on the face carried on, one level at the wall
@@ -3460,7 +3486,7 @@ impl Plan {
 
     /// What the round of `e` carries on at `v` ([`crate::BlendOptions::surface_extension`]).
     pub(crate) fn extension(&self, e: EdgeId, v: VertexId) -> Option<SurfaceExtension> {
-        crate::corner::extension_at(self.extension, &self.listed, e, v)
+        crate::corner::extension_at(self.rest.extension, &self.rest.listed, e, v)
     }
 
     /// The ledge class of the round of `e` ending at `v` ([`crate::free_cap::ledges`]).
@@ -3482,16 +3508,20 @@ impl Plan {
         if self.past_first(e, v).is_some() {
             return None;
         }
-        self.ledges.iter().find(|l| l.vertex == v && l.edge == e)
+        self.rest
+            .ledges
+            .iter()
+            .find(|l| l.vertex == v && l.edge == e)
     }
 
     /// The proof owed for a refusal the plan's reads, or its chains' traces, took as the pin
     /// takes it (the field's docs); `None` where none was.
     pub(crate) fn retried(&self) -> Option<Owed> {
-        if self.retried.is_some() {
-            return self.retried;
+        if self.rest.retried.is_some() {
+            return self.rest.retried;
         }
-        self.chains
+        self.rest
+            .chains
             .iter()
             .find_map(|c| c.trace().and_then(Trace::retried))
     }
@@ -3500,6 +3530,7 @@ impl Plan {
     /// kind once: [`Owed::ScxRetry`] for row `PF1616`'s fallback.
     pub(crate) fn runs_retried(&self) -> Vec<Owed> {
         let mut seen: Vec<Owed> = self
+            .rest
             .chains
             .iter()
             .filter_map(|c| c.trace())
@@ -3513,7 +3544,8 @@ impl Plan {
     /// The warnings on its chains' links chamfered at other sizes than asked, read on the
     /// straight section ([`Trace::straight`], row `PF4823`).
     pub(crate) fn straight(&self) -> impl Iterator<Item = scx_brep::op::Warning> + '_ {
-        self.chains
+        self.rest
+            .chains
             .iter()
             .filter_map(|c| c.trace())
             .flat_map(|t| t.straight().iter().copied())
@@ -3522,75 +3554,76 @@ impl Plan {
     /// The analytic surface `face` stands for, where it is a NURBS or offset face beside an
     /// asked edge read as one ([`crate::stand_in`]); its own surface otherwise.
     pub(crate) fn surface_of<'s>(&'s self, face: FaceId, own: &'s Surface) -> &'s Surface {
-        self.analytic.get(&face).map_or(own, StandIn::surface)
+        self.rest.analytic.get(&face).map_or(own, StandIn::surface)
     }
 
     /// What `face` stands for with the scope that was proved over, where [`Self::surface_of`]
     /// gives another surface than its own.
     pub(crate) fn stand_in_of(&self, face: FaceId) -> Option<&StandIn> {
-        self.analytic.get(&face)
+        self.rest.analytic.get(&face)
     }
 
     /// Row `BL16u`: whether a run of the plan lies on a smooth neighbour of its edge's face
     /// or a roll-on piece rolls on again; only [`plan_across_seams`] plans either.
     #[must_use]
     pub fn on_neighbours(&self) -> bool {
-        self.neighbours
+        self.rest.neighbours
     }
 
     /// Whether the blend's ends are square ([`Earlier::stops`]).
-    pub(crate) const fn stops(&self) -> bool {
-        self.stops
+    pub(crate) fn stops(&self) -> bool {
+        self.rest.stops
     }
 
     /// [`Earlier::cut`].
-    pub(crate) const fn cut(&self) -> &CutEdges {
-        &self.cut
+    pub(crate) fn cut(&self) -> &CutEdges {
+        &self.rest.cut
     }
 
     /// What the passes before this plan's made, for a plan of the same asks made again: by the
     /// rule before D166 none, as such a plan never met them, but for the edges they cut short.
     fn earlier(&self) -> Earlier<'_> {
-        if !self.stops {
+        if !self.rest.stops {
             return Earlier {
-                rims: self.rims,
-                ..Earlier::default().cutting(&self.cut)
+                rims: self.rest.rims,
+                ..Earlier::default().cutting(&self.rest.cut)
             };
         }
         Earlier {
-            faces: &self.made,
-            ends: &self.meets,
+            faces: &self.rest.made,
+            ends: &self.rest.meets,
             stops: true,
-            cut: &self.cut,
-            rims: self.rims,
+            cut: &self.rest.cut,
+            rims: self.rest.rims,
         }
     }
 
     /// The two rims' chamfers let past the contact of their bands ([`Earlier::rims`]).
-    pub(crate) const fn rims(&self) -> Option<&RimPair> {
-        self.rims.as_ref()
+    pub(crate) fn rims(&self) -> Option<&RimPair> {
+        self.rest.rims.as_ref()
     }
 
     /// Row `PF102`: the arcs bridged.
     pub(crate) fn bridges(&self) -> &[crate::tight::Bridge] {
-        &self.bridges
+        &self.rest.bridges
     }
 
     /// Row `PF80`: the sides rolled over onto the face beyond.
     pub(crate) fn rolled_over(&self) -> &[crate::tangent_roll::RolledOver] {
-        &self.rolled_over
+        &self.rest.rolled_over
     }
 
     /// [`Self::rolled_over`], for a test to list in another order.
     #[cfg(test)]
     pub(crate) fn rolled_over_mut(&mut self) -> &mut [crate::tangent_roll::RolledOver] {
-        &mut self.rolled_over
+        &mut Arc::make_mut(&mut self.rest).rolled_over
     }
 
     /// Row `PF80`: the face beyond a smooth far edge of `off` that does not carry the ball of
     /// asked edge `edge` (its offset by the ball folds), where the ball is off `off` there.
     pub(crate) fn folded_onto(&self, edge: EdgeId, off: FaceId) -> Option<FaceId> {
-        self.folded
+        self.rest
+            .folded
             .iter()
             .find(|r| r.edge == edge && r.off == off)
             .map(|r| r.onto)
@@ -3599,7 +3632,7 @@ impl Plan {
     /// The chains, in the order of their first asked edge.
     #[must_use]
     pub fn chains(&self) -> &[Planned] {
-        &self.chains
+        &self.rest.chains
     }
 
     /// The corners, each vertex once, in the order the chains reach them.
@@ -3619,12 +3652,13 @@ impl Plan {
         match self.corners.iter_mut().find(|c| c.vertex == vertex) {
             Some(c) if matches!(c.kind, CornerKind::End(EndKind::AtSmooth { .. })) => {
                 c.kind = CornerKind::End(EndKind::OnRound { round });
-                for planned in &mut self.chains {
+                let rest = Arc::make_mut(&mut self.rest);
+                for planned in &mut rest.chains {
                     planned.drop_end_rolls(vertex);
                 }
                 // ended on the round, it ends on no ledge, and a cap read from its run before the
                 // roll was dropped is not this end's
-                self.ledges.retain(|l| l.vertex != vertex);
+                rest.ledges.retain(|l| l.vertex != vertex);
                 true
             }
             _ => false,
@@ -3642,7 +3676,7 @@ impl Plan {
     /// bounds the round, not its cut (as [`crate::corner`]'s cap leaves it out at a capped
     /// end, row `PF1002`).
     pub(crate) fn end_others(&self, vertex: VertexId) -> Option<Vec<EdgeId>> {
-        let seam = self.chains.iter().find_map(|p| p.free_seam_at(vertex));
+        let seam = self.rest.chains.iter().find_map(|p| p.free_seam_at(vertex));
         self.corner(vertex).map(|c| {
             c.others()
                 .iter()
@@ -3659,23 +3693,24 @@ impl Plan {
         e: EdgeId,
         v: VertexId,
     ) -> Option<crate::past_first::PastFirst> {
-        self.past_firsts.get(&(e, v)).copied()
+        self.rest.past_firsts.get(&(e, v)).copied()
     }
 
     /// What the foot `chain` blends meets; `None` for a chain that blends no boss's foot (row
     /// `PF10873`).
     pub(crate) fn foot(&self, chain: usize) -> Option<&Beside> {
-        self.feet.get(chain)?.as_ref()
+        self.rest.feet.get(chain)?.as_ref()
     }
 
     /// The overflows, in chain order and then run order.
     #[must_use]
     pub fn overflows(&self) -> &[Overflow] {
-        &self.overflows
+        &self.rest.overflows
     }
 
     /// Issue 1087: this plan with the poles `gone` in a chain's band. The seams that go with them
-    /// are no side edges of the corners they end at.
+    /// are no side edges of the corners they end at. Only the corners are copied, each paid for before;
+    /// all else is this plan's own ([`Self::rest`]).
     ///
     /// # Errors
     ///
@@ -3687,18 +3722,24 @@ impl Plan {
     ) -> Result<Self, crate::InsertError> {
         walk.walk(gone.iter().map(|g| g.edges.len()).sum())?;
         let edges: BTreeSet<EdgeId> = gone.iter().flat_map(|g| &g.edges).copied().collect();
+        let mut corners = Vec::with_capacity(self.corners.len());
         for c in &self.corners {
-            walk.walk(1 + c.others.len())?;
-        }
-        for c in &self.chains {
-            walk.walk(1 + c.chain.links().len())?;
-        }
-        let mut plan = self.clone();
-        for c in &mut plan.corners {
+            c.walked(walk)?;
+            let mut c = c.clone();
             c.others.retain(|x| !edges.contains(x));
+            corners.push(c);
         }
-        plan.poles_gone = gone;
-        Ok(plan)
+        Ok(Self {
+            rest: Arc::clone(&self.rest),
+            corners,
+            poles_gone: gone,
+        })
+    }
+
+    /// Whether this plan and `other` hold one [`Self::rest`].
+    #[cfg(test)]
+    pub(crate) fn shares(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.rest, &other.rest)
     }
 
     /// The poles in a chain's band ([`Self::with_poles_gone`]).
@@ -3711,12 +3752,13 @@ impl Plan {
     /// leave read past a join whose turn ends the rails short of it).
     #[must_use]
     pub(crate) fn without_leaves(mut self, drop: &[(usize, usize, Leave)]) -> Self {
-        self.overflows.retain(|o| match *o {
+        let rest = Arc::make_mut(&mut self.rest);
+        rest.overflows.retain(|o| match *o {
             Overflow::Leaves { chain, run, leave } => !drop.contains(&(chain, run, leave)),
             _ => true,
         });
         for &(chain, run, leave) in drop {
-            if let Some(read) = self
+            if let Some(read) = rest
                 .chains
                 .get_mut(chain)
                 .and_then(|c| c.leaves.get_mut(run))
@@ -3730,7 +3772,8 @@ impl Plan {
     /// Row `BL23`: whether `leave` of run `run` of chain `chain` is past its end face,
     /// so [`plan_run_out`] runs it out there.
     pub(crate) fn beyond(&self, chain: usize, run: usize, leave: &Leave) -> bool {
-        self.beyond
+        self.rest
+            .beyond
             .iter()
             .any(|&(c, r, l, _)| (c, r, l) == (chain, run, *leave))
     }
@@ -3740,35 +3783,35 @@ impl Plan {
     /// run-on by the crease trim (`crease::cut_rounds`): one past either keeps the trim's route where the trim
     /// builds it, and runs out only where the trim refuses it (`insert.rs` `runs_out_first`).
     pub(crate) fn beyond_plane(&self, chain: usize, run: usize, leave: &Leave) -> bool {
-        self.beyond.contains(&(chain, run, *leave, true))
+        self.rest.beyond.contains(&(chain, run, *leave, true))
     }
 
     /// Row `PF6638`: this plan, kept over the plan across seams that `held` held back.
     pub(crate) fn kept_over(mut self, held: Option<crate::overflow::SeamsHeld>) -> Self {
-        self.seams_held = held;
+        Arc::make_mut(&mut self.rest).seams_held = held;
         self
     }
 
     /// Row `PF7782`: this plan with what the points tried on a net decided, so that the site is
     /// asked once a blend.
-    pub(crate) const fn with_net_sampled(mut self, kept: Option<bool>) -> Self {
-        self.net_sampled = kept;
+    pub(crate) fn with_net_sampled(mut self, kept: Option<bool>) -> Self {
+        Arc::make_mut(&mut self.rest).net_sampled = kept;
         self
     }
 
     /// Row `PF7782`: what the points tried on a net decided ([`Self::with_net_sampled`]).
-    pub(crate) const fn net_sampled(&self) -> Option<bool> {
-        self.net_sampled
+    pub(crate) fn net_sampled(&self) -> Option<bool> {
+        self.rest.net_sampled
     }
 
     /// Row `PF6638`: what held back the plan across seams ([`Self::kept_over`]).
-    pub(crate) const fn seams_held(&self) -> Option<crate::overflow::SeamsHeld> {
-        self.seams_held
+    pub(crate) fn seams_held(&self) -> Option<crate::overflow::SeamsHeld> {
+        self.rest.seams_held
     }
 
     /// Row `PF1204`: whether any leave is past its planar end face ([`Plan::beyond`]).
     pub(crate) fn has_beyond(&self) -> bool {
-        !self.beyond.is_empty()
+        !self.rest.beyond.is_empty()
     }
 }
 
@@ -4248,7 +4291,7 @@ pub(crate) fn plan_run_out(
         budget,
         stop,
         ends,
-        before.across,
+        before.rest.across,
         TracePast::No,
         Some(before),
         (before.earlier(), &[]),
@@ -4717,7 +4760,7 @@ fn plan_body(
         let mut rolled = Vec::new();
         let mut split_crosses = Vec::new();
         let traced_before = before
-            .and_then(|b| b.chains.get(index))
+            .and_then(|b| b.chains().get(index))
             .filter(|b| b.chain == chain)
             .and_then(|b| b.trace.as_ref());
         // row PF22-e: the plan before traced this chain as across seams; row PF840: or, for a
@@ -5803,10 +5846,9 @@ fn plan_body(
             rolled_over.extend(rolled_onto_neighbours(body, c));
         }
     }
-    let mut plan = Plan {
+    let rest = Rest {
         chains,
         feet,
-        corners,
         overflows,
         beyond,
         turned,
@@ -5838,6 +5880,10 @@ fn plan_body(
         ends_owed,
         touch_owed,
         rolls_owed,
+    };
+    let mut plan = Plan {
+        rest: Arc::new(rest),
+        corners,
         poles_gone: Vec::new(),
     };
     // an end whose choice a pass before this one lost is refused, never given another's (row PF9455)
@@ -5849,10 +5895,11 @@ fn plan_body(
         return Err(PlanError::EndChoice { edge });
     }
     // the ledge classes read once, from the plan's own caps (row PF6272)
-    plan.ledges = crate::free_cap::ledges(body, &plan, budget, stop).map_err(|e| match e {
+    let ledges = crate::free_cap::ledges(body, &plan, budget, stop).map_err(|e| match e {
         scx_surface::SurfaceError::Exhausted(x) => PlanError::Exhausted(x),
         _ => PlanError::Stopped,
     })?;
+    Arc::make_mut(&mut plan.rest).ledges = ledges;
     Ok(plan)
 }
 
