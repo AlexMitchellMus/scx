@@ -108,6 +108,17 @@ fn the_knots_of_a_function_are_checked() {
             all,
             Err(Fault::Unsupported),
         ),
+        // The same component twice could say two things.
+        (
+            "(LOCAL_B_SPLINE(2,(1,2),(3,1)) LOCAL_B_SPLINE(2,(1,2),(1,3)))",
+            all,
+            Err(Fault::Unsupported),
+        ),
+        (
+            "(LOCAL_B_SPLINE(2,(1,2),(3,1)) REPRESENTATION_ITEM('') REPRESENTATION_ITEM(''))",
+            all,
+            Err(Fault::Unsupported),
+        ),
         (
             "(LOCAL_B_SPLINE(2,(1,2),(3,1)) POINT() REPRESENTATION_ITEM(''))",
             all,

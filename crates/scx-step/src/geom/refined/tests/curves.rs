@@ -316,6 +316,62 @@ fn malformed_curves_and_their_limits() {
     ));
 }
 
+/// Functions that run over much of the grid, each of a high degree, would be worked on for minutes and
+/// refused at the end. The work has its limit too, which as many functions side by side keep.
+#[test]
+fn the_steps_of_a_high_degree_have_a_limit() {
+    let curve = |n: usize, apart: usize| {
+        let last = 34 * apart + n;
+        let list = |of: &dyn Fn(usize) -> String, n| (1..=n).map(of).collect::<Vec<_>>().join(",");
+        let mut data = "#5=CARTESIAN_POINT('',(1.,2.,3.));\n".to_owned();
+        for i in 1..=n {
+            let ids = list(&|k| (i + (k - 1) * apart).to_string(), 33);
+            let ones = list(&|_| "1".to_owned(), 33);
+            writeln!(
+                data,
+                "#{}=LOCAL_B_SPLINE('',31,({ids}),({ones}));",
+                1000 + i
+            )
+            .unwrap();
+        }
+        data + &format!(
+            "#920=LOCALLY_REFINED_SPLINE_CURVE('',({}),({}),({}),({}),.F.,.LR_B_SPLINE.,.F.,({}.,{}.));",
+            list(&|i| format!("#{}", 1000 + i), n),
+            list(&|i| format!("{i}."), last),
+            list(&|_| "#5".to_owned(), n),
+            list(&|_| "1.".to_owned(), n),
+            32 * apart,
+            n + apart,
+        )
+    };
+    let run = |data: &str| {
+        let ex = file(data, 3);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut rec = Recognize {
+            accuracy: Accuracy::new(Length::from_mm(1e-9)).unwrap(),
+            hull: None,
+            budget: &mut budget,
+            stop: &stop,
+        };
+        let mut reader = Reader::new(&ex, Units::default());
+        let got = Locals::default().on_edge(&ex, &mut reader, 42, 920, &mut rec);
+        (got.map(|_| ()), budget.used())
+    };
+    assert!(run(&curve(960, 1)).0.is_ok());
+    let (why, used) = run(&curve(850, 4));
+    assert!(
+        matches!(
+            why,
+            Err(BuildError::LocalCurve {
+                cause: Fault::Size,
+                ..
+            })
+        ),
+        "{why:?}"
+    );
+    assert!(used <= MAX_CURVE_PRODUCTS as u64 + MAX_EXTRA, "{used}");
+}
+
 const EDGES: &str = "
 #100=CARTESIAN_POINT('',(0.,0.,0.));
 #101=CARTESIAN_POINT('',(10.,0.,0.));

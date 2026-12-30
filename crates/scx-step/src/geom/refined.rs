@@ -19,8 +19,8 @@ use scx_p21::{Exchange, Instance, Param};
 
 use super::Recognize;
 use crate::LocalSplineFault as Fault;
-use basis::{Axis, Grid, LOCAL_FUNCTION};
-pub(crate) use locals::{Locals, User, surface_below};
+use basis::{Axis, Grid};
+pub(crate) use locals::{Locals, surface_below};
 
 mod basis;
 mod locals;
@@ -34,6 +34,9 @@ const MAX_NODES: usize = 4096;
 const MAX_PRODUCTS: usize = 65_536;
 // A curve has as many terms as nodes, or about: this is a thousand of each.
 const MAX_CURVE_PRODUCTS: usize = 1 << 20;
+// What long numbers and the steps of a high degree may cost beyond that: functions that all run over
+// most of the grid would take minutes. 1024 functions of degree 31 need three quarters of it.
+const MAX_EXTRA: u64 = 1 << 20;
 const KINDS: [&str; 5] = [
     "ANALYSIS_SUITABLE_T_SPLINE",
     "HIERARCHICAL_B_SPLINE",
@@ -169,8 +172,10 @@ fn number(p: &Param) -> Result<f64> {
 }
 
 fn local_function<'a>(ex: &'a Exchange, p: &Param) -> Result<&'a Instance> {
-    let e = p.as_ref_id().and_then(|id| ex.get(id));
-    e.filter(|e| e.has(LOCAL_FUNCTION)).ok_or(Fault::Support)
+    // Whether it is one is asked where its attributes are read.
+    p.as_ref_id()
+        .and_then(|id| ex.get(id))
+        .ok_or(Fault::Support)
 }
 
 impl Entity {
@@ -463,7 +468,8 @@ impl Input<'_> {
         rec.budget.charge(more).map_err(Halt::Exhausted)?;
         let size @ [rows, cols] = [u.count, v.as_ref().map_or(1, |v| v.count)];
         let (u, v) = (u.grid()?, v.map(Axis::grid).transpose()?);
-        let net = self.add_up(ex, reader, rec, (&u, v.as_ref()), size)?;
+        let mut left = MAX_EXTRA;
+        let net = self.add_up(ex, reader, (rec, &mut left), (&u, v.as_ref()), size)?;
 
         let mut change = Change::default();
         let mut points = Vec::with_capacity(rows);
@@ -471,7 +477,7 @@ impl Input<'_> {
         for row in net {
             let (mut ps, mut ws) = (Vec::with_capacity(cols), Vec::with_capacity(cols));
             for node in row {
-                pay(rec, FINISH * node.growth())?;
+                pay(rec, &mut left, FINISH * node.growth())?;
                 let (p, w) = node.finish(&mut change)?;
                 ps.push(p);
                 ws.push(w);
@@ -494,7 +500,7 @@ impl Input<'_> {
         &self,
         ex: &Exchange,
         reader: &Reader<'_>,
-        rec: &mut Recognize<'_>,
+        (rec, left): (&mut Recognize<'_>, &mut u64),
         (u, v): (&Grid, Option<&Grid>),
         [rows, cols]: [usize; 2],
     ) -> core::result::Result<Vec<Vec<Node>>, Halt> {
@@ -519,11 +525,11 @@ impl Input<'_> {
             }
             let point = point.as_ref_id().ok_or(Fault::Support)?;
             let point = reader.point(point).map_err(|_| Fault::Support)?;
-            let us = along(u, local_function(ex, fu)?, rec)?;
+            let us = along(u, local_function(ex, fu)?, rec, left)?;
             let vs = match (&self.v, v) {
                 (Some(of), Some(grid)) => {
                     let fv = of.functions.get(i).ok_or(Fault::Support)?;
-                    along(grid, local_function(ex, fv)?, rec)?
+                    along(grid, local_function(ex, fv)?, rec, left)?
                 }
                 _ => vec![Q::one()],
             };
@@ -535,7 +541,7 @@ impl Input<'_> {
                 let factor = a.try_mul(&scale)?;
                 for (node, b) in row.iter_mut().zip(&vs) {
                     if !b.is_zero() {
-                        pay(rec, node.growth())?;
+                        pay(rec, left, node.growth())?;
                         node.add(&factor.try_mul(b)?, &weight, point)?;
                     }
                 }
@@ -554,12 +560,17 @@ struct Node {
 
 /// The coefficients of `e` on `grid`: what the long ones cost is paid as they are made, and so are the
 /// many steps of a high degree.
-fn along(grid: &Grid, e: &Instance, rec: &mut Recognize<'_>) -> core::result::Result<Vec<Q>, Halt> {
+fn along(
+    grid: &Grid,
+    e: &Instance,
+    rec: &mut Recognize<'_>,
+    left: &mut u64,
+) -> core::result::Result<Vec<Q>, Halt> {
     let (high, mut steps) = (grid.degree() > 3, 0_u64);
     grid.coefficients(e, |c| {
         steps += 1;
         let step = high && steps.is_multiple_of(STEPS);
-        pay(rec, long(c.bits()) + u64::from(step))
+        pay(rec, left, long(c.bits()) + u64::from(step))
     })
 }
 
@@ -571,14 +582,16 @@ fn long(bits: usize) -> u64 {
 }
 
 /// Charge the work of a node or a coefficient beyond the one unit paid for each term of a node
-/// before the start. One row of the grid can hold half of all nodes, so each asks for the stop.
-fn pay(rec: &mut Recognize<'_>, units: u64) -> core::result::Result<(), Halt> {
+/// before the start, out of what is `left` of [`MAX_EXTRA`]. One row of the grid can hold half of all
+/// nodes, so each asks for the stop.
+fn pay(rec: &mut Recognize<'_>, left: &mut u64, units: u64) -> core::result::Result<(), Halt> {
     if rec.stop.is_set() {
         return Err(Halt::Cancelled);
     }
     if units == 0 {
         return Ok(());
     }
+    *left = left.checked_sub(units).ok_or(Fault::Size)?;
     rec.budget.charge(units).map_err(Halt::Exhausted)
 }
 
