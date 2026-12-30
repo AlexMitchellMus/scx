@@ -493,6 +493,87 @@ fn a_point_each_way_and_two_curves_face_the_way_the_curves_are_drawn() {
     }
 }
 
+/// A point at the origin and two parabolas past it from `(-h, 0)` to `(h, 0)`, one over it and
+/// one under it, one of them and the point in each direction. Within the resolution (1e-5) both
+/// ends of a parabola meet the point, so either could be the corner there, and the two choices
+/// face opposite ways: refused, naming the two parabolas, in every order of the lists, drawn
+/// either way, turned, mirrored and off the origin. Past it the curves miss the point.
+#[test]
+fn ends_too_close_to_tell_apart_are_refused_in_every_order() {
+    let (s, c) = scx_num::fmath::sin_cos(0.7);
+    let place = |k: u32, [x, y]: [f64; 2]| match k {
+        0 => [x, y, 0.0],
+        1 => [c * x - s * y, s * x + c * y, 0.0],
+        2 => [-x, y, 0.0],
+        _ => [30.0 + c * x, 40.0 + y, 50.0 + s * x],
+    };
+    for (h, near) in [(6e-6, true), (9e-6, true), (1.1e-5, false), (2e-5, false)] {
+        for k in 0..4_u32 {
+            let at = |q: [f64; 2]| place(k, q);
+            let bow = |over: bool, back: bool| {
+                let top = if over { 1.0 } else { -1.0 };
+                let mut net = vec![at([-h, 0.0]), at([0.0, top]), at([h, 0.0])];
+                if back {
+                    net.reverse();
+                }
+                parabola(net)
+            };
+            let [x, y, z] = at([0.0, 0.0]);
+            let point = || given(CurveSource::Point(p(x, y, z)));
+            for case in 0..32_u32 {
+                let [u_turned, v_turned, u_back, v_back, exchanged] =
+                    [0, 1, 2, 3, 4].map(|bit| case >> bit & 1 == 1);
+                let mut us = [point(), bow(!exchanged, u_back)];
+                let mut vs = [point(), bow(exchanged, v_back)];
+                if u_turned {
+                    us.reverse();
+                }
+                if v_turned {
+                    vs.reverse();
+                }
+                let what = format!("h {h}, place {k}, case {case:05b}");
+                let e = boundary_surface(&us, &vs, &mut PlainCx::new().cx(&doc()))
+                    .map(|_| ())
+                    .expect_err(&what);
+                if near {
+                    let (a, b) = (usize::from(!u_turned), 2 + usize::from(!v_turned));
+                    assert_eq!(e, BridgeError::NoSide { a, b }, "{what}");
+                } else {
+                    assert!(matches!(e, BridgeError::Miss { .. }), "{what}: {e:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Four curves between the same two points: the first of V starts on both curves of U, so nothing
+/// but the list could say which one it starts on. Refused in every order and drawing.
+#[test]
+fn four_curves_between_two_points_are_refused_in_every_order() {
+    let bow = |top: f64, back: bool| {
+        let mut net = vec![[5.0, 15.0, 0.0], [15.0, top, 0.0], [25.0, 15.0, 0.0]];
+        if back {
+            net.reverse();
+        }
+        parabola(net)
+    };
+    for case in 0..64_u32 {
+        let [a, b, c, d, u_turned, v_turned] = [0, 1, 2, 3, 4, 5].map(|k| case >> k & 1 == 1);
+        let mut us = [bow(0.0, a), bow(30.0, b)];
+        let mut vs = [bow(10.0, c), bow(20.0, d)];
+        if u_turned {
+            us.reverse();
+        }
+        if v_turned {
+            vs.reverse();
+        }
+        let e = boundary_surface(&us, &vs, &mut PlainCx::new().cx(&doc()))
+            .map(|_| ())
+            .expect_err("no side");
+        assert_eq!(e, BridgeError::NoSide { a: 0, b: 2 }, "case {case:06b}");
+    }
+}
+
 /// Two rings of radius 10 at z = 0 and 20 with one line or three across: a tube. Round the
 /// rings times along the first line is out where the ring that line starts on runs
 /// counter-clockwise and the line up, or both the other way.
