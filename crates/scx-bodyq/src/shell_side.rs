@@ -258,7 +258,9 @@ fn beyond_with(
     if budget.remaining() >= RAY_WORK * (1 + 2 * AIMS as u64) {
         let mut share = Budget::new(RAY_WORK);
         let result = probe(b, &faces, &mut share);
-        budget.charge(share.used())?;
+        // The rejected charge is recorded even if it is larger than
+        // the entire grant. The optional probe owns at most its grant.
+        budget.charge(share.used().min(share.limit()))?;
         stop.check()?;
         match result {
             Ok(Some(region)) => return Ok(Some(region)),
@@ -415,6 +417,20 @@ mod tests {
             .unwrap();
             assert_eq!(found, expected);
             assert_eq!(work.used(), ordinary.used() + 7);
+        }
+        // At admission the probe can use its whole grant, but no
+        // part of a refused charge may spill into the ordinary rays.
+        let reserve = RAY_WORK * (2 * AIMS as u64);
+        for over in [1, 257, u64::MAX] {
+            let mut work = Budget::new(RAY_WORK + reserve);
+            let found = beyond_with(&body, shell, &mut work, &stop, |_, _, share| {
+                share.charge(RAY_WORK)?;
+                share.charge(over)?;
+                unreachable!()
+            })
+            .unwrap();
+            assert_eq!(found, expected);
+            assert_eq!(work.remaining(), reserve - ordinary.used());
         }
         let cancelled = beyond_with(&body, shell, &mut Budget::unlimited(), &stop, |_, _, _| {
             Err(BodyqError::Cancelled)
