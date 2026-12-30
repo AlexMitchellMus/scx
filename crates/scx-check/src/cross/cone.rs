@@ -1,5 +1,30 @@
 // Written for solidcorex. Apache-2.0.
-//! One-sided cone certificates over an entire common rim.
+//! A band along a whole spline rim, and the wall under it: every point they share lies within
+//! the allowance of the rim, read from the nets alone.
+//!
+//! `R` is the rim, a full row of the band's net with unit weights, and `z` a direction (about)
+//! square to it. With `K` = 1/4 and `a` the allowance, three things are proved:
+//!
+//! - **The band leaves the rim upwards** ([`Cone::leaves`]): the step `D` from `R(u)` to any
+//!   point of the band at the same `u` has `z.D >= (K + gain) |D|`, as every arrow from the
+//!   rim's controls to the others lies in that cone and a cone is convex.
+//! - **The rim is nowhere steep** ([`Cone::chain`]): `|z.(Q - R)| <= K |Q - R| + a/64` between
+//!   any two of its points.
+//! - **The wall climbs to the rim** ([`Wall`]): along its lines of fixed `u`, towards the
+//!   rim, it is either under the rim's lowest point or climbing with slope over `K`, and every
+//!   such line that reaches the rim's height leaves the face within `room` of a point `Q` of the
+//!   rim: across the rim's own trim, or by the end of a joint or of another edge.
+//!
+//! Take a shared point `X = R + D`. It is no lower than the rim's lowest point, so the wall's
+//! line through it climbs to a point `P` within `room` of some `Q` on the rim, and
+//! `z.(P - X) >= K |P - X|`. Added up, `gain |D| <= a/64 + (K + |z|) room`, and `room` is chosen
+//! so that this makes `|D| <= a`. A wall that turns back over the rim breaks the climb, one
+//! that runs on past it has no such `Q`: neither is cleared.
+//!
+//! A plane through the rim needs no climb ([`cap`]): the share that the rows off the plane have
+//! in a point on it bounds how far that point is from the rim.
+//!
+//! What isn't proved is left to the rest of the pair's questions; nothing here is a finding.
 use scx_brep::{Brep, EdgeShape, Face, Use, UseGeom};
 use scx_curve::Curve;
 use scx_num::frame::Sense;
@@ -559,6 +584,8 @@ pub(super) fn decide(
     need!(std::ptr::eq(n.as_ref(), n.formula()));
     let swapped;
     let n = if band_swap {
+        // the copy is paid by the row, as the rim's own reading is
+        budget.charge(n.points().ncols() as u64).ok()?;
         swapped = n.swapped();
         &swapped
     } else {
@@ -605,6 +632,7 @@ pub(super) fn decide(
     let swapped_wall;
     let (w, surface) = if wall_swap {
         need!(std::ptr::eq(w.as_ref(), w.formula()));
+        budget.charge(w.points().ncols() as u64).ok()?;
         swapped_wall = Surface::Nurbs(Arc::new(w.swapped()));
         let Surface::Nurbs(net) = &swapped_wall else {
             return None;
@@ -779,7 +807,6 @@ pub(super) fn decide(
                 .ok()?
         );
     }
-    let _ = stop;
     Some(())
 }
 
