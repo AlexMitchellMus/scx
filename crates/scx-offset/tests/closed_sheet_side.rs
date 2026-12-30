@@ -207,6 +207,35 @@ fn a_tube_swept_round_a_closed_path_looks_outward() {
     }
 }
 
+/// Turning a closed tube's normals turns the side `Out` adds on: a tube of radius 5 round 40 by 2,
+/// `2 pi 40` long, gains the ring from 5 to 7 as made and the one from 3 to 5 turned.
+#[test]
+fn a_closed_tube_turned_over_grows_inside() {
+    let [_, plane] = planes(p3(PATH, 0.0, 0.0));
+    let round = Piece::Arc {
+        centre: Point3::ORIGIN,
+        axis: Vec3::Z.normalized().unwrap(),
+        start: p3(PATH, 0.0, 0.0),
+        angle: TAU,
+    };
+    let tube = swept(circle(0.0), &plane, &[round]);
+    let turned = with_cx(|cx| {
+        let faces: Vec<_> = tube.faces().map(scx_brep::Face::id).collect();
+        let mut draft = tube.clone().edit();
+        draft.turn_over(cx.doc, &faces).unwrap();
+        draft.finish(cx.doc).unwrap().0
+    });
+    let long = TAU * PATH;
+    let (outside, inside) = (long * PI * (49.0 - 25.0), long * PI * (25.0 - 9.0));
+    for (name, sheet, right) in [("as made", &tube, outside), ("turned", &turned, inside)] {
+        let got = wall(name, sheet, true, Thicken::Out(mm(WALL)));
+        assert!(
+            (got - right).abs() < 1e-6 * right,
+            "{name}: {got} for {right}"
+        );
+    }
+}
+
 /// A profile round the path's start in its plane, `w` wider.
 type Section = (&'static str, Vec<Segment>, f64);
 
