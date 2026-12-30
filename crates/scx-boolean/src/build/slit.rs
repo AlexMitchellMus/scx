@@ -37,7 +37,7 @@ use crate::imprint::Imprint;
 /// # Errors
 ///
 /// [`BooleanRefusal::ThinnerThanResolution`] naming the two faces.
-// perf: one pass over the kept faces' uses, not charged; a foot on the wall for each corner of a piece at an edge
+// perf: one pass over the kept faces' uses, not charged; charged: a foot on the wall for each corner of a piece at an edge
 // with two kept pieces of each operand, and the wall's height over it.
 pub(super) fn refuse_pinched(
     ops: Operands<'_>,
@@ -63,7 +63,6 @@ pub(super) fn refuse_pinched(
     };
     for uses in at.values().filter(|u| u.len() >= 4) {
         for &(piece, side, of) in uses {
-            step(budget, stop)?;
             let Some(plane) = ops.of(side).face(of) else {
                 continue;
             };
