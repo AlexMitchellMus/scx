@@ -520,6 +520,7 @@ mod rim_split_points;
 mod rim_tangent_chamfer;
 mod rim_touch_drum;
 mod rim_under_boss;
+mod rims_touch_once;
 mod ring_and_boss_foot;
 mod ring_end;
 mod ring_join_seam;

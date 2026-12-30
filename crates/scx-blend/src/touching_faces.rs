@@ -500,6 +500,18 @@ pub(crate) fn plan(
             let tol = body.resolution().approx().mm();
             let mut nets = crate::crease::Nets::new(promotes);
             nets.read_beside(body, ends.iter().map(|x| x.edge), tol, budget, stop)?;
+            // a net the round below would take for a plane is one here too, promoted or not:
+            // else the ball is rolled between two rims' planes and takes too much (issue 2585)
+            for f in ends
+                .iter()
+                .filter_map(|x| body.edge(x.edge))
+                .flat_map(|e| e.fins().map(|f| f.face))
+            {
+                let net = matches!(nets.surface(body, f), Some(Surface::Nurbs(_)));
+                if net && let Some((plane, _)) = outward(body, f, acc, budget, stop)? {
+                    nets.give(f, Surface::Plane(plane));
+                }
+            }
             if crate::crease::rims_touch(body, &nets, v, tol).is_some() {
                 continue;
             }

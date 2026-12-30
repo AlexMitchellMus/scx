@@ -226,6 +226,7 @@ mod rail_split;
 mod region_writer;
 mod retried;
 mod rib_march;
+mod rim_after_rim;
 mod rim_cone;
 mod rims;
 mod rolled_end;
