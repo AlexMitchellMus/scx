@@ -82,7 +82,9 @@
 //! a place of it is proved to stand that far off, and undecided between. Two edges
 //! further apart than that are two, as two vertices are (a coil whose end stands a hair
 //! past a resolution over its start has such a wall), though neither is proved clear of
-//! the other. It must be longer than [`LONG`]` same`. A run that starts or stops because the edges part is none: a tangent
+//! the other. The furthest two ends are asked, and where there are more, each two neighbours, since an edge that turns
+//! back meets the other again past a run. It must be longer than [`LONG`]` same`. A run that
+//! starts or stops because the edges part is none: a tangent
 //! contact, and two edges that leave a vertex at a small angle, are within any allowance
 //! of each other over some length. A vertex splitting an edge does not change that (row
 //! `PF1693`: a seam vertex a little off a touch), so past each end of a run that one edge has
@@ -1900,18 +1902,29 @@ impl<'a, 'b> Pair<'a, 'b> {
         };
         // The one end in doubt and the other end of the same edge are all there is of a run: then it is that whole
         // edge, and what proves that no run proves the doubt idle.
+        let two = marks.len() == 2;
         let whole = |on: &Bound<'_>, lo: f64, hi: f64| {
             matches!(doubts[..], [(from, ..)] if core::ptr::eq(from, on))
-                && marks.len() == 2
+                && two
                 && [lo, hi] == [on.lo, on.hi]
         };
         let mut idle = false;
         // A run that may be one, along either.
         let mut open = None;
-        for (on, other, (lo, hi), (from, to), shared) in [
-            (a, b, (p.0, q.0), (p.1, q.1), [p.2, q.2]),
-            (b, a, (u.1, v.1), (u.0, v.0), [u.2, v.2]),
-        ] {
+        let along_a =
+            |p: (f64, f64, bool), q: (f64, f64, bool)| (a, b, (p.0, q.0), (p.1, q.1), [p.2, q.2]);
+        let along_b =
+            |u: (f64, f64, bool), v: (f64, f64, bool)| (b, a, (u.1, v.1), (u.0, v.0), [u.2, v.2]);
+        let mut spans = vec![along_a(p, q), along_b(u, v)];
+        // An edge that turns back meets the other again farther on, and the furthest two are then no run though two
+        // between them are: so each two neighbours are asked as well.
+        if marks.len() > 2 {
+            marks.sort_by(|x, y| x.0.total_cmp(&y.0));
+            spans.extend(marks.windows(2).map(|w| along_a(w[0], w[1])));
+            marks.sort_by(|x, y| x.1.total_cmp(&y.1));
+            spans.extend(marks.windows(2).map(|w| along_b(w[0], w[1])));
+        }
+        for (on, other, (lo, hi), (from, to), shared) in spans {
             if let Some((length, gap, untold)) = self.run_along(on, other, lo, hi, budget, stop)? {
                 if let Some(why) = untold {
                     open = open.or_else(|| Some((on.curve.point(lo.midpoint(hi)), why)));
