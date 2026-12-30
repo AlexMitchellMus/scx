@@ -17,6 +17,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
+use crate::kronrod::Fail;
 use crate::patch;
 
 /// A surface's parameter direction.
@@ -1158,13 +1159,19 @@ pub(crate) fn excursions(
 /// pair beside it (a trim that turns midway between two samples has the same coordinate at both),
 /// and the `slope` heads for the line at its start and away from it at its end. The turn is
 /// bisected to the last bit, and kept where it lies past the line by more than `rounding`: a
-/// trim that ends on a line does not pass it.
+/// trim that ends on a line does not pass it. `pay` is asked before each `slope` and `coord` that
+/// is read.
+///
+/// # Errors
+///
+/// `pay`'s; `samples` is then as it was.
 pub(crate) fn turns_past(
     samples: &mut Vec<(f64, f64)>,
     (line, way, rounding): (f64, f64, f64),
     mut slope: impl FnMut(f64, Approach) -> f64,
     mut coord: impl FnMut(f64) -> f64,
-) {
+    mut pay: impl FnMut() -> Result<(), Fail>,
+) -> Result<(), Fail> {
     let change = |i: usize| match (samples.get(i), samples.get(i + 1)) {
         (Some((_, a)), Some((_, b))) => (b - a).abs(),
         _ => 0.0,
@@ -1180,8 +1187,14 @@ pub(crate) fn turns_past(
         if room.partial_cmp(&most) != Some(Ordering::Less) {
             continue;
         }
+        pay()?;
         let out = slope(t0, Approach::Above) * way > 0.0;
-        if !(out && slope(t1, Approach::Below) * way < 0.0) {
+        if !out {
+            continue;
+        }
+        pay()?;
+        let back = slope(t1, Approach::Below) * way < 0.0;
+        if !back {
             continue;
         }
         let (mut a, mut z) = (t0, t1);
@@ -1190,12 +1203,14 @@ pub(crate) fn turns_past(
             if !(a < m && m < z) {
                 break;
             }
+            pay()?;
             if slope(m, Approach::Above) * way > 0.0 {
                 a = m;
             } else {
                 z = m;
             }
         }
+        pay()?;
         let c = coord(a);
         if t0 < a && (c - line) * way > rounding {
             found.push((a, c));
@@ -1205,6 +1220,7 @@ pub(crate) fn turns_past(
         samples.extend(found);
         samples.sort_by(|x, y| x.0.total_cmp(&y.0));
     }
+    Ok(())
 }
 
 /// The parameter in `(a, z)` where `coord - line` changes sign, `fa` its sign at `a`,
@@ -1646,7 +1662,8 @@ mod tests {
                 .map(|t| (t, at(t)))
                 .collect();
             let slope = |t: f64, _| way * 2.0 * (top - t);
-            turns_past(&mut samples, (way * line, way, 1e-15), slope, at);
+            let free = || Ok(());
+            turns_past(&mut samples, (way * line, way, 1e-15), slope, at, free).unwrap();
             assert!(samples.is_sorted_by(|a, b| a.0 < b.0));
             samples.get(9..samples.len() - 8).unwrap().to_vec()
         };
@@ -1661,6 +1678,49 @@ mod tests {
                 assert!(found(1.0 - 1e-16, top, way).is_empty());
             }
         }
+    }
+
+    /// The search is paid for as it goes, one for each place it reads, and ends where that is
+    /// refused, the samples as they were.
+    #[test]
+    fn a_turn_past_a_line_is_paid_for_place_by_place() {
+        use core::sync::atomic::{AtomicU64, Ordering};
+        let at = |t: f64| 1.0 - (t - 0.51) * (t - 0.51);
+        let given: Vec<(f64, f64)> = (0..=16)
+            .map(|i| f64::from(i) / 16.0)
+            .map(|t| (t, at(t)))
+            .collect();
+        // the places read and paid for with `most` to spend, and whether it ended by itself
+        let run = |most: u64| {
+            let (read, mut paid) = (AtomicU64::new(0), 0);
+            let mut samples = given.clone();
+            let reads = |v: f64| {
+                read.fetch_add(1, Ordering::Relaxed);
+                v
+            };
+            let done = turns_past(
+                &mut samples,
+                (0.99999, 1.0, 1e-15),
+                |t, _| reads(2.0 * (0.51 - t)),
+                |t| reads(at(t)),
+                || {
+                    if paid == most {
+                        return Err(Fail::Cancelled);
+                    }
+                    paid += 1;
+                    Ok(())
+                },
+            );
+            assert_eq!(read.into_inner(), paid);
+            assert_eq!(samples.len(), given.len() + usize::from(done.is_ok()));
+            (paid, done.is_ok())
+        };
+        let (all, done) = run(u64::MAX);
+        assert!(done && all > 40, "{all}");
+        for most in 0..all {
+            assert!(!run(most).1, "{most} of {all}");
+        }
+        assert_eq!(run(all), (all, true));
     }
 
     /// Far out the quotient and the copy's start each round. Near `-2^51.8` two copies of a period

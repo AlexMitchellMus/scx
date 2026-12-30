@@ -259,11 +259,12 @@ fn a_ball_moved_past_its_net_has_a_volume_at_every_accuracy() {
     let cx = &mut Cx::new(&doc, &settings, cx.scratch, cx.stop, cx.trace);
     let by = Motion::Translate(Vec3::new(-0.36, 0.48, 0.8) * 0.05);
     let done = direct::move_faces(&body, &[wall], by, cx).unwrap().body;
+    // from both places: a move changes no volume
+    let mut found: Vec<(f64, f64)> = Vec::new();
     for far in [Vec3::ZERO, Vec3::new(5000., -3000., 7000.)] {
         let mut d = done.edit();
         d.transform(&Affine::translation(far), cx.doc).unwrap();
         let body = d.finish(cx.doc).unwrap().0;
-        let mut found: Vec<(f64, f64)> = Vec::new();
         for digits in 4..=12 {
             let accuracy = RelAccuracy::new(scx_num::fmath::powi(10., -digits)).unwrap();
             let mut budget = Budget::new(1_000_000);
