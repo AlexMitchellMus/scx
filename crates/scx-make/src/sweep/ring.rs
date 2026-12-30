@@ -12,12 +12,15 @@ use core::cmp::Ordering;
 use scx_num::fmath;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_planar::Region;
 
-use super::bent;
 use super::cornered::ends;
+use super::{bent, walls};
+use crate::error::MakeError;
 use crate::frames::{Path, Piece, Rotation};
 
-/// What a path is to a section swept round it ([`plane_of`]).
+/// What a path is to a section swept round it ([`Ring::round`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Ring {
     /// Not a closed path of lines.
     No,
@@ -25,6 +28,29 @@ pub(super) enum Ring {
     Flat(Flat),
     /// One in no plane.
     Folded,
+}
+
+impl Ring {
+    /// What `path` is to `profile`. A section with a hole is asked nothing of its plane: `No`, unread.
+    ///
+    /// The profile's outer loop, the path and `res` are all it hangs on, so one answer serves every
+    /// decision of a sweep of the same three.
+    ///
+    /// # Errors
+    ///
+    /// Those of `pay` ([`plane_of`]).
+    pub(super) fn round(
+        profile: &Region,
+        path: &Path,
+        res: Resolution,
+        pay: &mut dyn FnMut(usize) -> Result<(), MakeError>,
+    ) -> Result<Self, MakeError> {
+        if !profile.holes().is_empty() {
+            return Ok(Self::No);
+        }
+        let lever = walls::farthest(profile.outer().segments());
+        plane_of(path, res, lever, pay)
+    }
 }
 
 /// The plane of a [`Ring`].
@@ -40,89 +66,152 @@ pub(super) struct Flat {
 /// Whether `path` is a closed path of lines and, if it is, the plane it lies in.
 ///
 /// It lies in one where its corners' heights over that plane (through the ring's area vector) differ
-/// by the `zone` at most, and so do those of a point of the section `lever` from the path, carried
-/// round the corners as the sweep carries it.
-pub(super) fn plane_of(path: &Path, res: Resolution, lever: f64, zone: f64) -> Ring {
-    let joints: Option<Vec<(Point3, Point3, bool)>> = path
-        .joints()
-        .map(|(p, _, c)| {
-            let (from, to) = ends(p);
-            matches!(p, Piece::Line { .. }).then_some((from, to, c.is_some()))
-        })
-        .collect();
-    let Some(joints) = joints.filter(|_| path.is_closed(res)) else {
-        return Ring::No;
-    };
+/// by the zone of `res` at most, and so do those of a point of the section `lever` from the path,
+/// carried round the corners as the sweep carries it.
+///
+/// `pay` is asked for each piece before it is read and for each corner before each time it is, in
+/// proportion to the pieces in all; an open path costs nothing.
+///
+/// # Errors
+///
+/// Those of `pay`, at once.
+fn plane_of(
+    path: &Path,
+    res: Resolution,
+    lever: f64,
+    pay: &mut dyn FnMut(usize) -> Result<(), MakeError>,
+) -> Result<Ring, MakeError> {
+    if !path.is_closed(res) {
+        return Ok(Ring::No);
+    }
     // each corner halfway between the end of the one line and the start of the next, the same from
     // both sides; a joint within a line is none
-    let before = joints.last().into_iter().chain(&joints);
-    let corners: Vec<Point3> = before
-        .zip(&joints)
-        .enumerate()
-        .filter(|(k, (_, at))| at.2 || (*k == 0 && !bent::closing_smooth(path)))
-        .map(|(_, (before, at))| {
-            let (p, q) = (before.1, at.0);
-            Point3::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y), 0.5 * (p.z + q.z))
-        })
-        .collect();
-    flat(&corners, lever, zone).map_or(Ring::Folded, Ring::Flat)
+    let halfway = |before: &Piece, at: &Piece| {
+        let (p, q) = (ends(before).1, ends(at).0);
+        Point3::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y), 0.5 * (p.z + q.z))
+    };
+    let mut corners: Vec<Point3> = Vec::new();
+    let mut closing: Option<(&Piece, &Piece)> = None;
+    for (piece, _, corner) in path.joints() {
+        pay(1)?;
+        if !matches!(piece, Piece::Line { .. }) {
+            return Ok(Ring::No);
+        }
+        if let Some((_, before)) = closing
+            && corner.is_some()
+        {
+            corners.push(halfway(before, piece));
+        }
+        closing = Some((closing.map_or(piece, |(first, _)| first), piece));
+    }
+    if let Some((first, last)) = closing
+        && !bent::goes_on(last, first)
+    {
+        corners.push(halfway(last, first));
+    }
+    Ok(flat(&corners, lever, res.zone().mm(), pay)?.map_or(Ring::Folded, Ring::Flat))
 }
 
 /// The plane the closed polygon `corners` lies in for a section reaching `lever`
 /// ([`plane_of`]); `None` where it lies in none. The same from every corner, and the opposite for the
 /// polygon walked the other way.
-fn flat(corners: &[Point3], lever: f64, zone: f64) -> Option<Flat> {
+fn flat(
+    corners: &[Point3],
+    lever: f64,
+    zone: f64,
+    pay: &mut dyn FnMut(usize) -> Result<(), MakeError>,
+) -> Result<Option<Flat>, MakeError> {
     if corners.len() < 3 {
-        return None;
+        return Ok(None);
     }
-    let there = least_first(corners.to_vec());
-    let back = least_first(corners.iter().rev().copied().collect());
-    let turned = order(&back, &there) == Ordering::Less;
+    pay(corners.len())?;
+    let there = least_first(corners.to_vec(), pay)?;
+    pay(corners.len())?;
+    let back = least_first(corners.iter().rev().copied().collect(), pay)?;
+    let turned = order(&back, &there, pay)? == Ordering::Less;
     let ring = if turned { back } else { there };
-    let flat = canonical(&ring, lever, zone)?;
-    let normal = if turned { -flat.normal } else { flat.normal };
-    Some(Flat { normal, ..flat })
+    let flat = canonical(&ring, lever, zone, pay)?;
+    Ok(flat.map(|flat| {
+        let normal = if turned { -flat.normal } else { flat.normal };
+        Flat { normal, ..flat }
+    }))
 }
 
 /// [`flat`] of the corners in the ring's own order.
-fn canonical(ring: &[Point3], lever: f64, zone: f64) -> Option<Flat> {
-    let first = *ring.first()?;
+fn canonical(
+    ring: &[Point3],
+    lever: f64,
+    zone: f64,
+    pay: &mut dyn FnMut(usize) -> Result<(), MakeError>,
+) -> Result<Option<Flat>, MakeError> {
+    let Some(&first) = ring.first() else {
+        return Ok(None);
+    };
     let sides = || ring.iter().zip(ring.iter().cycle().skip(1));
-    let area = sides().fold(Vec3::ZERO, |sum, (&p, &q)| {
-        sum + (p - first).cross(q - first)
-    });
-    let normal = area.normalized()?;
+    let mut area = Vec3::ZERO;
+    for (&p, &q) in sides() {
+        pay(1)?;
+        area += (p - first).cross(q - first);
+    }
+    let Some(normal) = area.normalized() else {
+        return Ok(None);
+    };
     let n = normal.as_vec();
-    let heights = ring.iter().map(|p| (*p - first).dot(n));
-    if width(heights) > zone {
-        return None;
+    let mut heights = Span::NONE;
+    for p in ring {
+        pay(1)?;
+        heights.take((*p - first).dot(n));
+    }
+    if heights.width() > zone {
+        return Ok(None);
     }
     // the plane's normal as the section sees it on each line, and how far that wanders: what a
     // point `lever` from the path is carried off a plane parallel to the ring's
-    let ways = sides()
-        .map(|(&p, &q)| (q - p).normalized().map(UnitVec3::as_vec))
-        .collect::<Option<Vec<_>>>()?;
     let mut carried = Rotation::IDENTITY;
-    let mut seen = vec![n];
-    for (from, to) in ways.iter().zip(ways.iter().skip(1)) {
-        let turn = from.cross(*to);
-        if let Some(axis) = turn.normalized() {
-            let angle = fmath::atan2(turn.length(), from.dot(*to));
-            carried = Rotation::about(axis, angle).after(&carried);
+    let mut before: Option<(Vec3, [Vec3; 2])> = None;
+    let mut wander = [Span::NONE; 2];
+    for (&p, &q) in sides() {
+        pay(1)?;
+        let Some(to) = (q - p).normalized().map(UnitVec3::as_vec) else {
+            return Ok(None);
+        };
+        let axes = if let Some((from, axes)) = before {
+            let turn = from.cross(to);
+            if let Some(axis) = turn.normalized() {
+                let angle = fmath::atan2(turn.length(), from.dot(to));
+                carried = Rotation::about(axis, angle).after(&carried);
+            }
+            axes
+        } else {
+            let Some(u) = to.cross(n).normalized() else {
+                return Ok(None);
+            };
+            [u.as_vec(), n.cross(u.as_vec())]
+        };
+        before = Some((to, axes));
+        let seen = carried.inverse().apply(n);
+        for (span, axis) in wander.iter_mut().zip(axes) {
+            span.take(seen.dot(axis));
         }
-        seen.push(carried.inverse().apply(n));
     }
-    let u = ways.first()?.cross(n).normalized()?.as_vec();
-    let v = n.cross(u);
-    let wander = [u, v].map(|d| width(seen.iter().map(|s| s.dot(d))));
-    let off = lever * fmath::hypot(wander[0], wander[1]);
-    (off <= zone).then_some(Flat { normal, off })
+    let off = lever * fmath::hypot(wander[0].width(), wander[1].width());
+    Ok((off <= zone).then_some(Flat { normal, off }))
 }
 
-/// How far apart the least and the most of `values` are.
-fn width(values: impl Iterator<Item = f64>) -> f64 {
-    let (lo, hi) = values.fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
-    hi - lo
+/// The least and the most of some values.
+#[derive(Clone, Copy)]
+struct Span(f64, f64);
+
+impl Span {
+    const NONE: Self = Self(f64::MAX, f64::MIN);
+
+    fn take(&mut self, v: f64) {
+        *self = Self(self.0.min(v), self.1.max(v));
+    }
+
+    fn width(self) -> f64 {
+        self.1 - self.0
+    }
 }
 
 fn compare(a: &Point3, b: &Point3) -> Ordering {
@@ -131,21 +220,32 @@ fn compare(a: &Point3, b: &Point3) -> Ordering {
         .then(a.z.total_cmp(&b.z))
 }
 
-/// `a` and `b` compared corner by corner.
-fn order(a: &[Point3], b: &[Point3]) -> Ordering {
-    a.iter()
-        .zip(b)
-        .map(|(p, q)| compare(p, q))
-        .find(|o| o.is_ne())
-        .unwrap_or(Ordering::Equal)
+/// `a` and `b` compared corner by corner, each paid for.
+fn order(
+    a: &[Point3],
+    b: &[Point3],
+    pay: &mut dyn FnMut(usize) -> Result<(), MakeError>,
+) -> Result<Ordering, MakeError> {
+    for (p, q) in a.iter().zip(b) {
+        pay(1)?;
+        let found = compare(p, q);
+        if found.is_ne() {
+            return Ok(found);
+        }
+    }
+    Ok(Ordering::Equal)
 }
 
 /// `ring` from the corner that makes it least, corner by corner: a ring that comes through its least
-/// corner twice is still taken from one place, in a time that grows with its corners alone.
-fn least_first(mut ring: Vec<Point3>) -> Vec<Point3> {
+/// corner twice is still taken from one place, in a time that grows with its corners alone, each comparison paid for.
+fn least_first(
+    mut ring: Vec<Point3>,
+    pay: &mut dyn FnMut(usize) -> Result<(), MakeError>,
+) -> Result<Vec<Point3>, MakeError> {
     let n = ring.len();
     let (mut i, mut j, mut same) = (0, 1, 0);
     while i < n && j < n && same < n {
+        pay(1)?;
         let (Some(a), Some(b)) = (ring.get((i + same) % n), ring.get((j + same) % n)) else {
             break;
         };
@@ -162,13 +262,106 @@ fn least_first(mut ring: Vec<Point3>) -> Vec<Point3> {
         }
         same = 0;
     }
+    pay(n)?;
     ring.rotate_left(i.min(j) % n.max(1));
-    ring
+    Ok(ring)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Defect;
+
+    /// [`super::flat`] with nothing to pay.
+    fn flat(corners: &[Point3], lever: f64, zone: f64) -> Option<Flat> {
+        super::flat(corners, lever, zone, &mut |_| Ok(())).unwrap()
+    }
+
+    /// A ring is paid for as it is walked, twice as much for twice the corners, whether it lies in a
+    /// plane, only its last corner leaves it, or its last piece is no line; and where the pay ends
+    /// the walk ends. A ring that is one side over and over is walked no longer.
+    #[test]
+    fn a_ring_is_paid_for_as_it_is_walked() {
+        let res = Resolution::DEFAULT;
+        let at = |k: usize, n: usize, high: f64| {
+            let (y, x) = fmath::sin_cos(core::f64::consts::TAU * k as f64 / n as f64);
+            let z = if k + 1 == n { high } else { 0.0 };
+            Point3::new(50.0 * x, 50.0 * y, z)
+        };
+        let polygon = |n: usize, high: f64, round: bool| {
+            let pieces: Vec<Piece> = (0..n)
+                .map(|k| {
+                    let (from, to) = (at(k, n, high), at((k + 1) % n, n, high));
+                    if round && k + 1 == n {
+                        let angle = core::f64::consts::TAU / n as f64;
+                        let axis = Vec3::Z.normalized().unwrap();
+                        return Piece::Arc {
+                            centre: Point3::ORIGIN,
+                            axis,
+                            start: from,
+                            angle,
+                        };
+                    }
+                    Piece::Line { from, to }
+                })
+                .collect();
+            Path::new(&pieces, res).unwrap()
+        };
+        // what is found and paid with `limit` to spend, and how often `pay` was asked after it ended
+        let walk = |path: &Path, limit: usize| {
+            let (mut paid, mut late) = (0, 0);
+            let found = plane_of(path, res, 0.3, &mut |n| {
+                late += usize::from(paid > limit);
+                paid += n;
+                if paid > limit {
+                    return Err(MakeError::Defect(Defect::Interval));
+                }
+                Ok(())
+            });
+            assert_eq!(late, 0);
+            (found.ok(), paid)
+        };
+        for (high, round) in [(0.0, false), (1.0, false), (0.0, true)] {
+            let mut before: Option<usize> = None;
+            for n in [16, 32, 64, 128, 256] {
+                let what = format!("{n} corners, last {high} high, last round {round}");
+                let path = polygon(n, high, round);
+                let (found, whole) = walk(&path, usize::MAX);
+                match found.unwrap() {
+                    Ring::Flat(_) => assert!(high == 0.0 && !round, "{what}"),
+                    Ring::Folded => assert!(high > 0.0, "{what}"),
+                    Ring::No => assert!(round, "{what}"),
+                }
+                assert!(whole >= n && whole <= 16 * n, "{what}: {whole}");
+                if let Some(half) = before {
+                    assert!(whole <= 2 * half + 16, "{what}: {whole} after {half}");
+                    assert!(2 * whole >= 3 * half, "{what}: {whole} after {half}");
+                }
+                before = Some(whole);
+                for limit in (0..whole).step_by(1 + n / 16).chain([whole - 1]) {
+                    assert_eq!(walk(&path, limit).0, None, "{what}, {limit} of {whole}");
+                }
+            }
+        }
+        // the same three corners time and again: the least comes back every third
+        let mut costs = [100, 200].map(|times| {
+            let three = [at(0, 3, 0.0), at(1, 3, 0.0), at(2, 3, 0.0)];
+            let corners = three.repeat(times);
+            let mut paid = 0;
+            let mut pay = |n: usize| {
+                paid += n;
+                Ok(())
+            };
+            assert!(
+                super::flat(&corners, 0.3, 1e-5, &mut pay)
+                    .unwrap()
+                    .is_some()
+            );
+            paid
+        });
+        costs[0] *= 2;
+        assert!(costs[1] <= costs[0] + 16, "{costs:?}");
+    }
 
     /// The answer is the same from every corner and the opposite walked back, also where the ring
     /// comes through its least corner twice, and also at the last height that is flat.

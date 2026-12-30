@@ -58,7 +58,7 @@ use scx_planar::{LoopId, Region, RegionBooleanError, RegionOp, Segment, Which};
 use super::cornered::{Part, unite};
 use super::ends::turned;
 use super::mitred;
-use super::ring::{self, Flat, Ring};
+use super::ring::{Flat, Ring};
 use super::walls::crossing::Asks;
 use super::walls::{SweepFaces, reach};
 use super::within::{Within, part};
@@ -565,15 +565,22 @@ pub(super) fn reaches_in(
 /// swept set (sweep-review-4 FIX 1-2; PF3469 has since ruled the mitre-trimmed body). `false` for a path not in one plane (or of
 /// one straight line), a helix, a section tilted off the start's normal plane, or a loop
 /// with any other kind of segment.
-pub(super) fn mirror_symmetric(profile: &Region, plane: &Frame, path: &Path, zone: f64) -> bool {
+///
+/// `ring` is what the path is to the profile ([`Ring::round`]).
+pub(super) fn mirror_symmetric(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    ring: Ring,
+    zone: f64,
+) -> bool {
     if !profile.holes().is_empty() {
         return false;
     }
     let segments = profile.outer().segments();
     // round a closed path of lines the plane is the whole ring's, not its first corner's, and a
     // section mirrored about the one line is off it on another by what it is carried off the plane
-    let lever = super::walls::farthest(segments);
-    let (set, zone) = match ring::plane_of(path, profile.resolution(), lever, zone) {
+    let (set, zone) = match ring {
         Ring::Flat(Flat { normal, off }) => {
             let start = path.joints().next().and_then(|(p, ..)| p.tangents());
             let n = normal.as_vec();
@@ -615,11 +622,15 @@ pub(super) fn mirror_symmetric(profile: &Region, plane: &Frame, path: &Path, zon
 /// Whether closed `path` goes on smoothly through its start: the tangents at its end and its
 /// start within the walls' G1 rule ([`G1_TANGENTS`], no closing corner).
 pub(super) fn closing_smooth(path: &Path) -> bool {
-    let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
-    match (
-        pieces.first().and_then(Piece::tangents),
-        pieces.last().and_then(Piece::tangents),
-    ) {
+    let mut pieces = path.joints().map(|(p, _, _)| p);
+    let first = pieces.next();
+    // (a path of one piece closes on itself)
+    first.is_some_and(|first| goes_on(pieces.last().unwrap_or(first), first))
+}
+
+/// Whether the path goes on smoothly from the end of `before` to the start of `after`.
+pub(super) fn goes_on(before: &Piece, after: &Piece) -> bool {
+    match (after.tangents(), before.tangents()) {
         (Some((t_start, _)), Some((_, t_end))) => {
             (t_end.as_vec() - t_start.as_vec()).length() <= G1_TANGENTS
         }
@@ -2876,7 +2887,7 @@ mod tests {
             ] {
                 let half = Region::new(segments, Vec::new(), res).unwrap();
                 assert!(
-                    !mirror_symmetric(&half, &plane, &path, zone),
+                    !mirror_symmetric(&half, &plane, &path, Ring::No, zone),
                     "r {r}, {side}"
                 );
             }
@@ -2889,7 +2900,10 @@ mod tests {
                 res,
             )
             .unwrap();
-            assert!(mirror_symmetric(&full, &plane, &path, zone), "full r {r}");
+            assert!(
+                mirror_symmetric(&full, &plane, &path, Ring::No, zone),
+                "full r {r}"
+            );
         }
     }
 

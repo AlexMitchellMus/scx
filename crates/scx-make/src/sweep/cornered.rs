@@ -160,7 +160,7 @@ use super::ends::kept;
 use super::flat_loss::{self, Told};
 use super::gap;
 use super::locus;
-use super::ring::{self, Ring};
+use super::ring::Ring;
 use super::started;
 use super::touch::Route;
 use super::walls::crossing::{Asked, Asks, Met, Swept};
@@ -783,32 +783,34 @@ fn one_side(
 /// (PF3982, [`meets_cut`]), or any other section where every run is then cut by the mitre at
 /// each of its cut corners (PF4361, [`Taken::IfMitred`], checked once the runs are routed,
 /// the walls' route otherwise); any other is refused [`Refusal::MitresMeet`] as before
-/// (sweep-review-4 FIX 2). Decided up front from the path and the section's reach.
+/// (sweep-review-4 FIX 2). Decided up front from the path and the section's reach. With it comes what
+/// the path is to the section, where that was read, for [`plain`] and [`parted`] of the same sweep.
 ///
 /// # Errors
 ///
-/// A [`Defect`] when a station does not place.
+/// A [`Defect`] when a station does not place, and those of `pay`.
 pub(super) fn takes_region(
     profile: &Region,
     plane: &Frame,
     path: &Path,
     res: Resolution,
     pay: &mut dyn FnMut(usize) -> Result<(), MakeError>,
-) -> Result<bool, MakeError> {
+) -> Result<(bool, Option<Ring>), MakeError> {
     // neither route without a corner on an open path: no section test there
     let arcs = takes(path, res);
     if arcs || (path.corners().next().is_none() && !path.is_closed(res)) {
-        return Ok(arcs);
+        return Ok((arcs, None));
     }
-    let mirror = bent::mirror_symmetric(profile, plane, path, res.zone().mm());
+    let ring = Ring::round(profile, path, res, pay)?;
+    let mirror = bent::mirror_symmetric(profile, plane, path, ring, res.zone().mm());
     if bent_runs(profile, plane, path, res, mirror, pay)? != Taken::No {
-        return Ok(true);
+        return Ok((true, Some(ring)));
     }
     if path.corners().next().is_none() {
-        return Ok(false);
+        return Ok((false, Some(ring)));
     }
-    let (meet, _) = meets_cut(profile, plane, path, res, mirror, pay)?;
-    Ok(cuts(path, res, &meet, false).is_some())
+    let (meet, _) = meets_cut(profile, plane, (path, ring), res, mirror, pay)?;
+    Ok((cuts(path, res, &meet, false).is_some(), Some(ring)))
 }
 
 /// The line pieces of `path` cut at their corners because their two mitres meet inside the
@@ -836,7 +838,7 @@ pub(super) fn takes_region(
 fn meets_cut(
     profile: &Region,
     plane: &Frame,
-    path: &Path,
+    (path, ring): (&Path, Ring),
     res: Resolution,
     mirror: bool,
     pay: &mut dyn FnMut(usize) -> Result<(), MakeError>,
@@ -883,12 +885,7 @@ fn meets_cut(
     let lines = joints.iter().all(|(p, _)| matches!(p, Piece::Line { .. }));
     // turns to one side alone do not lay the lines in one plane: out of it the runs' cuts leave a
     // line more than its mitres do where those meet inside the section
-    let lever = walls::farthest(profile.outer().segments());
-    let convex = one_side(&turns, pay)?.is_some()
-        && matches!(
-            ring::plane_of(path, res, lever, res.zone().mm()),
-            Ring::Flat(_)
-        );
+    let convex = matches!(ring, Ring::Flat(_)) && one_side(&turns, pay)?.is_some();
     // every corner cut: a line whose mitres meet on one side of it or the other (a line
     // split without a corner is one line, its halves alike in `meet`); a line between two
     // cut corners whose own mitres do not meet is its own run (PF4041)
@@ -3188,12 +3185,13 @@ fn joined(e: BooleanError) -> MakeError {
 }
 
 /// The plain sweep of `profile`, placed in `plane`, along `path`, a path [`takes`] takes
-/// (module docs), or two of its pieces found to meet ([`crossing`]), which `asks` pays for.
+/// (module docs), or two of its pieces found to meet ([`crossing`]), which `asks` pays for. `path` with
+/// what it is to the section, where [`takes_region`] read that.
 pub(super) fn plain(
     profile: &Region,
     joins: &[Vec<bool>],
     plane: &Frame,
-    path: &Path,
+    path: (&Path, Option<Ring>),
     asks: &mut Asks<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Swept, MakeError> {
@@ -3225,7 +3223,7 @@ pub(super) fn parted(
     profile: &Region,
     joins: &[Vec<bool>],
     plane: &Frame,
-    path: &Path,
+    (path, ring): (&Path, Option<Ring>),
     met: Met,
     asks: &mut Asks<'_>,
     cx: &mut Cx<'_>,
@@ -3246,7 +3244,8 @@ pub(super) fn parted(
             return Err(met.refusal());
         }
     }
-    match swept(Profile::Region(profile), joins, plane, path, true, asks, cx) {
+    let section = Profile::Region(profile);
+    match swept(section, joins, plane, (path, ring), true, asks, cx) {
         Ok(Swept::Made(made)) => Ok(made),
         // a run crosses itself: the pieces first proved to cross
         Ok(Swept::Meet(run)) => Err(if met.proved() { met } else { run }.refusal()),
@@ -3276,7 +3275,7 @@ pub(super) fn open(
     let mut budget = cx.budget();
     let mut asks = Asks::new(&mut budget);
     let chain = Profile::Chain(profile);
-    let made = swept(chain, joins, plane, path, false, &mut asks, cx);
+    let made = swept(chain, joins, plane, (path, None), false, &mut asks, cx);
     cx.scratch.note_charged(budget.used().min(budget.limit()));
     match made? {
         Swept::Made(made) => Ok(made),
@@ -3406,7 +3405,7 @@ fn swept(
     profile: Profile<'_>,
     joins: &[Vec<bool>],
     plane: &Frame,
-    path: &Path,
+    (path, ring): (&Path, Option<Ring>),
     part: bool,
     asks: &mut Asks<'_>,
     cx: &mut Cx<'_>,
@@ -3417,7 +3416,7 @@ fn swept(
     // a closed path started inside a piece is swept as from its first corner, the piece
     // whole, so the result does not depend on where the path starts (PF4039, module `started`)
     if let Some(r) = started::restarted(path, plane, res)? {
-        let made = swept(profile, joins, &r.plane, &r.path, part, asks, cx);
+        let made = swept(profile, joins, &r.plane, (&r.path, None), part, asks, cx);
         return Ok(match made.map_err(|e| r.error(e))? {
             Swept::Made(made) => Swept::Made(Made {
                 body: made.body,
@@ -3429,11 +3428,16 @@ fn swept(
     // the section mirrored about the path ([`bent::mirror_symmetric`]), decided once: only then a
     // line whose mitres meet is cut, or the path swept in its smooth runs (or for a section
     // [`bent::reaches_in`] takes, PF4274)
+    let mut pay = |n: usize| crossing::charge(asks, n as u64, cx.stop);
+    let ring = match (ring, profile) {
+        (Some(ring), _) => ring,
+        (None, Profile::Region(r)) => Ring::round(r, path, res, &mut pay)?,
+        (None, Profile::Chain(_)) => Ring::No,
+    };
     let mirror = match profile {
-        Profile::Region(r) => bent::mirror_symmetric(r, plane, path, zone),
+        Profile::Region(r) => bent::mirror_symmetric(r, plane, path, ring, zone),
         Profile::Chain(_) => false,
     };
-    let mut pay = |n: usize| crossing::charge(asks, n as u64, cx.stop);
     let (mut meet, meet_taken) = match profile {
         Profile::Region(_) if part => {
             // each line is its own run, so a path of lines has every corner cut by its mitre
@@ -3448,7 +3452,7 @@ fn swept(
             (vec![true; path.joints().count()], taken)
         }
         Profile::Region(r) if path.corners().next().is_some() => {
-            meets_cut(r, plane, path, res, mirror, &mut pay)?
+            meets_cut(r, plane, (path, ring), res, mirror, &mut pay)?
         }
         _ => (Vec::new(), Taken::No),
     };
@@ -7403,6 +7407,75 @@ mod tests {
         });
         let p = kept.unwrap().unwrap();
         assert!(cut.height(p) < -zone && p.z > 0.0, "{p:?}");
+    }
+
+    /// The choice of route for a section round a closed path of lines is paid for: with nothing to
+    /// spend there is none, twice the corners cost no more than twice as much, and a stop asked for
+    /// on the way ends it there.
+    #[test]
+    fn the_route_round_a_ring_is_paid_for() {
+        let res = Resolution::DEFAULT;
+        let ring = |n: u32| {
+            let at = |k: u32| {
+                let turn = core::f64::consts::TAU * f64::from(k % n) / f64::from(n);
+                let (y, x) = fmath::sin_cos(turn);
+                Point3::new(50.0 * x, 50.0 * y, 0.0)
+            };
+            let lines = (0..n).map(|k| Piece::Line {
+                from: at(k),
+                to: at(k + 1),
+            });
+            let path = Path::new(&lines.collect::<Vec<_>>(), res).unwrap();
+            let way = (at(1) - at(0)).normalized().unwrap().as_vec();
+            (path, Frame::new(at(0), way, Vec3::Z).unwrap())
+        };
+        let c = [[-0.2, -0.1], [0.2, -0.1], [0.2, 0.1], [-0.2, 0.1]].map(Point2::from);
+        let sides = (0..4).map(|i| Segment::line(c[i], c[(i + 1) % 4]));
+        let bar = Region::new(sides.collect(), Vec::new(), res).unwrap();
+        let mut before: Option<u64> = None;
+        for n in [16, 64, 256] {
+            let (path, plane) = ring(n);
+            // with `limit` to spend, and the stop asked for at the `halt`th payment
+            let asked = |limit: u64, halt: usize| {
+                let mut budget = Budget::new(limit);
+                let mut asks = Asks::new(&mut budget);
+                let (stop, mut calls) = (Halt::new(), 0);
+                let mut pay = |n: usize| {
+                    calls += 1;
+                    if calls == halt {
+                        stop.set();
+                    }
+                    crossing::charge(&mut asks, n as u64, &stop)
+                };
+                let taken = takes_region(&bar, &plane, &path, res, &mut pay);
+                (taken.map(|t| t.0), calls, budget.used())
+            };
+            let (taken, calls, whole) = asked(u64::MAX, usize::MAX);
+            assert!(!taken.unwrap(), "{n}");
+            assert!(whole >= u64::from(n), "{n}: {whole}");
+            if let Some(quarter) = before {
+                assert!(whole <= 4 * quarter + 32, "{n}: {whole} after {quarter}");
+            }
+            before = Some(whole);
+            for limit in [0, 1, whole / 2, whole - 1] {
+                let (taken, ..) = asked(limit, usize::MAX);
+                assert!(
+                    matches!(
+                        taken,
+                        Err(MakeError::Unsupported(Unsupported::CrossingWork(_)))
+                    ),
+                    "{n}, {limit} of {whole}: {taken:?}"
+                );
+            }
+            for halt in [1, 2, calls / 2, calls] {
+                let (taken, asked, _) = asked(u64::MAX, halt);
+                assert!(
+                    matches!(taken, Err(MakeError::Stopped(_))),
+                    "{n}: {taken:?}"
+                );
+                assert_eq!(asked, halt, "{n}");
+            }
+        }
     }
 
     /// The point a sheet's run is kept by is paid for, a piece of the run for each point of the chain
