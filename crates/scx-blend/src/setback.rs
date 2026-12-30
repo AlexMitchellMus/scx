@@ -565,7 +565,8 @@ pub fn setback_hole(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SetbackHole, HoleError> {
-    let asks = &*crate::touching::as_balls(asks);
+    let asks = &*crate::touching::as_balls(asks, budget, stop)
+        .map_err(|e| HoleError::Setback(e.into()))?;
     hole(body, plan, asks, corner, opts, false, budget, stop)
 }
 

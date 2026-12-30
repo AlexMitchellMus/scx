@@ -1763,7 +1763,9 @@ pub fn plan_overflow(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<OverflowPlan, InsertError> {
-    if let Some(read) = crate::touching::read(asks).map_err(InsertError::Plan)? {
+    if let Some(read) =
+        crate::touching::read(asks, budget, stop).map_err(crate::insert::asks_unread)?
+    {
         return plan_overflow(body, plan, &read.asks, tol, res, budget, stop)
             .map_err(|e| read.refused(e));
     }

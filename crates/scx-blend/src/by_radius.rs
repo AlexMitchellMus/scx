@@ -1272,6 +1272,12 @@ impl Read {
         e
     }
 
+    /// [`Read::refused`] of a trace on its own.
+    pub(crate) fn trace_refused(&self, mut e: TraceError) -> TraceError {
+        self.trace_radii(&mut e);
+        e
+    }
+
     /// The sizes `e` names, as radii.
     fn radii(&self, e: &mut InsertError) {
         match e {

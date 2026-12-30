@@ -1603,7 +1603,9 @@ impl Trace {
 /// on another root, a station or span along an edge not certified (never retried with a
 /// smaller step), the size's at the edge ([`TraceError::Size`]), a ball too big for a
 /// face's curvature ([`TraceError::TooTight`]), a leg past its most spans
-/// ([`TraceError::Stalled`]), the blend definition's, the budget's and the stop's.
+/// ([`TraceError::Stalled`]), the blend definition's, the budget's and the stop's. For a circle to
+/// touch ([`Size::Touches`]) every size named is the circle's, and a lead-in beside a face that bends
+/// across it is refused ([`SizeError::LeadInBesideBend`]), as [`crate::plan()`] refuses it.
 pub fn trace(
     body: &Brep,
     chain: &Chain,
@@ -1613,17 +1615,26 @@ pub fn trace(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Trace, TraceError> {
-    traced(
+    crate::touching::traced(
         body,
         chain,
-        size,
-        section,
-        tolerance,
-        &[],
-        false,
-        &closed::Rims::new(body),
+        (size, section),
         budget,
         stop,
+        |size, budget| {
+            traced(
+                body,
+                chain,
+                size,
+                section,
+                tolerance,
+                &[],
+                false,
+                &closed::Rims::new(body),
+                budget,
+                stop,
+            )
+        },
     )
 }
 
@@ -1670,17 +1681,26 @@ pub fn trace_across_seams(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Trace, TraceError> {
-    traced(
+    crate::touching::traced(
         body,
         chain,
-        size,
-        section,
-        tolerance,
-        &[],
-        true,
-        &closed::Rims::new(body),
+        (size, section),
         budget,
         stop,
+        |size, budget| {
+            traced(
+                body,
+                chain,
+                size,
+                section,
+                tolerance,
+                &[],
+                true,
+                &closed::Rims::new(body),
+                budget,
+                stop,
+            )
+        },
     )
 }
 
@@ -1746,16 +1766,25 @@ pub fn trace_past(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Trace, TraceError> {
-    traced_past(
+    crate::touching::traced(
         body,
         chain,
-        size,
-        section,
-        tolerance,
-        past,
-        &closed::Rims::new(body),
+        (size, section),
         budget,
         stop,
+        |size, budget| {
+            traced_past(
+                body,
+                chain,
+                size,
+                section,
+                tolerance,
+                past,
+                &closed::Rims::new(body),
+                budget,
+                stop,
+            )
+        },
     )
 }
 

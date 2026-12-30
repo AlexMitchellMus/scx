@@ -125,8 +125,9 @@ pub enum Size {
     /// Beside a face that bends across the round it is refused
     /// ([`SizeError::LeadInBesideBend`]). The blend and its plan read it as the ball whose feet the
     /// rails are, a larger one ([`LeadIn::ball`](scx_surface::blend::LeadIn::ball)); that one is the
-    /// size of the definition the made face keeps, and every size a refusal names is the circle's
-    /// (module docs).
+    /// size of the definition the made face keeps. A size a refusal names for an asked edge is the
+    /// circle's; for an edge made on the way it is where all the asks have one circle and one
+    /// length, and among unlike asks none that fits is named.
     Touches(Length),
     /// The distance between the two feet, the same at every station; the radius follows
     /// from the wedge.

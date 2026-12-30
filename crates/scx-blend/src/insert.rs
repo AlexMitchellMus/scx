@@ -3424,9 +3424,21 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    if let Some(read) = crate::touching::read(asks).map_err(InsertError::Plan)? {
-        return blend_with(body, &read.asks, opts, cx).map_err(|e| read.refused(e));
-    }
+    let (read, spent) = by_circle(asks, cx)?;
+    let Some(read) = read else {
+        return after_spending(spent, cx, |cx| with_balls(body, asks, opts, cx));
+    };
+    after_spending(spent, cx, |cx| with_balls(body, &read.asks, opts, cx))
+        .map_err(|e| read.refused(e))
+}
+
+/// [`blend_with`] of asks by no circle.
+fn with_balls(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let (read, spent) = by_distance(body, asks, cx)?;
     let Some(read) = read else {
         return after_spending(spent, cx, |cx| blend_said(body, asks, opts, cx));
@@ -3434,6 +3446,33 @@ pub fn blend_with(
     after_spending(spent, cx, |cx| blend_said(body, &read.asks, opts, cx))
         .map(|made| read.made(made, cx))
         .map_err(|e| read.refused(e))
+}
+
+/// `asks` with each circle touched read as its ball ([`crate::touching`]), and the work of it, for
+/// [`after_spending`].
+fn by_circle(
+    asks: &[BlendAsk],
+    cx: &mut Cx<'_>,
+) -> Result<(Option<crate::by_radius::Read>, u64), InsertError> {
+    let mut budget = cx.budget();
+    let read = crate::touching::read(asks, &mut budget, cx.stop);
+    let spent = budget.used();
+    match read {
+        Ok(read) => Ok((read, spent)),
+        Err(e) => {
+            cx.scratch.note_unreported(spent);
+            Err(asks_unread(e))
+        }
+    }
+}
+
+/// The blend's refusal of asks that can't be read ([`crate::touching::read`]).
+pub(crate) fn asks_unread(e: PlanError) -> InsertError {
+    match e {
+        PlanError::Exhausted(e) => InsertError::Exhausted(e),
+        PlanError::Stopped => InsertError::Stopped,
+        e => InsertError::Plan(e),
+    }
 }
 
 /// `asks` with its chamfers by a radius read as the equal distances they are, where they are
@@ -3508,9 +3547,21 @@ pub fn blend_step(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    if let Some(read) = crate::touching::read(asks).map_err(InsertError::Plan)? {
-        return blend_step(body, &read.asks, opts, cx).map_err(|e| read.refused(e));
-    }
+    let (read, spent) = by_circle(asks, cx)?;
+    let Some(read) = read else {
+        return after_spending(spent, cx, |cx| step_with_balls(body, asks, opts, cx));
+    };
+    after_spending(spent, cx, |cx| step_with_balls(body, &read.asks, opts, cx))
+        .map_err(|e| read.refused(e))
+}
+
+/// [`blend_step`] of asks by no circle.
+fn step_with_balls(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let resolved = opts.ends_resolved(body, asks)?;
     let opts = resolved.as_ref().unwrap_or(opts);
     let (read, spent) = by_distance(body, asks, cx)?;

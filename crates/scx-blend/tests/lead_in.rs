@@ -16,8 +16,9 @@
 use std::f64::consts::{PI, TAU};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, InsertError, PlanError, Size, SizeError, TraceError, blend,
-    blend_ends, blend_step, classify, plan, plan_across_seams, plan_under, setbacks,
+    BlendAsk, BlendOptions, Blended, Chain, InsertError, PlanError, SetbackError, Size, SizeError,
+    Trace, TraceError, blend, blend_ends, blend_step, classify, plan, plan_across_seams,
+    plan_under, setbacks, trace, trace_across_seams, trace_past,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Proofs, Scratch};
@@ -485,6 +486,136 @@ fn a_lead_in_beside_a_face_that_bends_across_it_is_refused_by_name() {
         fullness: Fullness::EqualArea,
     };
     round(&flat, along(&flat), Size::Radius(ball), equal_area).unwrap();
+}
+
+/// A caller's own trace, by each of the three entries.
+fn traces(body: &Brep, edge: EdgeId, size: &Size, on: Section) -> [Result<Trace, TraceError>; 3] {
+    let chain = Chain::new(body, &[edge]).unwrap();
+    let (tol, stop) = (body.resolution().approx(), Stop::new());
+    let mut spent = [(); 3].map(|()| Budget::unlimited());
+    let [a, b, c] = &mut spent;
+    [
+        trace(body, &chain, size, on, tol, a, &stop),
+        trace_across_seams(body, &chain, size, on, tol, b, &stop),
+        trace_past(body, &chain, size, on, tol, &[], c, &stop),
+    ]
+}
+
+/// A trace asked for on its own reads the circle as the blend does: as its ball between flat faces;
+/// refused beside a face that bends across it, by the circle and by the ball; and where the ball is
+/// too large for its face, with the circle's sizes. On a bar of radius 11 the largest ball is one of
+/// 11, whose circle is `11 / 1.91`.
+#[test]
+fn a_trace_on_its_own_reads_the_circle_as_the_blend_does() {
+    let block = block();
+    let edge = edge_through(&block, Point3::new(20.0, 30.0, 20.0));
+    let ball = |circle: f64| Size::Radius(LeadIn::USUAL.ball(mm(circle)));
+    let by_ball = traces(&block, edge, &ball(1.7), section(1.0));
+    for (got, want) in traces(&block, edge, &Size::Touches(mm(1.7)), section(1.0))
+        .into_iter()
+        .zip(by_ball)
+    {
+        let (got, want) = (got.unwrap(), want.unwrap());
+        let [run] = got.runs() else {
+            panic!("{} runs", got.runs().len());
+        };
+        assert_eq!(run.blend().size(), want.runs()[0].blend().size());
+        assert_eq!(run.rails(), want.runs()[0].rails());
+    }
+
+    let doc = Document::default();
+    let bar = made::cylinder(&Frame::WORLD, mm(11.0), mm(9.0), &doc)
+        .unwrap()
+        .body;
+    let corner = Frame::new(Point3::new(-20.0, -20.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+    let keep = made::block(&corner, [25.0, 40.0, 20.0].map(mm), &doc)
+        .unwrap()
+        .body;
+    let flat = boolean(
+        &bar,
+        &keep,
+        BooleanOp::Intersect,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let ruling = Point3::new(5.0, 96.0_f64.sqrt(), 4.5);
+    let [edge] = edges_where(&flat, |p| (p - ruling).length() < 1e-6)[..] else {
+        panic!("one edge along the flat");
+    };
+    for size in [Size::Touches(mm(0.4)), Size::Touches(mm(2.0)), ball(2.0)] {
+        for got in traces(&flat, edge, &size, section(1.0)) {
+            let cause = SizeError::LeadInBesideBend { edge };
+            assert_eq!(got.map(drop), Err(TraceError::Size { edge, cause }));
+        }
+    }
+    for got in traces(&flat, edge, &ball(2.0), Section::Circle) {
+        got.unwrap();
+    }
+    for got in traces(&flat, edge, &Size::Touches(mm(7.0)), section(1.0)) {
+        let Err(TraceError::TooTight {
+            offset,
+            fits,
+            below,
+            ..
+        }) = got
+        else {
+            panic!("{:?}", got.map(drop));
+        };
+        assert!((offset - 7.0).abs() < 1e-12, "{offset}");
+        for named in [Some(fits), below].into_iter().flatten() {
+            assert!((named - 11.0 / 1.91).abs() < 1e-9, "{named}");
+        }
+    }
+}
+
+/// What reads the circles is paid before it is done: an edge asked many times over costs nothing
+/// where nothing is granted, and no more than the first stretch where little is.
+#[test]
+fn reading_the_circles_is_paid_first() {
+    let block = block();
+    let meet = edges_where(&block, |p| {
+        [p.x, p.y, p.z].iter().filter(|x| x.abs() < 1e-9).count() == 2
+    });
+    let tol = block.resolution().approx();
+    let asks = |edges: Vec<EdgeId>| {
+        [BlendAsk {
+            edges,
+            size: Size::Touches(mm(1.5)),
+            section: section(1.0),
+        }]
+    };
+    let once = asks(meet.clone());
+    let many = asks(vec![meet[0]; 100_000]);
+    let stop = Stop::new();
+    let made = plan(&block, &once, tol, &mut Budget::unlimited(), &stop).unwrap();
+    let corner = (made.corners().iter())
+        .find(|c| c.blended().len() == 3)
+        .unwrap();
+    let opts = BlendOptions::default();
+    for grant in [0, 600] {
+        let mut spent = [Budget::new(grant), Budget::new(grant)];
+        let [a, b] = &mut spent;
+        let got = plan(&block, &many, tol, a, &stop).map(drop);
+        assert!(matches!(got, Err(PlanError::Exhausted(_))), "{got:?}");
+        let got = setbacks(&block, &made, &many, corner, &opts, b, &stop);
+        assert!(matches!(got, Err(SetbackError::Exhausted(_))), "{got:?}");
+        for budget in spent {
+            assert!(budget.used() <= 2 * grant + 1, "{}", budget.used());
+        }
+    }
+    let halted = Stop::new();
+    halted.set();
+    let got = setbacks(
+        &block,
+        &made,
+        &many,
+        corner,
+        &opts,
+        &mut Budget::unlimited(),
+        &halted,
+    );
+    assert!(matches!(got, Err(SetbackError::Stopped)), "{got:?}");
 }
 
 /// Flat faces and a bar's rim stored as splines are read as what they are.

@@ -3799,7 +3799,7 @@ pub fn plan(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
-    if let Some(read) = crate::touching::read(asks)? {
+    if let Some(read) = crate::touching::read(asks, budget, stop)? {
         return plan(body, &read.asks, tolerance, budget, stop).map_err(|e| read.plan_refused(e));
     }
     plan_ends(
@@ -3833,7 +3833,7 @@ pub fn plan_under(
     stop: &Stop,
     reads: Reads<'_>,
 ) -> Result<Plan, PlanError> {
-    if let Some(read) = crate::touching::read(asks)? {
+    if let Some(read) = crate::touching::read(asks, budget, stop)? {
         return plan_under(body, &read.asks, tolerance, budget, stop, reads)
             .map_err(|e| read.plan_refused(e));
     }
@@ -4143,7 +4143,7 @@ pub fn plan_across_seams(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
-    if let Some(read) = crate::touching::read(asks)? {
+    if let Some(read) = crate::touching::read(asks, budget, stop)? {
         return plan_across_seams(body, &read.asks, tolerance, budget, stop)
             .map_err(|e| read.plan_refused(e));
     }
@@ -4266,7 +4266,7 @@ fn plan_ends(
         &mut tried,
     );
     let plan = plan.and_then(|plan| {
-        crate::touching::beside_straight(body, &plan, asks, budget, stop)?;
+        crate::touching::beside_straight(body, &plan, budget, stop)?;
         Ok(plan)
     });
     (plan, tried)

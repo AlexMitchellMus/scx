@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 
 use scx_brep::Document;
+use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
@@ -28,7 +29,9 @@ fn a_refusal_names_the_circle_and_not_its_ball() {
             fullness: Fullness::LeadIn(LeadIn::USUAL),
         },
     }];
-    let read = read(&asks).unwrap().unwrap();
+    let read = read(&asks, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .unwrap();
     let ball = LeadIn::USUAL.ball(Length::from_mm(2.0)).mm();
     let half = 0.5 * ball;
     let at = Point3::ORIGIN;

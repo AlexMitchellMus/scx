@@ -35,7 +35,7 @@ use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
 
 use crate::flat::Halt;
-use crate::insert::InsertError;
+use crate::insert::{InsertError, asks_unread};
 use crate::opening::pay;
 use crate::plan::{Bend, BlendAsk, Character, Earlier, Reach};
 use crate::{BlendOptions, EdgeOverflow, PlanError, RollWhy, Size};
@@ -397,17 +397,28 @@ pub fn blend_ends(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<BlendEnd>, InsertError> {
-    if let Some(read) = crate::touching::read(asks).map_err(InsertError::Plan)? {
-        return blend_ends(body, &read.asks, opts, cx).map_err(|e| read.refused(e));
-    }
     let mut budget = cx.budget();
-    // a chamfer by a radius ends as the chamfer of the distances it is built as
-    let out = crate::by_radius::read(body, asks, &mut budget, cx).and_then(|read| {
-        let asks = read.as_ref().map_or(asks, |r| r.asks.as_slice());
-        ends_of(body, asks, opts, Openings::Read, &mut budget, cx)
+    let read = crate::touching::read(asks, &mut budget, cx.stop).map_err(asks_unread);
+    let out = read.and_then(|read| match read {
+        Some(read) => ends_at(body, &read.asks, opts, &mut budget, cx).map_err(|e| read.refused(e)),
+        None => ends_at(body, asks, opts, &mut budget, cx),
     });
     cx.scratch.note_charged(budget.used());
     out
+}
+
+/// [`blend_ends`] of asks by no circle.
+fn ends_at(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<BlendEnd>, InsertError> {
+    // a chamfer by a radius ends as the chamfer of the distances it is built as
+    let read = crate::by_radius::read(body, asks, budget, cx)?;
+    let asks = read.as_ref().map_or(asks, |r| r.asks.as_slice());
+    ends_of(body, asks, opts, Openings::Read, budget, cx)
 }
 
 /// An end as the body's own edges tell it, before its rule is read.
